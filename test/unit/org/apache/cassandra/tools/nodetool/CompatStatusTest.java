@@ -89,13 +89,9 @@ public class CompatStatusTest extends CQLTester
     public void printsModesAndPeerVersions() throws Exception
     {
         EndpointMessagingVersions versions = MessagingService.instance().versions;
-        InetAddressAndPort local = FBUtilities.getBroadcastAddressAndPort();
         InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.42:7000");
         InetAddressAndPort dsePeer = InetAddressAndPort.getByName("127.0.0.43:7000");
-        boolean localKnown = versions.knows(local);
-        // the local endpoint first, so that removing the peers afterwards recomputes minClusterVersion from it
-        if (!localKnown)
-            versions.set(local, MessagingService.current_version);
+        boolean localKnown = knowLocalEndpoint();
         versions.set(peer, MessagingService.current_version);
         versions.set(dsePeer, MessagingService.VERSION_3014);
         try
@@ -123,8 +119,7 @@ public class CompatStatusTest extends CQLTester
         {
             versions.reset(dsePeer);
             versions.reset(peer);
-            if (!localKnown)
-                versions.reset(local);
+            forgetLocalEndpoint(localKnown);
         }
         assertThat(versions.minClusterVersion).isEqualTo(MessagingService.current_version);
     }
@@ -170,6 +165,7 @@ public class CompatStatusTest extends CQLTester
     public void printsTheRecordAndTheRefusalsInDse6Mode() throws Exception
     {
         InetAddressAndPort dsePeer = InetAddressAndPort.getByName("127.0.0.44:7000");
+        boolean localKnown = knowLocalEndpoint();
         InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         try
@@ -252,6 +248,7 @@ public class CompatStatusTest extends CQLTester
         finally
         {
             MessagingService.instance().versions.reset(dsePeer);
+            forgetLocalEndpoint(localKnown);
             DseCompatRefusals.reset();
             DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
             DsePeersRecord.clear();
@@ -259,12 +256,14 @@ public class CompatStatusTest extends CQLTester
             Dse6SaiVersionPin.resetStatus();
             Dse6NonCoreTraces.resetStatus();
         }
+        assertThat(MessagingService.instance().versions.minClusterVersion).isEqualTo(MessagingService.current_version);
     }
 
     @Test
     public void aDseNodeKnownFromGossipOnlyWithoutTheMode() throws Exception
     {
         InetAddressAndPort dseNode = InetAddressAndPort.getByName("127.0.0.46:7000");
+        boolean localKnown = knowLocalEndpoint();
         InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
         try
@@ -284,8 +283,10 @@ public class CompatStatusTest extends CQLTester
         finally
         {
             MessagingService.instance().versions.reset(dseNode);
+            forgetLocalEndpoint(localKnown);
             DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
         }
+        assertThat(MessagingService.instance().versions.minClusterVersion).isEqualTo(MessagingService.current_version);
     }
 
     @Test
@@ -346,6 +347,30 @@ public class CompatStatusTest extends CQLTester
         // any other failure is not hidden
         UndeclaredThrowableException other = new UndeclaredThrowableException(new IOException("connection lost"));
         Mockito.doThrow(other).when(probe).getDsePeersOnRecord();
+        assertThatThrownBy(() -> new CompatStatus().execute(probe)).isSameAs(other);
+    }
+
+
+    @Test
+    public void aServerWithoutTheAttributesHasNoCompatibilityStatus()
+    {
+        NodeProbe probe = Mockito.mock(NodeProbe.class);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        PrintStream out = new PrintStream(bytes, true, StandardCharsets.UTF_8);
+        Mockito.when(probe.output()).thenReturn(new Output(out, out));
+        Mockito.when(probe.getInternodeCompatibilityMode()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("InternodeCompatibilityMode")));
+
+        new CompatStatus().execute(probe);
+
+        assertThat(bytes.toString(StandardCharsets.UTF_8))
+        .isEqualTo(String.format("Internode compatibility mode : unknown (this node does not report its compatibility status)%n"));
+        Mockito.verify(probe).output();
+        Mockito.verify(probe).getInternodeCompatibilityMode();
+        Mockito.verifyNoMoreInteractions(probe);
+
+        // any other failure is not hidden
+        UndeclaredThrowableException other = new UndeclaredThrowableException(new IOException("connection lost"));
+        Mockito.doThrow(other).when(probe).getInternodeCompatibilityMode();
         assertThatThrownBy(() -> new CompatStatus().execute(probe)).isSameAs(other);
     }
 
@@ -440,5 +465,22 @@ public class CompatStatusTest extends CQLTester
         {
             DatabaseDescriptor.setAuthorizer(authorizer);
         }
+    }
+
+    /** Registers the local endpoint unless it is known, so that removing the peers afterwards recomputes minClusterVersion from it. */
+    private static boolean knowLocalEndpoint()
+    {
+        EndpointMessagingVersions versions = MessagingService.instance().versions;
+        InetAddressAndPort local = FBUtilities.getBroadcastAddressAndPort();
+        boolean localKnown = versions.knows(local);
+        if (!localKnown)
+            versions.set(local, MessagingService.current_version);
+        return localKnown;
+    }
+
+    private static void forgetLocalEndpoint(boolean localKnown)
+    {
+        if (!localKnown)
+            MessagingService.instance().versions.reset(FBUtilities.getBroadcastAddressAndPort());
     }
 }

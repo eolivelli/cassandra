@@ -2364,9 +2364,11 @@ storage_compatibility_mode: HCD_1
 # of the offline tools). It requires storage_compatibility_mode HCD_1, sstable format bti and
 # paxos_variant v1 (DSE has no Paxos v2, and v1_without_linearizable_reads_or_rejected_writes breaks
 # the linearizability of LWTs against DSE); a runtime change of the Paxos variant to another one is
-# refused. It also requires the SAI on-disk version to be pinned to the one the cluster's DSE
-# release writes, with -Dcassandra.sai.latest.version=aa (DSE 6.8) or =ca (DSE 6.9) in
-# jvm-server.options (see there). With DSE 6 peers the node speaks the pre-4.0 internode dialect DSE
+# refused. What the node flushes and compacts must use compressors DSE reads: it requires the
+# default compression selector (no -Dcassandra.sstable.compression.selector.class) and
+# flush_compression fast or table. It also requires the SAI on-disk version to be pinned to the one
+# the cluster's DSE release writes, with -Dcassandra.sai.latest.version=aa (DSE 6.8) or =ca (DSE
+# 6.9) in jvm-server.options. With DSE 6 peers the node speaks the pre-4.0 internode dialect DSE
 # uses with non-DSE peers. Offline tools that read this file (sstablescrub, sstableupgrade,
 # sstablesplit, ...) inherit the on-disk half of the mode: they write trie bb sstables with numeric
 # generations too, without the storage mode and paxos checks. Clients that do not read this file

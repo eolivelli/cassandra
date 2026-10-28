@@ -35,13 +35,13 @@ import org.apache.cassandra.utils.TimeUUID;
  * DSE 6 compatibility: the names and the remove records of the transaction logs written while the node, or a tool,
  * writes the sstables DSE 6 reads ({@code internode_compatibility_mode: DSE_6}), so that DSE 6, after a rollback,
  * completes at its start a transaction this software left unfinished: the inputs of a committed compaction whose
- * deletion a drain dropped (run in L03), or the new files of a flush a crash interrupted (inferred from the same
+ * deletion a drain dropped (run against DSE), or the new files of a flush a crash interrupted (inferred from the same
  * records, not run).
  * <p>
- * Runs of DSE 6.9.26 and DSE 6.8.65 on a development machine (L03): DSE takes a file for a transaction log only with the
- * name of the 4.0 line, {@code <version>_txn_<type>_<id>.log}, and then completes it from its records as this software
- * does (a committed compaction's input deleted, its output kept, the log deleted); it ignores the name with the sstable
- * format, {@code <format>-<version>_txn_<type>_<id>.log}, which this software gives a log of any format but {@code big}
+ * Runs of DSE 6.9.26 and DSE 6.8.65: DSE takes a file for a transaction log only with the name of the 4.0 line,
+ * {@code <version>_txn_<type>_<id>.log}, and then completes it from its records as this software does (a committed
+ * compaction's input deleted, its output kept, the log deleted); it ignores the name with the sstable format,
+ * {@code <format>-<version>_txn_<type>_<id>.log}, which this software gives a log of any format but {@code big}
  * otherwise, and then loads the inputs next to the output and leaves the log; it refuses to start, with
  * {@code java.lang.IllegalArgumentException: Invalid fileName for operation type: <type>}, on a 4.0-line name whose
  * type it does not know; and it refuses to start on a remove record whose update time is not the latest modification
@@ -49,16 +49,22 @@ import org.apache.cassandra.utils.TimeUUID;
  * {@link LogRecord#make(LogRecord.Type, java.util.List, int, String)}). So the name has no format, the type is this
  * software's when DSE accepts it, otherwise {@code compaction}, and the remove records include the stats file. The type
  * is a label: the records alone say which files a start deletes; this software reads the type back only to name the
- * transaction, and DSE completed, in L03, a committed compaction log with records, and a committed log without records
- * of each of the types it accepts.
+ * transaction, and DSE completed, in those runs, a committed compaction log with records, and a committed log without
+ * records of each of the types it accepts.
+ * <p>
+ * Once the flag is dropped, a remove record left by this mode is accepted at the next start through the legacy branch
+ * of {@link LogFile#verifyRecord} (with a WARN), as long as its time is still the latest modification time of the
+ * sstable's files; a record whose sstable had its stats file written again after the record, which this mode accepts
+ * ({@link #isDse6RemoveRecord}), is then refused as any log whose files changed. Drop the flag on a drained node.
  */
 final class DseTransactionLogs
 {
     private static final Logger logger = LoggerFactory.getLogger(DseTransactionLogs.class);
 
     /**
-     * The operation types, as they appear in a log name, that DSE 6.9.26 and DSE 6.8.65 accept (L03). Literal on
-     * purpose: a type of this software whose name changes no longer matches, and is written as {@code compaction}.
+     * The operation types of this software, as they appear in a log name, that DSE 6.9.26 and DSE 6.8.65 accept too.
+     * Literal on purpose: a type of this software whose name changes no longer matches, and is written as
+     * {@code compaction}.
      */
     static final Set<String> DSE_OPERATION_TYPES = ImmutableSet.of("anticompactionafterrepair",
                                                                    "cleanup",
@@ -82,7 +88,7 @@ final class DseTransactionLogs
                                                                    "viewbuild",
                                                                    "write");
 
-    /** The type written in place of one DSE 6 does not accept; DSE accepts it (L03). */
+    /** The type written in place of one DSE 6 does not accept; DSE accepts it. */
     private static final String DSE_FALLBACK_TYPE = "compaction";
 
     private DseTransactionLogs()

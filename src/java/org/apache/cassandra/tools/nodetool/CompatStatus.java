@@ -45,14 +45,20 @@ import org.apache.cassandra.tools.NodeTool;
 public class CompatStatus extends NodeTool.NodeToolCmd
 {
     private static final String DSE_6 = "DSE_6";
-    /** What is printed for an attribute a server of an earlier build of the DSE 6 compatibility work does not have. */
+    /** What is printed for an attribute the node does not have: a server older than this nodetool. */
     private static final String NOT_REPORTED = "unknown (this node does not report them)";
 
     @Override
     protected void execute(NodeProbe probe)
     {
         PrintStream out = probe.output().out;
-        String mode = probe.getInternodeCompatibilityMode();
+        // the first attribute tells a server without any of them, which has no compatibility status to report
+        String mode = ifReported(probe::getInternodeCompatibilityMode);
+        if (mode == null)
+        {
+            out.printf("Internode compatibility mode : unknown (this node does not report its compatibility status)%n");
+            return;
+        }
         out.printf("Internode compatibility mode : %s%n", mode);
         out.printf("Storage compatibility mode   : %s%n", probe.getStorageCompatibilityMode());
         out.printf("SSTable format written       : %s%n", probe.getSSTableFormatVersion());
@@ -135,7 +141,7 @@ public class CompatStatus extends NodeTool.NodeToolCmd
             out.printf("  %-45s %d%n", e.getKey(), e.getValue());
     }
 
-    /** DSE's own messaging version as it gossips it (256 or more, A04), which only a node without the mode records. */
+    /** DSE's own messaging version as it gossips it (256 or more), which only a node without the mode records. */
     private static boolean isDseGossipValue(int rawVersion)
     {
         return DseCompat.messagingVersionFromGossip(rawVersion) != rawVersion;
@@ -227,8 +233,8 @@ public class CompatStatus extends NodeTool.NodeToolCmd
     }
 
     /**
-     * The value of an attribute of the node's MessagingService, or null when the node does not have it: a server of an
-     * earlier build of the DSE 6 compatibility work. Any other failure is thrown.
+     * The value of an attribute of the node's MessagingService, or null when the node does not have it: a server older
+     * than this nodetool. Any other failure is thrown.
      */
     @VisibleForTesting
     static <T> T ifReported(Supplier<T> attribute)

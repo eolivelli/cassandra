@@ -21,7 +21,6 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
-import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
@@ -34,7 +33,6 @@ import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.nodes.IPeerInfo;
 import org.apache.cassandra.nodes.Nodes;
-import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.NoSpamLogger;
 
 import static org.apache.cassandra.net.MessagingService.VERSION_40;
@@ -53,7 +51,7 @@ import static org.apache.cassandra.net.MessagingService.VERSION_40;
  * their gossip settles what they are.
  * <p>
  * Identification rule: the {@code release_version} this node stores for the peer ({@code system.peers}, from gossip or
- * imported from DSE's {@code nodes/peers}, stage 3) is a DSE 6 one, {@code 4.0.0.<build>} ({@link #isDse6ReleaseVersion}).
+ * imported from DSE's {@code nodes/peers}, stage 3) is a DSE 6 one, {@code 4.0.0.<build>} ({@link DseCompat#isDse6ReleaseVersion}).
  * Nothing else is used: at that time gossip has no state for any peer, and the record of pre-4.0 peers persisted for the
  * startup checks ({@code DsePeersRecord}) does not tell a DSE node from HCD 1.2 at the dialect. A peer this node knows a
  * version of already is left alone. The dialect is assumed, not seen ({@link EndpointMessagingVersions#assume}): it does
@@ -79,36 +77,6 @@ public final class DseDialectVersions
 
     private DseDialectVersions()
     {
-    }
-
-    /**
-     * True for the release a DSE 6 node reports: {@code 4.0.0.<build>}, the Cassandra-compatible version with DSE's build
-     * number as a fourth component: {@code 4.0.0.6012} for 6.0.12 and {@code 4.0.0.678} for 6.7.8 (the constants of
-     * A04), {@code 4.0.0.6855} (A23 Q23.01), {@code 4.0.0.6865} and {@code 4.0.0.6926} (the captures of 6.8.65 and 6.9.26:
-     * {@code system-local.json}, {@code nodes-local.json}, {@code nodetool-gossipinfo.txt}). Apache Cassandra 4.0.0
-     * reports three components, HCD 1.2 {@code 4.0.11.x}, this software 5.0 or later.
-     */
-    public static boolean isDse6ReleaseVersion(CassandraVersion version)
-    {
-        return version != null && version.major == 4 && version.minor == 0 && version.patch == 0 && version.hotfix >= 0;
-    }
-
-    /**
-     * The DSE version {@code 6.<minor>.<patch>} of a DSE 6 release ({@link #isDse6ReleaseVersion}), read from its build
-     * number of 3 or 4 digits, {@code 6<minor><patch>}: {@code 4.0.0.697} is 6.9.7, {@code 4.0.0.6865} 6.8.65,
-     * {@code 4.0.0.6926} 6.9.26. Returns {@code {minor, patch}}, or null for any other release or build number. The one
-     * reading of DSE's build number, for the SAI version pin ({@code Dse6SaiVersionPin}) and the TLS ports
-     * ({@link DseTlsPorts}).
-     */
-    @Nullable
-    public static int[] dse6MinorAndPatch(@Nullable CassandraVersion release)
-    {
-        if (!isDse6ReleaseVersion(release))
-            return null;
-        String build = Integer.toString(release.hotfix);
-        if ((build.length() != 3 && build.length() != 4) || build.charAt(0) != '6')
-            return null;
-        return new int[]{ build.charAt(1) - '0', Integer.parseInt(build.substring(2)) };
     }
 
     /**
@@ -138,7 +106,7 @@ public final class DseDialectVersions
         List<InetAddressAndPort> seeded = new ArrayList<>();
         peers.forEach(peer -> {
             InetAddressAndPort address = peer.getPeerAddressAndPort();
-            if (address == null || !isDse6ReleaseVersion(peer.getReleaseVersion()) || versions.knows(address))
+            if (address == null || !DseCompat.isDse6ReleaseVersion(peer.getReleaseVersion()) || versions.knows(address))
                 return;
             // assumed, not seen: the record of DSE peers the startup checks read is left alone
             if (!versions.assume(address, DseCompat.DSE_DIALECT))

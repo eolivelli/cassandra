@@ -22,43 +22,44 @@ import javax.annotation.Nullable;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.exceptions.ConfigurationException;
+import org.apache.cassandra.utils.CassandraVersion;
 
 /**
- * The facts about DataStax Enterprise 6's internode protocol that the DSE 6 compatibility mode relies
- * on, in one place. Each constant names the collection answer (docs/dse-to-cc5/collect/answers) or the
- * packet capture it was taken from.
+ * The facts about DataStax Enterprise 6's internode protocol and releases that the DSE 6 compatibility mode
+ * relies on, in one place. They come from DSE 6.8 and 6.9's code and from what DSE 6.8.65 and 6.9.26 nodes sent
+ * and wrote (the captures and files under {@code test/data/dse-compat}).
  * <p>
  * DSE talks to a non-DSE peer in the pre-4.0 dialect of Cassandra 3.0.14, messaging version 11: the
  * 3-message handshake without framing or CRC, and 3.0-layout messages. Its own first handshake message
  * announces a DSE version instead: {@code 0xFF} in the byte where a 3.x peer puts its version and DSE's
- * "relative" version (4 = 6.8.1+, 5 = 6.9.0–6.9.6, 6 = 6.9.7+) in the top byte (A12 Q12.01, captures
+ * "relative" version (4 = 6.8.1+, 5 = 6.9.0–6.9.6, 6 = 6.9.7+) in the top byte (captures
  * {@code test/data/dse-compat/handshake}). A 4-byte second message of 256 or more is such a relative
- * version shifted left by 8 (A01.05, A19).
+ * version shifted left by 8.
  */
 public final class DseCompat
 {
     /** The messaging version DSE uses with non-DSE peers, and the only one this software speaks with DSE. */
     public static final int DSE_DIALECT = MessagingService.VERSION_3014;
 
-    /** The value DSE puts in the "requested version" byte of its first handshake message (A12 Q12.01). */
+    /** The value DSE puts in the "requested version" byte of its first handshake message. */
     public static final int DSE_VERSION_BYTE = 255;
 
     /**
-     * The lowest DSE relative messaging version: 4 for 6.8.1+, 5 for 6.9.0–6.9.6, 6 for 6.9.7+ (A01.05). Any non-zero
-     * value of the 8-bit field is accepted, so future DSE releases are recognised too; there is no upper bound to check.
+     * The lowest DSE relative messaging version accepted: 1 = 6.0, 2 = 6.0.3, 3 = 6.8.0, 4 = 6.8.1+, 5 = 6.9.0–6.9.6,
+     * 6 = 6.9.7+. Any non-zero value of the 8-bit field is accepted, so future DSE releases are recognised too; there is
+     * no upper bound to check.
      */
     public static final int DSE_RELATIVE_MIN = 1;
 
     /**
-     * DSE 6.0, relative version 1. DSE 6's messaging versions are {@code relative << 8} (A19 Q19.03, A04); DSE also stores
-     * its current one next to the update bytes of {@code system.paxos} ({@code proposal_version},
-     * {@code most_recent_commit_version}; the DSE 6.8.65 rows of {@code test/data/dse-compat/paxos}). {@code version} of
-     * {@code system.batches} holds the messaging version a batch was stored at (A03 Q03.11); that DSE stores the same
-     * values there, next to mutations serialized at its WRITES version as in {@code system.paxos}, is inferred from those
-     * Paxos rows and from collection answer A39 Q39.08 (not in this tree): no row DSE wrote in {@code system.batches} has
-     * been captured. The WRITES group version (A13 Q13.02) is OSS_30 for {@link #DSE_60_VERSION} and
-     * {@link #DSE_603_VERSION}, DSE_68 from {@link #DSE_68_VERSION} on (A13 Q13.04: only DSE_68 adds the maximum timestamp
-     * of the update after the table id).
+     * DSE 6.0, relative version 1. DSE 6's messaging versions are {@code relative << 8}; DSE also stores its current one
+     * next to the update bytes of {@code system.paxos} ({@code proposal_version}, {@code most_recent_commit_version}; the
+     * DSE 6.8.65 rows of {@code test/data/dse-compat/paxos}). {@code version} of {@code system.batches} holds the messaging
+     * version a batch was stored at; that DSE stores the same values there, next to mutations serialized at its WRITES
+     * version as in {@code system.paxos}, is inferred from those Paxos rows and from DSE's batchlog code: no row DSE wrote
+     * in {@code system.batches} has been captured. The WRITES group version is OSS_30 for {@link #DSE_60_VERSION} and
+     * {@link #DSE_603_VERSION}, DSE_68 from {@link #DSE_68_VERSION} on (only DSE_68 adds the maximum timestamp of the
+     * update after the table id).
      */
     public static final int DSE_60_VERSION = 1 << 8;
     /** DSE 6.0.3, relative version 2 (see {@link #DSE_60_VERSION}). */
@@ -66,7 +67,7 @@ public final class DseCompat
     /** DSE 6.8.0, relative version 3 (see {@link #DSE_60_VERSION}). */
     public static final int DSE_68_VERSION = 3 << 8;
     /**
-     * DSE 6.8.1 and later 6.8 releases, relative version 4: what the lab's 6.8.65 stored in system.paxos (see
+     * DSE 6.8.1 and later 6.8 releases, relative version 4: what DSE 6.8.65 stored in system.paxos (see
      * {@link #DSE_60_VERSION}).
      */
     public static final int DSE_681_VERSION = 4 << 8;
@@ -87,8 +88,8 @@ public final class DseCompat
     public static final int OLDEST_PRE40_VERSION = MessagingService.VERSION_30;
 
     /**
-     * The gossip {@code NET_VERSION} value published in DSE_6 mode: DSE parses it as Cassandra 4.0 (A19 Q19.04, design §4).
-     * Used by the gossip stage (stage 8) together with {@link #messagingVersionFromGossip(int)}.
+     * The gossip {@code NET_VERSION} value published in DSE_6 mode: DSE parses it as Cassandra 4.0. A DSE peer's own value
+     * is read with {@link #messagingVersionFromGossip(int)}.
      */
     public static final int NET_VERSION_PUBLISHED = MessagingService.VERSION_40;
 
@@ -100,9 +101,9 @@ public final class DseCompat
 
     /**
      * The DSE versions a node may gossip: 6.8.0 and 6.8.1. DSE 6.8.2 and later group the range reads of an index query
-     * by endpoint when every node gossips such a version, with a verb DSE cannot write to this software (A38 Q38.02);
-     * below 6.8 other DSE features change, which nothing here has looked at. Nothing else either: DSE fails on a version
-     * it cannot parse, every second (lab, DSE 6.8.65), and only 6.8.1 ran in the lab.
+     * by endpoint when every node gossips such a version, with a verb DSE cannot write to this software; below 6.8 other
+     * DSE features change, which nothing here has looked at. Nothing else either: DSE fails on a version it cannot parse,
+     * every second (observed with DSE 6.8.65), and only 6.8.1 has been tested against DSE nodes.
      */
     private static final Pattern GOSSIPED_DSE_VERSION = Pattern.compile("6\\.8\\.[01]");
 
@@ -138,7 +139,7 @@ public final class DseCompat
         return DatabaseDescriptor.isDse6CompatibilityMode();
     }
 
-    /** True for the first handshake message DSE sends to a peer whose version it does not know yet (A12 Q12.01). */
+    /** True for the first handshake message DSE sends to a peer whose version it does not know yet. */
     public static boolean isDseFlaggedInitiate(int requestedVersion, int minVersion, int maxVersion)
     {
         return requestedVersion == DSE_VERSION_BYTE && minVersion == 0 && maxVersion >= DSE_RELATIVE_MIN;
@@ -146,8 +147,8 @@ public final class DseCompat
 
     /**
      * True for a plain pre-4.0 first handshake message: a requested version up to 4.0 and no accepted range. DSE sends
-     * one at 12 once it has stored {@code OSS_40} for us (from our gossip {@code NET_VERSION}, A19 Q19.03/Q19.04,
-     * design §2 and §4); a 4.0-style message always carries a maximum of 12 or more, so there is no ambiguity.
+     * one at 12 once it has stored {@code OSS_40} for us (from our gossip {@code NET_VERSION}, {@link #NET_VERSION_PUBLISHED});
+     * a 4.0-style message always carries a maximum of 12 or more, so there is no ambiguity.
      */
     public static boolean isPre40Initiate(int requestedVersion, int minVersion, int maxVersion)
     {
@@ -162,7 +163,7 @@ public final class DseCompat
 
     /**
      * Maps a gossip {@code NET_VERSION} value of a DSE peer (256 or more) to the dialect; other values are returned as they
-     * are. Used by the gossip stage (stage 8).
+     * are.
      */
     public static int messagingVersionFromGossip(int netVersion)
     {
@@ -182,8 +183,8 @@ public final class DseCompat
 
     /**
      * Refuses the pre-4.0 message codec when the mode is off: outside DSE 6 compatibility mode no peer speaks it. An
-     * {@link AssertionError} whether or not assertions are enabled, as for the pre-4.0 address layout (the handshake
-     * stage): without the mode the message header has no pre-4.0 layout to fall back to.
+     * {@link AssertionError} whether or not assertions are enabled, as for the pre-4.0 address layout of the
+     * handshake: without the mode the message header has no pre-4.0 layout to fall back to.
      *
      * @throws AssertionError when the mode is off
      */
@@ -252,5 +253,34 @@ public final class DseCompat
     public static String refusedVerb(Verb verb)
     {
         return "verb " + verb + " to a DSE 6 peer";
+    }
+
+    /**
+     * True for the release a DSE 6 node reports: {@code 4.0.0.<build>}, the Cassandra-compatible version with DSE's build
+     * number as a fourth component: {@code 4.0.0.6012} for 6.0.12, {@code 4.0.0.678} for 6.7.8, {@code 4.0.0.6855} for
+     * 6.8.55, and {@code 4.0.0.6865} and {@code 4.0.0.6926}, what DSE 6.8.65 and 6.9.26 report ({@code system-local.json},
+     * {@code nodes-local.json} and {@code nodetool-gossipinfo.txt} under {@code test/data/dse-compat}). Apache Cassandra
+     * 4.0.0 reports three components, HCD 1.2 {@code 4.0.11.x}, this software 5.0 or later.
+     */
+    public static boolean isDse6ReleaseVersion(@Nullable CassandraVersion version)
+    {
+        return version != null && version.major == 4 && version.minor == 0 && version.patch == 0 && version.hotfix >= 0;
+    }
+
+    /**
+     * The DSE version {@code 6.<minor>.<patch>} of a DSE 6 release ({@link #isDse6ReleaseVersion}), read from its build
+     * number of 3 or 4 digits, {@code 6<minor><patch>}: {@code 4.0.0.697} is 6.9.7, {@code 4.0.0.6865} 6.8.65,
+     * {@code 4.0.0.6926} 6.9.26. Returns {@code {minor, patch}}, or null for any other release or build number. The one
+     * reading of DSE's build number, for the features that depend on the DSE release a cluster ran.
+     */
+    @Nullable
+    public static int[] dse6MinorAndPatch(@Nullable CassandraVersion release)
+    {
+        if (!isDse6ReleaseVersion(release))
+            return null;
+        String build = Integer.toString(release.hotfix);
+        if ((build.length() != 3 && build.length() != 4) || build.charAt(0) != '6')
+            return null;
+        return new int[]{ build.charAt(1) - '0', Integer.parseInt(build.substring(2)) };
     }
 }

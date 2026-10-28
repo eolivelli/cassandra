@@ -47,7 +47,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * DSE's 114; with {@code NONE} it keeps this software's 118 (CASSANDRA-15164). The partition size histogram has 150
  * buckets in both modes, as DSE's. The mode is switched at runtime, which changes the histogram but not the sstable
  * version this test's node writes: only the histograms are under test here (InternodeCompatibilityModeToolTest and
- * the lab cover the {@code bb} side).
+ * Dse6ModeSmokeTest cover the {@code bb} side).
  */
 public class MetadataCollectorDse6Test extends CQLTester
 {

@@ -62,7 +62,7 @@ import org.apache.cassandra.io.sstable.format.Version;
 import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.util.File;
-import org.apache.cassandra.net.DseDialectVersions;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.nodes.CC4UpgradeNodesPersistence;
 import org.apache.cassandra.nodes.DseNodeRecord;
 import org.apache.cassandra.nodes.DseNodesFiles;
@@ -352,7 +352,7 @@ final class NodeInspector
     {
         localRelease = parse(local.releaseVersion);
         String sai = Dse6SaiVersionPin.saiVersionOf(localRelease);
-        if (!DseDialectVersions.isDse6ReleaseVersion(localRelease))
+        if (!DseCompat.isDse6ReleaseVersion(localRelease))
             findings.add(blocking("DSE_RELEASE",
                                   "nodes/local records the release " + local.releaseVersion + ", not a DSE 6 release (4.0.0.<build>): this node does not run DSE 6",
                                   "run the tool on DSE 6.8 or 6.9 nodes only; a node already upgraded to HCD 2.0 needs no preflight"));
@@ -415,7 +415,7 @@ final class NodeInspector
                 entry.upgraded = true;
                 upgraded.add(address + " (release " + peer.releaseVersion + ')');
             }
-            else if (!DseDialectVersions.isDse6ReleaseVersion(release))
+            else if (!DseCompat.isDse6ReleaseVersion(release))
             {
                 notDse6.add(address + " (release " + peer.releaseVersion + ')');
             }
@@ -837,7 +837,7 @@ final class NodeInspector
         legacyPortValue = legacy;
         String line = keyPresent ? "change its line under server_encryption_options in DSE's cassandra.yaml to true (do not add a second one)"
                                  : "add it under server_encryption_options in DSE's cassandra.yaml";
-        int[] minorAndPatch = DseDialectVersions.dse6MinorAndPatch(localRelease);
+        int[] minorAndPatch = DseCompat.dse6MinorAndPatch(localRelease);
         legacyPortRequired = requiresLegacySslStoragePort(minorAndPatch);
         if (legacyPortRequired == null)
         {
@@ -948,13 +948,13 @@ final class NodeInspector
      * true from DSE 6.9.7, the first release with that setting and with the port rule of {@code DseTlsPorts}; false for
      * DSE 6.8 and 6.9.0 to 6.9.6, which always listen with TLS on {@code ssl_storage_port}; null for any other release
      * (not a DSE 6 release, DSE 6.0 to 6.7, whose ports were not read, or a build number
-     * {@link DseDialectVersions#dse6MinorAndPatch}, which reads the release, cannot read).
+     * {@link DseCompat#dse6MinorAndPatch}, which reads the release, cannot read).
      */
     @VisibleForTesting
     @Nullable
     static Boolean requiresLegacySslStoragePort(@Nullable CassandraVersion release)
     {
-        return requiresLegacySslStoragePort(DseDialectVersions.dse6MinorAndPatch(release));
+        return requiresLegacySslStoragePort(DseCompat.dse6MinorAndPatch(release));
     }
 
     @Nullable

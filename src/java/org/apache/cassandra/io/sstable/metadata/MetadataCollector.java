@@ -62,14 +62,14 @@ public class MetadataCollector implements PartitionStatisticsCollector
      * The bucket count of the cell count histogram DSE 6 writes, the count before CASSANDRA-15164: DSE's
      * {@code MetadataCollector.defaultCellPerPartitionCountHistogram} asks for 114 buckets, 115 entries (114 bucket
      * offsets and the overflow bucket) in {@code Statistics.db}, in each of the 94 releases DSE 6.8.0 to 6.8.66 and
-     * 6.9.0 to 6.9.26, and CASSANDRA-15164's 118 is in none of them (A60 Q60.1; the sstables DSE 6.8.65 and 6.9.26
-     * wrote under {@code test/data/dse-compat} agree); outside {@code DSE_6} this software writes 118 buckets, 119
+     * 6.9.0 to 6.9.26, and CASSANDRA-15164's 118 is in none of them (the sstables DSE 6.8.65 and 6.9.26 wrote under
+     * {@code test/data/dse-compat} agree); outside {@code DSE_6} this software writes 118 buckets, 119
      * entries. DSE adds the histograms of a table's sstables up in {@code TableMetrics.combineHistograms}, the code
-     * before CASSANDRA-16259, with no check that they have the same length (A60 Q60.2): when a shorter histogram
+     * before CASSANDRA-16259, with no check that they have the same length: when a shorter histogram
      * follows a longer one it fails, as DSE 6.8.65's {@code nodetool tablehistograms} and insights reporting did after
-     * a rollback with {@code Index 115 out of bounds for length 115} on a table holding sstables of both lengths (local
-     * run L04, finding 4); in the other order it does not fail, but the counts of the sstables between the first one and
-     * the first longer histogram are lost (A60 Q60.2 A.2).
+     * a rollback with {@code Index 115 out of bounds for length 115} on a table holding sstables of both lengths; in the
+     * other order it does not fail, but the counts of the sstables between the first one and the first longer histogram
+     * are lost.
      */
     static final int DSE_6_CELL_COUNT_BUCKETS = 114;
 

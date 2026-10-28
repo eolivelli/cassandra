@@ -206,8 +206,8 @@ final class LogRecord
      * The record written for an sstable. Its update time leaves the stats file out (see
      * {@link #make(Type, List, int, String)}), except for a remove record in DSE 6 compatibility mode, while the node or
      * a tool writes the sstables DSE 6 reads: DSE 6 recomputes a remove record's update time over every file of the
-     * sstable, the stats file included, and refuses to start on a record whose time differs (L03,
-     * {@link DseTransactionLogs}). This software reads such a record back through the stats file checks of
+     * sstable, the stats file included, and refuses to start on a record whose time differs
+     * ({@link DseTransactionLogs}). This software reads such a record back through the stats file checks of
      * {@link LogFile#verifyRecord}. Temporary files are left out either way, which departs from DSE's computation (it
      * takes every file of the sstable, so a temporary stats file left by a crash makes it refuse the log): with them the
      * record's number of files would differ from the add record's, which {@link LogFile} compares it with.

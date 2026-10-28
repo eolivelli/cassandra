@@ -142,7 +142,7 @@ public final class DseTlsPorts
 
     /**
      * The DSE messaging version of a DSE 6 release ({@code 4.0.0.<build>}, read by
-     * {@link DseDialectVersions#dse6MinorAndPatch}), or {@link #UNKNOWN} for any other release: {@code 4.0.0.6865} is DSE
+     * {@link DseCompat#dse6MinorAndPatch}), or {@link #UNKNOWN} for any other release: {@code 4.0.0.6865} is DSE
      * 6.8.65, {@code 4.0.0.697} DSE 6.9.7, {@code 4.0.0.6926} DSE 6.9.26 (A04, the captures of {@code test/data/dse-compat}).
      * Only the comparison with 6.9.7 matters to the caller, so 6.0 to 6.7 map to the lowest version without telling them
      * apart.
@@ -150,7 +150,7 @@ public final class DseTlsPorts
     @VisibleForTesting
     static int dseMessagingVersionOfRelease(@Nullable CassandraVersion release)
     {
-        int[] minorAndPatch = DseDialectVersions.dse6MinorAndPatch(release);
+        int[] minorAndPatch = DseCompat.dse6MinorAndPatch(release);
         if (minorAndPatch == null)
             return UNKNOWN;
         int minor = minorAndPatch[0];

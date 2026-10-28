@@ -54,7 +54,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * In {@code internode_compatibility_mode: DSE_6} the transaction logs carry the name, and the remove records the update
- * time, that DSE 6 completes at its start after a rollback ({@link DseTransactionLogs}, L03), and this software still
+ * time, that DSE 6 completes at its start after a rollback ({@link DseTransactionLogs}), and this software still
  * reads them back, in that mode and after the flag drop; with {@code NONE} both are unchanged.
  */
 public class DseTransactionLogsTest
@@ -103,7 +103,7 @@ public class DseTransactionLogsTest
     @Test
     public void everyOperationTypeGetsANameDse6AcceptsAndThisSoftwareReadsBack()
     {
-        // the types DSE 6.9.26 and DSE 6.8.65 accept in a log name, and those they refuse to start on (L03)
+        // the types DSE 6.9.26 and DSE 6.8.65 accept in a log name, and those they refuse to start on
         assertThat(DseTransactionLogs.DSE_OPERATION_TYPES)
         .containsExactlyInAnyOrder("anticompactionafterrepair", "cleanup", "compaction", "countercachesave", "flush",
                                    "indexsummaryredistribution", "keycachesave", "relocatesstablestocorrectdisk",
@@ -223,7 +223,7 @@ public class DseTransactionLogsTest
     public void aStatsFileWrittenAgainAfterTheRecordStopsTheStartAfterTheFlagDrop() throws IOException
     {
         // the trade-off of the stats file's time: this software's check without the mode is unchanged, and refuses the
-        // record, as DSE 6 does (L03); started again in DSE_6, the node accepts and completes it
+        // record, as DSE 6 does; started again in DSE_6, the node accepts and completes it
         startOnACommittedMajorCompaction(InternodeCompatibilityMode.DSE_6, InternodeCompatibilityMode.NONE, STATS_WRITTEN_AGAIN, false);
     }
 

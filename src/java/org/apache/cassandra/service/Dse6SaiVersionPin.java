@@ -31,7 +31,7 @@ import org.slf4j.LoggerFactory;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.locator.InetAddressAndPort;
-import org.apache.cassandra.net.DseDialectVersions;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.nodes.CC4UpgradeNodesPersistence;
 import org.apache.cassandra.nodes.IPeerInfo;
 import org.apache.cassandra.nodes.Nodes;
@@ -51,7 +51,7 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_VERSIO
  * 2026-09-28). A rollback to DSE 6.9.26 with the pin at {@code ca} is still to be run in the lab. The pin is required
  * until the flag drop, after which no node goes back to DSE.
  * <p>
- * The DSE release is the {@code 4.0.0.<build>} release ({@link DseDialectVersions#isDse6ReleaseVersion}) stored for
+ * The DSE release is the {@code 4.0.0.<build>} release ({@link DseCompat#isDse6ReleaseVersion}) stored for
  * this node, in the {@code nodes/local} file DSE wrote (it stays in place in this mode) or in {@code system.local}
  * (until the first start writes this software's release there), and for the saved peers in {@code system.peers}. A
  * build of three or four digits starting with {@code 68} is DSE 6.8 ({@code 4.0.0.6865} is 6.8.65, {@code 4.0.0.685}
@@ -95,7 +95,7 @@ public final class Dse6SaiVersionPin
         DSE_6_9("DSE 6.9", 9, "ca");
 
         final String displayName;
-        /** the minor version of the DSE 6 release ({@link DseDialectVersions#dse6MinorAndPatch}) */
+        /** the minor version of the DSE 6 release ({@link DseCompat#dse6MinorAndPatch}) */
         final int minor;
         final String saiVersion;
 
@@ -190,14 +190,14 @@ public final class Dse6SaiVersionPin
     }
 
     /**
-     * The DSE version of a DSE 6 release, from its build number ({@link DseDialectVersions#dse6MinorAndPatch}), or null
+     * The DSE version of a DSE 6 release, from its build number ({@link DseCompat#dse6MinorAndPatch}), or null
      * when the release is none of the versions that write SAI index files, or no DSE 6 release.
      */
     @VisibleForTesting
     @Nullable
     static DseVersion dseVersion(@Nullable CassandraVersion release)
     {
-        int[] minorAndPatch = DseDialectVersions.dse6MinorAndPatch(release);
+        int[] minorAndPatch = DseCompat.dse6MinorAndPatch(release);
         if (minorAndPatch == null)
             return null;
         for (DseVersion version : DseVersion.values())
@@ -264,7 +264,7 @@ public final class Dse6SaiVersionPin
 
     private static void addIfDse6(List<StoredRelease> releases, String holder, CassandraVersion release, boolean thisNode)
     {
-        if (DseDialectVersions.isDse6ReleaseVersion(release))
+        if (DseCompat.isDse6ReleaseVersion(release))
             releases.add(new StoredRelease(holder, release, thisNode));
     }
 

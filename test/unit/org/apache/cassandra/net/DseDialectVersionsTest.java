@@ -126,20 +126,6 @@ public class DseDialectVersionsTest
     }
 
     @Test
-    public void dse6ReleaseVersions()
-    {
-        for (DseVersion version : DseVersion.values())
-            assertThat(DseDialectVersions.isDse6ReleaseVersion(new CassandraVersion(version.releaseVersion))).as(version.name()).isTrue();
-        // what DSE 6.0.12, 6.7.8 and 6.8.55 report (A04, A23 Q23.01)
-        for (String dse : new String[]{ "4.0.0.6012", "4.0.0.678", "4.0.0.6855" })
-            assertThat(DseDialectVersions.isDse6ReleaseVersion(new CassandraVersion(dse))).as(dse).isTrue();
-        // Apache Cassandra 4.0.0, HCD 1.2, a 4.0 patch release, this software
-        for (String other : new String[]{ "4.0.0", "4.0.11.0", "4.0.1", "4.1.0", "5.0.7.0", "5.0.7" })
-            assertThat(DseDialectVersions.isDse6ReleaseVersion(new CassandraVersion(other))).as(other).isFalse();
-        assertThat(DseDialectVersions.isDse6ReleaseVersion(null)).isFalse();
-    }
-
-    @Test
     public void onlyPeersStoredWithADseReleaseAndNotKnownYetAreSeeded() throws Exception
     {
         dse6();

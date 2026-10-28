@@ -146,7 +146,7 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
     public void noneModeIsUnchanged() throws Throwable
     {
         try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
-             Cluster cluster = init(Cluster.build(1).start()))
+             Cluster cluster = init(Cluster.build(1).withDynamicPortAllocation(true).start()))
         {
             NodeToolResult status = cluster.get(1).nodetoolResult("compatstatus");
             status.asserts().success();
