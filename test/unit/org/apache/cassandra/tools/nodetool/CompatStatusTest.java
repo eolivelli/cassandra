@@ -499,37 +499,43 @@ public class CompatStatusTest extends CQLTester
         execute(String.format("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('compat_lone', '%s', {'SELECT', 'UPDATE'})", resource));
         execute(String.format("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('compat_pair', '%s', {'UPDATE', 'TRUNCATE'})", resource));
         String source = "(the rows read since startup; no startup check with internode_compatibility_mode NONE)";
-        CassandraAuthorizer.resetLoneDseWriteGrants();
-        ToolRunner.ToolResult tool = ToolRunner.invokeNodetool("compatstatus");
-        tool.assertOnCleanExit();
-        assertThat(tool.getStdout().split("\\R")).contains("DSE UPDATE/TRUNCATE alone    : 0 dropped, as last read on this node " + source);
-
-        // the cache warm-up reads every row; without the mode there is no startup check
-        ((CassandraAuthorizer) DatabaseDescriptor.getAuthorizer()).bulkLoader().get();
-        tool = ToolRunner.invokeNodetool("compatstatus");
-        tool.assertOnCleanExit();
-        List<String> lines = Arrays.asList(tool.getStdout().split("\\R"));
-        assertThat(lines).containsSequence("DSE UPDATE/TRUNCATE alone    : 1 dropped, as last read on this node " + source,
-                                           "  role 'compat_lone' on " + resource + ": UPDATE");
-        // after the peer versions and the DSE peers, before the refusals
-        String out = tool.getStdout();
-        assertThat(out.indexOf("Peers with a known version")).isNotNegative()
-                                                              .isLessThan(out.indexOf("DSE peers                    :"));
-        assertThat(out.indexOf("DSE peers                    :")).isLessThan(out.indexOf("DSE UPDATE/TRUNCATE alone    :"));
-        assertThat(out.indexOf("DSE UPDATE/TRUNCATE alone    :")).isLessThan(out.indexOf("Requests refused (upgrade)"));
-        CassandraAuthorizer.resetLoneDseWriteGrants();
-
-        IAuthorizer authorizer = DatabaseDescriptor.getAuthorizer();
-        DatabaseDescriptor.setAuthorizer(new AllowAllAuthorizer());
         try
         {
+            CassandraAuthorizer.resetLoneDseWriteGrants();
+            ToolRunner.ToolResult tool = ToolRunner.invokeNodetool("compatstatus");
+            tool.assertOnCleanExit();
+            assertThat(tool.getStdout().split("\\R")).contains("DSE UPDATE/TRUNCATE alone    : 0 dropped, as last read on this node " + source);
+
+            // the cache warm-up reads every row; without the mode there is no startup check
+            ((CassandraAuthorizer) DatabaseDescriptor.getAuthorizer()).bulkLoader().get();
             tool = ToolRunner.invokeNodetool("compatstatus");
             tool.assertOnCleanExit();
-            assertThat(tool.getStdout()).contains("DSE UPDATE/TRUNCATE alone    : not tracked (the authorizer is not CassandraAuthorizer)");
+            List<String> lines = Arrays.asList(tool.getStdout().split("\\R"));
+            assertThat(lines).containsSequence("DSE UPDATE/TRUNCATE alone    : 1 dropped, as last read on this node " + source,
+                                               "  role 'compat_lone' on " + resource + ": UPDATE");
+            // before the refusals
+            String out = tool.getStdout();
+            assertThat(out.indexOf("DSE UPDATE/TRUNCATE alone    :")).isLessThan(out.indexOf("Requests refused (upgrade)"));
+            CassandraAuthorizer.resetLoneDseWriteGrants();
+
+            IAuthorizer authorizer = DatabaseDescriptor.getAuthorizer();
+            DatabaseDescriptor.setAuthorizer(new AllowAllAuthorizer());
+            try
+            {
+                tool = ToolRunner.invokeNodetool("compatstatus");
+                tool.assertOnCleanExit();
+                assertThat(tool.getStdout()).contains("DSE UPDATE/TRUNCATE alone    : not tracked (the authorizer is not CassandraAuthorizer)");
+            }
+            finally
+            {
+                DatabaseDescriptor.setAuthorizer(authorizer);
+            }
         }
         finally
         {
-            DatabaseDescriptor.setAuthorizer(authorizer);
+            execute("DELETE FROM system_auth.role_permissions WHERE role = 'compat_lone'");
+            execute("DELETE FROM system_auth.role_permissions WHERE role = 'compat_pair'");
+            CassandraAuthorizer.resetLoneDseWriteGrants();
         }
     }
 

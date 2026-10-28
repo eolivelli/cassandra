@@ -206,7 +206,10 @@ public class CompatStatus extends NodeTool.NodeToolCmd
             out.printf("  %-45s %s%n", e.getKey(), e.getValue());
     }
 
-    /** DSE's GRANT MODIFY is stored as UPDATE + TRUNCATE and read as MODIFY; one of them alone grants nothing here. */
+    /**
+     * DSE stores MODIFY as UPDATE + TRUNCATE (DSE 6.8's GRANT MODIFY, the creator's permissions on DSE 6.8 and 6.9), read
+     * as MODIFY; one of them alone grants nothing here.
+     */
     @VisibleForTesting
     static void printDseLoneWriteGrants(NodeProbe probe, PrintStream out)
     {
