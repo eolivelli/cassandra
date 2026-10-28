@@ -3704,3 +3704,99 @@ rows of P04 and P05; `plan/stages.md` the decision and stage 15 (a)'s counts; `p
 the runbook corrections.
 
 Decision 3dr records it.
+
+## 2026-10-28 — 3dr's runbook corrections approved, a copy of DSE's `nodes/` before the first start, the PR commits' author (3ds)
+
+**The owner's answers** to the two questions of 3dr, verbatim:
+
+* "Do you approve the new runbook text (sections 3b, 4 and appendix A.2, marked as awaiting approval)?": "yes". The
+  notes that said 3dr's corrections awaited the upgrade owner's approval are gone: the status block of `RUNBOOK.md`
+  lists them with the correction of appendix A.8 as approved the same day; the reference's Header history says
+  "Corrected later on 2026-10-28, and approved by the upgrade owner the same day"; `OVERVIEW.md` §6 and `README.md`
+  say the same; `plan/runbook-sources.md` marks each 3dr entry "approved by 3ds".
+* "DSE's nodes/ directory is not in the pre-upgrade snapshot, so a rollback can end up with no copy of it. Should
+  section 3b, step 1 also copy nodes/ aside before the first HCD 2.0 start?": "yes" (`plan/patches.md` 7.2.3, decided;
+  7.1, item 9).
+
+**The copy of `nodes/`** *(not validated)*. `RUNBOOK.md` and `RUNBOOK-REFERENCE.md`, section 3b step 1: after the
+snapshot and the configuration files, as root, a bash block copies DSE's node metadata directory with `cp -a` to
+`<copies>/pre-cc5-<UTC timestamp>/nodes`, `<copies>` an absolute path on the node's own disk outside DSE's data, commit
+log, hints, saved caches and metadata directories, apart from section 4's `<quarantine>` (neither inside the other: the
+restore block takes a `pre-cc5-<timestamp>` directory in `<quarantine>` for an interrupted restore), the same for every
+upgrade of the node; the name is the snapshot's tag, which is not renamed in this round (C7, with P22 and P25). The
+block creates the copy readable by root only (`umask 077`), refuses a missing `nodes/local`, and checks the copy
+against the original: the listings (path, type, mode, owner and group, and each file's size; a directory's size depends
+on the file system and is left out) and `diff -r`; run once more, it compares an existing copy again. DSE still runs
+at step 1, so a file it rewrites during the copy fails the check: remove the copy and run the block again; if it
+fails again, `nodetool enablebinary`, `nodetool clearsnapshot` of the step's snapshot and the copy removed, then stop
+and report (a snapshot left behind would count as an earlier upgrade later). The reference says why the copy is taken
+at the snapshot (it matches the `system` tables the rollback restores) and that the backups and temporary files of an
+interrupted DSE write (`local.old`, `peers.old`, `local.txn`, `peers.txn`) are copied too. Way back 4 removes the copy
+with the snapshot. Section 3b step 3 now says that section 4 step 5 puts the copy back.
+
+**The rollback** *(not validated)*. Section 4 step 5, now as root, when `<metadata_directory>/nodes/local` is missing
+(HCD 2.0 started without `DSE_6` and moved the directory to `nodes.migrated`): a second bash block takes the copy of the
+newest `pre-cc5-<timestamp>` snapshot (the one the restore uses), moves what HCD 2.0 left next to it, never deleted
+(`nodes/`, if there, to `<copies>/<snapshot>/nodes.left-by-hcd`; `nodes.migrated` to
+`<copies>/<snapshot>/nodes.migrated`), puts the copy back with `cp -a` and checks it the same way. After a failed or
+differing copy back, the operator removes the metadata directory's `nodes/` (a copy of the copy) and runs it again, the
+moves being skipped then. Then, at every rollback, `dsepreflight` in its default mode, as way back 3 runs it, must
+report no `SSTABLE_FORMAT` and no `COMMITLOG_VERSION` but one that counts only version 7. 3dr's text stopped every
+rollback of a node without `nodes/local` because its start without the mode "also wrote files DSE cannot read", but a
+start without the mode that has every other setting of section 3b step 3, the SAI pin of section 2 included
+(`storage_compatibility_mode: HCD_1`, the `bb` pin, `uuid_sstable_identifiers_enabled: false`), writes commit log
+version 7, `bb` sstables and numeric identifiers (`CommitLogDescriptor.currentStorageVersion`), which section 4 handles,
+so the rollback goes on once `nodes/` is back. The check runs at every rollback because such a start can also leave
+`nodes/local` in place (a failed move only logs a WARN); a node in `DSE_6` passes it. It sees the sstables' data file
+names and the commit log versions only, not SAI files written without the pin (the reference says so). The rollback
+stops and reports only without a copy, or when the check finds such a file (the reference says what such a rollback also
+needs). The reference's move back of `nodes.migrated` is gone: the copy is the one source. The check at every rollback
+goes beyond the owner's answer (a new step on the validated path) and awaits the upgrade owner's approval, as does the
+change of appendix A.2 below (`plan/patches.md` 7.2.4; the status block, the Header history, `OVERVIEW.md` §6 and
+`README.md` say so). Appendix A.2, the refusal of a node that already ran without the mode, follows: the files it lists
+are the ones section 4 does not remove and the check stops on, so it is now always stopped and reported (the approved
+text of 3dr rolled back a node whose `nodes/local` was present and whose list held no commit log segment; that rollback
+would now stop at the check), and it points to the copy when `nodes/local` is missing. Appendix A.4 restores unreadable
+node files from the copy, not from the snapshot, which holds none. 3dr's notes in `plan/runbook-sources.md` that such a
+start writes a segment above version 7 are corrected there. Two texts of the code that the copy makes inaccurate (the
+javadoc of `checkDse6Artefacts`, P05; the "restore them from the pre-upgrade snapshot" of `Dse6NonCoreTraces`, P17) are
+open items of `plan/patches.md` section 6.
+
+**The lab** (branch `nodes-copy-rollback` from `origin/master`, one commit `f340880`, its master fast-forwarded to it):
+`upgrade-node.yml` copies DSE's `metadata/nodes` with `cp -a` to `<rollback point>/nodes` right after the snapshot
+`pre-cc5-<up_ts>` and the creation of the rollback directory (named after the same `up_ts`), with the runbook's check;
+on a failure it undoes the attempt (the snapshot cleared, the rollback directory removed, `nodetool enablebinary`) and
+stops before the drain. The separate copies of `local` and `peers` are gone, and DSE's metadata directory comes from
+`dse_data_dir`. `rollback-node.yml`, right after the drain and stop, before its `dsepreflight --paxos-rollback` (which
+reads the data centers from `nodes/`), as the runbook orders it: when `nodes/local` is missing, the runbook's moves and
+the copy back, from the rollback point; without a copy (a rollback point of an earlier version of the playbook) or on
+any other failure the play stops with HCD 2.0 drained and nothing restored, as the runbook stops and reports (the
+message names `-e lab_rollback_discard_commitlog=true` for the rerun); a rerun finds `nodes/local` and changes nothing.
+Then, at every rollback, it runs the runbook's `dsepreflight` check as a report only (its `SSTABLE_FORMAT` and
+`COMMITLOG_VERSION` findings shown, the play going on), so that the next lab rollback shows whether a node in `DSE_6`
+passes it. Its two fall-backs (`nodes.migrated` moved back, the copied `local` and `peers`) are removed, the runbook
+having neither. The check does not stop the lab's rollback: its storage mode is asserted (commit log version 7) and
+`upgrade-node.yml` always sets the `bb` pin, numeric identifiers and the SAI pin. Tested:
+`ansible-playbook --syntax-check` of both playbooks with the vagrant inventory, and both shell blocks, extracted from
+the playbooks, on scratch directories (the copy; an existing copy; no `local`; a file changed during the copy; the
+put-back with `nodes/` absent, with a `nodes/` without `local` and `nodes.migrated`; a rerun; no copy; a name taken; a
+failed copy back and its rerun; a put-back changed during the copy; the copy and the put-back with the copy on another
+file system), as a non-root user; the report-only check by the syntax check only (not run anywhere yet); the runbook's
+two blocks, extracted from both files (identical), the same way; no VM was run. The submodule moves to `f340880`.
+
+**The PR commits' author.** On 2026-10-28 the owner asked, verbatim: "Please amend all the dse6-split commits so that
+the git author is enrico.olivelli@ibm.com". P00 to P04 were rewritten with the same trees, the author now
+`Enrico Olivelli <enrico.olivelli@ibm.com>`, the committer unchanged; the rewrite added a trailing blank line to each
+commit message (each now ends with an empty line; the earlier commits did not). The new heads: P00 `024e4b5ff7`, P01
+`6ee0b0901e`, P02 `995026f296`, P03 `ae25dee2ce`, P04 `26c0f352e5`; P01 to P04's are the heads 3dr recorded as re-pushed
+with "only a trailing blank line gone": that record is wrong on both counts (the author changed, and a blank line was
+added, not removed), and is corrected here. `plan/patches.md` section 4 makes it a rule (every PR commit has that
+author, checked before each push), 7.1 item 10 records the request, and the status rows of section 8 name the rewrite.
+
+**The owner's Bob skill.** The owner, verbatim: "FYI I have pushed a new Bob skill in the integration branch that will
+allow me to sync the PRs in eolivelli with datastax/cassandra": `.bob/skills/dse6-pr-sync`, commit `3f7e444818` on
+`dse-to-cc5-integration` (the owner's, author `enrico.olivelli@ibm.com`). `plan/patches.md` section 4 says that the port
+of the PRs to `datastax/cassandra` is done with it. A fix of it is in progress at the owner's request, verbatim: "please
+fix the skill and push" (base `main-5.0`, the author checked per PR, stacked PRs, the matching of merged PRs).
+
+Decision 3ds records it.

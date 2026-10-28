@@ -1117,9 +1117,10 @@ staging says and restore DSE's `JAVA_HOME` to the value written down. Then `syst
 `systemctl start dse`; wait until every node shows this node `UN` (P1) and its client port is open
 (`nodetool statusbinary`; `nodetool enablebinary` if it is not running). Then remove the snapshot of step 1
 (`nodetool clearsnapshot -t pre-cc5-<UTC timestamp>`), so that this attempt adds no second snapshot of its own (section
-4 restores from the newest). The node was down from its drain: if that went past section 4's "Time limit" (the hint
-window), say so in the report. Report to the upgrade owner, fix the cause, and upgrade the node again from the staging
-(section 3), then 3a.
+4 restores from the newest), and, as root, the copy of DSE's node metadata directory step 1 made with it
+(`rm -r -- <copies>/pre-cc5-<UTC timestamp>`). The node was down from its drain: if that went past section 4's "Time
+limit" (the hint window), say so in the report. Report to the upgrade owner, fix the cause, and upgrade the node again
+from the staging (section 3), then 3a.
 
 0. <a id="s3b-step0"></a>`nodetool disablebinary`, then wait 15 s (longer than `hints_flush_period`). List
    `<hints_dir>/*-v*.hints` and map the host id at the start of each name with `nodetool status`: files for DSE nodes —
@@ -1127,7 +1128,39 @@ window), say so in the report. Report to the upgrade owner, fix the cause, and u
    upgraded nodes — leave them for step 3b (DSE keeps them open: `nodetool truncatehints` cannot remove them). If you
    stop here, run `nodetool enablebinary`.
 1. <a id="s3b-step1"></a>`nodetool flush`, then `nodetool snapshot -t pre-cc5-<UTC timestamp>` (the rollback restores
-   `system` and `system_schema` from it); copy `cassandra.yaml`, `dse.yaml`, `cassandra-rackdc.properties` aside.
+   `system` and `system_schema` from it); copy `cassandra.yaml`, `dse.yaml`, `cassandra-rackdc.properties` aside. Then
+   copy DSE's node metadata directory, `<metadata_directory>/nodes` (`nodes/local` and `nodes/peers`, and the
+   `local.old`, `peers.old`, `local.txn` or `peers.txn` that an interrupted DSE write left), aside under the snapshot's
+   name: the snapshot holds only the tables' sstables, and section 4 step 5 puts this copy back when `nodes/local` is
+   missing, after a start without `DSE_6` moved the directory to `nodes.migrated` (step 3). As root, in bash, with `m`
+   DSE's metadata directory (`metadata_directory` in step 3) and `<copies>` an absolute path on the node's own disk,
+   outside DSE's data, commit log, hints, saved caches and metadata directories (neither DSE, nor HCD 2.0, nor the
+   removals of section 4 touch it), apart from section 4's `<quarantine>` (neither inside the other: the restore of
+   section 4 takes a `pre-cc5-<timestamp>` directory in `<quarantine>` for an interrupted restore), the same for every
+   upgrade of the node, so that section 4 finds the copy of the snapshot it restores *(not validated)*:
+   ```
+   snap=pre-cc5-<UTC timestamp>; m=<metadata_directory>; c=<copies>/$snap
+   l() { (cd "$1" && find . \( -type d -printf '%p %y %m %u:%g\n' \) -o -printf '%p %y %m %u:%g %s\n' | sort); }
+   same() { [ "$(l "$m/nodes")" = "$(l "$c/nodes")" ] && diff -r "$m/nodes" "$c/nodes"; }
+   if [ -e "$c" ]; then if same; then echo "copied: $c/nodes"; l "$c/nodes"; else echo "STOP: $c exists and differs"; fi
+   elif [ ! -f "$m/nodes/local" ]; then echo "STOP: no $m/nodes/local"
+   elif ! { (umask 077; mkdir -p "$c") && cp -a "$m/nodes" "$c/nodes"; }; then echo "STOP: the copy failed: $c"
+   elif ! same; then echo "STOP: the copy differs: $c"
+   else echo "copied: $c/nodes"; l "$c/nodes"; fi
+   ```
+   `cp -a` keeps each file's mode, owner and times (run as root, it keeps the owner DSE runs as); the check compares the
+   two directories' listings (path, type, mode, owner and group, and the size of each file; a directory's size depends
+   on the file system, so it is left out) and their contents (`diff -r`). The block creates `<copies>` and each copy
+   readable by root only (`umask 077`); an existing `<copies>` keeps its mode: make it readable by root only. It must
+   print `copied:` and list `./local` and `./peers` with the owner DSE runs as; run once more, it compares the copy
+   again and prints `copied:` if it still matches. The copy is taken while DSE runs, at the same point as the snapshot,
+   so it matches the `system` tables the rollback restores; DSE may still rewrite a file of `nodes/` until its drain,
+   and one rewritten during the copy fails the check. On "the copy failed", "the copy differs" or "exists and differs",
+   `rm -r -- "$c"` (the copy only) and run it again. If it stops again, or on "no … nodes/local" (a wrong `m`, or DSE's
+   node metadata elsewhere), undo step 1 and step 0 before reporting: `nodetool enablebinary`,
+   `nodetool clearsnapshot -t "$snap"` (a snapshot left behind would count as an earlier upgrade in way back 4 and in
+   section 4 step 5) and `rm -r -- "$c"` if it exists; then stop and report. Keep the copy as long as the snapshot: way
+   back 4 above removes both.
 2. <a id="s3b-step2"></a>DSE's hints for other nodes delivered (no `*-v*.hints` file left in the hints directory but
    those of step 0 for upgraded nodes), then `nodetool drain`, check that it succeeded (it exits 0 and `system.log`
    shows `DRAINED`), write down its UTC time with `date -u '+%Y-%m-%d %H:%M:%S'` once it returns and keep it with this
@@ -1213,17 +1246,17 @@ window), say so in the report. Report to the upgrade owner, fix the cause, and u
    absent and refuses any other value, so the line changes nothing while the mode is on; it keeps `bb` after the flag
    drop until a later restart removes it (section 5). Harmless either way; the validated runs set it. The node writes
    `<metadata_directory>/dse-upgrade-in-progress` at its first `DSE_6` start (`Wrote the DSE 6 upgrade marker …`); it
-   may also be created by hand before the start (an empty file). Set `internode_compatibility_mode: DSE_6` before
-   the first start: a start without it imports DSE's `nodes/local` and `nodes/peers` like the files of an HCD 1.x
-   node and then moves `<metadata_directory>/nodes` to `<metadata_directory>/nodes.migrated` (early in the start,
-   during its startup checks, so also when the start fails later); DSE, after a rollback, does not find its node
-   metadata there (section 4 step 5). Nothing refuses such a start; the next start with `DSE_6` is refused once that
-   start wrote files DSE cannot read (appendix A.2). Do not change the seed list (section 3, "Seeds"). With several
-   data centers: the node keeps the data center and rack DSE recorded in its `nodes/local`
-   (`cassandra-rackdc.properties` as DSE had it, `prefer_local` included, with `GossipingPropertyFileSnitch`: the
-   snitch the preflight names); with `Ec2Snitch` or `Ec2MultiRegionSnitch`, `ec2_naming_scheme=legacy` and DSE's
-   `dc_suffix` (section 1 item 0), and with `Ec2MultiRegionSnitch` the private and broadcast addresses as DSE had them
-   *(several data centers: not validated; never run on EC2, nor with `prefer_local` and two addresses per node)*.
+   may also be created by hand before the start (an empty file). Set `internode_compatibility_mode: DSE_6` before the
+   first start: a start without it imports DSE's `nodes/local` and `nodes/peers` like the files of an HCD 1.x node and
+   then moves `<metadata_directory>/nodes` to `<metadata_directory>/nodes.migrated` (early in the start, during its
+   startup checks, so also when the start fails later); DSE, after a rollback, does not find its node metadata there,
+   and section 4 step 5 puts back the copy of step 1. Nothing refuses such a start; the next start with `DSE_6` is
+   refused once that start wrote files DSE cannot read (appendix A.2). Do not change the seed list (section 3, "Seeds").
+   With several data centers: the node keeps the data center and rack DSE recorded in its `nodes/local`
+   (`cassandra-rackdc.properties` as DSE had it, `prefer_local` included, with `GossipingPropertyFileSnitch`: the snitch
+   the preflight names); with `Ec2Snitch` or `Ec2MultiRegionSnitch`, `ec2_naming_scheme=legacy` and DSE's `dc_suffix`
+   (section 1 item 0), and with `Ec2MultiRegionSnitch` the private and broadcast addresses as DSE had them *(several
+   data centers: not validated; never run on EC2, nor with `prefer_local` and two addresses per node)*.
 
    **Internode TLS** (DSE's `server_encryption_options.internode_encryption` other than `none`; validated in one data
    center, and in two with `dc`, `rack` and `all`, section 0; the same settings on every node of every data center):
@@ -1494,19 +1527,58 @@ replica that missed the later commits. A serial read through another node comple
 read before the stop is not enough: it does not cover the snapshot, and new rounds can still reach the node until it is
 drained.
 
-5. <a id="s4-step5"></a>With HCD 2.0 stopped after a successful drain and DSE not yet started, as root or as the DSE
-   user: if `<metadata_directory>/nodes/local` is missing, HCD 2.0 started on this node without `DSE_6` (section 3b step
-   3) and moved DSE's node metadata directory to `nodes.migrated`: stop and report *(not validated: no rollback of such
-   a node was run)*. For the upgrade owner, what such a rollback needs beyond this section: that start wrote a commit
-   log segment of HCD 2.0's own version (`CommitLog-<version>-*.log` with a version other than 7 and 680), which the
-   list of files removed below leaves, and may have written, in any keyspace, trie sstables newer than `bb`, big
-   sstables newer than `me` or UUID-named sstables, which the restore of `system` and `system_schema` below does not
-   replace (appendix A.2); and DSE needs its node metadata back, as does the tool below, which reads the data centers
-   from it. When `<metadata_directory>/nodes` does not exist and `<metadata_directory>/nodes.migrated/local` does,
-   moving `nodes.migrated` back to `nodes` restores it as DSE wrote it (the move keeps the files and their owner); with
-   both directories, or no `local` in either, there is no other copy (the snapshot of section 3b step 1 holds only the
-   tables' sstables, not `<metadata_directory>/nodes`). If `<metadata_directory>/nodes/local` is present, run the
-   preflight tool of the required build (section 1, "Build requirement") in its rollback mode:
+5. <a id="s4-step5"></a>With HCD 2.0 stopped after a successful drain and DSE not yet started, as root: if
+   `<metadata_directory>/nodes/local` is missing, HCD 2.0 started on this node without `DSE_6` (section 3b step 3) and
+   moved DSE's node metadata directory to `nodes.migrated`. DSE needs that directory back, as does the tool below,
+   which reads the data centers from it. Put back the copy that section 3b step 1 made with the newest
+   `pre-cc5-<timestamp>` snapshot, the one the restore below uses (its copy matches the `system` tables restored), with
+   the same `<copies>` as at the upgrade. What HCD 2.0 left is moved next to the copy, never deleted, as everything
+   else section 4 takes out of DSE's directories: `nodes/`, if there (a directory without `local`), to
+   `<copies>/<snapshot>/nodes.left-by-hcd`, and `nodes.migrated`, if there, to `<copies>/<snapshot>/nodes.migrated`,
+   so that the metadata directory is as DSE left it at the snapshot *(not validated: no rollback of such a node was
+   run)*:
+   ```
+   snap=pre-cc5-<timestamp>; m=<metadata_directory>; c=<copies>/$snap
+   l() { (cd "$1" && find . \( -type d -printf '%p %y %m %u:%g\n' \) -o -printf '%p %y %m %u:%g %s\n' | sort); }
+   x() { [ -e "$1" ] || [ -L "$1" ]; }
+   if [ ! -f "$c/nodes/local" ]; then echo "STOP: no copy at $c/nodes"
+   elif x "$m/nodes/local"; then echo "STOP: $m/nodes/local exists"
+   elif x "$m/nodes" && x "$c/nodes.left-by-hcd"; then echo "STOP: $c/nodes.left-by-hcd exists"
+   elif x "$m/nodes.migrated" && x "$c/nodes.migrated"; then echo "STOP: $c/nodes.migrated exists"
+   elif x "$m/nodes" && ! mv "$m/nodes" "$c/nodes.left-by-hcd"; then echo "STOP: cannot move $m/nodes aside"
+   elif x "$m/nodes.migrated" && ! mv "$m/nodes.migrated" "$c/nodes.migrated"; then echo "STOP: cannot move $m/nodes.migrated aside"
+   elif ! cp -a "$c/nodes" "$m/nodes"; then echo "STOP: the copy back failed"
+   elif [ "$(l "$c/nodes")" != "$(l "$m/nodes")" ] || ! diff -r "$c/nodes" "$m/nodes"; then echo "STOP: $m/nodes differs from the copy"
+   else echo "put back: $m/nodes"; l "$m/nodes"; fi
+   ```
+   It must print `put back:`, with the listing of step 1's copy (`./local` and `./peers`, owned by the user DSE runs
+   as). It changes nothing when it stops on the first four checks: no copy (a node upgraded before section 3b step 1
+   took it, or another `<copies>`: stop and report; there is no other copy of DSE's node metadata), `nodes/local`
+   present (nothing to put back: do not run it), or a name already taken next to the copy (stop and report). A failed
+   move stops it before the copy back (stop and report). On "the copy back failed" or "differs from the copy",
+   `rm -r -- <metadata_directory>/nodes` (a copy of the copy; the copy itself and what was moved aside stay) and run it
+   again: the moves are then skipped.
+
+   Then, at every rollback, whether `nodes/local` was missing or not, check that HCD 2.0 left no file DSE cannot read
+   *(not validated)*. A start without `DSE_6` may have written them: a commit log segment of HCD 2.0's own version
+   (`CommitLog-<version>-*.log` with a version other than 7 and 680, when `storage_compatibility_mode` was neither
+   `HCD_1` nor `CASSANDRA_4`), which the list of files removed below leaves, or, in any keyspace, trie sstables newer
+   than `bb`, big sstables newer than `me` or UUID-named sstables, which the restore of `system` and `system_schema`
+   below does not replace (appendix A.2). Such a start does not always move `nodes/`: when the move fails it only logs a
+   WARN (`Failed to archive CC4 nodes directory`) and leaves `nodes/local` in place, hence the check at every rollback.
+   With every other setting of section 3b step 3, the SAI pin of section 2 included, such a start writes commit log
+   version 7, `bb` sstables and numeric identifiers, which this section handles; a node in `DSE_6` passes the check. Run
+   `dsepreflight` as way back 3 of section 3b runs it (without `--nodetool`, here from `<hcd>`, as the tool below), with
+   `--json /tmp/preflight-files-$(hostname).json`, after the copy is back when it was put back (the tool reads the data
+   centers from `nodes/`): it must report no `SSTABLE_FORMAT` and no `COMMITLOG_VERSION` but one that counts only
+   version 7 (`(version: count) {7=<n>}`, HCD 2.0's segments of the drain, which the list below removes). Ignore its
+   other findings (an exit 1 among them); the run counts only as way back 3 says (not on an exit 2, an
+   `INSPECTION_ERROR` of the commit log or metadata directory, an `UNREADABLE_INPUT`, and the others it lists). The
+   check reads the names of the sstables' data files and the versions of the commit log segments only: SAI index files
+   written without the pin are not seen (section 2 says what to expect of them at a rollback). If it reports one, stop
+   and report: such a rollback also needs those files dealt with, which this section does not do (the refusal of
+   appendix A.2 names the choices for the sstables). Then run the preflight tool of the required build (section 1,
+   "Build requirement") in its rollback mode:
    ```
    JAVA_HOME=<jdk17> <hcd>/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos-reads.cql --json /tmp/paxos-$(hostname).json
    ```
@@ -1600,8 +1672,9 @@ tool reads it (a re-upgrade adds its own snapshot beside it, so several can exis
 snapshot (HCD 2.0's own tables, which DSE does not have) is only emptied into the quarantine, and DSE ignores it.
 Restore only once per rollback: a second run would move the restored files over the ones HCD 2.0 left (the block below
 refuses it). As root, in bash, once for the node (`<DSE's OS user>` being `cassandra` for a package install;
-`<quarantine>` an absolute path on the node's own disk, outside DSE's data directories; `dirs` every data directory of
-DSE, in the order of `data_file_directories`) *(not validated as written)*:
+`<quarantine>` an absolute path on the node's own disk, apart from section 3b step 1's `<copies>` (neither inside the
+other), outside DSE's data directories; `dirs` every data directory of DSE, in the order of `data_file_directories`)
+*(not validated as written)*:
    ```
    snap=pre-cc5-<timestamp>; Q=<quarantine>/$snap; dirs=(<each data directory, in data_file_directories order>)
    bad=$(for dd in "${dirs[@]}"; do [ -d "$dd/system_schema" ] || echo "$dd"; done
@@ -2198,14 +2271,16 @@ the range reads of storage-attached index queries with a verb it cannot receive,
   after a rollback: <files>. Restore the node from its pre-upgrade snapshot. Deleting these files instead loses this
   node's copy of their data: do it only if that data is replicated on other nodes, and repair the node once the
   compatibility mode is dropped` — the node ran HCD 2.0 without `DSE_6` (it wrote trie sstables newer than `bb`, big
-  sstables newer than `me`, UUID-named sstables or a commit log segment of HCD 2.0's own version). If
-  `<metadata_directory>/nodes/local` is missing, HCD 2.0 started on the node without `DSE_6` and moved DSE's node
-  metadata to `<metadata_directory>/nodes.migrated`: stop and report to the upgrade owner (section 4 step 5; section 4
-  does not cover such a node as written). Stop and report too when the message lists a commit log segment (a start
-  without `DSE_6` whose move of `nodes/` failed, with only a WARN `Failed to archive CC4 nodes directory`): section 4
-  removes no such segment. Otherwise (sstables of an offline tool run with another `cassandra.yaml`, for example) roll
-  it back (section 4, from the snapshot of section 3b step 1) and upgrade it again with the configuration of section
-  3b step 3. No override.
+  sstables newer than `me`, UUID-named sstables or a commit log segment of HCD 2.0's own version; sstables of an
+  offline tool run with another `cassandra.yaml` are listed too). Section 4 removes none of these files: its restore
+  replaces only `system` and `system_schema`, its list of removed files names only the commit log segments of version
+  7, and section 4 step 5's check stops on them. Stop and report to the upgrade owner, who chooses as the message says
+  (the node restored from its pre-upgrade snapshot and, for its node metadata, from the copy of section 3b step 1, or
+  the files deleted when their data is replicated on other nodes, with a repair once the compatibility mode is
+  dropped). If `<metadata_directory>/nodes/local` is missing, HCD 2.0 started on the node without `DSE_6` and moved
+  DSE's node metadata to `<metadata_directory>/nodes.migrated`: section 4 step 5 puts back the copy that section 3b
+  step 1 made. A start without `DSE_6` whose move of `nodes/` failed leaves `nodes/local` in place, with only a WARN
+  `Failed to archive CC4 nodes directory`. No override.
 * `internode_compatibility_mode is NONE but <evidence>: DSE 6 peers may still be in the cluster. Set
   internode_compatibility_mode: DSE_6, or <remedy>, or start with
   -Dcassandra.internode_compatibility_mode.ignore_dse_peers=true` — `<evidence>` is `the DSE 6 upgrade marker
@@ -2687,13 +2762,28 @@ not tested.
 Corrected, and approved by the upgrade owner, on 2026-10-28: appendix A.8 names an SAI optimizer option among the
 read features refused in `DSE_6` mode, with its `nodetool compatstatus` count, and the generic, uncounted message that
 HCD 2.0 may give first for it.
-Corrected later on 2026-10-28, awaiting the upgrade owner's approval: section 3b step 3 says what a first start without
-`internode_compatibility_mode: DSE_6` does to DSE's node metadata (it moves `<metadata_directory>/nodes` to
-`nodes.migrated`, and nothing refuses that start); section 4 step 5 stops and reports the rollback of such a node, whose
-start also wrote files DSE cannot read, and says what that rollback also needs (the move back of the directory among
-it); appendix A.2's refusal of a node that already ran without the mode points there when `nodes/local` is missing;
-section 4's list of the files HCD 2.0 leaves names the import marker and its temporary file as HCD 2.0 now names them,
-`metadata/nodes/.imported-by-hcd-*` and `metadata/nodes/.hcd-import-marker.tmp`.
+Corrected later on 2026-10-28, and approved by the upgrade owner the same day: section 3b step 3 says what a first
+start without `internode_compatibility_mode: DSE_6` does to DSE's node metadata (it moves `<metadata_directory>/nodes`
+to `nodes.migrated`, and nothing refuses that start); section 4 step 5 stops and reports the rollback of such a node,
+whose start also wrote files DSE cannot read, and says what that rollback also needs (the move back of the directory
+among it); appendix A.2's refusal of a node that already ran without the mode points there when `nodes/local` is
+missing; section 4's list of the files HCD 2.0 leaves names the import marker and its temporary file as HCD 2.0 now
+names them, `metadata/nodes/.imported-by-hcd-*` and `metadata/nodes/.hcd-import-marker.tmp`.
+Corrected again on 2026-10-28, at the upgrade owner's request: section 3b step 1 copies DSE's node metadata directory
+(`<metadata_directory>/nodes`, which the snapshot does not hold) to `<copies>/pre-cc5-<timestamp>/nodes`, under the
+snapshot's name, with `cp -a`, and checks the copy (a failure that stays undoes steps 0 and 1 before the report); way
+back 4 removes it with the snapshot; `<copies>` and section 4's `<quarantine>` are kept apart. Section 4 step 5, when
+`nodes/local` is missing, now puts that copy back (what HCD 2.0 left, `nodes/` and `nodes.migrated`, moved next to the
+copy, never deleted), and no longer moves `nodes.migrated` back; it stops and reports when there is no copy; appendix
+A.2's refusal of a node that already ran without the mode points to the copy when `nodes/local` is missing; appendix
+A.4 restores unreadable node files from the copy, not from the snapshot. Section 3b step 3 points to the copy *(not
+validated)*.
+Corrected a last time on 2026-10-28, awaiting the upgrade owner's approval: section 4 step 5 checks at every rollback,
+with `dsepreflight` in its default mode, that HCD 2.0 left no file DSE cannot read, and stops and reports on such a
+file (the rollback of a node whose start without the mode wrote only such files as section 4 handles then goes on once
+its node metadata is back); appendix A.2's refusal of a node that already ran without the mode, whose files that check
+stops on, is now always stopped and reported, where it rolled back a node whose `nodes/local` was present and whose
+list held no commit log segment *(not validated)*.
 
 ## <a id="r"></a>Appendix R. Where each step went
 
@@ -2889,9 +2979,9 @@ Columns:
 | `s3b-wayback` | Way back 2. The evidence: the unit's journal, the log files, the marker | [s3b-wayback](RUNBOOK.md#s3b-wayback) |
 | `s3b-wayback` | Way back 3. The preflight check from a scratch copy | [s3b-wayback](RUNBOOK.md#s3b-wayback) |
 | `s3b-wayback` | If HCD 2.0 started since the drain | [s3b-wayback](RUNBOOK.md#s3b-wayback) |
-| `s3b-wayback` | Way back 4. The marker kept or removed; refuse HCD 2.0, start DSE, remove the snapshot, report | [s3b-wayback](RUNBOOK.md#s3b-wayback) |
+| `s3b-wayback` | Way back 4. The marker kept or removed; refuse HCD 2.0, start DSE, remove the snapshot and the copy of DSE's node metadata directory, report | [s3b-wayback](RUNBOOK.md#s3b-wayback) |
 | `s3b-step0` | Step 0. `disablebinary`, wait; the hints for DSE nodes delivered | [s3b-step0](RUNBOOK.md#s3b-step0) |
-| `s3b-step1` | Step 1. Flush, snapshot, the configuration copied aside | [s3b-step1](RUNBOOK.md#s3b-step1) |
+| `s3b-step1` | Step 1. Flush, snapshot, the configuration and DSE's node metadata directory copied aside | [s3b-step1](RUNBOOK.md#s3b-step1) |
 | `s3b-step2` | Step 2. Hints delivered, drain, the drain's UTC time, DSE stopped | [s3b-step2](RUNBOOK.md#s3b-step2) |
 | `s3b-step3` | Step 3. DSE refused on the node; JDK 17 and HCD 2.0 there | [s3b-step3](RUNBOOK.md#s3b-step3) |
 | `s3b-step3` | Step 3. The `hcd.service` unit | [s3b-step3](RUNBOOK.md#s3b-step3) |
@@ -2930,6 +3020,7 @@ Columns:
 | `s4-step3` | Step 3. If files remain | [s4-step3](RUNBOOK.md#s4-step3) |
 | `s4-step4` | Step 4. Drain, stop, HCD 2.0 refused on the node | [s4-step4](RUNBOOK.md#s4-step4) |
 | `s4-paxos` | Then complete the node's open Paxos rounds before DSE starts: why | [s4-paxos](RUNBOOK.md#s4-paxos) as one line; the two anomalies and what was validated stay here |
+| `s4-step5` | Step 5. `nodes/local` missing: the copy of section 3b step 1 put back; at every rollback, the check for files DSE cannot read | [s4-step5](RUNBOOK.md#s4-step5) |
 | `s4-step5` | Step 5. `dsepreflight --paxos-rollback` | [s4-step5](RUNBOOK.md#s4-step5) |
 | `s4-step5` | Step 5. What was validated | reference only: validation detail |
 | `s4-step5` | Step 5. The exit codes | [s4-step5](RUNBOOK.md#s4-step5) |

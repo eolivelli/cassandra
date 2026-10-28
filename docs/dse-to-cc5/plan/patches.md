@@ -512,8 +512,9 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
 * Gate: the tests above.
 * Cleanup: C7 (the marker names), C1.
 * As opened (draft PR #80, label `dse6-split`, branch `dse6/p04-nodes-import` on `dse6/p02-flag`, one commit, decision
-  3dr; pushed as `7b3f0f804b` on `ddc2303024`, then re-pushed with P01 to P03 as `26c0f352e5` on `995026f296`, the same
-  trees, only a trailing blank line gone from the commit messages): the files as planned, `CC4NodesFileReader`
+  3dr; pushed as `7b3f0f804b` on `ddc2303024`, then rewritten with P00 to P03 as `26c0f352e5` on `995026f296`, the same
+  trees, with the author `Enrico Olivelli <enrico.olivelli@ibm.com>` (3ds; 3dr recorded it as a re-push with a trailing
+  blank line gone from the commit messages, when the rewrite added one): the files as planned, `CC4NodesFileReader`
   (+293/−4), `CC4UpgradeNodesPersistence` (+513/−4), new `DseNodeWorkloads` (+58), new `CC4NodesFileReaderDseTest`
   (+1 187, 44 tests), `CC4UpgradeNodesPersistenceTest` (+45), new `DeferredSyncPersistence` (+88); 864 production and
   1 320 test lines. Beyond the plan:
@@ -1073,6 +1074,18 @@ plus P13: the wire code of P10–P12 has no mixed-cluster test until P13.
   allowed (for example the patch, then the review fixes); the PR title is the patch title. Commit messages and PR bodies
   follow the project's rules; each PR body lists its behaviour outside `DSE_6` (1.2), its gate, its cleanups and its
   joins.
+* Every commit of a PR of the series has the author `Enrico Olivelli <enrico.olivelli@ibm.com>` (decision 3ds; the
+  owner, on 2026-10-28: "Please amend all the dse6-split commits so that the git author is enrico.olivelli@ibm.com").
+  P00 to P04 were rewritten that day with the same trees, the committer unchanged and a trailing blank line added to
+  each message by the rewrite: P00 `024e4b5ff7`, P01 `6ee0b0901e`, P02 `995026f296`, P03 `ae25dee2ce`, P04
+  `26c0f352e5`. Check before each push: `git log --format='%an <%ae>' <base>..<branch> | sort -u` prints that author
+  only.
+* The port to `datastax/cassandra` (`origin`) is done with the owner's Bob skill `.bob/skills/dse6-pr-sync` (on
+  `dse-to-cc5-integration`, `3f7e444818`, decision 3ds; the owner: "FYI I have pushed a new Bob skill in the
+  integration branch that will allow me to sync the PRs in eolivelli with datastax/cassandra"): it lists the PRs with
+  the label `dse6-split` and their counterparts on `origin`, ports them and marks the ported ones. A fix of it is in
+  progress at the owner's request ("please fix the skill and push"): base `main-5.0`, the author checked per PR,
+  stacked PRs, and the matching of merged PRs.
 * Every PR of the series carries the GitHub label `dse6-split` (decision 3dp; the owner, on 2026-10-28: "can you please
   mark each PR of this series with a GH label ? I will use that label to check the status of the porting to origin").
   The label exists on github.com/eolivelli/cassandra; #75, #77, #78, #79 and #80 carry it, and each later PR gets it
@@ -1167,6 +1180,13 @@ cd - && git worktree remove --force $S/split-check
   RAT's report), `AGENTS.md` and the `.bob` skills. The ant output names only the first few (the `.bob` skills'
   `SKILL.md` files, `AGENTS.md`, `HISTORY.md`). The patches carry none of them, and the `ant rat-check` of each patch
   opened so far is green.
+* Open items (decision 3ds), texts of the code that the copy of DSE's `nodes/` makes inaccurate, for the patch that
+  owns each, then the integration branch: the javadoc of the `StartupChecks.checkDse6Artefacts` check (P05) says that a
+  run without the mode that wrote Paxos v2 state also wrote trie sstables newer than `bb`, which the `bb` pin outside
+  the mode makes false, and its message says "Restore the node from its pre-upgrade snapshot", which holds no `nodes/`
+  (the copy of section 3b step 1 does); the message of `Dse6NonCoreTraces` when DSE's node files cannot be read (P17)
+  says to "restore them from the pre-upgrade snapshot if they are damaged", which holds no `nodes/`: the copy of the
+  runbook's section 3b step 1 does.
 * Open item (decision 3dr): the lab's `rollback-node.yml` removes the import marker under its old names too
   (`.imported-by-cc5-*`, `.cc5-import-marker.tmp`), since the HCD 2.0 tarballs it runs still write them. Once the lab
   runs a build with the rename (P04's), a lab commit drops the old names and the submodule pointer moves here; this
@@ -1177,7 +1197,9 @@ cd - && git worktree remove --force $S/split-check
   history, its documents included (since `32dad18ee3`), so its fixes are reviewed commit by commit, not as a diff of
   the branch against `dse-to-cc5-s14-multidc`.
 * The renames of C7 land everywhere at the same time, in the patch that owns the name: the patch, the integration code
-  (`dse-to-cc5-split-fixes`), RUNBOOK.md and RUNBOOK-REFERENCE.md (the `pre-cc5-` snapshot tag 24 times,
+  (`dse-to-cc5-split-fixes`), RUNBOOK.md and RUNBOOK-REFERENCE.md (the `pre-cc5-` snapshot tag 34 times as of 3ds,
+  and the `<copies>/pre-cc5-<timestamp>` directories of the copy of DSE's `nodes/`, which section 4 step 5 finds by the
+  tag, so a node upgraded before the rename keeps its copy under the old name;
   `.imported-by-cc5-`, `.cc5-import-marker.tmp`), PREFLIGHT.md, and the lab (its own repository, the submodule
   `docs/dse-to-cc5/lab`: the snapshot tag and marker checks of `upgrade-node.yml`, `rollback-node.yml`,
   `paxos-rounds.yml`, `files/paxos_rounds.py` and its `README.md`, which also names "the cc5 service", then the pinned
@@ -1198,7 +1220,7 @@ cd - && git worktree remove --force $S/split-check
 
 ## 7. Decisions, risks and open questions
 
-### 7.1 Decisions (3dm, 3do, 3dp, 3dq, 3dr)
+### 7.1 Decisions (3dm, 3do, 3dp, 3dq, 3dr, 3ds)
 
 The owner, on this plan's open questions:
 
@@ -1223,6 +1245,17 @@ The owner, on this plan's open questions:
    to DSE no longer finds it there, should be refused: "Leave as is". No refusal; the runbook and its reference
    document the effect (section 3b step 3, section 4 step 5, appendix A.2), and P04's PR lists it among its behaviour
    outside `DSE_6` (1.2). A follow-up question is 7.2.3.
+9. A copy of DSE's node metadata before the first start (7.2.3, on 2026-10-28, decision 3ds), asked "DSE's nodes/
+   directory is not in the pre-upgrade snapshot, so a rollback can end up with no copy of it. Should section 3b, step 1
+   also copy nodes/ aside before the first HCD 2.0 start?": "yes". The runbook's section 3b step 1 copies
+   `<metadata_directory>/nodes` with `cp -a` to `<copies>/pre-cc5-<timestamp>/nodes`, under the snapshot's name, and
+   checks the copy; section 4 step 5 puts it back when `nodes/local` is missing (what HCD 2.0 left moved next to the
+   copy) and stops and reports without a copy; the lab's `upgrade-node.yml` and `rollback-node.yml` do the same (not
+   validated). Beyond the answer, awaiting the owner (7.2.4): the check at every rollback for files DSE cannot read, and
+   appendix A.2 always stopped and reported. The snapshot tag is not renamed in this round (C7, with P22 and P25). The
+   owner also approved the runbook corrections of 3dr ("yes").
+10. The author of the PR commits, on 2026-10-28 (decision 3ds): "Please amend all the dse6-split commits so that the
+    git author is enrico.olivelli@ibm.com". Section 4.
 
 Also decided: the generic in-JVM dtest fix (`Instance`, `WithProperties`) is its own PR off `main-5.0`, P00, merged
 before P13; `DseCompat` lands whole in P02 (its texts per 1.8: P11 and P12 extend them). The six restored legacy framing
@@ -1257,7 +1290,22 @@ integration branch takes P02's word (section 6, open item).
    has no copy. The lab keeps one (`rollback-node.yml` copies it from its rollback point). To ask the owner: (a) leave
    the runbook as it is (a rollback of such a node stops and is reported anyway); (b) have section 3b step 1 also copy
    `<metadata_directory>/nodes/` aside, all its files (a `.old` backup of an interrupted DSE write included), and
-   section 4 step 5 name that copy.
+   section 4 step 5 name that copy. *Decided 2026-10-28 (decision 3ds), the owner: "yes" (7.1.9): (b), the copy taken
+   whole with `cp -a` under the snapshot's name, and section 4 step 5 puts it back, stopping only without a copy.
+   Nothing open is left in this question.*
+4. **A check at every rollback for files DSE cannot read, and appendix A.2 always stopped** (decision 3ds, after
+   7.1.9). Written beyond the owner's "yes" to 7.2.3, since a rollback that only puts `nodes/` back would start DSE on
+   files it cannot read when the start without the mode wrote some: section 4 step 5 runs `dsepreflight` in its default
+   mode at every rollback (not only when `nodes/local` is missing: a failed move of `nodes/` leaves it in place) and
+   stops and reports on an `SSTABLE_FORMAT` or a `COMMITLOG_VERSION` other than 7; and appendix A.2's refusal of a node
+   that already ran without the mode, whose files that check stops on, is always stopped and reported, where 3dr's
+   approved text rolled back a node whose `nodes/local` was present and whose list held no commit log segment (that
+   rollback left the listed sstables of other keyspaces in place). Both are marked not validated; a node in `DSE_6`
+   passes the check by the code, and the lab's `rollback-node.yml` now runs the check as a report only, so its next
+   rollback confirms it. To ask the owner: (a) approve both; (b) drop the check from the rollback of a node whose
+   `nodes/local` is present, and restore A.2's "otherwise roll it back" (this reopens the gap described above: a node
+   whose `nodes/local` is present can be rolled back with sstables DSE cannot read in other keyspaces, and so can a node
+   whose move of `nodes/` failed); (c) other.
 
 New ones are added here; answered ones are recorded in 7.1 and keep their number here.
 
@@ -1303,11 +1351,11 @@ Every PR in the table carries the label `dse6-split` (section 4); the owner foll
 
 | # | Branch | Base | PR | Status | Moved methods, cleanups, notes |
 |---|---|---|---|---|---|
-| P00 | `dse6/p00-dtest-instance-stop` | main-5.0 | #75 (draft) | PR open | new tests `InstanceStopDeletesObsoleteSSTablesTest`, `WithPropertiesTest`; review fixes ported to the integration branch (`357e1c5f0c`) |
-| P01 | `dse6/p01-fixtures` | main-5.0 | #77 (draft) | PR open | at `6ee0b0901e` (re-pushed with the same tree, 3dr); C1; RAT also excludes `test/**/*.tsv`; cleanups and review fixes ported to the integration branch (`14868e32a0`) |
-| P02 | `dse6/p02-flag` | P01 | #78 (draft) | PR open | at `995026f296` (one commit, the text fixes squashed in; `ddc2303024` re-pushed with the same tree, 3dr); C1, C3, C5; new test `DseCompatTest` (the release-version test moved from `DseDialectVersionsTest`); `CompatStatusTest` trimmed (`printsTheDialectPeersAndTheRefusalsInDse6Mode`, taken over by the integration branch; the `DSE_6` methods of P05, P09, P16 and P17 added by them; new `aServerWithoutTheAttributesHasNoCompatibilityStatus`; `requireAuthentication()` back in P06); `CompatStatus` with P02's lines only, P05, P06, P09, P11, P12, P16 and P17 restore the rest; texts per 1.8, what P09, P10, P11, P12 and P15 restore listed under P02; cleanups and review fixes ported to the integration branch (`32dad18ee3`, then the split of `CompatStatusTest`, `f7ea1c46e7`) |
-| P03 | `dse6/p03-dse-local-keyspaces` | main-5.0 | #79 (draft) | PR open | at `ae25dee2ce` (one commit; `ef9ab28d88` re-pushed with the same tree, 3dr); new test `DseLocalKeyspacesTest`; new code: `StorageService.getEffectiveOwnership(null)` on the keyspaces that own token ranges (a 13th call site, 1.2); two javadocs and a comment reworded; nothing to restore (1.8); ported to the integration branch (`031262ddbe`) |
-| P04 | `dse6/p04-nodes-import` | P02 | #80 (draft) | PR open | at `26c0f352e5` (one commit; first pushed as `7b3f0f804b`, the same tree); C1, C7 (the import marker names `.imported-by-hcd-<host id>`, `.hcd-import-marker.tmp`); new method `dse6ModeImportsTheMixedPhaseFilesOfOneDataCenter`, `readsPeersOfBothVersions` split in two; two methods of `CC4NodesFileReaderDseTest` and its network imports join P11; review fixes of the nodes import; behaviour outside `DSE_6` (1.2), kept as it is by the owner ("Leave as is", 7.1.8); texts P17 restores listed under P04; ported to the integration branch (`d5d5c0e7c3`) |
+| P00 | `dse6/p00-dtest-instance-stop` | main-5.0 | #75 (draft) | PR open | at `024e4b5ff7` (rewritten with the author of section 4, the same tree, 3ds); new tests `InstanceStopDeletesObsoleteSSTablesTest`, `WithPropertiesTest`; review fixes ported to the integration branch (`357e1c5f0c`) |
+| P01 | `dse6/p01-fixtures` | main-5.0 | #77 (draft) | PR open | at `6ee0b0901e` (rewritten with the author of section 4, the same tree, 3ds; 3dr recorded it as a re-push); C1; RAT also excludes `test/**/*.tsv`; cleanups and review fixes ported to the integration branch (`14868e32a0`) |
+| P02 | `dse6/p02-flag` | P01 | #78 (draft) | PR open | at `995026f296` (one commit, the text fixes squashed in; `ddc2303024` rewritten with the author of section 4, the same tree, 3ds); C1, C3, C5; new test `DseCompatTest` (the release-version test moved from `DseDialectVersionsTest`); `CompatStatusTest` trimmed (`printsTheDialectPeersAndTheRefusalsInDse6Mode`, taken over by the integration branch; the `DSE_6` methods of P05, P09, P16 and P17 added by them; new `aServerWithoutTheAttributesHasNoCompatibilityStatus`; `requireAuthentication()` back in P06); `CompatStatus` with P02's lines only, P05, P06, P09, P11, P12, P16 and P17 restore the rest; texts per 1.8, what P09, P10, P11, P12 and P15 restore listed under P02; cleanups and review fixes ported to the integration branch (`32dad18ee3`, then the split of `CompatStatusTest`, `f7ea1c46e7`) |
+| P03 | `dse6/p03-dse-local-keyspaces` | main-5.0 | #79 (draft) | PR open | at `ae25dee2ce` (one commit; `ef9ab28d88` rewritten with the author of section 4, the same tree, 3ds); new test `DseLocalKeyspacesTest`; new code: `StorageService.getEffectiveOwnership(null)` on the keyspaces that own token ranges (a 13th call site, 1.2); two javadocs and a comment reworded; nothing to restore (1.8); ported to the integration branch (`031262ddbe`) |
+| P04 | `dse6/p04-nodes-import` | P02 | #80 (draft) | PR open | at `26c0f352e5` (one commit; first pushed as `7b3f0f804b`, rewritten with the author of section 4, the same tree, 3ds); C1, C7 (the import marker names `.imported-by-hcd-<host id>`, `.hcd-import-marker.tmp`); new method `dse6ModeImportsTheMixedPhaseFilesOfOneDataCenter`, `readsPeersOfBothVersions` split in two; two methods of `CC4NodesFileReaderDseTest` and its network imports join P11; review fixes of the nodes import; behaviour outside `DSE_6` (1.2), kept as it is by the owner ("Leave as is", 7.1.8); texts P17 restores listed under P04; ported to the integration branch (`d5d5c0e7c3`) |
 | P05 | `dse6/p05-startup-checks` | P02 | | in progress | C1, C6; its commit on the integration branch also ports P02's "chosen by the callers" (section 6, open item) |
 | P06 | `dse6/p06-auth-index` | P02 | | planned | C1, C6; drops two assertions of `printsDseLoneWriteGrants` on the integration branch too (3dp) |
 | P07 | `dse6/p07-view-sstables` | P02 | | planned | C1, C8 |
