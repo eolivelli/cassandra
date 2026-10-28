@@ -81,9 +81,10 @@ import static java.util.concurrent.TimeUnit.SECONDS;
  * <p>
  * A non-empty {@code grantables} set (a DSE {@code AUTHORIZE FOR} delegation) only removes access when dropped and
  * is reported with one warning per entry. A DSE {@code UPDATE} or {@code TRUNCATE} granted alone on a data resource,
- * which {@code CassandraAuthorizer} drops (DSE stores {@code GRANT MODIFY} as the two together, read as
- * {@code MODIFY}), is also dropped with a warning: with {@code CassandraAuthorizer} configured, the rows are read
- * through its parsing, the lone grants are listed by {@code nodetool compatstatus}, the second startup pass
+ * which {@code CassandraAuthorizer} drops (DSE writes the two together for {@code GRANT ALL} and a creator's
+ * permissions, read as {@code MODIFY}; its {@code GRANT MODIFY} writes the name {@code MODIFY}), is also dropped
+ * with a warning: with {@code CassandraAuthorizer} configured, the rows are read through its parsing, the lone
+ * grants are listed by {@code nodetool compatstatus}, the second startup pass
  * (cluster-wide, or this node's replica with {@code dse_restrictions_local_check_only}, or, when the cluster-wide read
  * fails and {@code ignore_dse_restrictions} is set, this node's replica read again) logs them all in one warning, and
  * the periodic check logs those it lists first in one warning. The delegations follow the same path; when that
@@ -498,7 +499,7 @@ public final class Dse6AccessControlCheck
         // those listed already were logged, by a startup pass, an earlier periodic check or the read of their row
         List<String> newLoneGrants = findings.newLoneWriteGrants;
         if (!newLoneGrants.isEmpty())
-            logger.warn("The periodic check ({}) found {} new grant(s) of UPDATE or TRUNCATE alone in {}.{}, written by DataStax Enterprise: this " +
+            logger.warn("The periodic check ({}) found {} new grant(s) of UPDATE or TRUNCATE alone in {}.{}, DataStax Enterprise permissions: this " +
                         "software has MODIFY only, which grants both, so they are dropped and these roles lose the access they gave: {}{}. " +
                         LONE_GRANTS_REMEDY,
                         source, newLoneGrants.size(), SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS,
@@ -610,7 +611,7 @@ public final class Dse6AccessControlCheck
         if (!(DatabaseDescriptor.getAuthorizer() instanceof CassandraAuthorizer))
             return;
         if (!lone.isEmpty())
-            logger.warn("Found {} grant(s) of UPDATE or TRUNCATE alone in {}.{} ({}), written by DataStax Enterprise: this software has " +
+            logger.warn("Found {} grant(s) of UPDATE or TRUNCATE alone in {}.{} ({}), DataStax Enterprise permissions: this software has " +
                         "MODIFY only, which grants both, so they are dropped and these roles lose the access they gave: {}{}. " + LONE_GRANTS_REMEDY,
                         lone.size(), SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS, source,
                         firstLoneGrants(lone), moreLoneGrants(lone));

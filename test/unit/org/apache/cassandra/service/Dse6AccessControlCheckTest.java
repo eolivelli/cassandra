@@ -107,7 +107,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
     private static final String NOT_READ_AGAIN = "The startup check of the DSE access controls could not read this node's replica again; the " +
                                                  "schema and what the first pass found in the replica are listed, the DSE AUTHORIZE FOR " +
                                                  "delegations the replica holds, dropped, are not";
-    private static final String DROPPED = ", written by DataStax Enterprise: this software has MODIFY only, which grants both, so they are " +
+    private static final String DROPPED = ", DataStax Enterprise permissions: this software has MODIFY only, which grants both, so they are " +
                                           "dropped and these roles lose the access they gave: ";
     private InternodeCompatibilityMode modeBefore;
     private boolean ownsAToken;
@@ -695,7 +695,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
     {
         execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('analyst', 'data/ks1/t1', {'SELECT', 'UPDATE'})");
         execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('auditor', 'data/ks1', {'TRUNCATE'})");
-        // DSE's GRANT MODIFY, read as MODIFY, and a lone name covered by MODIFY: neither is listed
+        // the pair DSE's GRANT ALL writes, read as MODIFY, and a lone name covered by MODIFY: neither is listed
         execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('delegate', 'data/ks1/t1', {'UPDATE', 'TRUNCATE'})");
         execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('delegate', 'data/ks1/t2', {'UPDATE', 'MODIFY'})");
     }
