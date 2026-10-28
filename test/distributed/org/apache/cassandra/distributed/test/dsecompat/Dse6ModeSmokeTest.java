@@ -101,30 +101,37 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
             assertThat(out).contains("Internode compatibility mode : DSE_6");
             assertThat(out).contains("Storage compatibility mode   : HCD_1");
             assertThat(out).contains("SSTable format written       : bti-bb");
-            assertThat(out).contains("SAI version pinned           : aa, set explicitly; the DSE release the cluster ran cannot be determined: " +
-                                     "no DSE 6 release (4.0.0.<build>) is stored for this node or its saved peers\n");
-            assertThat(cluster.get(1).logs().grep("DSE 6 compatibility mode: SAI on-disk version pinned to aa \\(cassandra.sai.latest.version\\), " +
-                                                  "set explicitly").getResult()).hasSize(1);
-            // without the pin the same check refuses the start; it is run inside the instance, since a refused start of an
-            // in-JVM instance exits the test JVM
-            try (WithProperties unpinned = new WithProperties().clear(SAI_CURRENT_VERSION))
-            {
-                assertThat(cluster.get(1).callOnInstance(Dse6ModeSmokeTest::saiVersionPinRefusal))
-                .isEqualTo("internode_compatibility_mode DSE_6 refused: the SAI on-disk version is not pinned (cassandra.sai.latest.version " +
-                           "is not set, so this node writes version ec) and the DSE release the cluster ran cannot be determined (no DSE 6 " +
-                           "release (4.0.0.<build>) is stored for this node or its saved peers). Add -Dcassandra.sai.latest.version=aa " +
-                           "for DSE 6.8 or -Dcassandra.sai.latest.version=ca for DSE 6.9 to conf/jvm-server.options (or JVM_EXTRA_OPTS), " +
-                           "matching the DSE release of the cluster, and restart; a node rolled back to DSE must read the SAI index files " +
-                           "this node writes, and DSE ignores the index files of a version it does not know and rebuilds those indexes " +
-                           "at startup (see the DSE 6 upgrade runbook); -Dcassandra.internode_compatibility_mode.ignore_sai_version_pin=true " +
-                           "starts the node despite this check (with a warning), for a node that will not be rolled back to DSE");
-            }
 
             // announced once the written version is verified, with that version: once, at the start in the mode
             assertThat(cluster.get(1).logs().grep("Running in internode_compatibility_mode DSE_6: the node writes trie bb sstables " +
                                                   "with numeric generations and requires paxos_variant v1; it speaks with DSE 6 peers " +
                                                   "the pre-4.0 internode dialect DSE uses with non-DSE peers, until the flag is " +
                                                   "dropped").getResult()).hasSize(1);
+
+            assertSaiVersionPinned(cluster, out);
+        }
+    }
+
+    /** The SAI on-disk version pin of a node in DSE_6 mode: shown by compatstatus, logged, and enforced by the startup check. */
+    private static void assertSaiVersionPinned(Cluster cluster, String compatStatus)
+    {
+        assertThat(compatStatus).contains("SAI version pinned           : aa, set explicitly; the DSE release the cluster ran cannot be determined: " +
+                                          "no DSE 6 release (4.0.0.<build>) is stored for this node or its saved peers\n");
+        assertThat(cluster.get(1).logs().grep("DSE 6 compatibility mode: SAI on-disk version pinned to aa \\(cassandra.sai.latest.version\\), " +
+                                              "set explicitly").getResult()).hasSize(1);
+        // without the pin the same check refuses the start; it is run inside the instance, since a refused start of an
+        // in-JVM instance exits the test JVM
+        try (WithProperties unpinned = new WithProperties().clear(SAI_CURRENT_VERSION))
+        {
+            assertThat(cluster.get(1).callOnInstance(Dse6ModeSmokeTest::saiVersionPinRefusal))
+            .isEqualTo("internode_compatibility_mode DSE_6 refused: the SAI on-disk version is not pinned (cassandra.sai.latest.version " +
+                       "is not set, so this node writes version ec) and the DSE release the cluster ran cannot be determined (no DSE 6 " +
+                       "release (4.0.0.<build>) is stored for this node or its saved peers). Add -Dcassandra.sai.latest.version=aa " +
+                       "for DSE 6.8 or -Dcassandra.sai.latest.version=ca for DSE 6.9 to conf/jvm-server.options (or JVM_EXTRA_OPTS), " +
+                       "matching the DSE release of the cluster, and restart; a node rolled back to DSE must read the SAI index files " +
+                       "this node writes, and DSE ignores the index files of a version it does not know and rebuilds those indexes " +
+                       "at startup (see the DSE 6 upgrade runbook); -Dcassandra.internode_compatibility_mode.ignore_sai_version_pin=true " +
+                       "starts the node despite this check (with a warning), for a node that will not be rolled back to DSE");
         }
     }
 

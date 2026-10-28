@@ -162,46 +162,17 @@ public class CompatStatusTest extends CQLTester
     }
 
     @Test
-    public void printsTheRecordAndTheRefusalsInDse6Mode() throws Exception
+    public void printsTheDialectPeersAndTheRefusalsInDse6Mode() throws Exception
     {
         InetAddressAndPort dsePeer = InetAddressAndPort.getByName("127.0.0.44:7000");
         boolean localKnown = knowLocalEndpoint();
         InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DseCompatRefusals.reset();
         try
         {
-            // before any check of the DSE access controls: unknown, not 0
-            Dse6AccessControlCheck.resetLastCheck();
-            Dse6SaiVersionPin.resetStatus();
-            Dse6NonCoreTraces.resetStatus();
-            String beforeChecks = ToolRunner.invokeNodetool("compatstatus").getStdout();
-            assertThat(beforeChecks).contains("DSE access controls ignored  : unknown (not checked yet)\n");
-            assertThat(beforeChecks).contains("SAI version pinned           : unknown (not checked yet)\n");
-            assertThat(beforeChecks).contains("Non-core DSE traces          : unknown (not checked yet)\n");
-
-            // the startup check of the non-core DSE traces: this node has none
-            Dse6NonCoreTraces.verifyAtStartup();
-            assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout()).contains("Non-core DSE traces          : none\n");
-            // the override is shown even when it ignores nothing
-            try (WithProperties override = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS, true))
-            {
-                Dse6NonCoreTraces.verifyAtStartup();
-            }
-            assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout())
-            .contains("Non-core DSE traces          : none (" + INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getKey() + "=true is set)\n");
-
-            // the startup check of the SAI pin: no DSE release is stored in this JVM, the pin is taken as set
-            try (WithProperties pin = new WithProperties().set(SAI_CURRENT_VERSION, "aa").clear(INTERNODE_COMPATIBILITY_MODE_IGNORE_SAI_VERSION_PIN))
-            {
-                StartupChecks.checkDse6SaiVersionPin.execute(new StartupChecksOptions());
-            }
-            assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout())
-            .contains("SAI version pinned           : aa, set explicitly; the DSE release the cluster ran cannot be determined: " +
-                      "no DSE 6 release (4.0.0.<build>) is stored for this node or its saved peers\n");
-
-            // in DSE_6 mode a DSE peer is stored at the dialect, by the handshake and by gossip alike
+            // a DSE peer recorded at the dialect
             MessagingService.instance().versions.set(dsePeer, MessagingService.VERSION_3014);
-            DsePeersRecord.awaitPersisted();
             DseCompatRefusals.refused("repair");
             DseCompatRefusals.refused("repair");
             DseCompatRefusals.refused("schema change");
@@ -211,10 +182,84 @@ public class CompatStatusTest extends CQLTester
             assertThat(out).contains("Internode compatibility mode : DSE_6");
             assertThat(Arrays.asList(out.split("\\R"))).contains(String.format("  %-45s %d  (pre-4.0 dialect)", "127.0.0.44:7000", MessagingService.VERSION_3014));
             assertThat(out).contains("(1 speaking the pre-4.0 dialect)");
-            assertThat(out).contains("DSE 6 peers on record        : 1 [127.0.0.44:7000]");
             assertThat(out).contains("Requests refused (upgrade)   : 3");
             assertThat(out).containsPattern("repair +2");
             assertThat(out).containsPattern("schema change +1");
+        }
+        finally
+        {
+            MessagingService.instance().versions.reset(dsePeer);
+            forgetLocalEndpoint(localKnown);
+            DseCompatRefusals.reset();
+            DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        }
+        assertThat(MessagingService.instance().versions.minClusterVersion).isEqualTo(MessagingService.current_version);
+    }
+
+    @Test
+    public void printsTheRecordInDse6Mode() throws Exception
+    {
+        InetAddressAndPort dsePeer = InetAddressAndPort.getByName("127.0.0.44:7000");
+        boolean localKnown = knowLocalEndpoint();
+        InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DsePeersRecord.clear();
+        try
+        {
+            // in DSE_6 mode a peer seen at the dialect enters the record of DSE 6 peers
+            MessagingService.instance().versions.set(dsePeer, MessagingService.VERSION_3014);
+            DsePeersRecord.awaitPersisted();
+            ToolRunner.ToolResult tool = ToolRunner.invokeNodetool("compatstatus");
+            tool.assertOnCleanExit();
+            assertThat(tool.getStdout()).contains("DSE 6 peers on record        : 1 [127.0.0.44:7000]\n");
+        }
+        finally
+        {
+            MessagingService.instance().versions.reset(dsePeer);
+            forgetLocalEndpoint(localKnown);
+            DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+            DsePeersRecord.clear();
+        }
+        assertThat(MessagingService.instance().versions.minClusterVersion).isEqualTo(MessagingService.current_version);
+    }
+
+    @Test
+    public void printsTheSaiVersionPinInDse6Mode() throws Exception
+    {
+        InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        try
+        {
+            // before the startup check: unknown
+            Dse6SaiVersionPin.resetStatus();
+            assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout()).contains("SAI version pinned           : unknown (not checked yet)\n");
+
+            // the startup check of the SAI pin: no DSE release is stored in this JVM, the pin is taken as set
+            try (WithProperties pin = new WithProperties().set(SAI_CURRENT_VERSION, "aa").clear(INTERNODE_COMPATIBILITY_MODE_IGNORE_SAI_VERSION_PIN))
+            {
+                StartupChecks.checkDse6SaiVersionPin.execute(new StartupChecksOptions());
+            }
+            assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout())
+            .contains("SAI version pinned           : aa, set explicitly; the DSE release the cluster ran cannot be determined: " +
+                      "no DSE 6 release (4.0.0.<build>) is stored for this node or its saved peers\n");
+        }
+        finally
+        {
+            DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+            Dse6SaiVersionPin.resetStatus();
+        }
+    }
+
+    @Test
+    public void printsTheAccessControlCheckInDse6Mode() throws Throwable
+    {
+        InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        try
+        {
+            // before any check of the DSE access controls: unknown, not 0
+            Dse6AccessControlCheck.resetLastCheck();
+            assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout()).contains("DSE access controls ignored  : unknown (not checked yet)\n");
 
             // a check that found a DSE control: the count, how it was found, one line per control
             execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('analyst', 'rows/top_secret/data/ks1/table1', {'SELECT'})");
@@ -247,16 +292,38 @@ public class CompatStatusTest extends CQLTester
         }
         finally
         {
-            MessagingService.instance().versions.reset(dsePeer);
-            forgetLocalEndpoint(localKnown);
-            DseCompatRefusals.reset();
             DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
-            DsePeersRecord.clear();
             Dse6AccessControlCheck.resetLastCheck();
-            Dse6SaiVersionPin.resetStatus();
+        }
+    }
+
+    @Test
+    public void printsTheNonCoreTracesInDse6Mode() throws Exception
+    {
+        InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        try
+        {
+            // before the startup check: unknown
+            Dse6NonCoreTraces.resetStatus();
+            assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout()).contains("Non-core DSE traces          : unknown (not checked yet)\n");
+
+            // the startup check of the non-core DSE traces: this node has none
+            Dse6NonCoreTraces.verifyAtStartup();
+            assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout()).contains("Non-core DSE traces          : none\n");
+            // the override is shown even when it ignores nothing
+            try (WithProperties override = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS, true))
+            {
+                Dse6NonCoreTraces.verifyAtStartup();
+            }
+            assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout())
+            .contains("Non-core DSE traces          : none (" + INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getKey() + "=true is set)\n");
+        }
+        finally
+        {
+            DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
             Dse6NonCoreTraces.resetStatus();
         }
-        assertThat(MessagingService.instance().versions.minClusterVersion).isEqualTo(MessagingService.current_version);
     }
 
     @Test
@@ -349,7 +416,6 @@ public class CompatStatusTest extends CQLTester
         Mockito.doThrow(other).when(probe).getDsePeersOnRecord();
         assertThatThrownBy(() -> new CompatStatus().execute(probe)).isSameAs(other);
     }
-
 
     @Test
     public void aServerWithoutTheAttributesHasNoCompatibilityStatus()
