@@ -112,8 +112,13 @@ CNDB-19234's SAI optimizer options, which `DSE_6` now refuses at the coordinator
 7.2.1), the new merge base `b8bdd16490`, `OVERVIEW.md`'s code counts measured again, the runbook's appendix A.8
 corrected; the code-only view stays on `8cccc5f3ed9`. On 2026-10-28 the owner confirmed option (a), approved the A.8
 correction and skipped the M1 re-run for this sync, and ruled that the texts of each pull request describe only what
-that patch does (3do). The first three pull requests of the split are open: P00 (fork PR #75), P01 (fork PR #77) and P02
-(fork PR #78, draft); `OVERVIEW.md`'s code counts were measured again after P02's fixes reached the integration branch.
+that patch does (3do). The first three pull requests of the split are open, all three drafts: P00 (fork PR #75), P01
+(fork PR #77) and P02 (fork PR #78); `OVERVIEW.md`'s code counts were measured again after P02's fixes reached the
+integration branch. P02's texts now describe only P02, the sentences it leaves out listed with the later patch that
+restores each, and the integration branch's `compatstatus` tests are split into one method per patch (the test counts of
+`OVERVIEW.md` measured again); every pull request of the series carries the GitHub label `dse6-split`, which the owner
+uses to follow the port to `origin` (3dp); one question to the owner on a word of P15's text (`plan/patches.md` 7.2.2).
+P03 is in progress.
 Next: at the release cut, the release's version number in the runbook's header and section 1. Stage 15's TDE work is
 parked (3ck) and out of scope of the first version, as are stage 13 and the validation at scale (3dd). This branch holds
 the documents, questionnaires, answers and lab automation; `HISTORY.md` has the details.

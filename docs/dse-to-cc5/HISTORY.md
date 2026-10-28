@@ -3473,3 +3473,70 @@ table and section 5's script, 7.1, 7.2, section 6 and the status row; stage 15 (
 the new counts beside its own.
 
 Decision 3do records it.
+
+## 2026-10-28 — P02's texts accurate per patch, `compatstatus` tests split by patch, a label for the series (3dp)
+
+**P02's texts.** P02's text fixes under rule 1.8 of `plan/patches.md` ("Accurate per patch", 3do) landed as
+`2a73758d2f`, then `ddc2303024`, which adds a reset of the refusal counters to P02's `DSE_6` method of
+`CompatStatusTest`; each was squashed into P02's one commit and force-pushed. PR #78, still a draft like #75 and #77, is
+at `ddc2303024`. The sentences of the integration branch that P02 leaves out are now listed under P02 ("Texts restored
+by later patches"), by the patch that restores each:
+
+* P09: the SAI sentence of the `internode_compatibility_mode` comment of both yaml files, and the SAI lines of
+  `Dse6ModeSmokeTest`;
+* P10: the message features refused to a DSE 6 peer, in the javadoc of `DseCompatRefusals`;
+* P11: the dialect: the sentence of both yaml files, the `Config` javadoc, the mode's WARN (with its assertion in
+  `Dse6ModeSmokeTest`) and two javadocs of `DatabaseDescriptor`, the javadocs of `InternodeCompatibilityMode` and of
+  `DseCompat.DSE_DIALECT` and `enabled()`;
+* P12: gossip: `InternodeCompatibilityMode`, the javadoc of the `dse_version` property, four javadocs and the
+  `dse_version` refusal of `DseCompat` with its assertion in `DseCompatTest`, and in `CompatStatus` and
+  `CompatStatusTest` the note of a DSE node known from gossip only;
+* P15: the guards and the schema freeze: the javadoc of the `allow_ddl` property, `InternodeCompatibilityMode`, the
+  end of the `isDse6CompatibilityMode` javadoc, `DseCompatRefusals`, the class javadoc of `Dse6ModeSmokeTest` and a
+  comment of `MetadataCollectorDse6Test`.
+
+So P09 now also touches both yaml files; P10 `DseCompatRefusals`; P11 both yaml files, `Config`, `DatabaseDescriptor`
+(the WARN and two javadocs), `InternodeCompatibilityMode` and `DseCompat`; P12 `InternodeCompatibilityMode`,
+`CassandraRelevantProperties`, `DseCompat`, `CompatStatus` and `DseCompatTest`; P15 `CassandraRelevantProperties`,
+`InternodeCompatibilityMode`, `DatabaseDescriptor`, `DseCompatRefusals`, `Dse6ModeSmokeTest` and
+`MetadataCollectorDse6Test`. Those patches have a "Restores what P02 left out" item and their longer file lists, and the
+shared-files table names the hunks: `DatabaseDescriptor` and `Config` now have a row each, `CompatStatusTest` and
+`Dse6ModeSmokeTest` leave the row of the tests split by method for rows of their own, and `InternodeCompatibilityMode`,
+`DseCompat`, `DseCompatRefusals`, `DseCompatTest` and `MetadataCollectorDse6Test` have new rows. Whether P15 restores
+"chosen by the guards" (the integration wording) or keeps P02's "chosen by the callers", which also covers the refusals
+of P07, P10 and P14, is put to the owner (`plan/patches.md` 7.2.2). The `dse_version` refusal of the integration branch
+ends in an ambiguous "or 'none'"; P12, the patch that restores that text, rewords it on both sides.
+
+**The `compatstatus` tests split by patch.** `CompatStatusTest.printsTheRecordAndTheRefusalsInDse6Mode` on the
+integration branch asserted the lines of five patches together, so P05, P09, P16 and P17 would each have had to add
+their assertions back to one method. `f7ea1c46e7` on `dse-to-cc5-split-fixes` (test code only, built on the integration
+branch at `6a7280c6e4`, which fast-forwarded to it) splits it into one method per patch:
+`printsTheDialectPeersAndTheRefusalsInDse6Mode` (P02, byte for byte as in the PR), `printsTheRecordInDse6Mode` (P05),
+`printsTheSaiVersionPinInDse6Mode` (P09), `printsTheAccessControlCheckInDse6Mode` (P16) and
+`printsTheNonCoreTracesInDse6Mode` (P17), each resetting the state it checks and restoring it and the mode afterwards.
+In `Dse6ModeSmokeTest` the SAI assertions move to the helper `assertSaiVersionPinned(cluster, out)`, called at the end
+of the `DSE_6` test; P09 adds the helper, its call and the SAI property. Green: `CompatStatusTest` (15 tests, was 11),
+`Dse6ModeSmokeTest` (2), checkstyle-test; on P02, `CompatStatusTest` (7) and `Dse6ModeSmokeTest` (2). Two review rounds.
+Rule 1.8, the entries of P05, P09, P16 and P17, the shared-files table and section 5 now say that each patch adds its
+own method, that the former method is not re-created, and which three methods still assert the lines of sibling patches,
+the known conflict points: `printsModesAndPeerVersions`, `printsTheRefusalsByReason` and
+`attributesOfAnEarlierServerBuildAreUnknown`. A fourth, `aDseNodeKnownFromGossipOnlyWithoutTheMode`, mixes P05, P11, P12
+and P16, which are on one chain, so it does not conflict. The review of this round found a fifth:
+`printsDseLoneWriteGrants`, P06's, also asserts that its line comes after P11's "DSE peers" line, which P06 cannot carry
+and P11 cannot add back; P06 drops those two assertions on the integration branch too (`printsTheRefusalsByReason`
+asserts that order already), its "To do" item.
+
+**A label for the series.** The owner, verbatim: "can you please mark each PR of this series with a GH label ? I will
+use that label to check the status of the porting to origin". The label `dse6-split` was created on
+github.com/eolivelli/cassandra and put on #75, #77 and #78; every later PR of the series gets it when opened.
+`plan/patches.md` records the rule in section 4 and in 7.1 (item 7), and section 8 gives the query:
+`gh pr list -R eolivelli/cassandra --label dse6-split --state all`.
+
+**Status.** P02's PR is open at `ddc2303024`; P03 is in progress, its branch `dse6/p03-dse-local-keyspaces` being cut.
+
+`OVERVIEW.md` §8's counts are measured again against `b8bdd16490`, the same way as for 3do, since the split changed
+the integration test code: 479 test files, +50,050/−290 (was +49,977); 630 files, +71,543/−829. The main files are
+unchanged (151, +21,493/−539). The changes: group 13 (`CompatStatusTest`, +552) and group 14 (`Dse6ModeSmokeTest`,
+group total +6,950).
+
+Decision 3dp records it.
