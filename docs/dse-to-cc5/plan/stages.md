@@ -196,10 +196,10 @@ Content:
   `ALTER TABLE` works on their tables, `ALTER KEYSPACE` is refused (it keeps `LocalStrategy`, reserved to
   internal use in CQL). DSE's table options (`nodesync`, `'99PERCENTILE'`, `'BLOCKING'`) already load.
   Open, not changed here: every DSE keyspace counts as a user keyspace (`Schema.getUserKeyspaces()`), so the
-  startup table-settings check warns about DSE's STCS tables, the keyspace and table guardrails count them,
-  and `nodetool status` without a keyspace refuses effective ownership ("Non-system keyspaces don't have the
-  same replication settings") because of DSE's `EverywhereStrategy` and `LocalStrategy` keyspaces, as in HCD 1.2,
-  where DSE reports it (A27 capture `nodetool-status.txt`); and the
+  startup table-settings check warns about DSE's STCS tables and the keyspace and table guardrails count them;
+  `nodetool status` without a keyspace refuses effective ownership ("Non-system keyspaces don't have the same
+  replication settings") because of DSE's `EverywhereStrategy` keyspaces, as in HCD 1.2, where DSE reports it (A27
+  capture `nodetool-status.txt`; until decision 3dq its `LocalStrategy` keyspaces counted there too); and the
   timestamps DSE writes its `system_schema` rows with are not collected (they decide whether this software's
   fixed-timestamp updates of `system_auth`, `system_traces` and `system_distributed` win on disk).
 
@@ -2232,12 +2232,13 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   both files) names the new refusal, its count, and the generic message that may come first, approved by the upgrade
   owner on 2026-10-28 (3do); `OVERVIEW.md` §8's counts are measured again (151 main files, +21,478/−539; 478 test files,
   +49,761/−290; measured again after P02's fixes, 3do: 151, +21,493/−539; 479, +49,977/−290; and after the split of the
-  `compatstatus` tests, 3dp: 479 test files, +50,050/−290). No M1 re-run on DSE 6.8.65 is owed for this sync (the
-  owner: "Skip", 3do). The facts the owner had for the decision: at version 11 the `RowFilter` serializer writes
-  nothing for `OptimizerOptions.NONE`, so the bytes sent to DSE 6 are unchanged (`V11SerializationAuditTest` pins
-  them), and a read with options is refused in `DSE_6`; DB-1314 adds two meters, HCD-632 yaml aliases; but
-  CNDB-19892's trie fixes, CNDB-5741's and CNDB-19756's metrics, CNDB-19912 (the shard count of UCS) and the Guava and
-  Jackson upgrades reach every node, not through what is sent to DSE. The code-only view was not refreshed.
+  `compatstatus` tests, 3dp: 479 test files, +50,050/−290; and after P03's fixes, 3dq: 151, +21,499/−540; 480,
+  +50,280/−290). No M1 re-run on DSE 6.8.65 is owed for this sync (the owner: "Skip", 3do). The facts the owner had for
+  the decision: at version 11 the `RowFilter` serializer writes nothing for `OptimizerOptions.NONE`, so the bytes sent
+  to DSE 6 are unchanged (`V11SerializationAuditTest` pins them), and a read with options is refused in `DSE_6`; DB-1314
+  adds two meters, HCD-632 yaml aliases; but CNDB-19892's trie fixes, CNDB-5741's and CNDB-19756's metrics, CNDB-19912
+  (the shard count of UCS) and the Guava and Jackson upgrades reach every node, not through what is sent to DSE. The
+  code-only view was not refreshed.
 * **(b) Collection (runs on the owner's team's machines, decision 3bz; a source questionnaire to the collector, simple
   form like Q46/Q47, only for what is easier to answer from DSE's code):**
   * DSE's TDE layout: system keys and their files (`system_key_directory`: A16 Q16.05 and A17 place it in
@@ -3627,6 +3628,26 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    the porting to origin": the label `dse6-split` is on #75, #77 and #78, and every later PR gets it when opened
    (`plan/patches.md` section 4, 7.1.7 and section 8). P03 is in progress. `OVERVIEW.md` §8's test counts measured again
    (479 test files, +50,050/−290; 630 files, +71,543/−829). Details in `HISTORY.md` (2026-10-28).
+3dq. (2026-10-28) **P03 opened; the wording of `DseCompatRefusals` decided; P04 in progress.** P03 is open: draft PR #79
+   (label `dse6-split`), branch `dse6/p03-dse-local-keyspaces`, one commit `ef9ab28d88` on `main-5.0` at `b8bdd16490`;
+   three review rounds, its gate green. Beyond the plan: a new `schema/DseLocalKeyspacesTest` (3 tests; the plan had no
+   test of P03's `Schema` filter and loading from `system_schema`, `DseSchemaLoadTest` being P17's); new code in
+   `StorageService.getEffectiveOwnership(null)`, what `nodetool status`, `ring` and `describecluster` use without a
+   keyspace, which compares the replication settings of `getNonLocalStrategyKeyspaces()` minus the replicated system
+   keyspaces instead of `getUserKeyspaces()`, so a DSE local keyspace alone no longer makes the effective ownership
+   "meaningless" (a 13th call site and a behaviour outside `DSE_6`, `plan/patches.md` 1.2); two javadocs that no longer
+   refer to the internode compatibility mode and a corrected ordering comment of `Schema.setDistributedKeyspaces`.
+   Reverting the `SchemaArgsParser` change, the default keyspace of the range-to-endpoint map or the effective-ownership
+   change, one at a time, each fails the new test. Its fixes are `031262ddbe` on `dse-to-cc5-split-fixes`, built on the
+   integration branch at `623eb5b853`, which fast-forwarded to it; tested there, `DseSchemaLoadTest` (4) included. P03
+   leaves out no text (rule 1.8). `plan/patches.md` 7.2.2, decided 2026-10-28 by the plan's owner-delegate (not by the
+   owner, who may still overrule it): (b), "chosen by the callers" in the `DseCompatRefusals` javadoc on both sides
+   (P07, P10 and P14 also count refusals and are not guards); P15 does not restore "chosen by the guards"; the next
+   commit on `dse-to-cc5-split-fixes` (or a commit of its own for P02) ports P02's word to the integration branch (an
+   open item of `plan/patches.md` section 6, owed before P15 is cut). P04 is in progress: its branch
+   `dse6/p04-nodes-import` is being cut on `dse6/p02-flag`, with cleanup C7 (the import marker names). `OVERVIEW.md`
+   §8's counts measured again against `b8bdd16490` (151 main files, +21,499/−540; 480 test files, +50,280/−290; 631
+   files, +71,779/−830). Details in `HISTORY.md` (2026-10-28).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

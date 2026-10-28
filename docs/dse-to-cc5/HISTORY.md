@@ -3540,3 +3540,61 @@ unchanged (151, +21,493/−539). The changes: group 13 (`CompatStatusTest`, +552
 group total +6,950).
 
 Decision 3dp records it.
+
+## 2026-10-28 — P03 opened, the wording of the refusal counters decided, P04 in progress (3dq)
+
+**P03 opened.** Draft fork PR #79, label `dse6-split`, branch `dse6/p03-dse-local-keyspaces` on `main-5.0` at
+`b8bdd16490`, one commit `ef9ab28d88`. Three review rounds. Beyond the plan (3dm):
+
+* a new test, `schema/DseLocalKeyspacesTest` (3 tests): the two keyspaces load from `system_schema` and stay out of the
+  keyspaces that own token ranges, of the `repair_admin` tables, of the default keyspace of the range-to-endpoint map
+  and of the effective ownership, and the filtered list is the distributed list itself once they are dropped;
+  `LocalStrategy` is still refused for any other name; the names are compared exactly. The plan gave P03 no test of the
+  `Schema` filter and of the loading from `system_schema`, since `DseSchemaLoadTest` joins P17;
+* new code: `StorageService.getEffectiveOwnership(null)`, what `nodetool status`, `ring` and `describecluster` use
+  without a keyspace, compares the replication settings of `Sets.difference(getNonLocalStrategyKeyspaces().names(),
+  REPLICATED_SYSTEM_KEYSPACE_NAMES)` instead of those of `getUserKeyspaces()`, so a DSE local keyspace alone no longer
+  makes the effective ownership "meaningless". Without such keyspaces the set is the one `getUserKeyspaces()` gave. A
+  13th call site, and a behaviour outside `DSE_6`: `plan/patches.md` 1.2's row of P03 names it. DSE's
+  `EverywhereStrategy` keyspaces still make it "meaningless", as before (the open point of stage 4 now says so);
+* texts: the javadocs of `SchemaConstants.DSE_LOCAL_STRATEGY_KEYSPACE_NAMES` and `Schema.isRefusedLocalStrategyKeyspace`
+  no longer refer to the internode compatibility mode ("whatever the configuration of the node", "until an operator
+  drops them"), and the comment of `Schema.setDistributedKeyspaces` states its ordering guarantee correctly (for a
+  keyspace being added; while one is dropped, the filtered list may name it a moment longer).
+
+The gate, green (JDK 17): `DseLocalKeyspacesTest` (3 tests), `StorageServiceDrainTest` (1),
+`PendingRangeCalculatorServiceTest` (2), `SchemaTest` (5), `StorageServiceServerTest` (20), in-JVM `ring.BootstrapTest`
+(7); also `StorageServiceGossipTest` (11), `SchemaKeyspaceTest` (11), `StatusTest` (2), `TokenAllocationTest` (9);
+checkstyle, checkstyle-test and `ant rat-check`. Reverting the `SchemaArgsParser` change, the default keyspace of the
+range-to-endpoint map and the effective-ownership change, one at a time, each fails the new test; the other swaps are
+covered by reading only. Rule 1.8: P03 leaves out no text of the integration branch, so no later patch restores
+anything for it.
+
+Its fixes on the integration branch: `031262ddbe` on `dse-to-cc5-split-fixes` (the new test, `getEffectiveOwnership`,
+the rewordings), built on the integration branch at `623eb5b853` (the merge of 3dp's documents), so
+`dse-to-cc5-integration` fast-forwarded to `031262ddbe`. Tested there, `DseSchemaLoadTest` (4) included. The runbook
+and its reference describe the effective ownership of none of `nodetool status`, `ring` and `describecluster`, and the
+preflight tool reads none of it, so no sentence of theirs changes.
+
+**The wording of the refusal counters.** `plan/patches.md` 7.2.2, decided 2026-10-28 by the plan's owner-delegate, not
+by the owner, who may still overrule it: (b). The class javadoc of `DseCompatRefusals` says "chosen by the callers" on
+both sides, since P07, P10 and P14 also count refusals there and are not guards; P15 does not restore "chosen by the
+guards". The integration branch, which still says "the guards", takes P02's word through the next commit on
+`dse-to-cc5-split-fixes`, whichever patch it is for (P04's, the patch now being cut), or by a commit of its own for P02
+if P04 has none, before P15 is cut in any case: an exception to the rule of one commit per patch, and an open item of
+`plan/patches.md` section 6, closed when that commit lands. 7.1 records the decision, and the rows of P15 in P02's
+"Texts restored by later patches", in P15's entry and in section 8 say what P15 restores.
+
+**Status.** P03's PR is open at `ef9ab28d88`; P04 is in progress, its branch `dse6/p04-nodes-import` being cut on
+`dse6/p02-flag`, with cleanup C7 (the import marker names `.imported-by-hcd-<host id>` and `.hcd-import-marker.tmp`).
+
+`OVERVIEW.md` §8's counts are measured again against `b8bdd16490`, the same way as for 3dp, since P03's fixes changed
+the integration code: 151 main files, +21,499/−540; 480 test files, +50,280/−290; 631 files, +71,779/−830. The changes:
+group 7 (`Schema`, main +198/−10; `DseLocalKeyspacesTest`, tests 4 files, +1,015/−3) and group 10 (`StorageService`,
+main +854/−23); group 7's risk now names the effective ownership of `nodetool status`, `ring` and `describecluster`.
+`plan/patches.md` records P03 (its deviations, gate and integration commit), 1.2's row, the summary's note on the size
+estimates, the shared-files table, P02's "Texts restored by later patches" and P15's entry, section 4 (#79 carries the
+label), section 6, 7.1, 7.2.2 and the status rows of P03, P04 and P15; `plan/stages.md` the decision, stage 15 (a)'s
+counts and stage 4's open point on the effective ownership.
+
+Decision 3dq records it.

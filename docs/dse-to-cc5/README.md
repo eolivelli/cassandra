@@ -117,8 +117,10 @@ that patch does (3do). The first three pull requests of the split are open, all 
 integration branch. P02's texts now describe only P02, the sentences it leaves out listed with the later patch that
 restores each, and the integration branch's `compatstatus` tests are split into one method per patch (the test counts of
 `OVERVIEW.md` measured again); every pull request of the series carries the GitHub label `dse6-split`, which the owner
-uses to follow the port to `origin` (3dp); one question to the owner on a word of P15's text (`plan/patches.md` 7.2.2).
-P03 is in progress.
+uses to follow the port to `origin` (3dp). P03 is open (fork PR #79, draft), with a new test and the effective
+ownership of `nodetool status` computed on the keyspaces that own token ranges; the word "callers" of the class javadoc
+of `DseCompatRefusals` is kept on both sides, decided by the plan's owner-delegate, not by the owner (`plan/patches.md`
+7.2.2); P04 is in progress (3dq).
 Next: at the release cut, the release's version number in the runbook's header and section 1. Stage 15's TDE work is
 parked (3ck) and out of scope of the first version, as are stage 13 and the validation at scale (3dd). This branch holds
 the documents, questionnaires, answers and lab automation; `HISTORY.md` has the details.
