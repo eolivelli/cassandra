@@ -28,9 +28,9 @@ import com.google.common.util.concurrent.Uninterruptibles;
  * Reproduces, without a cluster, the shape of the start deadlock of an import: the loads run while {@link Nodes} is
  * being initialised and a flush of the system tables cannot end before that initialisation did (the flush writer
  * needs {@code Nodes.local()}). A flush requested on the thread that runs the loads fails at once, instead of
- * hanging (the loads no longer call {@link #syncLocal()} or {@link #syncPeers()}: those overrides only fail the test
- * if a load calls them again); the flush of the import completion waits until {@link #loadsReturned()} is called, as a real one would
- * wait for the initialisation, and records whether the import was already certified (marker written) once the
+ * hanging (the loads do not call {@link #syncLocal()} or {@link #syncPeers()}: those overrides fail the test if a
+ * load ever does); the flush of the import completion waits until {@link #loadsReturned()} is called, as a real one
+ * would wait for the initialisation, and records whether the import was already certified (marker written) once the
  * flush ended.
  */
 class DeferredSyncPersistence extends CC4UpgradeNodesPersistence

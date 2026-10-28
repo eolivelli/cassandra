@@ -35,6 +35,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import java.util.zip.CRC32;
 
 import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
@@ -61,45 +62,47 @@ import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFac
  * migrated data to the system tables, and returns it. With
  * {@code internode_compatibility_mode: NONE} the nodes directory is then archived to {@code nodes.migrated}.
  *
- * In {@code internode_compatibility_mode: DSE_6} the directory holds DSE's own files, which a node rolled back
- * to DSE restarts from, so it stays in place and the import is recorded by a marker file
- * {@code nodes/.imported-by-cc5-<host id of nodes/local>} (or {@code -unknown} without a local file) that
- * also holds the size and modification time of {@code nodes/local} and {@code nodes/peers} as they were
- * imported. A later start skips the import only if the marker names the host id of the current
- * {@code nodes/local} and the two files are unchanged; otherwise DSE ran after the import (a rollback), or the
- * directory was replaced, and DSE's files are authoritative: the import runs again, with a warning, peers
- * absent from DSE's (existing) peers file are removed from the system tables, and per table the later truncation
- * record of the file and of the tables is kept. A valid marker whose host id the system tables no longer hold
- * (system keyspace lost) also imports again rather than start with a new identity. When the flag is dropped, a start with a valid
- * marker archives the directory (the marker moves along into {@code nodes.migrated}).
+ * In {@code internode_compatibility_mode: DSE_6} the directory holds DSE's own files, which a node rolled back to DSE
+ * restarts from, so it stays in place and the import is recorded by a marker file
+ * {@code nodes/.imported-by-hcd-<host id of nodes/local>} (or {@code -unknown} without a local file) that also holds
+ * the size, modification time and CRC32 of {@code nodes/local} and {@code nodes/peers} as they were imported. A later
+ * start skips the import only if the marker names the host id of the current {@code nodes/local} and the two files
+ * are unchanged; otherwise DSE ran after the import (a rollback), or the directory was replaced, and DSE's files are
+ * authoritative: the import runs again, with a warning, peers absent from DSE's (existing) peers file are removed
+ * from the system tables, and per table the later truncation record of the file and of the tables is kept. A valid
+ * marker whose host id the system tables no longer hold (system keyspace lost) also imports again rather than
+ * starting with a new identity. When the flag is dropped, a start with a valid marker archives the directory (the
+ * marker moves along into {@code nodes.migrated}); with a marker that no longer matches, it imports again as above,
+ * then archives.
  *
  * In {@code DSE_6} the system tables are flushed before the marker is written, so that the marker never certifies an
  * import that is not on disk. {@link #loadLocal()} and {@link #loadPeers()} run while {@link Nodes} is being
  * initialised, and a flush needs {@code Nodes.local()} (the flush writer reads the local host id), so a blocking flush
- * there would deadlock the start. This completion is therefore scheduled by {@link #loadPeers()} on a thread of its
- * own and never waited for by the loads; its flush proceeds once {@link Nodes} is initialised, since the
- * {@code Nodes.local()} of the flush writer waits for it. The flush overlaps the rest of the start, as the blocking
- * flush of {@code system.local} by {@code SystemKeyspace.persistLocalMetadata()} right after the startup checks does:
- * the system keyspace was scrubbed by the {@code checkSystemKeyspaceState} startup check, right before the
- * {@code SystemKeyspace.checkHealth()} that initialises {@link Nodes}, and flushes concurrent with writes are ordinary. The next {@link #loadLocal()} or
- * {@link #loadPeers()} waits for a pending completion first and rethrows its failure: the {@code Nodes.reload()} of
- * the start, which runs after {@link Nodes} is initialised, thus sees the marker, or fails the start when the
- * completion scheduled at the initialisation failed. A completion scheduled by that reload (only when the files
- * changed in between) is not waited for: a failure is logged and the next start imports again. A crash before
- * the marker is written leaves no marker matching the files (none, {@link ImportState#NOT_IMPORTED}, or the one of
- * an earlier import, {@link ImportState#STALE}): the next start imports DSE's files again, which is idempotent, the
- * rows written being the same, and safe, DSE's files being authoritative for what the crashed start may have learnt
- * in between. With {@code NONE} nothing is flushed and the directory is archived inline, as before.
+ * there would deadlock the start. This completion is therefore scheduled by {@link #loadPeers()} on a thread of its own
+ * and never waited for by the loads that schedule it; its flush proceeds once {@link Nodes} is initialised, since the
+ * {@code Nodes.local()} of the flush writer waits for it. The flush runs concurrently with the start up to
+ * {@code Nodes.reload()}, the commit log replay included, which is safe: the system keyspace was normally scrubbed by
+ * the {@code checkSystemKeyspaceState} startup check, right before the {@code SystemKeyspace.checkHealth()} that
+ * initialises {@link Nodes}, and flushes concurrent with writes are ordinary. The next {@link #loadLocal()} or
+ * {@link #loadPeers()} waits for a pending completion first and rethrows its failure: the {@code Nodes.reload()} of the
+ * start, which runs after {@link Nodes} is initialised, thus sees the marker, or fails the start when the completion
+ * scheduled at the initialisation failed. A completion scheduled by that reload (only when the files changed in
+ * between) is not waited for: a failure is logged and the next start imports again. A crash before the marker is
+ * written leaves no marker matching the files (none, {@link ImportState#NOT_IMPORTED}, or the one of an earlier import,
+ * {@link ImportState#STALE}): the next start imports DSE's files again, which is idempotent, the rows written being the
+ * same, and safe, DSE's files being authoritative for what the crashed start may have learnt in between. With
+ * {@code NONE} nothing is flushed and the directory is archived inline, as before.
  */
 public class CC4UpgradeNodesPersistence extends NodesPersistence
 {
     private static final Logger logger = LoggerFactory.getLogger(CC4UpgradeNodesPersistence.class);
 
-    public static final String IMPORT_MARKER_PREFIX = ".imported-by-cc5-";
+    public static final String IMPORT_MARKER_PREFIX = ".imported-by-hcd-";
     private static final String UNKNOWN_HOST_ID = "unknown";
-    private static final String MARKER_TEMP_NAME = ".cc5-import-marker.tmp";
-    /** The files of the nodes directory the marker fingerprints; the {@code .old} ones only when present. */
+    private static final String MARKER_TEMP_NAME = ".hcd-import-marker.tmp";
+    /** The files of the nodes directory the marker fingerprints. */
     private static final String[] COVERED_FILES = { "local", "peers" };
+    /** The backups DSE leaves after an interrupted write of a covered file. */
     private static final String[] RECOVERY_FILES = { "local.old", "peers.old" };
 
     /**
@@ -119,10 +122,11 @@ public class CC4UpgradeNodesPersistence extends NodesPersistence
     }
 
     /**
-     * Set by {@link #loadLocal()} when the marker matches the files but the system tables lost the imported
-     * identity: {@link #loadPeers()} must then import again too.
+     * Set by {@link #loadLocal()} when it found the import stale (the marker does not match the files, or the system
+     * tables lost the imported identity): {@link #loadPeers()} then imports again too, even when the recovery of an
+     * interrupted DSE write, done by the local import, made the files match the marker again.
      */
-    private boolean tablesLostTheImport;
+    private boolean localStale;
 
     /** Set by {@link #loadLocal()} when it wrote the local row of an import: the completion flushes it. */
     private boolean localImported;
@@ -134,7 +138,7 @@ public class CC4UpgradeNodesPersistence extends NodesPersistence
         if (DatabaseDescriptor.isDse6CompatibilityMode())
             awaitPendingCompletion();
         ImportState state = importState(true);
-        tablesLostTheImport = false;
+        localStale = false;
         localImported = false;
         if (state == ImportState.DONE)
         {
@@ -149,9 +153,9 @@ public class CC4UpgradeNodesPersistence extends NodesPersistence
             // tables would generate a new node identity next to DSE's nodes/local
             logger.warn("DSE node metadata import marker present but the system tables hold host id {} instead of {} " +
                         "from nodes/local: importing DSE's files again", fromTables == null ? null : fromTables.getHostId(), fileHostId);
-            tablesLostTheImport = true;
             state = ImportState.STALE;
         }
+        localStale = state == ImportState.STALE;
         LocalInfo migrated = CC4NodesFileReader.tryReadLocalInfo();
         if (migrated != null)
         {
@@ -173,9 +177,9 @@ public class CC4UpgradeNodesPersistence extends NodesPersistence
     {
         if (DatabaseDescriptor.isDse6CompatibilityMode())
             awaitPendingCompletion();
-        ImportState state = tablesLostTheImport ? ImportState.STALE : importState(false);
+        ImportState state = localStale ? ImportState.STALE : importState(false);
         boolean flushLocal = localImported;
-        tablesLostTheImport = false;
+        localStale = false;
         localImported = false;
         if (state == ImportState.DONE)
         {
@@ -186,10 +190,11 @@ public class CC4UpgradeNodesPersistence extends NodesPersistence
         }
 
         List<PeerInfo> migrated = CC4NodesFileReader.tryReadPeers().collect(Collectors.toList());
-        // DSE always keeps a peers file once it wrote one (an empty map without peers, A27): an absent file was
+        // DSE always keeps a peers file once it wrote one (an empty map without peers): an absent file was
         // removed by someone else and says nothing about which peers are gone
-        boolean peersFileExists = Files.exists(markerDirectory().resolve("peers"));
-        boolean written = state == ImportState.STALE && peersFileExists && deletePeersMissingFrom(migrated);
+        boolean written = state == ImportState.STALE
+                          && Files.exists(markerDirectory().resolve("peers"))
+                          && deletePeersMissingFrom(migrated);
         if (!migrated.isEmpty())
         {
             logger.info("Migrating {} peer entries from CC4 file-based store", migrated.size());
@@ -206,7 +211,7 @@ public class CC4UpgradeNodesPersistence extends NodesPersistence
         {
             if (DatabaseDescriptor.isDse6CompatibilityMode())
                 // a single DSE 6.9 node writes an empty peers map: the normal case, not a warning
-                logger.info("No CC4 peer metadata found to migrate, falling back to system tables");
+                logger.info("No DSE peer metadata found to import, falling back to system tables");
             else
                 logger.warn("No CC4 peer metadata found to migrate, falling back to system tables");
             return super.loadPeers();
@@ -265,7 +270,9 @@ public class CC4UpgradeNodesPersistence extends NodesPersistence
      * Waits for the completion of the last import (flush, then marker) and rethrows its failure; after a success
      * nothing is pending any more. Called by {@link #loadLocal()} and {@link #loadPeers()}, where it never blocks
      * while {@link Nodes} is being initialised: {@link Nodes} creates the only instance of this class of a process,
-     * so its first load has no completion pending.
+     * so its first load has no completion pending. At the {@code Nodes.reload()} of the start it can wait for the
+     * flush, inside the update of the local node metadata that the reload is: other updates of the local node metadata
+     * wait too.
      */
     @VisibleForTesting
     static void awaitPendingCompletion()
@@ -273,6 +280,8 @@ public class CC4UpgradeNodesPersistence extends NodesPersistence
         Future<?> pending = pendingCompletion.get();
         if (pending == null)
             return;
+        if (!pending.isDone())
+            logger.info("Waiting for the DSE node metadata import to be flushed and its marker written");
         FBUtilities.waitOnFuture(pending);
         pendingCompletion.compareAndSet(pending, null);
     }
@@ -304,7 +313,8 @@ public class CC4UpgradeNodesPersistence extends NodesPersistence
 
     /**
      * The DSE workload fields of every entry of {@code nodes/peers} in the metadata directory, as DSE last wrote them:
-     * this software never rewrites that file. Read without recovering an interrupted DSE write.
+     * this software never writes that file, except for restoring DSE's own backup after an interrupted DSE write, as
+     * DSE does. Read without recovering an interrupted DSE write.
      *
      * @return the fields of every entry, empty if there is no {@code nodes/peers} or it holds no peer
      * @throws RuntimeException if the file exists but cannot be read or parsed
@@ -368,11 +378,13 @@ public class CC4UpgradeNodesPersistence extends NodesPersistence
         return DatabaseDescriptor.getMetadataDirectory().toPath().resolve("nodes");
     }
 
+    @VisibleForTesting
     static String markerName(UUID hostId)
     {
         return IMPORT_MARKER_PREFIX + (hostId != null ? hostId.toString() : UNKNOWN_HOST_ID);
     }
 
+    @VisibleForTesting
     static ImportState importState()
     {
         return importState(false);
@@ -387,14 +399,25 @@ public class CC4UpgradeNodesPersistence extends NodesPersistence
         if (markers.isEmpty())
             return ImportState.NOT_IMPORTED;
 
+        // checked before nodes/local is read: an interrupted write may have left it damaged, and the import recovers
+        // it from the backup; a marker never lists a backup (it is written after the import recovered them)
+        for (String name : RECOVERY_FILES)
+        {
+            Path backup = nodes.resolve(name);
+            if (Files.exists(backup))
+            {
+                if (logStale)
+                    logger.warn("The DSE node metadata import marker {} does not match the files in {}: DSE was interrupted " +
+                                "while writing them ({} present); recovering and importing DSE's files again",
+                                markers, nodes, backup.getFileName());
+                return ImportState.STALE;
+            }
+        }
+
         Path marker = nodes.resolve(markerName(CC4NodesFileReader.readLocalHostId()));
         if (!markers.contains(marker))
         {
-            if (logStale && Files.exists(nodes.resolve("local.old")))
-                logger.warn("The DSE node metadata import marker {} does not match {}: DSE was interrupted while writing it " +
-                            "(local.old present); recovering and importing DSE's files again",
-                            markers, nodes.resolve("local"));
-            else if (logStale)
+            if (logStale)
                 logger.warn("The DSE node metadata import marker {} does not name the host id of {} (expected {}): the directory " +
                             "was replaced or comes from another node; importing DSE's files again",
                             markers, nodes.resolve("local"), marker.getFileName());
@@ -414,11 +437,44 @@ public class CC4UpgradeNodesPersistence extends NodesPersistence
         return ImportState.DONE;
     }
 
+    /**
+     * Removes the markers of other host ids once {@code marker} is in place: a stale one left behind costs nothing (only
+     * the expected name is read), so a failure here is logged, not thrown.
+     */
+    private static void removeOtherMarkers(Path nodes, Path marker)
+    {
+        try
+        {
+            for (Path other : listMarkers(nodes))
+            {
+                if (!other.equals(marker))
+                {
+                    logger.info("Removing the stale DSE node metadata import marker {}", other);
+                    try
+                    {
+                        Files.deleteIfExists(other);
+                    }
+                    catch (IOException e)
+                    {
+                        logger.warn("Failed to remove the stale DSE node metadata import marker {}; it is ignored", other, e);
+                    }
+                }
+            }
+        }
+        catch (RuntimeException e)
+        {
+            logger.warn("Failed to look for stale DSE node metadata import markers in {}; any left is ignored", nodes, e);
+        }
+    }
+
     private static List<Path> listMarkers(Path nodes)
     {
         try (Stream<Path> files = Files.list(nodes))
         {
-            return files.filter(p -> p.getFileName().toString().startsWith(IMPORT_MARKER_PREFIX)).collect(Collectors.toList());
+            // a directory or other non-file entry of that name is no marker: the import is then stale or not done,
+            // and under the expected name it fails the marker write (writeImportMarker) rather than being replaced
+            return files.filter(p -> p.getFileName().toString().startsWith(IMPORT_MARKER_PREFIX) && Files.isRegularFile(p))
+                        .collect(Collectors.toList());
         }
         catch (IOException e)
         {
@@ -427,21 +483,18 @@ public class CC4UpgradeNodesPersistence extends NodesPersistence
     }
 
     /**
-     * One line per covered file: {@code name=size:modification time in ms}, or {@code name=absent}; the
-     * {@code .old} files DSE leaves after an interrupted write are listed only when present, so that they never
-     * match a marker written after the import recovered them.
+     * One line per covered file: {@code name=size:modification time in ms:CRC32 of the content in hex}, or
+     * {@code name=absent}. The CRC32 also tells apart a rewrite that keeps the size within the resolution of the
+     * file-system clock; the files are a few kilobytes. The {@code .old} files DSE leaves after an interrupted write
+     * are not covered: {@link #importState} finds the import stale while one exists, and the marker is written after
+     * the import recovered them.
      */
+    @VisibleForTesting
     static String fingerprint(Path nodes)
     {
         StringBuilder sb = new StringBuilder();
         for (String name : COVERED_FILES)
             sb.append(name).append('=').append(describe(nodes.resolve(name))).append('\n');
-        for (String name : RECOVERY_FILES)
-        {
-            Path file = nodes.resolve(name);
-            if (Files.exists(file))
-                sb.append(name).append('=').append(describe(file)).append('\n');
-        }
         return sb.toString();
     }
 
@@ -449,7 +502,11 @@ public class CC4UpgradeNodesPersistence extends NodesPersistence
     {
         try
         {
-            return Files.size(file) + ":" + Files.getLastModifiedTime(file).toMillis();
+            long size = Files.size(file);
+            long modified = Files.getLastModifiedTime(file).toMillis();
+            CRC32 crc = new CRC32();
+            crc.update(Files.readAllBytes(file));
+            return size + ":" + modified + ':' + Long.toHexString(crc.getValue());
         }
         catch (NoSuchFileException e)
         {
@@ -457,7 +514,7 @@ public class CC4UpgradeNodesPersistence extends NodesPersistence
         }
         catch (IOException e)
         {
-            throw new RuntimeException("Failed to read the size and modification time of " + file, e);
+            throw new RuntimeException("Failed to read the size, modification time and content of " + file, e);
         }
     }
 
@@ -465,7 +522,8 @@ public class CC4UpgradeNodesPersistence extends NodesPersistence
     {
         try
         {
-            return Files.readAllLines(marker, StandardCharsets.UTF_8).stream()
+            // decoded leniently: a damaged marker does not match, it does not fail the start
+            return new String(Files.readAllBytes(marker), StandardCharsets.UTF_8).lines()
                         .filter(line -> !line.startsWith("#") && !line.isEmpty())
                         .map(line -> line + '\n')
                         .collect(Collectors.joining());
@@ -479,22 +537,24 @@ public class CC4UpgradeNodesPersistence extends NodesPersistence
     private static String markerContent(Path nodes)
     {
         return "# DSE node metadata imported into the system tables at " + FBUtilities.now() + '\n' +
-               "# the import is skipped while nodes/local and nodes/peers keep this size:modification time\n" +
+               "# the import is skipped while nodes/local and nodes/peers keep this size:modification time:CRC32\n" +
                fingerprint(nodes);
     }
 
     /**
-     * Writes the marker durably (temporary file, fsync, atomic rename, fsync of the directory) after the system
-     * tables were flushed, then removes markers of other host ids. A failure fails the start (at the reload that
-     * waits for the completion, see the class javadoc) instead of warning like a failed archive: without the marker
-     * the next start would import DSE's files again over what this node learnt since, whereas a failed archive only
-     * repeats an idempotent import.
+     * Writes the marker durably (temporary file, fsync, atomic rename, best-effort fsync of the directory) after the
+     * system tables were flushed, then removes markers of other host ids. A failure to write it fails the start (at
+     * the reload that waits for the completion, see the class javadoc) instead of warning like a failed archive:
+     * without the marker the next start would import DSE's files again over what this node learnt since, whereas a
+     * failed archive only repeats an idempotent import.
      */
     private static void writeImportMarker(Path nodes, Path marker, String content)
     {
         Path temp = nodes.resolve(MARKER_TEMP_NAME);
         try
         {
+            if (Files.exists(marker) && !Files.isRegularFile(marker))
+                throw new IOException(marker + " is not a regular file, so it cannot be the import marker: remove it");
             try (FileChannel channel = FileChannel.open(temp, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE))
             {
                 ByteBuffer buffer = StandardCharsets.UTF_8.encode(content);
@@ -504,19 +564,21 @@ public class CC4UpgradeNodesPersistence extends NodesPersistence
             }
             Files.move(temp, marker, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             SyncUtil.trySyncDir(new File(nodes));
-            for (Path other : listMarkers(nodes))
-            {
-                if (!other.equals(marker))
-                {
-                    logger.info("Removing the stale DSE node metadata import marker {}", other);
-                    Files.deleteIfExists(other);
-                }
-            }
+            removeOtherMarkers(nodes, marker);
             logger.info("Wrote the DSE node metadata import marker {}; the nodes/ files stay in place for a rollback", marker);
         }
         catch (IOException e)
         {
-            throw new RuntimeException("Failed to write the import marker " + marker, e);
+            RuntimeException failure = new RuntimeException("Failed to write the import marker " + marker, e);
+            try
+            {
+                Files.deleteIfExists(temp);
+            }
+            catch (IOException | RuntimeException cleanup)
+            {
+                failure.addSuppressed(cleanup);
+            }
+            throw failure;
         }
     }
 }

@@ -37,6 +37,8 @@ import java.util.function.Function;
 import java.util.stream.Stream;
 
 import com.google.common.collect.ImmutableMap;
+import com.google.common.net.HostAndPort;
+import com.google.common.net.InetAddresses;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -50,6 +52,7 @@ import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.module.SimpleModule;
@@ -147,7 +150,7 @@ final class CC4NodesFileReader
      */
     static UUID readLocalHostId()
     {
-        return readLocalFieldWithoutRecovery("host id", cc4Local -> cc4Local.hostId);
+        return readLocalWithoutRecovery("host id", CC4LocalInfo.class, cc4Local -> cc4Local.hostId);
     }
 
     /**
@@ -160,7 +163,7 @@ final class CC4NodesFileReader
      */
     static CassandraVersion readLocalReleaseVersion()
     {
-        return readLocalFieldWithoutRecovery("release version", cc4Local -> cc4Local.releaseVersion);
+        return readLocalWithoutRecovery("release version", CC4LocalInfo.class, cc4Local -> cc4Local.releaseVersion);
     }
 
     /**
@@ -173,21 +176,7 @@ final class CC4NodesFileReader
      */
     static DseNodeWorkloads readLocalWorkloads()
     {
-        Path nodesDir = getCC4NodesDirectory();
-        if (nodesDir == null)
-            return null;
-        Path localPath = nodesDir.resolve("local");
-        if (!Files.exists(localPath))
-            return null;
-        try (InputStream in = new BufferedInputStream(Files.newInputStream(localPath, StandardOpenOption.READ)))
-        {
-            DseWorkloadFields fields = createCC4ObjectMapper().readerFor(DseWorkloadFields.class).readValue(in);
-            return fields.toWorkloads();
-        }
-        catch (Exception e)
-        {
-            throw new RuntimeException("Failed to read the DSE workloads from CC4 local metadata " + localPath, e);
-        }
+        return readLocalWithoutRecovery("DSE workloads", DseWorkloadFields.class, DseWorkloadFields::toWorkloads);
     }
 
     /**
@@ -217,17 +206,17 @@ final class CC4NodesFileReader
         }
         catch (Exception e)
         {
-            throw new RuntimeException("Failed to read the DSE workloads from CC4 peers metadata " + peersPath, e);
+            throw new RuntimeException("Failed to read the DSE workloads from the node metadata file " + peersPath, e);
         }
     }
 
     /**
-     * One field of {@code nodes/local}, read without the transaction recovery of {@link #tryReadLocalInfo()}; null if
-     * the nodes directory or the local file is absent.
+     * {@code nodes/local} read as {@code type}, then {@code field} of it, without the transaction recovery of
+     * {@link #tryReadLocalInfo()}; null if the nodes directory or the local file is absent.
      *
      * @throws RuntimeException if the local file exists but cannot be read or parsed; the message names {@code what}
      */
-    private static <T> T readLocalFieldWithoutRecovery(String what, Function<CC4LocalInfo, T> field)
+    private static <R, T> T readLocalWithoutRecovery(String what, Class<R> type, Function<R, T> field)
     {
         Path nodesDir = getCC4NodesDirectory();
         if (nodesDir == null)
@@ -237,12 +226,12 @@ final class CC4NodesFileReader
             return null;
         try (InputStream in = new BufferedInputStream(Files.newInputStream(localPath, StandardOpenOption.READ)))
         {
-            CC4LocalInfo cc4Local = createCC4ObjectMapper().readerFor(CC4LocalInfo.class).readValue(in);
-            return field.apply(cc4Local);
+            R read = createCC4ObjectMapper().readerFor(type).readValue(in);
+            return field.apply(read);
         }
         catch (Exception e)
         {
-            throw new RuntimeException("Failed to read the " + what + " from CC4 local metadata " + localPath, e);
+            throw new RuntimeException("Failed to read the " + what + " from the node metadata file " + localPath, e);
         }
     }
 
@@ -280,7 +269,7 @@ final class CC4NodesFileReader
             {
                 if (holdsNoPeer(in))
                 {
-                    logger.info("CC4 peers metadata file {} holds an empty map: no peers to migrate", peersPath);
+                    logger.info("The peers metadata file {} holds the empty map DSE writes before a node has peers: no peers to migrate", peersPath);
                     return Stream.empty();
                 }
                 cc4Peers = reader.readValue(in);
@@ -352,6 +341,8 @@ final class CC4NodesFileReader
     /**
      * Handle CC4's transactional file recovery: if a .old backup exists,
      * it means a transaction was interrupted. Restore from .old.
+     * DSE 6 recovers its own files the same way when it reads them, so a DSE file is restored to what DSE itself
+     * would start from.
      */
     private static void maybeRecoverTransaction(Path originalPath, Path backupPath, Path tempPath)
     {
@@ -506,10 +497,9 @@ final class CC4NodesFileReader
 
     /**
      * Whether the peers file read by {@code in}, positioned at its start and supporting mark, holds DSE 6.9's empty
-     * map, which it writes instead of an empty array before the node has any peer (A27); the stream is left at its
-     * start.
+     * map, which it writes instead of an empty array before the node has any peer; the stream is left at its start.
      *
-     * @throws IllegalStateException if the file holds a map with entries: an array of peer entries is expected
+     * @throws IllegalStateException if the file holds any other map: an array of peer entries is expected
      */
     static boolean holdsNoPeer(InputStream in) throws IOException
     {
@@ -519,7 +509,7 @@ final class CC4NodesFileReader
         if (first == MSGPACK_EMPTY_FIXMAP)
             return true;
         if (isMsgpackMap(first))
-            throw new IllegalStateException("unexpected layout: a msgpack map with entries; an array of peer entries was expected");
+            throw new IllegalStateException("unexpected layout: a msgpack map other than DSE's empty map; an array of peer entries was expected");
         return false;
     }
 
@@ -536,7 +526,7 @@ final class CC4NodesFileReader
 
     /**
      * The native transport address of a DSE entry: {@code native_transport_address}, else the deprecated
-     * {@code rpc_address} DSE writes next to it (A17, A28), with {@code native_transport_port} or the configured
+     * {@code rpc_address} DSE writes next to it, with {@code native_transport_port} or the configured
      * native port.
      */
     private static InetAddressAndPort dseNativeAddress(InetAddress nativeTransportAddress, InetAddress rpcAddress, Integer nativeTransportPort)
@@ -568,8 +558,8 @@ final class CC4NodesFileReader
         InetAddressAndPort broadcastAddressAndPort;
         @JsonProperty("listen_address_and_port")
         InetAddressAndPort listenAddressAndPort;
-        // DSE 6 keys (A17, A25, A28): plain addresses, ports in their own keys.
-        // DSE keys deliberately ignored (recomputed at startup, DSE-only, or without a CC5 counterpart):
+        // DSE 6 keys: plain addresses, ports in their own keys.
+        // DSE keys deliberately ignored (recomputed at startup, DSE-only, or without an HCD 2.0 counterpart):
         // key, native_transport_port_ssl, storage_port_ssl, jmx_port, dse_version, graph, server_id,
         // workload, workloads, cql_version, gossip_generation, native_protocol_version,
         // last_nodesync_checkpoint_time. rpc_address is read only as the last fallback for the native address.
@@ -613,7 +603,7 @@ final class CC4NodesFileReader
         Collection<Token> tokens;
         @JsonProperty("native_transport_address_and_port")
         InetAddressAndPort nativeTransportAddressAndPort;
-        // DSE 6 keys (A28): peer and preferred_ip are plain addresses, their port is storage_port.
+        // DSE 6 keys: peer and preferred_ip are plain addresses, their port is storage_port.
         // DSE keys deliberately ignored: native_transport_port_ssl, storage_port_ssl, jmx_port, dse_version,
         // graph, server_id, workload, workloads. rpc_address is read only as the last fallback for the native address.
         // graph, workload and workloads are not imported; the DSE 6 mode only checks them (readPeerWorkloads).
@@ -638,7 +628,8 @@ final class CC4NodesFileReader
 
         /**
          * An entry written by DSE: it carries keys a CC4 peer entry never has. Its {@code peer} and
-         * {@code preferred_ip} take {@code storage_port}, or the configured storage port without that key.
+         * {@code preferred_ip} take {@code storage_port}, or the configured storage port without that key; a port
+         * written in a textual address of such an entry is overridden (DSE writes these addresses as raw bytes).
          */
         boolean isDseLayout()
         {
@@ -647,8 +638,8 @@ final class CC4NodesFileReader
     }
 
     /**
-     * The DSE workload keys of an entry of {@code nodes/local} or {@code nodes/peers} (A36), and the address of a
-     * peer entry; a CC4 file has none of the workload keys.
+     * The DSE workload keys of an entry of {@code nodes/local} or {@code nodes/peers}, and the address of a peer
+     * entry; a CC4 file has none of the workload keys.
      */
     @JsonIgnoreProperties(ignoreUnknown = true)
     static class DseWorkloadFields
@@ -724,7 +715,7 @@ final class CC4NodesFileReader
             }
             // the msgpack parser turns a string into its UTF-8 bytes in getBinaryValue(), so branch on the token type
             if (jsonParser.currentToken() == JsonToken.VALUE_STRING)
-                return InetAddressAndPort.getByName(jsonParser.getText());
+                return textualAddressAndPort(jsonParser);
             try
             {
                 return InetAddressAndPort.getByAddress(jsonParser.getBinaryValue());
@@ -737,7 +728,10 @@ final class CC4NodesFileReader
         }
     }
 
-    /** DSE writes a plain address as its raw bytes (4 for IPv4, 16 for IPv6); a textual address is accepted too. */
+    /**
+     * DSE writes a plain address as its raw bytes (4 for IPv4, 16 for IPv6); an IP literal written as a msgpack string,
+     * without a port, is accepted too.
+     */
     private static final class InetAddressDeserializer extends JsonDeserializer<InetAddress>
     {
         @Override
@@ -745,8 +739,41 @@ final class CC4NodesFileReader
         {
             // the msgpack parser turns a string into its UTF-8 bytes in getBinaryValue(), so branch on the token type
             if (jsonParser.currentToken() == JsonToken.VALUE_STRING)
-                return InetAddress.getByName(jsonParser.getText());
+                return ipLiteral(jsonParser, jsonParser.getText());
             return InetAddress.getByAddress(jsonParser.getBinaryValue());
+        }
+    }
+
+    /**
+     * An address written as a msgpack string: an IP literal with an optional port ({@code 10.0.0.1:7000},
+     * {@code [2001:db8::1]:7000}; an IPv6 literal takes a port only in brackets, a bare one is an address without a
+     * port). A host name is refused rather than resolved, so that a string value never waits on name resolution.
+     */
+    private static InetAddressAndPort textualAddressAndPort(JsonParser jsonParser) throws IOException
+    {
+        String text = jsonParser.getText();
+        HostAndPort hostAndPort;
+        try
+        {
+            hostAndPort = HostAndPort.fromString(text);
+        }
+        catch (IllegalArgumentException e)
+        {
+            throw JsonMappingException.from(jsonParser, "not an IP address with an optional port: '" + text + "'", e);
+        }
+        InetAddress address = ipLiteral(jsonParser, hostAndPort.getHost());
+        return InetAddressAndPort.getByAddressOverrideDefaults(address, hostAndPort.hasPort() ? hostAndPort.getPort() : null);
+    }
+
+    private static InetAddress ipLiteral(JsonParser jsonParser, String text) throws JsonMappingException
+    {
+        try
+        {
+            return InetAddresses.forString(text);
+        }
+        catch (IllegalArgumentException e)
+        {
+            throw JsonMappingException.from(jsonParser, "not an IP address: '" + text + "'", e);
         }
     }
 

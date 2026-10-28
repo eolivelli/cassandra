@@ -82,10 +82,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  *     before a rollback. Here they stay pending: the peer stays down, and the in-JVM instances never start the hints
  *     dispatch (no gossip, see {@link #startHintsDispatch});</li>
  * <li>metadata: {@code nodes/local} and {@code nodes/peers} byte-for-byte as before the upgrade: keep; the import
- *     marker {@code nodes/.imported-by-cc5-<host id>}: delete. A later upgrade of the node already imports again
+ *     marker {@code nodes/.imported-by-hcd-<host id>}: delete. A later upgrade of the node already imports again
  *     when DSE rewrote {@code nodes/local} or {@code nodes/peers} after the rollback (the marker records their size
  *     and modification time); deleting it also covers a rewrite that keeps both (a restore that preserves the
- *     modification time, a coarse file-system clock). Its temporary file {@code nodes/.cc5-import-marker.tmp},
+ *     modification time, a coarse file-system clock). Its temporary file {@code nodes/.hcd-import-marker.tmp},
  *     left only by a crash while the marker is written: delete too; the upgrade marker {@code dse-upgrade-in-progress}:
  *     keep while the cluster is mixed (it is what refuses a start of this software without the mode);</li>
  * <li>saved caches: only cache files of this software, if any (none after a forced save here): delete.</li>
@@ -222,7 +222,7 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
             assertThat(walk(metadataDir.toString())).containsExactlyInAnyOrder("dse-upgrade-in-progress",
                                                                                "nodes/local",
                                                                                "nodes/peers",
-                                                                               "nodes/.imported-by-cc5-" + config.hostId());
+                                                                               "nodes/.imported-by-hcd-" + config.hostId());
             for (Map.Entry<String, byte[]> file : nodeFilesBeforeUpgrade.entrySet())
                 assertThat(read(metadataDir.resolve("nodes").resolve(file.getKey()))).as("nodes/" + file.getKey() + " untouched")
                                                                                      .isEqualTo(file.getValue());

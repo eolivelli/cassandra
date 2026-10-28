@@ -211,7 +211,7 @@ public class CC4UpgradeNodesPersistenceTest extends CQLTester
             DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
             new NodesPersistence().deletePeer(peer);
         }
-        // only catches a return to an asynchronous completion with NONE: nothing is scheduled today
+        // a completion scheduled by mistake with NONE would flush now that the loads returned: none may have run
         CC4UpgradeNodesPersistence.awaitPendingCompletion();
         assertThat(persistence.flushes).isEmpty();
     }

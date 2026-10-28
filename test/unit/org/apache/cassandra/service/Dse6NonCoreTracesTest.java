@@ -577,7 +577,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
             assertThatThrownBy(Dse6NonCoreTraces::verifyAtStartup)
             .isInstanceOfSatisfying(StartupException.class, e -> assertThat(e.returnCode).isEqualTo(StartupException.ERR_WRONG_DISK_STATE))
             .hasMessageStartingWith(FOUND + "DSE Advanced Replication: keyspace dse_advrep; DSE files that cannot be read: nodes/peers " +
-                                    "(java.lang.RuntimeException: Failed to read the DSE workloads from CC4 peers metadata " + nodes.resolve("peers") +
+                                    "(java.lang.RuntimeException: Failed to read the DSE workloads from the node metadata file " + nodes.resolve("peers") +
                                     "), so the workloads of the peers are unknown" + REMEDY_PREFIX + "stop Advanced Replication, " +
                                     "migrate what its keyspace holds if it is needed and drop it, empty or not" + REMEDY_SUFFIX + ". " + readable)
             .hasCauseInstanceOf(RuntimeException.class);
@@ -606,15 +606,15 @@ public class Dse6NonCoreTracesTest extends CQLTester
                            "Cassandra recorded for a peer would not refuse the start of this node");
                 // with the exception that says why
                 assertThat(warnings.get(0).getThrowableProxy()).isNotNull();
-                assertThat(warnings.get(0).getThrowableProxy().getMessage()).isEqualTo("Failed to read the DSE workloads from CC4 peers metadata " + nodes.resolve("peers"));
+                assertThat(warnings.get(0).getThrowableProxy().getMessage()).isEqualTo("Failed to read the DSE workloads from the node metadata file " + nodes.resolve("peers"));
 
                 DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
                 schemaChange("DROP KEYSPACE dse_advrep");
                 DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
                 assertThat(logsOf(Level.INFO, Dse6NonCoreTraces::verifyAtStartup)).containsExactly(NO_TRACE + " apart from what of nodes/peers is ignored");
                 assertThat(Dse6NonCoreTraces.status()).isEqualTo("none but nodes/peers ignored (" + OVERRIDE_KEY + "=true): nodes/peers cannot " +
-                                                                 "be read (java.lang.RuntimeException: Failed to read the DSE workloads from CC4 " +
-                                                                 "peers metadata " + nodes.resolve("peers") + ")");
+                                                                 "be read (java.lang.RuntimeException: Failed to read the DSE workloads from the " +
+                                                                 "node metadata file " + nodes.resolve("peers") + ")");
 
                 // nodes/local is this node's own record: the override does not cover it
                 Files.write(nodes.resolve("local"), new byte[]{ (byte) 0x85, 0x01 });
@@ -622,7 +622,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
                 .isInstanceOfSatisfying(StartupException.class, e -> assertThat(e.returnCode).isEqualTo(StartupException.ERR_WRONG_DISK_STATE))
                 .hasMessage("internode_compatibility_mode DSE_6 refused: cannot check for traces of DSE features that this software does " +
                             "not support; only DSE core (the Cassandra workload) can be upgraded. DSE files that cannot be read: nodes/local " +
-                            "(java.lang.RuntimeException: Failed to read the DSE workloads from CC4 local metadata " + nodes.resolve("local") +
+                            "(java.lang.RuntimeException: Failed to read the DSE workloads from the node metadata file " + nodes.resolve("local") +
                             "), so the workloads of this node are unknown. Make nodes/local readable: the files DSE wrote in the metadata directory, left in place in DSE_6 mode " +
                             "(restore them from the pre-upgrade snapshot if they are damaged)");
             }

@@ -24,11 +24,10 @@ import javax.annotation.Nullable;
 
 /**
  * The workload fields DataStax Enterprise writes for a node in its {@code nodes/local} file, or for a peer in its
- * {@code nodes/peers} file (collection answer A36): {@code workloads}, the set of the DSE workloads the node runs
- * ({@code Cassandra}, {@code Search}, {@code Analytics}, {@code Graph}, {@code Unknown}), {@code graph}, true when
- * DSE Graph is enabled, and {@code workload}, the legacy single string ({@code Cassandra}, {@code SearchAnalytics},
- * ...). This software does not import them: a node in {@code internode_compatibility_mode: DSE_6} only checks them
- * ({@code Dse6NonCoreTraces}).
+ * {@code nodes/peers} file: {@code workloads}, the set of the DSE workloads the node runs ({@code Cassandra},
+ * {@code Search}, {@code Analytics}, {@code Graph}, {@code Unknown}), {@code graph}, true when DSE Graph is enabled,
+ * and {@code workload}, the legacy single string ({@code Cassandra}, {@code SearchAnalytics}, ...). This software does
+ * not import them: a node in {@code internode_compatibility_mode: DSE_6} only checks them ({@code Dse6NonCoreTraces}).
  */
 public final class DseNodeWorkloads
 {

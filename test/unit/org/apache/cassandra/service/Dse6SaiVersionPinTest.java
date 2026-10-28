@@ -414,7 +414,7 @@ public class Dse6SaiVersionPinTest
             .isInstanceOf(StartupException.class)
             .hasMessageStartingWith(Dse6SaiVersionPin.REFUSED + "the DSE release stored for this node or its saved peers, from which the SAI " +
                                     "on-disk version to pin is chosen, cannot be read (java.lang.RuntimeException: Failed to read the " +
-                                    "release version from CC4 local metadata ")
+                                    "release version from the node metadata file ")
             .hasMessageEndingWith("-D" + OVERRIDE_KEY + "=true starts the node despite this check (with a warning), for a node that " +
                                   "will not be rolled back to DSE")
             .satisfies(e -> assertThat(((StartupException) e).returnCode).isEqualTo(StartupException.ERR_WRONG_DISK_STATE));
@@ -442,7 +442,7 @@ public class Dse6SaiVersionPinTest
             assertThat(appender.list).singleElement().satisfies(event -> {
                 assertThat(event.getLevel()).isEqualTo(Level.WARN);
                 assertThat(event.getThrowableProxy()).isNotNull();
-                assertThat(event.getThrowableProxy().getMessage()).startsWith("Failed to read the release version from CC4 local metadata ");
+                assertThat(event.getThrowableProxy().getMessage()).startsWith("Failed to read the release version from the node metadata file ");
                 assertThat(event.getThrowableProxy().getCause()).isNotNull();
             });
         }
