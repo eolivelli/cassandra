@@ -44,12 +44,11 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_VERSIO
 /**
  * In {@code internode_compatibility_mode: DSE_6}, refuses to start unless the SAI on-disk version this node writes
  * ({@code cassandra.sai.latest.version}) is pinned to the one the cluster's DSE release writes: {@code aa} for DSE 6.8,
- * {@code ca} for DSE 6.9 (A26; DSE 6.9.26 writes {@code bb-1-bti-SAI+ca+*.db}, see the captures under
- * {@code docs/dse-to-cc5/collect/answers/captures/dse-6.9.26-0c77b67/test-sstable}). By default this software writes a
- * newer version, whose files DSE ignores: a node rolled back to DSE rebuilds the index of every sstable this node
- * flushed or compacted, whereas with the pin at {@code aa} DSE 6.8.65 read the index files unchanged (lab run of
- * 2026-09-28). A rollback to DSE 6.9.26 with the pin at {@code ca} is still to be run in the lab. The pin is required
- * until the flag drop, after which no node goes back to DSE.
+ * {@code ca} for DSE 6.9 (DSE 6.9.26 writes {@code bb-1-bti-SAI+ca+*.db}). By default this software writes a newer
+ * version, whose files DSE ignores: a node rolled back to DSE rebuilds the index of every sstable this node flushed or
+ * compacted, whereas DSE 6.8.65 with the pin at {@code aa}, and DSE 6.9.26 with the pin at {@code ca}, were observed
+ * to keep the index files this node wrote, without rebuilding them, after a rollback. The pin is required until the flag
+ * drop, after which no node goes back to DSE.
  * <p>
  * The DSE release is the {@code 4.0.0.<build>} release ({@link DseCompat#isDse6ReleaseVersion}) stored for
  * this node, in the {@code nodes/local} file DSE wrote (it stays in place in this mode) or in {@code system.local}
@@ -64,8 +63,8 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_VERSIO
  *     upgrade requires one DSE release across the cluster;</li>
  *     <li>one DSE version: the property must be present (its default value does not count) and equal to the version
  *     of that release;</li>
- *     <li>no release of a known DSE version (no DSE release stored, as in the in-JVM tests whose old nodes are HCD 1.2,
- *     or only releases of other DSE 6 versions): the property must be present and be {@code aa} or {@code ca}.</li>
+ *     <li>no release of a known DSE version (no DSE release stored, as on a node that never ran DSE, or only
+ *     releases of other DSE 6 versions): the property must be present and be {@code aa} or {@code ca}.</li>
  * </ul>
  * {@code cassandra.internode_compatibility_mode.ignore_sai_version_pin=true} turns a refusal into a warning, and is
  * reported at WARN on every start. With {@code NONE} nothing is read or checked.
@@ -80,15 +79,14 @@ public final class Dse6SaiVersionPin
     static final String REFUSED = "internode_compatibility_mode DSE_6 refused: ";
     private static final String WHERE = "conf/jvm-server.options (or JVM_EXTRA_OPTS)";
     private static final String WHY = "a node rolled back to DSE must read the SAI index files this node writes, and DSE ignores " +
-                                      "the index files of a version it does not know and rebuilds those indexes at startup " +
-                                      "(see the DSE 6 upgrade runbook)";
+                                      "the index files of a version it does not know and rebuilds those indexes at startup";
     /** The holders listed in a message; the others are counted. */
     @VisibleForTesting
     static final int LISTED_HOLDERS = 5;
     static final String THIS_NODE_IN_NODES_LOCAL = "this node in nodes/local";
     static final String THIS_NODE_IN_SYSTEM_LOCAL = "this node in system.local";
 
-    /** The DSE versions that write SAI index files, with the SAI on-disk version each writes (A26). */
+    /** The DSE versions that write SAI index files, with the SAI on-disk version each writes. */
     enum DseVersion
     {
         DSE_6_8("DSE 6.8", 8, "aa"),

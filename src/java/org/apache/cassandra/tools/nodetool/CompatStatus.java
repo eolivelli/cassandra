@@ -149,8 +149,7 @@ public class CompatStatus extends NodeTool.NodeToolCmd
         return DseCompat.messagingVersionFromGossip(rawVersion) != rawVersion;
     }
 
-    @VisibleForTesting
-    static void printDseSaiVersionPin(NodeProbe probe, PrintStream out)
+    private static void printDseSaiVersionPin(NodeProbe probe, PrintStream out)
     {
         // the server returns null before the check: an Optional tells it from a server without the attribute
         Optional<String> pin = ifReported(() -> Optional.ofNullable(probe.getDseSaiVersionPin()));

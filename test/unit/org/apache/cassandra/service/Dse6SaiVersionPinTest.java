@@ -41,6 +41,8 @@ import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.exceptions.StartupException;
+import org.apache.cassandra.index.sai.disk.format.IndexComponentType;
+import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.MessagingService;
@@ -132,6 +134,12 @@ public class Dse6SaiVersionPinTest
     /** Runs {@code action} and returns the messages {@link Dse6SaiVersionPin} logged at {@code level} or above meanwhile. */
     private static List<String> logsOf(Level level, CheckedRunnable action) throws Exception
     {
+        return eventsOf(level, action).stream().map(ILoggingEvent::getFormattedMessage).collect(Collectors.toList());
+    }
+
+    /** Runs {@code action} and returns the events {@link Dse6SaiVersionPin} logged at {@code level} or above meanwhile. */
+    private static List<ILoggingEvent> eventsOf(Level level, CheckedRunnable action) throws Exception
+    {
         Logger logger = (Logger) LoggerFactory.getLogger(Dse6SaiVersionPin.class);
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start();
@@ -150,7 +158,6 @@ public class Dse6SaiVersionPinTest
         }
         return appender.list.stream()
                             .filter(e -> e.getLevel().isGreaterOrEqual(level))
-                            .map(ILoggingEvent::getFormattedMessage)
                             .collect(Collectors.toList());
     }
 
@@ -189,6 +196,27 @@ public class Dse6SaiVersionPinTest
         assertThat(Dse6SaiVersionPin.dseVersion(new CassandraVersion("5.0.4"))).isNull();
     }
 
+    /** The SAI version each DSE release is pinned to names the index files that release wrote (the DSE fixtures). */
+    @Test
+    public void saiVersionOfEachDseReleaseNamesTheIndexFilesItWrote() throws IOException
+    {
+        assertThat(Dse6SaiVersionPin.saiVersionOf(new CassandraVersion(DSE_68))).isEqualTo("aa");
+        assertThat(Dse6SaiVersionPin.saiVersionOf(new CassandraVersion(DSE_69))).isEqualTo("ca");
+        assertThat(Dse6SaiVersionPin.saiVersionOf(new CassandraVersion("4.0.0.678"))).isNull();
+        assertThat(Dse6SaiVersionPin.saiVersionOf(new CassandraVersion("4.0.11.0"))).isNull();
+        assertThat(Dse6SaiVersionPin.saiVersionOf(null)).isNull();
+
+        for (DseVersion fixture : DseVersion.values())
+        {
+            Version pinned = Version.parse(Dse6SaiVersionPin.saiVersionOf(new CassandraVersion(fixture.releaseVersion)));
+            String groupComplete = pinned.fileNameFormatter().format(IndexComponentType.GROUP_COMPLETION_MARKER, (String) null, 0);
+            List<String> written = DseFixtures.sstableComponents(fixture).stream()
+                                              .map(p -> p.getFileName().toString())
+                                              .collect(Collectors.toList());
+            assertThat(written).as("index files of " + fixture).contains("bb-1-bti-" + groupComplete);
+        }
+    }
+
     @Test
     public void derivedAaPasses() throws Exception
     {
@@ -219,8 +247,8 @@ public class Dse6SaiVersionPinTest
                     "version " + DEFAULT + ") but this node ran DSE 6.8 (" + DSE_68 + " of this node in nodes/local), which writes SAI " +
                     "version aa. Add -D" + KEY + "=aa to conf/jvm-server.options (or JVM_EXTRA_OPTS) and restart; a node rolled back " +
                     "to DSE must read the SAI index files this node writes, and DSE ignores the index files of a version it does not " +
-                    "know and rebuilds those indexes at startup (see the DSE 6 upgrade runbook); -D" + OVERRIDE_KEY + "=true starts " +
-                    "the node despite this check (with a warning), for a node that will not be rolled back to DSE");
+                    "know and rebuilds those indexes at startup; -D" + OVERRIDE_KEY + "=true starts the node despite this check " +
+                    "(with a warning), for a node that will not be rolled back to DSE");
         assertThat(Dse6SaiVersionPin.status()).isNull();
         // with peers among the sources, the cluster ran it
         assertThatThrownBy(() -> Dse6SaiVersionPin.verify(releases(release(NODES_LOCAL, DSE_68), release("peer 127.0.0.2:7000", DSE_68)), pinned(null)))
@@ -427,19 +455,7 @@ public class Dse6SaiVersionPinTest
                                                    "chosen, cannot be read (");
             assertThat(Dse6SaiVersionPin.status()).startsWith("not enforced (" + OVERRIDE_KEY + "=true), this node writes SAI version aa: ");
             // the warning carries the failure, with the parse error as its cause
-            Logger logger = (Logger) LoggerFactory.getLogger(Dse6SaiVersionPin.class);
-            ListAppender<ILoggingEvent> appender = new ListAppender<>();
-            appender.start();
-            logger.addAppender(appender);
-            try
-            {
-                StartupChecks.checkDse6SaiVersionPin.execute(OPTIONS);
-            }
-            finally
-            {
-                logger.detachAppender(appender);
-            }
-            assertThat(appender.list).singleElement().satisfies(event -> {
+            assertThat(eventsOf(Level.WARN, () -> StartupChecks.checkDse6SaiVersionPin.execute(OPTIONS))).singleElement().satisfies(event -> {
                 assertThat(event.getLevel()).isEqualTo(Level.WARN);
                 assertThat(event.getThrowableProxy()).isNotNull();
                 assertThat(event.getThrowableProxy().getMessage()).startsWith("Failed to read the release version from the node metadata file ");
@@ -458,18 +474,21 @@ public class Dse6SaiVersionPinTest
         PeerInfo upgradedPeer = new PeerInfo().setPeerAddressAndPort(InetAddressAndPort.getByName("127.0.0.4:7000"));
         upgradedPeer.setReleaseVersion(new CassandraVersion("5.0.7.0"));
         PeerInfo noRelease = new PeerInfo().setPeerAddressAndPort(InetAddressAndPort.getByName("127.0.0.5:7000"));
+        PeerInfo noAddress = new PeerInfo();
+        noAddress.setReleaseVersion(new CassandraVersion(DSE_68));
 
         List<String> found = Dse6SaiVersionPin.storedReleases(new CassandraVersion(DSE_68), new CassandraVersion("5.0.7.0"),
-                                                              List.of(dsePeer, hcdPeer, upgradedPeer, noRelease))
+                                                              List.of(dsePeer, hcdPeer, upgradedPeer, noRelease, noAddress))
                                               .stream().map(StoredRelease::toString).collect(Collectors.toList());
-        assertThat(found).containsExactly(DSE_68 + " of this node in nodes/local", DSE_68 + " of peer 127.0.0.2:7000");
+        assertThat(found).containsExactly(DSE_68 + " of this node in nodes/local", DSE_68 + " of peer 127.0.0.2:7000",
+                                          DSE_68 + " of peer (no address)");
 
         // the first start after the import: system.local still holds the imported release, listed once
         found = Dse6SaiVersionPin.storedReleases(new CassandraVersion(DSE_68), new CassandraVersion(DSE_68), List.of())
                                  .stream().map(StoredRelease::toString).collect(Collectors.toList());
         assertThat(found).containsExactly(DSE_68 + " of this node in nodes/local");
 
-        // no nodes/local (the in-JVM stand-ins): only system.local counts
+        // no nodes/local: only system.local counts
         found = Dse6SaiVersionPin.storedReleases(null, new CassandraVersion(DSE_69), List.of())
                                  .stream().map(StoredRelease::toString).collect(Collectors.toList());
         assertThat(found).containsExactly(DSE_69 + " of this node in system.local");
