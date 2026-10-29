@@ -274,9 +274,19 @@ public class CompatStatusTest extends CQLTester
             {
                 Dse6AccessControlCheck.recheck();
                 String found = ToolRunner.invokeNodetool("compatstatus").getStdout();
-                assertThat(found).contains("DSE access controls ignored  : 2 (found by ");
+                assertThat(found).contains("DSE access controls ignored  : 2 (found by a LOCAL_QUORUM read)\n");
                 assertThat(found).contains("\n  row-level grant role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]\n" +
                                            "  row-level restricted table in the schema " + KEYSPACE + '.' + table + " (tenant column tenant)\n");
+
+                // a check that could read this node's replica only: a lower bound
+                Dse6AccessControlCheck.recheck(consistency -> {
+                    if (consistency != null)
+                        throw new IllegalStateException("cluster-wide read failed");
+                    return Dse6AccessControlCheck.scan(null);
+                });
+                assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout())
+                .contains("DSE access controls ignored  : at least 2 (found by this node's replica only: the cluster-wide read failed " +
+                          "(cluster-wide read failed))\n");
 
                 // a check that could read no permissions: unknown, with the tables of the schema listed all the same
                 RuntimeException broken = new IllegalStateException("broken read");

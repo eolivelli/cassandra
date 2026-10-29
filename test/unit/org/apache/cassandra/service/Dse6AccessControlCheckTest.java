@@ -22,6 +22,7 @@ import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.function.LongConsumer;
@@ -72,14 +73,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
- * The fail-fast check on DSE access controls ({@code docs/dse-to-cc5/SECURITY.md}): {@code RESTRICT} entries,
- * row-level grants and tables restricted to rows (the {@code DSE_RLACA} table extension) refuse the start in
- * {@code DSE_6} mode, delegations only warn, the other table extensions are not access controls, the override property and
- * {@code NONE} let the node start. The rows are written as DSE leaves them; the DSE-only columns are added to this
- * software's {@code role_permissions} table for the tests that need them. This node never joins a ring, so the
- * cluster-wide pass cannot reach its consistency level here: what it does then (refuse, unless overridden) is tested
- * here, and what it finds on a real cluster in the in-JVM {@code Dse6GuardsTest}. The tests of the lone DSE write
- * grants that need a complete cluster-wide read give this node a token, which makes it the replica of every partition.
+ * The fail-fast check on DSE access controls: {@code RESTRICT} entries, row-level grants and tables restricted to rows
+ * (the {@code DSE_RLACA} table extension) refuse the start in {@code DSE_6} mode, delegations only warn, the other table
+ * extensions are not access controls, the override property and {@code NONE} let the node start. The rows are
+ * written as DSE leaves them; the DSE-only columns are added to this software's {@code role_permissions} table for the
+ * tests that need them. This node never joins a ring, so the cluster-wide pass cannot reach its consistency level
+ * here: what it does then (refuse, unless overridden) is tested here, and what it finds on a real cluster in the in-JVM
+ * {@code Dse6GuardsTest}. The tests of the lone DSE write grants that need a complete cluster-wide read give this node a
+ * token, which makes it the replica of every partition.
  * <p>
  * The lone DSE write grants ({@code UPDATE} or {@code TRUNCATE} alone, which {@code CassandraAuthorizer} drops) are
  * listed by every pass, logged in one warning by the second startup pass, and those the periodic check lists first by
@@ -92,7 +93,16 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 public class Dse6AccessControlCheckTest extends CQLTester
 {
     private static final String OVERRIDE = "-Dcassandra.internode_compatibility_mode.ignore_dse_restrictions=true";
-    private static final String ROLL_BACK = "Roll this node back to DSE (the rollback procedure of the runbook), remove them there (";
+    private static final String ROLL_BACK = "Roll this node back to DSE, remove them there (";
+    /** The advice of a refusal that read rows of this node's replica. */
+    private static final String STALE = "The rows listed from system_auth.role_permissions may be stale: the replica may hold partitions this " +
+                                        "node no longer owns (once it is rolled back to DSE, run nodetool cleanup system_auth on it), or miss a " +
+                                        "removal made on DSE while this node was down (once it is rolled back to DSE, hints or nodetool repair " +
+                                        "system_auth deliver it). ";
+    /** The warning of every start with the override set. */
+    private static final String OVERRIDE_SET = "cassandra.internode_compatibility_mode.ignore_dse_restrictions=true is set: the DSE access " +
+                                               "controls this software does not enforce are dropped knowingly instead of refusing the start, " +
+                                               "and the cluster-wide check is not retried; remove it once they are removed on DSE";
     private static final String UPGRADE_AGAIN = ") and upgrade it again; or start with " + OVERRIDE + " to drop them knowingly";
     /** The advice of a refusal that found row-level grants only. */
     private static final String REMEDY = ROLL_BACK + "REVOKE the row-level grants" + UPGRADE_AGAIN;
@@ -219,7 +229,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
     {
         dse6();
         execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('analyst', 'data/ks1/t1', {'SELECT'})");
-        Dse6AccessControlCheck.Findings findings = Dse6AccessControlCheck.scan(null);
+        Findings findings = Dse6AccessControlCheck.scan(null);
         assertThat(findings.restrictions).isEmpty();
         assertThat(findings.rowLevelGrants).isEmpty();
         assertThat(findings.delegations).isEmpty();
@@ -237,7 +247,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
         .isInstanceOf(StartupException.class)
         .hasMessage("internode_compatibility_mode DSE_6 refused: DSE access controls that this software does not enforce would grant access " +
                     "if ignored (found by this node's replica): row-level grants [role 'analyst' on rows/top_secret/data/ks1/table1: [MODIFY, SELECT]]. " +
-                    "The replica may also hold partitions this node no longer owns: if the rows listed from system_auth.role_permissions are stale, run nodetool cleanup system_auth on DSE. " + REMEDY);
+                    STALE + REMEDY);
     }
 
     @Test
@@ -274,7 +284,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
         addDseColumns();
         dse6();
         execute("INSERT INTO system_auth.role_permissions (role, resource, permissions, grantables) VALUES ('delegate', 'data/ks1', {'SELECT'}, {'SELECT'})");
-        Dse6AccessControlCheck.Findings findings = Dse6AccessControlCheck.scan(null);
+        Findings findings = Dse6AccessControlCheck.scan(null);
         assertThat(findings.delegations).containsExactly("role 'delegate' on data/ks1: [SELECT]");
         assertThat(findings.wouldGrantAccessIfDropped()).isFalse();
         // fail closed: dropped with a warning, the node starts; the warning comes from the cluster-wide pass only (once per start)
@@ -332,7 +342,10 @@ public class Dse6AccessControlCheckTest extends CQLTester
             assertThatThrownBy(Dse6AccessControlCheck::verifyAfterJoin)
             .isInstanceOf(StartupException.class)
             .hasMessageContaining("(found by this node's replica only: the cluster-wide read failed (Cannot achieve consistency level LOCAL_QUORUM)): " +
-                                  "row-level grants [role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]]. The replica may also hold partitions");
+                                  "row-level grants [role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]]. The rows listed from " +
+                                  "system_auth.role_permissions may be stale: the replica may hold partitions this node no longer owns (once " +
+                                  "it is rolled back to DSE, run nodetool cleanup system_auth on it), or miss a removal made on DSE while this " +
+                                  "node was down (once it is rolled back to DSE, hints or nodetool repair system_auth deliver it). ");
             assertThatThrownBy(Dse6AccessControlCheck::verifyAtStartup).isInstanceOf(StartupException.class);
 
             // with a clean table the node starts, with a warning
@@ -357,7 +370,8 @@ public class Dse6AccessControlCheckTest extends CQLTester
         try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
         {
             assertThat(warnings(Dse6AccessControlCheck::verifyAtStartup))
-            .containsExactly("DSE access controls that this software does not enforce are ignored " +
+            .containsExactly(OVERRIDE_SET,
+                             "DSE access controls that this software does not enforce are ignored " +
                              "(cassandra.internode_compatibility_mode.ignore_dse_restrictions=true) and access opens up accordingly " +
                              "(this node's replica): row-level grants [role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]]");
         }
@@ -459,8 +473,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
         .isInstanceOf(StartupException.class)
         .hasMessage("internode_compatibility_mode DSE_6 refused: DSE access controls that this software does not enforce would grant access " +
                     "if ignored (found by this node's replica): row-level grants [role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]]; " +
-                    "row-level restricted tables in the schema [" + table + " (tenant column tenant)]. The replica may also hold partitions " +
-                    "this node no longer owns: if the rows listed from system_auth.role_permissions are stale, run nodetool cleanup system_auth on DSE. " + ROLL_BACK +
+                    "row-level restricted tables in the schema [" + table + " (tenant column tenant)]. " + STALE + ROLL_BACK +
                     "REVOKE the row-level grants, UNRESTRICT ROWS ON " + table + UPGRADE_AGAIN);
 
         // the periodic check reports them, from this node's replica when the cluster-wide read cannot be made
@@ -535,7 +548,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
     private static String tablesRemedyOfTheErrorFor(String table)
     {
         return "; the tables restricted to rows are in this node's schema, which DSE DDL does not reach, and refuse its next start: roll " +
-               "it back to DSE (the rollback procedure of the runbook), run UNRESTRICT ROWS ON " + table + " there and upgrade it again";
+               "it back to DSE, run UNRESTRICT ROWS ON " + table + " there and upgrade it again";
     }
 
     @Test
@@ -550,7 +563,8 @@ public class Dse6AccessControlCheckTest extends CQLTester
         try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
         {
             assertThat(warnings(Dse6AccessControlCheck::verifyAtStartup))
-            .containsExactly("DSE access controls that this software does not enforce are ignored " +
+            .containsExactly(OVERRIDE_SET,
+                             "DSE access controls that this software does not enforce are ignored " +
                              "(cassandra.internode_compatibility_mode.ignore_dse_restrictions=true) and access opens up accordingly " +
                              "(this node's replica): " + tables);
             assertThat(Dse6AccessControlCheck.lastCheck().findings).isEqualTo(found);
@@ -854,14 +868,14 @@ public class Dse6AccessControlCheckTest extends CQLTester
         dse6();
         insertLoneWriteGrants();
         UntypedResultSet analyst = execute("SELECT role, resource, permissions FROM system_auth.role_permissions WHERE role = 'analyst'");
-        Dse6AccessControlCheck.Findings findings = new Dse6AccessControlCheck.Findings();
+        Findings findings = new Findings();
         IllegalStateException failure = new IllegalStateException("the next page cannot be read");
         assertThatThrownBy(() -> Dse6AccessControlCheck.readRows(failingAfter(analyst, () -> { throw failure; }), findings, false, false, true)).isSameAs(failure);
         assertThat(findings.newLoneWriteGrants).containsExactly(ANALYST_UPDATE);
         assertThat(CassandraAuthorizer.loneDseWriteGrants()).isEmpty();
 
         // an Error too
-        Dse6AccessControlCheck.Findings again = new Dse6AccessControlCheck.Findings();
+        Findings again = new Findings();
         AssertionError error = new AssertionError("broken read");
         assertThatThrownBy(() -> Dse6AccessControlCheck.readRows(failingAfter(analyst, () -> { throw error; }), again, false, false, true)).isSameAs(error);
         assertThat(again.newLoneWriteGrants).containsExactly(ANALYST_UPDATE);
@@ -1138,7 +1152,17 @@ public class Dse6AccessControlCheckTest extends CQLTester
                 }
             }
         }
-        // a value that is not a decimal number of seconds, whether or not a fallback property makes the wait unused
+        // a negative value makes a single attempt
+        try (WithProperties wait = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, -5))
+        {
+            assertThat(warnings(() -> assertThatThrownBy(Dse6AccessControlCheck::verifyAfterJoin)
+                                      .isInstanceOf(StartupException.class)
+                                      .hasMessageStartingWith("internode_compatibility_mode DSE_6 refused: unable to read system_auth.role_permissions " +
+                                                              "at LOCAL_QUORUM (" + LOCAL_QUORUM_FAILED + "), so the DSE access controls")))
+            .noneMatch(line -> line.contains("retrying in"));
+        }
+        // a value that is not a decimal number of seconds, whether or not a fallback property makes the wait unused; the first
+        // pass refuses it already, before the node joins the ring
         for (String invalid : new String[]{ "two minutes", "0x78" })
         {
             try (WithProperties wait = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, invalid))
@@ -1146,6 +1170,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
                 String refused = "internode_compatibility_mode DSE_6 refused: invalid value '" + invalid + "' for " +
                                  "cassandra.internode_compatibility_mode.dse_restrictions_check_wait_seconds: a number of seconds is expected";
                 assertThatThrownBy(Dse6AccessControlCheck::verifyAfterJoin).isInstanceOf(StartupException.class).hasMessage(refused);
+                assertThatThrownBy(Dse6AccessControlCheck::verifyAtStartup).isInstanceOf(StartupException.class).hasMessage(refused);
                 for (CassandraRelevantProperties fallback : new CassandraRelevantProperties[]{ INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY,
                                                                                                 INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS })
                 {
@@ -1156,5 +1181,146 @@ public class Dse6AccessControlCheckTest extends CQLTester
                 }
             }
         }
+    }
+
+    /**
+     * With the override, the controls a DSE node adds after the start are dropped knowingly too: the periodic check logs
+     * them at WARN, once, and never at ERROR.
+     */
+    @Test
+    public void withTheOverrideThePeriodicCheckWarnsOfTheControlsAddedSince() throws Throwable
+    {
+        dse6();
+        joinTheRing();
+        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
+        {
+            Dse6AccessControlCheck.verifyAtStartup();
+            Dse6AccessControlCheck.verifyAfterJoin();
+            execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('analyst', 'rows/top_secret/data/ks1/table1', {'SELECT'})");
+            String grant = "row-level grant role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]";
+            List<ILoggingEvent> first = events(Dse6AccessControlCheck.class, Dse6AccessControlCheck::recheck);
+            assertThat(first).noneMatch(e -> e.getLevel() == Level.ERROR);
+            assertThat(first).filteredOn(e -> e.getLevel() == Level.WARN).extracting(ILoggingEvent::getFormattedMessage)
+                             .containsExactly("The periodic check (a LOCAL_QUORUM read) found DSE access controls this software does not enforce, " +
+                                              "dropped knowingly (cassandra.internode_compatibility_mode.ignore_dse_restrictions=true) and access " +
+                                              "opens up accordingly: [" + grant + ']');
+            assertThat(Dse6AccessControlCheck.lastCheck().findings).containsExactly(grant);
+            // logged once: the next periodic check finds nothing new
+            assertThat(events(Dse6AccessControlCheck.class, Dse6AccessControlCheck::recheck))
+            .noneMatch(e -> e.getLevel() == Level.ERROR || e.getLevel() == Level.WARN);
+
+            // what a startup pass dropped and logged is not logged again by the periodic check
+            Dse6AccessControlCheck.resetLastCheck();
+            Dse6AccessControlCheck.verifyAtStartup();
+            assertThat(events(Dse6AccessControlCheck.class, Dse6AccessControlCheck::recheck))
+            .noneMatch(e -> e.getLevel() == Level.ERROR || e.getLevel() == Level.WARN);
+        }
+    }
+
+    /** Each property of the check that is set is logged at WARN by every start, whatever the check finds. */
+    @Test
+    public void theOverridesSetAreLoggedAtEveryStart() throws Throwable
+    {
+        dse6();
+        assertThat(warnings(Dse6AccessControlCheck::verifyAtStartup)).isEmpty();
+        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
+        {
+            assertThat(warnings(Dse6AccessControlCheck::verifyAtStartup))
+            .containsExactly(OVERRIDE_SET);
+        }
+        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
+        {
+            assertThat(warnings(Dse6AccessControlCheck::verifyAtStartup))
+            .containsExactly("cassandra.internode_compatibility_mode.dse_restrictions_local_check_only=true is set: when the cluster-wide check of " +
+                             "the DSE access controls fails, only this node's replica is checked, and the cluster-wide check is not retried; " +
+                             "remove it at the next restart");
+        }
+    }
+
+    /**
+     * A row of a {@code rows/} resource with no permissions grants nothing, so it is not refused as a row-level grant:
+     * REVOKE could not remove it. Its other cells are still checked.
+     */
+    @Test
+    public void aRowLevelResourceWithoutPermissionsIsNotAGrant() throws Throwable
+    {
+        addDseColumns();
+        dse6();
+        execute("INSERT INTO system_auth.role_permissions (role, resource, grantables) VALUES ('delegate', 'rows/top_secret/data/ks1/table1', {'SELECT'})");
+        Findings findings = Dse6AccessControlCheck.scan(null);
+        assertThat(findings.rowLevelGrants).isEmpty();
+        assertThat(findings.delegations).containsExactly("role 'delegate' on rows/top_secret/data/ks1/table1: [SELECT]");
+        Dse6AccessControlCheck.verifyAtStartup();
+    }
+
+    /**
+     * Without {@code system_auth.role_permissions} nothing can be checked: the second startup pass refuses unless the
+     * override is set (the first one runs before a new node has received the schema, and records the check as not
+     * made), and the periodic check records the check as not made, which compatstatus shows as unknown. The table
+     * cannot be dropped here, so the scans are stand-ins with the flag {@code scan} sets.
+     */
+    @Test
+    public void aMissingPermissionsTableIsNotAnAllClear() throws Throwable
+    {
+        dse6();
+        Function<ConsistencyLevel, Findings> missing = consistency -> {
+            Findings findings = new Findings();
+            findings.permissionsTableMissing = true;
+            return findings;
+        };
+        // the first pass does not refuse: a new node may not have received the schema yet
+        Dse6AccessControlCheck.verifyAtStartup(missing);
+        assertThat(Dse6AccessControlCheck.lastCheck().source)
+        .isEqualTo("not checked: system_auth.role_permissions is not in the schema (this node's replica)");
+
+        String refusal = "internode_compatibility_mode DSE_6 refused: system_auth.role_permissions is not in the schema, so the DSE access " +
+                         "controls this software does not enforce cannot be checked; start with " + OVERRIDE + " to start without that check";
+        assertThatThrownBy(() -> Dse6AccessControlCheck.verifyAfterJoin(missing, () -> 0L, nanos -> {}, 0, PAUSE))
+        .isInstanceOf(StartupException.class)
+        .hasMessage(refusal);
+        String source = "not checked: system_auth.role_permissions is not in the schema (a LOCAL_QUORUM read)";
+        assertThat(Dse6AccessControlCheck.lastCheck().source).isEqualTo(source);
+        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
+        {
+            Dse6AccessControlCheck.verifyAfterJoin(missing, () -> 0L, nanos -> {}, 0, PAUSE);
+        }
+        assertThat(Dse6AccessControlCheck.recheck(missing)).isEmpty();
+        assertThat(Dse6AccessControlCheck.lastCheck().source).isEqualTo(source).startsWith(Dse6AccessControlCheck.NOT_CHECKED);
+    }
+
+    /**
+     * With the override, a control dropped knowingly that a DSE node removes and adds again is logged again by the
+     * periodic check.
+     */
+    @Test
+    public void withTheOverrideAControlAddedAgainIsLoggedAgain() throws Throwable
+    {
+        dse6();
+        joinTheRing();
+        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
+        {
+            Dse6AccessControlCheck.verifyAtStartup();
+            String insert = "INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('analyst', 'rows/top_secret/data/ks1/table1', {'SELECT'})";
+            execute(insert);
+            assertThat(warnings(Dse6AccessControlCheck::recheck)).hasSize(1);
+            execute("DELETE FROM system_auth.role_permissions WHERE role = 'analyst'");
+            assertThat(warnings(Dse6AccessControlCheck::recheck)).isEmpty();
+            execute(insert);
+            assertThat(warnings(Dse6AccessControlCheck::recheck)).hasSize(1);
+        }
+    }
+
+    /** A role or resource name that could break or disguise a log line is shown in hexadecimal. */
+    @Test
+    public void unsafeRoleAndResourceNamesAreShownInHexadecimal()
+    {
+        assertThat(Dse6AccessControlCheck.permissionsEntry("a\nb", "rows/x\u202e/data/ks/t", Set.of("SELECT")))
+        .isEqualTo("role '0x610a62 (bytes, not text)' on 0x726f77732f78e280ae2f646174612f6b732f74 (bytes, not text): [SELECT]");
+        assertThat(Dse6AccessControlCheck.permissionsEntry("analyst", "data/ks1", Set.of("SELECT", "A\rB")))
+        .isEqualTo("role 'analyst' on data/ks1: [0x410d42 (bytes, not text), SELECT]");
+        // a long one is cut, as the tenant column is
+        String longName = "\n" + "r".repeat(100);
+        assertThat(Dse6AccessControlCheck.permissionsEntry(longName, "data/ks1", Set.of("SELECT")))
+        .startsWith("role '0x0a72").contains("... (cut) (bytes, not text)' on data/ks1");
     }
 }

@@ -228,8 +228,8 @@ public class Dse6GuardsTest extends TestBaseImpl
             assertThat(out).containsPattern("  schema change +2\n");
             assertThat(out).containsPattern("  upgradesstables +1\n");
 
-            // the periodic status line was scheduled at the DSE_6 start
-            List<String> scheduled = node.logs().grep("The DSE 6 upgrade status will be logged every 10 minutes").getResult();
+            // the periodic status line and the access-control check were scheduled at the DSE_6 start
+            List<String> scheduled = node.logs().grep("The DSE 6 upgrade status will be logged, and the DSE access controls checked again, every 10 minutes").getResult();
             assertThat(scheduled).isNotEmpty();
         }
     }
@@ -360,6 +360,17 @@ public class Dse6GuardsTest extends TestBaseImpl
             assertThat(failure).isNotNull();
             assertThat(messages(failure)).contains("internode_compatibility_mode DSE_6 refused: DSE access controls that this software does not enforce would grant access if ignored");
             shutdownIfRunning(node);
+
+            // nothing of the refusal stays behind: started with the override, the grant removed while the node is up, the node
+            // restarts without any property
+            try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
+            {
+                node.startup();
+            }
+            cluster.coordinator(other).execute("DELETE FROM system_auth.role_permissions WHERE role = 'analyst'", ConsistencyLevel.ALL);
+            node.shutdown().get();
+            node.startup();
+            assertThat(node.nodetoolResult("compatstatus").getStdout()).contains("DSE access controls ignored  : 0 (found by a LOCAL_QUORUM read)\n");
         }
     }
 
@@ -380,7 +391,7 @@ public class Dse6GuardsTest extends TestBaseImpl
             Throwable local = catchThrowable(() -> node.runOnInstance(Dse6GuardsTest::localPass));
             assertThat(local).isNotNull();
             assertThat(messages(local)).contains("(found by this node's replica): row-level restricted tables in the schema [" + table + "]. " +
-                                                 "Roll this node back to DSE (the rollback procedure of the runbook), remove them there " +
+                                                 "Roll this node back to DSE, remove them there " +
                                                  "(UNRESTRICT ROWS ON " + KEYSPACE + ".restricted) and upgrade it again");
             Throwable quorum = catchThrowable(() -> node.runOnInstance(Dse6GuardsTest::quorumPass));
             assertThat(quorum).isNotNull();
@@ -414,6 +425,20 @@ public class Dse6GuardsTest extends TestBaseImpl
             assertThat(failure).isNotNull();
             assertThat(messages(failure)).contains("row-level restricted tables in the schema [" + table + "]");
             shutdownIfRunning(node);
+
+            // nothing of the refusal stays behind: started with the override, the extension removed while the node is up, the
+            // node restarts without any property
+            try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
+            {
+                node.startup();
+            }
+            try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            {
+                cluster.schemaChange(withKeyspace("ALTER TABLE %s.restricted WITH extensions = {'other': 0x02}"));
+            }
+            node.shutdown().get();
+            node.startup();
+            assertThat(node.nodetoolResult("compatstatus").getStdout()).contains("DSE access controls ignored  : 0 (found by a LOCAL_QUORUM read)\n");
         }
     }
 

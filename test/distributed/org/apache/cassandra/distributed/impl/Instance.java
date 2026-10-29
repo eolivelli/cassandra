@@ -773,7 +773,8 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
 
                     Gossiper.waitToSettle();
 
-                    // as CassandraDaemon.setup: the cluster-wide pass of the DSE 6 access-control check, after the node joined
+                    // as CassandraDaemon.setup: the cluster-wide pass of the DSE 6 access-control check, after the node joined (here
+                    // before the auth setup of postStartup, which the daemon runs first: the pass reads system_auth without it)
                     try
                     {
                         Dse6AccessControlCheck.verifyAfterJoin();

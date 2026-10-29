@@ -20,6 +20,7 @@ import java.util.Collection;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -506,17 +507,27 @@ public final class DseUpgradeGuards
      * Starts the periodic tasks, once at server start in {@code DSE_6} mode (a no-op otherwise): the status line, and a
      * new check of the DSE access controls, which a DSE node can still change after this node started. The check reads
      * {@code system_auth} across the cluster and may block: it runs on the optional tasks executor, not on the shared
-     * scheduled tasks one.
+     * scheduled tasks one. That executor also runs other background tasks of the node (the size estimates, the
+     * speculative retry thresholds, for instance), which a slow read delays for as long as it lasts, at most the read
+     * timeout and then a read of this node's replica, every {@value #STATUS_LOG_INTERVAL_MINUTES} minutes.
      */
     public static void startStatusLog()
     {
         if (!DseCompat.enabled() || !STATUS_LOG_STARTED.compareAndSet(false, true))
             return;
-        ScheduledExecutors.scheduledTasks.scheduleWithFixedDelay(DseUpgradeGuards::logStatus,
-                                                                 STATUS_LOG_INTERVAL_MINUTES, STATUS_LOG_INTERVAL_MINUTES, TimeUnit.MINUTES);
-        ScheduledExecutors.optionalTasks.scheduleWithFixedDelay(DseUpgradeGuards::recheckAccessControls,
-                                                                STATUS_LOG_INTERVAL_MINUTES, STATUS_LOG_INTERVAL_MINUTES, TimeUnit.MINUTES);
-        logger.info("The DSE 6 upgrade status will be logged every {} minutes", STATUS_LOG_INTERVAL_MINUTES);
+        schedulePeriodicTasks(ScheduledExecutors.scheduledTasks, ScheduledExecutors.optionalTasks);
+        logger.info("The DSE 6 upgrade status will be logged, and the DSE access controls checked again, every {} minutes; the check does not " +
+                    "see RESTRICT ROWS or UNRESTRICT ROWS run on DSE nodes during the upgrade (DSE schema changes do not reach this node): do " +
+                    "not run them until every node is upgraded", STATUS_LOG_INTERVAL_MINUTES);
+    }
+
+    /** Schedules the status line on {@code statusExecutor} and the check of the DSE access controls on {@code recheckExecutor}. */
+    @VisibleForTesting
+    static void schedulePeriodicTasks(ScheduledExecutorService statusExecutor, ScheduledExecutorService recheckExecutor)
+    {
+        statusExecutor.scheduleWithFixedDelay(DseUpgradeGuards::logStatus, STATUS_LOG_INTERVAL_MINUTES, STATUS_LOG_INTERVAL_MINUTES, TimeUnit.MINUTES);
+        recheckExecutor.scheduleWithFixedDelay(DseUpgradeGuards::recheckAccessControls,
+                                               STATUS_LOG_INTERVAL_MINUTES, STATUS_LOG_INTERVAL_MINUTES, TimeUnit.MINUTES);
     }
 
     /** One status line; a failure is logged and never cancels the next runs. */

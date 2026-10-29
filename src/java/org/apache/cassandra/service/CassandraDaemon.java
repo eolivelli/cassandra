@@ -401,8 +401,8 @@ public class CassandraDaemon
         QueryProcessor.instance.preloadPreparedStatements();
 
         // DSE 6 compatibility: refuse to start while DSE access controls this software does not enforce would grant
-        // access if dropped (docs/dse-to-cc5/SECURITY.md). First pass on this node's replica, here because it reads
-        // system_auth: after the schema is loaded and the commit log replayed, before the node joins the ring.
+        // access if dropped. First pass on this node's replica, here because it reads system_auth: after the schema is
+        // loaded and the commit log replayed, before the node joins the ring.
         try
         {
             Dse6AccessControlCheck.verifyAtStartup();

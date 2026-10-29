@@ -184,6 +184,9 @@ public class CompatStatus extends NodeTool.NodeToolCmd
             out.printf("DSE access controls ignored  : unknown (not checked yet)%n");
         else if (source.startsWith(Dse6AccessControlCheck.NOT_CHECKED))
             out.printf("DSE access controls ignored  : unknown (%s)%n", source);
+        else if (source.startsWith(Dse6AccessControlCheck.LOCAL_SOURCE))
+            // this node's replica only: the other replicas may hold more
+            out.printf("DSE access controls ignored  : at least %d (found by %s)%n", unenforced.size(), source);
         else
             out.printf("DSE access controls ignored  : %d (found by %s)%n", unenforced.size(), source);
         for (String finding : unenforced)

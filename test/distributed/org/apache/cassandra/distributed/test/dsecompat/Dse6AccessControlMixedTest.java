@@ -28,7 +28,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * upgraded to {@code DSE_6} next to an HCD 1.2 node speaking the pre-4.0 dialect: its read of
  * {@code system_auth.role_permissions} at the authorizer's consistency level goes to the peer through the legacy
  * codec, a clean table passes, and a row-level grant written by the peer (the DSE side) refuses the start with the
- * documented text. {@code system_auth} has one replica here: the role name is chosen so that the HCD 1.2 node holds
+ * refusal text. {@code system_auth} has one replica here: the role name is chosen so that the HCD 1.2 node holds
  * the grant, and the refusing row crosses the legacy codec.
  */
 public class Dse6AccessControlMixedTest extends DseDialectTestBase
@@ -62,8 +62,8 @@ public class Dse6AccessControlMixedTest extends DseDialectTestBase
             String refusal = clusterWidePass();
             assertThat(refusal).isEqualTo("internode_compatibility_mode DSE_6 refused: DSE access controls that this software does not " +
                                           "enforce would grant access if ignored (found by a LOCAL_QUORUM read): row-level grants [role '" +
-                                          role + "' on rows/top_secret/data/ks1/table1: [SELECT]]. Roll this node back to DSE (the rollback " +
-                                          "procedure of the runbook), remove them there (REVOKE the row-level grants) " +
+                                          role + "' on rows/top_secret/data/ks1/table1: [SELECT]]. Roll this node back to DSE, remove them " +
+                                          "there (REVOKE the row-level grants) " +
                                           "and upgrade it again; or start with -Dcassandra.internode_compatibility_mode.ignore_dse_restrictions=true " +
                                           "to drop them knowingly");
 

@@ -190,7 +190,7 @@ public class MixedModeMultiDcAccessControlTest extends DseDialectTestBase
                           {
                               assertThat(clusterWidePass(1)).isNull();
                           }
-                          assertThat(compatStatus(cluster, 1)).contains("DSE access controls ignored  : 0 (found by this node's replica only: the cluster-wide " +
+                          assertThat(compatStatus(cluster, 1)).contains("DSE access controls ignored  : at least 0 (found by this node's replica only: the cluster-wide " +
                                                                         "read failed (Cannot achieve consistency level LOCAL_QUORUM))");
                       })
                       .run();
@@ -255,7 +255,7 @@ public class MixedModeMultiDcAccessControlTest extends DseDialectTestBase
     {
         return "internode_compatibility_mode DSE_6 refused: DSE access controls that this software does not enforce would grant access if " +
                "ignored (found by a " + consistency + " read): row-level grants [role '" + role + "' on " + RESOURCE + ": [SELECT]]. Roll this " +
-               "node back to DSE (the rollback procedure of the runbook), remove them there (REVOKE the row-level grants) and upgrade it again; " +
+               "node back to DSE, remove them there (REVOKE the row-level grants) and upgrade it again; " +
                "or start with -Dcassandra.internode_compatibility_mode.ignore_dse_restrictions=true to drop them knowingly";
     }
 

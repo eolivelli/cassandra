@@ -568,13 +568,15 @@ public enum CassandraRelevantProperties
      * still fails after that time the start is refused. With {@code dse_restrictions_local_check_only} or
      * {@code ignore_dse_restrictions} set, the read is made once and not retried, and those properties decide what
      * happens when it fails. The value is a decimal number of seconds; any other value refuses the start, whatever the
-     * fallback properties say. 0 or less makes a single attempt.
+     * fallback properties say, and it is checked from the first startup pass on. 0 or less makes a single attempt.
      */
     INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS("cassandra.internode_compatibility_mode.dse_restrictions_check_wait_seconds", "120"),
     /**
      * Lets a node in {@code internode_compatibility_mode: DSE_6} start when the cluster-wide read of
-     * {@code system_auth.role_permissions} cannot be made (replicas unreachable): the check of the node's own replica
-     * is then the only one, and still refuses the DSE access controls it finds. Logged at WARN.
+     * {@code system_auth.role_permissions} of its second startup check fails, for any reason (replicas unreachable, a
+     * timeout, a read aborted by the guardrails, any other error): the check of the node's own replica is then the only
+     * one, and still refuses the DSE access controls it finds. With it set the cluster-wide read is made once, not
+     * retried. Logged at WARN on every start where it is set, and when the fallback is taken.
      */
     INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY("cassandra.internode_compatibility_mode.dse_restrictions_local_check_only", "false"),
     /**
@@ -601,9 +603,13 @@ public enum CassandraRelevantProperties
     INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS("cassandra.internode_compatibility_mode.ignore_dse_peer_workloads", "false"),
     /**
      * Lets a node start in {@code internode_compatibility_mode: DSE_6} although {@code system_auth.role_permissions}
-     * still holds DSE access controls this software does not enforce (RESTRICT, row-level grants), which are then
-     * dropped: the operator has reviewed the list the refusal printed and accepts that access opens up. Logged at
-     * WARN on every start (docs/dse-to-cc5/SECURITY.md).
+     * or the schema still hold DSE access controls this software does not enforce (RESTRICT, row-level grants, tables
+     * restricted to rows), which are then dropped: the operator has reviewed the list the refusal printed and accepts
+     * that access opens up. It also accepts a second startup check whose cluster-wide read failed (only what the node's
+     * own replica and the schema hold is then listed), makes that read once, not retried, and turns the ERROR of the
+     * periodic check into a WARN on the controls a DSE node adds since; and it lets the node start when
+     * {@code system_auth.role_permissions} is not in the schema at all. Logged at WARN on every start where it is set;
+     * each start that drops controls lists them at WARN.
      */
     INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS("cassandra.internode_compatibility_mode.ignore_dse_restrictions", "false"),
     /**
