@@ -546,7 +546,7 @@ loaded it live; `SELECT count(*)` returned 201 on both products; the tricky rows
 `nodetool verify -e` passed. Conclusion: **compat mode writes trie `bb` with numeric sstable
 generations**, and DSE reads the result. The lab automates it as
 `playbooks/rollback-format-check.yml` (green end to end on 2026-09-24: 201 rows, tricky rows identical,
-`sstabledump` 202 partitions, `nodetool verify` clean); repeated by the collector against his 6.9.26 build on 2026-09-25 with the same result (A30), so the
+`sstabledump` 202 partitions, `nodetool verify` clean); repeated by the collector against its 6.9.26 build on 2026-09-25 with the same result (A30), so the
 rollback direction is confirmed for both DSE lines.
 
 Two facts learned from CC5's own startup checks, both to be written into the `DSE_6` mode rules:
