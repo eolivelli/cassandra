@@ -3801,6 +3801,31 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    P10 to `datastax/cassandra` (#2736 to #2745), and every origin PR of the series, P00's included, has the label
    `dse-to-hcd2`. P11 is next. `OVERVIEW.md` §8's counts measured again against `b8bdd16490` (151 main files,
    +22,182/−541; 838 test files, +57,155/−289; 989 files, +79,337/−830). Details in `HISTORY.md` (2026-10-29).
+3dw. (2026-10-29) **The PR sync skill pushed; P11, P12, P13 and P18 opened; two structural problems of the split.**
+   The owner, on the skill of 3dv: "You can push the skill, I will test it from Bob": `bbd29b2307` on the integration
+   branch (one consent for a plan of the whole series, actions joined by `+`, `RESTACK` and `BASE` of the origin
+   branches, `RETARGET` of a whole stack), and on its four questions: "1. OK 2. OK 3. it's fine, no change to the
+   skill 4. please commit the tests for the skill" (`plan/patches.md` 7.1.24): the mock test suite is `629b55a21a`,
+   under `.bob/skills/dse6-pr-sync/test/`; the owner tests the skill from Bob. P11 is open: draft PR #88, one commit,
+   `874b36252f`, on `dse6/p10-codec` (five review rounds; `DsePeers` cut to the identification by a handshake, its
+   gossip parts and three test methods left to P12, a test to P18; 1.2's row rewritten: what `NONE` shows, among it the
+   handshake timeout that now closes the socket); its fixes are `c6debdf154` (fast-forward). P12 is open: draft PR #89,
+   one commit, `ad0fe66942`, on `dse6/p11-handshake` (three review rounds; the WARN of a node in `DSE_6` that knows no
+   DSE peer, shown to the owner with the PR, who may judge P15's status line enough; the `dse_version` refusal
+   reworded on both sides; the HCD-241 translation removed); its fixes are `07c80efda5`. P18 is open: draft PR #90, one
+   commit, `7dd3453655`, on `dse6/p11-handshake` (three review rounds; no behaviour outside `DSE_6`; an existing SSL
+   fallback with optional encryption that can open a plain cross-DC connection, to ask the owner); its fixes are
+   `5c5f10067d`. P13 is open: draft PR #91, one commit, `b2bd37d202`, on `dse6/p12-gossip`, branch
+   `dse6/p13-dtest-harness` (three review rounds; no production change; it needs none of its joins and merges after
+   them; `Dse6GossipTest` a plain in-JVM dtest; the first mixed-cluster run of P10 to P12 found no failure, after they
+   were opened); its fixes are `20d642a147`, the integration branch fast-forwarded to each. Found when recording: the
+   owner ported P11, P12 and P18 (#2748 to #2750). P14 and P19 are in progress. To ask the owner, with a proposal: P14's
+   and P15's restores of texts of P06 and P07 cannot be done on their bases, P06 and P07 not being on the chain (to P16
+   and P22, `plan/patches.md` 7.2.9); P20 needs P07's code, which its base P13 does not hold, and P16 and P17 need P06's
+   (and P03's): cut them once those are merged into `main-5.0` and the open chain is rebased on it, recommended, or
+   restack P07 into the chain (7.2.10); P20 is blocked meanwhile. `OVERVIEW.md` §8's counts measured again against
+   `b8bdd16490` (151 main files, +22,359/−541; 838 test files, +57,965/−289; 989 files, +80,324/−830). Details in
+   `HISTORY.md` (2026-10-29).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

@@ -1137,6 +1137,23 @@ In the order of the reference; anchors without ids are not listed.
   `DseHintsAcknowledgementTest` (one line fewer); group 10 `DseReadGuard` (+24) and `StorageProxy` (one line fewer),
   with `Dse6ReadGuardTest` (+7); P07's comment in `Dse6ViewStartupTest` (group 14) changes no count. The totals: 151
   main files, +22,182/−541; 838 test files, +57,155/−289; 989 files, +79,337/−830.
+- 3dw: section 8's counts measured again on 2026-10-29, after the fixes of P11, P12, P18 and P13 reached the
+  integration branch (`c6debdf154`, `07c80efda5`, `5c5f10067d` and `20d642a147`, the integration branch fast-forwarded
+  to each; the merge base is still `b8bdd16490`; the owner's skill and its tests are under `.bob/`, not counted): group
+  2 `DseCompatTest` (+3); group 3 `DsePeers` (+58), `OutboundConnection` (+32), `HandshakeProtocol` (+27),
+  `InboundConnectionInitiator` (+10), `DseDialectVersions` (+7), `MessagingService` (+6), `FrameDecoderLegacy` (+5),
+  `FrameDecoderLegacyLZ4` (+4), `OutboundConnectionInitiator` (+4) and `OutboundConnectionSettings` (+3), with
+  `DseHandshakeTest` (+241), `DseDialectVersionsTest` (+157), `DseTlsPortsTest` (+80), `FramingTest` (+48),
+  `LegacyLZ4FramingTest` (+47) and `DseLegacyLZ4ConnectionTest` (25 lines fewer); group 6 `DseCommitLogReplayTest`
+  (+1); group 9 `DseGossipStates` (+3), `GossipDigestAckVerbHandler` and `Gossiper` (+1 each), `DseEchoRetries` and
+  `VersionedValue` (one line fewer each), with `DsePeerGossipTest` (+41), `DseGossipTest` and `GossipMessages` (+20
+  each) and `EndpointStateIndexStatusTest` (+1); group 11 `CassandraDaemon` (+3, the call of P12's WARN); group 13
+  `CompatStatusTest` (+66); group 14 `build.xml` (+8) and `.build/run-tests.sh` (+7), with `Dse6DialectSmokeTest`
+  (+53), the in-JVM `Dse6InternodeTlsPortTest` (+38), `DseDialectTestBase` (+30), `test/bin/build-hcd12-dtest-jar.sh`
+  (+12), `TwoDataCenters` (+1), `Dse6GossipTest` (18 lines fewer), `Dse6RollbackArtefactsTest` (4 lines fewer),
+  `MixedModeForwardingTest` and `MixedModeHintsTest` (one line fewer each); group 14's risk now says that the
+  `jvm-dtest` split leaves out the new tests that start HCD 1.2 nodes. The totals: 151 main files, +22,359/−541; 838
+  test files, +57,965/−289; 989 files, +80,324/−830.
 
 ### `PREFLIGHT.md`
 

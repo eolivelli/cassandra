@@ -168,7 +168,17 @@ patches were being prepared, so nothing is restored later. P08 is restacked on P
 PR #86, draft: the pre-4.0 message codec, payload serializers and the read guard) is open, its fixes on the integration
 branch. The owner ported P01 to P10 to `datastax/cassandra`, and asked for the skill `dse6-pr-sync` to port every PR of
 the series, handle the stacking and label the `datastax/cassandra` PRs `dse-to-hcd2` (in progress; the origin PRs carry
-the label already). P11 is next (3dv).
+the label already). P11 is next (3dv). The skill is pushed to the integration branch, at the owner's word ("You can push
+the skill, I will test it from Bob"), with its mock test suite, which the owner asked to commit (the owner's other
+three answers keep its design as it is); the owner tests it from Bob. P11 (fork PR #88, draft: the pre-4.0 handshake
+and legacy framing), P12 (fork PR #89, draft: gossip with DSE 6 peers, with the WARN of a node in the mode that knows no
+DSE peer, shown to the owner with the PR), P18 (fork PR #90, draft: the internode TLS ports of DSE 6 peers) and P13
+(fork PR #91, draft: the in-JVM mixed-cluster harness on HCD 1.2 nodes, whose first run of P10 to P12 found no failure)
+are open, their fixes on the integration branch; the owner ported P11, P12 and P18 to `datastax/cassandra`. P14 and P19
+are in progress; P20 is blocked, since its base does not hold the code of P07 it needs, and the same holds for P16 and
+P17 with P06 (and P03), and for restores of texts of P06 and P07 planned in P14 and P15: to ask the owner, with a
+proposal, as is an existing fallback to a plain connection with optional internode encryption that P18's review found
+(`plan/patches.md` 7.2.9 to 7.2.12; 3dw).
 Next: at the release cut, the release's version number in the runbook's header and section 1. Stage 15's TDE work is
 parked (3ck) and out of scope of the first version, as are stage 13 and the validation at scale (3dd). This branch holds
 the documents, questionnaires, answers and lab automation; `HISTORY.md` has the details.
