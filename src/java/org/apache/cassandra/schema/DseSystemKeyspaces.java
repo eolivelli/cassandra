@@ -24,23 +24,26 @@ import java.util.List;
  * compatibility mode: they keep the definitions DSE 6 wrote, and this software's additions to them (the tables and
  * columns DSE 6 does not have, the table options this software sets) are deferred to the first start with
  * {@code internode_compatibility_mode: NONE}, when {@code StorageService.setUpDistributedSystemKeyspaces} makes them as
- * it always does (schema mutations at fixed timestamps, so every node makes the same ones).
+ * it always does (schema mutations at fixed timestamps, so every node makes the same ones): the missing tables and
+ * columns are added, while a table option this software sets takes effect only where its fixed timestamp is newer than
+ * the one DSE wrote the option with.
  * <p>
- * Why: DSE 6 pulls the schema of a peer whose schema version differs from its own, and merges what it receives (lab
- * milestone M1: after a DSE_6 run, DSE 6.8's schema held {@code system_auth.network_permissions} and
+ * Why: DSE 6 pulls the schema of a peer whose schema version differs from its own, and merges what it receives
+ * (observed with DSE 6.8.65: after a run in the mode, DSE's schema held {@code system_auth.network_permissions} and
  * {@code system_distributed.partition_denylist}, pulled from the upgraded node). The schema is frozen during the
- * upgrade (stage 9, decision 3 of the plan review), and a table DSE does not know stays in DSE's schema on a rollback.
- * The schema exchange with DSE is closed as well ({@code MigrationCoordinator.exchangesSchemaWith}): a DSE node's pull
- * is answered with no schema and its pushes are ignored.
+ * upgrade, and a table DSE does not know stays in DSE's schema on a rollback. The schema exchange with DSE is closed as
+ * well ({@code MigrationCoordinator.exchangesSchemaWith}): a DSE node's pull is answered with no schema and its pushes
+ * are ignored.
  * <p>
  * What this software does in the mode where it would use a deferred table or column:
  * <ul>
  * <li>{@code system_auth.network_permissions}: {@code CassandraNetworkAuthorizer} is refused at startup
  *     ({@code AuthConfig});</li>
  * <li>not deferred but missing as well: {@code system_auth.cidr_permissions}, {@code cidr_groups} and
- *     {@code identity_to_role} are created only with {@code storage_compatibility_mode} 5.0, so not at the first start
- *     with {@code NONE} either while the storage mode stays {@code HCD_1}; the CIDR authorizer and the mutual TLS
- *     authenticators are refused at startup ({@code AuthConfig});</li>
+ *     {@code identity_to_role} are created only with {@code storage_compatibility_mode} UPGRADING or NONE, so not at
+ *     the first start with {@code internode_compatibility_mode: NONE} either while the storage mode stays
+ *     {@code HCD_1}; the CIDR authorizer and the mutual TLS authenticators are refused at startup
+ *     ({@code AuthConfig});</li>
  * <li>{@code system_auth.resource_role_permissons_index}: {@code CassandraAuthorizer} maintains it only when the loaded
  *     {@code system_auth} has it;</li>
  * <li>{@code system_distributed.partition_denylist}: the partition denylist is off, its operations refused with a
@@ -74,8 +77,8 @@ public final class DseSystemKeyspaces
     /**
      * What {@code SchemaTransformations.updateSystemKeyspace} would add to the keyspace as it is loaded: the tables of the
      * desired definition it does not have ({@code ks.table}) and, for the tables it has, the columns it lacks
-     * ({@code ks.table.column}). Table options are not listed: the update also
-     * sets them, and that is deferred the same way.
+     * ({@code ks.table.column}). Table options are not listed: the update also sets them, and that is deferred the same
+     * way.
      *
      * @param desired this software's definition of the keyspace
      * @param loaded the keyspace as loaded from disk (DSE's definition on an upgraded node)

@@ -1573,10 +1573,12 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
      * whose schema version differs from theirs, and would break the schema freeze of the upgrade (see
      * {@link DseSystemKeyspaces}). They are made at the first start with {@code NONE}, where this method runs as it
      * always did. A keyspace that does not exist at all (a node that never ran DSE) is created as without the mode:
-     * there is no DSE definition to keep, and this node never sends its schema to a DSE peer. What is deferred is logged
-     * once per keyspace (the auth keyspace step runs again when a node started with {@code join_ring: false} joins).
+     * there is no DSE definition to keep, and this node never sends its schema to a DSE peer, though the upgraded peers
+     * that pull it then hold this software's definition too. What is deferred is logged once per keyspace (the auth
+     * keyspace step runs again when a node started with {@code join_ring: false} joins).
      */
-    private static void setUpSystemKeyspace(KeyspaceMetadata keyspace, long generation)
+    @VisibleForTesting
+    static void setUpSystemKeyspace(KeyspaceMetadata keyspace, long generation)
     {
         if (DseCompat.enabled())
         {
