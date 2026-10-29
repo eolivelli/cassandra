@@ -105,7 +105,7 @@ public final class DseViewHiddenColumnCatalog
     public static final TableId HIDDEN_COLUMNS_ID = TableId.forSystemTable(SchemaConstants.SCHEMA_KEYSPACE_NAME, HIDDEN_COLUMNS);
 
     /** The {@code compatstatus} refusal reason of the view data this software does not exchange with DSE 6 nodes. */
-    static final String REFUSED_VIEW = "materialized view data with a DSE hidden column this software does not reproduce";
+    public static final String REFUSED_VIEW = "materialized view data with a DSE hidden column this software does not reproduce";
 
     private static volatile DseViewHiddenColumnCatalog instance;
 
@@ -165,8 +165,9 @@ public final class DseViewHiddenColumnCatalog
      * The catalog of this node, read from its data directories the first time it is needed (at startup in DSE 6
      * compatibility mode, see {@link #checkViewsAtStartup}).
      *
-     * @throws IllegalStateException when DSE's table cannot be read: no view data is exchanged with DSE 6 nodes then, rather
-     * than exchanged without knowing whether DSE keeps hidden columns for it; the error is kept until the node restarts
+     * @throws IllegalStateException when DSE's table cannot be read, counted as a refusal of view data
+     * ({@link #REFUSED_VIEW}): no view data is exchanged with DSE 6 nodes then, rather than exchanged without knowing
+     * whether DSE keeps hidden columns for it; the error is kept until the node restarts
      */
     public static DseViewHiddenColumnCatalog instance()
     {

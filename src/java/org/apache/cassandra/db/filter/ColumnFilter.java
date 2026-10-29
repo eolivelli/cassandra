@@ -76,7 +76,7 @@ public abstract class ColumnFilter
     /**
      * DSE 6 compatibility mode: the filter a DSE 6 coordinator sent, naming the hidden column of a materialized view
      * that this filter leaves out ({@link #withoutDseViewHiddenColumn}); {@code null} for any other filter. Kept here so
-     * that every copy of a read command keeps it; not part of {@link #equals}.
+     * that every copy of a read command keeps it; not part of {@code equals}.
      */
     @Nullable
     private final ColumnFilter dseColumnFilter;
@@ -334,8 +334,8 @@ public abstract class ColumnFilter
 
     /**
      * DSE 6 compatibility mode: this filter, also fetching and querying {@code hidden}, the hidden column DSE keeps in a
-     * materialized view (see {@link org.apache.cassandra.db.view.DseViewWireFormat}), which the table metadata of this
-     * software does not list. The filter a read of such a view is sent to a DSE 6 replica with.
+     * materialized view (see {@link DseViewWireFormat}), which the table metadata of this software does not list. The
+     * filter a read of such a view is sent to a DSE 6 replica with.
      *
      * @throws UnsupportedOperationException for a filter of another kind than the two of this class
      */
@@ -358,8 +358,8 @@ public abstract class ColumnFilter
 
     /**
      * DSE 6 compatibility mode: the filter a DSE 6 coordinator sent, naming the hidden column of a materialized view
-     * that this filter leaves out: the data of the response is serialized with it (see
-     * {@link org.apache.cassandra.db.view.DseViewWireFormat}). {@code null} for any other filter.
+     * that this filter leaves out: the data of the response is serialized with it (see {@link DseViewWireFormat}).
+     * {@code null} for any other filter.
      */
     @Nullable
     public ColumnFilter dseColumnFilter()

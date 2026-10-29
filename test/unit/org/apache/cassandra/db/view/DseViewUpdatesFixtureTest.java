@@ -103,7 +103,9 @@ public class DseViewUpdatesFixtureTest extends CQLTester
     @AfterClass
     public static void restoreDdlFreeze()
     {
-        allowDdl.close();
+        // null when the class setup failed before it set the property: nothing to restore, and the real error stays the only one
+        if (allowDdl != null)
+            allowDdl.close();
     }
 
     @BeforeClass

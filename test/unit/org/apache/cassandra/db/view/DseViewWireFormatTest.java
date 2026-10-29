@@ -114,7 +114,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 public class DseViewWireFormatTest extends CQLTester
 {
-    /** These tests create tables in DSE_6 mode, whose schema freeze (stage 9) is not what they test. */
+    /** These tests create tables in DSE_6 mode, whose schema freeze is not what they test. */
     private static WithProperties allowDdl;
 
     @BeforeClass
@@ -126,7 +126,9 @@ public class DseViewWireFormatTest extends CQLTester
     @AfterClass
     public static void restoreDdlFreeze()
     {
-        allowDdl.close();
+        // null when the class setup failed before it set the property: nothing to restore, and the real error stays the only one
+        if (allowDdl != null)
+            allowDdl.close();
     }
 
     private static final String VIEW_QUERY = "CREATE MATERIALIZED VIEW %s AS SELECT * FROM %s " +
@@ -234,7 +236,7 @@ public class DseViewWireFormatTest extends CQLTester
     }
 
     /**
-     * A read of the view coordinated by DSE (as the {@code SELECT count(*)} at ALL of lab milestone M1): the column filter
+     * A read of the view coordinated by DSE (as a {@code SELECT count(*)} of the view at ALL run on a DSE node): the column filter
      * names {@code .v}, the read runs without it, and the rows of the response carry the {@code .v} cells DSE writes for
      * the rows of this software, with both a wildcard filter and a filter fetching all columns and querying one.
      */
@@ -260,7 +262,7 @@ public class DseViewWireFormatTest extends CQLTester
             }
             else
             {
-                // this software also queries .v in such a read, which DSE may not do: the lab compares the two
+                // this software also queries .v in such a read, which DSE may not do (not compared with DSE's own filter here)
                 assertThat(ByteBufferUtil.bytesToHex(sent)).contains(ByteBufferUtil.bytesToHex(ByteBufferUtil.bytes(".v")));
             }
 
@@ -556,10 +558,13 @@ public class DseViewWireFormatTest extends CQLTester
     /**
      * The read digests of the view at version 11 are DSE's: the replica's digest for a DSE coordinator, the digest this
      * software computes for its own data and for the data of a DSE replica agree with the digest DSE computes. The
-     * expected value is fed by hand following A13 Q13.06 on rows built by hand as DSE holds them: the partition, row and
-     * cell parts as in Apache Cassandra 3.0 and in this software (the premise of the stage 7 audit), and for the cells of
-     * DSE's hidden column their value, timestamp, TTL, local deletion time as a 32-bit integer ({@code Integer.MAX_VALUE}
-     * when live) and the counter flag. The lab compares them with the digests of real DSE nodes.
+     * expected value is fed by hand following DSE 6's digest code on rows built by hand as DSE holds them: the partition,
+     * row and cell parts as in Apache Cassandra 3.0 and in this software, and for the cells of DSE's hidden column their
+     * value, timestamp, TTL, local deletion time as a 32-bit integer ({@code Integer.MAX_VALUE} when live) and the counter
+     * flag. Only that hidden-cell part is fed independently: the liveness (with the TTL and local expiration time of an
+     * expiring one), the deletions, the other cells and the column names are fed by this software's own digest methods,
+     * taken to be those of Apache Cassandra 3.0, on which DSE 6 is built. They are not compared here with the digests of
+     * real DSE nodes.
      */
     @Test
     public void digestsAtVersion11AreDses() throws Throwable
@@ -961,7 +966,8 @@ public class DseViewWireFormatTest extends CQLTester
 
     /**
      * The digest DSE computes for partition {@code key} holding {@code dseRows} (rows of {@link #dseView}, each with its
-     * hidden cell), fed by hand (A13 Q13.06).
+     * hidden cell), fed by hand following DSE 6's digest code for the hidden cells, by this software's digest methods for
+     * the rest.
      */
     private byte[] expectedDseDigest(DecoratedKey key, List<Row> dseRows)
     {
@@ -1080,8 +1086,9 @@ public class DseViewWireFormatTest extends CQLTester
         Path dir = Files.createDirectories(importRoot.resolve(KEYSPACE).resolve(table + '-' + store.metadata.id.toHexString()));
         for (Path file : files)
             Files.copy(file, dir.resolve(file.getFileName()));
-        // import only places the files, which an upgraded node finds on disk at startup; stage 9 refuses import
-        // in DSE_6 mode, so it runs with the mode off and the mode of the test is restored afterwards
+        // import only places the files, which an upgraded node finds on disk at startup; the upgrade guards of the
+        // mode refuse sstable import in DSE_6 mode, so it runs with the mode off and the mode of the test is restored
+        // afterwards
         InternodeCompatibilityMode mode = DatabaseDescriptor.getInternodeCompatibilityMode();
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
         List<String> failed;

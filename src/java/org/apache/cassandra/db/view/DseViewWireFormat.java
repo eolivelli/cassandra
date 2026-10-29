@@ -77,8 +77,8 @@ import org.apache.cassandra.utils.ByteBufferUtil;
  *     was deleted or changed becomes a live one at the same timestamp next to the hidden tombstone, which is how DSE
  *     holds the old entry of a base row written by {@code INSERT};</li>
  *     <li>read digests at version 11: computed over the rows in DSE's encoding, with DSE's rule for hidden cells
- *     (their local deletion time is part of the digest, A13 Q13.06), so that they compare with the digests of DSE
- *     replicas.</li>
+ *     (their local deletion time is part of the digest, as DSE 6's digest code has it), so that they compare with the
+ *     digests of DSE replicas.</li>
  * </ul>
  * A view with any other hidden column (a base column the view filters on or does not select, or several regular base
  * columns in its primary key) is refused in both directions with the remedy of {@link DseViewHiddenColumns}: such views
@@ -89,6 +89,12 @@ import org.apache.cassandra.utils.ByteBufferUtil;
  * again without {@code v}). This software keeps only the latter, so such a row has a different read digest on the two
  * sides: a read of it at a consistency level above ONE that involves both a DSE replica and a replica of this software
  * always falls back to a data read (a digest mismatch), whose data reconciles to the same rows and repairs nothing.
+ * <p>
+ * Not translated: the mutations DSE stored on its own disk before the upgrade, in its batchlog and its hints, which this
+ * software decodes at DSE's own messaging version, not at 11. A DSE view update that writes the hidden cell (every
+ * update of a live view entry) names {@code .v} there, so such a batch is kept in the batchlog as one that cannot be
+ * decoded, its ERROR saying how to restore the view, and such a hint is dropped by the conversion of DSE's hints,
+ * counted among the hints for an unknown column.
  * <p>
  * Nothing here runs outside of DSE 6 compatibility mode, nor at messaging versions other than 11, nor for tables that
  * are not views: {@link #hiddenColumn} and {@link #translates} return {@code null} and {@code false} there.
@@ -186,7 +192,10 @@ public final class DseViewWireFormat
 
     /**
      * The hidden column the data of a response to {@code command} carries, when a DSE 6 coordinator sent it with a column
-     * filter fetching that column; {@code null} otherwise.
+     * filter fetching that column; {@code null} otherwise. DSE fetches the hidden column as a regular column of the view,
+     * so its filters of such a view are expected to fetch it; one that did not would get a data response without hidden
+     * cells while {@link #digestHiddenColumn} still digests them, which costs a data read (a digest mismatch), not a
+     * wrong row.
      */
     public static ColumnMetadata responseHiddenColumn(ReadCommand command)
     {
@@ -311,11 +320,12 @@ public final class DseViewWireFormat
     }
 
     /**
-     * Feeds {@code digest} with the digest DSE computes for {@code data} at version 11 as A13 Q13.06 describes it: the one
-     * of {@link org.apache.cassandra.db.partitions.UnfilteredPartitionIterators#digest}, except that the cells of the
-     * hidden column {@code hidden} also contribute their local deletion time. A03 Q03.08, with less confidence, says that
-     * DSE's digest at that version is the one of Apache Cassandra 3.0.14 with no DSE-specific part; the lab decides
-     * between the two. Either way a wrong digest only costs a data read (a digest mismatch), never a wrong row.
+     * Feeds {@code digest} with the digest DSE computes for {@code data} at version 11 as DSE 6's digest code has it: the
+     * one of {@link org.apache.cassandra.db.partitions.UnfilteredPartitionIterators#digest}, except that the cells of the
+     * hidden column {@code hidden} also contribute their local deletion time. A reading of DSE's message layouts, with
+     * less confidence, finds DSE's digest at that version to be the one of Apache Cassandra 3.0.14 with no DSE-specific
+     * part; neither is checked against the digests of real DSE nodes. Either way a wrong digest only costs a data read
+     * (a digest mismatch), never a wrong row.
      * {@code data} must be in DSE's encoding ({@link #withHiddenCells(UnfilteredPartitionIterator, ColumnMetadata)}, or
      * read from a DSE peer without translation).
      */

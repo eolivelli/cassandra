@@ -18,7 +18,10 @@ package org.apache.cassandra.distributed.test.dsecompat;
 
 import org.junit.Test;
 
+import org.apache.cassandra.db.view.DseViewHiddenColumnCatalog;
 import org.apache.cassandra.distributed.UpgradeableCluster;
+import org.apache.cassandra.distributed.api.IInvokableInstance;
+import org.apache.cassandra.metrics.ReadRepairMetrics;
 
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.QUORUM;
@@ -35,15 +38,14 @@ import static org.assertj.core.api.Assertions.assertThat;
  * HCD 1.2 has no hidden view columns: the harness gives its data directories an empty DSE {@code system_schema.hidden_columns}
  * (see {@link DseDialectTestBase}), so the upgraded nodes exchange the view data at version 11 as it is, as with the views
  * DSE keeps no hidden column for. The translation of DSE's hidden view column is covered by {@code DseViewWireFormatTest},
- * with DSE-shaped messages and the view of the DSE 6.8 fixture, and by the lab with real DSE nodes.
+ * with DSE-shaped messages and the view of the DSE 6.8 fixture, and was observed with DSE 6.9.26 nodes, which counted
+ * every row of such a view at ALL in a cluster with upgraded nodes.
  */
 public class MixedModeMaterializedViewTest extends DseDialectTestBase
 {
     private static final int HCD = 3;
     private static final String KS2 = "ks_rf2";
     private static final int KEYS = 10;
-    /** The compatstatus refusal reason of the view data this software does not exchange with DSE 6 nodes (DseViewHiddenColumnCatalog). */
-    private static final String REFUSED_VIEW = "materialized view data with a DSE hidden column this software does not reproduce";
 
     @Test
     public void viewUpdatesAcrossVersions() throws Throwable
@@ -63,7 +65,7 @@ public class MixedModeMaterializedViewTest extends DseDialectTestBase
                 assertPeersAtDialect(cluster, node, cluster.size() - upgraded);
                 // the view data is exchanged as it is: DSE's (empty) table lists no hidden column for the view, and nothing is refused
                 assertThat(cluster.get(node).logs().grep("lists no hidden column for materialized view " + KS2 + ".by_v").getResult()).isNotEmpty();
-                assertThat(compatStatus(cluster, node)).doesNotContain(REFUSED_VIEW);
+                assertThat(compatStatus(cluster, node)).doesNotContain(DseViewHiddenColumnCatalog.REFUSED_VIEW);
             }
             int[][] directions = { { upgraded, HCD }, { HCD, upgraded } };
             for (int d = 0; d < directions.length; d++)
@@ -109,7 +111,8 @@ public class MixedModeMaterializedViewTest extends DseDialectTestBase
 
     /**
      * The view partition read at ALL by the given coordinator, and the same rows on each of its replicas (exactly RF
-     * nodes hold a live view row; view updates are asynchronous, hence the wait).
+     * nodes hold a live view row; view updates are asynchronous, hence the wait). Once the replicas agree, a read at ALL
+     * coordinated by an upgraded node finds the digests of its replicas equal, whichever their versions: no read repair.
      */
     private static void assertView(UpgradeableCluster cluster, int coordinator, String view, int v, Object[]... expected)
     {
@@ -129,5 +132,15 @@ public class MixedModeMaterializedViewTest extends DseDialectTestBase
             if (holders != (expected.length == 0 ? 0 : 2))
                 throw new AssertionError(holders + " nodes hold the view rows of v = " + v);
         });
+        if (coordinator != HCD)
+        {
+            // the upgradeable wrapper delegates to an invokable instance of the version it runs
+            IInvokableInstance upgraded = (IInvokableInstance) cluster.get(coordinator);
+            long repairsBefore = upgraded.callOnInstance(() -> ReadRepairMetrics.repairedBlocking.getCount());
+            assertRows(cluster.coordinator(coordinator).execute(select, ALL), expected);
+            assertThat(upgraded.callOnInstance(() -> ReadRepairMetrics.repairedBlocking.getCount()))
+            .as("read repairs (digest mismatches) of a read at ALL of v = %d through node %d", v, coordinator)
+            .isEqualTo(repairsBefore);
+        }
     }
 }
