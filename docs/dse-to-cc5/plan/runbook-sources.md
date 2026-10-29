@@ -219,6 +219,11 @@ is quoted in each row.
   2.2, "and the corrections awaiting approval that the Header history lists" (the hints lines, `plan/patches.md`
   7.2.7); the corrected parts of the reference are marked inline, "*(… corrected on 2026-10-29, awaiting the upgrade
   owner's approval; not validated.)*" or "*(New on 2026-10-29, …)*".
+- 3dv (2026-10-29): the hints lines approved by the upgrade owner (the owner: "Approve + add the check",
+  `plan/patches.md` 7.2.7, now 7.1.22); the reference's opening note ends "carries every correction approved since, up
+  to version 2.2", its clause on the corrections awaiting approval removed; the inline marks of 3du are now
+  "*(… not validated.)*" or "*(Not validated.)*"; the status block names the check of `hints_compression` added to
+  section 1 at the owner's request.
 
 ### `validated`
 
@@ -377,6 +382,21 @@ In the order of the reference; anchors without ids are not listed.
 - "Validated in the labs on DSE 6.8.65 and 6.9.26": the lab rounds of the header.
 - R10 (6), L03 (Not covered): the DSE 6.8 JDK note (JDK-8177809, file times in whole seconds), read in DSE's compiled
   `LogFile.verifyRecord`, inferred, not run.
+- 3dv (2026-10-29, `plan/patches.md` 7.1.22): `hints_compression` left unset, checked with `grep`, removed with the
+  changes of step 2b if set, with a file touched between DSE's stop and its start and a wait before item 0 until no DSE
+  hints file older than it is left (`find … ! -newer`), not set again during the upgrade; at the owner's request
+  ("Approve + add the check", option (b) of 7.2.7). Sources: `DseHintsConverter` of P08 (`01722bd817`; on the
+  integration branch since `164fb26700`) refuses a DSE descriptor with parameters ("its descriptor has parameters …
+  (compression or encryption), which the conversion does not support"), an `UnconvertibleFileException`, so the file
+  stays with the WARN "Its content cannot be converted", at every start; A06 (Q06.06, read in DSE's source): the header
+  of a DSE hints file carries its parameters as JSON, the compression under the key `compression`, so each file is read
+  with the compression it was written with. That DSE opens its new files with the setting of its last start, and so
+  writes uncompressed files from the restart of step 2b on, is inferred from that format and from Cassandra's hints
+  code, not run on DSE (not validated). The lab's DSE 6.9.26 nodes logged `hints_compression=null` in their
+  configuration (the captures of A42, A48, A50, A52 and A54). The wait: section 3b step 0 waits only for the files for
+  DSE nodes on the node being upgraded, and DSE keeps the hints for an upgraded node until its own upgrade (`s3b-load`),
+  so a compressed file held for a node upgraded meanwhile would reach HCD 2.0. The preflight does not read the key
+  (`PREFLIGHT.md` section 6, a new row); a preflight finding is new code of P22 (`plan/patches.md`).
 
 ### `s1-build`
 
@@ -429,6 +449,9 @@ In the order of the reference; anchors without ids are not listed.
 ### `s1-order-2b`
 
 - R11 (1): no restart when steps 0 and 1 changed neither file (L04 section 7 item 1).
+- 3dv (2026-10-29): `hints_compression` in the list, with `hint_window_persistent_enabled: false`, and on a node where
+  it was removed the marker touched as root between DSE's stop and its start, then the wait before step 5 ("Required
+  DSE release", above; the marker removed after the wait).
 
 ### `s1-item3`
 
@@ -530,10 +553,10 @@ In the order of the reference; anchors without ids are not listed.
 ### `s3b-step3b`
 
 - Decision 3l: HCD 2.0 converts DSE's hints files and delivers them to upgraded and DSE nodes.
-- 3du (2026-10-29, awaiting the upgrade owner's approval, `plan/patches.md` 7.2.7): the hints "naming a column HCD 2.0
-  does not know" among those dropped and counted. Source: `DseHintsConverter` of P08 (`122f18c75a`; on the integration
-  branch `164fb26700`): a hint whose decoding fails on an unknown column is dropped, counted as `unknownColumn` and
-  named in a WARN, where it failed the whole file.
+- 3du (2026-10-29, approved by 3dv, `plan/patches.md` 7.1.22): the hints "naming a column HCD 2.0 does not know" among
+  those dropped and counted. Source: `DseHintsConverter` of P08 (`122f18c75a`; on the integration branch `164fb26700`):
+  a hint whose decoding fails on an unknown column is dropped, counted as `unknownColumn` and named in a WARN, where it
+  failed the whole file.
 
 ### `s3b-step4`
 
@@ -543,15 +566,15 @@ In the order of the reference; anchors without ids are not listed.
   2026-10-21).
 - Runbook change R11 (7), local run L04 (section 7, item 7; section 9, finding 2): the WARNs expected at every start,
   `StartupClusterConnectivityChecker` from HCD-241 (code of the base), the proxy-grant WARN of "Security first" rule 2.
-- 3du (2026-10-29, awaiting the upgrade owner's approval, `plan/patches.md` 7.2.7): the summary of the hints conversion
-  with `0 for an unknown column` before `E expired`, and (in the reference) `G gone before their conversion`; the hints
-  dropped for an unknown column among the lost writes for F3; for an `unable to convert` WARN whose content cannot be
-  converted, the conversion fails the same way at every start, the node starting all the same (appendix A.10); the WARNs
-  of dropped hints are the only WARNs of `DseHintsConverter` step 4 accepts. Source: the summary and per-file INFO lines
-  of `DseHintsConverter` (P08, `122f18c75a`; on the integration branch `164fb26700`): "{} hints file(s) written by
-  DataStax Enterprise 6 found in {}, {} converted and deleted, {} gone before their conversion, {} left in place after a
-  failure; {} hint(s) converted, {} dropped ({} for a host not in the ring, {} for an unknown table, {} for an unknown
-  column, {} expired)". The validated runs logged the line without the two new counts.
+- 3du (2026-10-29, approved by 3dv, `plan/patches.md` 7.1.22): the summary of the hints conversion with `0 for an
+  unknown column` before `E expired`, and (in the reference) `G gone before their conversion`; the hints dropped for an
+  unknown column among the lost writes for F3; for an `unable to convert` WARN whose content cannot be converted, the
+  conversion fails the same way at every start, the node starting all the same (appendix A.10); the WARNs of dropped
+  hints are the only WARNs of `DseHintsConverter` step 4 accepts. Source: the summary and per-file INFO lines of
+  `DseHintsConverter` (P08, `122f18c75a`; on the integration branch `164fb26700`): "{} hints file(s) written by DataStax
+  Enterprise 6 found in {}, {} converted and deleted, {} gone before their conversion, {} left in place after a failure;
+  {} hint(s) converted, {} dropped ({} for a host not in the ring, {} for an unknown table, {} for an unknown column, {}
+  expired)". The validated runs logged the line without the two new counts.
 
 ### `s3b-step5`
 
@@ -609,6 +632,8 @@ In the order of the reference; anchors without ids are not listed.
 - Decision 3aj: the worst case of one data center at a time for the hints DSE holds.
 - A39: DSE 6.9.26's nodetool has no `listpendinghints`.
 - The 6.8.65 lab's canary load: about 60 KB per DSE node for each switch ("tens of KB").
+- 3dv (2026-10-29): `hints_compression` among the hints settings not to change on DSE during the upgrade
+  (`s1-release`).
 
 ### `s3b-hints`
 
@@ -842,10 +867,10 @@ In the order of the reference; anchors without ids are not listed.
 ### `a3`
 
 - Stage 9: the DSE access-control refusals. R11 (7): the proxy-grant WARN `Ignoring the unknown permission …` quoted.
-- 3du (2026-10-29, awaiting the upgrade owner's approval, `plan/patches.md` 7.2.7): the WARN of lone `UPDATE` or
-  `TRUNCATE` grants quoted as `Dse6AccessControlCheck` logs it since `13ff7f38fe` (P06's texts on the integration
-  branch; the warning itself is P16's): "…, DataStax Enterprise permissions: this software has MODIFY only, …", where it
-  said "…, written by DataStax Enterprise: …".
+- 3du (2026-10-29, approved by 3dv, `plan/patches.md` 7.1.22): the WARN of lone `UPDATE` or `TRUNCATE` grants quoted as
+  `Dse6AccessControlCheck` logs it since `13ff7f38fe` (P06's texts on the integration branch; the warning itself is
+  P16's): "…, DataStax Enterprise permissions: this software has MODIFY only, …", where it said "…, written by DataStax
+  Enterprise: …".
 
 ### `a4`
 
@@ -880,11 +905,11 @@ In the order of the reference; anchors without ids are not listed.
 ### `a10`
 
 - Stages 7 and 10: commit log, hints, Paxos and batchlog texts; stage 2: the commit log listing refusal.
-- 3du (2026-10-29, awaiting the upgrade owner's approval, `plan/patches.md` 7.2.7): the WARNs of `DseHintsConverter` as
-  P08 logs them (`122f18c75a`; on the integration branch `164fb26700`): the conversion that fails the same way at every
-  start ("Its content cannot be converted: …", for a checksum mismatch, a record cut short, a descriptor that is not
-  DSE's, a compressed or encrypted file or a hint that does not decode), the hints dropped for a host not in the ring
-  and for an unknown column, an empty DSE file that could not be deleted, a companion file that could not be deleted (a
+- 3du (2026-10-29, approved by 3dv, `plan/patches.md` 7.1.22): the WARNs of `DseHintsConverter` as P08 logs them
+  (`122f18c75a`; on the integration branch `164fb26700`): the conversion that fails the same way at every start ("Its
+  content cannot be converted: …", for a checksum mismatch, a record cut short, a descriptor that is not DSE's, a
+  compressed or encrypted file or a hint that does not decode), the hints dropped for a host not in the ring and for an
+  unknown column, an empty DSE file that could not be deleted, a companion file that could not be deleted (a
   `-Statistics.hints` companion matches P7's `*-v*.hints`, so P7 fails while it is there), the hints directory that
   could not be listed, for DSE hints files or for the companions of those gone ("unable to look in {} for companion
   files of DataStax Enterprise 6 hints files that are gone"); a compressed file is DSE's `hints_compression` (the
@@ -892,6 +917,9 @@ In the order of the reference; anchors without ids are not listed.
   converted whole or not at all (the owner: "Keep all-or-nothing", 7.1.20). The remedy for content that cannot be
   converted, stop and report, is the runbook's; the WARN's own (a repair after the flag drop, then the file moved out)
   is left to the upgrade owner. The table of appendix A's lookup gains the row of the dropped hints.
+- 3dv (2026-10-29): in both files, a compressed file is one "written while DSE's `hints_compression` was set" (the
+  reference adds "which section 1 rules out", `s1-release`, above), since such a file can remain after the key is
+  removed.
 
 ### `a11`
 
@@ -951,7 +979,9 @@ In the order of the reference; anchors without ids are not listed.
   7.2.6); replaced by "…, as was the reference's correction of how DSE stores `MODIFY` ("Security first", item 2)": 3du.
   "Its correction of 2026-10-29, the lines HCD 2.0 now logs when it converts DSE's hints files (section 3b step 4,
   appendix A.10) and a WARN quoted in the reference's appendix A.3, awaits the upgrade owner's approval (not
-  validated)": 3du (`plan/patches.md` 7.2.7).
+  validated)": 3du (`plan/patches.md` 7.2.7); "awaits the upgrade owner's approval" there replaced by "was approved the
+  same day, with a check of DSE's `hints_compression` added to section 1 at the upgrade owner's request": 3dv
+  (`plan/patches.md` 7.1.22).
 - "No lab round has run such a build yet" (the Build required row): now "No validation run has used such a build
   yet" (3cu: the local runs L01 to L04 are not lab rounds and are not credited); since version 2.2, 3dc: "that
   release".
@@ -977,7 +1007,10 @@ In the order of the reference; anchors without ids are not listed.
   3ds; now "Corrected a last time on 2026-10-28, and approved by the upgrade owner the same day: …": 3dt. "Corrected
   after a test on DSE 6.8.65 and 6.9.26, on 2026-10-28, awaiting the upgrade owner's approval: …" (how DSE stores
   `MODIFY`, "Security first" item 2): 3dt; now "…, and approved by the upgrade owner the same day: …": 3du. "Corrected
-  on 2026-10-29, awaiting the upgrade owner's approval: …" (the hints conversion lines): 3du (`plan/patches.md` 7.2.7).
+  on 2026-10-29, awaiting the upgrade owner's approval: …" (the hints conversion lines): 3du (`plan/patches.md` 7.2.7);
+  now "Corrected on 2026-10-29, and approved by the upgrade owner the same day: …": 3dv. "Corrected again on
+  2026-10-29, at the upgrade owner's request: …" (the check of `hints_compression` in section 1, step 2b's list,
+  appendix A.10's "which section 1 rules out"): 3dv (`plan/patches.md` 7.1.22).
 - Version 1.2's revision of 2026-10-20 no longer names "the default memtable pinned to `TrieMemtableStage2`": 3de (the
   owner: the pin "is not relevant to this work").
 
@@ -1093,6 +1126,17 @@ In the order of the reference; anchors without ids are not listed.
   to it): group 11 `Dse6SaiVersionPin` (2 lines fewer) with `Dse6SaiVersionPinTest` (+19); group 13 `CompatStatus` (one
   line fewer); group 14 `Dse6ModeSmokeTest` (+1). The totals: 151 main files, +22,117/−541; 838 test files,
   +57,008/−290; 989 files, +79,125/−831.
+- 3dv: section 6's runbook line says that the correction of 2026-10-29 on the hints conversion lines was approved the
+  same day, with a check, added at the upgrade owner's request, that DSE does not compress its hints files
+  (`plan/patches.md` 7.1.22, not validated). Section 8's counts measured again on 2026-10-29, after the fixes of P07's
+  follow-up and of P10 reached the integration branch (`e7cffb093c` and `5cb1a69636`, the integration branch
+  fast-forwarded to each; the merge base is still `b8bdd16490`): group 3 `OutboundConnection` (+1); group 4 `Message`
+  (+34, two lines more removed), `DataLimits` (+6, two lines fewer removed) and `InetAddressAndPort` (+1), with
+  `Dse6RefusedVerbTest` (+47), `MessageTest` (+57, one line fewer removed), `DataLimitsTest` (+17),
+  `V11SerializationAuditTest` (+13), `ColumnFilterTest` (+8) and `DseForwardFromCaptureTest` (one line fewer); group 6
+  `DseHintsAcknowledgementTest` (one line fewer); group 10 `DseReadGuard` (+24) and `StorageProxy` (one line fewer),
+  with `Dse6ReadGuardTest` (+7); P07's comment in `Dse6ViewStartupTest` (group 14) changes no count. The totals: 151
+  main files, +22,182/−541; 838 test files, +57,155/−289; 989 files, +79,337/−830.
 
 ### `PREFLIGHT.md`
 
@@ -1105,6 +1149,8 @@ In the order of the reference; anchors without ids are not listed.
 - 3dd: `SSTABLE_WITHOUT_TOC`'s remedy column in the words of the remedy since the A61 code round (fork PR #68): both
   lines in `system.log` or its archives, no `debug.log` and no "its log level not checked" (A61); `TDE_TABLE`'s "out
   of scope of this upgrade", the words of its `system_info_encryption` finding, where it said "for now".
+- 3dv: section 6, a row for `hints_compression` unset in DSE's `cassandra.yaml`, which the tool does not read
+  (`plan/patches.md` 7.1.22).
 
 ## The Header history of the reference before version 2.1
 

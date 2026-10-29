@@ -391,6 +391,7 @@ The tool sees DSE's files, not the running process, and only one node at a time.
 | With internode TLS on DSE 6.9.7 and later: that the running DSE uses `enable_legacy_ssl_storage_port` (it was restarted since it was set, and `ss -tln` lists both ports); in the mixed phase, the key on the DSE nodes other than the next one | Section 1, "Internode TLS on DSE 6.9"; section 3a, P3 |
 | That every node runs the required DSE patch release (the tool checks 6.8 or 6.9, and one release across nodes) | Section 1, "Required DSE release"; section 3a, P3 |
 | `hint_window_persistent_enabled` unset or `true` in DSE's `cassandra.yaml` | Section 1, "Required DSE release" |
+| `hints_compression` unset in DSE's `cassandra.yaml` (HCD 2.0 cannot convert a compressed DSE hints file) | Section 1, "Required DSE release" |
 | The seed lists, with several data centers | Section 1, order of work step 4b; section 3, "Seeds" |
 | JDK 17 and the HCD 2.0 tarball staged on each node | Section 3, "Staging, before 3a" |
 | The per-table NodeSync flag, and the short `gc_grace_seconds` | Section 1 item 6 |

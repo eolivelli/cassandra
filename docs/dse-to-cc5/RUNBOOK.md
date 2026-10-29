@@ -7,11 +7,12 @@
 > import marker's file names, section 4) were approved the same day, and its copy of DSE's node metadata directory
 > (section 3b step 1, put back by section 4 step 5) was added that day at the upgrade owner's request; its check at
 > every rollback for files DSE cannot read (section 4 step 5) and the stop and report at every refusal of appendix A.2
-> for a node that already ran without the mode were approved the same day, as was the reference's correction of how
-> DSE stores `MODIFY` ("Security first", item 2); its correction of 2026-10-29, the lines HCD 2.0 now logs when it
-> converts DSE's hints files (section 3b step 4, appendix A.10) and a WARN quoted in the reference's appendix A.3,
-> awaits the upgrade owner's approval (not validated); not for production.** The versions and what each changed are in
-> the reference's [Header history](RUNBOOK-REFERENCE.md#history).
+> for a node that already ran without the mode were approved the same day, as was the reference's correction of how DSE
+> stores `MODIFY` ("Security first", item 2); its correction of 2026-10-29, the lines HCD 2.0 now logs when it converts
+> DSE's hints files (section 3b step 4, appendix A.10) and a WARN quoted in the reference's appendix A.3, was approved
+> the same day, with a check of DSE's `hints_compression` added to section 1 at the upgrade owner's request (not
+> validated); not for production.** The versions and what each changed are in the reference's
+> [Header history](RUNBOOK-REFERENCE.md#history).
 > This is the operator's text: what to do, how to check it, and when to stop. Each section ends with a "Details" link
 > to [`RUNBOOK-REFERENCE.md`](RUNBOOK-REFERENCE.md), the reference: the rationale, the edge cases and the detail of
 > what was validated. Section, item, step and check numbers are the same in both files, and HCD 2.0's own messages
@@ -260,8 +261,17 @@ Details: [reference, section 0](RUNBOOK-REFERENCE.md#s0).
 the upgrade: as of this version **DSE 6.8.66 or DSE 6.9.26** (check DataStax's release notes for a newer one). If the
 cluster runs an older release, first upgrade DSE with DSE's own procedure and finish it (`dse -v` gives the same release
 on every node) before anything below. Leave `hint_window_persistent_enabled` unset or `true` in DSE's `cassandra.yaml`
-(if it is `false`, remove the line with the changes of step 2b of the order of work). No tool checks the patch release:
-check `dse -v` on every node.
+(if it is `false`, remove the line with the changes of step 2b of the order of work). Leave `hints_compression` unset in
+DSE's `cassandra.yaml`: HCD 2.0 cannot convert a compressed DSE hints file (appendix A.10). On every node,
+`grep -nE '^\s*hints_compression:' /etc/dse/cassandra/cassandra.yaml` must print nothing. If it prints a line, remove
+that key and the indented lines below it with the changes of step 2b, and, as root, run
+`touch /root/hints-uncompressed-since` on that node between DSE's stop and its start of step 2b: DSE then writes its
+hints uncompressed, but the files written before keep their compression. Before item 0, on each such node, with every
+node up, wait until
+`find <hints_dir> -name '*-v*.hints' ! -name '*-Statistics.hints' ! -newer /root/hints-uncompressed-since` prints
+nothing (DSE delivers those files), then `rm /root/hints-uncompressed-since`; if one stays, report it to the upgrade
+owner. Do not set the key again during the upgrade *(not validated)*. No tool checks the patch release: check `dse -v`
+on every node.
 
 <a id="s1-build"></a>**Build requirement.** Use the HCD 2.0 release of the header's "Build required" (the required build
 below): every text, check, override and `nodetool compatstatus` line quoted here comes from it. A quick check of a
@@ -307,11 +317,12 @@ access-control changes, so before item 0).
 
 <a id="s1-order-2b"></a>**Step 2b.** The `dse.yaml` and `cassandra.yaml` changes of steps 0 and 1
 (`allow_row_level_security`, `scheme_permissions`, `transitional_mode`, `transparent_data_encryption_options`,
-`dsefs_options`, `advanced_replication_options`, `hint_window_persistent_enabled: false` removed if set, and with
-internode TLS on DSE 6.9 `enable_legacy_ssl_storage_port: true`) take effect at DSE's next start (not the NodeSync key:
-item 3 adds it with `nodesyncservice disable`): restart every DSE node, one at a time ("Stopping a node"), with every
-other node up, and check P1 between nodes. If none of the changes listed here was needed on any node, no restart is
-needed: write that down.
+`dsefs_options`, `advanced_replication_options`, `hint_window_persistent_enabled: false` and `hints_compression` removed
+if set, and with internode TLS on DSE 6.9 `enable_legacy_ssl_storage_port: true`) take effect at DSE's next start (not
+the NodeSync key: item 3 adds it with `nodesyncservice disable`): restart every DSE node, one at a time ("Stopping a
+node"), with every other node up, and check P1 between nodes. On a node where `hints_compression` was removed, as root,
+`touch /root/hints-uncompressed-since` between DSE's stop and its start, then, before step 5, the wait of "Required DSE
+release". If none of the changes listed here was needed on any node, no restart is needed: write that down.
 
 **Step 3.** Item 6, first part: read the deadlines, decide on the short `gc_grace_seconds`, save the `nodesync` maps and
 turn the NodeSync flag off on every table of the replicated keyspaces (schema changes, before item 0).
@@ -858,8 +869,8 @@ ls -l <hints_dir> | grep -E ' <host id>-[0-9]+-v[0-9]+\.hints$'
 df -h <hints_dir>
 ```
 A size that keeps growing fast between checks, or a file system short of space: report it to the upgrade owner. Do not
-change `max_hint_window_in_ms` or `hint_window_persistent_enabled` on DSE during the upgrade (a rolling restart; not
-validated).
+change `max_hint_window_in_ms`, `hint_window_persistent_enabled` or `hints_compression` on DSE during the upgrade (a
+rolling restart; not validated).
 
 <a id="s3b-hints"></a>**Hints to DSE nodes.** On each upgraded node watch for
 `DSE 6 compatibility mode: hints not acknowledged by DSE 6 node <node>: <n> in file <file>`. Once is harmless. Repeating
@@ -1429,8 +1440,8 @@ same remedy.
   directory readable by HCD 2.0's user.
 * WARN `DSE 6 compatibility mode: unable to convert the hints file <file>…` — fix the reason (disk space, permissions)
   and restart the node; P7 fails while the file is there. If it says `Its content cannot be converted` (a damaged file,
-  or a compressed one, DSE's `hints_compression` being set), a restart does not help: stop the upgrade and report it to
-  the upgrade owner.
+  or a compressed one, written while DSE's `hints_compression` was set), a restart does not help: stop the upgrade and
+  report it to the upgrade owner.
 * WARN `DSE 6 compatibility mode: dropped <n> hint(s) of the hints file <file>…` (a column HCD 2.0 does not know) or
   `dropped the <n> hint(s) …` (a host not in the ring, which section 3b step 0 stops on: report it) — writes for F3.
 * WARN `DSE 6 compatibility mode: the hints file <file> … is empty, … and could not be deleted…` — fix the reason
