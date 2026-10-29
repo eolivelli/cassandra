@@ -829,6 +829,12 @@ public class MessagingService extends MessagingServiceMBeanImpl implements Messa
             DseDialectVersions.seedFromSavedPeers(versions);
     }
 
+    @VisibleForTesting
+    InboundSockets inboundSockets()
+    {
+        return inboundSockets;
+    }
+
     public void waitUntilListening() throws InterruptedException
     {
         inboundSockets.open().await();

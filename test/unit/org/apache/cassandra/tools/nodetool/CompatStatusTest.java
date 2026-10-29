@@ -47,6 +47,7 @@ import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.io.sstable.format.SSTableFormat;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DseCompatRefusals;
+import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.EndpointMessagingVersions;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.service.Dse6AccessControlCheck;
@@ -481,9 +482,23 @@ public class CompatStatusTest extends CQLTester
             assertThat(lines).contains("DSE peers                    : 1")
                              .contains(String.format("  %-45s %s", "127.0.0.44:7000",
                                                      "release 4.0.0.6865, NET_VERSION 1024, DSE 6.8.65, gossip ordinals: this software's (not identified as DSE yet)"));
+
+            // identified by a handshake: the evidence is shown, also for a peer without a gossip state
+            InetAddressAndPort handshakeOnly = InetAddressAndPort.getByName("127.0.0.47:7000");
+            DsePeers.identify(dsePeer, "DSE-flagged first handshake message");
+            DsePeers.identify(handshakeOnly, "handshake reply with the DSE messaging version 1536");
+            tool = ToolRunner.invokeNodetool("compatstatus");
+            tool.assertOnCleanExit();
+            assertThat(tool.getStdout().split("\\R"))
+            .containsSequence("DSE peers                    : 2",
+                              String.format("  %-45s %s", "127.0.0.44:7000",
+                                            "release 4.0.0.6865, NET_VERSION 1024, DSE 6.8.65, gossip ordinals: DSE's (DSE-flagged first handshake message)"),
+                              String.format("  %-45s %s", "127.0.0.47:7000",
+                                            "NET_VERSION unknown, gossip ordinals: DSE's (handshake reply with the DSE messaging version 1536)"));
         }
         finally
         {
+            DsePeers.reset();
             DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
             Gossiper.instance.endpointStateMap.remove(dsePeer);
             StorageService.instance.getTokenMetadata().removeEndpoint(dsePeer);
@@ -537,6 +552,57 @@ public class CompatStatusTest extends CQLTester
             execute("DELETE FROM system_auth.role_permissions WHERE role = 'compat_pair'");
             CassandraAuthorizer.resetLoneDseWriteGrants();
         }
+    }
+
+    /**
+     * The attribute itself: empty without the mode; in DSE_6 mode a DSE node gossiping its DSE version is listed even
+     * without a release or a DSE version in its {@code DSE_GOSSIP_STATE}, while the DSE nodes that left the ring
+     * (decommissioned or removed) and the nodes gossiping a version below 256 are not, identified or not.
+     */
+    @Test
+    public void dsePeersAttributeLeavesOutNodesThatLeftTheRing() throws Exception
+    {
+        InetAddressAndPort bare = InetAddressAndPort.getByName("127.0.0.48:7000");
+        InetAddressAndPort left = InetAddressAndPort.getByName("127.0.0.49:7000");
+        InetAddressAndPort removed = InetAddressAndPort.getByName("127.0.0.50:7000");
+        InetAddressAndPort hcd = InetAddressAndPort.getByName("127.0.0.51:7000");
+        gossip(bare, Map.of(ApplicationState.NET_VERSION, "1536", ApplicationState.X_11_PADDING, "{\"workload\":\"Cassandra\"}"));
+        gossip(left, Map.of(ApplicationState.NET_VERSION, "1536", ApplicationState.STATUS_WITH_PORT, VersionedValue.STATUS_LEFT + ",0,0"));
+        gossip(removed, Map.of(ApplicationState.NET_VERSION, "1024", ApplicationState.STATUS_WITH_PORT, VersionedValue.REMOVED_TOKEN + ",0,0"));
+        gossip(hcd, Map.of(ApplicationState.NET_VERSION, String.valueOf(MessagingService.VERSION_3014)));
+        InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        try
+        {
+            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+            DsePeers.identify(left, "DSE-flagged first handshake message");
+            DsePeers.identify(removed, "DSE-flagged first handshake message");
+            assertThat(MessagingService.instance().getDsePeers())
+            .containsExactlyInAnyOrderEntriesOf(Map.of("127.0.0.48:7000", "release unknown, NET_VERSION 1536, gossip ordinals: this software's (not identified as DSE yet)"));
+
+            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+            assertThat(MessagingService.instance().getDsePeers()).isEmpty();
+        }
+        finally
+        {
+            DsePeers.reset();
+            DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+            for (InetAddressAndPort peer : new InetAddressAndPort[]{ bare, left, removed, hcd })
+            {
+                Gossiper.instance.endpointStateMap.remove(peer);
+                StorageService.instance.getTokenMetadata().removeEndpoint(peer);
+            }
+        }
+    }
+
+    /** A gossip state of {@code peer} with the given values, for a ring member (gossip evicts an endpoint without tokens). */
+    private static void gossip(InetAddressAndPort peer, Map<ApplicationState, String> values)
+    {
+        Map<ApplicationState, VersionedValue> states = new EnumMap<>(ApplicationState.class);
+        int version = 1;
+        for (Map.Entry<ApplicationState, String> e : values.entrySet())
+            states.put(e.getKey(), VersionedValue.unsafeMakeVersionedValue(e.getValue(), version++));
+        StorageService.instance.getTokenMetadata().updateNormalToken(DatabaseDescriptor.getPartitioner().getRandomToken(), peer);
+        Gossiper.instance.endpointStateMap.put(peer, new EndpointState(new HeartBeatState(1, 1), states));
     }
 
     /** Registers the local endpoint unless it is known, so that removing the peers afterwards recomputes minClusterVersion from it. */

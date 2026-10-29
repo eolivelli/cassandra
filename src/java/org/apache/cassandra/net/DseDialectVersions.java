@@ -19,6 +19,7 @@ package org.apache.cassandra.net;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -43,15 +44,15 @@ import static org.apache.cassandra.net.MessagingService.VERSION_40;
  * <p>
  * A peer whose version this node does not know gets the 4.0-style first handshake message. DSE answers it with its own
  * version and then reads the rest of that 19-byte message as a third handshake message, which fails with an error and a
- * stack trace in DSE's log before this node reconnects at 11 (lab milestone M1). So the peers this node can identify as
- * DSE 6 nodes before any connection are assumed at 11 when the messaging service starts listening, and the first
- * message they get is the 8-byte pre-4.0 one at 11, which DSE echoes (A19 Q19.01). They are also presumed to be DSE
- * nodes ({@link DsePeers#presume}): that handshake does not identify a DSE node, and a DSE node fails on this software's
- * states at its port ordinals (A14 Q14.02), so the gossip acks sent to them at the dialect carry no endpoint state until
- * their gossip settles what they are.
+ * stack trace in DSE's log before this node reconnects at 11 (observed with DSE 6.8.65). So the peers this node can
+ * identify as DSE 6 nodes before any connection are assumed at 11 when the messaging service starts listening, and the
+ * first message they get is the 8-byte pre-4.0 one at 11, which DSE echoes. They are also presumed to be DSE nodes
+ * ({@link DsePeers#presume}): that handshake does not identify a DSE node, and a DSE node fails on this software's
+ * states at its port ordinals, so the gossip acks sent to them at the dialect carry no endpoint state until their
+ * gossip settles what they are.
  * <p>
  * Identification rule: the {@code release_version} this node stores for the peer ({@code system.peers}, from gossip or
- * imported from DSE's {@code nodes/peers}, stage 3) is a DSE 6 one, {@code 4.0.0.<build>} ({@link DseCompat#isDse6ReleaseVersion}).
+ * imported from DSE's {@code nodes/peers}) is a DSE 6 one, {@code 4.0.0.<build>} ({@link DseCompat#isDse6ReleaseVersion}).
  * Nothing else is used: at that time gossip has no state for any peer, and the record of pre-4.0 peers persisted for the
  * startup checks ({@code DsePeersRecord}) does not tell a DSE node from HCD 1.2 at the dialect. A peer this node knows a
  * version of already is left alone. The dialect is assumed, not seen ({@link EndpointMessagingVersions#assume}): it does
@@ -67,7 +68,7 @@ import static org.apache.cassandra.net.MessagingService.VERSION_40;
  * and one that completes at the dialect for such a peer is dropped and made again ({@link #supersededDialect}). A pre-4.0
  * handshake from a peer whose gossip state shows it is a node of this software does not lower the version this node
  * has for it ({@link #recordHandshakeVersion}). Conversely, a peer that answers the 4.0-style first message in the dialect
- * (a node rolled back to DSE, whose stale gossip state still shows 12) is recorded at the dialect
+ * (a node rolled back to DSE, whose stale gossip state still shows 12 or more) is recorded at the dialect
  * ({@link #answeredInTheDialect}), so that this node does not probe it again.
  */
 public final class DseDialectVersions
@@ -87,9 +88,16 @@ public final class DseDialectVersions
      */
     public static void seedFromSavedPeers(EndpointMessagingVersions versions)
     {
+        seedFromSavedPeers(() -> Nodes.peers().get(), versions);
+    }
+
+    /** As {@link #seedFromSavedPeers(EndpointMessagingVersions)}, with the saved peers read from {@code savedPeers}. */
+    @VisibleForTesting
+    static void seedFromSavedPeers(Supplier<Stream<? extends IPeerInfo>> savedPeers, EndpointMessagingVersions versions)
+    {
         try
         {
-            List<IPeerInfo> saved = Nodes.peers().get().collect(Collectors.toList());
+            List<IPeerInfo> saved = savedPeers.get().collect(Collectors.toList());
             seed(saved.stream(), versions);
         }
         catch (RuntimeException e)
@@ -185,9 +193,9 @@ public final class DseDialectVersions
      * software: it only connected at the dialect because it had a stale version of this node, and recording the dialect
      * here would make this node's own connections to it fall back too. A first message only DSE sends (DSE-flagged, or
      * pre-4.0-shaped requesting 12) is recorded at the dialect whatever gossip says: the peer was rolled back to DSE.
-     * DSE 6.9.26 sends the third message on the same socket after such a first message (collection answers A34, A35 and
-     * A58), so a node rolled back to it can take this path (not checked in a rollback); DSE 6.8.65 sends none, it closes
-     * the socket and reconnects with a plain first message at 11 (lab, wp2-handshake-design.md §2). For a node rolled
+     * DSE 6.9.26 sends the third message on the same socket after such a first message, so a node rolled back to it can
+     * take this path (not checked in a rollback); DSE 6.8.65 sends none, it closes the socket and reconnects with a
+     * plain first message at 11. For a node rolled
      * back to DSE 6.8.65 whose stale gossip state still shows 12 or more, the plain reconnect at 11 leaves this node's
      * version of it unchanged, until the node's new gossip state, with its DSE version, records the dialect
      * ({@code StorageService.updateNetVersion}).
@@ -205,7 +213,10 @@ public final class DseDialectVersions
         Integer kept = null;
         synchronized (versions)
         {
-            boolean onlyDseSendsIt = requestedVersion == DseCompat.DSE_VERSION_BYTE || requestedVersion == DseCompat.NET_VERSION_PUBLISHED;
+            // a 4.0-style first message also carries 12 in its legacy byte (acceptVersions.min of a node without the
+            // mode): only a pre-4.0 handshake, at the dialect, can be one only DSE sends
+            boolean onlyDseSendsIt = version < VERSION_40
+                                     && (requestedVersion == DseCompat.DSE_VERSION_BYTE || requestedVersion == DseCompat.NET_VERSION_PUBLISHED);
             keep = version < VERSION_40 && !onlyDseSendsIt && gossipedVersion40OrLater(Gossiper.instance.getEndpointStateForEndpoint(peer)) > 0;
             if (keep)
             {
@@ -307,14 +318,11 @@ public final class DseDialectVersions
      * makes the connection retry at {@code version}: only a pre-4.0 node does that, this software answers with its own
      * handshake. The node's versions record that version, so that no connection to the peer corrects itself back to the
      * 4.0-style handshake ({@link #connectionVersion}) while a stale gossip state of a node rolled back to DSE still shows
-     * 12, which would make DSE fail on the probe again at every attempt.
+     * 12 or more, which would make DSE fail on the probe again at every attempt.
      */
     static void answeredInTheDialect(InetAddressAndPort peer, int version)
     {
-        EndpointMessagingVersions versions = MessagingService.instance().versions;
-        synchronized (versions)
-        {
-            versions.set(peer, version);
-        }
+        // the node's own map records the version and the record of DSE peers under its lock (EndpointMessagingVersions.set)
+        MessagingService.instance().versions.set(peer, version);
     }
 }

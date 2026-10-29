@@ -32,9 +32,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -48,7 +50,9 @@ import org.slf4j.LoggerFactory;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.filter.Filter;
 import ch.qos.logback.core.read.ListAppender;
+import ch.qos.logback.core.spi.FilterReply;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.EventLoop;
@@ -87,7 +91,7 @@ import static org.assertj.core.api.InstanceOfAssertFactories.STRING;
 
 /**
  * The pre-4.0 handshake of the DSE 6 compatibility mode, against the bytes real DSE nodes exchange
- * (fixtures of stage 0), against a fake DSE storage port that answers as A19 Q19.01 describes, and over
+ * (the DSE fixtures), against a fake DSE storage port that answers as DSE's own code does, and over
  * real sockets: DSE's first message is answered with the 3.0.14 dialect and the third message completes
  * the handshake; our first message to a known DSE peer is the pre-4.0 one; a DSE reply to our 4.0-style
  * first message makes us reconnect at the dialect. With the mode off, every pre-4.0 byte sequence is
@@ -100,7 +104,7 @@ public class DseHandshakeTest
     private static final int DSE_697_HANDSHAKE_VERSION = 6 << 8;
     /** Flags bits 0-7 of a small-messages connection: category 2, framing CRC (id 2, bit 4). */
     private static final int SMALL_CRC_FLAGS = 0x12;
-    /** DSE's first message for a streaming connection (design §7). */
+    /** DSE's first message for a streaming connection. */
     private static final byte[] DSE_FLAGGED_STREAMING = { (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA, 3, 0, (byte) 0xFF, 8 };
 
     private InternodeCompatibilityMode modeBefore;
@@ -287,6 +291,131 @@ public class DseHandshakeTest
         assertThat(checked.getPort()).isEqualTo(DatabaseDescriptor.getStoragePort());
     }
 
+    /**
+     * Where the encryption options require encryption for the peer, an unencrypted pre-4.0 connection is refused: on the
+     * socket's IP address before we answer the first message (no second message, the channel closed, nothing
+     * recorded), and on the broadcast address the third message names, after our answer.
+     */
+    @Test
+    public void unencryptedPre40ConnectionsAreRefusedWhereEncryptionIsRequired() throws Exception
+    {
+        dse6();
+        InetAddressAndPort namedPeer = InetAddressAndPort.getByAddress(InetAddressAndPort.getByName("127.0.0.13").getAddress());
+        byte[] third = bytes(new ConfirmOutboundPre40(DseCompat.DSE_DIALECT, namedPeer).encode());
+
+        // every peer must encrypt: refused before any answer
+        Refused before = refusedWithEncryptionFor(peer -> true, plainFirstMessage(DseCompat.DSE_DIALECT), third);
+        assertThat(before.replies).isEmpty();
+        assertThat(before.open).isFalse();
+        assertThat(before.warnings).containsExactly("peer " + ABANDONING_PEER + " attempted to establish an unencrypted pre-4.0 connection");
+        assertThat(MessagingService.instance().versions.knows(namedPeer)).isFalse();
+
+        // only the peer the third message names must encrypt: answered, then refused on the third message
+        Refused after = refusedWithEncryptionFor(namedPeer::equals, plainFirstMessage(DseCompat.DSE_DIALECT), third);
+        assertThat(after.replies).hasSize(1);
+        assertThat(after.replies.get(0)).containsExactly(0, 0, 0, DseCompat.DSE_DIALECT);
+        assertThat(after.open).isFalse();
+        assertThat(after.warnings).containsExactly("peer " + ABANDONING_PEER + " attempted to establish an unencrypted connection (broadcast address " + namedPeer + ')');
+        assertThat(MessagingService.instance().versions.knows(namedPeer)).isFalse();
+
+        // neither must: the handshake completes
+        Refused accepted = refusedWithEncryptionFor(peer -> false, plainFirstMessage(DseCompat.DSE_DIALECT), third);
+        try
+        {
+            assertThat(accepted.replies).hasSize(1);
+            assertThat(accepted.replies.get(0)).containsExactly(0, 0, 0, DseCompat.DSE_DIALECT);
+            assertThat(accepted.open).isTrue();
+            assertThat(accepted.warnings).isEmpty();
+            assertThat(MessagingService.instance().versions.getRaw(namedPeer)).isEqualTo(DseCompat.DSE_DIALECT);
+        }
+        finally
+        {
+            MessagingService.instance().versions.reset(namedPeer);
+            // the established connection created the inbound handlers of the peer; its channel is closed by now
+            MessagingService.instance().removeInbound(namedPeer);
+        }
+    }
+
+    /**
+     * The third message of a pre-4.0 handshake names an address of 4 or 16 bytes, without a port: any other size (the
+     * 4.0 layout with a port, or garbage) closes the connection with a warning, and nothing is recorded; a truncated
+     * message waits for the rest.
+     */
+    @Test
+    public void thirdMessageWithAnAddressOfAnotherSizeIsRefused() throws Exception
+    {
+        dse6();
+        for (int size : new int[]{ 0, 6, 7, 18, 255 })
+        {
+            ByteBuffer third = ByteBuffer.allocate(5 + size);
+            third.putInt(DseCompat.DSE_DIALECT).put((byte) size);
+            Refused refused = refusedWithEncryptionFor(peer -> false, plainFirstMessage(DseCompat.DSE_DIALECT), third.array());
+            assertThat(refused.replies).as("size " + size).hasSize(1);
+            assertThat(refused.open).as("size " + size).isFalse();
+            assertThat(refused.warnings).containsExactly("peer " + ABANDONING_PEER + " sent a third message of the pre-4.0 handshake with an address of " +
+                                                         size + " bytes, neither IPv4 nor IPv6; closing");
+        }
+
+        // a truncated message: not complete yet, nothing decided
+        byte[] whole = bytes(new ConfirmOutboundPre40(DseCompat.DSE_DIALECT, InetAddressAndPort.getByName("127.0.0.14")).encode());
+        assertThat(ConfirmOutboundPre40.maybeDecode(Unpooled.wrappedBuffer(Arrays.copyOf(whole, whole.length - 1)))).isNull();
+        assertThat(ConfirmOutboundPre40.maybeDecode(Unpooled.wrappedBuffer(Arrays.copyOf(whole, 4)))).isNull();
+    }
+
+    /** What our inbound handler did with a pre-4.0 handshake, refused or not. */
+    private static final class Refused
+    {
+        final List<byte[]> replies = new ArrayList<>();
+        final List<String> warnings = new ArrayList<>();
+        boolean open;
+    }
+
+    /** Feeds the messages to our inbound handler, with encryption options that require encryption for the given peers. */
+    private static Refused refusedWithEncryptionFor(Predicate<InetAddressAndPort> mustEncrypt, byte[]... received)
+    {
+        ServerEncryptionOptions encryption = new ServerEncryptionOptions()
+        {
+            @Override
+            public boolean shouldEncrypt(InetAddressAndPort endpoint)
+            {
+                return mustEncrypt.test(endpoint);
+            }
+        };
+        InboundConnectionSettings settings = new InboundConnectionSettings().withBindAddress(FBUtilities.getLocalAddressAndPort())
+                                                                            .withEncryption(encryption)
+                                                                            .withDefaults();
+        Logger initiatorLogger = (Logger) LoggerFactory.getLogger(InboundConnectionInitiator.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        initiatorLogger.addAppender(appender);
+        InboundChannel channel = new InboundChannel();
+        Refused result = new Refused();
+        try
+        {
+            channel.pipeline().addLast("handshake", new InboundConnectionInitiator.Handler(settings));
+            for (byte[] bytes : received)
+            {
+                // a refused connection is closed: what the peer sends after that never reaches the handler
+                if (!channel.isOpen())
+                    break;
+                channel.writeInbound(Unpooled.wrappedBuffer(bytes));
+            }
+            ByteBuf reply;
+            while ((reply = channel.readOutbound()) != null)
+                result.replies.add(bytes(reply));
+            result.open = channel.isOpen();
+            for (ILoggingEvent event : appender.list)
+                if (event.getLevel() == Level.WARN && event.getFormattedMessage().contains(ABANDONING_PEER.toString()))
+                    result.warnings.add(event.getFormattedMessage());
+        }
+        finally
+        {
+            channel.finishAndReleaseAll();
+            initiatorLogger.detachAppender(appender);
+        }
+        return result;
+    }
+
     /** In DSE_6 mode the 4.0-style first message carries the requested version in the legacy byte; with NONE, min as before. */
     @Test
     public void our40StyleFirstMessageCarriesTheRequestedVersionOnlyInDse6Mode() throws Exception
@@ -356,7 +485,7 @@ public class DseHandshakeTest
         {
             for (Handshake captured : DseFixtures.handshakes(version))
             {
-                // the captured second message: relative << 8 (A31)
+                // the captured second message: relative << 8
                 assertThat(ByteBuffer.wrap(captured.msg2).getInt()).isEqualTo(version.relativeMessagingVersion << 8);
                 Accept accept = Accept.maybeDecode(Unpooled.wrappedBuffer(captured.msg2), current_version);
                 assertThat(accept).isNotNull();
@@ -445,8 +574,8 @@ public class DseHandshakeTest
 
     /**
      * A peer sending DSE's flagged first message connects to us: that first message, our 4-byte answer, its third message,
-     * the connection is established at 11, as with DSE 6.9.26 (collection answers A34 and A58; DSE 6.8.65 reconnects at 11
-     * instead of sending the third message).
+     * the connection is established at 11, as with DSE 6.9.26 (DSE 6.8.65 reconnects at 11 instead of sending the third
+     * message).
      */
     @Test
     public void dseNodeConnectsToUs() throws Exception
@@ -455,6 +584,14 @@ public class DseHandshakeTest
         InboundSockets inbound = openInbound();
         // the third message carries the address only: the peer is recorded with the default storage port
         InetAddressAndPort dsePeer = InetAddressAndPort.getByAddress(InetAddressAndPort.getByName("127.0.0.77").getAddress());
+        CountDownLatch delivered = new CountDownLatch(1);
+        Predicate<Message<?>> sink = message -> {
+            if (message.verb() != Verb.ECHO_REQ || !message.from().equals(dsePeer))
+                return true;
+            delivered.countDown();
+            return false;
+        };
+        MessagingService.instance().inboundSink.add(sink);
         try
         {
             InetAddressAndPort endpoint = bindAddress(inbound);
@@ -469,19 +606,35 @@ public class DseHandshakeTest
                 byte[] reply = new byte[4];
                 in.readFully(reply);
                 assertThat(reply).containsExactly(0, 0, 0, DseCompat.DSE_DIALECT);
-                // a peer that confirms at the version we answered after a flagged first message, with its address (A19
-                // Q19.02), as DSE 6.9.26 does (A34, A58); not what DSE 6.8.65 does, which closes this socket and
-                // reconnects at 11 (see InboundConnectionInitiator.Handler.isAbandonedByDse)
-                out.write(bytes(new ConfirmOutboundPre40(DseCompat.DSE_DIALECT, dsePeer).encode()));
+                // a peer that confirms at the version we answered after a flagged first message, with its address, as
+                // DSE 6.9.26 does; not what DSE 6.8.65 does, which closes this socket and reconnects at 11 (see
+                // InboundConnectionInitiator.Handler.isAbandonedByDse)
+                // DSE writes its first message right after the third message: one read can carry both, and the bytes
+                // after the third message must reach the messaging pipeline
+                byte[] third = bytes(new ConfirmOutboundPre40(DseCompat.DSE_DIALECT, dsePeer).encode());
+                out.write(concat(third, echoAt11(dsePeer)));
                 out.flush();
                 awaitKnown(dsePeer);
                 assertThat(MessagingService.instance().versions.getRaw(dsePeer)).isEqualTo(DseCompat.DSE_DIALECT);
+                assertThat(delivered.await(10, TimeUnit.SECONDS)).as("the message sent with the third message").isTrue();
             }
         }
         finally
         {
+            MessagingService.instance().inboundSink.remove(sink);
             MessagingService.instance().versions.reset(dsePeer);
             inbound.close().await(1L, TimeUnit.SECONDS);
+        }
+    }
+
+    /** An echo request from {@code from}, serialized at the dialect as DSE writes it. */
+    private static byte[] echoAt11(InetAddressAndPort from) throws IOException
+    {
+        Message<NoPayload> echo = Message.builder(Verb.ECHO_REQ, noPayload).from(from).build();
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            Message.serializer.serialize(echo, out, DseCompat.DSE_DIALECT);
+            return out.toByteArray();
         }
     }
 
@@ -512,7 +665,7 @@ public class DseHandshakeTest
      * pre-4.0 one requesting 12 (DSE once it knows our NET_VERSION) identify the peer when a third message follows on the
      * same socket, a plain one at 11 does not. A DSE node identified once stays identified when it reconnects with a plain
      * message at 11, which it sends once it has stored 11 for us. DSE 6.9.26 sends that third message after a request at
-     * 12 or 255 (collection answers A34, A35 and A58); DSE 6.8.65 never does (it closes the socket and reconnects at 11,
+     * 12 or 255; DSE 6.8.65 never does (it closes the socket and reconnects at 11,
      * {@link #dseNodeReconnectingAt11IsIdentifiedByGossip}).
      */
     @Test
@@ -544,7 +697,7 @@ public class DseHandshakeTest
     }
 
     /**
-     * What DSE 6.8.65 does in the lab: its flagged first message, our answer 11, and the socket closed without a third
+     * What DSE 6.8.65 does: its flagged first message, our answer 11, and the socket closed without a third
      * message; then a new socket with a plain first message at 11, which completes. The handshakes identify nothing (the
      * second looks exactly like HCD 1.2's); the DSE version the node gossips as its NET_VERSION identifies it, and the
      * identification survives its next reconnection at 11.
@@ -658,7 +811,7 @@ public class DseHandshakeTest
         }
     }
 
-    /** A pre-4.0 first message below 3.0 is closed without an answer, as DSE itself does (A19 Q19.01). */
+    /** A pre-4.0 first message below 3.0 is closed without an answer, as DSE itself does. */
     @Test
     public void obsoleteVersionIsClosedWithoutAnAnswer() throws Exception
     {
@@ -765,7 +918,7 @@ public class DseHandshakeTest
         try
         {
             InetAddressAndPort endpoint = bindAddress(inbound);
-            // pre-4.0 first messages with the streaming bit (bit 3) set: plain at 11, and DSE's own (design §7)
+            // pre-4.0 first messages with the streaming bit (bit 3) set: plain at 11, and DSE's own
             byte[] plain = bytes(new Initiate(DseCompat.DSE_DIALECT, null, ConnectionType.STREAMING, Framing.UNPROTECTED, null).encode());
             for (byte[] streaming : new byte[][]{ plain, DSE_FLAGGED_STREAMING })
             {
@@ -801,7 +954,7 @@ public class DseHandshakeTest
 
     /**
      * The storage port of a DSE 6.9.7+ node, answering the first message of a non-DSE peer as {@code handleStart}
-     * does (A19 Q19.01): the version byte (bits 8-15 of the flags) below 10 is closed without an answer, 10 to 12 are
+     * does: the version byte (bits 8-15 of the flags) below 10 is closed without an answer, 10 to 12 are
      * echoed, anything higher is overridden with DSE's own version (1536), and so is another DSE node's first message.
      * A pre-4.0 first message answered with its own version is followed by our third message, which is recorded. DSE
      * reads only the 8 bytes of magic and flags as the first message; here the rest of a 4.0-style one (address and
@@ -827,6 +980,10 @@ public class DseHandshakeTest
         final Thread thread;
         /** Run once the first connection's first message is read, before it is answered; null for nothing. */
         volatile Runnable beforeFirstAnswer;
+        /** Run before every answer, after {@link #beforeFirstAnswer}; null for nothing. */
+        volatile Runnable beforeEachAnswer;
+        /** When each answer was written, in {@code nanoTime}. */
+        final List<Long> answeredAtNanos = new CopyOnWriteArrayList<>();
         /**
          * Set by {@link #close} before it closes the server socket: any exception the thread raises from then on (the
          * accept that closing ends, a read reaching its timeout) is not recorded; {@code close} reports a thread that did
@@ -839,7 +996,7 @@ public class DseHandshakeTest
             this(connections, null);
         }
 
-        /** @param fixedAnswer the 4-byte second message to send whatever the first one says, or null for the A19 table */
+        /** @param fixedAnswer the 4-byte second message to send whatever the first one says, or null for DSE's own answers */
         FakeDse(int connections, Integer fixedAnswer) throws IOException
         {
             this.server = new ServerSocket(0, connections, InetAddressAndPort.getByName("127.0.0.1").getAddress());
@@ -899,7 +1056,7 @@ public class DseHandshakeTest
             }
         }
 
-        static int a19Answer(int flags)
+        static int dseAnswer(int flags)
         {
             int requested = (flags >>> 8) & 0xFF;
             int min = (flags >>> 16) & 0xFF;
@@ -933,15 +1090,19 @@ public class DseHandshakeTest
             }
             firstMessages.add(first.toByteArray());
 
-            int answer = fixedAnswer != null ? fixedAnswer : a19Answer(flags);
+            int answer = fixedAnswer != null ? fixedAnswer : dseAnswer(flags);
             Runnable hook = beforeFirstAnswer;
             if (hook != null && firstMessages.size() == 1)
                 hook.run();
+            Runnable eachHook = beforeEachAnswer;
+            if (eachHook != null)
+                eachHook.run();
             answers.add(answer);
             if (answer < 0)
                 return false;
             new DataOutputStream(socket.getOutputStream()).writeInt(answer);
             socket.getOutputStream().flush();
+            answeredAtNanos.add(System.nanoTime());
 
             if (fortyStyle)
                 return false; // DSE reads our address and CRC as a third message, fails and closes
@@ -1071,12 +1232,15 @@ public class DseHandshakeTest
         }
     }
 
-    /** A pre-4.0 first message answered with another pre-4.0 version is final: incompatible, never a retry. */
+    /**
+     * A pre-4.0 first message answered with another version is final: incompatible, never a retry. That includes a DSE
+     * version, which maps to the dialect requested but is not its echo.
+     */
     @Test
     public void pre40RequestAnsweredWithAnotherVersionIsIncompatible() throws Exception
     {
         dse6();
-        for (int answer : new int[]{ VERSION_30, VERSION_40 })
+        for (int answer : new int[]{ VERSION_30, VERSION_40, DSE_697_HANDSHAKE_VERSION })
         {
             try (FakeDse dse = new FakeDse(1, answer))
             {
@@ -1179,8 +1343,8 @@ public class DseHandshakeTest
     }
 
     /**
-     * A peer the node knows nothing of, or knows at 4.0 or later, still gets the 4.0-style probe (what lab milestone M1
-     * saw): DSE overrides the version with its own and the connection retries with the pre-4.0 first message. At the
+     * A peer the node knows nothing of, or knows at 4.0 or later, still gets the 4.0-style probe (as observed with DSE
+     * 6.8.65): DSE overrides the version with its own and the connection retries with the pre-4.0 first message. At the
      * level of OutboundConnection, the answer in the dialect is also recorded by the node (a node rolled back to DSE,
      * whose stale version was 4.0 or later), so that no later attempt corrects itself back to the probe: exactly two
      * attempts, one connection.
@@ -1260,6 +1424,54 @@ public class DseHandshakeTest
             finally
             {
                 outbound.close(false).get(30, TimeUnit.SECONDS);
+                MessagingService.instance().versions.reset(endpoint);
+                DsePeers.reset();
+            }
+        }
+    }
+
+    /**
+     * The peer's version keeps rising to 4.0 or later before each answer, while the peer answers the probe in the
+     * dialect (its version going back and forth): the first connection completed in a superseded dialect is made again
+     * at once, the second one only after the delay of a failed attempt, so that the connection cannot spin.
+     */
+    @Test
+    public void aConnectionSupersededTwiceIsMadeAgainOnlyAfterADelay() throws Exception
+    {
+        dse6();
+        try (FakeDse dse = new FakeDse(3))
+        {
+            InetAddressAndPort endpoint = dse.endpoint();
+            assertThat(DseDialectVersions.seed(Stream.of(DseDialectVersionsTest.peer(endpoint, DseVersion.DSE_6_9_26.releaseVersion)),
+                                               MessagingService.instance().versions))
+            .containsExactly(endpoint);
+            dse.beforeEachAnswer = () -> MessagingService.instance().versions.set(endpoint, current_version);
+            // the delay of a first failed attempt is half the minimum RPC timeout: 100 ms instead of 10 s here
+            long readRpcTimeoutBefore = DatabaseDescriptor.getReadRpcTimeout(TimeUnit.MILLISECONDS);
+            DatabaseDescriptor.setReadRpcTimeout(200);
+            try
+            {
+                OutboundConnection outbound = outbound(endpoint);
+                try
+                {
+                    outbound.enqueue(Message.out(Verb.ECHO_REQ, noPayload));
+                    dse.thread.join(20_000);
+                    // in the dialect (superseded, made again at once), the probe (answered in the dialect), in the
+                    // dialect again (superseded a second time)
+                    assertThat(dse.answers).containsExactly(DseCompat.DSE_DIALECT, DSE_697_HANDSHAKE_VERSION, DseCompat.DSE_DIALECT);
+                    Util.spinAssertEquals(4L, outbound::connectionAttempts, 10);
+                    long delayMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - dse.answeredAtNanos.get(2));
+                    assertThat(delayMillis).as("the fourth attempt waits for the retry delay").isGreaterThanOrEqualTo(90);
+                    assertThat(outbound.successfulConnections()).isZero();
+                }
+                finally
+                {
+                    outbound.close(false).get(30, TimeUnit.SECONDS);
+                }
+            }
+            finally
+            {
+                DatabaseDescriptor.setReadRpcTimeout(readRpcTimeoutBefore);
                 MessagingService.instance().versions.reset(endpoint);
                 DsePeers.reset();
             }
@@ -1346,7 +1558,7 @@ public class DseHandshakeTest
 
     /**
      * A plain pre-4.0 first message at the given version, in the layout of our own pre-4.0 encoder (small messages, no
-     * framing bits); DSE's plain first message is still to be captured at M1 (wp2-handshake-design.md §8).
+     * framing bits); DSE's own plain first message is not among the fixtures.
      */
     private static byte[] plainPre40At(int version)
     {
@@ -1359,9 +1571,16 @@ public class DseHandshakeTest
         return new InboundConnectionSettings().withBindAddress(FBUtilities.getLocalAddressAndPort()).withDefaults();
     }
 
-    /** An embedded channel whose remote end is a socket address, as the inbound handler expects. */
+    /** An embedded channel whose ends are socket addresses, as the inbound handler expects: our storage port, the peer. */
     private static final class InboundChannel extends EmbeddedChannel
     {
+        @Override
+        protected SocketAddress localAddress0()
+        {
+            InetAddressAndPort local = FBUtilities.getLocalAddressAndPort();
+            return new InetSocketAddress(local.getAddress(), local.getPort());
+        }
+
         @Override
         protected SocketAddress remoteAddress0()
         {
@@ -1409,6 +1628,15 @@ public class DseHandshakeTest
         Logger initiatorLogger = (Logger) LoggerFactory.getLogger(InboundConnectionInitiator.class);
         Level levelBefore = initiatorLogger.getLevel();
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        // only the lines about this channel: the handshake timeouts of the real sockets of other tests may fire meanwhile
+        appender.addFilter(new Filter<>()
+        {
+            @Override
+            public FilterReply decide(ILoggingEvent event)
+            {
+                return event.getFormattedMessage().contains(ABANDONING_PEER.toString()) ? FilterReply.NEUTRAL : FilterReply.DENY;
+            }
+        });
         appender.start();
         initiatorLogger.addAppender(appender);
         initiatorLogger.setLevel(Level.DEBUG);
@@ -1497,8 +1725,8 @@ public class DseHandshakeTest
 
     /**
      * DSE's plain pre-4.0 first message at 12 answered with 11 and no third message: DSE gave the socket up to reconnect at
-     * 11 on a new one (lab, DSE 6.8.65; DSE 6.9.26 sends the third message instead, A35), so the timeout closes the socket
-     * quietly, with a debug line and no error.
+     * 11 on a new one (observed with DSE 6.8.65; DSE 6.9.26 sends the third message instead), so the timeout closes the
+     * socket quietly, with a debug line and no error.
      */
     @Test
     public void socketAbandonedByDseAfterOurDowngradeIsClosedQuietly()
@@ -1508,7 +1736,7 @@ public class DseHandshakeTest
     }
 
     /**
-     * The same socket closed by DSE instead of left open (A02 Q02.02 reads a disconnect): the close cancels the timeout
+     * The same socket closed by DSE instead of left open (DSE's code reads a disconnect): the close cancels the timeout
      * with a debug line, and nothing is logged when the timeout would have fired.
      */
     @Test
@@ -1520,8 +1748,8 @@ public class DseHandshakeTest
 
     /**
      * DSE's own flagged first message answered with 11 and no third message: DSE 6.8.65 gives that socket up and reconnects
-     * at 11 on a new one (lab, 2026-09-28; DSE 6.9.26 sends the third message instead, A34 and A58), so a socket left open
-     * is closed quietly by the timeout. A socket left open was not observed (the lab shows an immediate close); this
+     * at 11 on a new one (observed with DSE 6.8.65; DSE 6.9.26 sends the third message instead), so a socket left open
+     * is closed quietly by the timeout. A socket left open was not observed (DSE 6.8.65 closes it at once); this
      * covers a DSE version that keeps it open.
      */
     @Test
@@ -1533,8 +1761,8 @@ public class DseHandshakeTest
     }
 
     /**
-     * The same socket closed by DSE at once, as the lab shows (the sockets of the flagged first messages never appear in
-     * {@code ss -tn} on our node): the close cancels the timeout with a debug line and no late timeout error follows.
+     * The same socket closed by DSE at once, as observed with DSE 6.8.65 (the sockets of the flagged first messages never
+     * appear in {@code ss -tn} on our node): the close cancels the timeout with a debug line and no late timeout error follows.
      */
     @Test
     public void socketClosedByDseAfterItsFlaggedRequestIsQuietAndCancelsTheTimeout() throws Exception

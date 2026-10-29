@@ -33,7 +33,7 @@ import org.apache.cassandra.locator.InetAddressAndPort;
 /**
  * The peers this node has identified as DataStax Enterprise 6 nodes, in DSE 6 compatibility mode. At messaging version
  * 11 a DSE node and an HCD 1.2 node forced to that version use the same message layouts, but not the same gossip:
- * DSE numbers its application states differently from ordinal 15 on (collection answer A14 Q14.01), while the 4.0
+ * DSE numbers its application states differently from ordinal 15 on, while the 4.0
  * line exchanges its own ordinals, as at 4.0 and later. Gossip states are translated to and from DSE's ordinals only
  * for the peers recorded here; any other peer at a pre-4.0 version keeps this software's ordinals.
  * <p>
@@ -41,15 +41,14 @@ import org.apache.cassandra.locator.InetAddressAndPort;
  * <ol>
  *   <li>its first handshake message is one only DSE sends, followed by a third message on the same socket: DSE-flagged
  *       ({@code 0xFF} and its relative version, {@link DseCompat#isDseFlaggedInitiate}), or pre-4.0-shaped and
- *       requesting version 12, which DSE sends once it has read this node's gossiped {@code NET_VERSION} (A19 Q19.03,
- *       Q19.04), while a 3.x or HCD 1.2 node never requests more than 11 in that shape. DSE 6.9.26 sends the third
- *       message on the same socket after either first message, answered with 11 (collection answers A34 and A58 for
- *       the flagged one, A35 for a plain one at 12), as A12 Q12.02 read DSE's code, so a DSE 6.9.26 node is identified
- *       here by a connection it opens with one of them (in A58 every DSE connection to the captured upgraded node
- *       opened with the flagged one). DSE 6.8.65 does not: it closes the socket without a third message and
- *       reconnects at 11 on a new one, with a plain first message that identifies nothing (lab,
- *       wp2-handshake-design.md §2), and is identified by the evidence below;</li>
- *   <li>it answers our 4.0-style first handshake message with a DSE messaging version (256 or more, A19 Q19.01);</li>
+ *       requesting version 12, which DSE sends once it has read this node's gossiped {@code NET_VERSION}, while a 3.x
+ *       or HCD 1.2 node never requests more than 11 in that shape. DSE 6.9.26 sends the third message on the same
+ *       socket after either first message, answered with 11, as DSE's code has it, so a DSE 6.9.26 node is identified
+ *       here by a connection it opens with one of them (every DSE 6.9.26 connection to an upgraded node was seen to
+ *       open with the flagged one). DSE 6.8.65 does not: it closes the socket without a third message and
+ *       reconnects at 11 on a new one, with a plain first message that identifies nothing, and is identified by the
+ *       evidence below;</li>
+ *   <li>it answers our 4.0-style first handshake message with a DSE messaging version (256 or more);</li>
  *   <li>gossip carries a DSE {@code NET_VERSION} (256 or more) for it, whichever node relayed the state:
  *       {@code NET_VERSION} has ordinal 11 in DSE and here, so it is read correctly before the relaying peer's
  *       dialect is known. This is how a DSE node first heard of through another node is identified before any
@@ -73,7 +72,7 @@ import org.apache.cassandra.locator.InetAddressAndPort;
  * answers with 11, like HCD 1.2: that handshake identifies nothing, while the 4.0-style probe used to identify a DSE peer
  * before any gossip message could be sent to it. Such a peer is <em>presumed</em> to be a DSE node instead
  * ({@link #presume}): the gossip acks this node sends it carry no endpoint state at all, only digests, since this node's
- * ordinals would make DSE fail on its port states (A14 Q14.02) and DSE's would be misread, some states dropped, by a node
+ * ordinals would make DSE fail on its port states and DSE's would be misread, some states dropped, by a node
  * of this software the stale release took for DSE. The states it sends are read as from a peer not identified. The
  * presumption ends with the first of:
  * <ul>
@@ -99,14 +98,14 @@ import org.apache.cassandra.locator.InetAddressAndPort;
  * live endpoint including this node, and only saved entries (host id, tokens) remain. Its shadow round ends with those
  * incomplete states; they are only used for its startup checks (the endpoint collision check, which passes without a
  * state of the node itself, and the snitch check, which reads the saved information of fewer endpoints), and by a
- * replacement, which is not part of the upgrade (the operational guards of stage 9 refuse it).
+ * replacement, which is not part of the upgrade (the operational guards of the upgrade refuse it).
  * <p>
  * Failure mode: a DSE peer not identified yet is treated like HCD 1.2, with this software's ordinals. That takes a DSE
  * node that reconnected with a plain first message at 11 or less, of which this node stores no {@code NET_VERSION},
  * that it has not connected to with the 4.0-style handshake, and a gossip message that does not carry the node's own
  * state: in practice the first exchange after this node restarted (it then stores an empty state for every saved peer),
  * when the DSE node still has 11 stored for it. Then the states this node sends it at ordinals 15 and above are
- * misread, and DSE drops the message when its port states are not numbers (A14 Q14.02); of the states it receives,
+ * misread, and DSE drops the message when its port states are not numbers; of the states it receives,
  * those of DSE nodes are left out whole, recognised by the numbers DSE has where this software never has one (see
  * {@code DseGossipStates.receivedFrom}), and asked for again later. It lasts until the first gossip exchange that
  * carries the node's own state, which identifies it: at the latest the answer to this node's request for the state of
@@ -240,10 +239,9 @@ public final class DsePeers
      * Records the sender of a pre-4.0 first handshake message, named {@code peer} by the third message, as a DSE node
      * when only DSE sends such a first message: DSE-flagged, or requesting the version this node gossips as its
      * {@code NET_VERSION} in DSE 6 compatibility mode, 12 (see the class comment). Reached with DSE 6.9.26, which sends
-     * the third message on the same socket after either of those first messages (collection answers A34 Q34.07 and A35,
-     * whose logs show the identifications made here, and A58 §1 of {@code docs/dse-to-cc5/collect/REVIEW-ROUND3.md} on
-     * the documentation branch {@code dse-to-cc5}); not with DSE 6.8.65, which sends no third message after them but
-     * closes the socket and reconnects at 11 (lab, wp2-handshake-design.md §2).
+     * the third message on the same socket after either of those first messages, as its logs of the identifications
+     * made here show; not with DSE 6.8.65, which sends no third message after them but closes the socket and reconnects
+     * at 11.
      */
     static void fromPre40Initiate(InetAddressAndPort peer, int requestedVersion)
     {

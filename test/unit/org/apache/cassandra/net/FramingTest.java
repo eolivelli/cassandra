@@ -483,6 +483,54 @@ public class FramingTest
         return new SequenceOfFrames(messages, cumulativeLength, frames);
     }
 
+    /**
+     * A pre-4.0 stream with a malformed header: an address that is neither IPv4 nor IPv6, a negative param count, a
+     * payload longer than the maximum message size. The decoder refuses each as soon as it reads the length, before
+     * buffering the rest; the exception ends the connection through the handler's exception path, and discarding the
+     * decoder, as closing the channel does, releases the part of the message it had stashed.
+     */
+    @Test
+    public void malformedLegacyStreamsAreRefused()
+    {
+        inDse6Mode(() -> {
+            // magic, id, creation time; the address size and address; the verb; the param count; the payload size
+            assertRefused(Message.InvalidPre40MessageException.class, legacyHeader(7, 0, 0));
+            assertRefused(Message.InvalidPre40MessageException.class, legacyHeader(4, -1, 0));
+            assertRefused(Message.InvalidPre40MessageException.class, legacyHeader(4, 0, -1));
+            assertRefused(Message.OversizedMessageException.class, legacyHeader(4, 0, Integer.MAX_VALUE));
+        });
+    }
+
+    private static byte[] legacyHeader(int addressSize, int paramCount, int payloadSize)
+    {
+        ByteBuffer header = ByteBuffer.allocate(12 + 1 + addressSize + 12);
+        header.putInt(Message.PROTOCOL_MAGIC).putInt(1).putInt(0);
+        header.put((byte) addressSize).put(new byte[addressSize]);
+        header.putInt(LEGACY_VERB.toPre40Verb().id).putInt(paramCount).putInt(payloadSize);
+        return header.array();
+    }
+
+    private static void assertRefused(Class<? extends RuntimeException> refusal, byte[] header)
+    {
+        FrameDecoderLegacy decoder = new FrameDecoderLegacy(GlobalBufferPoolAllocator.instance, VERSION_3014);
+        List<FrameDecoder.Frame> out = new ArrayList<>();
+        // the first bytes alone are stashed, as a read that ends early in the header leaves them
+        decoder.decode(out, legacyBytes(header, 0, 6));
+        Assert.assertNotNull(decoder.stash);
+        Assert.assertThrows(refusal, () -> decoder.decode(out, legacyBytes(header, 6, header.length)));
+        Assert.assertTrue(out.isEmpty());
+        decoder.discard();
+        Assert.assertNull(decoder.stash);
+    }
+
+    private static ShareableBytes legacyBytes(byte[] bytes, int from, int to)
+    {
+        ByteBuffer buffer = BufferPools.forNetworking().getAtLeast(to - from, BufferType.OFF_HEAP);
+        buffer.put(bytes, from, to - from);
+        buffer.flip();
+        return wrap(buffer);
+    }
+
     public static byte[] randomishBytes(Random random, int minLength, int maxLength)
     {
         byte[] bytes = new byte[minLength + random.nextInt(Math.max(1, maxLength - minLength))];

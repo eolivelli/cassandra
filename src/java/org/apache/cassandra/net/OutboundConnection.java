@@ -1125,6 +1125,8 @@ public class OutboundConnection
             // our connection settings, possibly updated on retry
             int messagingVersion = template.endpointToVersion().get(template.to);
             OutboundConnectionSettings settings;
+            /** DSE 6 compatibility mode: a connection made in a superseded dialect was made again at once already. */
+            boolean remadeAfterSupersededDialect;
 
             /**
              * If we failed for any reason, try again
@@ -1152,6 +1154,25 @@ public class OutboundConnection
                 }
             }
 
+            /**
+             * DSE 6 compatibility mode: schedules the next attempt after the current delay, as {@link #onFailure} does
+             * (the delay doubles up to a second), or none without messages, for a connection that is not a failure.
+             */
+            private void retryLater()
+            {
+                if (hasPending())
+                {
+                    Promise<Result<MessagingSuccess>> result = AsyncPromise.withExecutor(eventLoop);
+                    state = new Connecting(state.disconnected(), result, eventLoop.schedule(() -> attempt(result, false), max(100, retryRateMillis), MILLISECONDS));
+                    retryRateMillis = min(1000, retryRateMillis * 2);
+                }
+                else
+                {
+                    // this Initiate will be discarded
+                    state = Disconnected.dormant(state.disconnected().maintenance);
+                }
+            }
+
             void onCompletedHandshake(Result<MessagingSuccess> result)
             {
                 switch (result.outcome)
@@ -1162,11 +1183,22 @@ public class OutboundConnection
 
                         MessagingSuccess success = result.success();
                         // DSE 6 compatibility mode: the peer's version rose to 4.0 or later while this connection was made
-                        // in the dialect; it is made again, with the 4.0-style handshake
+                        // in the dialect; it is made again, with the 4.0-style handshake: at once the first time, then
+                        // with the delays of a failed attempt, so that a version going back and forth cannot spin
                         if (DseCompat.enabled() && DseDialectVersions.supersededDialect(settings.to, success.messagingVersion, MessagingService.instance().versions))
                         {
                             success.channel.close();
-                            initiate();
+                            if (remadeAfterSupersededDialect)
+                            {
+                                noSpamLogger.info("{} made in the pre-4.0 dialect again, although {} is at messaging version 4.0 or later; retrying later",
+                                                  id(), settings.to);
+                                retryLater();
+                            }
+                            else
+                            {
+                                remadeAfterSupersededDialect = true;
+                                initiate();
+                            }
                             break;
                         }
                         messagingVersion = success.messagingVersion;

@@ -34,7 +34,6 @@ import java.util.zip.Checksum;
 
 import org.junit.After;
 import org.junit.AfterClass;
-import org.junit.Assume;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -50,6 +49,7 @@ import io.netty.handler.codec.compression.Lz4FrameDecoder;
 import io.netty.handler.codec.compression.Lz4FrameEncoder;
 import net.jpountz.lz4.LZ4BlockInputStream;
 import net.jpountz.lz4.LZ4BlockOutputStream;
+import net.jpountz.lz4.LZ4Exception;
 import net.jpountz.lz4.LZ4Factory;
 import net.jpountz.xxhash.XXHashFactory;
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -81,8 +81,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * bits, which the decoder verifies. The bytes are fed in arbitrary chunks and carry many messages, some of them
  * large. The opposite direction checks that both readers accept what our encoder writes.
  * <p>
- * The messages are serialized at 4.0, whose layout {@link FrameDecoderLegacy} reads on this stage, and at the 3.0.14
- * dialect once the pre-4.0 message codec is present.
+ * The messages are serialized at 4.0 and at the 3.0.14 dialect, whose layouts {@link FrameDecoderLegacy} both reads.
  */
 public class LegacyLZ4FramingTest
 {
@@ -154,33 +153,6 @@ public class LegacyLZ4FramingTest
                 return VIntCoding.computeUnsignedVIntSize(t.length) + t.length;
             }
         });
-    }
-
-    /**
-     * Whether {@link FrameDecoderLegacy} can read messages at the 3.0.14 dialect: the pre-4.0 message codec is the
-     * next stage; until it lands, inferring the size of a pre-4.0 message is unsupported.
-     */
-    static boolean pre40MessageCodecAvailable()
-    {
-        try
-        {
-            Message.serializer.inferMessageSize(ByteBuffer.allocate(0), 0, 0, VERSION_3014);
-            return true;
-        }
-        catch (UnsupportedOperationException e)
-        {
-            return false;
-        }
-        catch (Message.InvalidLegacyProtocolMagic e)
-        {
-            throw new AssertionError(e);
-        }
-    }
-
-    /** Skips a test at the 3.0.14 dialect while the pre-4.0 message codec is not in the build. */
-    private static void assumePre40MessageCodec()
-    {
-        Assume.assumeTrue("the pre-4.0 message codec (stage 7) is not in this build", pre40MessageCodecAvailable());
     }
 
     // ---- the messages ----
@@ -547,7 +519,6 @@ public class LegacyLZ4FramingTest
     @Test
     public void ourEncoderThroughTheLegacyPipelineAtTheDialect() throws IOException
     {
-        assumePre40MessageCodec();
         throughTheLegacyPipeline("FrameEncoderLegacyLZ4", VERSION_3014, OUR_ENCODER);
     }
 
@@ -560,13 +531,13 @@ public class LegacyLZ4FramingTest
     @Test
     public void lz4JavaBlockStreamThroughTheLegacyPipelineAtTheDialect() throws IOException
     {
-        assumePre40MessageCodec();
         throughTheLegacyPipeline("LZ4BlockOutputStream", VERSION_3014, LZ4_JAVA);
     }
 
     /**
-     * Netty's LZ4 frame encoder writes the same format; according to the unreviewed rewrites of A12 (v2, v3), DSE 6
-     * builds its compressed connections on it, with xxHash32 for a peer below its own 6.8 protocol.
+     * Netty's LZ4 frame encoder writes the same format; as DSE's code reads (not checked on the
+     * wire), DSE 6 builds its compressed connections on it, with xxHash32 for a peer below its own 6.8 protocol, the
+     * checksum DSE 6.8.65 was observed writing at the dialect.
      */
     @Test
     public void nettyLz4FrameEncoderThroughTheLegacyPipeline() throws IOException
@@ -578,7 +549,6 @@ public class LegacyLZ4FramingTest
     @Test
     public void nettyLz4FrameEncoderThroughTheLegacyPipelineAtTheDialect() throws IOException
     {
-        assumePre40MessageCodec();
         throughTheLegacyPipeline("Lz4FrameEncoder", VERSION_3014, NETTY);
         throughTheLegacyPipeline("Lz4FrameEncoder(xxhash32)", VERSION_3014, NETTY_XXHASH32);
     }
@@ -719,9 +689,86 @@ public class LegacyLZ4FramingTest
     }
 
     /**
+     * A block whose header or data is corrupt is refused before anything is delivered, and closing the channel releases
+     * what the decoders hold: a bad magic number, a bad block type, a compressed length above 32 MiB, an uncompressed
+     * length above what the token allows, lengths that do not match, data that does not decompress, data that
+     * decompresses to fewer bytes than the header says.
+     */
+    @Test
+    public void corruptBlocksAreRefused() throws IOException
+    {
+        long seed = new SecureRandom().nextLong();
+        Random random = new Random(seed);
+        byte[] data = new byte[1 << 12];
+        Arrays.fill(data, (byte) 7); // compresses well: the block is a compressed one
+        byte[] block = encodePayload(data, 0, data.length);
+        int token = block[LegacyLZ4Constants.TOKEN_OFFSET] & 0xFF;
+        assertThat(token & 0xF0).isEqualTo(LegacyLZ4Constants.BLOCK_TYPE_COMPRESSED);
+        int compressedLength = littleEndianInt(block, LegacyLZ4Constants.COMPRESSED_LENGTH_OFFSET);
+
+        assertCorrupt(random, seed, corrupt(block, b -> b[LegacyLZ4Constants.MAGIC_NUMBER_OFFSET] ^= 1),
+                      "Invalid magic number at the beginning of an LZ4 block: ");
+        assertCorrupt(random, seed, corrupt(block, b -> b[LegacyLZ4Constants.TOKEN_OFFSET] = (byte) (0x30 | (token & 0x0F))),
+                      "Invalid block type encountered: 48");
+        assertCorrupt(random, seed, corrupt(block, b -> putLittleEndianInt(b, LegacyLZ4Constants.COMPRESSED_LENGTH_OFFSET, LegacyLZ4Constants.MAX_BLOCK_LENGTH + 1)),
+                      "Invalid compressedLength: ");
+        int maxUncompressed = 1 << ((token & 0x0F) + 10);
+        assertCorrupt(random, seed, corrupt(block, b -> putLittleEndianInt(b, LegacyLZ4Constants.UNCOMPRESSED_LENGTH_OFFSET, maxUncompressed + 1)),
+                      "Invalid uncompressedLength: ");
+        assertCorrupt(random, seed, corrupt(block, b -> b[LegacyLZ4Constants.TOKEN_OFFSET] = (byte) (LegacyLZ4Constants.BLOCK_TYPE_NON_COMPRESSED | (token & 0x0F))),
+                      "Stream corrupted: compressedLength(" + compressedLength + ") and decompressedLength(" + data.length + ") mismatch");
+        assertCorrupt(random, seed, corrupt(block, b -> Arrays.fill(b, LegacyLZ4Constants.HEADER_LENGTH, b.length, (byte) 0xFF)), null);
+        assertCorrupt(random, seed, corrupt(block, b -> putLittleEndianInt(b, LegacyLZ4Constants.UNCOMPRESSED_LENGTH_OFFSET, data.length + 1)),
+                      "Stream corrupted: " + data.length + " bytes decompressed, " + (data.length + 1) + " expected");
+    }
+
+    private interface Corruption
+    {
+        void apply(byte[] block);
+    }
+
+    private static byte[] corrupt(byte[] block, Corruption corruption)
+    {
+        byte[] corrupt = block.clone();
+        corruption.apply(corrupt);
+        return corrupt;
+    }
+
+    private static int littleEndianInt(byte[] bytes, int offset)
+    {
+        return ByteBuffer.wrap(bytes, offset, 4).order(ByteOrder.LITTLE_ENDIAN).getInt();
+    }
+
+    private static void putLittleEndianInt(byte[] bytes, int offset, int value)
+    {
+        ByteBuffer.wrap(bytes, offset, 4).order(ByteOrder.LITTLE_ENDIAN).putInt(value);
+    }
+
+    /** {@code message} null: data that does not decompress, which lz4-java or the length check refuses. */
+    private static void assertCorrupt(Random random, long seed, byte[] stream, String message)
+    {
+        LegacyLZ4Pipeline pipeline = new LegacyLZ4Pipeline(VERSION_40);
+        try
+        {
+            if (message == null)
+                assertThatThrownBy(() -> pipeline.feed(random, stream)).as("seed %d", seed).isInstanceOfAny(LZ4Exception.class, IOException.class);
+            else
+                assertThatThrownBy(() -> pipeline.feed(random, stream)).as("seed %d", seed).hasMessageStartingWith(message);
+            assertThat(pipeline.delivered()).isEmpty();
+        }
+        finally
+        {
+            pipeline.close();
+        }
+        assertThat(pipeline.handedOn).allMatch(ShareableBytes::isReleased);
+        assertThat(pipeline.decoder.stash).isNull();
+        assertThat(pipeline.decoder.frames).isEmpty();
+    }
+
+    /**
      * A block stream without the xxHash32 checksum (zero in its place), or with another checksum, is refused as
-     * corrupt. CRC32 is the checksum the unreviewed rewrites of A12 (v2, v3) attribute to DSE 6.8 between peers at
-     * its own 6.8 protocol, never at the 3.0.14 dialect.
+     * corrupt. CRC32 is the checksum DSE's code gives DSE 6.8 between peers at its own 6.8 protocol (not checked on the
+     * wire), never at the 3.0.14 dialect.
      */
     @Test
     public void streamsWithoutTheXxHash32ChecksumAreRefused() throws IOException
@@ -785,8 +832,8 @@ public class LegacyLZ4FramingTest
     }
 
     /**
-     * What our encoder writes is read back by Netty's LZ4 frame decoder, which verifies the checksum; according to the
-     * unreviewed rewrites of A12 (v2, v3) it is the reader of DSE 6.
+     * What our encoder writes is read back by Netty's LZ4 frame decoder, which verifies the checksum; as DSE's code reads,
+     * it is the reader of DSE 6, and DSE 6.8.65 was observed reading the compressed connections of this software.
      */
     @Test
     public void ourEncoderIsReadByNetty()

@@ -27,7 +27,6 @@ import io.netty.buffer.ByteBufAllocator;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.io.compress.BufferType;
 import org.apache.cassandra.io.util.DataInputBuffer;
-import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputBufferFixed;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.utils.memory.BufferPools;
@@ -97,7 +96,7 @@ class HandshakeProtocol
          *   <li>With {@code internode_compatibility_mode: NONE} it is always {@code acceptVersions.min}, as before.</li>
          *   <li>In DSE 6 compatibility mode a 4.0-style first message carries the version we request, raised to at
          *       least 13 ({@code VERSION_50}; the current version for an unknown peer, as HCD 1.2 does), so that a DSE
-         *       peer answers with its own version ({@code relative << 8}) and we reconnect in the dialect (A19 Q19.01):
+         *       peer answers with its own version ({@code relative << 8}) and we reconnect in the dialect:
          *       DSE echoes 12 as a 4-byte 12, which a 4.0 reader cannot tell from the start of a 12-byte Accept.</li>
          *   <li>Pre-4.0 first messages carry only this and no accepted range: {@link #acceptVersions} is null for them.
          *       They exist only in DSE 6 compatibility mode: DSE sends one with {@link DseCompat#DSE_VERSION_BYTE},
@@ -191,7 +190,7 @@ class HandshakeProtocol
 
                 // DSE 6 compatibility mode: DSE's first message (0xFF and its relative version), or a plain pre-4.0 one
                 // (a DSE peer reconnecting with the version it learnt, or an HCD 1.2 node forced to the 3.0.14 dialect);
-                // both are 8 bytes, without address or CRC, and are answered with a 4-byte version (A12, A19)
+                // both are 8 bytes, without address or CRC, and are answered with a 4-byte version
                 if (DseCompat.enabled() &&
                     (DseCompat.isDseFlaggedInitiate(requestedMessagingVersion, minMessagingVersion, maxMessagingVersion) ||
                      DseCompat.isPre40Initiate(requestedMessagingVersion, minMessagingVersion, maxMessagingVersion)))
@@ -343,7 +342,7 @@ class HandshakeProtocol
                                         || maxMessagingVersion >= DseCompat.DSE_HANDSHAKE_MIN))
             {
                 // a pre-4.0 peer answers with its version only: a 3.x/HCD 1.2 value (10, 11), or a DSE version
-                // (relative << 8, at least 256) that means "speak the 3.0.14 dialect with me" (A12 Q12.03, A19 Q19.01)
+                // (relative << 8, at least 256) that means "speak the 3.0.14 dialect with me"
                 return new Accept(useMessagingVersion, DseCompat.dialectFor(maxMessagingVersion), maxMessagingVersion);
             }
 
@@ -378,6 +377,8 @@ class HandshakeProtocol
         @Override
         public String toString()
         {
+            if (pre40PeerVersion != 0)
+                return String.format("Accept(pre-4.0, peer: %d, max: %d)", pre40PeerVersion, maxMessagingVersion);
             return String.format("Accept(use: %d, max: %d)", useMessagingVersion, maxMessagingVersion);
         }
     }
@@ -388,9 +389,10 @@ class HandshakeProtocol
      *   1) the connection initiator's messaging version (4 bytes): in DSE 6 mode always {@link DseCompat#DSE_DIALECT},
      *      whichever product sends it, because that is what we answered with;
      *   2) the connection initiator's broadcast address as encoded by {@link InetAddressAndPort.Serializer} at
-     *      version 3.0: 5 bytes for an IPv4 address, 17 for an IPv6 one, no port.
-     * DSE appends its own parameters block after that when talking to another DSE node; at version 11 it does not
-     * (A12, A19), and nothing after the address is read here.
+     *      version 3.0: 5 bytes for an IPv4 address, 17 for an IPv6 one, no port. Any other size of address is refused
+     *      ({@link InvalidPre40Address}): the peer may not pick the port it is registered under.
+     * DSE appends its own parameters block after that when talking to another DSE node; at version 11 it does not, and
+     * nothing after the address is read here.
      * <p>
      * This message concludes the legacy handshake protocol.
      */
@@ -424,13 +426,25 @@ class HandshakeProtocol
             }
         }
 
-        @SuppressWarnings("resource")
-        static ConfirmOutboundPre40 maybeDecode(ByteBuf in)
+        /**
+         * @return the third message, or null while the buffer does not hold all of it
+         * @throws InvalidPre40Address when the size of the address is neither 4 (IPv4) nor 16 (IPv6)
+         */
+        static ConfirmOutboundPre40 maybeDecode(ByteBuf in) throws InvalidPre40Address
         {
+            // the version (4 bytes) and the size of the address (1 byte), then the address
+            if (in.readableBytes() < 5)
+                return null;
+            int readerIndex = in.readerIndex();
+            int addressSize = in.getUnsignedByte(readerIndex + 4);
+            if (addressSize != 4 && addressSize != 16)
+                throw new InvalidPre40Address(addressSize);
+            if (in.readableBytes() < 5 + addressSize)
+                return null;
+
             ByteBuffer nio = in.nioBuffer();
             int start = nio.position();
-            DataInputPlus input = new DataInputBuffer(nio, false);
-            try
+            try (DataInputBuffer input = new DataInputBuffer(nio, false))
             {
                 int version = input.readInt();
                 // the address is always in the 3.0 layout here, whatever version number precedes it (DSE writes its own)
@@ -438,14 +452,9 @@ class HandshakeProtocol
                 in.skipBytes(nio.position() - start);
                 return new ConfirmOutboundPre40(version, address);
             }
-            catch (EOFException e)
-            {
-                // makes the assumption we didn't have enough bytes to deserialize an IPv6 address,
-                // as we only check the MIN_LENGTH of the buf.
-                return null;
-            }
             catch (IOException e)
             {
+                // the bytes were counted above
                 throw new IllegalStateException(e);
             }
         }
@@ -462,9 +471,27 @@ class HandshakeProtocol
         }
 
         @Override
+        public int hashCode()
+        {
+            return Objects.hash(maxMessagingVersion, from);
+        }
+
+        @Override
         public String toString()
         {
             return String.format("ConfirmOutboundPre40(maxMessagingVersion: %d; address: %s)", maxMessagingVersion, from);
+        }
+    }
+
+    /** The third message of a pre-4.0 handshake names an address that is neither IPv4 nor IPv6 (DSE 6 compatibility mode). */
+    static class InvalidPre40Address extends Exception
+    {
+        final int size;
+
+        InvalidPre40Address(int size)
+        {
+            super("address of " + size + " bytes in the third message of the pre-4.0 handshake, neither 4 nor 16");
+            this.size = size;
         }
     }
 

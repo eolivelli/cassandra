@@ -42,7 +42,6 @@ import org.slf4j.LoggerFactory;
 
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
-import ch.qos.logback.classic.spi.IThrowableProxy;
 import ch.qos.logback.core.read.ListAppender;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.Channel;
@@ -68,7 +67,6 @@ import org.apache.cassandra.utils.concurrent.AsyncPromise;
 import static org.apache.cassandra.net.ConnectionType.SMALL_MESSAGES;
 import static org.apache.cassandra.net.LegacyLZ4FramingTest.LEGACY_VERB;
 import static org.apache.cassandra.net.LegacyLZ4FramingTest.lz4JavaStream;
-import static org.apache.cassandra.net.LegacyLZ4FramingTest.pre40MessageCodecAvailable;
 import static org.apache.cassandra.net.LegacyLZ4FramingTest.writeInChunks;
 import static org.apache.cassandra.net.LegacyLZ4FramingTest.xxhash32;
 import static org.apache.cassandra.net.MessagingService.VERSION_3014;
@@ -79,8 +77,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * Internode compression with a DSE 6 peer over real sockets, in both directions: a connection negotiated with the
  * compression bit of the pre-4.0 first message carries, after the third message, the LZ4 block stream that lz4-java
- * and Netty write by default, with the xxHash32 checksum (what the lab trace of DSE 6.8.65 and the unreviewed rewrites
- * of A12 show DSE writing towards a peer at the 3.0.14 dialect). A DSE node connecting to us has its stream
+ * and Netty write by default, with the xxHash32 checksum (what DSE 6.8.65 was observed writing towards a peer at the
+ * 3.0.14 dialect, with {@code internode_compression: all} between the products). A DSE node connecting to us has its stream
  * decompressed and handed to the pre-4.0 message decoder; when we connect to a DSE node with
  * {@code internode_compression: all}, our first message asks for compression and what we write is read back by
  * lz4-java's reader.
@@ -138,16 +136,13 @@ public class DseLegacyLZ4ConnectionTest
     /**
      * A DSE node with {@code internode_compression: all} connects to us: its first message (captured from DSE 6.8.65
      * and 6.9.26) carries the compression bit, so the connection is set up at 11 with the legacy LZ4 framing, and
-     * after the third message the node writes messages as an LZ4 block stream, here lz4-java's (64 KiB blocks, as
-     * A12 Q12.05 says; the xxHash32 checksum, as the lab trace shows), flushed at arbitrary points. The stream is
-     * decompressed block by block and handed to the pre-4.0 message decoder, which delivers every message. Until the
-     * pre-4.0 message codec (the next stage) is present, that decoder refuses the first message it is handed, and the
-     * connection is terminated by that refusal instead.
+     * after the third message the node writes messages as an LZ4 block stream, here lz4-java's (64 KiB blocks, as DSE's
+     * code has it; the xxHash32 checksum, as a trace of DSE 6.8.65 shows), flushed at arbitrary points. The stream is
+     * decompressed block by block and handed to the pre-4.0 message decoder, which delivers every message.
      */
     @Test
     public void dseNodeSendsUsCompressedMessages() throws Exception
     {
-        boolean codec = pre40MessageCodecAvailable();
         List<Message<?>> received = new CopyOnWriteArrayList<>();
         Predicate<Message<?>> sink = message -> {
             if (message.verb() != LEGACY_VERB)
@@ -175,7 +170,7 @@ public class DseLegacyLZ4ConnectionTest
                 received.clear();
                 try
                 {
-                    dseNodeSendsUsCompressedMessages(endpoint, version, dsePeer, codec, received, log);
+                    dseNodeSendsUsCompressedMessages(endpoint, version, dsePeer, received, log);
                 }
                 finally
                 {
@@ -192,13 +187,13 @@ public class DseLegacyLZ4ConnectionTest
         }
     }
 
-    private static void dseNodeSendsUsCompressedMessages(InetAddressAndPort endpoint, DseVersion version, InetAddressAndPort dsePeer, boolean codec,
+    private static void dseNodeSendsUsCompressedMessages(InetAddressAndPort endpoint, DseVersion version, InetAddressAndPort dsePeer,
                                                          List<Message<?>> received, ListAppender<ILoggingEvent> log) throws Exception
     {
         long seed = new SecureRandom().nextLong();
         Random random = new Random(seed);
         String context = version + ", seed " + seed;
-        LegacyLZ4FramingTest.Messages messages = new LegacyLZ4FramingTest.Messages(random, 40, 0.1f, codec ? VERSION_3014 : VERSION_40);
+        LegacyLZ4FramingTest.Messages messages = new LegacyLZ4FramingTest.Messages(random, 40, 0.1f, VERSION_3014);
         byte[] msg1 = DseFixtures.handshakes(version).get(0).msg1.clone();
         assertThat(msg1[7] & CMP).as("captured without compression").isZero();
         msg1[7] |= CMP; // CA 55 2D FA <relative version> 00 FF 04
@@ -218,33 +213,13 @@ public class DseLegacyLZ4ConnectionTest
             Util.spinAssertEquals("legacy LZ4 pipeline, " + context, 1,
                                   () -> events(log, dsePeer, "messaging connection established, version = 11, framing = LZ4").size(), 10, TimeUnit.SECONDS);
 
-            // DSE starts compressing with the first byte after the third message (A12 Q12.05); the stream is never
-            // finished while the connection lives, so its end block is not written
-            try
-            {
-                writeInChunks(random, messages.stream, lz4JavaStream(out, xxhash32()));
-            }
-            catch (IOException e)
-            {
-                // without the pre-4.0 message codec we close the connection on the first message, possibly while
-                // the rest of the stream is still being written
-                if (codec)
-                    throw e;
-            }
+            // DSE starts compressing with the first byte after the third message; the stream is never finished while
+            // the connection lives, so its end block is not written
+            writeInChunks(random, messages.stream, lz4JavaStream(out, xxhash32()));
 
-            if (codec)
-            {
-                Util.spinAssertEquals("every message delivered, " + context, messages.payloads.size(), received::size, 20, TimeUnit.SECONDS);
-                assertThat(received.stream().map(m -> (byte[]) m.payload)).as(context).containsExactlyInAnyOrderElementsOf(messages.payloads);
-                assertThat(events(log, dsePeer, TERMINATED)).as(context).isEmpty();
-            }
-            else
-            {
-                Util.spinAssertEquals("connection terminated, " + context, true, () -> !events(log, dsePeer, TERMINATED).isEmpty(), 10, TimeUnit.SECONDS);
-                IThrowableProxy cause = events(log, dsePeer, TERMINATED).get(0).getThrowableProxy();
-                assertThat(cause.getClassName()).as(context).isEqualTo(UnsupportedOperationException.class.getName());
-                assertThat(cause.getMessage()).isEqualTo("pre-4.0 message decoding (messaging version 11) is not available yet");
-            }
+            Util.spinAssertEquals("every message delivered, " + context, messages.payloads.size(), received::size, 20, TimeUnit.SECONDS);
+            assertThat(received.stream().map(m -> (byte[]) m.payload)).as(context).containsExactlyInAnyOrderElementsOf(messages.payloads);
+            assertThat(events(log, dsePeer, TERMINATED)).as(context).isEmpty();
         }
     }
 

@@ -18,7 +18,9 @@ package org.apache.cassandra.net;
 
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Semaphore;
@@ -30,7 +32,12 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
+import org.slf4j.LoggerFactory;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -179,6 +186,58 @@ public class DseDialectVersionsTest
         {
             Nodes.peers().remove(dse, true, true);
             Nodes.peers().remove(upgraded, true, true);
+        }
+    }
+
+    /** The seeding runs when the messaging service starts listening, before its inbound sockets listen. */
+    @Test
+    public void listeningSeedsFirst() throws Exception
+    {
+        List<Boolean> listeningWhenSeeded = new ArrayList<>();
+        MessagingService messaging = new MessagingService(true)
+        {
+            @Override
+            void seedDseDialectPeers()
+            {
+                listeningWhenSeeded.add(inboundSockets().isListening());
+            }
+        };
+        try
+        {
+            messaging.listen();
+            assertThat(listeningWhenSeeded).containsExactly(false);
+        }
+        finally
+        {
+            messaging.inboundSockets().close().get(30, TimeUnit.SECONDS);
+        }
+    }
+
+    /** Saved peers that cannot be read leave every peer unknown, with a warning: each then gets the 4.0-style probe. */
+    @Test
+    public void unreadableSavedPeersSeedNothing()
+    {
+        dse6();
+        Logger dialectLogger = (Logger) LoggerFactory.getLogger(DseDialectVersions.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        dialectLogger.addAppender(appender);
+        try
+        {
+            EndpointMessagingVersions versions = new EndpointMessagingVersions();
+            DseDialectVersions.seedFromSavedPeers(() -> { throw new IllegalStateException("unreadable"); }, versions);
+            // nothing assumed: the minimum is still the current version
+            assertThat(versions.minClusterVersion).isEqualTo(current_version);
+            assertThat(appender.list).singleElement()
+                                     .satisfies(e -> {
+                                         assertThat(e.getLevel()).isEqualTo(Level.WARN);
+                                         assertThat(e.getFormattedMessage()).startsWith("DSE 6 compatibility mode: could not read the saved peers");
+                                         assertThat(e.getThrowableProxy().getMessage()).isEqualTo("unreadable");
+                                     });
+        }
+        finally
+        {
+            dialectLogger.detachAppender(appender);
         }
     }
 
