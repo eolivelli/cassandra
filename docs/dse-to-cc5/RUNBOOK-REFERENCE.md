@@ -1,14 +1,13 @@
 # <a id="header"></a>Runbook reference: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (for version 2.2)
 
-> **This is the reference, not the operator runbook.** The operator runbook is [`RUNBOOK.md`](RUNBOOK.md), version
-> 2.2, not for production, with only what the operator does; each of its sections links to the matching part of this
-> file, and both files use the same anchor ids and the same section, item, step and check numbers. This file holds the
-> full procedure with its rationale, the edge cases and the detail of what was validated and what was not. It began as
-> the text of version 1.2 of the runbook and carries every correction approved since, up to version 2.2, and the
-> corrections awaiting approval that the [Header history](#history) lists. [Appendix R](#r), "Where each step went",
-> gives for every item, step, check and paragraph its place in `RUNBOOK.md`, or the reason it stays here only. A
-> reference in the text below to a section, item, step or check, or to "this runbook", is to this file. New results are
-> added here first, and to `RUNBOOK.md` only when a step changes.
+> **This is the reference, not the operator runbook.** The operator runbook is [`RUNBOOK.md`](RUNBOOK.md), version 2.2,
+> not for production, with only what the operator does; each of its sections links to the matching part of this file,
+> and both files use the same anchor ids and the same section, item, step and check numbers. This file holds the full
+> procedure with its rationale, the edge cases and the detail of what was validated and what was not. It began as the
+> text of version 1.2 of the runbook and carries every correction approved since, up to version 2.2. [Appendix R](#r),
+> "Where each step went", gives for every item, step, check and paragraph its place in `RUNBOOK.md`, or the reason it
+> stays here only. A reference in the text below to a section, item, step or check, or to "this runbook", is to this
+> file. New results are added here first, and to `RUNBOOK.md` only when a step changes.
 
 | | |
 |---|---|
@@ -551,7 +550,24 @@ this version; check DataStax's release notes for a newer patch release). The pro
 finish it (every node on the same release, `dse -v`) before anything below. These releases have DSE's persistent hint
 window, which section 3b ("Expected load") and section 4 ("Time limit") rely on; leave `hint_window_persistent_enabled`
 unset or `true` in DSE's `cassandra.yaml` (if it is set to `false`, remove the line with the changes of step 2b of the
-order of work). No tool checks the patch release: check `dse -v` on every node.
+order of work). Leave `hints_compression` unset in DSE's `cassandra.yaml` too. When it names a compressor, DSE writes
+its hints files compressed, and HCD 2.0 does not convert a compressed DSE hints file: it leaves the file in place with
+the WARN of appendix A.10 that says its content cannot be converted, the same way at every start, and P7 fails while the
+file is there. Check on every node that `grep -nE '^\s*hints_compression:' /etc/dse/cassandra/cassandra.yaml` prints
+nothing. If it prints a line, remove the key and the indented lines below it (the compressor's `class_name` and
+`parameters`) with the changes of step 2b, and on that node, as root, run `touch /root/hints-uncompressed-since` between
+DSE's stop and its start of step 2b. A hints file records its compression in its own header and keeps it: DSE writes the
+files it opens after that restart uncompressed, and reads and delivers those written before as usual. Those older files
+must all be delivered before the first upgrade: they are for DSE nodes then, but a file still there when its target node
+is upgraded becomes a file for an upgraded node, which the DSE node holding it keeps until that node is itself upgraded
+(section 3b, "Expected load"), and section 3b step 0 leaves it for HCD 2.0, which cannot convert it. So before item 0,
+on each node where the key was removed, with every node up, wait until
+`find <hints_dir> -name '*-v*.hints' ! -name '*-Statistics.hints' ! -newer /root/hints-uncompressed-since` prints
+nothing (no DSE hints file older than the restart is left), then remove the marker
+(`rm /root/hints-uncompressed-since`); a file that stays, with every node up, is reported to the upgrade owner. Every
+hints file DSE writes after the restart is uncompressed. Do not set `hints_compression` again on DSE during the upgrade.
+The preflight does not check the setting. *(Not validated: DSE was not run with the setting.)* No tool checks the patch
+release: check `dse -v` on every node.
 
 <a id="s1-build"></a>**Build requirement.** Use the HCD 2.0 release that contains the whole DSE 6 compatibility work,
 including its sync with the `main-5.0` code line, run on JDK 17 (header, "Build required"; the required build below):
@@ -624,12 +640,14 @@ they are done. Do them in this order:
 2. Appendix C: driver settings (P8).
 2b. <a id="s1-order-2b"></a>The `dse.yaml` and `cassandra.yaml` changes of steps 0 and 1 (`allow_row_level_security`,
     `scheme_permissions`, `transitional_mode`, `transparent_data_encryption_options`, `dsefs_options`,
-    `advanced_replication_options`, and `hint_window_persistent_enabled: false` if it had to be removed: "Required DSE
-    release" above; with internode TLS on DSE 6.9, `enable_legacy_ssl_storage_port: true`, required: "Internode TLS on
-    DSE 6.9" above) take effect at DSE's next start (not the NodeSync key: it is added at item 3, step 6 below, together
-    with `nodesyncservice disable`, which turns the service off without a restart): restart every DSE node, one at a
-    time ("Stopping a node"), with every other node up, and check P1 between nodes. If none of the changes listed here
-    was needed on any node, no restart is needed: write that down.
+    `advanced_replication_options`, and `hint_window_persistent_enabled: false` and `hints_compression` if they had to
+    be removed: "Required DSE release" above; with internode TLS on DSE 6.9, `enable_legacy_ssl_storage_port: true`,
+    required: "Internode TLS on DSE 6.9" above) take effect at DSE's next start (not the NodeSync key: it is added at
+    item 3, step 6 below, together with `nodesyncservice disable`, which turns the service off without a restart):
+    restart every DSE node, one at a time ("Stopping a node"), with every other node up, and check P1 between nodes. On
+    a node where `hints_compression` was removed, as root, `touch /root/hints-uncompressed-since` between DSE's stop and
+    its start, then, before step 5 (item 0), the wait of "Required DSE release" above. If none of the changes listed
+    here was needed on any node, no restart is needed: write that down.
 3. Item 6, first part: read the deadlines, decide on the short `gc_grace_seconds`, save the `nodesync` maps and turn
    the NodeSync flag off on every table of the replicated keyspaces, user tables and DSE's own (schema changes, before
    item 0).
@@ -1283,8 +1301,8 @@ from the staging (section 3), then 3a.
    it refuses and the relative paths it found.
 3b. <a id="s3b-step3b"></a>Do not delete DSE's hints files: HCD 2.0 converts them at its first start (step 4) and
    delivers them, to upgraded and DSE nodes alike. Hints for a host id no longer in the ring, for a table that no longer
-   exists, naming a column HCD 2.0 does not know or past their expiry are dropped and counted. *(The column: corrected
-   on 2026-10-29, awaiting the upgrade owner's approval; not validated.)*
+   exists, naming a column HCD 2.0 does not know or past their expiry are dropped and counted. *(The column: not
+   validated.)*
 4. <a id="s3b-step4"></a>Start it and enable it at boot (`systemctl enable --now hcd`). Expected WARNs at this first
    start: `Running in internode_compatibility_mode DSE_6: …` (appendix A.1) and, for each DSE commit log segment,
    `Commit log segment <file> was written by DataStax Enterprise 6 and read at the start …` (appendix A.10). If it held
@@ -1298,28 +1316,27 @@ from the staging (section 3), then 3a.
    and retries at the next start (P7 then fails until it is resolved); when it says that the file's content cannot be
    converted, the conversion fails the same way at every start, the node starting all the same (appendix A.10). Hints
    dropped for a host not in the ring, an unknown table or an unknown column are lost writes: repair the affected tables
-   after the flag drop (F3). *(The hints lines of this step: corrected on 2026-10-29, awaiting the upgrade owner's
-   approval; not validated.)* Within about a minute the node logs `Finished hinted handoff of file <host
-   id>-<ts>-2.hints to endpoint /<peer>` for each target that is up. Then expect in its `system.log`: `DSE 6
-   compatibility mode: [...] stored with a DSE 6 release (4.0.0.<build>); connecting to them with the pre-4.0 handshake
-   at version 11`, then `Identified /<ip>:<port> as a DSE 6 node (…)`. Check `nodetool status` (all `UN`) on this node
-   and on a DSE node, and `nodetool compatstatus` (DSE peers at 11). No ERROR `Batch <id> of system.batches, … cannot be
-   decoded` may appear (section 6). With internode TLS (with `legacy_ssl_storage_port_enabled: false` and
-   `ssl_storage_port` other than `storage_port`), expect at start the INFO `DSE 6 compatibility mode: also listening for
-   TLS-only internode connections on /<address>:<port> (ssl_storage_port) although legacy_ssl_storage_port_enabled is
-   false, because DSE 6 nodes connect to this node on ssl_storage_port for the connections internode_encryption (<mode>)
-   encrypts: DSE 6.8 and 6.9 before 6.9.7 always, DSE 6.9.7+ once it has stored a messaging version below DSE 6.9.7's
-   for this node` (one per listening address). With `internode_encryption: rack` or `dc` and `require_client_auth: true`
-   carried from DSE, expect the upstream WARN `Setting require_client_auth is incompatible with 'rack' and 'dc'
-   internode_encryption values. It is possible for an internode connection to pretend to be in the same rack/dc by
-   spoofing its broadcast address in the handshake and bypass authentication. …` (several lines at each start): the
-   client certificate is not checked for a peer that claims this node's rack or data center. It is a warning, not a
-   refusal: keep the settings carried from DSE (with `all` it does not appear; DSE's own behaviour here is not known).
-   This node may log refused or failed connections to a DSE 6.8 node whose version it does not know yet (no gossip state
-   of it and no DSE release stored for it, which is rare: the stored releases come from DSE's `nodes/peers`), for a few
-   seconds, until that node's gossip arrives (each attempt chooses the port again). With an EC2 snitch, no WARN `DSE 6
-   compatibility mode: <Ec2Snitch or Ec2MultiRegionSnitch> names this node's data center …` may appear (appendix A.2).
-   If the node refuses to start, look its text up in appendix A.
+   after the flag drop (F3). *(The hints lines of this step: not validated.)* Within about a minute the node logs
+   `Finished hinted handoff of file <host id>-<ts>-2.hints to endpoint /<peer>` for each target that is up. Then expect
+   in its `system.log`: `DSE 6 compatibility mode: [...] stored with a DSE 6 release (4.0.0.<build>); connecting to them
+   with the pre-4.0 handshake at version 11`, then `Identified /<ip>:<port> as a DSE 6 node (…)`. Check `nodetool
+   status` (all `UN`) on this node and on a DSE node, and `nodetool compatstatus` (DSE peers at 11). No ERROR `Batch
+   <id> of system.batches, … cannot be decoded` may appear (section 6). With internode TLS (with
+   `legacy_ssl_storage_port_enabled: false` and `ssl_storage_port` other than `storage_port`), expect at start the INFO
+   `DSE 6 compatibility mode: also listening for TLS-only internode connections on /<address>:<port> (ssl_storage_port)
+   although legacy_ssl_storage_port_enabled is false, because DSE 6 nodes connect to this node on ssl_storage_port for
+   the connections internode_encryption (<mode>) encrypts: DSE 6.8 and 6.9 before 6.9.7 always, DSE 6.9.7+ once it has
+   stored a messaging version below DSE 6.9.7's for this node` (one per listening address). With `internode_encryption:
+   rack` or `dc` and `require_client_auth: true` carried from DSE, expect the upstream WARN `Setting require_client_auth
+   is incompatible with 'rack' and 'dc' internode_encryption values. It is possible for an internode connection to
+   pretend to be in the same rack/dc by spoofing its broadcast address in the handshake and bypass authentication. …`
+   (several lines at each start): the client certificate is not checked for a peer that claims this node's rack or data
+   center. It is a warning, not a refusal: keep the settings carried from DSE (with `all` it does not appear; DSE's own
+   behaviour here is not known). This node may log refused or failed connections to a DSE 6.8 node whose version it does
+   not know yet (no gossip state of it and no DSE release stored for it, which is rare: the stored releases come from
+   DSE's `nodes/peers`), for a few seconds, until that node's gossip arrives (each attempt chooses the port again). With
+   an EC2 snitch, no WARN `DSE 6 compatibility mode: <Ec2Snitch or Ec2MultiRegionSnitch> names this node's data center
+   …` may appear (appendix A.2). If the node refuses to start, look its text up in appendix A.
 
    Also expected, at this start or at every start, with nothing to do (all WARNs):
    `Timed out after <n> milliseconds, was waiting for remaining peers to connect: {<dc>=[<DSE nodes>]}`, while two or
@@ -1452,8 +1469,8 @@ the `ls` line lists the hints files DSE holds for that node (not their `-Statist
 nothing when there are none. A size that keeps growing fast between checks means writes keep timing out on an
 upgraded node, and a file system short of space puts the DSE node at risk: report either to the upgrade owner.
 
-Do not change `max_hint_window_in_ms` or `hint_window_persistent_enabled` on DSE during the upgrade (a DSE rolling
-restart; not validated).
+Do not change `max_hint_window_in_ms`, `hint_window_persistent_enabled` or `hints_compression` on DSE during the upgrade
+(a DSE rolling restart; not validated).
 
 <a id="s3b-hints"></a>**Hints to DSE nodes.** On each upgraded node, watch `system.log` for `DSE 6 compatibility mode:
 hints not acknowledged by DSE 6 node <node>: <n> in file <file>`. Once, after a DSE node restart or overload, it is
@@ -2347,11 +2364,10 @@ DSE nodes during the upgrade<…>` — someone changed access controls on DSE du
 refuses its next start. WARN `DSE access controls that this software does not enforce are ignored
 (cassandra.internode_compatibility_mode.ignore_dse_restrictions=true) and access opens up accordingly (<source>):
 <what>` with the override. WARN `Found <n> grant(s) of UPDATE or TRUNCATE alone in system_auth.role_permissions
-(<source>), DataStax Enterprise permissions: this software has MODIFY only, …` *(corrected on 2026-10-29, awaiting the
-upgrade owner's approval; not validated)* and `DSE AUTHORIZE FOR delegation in system_auth.role_permissions is not
-enforced by this software and is dropped …`, and, once per permission name, `Ignoring the unknown permission
-'PROXY.LOGIN' granted to role '<role>' on resource '<resource>' …` (and the same for `PROXY.EXECUTE` and the other
-DSE-only permissions; `SECURITY.md` section 2, "Security first" rule 2).
+(<source>), DataStax Enterprise permissions: this software has MODIFY only, …` *(not validated)* and `DSE AUTHORIZE FOR
+delegation in system_auth.role_permissions is not enforced by this software and is dropped …`, and, once per permission
+name, `Ignoring the unknown permission 'PROXY.LOGIN' granted to role '<role>' on resource '<resource>' …` (and the same
+for `PROXY.EXECUTE` and the other DSE-only permissions; `SECURITY.md` section 2, "Security first" rule 2).
 
 ### <a id="a4"></a>A.4 DSE features outside DSE core, refused at startup
 
@@ -2525,31 +2541,29 @@ to yet, and once every node is upgraded but the mode is still `DSE_6`. The remed
   start of this node, which starts all the same. A repair of the affected tables once internode_compatibility_mode is
   dropped restores its writes; once it has, move the file and its companion files out of the hints directory.` — the
   file is damaged (a checksum mismatch, a record cut short), is not a DSE hints file, is compressed (DSE's
-  `cassandra.yaml` sets `hints_compression`) or encrypted (`transparent_data_encryption_options`, which section 0
-  requires disabled and the preflight blocks on), or holds a hint HCD 2.0 cannot decode; a restart does not help, and P7
-  fails while the file is there: stop the upgrade and report it to the upgrade owner. A file cut short is converted
-  whole or not at all, never up to the cut. *(New on 2026-10-29, awaiting the upgrade owner's approval; not validated.)*
+  `hints_compression` was set when DSE wrote it, which section 1 rules out) or encrypted
+  (`transparent_data_encryption_options`, which section 0 requires disabled and the preflight blocks on), or holds a
+  hint HCD 2.0 cannot decode; a restart does not help, and P7 fails while the file is there: stop the upgrade and report
+  it to the upgrade owner. A file cut short is converted whole or not at all, never up to the cut. *(Not validated.)*
 * WARN `DSE 6 compatibility mode: dropped the <n> hint(s) of the hints file <file> written by DataStax Enterprise 6 for
   host <host id>, which is not a peer of this node in the ring (neither in its token metadata nor in system.peers). …`
   and WARN `DSE 6 compatibility mode: dropped <n> hint(s) of the hints file <file> written by DataStax Enterprise 6 for
   host <host id> that name a column this node does not know (<columns>). …` — lost writes, counted in the summary (`for
   a host not in the ring`, `for an unknown column`): repair the affected tables after the flag drop (F3). Section 3b
   step 0 stops on a DSE hints file for a host id not in the ring before the upgrade: report the first WARN to the
-  upgrade owner. *(New on 2026-10-29, awaiting the upgrade owner's approval; not validated.)*
+  upgrade owner. *(Not validated.)*
 * WARN `DSE 6 compatibility mode: the hints file <file> written by DataStax Enterprise 6 is empty, with no hint to
   convert, and could not be deleted: <reason>. It is tried again at the next start of this node.` — fix the reason
-  (permissions) and restart the node; P7 fails while the file is there. *(New on 2026-10-29, awaiting the upgrade
-  owner's approval; not validated.)*
+  (permissions) and restart the node; P7 fails while the file is there. *(Not validated.)*
 * WARN `DSE 6 compatibility mode: unable to delete <file>, a companion file of …` (of a DSE hints file converted, or
   gone) — the file holds no hint: HCD 2.0 tries again at its next start, or delete it by hand. P7 fails while a `<host
-  id>-<ts>-v<N>-Statistics.hints` companion is there (it matches `*-v*.hints`): delete it by hand. *(New on 2026-10-29,
-  awaiting the upgrade owner's approval; not validated.)*
+  id>-<ts>-v<N>-Statistics.hints` companion is there (it matches `*-v*.hints`): delete it by hand. *(Not validated.)*
 * WARN `DSE 6 compatibility mode: unable to look for hints files written by DataStax Enterprise 6 in <directory>: …`
   — no DSE hints file was converted at this start: make the hints directory readable by the user HCD 2.0 runs as and
-  restart the node. *(New on 2026-10-29, awaiting the upgrade owner's approval; not validated.)*
+  restart the node. *(Not validated.)*
 * WARN `DSE 6 compatibility mode: unable to look in <directory> for companion files of DataStax Enterprise 6 hints files
   that are gone: …` — no hint is at stake: make the hints directory readable by the user HCD 2.0 runs as; the companions
-  are looked for again at the next start. *(New on 2026-10-29, awaiting the upgrade owner's approval; not validated.)*
+  are looked for again at the next start. *(Not validated.)*
 * WARN `DSE 6 compatibility mode: hints not acknowledged by DSE 6 node <node>: <n> in file <file>; the file stays and
   is sent again from that page. …` — section 3b, "Hints to DSE nodes".
 * `Cannot decode system.paxos.<column> of table <id>, row_key 0x<key>: it was stored with messaging version <n>, which
@@ -2829,17 +2843,23 @@ Corrected after a test on DSE 6.8.65 and 6.9.26, on 2026-10-28, and approved by 
 and a `GRANT ALL` on a table as the pair `UPDATE` + `TRUNCATE`), where it said that DSE 6.8 stores `GRANT MODIFY` as the
 pair, and how to revoke a `GRANT MODIFY` run on an upgraded node despite item 4, which DSE's `REVOKE MODIFY` leaves in
 place.
-Corrected on 2026-10-29, awaiting the upgrade owner's approval: the conversion of DSE's hints files as HCD 2.0 now
-logs it. Section 3b step 3b names the hints dropped for a column HCD 2.0 does not know; step 4 quotes the summary with
-its count of such hints (`0 for an unknown column`) and of the files gone before their conversion, and counts the hints
-dropped for an unknown column among the lost writes; appendix A.10 lists the WARNs of the hints dropped for a host not
-in the ring and for an unknown column, of a file whose content cannot be converted (it fails the same way at every
-start; a compressed or encrypted file among its causes), of an empty DSE file that could not be deleted, of a
-companion file that could not be deleted (P7 fails while a `-Statistics.hints` companion is there) and of a hints
-directory that could not be listed for DSE hints files or for their companions; the lookup table of appendix A has a
-row for the dropped hints. A DSE hints file cut short is still converted whole or not at all *(not validated)*.
+Corrected on 2026-10-29, and approved by the upgrade owner the same day: the conversion of DSE's hints files as HCD 2.0
+now logs it. Section 3b step 3b names the hints dropped for a column HCD 2.0 does not know; step 4 quotes the summary
+with its count of such hints (`0 for an unknown column`) and of the files gone before their conversion, and counts the
+hints dropped for an unknown column among the lost writes; appendix A.10 lists the WARNs of the hints dropped for a host
+not in the ring and for an unknown column, of a file whose content cannot be converted (it fails the same way at every
+start; a compressed or encrypted file among its causes), of an empty DSE file that could not be deleted, of a companion
+file that could not be deleted (P7 fails while a `-Statistics.hints` companion is there) and of a hints directory that
+could not be listed for DSE hints files or for their companions; the lookup table of appendix A has a row for the
+dropped hints. A DSE hints file cut short is still converted whole or not at all *(not validated)*.
 Appendix A.3 quotes the WARN of lone `UPDATE` or `TRUNCATE` grants as HCD 2.0 now logs it (`…, DataStax Enterprise
 permissions: this software has MODIFY only, …`, where it said `…, written by DataStax Enterprise: …`).
+Corrected again on 2026-10-29, at the upgrade owner's request: section 1, "Required DSE release", checks that DSE's
+`cassandra.yaml` does not set `hints_compression`, whose compressed hints files HCD 2.0 cannot convert, and has it
+removed with the changes of step 2b of the order of work if it does (that step's list names it), then waits until the
+hints files written before that restart are delivered; section 3b, "Expected load", adds the key to the hints settings
+not to change during the upgrade; appendix A.10 says that section 1 rules out a compressed DSE hints file *(not
+validated)*.
 
 ## <a id="r"></a>Appendix R. Where each step went
 
@@ -2948,6 +2968,7 @@ Columns:
 |---|---|---|
 | `s1` | Heading | [s1](RUNBOOK.md#s1) |
 | `s1-release` | Required DSE release; `dse -v` on every node | [s1-release](RUNBOOK.md#s1-release) |
+| `s1-release` | `hints_compression` unset in DSE's `cassandra.yaml`: the check, and its removal with step 2b | [s1-release](RUNBOOK.md#s1-release) for the check, the removal and the wait for the older files; why (the parameters of a DSE hints file's header, a file left for an upgraded node, the inference about DSE) stays here |
 | `s1-build` | Build requirement | [s1-build](RUNBOOK.md#s1-build) |
 | `s1-build` | A quick check of a tarball; the texts of the required build | [s1-build](RUNBOOK.md#s1-build) for the quick check, the `DSE_RELEASE` note, the `INTERNODE_TLS` text and aggregate line; the `runbook_steps` entry and the `INTERNODE_TLS` and `MIXED_STORAGE_PORTS` remedies stay here (`RUNBOOK.md` quotes the extra TLS listener's log line at `s3b-step4`) |
 | `s1-tls69` | Set `enable_legacy_ssl_storage_port: true` on DSE 6.9; the check by hand | [s1-tls69](RUNBOOK.md#s1-tls69) |
@@ -2956,7 +2977,7 @@ Columns:
 | `s1-order` | Order 0. The required release on every node | [s1-order](RUNBOOK.md#s1-order) |
 | `s1-order` | Order 1. Appendix B, items 1, 1b and 2 | [s1-order](RUNBOOK.md#s1-order) |
 | `s1-order` | Order 2. Appendix C (P8) | [s1-order](RUNBOOK.md#s1-order) |
-| `s1-order-2b` | Order 2b. The `dse.yaml` and `cassandra.yaml` changes; restart every DSE node, unless no file changed | [s1-order-2b](RUNBOOK.md#s1-order-2b) |
+| `s1-order-2b` | Order 2b. The `dse.yaml` and `cassandra.yaml` changes; restart every DSE node, unless no file changed; the marker of a node where `hints_compression` was removed, and the wait before step 5 | [s1-order-2b](RUNBOOK.md#s1-order-2b) |
 | `s1-order` | Order 3. Item 6, first part: the NodeSync flags off | [s1-order](RUNBOOK.md#s1-order) |
 | `s1-order` | Order 3b. Item 7, with several data centers | [s1-order](RUNBOOK.md#s1-order) |
 | `s1-order` | Order 4. Item 4: decide the SAI pin | [s1-order](RUNBOOK.md#s1-order) |

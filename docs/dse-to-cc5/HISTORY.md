@@ -4188,3 +4188,139 @@ approval, the hints lines' sources and the counts; `collect/answers/A21-keyspace
 note.
 
 Decision 3du records it.
+
+## 2026-10-29 — P08 on P09, P10 opened, 7.2.7 approved with a hints check, 7.2.8 closed, the PR sync skill (3dv)
+
+**P08 restacked on P09.** On 2026-10-29, decided while the patches were being prepared, not by the owner, who can
+overrule it: PR #84's base is `dse6/p09-sai-pin`, its head `01722bd817`, the same P08 content (the diff of the commit is
+identical to `122f18c75a`'s; P08 touches none of the files of P04, P05 and P09), so that P10, which needs P08 for
+`DseHintsAcknowledgementTest` and continues the network chain above P05, has one base. The chain is P01 → P02 → P04 →
+P05 → P09 → P08 → P10; P06 and P07 stay on P02, P00 and P03 on `main-5.0`. P10's join on P08 is gone, and so is P08
+from P13's "After" column; in the merge waves P08 moves from the second wave to the third, after P09
+(`plan/patches.md` sections 2 and 3, risk 7.3.5). The combination was not built at the restack; P10's worker built it
+(`ant realclean jar build-test` on `01722bd817`) and ran `DseHintsConversionTest` (61), `DseCommitLogReplayTest` (16),
+`DseHintsFileTest` (8), `Dse6SaiVersionPinTest` (20) and `Dse6StartupChecksTest` (33) on it, green.
+
+**7.2.7 approved, with a check of `hints_compression`.** Asked to approve, or not, the runbook's hints lines of 3du
+((a) approve; (b) approve, and also have section 1 check that DSE's `cassandra.yaml` does not set `hints_compression`,
+with a preflight finding in a later patch), the owner, verbatim, on 2026-10-29: "Approve + add the check"
+(`plan/patches.md` 7.1.22; 7.2.7 decided). The notes that the hints lines awaited approval are gone: the status block of
+`RUNBOOK.md` says that the correction of 2026-10-29 "was approved the same day, with a check of DSE's
+`hints_compression` added to section 1 at the upgrade owner's request (not validated)"; the reference's opening note
+drops its clause on the corrections awaiting approval, its inline marks read "*(… not validated.)*" or "*(Not
+validated.)*", and its Header history says "Corrected on 2026-10-29, and approved by the upgrade owner the same day",
+with a new line, "Corrected again on 2026-10-29, at the upgrade owner's request", for the check; `OVERVIEW.md` §6,
+`README.md` and `plan/runbook-sources.md` follow.
+
+The check, in the runbook's section 1, "Required DSE release", next to the line on `hint_window_persistent_enabled`:
+"Leave `hints_compression` unset in DSE's `cassandra.yaml`: HCD 2.0 cannot convert a compressed DSE hints file (appendix
+A.10). On every node, `grep -nE '^\s*hints_compression:' /etc/dse/cassandra/cassandra.yaml` must print nothing. If it
+prints a line, remove that key and the indented lines below it with the changes of step 2b, and, as root, run
+`touch /root/hints-uncompressed-since` on that node between DSE's stop and its start of step 2b: DSE then writes its
+hints uncompressed, but the files written before keep their compression. Before item 0, on each such node, with every
+node up, wait until
+`find <hints_dir> -name '*-v*.hints' ! -name '*-Statistics.hints' ! -newer /root/hints-uncompressed-since` prints
+nothing (DSE delivers those files), then `rm /root/hints-uncompressed-since`; if one stays, report it to the upgrade
+owner. Do not set the key again during the upgrade *(not validated)*." Step 2b of the order of work lists
+`hints_compression` with `hint_window_persistent_enabled: false` and repeats the marker and the wait, and section 3b,
+"Expected load", adds it to the hints settings not to change during the upgrade. The reference gives the why: P08's
+converter refuses a DSE descriptor with parameters ("its descriptor has parameters … (compression or encryption), which
+the conversion does not support"), so a compressed file stays in place with the WARN that its content cannot be
+converted, at every start, and P7 fails while it is there; a DSE hints file records its compression in the parameters of
+its own header (A06, Q06.06, read in DSE's source), so a file keeps the compression it was written with and DSE reads it
+as written. The files written before the restart must all be delivered before the first upgrade: section 3b step 0 waits
+only for the files for DSE nodes on the node being upgraded, so a compressed file still held on a DSE node for a node
+upgraded meanwhile would be kept by DSE until its own upgrade and left for HCD 2.0. That DSE opens its new files with
+the setting of its last start is inferred from that format and from Cassandra's hints code; DSE was not run with the
+setting (the lab's DSE 6.9.26 nodes logged `hints_compression=null`). Appendix A.10 of both files says that such a file
+was written while `hints_compression` was set (the reference adds that section 1 rules it out); `PREFLIGHT.md` section 6
+has a row for the key, which the tool does not read; Appendix R a row for the new paragraph. The preflight finding that
+option (b) named is new code of P22, on both sides, whether it blocks or warns being P22's to settle. Checked with
+`tools/check-runbook-split.sh`.
+
+**7.2.8 closed.** Decided on 2026-10-29 while the patches were being prepared, not by the owner, who can overrule it:
+(c). P07's third commit, `33233102af` on PR #83, "HCD-608: DSE 6 compatibility: the DSE view startup test runs with the
+SAI on-disk version of DSE 6.8", sets `cassandra.sai.latest.version` (an existing property of `main-5.0`) to `aa` in the
+in-JVM `Dse6ViewStartupTest`, with a neutral comment that names no later patch ("the SAI on-disk version is pinned to
+aa, the one DSE 6.8 writes, as on a node upgraded from DSE 6.8"), so that the test keeps passing once P09 is merged. On
+the integration branch, `e7cffb093c` on `dse-to-cc5-split-fixes`, built on `072ec925ee` (the merge of 3du's documents),
+which the integration branch fast-forwarded to, makes its comment, which cited P09's startup check, identical to P07's.
+Nothing is restored in P22 (P07's, P09's and P22's entries). A small fix is open on P07: when the class setup of
+`DseViewHiddenColumnCatalogTest` fails before it sets `allowDdl`, its `@AfterClass` method `restoreDdlFreeze` throws a
+`NullPointerException`, a second, misleading error; a null check, in P07 and on the integration branch, the next time
+P07 is touched.
+
+**P10 opened.** Draft fork PR #86,
+`HCD-608: [P10] DSE 6 compatibility: pre-4.0 message codec, payload serializers and the read guard`, label `dse6-split`,
+branch `dse6/p10-codec` on `dse6/p08-commitlog-hints`, one commit, `4cc064840c`, opened on 2026-10-29; three review
+rounds. The files as planned: 28 production files, +1 460/−106, and 14 test files, +4 648/−50. It uses P02 and P08 only;
+it stacks on P04, P05 and P09 only to keep the chain linear. Left out, for later patches: the pre-4.0 hunk of
+`ReadResponse` that builds its iterator with `DseViewWireFormat.columnFilterFor`, and the `dseViewHiddenColumns`
+argument of `ColumnFilter`'s deserialization of the columns (P20); the test
+`Dse6RefusedVerbTest.refusedWhenSerializedOnAConnectionAtVersion11`, which needs a connection at version 11 and is the
+test of `OutboundConnection.onRefusedForPre40Peer`, the refusal of a request queued before the peer's version was known
+(P11, whose entry now says so); the gossip verbs of `V11SerializationAuditTest` (P12). Behaviour outside `DSE_6`, a row
+of its own in 1.2: none on the wire or in behaviour; on paths that cannot be reached without the mode, below 4.0 the
+`Message` codec entry points and `InetAddressAndPort.Serializer` throw an `AssertionError` even with assertions
+disabled, a message whose verb has no serializer of its own (`REQUEST_RSP`, `INTERNAL_RSP`, `UNUSED_CUSTOM_VERB`) is
+sized and written with the serializer of its callback's request, and `Message`, `Mutation` and `CounterMutation` hold
+one more reference, null without the mode. Changed in review, on the integration branch too: `DataLimits` keeps its base
+ordinals and errors outside the dialect; the inference of a pre-4.0 message's size refuses impossible lengths with
+`Invalid pre-4.0 message: <what> <value>` and fails an oversized message before it is buffered; the guard returns before
+iterating when the mode is off; a nested group of conditions without `OR` is named "a nested group of conditions in the
+WHERE clause"; three new tests and two extended. New texts: the refusal of an SAI optimizer option, "a nested group of
+conditions in the WHERE clause", "Invalid pre-4.0 message: <what> <value>". The gate, green (JDK 17): `MessageTest`
+(14), `V11SerializationAuditTest` (18), `Dse6RefusedVerbTest` (2), `DseForwardFromCaptureTest` (7),
+`DseForwardToCaptureTest` (14), `ForwardingInfoTest` (2), `MutationVerbHandlerForwardingTest` (9), `ColumnFilterTest`
+(23), `DataLimitsTest` (4), `BlockingReadRepairTest` (13), `Dse6ReadGuardTest` (9), `Dse6EndpointGroupingTest` (1),
+`DseHintsAcknowledgementTest` (8), `ReadCommandTest` (24), `ReadResponseTest` (8), `RowFilterTest` (2),
+`RangeCommandIteratorTest` (3), in-JVM `MessageForwardingTest` (1), and for `NONE` invariance `MessagingServiceTest`
+(23), `ConnectionTest` (11) and `ProxyHandlerConnectionsTest` (5); checkstyle, checkstyle-test, `ant rat-check`. On the
+integration branch: `5cb1a69636` on `dse-to-cc5-split-fixes` (the cleanups and the review fixes), built on `e7cffb093c`,
+which the integration branch fast-forwarded to; tested there with P10's gate, `FramingTest`, `DseHandshakeTest` and the
+in-JVM `Dse6DialectSmokeTest`. Texts later patches restore (rule 1.8, listed in P10's entry and in each patch's): P11
+(the sentence of the class javadoc of `Dse6RefusedVerbTest` on a message refused when it is serialized, with the test
+and its fixtures; "handshake and" in a comment of `InetAddressAndPort.Serializer.serialize`), P12 ("but the gossip
+verbs", the skip of the gossip verbs, their payloads, imports and the helper `endpointState` in
+`V11SerializationAuditTest`), P13 (a sentence of `BlockingReadRepairTest` on the mixed-mode in-JVM tests), P15 (the
+schema-freeze comment of `V11SerializationAuditTest`; the guards and the periodic status line in the class javadoc of
+`DseCompatRefusals`, already under P02). The plan's file list of P10 named "the two `checkReadCommand` calls" of
+`StorageProxy`; it now names `checkReadCommands(group.queries)` (single-partition reads) and `checkReadCommand(command)`
+(range reads).
+
+**The PR sync skill for the whole series.** The owner, verbatim, on 2026-10-29: "can you please update the skill that
+syncs the PRs from eolivelli to datastax to allow to port all the PRs and handle the stacking ?", then "I also want PRs
+on datastax/cassandra to be labeled with a dse-to-hcd2 label", and "I have already created the label in
+datastax/cassandra" (`plan/patches.md` section 4, 7.1.23). In progress. The design: the eolivelli fork is the source of
+truth, the `dse6/*` branches of `datastax/cassandra` and the bases of the origin PRs mirror it; the skill shows one
+plan for the whole series and asks for one consent for it; it restacks the `dse6/*` branches on `datastax/cassandra`
+with `--force-with-lease`, and, after a lower PR is squash-merged on `datastax/cassandra`, rebases the stack above it
+and pushes it to `datastax/cassandra` and to the eolivelli fork; every origin PR gets the label `dse-to-hcd2`, the ones
+already ported included (P00's `datastax/cassandra#2733`). This reverses the owner's answer 3 of 3dt ("the restack of
+an origin PR after a lower branch changed is left to the owner"), at the owner's request. When this was recorded the
+new skill was not on the integration branch yet (its last change there is still `fa9a69efa5`).
+
+**The ports, found when this round was recorded.** On 2026-10-29 the owner ported P01 to P10 to `datastax/cassandra`,
+as draft PRs with the fork PRs' titles and heads, each on the origin branch of its base: #2736 (P01), #2737 (P02),
+#2738 (P03), #2739 (P04), #2740 (P05), #2741 (P06), #2742 (P07, head `33233102af`), #2743 (P09), #2744 (P08, base
+`dse6/p09-sai-pin`) and #2745 (P10, base `dse6/p08-commitlog-hints`); the fork PRs have the comment "Ported to
+datastax/cassandra: <link>" and the label `dse6-ported-to-origin`. Every origin PR of the series, #2733 included,
+carries the label `dse-to-hcd2` (read through the unauthenticated REST API, the gh token not being authorized for the
+datastax organization's single sign-on).
+
+**Status.** P08 (#84 on P09 at `01722bd817`), P09 (#85 at `ac5c1a2c3f`) and P10 (#86 on P08 at `4cc064840c`) are
+open, as are P00 to P07; P11 is next. `OVERVIEW.md` §8's counts are measured again against `b8bdd16490`, the same way as
+for 3du, since P07's follow-up and P10's fixes changed the integration code: 151 main files, +22,182/−541; 838 test
+files, +57,155/−289; 989 files, +79,337/−830. The change: group 3 (main +1), group 4 (main +41, tests +141 and one
+deleted line fewer), group 6 (tests one line fewer), group 10 (main +23, tests +7); P07's comment changes no count.
+`plan/patches.md` records the restack (sections 2 and 3, P08's, P09's and P10's entries, risk 7.3.5, 7.4), P10 as
+opened (its 1.2 row, what it leaves out, the review changes, the gate, the integration commit, the texts P11, P12, P13
+and P15 restore, the file list's `checkReadCommands(group.queries)`), the restore items of P11, P12, P13, P15 and the
+additions of P20, P11's test of `OutboundConnection.onRefusedForPre40Peer`, P07's third commit and open item, P22's
+new code, two rows of the shared-files table, section 4 (the skill's new design, the ports, the title and label
+lists, the authors), section 6 (the commits), 7.1 (items 22 and 23, and the decisions made while the patches were
+prepared), 7.2.7 and 7.2.8 decided, and the status rows; `plan/stages.md` the decision; `plan/runbook-sources.md` the
+approval, the sources of the check and the counts; `RUNBOOK.md`, `RUNBOOK-REFERENCE.md`, `PREFLIGHT.md`, `OVERVIEW.md`
+and `README.md` the approval and the check.
+
+Decision 3dv records it.

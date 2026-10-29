@@ -16,8 +16,8 @@ same day (3ds), and the copy of DSE's `nodes/` at section 3b step 1, put back by
 the upgrade owner's request (3ds, not validated), with the check at every rollback for files DSE cannot read and the
 stop and report at every refusal of appendix A.2, approved the same day (3dt, not validated), and the reference's
 correction of how DSE stores `MODIFY`, approved the same day (3du); the runbook's and the reference's correction of
-2026-10-29, the lines HCD 2.0 now logs when it converts DSE's hints files, awaits the owner's approval (3du, not
-validated);
+2026-10-29, the lines HCD 2.0 now logs when it converts DSE's hints files (3du), approved the same day, with a check of
+DSE's `hints_compression` added to section 1 at the owner's request (3dv, not validated);
 `RUNBOOK-REFERENCE.md` is its reference (1.2 approved by decisions 3bh, 3bk, 3bl, 3bm, 3bo, 3bp, 3bs, 3bt, 3bu, 3bw,
 3bx, 3by, 3cd, 3ce, 3ci and 3q; the runbook split decided by 3bq; first version of 2026-10-06, stage 12). The product
 code is on the stacked stage branches (stages 0–10 and 12b delivered, stage 14's code rounds, and stage 15 (a)'s sync
@@ -160,9 +160,15 @@ first start) is open, a DSE hints file cut short kept all or nothing (the owner:
 column HCD 2.0 does not know now dropped and counted; the fixes of both are on the integration branch, and the lab
 reads both forms of the hints conversion summary. P05 is restacked on P04, so that P09 has one base; P09 (fork PR #85,
 draft: the SAI on-disk version pinned to the DSE release) is open, its fixes on the integration branch;
-every PR title now carries the patch number, `HCD-608: [Pnn] …`, at the owner's request. Open for the owner: the
-runbook's hints lines, and where the SAI property of a view test is restored (`plan/patches.md` 7.2.7 and 7.2.8;
-3du).
+every PR title now carries the patch number, `HCD-608: [Pnn] …`, at the owner's request; the runbook's hints lines and
+where the SAI property of a view test is restored were put to the owner (`plan/patches.md` 7.2.7 and 7.2.8; 3du). The
+owner approved the hints lines and asked for a check that DSE does not compress its hints files ("Approve + add the
+check"): section 1 has it; the view test sets the SAI property in P07 itself, a follow-up commit decided while the
+patches were being prepared, so nothing is restored later. P08 is restacked on P09, so that P10 has one base; P10 (fork
+PR #86, draft: the pre-4.0 message codec, payload serializers and the read guard) is open, its fixes on the integration
+branch. The owner ported P01 to P10 to `datastax/cassandra`, and asked for the skill `dse6-pr-sync` to port every PR of
+the series, handle the stacking and label the `datastax/cassandra` PRs `dse-to-hcd2` (in progress; the origin PRs carry
+the label already). P11 is next (3dv).
 Next: at the release cut, the release's version number in the runbook's header and section 1. Stage 15's TDE work is
 parked (3ck) and out of scope of the first version, as are stage 13 and the validation at scale (3dd). This branch holds
 the documents, questionnaires, answers and lab automation; `HISTORY.md` has the details.

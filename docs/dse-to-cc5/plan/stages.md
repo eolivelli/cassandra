@@ -3773,6 +3773,34 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    of 1.2, the `compatstatus` line in `NONE`; P11 and P15 restore texts of it); its fixes are `fe3d4a2b43`
    (fast-forward). `OVERVIEW.md` §8's counts measured again against `b8bdd16490` (151 main files, +22,117/−541; 838 test
    files, +57,008/−290; 989 files, +79,125/−831). Details in `HISTORY.md` (2026-10-29).
+3dv. (2026-10-29) **P08 on P09; P10 opened; 7.2.7 approved with a check of `hints_compression`; 7.2.8 closed; the PR
+   sync skill for the whole series.** P08 was restacked on P09 (PR #84, base `dse6/p09-sai-pin`, head `01722bd817`, the
+   same content), decided while the patches were being prepared, not by the owner, who can overrule it, so that P10 has
+   one base: the chain is P01 → P02 → P04 → P05 → P09 → P08 → P10, with P06 and P07 on P02 and P00 and P03 on
+   `main-5.0`. On `plan/patches.md` 7.2.7, the runbook's hints lines, the owner: "Approve + add the check" (7.1.22): the
+   notes that they awaited approval are gone, and the runbook's section 1 ("Required DSE release") checks that DSE's
+   `cassandra.yaml` does not set `hints_compression`, removed with the restarts of step 2b if it does, then waits until
+   the hints files DSE wrote before those restarts are delivered (HCD 2.0 cannot convert a compressed DSE hints file;
+   not validated); a preflight finding for it is new code of P22. 7.2.8 closed with (c), decided while the patches were
+   being prepared: P07's third commit, `33233102af` on PR #83, sets the SAI property of `Dse6ViewStartupTest` with a
+   neutral comment, and `e7cffb093c` on `dse-to-cc5-split-fixes` makes the integration branch's comment identical;
+   nothing is restored in P22. Open on P07: when the setup of `DseViewHiddenColumnCatalogTest` fails, its
+   `restoreDdlFreeze` throws a `NullPointerException`; fixed the next time P07 is touched. P10 is open: draft PR #86,
+   one commit, `4cc064840c`, on `dse6/p08-commitlog-hints` (three review rounds; 1 460 production and 4 648 test lines;
+   it uses P02 and P08 only; a new row of 1.2, none on the wire or in behaviour, with the differences on paths
+   unreachable without the mode; the `ReadResponse` view hunk and the `dseViewHiddenColumns` argument of `ColumnFilter`
+   left to P20, the test of `OutboundConnection.onRefusedForPre40Peer` to P11, the gossip verbs of
+   `V11SerializationAuditTest` to P12; P11, P12, P13 and P15 restore texts of it); its fixes are `5cb1a69636`
+   (fast-forward). The plan's file list of P10 names `checkReadCommands(group.queries)`. The owner, on 2026-10-29: "can
+   you please update the skill that syncs the PRs from eolivelli to datastax to allow to port all the PRs and handle the
+   stacking ?", "I also want PRs on datastax/cassandra to be labeled with a dse-to-hcd2 label", "I have already created
+   the label in datastax/cassandra" (7.1.23): in progress; eolivelli is the source of truth, one consent for a plan of
+   the whole series, the `dse6/*` branches of `datastax/cassandra` restacked with `--force-with-lease`, the stack above
+   a PR squash-merged on `datastax/cassandra` rebased and pushed to both repositories, the label `dse-to-hcd2` on every
+   origin PR; this reverses the owner's answer 3 of 3dt, at his request. Found when recording: the owner ported P01 to
+   P10 to `datastax/cassandra` (#2736 to #2745), and every origin PR of the series, P00's included, has the label
+   `dse-to-hcd2`. P11 is next. `OVERVIEW.md` §8's counts measured again against `b8bdd16490` (151 main files,
+   +22,182/−541; 838 test files, +57,155/−289; 989 files, +79,337/−830). Details in `HISTORY.md` (2026-10-29).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
