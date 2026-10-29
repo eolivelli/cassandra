@@ -87,14 +87,16 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 /**
- * The Paxos state DSE 6.8.65 left in {@code system.paxos} of a lab node ({@link DseFixtures#paxosRows()}), and the
- * {@code system.paxos} sstable DSE 6.9.26 left on another lab cluster ({@link DseFixtures#dse6926PaxosSSTableDirectory()}), are
- * read by this software, in both {@code internode_compatibility_mode}s: the rows outlive the mode.
+ * The Paxos state DSE 6.8.65 left in {@code system.paxos} of a node of its test cluster
+ * ({@link DseFixtures#paxosRows()}), and the {@code system.paxos} sstable DSE 6.9.26 left on a node of another test
+ * cluster ({@link DseFixtures#dse6926PaxosSSTableDirectory()}), are read by this software, in both
+ * {@code internode_compatibility_mode}s: the rows outlive the mode. Paxos v2 runs in {@code NONE} only: the DSE 6
+ * peers of a node in {@code DSE_6} have Paxos v1 only, so such a node keeps {@code paxos_variant: v1}.
  */
 public class DsePaxosRowsTest extends CQLTester
 {
-    /** The keyspace of the table of DSE 6.9.26's sstable of system.paxos, beside the 6.8.65 lab's {@code lab.lwt}. */
-    private static final String DSE_6_9_26_KEYSPACE = "lab_6926";
+    /** The keyspace of the table of DSE 6.9.26's sstable of system.paxos, beside the 6.8.65 fixture's {@code lab.lwt}. */
+    private static final String DSE_6_9_26_KEYSPACE = "dse_6926";
     /** When the DSE 6.9.26 sstable is read: 2026-10-03T12:00:00Z, after its last commit and before its first cell expires. */
     private static final long DSE_6_9_26_READ_AT = 1791028800L;
     /** The gc_grace_seconds of that table here: not DSE's TTL, so that the test tells which of the two expires a commit. */
@@ -169,7 +171,10 @@ public class DsePaxosRowsTest extends CQLTester
         }
     }
 
-    /** The empty-update check of the uncommitted tracker reads the flags past DSE's maximum timestamp. */
+    /**
+     * The empty-update check of the uncommitted tracker reads the flags past DSE's maximum timestamp; it depends on the
+     * stored version only, not on the mode.
+     */
     @Test
     public void isEmptyAtDse68() throws Throwable
     {
@@ -187,7 +192,8 @@ public class DsePaxosRowsTest extends CQLTester
         withTimestamp.putLong(16, Ballot.fromUuid(emptyRound.mostRecentCommitAt).unixMicros()).flip();
         assertTrue(PartitionUpdate.PartitionUpdateSerializer.isEmpty(withTimestamp, local, emptyKey, dse68));
         assertTrue(PartitionUpdate.fromBytes(withTimestamp.duplicate(), dse68).isEmpty());
-        // read as this software's own layout, the empty DSE update looks non-empty: the bug of the lab
+        // read as this software's own layout, the empty DSE update looks non-empty: the failure observed with DSE 6.8.65
+        // before the fix
         assertFalse(PartitionUpdate.PartitionUpdateSerializer.isEmpty(emptyRound.proposal.duplicate(), local, emptyKey, MessagingService.current_version));
         // the table id and the maximum timestamp only
         ByteBuffer truncated = lwt.mostRecentCommit.duplicate().limit(24);
@@ -203,9 +209,9 @@ public class DsePaxosRowsTest extends CQLTester
     }
 
     /**
-     * The fact behind the runbook's rule on Paxos repair: every ballot a DSE coordinator wrote ends in 0 (tenths of a
-     * microsecond), which this software reads as no serial consistency; the ones ending in 2, SERIAL, are the rounds the
-     * lab's third node coordinated at M3, when it already ran this software.
+     * Every ballot a DSE coordinator wrote ends in 0 (tenths of a microsecond), which this software reads as no serial
+     * consistency, so that Paxos repair skips the rounds DSE coordinated; the ones ending in 2, SERIAL, are the rounds the
+     * third node of the test cluster coordinated when it already ran this software.
      */
     @Test
     public void ballotFlagsOfTheFixture() throws Throwable
@@ -242,7 +248,7 @@ public class DsePaxosRowsTest extends CQLTester
     }
 
     /**
-     * DSE 6.9.7 and later store 1536; their WRITES version is DSE_68 as for 6.8 (DSE's version matrix, A13 Q13.02), so the
+     * DSE 6.9.7 and later store 1536; their WRITES version is DSE_68 as for 6.8 (DSE's version matrix), so the
      * 6.8.65 bytes stand for theirs: this checks the mapping on the 6.8.65 rows, {@link #loadsDse6926PaxosSSTable} on rows DSE
      * 6.9.26 wrote.
      */
@@ -272,7 +278,7 @@ public class DsePaxosRowsTest extends CQLTester
     }
 
     /**
-     * The {@code system.paxos} sstable DSE 6.9.26 left on a node of its lab cluster ({@link DseFixtures#dse6926PaxosSSTableDirectory()}),
+     * The {@code system.paxos} sstable DSE 6.9.26 left on a node of its test cluster ({@link DseFixtures#dse6926PaxosSSTableDirectory()}),
      * imported as DSE left it: every row is tagged 1536, the messaging version of DSE 6.9.7 and later, and its commit
      * decodes with DSE's WRITES layout DSE_68, as {@link #loadsDse697TaggedPaxosState} assumes from the 6.8.65 bytes. The
      * rows are committed: DSE nulls the proposal at commit and leaves {@code proposal_version}. The whole table is read at
@@ -282,7 +288,7 @@ public class DsePaxosRowsTest extends CQLTester
      */
     private void loadsDse6926PaxosSSTable(InternodeCompatibilityMode mode) throws Throwable
     {
-        // the schema and the import first: from stage 9 on, DSE_6 refuses DDL and import
+        // the schema and the import first, then the mode, as on a node upgraded in place: DSE_6 refuses DDL and import
         schemaChange("CREATE KEYSPACE IF NOT EXISTS " + DSE_6_9_26_KEYSPACE + " WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}");
         schemaChange("CREATE TABLE IF NOT EXISTS " + DSE_6_9_26_KEYSPACE + ".lwt (id int PRIMARY KEY, v int) WITH ID = " +
                      DseFixtures.PAXOS_DSE_6_9_26_LWT_TABLE_ID + " AND gc_grace_seconds = " + DSE_6_9_26_GC_GRACE_SECONDS);
@@ -365,7 +371,7 @@ public class DsePaxosRowsTest extends CQLTester
                 assertEquals(Ballot.none(), state.committed.ballot);
                 assertNull(state.accepted);
             }
-            // the 100 rows of the lab's data set and the three keys of the capture
+            // the 100 rows of the test cluster's data set and the three keys of the capture
             List<Integer> expected = new ArrayList<>();
             for (int id = 0; id < DseFixtures.PAXOS_DSE_6_9_26_ROWS - 3; id++)
                 expected.add(id);
@@ -407,7 +413,7 @@ public class DsePaxosRowsTest extends CQLTester
     }
 
     /**
-     * The row the commit of a key of the DSE 6.9.26 sstable wrote, as {@code =<v>}: the lab's data set ran
+     * The row the commit of a key of the DSE 6.9.26 sstable wrote, as {@code =<v>}: the data set of the test cluster ran
      * {@code UPDATE lab.lwt SET v = 2 WHERE id = <id> IF v = 1} on ids 0 to 99, the capture
      * {@code INSERT … VALUES (9001, 1)}, {@code (9002, 2)} and {@code (9003, 3)} … {@code IF NOT EXISTS}.
      */
@@ -471,8 +477,20 @@ public class DsePaxosRowsTest extends CQLTester
     }
 
     @Test
-    public void unknownDseVersionIsRefused() throws Throwable
+    public void unknownDseVersionIsRefusedInNone() throws Throwable
     {
+        unknownDseVersionIsRefused(InternodeCompatibilityMode.NONE);
+    }
+
+    @Test
+    public void unknownDseVersionIsRefusedInDse6() throws Throwable
+    {
+        unknownDseVersionIsRefused(InternodeCompatibilityMode.DSE_6);
+    }
+
+    private void unknownDseVersionIsRefused(InternodeCompatibilityMode mode) throws Throwable
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(mode);
         PaxosRow lwt = firstRecentRow(r -> r.cfId.equals(DseFixtures.PAXOS_LWT_TABLE_ID));
         PaxosRow emptyRound = firstRecentRow(r -> r.proposalBallot != null);
         for (PaxosRow row : new PaxosRow[]{ lwt, emptyRound })
@@ -491,11 +509,24 @@ public class DsePaxosRowsTest extends CQLTester
                 assertEquals("Cannot decode system.paxos." + column + " of table " + row.cfId + ", row_key 0x" +
                              ByteBufferUtil.bytesToHex(row.rowKey) + ": it was stored with messaging version " +
                              DseFixtures.PAXOS_UNKNOWN_DSE_VERSION + ", which is not a " +
-                             "DSE 6 version (256, 512, 768, 1024, 1280 or 1536). Lightweight transactions and Paxos repair of that " +
-                             "partition fail until the row expires, with the TTL DSE gave it from the table's gc_grace_seconds, or " +
-                             "a superuser deletes it from system.paxos on each replica",
+                             "DSE 6 version (256, 512, 768, 1024, 1280 or 1536). The lightweight transactions of that partition, " +
+                             "and its Paxos repair for a round with a serial consistency, fail until the row expires, with the TTL " +
+                             "DSE gave it from the table's gc_grace_seconds, or a superuser deletes it from system.paxos on each replica",
                              e.getMessage());
             }
+        }
+        // the form without the partition key, for the projects built on it, refuses the proposal the same way
+        DecoratedKey emptyRoundKey = decorate(emptyRound);
+        try
+        {
+            PaxosRows.getAccepted(paxosRow(emptyRoundKey, emptyRound.cfId), 0, 0);
+            fail("decoded a Paxos proposal of messaging version " + DseFixtures.PAXOS_UNKNOWN_DSE_VERSION);
+        }
+        catch (IllegalStateException e)
+        {
+            assertTrue(e.getMessage(), e.getMessage().startsWith("Cannot decode system.paxos.proposal of table " + emptyRound.cfId +
+                                                                 ", row_key (not known here): it was stored with messaging version " +
+                                                                 DseFixtures.PAXOS_UNKNOWN_DSE_VERSION + ", "));
         }
         // a proposal of an unknown version counts as in progress, so that it is repaired, and refused there
         DecoratedKey key = decorate(emptyRound);
@@ -685,7 +716,7 @@ public class DsePaxosRowsTest extends CQLTester
     {
         List<String> values = new ArrayList<>();
         TableMetadata metadata = update.metadata();
-        // lab.lwt of either lab (no clustering); bbtest.t, the collection table, has ck
+        // the lwt table of either fixture (lab.lwt, dse_6926.lwt) has no clustering; bbtest.t, the collection table, has ck
         boolean lwt = metadata.clusteringColumns().isEmpty();
         try (UnfilteredRowIterator partition = update.unfilteredIterator())
         {

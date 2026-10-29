@@ -54,8 +54,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * (the mutations of the DSE 6.8.65 and 6.9.26 hints fixtures, tagged with DSE's messaging versions 1024 and 1536) behind
  * a batch that cannot be decoded: the batchlog replay of the first node applies DSE's batches on both replicas, removes
  * them, and keeps the undecodable one with its ERROR, in {@code DSE_6} and in {@code NONE}. In {@code DSE_6} the nodes enter
- * the mode on a restart, as on an upgrade, after the schema is created: the stage-9 checks refuse a fresh start in the
- * mode, and the stage-9 guards refuse DDL.
+ * the mode on a restart, as on an upgrade, after the schema is created: the guards of the mode refuse a fresh start in
+ * it, and DDL.
  */
 public class DseBatchlogStateTest extends TestBaseImpl
 {
@@ -71,7 +71,7 @@ public class DseBatchlogStateTest extends TestBaseImpl
     @Test
     public void replayInDse6() throws Throwable
     {
-        // the nodes enter the mode on a restart, as on an upgrade: the stage-9 checks refuse a fresh start in it
+        // the nodes enter the mode on a restart, as on an upgrade: the guards of the mode refuse a fresh start in it
         replayDseBatches(true, c -> c.set("storage_compatibility_mode", "HCD_1").set("uuid_sstable_identifiers_enabled", false));
     }
 
@@ -108,8 +108,8 @@ public class DseBatchlogStateTest extends TestBaseImpl
             {
                 cluster.startup();
             }
-            for (String statement : DseFixtures.fixtureSchema(DseVersion.DSE_6_8_65))
-                cluster.schemaChange(statement.replace("'replication_factor': 1", "'replication_factor': 2"));
+            for (String statement : DseDialectTestBase.fixtureSchema(DseVersion.DSE_6_8_65, 2))
+                cluster.schemaChange(statement);
             cluster.schemaChange("CREATE TABLE " + KS + ".t69 (id int, ck text, fu frozen<addr>, l list<int>, m map<text, int>, " +
                                  "n bigint, s int static, tp frozen<tuple<int, text>>, u addr, v text, PRIMARY KEY (id, ck)) WITH ID = " +
                                  DseFixtures.fixtureTableId(DseVersion.DSE_6_9_26));
@@ -134,7 +134,8 @@ public class DseBatchlogStateTest extends TestBaseImpl
             long hintsBefore = first.callOnInstance(() -> StorageMetrics.totalHints.getCount());
             int ownVersion = first.callOnInstance(() -> MessagingService.current_version);
             String insert = "INSERT INTO system.batches (id, mutations, version) VALUES (?, ?, ?)";
-            // DSE's bytes tagged with this software's version: what the replay of DSE's batches read before the fix
+            // DSE's bytes tagged with this software's version: decoded with this software's own layout, as the replay decoded
+            // DSE's batches before this change
             first.executeInternal(insert, undecodable, dse68, ownVersion);
             first.executeInternal(insert, batch68, dse68, DseVersion.DSE_6_8_65.relativeMessagingVersion << 8);
             first.executeInternal(insert, batch69, dse69, DseVersion.DSE_6_9_26.relativeMessagingVersion << 8);
@@ -148,7 +149,7 @@ public class DseBatchlogStateTest extends TestBaseImpl
             assertRows(first.executeInternal("SELECT version FROM system.batches WHERE id = ?", undecodable), row(ownVersion));
             for (String table : new String[]{ "t", "t69" })
             {
-                // what the fixture playbook wrote (test/data/dse-compat/README.md), on the first replica and on the second, which
+                // what the fixture data set wrote (test/data/dse-compat/README.md), on the first replica and on the second, which
                 // received the mutations from the replay at this software's version
                 for (IInvokableInstance node : cluster)
                 {

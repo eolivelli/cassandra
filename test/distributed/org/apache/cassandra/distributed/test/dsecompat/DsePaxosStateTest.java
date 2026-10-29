@@ -53,17 +53,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * A cluster of this software holding, on every node, the Paxos state DSE 6.8.65 left in {@code system.paxos}
- * ({@link DseFixtures#paxosRows()}, the replicas of an upgraded lab cluster, with their ballots moved to an hour ago):
- * Paxos repair completes without errors, commits an accepted proposal of an upgraded coordinator and leaves those DSE
- * proposed to the next lightweight transaction (Paxos v1) or loses them (Paxos v2); a row of a DSE version this
- * software does not know, removed with the runbook's remedy and flushed, leaves the repairs and the lightweight
- * transactions of its partition working; and lightweight transactions on those partitions work through every
- * coordinator, in {@code DSE_6} and in {@code NONE}. In {@code DSE_6}, which the nodes enter on a restart as on an
- * upgrade, the guards of stage 9 refuse the repairs, and serial reads complete the rounds instead.
+ * ({@link DseFixtures#paxosRows()}, the replicas of a DSE 6.8.65 test cluster being upgraded in place, with their ballots
+ * moved to an hour ago). In {@code NONE}, Paxos repair completes without errors, commits an accepted proposal of an
+ * upgraded coordinator and leaves those DSE proposed to the next lightweight transaction (Paxos v1) or loses them (Paxos
+ * v2). In {@code DSE_6}, which the nodes enter on a restart as on an upgrade, the guards of the mode refuse the
+ * repairs: serial reads complete the rounds instead, and only Paxos v1 runs, the only variant DSE 6 peers have. In both
+ * modes a row of a DSE version this software does not know, deleted on every replica as its error says and flushed,
+ * leaves the lightweight transactions of its partition (and in {@code NONE} the repairs) working, lightweight
+ * transactions on those partitions work through every coordinator, and no node logs a decoding error.
  */
 public class DsePaxosStateTest extends TestBaseImpl
 {
-    /** What the lab logged on every LWT or Paxos repair of such a partition before the fix. */
+    /** What a node logged on every LWT or Paxos repair of such a partition before the fix, as observed with DSE 6.8.65. */
     private static final String DECODING_ERRORS = "AssertionError|VIntOutOfRangeException|Failed paxos prepare locally|" +
                                                   "Failing paxos cleanup|Cannot decode system.paxos";
 
@@ -77,7 +78,7 @@ public class DsePaxosStateTest extends TestBaseImpl
     @Test
     public void paxosV1InDse6() throws Throwable
     {
-        // the nodes enter the mode on a restart, as on an upgrade: the stage-9 guards refuse a fresh start in it
+        // the nodes enter the mode on a restart, as on an upgrade: the guards of the mode refuse a fresh start in it
         repairAndLwtOnDsePaxosState(false, true, c -> c.set("storage_compatibility_mode", "HCD_1")
                                                        .set("uuid_sstable_identifiers_enabled", false)
                                                        .set("paxos_variant", "v1"));
@@ -103,8 +104,8 @@ public class DsePaxosStateTest extends TestBaseImpl
         // two committed conditional batches of bbtest.t, left out of the state and saved on a quorum of the replicas (nodes 1
         // and 2) as accepted proposals, as when the commit got lost. The last digit of a ballot this software generates
         // carries the serial consistency of the round, GLOBAL for SERIAL; the ballots DSE generates end in 0, NONE. Paxos
-        // repair completes the first, a round the upgraded third node of the lab coordinated at M3 and DSE replicas stored
-        // with DSE's version; it skips the second, a round of a DSE coordinator.
+        // repair completes the first, a round the third node of the test cluster coordinated once it ran this software and
+        // DSE replicas stored with DSE's version; it skips the second, a round of a DSE coordinator.
         List<PaxosRow> batches = rows.stream()
                                      .filter(r -> r.cfId.equals(DseFixtures.PAXOS_COLLECTION_TABLE_ID) && r.proposalBallot == null)
                                      .collect(Collectors.toList());
@@ -152,7 +153,7 @@ public class DsePaxosStateTest extends TestBaseImpl
             for (IInvokableInstance node : cluster)
                 node.nodetoolResult("flush", "system", "paxos").asserts().success();
 
-            // the runbook's remedy for the row of a DSE version this software does not know, on every replica: delete it
+            // the remedy its error names for the row of a DSE version this software does not know, on every replica: delete it
             // above the timestamps of its cells, then flush (the flush failed on such a deleted row before the fix)
             for (IInvokableInstance node : cluster)
             {
@@ -179,8 +180,9 @@ public class DsePaxosStateTest extends TestBaseImpl
                 }
             }
 
-            // Paxos repair of every key, then the other repairs with their Paxos step: the lab's flood of AssertionErrors (in
-            // DSE_6 the stage-9 guards refuse repairs, and the rounds are completed by serial reads below)
+            // Paxos repair of every key, then the other repairs with their Paxos step, which flooded the logs with
+            // AssertionErrors before the fix (in DSE_6 the guards of the mode refuse repairs, and the rounds are completed by
+            // serial reads below)
             repairAndCheckLogs(cluster, dse6);
             Object[][] dseBatch = { row("u1", fromDse.casBatchValue()), row("u3", fromDse.casBatchValue()) };
             Object[][] upgradedBatch = { row("u1", fromUpgraded.casBatchValue()), row("u3", fromUpgraded.casBatchValue()) };
@@ -208,7 +210,7 @@ public class DsePaxosStateTest extends TestBaseImpl
             if (paxosV2)
             {
                 // Paxos v2 ignores a proposal older than the Paxos repair of its range: DSE's accepted round is lost, which
-                // is why the runbook keeps paxos_variant v1 until DSE's Paxos rows have expired
+                // is why paxos_variant stays v1 until DSE's Paxos rows have expired
                 assertRows(cluster.coordinator(3).execute("SELECT ck, v FROM bbtest.t WHERE id = ?", SERIAL, fromDse.key()));
             }
             else

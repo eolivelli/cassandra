@@ -53,8 +53,8 @@ public class MixedModeDseBatchlogTest extends DseDialectTestBase
         dse6TestCase(2)
         .nodesToUpgrade(1)
         .setup(cluster -> {
-            for (String statement : DseFixtures.fixtureSchema(DseVersion.DSE_6_8_65))
-                cluster.schemaChange(statement.replace("'replication_factor': 1", "'replication_factor': 2"));
+            for (String statement : fixtureSchema(DseVersion.DSE_6_8_65, 2))
+                cluster.schemaChange(statement);
             cluster.schemaChange("CREATE TABLE " + KS + ".t69 (id int, ck text, fu frozen<addr>, l list<int>, m map<text, int>, " +
                                  "n bigint, s int static, tp frozen<tuple<int, text>>, u addr, v text, PRIMARY KEY (id, ck)) WITH ID = " +
                                  DseFixtures.fixtureTableId(DseVersion.DSE_6_9_26));
@@ -76,7 +76,7 @@ public class MixedModeDseBatchlogTest extends DseDialectTestBase
             assertRows(first.executeInternal("SELECT count(*) FROM system.batches"), row(0L));
             // the old replica acknowledged the replayed mutations: none was hinted
             assertEquals(hintsBefore, (long) first.callOnInstance(() -> StorageMetrics.totalHints.getCount()));
-            // what the fixture playbook wrote (test/data/dse-compat/README.md), on the upgraded node and on the HCD 1.2 one
+            // what the fixture data set wrote (test/data/dse-compat/README.md), on the upgraded node and on the HCD 1.2 one
             for (String table : new String[]{ "t", "t69" })
             {
                 for (int node = 1; node <= cluster.size(); node++)

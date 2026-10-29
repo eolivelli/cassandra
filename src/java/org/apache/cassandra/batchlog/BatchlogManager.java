@@ -83,6 +83,7 @@ import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.service.WriteResponseHandler;
+import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.ExecutorUtils;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JVMStabilityInspector;
@@ -125,15 +126,23 @@ public class BatchlogManager implements BatchlogManagerMBean
     // 6 left in the table with a layout this software cannot read), mapped to the version they were stored with (null when
     // the row has none). They are kept in the batchlog, never deleted by the replay: the row may be the only complete copy
     // of a batch whose mutations reached only some replicas, and a later build may decode it (the scan starts from the
-    // first batch again at every start of the node). Each is logged at ERROR once per start of the node, and while any
-    // remains a WARN lists them every UNDECODABLE_WARN_INTERVAL_NANOS, the first one an interval after the first batch was
-    // kept; the rows an operator deleted are forgotten then. Only accessed by the replay thread, but for the test accessor,
-    // called once a replay has completed.
+    // first batch again at every start of the node). They are not decoded again before that: the decoding is a function of
+    // the stored bytes and of the schema only, so it fails the same way while the schema does not change, and a schema
+    // change that would let it succeed (a column added, for example) is picked up at the next start of the node (a failure
+    // to read the row itself is not one of these: it fails the scan, which aborts the cycle, as before). Each is logged at
+    // ERROR once per start of the node, up to UNDECODABLE_ERROR_MAX_BATCHES of them while the set is not empty, the others
+    // at DEBUG; while any remains a WARN counts and lists them every UNDECODABLE_WARN_INTERVAL_NANOS, the first one an
+    // interval after the first batch was kept; the rows an operator deleted are forgotten then. Only accessed by the replay
+    // thread, but for the test accessor, called once a replay has completed.
     private final Map<TimeUUID, Integer> undecodableBatches = new HashMap<>();
     private static final long UNDECODABLE_WARN_INTERVAL_NANOS = TimeUnit.MINUTES.toNanos(10);
     // the most ids the WARN lists
     private static final int UNDECODABLE_WARN_MAX_IDS = 10;
+    // the most kept batches logged at ERROR, each, since the set of kept batches was last empty
+    private static final int UNDECODABLE_ERROR_MAX_BATCHES = 10;
     private long nextUndecodableWarnNanos;
+    // the kept batches logged at ERROR since the set of kept batches was last empty
+    private int undecodableErrorsLogged;
     // the exception classes whose stack trace an ERROR about a kept batch carried since the set of kept batches was last empty:
     // the trace is logged for the first batch of each class only
     private final Set<Class<?>> tracedUndecodableCauses = new HashSet<>();
@@ -382,7 +391,7 @@ public class BatchlogManager implements BatchlogManagerMBean
             if (undecodableBatches.containsKey(id))
                 continue;
 
-            Integer version = row.has("version") ? row.getInt("version") : null;
+            Integer version = storedVersion(row);
             // a batch without mutations (an empty list reads as null) has nothing to replay and is removed below
             List<ByteBuffer> serializedMutations = row.has("mutations") ? row.getList("mutations", BytesType.instance) : Collections.emptyList();
             try
@@ -467,7 +476,8 @@ public class BatchlogManager implements BatchlogManagerMBean
     /**
      * Keeps a batch whose mutations cannot be decoded in the batchlog, so that it blocks neither this replay cycle nor the
      * replay of the batches after it, and logs it at ERROR: the caller skips the batches already kept, so this happens the
-     * first time a scan meets it after the node started.
+     * first time a scan meets it after the node started. Past {@link #UNDECODABLE_ERROR_MAX_BATCHES} kept batches one
+     * more ERROR says that the others are logged at DEBUG only, so that many corrupt rows do not flood the log.
      */
     private void keepUndecodableBatch(TimeUUID id, Integer version, List<ByteBuffer> serializedMutations, UndecodableBatchException e)
     {
@@ -475,22 +485,50 @@ public class BatchlogManager implements BatchlogManagerMBean
         {
             nextUndecodableWarnNanos = nanoTime() + UNDECODABLE_WARN_INTERVAL_NANOS;
             tracedUndecodableCauses.clear();
+            undecodableErrorsLogged = 0;
         }
         undecodableBatches.put(id, version);
 
         // the decoding failure, if any, with its stack trace the first time its class is met; an unknown or missing version
         // has none
         Throwable cause = e.getCause();
-        logger.error("Batch {} of system.batches, {}, cannot be decoded: {}. It is kept in the batchlog and not replayed; the " +
-                     "other batches are replayed as usual. Its mutations may be missing on some of their replicas; they write " +
-                     "to {} (the first table of each mutation). The batch is tried again at the next start of this node; if it " +
-                     "is older than the gc_grace_seconds of its tables, it would not be replayed even if it could be decoded. " +
-                     "To drop it, save it (SELECT mutations, version FROM system.batches WHERE id = {}), delete it on this node " +
-                     "(DELETE FROM system.batches WHERE id = {}) and repair the tables it writes to (once the DSE 6 upgrade is " +
-                     "finished: repair is refused while it is in progress)",
-                     id, version == null ? "stored without a messaging version" : "stored with messaging version " + version,
-                     e.getMessage(), describeTables(serializedMutations), id, id,
-                     cause != null && tracedUndecodableCauses.add(cause.getClass()) ? cause : null);
+        // in DSE_6 the upgrade is in progress: the tables are repaired once it is finished
+        String stored = version == null ? "stored without a messaging version" : "stored with messaging version " + version;
+        String repairWhen = DatabaseDescriptor.isDse6CompatibilityMode()
+                            ? " (once the DSE 6 upgrade is finished: repair is refused while it is in progress)"
+                            : "";
+        String message = "Batch {} of system.batches, {}, cannot be decoded: {}. It is kept in the batchlog and not replayed; " +
+                         "the other batches are replayed as usual. Its mutations may be missing on some of their replicas; they " +
+                         "write to {} (the first table of each mutation). The batch is tried again at the next start of this node; " +
+                         "if it is older than the gc_grace_seconds of its tables, it would not be replayed even if it could be " +
+                         "decoded. To drop it, save it (SELECT mutations, version FROM system.batches WHERE id = {}), delete it on " +
+                         "this node (DELETE FROM system.batches WHERE id = {}) and repair the tables it writes to{}";
+        if (undecodableErrorsLogged < UNDECODABLE_ERROR_MAX_BATCHES)
+        {
+            ++undecodableErrorsLogged;
+            logger.error(message, id, stored, e.getMessage(), describeTables(serializedMutations), id, id, repairWhen,
+                         cause != null && tracedUndecodableCauses.add(cause.getClass()) ? cause : null);
+            return;
+        }
+        if (undecodableErrorsLogged == UNDECODABLE_ERROR_MAX_BATCHES)
+        {
+            ++undecodableErrorsLogged;
+            logger.error("More batches of system.batches cannot be decoded than the {} logged above: they are kept in the batchlog " +
+                         "and not replayed as well, each logged at DEBUG only; the periodic warning counts and lists them",
+                         UNDECODABLE_ERROR_MAX_BATCHES);
+        }
+        if (logger.isDebugEnabled())
+            logger.debug(message, id, stored, e.getMessage(), describeTables(serializedMutations), id, id, repairWhen, cause);
+    }
+
+    /**
+     * The messaging version a row of {@code system.batches} was stored with, or null when it has none: a version cell that
+     * does not hold a 4-byte int (an empty value, which CQL accepts for an int) is read as no version.
+     */
+    private static Integer storedVersion(UntypedResultSet.Row row)
+    {
+        ByteBuffer versionBytes = row.getBytes("version");
+        return versionBytes != null && versionBytes.remaining() == Integer.BYTES ? ByteBufferUtil.toInt(versionBytes) : null;
     }
 
     /**
@@ -554,8 +592,8 @@ public class BatchlogManager implements BatchlogManagerMBean
                                           .collect(Collectors.joining(", "));
         if (undecodableBatches.size() > UNDECODABLE_WARN_MAX_IDS)
             listed += " and " + (undecodableBatches.size() - UNDECODABLE_WARN_MAX_IDS) + " more";
-        logger.warn("{} batches of system.batches cannot be decoded and are kept in the batchlog, not replayed: {}. See the error " +
-                    "logged for each when it was first met", undecodableBatches.size(), listed);
+        logger.warn("{} batches of system.batches cannot be decoded and are kept in the batchlog, not replayed: {}. See the errors " +
+                    "logged when they were first met", undecodableBatches.size(), listed);
     }
 
     /**
@@ -595,7 +633,10 @@ public class BatchlogManager implements BatchlogManagerMBean
                 }
 
                 UntypedResultSet.Row row = result.one();
-                ReplayingBatch batch = new ReplayingBatch(id, row.getInt("version"), row.getList("mutations", BytesType.instance));
+                Integer version = storedVersion(row);
+                if (version == null)
+                    throw new UndecodableBatchException("its mutations cannot be decoded without a messaging version", null);
+                ReplayingBatch batch = new ReplayingBatch(id, version, row.getList("mutations", BytesType.instance));
                 rateLimiter.acquire(batch.replayedBytes);
                 if (tryNotifyInterceptor(batch))
                 {

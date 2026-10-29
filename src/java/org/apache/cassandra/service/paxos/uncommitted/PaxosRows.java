@@ -91,6 +91,16 @@ public class PaxosRows
         return getBallot(row, WRITE_PROMISE, Ballot.none());
     }
 
+    /**
+     * {@link #getAccepted(DecoratedKey, Row, long, long)} without the partition key, which only the error about a row this
+     * software cannot decode names; no production caller in this tree, kept for the projects built on it.
+     */
+    public static Accepted getAccepted(Row row, long purgeBefore, long overrideTtlSeconds)
+    {
+        return getAccepted(null, row, purgeBefore, overrideTtlSeconds);
+    }
+
+    /** @param partitionKey the key of {@code row}, named by the error about a row this software cannot decode; may be null */
     public static Accepted getAccepted(DecoratedKey partitionKey, Row row, long purgeBefore, long overrideTtlSeconds)
     {
         Cell ballotCell = row.getCell(PROPOSAL);
@@ -152,13 +162,14 @@ public class PaxosRows
         // the rows DSE 6 left in the table outlive the mode, they expire with the TTL DSE gave them from the table's
         // gc_grace_seconds: the stored version is mapped in every mode (DseCompat.storedDecodingVersion)
         if (DseCompat.isUnknownStoredDseVersion(storedVersion))
-            throw new IllegalStateException(String.format("Cannot decode system.paxos.%s of table %s, row_key 0x%s: it was stored with messaging " +
-                                                          "version %d, which is not a DSE 6 version (%s). Lightweight " +
-                                                          "transactions and Paxos repair of that partition fail until the row expires, with " +
-                                                          "the TTL DSE gave it from the table's gc_grace_seconds, or a superuser deletes it " +
-                                                          "from system.paxos on each replica",
-                                                          cmeta.name, getTableUuid(row), ByteBufferUtil.bytesToHex(partitionKey.getKey()), storedVersion,
-                                                          DseCompat.DSE_STORED_VERSIONS_TEXT));
+            throw new IllegalStateException(String.format("Cannot decode system.paxos.%s of table %s, row_key %s: it was stored with messaging " +
+                                                          "version %d, which is not a DSE 6 version (%s). The lightweight " +
+                                                          "transactions of that partition, and its Paxos repair for a round with a serial " +
+                                                          "consistency, fail until the row expires, with the TTL DSE gave it from the " +
+                                                          "table's gc_grace_seconds, or a superuser deletes it from system.paxos on each replica",
+                                                          cmeta.name, getTableUuid(row),
+                                                          partitionKey == null ? "(not known here)" : "0x" + ByteBufferUtil.bytesToHex(partitionKey.getKey()),
+                                                          storedVersion, DseCompat.DSE_STORED_VERSIONS_TEXT));
         int version = DseCompat.storedDecodingVersion(storedVersion);
         return PartitionUpdate.fromBytes(cell.buffer(), version);
     }

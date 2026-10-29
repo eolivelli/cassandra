@@ -28,12 +28,15 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import org.jboss.byteman.contrib.bmunit.BMRule;
+import org.jboss.byteman.contrib.bmunit.BMUnitRunner;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
+import org.junit.runner.RunWith;
 
-import ch.qos.logback.classic.Level;
-import ch.qos.logback.classic.spi.ILoggingEvent;
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
@@ -69,6 +72,7 @@ import static org.junit.Assert.assertTrue;
  * here the mutations of the DSE 6.8.65 and 6.9.26 hints fixtures. A batch whose mutations cannot be decoded is kept in
  * the batchlog and blocks neither the replay cycle nor the batches after it.
  */
+@RunWith(BMUnitRunner.class)
 public class DseBatchlogReplayTest extends CQLTester
 {
     private static final String KS = DseFixtures.FIXTURE_KEYSPACE;
@@ -81,6 +85,8 @@ public class DseBatchlogReplayTest extends CQLTester
                                           "tp frozen<tuple<int, text>>, u addr, v text, PRIMARY KEY (id, ck))";
 
     private InternodeCompatibilityMode modeBefore;
+    /** The mode a test runs in, which decides the expected end of the ERROR about a kept batch. */
+    private InternodeCompatibilityMode mode = InternodeCompatibilityMode.NONE;
 
     @Before
     public void createFixtureTables() throws Throwable
@@ -158,12 +164,8 @@ public class DseBatchlogReplayTest extends CQLTester
      */
     private void dseBatchOfAnUnknownTableIsDropped(InternodeCompatibilityMode mode) throws Throwable
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(mode);
-        List<ByteBuffer> nodesync = new ArrayList<>();
-        for (byte[] hint : DseFixtures.hintsRecords(DseVersion.DSE_6_8_65))
-            if (DseFixtures.hintTableId(hint).equals(DseFixtures.NODESYNC_STATUS_TABLE_ID))
-                nodesync.add(DseFixtures.hintMutation(hint));
-        assertFalse("nodesync hints in the 6.8.65 fixture", nodesync.isEmpty());
+        useMode(mode);
+        List<ByteBuffer> nodesync = nodesyncMutations();
 
         TimeUUID unknownTable = batchId(0);
         TimeUUID good = batchId(1);
@@ -192,6 +194,158 @@ public class DseBatchlogReplayTest extends CQLTester
         });
     }
 
+    @Test
+    public void pre40BatchOfAnUnknownTableIsDroppedInNoneMode() throws Throwable
+    {
+        pre40BatchOfAnUnknownTableIsDropped(InternodeCompatibilityMode.NONE);
+    }
+
+    @Test
+    public void pre40BatchOfAnUnknownTableIsDroppedInDse6Mode() throws Throwable
+    {
+        pre40BatchOfAnUnknownTableIsDropped(InternodeCompatibilityMode.DSE_6);
+    }
+
+    /**
+     * A batch stored with a pre-4.0 version whose mutation writes to a table this software does not have is dropped, as
+     * at the versions of this software: the table id is read before anything of the pre-4.0 layout.
+     */
+    private void pre40BatchOfAnUnknownTableIsDropped(InternodeCompatibilityMode mode) throws Throwable
+    {
+        useMode(mode);
+        TimeUUID unknownTable = batchId(0);
+        storeBatch(unknownTable, MessagingService.VERSION_3014, nodesyncMutations());
+
+        withLogAppender(BatchlogManager.class, appender -> {
+            BatchlogManager.instance.forceBatchlogReplay();
+
+            assertEquals(Collections.emptySet(), storedBatchIds());
+            assertEquals(Collections.emptySet(), BatchlogManager.instance.undecodableBatchIds());
+            assertEquals(Collections.emptyList(), messages(appender.list, Level.ERROR));
+            assertEquals(Collections.singletonList("Skipped batch replay of " + unknownTable + " due to Couldn't find table with id " +
+                                                   DseFixtures.NODESYNC_STATUS_TABLE_ID + ". If a table was just created, this is " +
+                                                   "likely due to the schemanot being fully propagated.  Please wait for schema " +
+                                                   "agreement on table creation."),
+                         messages(appender.list, Level.WARN).stream().filter(m -> m.startsWith("Skipped")).collect(Collectors.toList()));
+        });
+    }
+
+    /**
+     * DSE 6.0 and 6.0.3 store 256 and 512 and write their mutations at OSS_30, the layout of DSE_68 without the maximum
+     * timestamp after the table id: the 6.8.65 mutations without it stand for theirs, and are replayed.
+     */
+    @Test
+    public void replaysDse60TaggedBatches() throws Throwable
+    {
+        List<ByteBuffer> oss30 = new ArrayList<>();
+        for (ByteBuffer dse68 : DseFixtures.fixtureHintMutations(DseVersion.DSE_6_8_65))
+            oss30.add(withoutMaxTimestamp(dse68));
+        long replayedBefore = BatchlogManager.instance.getTotalBatchesReplayed();
+        storeBatch(batchId(0), DseCompat.DSE_60_VERSION, oss30);
+        storeBatch(batchId(1), DseCompat.DSE_603_VERSION, oss30);
+
+        BatchlogManager.instance.forceBatchlogReplay();
+
+        assertEquals(Collections.emptySet(), storedBatchIds());
+        assertEquals(Collections.emptySet(), BatchlogManager.instance.undecodableBatchIds());
+        assertEquals(2, BatchlogManager.instance.getTotalBatchesReplayed() - replayedBefore);
+        assertReplayed(DseVersion.DSE_6_8_65);
+    }
+
+    /**
+     * A DSE batch whose mutation names a column the table does not have (as the hidden column of a DSE materialized view
+     * does) is kept, and none of its mutations is applied: the replay applies all the mutations of a batch or none.
+     */
+    @Test
+    public void dseBatchNamingAnUnknownColumnIsKept() throws Throwable
+    {
+        // the fixture table without its column v
+        schemaChange("DROP KEYSPACE " + KS);
+        for (String statement : DseFixtures.fixtureSchema(DseVersion.DSE_6_8_65))
+        {
+            String withoutV = statement.replace(", v text,", ",");
+            assertEquals(statement, statement.startsWith("CREATE TABLE "), !withoutV.equals(statement));
+            schemaChange(withoutV);
+        }
+        String tableT = KS + '.' + T68 + " (" + DseFixtures.fixtureTableId(DseVersion.DSE_6_8_65) + ')';
+        TimeUUID id = batchId(0);
+        storeBatch(id, storedVersion(DseVersion.DSE_6_8_65), DseFixtures.fixtureHintMutations(DseVersion.DSE_6_8_65));
+
+        withLogAppender(BatchlogManager.class, appender -> {
+            BatchlogManager.instance.forceBatchlogReplay();
+
+            assertEquals(Collections.singleton(id), storedBatchIds());
+            assertEquals(Collections.singleton(id), BatchlogManager.instance.undecodableBatchIds());
+            assertEmpty(execute("SELECT * FROM " + KS + '.' + T68));
+            List<ILoggingEvent> errors = events(appender.list, Level.ERROR);
+            assertEquals(errors.toString(), 1, errors.size());
+            assertError(errors.get(0), id, storedVersion(DseVersion.DSE_6_8_65),
+                        "java.lang.RuntimeException: Unknown column v during deserialization of " + KS + '.' + T68 + ". ", tableT, true);
+        });
+    }
+
+    /** A decoding that fails with an AssertionError keeps the batch, as a RuntimeException does. */
+    @Test
+    @BMRule(name = "FailTheDecodingOfAMutation",
+            targetClass = "org.apache.cassandra.db.Mutation$MutationSerializer",
+            targetMethod = "deserialize",
+            targetLocation = "AT ENTRY",
+            action = "throw new java.lang.AssertionError()")
+    public void batchFailingWithAnAssertionErrorIsKept() throws Throwable
+    {
+        String tableT = KS + '.' + T68 + " (" + DseFixtures.fixtureTableId(DseVersion.DSE_6_8_65) + ')';
+        TimeUUID id = batchId(0);
+        storeBatch(id, storedVersion(DseVersion.DSE_6_8_65), DseFixtures.fixtureHintMutations(DseVersion.DSE_6_8_65));
+
+        withLogAppender(BatchlogManager.class, appender -> {
+            BatchlogManager.instance.forceBatchlogReplay();
+
+            assertEquals(Collections.singleton(id), storedBatchIds());
+            assertEquals(Collections.singleton(id), BatchlogManager.instance.undecodableBatchIds());
+            List<ILoggingEvent> errors = events(appender.list, Level.ERROR);
+            assertEquals(errors.toString(), 1, errors.size());
+            assertError(errors.get(0), id, storedVersion(DseVersion.DSE_6_8_65), "java.lang.AssertionError. ", tableT, true);
+        });
+    }
+
+    /**
+     * When the check of the kept batches against {@code system.batches} fails, they stay listed, deleted or not, and the
+     * replay cycle is unharmed: the batch after them is replayed.
+     */
+    @Test
+    @BMRule(name = "FailTheCheckOfTheKeptBatches",
+            targetClass = "org.apache.cassandra.cql3.QueryProcessor",
+            targetMethod = "executeInternal(String, Object[])",
+            targetLocation = "AT ENTRY",
+            condition = "$1.equals(\"SELECT id FROM system.batches WHERE id = ?\")",
+            action = "throw new java.lang.RuntimeException(\"injected\")")
+    public void aFailedCheckOfTheKeptBatchesLeavesThemListed() throws Throwable
+    {
+        TimeUUID kept = batchId(0);
+        storeBatch(kept, DseFixtures.UNKNOWN_DSE_VERSION, DseFixtures.fixtureHintMutations(DseVersion.DSE_6_8_65));
+        BatchlogManager.instance.forceBatchlogReplay();
+        assertEquals(Collections.singleton(kept), BatchlogManager.instance.undecodableBatchIds());
+        // the operator's remedy, which the failed check does not see, and a batch for the next cycle
+        execute("DELETE FROM system.batches WHERE id = ?", kept);
+        storeBatch(batchId(1), storedVersion(DseVersion.DSE_6_8_65), DseFixtures.fixtureHintMutations(DseVersion.DSE_6_8_65));
+
+        withLogAppender(BatchlogManager.class, appender -> {
+            BatchlogManager.instance.resetLastReplayedUuid();
+            BatchlogManager.instance.expireUndecodableBatchesWarnInterval();
+            BatchlogManager.instance.forceBatchlogReplay();
+
+            assertEquals(Collections.emptySet(), storedBatchIds());
+            assertReplayed(DseVersion.DSE_6_8_65);
+            assertEquals(Collections.singleton(kept), BatchlogManager.instance.undecodableBatchIds());
+            List<String> warnings = messages(appender.list, Level.WARN);
+            assertTrue(warnings.toString(), warnings.contains("Failed to check whether the undecodable batches are still in system.batches"));
+            List<String> listed = undecodableWarnings(appender.list);
+            assertEquals(listed.toString(), 1, listed.size());
+            assertTrue(listed.get(0), listed.get(0).startsWith("1 batches of system.batches cannot be decoded and are kept in the batchlog, " +
+                                                               "not replayed: " + kept + " (version " + DseFixtures.UNKNOWN_DSE_VERSION + "). "));
+        });
+    }
+
     /**
      * Asserts that since the given counts {@code batchlogReplays} was marked {@code replays} times and
      * {@code hintedBatchlogReplays} never.
@@ -208,7 +362,7 @@ public class DseBatchlogReplayTest extends CQLTester
      */
     private void replaysDseBatches(InternodeCompatibilityMode mode) throws Throwable
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+        useMode(mode);
         assertEquals(DseCompat.DSE_681_VERSION, storedVersion(DseVersion.DSE_6_8_65));
         assertEquals(DseCompat.DSE_697_VERSION, storedVersion(DseVersion.DSE_6_9_26));
 
@@ -232,8 +386,9 @@ public class DseBatchlogReplayTest extends CQLTester
     /**
      * Ahead of a good DSE batch, by their ids, the batchlog holds a batch with a version of DSE's range that is none of
      * DSE 6 (its bytes are fine), and five whose bytes cannot be decoded: DSE's bytes tagged with the current version of
-     * this software (the replay used DSE's own versions that way before), a corrupt blob (a length out of range), a blob
-     * cut short, a blob cut right after its table id tagged with the pre-4.0 version 11, and a second corrupt blob. The
+     * this software (decoded with this software's own layout, as the replay decoded DSE's batches before this change), a
+     * corrupt blob (a length out of range), a blob cut short, a blob cut right after its table id tagged with the pre-4.0
+     * version 11, and a second corrupt blob. The
      * good batch is replayed, removed and counted; the other six are logged once each at ERROR (the stack trace of a
      * decoding failure once per exception class), kept in the batchlog, not counted, listed by a WARN once its interval
      * has passed, met again at the next start of the node, and forgotten, at the next WARN, once an operator deletes them.
@@ -241,7 +396,7 @@ public class DseBatchlogReplayTest extends CQLTester
      */
     private void undecodableBatchesAreKeptAndBlockNothing(InternodeCompatibilityMode mode) throws Throwable
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+        useMode(mode);
         List<ByteBuffer> dse68 = DseFixtures.fixtureHintMutations(DseVersion.DSE_6_8_65);
         String tableT = KS + '.' + T68 + " (" + DseFixtures.fixtureTableId(DseVersion.DSE_6_8_65) + ')';
 
@@ -283,8 +438,8 @@ public class DseBatchlogReplayTest extends CQLTester
                          "each mutation). The batch is tried again at the next start of this node; if it is older than the " +
                          "gc_grace_seconds of its tables, it would not be replayed even if it could be decoded. To drop it, save it " +
                          "(SELECT mutations, version FROM system.batches WHERE id = " + unknownVersion + "), delete it on this node " +
-                         "(DELETE FROM system.batches WHERE id = " + unknownVersion + ") and repair the tables it writes to (once " +
-                         "the DSE 6 upgrade is finished: repair is refused while it is in progress)",
+                         "(DELETE FROM system.batches WHERE id = " + unknownVersion + ") and repair the tables it writes to" +
+                         repairWhen(),
                          errors.get(0).getFormattedMessage());
             // no stack trace for an unknown version, the decoding failure for the others, once per exception class
             assertNull(errors.get(0).getThrowableProxy());
@@ -313,7 +468,7 @@ public class DseBatchlogReplayTest extends CQLTester
             assertEquals(warnings.toString(), 1, warnings.size());
             assertTrue(warnings.get(0), warnings.get(0).startsWith("6 batches of system.batches cannot be decoded and are kept in the batchlog, " +
                                                                    "not replayed: "));
-            assertTrue(warnings.get(0), warnings.get(0).endsWith(". See the error logged for each when it was first met"));
+            assertTrue(warnings.get(0), warnings.get(0).endsWith(". See the errors logged when they were first met"));
             for (TimeUUID id : kept)
                 assertTrue(warnings.get(0), warnings.get(0).contains(id + " (version "));
             assertTrue(warnings.get(0), warnings.get(0).contains(unknownVersion + " (version " + DseFixtures.UNKNOWN_DSE_VERSION + ')'));
@@ -377,8 +532,9 @@ public class DseBatchlogReplayTest extends CQLTester
     }
 
     /**
-     * A row with no version is kept like an undecodable batch; a row with no mutations (an empty list) has nothing to
-     * replay and is removed and counted, as a batch whose mutations all expired, with nothing logged, whatever its version.
+     * A row with no version, or an empty one, is kept like an undecodable batch; a row with no mutations (an
+     * empty list) has nothing to replay and is removed and counted, as a batch whose mutations all expired, with nothing
+     * logged, whatever its version.
      */
     @Test
     public void batchesWithoutVersionOrMutations() throws Throwable
@@ -392,6 +548,11 @@ public class DseBatchlogReplayTest extends CQLTester
         // a row with no cell but its primary key
         execute("INSERT INTO system.batches (id) VALUES (?)", nothingAtAll);
         execute("INSERT INTO system.batches (id, version) VALUES (?, ?)", noMutationsUnknownVersion, DseFixtures.UNKNOWN_DSE_VERSION);
+        // an empty version value, which CQL accepts for an int column
+        TimeUUID emptyVersion = batchId(4);
+        execute("INSERT INTO system.batches (id, mutations, version) VALUES (?, ?, blobAsInt(0x))", emptyVersion,
+                DseFixtures.fixtureHintMutations(DseVersion.DSE_6_8_65));
+        Set<TimeUUID> kept = new HashSet<>(Arrays.asList(noVersion, emptyVersion));
 
         long replayedBefore = BatchlogManager.instance.getTotalBatchesReplayed();
         try
@@ -399,13 +560,15 @@ public class DseBatchlogReplayTest extends CQLTester
             withLogAppender(BatchlogManager.class, appender -> {
                 BatchlogManager.instance.forceBatchlogReplay();
 
-                assertEquals(Collections.singleton(noVersion), storedBatchIds());
-                assertEquals(Collections.singleton(noVersion), BatchlogManager.instance.undecodableBatchIds());
+                assertEquals(kept, storedBatchIds());
+                assertEquals(kept, BatchlogManager.instance.undecodableBatchIds());
                 assertEquals(3, BatchlogManager.instance.getTotalBatchesReplayed() - replayedBefore);
                 List<String> errors = messages(appender.list, Level.ERROR);
-                assertEquals(errors.toString(), 1, errors.size());
-                assertTrue(errors.get(0), errors.get(0).startsWith("Batch " + noVersion + " of system.batches, stored without a messaging " +
-                                                                   "version, cannot be decoded: its mutations cannot be decoded without it. "));
+                assertEquals(errors.toString(), 2, errors.size());
+                for (TimeUUID id : new TimeUUID[]{ noVersion, emptyVersion })
+                    assertTrue(errors.toString(), errors.stream().anyMatch(e -> e.startsWith("Batch " + id + " of system.batches, stored without a " +
+                                                                                             "messaging version, cannot be decoded: its mutations " +
+                                                                                             "cannot be decoded without it. ")));
                 assertEquals(Collections.emptyList(), messages(appender.list, Level.WARN));
 
                 // the WARN lists the row without a version as such
@@ -413,13 +576,16 @@ public class DseBatchlogReplayTest extends CQLTester
                 BatchlogManager.instance.forceBatchlogReplay();
                 List<String> warnings = undecodableWarnings(appender.list);
                 assertEquals(warnings.toString(), 1, warnings.size());
-                assertTrue(warnings.get(0), warnings.get(0).startsWith("1 batches of system.batches cannot be decoded and are kept in the " +
-                                                                       "batchlog, not replayed: " + noVersion + " (no version). "));
+                assertTrue(warnings.get(0), warnings.get(0).startsWith("2 batches of system.batches cannot be decoded and are kept in the " +
+                                                                       "batchlog, not replayed: "));
+                for (TimeUUID id : kept)
+                    assertTrue(warnings.get(0), warnings.get(0).contains(id + " (no version)"));
             });
         }
         finally
         {
-            execute("DELETE FROM system.batches WHERE id = ?", noVersion);
+            for (TimeUUID id : kept)
+                execute("DELETE FROM system.batches WHERE id = ?", id);
         }
     }
 
@@ -441,7 +607,7 @@ public class DseBatchlogReplayTest extends CQLTester
      */
     private void ownBatchCutShortIsDroppedAsBefore(InternodeCompatibilityMode mode) throws Throwable
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+        useMode(mode);
         TimeUUID cut = batchId(0);
         storeBatch(cut, MessagingService.current_version, Collections.singletonList(ownCutMutation()));
         storeBatch(batchId(1), storedVersion(DseVersion.DSE_6_8_65), DseFixtures.fixtureHintMutations(DseVersion.DSE_6_8_65));
@@ -460,7 +626,10 @@ public class DseBatchlogReplayTest extends CQLTester
         });
     }
 
-    /** The WARN lists at most ten batches, then how many more there are. */
+    /**
+     * The WARN lists at most ten batches, then how many more there are; the first ten kept batches are logged at ERROR each,
+     * then one more ERROR says that the others are logged at DEBUG only.
+     */
     @Test
     public void warningListsTenBatches() throws Throwable
     {
@@ -475,7 +644,18 @@ public class DseBatchlogReplayTest extends CQLTester
             withLogAppender(BatchlogManager.class, appender -> {
                 BatchlogManager.instance.forceBatchlogReplay();
                 assertEquals(new HashSet<>(ids), BatchlogManager.instance.undecodableBatchIds());
-                assertEquals(11, events(appender.list, Level.ERROR).size());
+                List<String> errors = messages(appender.list, Level.ERROR);
+                assertEquals(errors.toString(), 11, errors.size());
+                // in the order of the scan, by token
+                Set<String> logged = new HashSet<>();
+                for (int n = 0; n < 10; n++)
+                    logged.add(errors.get(n).substring(0, errors.get(n).indexOf(" of system.batches, ")));
+                assertEquals(errors.toString(), 10, logged.size());
+                for (String batch : logged)
+                    assertTrue(batch, ids.stream().anyMatch(id -> batch.equals("Batch " + id)));
+                assertEquals("More batches of system.batches cannot be decoded than the 10 logged above: they are kept in the " +
+                             "batchlog and not replayed as well, each logged at DEBUG only; the periodic warning counts and lists them",
+                             errors.get(10));
                 BatchlogManager.instance.expireUndecodableBatchesWarnInterval();
                 BatchlogManager.instance.forceBatchlogReplay();
                 List<String> warnings = undecodableWarnings(appender.list);
@@ -511,16 +691,31 @@ public class DseBatchlogReplayTest extends CQLTester
         assertEquals("no mutation", BatchlogManager.describeTables(Collections.emptyList()));
     }
 
-    private static void assertError(ILoggingEvent error, TimeUUID id, int version, String reason, String tables, boolean traced)
+    private void assertError(ILoggingEvent error, TimeUUID id, int version, String reason, String tables, boolean traced)
     {
         String message = error.getFormattedMessage();
         assertTrue(message, message.startsWith("Batch " + id + " of system.batches, stored with messaging version " + version +
                                                ", cannot be decoded: " + reason));
         assertTrue(message, message.contains(". Its mutations may be missing on some of their replicas; they write to " + tables +
                                              " (the first table of each mutation). "));
-        assertTrue(message, message.endsWith("(DELETE FROM system.batches WHERE id = " + id + ") and repair the tables it writes to " +
-                                             "(once the DSE 6 upgrade is finished: repair is refused while it is in progress)"));
+        assertTrue(message, message.endsWith("(DELETE FROM system.batches WHERE id = " + id + ") and repair the tables it writes to" +
+                                             repairWhen()));
         assertEquals("the stack trace of the decoding failure of " + id, traced, error.getThrowableProxy() != null);
+    }
+
+    /** The end of the ERROR about a kept batch: in {@code DSE_6} the upgrade is in progress, and the repair waits for its end. */
+    private String repairWhen()
+    {
+        return mode == InternodeCompatibilityMode.DSE_6
+               ? " (once the DSE 6 upgrade is finished: repair is refused while it is in progress)"
+               : "";
+    }
+
+    /** Runs the rest of the test in {@code mode}. */
+    private void useMode(InternodeCompatibilityMode mode)
+    {
+        this.mode = mode;
+        DatabaseDescriptor.setInternodeCompatibilityMode(mode);
     }
 
     /** The events of the batchlog at {@code level} among {@code events}. */
@@ -569,6 +764,30 @@ public class DseBatchlogReplayTest extends CQLTester
         Set<TimeUUID> ids = new HashSet<>();
         execute("SELECT id FROM system.batches").forEach(row -> ids.add(row.getTimeUUID("id")));
         return ids;
+    }
+
+    /** The mutations of the DSE 6.8.65 hints fixture that write to DSE's {@code system_distributed.nodesync_status}. */
+    private static List<ByteBuffer> nodesyncMutations() throws IOException
+    {
+        List<ByteBuffer> nodesync = new ArrayList<>();
+        for (byte[] hint : DseFixtures.hintsRecords(DseVersion.DSE_6_8_65))
+            if (DseFixtures.hintTableId(hint).equals(DseFixtures.NODESYNC_STATUS_TABLE_ID))
+                nodesync.add(DseFixtures.hintMutation(hint));
+        assertFalse("nodesync hints in the 6.8.65 fixture", nodesync.isEmpty());
+        return nodesync;
+    }
+
+    /** A mutation of the fixture in DSE's DSE_68 layout, without the maximum timestamp after its table id: the OSS_30 layout. */
+    private static ByteBuffer withoutMaxTimestamp(ByteBuffer dse68)
+    {
+        byte[] bytes = new byte[dse68.remaining()];
+        dse68.duplicate().get(bytes);
+        assertEquals("partition updates of a fixture mutation", 1, bytes[0]);
+        // one partition update (1 byte) and its table id (16 bytes), then the maximum timestamp (8 bytes) only DSE_68 writes
+        byte[] oss30 = new byte[bytes.length - 8];
+        System.arraycopy(bytes, 0, oss30, 0, 1 + 16);
+        System.arraycopy(bytes, 1 + 16 + 8, oss30, 1 + 16, bytes.length - (1 + 16 + 8));
+        return ByteBuffer.wrap(oss30);
     }
 
     /**
@@ -634,7 +853,7 @@ public class DseBatchlogReplayTest extends CQLTester
         assertTrue("rows of the fixture of " + version, rows.length > 0);
         assertRows(execute("SELECT * FROM " + KS + '.' + table), rows);
 
-        // what the fixture playbook wrote (test/data/dse-compat/README.md): the 200 inserts and the three deletions
+        // what the fixture data set wrote (test/data/dse-compat/README.md): the 200 inserts and the three deletions
         assertRows(execute("SELECT count(*) FROM " + KS + '.' + table), row((long) DseFixtures.COLLECTION_TABLE_COUNT_STAR));
         assertRows(execute("SELECT l, m, n, s, tp, v FROM " + KS + '.' + table + " WHERE id = 25 AND ck = 'ck2'"),
                    row(list(25, 26, 27), map("m", 25), 5000L, 250, tuple(25, "tuple25"), "val50"));
