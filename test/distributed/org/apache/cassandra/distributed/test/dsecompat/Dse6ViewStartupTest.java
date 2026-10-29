@@ -52,7 +52,7 @@ public class Dse6ViewStartupTest extends TestBaseImpl
     @Test
     public void aNodeWithViewsStartsInDse6ModeOnlyWithDsesTableOfHiddenColumns() throws Throwable
     {
-        // the SAI on-disk version pinned to DSE 6.8's, which a start in DSE_6 mode requires
+        // the SAI on-disk version is pinned to aa, the one DSE 6.8 writes, as on a node upgraded from DSE 6.8
         try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION).set(SAI_CURRENT_VERSION, "aa");
              Cluster cluster = Cluster.build(1)
                                       .withDynamicPortAllocation(true)
