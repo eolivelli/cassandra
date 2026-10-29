@@ -4324,3 +4324,158 @@ approval, the sources of the check and the counts; `RUNBOOK.md`, `RUNBOOK-REFERE
 and `README.md` the approval and the check.
 
 Decision 3dv records it.
+
+## 2026-10-29 — the PR sync skill pushed, P11, P12, P13 and P18 opened, two structural problems of the split (3dw)
+
+**The PR sync skill.** On the skill of 3dv, the owner, verbatim, on 2026-10-29: "You can push the skill, I will test it
+from Bob". `bbd29b2307` on `dse-to-cc5-integration`, "Extend dse6-pr-sync Bob skill: sync the whole series in one plan,
+restack origin branches" (the integration branch fast-forwarded from `3c5c9f9a52`; one review round, its 23 findings
+fixed or answered; a second round and a fresh run against the real repositories skipped at the owner's request). The
+design as implemented: each PR's next step is a set of actions joined by `+` (`PORT`, `UPDATE`, `RESTACK`, `BASE`,
+`ORIGIN_LABEL`, `LABEL`, `RETARGET`), `SKIP` marking the PRs above a `STOP` or an `OWNER`; `--plan` writes one plan
+script for the whole series, `~/.cache/dse6-pr-sync/plan-<id>.sh`, with one consent, which runs once, expires after two
+hours and re-checks every SHA, base and state before it writes; `RETARGET` rebases the whole stack above a PR
+squash-merged on `datastax/cassandra`, fast-forwards the fork's `main-5.0`, pushes the stack to the fork, changes the
+base of the fork's PR, then pushes to `datastax/cassandra` and changes the origin PR's base, one atomic push per
+repository with leases. Four questions were put to the owner: (1) is the fast-forward push of the fork's `main-5.0` in
+`RETARGET` right; (2) is a stop between the push to the fork and the base change of the fork's PR, ending in an `OWNER`
+line with the command to run, right; (3) a `STOP` PR inside a stack that `RETARGET` rebases: restack it later, or skip
+the whole stack; (4) should the mock harness, kept out of the repository, be committed. The owner, verbatim, the same
+day: "1. OK 2. OK 3. it's fine, no change to the skill 4. please commit the tests for the skill" (`plan/patches.md`
+7.1.24). The suite is `629b55a21a`, "Add the mock test suite of the dse6-pr-sync Bob skill", under
+`.bob/skills/dse6-pr-sync/test/` (`test.py`, `fakegh.py` and a README): 23 scenarios against two local bare repositories
+and a fake `gh` and `curl`, never GitHub, 169 checks at its last run; the same commit prints the author problem of the
+status table as it is, where it printed "BAD: BAD AUTHORS". Both commits have the author `enrico.olivelli@ibm.com`. The
+owner tests the skill from Bob; section 4 of `plan/patches.md` no longer has it in progress.
+
+**P11 opened.** Draft fork PR #88, `HCD-608: [P11] DSE 6 compatibility: pre-4.0 handshake and legacy framing with DSE 6
+peers`, label `dse6-split`, branch `dse6/p11-handshake` on `dse6/p10-codec`, one commit, `874b36252f`, opened on
+2026-10-29; five review rounds. 37 files, +6 309/−90 (27 production and configuration files, +2 072/−62; 10 test
+files, +4 237/−28). Beyond the plan: `DsePeers` holds only the identification by a handshake, its gossip methods and
+the presumption of seeded peers joining P12 with the presumption parts of `DseDialectVersions` (whose `isPre40` and
+`versionRaised` stay package-private until P12); three test methods join P12
+(`DseDialectVersionsTest.aRestartRecordsTheNewNetVersionNotTheOldOne`, the gossip half of
+`upgradedPeerTakenForADseNodeIsReconnectedAtTheCurrentVersion` and the presumption assertions;
+`DseHandshakeTest.dseNodeReconnectingAt11IsIdentifiedByGossip`, replaced in P11 by
+`dseNodeReconnectingAt11IsNotIdentifiedByTheHandshakes`), with the `DsePeers.reset()` line of
+`CC4NodesFileReaderDseTest`; `DseHandshakeTest.legacySslPortOnlyForPre40PeersInDse6Mode` joins P18; the
+`compatstatus` entries say "identified as DSE (…)", P12 restoring "gossip ordinals: …"; the old codec fallbacks are
+gone from `LegacyLZ4FramingTest` and `DseLegacyLZ4ConnectionTest`, on the integration branch too; a new accessor,
+`MessagingService.inboundSockets()`; `InetAddressAndPort` gets a comment (P10's restore), so P10's file list no longer
+gives it all to P10; C8 does not apply. Behaviour outside `DSE_6`, the row of 1.2, which said "none": a handshake whose
+first message never arrived is closed by the handshake timeout with an error line (before, the timeout task failed with
+a `NullPointerException` and the socket stayed open); the outbound debug line prints the requested version, and the
+trace line names the framing; the MBean attribute `DsePeers`, empty; `nodetool compatstatus` prints
+`DSE peers                    : not tracked (internode_compatibility_mode NONE)`. Hardened in review, on the integration
+branch too: the third handshake message accepts only a 4- or 16-byte address (otherwise a WARN and the connection
+closed); the peer must echo the pre-4.0 first message exactly; a short LZ4 block is refused; a connection superseded by
+a raised version is made again at once only the first time. The gate, green (JDK 17), with `ConnectionTest` and
+`ProxyHandlerConnectionsTest` run alone with a 30-minute timeout, since they take longer than the default 480 s. On the
+integration branch: `c6debdf154` on `dse-to-cc5-split-fixes`, built on `629b55a21a`, the integration branch
+fast-forwarded to it. Texts later patches restore (rule 1.8, listed in P11's entry and in each patch's): P12 (the gossip
+parts of `DsePeers`, `DseDialectVersions`, the two connection initiators, the MBean, the "gossip ordinals: …" wording
+with the assertions of `CompatStatusTest`, the javadoc of `DseDialectVersionsTest`, the gossip test of
+`DseHandshakeTest` with its comments, the reset of `CC4NodesFileReaderDseTest`), P15 (the end of the javadoc of
+`isDse6CompatibilityMode`, the mentions of `DseUpgradeGuards` in `DsePeers`), P18 (the TLS port test).
+
+**P12 opened.** Draft fork PR #89, `HCD-608: [P12] DSE 6 compatibility: gossip with DSE 6 peers`, label `dse6-split`,
+branch `dse6/p12-gossip` on `dse6/p11-handshake`, one commit, `ad0fe66942`, opened on 2026-10-29; three review rounds.
+39 files, +4 564/−495 (25 production files, +1 589/−240; 14 test files, +2 975/−255). Beyond the plan: the call of the
+new WARN in `CassandraDaemon`; the gossip parts of P11's classes and tests (above); `NET_VERSION` re-read in
+`StorageService.onRestart`, where the plan said the state-normal path; new in review, on both sides: a state from a
+sender not identified as a DSE node that carries any value at ordinal 21 (DSE's disk usage, this software's padding
+slot X1) is dropped; `EndpointStateDeserializationEdgeCasesTest` keeps its name. The new WARN (7.1.14), on both sides:
+`DsePeers.warnIfNoneKnownAtStartup`, called once after the wait for gossip to settle, when a node in `DSE_6` knows no
+DSE 6 peer, "No DSE peers found, the mode can be dropped (internode_compatibility_mode DSE_6: no peer speaks the
+pre-4.0 dialect or gossips a DSE messaging version, and none is known or on record as a DSE 6 node): once every node
+runs this software, delete the DSE 6 upgrade marker <path> and restart the node with internode_compatibility_mode
+NONE"; tested in `DseDialectVersionsTest`, its call site not. It agrees with P15's periodic status line; it is shown to
+the owner with P12's PR, who may judge that line enough (`plan/patches.md` 7.2.12). The `dse_version` refusal, reworded
+on both sides (the to-do of 3dp): "… it must be 'none' (no DSE version) or the DSE version 6.8.0 or 6.8.1, which this
+node gossips to DSE nodes so that they do not send it the range reads …"; `DseCompatTest` and `Dse6StartupChecksTest`
+assert the whole message. Behaviour outside `DSE_6` (the row of 1.2, extended): the HCD-241 pre-4.0 translation of
+`EndpointState` removed, dead code without the mode; the `compatstatus` note of a DSE node known from gossip only reads
+"(DSE 6 node known from gossip only; reachable in DSE_6 mode only)"; gossip is otherwise the same byte for byte, which
+the new `DsePeerGossipTest.withoutTheModeTheAcksAreWrittenAndReadAsBefore` checks. The gate, green (JDK 17): 18 unit
+classes, 281 tests, `gms.SerializationsTest` and `ShadowRoundTest` among them, and the in-JVM `GossipTest` (7). On the
+integration branch: `07c80efda5`, built on `c6debdf154`, fast-forwarded. Texts P15 restores: in `DsePeers` the clause
+of the shadow round on the operational guards and the uses by `DseUpgradeGuards` in the javadocs of `hasLeftTheRing`,
+`gossipedDseVersion` and `knownAtStartup`; optionally `DseUpgradeGuards.knownDsePeers` may reuse
+`DsePeers.knownAtStartup`.
+
+**P18 opened.** Draft fork PR #90, `HCD-608: [P18] DSE 6 compatibility: internode TLS ports of DSE 6 peers`, label
+`dse6-split`, branch `dse6/p18-tls-ports` on `dse6/p11-handshake` (a side branch), one commit, `7dd3453655`, opened on
+2026-10-29; three review rounds. 9 files, +817/−3. Beyond the plan: the TLS port test of `DseHandshakeTest`, moved from
+P11; C8 does not apply (no link from `DseDialectVersions` to `DseTlsPorts`); nothing needs P12, the DSE version of a
+peer coming from the release stored in `system.peers` without its gossip. Behaviour outside `DSE_6`: none (a row of
+1.2). The gate, green (JDK 17): `DseTlsPortsTest` (9), in-JVM `Dse6InternodeTlsPortTest` (1), `DseHandshakeTest` (43),
+`ConnectionTest` (11, alone), in-JVM `InternodeEncryptionEnforcementTest` (7), on a copy of `test/conf` with relocated
+ports. On the integration branch: `5c5f10067d`, built on `07c80efda5`, fast-forwarded. P22 restores a clause of the
+class javadoc of `DseTlsPorts` on the preflight tool. An existing behaviour, not changed by P18, which its PR body
+raises as a follow-up: with optional internode encryption (implied by `dc` and `rack`), `OutboundConnection`'s SSL
+fallback can retry a failed TLS connection without TLS, so against a DSE 6.9.7 or later peer, or a peer of unknown
+version, under `dc` or `rack` encryption a plain connection across data centers is possible, as on P18's base; to ask
+the owner (7.2.11).
+
+**P13 opened.** Draft fork PR #91, `HCD-608: [P13] DSE 6 compatibility: in-JVM mixed-cluster harness on HCD 1.2
+nodes`, label `dse6-split`, branch `dse6/p13-dtest-harness` (section 8 of the plan said `dse6/p13-harness`, now
+corrected) on `dse6/p12-gossip`, one commit, `b2bd37d202`, opened on 2026-10-29; three review rounds. 20 files,
++3 143/−6, no production file. Its joins: everything stays in P13, which merges after P00, P03, P06 and P07, as its PR
+says, none of them being needed to compile or pass: on P12 alone, `ant test-jvm-dtest-dse` ran 20 tests, 2 skipped
+(the two `@Ignore`d ones), no failure; merged locally with P00, P03, P06 and P07, the same, and `Dse6ViewStartupTest`;
+`DseCommitLogReplayTest` (16) and `BlockingReadRepairTest` (13). That is the first mixed-cluster run of P10 to P12 as
+they were cut, and it found no failure: the requirement of section 3 of the plan is met, after the fact, P10 to P12
+having been opened before it ran. Changed in review, on the integration branch too: `Dse6GossipTest` starts no HCD 1.2
+node, so it is a plain in-JVM dtest that CI's `jvm-dtest` split runs (P16's method and wrapper go there), and its
+ignored HCD 1.2 test, `hcd12PeerAtTheDialectJoinsDse6Nodes`, moved to `Dse6DialectSmokeTest`; the build checks the
+jar's version against the harness's constant; `jvm-dtest -t` refuses a harness class; the build script takes
+`HCD12_REMOTE` and reuses a jar built from the same commit; a helper `fixtureSchema(version, rf)`. No CI stage runs
+`jvm-dtest-dse` yet: the gate is local. Behaviour outside `DSE_6`: no production change, the default ant targets
+unchanged, a new target type `jvm-dtest-dse` in `.build/run-tests.sh` (a row of 1.2). Left out (1.7): the memtable-pin
+method of `MixedModeReadWriteTest`, the `bdp/` entry of `.gitignore`. On the integration branch: `20d642a147`, built
+on `5c5f10067d`, fast-forwarded; the integration branch and `dse-to-cc5-split-fixes` are at `20d642a147`. Texts later
+patches restore: P15 (the schema-freeze comments of `Dse6GossipTest` and a clause of the javadoc of its
+`formerDseNodes`), P16 (its method and wrapper, into the plain `Dse6GossipTest`), P19 (its two batchlog tests and the
+fixture schema, to check when P19 is cut), P20 (the `hidden_columns` lines of `DseDialectTestBase`).
+
+**The ports, found when this round was recorded.** The owner ported P11, P12 and P18 to `datastax/cassandra`, as draft
+PRs with the fork PRs' titles and heads, on the origin branches of their bases: #2748 (P11, base `dse6/p10-codec`),
+#2749 (P12, base `dse6/p11-handshake`), #2750 (P18, base `dse6/p11-handshake`), each with the label `dse-to-hcd2`
+(read through the unauthenticated REST API); the fork PRs have the comment "Ported to datastax/cassandra: <link>" and
+the label `dse6-ported-to-origin`. P13 is not ported yet.
+
+**Two structural problems of the split.** A join ("After") orders the merges, and puts no code below the branch: the
+chain does not hold P03, P06 or P07 until they are merged into `main-5.0` and the chain is rebased on it. (a) P14 is to
+restore texts P06 left out (`CassandraAuthorizer.maintainsResourceIndex`, `CassandraAuthorizerDse6Test`), and P15
+texts of P06 and P07 (the schema freeze in `CassandraAuthorizer.grant`, in `CassandraAuthorizerDse6Test` and
+`Dse6IndexClassesTest`, in `DseViewHiddenColumnCatalog` and in three view tests): impossible on their bases. No choice
+of P14's worker was recorded; to ask the owner, with a proposal: P06's part to P16, which needs P06 below it anyway, and
+P07's part to P22 (or to P16 if P07 is merged by then), or else cut P14 and P15 only once P06 and P07 are merged
+(7.2.9). (b) P20 needs P07's catalog code, which its base P13 does not hold; so do P16 (P06's lone grants) and P17
+(P06's index lines, P03's `DseSchemaLoadTest`). Options, to ask the owner: (a) cut them once those patches are merged
+into `main-5.0` and the open chain is rebased on it (every open PR from the bottom of the chain up to P13 rebased and
+force-pushed on both repositories), or once P13 itself is merged; PR #83 is not moved, P07 staying mergeable on its own
+in the second wave, and P20 is prepared meanwhile on a local merge of P13 and P07; (b) restack P07 (and P06, P03) into
+the chain below P13, which rebases PR #83 and its origin port, everything from P13 up, holds P07 until P12 is merged,
+and makes the chain from P04 eleven deep (thirteen with P06 and P03). Recommended: (a) (7.2.10). P20 is blocked
+meanwhile.
+
+**Status.** P11 (#88 at `874b36252f`), P12 (#89 at `ad0fe66942`), P18 (#90 at `7dd3453655`) and P13 (#91 at
+`b2bd37d202`) are open, as are P00 to P10; P14 and P19 are in progress; P20 is blocked (7.2.10). `OVERVIEW.md` §8's
+counts are measured again against `b8bdd16490`, since the fixes of P11, P12, P18 and P13 changed the integration code
+(the skill and its tests are under `.bob/`, not counted): 151 main files, +22,359/−541; 838 test files,
++57,965/−289; 989 files, +80,324/−830. The change: group 2 (tests +3), group 3 (main +156, tests +548), group 6 (tests
++1), group 9 (main +3, tests +82), group 11 (main +3), group 13 (tests +66), group 14 (main +15, tests +110); group
+14's risk now names the tests that start HCD 1.2 nodes as those the `jvm-dtest` split leaves out. `plan/patches.md`
+records P11, P12, P13 and P18 as opened (their deviations, the gates, the integration commits, the ports, the texts
+later patches restore, under each patch that leaves them out and each that restores them), the rows of 1.2 for P11
+(what `NONE` shows), P12 (extended), P13 and P18, the opened sizes in section 2's summary, P10's file list
+(`InetAddressAndPort`, P11 extending a comment), P12's file list (`onRestart`), P12's WARN and its `dse_version`
+refusal, P13's joins and its branch name, the restores that cannot be done on P14's and P15's bases, P16's and P17's
+need of P06 and P03 and P20 blocked, P22's restore of P18 and of P07's texts proposed, the shared-files table (seven
+rows changed, three new), section 3 (the run of P13 after the fact, the joins), section 4 (the skill pushed, its design
+and the owner's answers, the ports, the title, label and author lists), section 6 (the commits), 7.1 (item 23 done,
+item 24, the decisions made while the patches were prepared), the new 7.2.9 to 7.2.12, risks 7.3.3 and 7.3.7, 7.4, and
+the status rows; `plan/stages.md` the decision; `plan/runbook-sources.md` the counts; `README.md` the status.
+
+Decision 3dw records it.
