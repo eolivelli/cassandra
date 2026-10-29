@@ -3797,7 +3797,7 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    the label in datastax/cassandra" (7.1.23): in progress; eolivelli is the source of truth, one consent for a plan of
    the whole series, the `dse6/*` branches of `datastax/cassandra` restacked with `--force-with-lease`, the stack above
    a PR squash-merged on `datastax/cassandra` rebased and pushed to both repositories, the label `dse-to-hcd2` on every
-   origin PR; this reverses the owner's answer 3 of 3dt, at his request. Found when recording: the owner ported P01 to
+   origin PR; this reverses the owner's answer 3 of 3dt, at the owner's request. Found when recording: the owner ported P01 to
    P10 to `datastax/cassandra` (#2736 to #2745), and every origin PR of the series, P00's included, has the label
    `dse-to-hcd2`. P11 is next. `OVERVIEW.md` §8's counts measured again against `b8bdd16490` (151 main files,
    +22,182/−541; 838 test files, +57,155/−289; 989 files, +79,337/−830). Details in `HISTORY.md` (2026-10-29).

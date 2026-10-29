@@ -1626,7 +1626,7 @@ plus P13: the wire code of P10–P12 has no mixed-cluster test until P13.
   title>`. The nine open PRs were retitled the same day: #75 `[P00]`, #77 `[P01]`, #78 `[P02]`, #79 `[P03]`, #80
   `[P04]`, #81 `[P05]`, #82 `[P06]`, #83 `[P07]`, #84 `[P08]`; each later PR is opened so (P09: #85, `HCD-608: [P09] …`;
   P10: #86, `HCD-608: [P10] …`). The title of P00's port, `datastax/cassandra#2733`, was not changed (the owner ports
-  with his skill, which matches an origin PR by its head branch before its title; not checked, the gh token not being
+  with the skill, which matches an origin PR by its head branch before its title; not checked, the gh token not being
   authorized for the datastax organization's single sign-on). Check before each push: `gh pr view <n> -R
   eolivelli/cassandra --json title` starts with `HCD-608: [Pnn] `.
 * Every commit of a PR of the series has the author `Enrico Olivelli <enrico.olivelli@ibm.com>` (decision 3ds; the
@@ -1784,7 +1784,7 @@ cd - && git worktree remove --force $S/split-check
   `e7cffb093c`, the integration branch fast-forwarding to each: both branches are at `5cb1a69636`.
 * On the integration branch only (decision 3dt): the owner's `63b6c1d63d`, "Add DSE 5.1 support feasibility report"
   (`docs/dse-to-cc5/REPORT-DSE51-SUPPORT.md`, author `enrico.olivelli@ibm.com`). It is not on `dse-to-cc5`, and it is
-  not brought there: the report is the owner's, and it stays where he put it. A merge of `dse-to-cc5` into the
+  not brought there: the report is the owner's, and it stays where the owner put it. A merge of `dse-to-cc5` into the
   integration branch leaves it in place (`dse-to-cc5` does not touch that path). It is in no patch (a document) and
   not in `OVERVIEW.md` §8's counts (`docs/` is left out).
 * Closed (decisions 3dq, 3dr, 3dt): the class javadoc of `DseCompatRefusals` on the integration branch said "chosen
@@ -1877,7 +1877,7 @@ The owner, on this plan's open questions:
    `<metadata_directory>/nodes` with `cp -a` to `<copies>/pre-cc5-<timestamp>/nodes`, under the snapshot's name, and
    checks the copy; section 4 step 5 puts it back when `nodes/local` is missing (what HCD 2.0 left moved next to the
    copy) and stops and reports without a copy; the lab's `upgrade-node.yml` and `rollback-node.yml` do the same (not
-   validated). Beyond the answer, put to the owner (7.2.4) and approved by him (item 11): the check at every rollback
+   validated). Beyond the answer, put to the owner (7.2.4) and approved (item 11): the check at every rollback
    for files DSE cannot read, and appendix A.2 always stopped and reported. The snapshot tag is not renamed in this
    round (C7, with P22 and P25). The owner also approved the runbook corrections of 3dr ("yes").
 10. The author of the PR commits, on 2026-10-28 (decision 3ds): "Please amend all the dse6-split commits so that the
@@ -1926,7 +1926,7 @@ The owner, on this plan's open questions:
     syncs the PRs from eolivelli to datastax to allow to port all the PRs and handle the stacking ?", "I also want PRs
     on datastax/cassandra to be labeled with a dse-to-hcd2 label" and "I have already created the label in
     datastax/cassandra". In progress; the design in section 4. It reverses the owner's answer 3 of item 13 (the restack
-    of origin PRs left to the owner), at his request.
+    of origin PRs left to the owner), at the owner's request.
 
 Also decided: the generic in-JVM dtest fix (`Instance`, `WithProperties`) is its own PR off `main-5.0`, P00, merged
 before P13; `DseCompat` lands whole in P02 (its texts per 1.8: P11 and P12 extend them). The six restored legacy framing

@@ -64,8 +64,8 @@ any DSE artefact. Lab captures of DSE ↔ HCD 1.2 traffic give golden bytes with
 ## 2026-09-24 — Collection round 1 received
 
 **What happened.** Bob worked from DSE tag `6.9.25` (commit `aad46d0e2c…`) and pushed two commits
-to the branch: `6145e1f61a` (adds `bdp/` to `.gitignore`, his private working directory) and
-`7aa6dc82c9` (answers `collect/answers/A01`–`A11`, about 3,300 lines). No captures (Q11.06): he
+to the branch: `6145e1f61a` (adds `bdp/` to `.gitignore`, its private working directory) and
+`7aa6dc82c9` (answers `collect/answers/A01`–`A11`, about 3,300 lines). No captures (Q11.06): it
 had no running DSE node.
 
 **Instruction (user).** Do not trust the collector; challenge findings; iterate as many rounds as
@@ -148,7 +148,7 @@ and code change on the branch gets an entry here on the day it happens.
 
 ## 2026-09-24 — A19 received: handshake state machine settled
 
-**What happened.** Bob pushed `f30afc83c2` with `A19-handshake-followup.md`, withdrawing two of his
+**What happened.** Bob pushed `f30afc83c2` with `A19-handshake-followup.md`, withdrawing two of its
 earlier statements (A12 "unknown version → close": wrong for OSS 13–255; A02.03 "gossip does not seed
 the outbound target": wrong) and giving the `MessagingVersion.from` algorithm that explains all
 earlier discrepancies.
@@ -407,7 +407,7 @@ control which lab commit is used.
 ## 2026-09-24 — First lab attempt on the collector's machine fails on libvirt, fixed in the lab
 
 **What happened.** The collector's Fedora host ran Vagrant against the per-user libvirt session daemon
-(no private networks there), while the network he created by hand lived in the system daemon. The lab
+(no private networks there), while the network it created by hand lived in the system daemon. The lab
 now forces `qemu:///system` in the Vagrantfile, creates the system default storage pool in the host
 setup, ships a host doctor script, adapts the JVM heaps to smaller VMs and lets the storage gates run
 with one node per product, so a 16 GB host can run the phases one at a time. The prescription is in
@@ -431,7 +431,7 @@ are Q31 for the collector.
 
 ## 2026-09-25 — Collection complete: the 6.9.26 handshake on the wire
 
-**What happened.** The collector ran the handshake capture on his 6.9.26 cluster and committed the
+**What happened.** The collector ran the handshake capture on its 6.9.26 cluster and committed the
 trimmed files (A31). The bytes match A12 exactly (msg1 flags for relative version 6, msg2 = 1536,
 msg3 = version + address + DSE parameters block), which closes the last open question of the
 handshake design with evidence from the wire. The artefact collection (A01–A31) is complete; the
@@ -1109,7 +1109,7 @@ We wrote Q45 (`collect/round2/Q45-a43-follow-ups.md`) from the thirteen question
 repair of A43, and twelve source questions), as exact checklists with a fixed answer form for each item (tables with
 given columns, yes or no with file and line), no lab work and no DDL. Q45.0 has Bob fix A43 in a v2 file, as
 `AGENTS.md` prescribes for a reviewed answer: the Q43.00 `grep` output written by the commands themselves, the code
-fragments rewritten in words, the drafted Q43.04.2 withdrawn. Q45.1 finds the 6.8.65 tree in his DSE clone, in a
+fragments rewritten in words, the drafted Q43.04.2 withdrawn. Q45.1 finds the 6.8.65 tree in its DSE clone, in a
 separate git worktree, and re-checks every A43 statement on 6.8.65. Q45.2 and Q45.3 come next (the TLS port towards an
 upgraded node, which may need a code change even in one data center), then the private address, `preferred_ip`, the
 persistent hint window, the Paxos commit, the schema-pull callers, the shadow round, the counter verb id, the EC2
@@ -1123,7 +1123,7 @@ which is always (DSE's own class was not read).
 Bob answered Q45 (`collect/answers/A45-a43-follow-ups.md`) and repaired A43 in `A43-v2-multi-dc-collection.md`,
 reviewed in `collect/REVIEW-ROUND3.md`, A45, against the Apache Cassandra 3.11 and 4.0 development code and this
 software. The repaired kernel lines now match the capture exactly. He found the DSE 6.8.65 source and said that A43's
-6.8.65 statements had been inferred; he has now read them (not checkable here). Confirmed: DSE 6.9.7+ connects with
+6.8.65 statements had been inferred; it has now read them (not checkable here). Confirmed: DSE 6.9.7+ connects with
 TLS to an upgraded node on `ssl_storage_port` whatever its own legacy setting (the Apache 4.0 development code of
 CASSANDRA-10404), while this software listens there and dials DSE's `ssl_storage_port` under one setting; so internode
 TLS cannot work in both directions with DSE's default, one data center too. A configuration should serve both (DSE's
@@ -3881,7 +3881,7 @@ leaves draft, with its port on `dse-to-cc5-split-fixes`. The one on
   this: the periodic status WARN of `DseUpgradeGuards` (P15) already says, once no DSE peer is left, "no peer speaks
   the pre-4.0 dialect any more and none is on record; once every node runs this software, drop the mode and delete
   the upgrade marker", quoted by the reference's appendix A.9 as the cue for section 5; P12's entry says that its WARN
-  must not contradict that line, and that the owner may judge that line enough when he sees P12's PR;
+  must not contradict that line, and that the owner may judge that line enough when they see P12's PR;
 * the drain window: the record is written on the non-periodic tasks executor, which a drain shuts down at its end, so
   a change recorded in the last moments before messaging stops may not reach the file (documented in
   `DsePeersRecord`; the peer enters the record again when it is next seen). A final synchronous write needs a hook in
@@ -3978,7 +3978,7 @@ written.
 `b4a137c694` (the merge of 3ds's documents). Meanwhile the owner had pushed `63b6c1d63d`, "Add DSE 5.1 support
 feasibility report" (`docs/dse-to-cc5/REPORT-DSE51-SUPPORT.md`), to the integration branch, so the split-fixes branch
 was merged into it, `ff43ae87d1`, a merge commit, instead of a fast-forward. The report is on the integration branch
-only. It is the owner's, and it stays where he put it: `dse-to-cc5` does not get it (`plan/patches.md` section 6).
+only. It is the owner's, and it stays where the owner put it: `dse-to-cc5` does not get it (`plan/patches.md` section 6).
 
 **Status.** P05's and P06's PRs are open, at `e24b7f7efd` and `2ab06cc0f8`; P07 is in progress, its branch
 `dse6/p07-view-sstables` being cut on `dse6/p02-flag`. P00 is ported to `origin` (above).
@@ -4151,7 +4151,7 @@ number of the patch (P01, P02...), not in the commit message. please update them
 `HCD-608: [Pnn] <patch title>`; the commit subjects stay `HCD-608: <patch title>`. The nine open PRs were retitled the
 same day (#75 `[P00]`, #77 `[P01]`, #78 `[P02]`, #79 `[P03]`, #80 `[P04]`, #81 `[P05]`, #82 `[P06]`, #83 `[P07]`, #84
 `[P08]`); `plan/patches.md` section 4 has the rule and its check. The title of P00's port, `datastax/cassandra#2733`,
-was not changed: the owner ports with his skill, which matches an origin PR by its head branch first (not checked here,
+was not changed: the owner ports with the skill, which matches an origin PR by its head branch first (not checked here,
 the gh token not being authorized for the datastax organization's single sign-on).
 
 **P09 opened.** Draft fork PR #85, `HCD-608: [P09] DSE 6 compatibility: SAI on-disk version pinned to the DSE release`,
