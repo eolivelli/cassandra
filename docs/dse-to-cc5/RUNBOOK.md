@@ -7,9 +7,11 @@
 > import marker's file names, section 4) were approved the same day, and its copy of DSE's node metadata directory
 > (section 3b step 1, put back by section 4 step 5) was added that day at the upgrade owner's request; its check at
 > every rollback for files DSE cannot read (section 4 step 5) and the stop and report at every refusal of appendix A.2
-> for a node that already ran without the mode were approved the same day; the reference's correction of how DSE
-> stores `MODIFY` ("Security first", item 2) awaits the upgrade owner's approval; not for production.** The versions
-> and what each changed are in the reference's [Header history](RUNBOOK-REFERENCE.md#history).
+> for a node that already ran without the mode were approved the same day, as was the reference's correction of how
+> DSE stores `MODIFY` ("Security first", item 2); its correction of 2026-10-29, the lines HCD 2.0 now logs when it
+> converts DSE's hints files (section 3b step 4, appendix A.10) and a WARN quoted in the reference's appendix A.3,
+> awaits the upgrade owner's approval (not validated); not for production.** The versions and what each changed are in
+> the reference's [Header history](RUNBOOK-REFERENCE.md#history).
 > This is the operator's text: what to do, how to check it, and when to stop. Each section ends with a "Details" link
 > to [`RUNBOOK-REFERENCE.md`](RUNBOOK-REFERENCE.md), the reference: the rationale, the edge cases and the detail of
 > what was validated. Section, item, step and check numbers are the same in both files, and HCD 2.0's own messages
@@ -757,10 +759,11 @@ start: the WARNs `Running in internode_compatibility_mode DSE_6: …` (appendix 
 `Commit log segment <file> was written by DataStax Enterprise 6 …`; with DSE hints files,
 `DSE 6 compatibility mode: converting N hints file(s) …`, one `converted the hints file …` line per file and a summary
 ending `0 left in place after a failure; H hint(s) converted, D dropped (0 for a host not in the ring, 0 for an unknown
-table, E expired)`, with no WARN or ERROR of `DseHintsConverter` (read `system.log` and its archives). No
-`<host id>-<ts>-v<N>.hints` file may be left; an `unable to convert the hints file` WARN keeps the file for the next
-start (appendix A.10); hints dropped for a host not in the ring or an unknown table are writes for F3. Within about a
-minute, `Finished hinted handoff of file <host id>-<ts>-2.hints to endpoint /<peer>` for each target that is up. Then
+table, 0 for an unknown column, E expired)`, with no WARN or ERROR of `DseHintsConverter` other than the WARNs of
+dropped hints of appendix A.10 (read `system.log` and its archives). No `<host id>-<ts>-v<N>.hints` file may be left;
+an `unable to convert the hints file` WARN keeps the file for the next start (appendix A.10); hints dropped for a host
+not in the ring, an unknown table or an unknown column are writes for F3. Within about a minute,
+`Finished hinted handoff of file <host id>-<ts>-2.hints to endpoint /<peer>` for each target that is up. Then
 `DSE 6 compatibility mode: [...] stored with a DSE 6 release (4.0.0.<build>); connecting to them with the pre-4.0
 handshake at version 11` and `Identified /<ip>:<port> as a DSE 6 node (…)`; `nodetool status` all `UN` here and on a DSE
 node, `nodetool compatstatus` with the DSE peers at 11; no ERROR `Batch <id> of system.batches, … cannot be decoded`
@@ -1225,6 +1228,7 @@ Details: [reference, section 5](RUNBOOK-REFERENCE.md#s5).
 | ERROR `Unexpected error while negotiating internode protocol handshake` on a DSE node | expected on a node rolled back to DSE, at most once per upgraded node at its DSE start (section 4, "What to expect in the logs at DSE's start"); anywhere else, report it (section 3b step 5) |
 | `hints not acknowledged by DSE 6 node` | section 3b, "Hints to DSE nodes" |
 | `unable to convert the hints file` | section 3b step 4; appendix A.10 |
+| `dropped <n> hint(s) of the hints file` (or `dropped the <n> hint(s)`) | section 3b step 4; appendix A.10 |
 | A DSE coordinator fails SAI queries (`Cannot write message … to legacy node`) | section 3b step 6b |
 | After the last rollback (no node on HCD 2.0), a repair on DSE fails, or `Cannot write message <verb> … to legacy node` or `Group <x> does not support messaging version <x>` | section 4, "After the last rollback": report it if it happens after the restarts, or without internode TLS on DSE 6.9 |
 | `WriteTimeout` (write type `CAS`) to a serial read | section 0 |
@@ -1424,7 +1428,19 @@ same remedy.
 * `Unable to verify commit log segments on disk: cannot list <directory>` (refused at startup) — make the commit log
   directory readable by HCD 2.0's user.
 * WARN `DSE 6 compatibility mode: unable to convert the hints file <file>…` — fix the reason (disk space, permissions)
-  and restart the node; P7 fails while the file is there.
+  and restart the node; P7 fails while the file is there. If it says `Its content cannot be converted` (a damaged file,
+  or a compressed one, DSE's `hints_compression` being set), a restart does not help: stop the upgrade and report it to
+  the upgrade owner.
+* WARN `DSE 6 compatibility mode: dropped <n> hint(s) of the hints file <file>…` (a column HCD 2.0 does not know) or
+  `dropped the <n> hint(s) …` (a host not in the ring, which section 3b step 0 stops on: report it) — writes for F3.
+* WARN `DSE 6 compatibility mode: the hints file <file> … is empty, … and could not be deleted…` — fix the reason
+  (permissions) and restart the node; P7 fails while the file is there.
+* WARN `DSE 6 compatibility mode: unable to delete <file>, a companion file of …` — it holds no hint; HCD 2.0 tries
+  again at its next start, or delete it by hand; P7 fails while a `-Statistics.hints` companion is there.
+* WARN `DSE 6 compatibility mode: unable to look for hints files written by DataStax Enterprise 6 in <directory>…` —
+  make the hints directory readable by HCD 2.0's user and restart the node.
+* WARN `DSE 6 compatibility mode: unable to look in <directory> for companion files of DataStax Enterprise 6 hints
+  files that are gone…` — make the hints directory readable by HCD 2.0's user; no hint is at stake.
 * WARN `DSE 6 compatibility mode: hints not acknowledged by DSE 6 node <node>…` — section 3b, "Hints to DSE nodes".
 * `Cannot decode system.paxos.<column> of table <id>, row_key 0x<key>…` — section 6.
 * ERROR `Batch <id> of system.batches, … cannot be decoded…` and WARN `<k> batches of system.batches cannot be decoded…`

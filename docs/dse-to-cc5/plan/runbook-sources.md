@@ -215,6 +215,10 @@ is quoted in each row.
 - 3dt (2026-10-28): the check at every rollback and the stop at every refusal of A.2 approved by the upgrade owner the
   same day (the owner: "Approve both", `plan/patches.md` 7.2.4, now 7.1.11); "await the upgrade owner's approval"
   replaced by "were approved the same day".
+- 3du (2026-10-29): the reference's opening note says that it carries every correction approved since, up to version
+  2.2, "and the corrections awaiting approval that the Header history lists" (the hints lines, `plan/patches.md`
+  7.2.7); the corrected parts of the reference are marked inline, "*(… corrected on 2026-10-29, awaiting the upgrade
+  owner's approval; not validated.)*" or "*(New on 2026-10-29, …)*".
 
 ### `validated`
 
@@ -284,14 +288,17 @@ In the order of the reference; anchors without ids are not listed.
 
 - A37: DSE 6.9.26 stores `MODIFY` itself (read as is).
 - R11 (7) (L04 section 7 item 7): the WARN `Ignoring the unknown permission 'PROXY.LOGIN' …` quoted in rule 2.
-- 3dt (2026-10-28, awaiting the upgrade owner's approval, `plan/patches.md` 7.2.6): rule 2 says that DSE 6.8 and 6.9
-  store the creator's permissions and `GRANT ALL` as the pair and `GRANT MODIFY` as `MODIFY`, where it said that DSE 6.8
-  stores `GRANT MODIFY` as the pair, and how to revoke a `GRANT MODIFY` run on an upgraded node despite item 4 (once the
-  upgrade is complete, or after a rollback to DSE); only the table level was tested. Source: a test on one DSE 6.8.65
-  node and one DSE 6.9.26 node (`GRANT MODIFY` stores `{'MODIFY'}` with DSE's deprecation warning; `REVOKE MODIFY` of a
-  row holding `{'TRUNCATE', 'UPDATE'}` leaves it, with the warning "Role '…' was not granted MODIFY on <table …>";
-  `GRANT UPDATE` then `GRANT TRUNCATE` stores the pair); `CassandraAuthorizer` (P06, decision 3dt): `GRANT MODIFY`
-  writes the pair in `DSE_6` ("Keep the pair"), and its `REVOKE MODIFY` removes `MODIFY`, `UPDATE` and `TRUNCATE`.
+- 3dt (2026-10-28, approved by the upgrade owner the same day, 3du, `plan/patches.md` 7.2.6, now 7.1.17): rule 2 says
+  that DSE 6.8 and 6.9 store the creator's permissions and `GRANT ALL` as the pair and `GRANT MODIFY` as `MODIFY`, where
+  it said that DSE 6.8 stores `GRANT MODIFY` as the pair, and how to revoke a `GRANT MODIFY` run on an upgraded node
+  despite item 4 (once the upgrade is complete, or after a rollback to DSE); only the table level was tested. Source: a
+  test on one DSE 6.8.65 node and one DSE 6.9.26 node (`GRANT MODIFY` stores `{'MODIFY'}` with DSE's deprecation
+  warning; `REVOKE MODIFY` of a row holding `{'TRUNCATE', 'UPDATE'}` leaves it, with the warning "Role '…' was not
+  granted MODIFY on <table …>"; `GRANT UPDATE` then `GRANT TRUNCATE` stores the pair); `CassandraAuthorizer` (P06,
+  decision 3dt): `GRANT MODIFY` writes the pair in `DSE_6` ("Keep the pair"), and its `REVOKE MODIFY` removes `MODIFY`,
+  `UPDATE` and `TRUNCATE`.
+- 3du (2026-10-28): the approval (the owner: "Approve"); the note "(The lines on how DSE stores `MODIFY` and this revoke
+  were corrected on 2026-10-28 and await the upgrade owner's approval.)" removed from rule 2.
 
 ### `stop`
 
@@ -523,6 +530,10 @@ In the order of the reference; anchors without ids are not listed.
 ### `s3b-step3b`
 
 - Decision 3l: HCD 2.0 converts DSE's hints files and delivers them to upgraded and DSE nodes.
+- 3du (2026-10-29, awaiting the upgrade owner's approval, `plan/patches.md` 7.2.7): the hints "naming a column HCD 2.0
+  does not know" among those dropped and counted. Source: `DseHintsConverter` of P08 (`122f18c75a`; on the integration
+  branch `164fb26700`): a hint whose decoding fails on an unknown column is dropped, counted as `unknownColumn` and
+  named in a WARN, where it failed the whole file.
 
 ### `s3b-step4`
 
@@ -532,6 +543,15 @@ In the order of the reference; anchors without ids are not listed.
   2026-10-21).
 - Runbook change R11 (7), local run L04 (section 7, item 7; section 9, finding 2): the WARNs expected at every start,
   `StartupClusterConnectivityChecker` from HCD-241 (code of the base), the proxy-grant WARN of "Security first" rule 2.
+- 3du (2026-10-29, awaiting the upgrade owner's approval, `plan/patches.md` 7.2.7): the summary of the hints conversion
+  with `0 for an unknown column` before `E expired`, and (in the reference) `G gone before their conversion`; the hints
+  dropped for an unknown column among the lost writes for F3; for an `unable to convert` WARN whose content cannot be
+  converted, the conversion fails the same way at every start, the node starting all the same (appendix A.10); the WARNs
+  of dropped hints are the only WARNs of `DseHintsConverter` step 4 accepts. Source: the summary and per-file INFO lines
+  of `DseHintsConverter` (P08, `122f18c75a`; on the integration branch `164fb26700`): "{} hints file(s) written by
+  DataStax Enterprise 6 found in {}, {} converted and deleted, {} gone before their conversion, {} left in place after a
+  failure; {} hint(s) converted, {} dropped ({} for a host not in the ring, {} for an unknown table, {} for an unknown
+  column, {} expired)". The validated runs logged the line without the two new counts.
 
 ### `s3b-step5`
 
@@ -822,6 +842,10 @@ In the order of the reference; anchors without ids are not listed.
 ### `a3`
 
 - Stage 9: the DSE access-control refusals. R11 (7): the proxy-grant WARN `Ignoring the unknown permission …` quoted.
+- 3du (2026-10-29, awaiting the upgrade owner's approval, `plan/patches.md` 7.2.7): the WARN of lone `UPDATE` or
+  `TRUNCATE` grants quoted as `Dse6AccessControlCheck` logs it since `13ff7f38fe` (P06's texts on the integration
+  branch; the warning itself is P16's): "…, DataStax Enterprise permissions: this software has MODIFY only, …", where it
+  said "…, written by DataStax Enterprise: …".
 
 ### `a4`
 
@@ -856,6 +880,18 @@ In the order of the reference; anchors without ids are not listed.
 ### `a10`
 
 - Stages 7 and 10: commit log, hints, Paxos and batchlog texts; stage 2: the commit log listing refusal.
+- 3du (2026-10-29, awaiting the upgrade owner's approval, `plan/patches.md` 7.2.7): the WARNs of `DseHintsConverter` as
+  P08 logs them (`122f18c75a`; on the integration branch `164fb26700`): the conversion that fails the same way at every
+  start ("Its content cannot be converted: …", for a checksum mismatch, a record cut short, a descriptor that is not
+  DSE's, a compressed or encrypted file or a hint that does not decode), the hints dropped for a host not in the ring
+  and for an unknown column, an empty DSE file that could not be deleted, a companion file that could not be deleted (a
+  `-Statistics.hints` companion matches P7's `*-v*.hints`, so P7 fails while it is there), the hints directory that
+  could not be listed, for DSE hints files or for the companions of those gone ("unable to look in {} for companion
+  files of DataStax Enterprise 6 hints files that are gone"); a compressed file is DSE's `hints_compression` (the
+  converter refuses a descriptor with parameters, as before P08's review), an encrypted one TDE's; a file cut short
+  converted whole or not at all (the owner: "Keep all-or-nothing", 7.1.20). The remedy for content that cannot be
+  converted, stop and report, is the runbook's; the WARN's own (a repair after the flag drop, then the file moved out)
+  is left to the upgrade owner. The table of appendix A's lookup gains the row of the dropped hints.
 
 ### `a11`
 
@@ -910,9 +946,12 @@ In the order of the reference; anchors without ids are not listed.
   the import marker's file names, section 4) were approved the same day, and its copy of DSE's node metadata directory
   (section 3b step 1, put back by section 4 step 5) was added that day at the upgrade owner's request; its check at
   every rollback … and the stop and report at every refusal of appendix A.2 … await the upgrade owner's approval": 3ds;
-  "await the upgrade owner's approval" there replaced by "were approved the same day": 3dt. "The reference's
-  correction of how DSE stores `MODIFY` ("Security first", item 2) awaits the upgrade owner's approval": 3dt
-  (`plan/patches.md` 7.2.6).
+  "await the upgrade owner's approval" there replaced by "were approved the same day": 3dt. "The reference's correction
+  of how DSE stores `MODIFY` ("Security first", item 2) awaits the upgrade owner's approval": 3dt (`plan/patches.md`
+  7.2.6); replaced by "…, as was the reference's correction of how DSE stores `MODIFY` ("Security first", item 2)": 3du.
+  "Its correction of 2026-10-29, the lines HCD 2.0 now logs when it converts DSE's hints files (section 3b step 4,
+  appendix A.10) and a WARN quoted in the reference's appendix A.3, awaits the upgrade owner's approval (not
+  validated)": 3du (`plan/patches.md` 7.2.7).
 - "No lab round has run such a build yet" (the Build required row): now "No validation run has used such a build
   yet" (3cu: the local runs L01 to L04 are not lab rounds and are not credited); since version 2.2, 3dc: "that
   release".
@@ -937,7 +976,8 @@ In the order of the reference; anchors without ids are not listed.
   last time on 2026-10-28, awaiting the upgrade owner's approval: …" (the check at every rollback, A.2 always stopped):
   3ds; now "Corrected a last time on 2026-10-28, and approved by the upgrade owner the same day: …": 3dt. "Corrected
   after a test on DSE 6.8.65 and 6.9.26, on 2026-10-28, awaiting the upgrade owner's approval: …" (how DSE stores
-  `MODIFY`, "Security first" item 2): 3dt.
+  `MODIFY`, "Security first" item 2): 3dt; now "…, and approved by the upgrade owner the same day: …": 3du. "Corrected
+  on 2026-10-29, awaiting the upgrade owner's approval: …" (the hints conversion lines): 3du (`plan/patches.md` 7.2.7).
 - Version 1.2's revision of 2026-10-20 no longer names "the default memtable pinned to `TrieMemtableStage2`": 3de (the
   owner: the pin "is not relevant to this work").
 
@@ -950,12 +990,19 @@ In the order of the reference; anchors without ids are not listed.
 - Scheme permissions blocked by the preflight, and proxy grants a warning: decision 3m.
 - DSE 6.8.65 stores `GRANT MODIFY` as `UPDATE` + `TRUNCATE`: the M1 lab cluster; DSE 6.9.26 stores `MODIFY` itself, with
   a deprecation warning: A37; the pair read as `MODIFY`, a single one never widened: the owner's decision of 2026-09-26.
-  Corrected by 3dt (awaiting the upgrade owner's approval, `plan/patches.md` 7.2.6), from a test on one DSE 6.8.65 node
-  and one DSE 6.9.26 node: both store `GRANT MODIFY` as `MODIFY`, with the deprecation warning, and the creator's
-  permissions, `GRANT ALL` and a `GRANT UPDATE` followed by a `GRANT TRUNCATE` as the pair (the M1 pair was one of
-  these); DSE's `REVOKE MODIFY` removes only a literal `MODIFY` (so the table's former "a revoke on either product
-  revokes everywhere" is gone, and the row's "What to do" says how to revoke and narrow); `GRANT UPDATE` alone exists on
-  both releases (the "Still open" of the "Known" item answered); P06 writes the pair in `DSE_6` ("Keep the pair").
+  Corrected by 3dt (approved by the upgrade owner the same day, 3du; `plan/patches.md` 7.2.6, now 7.1.17), from a test
+  on one DSE 6.8.65 node and one DSE 6.9.26 node: both store `GRANT MODIFY` as `MODIFY`, with the deprecation warning,
+  and the creator's permissions, `GRANT ALL` and a `GRANT UPDATE` followed by a `GRANT TRUNCATE` as the pair (the M1
+  pair was one of these); DSE's `REVOKE MODIFY` removes only a literal `MODIFY` (so the table's former "a revoke on
+  either product revokes everywhere" is gone, and the row's "What to do" says how to revoke and narrow); `GRANT UPDATE`
+  alone exists on both releases (the "Still open" of the "Known" item answered); P06 writes the pair in `DSE_6` ("Keep
+  the pair"). 3du: "awaiting the upgrade owner's approval" replaced by "and approved by the upgrade owner the same day"
+  (the row and the "Known" item); what a lone `UPDATE` allows said as "writes, that is inserts, updates and deletes",
+  and the "Known" item's "other statements were not tried" removed, at the owner's word (`plan/patches.md` 7.1.18: "no
+  need to change the docs to add that level of detail, INSERTs are not much different than UPDATE or DELETE"); the row's
+  "the role can still insert and truncate" now "write and truncate"; the row's citation "(the runbook's "Security
+  first", item 4)", written by 3dt, now "(runbook, "Security first", item 4)", a form that check (a) of
+  `tools/check-runbook-split.sh` knows (it failed on 3dt's).
 - The open item on the preflight's text of `SCHEME_PERMISSIONS` (`scheme/...` against DSE's
   `authentication_schemes/<scheme>`, A21; a stage 12b follow-up): closed and removed, the tool's text naming
   `authentication_schemes/...` (`NodeInspector`, the required build).
@@ -1028,6 +1075,24 @@ In the order of the reference; anchors without ids are not listed.
   merge of `main-5.0` into this work" now ends "and the review fixes of the first pull requests". Section 6's runbook
   line also names the reference's correction of how DSE stores `MODIFY` and the same in `SECURITY.md`, awaiting the
   upgrade owner's approval (`plan/patches.md` 7.2.6).
+- 3du: section 6's runbook line says that the reference's correction of how DSE stores `MODIFY`, and the same in
+  `SECURITY.md`, were approved the same day (`plan/patches.md` 7.1.17), and names the reference's correction of
+  2026-10-29 on the hints conversion lines, awaiting the upgrade owner's approval (7.2.7, not validated). Section 8's
+  counts measured again on 2026-10-29, after the fixes of P06's second commit, P07 and P08 reached the integration
+  branch (`13ff7f38fe` merged as `888ed3cdd3`, then `f0b3a45ce2`, `4afe9872c5` and `164fb26700`; the merge base is still
+  `b8bdd16490`): group 1 gains the 354 files of P07's DSE view fixtures (+3,638) and the README's new section (+131);
+  group 4 `DseViewHiddenColumns` (+49), `DseViewHiddenColumnCatalog` (+16), `UnfilteredSerializer` (+6),
+  `SerializationHeader` (+1) and `DseViewWireFormat` (+1), with `DseViewHiddenColumnCatalogTest` (+522) and
+  `DseViewUpdatesFixtureTest` (+687), two test files more, `DseViewHiddenColumnsTest` (+252) and `DseViewWireFormatTest`
+  (145 lines fewer); group 6 `DseHintsConverter` (+286), `CommitLog` (+6) and `HintsDispatcher` (+1), with
+  `DseHintsConversionTest` (+465), `CommitLogSegmentManagerCDCTest` (+39), `DseReplayedSegmentTest` (+11),
+  `DseCommitLogReplayTest` (+2), `DseHintsContentTest` (+2) and `DseHintsFileTest` (one line fewer); group 8
+  `CassandraAuthorizer` (+4) and `Dse6AccessControlCheck` (+1), with `CassandraAuthorizerDseRowsTest` (+7); group 14 the
+  in-JVM `Dse6ViewStartupTest` (+146, a test file more) and `DseDialectTestBase` (+1). 210 binary files more (442 in
+  all). "as of 2026-10-28" now "as of 2026-10-29". Then P09's fixes (`fe3d4a2b43`, the integration branch fast-forwarded
+  to it): group 11 `Dse6SaiVersionPin` (2 lines fewer) with `Dse6SaiVersionPinTest` (+19); group 13 `CompatStatus` (one
+  line fewer); group 14 `Dse6ModeSmokeTest` (+1). The totals: 151 main files, +22,117/−541; 838 test files,
+  +57,008/−290; 989 files, +79,125/−831.
 
 ### `PREFLIGHT.md`
 

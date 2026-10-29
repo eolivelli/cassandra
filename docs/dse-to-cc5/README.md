@@ -6,7 +6,7 @@ Cassandra" shipped as HCD 2.0) possible, and about automating it.
 
 **Start here:** [OVERVIEW.md](OVERVIEW.md), the design in one page for readers new to the project.
 
-Status (2026-10-28): **runbook version 2.2, not for production**: version 2.0, the short operator runbook split from 1.2
+Status (2026-10-29): **runbook version 2.2, not for production**: version 2.0, the short operator runbook split from 1.2
 (stage 14b) and approved by the upgrade owner (decision 3cp), with the runbook changes R9, R10 and R11 the owner
 approved on 2026-10-21 (decision 3cq), the two corrections after A60 (decision 3db), no build date (decision 3dc) and
 the corrections after A61 (decision 3dd), all approved (the wording written beyond 3dc and 3dd's corrections on
@@ -14,7 +14,10 @@ the corrections after A61 (decision 3dd), all approved (the wording written beyo
 corrections of 2026-10-28 on a start without the compatibility mode and on the import marker's names (3dr), approved the
 same day (3ds), and the copy of DSE's `nodes/` at section 3b step 1, put back by section 4 step 5, added the same day at
 the upgrade owner's request (3ds, not validated), with the check at every rollback for files DSE cannot read and the
-stop and report at every refusal of appendix A.2, approved the same day (3dt, not validated);
+stop and report at every refusal of appendix A.2, approved the same day (3dt, not validated), and the reference's
+correction of how DSE stores `MODIFY`, approved the same day (3du); the runbook's and the reference's correction of
+2026-10-29, the lines HCD 2.0 now logs when it converts DSE's hints files, awaits the owner's approval (3du, not
+validated);
 `RUNBOOK-REFERENCE.md` is its reference (1.2 approved by decisions 3bh, 3bk, 3bl, 3bm, 3bo, 3bp, 3bs, 3bt, 3bu, 3bw,
 3bx, 3by, 3cd, 3ce, 3ci and 3q; the runbook split decided by 3bq; first version of 2026-10-06, stage 12). The product
 code is on the stacked stage branches (stages 0–10 and 12b delivered, stage 14's code rounds, and stage 15 (a)'s sync
@@ -147,7 +150,19 @@ the record of DSE peers) and P06 (fork PR #82, draft: DSE's grants in `system_au
 their fixes on the integration branch; a DSE experiment showed that DSE's `REVOKE MODIFY` leaves the pair `UPDATE` +
 `TRUNCATE`, and that DSE stores `GRANT MODIFY` as `MODIFY` (the owner: "Keep the pair", so P06 still writes the pair in
 `DSE_6`; `SECURITY.md`, the runbook reference's "Security first" and `plan/runbook-sources.md` are corrected, awaiting
-the owner's approval, `plan/patches.md` 7.2.6); P07 is in progress (3dt).
+the owner's approval, `plan/patches.md` 7.2.6); P07 is in progress (3dt). The owner approved those corrections
+("Approve"), and kept the lone-grant warning's "inserts, updates and deletes" ("INSERTs are not much different than
+UPDATE or DELETE"); P06's PR has its second commit, the corrected texts on how DSE stores `MODIFY`. P07 (fork PR #83,
+draft: the sstables of DSE materialized views) is open, with a DSE-written view fixture of DSE 6.8.65 and 6.9.26 that
+checked the four facts about DSE the code assumed (one was false, in the safe direction: no code change), at the
+owner's request ("Yes, local DSE fixture"); P08 (fork PR #84, draft: DSE's commit log segments and hints files at the
+first start) is open, a DSE hints file cut short kept all or nothing (the owner: "Keep all-or-nothing"), hints for a
+column HCD 2.0 does not know now dropped and counted; the fixes of both are on the integration branch, and the lab
+reads both forms of the hints conversion summary. P05 is restacked on P04, so that P09 has one base; P09 (fork PR #85,
+draft: the SAI on-disk version pinned to the DSE release) is open, its fixes on the integration branch;
+every PR title now carries the patch number, `HCD-608: [Pnn] …`, at the owner's request. Open for the owner: the
+runbook's hints lines, and where the SAI property of a view test is restored (`plan/patches.md` 7.2.7 and 7.2.8;
+3du).
 Next: at the release cut, the release's version number in the runbook's header and section 1. Stage 15's TDE work is
 parked (3ck) and out of scope of the first version, as are stage 13 and the validation at scale (3dd). This branch holds
 the documents, questionnaires, answers and lab automation; `HISTORY.md` has the details.

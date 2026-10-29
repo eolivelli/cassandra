@@ -3741,6 +3741,38 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    7.2.6). P00 is ported to `origin` (`datastax/cassandra#2733`, label `dse6-ported-to-origin` on the fork PR). P07 is
    in progress. `OVERVIEW.md` §8's counts measured again against `b8bdd16490` (151 main files, +21,749/−541; 481 test
    files, +51,231/−290; 632 files, +72,980/−831). Details in `HISTORY.md` (2026-10-28).
+3du. (2026-10-29) **P07 to P09 opened; 7.2.6 approved; P05 on P04; the patch number in the PR titles.** On
+   `plan/patches.md` 7.2.6, the corrected texts on how DSE stores `MODIFY`: "Approve" (2026-10-28, 7.1.17); the notes
+   that they awaited approval are gone. On the warning of a lone `UPDATE` (2026-10-28): "no need to change the docs to
+   add that level of detail, INSERTs are not much different than UPDATE or DELETE" (7.1.18): the warning keeps "inserts,
+   updates and deletes", and `SECURITY.md` says "writes". P06's PR got its second commit, `dd4e0e3e85` (the texts on how
+   DSE stores `MODIFY`, behaviour unchanged, four review rounds), ported as `13ff7f38fe` (also the javadoc and the two
+   lone-grant warnings of `Dse6AccessControlCheck`), merged into the integration branch as `888ed3cdd3`. P07 is open:
+   draft PR #83, two commits on `dse6/p02-flag`, `37ead6fb6f` (seven review rounds; `LIVENESS_WITHOUT_HIDDEN_CELL`,
+   DSE's table id only, `FSError` and `AssertionError` at the catalog's load, no DSE path for static rows; new
+   `DseViewHiddenColumnCatalogTest` and in-JVM `Dse6ViewStartupTest`) and `3265fd93e0` (five review rounds), a fixture
+   of DSE 6.8.65 and 6.9.26 at the owner's word, "Yes, local DSE fixture" (2026-10-28, 7.1.19), which checked the four
+   facts the code assumed: (a), (b) and (d) hold, (c) is false in the safe direction (DSE's header names the hidden
+   column always), with no code change; the fixtures are in P07, not P01, so that no opened patch is restacked;
+   `DseViewUpdatesFixtureTest` fails by design in May 2036. Its fixes are `f0b3a45ce2` and `4afe9872c5` on
+   `dse-to-cc5-split-fixes`, the integration branch fast-forwarded to each. P15, P20 and P23 restore texts of P07; the
+   SAI property of `Dse6ViewStartupTest` goes to P22, the first patch with P07 and P09 below it, and the window before
+   it is put to the owner (`plan/patches.md` 7.2.8). The collection answer that said `hidden_columns` lists only views
+   of the legacy format has a dated correction note. P08 is open: draft PR #84, one commit, `122f18c75a`, on
+   `dse6/p02-flag` (seven review rounds; production 1 148 lines, the plan's 860 exceeded by the conversion behaviour
+   added in review: hints for an unknown column dropped and counted, distinct WARNs, empty files and orphan companions
+   deleted, files gone before their conversion counted); on a DSE hints file cut short: "Keep all-or-nothing"
+   (2026-10-29, 7.1.20). Its fixes are `164fb26700` (fast-forward). P13 and P15 restore texts of P08. The runbook and
+   its reference quote the new hints lines, awaiting the upgrade owner's approval (7.2.7); the lab reads both forms of
+   the summary line and counts the hints dropped for an unknown column as lost writes (lab `c0dbad7`, the submodule
+   moved). P05 was restacked on P04 (`6e0f8fc39e`, the same content), so that P09, opened on it, has one base; the
+   joins on P04 of P09 and P11 are gone. The owner, on 2026-10-29: "let's add to the PR title also the sequence number
+   of the patch (P01, P02...), not in the commit message. please update them now" (7.1.21): every PR title is `HCD-608:
+   [Pnn] <patch title>`, the nine open PRs retitled. P09 is open: draft PR #85, one commit, `ac5c1a2c3f`, on
+   `dse6/p05-startup-checks` (three review rounds; the rollback to DSE 6.9.26 with `ca` recorded as observed; a new row
+   of 1.2, the `compatstatus` line in `NONE`; P11 and P15 restore texts of it); its fixes are `fe3d4a2b43`
+   (fast-forward). `OVERVIEW.md` §8's counts measured again against `b8bdd16490` (151 main files, +22,117/−541; 838 test
+   files, +57,008/−290; 989 files, +79,125/−831). Details in `HISTORY.md` (2026-10-29).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

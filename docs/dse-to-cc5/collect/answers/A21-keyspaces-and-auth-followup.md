@@ -117,6 +117,14 @@ Custom role options are stored in a **separate table** `dse_security.role_option
 
 - **Read on every table load**: Yes. `SchemaKeyspace` reads all tables in `ALL` list (including `HIDDEN_COLUMNS`) when loading schema from disk (SchemaKeyspace.java:121–123). The `ViewColumns` are merged into the view's `TableMetadata` during `TableMetadata.build()` / `ViewTableMetadata` construction.
 
+**Correction (the DSE view fixtures of P07, 2026-10-28; recorded 2026-10-29).** The first bullet has it the wrong
+way round: `hidden_columns` lists the hidden columns of the views of DSE's **new** format (`version` 1 in
+`system_schema.views`), and a view of the old ("legacy") format has no row in it. Fixtures written by DSE 6.8.65 and
+DSE 6.9.26 show it (`test/data/dse-compat/sstables/dse-<version>-mv-updates/`, read by `DseViewUpdatesFixtureTest`):
+the new-format view `base_by_v` has the row of its hidden column `.v`, and the old-format view `legacy_by_v`, created
+by a node started with `-Dcassandra.mv.create_legacy_schema=true` (`version` 0), has none and no hidden column in its
+sstables. The answer above is otherwise left as written.
+
 ### `vertex_labels` / `edge_labels` (actually `vertices` / `edges` tables)
 
 - **Table names**: `system_schema.vertices` and `system_schema.edges` (constants `VERTEX_LABELS` = "vertices", `EDGE_LABELS` = "edges" at SchemaKeyspace.java:105–106).

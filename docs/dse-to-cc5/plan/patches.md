@@ -51,7 +51,9 @@ Some code runs in every mode on purpose: it reads what DSE left on disk, and tha
 | P05 | `checkSSTablesFormat` rewritten on the new `walkSSTableFiles` (shared with the DSE_6 artefact check); `checkDsePeersWithoutFlag` refuses a `NONE` start while the upgrade marker or a record of DSE peers exists, and fails closed (a marker whose presence cannot be checked, an unreadable metadata directory for example, or a record that cannot be read also refuses the start, naming the file and the override); `nodetool compatstatus` prints one more line, `DSE 6 peers on record        : not maintained (internode_compatibility_mode NONE)`, and the MessagingService MBean has the attribute `DsePeersOnRecord`, empty (decision 3dt) | same visits and the same refusals for the existing check (a new test pins it); the marker and the record exist only on a node that ran `DSE_6`; outside `DSE_6` nothing is recorded, loaded or written, and `EndpointMessagingVersions` takes the same path as before |
 | P06 | `CassandraAuthorizer` reads unknown permission names and unparseable or unknown resources as no grant, with a WARN once (before: exception); DSE's `UPDATE`+`TRUNCATE` read as `MODIFY` (INFO once); `Resources.tryFromName`. As opened (decision 3dt): `REVOKE MODIFY` on a data resource also removes `UPDATE` and `TRUNCATE` when the row holds them (a client warning and an INFO line when the role did not hold `MODIFY`); `GRANT` and `REVOKE` on a row with a null permissions set no longer throw a `NullPointerException`; DSE's `RESTRICT` (the `restricted` column) is not read, so a DSE restriction is not enforced (documented in `CassandraAuthorizer`); `nodetool compatstatus` prints one more line (the lone `UPDATE`/`TRUNCATE` grants dropped, in every mode) | this software never writes such rows: rows without DSE's names are read and written exactly as before |
 | P06 | `SecondaryIndexManager.dseOnlyIndexRefusal`: a `com.datastax.bdp.*` index class refuses the start with a DSE-specific message. As opened (decision 3dt): DSE 6.8's SAI class name `com.datastax.bdp.index.StorageAttachedIndex` is an alias of `StorageAttachedIndex` in every mode; `IndexMetadata.validate` accepts an unknown custom index class when `cassandra.index.unknown_custom_class.ignore` is set (the manager already loaded it as a `NoopIndex`) | before, the same start failed on an unknown class; no schema of this software names a `com.datastax.bdp` class; the property only lets `validate` agree with the manager |
-| P07 | `SerializationHeader` reads, in every mode, an sstable whose header names an unknown column starting with `.` through `DseViewHiddenColumns.resolve` (the hidden column of a DSE view: read, or refused with a DSE-specific `UnknownColumnException`; before, "Unknown column … during deserialization"); `SSTableWriter` drops that column from a header it reuses | this software never writes such a column name |
+| P07 | `SerializationHeader` reads, in every mode, an sstable whose header names an unknown column starting with `.` through `DseViewHiddenColumns.resolve` (the hidden column of a DSE view: read, or refused with a DSE-specific `UnknownColumnException`; before, "Unknown column … during deserialization"); `SSTableWriter` drops that column from a header it reuses. As opened (decision 3du): the hidden column of a regular base column in the view primary key is read with one INFO line per view, any other such column refused; `SerializationHeader.make` and `SSTableWriter.Builder.setSerializationHeader` drop the column from a header that has it, any other header returned as it is; `UnfilteredSerializer` takes the new row path only for such a header, never for a static row; a partial stream or a scrub of such an sstable writes the expired liveness of its rows without the hidden cell as it is, so the sstable written has the smallest minimum timestamp until it is compacted (overlapping compactions purge less, no expired sstable of the view is dropped whole, the timestamps of the next compaction take more bytes); the startup check of the views returns at once outside `DSE_6` | this software never writes such a column name, so no sstable it could read before is read differently; a table that is not a view, a static column and a name without the leading `.` fail as before |
+| P08 | none (decision 3du): the segment rename, the hints conversion and the WARN of unacknowledged hints are each gated by the mode; `HintsDescriptor`'s file name pattern is built from a shared host id expression, the same regular expression as before; the CDC segment manager's link clean-up moved to a helper unchanged | – |
+| P09 | `nodetool compatstatus` prints one more line, `SAI version pinned           : not checked (internode_compatibility_mode NONE)`, and the MessagingService MBean has the attribute `DseSaiVersionPin`, null (decision 3du); the check reads and checks nothing | outside `DSE_6` nothing is read, checked or refused |
 | P10, P11 | none: every pre-4.0 path is gated | `minimum_version` stays 40 |
 | P12 | `EndpointState` loses the HCD-241 pre-4.0 state translation | unreachable since `minimum_version` is 40: dead code with `NONE` |
 | P15 | `refuseJoinWithDsePeersInGossip` (bootstrap, replace) runs in every mode; `StorageProxy.setPaxosVariant` refuses the v2 variants while a peer is recorded at a pre-4.0 version | only a gossiped DSE `NET_VERSION` (256 or more) or a pre-4.0 peer triggers them |
@@ -218,15 +220,15 @@ Decision 3do (the owner, on how the texts of a patch read: "Accurate per patch")
 descriptions of `nodetool` commands) describe only what that patch does, not what later patches add. A later patch that
 adds a behaviour extends the texts it touches, so that once every patch is in, the texts read as the integration
 branch's again. The integration branch keeps its wording. The sentences a patch leaves out are listed under that patch,
-with the later patch that restores each. Patches on the same base (P04 to P08 on P02, for example) may extend the same
-text: one string literal, such as the description of `nodetool compatstatus`, or one comment of `conf/cassandra.yaml`.
-Each extends the text of its own base, so the branches conflict on that text when merged; the shared-files table names
-such texts. The same holds for code that sibling branches extend side by side: the sections of `CompatStatus`, the
-MBean, its implementation and `NodeProbe` (any two of these patches not on one chain: P05 against P06; P06 against P09;
-P06 and P09 against P11, P16 and P17; P16 against P17), and the methods of `CompatStatusTest` that still assert the
-lines of several patches. Since decision 3dp the integration branch's `CompatStatusTest` has one method per patch for
-the lines printed in `DSE_6` (`printsTheDialectPeersAndTheRefusalsInDse6Mode`, P02; `printsTheRecordInDse6Mode`, P05;
-`printsTheSaiVersionPinInDse6Mode`, P09; `printsTheAccessControlCheckInDse6Mode`, P16;
+with the later patch that restores each. Patches on the same base (P04, P06, P07 and P08 on P02, for example) may extend
+the same text: one string literal, such as the description of `nodetool compatstatus`, or one comment of
+`conf/cassandra.yaml`. Each extends the text of its own base, so the branches conflict on that text when merged; the
+shared-files table names such texts. The same holds for code that sibling branches extend side by side: the sections of
+`CompatStatus`, the MBean, its implementation and `NodeProbe` (any two of these patches not on one chain: P05 against
+P06; P06 against P09; P06 and P09 against P11, P16 and P17; P16 against P17), and the methods of `CompatStatusTest` that
+still assert the lines of several patches. Since decision 3dp the integration branch's `CompatStatusTest` has one method
+per patch for the lines printed in `DSE_6` (`printsTheDialectPeersAndTheRefusalsInDse6Mode`, P02;
+`printsTheRecordInDse6Mode`, P05; `printsTheSaiVersionPinInDse6Mode`, P09; `printsTheAccessControlCheckInDse6Mode`, P16;
 `printsTheNonCoreTracesInDse6Mode`, P17): each patch adds its own method whole and leaves the others alone. The
 integration branch's former `printsTheRecordAndTheRefusalsInDse6Mode` is gone and is not re-created in any patch. Three
 methods there still assert the lines of sibling branches and are the known conflict points: `printsModesAndPeerVersions`
@@ -259,24 +261,27 @@ followed by the patch title, HCD-608 being the umbrella ticket of the initiative
 2026-10-28: "All the PR titles and commit messages should start with HCD-608, because that's the umbrella ticket for the
 initiative, when you have time please fix all the current dse6-split patches and follow this pattern for all the patches
 related to this initiative"; section 4): for example
-`HCD-608: DSE 6 compatibility: test fixtures written by DSE 6.8 and 6.9`.
+`HCD-608: DSE 6 compatibility: test fixtures written by DSE 6.8 and 6.9`. The PR title, and not the commit subjects,
+also carries the patch number in brackets after the prefix (decision 3du; the owner, on 2026-10-29: "let's add to the PR
+title also the sequence number of the patch (P01, P02...), not in the commit message. please update them now"):
+`HCD-608: [P01] DSE 6 compatibility: test fixtures written by DSE 6.8 and 6.9` (section 4).
 
-| # | Title (PR title: `HCD-608: <title>`) | Base | After | Prod | Tests |
+| # | Title (PR title: `HCD-608: [Pnn] <title>`) | Base | After | Prod | Tests |
 |---|---|---|---|---|---|
 | P00 | In-JVM dtests: wait for the queued sstable deletions at instance stop; WithProperties restores absent properties | main-5.0 | – | 0 | ~220 |
 | P01 | DSE 6 compatibility: test fixtures written by DSE 6.8 and 6.9 | main-5.0 | – | 2 | ~1 900 + 365 data files |
 | P02 | DSE 6 compatibility: the `internode_compatibility_mode` flag and the on-disk output DSE reads | P01 | – | ~1 150 | ~1 300 |
 | P03 | DSE 6 compatibility: DSE's local keyspaces in the distributed schema | main-5.0 | – | ~110 | ~45 |
 | P04 | DSE 6 compatibility: import of DSE's node metadata files | P02 | – | ~780 | ~1 000 |
-| P05 | DSE 6 compatibility: startup checks, upgrade marker and record of DSE peers | P02 | – | ~830 | ~1 000 |
+| P05 | DSE 6 compatibility: startup checks, upgrade marker and record of DSE peers | P04 | – | ~830 | ~1 000 |
 | P06 | DSE 6 compatibility: DSE grants in system_auth and DSE index classes | P02 | – | ~780 | ~1 600 |
 | P07 | DSE 6 compatibility: sstables of DSE materialized views | P02 | – | ~930 | ~560 |
 | P08 | DSE 6 compatibility: DSE's commit log segments and hints files at the first start | P02 | – | ~860 | ~2 570 |
-| P09 | DSE 6 compatibility: SAI on-disk version pinned to the DSE release | P05 | P04 | ~490 | ~600 |
+| P09 | DSE 6 compatibility: SAI on-disk version pinned to the DSE release | P05 | – | ~490 | ~600 |
 | P10 | DSE 6 compatibility: pre-4.0 message codec, payload serializers and the read guard | P05 | P08 | ~1 600 | ~4 300 |
-| P11 | DSE 6 compatibility: pre-4.0 handshake and legacy framing with DSE 6 peers | P10 | P04 | ~2 150 | ~3 900 |
+| P11 | DSE 6 compatibility: pre-4.0 handshake and legacy framing with DSE 6 peers | P10 | – | ~2 150 | ~3 900 |
 | P12 | DSE 6 compatibility: gossip with DSE 6 peers | P11 | – | ~1 430 | ~2 700 |
-| P13 | DSE 6 compatibility: in-JVM mixed-cluster harness on HCD 1.2 nodes | P12 | P00, P03–P08 | ~100 (build) | ~3 300 |
+| P13 | DSE 6 compatibility: in-JVM mixed-cluster harness on HCD 1.2 nodes | P12 | P00, P03, P06–P08 | ~100 (build) | ~3 300 |
 | P14 | DSE 6 compatibility: schema exchange and system keyspace definitions | P13 | – | ~330 | ~1 300 |
 | P15 | DSE 6 compatibility: operational guards and the schema freeze | P14 | – | ~520 | ~1 400 |
 | P16 | DSE 6 compatibility: startup check of DSE access controls | P15 | P06 | ~1 060 | ~1 500 |
@@ -292,10 +297,14 @@ related to this initiative"; section 4): for example
 
 Totals: production ≈ 21 500, as in the code-only view. Tests: the column, an estimate, sums to about 42 700; the
 code-only view has 40 678 test lines outside the fixtures, plus the 8 186 text lines of the fixtures that P01's "365
-data files" stands for (48 864 in all). P22 is above the size target: its core, `NodeInspector`, is one 2 000-line
-class (risk 7.3.6). The two size columns stay the estimates made before the cut; an opened patch may differ (P03 as
-opened adds 88 production and 271 test lines, its new `DseLocalKeyspacesTest` among them; P04 864 and 1 320; P05 967
-and 1 249; P06 819 and 1 792).
+data files" stands for (48 864 in all). P22 is above the size target: its core, `NodeInspector`, is one 2 000-line class
+(risk 7.3.6). The two size columns stay the estimates made before the cut; an opened patch may differ (P03 as opened
+adds 88 production and 271 test lines, its new `DseLocalKeyspacesTest` among them; P04 864 and 1 320; P05 967 and 1 249;
+P06 819 and 1 792, 823 and 1 799 with its second commit; P07 984 and 2 150, with 354 fixture files and a section of the
+fixtures' README besides; P08 1 148 and 3 090). P05 was restacked on P04 on 2026-10-29 (decision 3du), so that P09,
+which needs both, has one base: P09 and P10, on P05, have P04 below them, and the joins on P04 of P09 and P11 are gone
+from the "After" column (section 3), as are P04 and P05 from P13's, now on its own chain. P09 as opened adds 490
+production and 639 test lines.
 
 ### P00 — In-JVM dtests: wait for the queued sstable deletions at instance stop; WithProperties restores absent properties
 
@@ -588,7 +597,7 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   `service/DsePeersRecordTest` (all but `gossipedDseVersionsReachTheRecordAtTheDialect`, its one method that uses
   `DsePeers`, which joins P12 with its helper `gossipNetVersion`; no method joins P11: the plan said "the other
   `DsePeers` methods P11", and there are none, decision 3dt), `locator/Ec2Snitches` (helper).
-* Depends on: P02.
+* Depends on: P02. Base P04 since 2026-10-29 (below).
 * Gate: the tests above; `StartupChecksTest`, `EndpointMessagingVersions` users (`MessagingServiceTest`).
 * Cleanup: C6 (the EC2 check's message).
 * Restores what P02 left out for it: the "DSE 6 peers on record" line of `CompatStatus` and its words of the
@@ -653,7 +662,11 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   wrote Paxos v2 state also wrote trie sstables newer than `bb`, which the `bb` pin outside the mode makes false, and
   its message says "Restore the node from its pre-upgrade snapshot", which holds no `nodes/` (the copy of the
   runbook's section 3b step 1 does). P05's PR is open: the fix is a follow-up commit on it, ported to
-  `dse-to-cc5-split-fixes` (section 6).
+  `dse-to-cc5-split-fixes` (section 6). *Still open (decision 3du): PR #81 has one commit.*
+* Restacked on P04 (decision 3du, 2026-10-29; decided while the patches were being prepared, not by the owner, who can
+  overrule it): PR #81's base is now `dse6/p04-nodes-import`, its head `6e0f8fc39e`, the same P05 content (P04's and
+  P05's files are disjoint), so that P09, which needs P04 and P05, has one base and the chain is P01 → P02 → P04 → P05
+  → P09. The combination was not built when it was restacked; the worker of P09 builds it.
 
 ### P06 — DSE 6 compatibility: DSE grants in system_auth and DSE index classes
 
@@ -744,13 +757,37 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   `GRANT MODIFY` in `DSE_6`; a `MODIFY` granted so can be revoked only on HCD 2.0, whose `REVOKE MODIFY` removes
   `MODIFY`, `UPDATE` and `TRUNCATE` (more than DSE's), or on DSE with `REVOKE UPDATE` and `REVOKE TRUNCATE` (DSE's
   `REVOKE MODIFY` leaves the pair, and the role keeps inserts and truncate).
-* Open item (decision 3dt): a follow-up commit on P06's PR, and its port on `dse-to-cc5-split-fixes`, corrects the code
-  texts the experiment contradicts: the comment of `DSE_UPDATE` and the javadoc of `CassandraAuthorizer.grant` (its "has
-  not been observed" and the claim that DSE 6.8.65 stores `GRANT MODIFY` as the pair, which the comments added in review
-  repeat), and PR #82's body (its "`MODIFY` stored as `UPDATE` + `TRUNCATE` (DSE 6.8.65's `GRANT MODIFY` …)", "DSE 6.9's
-  form" of a literal `MODIFY`, and "has not been observed" among the answers of its review); also the comment of
-  `CassandraAuthorizerDseRowsTest.rowsWrittenByDse6865`, "as DSE stored them: MODIFY as UPDATE + TRUNCATE, never alone
-  and never literal", true of those fixture rows (the creator's permissions) but not in general.
+* Open item (decision 3dt), *done (decision 3du), below*: a follow-up commit on P06's PR, and its port on
+  `dse-to-cc5-split-fixes`, corrects the code texts the experiment contradicts: the comment of `DSE_UPDATE` and the
+  javadoc of `CassandraAuthorizer.grant` (its "has not been observed" and the claim that DSE 6.8.65 stores `GRANT
+  MODIFY` as the pair, which the comments added in review repeat), and PR #82's body (its "`MODIFY` stored as `UPDATE` +
+  `TRUNCATE` (DSE 6.8.65's `GRANT MODIFY` …)", "DSE 6.9's form" of a literal `MODIFY`, and "has not been observed" among
+  the answers of its review); also the comment of `CassandraAuthorizerDseRowsTest.rowsWrittenByDse6865`, "as DSE stored
+  them: MODIFY as UPDATE + TRUNCATE, never alone and never literal", true of those fixture rows (the creator's
+  permissions) but not in general.
+* The follow-up commit (decision 3du): `dd4e0e3e85` on PR #82, "HCD-608: DSE 6 compatibility: DSE's GRANT MODIFY writes
+  the name MODIFY, not UPDATE and TRUNCATE", four review rounds. Texts only, behaviour unchanged: the comments and
+  javadoc of `CassandraAuthorizer` and `CompatStatus`, the test comments, and the javadoc of `grant`, which now states
+  how a `MODIFY` granted in `DSE_6` is revoked (`REVOKE MODIFY` on a node of this software; on a DSE node `REVOKE
+  UPDATE` and `REVOKE TRUNCATE`, and `REVOKE MODIFY` when the row also holds the name). In every mode two texts change,
+  with the tests that assert them: the INFO line logged once when the pair is read as `MODIFY` ends "DataStax Enterprise
+  writes the two for GRANT ALL and a creator's permissions, and this software for every grant of MODIFY (GRANT MODIFY,
+  GRANT ALL, a creator's permissions) with internode_compatibility_mode DSE_6 (logged once)", and the warning of a
+  `REVOKE MODIFY` that removes a lone name reads "Revoked <name> (a DataStax Enterprise permission), granted alone to
+  role '<role>' on <resource>, which this software did not honour". The message of the first commit still carries the
+  claim the experiment contradicts; the second commit's message corrects it, and both stay as they are (the PRs are
+  squash-merged on `datastax/cassandra`). PR #82's body was corrected with it. On the integration branch: `13ff7f38fe`
+  on `dse-to-cc5-split-fixes`, merged into it as `888ed3cdd3` (a merge commit, the integration branch having merged
+  3dt's documents meanwhile), which also corrects the javadoc of `Dse6AccessControlCheck` and a comment of
+  `Dse6AccessControlCheckTest`, and words the two warnings of `Dse6AccessControlCheck` on lone `UPDATE` or `TRUNCATE`
+  grants (startup pass and periodic check) "…, DataStax Enterprise permissions: this software has MODIFY only, …" where
+  they said "written by DataStax Enterprise" (this node writes the pair in the mode, and a DSE `REVOKE UPDATE` or
+  `REVOKE TRUNCATE` leaves the other alone), with the test constant `DROPPED` that asserts them; those two warnings are
+  P16's. Tested there: the P06 tests, `DsePreflightTest` and `Dse6AccessControlCheckTest`.
+* The wording of a lone grant (decision 3du): the warning of a lone `UPDATE` keeps "so the role loses inserts, updates
+  and deletes". The owner, on 2026-10-28, asked whether the warning and the documents should narrow it to what the DSE
+  experiment tried (a lone `UPDATE` allowed inserts): "no need to change the docs to add that level of detail, INSERTs
+  are not much different than UPDATE or DELETE" (7.1.18). The documents say "writes" for it (`SECURITY.md`).
 
 ### P07 — DSE 6 compatibility: sstables of DSE materialized views
 
@@ -765,6 +802,101 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
 * Depends on: P02 (`isDse6SSTableOutput`, `DseCompatRefusals`).
 * Gate: the test above; `SerializationHeaderTest`, `cql3/ViewTest`, `cql3/ViewComplexTest`.
 * Cleanup: C8 (links to `DseViewWireFormat`).
+* As opened (draft PR #83, label `dse6-split`, branch `dse6/p07-view-sstables` on `dse6/p02-flag`, two commits,
+  opened on 2026-10-28, decision 3du): `37ead6fb6f` (the patch, seven review rounds) and `3265fd93e0` (a DSE-written
+  view fixture, five review rounds). 984 production and 2 150 test lines, besides 354 fixture files and a section of
+  131 lines in the fixtures' README. Beyond the plan:
+  * tests: `db/view/DseViewHiddenColumnCatalogTest` (new; the catalog-only methods of `DseViewWireFormatTest`, P20's,
+    moved there on the integration branch too, with DSE 6.8.65's sstable of `system_schema.hidden_columns` from P01's
+    fixtures, corrupt and truncated sstables, an unlistable directory and another table id; on the integration branch
+    `DseViewWireFormatTest` keeps `aCatalogThatCannotBeReadRefusesTheViewData`, the wire part), in-JVM
+    `dsecompat/Dse6ViewStartupTest` (new: a node with a view started in `NONE`, then in `DSE_6` with DSE's table
+    listing the view's column, with an empty table and without it), `db/view/DseViewUpdatesFixtureTest` (new, the
+    second commit);
+  * code added in review, on the integration branch too: a row of a DSE view sstable without the hidden cell gets
+    `DseViewHiddenColumns.LIVENESS_WITHOUT_HIDDEN_CELL`, an expired liveness older than any write (before, no liveness,
+    and such a row was shown when it had live cells), so the merged row is live exactly when one of its sources has a
+    live hidden cell and compaction purges it otherwise; the catalog reads only DSE's table id
+    (`2461e8b28f6a31a1ac7230b9cd9c6ca5`), other ids skipped with a WARN (with several directories it had merged
+    readers of different table metadata, which failed an assertion); the load of the catalog also catches `FSError` and
+    `AssertionError` (a truncated copy) and applies the disk failure policy after the failure is recorded; the DSE row
+    path of `UnfilteredSerializer` is not taken for a static row.
+* The DSE facts and the fixture (decision 3du). The first commit relied on four facts about DSE that P01's view
+  fixture, with the hidden column alone, did not show; asked, the owner chose a new fixture from local runs of DSE:
+  "Yes, local DSE fixture" (7.1.19). The second commit adds sstables written by DSE 6.8.65 and DSE 6.9.26
+  (`test/data/dse-compat/sstables/dse-6.8.65-mv-updates/` and `dse-6.9.26-mv-updates/`, 177 files each: a view whose
+  base table has other regular columns, written by every kind of base update, one flush each; the base table's
+  sstables; a view of DSE's old format; DSE's `system_schema.hidden_columns`; what DSE answered, its `sstabledump` and
+  `sstablemetadata`), read by the new `DseViewUpdatesFixtureTest` (6 tests). What they show:
+  * (a) DSE writes the hidden cell in every update of a live view entry: holds (the only view rows without it carry a
+    row deletion);
+  * (b) DSE orders the hidden column among the other regular columns as this software does: holds (simple columns
+    before complex ones, each by name; the javadoc's example corrected: `"-x"` sorts before `.v`);
+  * (c) a DSE view sstable none of whose rows has a hidden cell does not name the column: false, in the safe direction.
+    DSE's header names every regular column of the view, the hidden one included, whatever its rows hold, so every row
+    DSE wrote without the hidden cell reads as dead unless another sstable has its live hidden cell; no code change, and
+    the javadoc keeps the limit it described as a conditional statement;
+  * (d) a view of DSE's old format has no row in `system_schema.hidden_columns`: holds, with a view created by a DSE
+    node started with `-Dcassandra.mv.create_legacy_schema=true` (`version` 0 in `system_schema.views`, the new
+    format 1). DSE refuses to create a view of the new format while a node of the cluster runs a release before DSE 6.7
+    or is not a DSE node. Not checked: a view created on DSE 5.1 or 6.0 and kept through an upgrade.
+  The fixtures are in P07, not in P01 with the other DSE fixtures (decision 3du, a deviation from P01's "the
+  artefacts real DSE 6.8.65 and 6.9.26 nodes wrote"): P02 to P06 stack on P01, and adding them there would have
+  restacked every opened patch. `DseViewUpdatesFixtureTest` fails by design, with a message, once the rows of the
+  fixture with a long TTL expire, in May 2036; its purge path does not depend on the date (a user-defined compaction
+  with `gcBefore`). The collection answer that said the opposite of (d) (A21, Q21.04: `hidden_columns` lists only views
+  of the legacy format) has a dated correction note below it (decision 3du); the answer itself is left as written.
+* Behaviour outside `DSE_6`: 1.2's row, extended (decision 3du); the PR body lists it with the texts P07 adds.
+* Gate as run, green (JDK 17): `DseViewUpdatesFixtureTest` (6), `DseViewHiddenColumnsTest` (10),
+  `DseViewHiddenColumnCatalogTest` (7), in-JVM `Dse6ViewStartupTest` (1); `SerializationHeaderTest` (5),
+  `cql3.ViewTest` (22), `cql3.ViewComplexTest` (16), `UnfilteredSerializerTest` (4); with the first commit only,
+  `ViewComplexLivenessTest` (12), `ViewComplexDeletionsTest` (20), `ViewComplexTombstoneTest` (8),
+  `ViewComplexTTLTest` (20), `ViewComplexUpdatesTest` (32), `ViewTimesTest` (10), `ViewBuilderTaskTest` (1), in-JVM
+  `Dse6ModeSmokeTest` (2) (the second commit changes no code they run); checkstyle, checkstyle-test and
+  `ant rat-check` (the fixture files are covered by the existing exclusions under `test/data`).
+* On the integration branch: `f0b3a45ce2` on `dse-to-cc5-split-fixes` (C1; the review fixes above; the new tests; the
+  catalog-only methods moved out of `DseViewWireFormatTest`), built on the integration branch at `888ed3cdd3`, which
+  fast-forwarded to it; then `4afe9872c5` (the fixture, its test and the javadoc facts, also in `DseViewWireFormat` and
+  in the javadoc of the empty DSE table the in-JVM tests create, `DseDialectTestBase`; the texts the PR rewords keep
+  the integration branch's wording, and the new test imports the DSE sstables with the mode off, the upgrade guards
+  refusing an import in `DSE_6`), which it fast-forwarded to as well. Tested there as their messages list, with
+  `DseViewWireFormatTest`, `DsePreflightTest` and the in-JVM `MixedModeMaterializedViewTest` among them.
+* The texts of P07 (rule 1.8; decided while the patch was prepared, not by the owner, who can overrule it): the texts
+  that justified the startup check by the exchange of view data with DSE 6 nodes, which P07 does not do, describe what
+  it does (reading DSE's view sstables and DSE's catalog), in the second commit; P20, which adds the exchange,
+  restores them (below).
+* Texts restored by later patches (1.8, decision 3du):
+  * P20 (view data on the wire): the javadoc of `SerializationHeader` on the view data of DSE 6 peers; in
+    `UnfilteredSerializer`, the comments of the DSE row path and its condition `else if (header.isForSSTable())`; the
+    paragraph of the class javadoc of `DseViewHiddenColumns` on the view data exchanged with DSE nodes
+    (`DseViewWireFormat`); in `DseViewHiddenColumnCatalog`, the class javadoc's paragraph on the startup check and the
+    javadocs of `REFUSED_VIEW`, `Translation`, `checkViewsAtStartup`, `StartupProblem`, `startupProblems` and
+    `translatedColumn`, its messages (the two startup refusals: "this software only reproduces the hidden column of a
+    regular base column in the view primary key, and refuses the view's data rather than return wrong view rows", and
+    "the data directories of this node do not hold the table DSE wrote, and this software cannot tell which hidden
+    columns DSE keeps in the view's data") and its log lines; the comments at the `checkViewsAtStartup` calls of
+    `CassandraDaemon` and of the in-JVM `Instance`; in the tests, the messages and log lines that
+    `DseViewHiddenColumnCatalogTest`, `DseViewUpdatesFixtureTest` (the WARN of a view DSE lists no hidden column for)
+    and `Dse6ViewStartupTest` assert, a comment and the javadoc of
+    `DseViewHiddenColumnCatalogTest.startupRefusesTheViewsWhoseDataCannotBeRead`, and its name, which was
+    `…CannotBeExchanged`;
+  * P15 (schema freeze and upgrade guards): the clause of the catalog's javadoc on the schema freeze; in
+    `DseViewHiddenColumnsTest`, `DseViewHiddenColumnCatalogTest` and `DseViewUpdatesFixtureTest`, the class comment that
+    names the schema freeze (P07's names the property reserved for schema changes in the mode) and the switch of the
+    mode to `NONE` around the sstable import of `importInto`, which the upgrade guards refuse in `DSE_6`;
+  * P23 (preflight, schema inspection): the clause of the javadoc of `DseViewHiddenColumns.requiredHiddenColumn` (the
+    form for a view and a base table given) on the preflight, which builds them from DSE's `system_schema` rows;
+  * P22 (the SAI pin in a view test): the integration branch's `Dse6ViewStartupTest` sets
+    `cassandra.sai.latest.version` to `aa`, which a start in `DSE_6` needs once P09's pin is in. P09 is not on P07's
+    chain, so P09 cannot restore it; the first patch with both P07 and P09 below it, in the graph of section 3, is
+    P22. Until then, a branch holding both without the property fails that test (7.2.8).
+* Open items (decision 3du): the table of the fixtures' README says, for `dse-6.8.65`, "the public release (no build
+  hash recorded)", while P07's new section records that the DSE 6.8.65 node of the new fixture logs its version as
+  `6.8.65-4a7b9eb`. The row describes the lab cluster's fixtures, published as they are (7.1.1), so both may hold;
+  whether the row names that build is left to a follow-up of P07, on the integration branch too. An idea for later, not
+  in any patch: the startup check could read the `version` column of DSE's `system_schema.views` (0 for the old format,
+  1 for the new) to tell an old-format view from a catalog missing from the data directories, where the WARN now says
+  either.
 
 ### P08 — DSE 6 compatibility: DSE's commit log segments and hints files at the first start
 
@@ -778,6 +910,45 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   `DseHintsContentTest`. `hints/DseHintsAcknowledgementTest` joins P10 (it dispatches at version 11).
 * Depends on: P02, P01. The two halves could be two PRs (commit log ≈ 100 lines).
 * Gate: the tests above; `CommitLogTest`, `HintsCatalogTest`, `HintsServiceTest`.
+* As opened (draft PR #84, label `dse6-split`, branch `dse6/p08-commitlog-hints` on `dse6/p02-flag`, one commit,
+  `122f18c75a`, opened on 2026-10-28, decision 3du): the files as planned, in one PR; 1 148 production and 3 090 test
+  lines. Production is above the plan's 860 because of code added in review to `DseHintsConverter`, on the integration
+  branch too:
+  * a hint that names a column unknown here is dropped and counted, with a WARN naming the columns (before, it failed
+    the whole file at every start);
+  * content that cannot be converted (a checksum mismatch, a record cut short, a descriptor that is not DSE's, a
+    compressed or encrypted file, a hint that does not decode) has its own WARN, saying that the conversion fails the
+    same way at every start, apart from the WARN of a write or delete error, which is retried at the next start;
+  * a WARN for the hints of a host that is not in the ring; the WARNs of dropped hints are logged before the hand-over;
+  * an empty DSE hints file is deleted; the companion files of DSE hints files that are gone are deleted at every
+    run; a file gone before its conversion is counted as such;
+  * so the summary line gains "…, {} gone before their conversion, …", and the summary and the line of each file
+    "{} for an unknown column" (the lab reads both forms of the summary, the HCD 2.0 tarballs it runs writing the old
+    one; section 6).
+  The data safety was checked in review: a crash between the steps can deliver hints twice and does not lose them,
+  given the best-effort sync of the directory. The WARN of `HintsDispatcher` for unacknowledged hints cannot fire
+  until the handshake patch (P11) makes a pre-4.0 version reachable. `hints/DseHintsAcknowledgementTest` and its helper
+  `hints/HintMessages` join P10, as planned.
+* A DSE hints file cut short (decision 3du): converted whole or not at all, a cut last record included. A reviewer
+  proposed converting up to the cut; the owner, on 2026-10-29: "Keep all-or-nothing" (7.1.20).
+* Behaviour outside `DSE_6`: none (1.2's row, decision 3du).
+* Gate as run, green (JDK 17): `DseHintsConversionTest` (61), `DseReplayedSegmentTest` (8), `DseCommitLogReplayTest`
+  (16), `CommitLogSegmentManagerCDCTest` (12), `DseHintsFileTest` (8), `DseHintsContentTest` (3); `BatchCommitLogTest`
+  (1440) and `GroupCommitLogTest` (1332) (the `CommitLogTest` subclasses), `CommitLogSegmentHandlerTest` (4),
+  `CommitLogUpgradeTest` (4), `HintsCatalogTest` (5), `HintsServiceTest` (8), `HintsDescriptorTest` (11),
+  `HintsDispatcherTest` (3); checkstyle, checkstyle-test and `ant rat-check`. Seven review rounds.
+* On the integration branch: `164fb26700` on `dse-to-cc5-split-fixes` (C1, C2; the review changes above; the reworded
+  javadocs and comments; the new test cases; the in-JVM `Dse6HintsConversionTest` follows the reworded INFO and
+  summary lines), built on the integration branch at `4afe9872c5`, which fast-forwarded to it. Tested there as its
+  message lists, with `DseHintsAcknowledgementTest` (8) and the in-JVM `Dse6HintsConversionTest` and
+  `Dse6RollbackArtefactsTest`.
+* Texts restored by later patches (1.8, decision 3du): P13 (in-JVM harness), the sentence of the class javadoc of
+  `DseCommitLogReplayTest` saying that a real start is covered by the in-JVM `Dse6RollbackArtefactsTest` (P08: "is not
+  exercised here: this test drives the replay directly"); P15 (schema freeze), the schema freeze in the javadoc of
+  `DseCommitLogReplayTest.createFixtureSchema` (P08 names the property `allow_ddl` instead). The integration branch took
+  P08's wording with `164fb26700`, so P13 and P15 restore those texts on both sides.
+* The documents (decision 3du): the runbook and its reference quote the summary line and the WARNs of the conversion
+  as P08 logs them, a correction awaiting the upgrade owner's approval (7.2.7).
 
 ### P09 — DSE 6 compatibility: SAI on-disk version pinned to the DSE release
 
@@ -789,8 +960,32 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
 * Tests: `service/Dse6SaiVersionPinTest`, the SAI lines of `Dse6ModeSmokeTest` (the helper `assertSaiVersionPinned`,
   its call and the SAI property), `CompatStatusTest` SAI methods.
 * Depends on: P04 (`CC4UpgradeNodesPersistence.localReleaseVersionInNodesDirectory`), P05 (`StartupChecks`), P02 (C5).
+  Since P05's restack on P04 (decision 3du), P09's base P05 holds both; P09 is no longer a join on P04.
 * Gate: the tests above; `StartupChecksTest`.
 * Cleanup: C6, C8.
+* Does not restore the SAI property of P07's `Dse6ViewStartupTest`, which is not on its branch: P22 does (P07's
+  entry, 7.2.8).
+* As opened (draft PR #85, label `dse6-split`, branch `dse6/p09-sai-pin` on `dse6/p05-startup-checks`, one commit,
+  `ac5c1a2c3f`, opened on 2026-10-29, decision 3du): the files as planned, 490 production and 639 test lines; three
+  review rounds. Its base, P05 on P04, was built first (`ant realclean jar build-test`) and `StartupChecksTest` (15),
+  `CC4NodesFileReaderDseTest` (44) and `Dse6StartupChecksTest` (33) ran green on it. Changed in review, on the
+  integration branch too: the class javadoc of `Dse6SaiVersionPin` records that a rollback to DSE 6.9.26 with the pin at
+  `ca`, like one to DSE 6.8.65 with the pin at `aa`, kept the index files the upgraded node wrote without rebuilding
+  them (A34), where it said that the 6.9.26 rollback was still to be run; its example of a node with no DSE release
+  stored is "a node that never ran DSE", where it said "the in-JVM tests whose old nodes are HCD 1.2"; the refusal no
+  longer points at the runbook (C6); `CompatStatus.printDseSaiVersionPin` is private; the new test
+  `saiVersionOfEachDseReleaseNamesTheIndexFilesItWrote` (the version pinned for each DSE release names the SAI files of
+  its fixture sstables), the peer without an address exercised.
+* Behaviour outside `DSE_6`: 1.2's new row (decision 3du).
+* Gate as run, green (JDK 17): `Dse6SaiVersionPinTest` (20), `StartupChecksTest` (15), `Dse6StartupChecksTest` (33),
+  `CompatStatusTest` (9), in-JVM `Dse6ModeSmokeTest` (2); checkstyle, checkstyle-test and `ant rat-check`.
+* On the integration branch: `fe3d4a2b43` on `dse-to-cc5-split-fixes`, built on the integration branch at
+  `164fb26700`, which fast-forwarded to it.
+* Texts restored by later patches (1.8, decision 3du): P11 (handshake), the sentence on the pre-4.0 dialect after the
+  SAI one in the `internode_compatibility_mode` comment of both yaml files, and the dialect clause of the WARN asserted
+  by `Dse6ModeSmokeTest`; P15 (schema freeze), the clause of the class javadoc of `Dse6ModeSmokeTest` on the freeze. In
+  the description and the class javadoc of `CompatStatus`, P09's words come before those of P06, P11, P16 and P17,
+  which extend them (P06 being a sibling branch, the two meet at the merge, 1.8).
 * Restores what P02 left out for it: in `Dse6ModeSmokeTest`, the SAI property of the `DSE_6` test with its comment, the
   call of `assertSaiVersionPinned(cluster, out)` and the helpers `assertSaiVersionPinned` and `saiVersionPinRefusal`;
   the SAI sentence of both yaml files (P02's "Texts restored by later patches"); the "SAI version pinned" line of
@@ -888,6 +1083,9 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   the map of an outbound connection, the dialect assumed by `DseDialectVersions.seed` and
   `EndpointMessagingVersions.assume`); in the class javadoc of `DsePeersRecordTest`, "the dialect from a handshake";
   its own part of `CompatStatusTest.aDseNodeKnownFromGossipOnlyWithoutTheMode` (1.8).
+* Restores what P09 left out for it (1.8, decision 3du): the sentence on the pre-4.0 dialect after the SAI sentence of
+  the `internode_compatibility_mode` comment in both yaml files; the dialect clause of the WARN asserted by
+  `Dse6ModeSmokeTest`.
 
 ### P12 — DSE 6 compatibility: gossip with DSE 6 peers
 
@@ -948,6 +1146,9 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   (the harness stops and restarts instances).
 * Gate: `ant test-jvm-dtest-dse` for the classes above (needs `build/dtest-4.0.11.0.jar` from the script, JDK 11).
 * Cleanup: C7 (`Dse6RollbackArtefactsTest`).
+* Restores what P08 left out for it (1.8, decision 3du): the sentence of the class javadoc of `DseCommitLogReplayTest`
+  saying that a real start is covered by the in-JVM `Dse6RollbackArtefactsTest`, on the integration branch too, which
+  took P08's wording (texts only).
 
 ### P14 — DSE 6 compatibility: schema exchange and system keyspace definitions
 
@@ -997,6 +1198,13 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   `CassandraAuthorizer.grant`; the comments on the schema freeze in `CassandraAuthorizerDse6Test` and
   `Dse6IndexClassesTest`. So P15 also touches `auth/CassandraAuthorizer.java`, `CassandraAuthorizerDse6Test` and
   `Dse6IndexClassesTest` (texts only).
+* Restores what P09 left out for it (1.8, decision 3du): the clause of the class javadoc of `Dse6ModeSmokeTest` on the
+  schema freeze.
+* Restores what P07 and P08 left out for it (1.8, decision 3du): the clause of the javadoc of
+  `DseViewHiddenColumnCatalog` on the schema freeze; in `DseViewHiddenColumnsTest`, `DseViewHiddenColumnCatalogTest` and
+  `DseViewUpdatesFixtureTest`, the class comment that names the schema freeze and the switch of the mode to `NONE`
+  around the sstable import of `importInto`, which its guards refuse in `DSE_6`; the schema freeze in the javadoc of
+  `DseCommitLogReplayTest.createFixtureSchema`, on the integration branch too, which took P08's wording.
 * Open item (decision 3dt; the owner, on the drain window of P05's `DsePeersRecord`: "a later patch is okay", 7.1.15):
   a final, synchronous write of the record of DSE peers when `StorageService.drain` stops messaging, so that a change
   recorded in the last moments before the drain reaches the file; then the drain-window paragraph of the
@@ -1104,6 +1312,12 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   the `hidden_columns` lines of `DseDialectTestBase`.
 * Depends on: P07 (catalog), P10 (pre-4.0 serializers), P13.
 * Gate: the tests above; `ColumnFilterTest`, `ReadCommandTest`, `ReadResponseTest`, `cql3/ViewTest`.
+* Restores what P07 left out for it (1.8, decision 3du): the texts of the view data exchanged with DSE 6 nodes, listed
+  under P07 (`SerializationHeader`, `UnfilteredSerializer` with its condition `else if (header.isForSSTable())`,
+  `DseViewHiddenColumns`, `DseViewHiddenColumnCatalog` with its two startup refusals and its log lines, the comments
+  of `CassandraDaemon` and of the in-JVM `Instance`, and the tests that assert them, with the name
+  `startupRefusesTheViewsWhoseDataCannotBeExchanged`). On the integration branch `DseViewWireFormatTest` keeps
+  `aCatalogThatCannotBeReadRefusesTheViewData`, the wire part of a method P07 moved to `DseViewHiddenColumnCatalogTest`.
 
 ### P21 — DSE 6 compatibility: mixed-cluster tests with two data centers
 
@@ -1133,6 +1347,10 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   `CassandraAuthorizer` (P06: "for a caller that reads DSE's rows itself"); the class javadoc of
   `CassandraAuthorizerDseNamesTest`. So P22 touches `auth/CassandraAuthorizer.java` and
   `CassandraAuthorizerDseNamesTest` (texts only).
+* Restores what P07 left out (1.8, decision 3du): in the in-JVM `Dse6ViewStartupTest`, the SAI property
+  `cassandra.sai.latest.version` set to `aa` with its comment, which a start in `DSE_6` needs once P09 is in. P22 is
+  the first patch with both P07 and P09 below it in the graph of section 3 (it is merged after P02–P21); 7.2.8 is the
+  question of the window before it.
 
 ### P23 — DSE 6 compatibility: preflight tool, schema inspection
 
@@ -1142,6 +1360,10 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
 * Depends on: P22; `Dse6AccessControlCheck` (P16), `CassandraAuthorizer` (P06), `DseViewHiddenColumnCatalog` and
   `DseViewHiddenColumns` (P07), `Dse6NonCoreTraces` (P17).
 * Cleanup: C6.
+* Restores what P07 left out for it (1.8, decision 3du): the clause of the javadoc of
+  `DseViewHiddenColumns.requiredHiddenColumn` (the form for a view and a base table given) on the DSE 6 preflight
+  inspection, which builds them from DSE's `system_schema` rows, offline. So P23 touches
+  `db/view/DseViewHiddenColumns.java` (texts only).
 
 ### P24 — DSE 6 compatibility: preflight tool, cluster aggregate
 
@@ -1214,16 +1436,14 @@ flowchart TB
     P01 --> P02[P02 flag, on-disk output, compatstatus]
     M --> P03[P03 DSE local keyspaces]
     P02 --> P04[P04 nodes files import]
-    P02 --> P05[P05 startup checks, marker, record]
+    P04 --> P05[P05 startup checks, marker, record]
     P02 --> P06[P06 DSE grants, index classes]
     P02 --> P07[P07 view sstables]
     P02 --> P08[P08 commit log and hints of DSE]
     P05 --> P09[P09 SAI pin]
-    P04 -.-> P09
     P05 --> P10[P10 codec, serializers, read guard]
     P08 -.-> P10
     P10 --> P11[P11 handshake, framing]
-    P04 -.-> P11
     P11 --> P12[P12 gossip]
     P12 --> P13[P13 mixed-cluster harness]
     P03 -.-> P13
@@ -1253,10 +1473,12 @@ flowchart TB
     P24 --> P25[P25 preflight: Paxos rollback]
 ```
 
-Solid arrow: the PR's base (stacked). Dotted arrow: must be merged first (join). In merge waves:
+Solid arrow: the PR's base (stacked). Dotted arrow: must be merged first (join). P05 is on P04 since 2026-10-29
+(decision 3du), so that P09, which needs both, has one base; P09 and P11 then have P04 below them, and their joins on
+P04 are gone. In merge waves:
 
 1. P00, P01 and P03 (on `main-5.0`), then P02 (on P01).
-2. P04–P08, in any order, reviewed in parallel. All on P02.
+2. P04, P06, P07 and P08, in any order, reviewed in parallel, all on P02; P05 (on P04) after P04.
 3. P09 (side), the chain P10 → P11 → P12 → P13, and P18 (side, on P11).
 4. On P13: the chain P14 → P15 → {P16, P17} (P17 merged after P16); P19, P20 in parallel.
 5. P21; then P22 → P23 → P24 → P25, on `main-5.0` once every server patch is merged.
@@ -1290,6 +1512,15 @@ plus P13: the wire code of P10–P12 has no mixed-cluster test until P13.
   retitled and its commits rewritten with the same trees (P00 `4769ec8a41`, P01 `76f1ba1b2e`, P02 `e55812f7b5`, P03
   `93d626976f`, P04 `bbb3661e1b`, P05 `f199f07b5c`; P06 was opened with that subject). Check before each push:
   `git log --format=%s <base>..<branch>` prints only subjects that start with `HCD-608: `.
+* The PR title also carries the patch number, the commit subjects do not (decision 3du; the owner, on 2026-10-29: "let's
+  add to the PR title also the sequence number of the patch (P01, P02...), not in the commit message. please update them
+  now"): the PR title is `HCD-608: [Pnn] <patch title>`, the subject of each of its commits stays `HCD-608: <patch
+  title>`. The nine open PRs were retitled the same day: #75 `[P00]`, #77 `[P01]`, #78 `[P02]`, #79 `[P03]`, #80
+  `[P04]`, #81 `[P05]`, #82 `[P06]`, #83 `[P07]`, #84 `[P08]`; each later PR is opened so (P09: #85, `HCD-608: [P09]
+  …`). The title of P00's port, `datastax/cassandra#2733`, was not changed (the owner ports with his skill, which
+  matches an origin PR by its head branch before its title; not checked, the gh token not being authorized for the
+  datastax organization's single sign-on). Check before each push: `gh pr view <n> -R eolivelli/cassandra --json title`
+  starts with `HCD-608: [Pnn] `.
 * Every commit of a PR of the series has the author `Enrico Olivelli <enrico.olivelli@ibm.com>` (decision 3ds; the
   owner, on 2026-10-28: "Please amend all the dse6-split commits so that the git author is enrico.olivelli@ibm.com").
   P00 to P04 were rewritten that day with the same trees, the committer unchanged and a trailing blank line added to
@@ -1298,7 +1529,10 @@ plus P13: the wire code of P10–P12 has no mixed-cluster test until P13.
   of P00 to P06 went through `git stripspace`, the same trees, and no message ends with an empty line any more (3ds's
   note that each ends with one is outdated, decision 3dt). The heads since: P00 `86c8705c39`, P01 `db3552a989`, P02
   `3f8cc78756`, P03 `ee9089be56`, P04 `244879399b`, P05 `e24b7f7efd`, P06 `2ab06cc0f8`, each force-pushed with a lease.
-  Check before each push: `git log --format='%an <%ae>' <base>..<branch> | sort -u` prints that author only.
+  Check before each push: `git log --format='%an <%ae>' <base>..<branch> | sort -u` prints that author only. Since
+  then (decision 3du): P06 got its second commit, `dd4e0e3e85`; P05 was restacked on P04 as `6e0f8fc39e`; P07 was
+  opened with two commits (head `3265fd93e0`), P08 with one (`122f18c75a`) and P09 with one (`ac5c1a2c3f`), each with
+  that author and the subject `HCD-608: …`.
 * The port to `datastax/cassandra` (`origin`) is done with the owner's Bob skill `.bob/skills/dse6-pr-sync` (on
   `dse-to-cc5-integration`, `3f7e444818`, decision 3ds; the owner: "FYI I have pushed a new Bob skill in the
   integration branch that will allow me to sync the PRs in eolivelli with datastax/cassandra"): it lists the PRs with
@@ -1320,9 +1554,9 @@ plus P13: the wire code of P10–P12 has no mixed-cluster test until P13.
   skill adds to every ported PR (`gh pr list -R eolivelli/cassandra --label dse6-ported-to-origin` lists them).
 * Every PR of the series carries the GitHub label `dse6-split` (decision 3dp; the owner, on 2026-10-28: "can you please
   mark each PR of this series with a GH label ? I will use that label to check the status of the porting to origin").
-  The label exists on github.com/eolivelli/cassandra; #75, #77, #78, #79, #80, #81 and #82 carry it, and each later PR
-  gets it when it is opened (`gh pr create … --label dse6-split`, or `gh pr edit <n> --add-label dse6-split`). The
-  series at a glance: `gh pr list -R eolivelli/cassandra --label dse6-split --state all`.
+  The label exists on github.com/eolivelli/cassandra; #75, #77, #78, #79, #80, #81, #82, #83, #84 and #85 carry it, and
+  each later PR gets it when it is opened (`gh pr create … --label dse6-split`, or `gh pr edit <n> --add-label
+  dse6-split`). The series at a glance: `gh pr list -R eolivelli/cassandra --label dse6-split --state all`.
 * A lower patch changes (review fixes): rebase every branch above it, lowest first, `git rebase --onto dse6/p10-codec
   <old tip of p10> dse6/p11-handshake`, then push with `--force-with-lease`. Keep the old tips (`git rev-parse` before
   the rebase) in the PR conversation or a local note; never merge a lower branch into an upper one.
@@ -1407,7 +1641,13 @@ cd - && git worktree remove --force $S/split-check
   fast-forwarded to it; then `3a0f434853` (P06: C1, C2, C6, the review fixes of the authorizer and the no-op index, the
   new tests, the two assertions of `printsDseLoneWriteGrants` dropped), built on the integration branch at
   `b4a137c694`, and merged into it as `ff43ae87d1`, a merge commit, since the owner had pushed `63b6c1d63d` there
-  meanwhile (decision 3dt).
+  meanwhile (decision 3dt). Then (decision 3du) `13ff7f38fe` (P06: the texts on how DSE stores `MODIFY`, P06's second
+  commit, with the javadoc and the two lone-grant warnings of `Dse6AccessControlCheck`), built on `ff43ae87d1` and
+  merged into the integration branch as `888ed3cdd3`, a merge commit, the integration branch having merged 3dt's
+  documents meanwhile (`abd5805b19`); `f0b3a45ce2` (P07: C1, its review fixes and tests), built on `888ed3cdd3`;
+  `4afe9872c5` (P07: the DSE-written view fixture); `164fb26700` (P08: C1, C2, its review changes and tests), each
+  built on the one before, the integration branch fast-forwarding to each; then `fe3d4a2b43` (P09: C6, its review
+  fixes and tests), built on `164fb26700`, fast-forwarded too: both branches are at `fe3d4a2b43`.
 * On the integration branch only (decision 3dt): the owner's `63b6c1d63d`, "Add DSE 5.1 support feasibility report"
   (`docs/dse-to-cc5/REPORT-DSE51-SUPPORT.md`, author `enrico.olivelli@ibm.com`). It is not on `dse-to-cc5`, and it is
   not brought there: the report is the owner's, and it stays where he put it. A merge of `dse-to-cc5` into the
@@ -1431,6 +1671,14 @@ cd - && git worktree remove --force $S/split-check
   (the copy of section 3b step 1 does); the message of `Dse6NonCoreTraces` when DSE's node files cannot be read (P17)
   says to "restore them from the pre-upgrade snapshot if they are damaged", which holds no `nodes/`: the copy of the
   runbook's section 3b step 1 does.
+* The lab and P08 (decision 3du): the lab's `upgrade-cluster-node.yml` reads the summary line of the hints conversion in
+  both forms, the one the HCD 2.0 tarballs it runs write and P08's, with "…, N gone before their conversion, …" and "N
+  for an unknown column, " (a regular expression with the two counts optional, an old line giving 0 for them); hints
+  dropped for an unknown column count as lost writes, with those of a host not in the ring and of an unknown table; with
+  `-e lab_accept_dropped_hints=true` the two WARNs of P08 naming dropped hints are left out of its WARN check, the lost
+  hints being accepted (without it they fail the gate, which also catches hints dropped by a start that stopped before
+  its summary). Lab commit `c0dbad7`, tested on sample lines of both forms (14 cases), not on a lab cluster; the
+  submodule points at it. Once the lab runs only builds with P08, the old form can go, as for the marker names below.
 * Open item (decision 3dr): the lab's `rollback-node.yml` removes the import marker under its old names too
   (`.imported-by-cc5-*`, `.cc5-import-marker.tmp`), since the HCD 2.0 tarballs it runs still write them. Once the lab
   runs a build with the rename (P04's), a lab commit drops the old names and the submodule pointer moves here; this
@@ -1464,7 +1712,7 @@ cd - && git worktree remove --force $S/split-check
 
 ## 7. Decisions, risks and open questions
 
-### 7.1 Decisions (3dm, 3do, 3dp, 3dq, 3dr, 3ds, 3dt)
+### 7.1 Decisions (3dm, 3do, 3dp, 3dq, 3dr, 3ds, 3dt, 3du)
 
 The owner, on this plan's open questions:
 
@@ -1518,13 +1766,32 @@ The owner, on this plan's open questions:
     patch that changes `StorageService.drain`, is on `main-5.0` and cannot call `DsePeersRecord`).
 16. Whether P06 writes a literal `MODIFY` in `DSE_6` or keeps the pair `UPDATE` + `TRUNCATE`, asked after the
     experiment of 7.2.5 (decision 3dt): "Keep the pair". P06's entry says what follows for a revoke.
+17. The corrected texts on how DSE stores `MODIFY` and how to revoke one granted in `DSE_6` (7.2.6, on 2026-10-28,
+    decision 3du): "Approve" ((a)). The notes that they awaited approval are gone from `SECURITY.md`, the reference's
+    "Security first" item 2 and its Header history, `RUNBOOK.md`'s status block, `OVERVIEW.md` §6 and `README.md`.
+18. The wording of the warning of a lone `UPDATE` after the DSE experiment (P06, on 2026-10-28, decision 3du): "no need
+    to change the docs to add that level of detail, INSERTs are not much different than UPDATE or DELETE". The warning
+    keeps "inserts, updates and deletes"; the documents say "writes", without the detail that the experiment tried
+    inserts only.
+19. A new DSE-written fixture for P07's facts about DSE (on 2026-10-28, decision 3du), asked whether the four facts the
+    first commit assumed should be checked on sstables written by DSE: "Yes, local DSE fixture". P07's second commit;
+    P07's entry has the results.
+20. A DSE hints file cut short (P08, on 2026-10-29, decision 3du), asked whether to convert its hints up to the cut, as
+    a reviewer proposed: "Keep all-or-nothing". Such a file is converted whole or not at all.
+21. The patch number in the PR titles (on 2026-10-29, decision 3du): "let's add to the PR title also the sequence number
+    of the patch (P01, P02...), not in the commit message. please update them now". `HCD-608: [Pnn] <patch title>`
+    (section 4); the nine open PRs retitled.
 
 Also decided: the generic in-JVM dtest fix (`Instance`, `WithProperties`) is its own PR off `main-5.0`, P00, merged
 before P13; `DseCompat` lands whole in P02 (its texts per 1.8: P11 and P12 extend them). The six restored legacy framing
 files keep their ASF header (decision of 2026-09-25, section 1.3). On 7.2.2, decided on 2026-10-28 while the patches
 were being prepared, not by the owner, who can overrule it (decision 3dq): option (b), "chosen by the callers" on both
 sides (P07, P10 and P14 also count refusals and are not guards); P15 does not restore "chosen by the guards", and the
-integration branch takes P02's word (section 6; done by P05's commit there, decision 3dt).
+integration branch takes P02's word (section 6; done by P05's commit there, decision 3dt). Decided on 2026-10-28 and
+2026-10-29 while the patches were being prepared, not by the owner, who can overrule them (decision 3du): P07's texts
+describe only P07, the exchange of view data being P20's (1.8; P07's entry lists what P20 restores); P07 carries its
+own DSE fixtures rather than P01, so that the opened patches stacked on P01 are not restacked; P05 is restacked on P04,
+so that P09 has one base (section 3).
 
 ### 7.2 Open questions
 
@@ -1594,7 +1861,35 @@ integration branch takes P02's word (section 6; done by P05's commit there, deci
    tested (`GRANT ALL` and the creator's permissions on a table; the creator's permissions on a keyspace as P01's DSE
    6.8.65 fixture holds them); the texts claim no more. `RUNBOOK.md` is left unchanged on purpose: it says only that the
    pair is read as `MODIFY`, which holds, and item 4 forbids the revokes. To ask the owner: (a) approve; (b) also a
-   pointer in `RUNBOOK.md`'s item 2; (c) other.
+   pointer in `RUNBOOK.md`'s item 2; (c) other. *Decided 2026-10-28 (decision 3du), the owner: "Approve" (7.1.17): (a).
+   Nothing open is left in this question.*
+7. **The hints conversion lines in the runbook** (decision 3du, P08). The runbook's section 3b step 4 and appendix A.10,
+   and the reference's section 3b steps 3b and 4 and appendix A.10, quote the summary line and the WARNs of the
+   conversion of DSE's hints files. P08 changed them in review: the summary has the count of the hints dropped for an
+   unknown column (and, earlier in it, of the files gone before their conversion), and there are new WARNs (the hints
+   dropped for a host not in the ring and for an unknown column, a file whose content cannot be converted and fails the
+   same way at every start, an empty DSE file or a companion file that could not be deleted, a hints directory that
+   could not be listed). Written in this round as P08 logs them, marked as awaiting the upgrade owner's approval (the
+   status block of `RUNBOOK.md`, the reference's Header history): hints dropped for an unknown column are writes for F3,
+   as those of a host not in the ring and of an unknown table; for a file whose content cannot be converted, a restart
+   does not help, and the runbook says to stop the upgrade and report it (P7 fails while the file is there). Among the
+   causes of such a file is a compressed DSE hints file (DSE's `hints_compression` set), which the converter refuses as
+   it did before P08's review and which neither section 1 nor the preflight looks for; an encrypted one comes only with
+   TDE, which section 0 of the runbook requires disabled and the preflight blocks on (`TDE_COMMITLOG`). Also in this
+   correction: the reference's appendix A.3 quotes the WARN of lone `UPDATE` or `TRUNCATE` grants as `13ff7f38fe` words
+   it ("…, DataStax Enterprise permissions: this software has MODIFY only, …"). None of it is validated: the lab's
+   builds log the earlier lines. To ask the owner: (a) approve; (b) approve, and also have section 1 check that DSE's
+   `cassandra.yaml` does not set `hints_compression` (or that the hints are delivered before the switch), with a
+   preflight finding in a later patch; (c) other.
+8. **The SAI property of `Dse6ViewStartupTest` before P22** (decision 3du, P07 and P09). The integration branch's
+   in-JVM `Dse6ViewStartupTest` (P07) sets `cassandra.sai.latest.version` to `aa`, since P09's pin refuses a start in
+   `DSE_6` without it; P07 leaves it out (P09 is not below it). P09 is not on P07's chain either, so the first patch
+   that has both below it, in the graph of section 3, is P22 (merged after P02–P21), which restores the property
+   (P07's and P22's entries). But in the merge waves P07 (wave 2) is merged before P09 (wave 3): from P09's merge to
+   P22's, `main-5.0` holds both without the property, and the test fails there (and on P09's branch once it is rebased
+   on a `main-5.0` holding P07). To ask the owner: (a) keep the restore in P22 and accept that window; (b) make P07 a
+   join of P09 ("After"), and P09 restores the property, rebased on a `main-5.0` that holds P07; (c) P07 sets the
+   property already (harmless without P09's check, but a text that names a later patch's need, against 1.8).
 
 New ones are added here; answered ones are recorded in 7.1 and keep their number here.
 
@@ -1636,7 +1931,8 @@ New ones are added here; answered ones are recorded in 7.1 and keep their number
 ## 8. Status
 
 Every PR in the table carries the label `dse6-split` (section 4); the owner follows the port to `origin` with
-`gh pr list -R eolivelli/cassandra --label dse6-split --state all`.
+`gh pr list -R eolivelli/cassandra --label dse6-split --state all`. Every PR title is `HCD-608: [Pnn] <patch title>`
+(section 4, decision 3du).
 
 | # | Branch | Base | PR | Status | Moved methods, cleanups, notes |
 |---|---|---|---|---|---|
@@ -1645,11 +1941,11 @@ Every PR in the table carries the label `dse6-split` (section 4); the owner foll
 | P02 | `dse6/p02-flag` | P01 | #78 (draft) | PR open | at `3f8cc78756` (one commit, the text fixes squashed in; `ddc2303024` rewritten with the author of section 4, 3ds, then with the subject `HCD-608: …` and without trailing blank lines, 3dt; the same tree); C1, C3, C5; new test `DseCompatTest` (the release-version test moved from `DseDialectVersionsTest`); `CompatStatusTest` trimmed (`printsTheDialectPeersAndTheRefusalsInDse6Mode`, taken over by the integration branch; the `DSE_6` methods of P05, P09, P16 and P17 added by them; new `aServerWithoutTheAttributesHasNoCompatibilityStatus`; `requireAuthentication()` back in P06); `CompatStatus` with P02's lines only, P05, P06, P09, P11, P12, P16 and P17 restore the rest; texts per 1.8, what P09, P10, P11, P12 and P15 restore listed under P02; cleanups and review fixes ported to the integration branch (`32dad18ee3`, then the split of `CompatStatusTest`, `f7ea1c46e7`) |
 | P03 | `dse6/p03-dse-local-keyspaces` | main-5.0 | #79 (draft) | PR open | at `ee9089be56` (one commit; `ef9ab28d88` rewritten with the author of section 4, 3ds, then with the subject `HCD-608: …` and without trailing blank lines, 3dt; the same tree); new test `DseLocalKeyspacesTest`; new code: `StorageService.getEffectiveOwnership(null)` on the keyspaces that own token ranges (a 13th call site, 1.2); two javadocs and a comment reworded; nothing to restore (1.8); ported to the integration branch (`031262ddbe`) |
 | P04 | `dse6/p04-nodes-import` | P02 | #80 (draft) | PR open | at `244879399b` (one commit; first pushed as `7b3f0f804b`, rewritten with the author of section 4, 3ds, then with the subject `HCD-608: …` and without trailing blank lines, 3dt; the same tree); C1, C7 (the import marker names `.imported-by-hcd-<host id>`, `.hcd-import-marker.tmp`); new method `dse6ModeImportsTheMixedPhaseFilesOfOneDataCenter`, `readsPeersOfBothVersions` split in two; two methods of `CC4NodesFileReaderDseTest` and its network imports join P11; review fixes of the nodes import; behaviour outside `DSE_6` (1.2), kept as it is by the owner ("Leave as is", 7.1.8); texts P17 restores listed under P04; ported to the integration branch (`d5d5c0e7c3`) |
-| P05 | `dse6/p05-startup-checks` | P02 | #81 (draft) | PR open | at `e24b7f7efd` (one commit; first pushed as `ca39c518a0`, then rewritten with the subject `HCD-608: …` and without trailing blank lines, the same tree, 3dt); C1, C6; `EndpointMessagingVersions.assume` joins P11; `DsePeersRecordTest`'s one `DsePeers` method joins P12, none P11; review-added code (`DsePeersRecord.parseEntry`, `unparsedEntries`, `persistOn`, `StartupChecks.writeUpgradeMarker`); texts P11 and P12 restore listed under P05; the WARN with no DSE peer known goes to P12, the final write at drain to P15; open item: the `checkDse6Artefacts` javadoc and message (a follow-up commit on the PR); ported to the integration branch (`fcbe601220`, which also ports P02's "chosen by the callers") |
-| P06 | `dse6/p06-auth-index` | P02 | #82 (draft) | PR open | at `2ab06cc0f8` (one commit, opened as `47c1dab625` with the subject `HCD-608: …`, rebased on P02's rewritten head, the same tree, 3dt); C1, C2, C6; `ResourcesTest` touched (`unknownResourceTypesAreNullNotErrors`); `Dse6IndexClassesTest`'s search method joins P17; the branches of `loneDseWriteGrantsSource` join P16; review-added code (a literal `MODIFY` revoked in `DSE_6`, the statement read, multi-part `NoopIndex` targets, foreign resource names fail closed) and five tests; texts P14, P15, P16, P17 and P22 restore listed under P06; the two assertions of `printsDseLoneWriteGrants` dropped on the integration branch too (3dp); 7.2.5 answered, the pair kept (7.1.16); open items: the follow-up commit on P06's code texts and PR body, and the approval of the corrected `SECURITY.md` and reference texts (7.2.6); ported to the integration branch (`3a0f434853`, merged as `ff43ae87d1`) |
-| P07 | `dse6/p07-view-sstables` | P02 | | in progress | C1, C8; the branch is being cut on `dse6/p02-flag` (3dt) |
-| P08 | `dse6/p08-commitlog-hints` | P02 | | planned | C1, C2 |
-| P09 | `dse6/p09-sai-pin` | P05 | | planned | C1, C6, C8 |
+| P05 | `dse6/p05-startup-checks` | P04 | #81 (draft) | PR open | at `6e0f8fc39e` (one commit; first pushed as `ca39c518a0`, then rewritten with the subject `HCD-608: …` and without trailing blank lines as `e24b7f7efd`, the same tree, 3dt; restacked on P04 on 2026-10-29, the same content, 3du); C1, C6; `EndpointMessagingVersions.assume` joins P11; `DsePeersRecordTest`'s one `DsePeers` method joins P12, none P11; review-added code (`DsePeersRecord.parseEntry`, `unparsedEntries`, `persistOn`, `StartupChecks.writeUpgradeMarker`); texts P11 and P12 restore listed under P05; the WARN with no DSE peer known goes to P12, the final write at drain to P15; open item: the `checkDse6Artefacts` javadoc and message (a follow-up commit on the PR); ported to the integration branch (`fcbe601220`, which also ports P02's "chosen by the callers") |
+| P06 | `dse6/p06-auth-index` | P02 | #82 (draft) | PR open | at `dd4e0e3e85` (two commits: `2ab06cc0f8`, opened as `47c1dab625` with the subject `HCD-608: …` and rebased on P02's rewritten head, the same tree, 3dt; then the texts on how DSE stores `MODIFY`, 3du); C1, C2, C6; `ResourcesTest` touched (`unknownResourceTypesAreNullNotErrors`); `Dse6IndexClassesTest`'s search method joins P17; the branches of `loneDseWriteGrantsSource` join P16; review-added code (a literal `MODIFY` revoked in `DSE_6`, the statement read, multi-part `NoopIndex` targets, foreign resource names fail closed) and five tests; texts P14, P15, P16, P17 and P22 restore listed under P06; the two assertions of `printsDseLoneWriteGrants` dropped on the integration branch too (3dp); 7.2.5 answered, the pair kept (7.1.16); the follow-up commit on P06's code texts and PR body done, and the corrected `SECURITY.md` and reference texts approved (7.1.17; 3du); the warning of a lone `UPDATE` keeps "inserts, updates and deletes" (7.1.18); ported to the integration branch (`3a0f434853`, merged as `ff43ae87d1`; the second commit as `13ff7f38fe`, merged as `888ed3cdd3`) |
+| P07 | `dse6/p07-view-sstables` | P02 | #83 (draft) | PR open | at `3265fd93e0` (two commits: the patch, `37ead6fb6f`, and a DSE-written view fixture, 3du); C1, C8; new tests `DseViewHiddenColumnCatalogTest`, in-JVM `Dse6ViewStartupTest`, `DseViewUpdatesFixtureTest`; the fixtures of DSE 6.8.65 and 6.9.26 in P07, not P01 (no restack); review-added code (`LIVENESS_WITHOUT_HIDDEN_CELL`, DSE's table id only, `FSError` and `AssertionError` at the catalog's load, no DSE path for static rows); the four facts checked: (c) false in the safe direction, no code change; texts P15, P20, P22 and P23 restore listed under P07; the SAI property of `Dse6ViewStartupTest` restored by P22 (7.2.8); ported to the integration branch (`f0b3a45ce2`, `4afe9872c5`) |
+| P08 | `dse6/p08-commitlog-hints` | P02 | #84 (draft) | PR open | at `122f18c75a` (one commit, 3du); C1, C2; review-added conversion behaviour (hints of an unknown column dropped and counted, distinct WARNs for content that cannot be converted, hints of a host not in the ring, empty files and orphan companions deleted, files gone before their conversion counted); a cut file kept all or nothing (7.1.20); `DseHintsAcknowledgementTest` and `HintMessages` join P10; texts P13 and P15 restore listed under P08; the runbook's hints lines await approval (7.2.7); ported to the integration branch (`164fb26700`) |
+| P09 | `dse6/p09-sai-pin` | P05 | #85 (draft) | PR open | at `ac5c1a2c3f` (one commit, 3du); C1, C6, C8; on `dse6/p05-startup-checks`, which is on P04; the rollback to DSE 6.9.26 with `ca` recorded as observed; texts P11 and P15 restore listed under P09; does not restore P07's SAI property (P22, 7.2.8); ported to the integration branch (`fe3d4a2b43`) |
 | P10 | `dse6/p10-codec` | P05 | | planned | C1, C2, new code 7.1.4 (on the integration branch already, `70e73478bd`) |
 | P11 | `dse6/p11-handshake` | P10 | | planned | C1, C2, C8 |
 | P12 | `dse6/p12-gossip` | P11 | | planned | C1, C2; rewords the `dse_version` refusal on both sides (3dp); new code: the WARN of a `DSE_6` start with no DSE peer known (7.1.14) |
