@@ -364,7 +364,8 @@ public final class InetAddressAndPort extends InetSocketAddress implements Compa
             int size = in.readByte() & 0xFF;
             switch(size)
             {
-                //The original pre-4.0 serialiation of just an address (DSE 6 compatibility mode)
+                //The original pre-4.0 serialiation of just an address (DSE 6 compatibility mode): accepted whenever the
+                //mode is on, whatever the version argument, as the size alone tells the layouts apart
                 case 4:
                 case 16:
                 {
@@ -398,7 +399,7 @@ public final class InetAddressAndPort extends InetSocketAddress implements Compa
             int size = buf.get(position++) & 0xFF;
             if ((size == 4 || size == 16) && DseCompat.enabled())
             {
-                // pre-4.0 layout, address only (DSE 6 compatibility mode)
+                // pre-4.0 layout, address only (DSE 6 compatibility mode; the size alone tells the layouts apart)
                 byte[] bytes = new byte[size];
                 ByteBufferUtil.copyBytes(buf, position, bytes, 0, size);
                 return getByAddress(bytes);
@@ -435,8 +436,8 @@ public final class InetAddressAndPort extends InetSocketAddress implements Compa
     /** Serializer for handling FWD_FRM message parameters.
      *
      * Below {@link MessagingService#VERSION_40} (the pre-4.0 dialect of the DSE 6 compatibility mode) the value
-     * is the raw address, 4 or 16 bytes with no length prefix and no port (A02 Q02.12): it can only be read with
-     * the length of the param, see {@link #pre40DeserializeWithLength(DataInputPlus, int, int)}.
+     * is the raw address, 4 or 16 bytes with no length prefix and no port (the Cassandra 3.0 layout): it can only be
+     * read with the length of the param, see {@link #pre40DeserializeWithLength(DataInputPlus, int, int)}.
      */
     public static final class FwdFrmSerializer implements IVersionedSerializer<InetAddressAndPort>
     {

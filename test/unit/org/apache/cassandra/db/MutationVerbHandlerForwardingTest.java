@@ -66,9 +66,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * The forwarder's side of a write forwarded to a remote data center ({@code FWD_TO}): the ids of the mutations it sends to
  * the targets of its data center. A coordinator of the 4.0 line or later gives every target the id of the message it
  * sends to the forwarder, and keys its callbacks by id and peer. A DSE 6 coordinator, at the pre-4.0 dialect, gives every
- * target an id of its own, under which the target answers (collection answer A43 Q43.01.12, on the dse-to-cc5 branch);
- * Cassandra 3.0, whose dialect it speaks, keys its callbacks by id only. In DSE 6 compatibility mode each target must
- * therefore get, and answer with, the id listed for it.
+ * target an id of its own, under which the target answers, as DSE 6.9.26 does in the captures of
+ * {@link DseForwardToCaptureTest}; Cassandra 3.0, whose dialect it speaks, keys its callbacks by id only. In DSE 6
+ * compatibility mode each target must therefore get, and answer with, the id listed for it.
  */
 public class MutationVerbHandlerForwardingTest
 {
@@ -76,13 +76,13 @@ public class MutationVerbHandlerForwardingTest
     private static final String TABLE = "t";
     private static final long FORWARDER_ID = 100;
     /**
-     * {@code 03-dump-fwd-frm-n5.txt} on the dse-to-cc5 branch (collection answer A57, section 1), record
-     * {@code 192.168.57.15 -> 192.168.57.14:7000 #4}, {@code next:} block: the answer (id 168553) of the upgraded node
-     * 192.168.57.15 to a mutation the DSE node 192.168.57.14 coordinated, record {@code 192.168.57.14 -> 192.168.57.15:7000
-     * #3}, {@code next:} block, at version 11: the verb of a successful write's answer, {@code REQUEST_RESPONSE} (4), no
-     * params, no payload. It answers a write the DSE node 192.168.57.14 coordinated in its own data center (no FWD_FRM),
-     * not a forwarded one: the dumps keep only the connections that carry FWD_FRM, so no answer of an upgraded node to a
-     * coordinator of {@code dc1} was captured.
+     * Seen on node 5 in the capture of {@link DseForwardFromCaptureTest}, the message after
+     * {@code 192.168.57.15 -> 192.168.57.14:7000 #4}: the answer (id 168553) of the upgraded node 192.168.57.15 to a
+     * mutation the DSE node 192.168.57.14 coordinated (the message after {@code 192.168.57.14 -> 192.168.57.15:7000 #3}),
+     * at version 11: the verb of a successful write's answer, {@code REQUEST_RESPONSE} (4), no params, no payload. It
+     * answers a write the DSE node 192.168.57.14 coordinated in its own data center (no FWD_FRM), not a forwarded one:
+     * the capture keeps only the connections that carry FWD_FRM, so no answer of an upgraded node to a coordinator of
+     * {@code dc1} was captured.
      */
     private static final String UPGRADED_NODE_ANSWER = "ca552dfa000292693bd7295504c0a8390f000000040000000000000000";
 
@@ -217,7 +217,7 @@ public class MutationVerbHandlerForwardingTest
     }
 
     /**
-     * The mutation of a DSE coordinator captured in the lab ({@link DseForwardToCaptureTest#DSE_COORDINATOR_MUTATION}):
+     * The mutation of a DSE coordinator captured on the test cluster ({@link DseForwardToCaptureTest#DSE_COORDINATOR_MUTATION}):
      * its header and params as DSE wrote them, FWD_TO padded to 128 bytes, then a mutation of this test's table as the
      * payload. Each target gets the id DSE listed for it.
      */
@@ -245,14 +245,14 @@ public class MutationVerbHandlerForwardingTest
 
     /**
      * The copy of that captured message this node forwards to 192.168.57.14, written at version 11 and compared with the
-     * copy the upgraded forwarder 192.168.57.15 sent in the lab ({@link DseForwardFromCaptureTest#UPGRADED_FORWARDER_MUTATION})
+     * copy the upgraded forwarder 192.168.57.15 sent ({@link DseForwardFromCaptureTest#UPGRADED_FORWARDER_MUTATION})
      * and with the copy the DSE forwarder 192.168.57.14 sent for another write of the same coordinator
      * ({@link DseForwardFromCaptureTest#DSE_FORWARDER_MUTATION}). The magic, the id, the address (the coordinator's, where
-     * DSE writes its own) and the verb are those of the lab copy. The params are FWD_FRM, as in the lab copy, then the
-     * CAL_BAC the lab copy lacks (that forwarder read the coordinator's padded FWD_TO before the params were read within
+     * DSE writes its own) and the verb are those of the captured copy. The params are FWD_FRM, as in the captured copy, then
+     * the CAL_BAC the captured copy lacks (that forwarder read the coordinator's padded FWD_TO before the params were read within
      * their declared length, and lost the CAL_BAC after it): the params of DSE's copy, byte for byte. The payload is a
      * write of this test's table. The creation time is now, set by this test; the copy keeps the creation time of the
-     * message it forwards, as the lab copy did, which is checked on the messages rather than on the bytes, as each write
+     * message it forwards, as the captured copy did, which is checked on the messages rather than on the bytes, as each write
      * of the time goes through the millisecond translation of the clock.
      */
     @Test
@@ -274,15 +274,15 @@ public class MutationVerbHandlerForwardingTest
             written = out.toByteArray();
         }
 
-        byte[] labCopy = Hex.hexToBytes(DseForwardFromCaptureTest.UPGRADED_FORWARDER_MUTATION);
+        byte[] capturedCopy = Hex.hexToBytes(DseForwardFromCaptureTest.UPGRADED_FORWARDER_MUTATION);
         byte[] dseCopy = Hex.hexToBytes(DseForwardFromCaptureTest.DSE_FORWARDER_MUTATION);
         int paramsEnd = DseForwardFromCaptureTest.DSE_FORWARDER_PARAMS_END;
         assertThat(Arrays.copyOfRange(written, 0, DseForwardToCaptureTest.CREATED_AT_OFFSET))
         .as("magic and id")
-        .isEqualTo(Arrays.copyOfRange(labCopy, 0, DseForwardToCaptureTest.CREATED_AT_OFFSET));
+        .isEqualTo(Arrays.copyOfRange(capturedCopy, 0, DseForwardToCaptureTest.CREATED_AT_OFFSET));
         assertThat(Arrays.copyOfRange(written, DseForwardFromCaptureTest.ADDRESS_OFFSET, DseForwardFromCaptureTest.PARAM_COUNT_OFFSET))
         .as("address and verb")
-        .isEqualTo(Arrays.copyOfRange(labCopy, DseForwardFromCaptureTest.ADDRESS_OFFSET, DseForwardFromCaptureTest.PARAM_COUNT_OFFSET));
+        .isEqualTo(Arrays.copyOfRange(capturedCopy, DseForwardFromCaptureTest.ADDRESS_OFFSET, DseForwardFromCaptureTest.PARAM_COUNT_OFFSET));
         assertThat(Arrays.copyOfRange(written, DseForwardFromCaptureTest.ADDRESS_OFFSET, DseForwardFromCaptureTest.VERB_OFFSET))
         .as("address: the coordinator's")
         .containsExactly(4, 192, 168, 57, 11);
@@ -291,8 +291,8 @@ public class MutationVerbHandlerForwardingTest
         .containsExactly(4, 192, 168, 57, 14);
         assertThat(Arrays.copyOfRange(written, DseForwardFromCaptureTest.PARAM_COUNT_OFFSET + 4, DseForwardFromCaptureTest.FWD_FRM_END))
         .as("FWD_FRM")
-        .isEqualTo(Arrays.copyOfRange(labCopy, DseForwardFromCaptureTest.PARAM_COUNT_OFFSET + 4, DseForwardFromCaptureTest.FWD_FRM_END));
-        assertThat(ByteBuffer.wrap(labCopy).getInt(DseForwardFromCaptureTest.PARAM_COUNT_OFFSET)).as("param count of the lab copy").isEqualTo(1);
+        .isEqualTo(Arrays.copyOfRange(capturedCopy, DseForwardFromCaptureTest.PARAM_COUNT_OFFSET + 4, DseForwardFromCaptureTest.FWD_FRM_END));
+        assertThat(ByteBuffer.wrap(capturedCopy).getInt(DseForwardFromCaptureTest.PARAM_COUNT_OFFSET)).as("param count of the captured copy").isEqualTo(1);
         assertThat(Arrays.copyOfRange(written, DseForwardFromCaptureTest.PARAM_COUNT_OFFSET, paramsEnd))
         .as("params: those of DSE's copy")
         .isEqualTo(Arrays.copyOfRange(dseCopy, DseForwardFromCaptureTest.PARAM_COUNT_OFFSET, paramsEnd));
@@ -300,11 +300,11 @@ public class MutationVerbHandlerForwardingTest
     }
 
     /**
-     * The mutation the DSE forwarder 192.168.57.14 sent an upgraded target in the lab
+     * The mutation the DSE forwarder 192.168.57.14 sent an upgraded target on the test cluster
      * ({@link DseForwardFromCaptureTest#DSE_FORWARDER_MUTATION}): its header and params as DSE wrote them, FWD_FRM with the
      * coordinator 192.168.57.11 then CAL_BAC, and a mutation of this test's table, on a partition of its own, as the
      * payload. The target applies it and answers the coordinator under DSE's id, not the forwarder; it forwards nothing.
-     * Its answer, written at version 11, has the layout of the answer the upgraded node 192.168.57.15 sent DSE in the lab
+     * Its answer, written at version 11, has the layout of the answer the upgraded node 192.168.57.15 sent DSE
      * ({@link #UPGRADED_NODE_ANSWER}).
      */
     @Test
@@ -347,7 +347,7 @@ public class MutationVerbHandlerForwardingTest
         byte[] self = FBUtilities.getBroadcastAddressAndPort().addressBytes;
         assertThat(written[DseForwardFromCaptureTest.ADDRESS_OFFSET]).as("address length in the answer").isEqualTo((byte) self.length);
         assertThat(Arrays.copyOfRange(written, DseForwardFromCaptureTest.ADDRESS_OFFSET + 1, DseForwardFromCaptureTest.VERB_OFFSET))
-        .as("address in the answer: this node's, as the lab answer carries its sender's")
+        .as("address in the answer: this node's, as the captured answer carries its sender's")
         .isEqualTo(self);
         assertThat(Arrays.copyOfRange(written, DseForwardFromCaptureTest.VERB_OFFSET, written.length))
         .as("verb, params and payload of the answer")

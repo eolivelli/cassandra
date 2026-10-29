@@ -188,7 +188,7 @@ public class BlockingReadRepairTest extends AbstractReadRepairTest
     }
 
     /**
-     * As {@link #additionalMutationToDse6Replica()}, at the oldest pre-4.0 version the handshake accepts: the first slot
+     * As {@link #additionalMutationToDse6Replica()}, at the oldest pre-4.0 version a peer may request: the first slot
      * of the per-version mutations (no DSE 6 node is at 10).
      */
     @Test
@@ -280,8 +280,8 @@ public class BlockingReadRepairTest extends AbstractReadRepairTest
                 Assert.assertEquals(message.serializedSize(target3Version), out.getLength());
             }
             // a round trip through this software's own serializer: the pre-4.0 layout itself is checked byte by byte
-            // against the collection answers by V11SerializationAuditTest, and against HCD 1.2 by the mixed-mode
-            // in-JVM tests (MixedModeSpeculativeReadRepairTest for this write)
+            // by V11SerializationAuditTest, and against HCD 1.2 by the mixed-mode in-JVM tests
+            // (MixedModeSpeculativeReadRepairTest for this write)
             try (DataOutputBuffer out = new DataOutputBuffer())
             {
                 Mutation.serializer.serialize(speculative, out, target3Version);

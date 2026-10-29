@@ -533,6 +533,7 @@ public class OutboundConnection
         }
         catch (Throwable t)
         {
+            JVMStabilityInspector.inspectThrowable(t);
             return canonicalSize(message);
         }
     }

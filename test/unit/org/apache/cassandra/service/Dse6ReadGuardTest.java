@@ -78,7 +78,7 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /**
- * The never-send guard of the DSE 6 compatibility mode (plan stage 7, decision 2 of the review): a read that only
+ * The never-send guard of the DSE 6 compatibility mode: a read that only
  * this software can serve is refused at the coordinator while the mode is on, counted in {@code compatstatus}, and
  * untouched when the mode is off.
  */
@@ -164,6 +164,13 @@ public class Dse6ReadGuardTest extends CQLTester
 
         RowFilter disjunction = new RowFilter(new RowFilter.FilterElement(true, Collections.emptyList(), Collections.emptyList()), false, IndexHints.NONE, OptimizerOptions.NONE) {};
         assertEquals("a disjunction (OR) in the WHERE clause", DseReadGuard.unsupportedReadFeature(read(metadata, disjunction)));
+        RowFilter.FilterElement nestedOr = new RowFilter.FilterElement(true, Collections.emptyList(), Collections.emptyList());
+        RowFilter nestedDisjunction = new RowFilter(new RowFilter.FilterElement(false, Collections.emptyList(), Collections.singletonList(nestedOr)), false, IndexHints.NONE, OptimizerOptions.NONE) {};
+        assertEquals("a disjunction (OR) in the WHERE clause", DseReadGuard.unsupportedReadFeature(read(metadata, nestedDisjunction)));
+        // a nested conjunction has no OR, but the 3.0 layout cannot carry nesting either
+        RowFilter.FilterElement nestedAnd = new RowFilter.FilterElement(false, filter(v, Operator.EQ, text).root().expressions(), Collections.emptyList());
+        RowFilter nestedConjunction = new RowFilter(new RowFilter.FilterElement(false, Collections.emptyList(), Collections.singletonList(nestedAnd)), false, IndexHints.NONE, OptimizerOptions.NONE) {};
+        assertEquals("a nested group of conditions in the WHERE clause", DseReadGuard.unsupportedReadFeature(read(metadata, nestedConjunction)));
 
         IndexMetadata indexMetadata = metadata.indexes.get(index).orElseThrow(AssertionError::new);
         RowFilter hinted = new RowFilter(filter(v, Operator.EQ, text).root(), false, IndexHints.create(Collections.singleton(indexMetadata), Collections.emptySet()), OptimizerOptions.NONE) {};

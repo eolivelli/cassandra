@@ -80,12 +80,11 @@ import static org.junit.Assert.assertTrue;
  * DSE's acknowledgement, as between two nodes of this software. DSE 6.9.26 declares {@code HINTS.HINT} as an acked
  * request at every dialect: a hint it accepts is answered with a {@code REQUEST_RESPONSE} (verb id 4) with an empty
  * payload, matched to the hint by its message id; a hint it drops (unknown table, marshal error, range no longer owned
- * when configured to reject such hints) gets no answer (collection answers A33 Q33.03 and A35 Q35.03, on the
- * dse-to-cc5 branch; DSE 6.8 was not inspected, the lab check on 6.8.65 is pending). A hint file is therefore removed
+ * when configured to reject such hints) gets no answer (DSE 6.8 was not checked). A hint file is therefore removed
  * only once every hint in it was acknowledged; without an acknowledgement, or with a failure response, the file stays
  * and is sent again, and a WARN tells the operator that DSE may have dropped the hints.
  * <p>
- * The responses are built byte by byte in DSE's layout at version 11 (A02 Q02.12, A33 Q33.04), read with the pre-4.0
+ * The responses are built byte by byte in DSE's layout at version 11 (the Cassandra 3.0 header), read with the pre-4.0
  * codec ({@code Message.Serializer.deserialize} at version 11; the header-first path of the inbound handler reads the
  * same layout in {@code V11SerializationAuditTest.hintAcknowledgementAtVersion11}) and handed to the inbound sink,
  * which runs the response verb handler. The hints go through the real dispatch executor, at messaging version 11
@@ -99,10 +98,10 @@ public class DseHintsAcknowledgementTest
 
     /** The Cassandra 3.0 protocol magic that opens every message at version 11. */
     private static final int PROTOCOL_MAGIC = 0xCA552DFA;
-    /** DSE's response verbs at the OSS dialect (A33 Q33.04, A35 Q35.03): REQUEST_RESPONSE and INTERNAL_RESPONSE. */
+    /** DSE's response verbs at the OSS dialect: REQUEST_RESPONSE and INTERNAL_RESPONSE. */
     private static final int DSE_REQUEST_RESPONSE = 4;
     private static final int DSE_INTERNAL_RESPONSE = 23;
-    /** The id DSE maps {@code HINTS.HINT} to at the OSS dialect (A03 Q03.10; an acked request, A35 Q35.03). */
+    /** The id DSE maps {@code HINTS.HINT} to at the OSS dialect (an acked request). */
     private static final int DSE_HINT_VERB = 1;
     /** The WARN about a page a DSE 6 node did not acknowledge in full (HintsDispatcher): node, count, file, node. */
     private static final String WARNING = "DSE 6 compatibility mode: hints not acknowledged by DSE 6 node %s: %d in file %s; the " +
@@ -279,7 +278,7 @@ public class DseHintsAcknowledgementTest
         failureResponsesKeepTheFile(DSE_INTERNAL_RESPONSE);
     }
 
-    /** The same failure response in REQUEST_RESPONSE, the other verb the collection answers give for it. */
+    /** The same failure response in REQUEST_RESPONSE, the other verb DSE answers a failure with. */
     @Test
     public void failureResponsesInRequestResponseKeepTheFile() throws Throwable
     {
@@ -610,9 +609,9 @@ public class DseHintsAcknowledgementTest
     }
 
     /**
-     * A DSE failure response: the FAIL flag and a FAIL_REASON code, an empty payload, with the verb id given (A03
-     * Q03.03 and A33 Q33.04 name INTERNAL_RESPONSE, A02 Q02.12 REQUEST_RESPONSE for the verbs outside SCHEMA, REPAIR
-     * and OPERATIONS; the codec recognises the failure from the FAIL param alone).
+     * A DSE failure response: the FAIL flag and a FAIL_REASON code, an empty payload, with the verb id given (DSE
+     * answers a failure with INTERNAL_RESPONSE, or with REQUEST_RESPONSE for the verbs outside SCHEMA, REPAIR and
+     * OPERATIONS; the codec recognises the failure from the FAIL param alone).
      */
     private static DseResponse dseFailureResponse(int verbId)
     {
@@ -627,7 +626,7 @@ public class DseHintsAcknowledgementTest
             out.writeByte(0);
             out.writeUTF("FAIL_REASON");
             out.writeInt(2);
-            out.writeShort(0x0000); // UNKNOWN (A03 Q03.03)
+            out.writeShort(0x0000); // UNKNOWN
         });
         try (DataInputBuffer in = new DataInputBuffer(bytes))
         {

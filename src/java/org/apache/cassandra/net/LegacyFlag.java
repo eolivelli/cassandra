@@ -40,7 +40,7 @@ final class LegacyFlag
     {
     }
 
-    static IVersionedSerializer<LegacyFlag> serializer = new IVersionedSerializer<LegacyFlag>()
+    static final IVersionedSerializer<LegacyFlag> serializer = new IVersionedSerializer<LegacyFlag>()
     {
         public void serialize(LegacyFlag param, DataOutputPlus out, int version) throws IOException
         {

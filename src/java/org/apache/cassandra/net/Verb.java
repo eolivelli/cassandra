@@ -356,7 +356,7 @@ public class Verb
 
     /**
      * The request verb ids a DSE 6 peer accepts in the pre-4.0 dialect (messaging version 11): the Cassandra 3.0
-     * ordinals that DSE maps to one of its own verbs (A03 Q03.02, A13 Q13.01). Every other id is either a 3.0 verb
+     * ordinals that DSE maps to one of its own verbs. Every other id is either a 3.0 verb
      * DSE dropped (it asserts on 7, 8, 10-13, 17, 21, 25, 26, 30, 32, 36-41) or unknown to it (42 and above closes
      * the connection), so a message with such a verb must never be sent to such a peer.
      */
@@ -379,7 +379,7 @@ public class Verb
      * <p>
      * Requests keep their id, which for every verb that existed in Cassandra 3.0 is the 3.0 ordinal. Responses
      * become the generic {@link #REQUEST_RSP} (or {@link #INTERNAL_RSP} for the urgent ones and for
-     * {@link #FAILURE_RSP}, as A03 Q03.03 describes for DSE's own failure responses): a pre-4.0 peer routes a
+     * {@link #FAILURE_RSP}, as DSE does for its own failure responses): a pre-4.0 peer routes a
      * response by message id, not by verb, and this is the mapping HCD 1.2 uses with DSE. A request that does not
      * {@link #existsInPre40Dialect() exist in the dialect} must never reach such a peer: {@code MessagingService}
      * refuses it before it is queued, and this throws, before anything is written, for one that gets this far.

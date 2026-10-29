@@ -516,19 +516,27 @@ public class ColumnFilterTest
         }
     }
 
-    /** With the mode off version 10 keeps the layout it had before the mode existed (the DSE to CC migration path). */
+    /**
+     * With the mode off versions 10 (the DSE to CC migration path) and 11 keep the layout they had before the mode
+     * existed: the 4.0 one, FETCH_ALL_STATICS bit and fetched columns included.
+     */
     @Test
-    public void version10LayoutIsUnchangedWithTheModeOff() throws IOException
+    public void pre40LayoutsAreUnchangedWithTheModeOff() throws IOException
     {
         assertThat(DatabaseDescriptor.isDse6CompatibilityMode()).isFalse();
         ColumnFilter wildcard = ColumnFilter.all(metadata);
         ColumnFilter allStatics = ColumnFilter.allRegularColumnsBuilder(metadata, true).add(v1).build();
         ColumnFilter queriedStatics = ColumnFilter.allRegularColumnsBuilder(metadata, false).add(v1).build();
-        for (ColumnFilter filter : new ColumnFilter[]{ wildcard, allStatics, queriedStatics })
+        for (int version : new int[]{ MessagingService.VERSION_30, MessagingService.VERSION_3014 })
         {
-            assertThat(serialize(filter, MessagingService.VERSION_30)).isEqualTo(serialize(filter, MessagingService.VERSION_40));
-            assertThat(deserialize(serialize(filter, MessagingService.VERSION_30), MessagingService.VERSION_30)).isEqualTo(filter);
+            for (ColumnFilter filter : new ColumnFilter[]{ wildcard, allStatics, queriedStatics })
+            {
+                assertThat(serialize(filter, version)).isEqualTo(serialize(filter, MessagingService.VERSION_40));
+                assertThat(deserialize(serialize(filter, version), version)).isEqualTo(filter);
+            }
         }
+        // the FETCH_ALL_STATICS bit (0x08) stays on the wire at 11
+        assertThat(serialize(wildcard, MessagingService.VERSION_3014)[0]).isEqualTo((byte) 0x09);
     }
 
     private void checkPre40Layouts() throws IOException

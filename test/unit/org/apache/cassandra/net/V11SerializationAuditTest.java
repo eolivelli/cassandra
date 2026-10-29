@@ -103,6 +103,7 @@ import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL;
+import static org.apache.cassandra.locator.InetAddressAndPort.Serializer.inetAddressAndPortSerializer;
 import static org.apache.cassandra.net.MessagingService.VERSION_3014;
 import static org.apache.cassandra.net.NoPayload.noPayload;
 import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
@@ -116,17 +117,17 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /**
- * The serializer audit of the DSE 6 compatibility mode (plan stage 7): every verb a DSE 6 peer can receive or send
- * at messaging version 11 (A03 Q03.02) is serialized through {@link Message.Serializer} in the pre-4.0 layout
- * with a representative payload, sized, size-inferred, deserialized and serialized again byte for byte; every
- * other verb is refused before anything is written. The header, the params and the payloads whose 3.0 layout
- * differs from 4.0 are checked byte by byte against the layout the collection answers describe (A02 Q02.12, A03
- * Q03.03/Q03.04, A13 Q13.07); the capture of the lab (stage 8) is the final oracle. The pre-4.0 layouts are only
- * spoken in DSE 6 compatibility mode, which every test here runs in.
+ * The serializer audit of the DSE 6 compatibility mode: every verb a DSE 6 peer can receive or send at messaging
+ * version 11 is serialized through {@link Message.Serializer} in the pre-4.0 layout with a representative payload,
+ * sized, size-inferred, deserialized and serialized again byte for byte; every other verb is refused before anything
+ * is written. The header, the params and the payloads whose 3.0 layout differs from 4.0 are checked byte by byte
+ * against the layout DSE 6 uses with non-DSE peers, the layout of Cassandra 3.0.14. The pre-4.0 layouts are only
+ * spoken in DSE 6 compatibility mode, which every test here runs in but
+ * {@link #pre40LayoutsAreNotUsedWithTheModeOff()}.
  */
 public class V11SerializationAuditTest extends CQLTester
 {
-    /** The 3.0 verb ids DSE maps (A03 Q03.02): the requests of this table must all serialize at version 11. */
+    /** The 3.0 verb ids DSE maps: the requests of this table must all serialize at version 11. */
     private static final int[] DSE_REQUEST_IDS = { 0, 1, 2, 3, 5, 6, 9, 14, 15, 16, 18, 19, 20, 22, 24, 27, 28, 29, 31, 33, 34, 35 };
 
     private static final InetAddressAndPort PEER = peer("127.0.0.42");
@@ -157,7 +158,7 @@ public class V11SerializationAuditTest extends CQLTester
     {
         modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-        // the tables of these tests are created in DSE_6 mode, whose schema freeze (stage 9) the property lifts
+        // the tables of these tests are created in DSE_6 mode, whose schema freeze the property lifts
         allowDdl = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true);
     }
 
@@ -351,7 +352,7 @@ public class V11SerializationAuditTest extends CQLTester
     }
 
     /**
-     * The header (A02 Q02.12, A13 Q13.07): magic, int id, int creation time, the sender's address with a 1-byte length and
+     * The header: magic, int id, int creation time, the sender's address with a 1-byte length and
      * no port, int verb id, int param count, then each param as its UTF-8 alias, an int length and the value, and the
      * payload as an int length and the bytes. A flag travels as a param with the single byte 0 as value.
      */
@@ -373,7 +374,7 @@ public class V11SerializationAuditTest extends CQLTester
         assertEquals("00074341 4c5f4241 43", hex(bytes, 25, 9)); // the alias as writeUTF writes it: a 2-byte length and ASCII
     }
 
-    /** A failure response: INTERNAL_RSP, the FAIL flag and the FAIL_REASON param, a 2-byte code (A03 Q03.03), no payload. */
+    /** A failure response: INTERNAL_RSP, the FAIL flag and the FAIL_REASON param, a 2-byte code, no payload. */
     @Test
     public void failureResponseBytes() throws Throwable
     {
@@ -393,7 +394,7 @@ public class V11SerializationAuditTest extends CQLTester
     }
 
     /**
-     * Forwarding (A03 Q03.04): FWD_TO is an int count and, for each target, its address with a 1-byte length and no port
+     * Forwarding: FWD_TO is an int count and, for each target, its address with a 1-byte length and no port
      * and an int message id; FWD_FRM is the raw address, 4 or 16 bytes, with neither a length nor a port.
      */
     @Test
@@ -460,7 +461,7 @@ public class V11SerializationAuditTest extends CQLTester
         assertTrue(((ReadCommand) received.payload).columnFilter().fetchesAllColumns(true));
     }
 
-    /** A data response at 11 has no repaired-data digest and no conclusive flag (A03 Q03.08): only the digest and the data. */
+    /** A data response at 11 has no repaired-data digest and no conclusive flag: only the digest and the data. */
     @Test
     public void readResponseAtVersion11() throws Throwable
     {
@@ -491,7 +492,7 @@ public class V11SerializationAuditTest extends CQLTester
 
     /**
      * A filtered read above CL ONE carries the NEEDS_RECONCILIATION flag (CASSANDRA-19018), bit 4 of the flags byte. The
-     * 3.0 layout has only the digest, thrift and index bits (A13 Q13.03): at version 11 the bit is left out, and the
+     * 3.0 layout has only the digest, thrift and index bits: at version 11 the bit is left out, and the
      * DSE replica filters strictly as before; from 4.0 on it is sent as usual.
      */
     @Test
@@ -744,7 +745,7 @@ public class V11SerializationAuditTest extends CQLTester
     }
 
     /**
-     * The acknowledgement of a hint (A35 Q35.03): REQUEST_RSP, no params, an empty payload, the id of the hint. Ours has
+     * The acknowledgement of a hint: REQUEST_RSP, no params, an empty payload, the id of the hint. Ours has
      * the layout DSE sends, and read header first, as the inbound handler does, it expires with the hint's callback.
      * Read once no callback waits for it any more, it has a null payload, and the response verb handler drops it
      * without running the callbacks that are registered: the same id from another peer, another id from the peer.
@@ -763,7 +764,7 @@ public class V11SerializationAuditTest extends CQLTester
         {
             Message<?> acknowledgement = hint.emptyResponse();
             bytes = serialize(acknowledgement);
-            // DSE's REQUEST_RESPONSE is verb 4 (A35 Q35.03)
+            // DSE's REQUEST_RESPONSE is verb 4
             assertArrayEquals(expectedMessage(bytes, acknowledgement.from(), (int) hint.id(), 4, 0, out -> {}, new byte[0]), bytes);
 
             Message<?> received = roundTrip(acknowledgement, 4);
@@ -980,6 +981,10 @@ public class V11SerializationAuditTest extends CQLTester
                 assertThrows(AssertionError.class, () -> RequestFailureReason.serializer.serializedSize(RequestFailureReason.UNKNOWN, version));
                 assertThrows(AssertionError.class, () -> InetAddressAndPort.FwdFrmSerializer.fwdFrmSerializer.serialize(PEER, out, version));
                 assertThrows(AssertionError.class, () -> InetAddressAndPort.FwdFrmSerializer.fwdFrmSerializer.serializedSize(PEER, version));
+                assertEquals("pre-4.0 serialization version " + version,
+                             assertThrows(AssertionError.class, () -> inetAddressAndPortSerializer.serialize(PEER, out, version)).getMessage());
+                assertEquals("pre-4.0 serialization version " + version,
+                             assertThrows(AssertionError.class, () -> inetAddressAndPortSerializer.serializedSize(PEER, version)).getMessage());
             }
             // and on the way in, where each of them asserted 4.0 before reading anything
             byte[] anyBytes = new byte[16];
@@ -987,6 +992,14 @@ public class V11SerializationAuditTest extends CQLTester
             assertThrows(AssertionError.class, () -> ForwardingInfo.serializer.deserialize(new DataInputBuffer(anyBytes), version));
             assertThrows(AssertionError.class, () -> RequestFailureReason.serializer.deserialize(new DataInputBuffer(anyBytes), version));
             assertThrows(AssertionError.class, () -> InetAddressAndPort.FwdFrmSerializer.fwdFrmSerializer.pre40DeserializeWithLength(new DataInputBuffer(anyBytes), version, 4));
+            // the address-only layout (a 4- or 16-byte address, no port) is refused whatever the version, as before
+            for (byte[] addressOnly : new byte[][]{ { 4, 127, 0, 0, 42 }, ByteBuffer.allocate(17).put(0, (byte) 16).array() })
+            {
+                assertEquals("pre-4.0 serialization size " + addressOnly[0],
+                             assertThrows(AssertionError.class, () -> inetAddressAndPortSerializer.deserialize(new DataInputBuffer(addressOnly), version)).getMessage());
+                assertEquals("Unexpected pre-4.0 InetAddressAndPort size " + addressOnly[0],
+                             assertThrows(AssertionError.class, () -> inetAddressAndPortSerializer.extract(ByteBuffer.wrap(addressOnly), 0)).getMessage());
+            }
             assertEquals("Unknown serialization version: " + version, assertThrows(IllegalStateException.class, () -> mutation.serializedSize(version)).getMessage());
             assertEquals("Unknown serialization version: " + version, assertThrows(IllegalStateException.class, () -> counterMutation.serializedSize(version)).getMessage());
         }
@@ -1029,7 +1042,7 @@ public class V11SerializationAuditTest extends CQLTester
     }
 
     /**
-     * The pre-4.0 bytes of a message sent from an IPv4 address, as A02 Q02.12 lays them out; the creation time, derived
+     * The pre-4.0 bytes of a message sent from an IPv4 address, in the Cassandra 3.0 layout; the creation time, derived
      * from the clock, is taken from the actual bytes.
      */
     private static byte[] expectedMessage(byte[] actual, InetAddressAndPort from, int id, int verbId, int paramCount, Writer params, byte[] payload) throws Exception

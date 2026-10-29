@@ -32,6 +32,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.service.DsePeersRecord;
 
 import static org.apache.cassandra.net.ConnectionType.LARGE_MESSAGES;
 import static org.apache.cassandra.net.ConnectionType.SMALL_MESSAGES;
@@ -39,6 +40,7 @@ import static org.apache.cassandra.net.MessagingService.VERSION_3014;
 import static org.apache.cassandra.net.NoPayload.noPayload;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
@@ -90,7 +92,9 @@ public class Dse6RefusedVerbTest
     {
         InetAddressAndPort dsePeer = InetAddressAndPort.getByName("127.0.0.77:7012");
         MessagingService messaging = MessagingService.instance();
+        int minClusterVersionBefore = messaging.versions.minClusterVersion;
         messaging.versions.set(dsePeer, VERSION_3014);
+        assertTrue("a peer at the dialect is recorded as a DSE peer", DsePeersRecord.peers().contains(dsePeer));
         try
         {
             CompletableFuture<RequestFailureReason> failure = new CompletableFuture<>();
@@ -108,7 +112,7 @@ public class Dse6RefusedVerbTest
         }
         finally
         {
-            messaging.versions.reset(dsePeer);
+            forget(messaging, dsePeer, minClusterVersionBefore);
         }
     }
 
@@ -121,6 +125,49 @@ public class Dse6RefusedVerbTest
     {
         for (ConnectionType type : new ConnectionType[]{ SMALL_MESSAGES, LARGE_MESSAGES })
             refusedWhenSerialized(type);
+    }
+
+    /**
+     * With the mode off nothing is refused, as before the mode existed: a message to a peer recorded below 4.0 (which no
+     * handshake records without the mode) is queued on a connection like any other, its callback left to its timeout.
+     */
+    @Test
+    public void notRefusedWithTheModeOff() throws Throwable
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.78:7012");
+        MessagingService messaging = MessagingService.instance();
+        int minClusterVersionBefore = messaging.versions.minClusterVersion;
+        messaging.versions.set(peer, VERSION_3014);
+        assertFalse("without the mode no DSE peer is recorded", DsePeersRecord.peers().contains(peer));
+        try
+        {
+            CompletableFuture<RequestFailureReason> failure = new CompletableFuture<>();
+            Message<PingRequest> ping = Message.out(Verb.PING_REQ, PingRequest.forSmall);
+            messaging.sendWithCallback(ping, peer, failureCallback(failure));
+            assertTrue("the message is queued on a connection", messaging.channelManagers.containsKey(peer));
+            assertNotNull("its callback waits for its timeout", messaging.callbacks.get(ping.id(), peer));
+            assertFalse(failure.isDone());
+            assertEquals(0, DseCompatRefusals.count(PING_REFUSAL));
+        }
+        finally
+        {
+            messaging.closeOutboundNow(peer);
+            forget(messaging, peer, minClusterVersionBefore);
+        }
+    }
+
+    /**
+     * Forgets the version of the peer, which in DSE 6 compatibility mode also drops it from the record of DSE peers once
+     * the record is written, and restores the lowest version of the cluster, which forgetting the last remaining version
+     * leaves as it was.
+     */
+    private static void forget(MessagingService messaging, InetAddressAndPort peer, int minClusterVersionBefore) throws Exception
+    {
+        messaging.versions.reset(peer);
+        DsePeersRecord.awaitPersisted();
+        assertFalse(DsePeersRecord.peers().contains(peer));
+        messaging.versions.minClusterVersion = minClusterVersionBefore;
     }
 
     private static RequestCallback<Object> failureCallback(CompletableFuture<RequestFailureReason> failure)

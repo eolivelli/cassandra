@@ -30,7 +30,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 /**
- * A DSE 6 replica has no multi-range read verb (A03 Q03.15): in DSE 6 compatibility mode a range read is never grouped
+ * A DSE 6 replica has no multi-range read verb: in DSE 6 compatibility mode a range read is never grouped
  * by endpoint into multi-range reads, whichever replicas would be chosen; with the mode off an SAI query is, as before.
  */
 public class Dse6EndpointGroupingTest extends CQLTester

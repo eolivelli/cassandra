@@ -866,14 +866,6 @@ public class Message<T>
             return inferMessageSizePre40(buf, readerIndex, readerLimit);
         }
 
-        /**
-         * Size of the next message in the stream. Returns -1 if there aren't sufficient bytes read yet to determine size.
-         */
-        int inferMessageSize(ByteBuffer buf, int readerIndex, int readerLimit)
-        {
-            return inferMessageSizePost40(buf, readerIndex, readerLimit);
-        }
-
         private int inferMessageSizePost40(ByteBuffer buf, int readerIndex, int readerLimit)
         {
             int index = readerIndex;
@@ -1056,7 +1048,7 @@ public class Message<T>
 
         /*
          * Pre-4.0 ser/deser: the Cassandra 3.0 message layout, spoken with DSE 6 peers at messaging version 11
-         * (DSE 6 compatibility mode; A02 Q02.12 has the byte layout, A13 Q13.07 the parameters DSE uses).
+         * (DSE 6 compatibility mode).
          * The header is: protocol magic, int id, int creation time (low 32 bits of the millis), the sender address
          * without port (1-byte length + address), int verb id, int param count, params (UTF-8 alias, int length,
          * value), int payload size, payload. There are no flags and no expiration: the flags travel as params
@@ -1097,7 +1089,7 @@ public class Message<T>
         private void skipHeaderPre40(DataInputPlus in) throws IOException
         {
             in.skipBytesFully(PRE_40_MESSAGE_PREFIX_SIZE); // magic, id, createdAt
-            in.skipBytesFully(in.readByte());              // from
+            in.skipBytesFully(in.readUnsignedByte());      // from
             in.skipBytesFully(4);                          // verb
             skipParamsPre40(in);                           // params
         }
@@ -1247,14 +1239,21 @@ public class Message<T>
             return Ints.checkedCast(size);
         }
 
+        /**
+         * The size of the next pre-4.0 message, or -1 when the buffer does not hold enough of it to tell. The lengths and
+         * counts it reads come from the peer: one that no valid message has (a negative one, an address that is neither
+         * IPv4 nor IPv6) fails with {@link InvalidPre40MessageException}, and a message whose lengths already add up to
+         * more than the maximum message size with {@link OversizedMessageException}, before its end is reached; the
+         * sums are made on longs, so that they cannot overflow.
+         */
         private int inferMessageSizePre40(ByteBuffer buf, int readerIndex, int readerLimit) throws InvalidLegacyProtocolMagic
         {
-            int index = readerIndex;
+            long index = readerIndex;
             // protocol magic
             index += 4;
             if (index > readerLimit)
                 return -1;
-            validateLegacyProtocolMagic(buf.getInt(index - 4));
+            validateLegacyProtocolMagic(buf.getInt((int) index - 4));
 
             // rest of prefix
             index += PRE_40_MESSAGE_PREFIX_SIZE - 4;
@@ -1262,13 +1261,16 @@ public class Message<T>
             index += 1;
             if (index > readerLimit)
                 return -1;
-            index += buf.get(index - 1);
+            int addressLength = buf.get((int) index - 1) & 0xFF;
+            if (addressLength != 4 && addressLength != 16)
+                throw new InvalidPre40MessageException("address length " + addressLength + ", neither 4 nor 16");
+            index += addressLength;
             // verb
             index += 4;
             if (index > readerLimit)
                 return -1;
 
-            int paramsSize = extractParamsSizePre40(buf, index, readerLimit);
+            long paramsSize = extractParamsSizePre40(buf, (int) index, readerLimit, readerIndex);
             if (paramsSize < 0)
                 return -1;
             index += paramsSize;
@@ -1278,13 +1280,13 @@ public class Message<T>
 
             if (index > readerLimit)
                 return -1;
-            index += buf.getInt(index - 4);
+            index += checkPre40Length(buf.getInt((int) index - 4), "payload size");
 
-            int size = index - readerIndex;
+            long size = index - readerIndex;
 
             if (size > DatabaseDescriptor.getInternodeMaxMessageSizeInBytes())
                 throw new OversizedMessageException(size);
-            return size;
+            return (int) size;
         }
 
         private Message toPre40FailureResponse(Message post40)
@@ -1482,7 +1484,7 @@ public class Message<T>
         /**
          * Reads the value of a pre-4.0 param within its declared length: a DSE 6 peer may write a value longer than
          * what its content needs (the {@code FWD_TO} of a DSE 6.9.26 coordinator is a 128-byte value of which the
-         * targets use only the first bytes, the rest are zeros, collection answer A57), so the bytes the serializer
+         * targets use only the first bytes, the rest are zeros), so the bytes the serializer
          * leaves unread are skipped. Cassandra 4.0 and HCD 1.2 read the value with no regard for its length, and so
          * misread the params after a longer one; this reader does not. A serializer that reads more than the declared
          * length, or a value cut short by the end of the input, fails the message with an exception naming the param
@@ -1609,14 +1611,19 @@ public class Message<T>
             return size;
         }
 
-        private int extractParamsSizePre40(ByteBuffer buf, int readerIndex, int readerLimit)
+        /**
+         * The size of the params of a pre-4.0 message, or -1 when the buffer does not hold all of them; see
+         * {@link #inferMessageSizePre40} for the lengths it refuses. {@code messageStart} is where the message starts, for
+         * the maximum message size.
+         */
+        private long extractParamsSizePre40(ByteBuffer buf, int readerIndex, int readerLimit, int messageStart)
         {
-            int index = readerIndex;
+            long index = readerIndex;
 
             index += 4;
             if (index > readerLimit)
                 return -1;
-            int paramsCount = buf.getInt(index - 4);
+            int paramsCount = checkPre40Length(buf.getInt((int) index - 4), "param count");
 
             for (int i = 0; i < paramsCount; i++)
             {
@@ -1625,15 +1632,25 @@ public class Message<T>
 
                 if (index > readerLimit)
                     return -1;
-                index += buf.getShort(index - 2) & 0xFFFF; // the name, written by writeUTF: an unsigned short length
+                index += buf.getShort((int) index - 2) & 0xFFFF; // the name, written by writeUTF: an unsigned short length
                 // try to read length and skip to the end of the param value
                 index += 4;
                 if (index > readerLimit)
                     return -1;
-                index += buf.getInt(index - 4);
+                index += checkPre40Length(buf.getInt((int) index - 4), "param length");
+                if (index - messageStart > DatabaseDescriptor.getInternodeMaxMessageSizeInBytes())
+                    throw new OversizedMessageException(index - messageStart);
             }
 
             return index - readerIndex;
+        }
+
+        /** A length or count read from a pre-4.0 message, refused when it is negative. */
+        private static int checkPre40Length(int value, String what)
+        {
+            if (value < 0)
+                throw new InvalidPre40MessageException(what + ' ' + value);
+            return value;
         }
 
         private int extractParamsSize(ByteBuffer buf, int readerIndex, int readerLimit)
@@ -1676,7 +1693,7 @@ public class Message<T>
     }
 
     // Verb#serializer() is null for the generic pre-4.0 response verbs REQUEST_RSP and INTERNAL_RSP, which a DSE 6
-    // peer uses for every response (A03 Q03.03): the payload serializer is then the one of the response verb
+    // peer uses for every response: the payload serializer is then the one of the response verb
     // of the request the callback was registered for.
     private static <In, Out> IVersionedAsymmetricSerializer<In, Out> getPayloadSerializer(Verb verb, long id, InetAddressAndPort from)
     {
@@ -1826,7 +1843,10 @@ public class Message<T>
             Pre40Sizes otherPre40 = other.pre40Sizes;
             if (otherPre40 != null)
             {
-                Pre40Sizes sizes = pre40Sizes(VERSION_3014);
+                // sizes cached in the mode are copied even if the mode was turned off since
+                Pre40Sizes sizes = pre40Sizes;
+                if (sizes == null)
+                    pre40Sizes = sizes = new Pre40Sizes();
                 for (int i = 0; i < sizes.payloadSizes.length; i++)
                     if (otherPre40.payloadSizes[i] > 0)
                         sizes.payloadSizes[i] = otherPre40.payloadSizes[i];
@@ -1850,9 +1870,21 @@ public class Message<T>
 
     static class OversizedMessageException extends RuntimeException
     {
-        OversizedMessageException(int size)
+        OversizedMessageException(long size)
         {
             super("Message of size " + size + " bytes exceeds allowed maximum of " + DatabaseDescriptor.getInternodeMaxMessageSizeInBytes() + " bytes");
+        }
+    }
+
+    /**
+     * A pre-4.0 message (DSE 6 compatibility mode) with a length or count that no valid message has: the stream cannot
+     * be framed any further, and the connection is closed.
+     */
+    static class InvalidPre40MessageException extends RuntimeException
+    {
+        InvalidPre40MessageException(String what)
+        {
+            super("Invalid pre-4.0 message: " + what);
         }
     }
 }

@@ -180,6 +180,66 @@ public class MessageTest
         }
     }
 
+    /**
+     * The lengths and counts of a pre-4.0 message come from the peer: one that no valid message has, an address of
+     * neither 4 nor 16 bytes, a negative count or length, is refused when the size is inferred, and lengths that add up
+     * to more than the maximum message size (or would overflow an int) fail as an oversized message.
+     */
+    @Test
+    public void pre40LengthsNoMessageHasAreRefused() throws Exception
+    {
+        Message<NoPayload> msg = noPayloadMessage(PRE40_NO_PAYLOAD);
+        inDse6Mode(() -> {
+            byte[] valid;
+            try (DataOutputBuffer out = new DataOutputBuffer())
+            {
+                serializer.serialize(msg, out, VERSION_3014);
+                valid = out.toByteArray();
+            }
+            assertEquals(valid.length, serializer.inferMessageSize(ByteBuffer.wrap(valid), 0, valid.length, VERSION_3014));
+
+            int addressLengthOffset = 12; // magic, id, creation time
+            assertEquals(4, valid[addressLengthOffset]);
+            int paramCountOffset = addressLengthOffset + 1 + 4 + 4; // the IPv4 address, the verb
+            assertEquals(2, ByteBuffer.wrap(valid).getInt(paramCountOffset)); // CAL_BAC and TraceSession
+            int firstParamNameLength = ByteBuffer.wrap(valid).getShort(paramCountOffset + 4);
+            int firstParamLengthOffset = paramCountOffset + 4 + 2 + firstParamNameLength;
+            int payloadSizeOffset = valid.length - 4; // no payload
+
+            assertPre40Refused(valid, addressLengthOffset, (byte) 5, "Invalid pre-4.0 message: address length 5, neither 4 nor 16");
+            assertPre40Refused(valid, addressLengthOffset, (byte) -4, "Invalid pre-4.0 message: address length 252, neither 4 nor 16");
+            assertPre40Refused(valid, paramCountOffset, -1, "Invalid pre-4.0 message: param count -1");
+            assertPre40Refused(valid, firstParamLengthOffset, -1, "Invalid pre-4.0 message: param length -1");
+            assertPre40Refused(valid, payloadSizeOffset, -1, "Invalid pre-4.0 message: payload size -1");
+
+            ByteBuffer oversizedParam = ByteBuffer.wrap(valid.clone()).putInt(firstParamLengthOffset, Integer.MAX_VALUE);
+            assertThrows(Message.OversizedMessageException.class, () -> serializer.inferMessageSize(oversizedParam, 0, valid.length, VERSION_3014));
+            ByteBuffer oversizedPayload = ByteBuffer.wrap(valid.clone()).putInt(payloadSizeOffset, Integer.MAX_VALUE);
+            assertThrows(Message.OversizedMessageException.class, () -> serializer.inferMessageSize(oversizedPayload, 0, valid.length, VERSION_3014));
+        });
+    }
+
+    private static void assertPre40Refused(byte[] valid, int offset, byte value, String expected)
+    {
+        byte[] bytes = valid.clone();
+        bytes[offset] = value;
+        assertPre40Refused(bytes, expected);
+    }
+
+    private static void assertPre40Refused(byte[] valid, int offset, int value, String expected)
+    {
+        byte[] bytes = valid.clone();
+        ByteBuffer.wrap(bytes).putInt(offset, value);
+        assertPre40Refused(bytes, expected);
+    }
+
+    private static void assertPre40Refused(byte[] bytes, String expected)
+    {
+        Message.InvalidPre40MessageException e = assertThrows(Message.InvalidPre40MessageException.class,
+                                                              () -> serializer.inferMessageSize(ByteBuffer.wrap(bytes), 0, bytes.length, VERSION_3014));
+        assertEquals(expected, e.getMessage());
+    }
+
     private void testInferMessageSize(Message msg, int version) throws Exception
     {
         try (DataOutputBuffer out = new DataOutputBuffer())
@@ -257,13 +317,11 @@ public class MessageTest
     @Test
     public void testCycleWithPayload() throws Exception
     {
-        for (Verb verb : new Verb[]{ Verb._TEST_2, PRE40_INT_PAYLOAD })
-        {
-            testCycle(Message.out(verb, 42), VERSION_40);
-            testCycle(Message.outWithFlag(verb, 42, MessageFlag.CALL_BACK_ON_FAILURE), VERSION_40);
-            testCycle(Message.outWithFlags(verb, 42, MessageFlag.CALL_BACK_ON_FAILURE, MessageFlag.TRACK_REPAIRED_DATA), VERSION_40);
-            testCycle(Message.outWithParam(1, verb, 42, RESPOND_TO, FBUtilities.getBroadcastAddressAndPort()), VERSION_40);
-        }
+        testCycle(Message.out(Verb._TEST_2, 42), VERSION_40);
+        testCycle(Message.outWithFlag(Verb._TEST_2, 42, MessageFlag.CALL_BACK_ON_FAILURE), VERSION_40);
+        testCycle(Message.outWithFlags(Verb._TEST_2, 42, MessageFlag.CALL_BACK_ON_FAILURE, MessageFlag.TRACK_REPAIRED_DATA), VERSION_40);
+        testCycle(Message.outWithParam(1, Verb._TEST_2, 42, RESPOND_TO, FBUtilities.getBroadcastAddressAndPort()), VERSION_40);
+        // testCyclePre40 cycles each message at 4.0 too
         testCyclePre40(Message.out(PRE40_INT_PAYLOAD, 42));
         testCyclePre40(Message.outWithFlag(PRE40_INT_PAYLOAD, 42, MessageFlag.CALL_BACK_ON_FAILURE));
         testCyclePre40(Message.outWithFlags(PRE40_INT_PAYLOAD, 42, MessageFlag.CALL_BACK_ON_FAILURE, MessageFlag.TRACK_REPAIRED_DATA));

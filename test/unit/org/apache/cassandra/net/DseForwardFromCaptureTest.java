@@ -50,13 +50,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Golden bytes of the pre-4.0 {@code FWD_FRM} param (messaging version 11, the DSE 6 dialect), copied verbatim from the
- * packets captured in the lab on two data centers (collection answer A57, section 1, dumped at its post-review, on the
- * dse-to-cc5 branch: {@code docs/dse-to-cc5/collect/answers/captures/q57-6926/post-review/03-dump-fwd-frm-n5.txt} and
- * {@code -n6.txt}; {@code -n4.txt} holds the same 32 messages, byte for byte, as node 4 saw them).
+ * packets captured on a DSE 6.9.26 test cluster of two data centers, three nodes each, while the three nodes of
+ * {@code dc2} ran this software: the packets seen on nodes 5 and 6, numbered per connection below (node 4 saw the
+ * same 32 messages, byte for byte).
  * <p>
  * The DSE nodes 192.168.57.11, .12 and .13 of {@code dc1} coordinate the writes; in {@code dc2} a forwarder sends each
  * write on to the other replicas of its data center with the coordinator's address in {@code FWD_FRM}, a raw IPv4
- * address of 4 bytes with no port. The 64 dumped packets are 32 messages, each a whole mutation in one packet, in two
+ * address of 4 bytes with no port. The 64 captured packets are 32 messages, each a whole mutation in one packet, in two
  * layouts:
  * <ul>
  * <li>the DSE forwarder 192.168.57.14 to the upgraded nodes .15 and .16 (16 messages): its own address in the header,
@@ -67,9 +67,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * forwarder lost the {@code CAL_BAC} after it, so it had no {@code CALL_BACK_ON_FAILURE} to pass on.</li>
  * </ul>
  * The payloads are canary writes of 73 or 74 bytes (the text value has 13 or 14 characters) to two tables. A mutation
- * names its table by id only; the lab's canary configuration ({@code ansible/roles/canary/defaults/main.yml} at the lab
- * revision A57 ran, 7cd879f) maps the partition keys to the tables: the default canary writes {@code lab.canary} from
- * 2000000000 (table {@code c4834b13-...}; A57 ran it at {@code LOCAL_QUORUM}), and the instances {@code quorum} and
+ * names its table by id only; the configuration of the cluster's canary writers maps the partition keys to the
+ * tables: the default canary writes {@code lab.canary} from 2000000000 (table {@code c4834b13-...}, at
+ * {@code LOCAL_QUORUM} during the capture), and the instances {@code quorum} and
  * {@code each-quorum} write {@code paxos_serial.canary} from 2010000000 and 2020000000 (table {@code ee149ec0-...}). The
  * run ids that start the text values ({@code 71220f81} for the first table, {@code 5e5819c7} and {@code 8ac7685f} for
  * the second) are drawn by each canary run and only read off the captured values.
@@ -80,7 +80,7 @@ public class DseForwardFromCaptureTest
     private static final String DSE_FORWARDER_ADDRESS = "192.168.57.14";
 
     /**
-     * {@code 03-dump-fwd-frm-n5.txt}, record {@code 192.168.57.14 -> 192.168.57.15:7000 #1}, {@code packet:} block: the
+     * Seen on node 5, message {@code 192.168.57.14 -> 192.168.57.15:7000 #1}: the
      * DSE forwarder 192.168.57.14 sends 192.168.57.15 (message id 228708) the write of the coordinator 192.168.57.11.
      * Public for {@code MutationVerbHandlerForwardingTest}, which hands it to the verb handler.
      */
@@ -92,7 +92,7 @@ public class DseForwardFromCaptureTest
         "3833363201";
 
     /**
-     * {@code 03-dump-fwd-frm-n5.txt}, record {@code 192.168.57.15 -> 192.168.57.14:7000 #4}, {@code packet:} block: the
+     * Seen on node 5, message {@code 192.168.57.15 -> 192.168.57.14:7000 #4}: the
      * upgraded forwarder 192.168.57.15 sends 192.168.57.14 the write of the DSE coordinator 192.168.57.11, the copy of
      * {@link DseForwardToCaptureTest#DSE_COORDINATOR_MUTATION} for that target: the id DSE listed for it in FWD_TO (228717),
      * and the creation time and payload of the coordinator's message. Public for {@code MutationVerbHandlerForwardingTest},
@@ -121,7 +121,7 @@ public class DseForwardFromCaptureTest
     /** The end of the params of the DSE forwarder's message: {@code CAL_BAC} after {@code FWD_FRM}. */
     public static final int DSE_FORWARDER_PARAMS_END = FWD_FRM_END + 2 + 7 + 4 + 1;
 
-    private static final TableId LAB_CANARY = TableId.fromString("c4834b13-c800-11f1-a253-61ddf55403e5");
+    private static final TableId DEFAULT_CANARY = TableId.fromString("c4834b13-c800-11f1-a253-61ddf55403e5");
     private static final TableId PAXOS_SERIAL_CANARY = TableId.fromString("ee149ec0-c800-11f1-91f6-dffc55650c1a");
 
     /**
@@ -129,38 +129,38 @@ public class DseForwardFromCaptureTest
      * sizes. Every one of the 16 messages of this layout differs from these only in its id, creation time and payload.
      */
     private static final List<Captured> DSE_FORWARDER = ImmutableList.of(
-        new Captured("03-dump-fwd-frm-n5.txt, 192.168.57.14 -> 192.168.57.15:7000 #1", DSE_FORWARDER_ADDRESS,
+        new Captured("node 5, 192.168.57.14 -> 192.168.57.15:7000 #1", DSE_FORWARDER_ADDRESS,
                      DSE_FORWARDER_MUTATION,
                      228708, "192.168.57.11", PAXOS_SERIAL_CANARY, 2010000373, "5e5819c7:8362", 8362),
-        new Captured("03-dump-fwd-frm-n5.txt, 192.168.57.14 -> 192.168.57.15:7000 #3", DSE_FORWARDER_ADDRESS,
+        new Captured("node 5, 192.168.57.14 -> 192.168.57.15:7000 #3", DSE_FORWARDER_ADDRESS,
                      "ca552dfa00027cb43bd7295404c0a8390e000000000000000200074657445f46" +
                      "524d00000004c0a8390c000743414c5f42414300000001000000004a01c4834b" +
                      "13c80011f1a25361ddf55403e5047735941d10fd3d87129ee45e000002016e01" +
                      "760124000663616e61727900080000000000003e3b080e37313232306638313a" +
                      "313539333101",
-                     162996, "192.168.57.12", LAB_CANARY, 2000000029, "71220f81:15931", 15931),
-        new Captured("03-dump-fwd-frm-n5.txt, 192.168.57.14 -> 192.168.57.15:7000 #2", DSE_FORWARDER_ADDRESS,
+                     162996, "192.168.57.12", DEFAULT_CANARY, 2000000029, "71220f81:15931", 15931),
+        new Captured("node 5, 192.168.57.14 -> 192.168.57.15:7000 #2", DSE_FORWARDER_ADDRESS,
                      "ca552dfa000271033bd7287604c0a8390e000000000000000200074657445f46" +
                      "524d00000004c0a8390d000743414c5f42414300000001000000004901ee149e" +
                      "c0c80011f191f6dffc55650c1a0477ce2c6b10fd3d87129b8364000002016e01" +
                      "760124000663616e617279000800000000000020ac080d35653538313963373a" +
                      "3833363401",
                      160003, "192.168.57.13", PAXOS_SERIAL_CANARY, 2010000491, "5e5819c7:8364", 8364),
-        new Captured("03-dump-fwd-frm-n6.txt, 192.168.57.14 -> 192.168.57.16:7000 #6", DSE_FORWARDER_ADDRESS,
+        new Captured("node 6, 192.168.57.14 -> 192.168.57.16:7000 #6", DSE_FORWARDER_ADDRESS,
                      "ca552dfa00037dc63bd72c4b04c0a8390e000000000000000200074657445f46" +
                      "524d00000004c0a8390b000743414c5f42414300000001000000004a01c4834b" +
                      "13c80011f1a25361ddf55403e504773594d310fd3d8712aa8031000002016e01" +
                      "760124000663616e61727900080000000000003e48080e37313232306638313a" +
                      "313539343401",
-                     228806, "192.168.57.11", LAB_CANARY, 2000000211, "71220f81:15944", 15944),
-        new Captured("03-dump-fwd-frm-n6.txt, 192.168.57.14 -> 192.168.57.16:7000 #5", DSE_FORWARDER_ADDRESS,
+                     228806, "192.168.57.11", DEFAULT_CANARY, 2000000211, "71220f81:15944", 15944),
+        new Captured("node 6, 192.168.57.14 -> 192.168.57.16:7000 #5", DSE_FORWARDER_ADDRESS,
                      "ca552dfa00027ce33bd72aed04c0a8390e000000000000000200074657445f46" +
                      "524d00000004c0a8390c000743414c5f42414300000001000000004a01c4834b" +
                      "13c80011f1a25361ddf55403e5047735950310fd3d8712a520ae000002016e01" +
                      "760124000663616e61727900080000000000003e42080e37313232306638313a" +
                      "313539333801",
-                     163043, "192.168.57.12", LAB_CANARY, 2000000259, "71220f81:15938", 15938),
-        new Captured("03-dump-fwd-frm-n6.txt, 192.168.57.14 -> 192.168.57.16:7000 #8", DSE_FORWARDER_ADDRESS,
+                     163043, "192.168.57.12", DEFAULT_CANARY, 2000000259, "71220f81:15938", 15938),
+        new Captured("node 6, 192.168.57.14 -> 192.168.57.16:7000 #8", DSE_FORWARDER_ADDRESS,
                      "ca552dfa000271843bd72df904c0a8390e000000000000000200074657445f46" +
                      "524d00000004c0a8390d000743414c5f42414300000001000000004901ee149e" +
                      "c0c80011f191f6dffc55650c1a047866c26c10fd3d8712b10a56000002016e01" +
@@ -173,16 +173,16 @@ public class DseForwardFromCaptureTest
      * declared length: from each coordinator, from both forwarders, both tables and both payload sizes.
      */
     private static final List<Captured> UPGRADED_FORWARDER = ImmutableList.of(
-        new Captured("03-dump-fwd-frm-n5.txt, 192.168.57.15 -> 192.168.57.14:7000 #4", "192.168.57.15",
+        new Captured("node 5, 192.168.57.15 -> 192.168.57.14:7000 #4", "192.168.57.15",
                      UPGRADED_FORWARDER_MUTATION,
-                     228717, "192.168.57.11", LAB_CANARY, 2000000262, "71220f81:15929", 15929),
-        new Captured("03-dump-fwd-frm-n6.txt, 192.168.57.16 -> 192.168.57.14:7000 #1", "192.168.57.16",
+                     228717, "192.168.57.11", DEFAULT_CANARY, 2000000262, "71220f81:15929", 15929),
+        new Captured("node 6, 192.168.57.16 -> 192.168.57.14:7000 #1", "192.168.57.16",
                      "ca552dfa00027c683bd7280904c0a8390c000000000000000100074657445f46" +
                      "524d00000004c0a8390c0000004901ee149ec0c80011f191f6dffc55650c1a04" +
                      "77ce2ab510fd3d871299dfbc000002016e01760124000663616e617279000800" +
                      "000000000020ab080d35653538313963373a3833363301",
                      162920, "192.168.57.12", PAXOS_SERIAL_CANARY, 2010000053, "5e5819c7:8363", 8363),
-        new Captured("03-dump-fwd-frm-n5.txt, 192.168.57.15 -> 192.168.57.14:7000 #2", "192.168.57.15",
+        new Captured("node 5, 192.168.57.15 -> 192.168.57.14:7000 #2", "192.168.57.15",
                      "ca552dfa000270f23bd7278504c0a8390d000000000000000100074657445f46" +
                      "524d00000004c0a8390d0000004901ee149ec0c80011f191f6dffc55650c1a04" +
                      "7866c2ce10fd3d871297e057000002016e01760124000663616e617279000800" +
@@ -190,16 +190,16 @@ public class DseForwardFromCaptureTest
                      159986, "192.168.57.13", PAXOS_SERIAL_CANARY, 2020000462, "8ac7685f:8102", 8102));
 
     private static InternodeCompatibilityMode modeBefore;
-    private static TableMetadata labCanary;
+    private static TableMetadata defaultCanary;
     private static TableMetadata paxosSerialCanary;
 
     @BeforeClass
     public static void defineSchema()
     {
         SchemaLoader.prepareServer();
-        labCanary = canary("lab", LAB_CANARY);
+        defaultCanary = canary("lab", DEFAULT_CANARY);
         paxosSerialCanary = canary("paxos_serial", PAXOS_SERIAL_CANARY);
-        SchemaLoader.createKeyspace("lab", KeyspaceParams.simple(1), labCanary);
+        SchemaLoader.createKeyspace("lab", KeyspaceParams.simple(1), defaultCanary);
         SchemaLoader.createKeyspace("paxos_serial", KeyspaceParams.simple(1), paxosSerialCanary);
         modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
@@ -212,9 +212,8 @@ public class DseForwardFromCaptureTest
     }
 
     /**
-     * The table of the lab's canaries, with the id of the capture: {@code lab.canary} is created by the lab's
-     * {@code ansible/roles/dataset/templates/dataset.cql.j2}, {@code paxos_serial.canary} by its
-     * {@code ansible/playbooks/files/paxos_rounds.py}, both with these columns.
+     * The table of the cluster's canaries, with the id of the capture: {@code lab.canary} and
+     * {@code paxos_serial.canary} were created on that cluster with these columns.
      */
     private static TableMetadata canary(String keyspace, TableId id)
     {
@@ -266,7 +265,7 @@ public class DseForwardFromCaptureTest
 
     /**
      * The {@code FWD_FRM} value is an address without a port: the reader gives it this node's {@code storage_port}, which
-     * is the coordinator's port only when every node listens on the same one, as all six do in the lab, on 7000.
+     * is the coordinator's port only when every node listens on the same one, as all six of the captured cluster do, on 7000.
      */
     @Test
     public void forwardFromCarriesNoPort() throws Exception
@@ -400,7 +399,7 @@ public class DseForwardFromCaptureTest
         }
 
         Mutation mutation = message.payload;
-        TableMetadata table = captured.table.equals(LAB_CANARY) ? labCanary : paxosSerialCanary;
+        TableMetadata table = captured.table.equals(DEFAULT_CANARY) ? defaultCanary : paxosSerialCanary;
         assertThat(mutation.getKeyspaceName()).as("keyspace of %s", captured).isEqualTo(table.keyspace);
         assertThat(mutation.getPartitionUpdates()).as("tables of %s", captured).hasSize(1);
         PartitionUpdate update = mutation.getPartitionUpdate(table);
@@ -452,7 +451,7 @@ public class DseForwardFromCaptureTest
         return field;
     }
 
-    /** A captured message, the record of the dump it comes from, its sender, and what its bytes say. */
+    /** A captured message, where it was seen, its sender, and what its bytes say. */
     private static final class Captured
     {
         final String record;

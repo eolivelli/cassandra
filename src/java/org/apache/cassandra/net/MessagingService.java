@@ -574,7 +574,7 @@ public class MessagingService extends MessagingServiceMBeanImpl implements Messa
     /**
      * DSE 6 compatibility mode: a request whose verb does not exist in the pre-4.0 dialect (repair, Paxos v2, ping,
      * multi-range reads, custom verbs...) is never queued for a peer speaking it, which would fail on the unknown verb
-     * id (A13). The refusal is counted in {@code nodetool compatstatus} and the callback, if any, fails at once
+     * id. The refusal is counted in {@code nodetool compatstatus} and the callback, if any, fails at once
      * instead of timing out. A message queued before the peer's version was known is refused when it is serialized
      * (see {@code OutboundConnection}).
      */

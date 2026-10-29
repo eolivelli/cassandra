@@ -146,7 +146,7 @@ public abstract class DataLimits
          * The ordinal DSE uses for this kind, written and read at
          * {@link org.apache.cassandra.net.MessagingService.Version#VERSION_30} (the older DSE &lt;-&gt; CC migration dialect)
          * and, in DSE 6 compatibility mode, at {@link org.apache.cassandra.net.MessagingService.Version#VERSION_3014}
-         * (A13 Q13.03: DSE writes its own ordinals there too). DSE doesn't know {@link #THRIFT_LIMIT} and
+         * (DSE writes its own ordinals there too). DSE doesn't know {@link #THRIFT_LIMIT} and
          * {@link #SUPER_COLUMN_COUNTING_LIMIT}, so the compatibility ordinals of the GROUP BY kinds are shifted by 2.
          */
         private final int dseCompatibilityOrdinal;
@@ -1458,17 +1458,10 @@ public abstract class DataLimits
     public static class Serializer
     {
         /**
-         * Whether the kind is written with its DSE ordinal: at {@code VERSION_30} (the DSE &lt;-&gt; CC migration dialect),
-         * and below 4.0 in DSE 6 compatibility mode; with the mode off {@code VERSION_3014} keeps the ordinals of the
-         * enum, as before the mode existed.
+         * The DSE ordinal of a kind in the pre-4.0 layout of DSE 6 compatibility mode; the kinds DSE does not know (never
+         * built by this software) cannot be sent to DSE.
          */
-        private static boolean usesDseOrdinals(int version)
-        {
-            return version == MessagingService.VERSION_30 || DseCompat.isPre40Layout(version);
-        }
-
-        /** The DSE ordinal of a kind; the kinds DSE does not know (never built by this software) cannot be sent to DSE. */
-        private static int dseCompatibilityOrdinal(Kind kind, int version)
+        private static int pre40DseCompatibilityOrdinal(Kind kind, int version)
         {
             if (kind.dseCompatibilityOrdinal == Kind.UNDEFINED)
                 throw new IllegalStateException("DataLimits.Kind " + kind + " cannot be serialized at messaging version " + version);
@@ -1479,9 +1472,12 @@ public abstract class DataLimits
         {
             // VERSION_30 is used for migration only (DSE <-> CC compatibility is required), and the DSE 6 compatibility
             // mode speaks VERSION_3014 with DSE. DSE doesn't know THRIFT_LIMIT(2) and SUPER_COLUMN_COUNTING_LIMIT(3), so
-            // DSE ordinals must be used here (A13 Q13.03: DSE writes its own ordinals at OSS_3014 too).
-            if (usesDseOrdinals(version))
-                out.writeByte(dseCompatibilityOrdinal(limits.kind(), version));
+            // DSE ordinals must be used here (DSE writes its own ordinals at OSS_3014 too). With the mode off,
+            // VERSION_3014 keeps the ordinals of the enum and VERSION_30 its checks, as before the mode existed.
+            if (DseCompat.isPre40Layout(version))
+                out.writeByte(pre40DseCompatibilityOrdinal(limits.kind(), version));
+            else if (version == MessagingService.VERSION_30)
+                out.writeByte(limits.kind().dseCompatibilityOrdinal());
             else
                 out.writeByte(limits.kind().ordinal());
 
@@ -1529,10 +1525,22 @@ public abstract class DataLimits
         public DataLimits deserialize(DataInputPlus in, int version, TableMetadata metadata) throws IOException
         {
             int ordinal = in.readUnsignedByte();
-            Kind[] kinds = usesDseOrdinals(version) ? Kind.DSE_COMPATIBILITY_VALUES : Kind.values();
-            Kind kind = ordinal < kinds.length ? kinds[ordinal] : null;
-            if (kind == null)
-                throw new IOException("Unknown DataLimits.Kind ordinal " + ordinal + " at messaging version " + version);
+            Kind kind;
+            if (DseCompat.isPre40Layout(version))
+            {
+                // an ordinal a DSE 6 peer sends for no kind is refused with an explicit error
+                kind = ordinal < Kind.DSE_COMPATIBILITY_VALUES.length ? Kind.DSE_COMPATIBILITY_VALUES[ordinal] : null;
+                if (kind == null)
+                    throw new IOException("Unknown DataLimits.Kind ordinal " + ordinal + " at messaging version " + version);
+            }
+            else
+            {
+                kind = version == MessagingService.VERSION_30 ?
+                       Kind.DSE_COMPATIBILITY_VALUES[ordinal] :
+                       Kind.values()[ordinal];
+
+                assert kind != null : "Unknown DataLimits.Kind with ordinal " + ordinal + " and version " + version;
+            }
 
             switch (kind)
             {

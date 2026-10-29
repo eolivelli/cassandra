@@ -368,7 +368,7 @@ public abstract class ReadResponse
                 // repaired sstables were read (but they might be on other replicas).
                 // If the coordinator did not request this info, the response contains an empty digest
                 // and a true for the isConclusive flag.
-                // The pre-4.0 layout (the DSE 6 dialect, A03 Q03.08: repaired-data tracking absent) omits them altogether.
+                // The pre-4.0 layout (the DSE 6 dialect, which has no repaired-data tracking) omits them altogether.
                 if (!pre40)
                 {
                     ByteBufferUtil.writeWithVIntLength(response.repairedDataDigest(), out);

@@ -87,7 +87,7 @@ public class DataLimitsTest
 
     /**
      * At 10 (the older DSE migration dialect) and, in DSE 6 compatibility mode, at 11 (its dialect) the kind is written
-     * with DSE's ordinal, which lacks THRIFT_LIMIT and SUPER_COLUMN_COUNTING_LIMIT (A13 Q13.03): the GROUP BY kinds are 2
+     * with DSE's ordinal, which lacks THRIFT_LIMIT and SUPER_COLUMN_COUNTING_LIMIT: the GROUP BY kinds are 2
      * and 3 there, 4 and 5 from 4.0. Neither dialect has the bytes limit of the DS versions.
      */
     @Test
@@ -146,18 +146,35 @@ public class DataLimitsTest
         }
     }
 
-    /** An ordinal no kind has is refused with an explicit error, whichever the version. */
+    /**
+     * In DSE 6 compatibility mode an ordinal no kind has, sent by a DSE 6 peer at 11, is refused with an explicit error;
+     * with the mode off an unknown ordinal fails as it did before the mode existed.
+     */
     @Test
     public void unknownKindOrdinalIsRefused()
     {
         TableMetadata metadata = SchemaLoader.standardCFMD("ks", "cf", 1, IntegerType.instance, IntegerType.instance, IntegerType.instance).build();
-        // 4 is CQL_GROUP_BY_LIMIT from 4.0, but DSE has no fifth kind
+        InternodeCompatibilityMode before = DatabaseDescriptor.getInternodeCompatibilityMode();
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        try
+        {
+            // 4 is CQL_GROUP_BY_LIMIT from 4.0, but DSE has no fifth kind
+            assertThatThrownBy(() -> deserialize(new byte[]{ 4 }, MessagingService.VERSION_3014, metadata))
+            .isInstanceOf(IOException.class)
+            .hasMessage("Unknown DataLimits.Kind ordinal 4 at messaging version " + MessagingService.VERSION_3014);
+            assertThatThrownBy(() -> deserialize(new byte[]{ 9 }, MessagingService.VERSION_3014, metadata))
+            .isInstanceOf(IOException.class)
+            .hasMessage("Unknown DataLimits.Kind ordinal 9 at messaging version " + MessagingService.VERSION_3014);
+        }
+        finally
+        {
+            DatabaseDescriptor.setInternodeCompatibilityMode(before);
+        }
         assertThatThrownBy(() -> deserialize(new byte[]{ 4 }, MessagingService.VERSION_30, metadata))
-        .isInstanceOf(IOException.class)
-        .hasMessage("Unknown DataLimits.Kind ordinal 4 at messaging version " + MessagingService.VERSION_30);
+        .isInstanceOf(AssertionError.class)
+        .hasMessage("Unknown DataLimits.Kind with ordinal 4 and version " + MessagingService.VERSION_30);
         assertThatThrownBy(() -> deserialize(new byte[]{ 9 }, MessagingService.VERSION_40, metadata))
-        .isInstanceOf(IOException.class)
-        .hasMessage("Unknown DataLimits.Kind ordinal 9 at messaging version " + MessagingService.VERSION_40);
+        .isInstanceOf(ArrayIndexOutOfBoundsException.class);
     }
 
     private interface Writer

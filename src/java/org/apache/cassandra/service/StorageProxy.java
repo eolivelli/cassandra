@@ -2233,8 +2233,7 @@ public class StorageProxy implements StorageProxyMBean
                                          QueryInfoTracker.ReadTracker readTracker)
     throws UnavailableException, IsBootstrappingException, ReadFailureException, ReadTimeoutException, InvalidRequestException
     {
-        for (SinglePartitionReadCommand command : group.queries)
-            DseReadGuard.checkReadCommand(command);
+        DseReadGuard.checkReadCommands(group.queries);
 
         ClientRequestsMetrics metrics = ClientRequestsMetricsProvider.instance.metrics(group.metadata().keyspace);
         ColumnFamilyStore cfs = Keyspace.openAndGetStore(group.metadata());

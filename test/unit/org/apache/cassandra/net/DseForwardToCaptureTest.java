@@ -44,8 +44,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Golden bytes of the pre-4.0 {@code FWD_TO} param (messaging version 11, the DSE 6 dialect) between DSE 6.9.26 and
- * this software, copied verbatim from the packets captured in the lab on two data centers (collection answer A57,
- * section 1, on the dse-to-cc5 branch: {@code docs/dse-to-cc5/collect/answers/captures/q57-6926/none-1-fwd/}).
+ * this software, copied verbatim from the packets captured on a test cluster of two data centers, three nodes each,
+ * while the three nodes of {@code dc2} ran this software: the packets seen on node 5, numbered per connection below.
  * <p>
  * A DSE coordinator writes a {@code FWD_TO} value of 128 bytes of which only the first ones are used, the rest are
  * zeros, and lists an id of its own for every target; this software writes the value with nothing after the last
@@ -55,7 +55,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 public class DseForwardToCaptureTest
 {
     /**
-     * {@code 06-dump-fwd-to-n5.txt}, record {@code 192.168.57.11 -> 192.168.57.15:7000 #1}, {@code packet:} block: a
+     * Seen on node 5, message {@code 192.168.57.11 -> 192.168.57.15:7000 #1}: a
      * mutation of the DSE coordinator 192.168.57.11 (message id 228716) to the forwarder 192.168.57.15 of the other data
      * center, which forwards it to 192.168.57.14 (id 228717) and 192.168.57.16 (id 228718). Public for
      * {@code MutationVerbHandlerForwardingTest}, which forwards it.
@@ -72,7 +72,7 @@ public class DseForwardToCaptureTest
         "01";
 
     /**
-     * {@code 06-dump-fwd-to-n5.txt}, record {@code 192.168.57.15 -> 192.168.57.11:7000 #1}, {@code packet:} block: a
+     * Seen on node 5, message {@code 192.168.57.15 -> 192.168.57.11:7000 #1}: a
      * mutation of the coordinator 192.168.57.15, running this software, (message id 10664) to the DSE forwarder
      * 192.168.57.11 of the other data center, which forwards it to 192.168.57.12 and 192.168.57.13, both with id 10664.
      */
