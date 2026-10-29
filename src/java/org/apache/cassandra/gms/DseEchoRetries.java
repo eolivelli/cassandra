@@ -37,21 +37,20 @@ import org.apache.cassandra.utils.Clock;
  * The gossiper sends one echo request per endpoint state of a peer it does not consider alive, and marks the peer up
  * when the answer arrives; upstream's callback ignores failures, so while the peer keeps the same state (the same
  * gossip generation) a request that is lost or refused, or whose answer is lost, is never sent again and the peer stays
- * down until one of the two nodes restarts (a restart of the peer brings a new generation). That was seen twice in the
- * lab. First with DSE 6.8.65 (about one DSE restart in three): no answer to the echo request this node sent when a
+ * down until one of the two nodes restarts (a restart of the peer brings a new generation). That was seen twice in test
+ * clusters. First with DSE 6.8.65 (about one DSE restart in three): no answer to the echo request this node sent when a
  * restarted DSE node reached {@code NORMAL}, and the DSE node shown down on this node indefinitely while it gossiped
  * normally. Why the request went unanswered is not established. Two explanations fit: DSE refuses echo requests while
- * it is not yet ready to answer them (A04 Q04.04, Q04.10: {@code isSafeToReplyEchos}), with a failure response
+ * it is not yet ready to answer them (DSE's {@code isSafeToReplyEchos}), with a failure response
  * ({@code UNKNOWN}) to a peer whose release it takes to support the serial echo, as it does ours, and silently to
  * others; or the request or its answer is lost while DSE 6.8.65 sets up its connections to this node (its flagged first
  * handshake message, the socket closed once answered with the dialect, a reconnection at 11 about 120 ms later). Which
- * one holds, and whether DSE sends the failure response, is a lab check (milestone M1): this node logs the retries at
- * debug level with the reason of a refusal. Then between two nodes of this software, both in the mode
- * ({@code collect/answers/A54-t2-echo-reset-6926.md} section 1a, on the documentation branch {@code dse-to-cc5}): one
- * convicted the other (why is not established), reconnected, and then dropped an {@code ECHO_RSP} as expired (on
+ * one holds, and whether DSE sends the failure response, is not established: this node logs the retries at debug level
+ * with the reason of a refusal. Then between two nodes of this software, both in the mode: one convicted the other
+ * (why is not established), reconnected, and then dropped an {@code ECHO_RSP} as expired (on
  * arrival or before the gossip stage ran it), 14.5 s after the sender created it (the only {@code ECHO_RSP} the
  * dropped-messages report of that 5 s interval counts), most likely the peer's answer to the echo request this node
- * sent it (the reading of A54, not proved: the logs do not name the sender); it sent no other request and kept the peer
+ * sent it (not proved: the logs do not name the sender); it sent no other request and kept the peer
  * down for about four hours, still down when the diagnostics ended, while the peer's gossip state, same generation and
  * an advancing heartbeat, kept arriving.
  * <p>

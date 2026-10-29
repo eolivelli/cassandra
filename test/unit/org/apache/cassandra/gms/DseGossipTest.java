@@ -30,7 +30,12 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
+import org.slf4j.LoggerFactory;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.dht.Murmur3Partitioner;
@@ -58,14 +63,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * Gossip with DSE 6 peers: what this node publishes as {@code NET_VERSION} in {@code DSE_6} mode, how a DSE
  * {@code NET_VERSION} is recorded, and how an endpoint state serialized with DSE's {@code ApplicationState}
- * ordinals (collection answer A14 Q14.01) is read at messaging version 11 and written for a DSE peer, with the
+ * ordinals is read at messaging version 11 and written for a DSE peer, with the
  * values of the captured {@code nodetool gossipinfo} of a 6.9.26 node as the expected data. With the mode off,
  * everything behaves as before.
  */
 public class DseGossipTest
 {
     private static final int DSE_DIALECT = DseCompat.DSE_DIALECT;
-    /** {@code ApplicationState} ordinals of DSE 6.8 and 6.9 (A14 Q14.01), by the names {@code nodetool gossipinfo} prints. */
+    /** {@code ApplicationState} ordinals of DSE 6.8 and 6.9, by the names {@code nodetool gossipinfo} prints. */
     private static final Map<String, Integer> DSE_ORDINALS = new HashMap<>();
     static
     {
@@ -175,8 +180,23 @@ public class DseGossipTest
             assertThat(recordedVersion(peer, "11")).isEqualTo(11);
             assertThat(recordedVersion(peer, "12")).isEqualTo(12);
             assertThat(recordedVersion(peer, String.valueOf(MessagingService.current_version))).isEqualTo(MessagingService.current_version);
-            // a value this software cannot parse is ignored, the recorded version stays
-            assertThat(recordedVersion(peer, "6.9.26")).isEqualTo(MessagingService.current_version);
+            // a value this software cannot parse is ignored with a warning, the recorded version stays
+            Logger storageLogger = (Logger) LoggerFactory.getLogger(StorageService.class);
+            ListAppender<ILoggingEvent> appender = new ListAppender<>();
+            appender.start();
+            storageLogger.addAppender(appender);
+            try
+            {
+                assertThat(recordedVersion(peer, "6.9.26")).isEqualTo(MessagingService.current_version);
+            }
+            finally
+            {
+                storageLogger.detachAppender(appender);
+            }
+            assertThat(appender.list).filteredOn(e -> e.getLevel() == Level.WARN)
+                                     .extracting(ILoggingEvent::getFormattedMessage)
+                                     .containsExactly("Ignoring the NET_VERSION 6.9.26 gossiped by " + peer + ": not a number; the messaging version " +
+                                                      "of the peer stays " + MessagingService.current_version);
         }
         finally
         {

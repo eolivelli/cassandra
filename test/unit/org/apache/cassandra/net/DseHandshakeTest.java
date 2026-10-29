@@ -30,6 +30,7 @@ import java.nio.ByteBuffer;
 import java.nio.channels.ClosedChannelException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -65,6 +66,11 @@ import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.dsecompat.DseFixtures.Handshake;
+import org.apache.cassandra.gms.ApplicationState;
+import org.apache.cassandra.gms.EndpointState;
+import org.apache.cassandra.gms.GossipMessages;
+import org.apache.cassandra.gms.HeartBeatState;
+import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.locator.InetAddressAndPort;
@@ -721,7 +727,11 @@ public class DseHandshakeTest
             pre40HandshakeFrom(endpoint, plainFirstMessage(DseCompat.DSE_DIALECT), dseNode);
             assertThat(DsePeers.snapshot()).as("identified by the handshakes").isEmpty();
 
-            DsePeers.fromGossipedNetVersion(dseNode, String.valueOf(DseVersion.DSE_6_8_65.relativeMessagingVersion << 8));
+            // its first gossip message at the dialect carries its own state, with its DSE version as its NET_VERSION
+            EndpointState state = new EndpointState(new HeartBeatState(1, 1));
+            state.addApplicationState(ApplicationState.NET_VERSION,
+                                      VersionedValue.unsafeMakeVersionedValue(String.valueOf(DseVersion.DSE_6_8_65.relativeMessagingVersion << 8), 1));
+            GossipMessages.receivedAck2(dseNode, Collections.singletonMap(dseNode, state), DseCompat.DSE_DIALECT);
             assertThat(DsePeers.isDse(dseNode)).as("identified by its gossiped NET_VERSION").isTrue();
 
             pre40HandshakeFrom(endpoint, plainFirstMessage(DseCompat.DSE_DIALECT), dseNode);

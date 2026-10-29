@@ -195,10 +195,9 @@ public final class DseDialectVersions
      * pre-4.0-shaped requesting 12) is recorded at the dialect whatever gossip says: the peer was rolled back to DSE.
      * DSE 6.9.26 sends the third message on the same socket after such a first message, so a node rolled back to it can
      * take this path (not checked in a rollback); DSE 6.8.65 sends none, it closes the socket and reconnects with a
-     * plain first message at 11. For a node rolled
-     * back to DSE 6.8.65 whose stale gossip state still shows 12 or more, the plain reconnect at 11 leaves this node's
-     * version of it unchanged, until the node's new gossip state, with its DSE version, records the dialect
-     * ({@code StorageService.updateNetVersion}).
+     * plain first message at 11. For a node rolled back to DSE 6.8.65 whose stale gossip state still shows 12 or more,
+     * the plain reconnect at 11 leaves this node's version of it unchanged, until the node's new gossip state, with its
+     * DSE version, records the dialect ({@code StorageService.updateNetVersion}).
      * Then calls {@link #versionRaised} as needed. The check of the gossip state and the update are made under the lock
      * the gossip stage takes to record a gossiped version ({@code StorageService.updateNetVersion}): the state is stored
      * before it is recorded, so either this check sees it or the gossip stage finds the dialect and raises it.

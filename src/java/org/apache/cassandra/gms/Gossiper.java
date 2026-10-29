@@ -2188,6 +2188,7 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
                          InetAddressAndPort from)
     {
         assert !gDigestList.isEmpty() : "examineGossiper called with empty digest list";
+        // in DSE 6 compatibility mode this may identify the peer by the NET_VERSION stored for it, or end its presumption
         boolean allOwnStates = DseGossipStates.sendsAllOwnStates(from);
         for ( GossipDigest gDigest : gDigestList )
         {

@@ -36,11 +36,11 @@ import static org.junit.Assert.assertFalse;
  * ({@code DseGossipStates.toDse}, which replaced the HCD-241 translation) when they do not have
  * the expected shape. None of them may fail the serialization, and none may put a non-numeric value into a
  * DSE port state: DSE parses its port states with {@code Integer.parseInt} and drops the whole gossip message
- * when that fails (A14 Q14.02).
+ * when that fails. The translation, which does not read the mode, is called on its own, without the mode.
  */
 public class EndpointStateDeserializationEdgeCasesTest
 {
-    // DSE 6.x ApplicationState ordinals (A14 Q14.01)
+    // DSE 6.x ApplicationState ordinals
     private static final ApplicationState DSE__STATUS = ApplicationState.values()[0];
     private static final ApplicationState DSE__INTERNAL_IP = ApplicationState.values()[7];
     private static final ApplicationState DSE__NATIVE_TRANSPORT_ADDRESS = ApplicationState.values()[8];

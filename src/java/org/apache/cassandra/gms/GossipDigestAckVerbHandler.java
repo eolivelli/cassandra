@@ -103,6 +103,7 @@ public class GossipDigestAckVerbHandler extends GossipVerbHandler<GossipDigestAc
     @VisibleForTesting
     static Map<InetAddressAndPort, EndpointState> requestedStates(List<GossipDigest> gDigestList, InetAddressAndPort from)
     {
+        // in DSE 6 compatibility mode this may identify the peer by the NET_VERSION stored for it, or end its presumption
         boolean allOwnStates = DseGossipStates.sendsAllOwnStates(from);
         Map<InetAddressAndPort, EndpointState> deltaEpStateMap = new HashMap<>();
         for (GossipDigest gDigest : gDigestList)

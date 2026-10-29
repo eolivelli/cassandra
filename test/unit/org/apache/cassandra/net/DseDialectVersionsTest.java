@@ -18,7 +18,10 @@ package org.apache.cassandra.net;
 
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
@@ -49,11 +52,13 @@ import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.gms.HeartBeatState;
 import org.apache.cassandra.gms.VersionedValue;
+import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.nodes.IPeerInfo;
 import org.apache.cassandra.nodes.Nodes;
 import org.apache.cassandra.nodes.PeerInfo;
 import org.apache.cassandra.service.DsePeersRecord;
+import org.apache.cassandra.service.DseUpgradeMarker;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.CassandraVersion;
 
@@ -238,6 +243,99 @@ public class DseDialectVersionsTest
         finally
         {
             dialectLogger.detachAppender(appender);
+        }
+    }
+
+    /**
+     * At startup, after the wait for gossip to settle, a node in DSE_6 mode that knows no DSE 6 peer is told that the
+     * mode can be dropped. Each source of a DSE 6 peer keeps it quiet: a peer at the dialect, a presumed or identified
+     * DSE node, a gossiped DSE NET_VERSION, an entry of the record (an address or not); a node of this software and a
+     * DSE node that left the ring do not. Nothing is logged without the mode.
+     */
+    @Test
+    public void aNodeThatKnowsNoDsePeerAtStartupIsToldTheModeCanBeDropped() throws Exception
+    {
+        File metadataBefore = DatabaseDescriptor.getMetadataDirectory();
+        Path metadata = Files.createTempDirectory("dse-peers-known");
+        DatabaseDescriptor.setMetadataDirectory(new File(metadata));
+        Logger peersLogger = (Logger) LoggerFactory.getLogger(DsePeers.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        peersLogger.addAppender(appender);
+        EndpointMessagingVersions versions = MessagingService.instance().versions;
+        InetAddressAndPort dsePeer = InetAddressAndPort.getByName("127.0.0.230:7000");
+        InetAddressAndPort gossipingDse = InetAddressAndPort.getByName("127.0.0.231:7000");
+        InetAddressAndPort upgraded = InetAddressAndPort.getByName("127.0.0.232:7000");
+        InetAddressAndPort left = InetAddressAndPort.getByName("127.0.0.233:7000");
+        try
+        {
+            DsePeersRecord.clear();
+            none();
+            DsePeers.warnIfNoneKnownAtStartup();
+            assertThat(DsePeers.knownAtStartup()).isEmpty();
+            assertThat(appender.list).isEmpty();
+
+            dse6();
+            DsePeers.warnIfNoneKnownAtStartup();
+            assertThat(appender.list).singleElement().satisfies(e -> {
+                assertThat(e.getLevel()).isEqualTo(Level.WARN);
+                assertThat(e.getFormattedMessage()).isEqualTo("No DSE peers found, the mode can be dropped (internode_compatibility_mode DSE_6: " +
+                                                              "no peer speaks the pre-4.0 dialect or gossips a DSE messaging version, and none is " +
+                                                              "known or on record as a DSE 6 node): once every node runs this software, delete " +
+                                                              "the DSE 6 upgrade marker " + DseUpgradeMarker.path() +
+                                                              " and restart the node with internode_compatibility_mode NONE");
+            });
+
+            // a node of this software, and a DSE node identified before it left the ring, are not DSE peers
+            Gossiper.instance.initializeNodeUnsafe(upgraded, UUID.randomUUID(), VERSION_40, 1);
+            versions.set(upgraded, current_version);
+            Gossiper.instance.initializeNodeUnsafe(left, UUID.randomUUID(), 1536, 1);
+            Gossiper.instance.endpointStateMap.get(left)
+                                              .addApplicationState(ApplicationState.STATUS_WITH_PORT,
+                                                                   StorageService.instance.valueFactory.left(Collections.singleton(DatabaseDescriptor.getPartitioner().getRandomToken()),
+                                                                                                             Long.MAX_VALUE));
+            DsePeers.identify(left, "DSE-flagged first handshake message");
+            assertThat(DsePeers.knownAtStartup()).isEmpty();
+
+            // a peer at the dialect, which is also on record
+            versions.set(dsePeer, DSE_DIALECT);
+            assertThat(DsePeers.knownAtStartup()).containsExactly("127.0.0.230:7000");
+            versions.reset(dsePeer);
+            DsePeersRecord.awaitPersisted();
+            assertThat(DsePeers.knownAtStartup()).isEmpty();
+
+            // presumed, then identified
+            DsePeers.presume(dsePeer, "stored release " + DSE_RELEASE);
+            assertThat(DsePeers.knownAtStartup()).containsExactly("127.0.0.230:7000");
+            DsePeers.identify(dsePeer, "DSE-flagged first handshake message");
+            assertThat(DsePeers.knownAtStartup()).containsExactly("127.0.0.230:7000");
+            DsePeers.reset();
+
+            // a gossiped DSE NET_VERSION
+            Gossiper.instance.initializeNodeUnsafe(gossipingDse, UUID.randomUUID(), 1536, 1);
+            assertThat(DsePeers.knownAtStartup()).containsExactly("127.0.0.231:7000");
+            Gossiper.instance.unsafeAnnulEndpoint(gossipingDse);
+
+            // the record of an earlier run, whose entries that are not addresses count too
+            Files.write(DsePeersRecord.path(), List.of("127.0.0.234:7000", "not-an-address"));
+            DsePeersRecord.loadAtStartup();
+            assertThat(DsePeers.knownAtStartup()).containsExactly("127.0.0.234:7000", "not-an-address");
+
+            appender.list.clear();
+            DsePeers.warnIfNoneKnownAtStartup();
+            assertThat(appender.list).noneMatch(e -> e.getLevel() == Level.WARN);
+        }
+        finally
+        {
+            peersLogger.detachAppender(appender);
+            Gossiper.instance.unsafeAnnulEndpoint(upgraded);
+            Gossiper.instance.unsafeAnnulEndpoint(left);
+            Gossiper.instance.unsafeAnnulEndpoint(gossipingDse);
+            versions.reset(upgraded);
+            versions.reset(dsePeer);
+            DsePeersRecord.clear();
+            DatabaseDescriptor.setMetadataDirectory(metadataBefore);
+            new File(metadata).deleteRecursive();
         }
     }
 

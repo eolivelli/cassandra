@@ -335,7 +335,7 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
         return result;
     }
 
-    /** The {@code dse_version} entry of the JSON DSE gossips as {@code DSE_GOSSIP_STATE} (A14 Q14.05). */
+    /** The {@code dse_version} entry of the JSON DSE gossips as {@code DSE_GOSSIP_STATE}. */
     private static final Pattern DSE_VERSION_IN_GOSSIP_STATE = Pattern.compile("\"dse_version\"\\s*:\\s*\"([^\"]+)\"");
 
     @Override

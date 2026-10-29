@@ -332,8 +332,7 @@ public class VersionedValue implements Comparable<VersionedValue>
         /**
          * The {@code NET_VERSION} this node gossips. In DSE 6 compatibility mode it is
          * {@link DseCompat#NET_VERSION_PUBLISHED}: DSE cannot parse this software's messaging version, and the
-         * peers of this software negotiate the real version in the handshake anyway (design note
-         * {@code wp2-handshake-design.md} §4).
+         * peers of this software negotiate the real version in the handshake anyway.
          */
         public VersionedValue networkVersion()
         {

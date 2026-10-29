@@ -42,7 +42,7 @@ import org.apache.cassandra.utils.NoSpamLogger;
 
 /**
  * The application states exchanged with DataStax Enterprise 6 nodes, which gossip at messaging version 11 with their
- * own {@code ApplicationState} ordinals (collection answer A14 Q14.01):
+ * own {@code ApplicationState} ordinals (DSE 6.8 and 6.9 alike):
  * <pre>
  *  0 STATUS                7 INTERNAL_IP                 14 NATIVE_TRANSPORT_READY      21 DISK_USAGE
  *  1 LOAD                  8 NATIVE_TRANSPORT_ADDRESS    15 NATIVE_TRANSPORT_PORT       22-31 X1-X10 (padding)
@@ -87,7 +87,7 @@ final class DseGossipStates
     /** One budget per message format: a second endpoint with the same problem within the minute is not logged. */
     private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1, TimeUnit.MINUTES);
 
-    /** DSE's ordinals of the states this translation needs by name (A14 Q14.01). */
+    /** DSE's ordinals of the states this translation needs by name. */
     static final int DSE_STATUS = 0;
     static final int DSE_INTERNAL_IP = 7;
     static final int DSE_NATIVE_TRANSPORT_ADDRESS = 8;
@@ -106,7 +106,8 @@ final class DseGossipStates
 
     /**
      * Where a received DSE state without a counterpart in this software is kept, by DSE ordinal: DSE's 15 to 20 in
-     * this software's padding states X2 to X7, in order (X1 has DSE's 21 at its ordinal, which is DISK_USAGE here).
+     * this software's padding states X2 to X7, in order (X1 is at ordinal 21, where DSE has DISK_USAGE, which is kept as
+     * this software's DISK_USAGE).
      * {@code ApplicationState} marks these padding states as reserved while this mode exists.
      */
     static final Map<Integer, ApplicationState> DSE_ONLY_SLOTS = ImmutableMap.<Integer, ApplicationState>builder()
@@ -176,11 +177,12 @@ final class DseGossipStates
      * state this node stores for it.
      * <p>
      * From a sender that is not identified as a DSE node, the state of an endpoint with a bare number at any of the
-     * ordinals 15 to 20 is left out: this software never has a bare number there ({@code INTERNAL_ADDRESS_AND_PORT},
-     * {@code NATIVE_ADDRESS_AND_PORT}, {@code STATUS_WITH_PORT}, {@code SSTABLE_VERSIONS}, {@code DISK_USAGE},
-     * {@code INDEX_STATUS}), and neither has HCD 1.2, so it is the state of a DSE node (DSE's ports, JMX port and schema
-     * compatibility version) sent by a DSE node not identified yet, or relayed by a node that stored DSE's values at those
-     * ordinals (HCD 1.2 forced to version 11, which does not translate). Applied, those values would sit in this
+     * ordinals 15 to 20, or with any value at ordinal 21, is left out: this software never has a bare number at 15 to 20
+     * ({@code INTERNAL_ADDRESS_AND_PORT}, {@code NATIVE_ADDRESS_AND_PORT}, {@code STATUS_WITH_PORT},
+     * {@code SSTABLE_VERSIONS}, {@code DISK_USAGE}, {@code INDEX_STATUS}) nor any value at 21 (the padding state
+     * {@code X1}), and neither has HCD 1.2, so it is the state of a DSE node (DSE's ports, JMX port, schema compatibility
+     * version and disk usage) sent by a DSE node not identified yet, or relayed by a node that stored DSE's values at
+     * those ordinals (HCD 1.2 forced to version 11, which does not translate). Applied, those values would sit in this
      * software's states until the DSE node restarts, since a value is not sent again once this node's digest covers it;
      * left out, the endpoint's version does not move here, and the state is asked for again later.
      * <p>
@@ -207,24 +209,26 @@ final class DseGossipStates
         Map<InetAddressAndPort, EndpointState> kept = null;
         for (Map.Entry<InetAddressAndPort, EndpointState> e : received.entrySet())
         {
-            int dseOrdinal = bareNumberAtDseOnlyOrdinals(e.getValue());
+            int dseOrdinal = dseOnlyValueOrdinal(e.getValue());
             if (dseOrdinal < 0)
                 continue;
             if (kept == null)
                 kept = new HashMap<>(received);
             kept.remove(e.getKey());
             noSpamLogger.info("Leaving out the gossip state of {} received from {}, a peer not identified as a DSE node: it has '{}' at ordinal {}, where DSE " +
-                              "has a port or its schema compatibility version and this software never a number; the state is asked for again later",
+                              "has a port, its schema compatibility version or its disk usage and this software never such a value; the state is asked for " +
+                              "again later",
                               e.getKey(), sender, e.getValue().getApplicationState(atDseOrdinal(dseOrdinal)).value, dseOrdinal);
         }
         return kept == null ? received : kept;
     }
 
     /**
-     * The first of the ordinals 15 to 20, where DSE has its ports and this software never has a number, at which
-     * {@code state} has a bare number; -1 when there is none.
+     * The first ordinal at which {@code state} has a value only DSE gossips there: a bare number at the ordinals 15 to 20,
+     * where DSE has its ports and its schema compatibility version and this software never has a number, or any value at
+     * 21, where DSE has its disk usage and this software the unused padding state {@code X1}; -1 when there is none.
      */
-    private static int bareNumberAtDseOnlyOrdinals(EndpointState state)
+    private static int dseOnlyValueOrdinal(EndpointState state)
     {
         for (int dseOrdinal : DSE_ONLY_SLOTS.keySet())
         {
@@ -232,7 +236,7 @@ final class DseGossipStates
             if (value != null && !value.value.isEmpty() && value.value.chars().allMatch(c -> c >= '0' && c <= '9'))
                 return dseOrdinal;
         }
-        return -1;
+        return state.getApplicationState(atDseOrdinal(DSE_DISK_USAGE)) != null ? DSE_DISK_USAGE : -1;
     }
 
     /** True when this node holds an entry of {@code peer} (its digests cover it) without a {@code NET_VERSION}. */
@@ -286,11 +290,11 @@ final class DseGossipStates
      * Whether this node answers a gossip digest of {@code peer} about this node with all of its own states, whatever
      * version the digest asks for, as this software does since CASSANDRA-19983: always, except in DSE 6 compatibility
      * mode to a peer identified as a DSE node, which is sent the states above the version its digest asks for, as before
-     * CASSANDRA-19983 (DSE 6.8.65 answered the digests of the other DSE nodes that way in the lab).
+     * CASSANDRA-19983 (DSE 6.8.65 was observed answering the digests of the other DSE nodes that way).
      * <p>
      * DSE fires its state listeners for every state a gossip message carries, whether or not it already has it at that
-     * version, where this software skips the states it has ({@code Gossiper.applyNewStates}; A38 Q38.03). In the lab
-     * every gossip round between a DSE 6.8.65 node and a node of this software carried all the states of the latter, so
+     * version, where this software skips the states it has ({@code Gossiper.applyNewStates}). As observed, every gossip
+     * round between a DSE 6.8.65 node and a node of this software carried all the states of the latter, so
      * each DSE node handled its {@code STATUS} as a new one ("state jump to NORMAL"), updated its topology for its
      * {@code DC} and {@code RACK}, asked for a schema pull and rewrote its peer row, about every 1.3 seconds. A DSE node
      * does not need the whole state: its digest asks for all of it when it has none of it or an older generation, which
@@ -317,8 +321,8 @@ final class DseGossipStates
      * DSE sends the range reads of a storage-attached index query as {@code READS.MULTI_RANGE_READ}, which it cannot
      * write to a node speaking the pre-4.0 dialect ("Cannot write message READS.MULTI_RANGE_READ ... to legacy node",
      * after which the connection is closed and the read times out), when every live node gossips a {@code dse_version}
-     * of 6.8.2 or later (A38 Q38.02). A38 expects a node without one to make DSE fall back to {@code READS.RANGE_READ};
-     * for a node that ran DSE before, it does not. In the lab (DSE 6.8.65) the DSE nodes kept the endpoint grouping on
+     * of 6.8.2 or later. DSE's code suggests that a node without one makes DSE fall back to {@code READS.RANGE_READ};
+     * for a node that ran DSE before, it does not. As observed with DSE 6.8.65, the DSE nodes kept the endpoint grouping on
      * for an upgraded node that gossiped no {@code DSE_GOSSIP_STATE}, also after they restarted, and for one whose state
      * had no {@code dse_version} or a null one, while their {@code system.peers} kept the {@code dse_version} of the
      * node's DSE days: DSE apparently falls back to that value, which nothing clears (observed, not confirmed in DSE's
@@ -329,15 +333,14 @@ final class DseGossipStates
      * <p>
      * DSE then counts this node as a DSE node at that version, as it did with the stale value: the DSE features gated at
      * that version or below stay on, among them NodeSync, whose {@code READS.NODESYNC} DSE cannot write to this node
-     * either, so NodeSync must stay disabled during the upgrade (A07, A10 Q10.02); the features DSE reserves to
-     * clusters at a later version are off, as with a DSE node at that version in the cluster. On a DSE 6.9 cluster DSE
-     * logs "Detected DSE version downgrade of a node" (A10 Q10.01) and, as its feature gates read (A10 Q10.02),
-     * deactivates the features above that version it had active; not run on DSE 6.9 yet. The other entries say what
+     * either, so NodeSync must stay disabled during the upgrade; the features DSE reserves to clusters at a later
+     * version are off, as with a DSE node at that version in the cluster. On a DSE 6.9 cluster DSE logs "Detected DSE
+     * version downgrade of a node" and, as its feature gates read,
+     * deactivates the features above that version it had active; not observed with DSE 6.9. The other entries say what
      * this node is, as DSE writes them (with the types of the DSE 6.9.26 capture): the cluster name and partitioner,
      * the {@code Cassandra} workload, no graph, and {@code active} as a DSE node that runs. DSE's server id and node
-     * health are left out: DSE keeps the server id of its {@code system.peers} (lab), and reads a missing health as
-     * 0.0, the lowest (A14 Q14.05), as before this state existed, and such a node stays eligible for requests
-     * (A10 Q10.05).
+     * health are left out: DSE keeps the server id of its {@code system.peers} (observed), and reads a missing health
+     * as 0.0, the lowest, as before this state existed, and such a node stays eligible for requests.
      */
     static String publishedDseState(String dseVersion)
     {

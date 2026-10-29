@@ -540,7 +540,7 @@ class EndpointStateSerializer implements IVersionedSerializer<EndpointState>
             if ((key < 0 || key >= Gossiper.STATES.length) && DseCompat.enabled())
             {
                 // DSE 6 compatibility mode: DSE 6 has one more padding state than this software (ordinal 31); an ordinal
-                // this software does not know is dropped, the rest of the endpoint state is kept (A14 Q14.02).
+                // this software does not know is dropped, the rest of the endpoint state is kept.
                 noSpamLogger.warn("Dropping the gossip application state with the unknown ordinal {} (value '{}') received at messaging version {}",
                                   key, value.value, version);
                 continue;

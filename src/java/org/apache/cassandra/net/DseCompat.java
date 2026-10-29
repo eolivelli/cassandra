@@ -125,9 +125,9 @@ public final class DseCompat
         if (NO_DSE_VERSION.equals(configured))
             return null;
         if (!GOSSIPED_DSE_VERSION.matcher(configured).matches())
-            throw new ConfigurationException(String.format("%s is '%s': it must be the DSE version 6.8.0 or 6.8.1, which this " +
-                                                           "node gossips to DSE nodes so that they do not send it the range reads of a " +
-                                                           "storage-attached index query with a verb only DSE nodes understand, or '%s'",
+            throw new ConfigurationException(String.format("%s is '%s': it must be '%s' (no DSE version) or the DSE version 6.8.0 or " +
+                                                           "6.8.1, which this node gossips to DSE nodes so that they do not send it the " +
+                                                           "range reads of a storage-attached index query with a verb only DSE nodes understand",
                                                            CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_VERSION.getKey(), configured,
                                                            NO_DSE_VERSION));
         return configured;

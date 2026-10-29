@@ -65,7 +65,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * The gossiper marks a peer up when it answers an echo request, and sends one request per endpoint state of the peer. In
  * DSE 6 compatibility mode, a request a peer leaves unanswered is sent again once its timeout has passed, and one that
  * failed once a gossip interval has passed, the next time gossip brings the peer's state ({@link DseEchoRetries}),
- * whether the peer is a DSE 6 node or not (an HCD node, A54 section 1a); every peer outside the mode still gets one
+ * whether the peer is a DSE 6 node or not (an HCD node); every peer outside the mode still gets one
  * request per state.
  * <p>
  * The echo requests are captured and dropped before they reach the network; an answer or a failure response is
@@ -78,7 +78,7 @@ public class DseEchoRetryTest
 {
     private static final List<Token> TOKENS = Collections.singletonList(Murmur3Partitioner.instance.getToken(ByteBufferUtil.bytes("k")));
     private static final long REQUEST_TIMEOUT_MILLIS = 10_000;
-    /** What DSE 6.8 gossips as its NET_VERSION: its relative messaging version shifted by 8 bits (A04). */
+    /** What DSE 6.8 gossips as its NET_VERSION: its relative messaging version shifted by 8 bits. */
     private static final int DSE_6_8_NET_VERSION = DseVersion.DSE_6_8_65.relativeMessagingVersion << 8;
     /** What the debug line of a retry says of a request answered with a failure response (UNKNOWN). */
     private static final String FAILED = "answered with a failure (UNKNOWN)";
@@ -189,8 +189,8 @@ public class DseEchoRetryTest
     }
 
     /**
-     * The peer restarts: a new generation, first gossiped with a dead state (hibernating here), as in the lab, where this
-     * node logged "Not marking ... alive due to dead state" for the first state of the restarted DSE node.
+     * The peer restarts: a new generation, first gossiped with a dead state (hibernating here), as observed with DSE 6.8.65,
+     * where this node logged "Not marking ... alive due to dead state" for the first state of the restarted DSE node.
      */
     private void restartedInADeadState()
     {
@@ -243,7 +243,7 @@ public class DseEchoRetryTest
      * True when the echo request asks for a failure response: its callback handles failures and the message carries the
      * failure-callback flag (bit 0 of the flags, {@code MessageFlag.CALL_BACK_ON_FAILURE}) and, in DSE 6 compatibility
      * mode, serialized at messaging version 11, the failure-callback param ({@code CAL_BAC} as a flag param: the UTF-8 key,
-     * an int length 1 and the byte 0, A02 Q02.12); false when none of them is the case.
+     * an int length 1 and the byte 0); false when none of them is the case.
      */
     private static boolean asksForAFailureResponse(Sent echo) throws Exception
     {
@@ -320,7 +320,7 @@ public class DseEchoRetryTest
     }
 
     /**
-     * The lab sequence: a DSE node restarts, gossips a dead state under the new generation ("Not marking alive due to dead
+     * The sequence observed with DSE 6.8.65: a DSE node restarts, gossips a dead state under the new generation ("Not marking alive due to dead
      * state"), then NORMAL under the same generation; the echo request sent then gets no answer. It is sent again once the
      * request timeout has passed, not before, and the answer marks the node up, with one info line; no further request
      * follows, and the next state counts its attempts from 1 again. Every request asks for a failure response, the first
@@ -397,7 +397,7 @@ public class DseEchoRetryTest
     }
 
     /**
-     * A DSE node refusing the request with a failure response (A04: while it is not ready to answer echo requests) gets it
+     * A DSE node refusing the request with a failure response (DSE does while it is not ready to answer echo requests) gets it
      * again a gossip interval after it was sent, without waiting for the request timeout; a late refusal of an earlier
      * request does not make the last one due.
      */
@@ -428,10 +428,10 @@ public class DseEchoRetryTest
     }
 
     /**
-     * The failure response a DSE node sends at messaging version 11 (A02, A03 Q03.03: the FAIL flag and the 2-byte
-     * FAIL_REASON param, no payload) is decoded as a failure and reaches the callback of the echo request with its reason,
-     * which makes it due after a gossip interval. DSE sends it as INTERNAL_RESPONSE (A03 Q03.03, A13); REQUEST_RESPONSE,
-     * which A02 names, is decoded the same way. The layout comes from those answers, not from a capture yet.
+     * The failure response a DSE node sends at messaging version 11 (the FAIL flag and the 2-byte FAIL_REASON param, no
+     * payload) is decoded as a failure and reaches the callback of the echo request with its reason, which makes it due
+     * after a gossip interval. DSE sends it as INTERNAL_RESPONSE, as its code reads; REQUEST_RESPONSE is decoded the same
+     * way. The layout comes from DSE's code, not from a capture.
      */
     @Test
     @SuppressWarnings("unchecked")
@@ -606,7 +606,7 @@ public class DseEchoRetryTest
 
     /**
      * In the mode, a peer known not to be a DSE node (an HCD node) whose echo request goes unanswered gets it again once
-     * the request timeout has passed, not before, even when its callback learnt of no failure (A54 section 1a: most
+     * the request timeout has passed, not before, even when its callback learnt of no failure (as observed: most
      * likely an answer dropped on arrival here); the answer to the request sent again marks it up, with the info line,
      * and no further request follows. Its requests ask for a failure response too.
      */

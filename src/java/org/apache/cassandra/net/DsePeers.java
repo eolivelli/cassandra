@@ -17,6 +17,8 @@
 package org.apache.cassandra.net;
 
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
@@ -29,6 +31,9 @@ import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.service.DsePeersRecord;
+import org.apache.cassandra.service.DseUpgradeMarker;
+import org.apache.cassandra.utils.FBUtilities;
 
 /**
  * The peers this node has identified as DataStax Enterprise 6 nodes, in DSE 6 compatibility mode. At messaging version
@@ -94,11 +99,12 @@ import org.apache.cassandra.locator.InetAddressAndPort;
  * <p>
  * The answer to a shadow round is never withheld: it goes with DSE's ordinals to a presumed peer, so that it cannot be
  * taken for the minimal ack of a seed in its own shadow round. A node of this software reads it as a regular ack from a
- * DSE node not identified: every endpoint state with a bare number at the ordinals 15 to 20 is left out, which is every
- * live endpoint including this node, and only saved entries (host id, tokens) remain. Its shadow round ends with those
- * incomplete states; they are only used for its startup checks (the endpoint collision check, which passes without a
- * state of the node itself, and the snitch check, which reads the saved information of fewer endpoints), and by a
- * replacement, which is not part of the upgrade (the operational guards of the upgrade refuse it).
+ * DSE node not identified: every endpoint state with a bare number at the ordinals 15 to 20, or any value at 21, is left
+ * out ({@code DseGossipStates.receivedFrom}), which is every live endpoint including this node, and only saved entries
+ * (host id, tokens) remain. Its shadow round ends with those incomplete states; they are only used for its startup
+ * checks (the endpoint collision check, which passes without a state of the node itself, and the snitch check, which
+ * reads the saved information of fewer endpoints), and by a replacement, which is not part of the upgrade (the
+ * operational guards of the upgrade refuse it).
  * <p>
  * Failure mode: a DSE peer not identified yet is treated like HCD 1.2, with this software's ordinals. That takes a DSE
  * node that reconnected with a plain first message at 11 or less, of which this node stores no {@code NET_VERSION},
@@ -106,7 +112,7 @@ import org.apache.cassandra.locator.InetAddressAndPort;
  * state: in practice the first exchange after this node restarted (it then stores an empty state for every saved peer),
  * when the DSE node still has 11 stored for it. Then the states this node sends it at ordinals 15 and above are
  * misread, and DSE drops the message when its port states are not numbers; of the states it receives,
- * those of DSE nodes are left out whole, recognised by the numbers DSE has where this software never has one (see
+ * those of DSE nodes are left out whole, recognised by the values DSE has where this software never has them (see
  * {@code DseGossipStates.receivedFrom}), and asked for again later. It lasts until the first gossip exchange that
  * carries the node's own state, which identifies it: at the latest the answer to this node's request for the state of
  * a node whose state it does not have.
@@ -265,8 +271,9 @@ public final class DsePeers
      * True when the gossip state of a node says it left the ring: decommissioned ({@code LEFT}) or removed
      * ({@code REMOVED_TOKEN}). Such a node stays in gossip for days, and a DSE node gone that way is no longer a DSE
      * peer. A node that is only down, hibernating (being replaced) or whose removal is still streaming
-     * ({@code REMOVING_TOKEN}) still is one. The one definition used by {@code nodetool compatstatus} and by the
-     * operational guards of the upgrade ({@code DseUpgradeGuards}); a null state has not left.
+     * ({@code REMOVING_TOKEN}) still is one. The one definition used by {@code nodetool compatstatus}, by
+     * {@link #knownAtStartup} and by the operational guards of the upgrade ({@code DseUpgradeGuards}); a null state has
+     * not left.
      */
     public static boolean hasLeftTheRing(EndpointState state)
     {
@@ -277,8 +284,9 @@ public final class DsePeers
     /**
      * DSE's own messaging version (256 or more) that the gossip state of a node carries as its {@code NET_VERSION}, or -1
      * when the state is null or carries none, a smaller value or one that is not a number. The test of "gossips a DSE
-     * version" used by {@code nodetool compatstatus} and by the DSE peers the operational guards name; the refusal of a
-     * joining node counts the dialect too ({@code DseUpgradeGuards.refuseJoinWithDsePeersInGossip}).
+     * version" used by {@code nodetool compatstatus}, by {@link #knownAtStartup} and by the DSE peers the operational
+     * guards name; the refusal of a joining node counts the dialect too
+     * ({@code DseUpgradeGuards.refuseJoinWithDsePeersInGossip}).
      */
     public static int gossipedDseVersion(EndpointState state)
     {
@@ -294,6 +302,58 @@ public final class DsePeers
         {
             return -1;
         }
+    }
+
+    /**
+     * In DSE 6 compatibility mode, called once at startup, after the wait for gossip to settle: warns when this node
+     * knows no DSE 6 peer ({@link #knownAtStartup}), the cue that the mode is no longer needed. A node that skips that
+     * wait (its broadcast address is the loopback address, or {@code cassandra.skip_wait_for_gossip_to_settle} is 0)
+     * warns on what it knows then: the record and the peers assumed at the dialect, which need no gossip, still keep it
+     * quiet. Nothing happens outside the mode or when a DSE 6 peer is known.
+     */
+    public static void warnIfNoneKnownAtStartup()
+    {
+        if (!DseCompat.enabled() || !knownAtStartup().isEmpty())
+            return;
+        logger.warn("No DSE peers found, the mode can be dropped (internode_compatibility_mode DSE_6: no peer speaks the pre-4.0 " +
+                    "dialect or gossips a DSE messaging version, and none is known or on record as a DSE 6 node): once every node " +
+                    "runs this software, delete the DSE 6 upgrade marker {} and restart the node with internode_compatibility_mode NONE",
+                    DseUpgradeMarker.path());
+    }
+
+    /**
+     * The DSE 6 peers this node knows of, in DSE 6 compatibility mode, sorted (empty outside it): the peers recorded at a
+     * pre-4.0 messaging version now (DSE's own gossip values, 256 or more, read as the dialect), which includes the peers
+     * stored with a DSE 6 release that {@link DseDialectVersions#seed} assumed at the dialect until gossip says otherwise;
+     * the peers on record from earlier runs ({@link DsePeersRecord}, where a DSE peer that stays down is only found),
+     * with its entries that are not addresses as a peer each; the peers presumed or identified as DSE nodes, and the
+     * endpoints whose gossip state carries a DSE {@code NET_VERSION}, unless they left the ring ({@link #hasLeftTheRing}).
+     * Each source errs on the side of a DSE peer: a peer is left out only once gossip has given it a {@code NET_VERSION}
+     * of 4.0 or later and it is seen at that version.
+     */
+    @VisibleForTesting
+    static Set<String> knownAtStartup()
+    {
+        Set<String> known = new TreeSet<>();
+        if (!DseCompat.enabled())
+            return known;
+        InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
+        for (Map.Entry<InetAddressAndPort, Integer> e : MessagingService.instance().versions.snapshot().entrySet())
+            if (!e.getKey().equals(self) && DseCompat.messagingVersionFromGossip(e.getValue()) < MessagingService.VERSION_40)
+                known.add(e.getKey().getHostAddressAndPort());
+        for (InetAddressAndPort peer : DsePeersRecord.peers())
+            known.add(peer.getHostAddressAndPort());
+        known.addAll(DsePeersRecord.unparsedEntries());
+        for (InetAddressAndPort peer : PRESUMED.keySet())
+            if (!hasLeftTheRing(Gossiper.instance.getEndpointStateForEndpoint(peer)))
+                known.add(peer.getHostAddressAndPort());
+        for (InetAddressAndPort peer : IDENTIFIED.keySet())
+            if (!hasLeftTheRing(Gossiper.instance.getEndpointStateForEndpoint(peer)))
+                known.add(peer.getHostAddressAndPort());
+        for (Map.Entry<InetAddressAndPort, EndpointState> e : Gossiper.instance.endpointStateMap.entrySet())
+            if (!e.getKey().equals(self) && !hasLeftTheRing(e.getValue()) && gossipedDseVersion(e.getValue()) >= 0)
+                known.add(e.getKey().getHostAddressAndPort());
+        return known;
     }
 
     /** The identified peers with the evidence that identified each, in DSE 6 compatibility mode; empty otherwise. */

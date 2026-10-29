@@ -179,10 +179,11 @@ public class EndpointStateIndexStatusTest
     }
 
     /**
-     * Pre-4.0 versions are spoken only in the DSE 6 compatibility mode. A peer there that is not identified as a DSE 6
-     * node (HCD 1.2 started at version 11 with {@code -Dds.current_messaging_version}, which then reads the states
-     * with its own ordinals, INDEX_STATUS at 20 as here) is sent this software's states, as at 4.0 and later, so it
-     * gets the legacy format like any HCD 1.2 peer.
+     * Pre-4.0 versions are spoken only in the DSE 6 compatibility mode; the serializer, which does not read the mode,
+     * is tested here on its own at those versions. A peer there that is not identified as a DSE 6 node (HCD 1.2 started
+     * at version 11 with {@code -Dds.current_messaging_version}, which then reads the states with its own ordinals,
+     * INDEX_STATUS at 20 as here) is sent this software's states, as at 4.0 and later, so it gets the legacy format like
+     * any HCD 1.2 peer.
      */
     @Test
     public void testIndexStatusRewrittenForHcd12PeersAtPre40Versions() throws Exception

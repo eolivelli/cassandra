@@ -61,7 +61,7 @@ public class DsePeerGossipTest
     private static final int DIALECT = DseCompat.DSE_DIALECT;
     private static final List<Token> TOKENS = Collections.singletonList(Murmur3Partitioner.instance.getToken(ByteBufferUtil.bytes("k")));
 
-    // DSE's ordinals (A14 Q14.01) that differ from this software's
+    // DSE's ordinals that differ from this software's
     private static final int DSE_NATIVE_TRANSPORT_PORT = 15;
     private static final int DSE_STORAGE_PORT = 17;
     // DSE's ordinal that is the same here (this software's X_11_PADDING)
@@ -422,15 +422,56 @@ public class DsePeerGossipTest
     }
 
     /**
+     * Without the mode, the acks bound to a recipient, the answer to a shadow round included, are written exactly as the
+     * acks of upstream (no recipient), byte for byte and with the same size, at every version of the 4.0 line and later,
+     * whatever was recorded about the recipient while the mode was on; a received ack gives the states it read, as they
+     * are.
+     */
+    @Test
+    public void withoutTheModeTheAcksAreWrittenAndReadAsBefore() throws Exception
+    {
+        DsePeers.identify(dsePeer, "DSE-flagged first handshake message");
+        DsePeers.presume(hcdPeer, "stored release 4.0.0.6926");
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        Map<InetAddressAndPort, EndpointState> states = new HashMap<>();
+        states.put(subject, ourState());
+        states.put(relayed, raw(ApplicationState.DC.ordinal(), "dc2", DSE_STORAGE_PORT, "7000"));
+        List<GossipDigest> digests = Collections.singletonList(new GossipDigest(subject, 7, 8));
+        for (int version : new int[]{ MessagingService.VERSION_40, MessagingService.VERSION_50, MessagingService.VERSION_DS_10, MessagingService.VERSION_DS_11,
+                                      MessagingService.VERSION_DS_12, MessagingService.VERSION_DS_20, MessagingService.current_version })
+        {
+            for (InetAddressAndPort to : new InetAddressAndPort[]{ dsePeer, hcdPeer, subject })
+            {
+                byte[] upstream = write(GossipDigestAck.serializer, new GossipDigestAck(digests, states), version);
+                assertThat(write(GossipDigestAck.serializer, new GossipDigestAck(digests, states, to), version)).as("ack at %d", version)
+                                                                                                                 .isEqualTo(upstream);
+                byte[] upstreamShadow = write(GossipDigestAck.serializer, new GossipDigestAck(Collections.emptyList(), states), version);
+                assertThat(write(GossipDigestAck.serializer, GossipDigestAck.shadowRoundAnswer(states, to), version)).as("shadow round answer at %d", version)
+                                                                                                                       .isEqualTo(upstreamShadow);
+                byte[] upstreamAck2 = write(GossipDigestAck2.serializer, new GossipDigestAck2(states), version);
+                assertThat(write(GossipDigestAck2.serializer, new GossipDigestAck2(states, to), version)).as("ack2 at %d", version)
+                                                                                                        .isEqualTo(upstreamAck2);
+
+                GossipDigestAck ack = read(GossipDigestAck.serializer, upstream, version);
+                assertThat(ack.getEndpointStateMap(to)).isSameAs(ack.epStateMap);
+                GossipDigestAck2 ack2 = read(GossipDigestAck2.serializer, upstreamAck2, version);
+                assertThat(ack2.getEndpointStateMap(to)).isSameAs(ack2.epStateMap);
+                assertThat(byOrdinal(ack2.epStateMap.get(relayed))).isEqualTo(byOrdinal(states.get(relayed)));
+            }
+        }
+    }
+
+    /**
      * From a sender not identified as a DSE node, the state of an endpoint with a bare number at any of the ordinals 15
-     * to 20 is a DSE node's (ports, JMX port, schema compatibility version): it is left out whole, never stored in this
-     * software's address, status, sstable versions, disk usage or index status.
+     * to 20, or with any value at 21, is a DSE node's (ports, JMX port, schema compatibility version, disk usage): it is
+     * left out whole, never stored in this software's address, status, sstable versions, disk usage, index status or
+     * padding.
      */
     @Test
     public void dseStatesFromAnUnidentifiedSenderAreLeftOut() throws Exception
     {
         Object[][] dseValues = { { DSE_NATIVE_TRANSPORT_PORT, "9042" }, { 16, "9142" }, { DSE_STORAGE_PORT, "7000" },
-                                 { 18, "7001" }, { 19, "7199" }, { 20, "2" } };
+                                 { 18, "7001" }, { 19, "7199" }, { 20, "2" }, { 21, "SPACIOUS" } };
         for (Object[] dseValue : dseValues)
         {
             Map<InetAddressAndPort, EndpointState> states = new HashMap<>();

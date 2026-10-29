@@ -175,7 +175,10 @@ public class DseCompatTest
             {
                 assertThatThrownBy(DseCompat::gossipedDseVersion).as(refused)
                                                                  .isInstanceOf(ConfigurationException.class)
-                                                                 .hasMessageStartingWith(INTERNODE_COMPATIBILITY_MODE_DSE_VERSION.getKey() + " is '" + refused + "': it must be the DSE version 6.8.0 or 6.8.1");
+                                                                 .hasMessage(INTERNODE_COMPATIBILITY_MODE_DSE_VERSION.getKey() + " is '" + refused + "': it must be 'none' (no DSE " +
+                                                                             "version) or the DSE version 6.8.0 or 6.8.1, which this node gossips " +
+                                                                             "to DSE nodes so that they do not send it the range reads of a " +
+                                                                             "storage-attached index query with a verb only DSE nodes understand");
             }
         }
     }
