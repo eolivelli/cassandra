@@ -362,6 +362,12 @@ public final class DsePeers
         return DseCompat.enabled() ? Map.copyOf(IDENTIFIED) : Map.of();
     }
 
+    /** The peers presumed to be DSE nodes with the reason of each, in DSE 6 compatibility mode; empty otherwise. */
+    public static Map<InetAddressAndPort, String> presumedSnapshot()
+    {
+        return DseCompat.enabled() ? Map.copyOf(PRESUMED) : Map.of();
+    }
+
     @VisibleForTesting
     public static void reset()
     {

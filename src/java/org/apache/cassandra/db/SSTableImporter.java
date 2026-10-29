@@ -84,8 +84,7 @@ public class SSTableImporter
     @VisibleForTesting
     synchronized List<String> importNewSSTables(Options options)
     {
-        // the plan refuses imports during the upgrade: an import changes the data behind DSE's back, and rebuilds the
-        // storage-attached indexes at this software's SAI version (not pinned for DSE yet: WP8 part 2, deferred by stage 9)
+        // refused while the DSE 6 upgrade is in progress: an import changes the data behind the DSE nodes' back
         DseUpgradeGuards.refuseWhileUpgrading("import");
         UUID importID = UUID.randomUUID();
         logger.info("[{}] Loading new SSTables for {}/{}: {}", importID, cfs.getKeyspaceName(), cfs.getTableName(), options);

@@ -38,8 +38,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * The schema freeze of the DSE 6 upgrade (decision 3 of the plan review): every kind of schema statement that would
- * change the schema is refused in {@code DSE_6} mode, through the client path and the internal one alike, unless
+ * The schema freeze of the DSE 6 upgrade: every kind of schema statement that would change the schema is refused in
+ * {@code DSE_6} mode, through the client path and the internal one alike, unless
  * {@code cassandra.internode_compatibility_mode.allow_ddl} is set; one that changes nothing runs.
  */
 public class Dse6SchemaFreezeTest extends CQLTester

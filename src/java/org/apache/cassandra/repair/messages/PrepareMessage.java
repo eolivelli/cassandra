@@ -106,13 +106,14 @@ public class PrepareMessage extends RepairMessage
      * cannot involve such a peer, and the coordinator says so instead of the mixed-major-version text above. Defence
      * in depth: {@code StorageService.repair} already refuses in that mode, and the pre-4.0 verb mapping refuses the
      * repair verbs before any serialization; this is the last line for a message that reaches the serializer anyway.
+     * A refused message fails at the first of the three methods it reaches (the size of an outgoing message is computed
+     * before it is written), so each refusal is counted once.
      */
-    private static void refuseDsePeer(int version, boolean count)
+    private static void refuseDsePeer(int version)
     {
         if (version >= MessagingService.VERSION_40 || !DseCompat.enabled())
             return;
-        if (count)
-            DseCompatRefusals.refused("repair");
+        DseCompatRefusals.refused("repair");
         throw new UnsupportedOperationException(DseUpgradeGuards.REPAIR_WITH_DSE_PEER);
     }
 
@@ -120,7 +121,7 @@ public class PrepareMessage extends RepairMessage
     {
         public void serialize(PrepareMessage message, DataOutputPlus out, int version) throws IOException
         {
-            refuseDsePeer(version, true);
+            refuseDsePeer(version);
             if (!ALLOW_MIXED_REPAIR)
                 Preconditions.checkArgument(version == MessagingService.current_version, MIXED_MODE_ERROR);
 
@@ -142,7 +143,7 @@ public class PrepareMessage extends RepairMessage
 
         public PrepareMessage deserialize(DataInputPlus in, int version) throws IOException
         {
-            refuseDsePeer(version, true);
+            refuseDsePeer(version);
             if (!ALLOW_MIXED_REPAIR)
                 Preconditions.checkArgument(version == MessagingService.current_version, MIXED_MODE_ERROR);
 
@@ -164,7 +165,7 @@ public class PrepareMessage extends RepairMessage
 
         public long serializedSize(PrepareMessage message, int version)
         {
-            refuseDsePeer(version, false); // the size of a message about to be serialized: counted once, by serialize
+            refuseDsePeer(version);
             long size;
             size = TypeSizes.sizeof(message.tableIds.size());
             for (TableId tableId : message.tableIds)

@@ -769,7 +769,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         InetAddressAndPort replaceAddress = DatabaseDescriptor.getReplaceAddress();
         logger.info("Gathering node replacement information for {}", replaceAddress);
         Map<InetAddressAndPort, EndpointState> epStates = Gossiper.instance.doShadowRound();
-        DseUpgradeGuards.refuseJoinWithDsePeersInGossip(epStates, "replacing a node");
+        DseUpgradeGuards.refuseJoinWithDsePeersInGossip(epStates, replaceAddress, "replacing a node");
         // as we've completed the shadow round of gossip, we should be able to find the node we're replacing
         EndpointState state = epStates.get(replaceAddress);
         if (state == null)
@@ -891,7 +891,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         logger.debug("Starting shadow gossip round to check for endpoint collision");
         Map<InetAddressAndPort, EndpointState> epStates = Gossiper.instance.doShadowRound(peers);
         if (!SystemKeyspace.bootstrapComplete())
-            DseUpgradeGuards.refuseJoinWithDsePeersInGossip(epStates, "bootstrapping a new node");
+            DseUpgradeGuards.refuseJoinWithDsePeersInGossip(epStates, null, "bootstrapping a new node");
 
         if (epStates.isEmpty() && DatabaseDescriptor.getSeeds().contains(FBUtilities.getBroadcastAddressAndPort()))
             logger.info("Unable to gossip with any peers but continuing anyway since node is in its own seed list. Broadcast address: {}, seeds: {}", FBUtilities.getBroadcastAddressAndPort(), DatabaseDescriptor.getSeeds());
@@ -1232,7 +1232,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             if (DseUpgradeGuards.upgradeInProgress())
             {
                 if (replacing)
-                    DseUpgradeGuards.refuseAtStartupWhileUpgrading("replacing a node");
+                    DseUpgradeGuards.refuseReplacementWhileUpgrading();
                 else if (!SystemKeyspace.bootstrapComplete())
                     DseUpgradeGuards.refuseAtStartupWhileUpgrading("bootstrapping a new node (bootstrap state " + SystemKeyspace.getBootstrapState() + ')');
             }
@@ -1469,6 +1469,11 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
     {
         if (!joined)
         {
+            // a node started without gossip has not been through the startup refusal of the DSE 6 upgrade, and one
+            // without the mode may have seen no DSE 6 peer at its start: a node that has not completed a bootstrap
+            // cannot join the ring while the upgrade is in progress either
+            if (!SystemKeyspace.bootstrapComplete())
+                DseUpgradeGuards.refuseWhileUpgrading("join");
             logger.info("Joining ring by operator request");
             try
             {
@@ -4352,13 +4357,13 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
     }
 
     /**
-     * The plan (stage 9) lists upgradesstables among the operations refused while the DSE 6 upgrade is in progress: it
-     * is the maintenance step of a finished upgrade, and nothing in the mixed cluster needs it; recompress_sstables is
-     * the same rewrite. The other rewrites (scrub, garbagecollect, relocatesstables, cleanup) repair or reclaim and stay
-     * allowed: like compaction they write trie {@code bb} sstables. Their storage-attached index components are written
-     * at this software's SAI version, not pinned for DSE yet (WP8 part 2 of the implementation plan, deferred by stage 9
-     * to the coordinator). The refusal is a checked exception: nodetool upgradesstables retries and then swallows a
-     * RuntimeException (CASSANDRA-18635), and the operator must see it.
+     * Refuses upgradesstables while the DSE 6 upgrade is in progress: it is the maintenance step of a finished upgrade,
+     * and nothing in the mixed cluster needs it; recompress_sstables is the same rewrite. The other rewrites (scrub,
+     * garbagecollect, relocatesstables, cleanup) repair or reclaim and stay allowed: like compaction they write trie
+     * {@code bb} sstables, with their storage-attached index components at the SAI on-disk version a start in
+     * {@code DSE_6} mode requires to be pinned to the DSE release ({@link Dse6SaiVersionPin}). The refusal is a checked
+     * exception: nodetool upgradesstables retries and then swallows a RuntimeException (CASSANDRA-18635), and the
+     * operator must see it.
      */
     private static void refuseSSTableRewriteWhileUpgrading(String operation) throws IOException
     {
@@ -5921,7 +5926,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
      */
     public void forceRemoveCompletion()
     {
-        DseUpgradeGuards.refuseWhileUpgrading("removenode force");
+        DseUpgradeGuards.refuseForcedRemovalWhileUpgrading(getTokenMetadata().getLeavingEndpoints());
 
         if (!replicatingNodes.isEmpty()  || getTokenMetadata().getSizeOfLeavingEndpoints() > 0)
         {
@@ -5952,12 +5957,11 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
      */
     public void removeNode(String hostIdString)
     {
-        DseUpgradeGuards.refuseWhileUpgrading("removenode");
-
         InetAddressAndPort myAddress = FBUtilities.getBroadcastAddressAndPort();
         UUID localHostId = getTokenMetadata().getHostId(myAddress);
         UUID hostId = UUID.fromString(hostIdString);
         InetAddressAndPort endpoint = getTokenMetadata().getEndpointForHostId(hostId);
+        DseUpgradeGuards.refuseRemoveNodeWhileUpgrading(endpoint);
 
         if (endpoint == null)
             throw new UnsupportedOperationException("Host ID not found.");
@@ -6168,6 +6172,9 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
                 // drain process; otherwise drain and/or shutdown might throw
                 logger.error("Messaging service timed out shutting down", t);
             }
+            // gossip and messaging, which record the peers' versions, have stopped: the last state of the record of DSE 6
+            // peers reaches its file before the executor of its writes is shut down (a no-op without the DSE 6 mode)
+            DsePeersRecord.persistAtDrain();
 
             logger.info("DRAINING: flushing column families");
             if (!isFinalShutdown)

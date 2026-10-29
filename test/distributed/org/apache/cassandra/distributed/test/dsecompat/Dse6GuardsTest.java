@@ -57,10 +57,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
- * The operational guards of stage 9 on a cluster of this software in {@code DSE_6} mode: every refused
- * operation answers with the documented error, the schema freeze applies to both statement paths and is
- * lifted by the property, no node can bootstrap or replace, the access-control check refuses a start, and
- * {@code compatstatus} counts the refusals.
+ * The operational guards of the DSE 6 upgrade on a cluster of this software in {@code DSE_6} mode: every refused
+ * operation answers with its error, the schema freeze applies to both statement paths and is lifted by the property,
+ * no node can bootstrap or replace, the access-control check refuses a start, and {@code compatstatus} counts the
+ * refusals (the removal of a DSE 6 node lost for good is {@link Dse6LostDseNodeTest}'s).
  * <p>
  * A node may only run in {@code DSE_6} mode once it has joined a ring (a former DSE node has), so the nodes
  * are started without the mode first, on the storage settings DSE reads (trie {@code bb}, numeric generations,
@@ -71,9 +71,9 @@ public class Dse6GuardsTest extends TestBaseImpl
     private static final String REFUSED = "is refused while the DSE 6 upgrade is in progress (internode_compatibility_mode: DSE_6)";
     private static final String SCHEMA_FROZEN = "schema changes are frozen during the DSE 6 upgrade; run them after the flag is dropped";
     /** A DSE node that exists only in the gossip state injected on node 1. */
-    private static final String DSE_NODE = "127.0.10.99:7012";
+    static final String DSE_NODE = "127.0.10.99:7012";
     /** A subnet of its own: in-JVM clusters of other suites on 127.0.0.x must not reach these nodes. */
-    private static final int SUBNET = 10;
+    static final int SUBNET = 10;
 
     /**
      * The {@code DSE_6} mode sets {@code cassandra.trie_index_format_version} as a system property, which the in-JVM
@@ -110,7 +110,7 @@ public class Dse6GuardsTest extends TestBaseImpl
     }
 
     /** Starts the nodes without the mode on DSE-readable storage settings, creates the test keyspace, then restarts each node in DSE_6 mode. */
-    private static Cluster formerDseNodes(int nodes, Consumer<Cluster.Builder> more) throws Throwable
+    static Cluster formerDseNodes(int nodes, Consumer<Cluster.Builder> more) throws Throwable
     {
         Cluster.Builder builder = Cluster.build(nodes).withSubnet(SUBNET).withDynamicPortAllocation(true).withConfig(Dse6GuardsTest::dseStorage);
         more.accept(builder);
@@ -264,7 +264,9 @@ public class Dse6GuardsTest extends TestBaseImpl
                 failure = catchThrowable(() -> replacing.startup(cluster));
             }
             assertThat(failure).isNotNull();
-            assertThat(messages(failure)).contains("replacing a node " + REFUSED);
+            assertThat(messages(failure)).contains("replacing a node " + REFUSED)
+                                         .contains("a replacement cannot start in internode_compatibility_mode DSE_6; remove a DSE 6 node " +
+                                                   "lost for good instead");
             shutdownIfRunning(replacing);
 
             cluster.get(1).nodetoolResult("status").asserts().success();
@@ -277,7 +279,7 @@ public class Dse6GuardsTest extends TestBaseImpl
         try (Cluster cluster = formerDseNodes(1, builder -> builder.withTokenSupplier(evenlyDistributedTokens(4, 1))
                                                                    .withNodeIdTopology(singleDcNetworkTopology(4, "dc0", "rack0"))))
         {
-            // node 1 gossips a DSE node, as an upgraded node does while DSE nodes remain (DSE's own NET_VERSION, A04)
+            // node 1 gossips a DSE node, as an upgraded node does while DSE nodes remain (DSE's own NET_VERSION)
             cluster.get(1).runOnInstance(() -> Gossiper.runInGossipStageBlocking(() -> {
                 try
                 {
@@ -569,7 +571,7 @@ public class Dse6GuardsTest extends TestBaseImpl
         }
     }
 
-    private static void assertRefused(NodeToolResult result, String message)
+    static void assertRefused(NodeToolResult result, String message)
     {
         result.asserts().failure();
         String stderr = String.valueOf(result.getStderr());
