@@ -59,8 +59,8 @@ public class Dse6HintsConversionTest extends DseDialectTestBase
         .nodesToUpgrade(UPGRADED)
         .setup(cluster -> {
             // the fixture table with the id it had on the DSE node that wrote the hints, replicated on both nodes
-            for (String statement : DseFixtures.fixtureSchema(DseVersion.DSE_6_8_65))
-                cluster.schemaChange(statement.replace("'replication_factor': 1", "'replication_factor': 2"));
+            for (String statement : fixtureSchema(DseVersion.DSE_6_8_65, 2))
+                cluster.schemaChange(statement);
         })
         .runBeforeNodeRestart((cluster, node) -> {
             UUID peer = cluster.get(DSE).config().hostId();

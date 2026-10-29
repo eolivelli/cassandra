@@ -21,17 +21,20 @@
 #   test/bin/build-hcd12-dtest-jar.sh [<ref>]
 #
 # The default ref is the pinned hcd-1.2.3 commit below, so that every build produces the same jar; a ref of the
-# form origin/<branch> builds the current tip of that branch instead (it is always fetched), any other ref (a commit,
-# a tag) is fetched from origin when it is not available locally; a warning is printed when a fetch fails. The build always starts from
-# `ant realclean`, and build/hcd12-dtest-jar.source records the ref and the commit the jar was built from.
-# The jar must carry the version of the build.xml property dse.compat.hcd12.dtest.jar.version.
+# form <remote>/<branch> (the remote of HCD12_REMOTE) builds the current tip of that branch instead (it is always
+# fetched), any other ref (a commit, a tag) is fetched from that remote when it is not available locally; a warning
+# is printed when a fetch fails. A build starts from `ant realclean`, unless the worktree already built the same
+# commit, whose jar is then reused; build/hcd12-dtest-jar.source records the ref and the commit the jar was built
+# from. The jar must carry the version of the build.xml property dse.compat.hcd12.dtest.jar.version. `ant realclean`
+# in this checkout deletes the jar from build/: run the script again, which then copies the jar it already built.
 #
 # Environment:
 #   JAVA11_HOME     the JDK 11 to build with; without it, JAVA_HOME if set, else the java on the PATH, must be a JDK 11
 #   HCD12_WORKTREE  the git worktree <ref> is checked out and built in; default: build-hcd12/ next to build/, which
 #                   `ant realclean` leaves alone (git ignores it)
+#   HCD12_REMOTE    the git remote that carries the hcd-1.2.3 branch (github.com/datastax/cassandra); default: origin
 #
-# Takes about ten minutes (every run starts from `ant realclean`).
+# Takes about ten minutes when it builds (a build starts from `ant realclean`).
 set -euo pipefail
 
 HCD12_BRANCH=hcd-1.2.3
@@ -40,6 +43,7 @@ HCD12_COMMIT=0c7d6f7c94124a2b234237136aaef5e972715c46
 REF=${1:-$HCD12_COMMIT}
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 WORK=${HCD12_WORKTREE:-$ROOT/build-hcd12}
+REMOTE=${HCD12_REMOTE:-origin}
 
 # ant runs on JAVA_HOME when it is set, so that is the JDK to check
 if [ -n "${JAVA11_HOME:-}" ]; then
@@ -81,15 +85,16 @@ else
   REPO=$ROOT
 fi
 case "$REF" in
-  origin/*) FETCH=${REF#origin/} ;;
+  "$REMOTE"/*) FETCH=${REF#"$REMOTE"/} ;;
   "$HCD12_COMMIT") git -C "$REPO" rev-parse -q --verify "$REF^{commit}" > /dev/null && FETCH= || FETCH=$HCD12_BRANCH ;;
   *) git -C "$REPO" rev-parse -q --verify "$REF^{commit}" > /dev/null && FETCH= || FETCH=$REF ;;
 esac
-if [ -n "$FETCH" ] && ! git -C "$REPO" fetch -q origin "$FETCH"; then
-  echo "WARNING: could not fetch $FETCH from origin" >&2
+if [ -n "$FETCH" ] && ! git -C "$REPO" fetch -q "$REMOTE" "$FETCH"; then
+  echo "WARNING: could not fetch $FETCH from $REMOTE (set HCD12_REMOTE to the remote that carries $HCD12_BRANCH)" >&2
 fi
 if ! COMMIT=$(git -C "$REPO" rev-parse -q --verify "$REF^{commit}"); then
-  echo "Cannot resolve $REF to a commit (a branch of origin is given as origin/<branch>)" >&2
+  echo "Cannot resolve $REF to a commit (a branch of $REMOTE is given as $REMOTE/<branch>; set HCD12_REMOTE to the" \
+       "remote that carries $HCD12_BRANCH)" >&2
   exit 1
 fi
 
@@ -100,8 +105,15 @@ else
   git -C "$ROOT" worktree add -f --detach "$WORK" "$COMMIT"
 fi
 
-echo "==> building the HCD 1.2 dtest jar from $REF ($COMMIT) in $WORK"
-(cd "$WORK" && ant realclean && ant dtest-jar)
+# the commit the worktree's build/ was last built from, written once its dtest jar is complete
+BUILT=$WORK/build/hcd12-built-commit
+if [ -f "$BUILT" ] && [ "$(cat "$BUILT")" = "$COMMIT" ] && compgen -G "$WORK/build/dtest-*.jar" > /dev/null; then
+  echo "==> reusing the HCD 1.2 dtest jar built from $COMMIT in $WORK"
+else
+  echo "==> building the HCD 1.2 dtest jar from $REF ($COMMIT) in $WORK"
+  (cd "$WORK" && ant realclean && ant dtest-jar)
+  echo "$COMMIT" > "$BUILT"
+fi
 JARS=("$WORK"/build/dtest-*.jar)
 if [ ${#JARS[@]} -ne 1 ] || [ ! -f "${JARS[0]}" ]; then
   echo "Expected one dtest jar in $WORK/build, found: ${JARS[*]}" >&2

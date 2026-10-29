@@ -25,6 +25,7 @@ import java.util.function.Function;
 
 import com.datastax.driver.core.ProtocolVersion;
 import com.datastax.driver.core.Session;
+
 import org.apache.cassandra.distributed.UpgradeableCluster;
 import org.apache.cassandra.distributed.api.IInstanceConfig;
 import org.apache.cassandra.distributed.api.IMessageFilters;
@@ -75,7 +76,7 @@ final class TwoDataCenters
     }
 
     /**
-     * As {@link #testCase}, with two racks in each data center, as in the two-data-center DSE lab (collection answer A49):
+     * As {@link #testCase}, with two racks in each data center, as observed on a DSE 6.9.26 cluster of two data centers:
      * {@value #RACK1} for the first two nodes of a data center (1 and 2, 4 and 5) and {@value #RACK2} for the third (3, 6).
      * The tokens are those of {@link #testCase}: one per node, evenly spaced in the order of the nodes, so the ring holds
      * the nodes of {@code datacenter1} (1, 2, 3) and then those of {@code datacenter2} (4, 5, 6).

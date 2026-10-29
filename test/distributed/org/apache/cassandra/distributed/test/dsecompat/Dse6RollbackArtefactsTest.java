@@ -54,9 +54,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * rollback to DSE has to do. The HCD 1.2 nodes write the same files as DSE nodes (trie {@code bb}, numeric
  * generations); node 2 is stopped while node 1 is down for its upgrade, which makes the upgraded node write
  * hints, and the commit log segment of the DSE 6.8.65 fixtures is put in the commit log directory before the
- * restart, as a node that was not drained leaves it. After writes, a flush and a stop of the node (the harness stop flushes
- * every table and fsyncs hints and commit log, the state {@code rollback-node.yml} reaches with drain and stop),
- * every configured directory is compared with an allowlist:
+ * restart, as a node that was not drained leaves it. After writes, a flush and a stop of the node (the harness stop
+ * flushes every table and fsyncs hints and commit log, the state a drain followed by a stop leaves), every configured
+ * directory is compared with an allowlist:
  * <ul>
  * <li>data directories: only {@code bb} sstable components with numeric generations, in every keyspace
  *     (system keyspaces included), and new ones written by this software; DSE reads them: keep; plus this
@@ -66,13 +66,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <li>commit log: this software's {@code CommitLog-7-*.log} segments (the 4.0 layout of {@code HCD_1}), which
  *     DSE cannot read, and every DSE segment found at the start (one here), replayed (its rows are in the data)
  *     and renamed {@code *.log.replayed} so that it is not replayed again (a later deletion stays deleted after a
- *     restart, tested): delete them all after the drain. The rollback playbook at the lab revision this branch pins
- *     deletes only {@code CommitLog-*.log}, which does not match {@code *.log.replayed}, nor the other files this list
- *     marks for deletion: stage 11 must extend it before the lab rehearsal of the rollback. Deleting the DSE segments loses the
- *     writes DSE had not flushed to the tables this software does not know (in the fixture NodeSync's status and
- *     checkpoints, which NodeSync rebuilds; any other DSE-only table the same way, rebuilt by nothing); renaming them
- *     back for DSE to replay would bring back rows whose deletion was purged since. The {@code *.log.replayed} files
- *     are no segments to this software: the procedure that drops the mode must delete them too;</li>
+ *     restart, tested): delete them all after the drain; a pattern such as {@code CommitLog-*.log} does not match
+ *     {@code *.log.replayed}. Deleting the DSE segments loses the writes DSE had not flushed to the tables this
+ *     software does not know (in the fixture NodeSync's status and checkpoints, which NodeSync rebuilds; any other
+ *     DSE-only table the same way, rebuilt by nothing); renaming them back for DSE to replay would bring back rows
+ *     whose deletion was purged since. The {@code *.log.replayed} files are no segments to this software: the
+ *     procedure that drops the mode must delete them too;</li>
  * <li>hints: only this software's {@code <host id>-<ts>-2.hints}, {@code .crc32} and {@code -2-Statistics.hints}
  *     (version 2 of {@code HCD_1}), which DSE does not read: delete. While this software runs it delivers them to
  *     a DSE peer that is up (at 11, each hint counted as delivered once DSE acknowledges it); the writes of the hints
@@ -94,12 +93,11 @@ import static org.assertj.core.api.Assertions.assertThat;
  * {@code SystemKeyspace.snapshotOnVersionChange}), which the in-JVM start skips; the snapshot is the restore point of
  * the system tables for a rollback: keep.
  * The content of the system tables and of {@code system_schema} written by this software cannot be checked by
- * a directory walk; the lab rehearsal of the rollback (stage 11, M5) covers it.
+ * a directory walk, and is not checked here.
  */
 public class Dse6RollbackArtefactsTest extends DseDialectTestBase
 {
-    private static final String FIXTURE_KEYSPACE = "test_ks_fixture";
-    private static final String FIXTURE_TABLE_ID = "269b3740-b8d4-11f1-acb3-9d12a1a4d70a";
+    private static final String FIXTURE_KEYSPACE = DseFixtures.FIXTURE_KEYSPACE;
 
     /** {@code bb-<generation>-bti-<component>}, optionally below a keyspace/table directory. */
     private static final Pattern BB_COMPONENT = Pattern.compile("(?:.*/)?bb-([0-9]+)-bti-[A-Za-z+0-9_.-]+");
@@ -124,11 +122,9 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
             cluster.get(1).flush(KEYSPACE);
             cluster.get(2).flush(KEYSPACE);
             // the fixture table with the id it had on the DSE node that wrote the segment
-            cluster.schemaChange("CREATE KEYSPACE " + FIXTURE_KEYSPACE + " WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 2}");
-            cluster.schemaChange("CREATE TYPE " + FIXTURE_KEYSPACE + ".addr (street text, zip int)");
-            cluster.schemaChange("CREATE TABLE " + FIXTURE_KEYSPACE + ".t (id int, ck text, fu frozen<addr>, l list<int>, m map<text, int>, " +
-                                 "n bigint, s int static, tp frozen<tuple<int, text>>, u addr, v text, PRIMARY KEY (id, ck)) " +
-                                 "WITH gc_grace_seconds = 0 AND ID = " + FIXTURE_TABLE_ID);
+            for (String statement : fixtureSchema(DseVersion.DSE_6_8_65, 2))
+                cluster.schemaChange(statement);
+            cluster.schemaChange("ALTER TABLE " + FIXTURE_KEYSPACE + ".t WITH gc_grace_seconds = 0");
             highestGenerationBeforeUpgrade.set(highestGeneration(dataFiles(cluster.get(1).config()), KEYSPACE));
         })
         .runBeforeNodeRestart((cluster, node) -> {

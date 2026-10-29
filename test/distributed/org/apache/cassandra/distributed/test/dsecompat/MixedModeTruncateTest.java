@@ -69,7 +69,7 @@ public class MixedModeTruncateTest extends DseDialectTestBase
         .run();
     }
 
-    /** Half of the rows flushed to sstables on every node, the other half left in the memtables. */
+    /** The first {@code ROWS / 2 + 1} rows flushed to sstables on every node, the others left in the memtables. */
     private static void fill(UpgradeableCluster cluster, String ks, int coordinator)
     {
         for (int i = 0; i < ROWS; i++)

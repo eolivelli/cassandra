@@ -24,7 +24,8 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
-import org.junit.Ignore;
+import org.junit.AfterClass;
+import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.InternodeCompatibilityMode;
@@ -34,6 +35,7 @@ import org.apache.cassandra.distributed.api.IInstanceConfig;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.shared.ClusterUtils;
 import org.apache.cassandra.distributed.shared.WithProperties;
+import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.locator.InetAddressAndPort;
@@ -57,12 +59,37 @@ import static org.awaitility.Awaitility.await;
  * Gossip between nodes of this software in {@code DSE_6} mode: they publish the {@code NET_VERSION} DSE can
  * parse (12) and a {@code DSE_GOSSIP_STATE} with DSE version 6.8.1, and still negotiate their real messaging version
  * with each other, through a restart and a schema change. Gossip with a node speaking the DSE dialect is covered by
- * {@code DseGossipTest} and the lab.
+ * the unit test {@code DseGossipTest}, against gossip states captured from DSE. No HCD 1.2 node takes part: the class
+ * is a plain in-JVM dtest, which needs no HCD 1.2 dtest jar and runs with the other in-JVM dtests; it uses the
+ * {@code DSE_6} configuration and the {@code compatstatus} helper of {@link DseDialectTestBase}. The attempt to have an
+ * HCD 1.2 node join such nodes is {@code Dse6DialectSmokeTest#hcd12PeerAtTheDialectJoinsDse6Nodes}.
  */
-public class Dse6GossipTest extends DseDialectTestBase
+public class Dse6GossipTest extends TestBaseImpl
 {
     private static final String PUBLISHED_NET_VERSION = "12";
     private static final String PUBLISHED_DSE_VERSION = "6.8.1";
+
+    /** The SAI on-disk version pin of the class, see {@link #pinSaiVersion()}. */
+    private static WithProperties saiVersionPin;
+
+    /**
+     * A node in {@code DSE_6} mode refuses to start unless the SAI on-disk version is pinned: {@code aa}, what DSE 6.8
+     * writes, for the whole class, as {@link DseDialectTestBase} pins it. A test that stores a DSE 6.9 release sets
+     * {@code ca} for its cluster.
+     */
+    @BeforeClass
+    public static void pinSaiVersion()
+    {
+        saiVersionPin = new WithProperties().set(SAI_CURRENT_VERSION, "aa");
+    }
+
+    @AfterClass
+    public static void unpinSaiVersion()
+    {
+        if (saiVersionPin != null)
+            saiVersionPin.close();
+        saiVersionPin = null;
+    }
 
     @Test
     public void dse6NodesGossipTheDseVersionAndNegotiateTheirOwn() throws Throwable
@@ -74,7 +101,7 @@ public class Dse6GossipTest extends DseDialectTestBase
                                                      .withSubnet(8)
                                                      .withConfig(config -> formerDseNode(config.with(GOSSIP).with(NETWORK).with(NATIVE_PROTOCOL)))))
         {
-            // the schema is frozen in DSE_6 mode (stage 9): the property lifts the freeze for the schema changes of the test
+            // the schema is frozen in DSE_6 mode: the property lifts the freeze for the schema changes of the test
             try (WithProperties ddl = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 cluster.schemaChange("CREATE TABLE " + KEYSPACE + ".t (k int PRIMARY KEY, v text)");
@@ -107,20 +134,20 @@ public class Dse6GossipTest extends DseDialectTestBase
 
             // peers of this software are not DSE peers, whatever they gossip
             for (int node = 1; node <= 3; node++)
-                assertThat(compatStatus(cluster, node)).contains("DSE peers                    : 0");
+                assertThat(DseDialectTestBase.compatStatus(cluster, node)).contains("DSE peers                    : 0");
         }
     }
 
     /** The settings of the {@code DSE_6} mode without the mode itself: the storage a DSE 6 node can read. */
     private static void formerDseNode(IInstanceConfig config)
     {
-        configureDse6(config);
+        DseDialectTestBase.configureDse6(config);
         config.set("internode_compatibility_mode", InternodeCompatibilityMode.NONE.name());
     }
 
     /**
      * As on a real upgrade, the nodes enter the mode on a restart, on data they wrote before: the operational guards of the
-     * mode (stage 9) refuse a node that has not completed its bootstrap. The nodes of {@code builder}, configured with
+     * mode refuse a node that has not completed its bootstrap. The nodes of {@code builder}, configured with
      * {@link #formerDseNode}, first start without the mode, with the trie sstable version DSE reads, and the test keyspace
      * is created; then each node restarts in {@code DSE_6} mode.
      */
@@ -137,7 +164,7 @@ public class Dse6GossipTest extends DseDialectTestBase
             for (IInvokableInstance instance : cluster)
             {
                 instance.shutdown().get();
-                configureDse6(instance.config());
+                DseDialectTestBase.configureDse6(instance.config());
                 instance.startup();
             }
             return cluster;
@@ -168,7 +195,7 @@ public class Dse6GossipTest extends DseDialectTestBase
                                                      .withSubnet(13)
                                                      .withConfig(config -> formerDseNode(config.with(GOSSIP).with(NETWORK).with(NATIVE_PROTOCOL)))))
         {
-            // the schema is frozen in DSE_6 mode (stage 9): the property lifts the freeze for the schema changes of the test
+            // the schema is frozen in DSE_6 mode: the property lifts the freeze for the schema changes of the test
             try (WithProperties ddl = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 cluster.schemaChange("CREATE TABLE " + KEYSPACE + ".t (k int PRIMARY KEY, v text)");
@@ -254,7 +281,7 @@ public class Dse6GossipTest extends DseDialectTestBase
                                                      .withSubnet(11)
                                                      .withConfig(config -> formerDseNode(config.with(GOSSIP).with(NETWORK).with(NATIVE_PROTOCOL)))))
         {
-            // the schema is frozen in DSE_6 mode (stage 9): the property lifts the freeze for the schema changes of the test
+            // the schema is frozen in DSE_6 mode: the property lifts the freeze for the schema changes of the test
             try (WithProperties ddl = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 cluster.schemaChange("CREATE TABLE " + KEYSPACE + ".t (k int PRIMARY KEY, v text)");
@@ -273,7 +300,7 @@ public class Dse6GossipTest extends DseDialectTestBase
             }
             cluster.get(2).shutdown().get();
             cluster.get(1).shutdown().get();
-            // the in-JVM instances start one at a time: the first one's cluster-wide access-control check (stage 9) cannot
+            // the in-JVM instances start one at a time: the first one's cluster-wide access-control check cannot
             // reach the replicas of system_auth on the other, still down, so it relies on the check of its own replica
             try (WithProperties localCheck = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
             {
@@ -309,9 +336,9 @@ public class Dse6GossipTest extends DseDialectTestBase
     }
 
     /**
-     * Lab milestone M1: the cluster-wide pass of the access-control check (stage 9) ran before the replicas of system_auth
-     * could be reached, and refused the start. It now retries while they come up: node 1 restarts while node 2, which
-     * holds part of system_auth, is down; its start waits, and completes once node 2 is back.
+     * The cluster-wide pass of the access-control check must not run before the replicas of system_auth can be reached,
+     * or it refuses the start: it retries while they come up. Node 1 restarts while node 2, which holds part of
+     * system_auth, is down; its start waits, and completes once node 2 is back.
      */
     @Test
     public void theAccessControlCheckWaitsForTheReplicasOfSystemAuth() throws Throwable
@@ -413,7 +440,7 @@ public class Dse6GossipTest extends DseDialectTestBase
     {
         int current = cluster.get(node).callOnInstance(() -> MessagingService.current_version);
         await().atMost(1, TimeUnit.MINUTES).pollInterval(1, TimeUnit.SECONDS).untilAsserted(() -> {
-            String status = compatStatus(cluster, node);
+            String status = DseDialectTestBase.compatStatus(cluster, node);
             assertThat(status).contains("(0 speaking the pre-4.0 dialect)");
             for (int peer = 1; peer <= cluster.size(); peer++)
             {
@@ -424,50 +451,5 @@ public class Dse6GossipTest extends DseDialectTestBase
                 assertThat(status).containsPattern(Pattern.quote(address) + "\\s+" + current + "\\b");
             }
         });
-    }
-
-    /**
-     * The plan's "HCD 1.2 node at version 11 joins the DSE_6 nodes". HCD 1.2 started at version 11 exchanges its own 4.0
-     * application-state ordinals without translation; the upgraded nodes never identify it as a DSE node (its first
-     * handshake message is a plain one at 11, its answer to theirs is 11 and it gossips NET_VERSION 11), so they exchange
-     * this software's ordinals with it too (unit test {@code DsePeerGossipTest}).
-     * <p>
-     * It still cannot run: the cluster starts as three HCD 1.2 nodes at version 11, which gossip needs to connect over
-     * real sockets, and HCD 1.2 forced to version 11 refuses an inbound pre-4.0 connection from a peer requesting 11 (its
-     * inbound handshake asserts "cndb-6.8 peer with bad requestMessagingVersion: 11 == 10": with its messaging version
-     * overridden it accepts only its minimum, 10), so the first node's shadow round fails with "Unable to gossip with any
-     * peers". The other tests of the harness run without the network, with the in-JVM message delivery. Gossip with a
-     * real DSE node is covered by the unit tests against the captured DSE states and by the lab (milestone M1).
-     */
-    @Test
-    @Ignore("HCD 1.2 at version 11 refuses inbound pre-4.0 connections requesting 11, so an HCD 1.2 cluster with gossip never forms (see javadoc)")
-    public void hcd12PeerAtTheDialectJoinsDse6Nodes() throws Throwable
-    {
-        dse6TestCase(3, config -> config.with(GOSSIP).with(NETWORK))
-        // a subnet of its own: in-JVM clusters of other suites on 127.0.0.x must not reach these nodes
-        .withBuilder(builder -> builder.withSubnet(9))
-        .nodesToUpgrade(1, 2)
-        .setup(cluster -> cluster.schemaChange("CREATE TABLE " + KEYSPACE + ".t (k int PRIMARY KEY, v text)"))
-        .runAfterClusterUpgrade(cluster -> {
-            // the two upgraded nodes see each other at the current version and the HCD 1.2 node at the dialect
-            for (int node = 1; node <= 2; node++)
-            {
-                String status = compatStatus(cluster, node);
-                assertThat(status).contains("Peers with a known version   : 2 (1 speaking the pre-4.0 dialect)");
-                assertThat(status).contains("DSE peers                    : 0"); // HCD 1.2 gossips 11, not a DSE version
-            }
-            // the HCD 1.2 node sees the upgraded nodes at 12, the version DSE parses, and still UN
-            String gossip = cluster.get(3).nodetoolResult("gossipinfo").getStdout();
-            assertThat(gossip).containsPattern("NET_VERSION:\\d+:" + PUBLISHED_NET_VERSION + "\\b");
-            assertThat(cluster.get(3).nodetoolResult("status").getStdout()).doesNotContain("DN");
-            // the peers table of an upgraded node keeps the 4.0-line release version of the HCD 1.2 node
-            Object[][] rows = cluster.get(1).executeInternal("SELECT release_version FROM system.peers_v2 WHERE peer = ? AND peer_port = ?",
-                                                             cluster.get(3).broadcastAddress().getAddress(), cluster.get(3).broadcastAddress().getPort());
-            assertThat(rows).hasNumberOfRows(1);
-            assertThat((String) rows[0][0]).startsWith("4.0.");
-            cluster.coordinator(1).execute("INSERT INTO " + KEYSPACE + ".t (k, v) VALUES (1, 'one')", ConsistencyLevel.ALL);
-            assertThat(cluster.get(3).executeInternal("SELECT v FROM " + KEYSPACE + ".t WHERE k = 1")[0][0]).isEqualTo("one");
-        })
-        .run();
     }
 }

@@ -22,6 +22,8 @@ import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -48,6 +50,8 @@ import org.apache.cassandra.distributed.impl.InstanceConfig;
 import org.apache.cassandra.distributed.shared.AssertUtils;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.upgrade.UpgradeTestBase;
+import org.apache.cassandra.dsecompat.DseFixtures;
+import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.TableId;
@@ -62,17 +66,16 @@ import org.apache.cassandra.schema.TableId;
  * nodes stands in for a DSE cluster for the handshake at version 11, the 3.0-layout messages and the on-disk
  * formats. It does not stand in for DSE's gossip: HCD 1.2 exchanges its own 4.0 application-state ordinals at
  * version 11 without translation (DSE's differ from ordinal 15 on), and it has none of DSE's handshake flags,
- * gossip JSON or schema-compatibility rules. Those are covered by unit tests against captured DSE bytes and by the
- * lab with real DSE.
+ * gossip JSON or schema-compatibility rules. Those are covered by unit tests against captured DSE bytes.
  * <p>
  * Tests extend this class directly, declared as {@code public class <name> extends DseDialectTestBase}: that is how
  * {@code .build/run-tests.sh} keeps them out of the plain jvm-dtest split. They build a {@link TestCase} with
- * {@link #dse6TestCase(int)}: every node starts
- * as HCD 1.2 at version 11, and the nodes selected for upgrade are restarted as this software with
- * {@code internode_compatibility_mode: DSE_6}. The HCD 1.2 dtest jar is built by
- * {@code test/bin/build-hcd12-dtest-jar.sh} into {@code build/dtest-4.0.11.0.jar}, and the upgraded nodes run
- * from the dtest jar of this build ({@code ant dtest-jar}, rebuilt by the {@code test-jvm-dtest-dse} target;
- * with {@code test-jvm-dtest-some} rebuild it by hand after every product change, or the test runs stale code).
+ * {@link #dse6TestCase(int)}: every node starts as HCD 1.2 at version 11, and the nodes selected for upgrade are
+ * restarted as this software with {@code internode_compatibility_mode: DSE_6}. The HCD 1.2 dtest jar is built by
+ * {@code test/bin/build-hcd12-dtest-jar.sh} into {@code build/} (the version {@link #HCD12_DTEST_JAR_VERSION}), and
+ * the upgraded nodes run from the dtest jar of this build ({@code ant dtest-jar}, rebuilt by the
+ * {@code test-jvm-dtest-dse} target; with {@code test-jvm-dtest-some} rebuild it by hand after every product change,
+ * or the test runs stale code).
  * Without the HCD 1.2 jar the tests are skipped; without the jar of this build they fail with "No … versions found".
  * The old nodes run the highest 4.0 dtest jar in {@code build/}: when an upstream 4.0 dtest jar (from the
  * {@code jvm-dtest-upgrade} flow) outranks the HCD 1.2 one, the instance initializer refuses to start it.
@@ -83,7 +86,7 @@ import org.apache.cassandra.schema.TableId;
  * from the 3.0.14 layout DSE reads) and the hidden column DSE keeps in its materialized views (which HCD 1.2 does not
  * have: before a node is upgraded, the harness gives its data directories the empty directory of DSE's
  * {@code system_schema.hidden_columns}, as a DSE node whose table lists no view has, so the views are exchanged as they
- * are). The lab with real DSE nodes checks those.
+ * are).
  */
 public abstract class DseDialectTestBase extends UpgradeTestBase
 {
@@ -109,7 +112,10 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
 
     private static final String HCD12_BATCH = "org.apache.cassandra.batchlog.Batch";
 
-    /** The class loader of the current incarnation of every instance, by node number, recorded by the instance initializer. */
+    /**
+     * The class loader of the current incarnation of every instance, by node number, recorded by the instance
+     * initializer.
+     */
     private static final Map<Integer, ClassLoader> INSTANCE_CLASS_LOADERS = new ConcurrentHashMap<>();
 
     /**
@@ -121,7 +127,10 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
                                                                         "org.apache.cassandra.utils.NativeLibraryLinux",
                                                                         "org.apache.cassandra.utils.NativeLibraryDarwin",
                                                                         "org.apache.cassandra.utils.NativeLibraryWindows");
-    /** Built lazily: touching {@code AbstractCluster} from a static initializer changes the class-initialisation order of the test JVM. */
+    /**
+     * Built lazily: touching {@code AbstractCluster} from a static initializer changes the class-initialisation order of
+     * the test JVM.
+     */
     private static Predicate<String> sharedClasses()
     {
         Predicate<String> defaults = AbstractCluster.SHARED_PREDICATE;
@@ -140,7 +149,7 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
     }
 
     /**
-     * A node in {@code DSE_6} mode refuses to start unless the SAI on-disk version is pinned (stage 9). The HCD 1.2
+     * A node in {@code DSE_6} mode refuses to start unless the SAI on-disk version is pinned. The HCD 1.2
      * stand-ins store no DSE release, so the release is undeterminable and the pin is taken as set: {@code aa}, what
      * DSE 6.8 writes, for the whole class. The instances share the system properties of the test JVM, and HCD 1.2 reads
      * the same property: the pin also makes the HCD 1.2 nodes write {@code aa} instead of their default {@code dc},
@@ -476,6 +485,27 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
         if (classLoader == null)
             throw new IllegalStateException("no class loader recorded for node " + node);
         return classLoader;
+    }
+
+    /**
+     * The schema of the DSE fixtures ({@link DseFixtures#fixtureSchema}) with the fixture keyspace replicated
+     * {@code replicationFactor} times instead of once.
+     */
+    protected static List<String> fixtureSchema(DseVersion version, int replicationFactor)
+    {
+        String once = "'replication_factor': 1";
+        List<String> statements = new ArrayList<>();
+        for (String statement : DseFixtures.fixtureSchema(version))
+        {
+            if (statement.startsWith("CREATE KEYSPACE "))
+            {
+                if (!statement.contains(once))
+                    throw new IllegalStateException("the fixture keyspace is no longer created with " + once + ": " + statement);
+                statement = statement.replace(once, "'replication_factor': " + replicationFactor);
+            }
+            statements.add(statement);
+        }
+        return statements;
     }
 
     /** {@code nodetool compatstatus} of a node of this software, asserted successful. */

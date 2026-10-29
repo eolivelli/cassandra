@@ -120,11 +120,10 @@ public class MixedModeForwardingTest extends DseDialectTestBase
 
     /**
      * A coordinator at the pre-4.0 dialect (DSE 6) lists a message id of its own for each target of {@code FWD_TO} and
-     * expects each target to answer under it (collection answer A43 Q43.01.12, on the dse-to-cc5 branch); HCD 1.2, of the
-     * 4.0 line, gives them all the forwarder's id, so the mutation DSE would send is built here. In the layout of
-     * {@link TwoDataCenters}, node 4 (this software) is the forwarder for node 2 (HCD 1.2, standing in for the DSE
-     * coordinator) and forwards to node 5 (this software) and node 6 (HCD 1.2): each answers node 2 under its own id,
-     * node 4 under the forwarder's.
+     * expects each target to answer under it, as Cassandra 3.0 did; HCD 1.2, of the 4.0 line, gives them all the
+     * forwarder's id, so the mutation DSE would send is built here. In the layout of {@link TwoDataCenters}, node 4
+     * (this software) is the forwarder for node 2 (HCD 1.2, standing in for the DSE coordinator) and forwards to node 5
+     * (this software) and node 6 (HCD 1.2): each answers node 2 under its own id, node 4 under the forwarder's.
      */
     @Test
     public void upgradedForwarderKeepsTheIdOfEachTarget() throws Throwable

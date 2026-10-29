@@ -152,7 +152,7 @@ _list_tests() {
   find "test/${classlistprefix}" -name '*Test.java' | sed "s;^test/${classlistprefix}/;;g" | sort
 }
 
-# the DSE 6 compatibility tests that start HCD 1.2 nodes (they need build/dtest-4.0.11.0.jar and their own JVM
+# the DSE 6 compatibility tests that start HCD 1.2 nodes (they need the HCD 1.2 dtest jar and their own JVM
 # arguments, see target type jvm-dtest-dse), in the form _list_tests "distributed" prints them: the classes declared
 # as "public class <name> extends DseDialectTestBase" (such tests extend it directly, see its javadoc)
 _list_dse_dialect_tests() {
@@ -397,16 +397,23 @@ _main() {
           echo "Hacking jvm-dtest to run only first test found as no tests in split ${split_chunk} were found"
           test_name_regexp="$( _list_tests "distributed"  | grep -v "upgrade" | grep -v -x -F -f <(_list_dse_dialect_tests) | sed -n 1p)"
         fi
+      else
+        # here such a test would skip itself, without the HCD 1.2 dtest jar and its JVM arguments: refuse it
+        for i in ${test_name_regexp//,/ }; do
+          if _list_tests "distributed" | _split_tests "${i}" | grep -x -F -f <(_list_dse_dialect_tests) > /dev/null; then
+            error 1 "${i} matches a DSE 6 compatibility test on HCD 1.2 nodes: run it with target type jvm-dtest-dse"
+          fi
+        done
       fi
       _run_testlist "distributed" "testclasslist" "${test_name_regexp}" "" "$(_timeout_for 'test.distributed.timeout')" "${repeat_count}"
       ;;
     "jvm-dtest-dse")
-      # needs build/dtest-4.0.11.0.jar from test/bin/build-hcd12-dtest-jar.sh, the target fails without it;
+      # needs the HCD 1.2 dtest jar from test/bin/build-hcd12-dtest-jar.sh, the target fails without it;
       # -t takes a simple class name (a file name pattern under dsecompat/, without .java), the target fails when
       # nothing matches; the target rebuilds the dtest jar, and with it the tests, whatever -Dno-build-test says
       [[ ${test_target} == *"-repeat" ]] && error 1 "Target ${target} does not support repeats."
       [[ -z "${chunk}" || "1/1" == "${chunk}" ]] || error 1 "Target ${target} does not support splits."
-      ant test-jvm-dtest-dse ${ANT_TEST_OPTS} ${test_name_regexp:+-Dtest.name=${test_name_regexp}} || echo "failed ${target}"
+      ant test-jvm-dtest-dse ${ANT_TEST_OPTS} ${test_name_regexp:+"-Dtest.name=${test_name_regexp}"} || echo "failed ${target}"
       ;;
     "build_dtest_jars")
       _build_all_dtest_jars
