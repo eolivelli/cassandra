@@ -1,0 +1,956 @@
+#!/usr/bin/env python3
+#
+# Copyright IBM Corp.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+
+# Mock test suite of the dse6-pr-sync Bob skill (see README.md). It runs pr-sync-status.sh and the plan scripts it
+# writes against two local bare repositories and a fake gh and curl (fakegh.py). It never contacts GitHub: the PATH
+# of every command holds only the fakes and links to the local tools it needs (no real gh or curl), HOME is a
+# temporary directory, and the user's and the system's git configuration are not read.
+#
+# Usage, from the root of the checkout:
+#   python3 -I .bob/skills/dse6-pr-sync/test/test.py [--keep | --work-dir DIR] [scenario ...]
+# Exit code 0 when every check passes, 1 otherwise. Python 3.7+ standard library only; needs git 2.28+, jq, bash 4.3+
+# and GNU coreutils and findutils.
+
+import argparse
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import traceback
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPT = os.path.join(os.path.dirname(HERE), 'pr-sync-status.sh')
+FAKE = os.path.join(HERE, 'fakegh.py')
+AUTH = 'enrico.olivelli@ibm.com'
+OTHER = 'someone@example.com'
+REMOTE_CHECK = 'remote_check eolivelli "$EOLIVELLI_REPO"\nremote_check origin "$ORIGIN_REPO"\n'
+# Local tools linked into the PATH of every command: what the script, the plan scripts, git and the fakes run.
+TOOLS = ['bash', 'sh', 'git', 'jq', 'awk', 'basename', 'cat', 'chmod', 'cp', 'cut', 'date', 'dirname', 'env', 'expr',
+         'find', 'grep', 'head', 'id', 'ls', 'mkdir', 'mktemp', 'mv', 'od', 'paste', 'readlink', 'rm', 'sed', 'sleep',
+         'sort', 'tail', 'tee', 'touch', 'tr', 'true', 'false', 'uname', 'uniq', 'wc', 'xargs']
+REQUIRED_TOOLS = ['bash', 'sh', 'git', 'jq', 'awk', 'cat', 'cut', 'date', 'dirname', 'find', 'grep', 'head', 'mkdir',
+                  'mktemp', 'paste', 'rm', 'sed', 'sort', 'tail', 'tr', 'wc']
+WRITE_CALLS = (['gh', 'pr', 'create'], ['gh', 'pr', 'edit'], ['gh', 'pr', 'comment'], ['gh', 'label', 'create'])
+
+FAILS = []
+CRASHES = []
+CHECKS = [0]
+ROOT = ''
+TOOLS_DIR = ''
+BASE_ENV = {}
+
+
+class SetupError(RuntimeError):
+    pass
+
+
+def need(cond, msg):
+    if not cond:
+        raise SetupError(msg)
+
+
+def read(path):
+    with open(path) as f:
+        return f.read()
+
+
+def write(path, text):
+    with open(path, 'w') as f:
+        f.write(text)
+
+
+def build_env(root):
+    """The environment of every command, from a whitelist: PATH with the linked tools only, its own HOME, no git
+    configuration but the repositories' own, no prompts, C locale."""
+    tools = os.path.join(root, 'tools')
+    os.makedirs(tools)
+    for t in TOOLS:
+        p = shutil.which(t)
+        if p:
+            os.symlink(p, os.path.join(tools, t))
+        elif t in REQUIRED_TOOLS:
+            raise SetupError('%s is required but not found in PATH' % t)
+    gitconfig = os.path.join(root, 'gitconfig')
+    write(gitconfig, '')
+    home = os.path.join(root, 'home')
+    os.makedirs(home)
+    env = {'PATH': tools, 'HOME': home, 'GIT_CONFIG_GLOBAL': gitconfig, 'GIT_CONFIG_NOSYSTEM': '1',
+           'GIT_TERMINAL_PROMPT': '0', 'LC_ALL': 'C', 'LANG': 'C', 'TMPDIR': os.path.join(root, 'tmp')}
+    os.makedirs(env['TMPDIR'])
+    return tools, env
+
+
+def sh(*a, cwd=None, check=True, env=None):
+    r = subprocess.run(list(a), cwd=cwd, capture_output=True, text=True, env=env or BASE_ENV, timeout=300)
+    if check and r.returncode:
+        raise SetupError('%s failed: %s %s' % (' '.join(a), r.stdout, r.stderr))
+    return r.stdout.strip()
+
+
+class Env:
+    """One scenario: the two bare repositories, a work repository to make commits, the checkout the skill runs in,
+    the fake gh and curl and their state."""
+
+    def __init__(self, name):
+        self.t = os.path.join(ROOT, name)
+        os.makedirs(self.t)
+        self.eol = os.path.join(self.t, 'eol.git')
+        self.ori = os.path.join(self.t, 'origin.git')
+        self.w = os.path.join(self.t, 'work')
+        self.repo = os.path.join(self.t, 'repo')
+        self.home = os.path.join(self.t, 'home')
+        self.bin = os.path.join(self.t, 'bin')
+        self.calls = os.path.join(self.t, 'calls.log')
+        os.makedirs(self.home)
+        os.makedirs(self.bin)
+        for b in (self.eol, self.ori):
+            sh('git', 'init', '-q', '--bare', '-b', 'main-5.0', b)
+        sh('git', 'init', '-q', '-b', 'main-5.0', self.w)
+        self.g('remote', 'add', 'eol', self.eol)
+        self.g('remote', 'add', 'ori', self.ori)
+        self.g('config', 'user.email', AUTH)
+        self.g('config', 'user.name', 'Enrico Olivelli')
+        self.commit('base.txt', 'base\n', 'base')
+        self.g('push', '-q', 'eol', 'main-5.0')
+        self.g('push', '-q', 'ori', 'main-5.0')
+        sh('git', 'init', '-q', '-b', 'work-checkout', self.repo)
+        for k, v in (('eolivelli', self.eol), ('origin', self.ori)):
+            sh('git', '-C', self.repo, 'remote', 'add', k, v)
+        sh('git', '-C', self.repo, 'config', 'user.email', AUTH)
+        sh('git', '-C', self.repo, 'config', 'user.name', 'Enrico Olivelli')
+        sh('git', '-C', self.repo, 'commit', '-q', '--allow-empty', '-m', 'the checkout the skill runs in')
+        d = os.path.join(self.repo, '.bob/skills/dse6-pr-sync')
+        os.makedirs(d)
+        s = read(SCRIPT)
+        need(s.count(REMOTE_CHECK) == 1, 'the remote checks of pr-sync-status.sh are not where the suite expects')
+        # The copy the scenarios run: the remotes are local paths, so the check of their GitHub URLs is left out.
+        self.script = os.path.join(d, 'pr-sync-status.sh')
+        write(self.script, s.replace(REMOTE_CHECK, ': remote checks left out by the mock tests\n'))
+        self.script_unpatched = os.path.join(d, 'pr-sync-status-unpatched.sh')
+        write(self.script_unpatched, s)
+        for tool in ('gh', 'curl'):
+            p = os.path.join(self.bin, tool)
+            write(p, '#!/bin/sh\nexec %s -I %s %s "$@"\n' % (shlex.quote(sys.executable), shlex.quote(FAKE), tool))
+            os.chmod(p, 0o755)
+        self.state = os.path.join(self.t, 'state.json')
+        self.st = {'login': 'eolivelli', 'saml': False,
+                   'eol': {'prs': [], 'labels': ['dse6-split', 'dse6-ported-to-origin']},
+                   'origin': {'prs': [], 'labels': ['dse-to-hcd2']}}
+        self.save()
+        for tool in ('gh', 'curl'):
+            need(shutil.which(tool, path=self.env()['PATH']) == os.path.join(self.bin, tool),
+                 '%s does not resolve to the fake one' % tool)
+
+    def save(self):
+        write(self.state, json.dumps(self.st, indent=1))
+
+    def load(self):
+        self.st = json.loads(read(self.state))
+        return self.st
+
+    def eol_pr(self, n):
+        return [p for p in self.st['eol']['prs'] if p['number'] == n][0]
+
+    def g(self, *a):
+        return sh('git', '-C', self.w, *a)
+
+    def commit(self, f, content, msg, author=AUTH):
+        write(os.path.join(self.w, f), content)
+        self.g('add', f)
+        self.g('commit', '-q', '--author', 'X <%s>' % author, '-m', msg)
+        return self.g('rev-parse', 'HEAD')
+
+    def branch(self, name, base, files, author=AUTH, trailer=''):
+        self.g('checkout', '-q', '-B', name, base)
+        for f in files:
+            self.commit(f, f + ' of ' + name + '\n', 'commit %s %s%s' % (name, f, trailer), author)
+        self.g('push', '-q', '-f', 'eol', '%s:refs/heads/%s' % (name, name))
+        return self.g('rev-parse', 'HEAD')
+
+    def checkout_remote(self, local, remote, branch):
+        """The work repository on a fresh copy of <remote>/<branch>."""
+        self.g('fetch', '-q', remote)
+        self.g('checkout', '-q', '-B', local, '%s/%s' % (remote, branch))
+
+    def eolpr(self, n, head, base, labels=('dse6-split',), body='', draft=True):
+        self.load()
+        self.st['eol']['prs'].append({'number': n, 'head': head, 'base': base, 'title': 'title of ' + head,
+                                      'labels': list(labels), 'draft': draft, 'body': body})
+        self.save()
+
+    def oripr(self, n, head, base, state='open', labels=(), title=None, author='eolivelli'):
+        self.load()
+        sha = sh('git', '-C', self.eol, 'rev-parse', 'refs/heads/' + head)
+        self.g('fetch', '-q', 'eol')
+        self.g('push', '-q', '-f', 'ori', '%s:refs/heads/%s' % (sha, head))
+        sh('git', '-C', self.ori, 'update-ref', 'refs/pull/%d/head' % n, sha)
+        self.st['origin']['prs'].append({'number': n, 'head': head, 'base': base, 'state': state,
+                                         'title': title or 'title of ' + head, 'labels': list(labels),
+                                         'author': author, 'head_sha': sha})
+        self.save()
+
+    def env(self, **kw):
+        e = dict(BASE_ENV)
+        e.update(PATH=self.bin + os.pathsep + TOOLS_DIR, HOME=self.home, MOCK_STATE=self.state, MOCK_EOL=self.eol,
+                 MOCK_ORIGIN=self.ori, MOCK_LOG=self.calls)
+        e.update(kw)
+        return e
+
+    def snapshot(self):
+        refs = sh('git', '-C', self.eol, 'for-each-ref') + '\n' + sh('git', '-C', self.ori, 'for-each-ref')
+        n = len(read(self.calls).splitlines()) if os.path.exists(self.calls) else 0
+        return refs, n, read(self.state)
+
+    def run(self, *args, script=None):
+        """Runs the status script; checks that it wrote nothing (no write call of gh, no ref moved, no state change)."""
+        refs, n, state = self.snapshot()
+        r = subprocess.run(['bash', script or self.script] + list(args), cwd=self.repo, capture_output=True,
+                           text=True, env=self.env(), timeout=300)
+        refs2, _, state2 = self.snapshot()
+        new = [json.loads(x) for x in (read(self.calls).splitlines()[n:] if os.path.exists(self.calls) else [])]
+        writes = [c for c in new if any(c[:len(w)] == w for w in WRITE_CALLS)]
+        # The fake curl counts its calls in the state: that is the only change allowed.
+        st1, st2 = json.loads(state), json.loads(state2)
+        st1.pop('curl_calls', None)
+        st2.pop('curl_calls', None)
+        check('read-only: %s' % (' '.join(args) or 'status'), not writes and refs == refs2 and st1 == st2,
+              'writes: %s; refs changed: %s' % (writes, refs != refs2))
+        return r.returncode, r.stdout, r.stderr
+
+    def plan_path(self, out):
+        m = re.search(r'^RUN=bash (\S+)$', out, re.M)
+        need(m is not None, 'no RUN line in:\n' + out)
+        return m.group(1)
+
+    def run_plan(self, out, **kw):
+        r = subprocess.run(['bash', self.plan_path(out)], cwd=self.repo, capture_output=True, text=True,
+                           env=self.env(**kw), timeout=300)
+        return r.returncode, r.stdout + r.stderr
+
+    def ref(self, repo, b):
+        return sh('git', '-C', repo, 'rev-parse', '--verify', '-q', 'refs/heads/' + b, check=False) or None
+
+    def opr(self, head):
+        self.load()
+        for x in self.st['origin']['prs']:
+            if x['head'] == head and x['state'] == 'open':
+                return x
+        return None
+
+    def squash_merge(self, n, delete_branch=False):
+        """Squash-merges origin PR n into origin main-5.0."""
+        self.load()
+        x = [p for p in self.st['origin']['prs'] if p['number'] == n][0]
+        sha = self.ref(self.ori, x['head'])
+        self.checkout_remote('tmpmerge', 'ori', 'main-5.0')
+        self.g('merge', '-q', '--squash', sha)
+        self.g('commit', '-q', '-m', 'squash of #%d' % n)
+        mc = self.g('rev-parse', 'HEAD')
+        self.g('push', '-q', 'ori', 'tmpmerge:refs/heads/main-5.0')
+        sh('git', '-C', self.ori, 'update-ref', 'refs/pull/%d/head' % n, sha)
+        self.load()
+        x = [p for p in self.st['origin']['prs'] if p['number'] == n][0]
+        x.update(state='merged', merged_at='2026-10-29T10:00:00Z', head_sha=sha, merge_commit=mc)
+        self.save()
+        if delete_branch:
+            self.g('push', '-q', 'ori', ':refs/heads/' + x['head'])
+        return mc
+
+
+def check(name, cond, detail=''):
+    CHECKS[0] += 1
+    print(('  PASS ' if cond else '  FAIL ') + name)
+    if not cond:
+        FAILS.append(name)
+        if detail:
+            print('    ' + detail.replace('\n', '\n    '))
+
+
+def nexts(out):
+    return dict(re.findall(r'^#(\d+) .*\n(?:    .*\n)*?    NEXT    (\S+?):', out, re.M))
+
+
+def consent(out):
+    m = re.search(r'^CONSENT=(.*)$', out, re.M)
+    return m.group(1) if m else ''
+
+
+def series(e, with_p05=False):
+    """P00 (ported by hand as #2733, without the origin label), P01 -> P02 -> {P04, P06}, and P05 on P02."""
+    e.branch('dse6/p00-dtest-instance-stop', 'main-5.0', ['f00'])
+    e.branch('dse6/p01-fixtures', 'main-5.0', ['f01a', 'f01b'])
+    e.branch('dse6/p02-flag', 'dse6/p01-fixtures', ['f02'])
+    e.branch('dse6/p04-nodes-import', 'dse6/p02-flag', ['f04'])
+    e.branch('dse6/p06-auth-index', 'dse6/p02-flag', ['f06'])
+    e.eolpr(75, 'dse6/p00-dtest-instance-stop', 'main-5.0', ('dse6-split', 'dse6-ported-to-origin'))
+    e.eolpr(77, 'dse6/p01-fixtures', 'main-5.0', body='Part of the series; see #75 and #78.')
+    e.eolpr(78, 'dse6/p02-flag', 'dse6/p01-fixtures')
+    e.eolpr(80, 'dse6/p04-nodes-import', 'dse6/p02-flag')
+    e.eolpr(82, 'dse6/p06-auth-index', 'dse6/p02-flag', draft=False)
+    if with_p05:
+        e.branch('dse6/p05-startup-checks', 'dse6/p02-flag', ['f05'])
+        e.eolpr(81, 'dse6/p05-startup-checks', 'dse6/p02-flag')
+    e.oripr(2733, 'dse6/p00-dtest-instance-stop', 'main-5.0', title='title of dse6/p00-dtest-instance-stop')
+
+
+def mirrored(e, branches):
+    return all(e.ref(e.eol, b) == e.ref(e.ori, b) and e.ref(e.eol, b) for b in branches)
+
+
+def full_port(e):
+    rc, out, err = e.run('--plan')
+    need(rc == 0, 'the plan failed:\n' + out + err)
+    rc, log = e.run_plan(out)
+    need(rc == 0, 'the plan script failed:\n' + log)
+    return out, log
+
+
+def edit_plan(path, old, new, regex=False):
+    s = read(path)
+    if regex:
+        s2, n = re.subn(old, new, s, flags=re.M)
+    else:
+        n = s.count(old)
+        s2 = s.replace(old, new)
+    need(n == 1, 'the plan edit matched %d times: %s' % (n, old))
+    write(path, s2)
+
+
+# ── scenarios ────────────────────────────────────────────────────────────────
+
+def t_full_port():
+    print('full port of a stack of three levels plus a sibling, in one plan')
+    e = Env('full_port')
+    series(e)
+    rc, out, err = e.run()
+    n = nexts(out)
+    check('status: #75 ORIGIN_LABEL, others PORT+LABEL',
+          n == {'75': 'ORIGIN_LABEL', '77': 'PORT+LABEL', '78': 'PORT+LABEL', '80': 'PORT+LABEL', '82': 'PORT+LABEL'},
+          out + err)
+    order = re.findall(r'^#(\d+) ', out, re.M)
+    check('status in topological order', order == ['75', '77', '78', '80', '82'], str(order))
+    rc, out, err = e.run('--plan')
+    check('plan READY', rc == 0 and 'PLAN=READY' in out, out + err)
+    c = consent(out)
+    check('consent counts', 'port 4' in c and 'add label dse-to-hcd2 to 1' in c and 'label 4 eolivelli' in c
+          and 'no force-push' in c and 'create the label' not in c, c)
+    rc, log = e.run_plan(out)
+    check('plan ran to PLAN_DONE', rc == 0 and 'PLAN_DONE' in log, log)
+    br = ['dse6/p01-fixtures', 'dse6/p02-flag', 'dse6/p04-nodes-import', 'dse6/p06-auth-index']
+    check('origin branches equal eolivelli', mirrored(e, br))
+    bases = {b: (e.opr(b) or {}).get('base') for b in br}
+    check('origin bases mirror the stack', bases == {
+        'dse6/p01-fixtures': 'main-5.0', 'dse6/p02-flag': 'dse6/p01-fixtures',
+        'dse6/p04-nodes-import': 'dse6/p02-flag', 'dse6/p06-auth-index': 'dse6/p02-flag'}, str(bases))
+    check('drafts give drafts, the ready #82 a ready PR',
+          [e.opr(b)['draft'] for b in br] == [True, True, True, False], str([e.opr(b)['draft'] for b in br]))
+    check('origin PRs have the label dse-to-hcd2', all(e.opr(b)['labels'] == ['dse-to-hcd2'] for b in br))
+    check('#2733 got the label dse-to-hcd2', 'dse-to-hcd2' in e.opr('dse6/p00-dtest-instance-stop')['labels'])
+    body = e.opr('dse6/p01-fixtures')['body']
+    check('body references rewritten', 'eolivelli/cassandra#75 and eolivelli/cassandra#78' in body, body)
+    st = e.load()
+    eolp = {p['number']: p for p in st['eol']['prs']}
+    check('eolivelli PRs labelled and commented once',
+          all('dse6-ported-to-origin' in eolp[k]['labels'] and len(eolp[k].get('comments', [])) == 1
+              for k in (77, 78, 80, 82)), json.dumps(eolp, indent=0)[:2000])
+    url = 'https://github.com/datastax/cassandra/pull/%d' % e.opr('dse6/p02-flag')['number']
+    check('the comment has the origin URL', eolp[78]['comments'][0] == 'Ported to datastax/cassandra: ' + url,
+          str(eolp[78].get('comments')))
+    rc, out, err = e.run()
+    check('rerun: all DONE', set(nexts(out).values()) == {'DONE'}, out + err)
+    rc, out, err = e.run('--plan')
+    check('rerun: PLAN=EMPTY', rc == 0 and 'PLAN=EMPTY' in out, out)
+    rc, out, err = e.run('--json')
+    j = json.loads(out)
+    check('--json: topological order and fields', [x['number'] for x in j] == [75, 77, 78, 80, 82]
+          and all(x['next'] == 'DONE' and x['origin_pr']['labelled'] for x in j), out[:1500])
+
+
+def t_check_single():
+    print('--check of single PRs')
+    e = Env('check_single')
+    series(e)
+    rc, out, err = e.run('--check', '80')
+    check('--check 80 WAITs for #78',
+          rc == 0 and re.search(r'^NEXT=WAIT: its lower PR #78', out, re.M) and 'RUN=' not in out, out + err)
+    rc, out, err = e.run('--check', '77')
+    check('--check 77 PORT+LABEL with a plan of one PR', rc == 0 and 'NEXT=PORT+LABEL' in out and 'RUN=' in out
+          and 'AUTHOR_CHECK=OK (2 commit(s)' in out, out + err)
+    rc, log = e.run_plan(out)
+    check('the plan of --check 77 ran', rc == 0 and e.opr('dse6/p01-fixtures') is not None, log)
+    rc, out, err = e.run('--check', '78')
+    check('--check 78 now PORT+LABEL on base dse6/p01-fixtures',
+          'NEXT=PORT+LABEL' in out and 'ORIGIN_BASE=dse6/p01-fixtures' in out, out + err)
+    rc, out, err = e.run('--check', '75')
+    check('--check 75 ORIGIN_LABEL', 'NEXT=ORIGIN_LABEL' in out and 'ORIGIN_LABEL=no' in out, out + err)
+
+
+def t_restack():
+    print('RESTACK after the rewrite of a middle branch and of its uppers; then UPDATE')
+    e = Env('restack')
+    series(e)
+    full_port(e)
+    old02 = e.ref(e.eol, 'dse6/p02-flag')
+    e.checkout_remote('x', 'eol', 'dse6/p02-flag')
+    e.g('commit', '-q', '--amend', '-m', 'commit p02 reworded')
+    new02 = e.g('rev-parse', 'HEAD')
+    e.g('push', '-q', '-f', 'eol', 'x:refs/heads/dse6/p02-flag')
+    for b in ('dse6/p04-nodes-import', 'dse6/p06-auth-index'):
+        e.g('checkout', '-q', '-B', 'y', 'eol/' + b)
+        e.g('rebase', '-q', '--onto', new02, old02)
+        e.g('push', '-q', '-f', 'eol', 'y:refs/heads/' + b)
+    rc, out, err = e.run()
+    check('status: 78/80/82 RESTACK',
+          nexts(out) == {'75': 'DONE', '77': 'DONE', '78': 'RESTACK', '80': 'RESTACK', '82': 'RESTACK'}, out + err)
+    rc, out, err = e.run('--plan')
+    c = consent(out)
+    check('the consent lists the 3 force-pushes', '3 force-push(es) with lease: origin dse6/p02-flag, '
+          'origin dse6/p04-nodes-import, origin dse6/p06-auth-index' in c, c)
+    rc, log = e.run_plan(out)
+    check('plan ran', rc == 0 and 'PLAN_DONE' in log, log)
+    check('origin mirrors eolivelli', mirrored(e, ['dse6/p02-flag', 'dse6/p04-nodes-import', 'dse6/p06-auth-index']))
+    rc, out, err = e.run()
+    check('rerun: all DONE', set(nexts(out).values()) == {'DONE'}, out)
+    e.checkout_remote('z', 'eol', 'dse6/p06-auth-index')
+    e.commit('f06b', 'more\n', 'review fix p06')
+    e.g('push', '-q', 'eol', 'z:refs/heads/dse6/p06-auth-index')
+    rc, out, err = e.run('--plan')
+    check('UPDATE for a fast-forward, no force', nexts(out).get('82') == 'UPDATE' and 'no force-push' in out, out + err)
+    rc, log = e.run_plan(out)
+    check('UPDATE ran', rc == 0 and mirrored(e, ['dse6/p06-auth-index']), log)
+
+
+def t_base_change():
+    print('base change: P05 moves from P02 to P04')
+    e = Env('base_change')
+    series(e, with_p05=True)
+    full_port(e)
+    check('P05 ported on P02', e.opr('dse6/p05-startup-checks')['base'] == 'dse6/p02-flag')
+    e.checkout_remote('y', 'eol', 'dse6/p05-startup-checks')
+    e.g('rebase', '-q', '--onto', 'eol/dse6/p04-nodes-import', 'eol/dse6/p02-flag')
+    e.g('push', '-q', '-f', 'eol', 'y:refs/heads/dse6/p05-startup-checks')
+    e.load()
+    e.eol_pr(81)['base'] = 'dse6/p04-nodes-import'
+    e.save()
+    rc, out, err = e.run()
+    check('status: 81 RESTACK+BASE', nexts(out).get('81') == 'RESTACK+BASE', out + err)
+    rc, out, err = e.run('--check', '81')
+    check('--check 81 offers the plan', 'NEXT=RESTACK+BASE' in out and 'RUN=' in out, out + err)
+    rc, log = e.run_plan(out)
+    check('plan ran', rc == 0 and 'PLAN_DONE' in log, log)
+    check('origin P05 mirrors eolivelli and has base P04', mirrored(e, ['dse6/p05-startup-checks'])
+          and e.opr('dse6/p05-startup-checks')['base'] == 'dse6/p04-nodes-import')
+    rc, out, err = e.run()
+    check('rerun: all DONE', set(nexts(out).values()) == {'DONE'}, out)
+
+
+def t_retarget():
+    print('RETARGET of the stack above a bottom PR squash-merged on origin')
+    e = Env('retarget')
+    series(e)
+    full_port(e)
+    e.branch('dse6/p07-view-sstables', 'dse6/p02-flag', ['f07'])
+    e.eolpr(83, 'dse6/p07-view-sstables', 'dse6/p02-flag')
+    mc = e.squash_merge(e.opr('dse6/p01-fixtures')['number'])
+    eol_main_before = e.ref(e.eol, 'main-5.0')
+    rc, out, err = e.run()
+    check('status: 77 DONE, 78/80/82 RETARGET, 83 RETARGET+PORT+LABEL', nexts(out) == {
+        '75': 'DONE', '77': 'DONE', '78': 'RETARGET', '80': 'RETARGET', '82': 'RETARGET',
+        '83': 'RETARGET+PORT+LABEL'}, out + err)
+    rc, out, err = e.run('--check', '80')
+    check('--check 80 WAITs for the first PR #78', 'NEXT=WAIT: it moves with the RETARGET of #78' in out, out + err)
+    rc, out, err = e.run('--plan')
+    c = consent(out)
+    check('consent: retarget 1 stack, force-pushes on both repositories, fast-forward of main-5.0',
+          'retarget 1 stack(s) onto main-5.0 (4 PR(s)' in c and 'eolivelli dse6/p02-flag' in c
+          and 'origin dse6/p06-auth-index' in c and 'fast-forward eolivelli main-5.0' in c, c)
+    rc, log = e.run_plan(out)
+    check('plan ran', rc == 0 and 'PLAN_DONE' in log, log)
+    br = ['dse6/p02-flag', 'dse6/p04-nodes-import', 'dse6/p06-auth-index', 'dse6/p07-view-sstables']
+    check('origin and eolivelli equal for the whole stack', mirrored(e, br))
+    check('eolivelli main-5.0 fast-forwarded to origin main-5.0', e.ref(e.eol, 'main-5.0') == e.ref(e.ori, 'main-5.0')
+          and e.ref(e.eol, 'main-5.0') != eol_main_before)
+    p02 = e.ref(e.ori, 'dse6/p02-flag')
+    check('P02 sits on the squash commit with only its own commit',
+          sh('git', '-C', e.ori, 'rev-parse', p02 + '~1') == mc
+          and sh('git', '-C', e.ori, 'log', '--format=%s', p02 + '~1..' + p02) == 'commit dse6/p02-flag f02')
+    check('P04 has its own commit on the rebased P02',
+          sh('git', '-C', e.ori, 'rev-parse', e.ref(e.ori, 'dse6/p04-nodes-import') + '~1') == p02)
+    st = e.load()
+    check('P02 has base main-5.0 on both repositories',
+          e.opr('dse6/p02-flag')['base'] == 'main-5.0' and e.eol_pr(78)['base'] == 'main-5.0')
+    p07 = e.opr('dse6/p07-view-sstables')
+    check('P07 ported with base P02 and the label', p07['base'] == 'dse6/p02-flag' and p07['labels'] == ['dse-to-hcd2'],
+          str(p07) + str(st['eol']['prs'][-1]))
+    rc, out, err = e.run()
+    check('rerun: all DONE', set(nexts(out).values()) == {'DONE'}, out + err)
+
+
+def t_retarget_conflict():
+    print('RETARGET with a rebase conflict: nothing written')
+    e = Env('retarget_conflict')
+    series(e)
+    full_port(e)
+    e.squash_merge(e.opr('dse6/p01-fixtures')['number'])
+    e.checkout_remote('c', 'ori', 'main-5.0')
+    e.commit('f04', 'conflicting\n', 'someone else touches f04')
+    e.g('push', '-q', 'ori', 'c:refs/heads/main-5.0')
+    branches = ('main-5.0', 'dse6/p02-flag', 'dse6/p04-nodes-import', 'dse6/p06-auth-index')
+    before = {(r, b): e.ref(r, b) for r in (e.eol, e.ori) for b in branches}
+    st_before = json.dumps(e.load())
+    rc, out, err = e.run('--plan')
+    check('plan READY with RETARGET', 'PLAN=READY' in out and nexts(out).get('78') == 'RETARGET', out + err)
+    rc, log = e.run_plan(out)
+    check('plan stopped on REBASE_CONFLICT', rc == 1 and 'REBASE_CONFLICT' in log and 'PLAN_STOPPED' in log, log)
+    after = {(r, b): e.ref(r, b) for r in (e.eol, e.ori) for b in branches}
+    check('no ref moved on either repository', before == after)
+    check('no PR changed', st_before == json.dumps(e.load()))
+    wts = sh('git', '-C', e.repo, 'worktree', 'list')
+    check('temporary worktree removed', 'rebase-' not in wts, wts)
+
+
+def t_lease():
+    print('leases: a branch moved between the plan and its run')
+    e = Env('lease')
+    series(e)
+    full_port(e)
+    e.checkout_remote('x', 'eol', 'dse6/p02-flag')
+    e.g('commit', '-q', '--amend', '-m', 'p02 v2')
+    e.g('push', '-q', '-f', 'eol', 'x:refs/heads/dse6/p02-flag')
+    rc, out, err = e.run('--plan')
+    n = nexts(out)
+    check('plan: 78 RESTACK, 80/82 OWNER (not restacked on eolivelli)',
+          n.get('78') == 'RESTACK' and n.get('80') == 'OWNER' and n.get('82') == 'OWNER', out + err)
+    check('the consent names the PRs not touched', 'not touched: #80 OWNER, #82 OWNER' in out, out)
+    e.checkout_remote('m', 'ori', 'dse6/p02-flag')
+    e.commit('zz', 'z\n', 'moved on origin')
+    e.g('push', '-q', 'ori', 'm:refs/heads/dse6/p02-flag')
+    moved = e.ref(e.ori, 'dse6/p02-flag')
+    rc, log = e.run_plan(out)
+    check('plan stopped with LEASE in the preflight',
+          rc == 1 and 'STEP_FAIL 0. preflight: LEASE: origin dse6/p02-flag' in log, log)
+    check('origin P02 untouched', e.ref(e.ori, 'dse6/p02-flag') == moved)
+    # The lease of the force-push itself: the preflight check of that branch is taken out of the plan.
+    rc, out, err = e.run('--plan')
+    check('a new plan sees the origin branch as RESTACK', nexts(out).get('78') == 'RESTACK', out + err)
+    plan = e.plan_path(out)
+    edit_plan(plan, 'expect_ref origin dse6/p02-flag ', ': expect_ref origin dse6/p02-flag ')
+    e.checkout_remote('m', 'ori', 'dse6/p02-flag')
+    e.commit('zz2', 'z\n', 'moved again')
+    e.g('push', '-q', 'ori', 'm:refs/heads/dse6/p02-flag')
+    moved = e.ref(e.ori, 'dse6/p02-flag')
+    rc, log = e.run_plan(out)
+    check('the force-with-lease is refused, the RESTACK step fails',
+          rc == 1 and re.search(r'STEP_FAIL \d+\. #78 RESTACK', log) and '(stale info)' in log, log)
+    check('origin P02 untouched by the force-push', e.ref(e.ori, 'dse6/p02-flag') == moved)
+
+
+def t_bad_author():
+    print('a bad author in a middle PR: the PRs above it are skipped, the others proceed')
+    e = Env('bad_author')
+    e.branch('dse6/p00-dtest-instance-stop', 'main-5.0', ['f00'])
+    e.branch('dse6/p01-fixtures', 'main-5.0', ['f01a'])
+    e.branch('dse6/p02-flag', 'dse6/p01-fixtures', ['f02'], author=OTHER)
+    e.branch('dse6/p04-nodes-import', 'dse6/p02-flag', ['f04'])
+    e.branch('dse6/p06-auth-index', 'dse6/p02-flag', ['f06'])
+    e.eolpr(75, 'dse6/p00-dtest-instance-stop', 'main-5.0')
+    e.eolpr(77, 'dse6/p01-fixtures', 'main-5.0')
+    e.eolpr(78, 'dse6/p02-flag', 'dse6/p01-fixtures')
+    e.eolpr(80, 'dse6/p04-nodes-import', 'dse6/p02-flag')
+    e.eolpr(82, 'dse6/p06-auth-index', 'dse6/p02-flag')
+    rc, out, err = e.run('--plan')
+    check('78 STOP, 80/82 SKIP, 75/77 PORT', nexts(out) == {
+        '75': 'PORT+LABEL', '77': 'PORT+LABEL', '78': 'STOP', '80': 'SKIP', '82': 'SKIP'}, out + err)
+    check('consent: port 2, the PRs not touched listed',
+          'port 2' in out and 'not touched: #78 STOP, #80 SKIP, #82 SKIP' in out, out)
+    rc, log = e.run_plan(out)
+    check('plan ran', rc == 0, log)
+    check('only P00 and P01 on origin', e.ref(e.ori, 'dse6/p01-fixtures')
+          and e.ref(e.ori, 'dse6/p00-dtest-instance-stop') and not e.ref(e.ori, 'dse6/p02-flag'))
+    rc, out, err = e.run('--check', '78')
+    check('--check 78 exits 1 with BAD AUTHORS', rc == 1 and 'AUTHOR_CHECK=BAD' in out and OTHER in out, out + err)
+
+
+def t_author_variants():
+    print('author check: a co-author, and git and GitHub listing different commits')
+    e = Env('author_variants')
+    e.branch('dse6/p01-fixtures', 'main-5.0', ['f01'], trailer='\n\nCo-authored-by: Someone <%s>' % OTHER)
+    e.branch('dse6/p02-flag', 'main-5.0', ['f02a', 'f02b'])
+    e.eolpr(77, 'dse6/p01-fixtures', 'main-5.0')
+    e.eolpr(78, 'dse6/p02-flag', 'main-5.0')
+    e.load()
+    e.eol_pr(78)['gh_drop_commit'] = True
+    e.save()
+    rc, out, err = e.run()
+    check('77 STOP for the co-author, 78 STOP for the mismatch', nexts(out) == {'77': 'STOP', '78': 'STOP'}
+          and 'co-author Someone <%s>' % OTHER in out and 'MISMATCH' in out, out + err)
+
+
+def t_saml():
+    print('gh blocked by SAML on datastax: reads through curl, writes blocked')
+    e = Env('saml')
+    series(e)
+    e.load()
+    e.st['saml'] = True
+    e.save()
+    rc, out, err = e.run()
+    check('status through curl', rc == 0 and 'origin read via: curl' in out and 'WARNING: ORIGIN_API=curl' in err,
+          out + err)
+    check('the PORT texts say BLOCKED now', 'BLOCKED now' in out, out)
+    rc, out, err = e.run('--plan')
+    check('plan BLOCKED, exit 1, no RUN, the SSO URL given', rc == 1 and 'PLAN=BLOCKED' in out and 'RUN=' not in out
+          and 'https://github.com/orgs/datastax/sso?authorization_request=MOCK' in out, out + err)
+    rc, out, err = e.run('--check', '75')
+    check('--check 75 (a write to origin) is STOP', rc == 1 and 'NEXT=STOP: ORIGIN_LABEL is blocked' in out, out + err)
+    e.load()
+    e.st['saml_no_url'] = True
+    e.save()
+    rc, out, err = e.run('--plan')
+    check('without an SSO URL in the error: "see gh auth status"', rc == 1 and 'first: see gh auth status' in out,
+          out + err)
+    e.load()
+    e.st['saml'] = False
+    e.save()
+    full_port(e)
+    e.load()
+    e.eol_pr(80)['labels'] = ['dse6-split']
+    e.st['saml'] = True
+    e.save()
+    rc, out, err = e.run('--check', '80')
+    check('--check 80: LABEL works in curl mode', rc == 0 and 'NEXT=LABEL' in out and 'RUN=' in out
+          and 'link comment is already there' in out, out + err)
+    rc, log = e.run_plan(out)
+    check('the label plan ran', rc == 0, log)
+    e.load()
+    check('the eolivelli label is back', 'dse6-ported-to-origin' in e.eol_pr(80)['labels'])
+    e.load()
+    e.st['rate_exhausted'] = True
+    e.save()
+    rc, out, err = e.run()
+    check('REST budget used up: exit 3, the time to retry', rc == 3 and 'is used up until' in err, out + err)
+
+
+def t_label_missing():
+    print('the label dse-to-hcd2 missing on datastax: STOP, never created')
+    e = Env('label_missing')
+    series(e)
+    e.load()
+    e.st['origin']['labels'] = []
+    e.save()
+    rc, out, err = e.run('--plan')
+    n = nexts(out)
+    check('ORIGIN_LABEL_MISSING, PORT and ORIGIN_LABEL PRs STOP, the others SKIP', 'ORIGIN_LABEL_MISSING' in out
+          and n == {'75': 'STOP', '77': 'STOP', '78': 'SKIP', '80': 'SKIP', '82': 'SKIP'} and 'PLAN=EMPTY' in out,
+          out + err)
+    calls = read(e.calls) if os.path.exists(e.calls) else ''
+    check('the label was not created', e.load()['origin']['labels'] == [] and '"label", "create"' not in calls)
+
+
+def t_eol_label_created():
+    print('the label dse6-ported-to-origin missing on eolivelli: the plan creates it, said in the consent')
+    e = Env('eol_label_created')
+    series(e)
+    e.load()
+    e.st['eol']['labels'] = ['dse6-split']
+    e.save()
+    rc, out, err = e.run('--plan')
+    step = re.search(r'^  \d+\. create the label dse6-ported-to-origin', out, re.M)
+    check('a step and the consent create the label',
+          step and 'create the label dse6-ported-to-origin on eolivelli/cassandra' in consent(out), out + err)
+    rc, log = e.run_plan(out)
+    labels = e.load()['eol']['labels']
+    check('plan ran, the label exists and is on the PRs',
+          rc == 0 and 'dse6-ported-to-origin' in labels and 'dse6-ported-to-origin' in e.eol_pr(78)['labels'], log)
+
+
+def t_retarget_partial():
+    print('RETARGET when GitHub already gave the origin PR base main-5.0 (origin lower branch deleted)')
+    e = Env('retarget_partial')
+    series(e)
+    full_port(e)
+    e.squash_merge(e.opr('dse6/p01-fixtures')['number'], delete_branch=True)
+    e.load()
+    for p in e.st['origin']['prs']:
+        if p['head'] == 'dse6/p02-flag':
+            p['base'] = 'main-5.0'
+    e.save()
+    rc, out, err = e.run('--plan')
+    check('78 RETARGET, no origin base step', nexts(out).get('78') == 'RETARGET' and 'give origin PR' not in out,
+          out + err)
+    rc, log = e.run_plan(out)
+    check('plan ran and mirrors',
+          rc == 0 and mirrored(e, ['dse6/p02-flag', 'dse6/p04-nodes-import', 'dse6/p06-auth-index']), log)
+
+
+def t_fork_origin():
+    print('an origin PR matched by title with its head on a fork: only that PR stops')
+    e = Env('fork_origin')
+    series(e)
+    e.load()
+    e.st['origin']['prs'].append({'number': 8888, 'head': 'feature-x', 'base': 'dse6/p02-flag', 'state': 'open',
+                                  'title': 'title of dse6/p06-auth-index', 'labels': [], 'author': 'eolivelli',
+                                  'head_repo': 'someone/cassandra', 'head_sha': 'f' * 40})
+    e.save()
+    rc, out, err = e.run('--plan')
+    n = nexts(out)
+    check('82 STOP (not a dse6/* branch), the others proceed', rc == 0 and n.get('82') == 'STOP'
+          and n.get('80') == 'PORT+LABEL' and 'PLAN=READY' in out, out + err)
+
+
+def t_closed_origin():
+    print('an origin PR closed without merge: STOP')
+    e = Env('closed_origin')
+    series(e)
+    e.oripr(9500, 'dse6/p01-fixtures', 'main-5.0', state='closed')
+    rc, out, err = e.run()
+    n = nexts(out)
+    check('77 STOP, 78 STOP (its lower origin PR is closed), the PRs above SKIP', n.get('77') == 'STOP'
+          and 'closed without merge' in out and n.get('78') == 'STOP' and n.get('80') == 'SKIP', out + err)
+
+
+def t_create_fails():
+    print('gh pr create fails after the push: one STEP_FAIL, then a new plan finishes')
+    e = Env('create_fails')
+    series(e)
+    rc, out, err = e.run('--plan')
+    rc, log = e.run_plan(out, MOCK_FAIL_CREATE='dse6/p02-flag')
+    check('plan stopped at the PORT of #78, reported once', rc == 1 and re.search(r'STEP_FAIL \d+\. #78 PORT', log)
+          and log.count('STEP_FAIL') == 1 and log.count('PLAN_STOPPED') == 1, log)
+    cache = os.path.join(e.home, '.cache/dse6-pr-sync')
+    check('the body file was removed', not [f for f in os.listdir(cache) if f.startswith('body-')])
+    rc, out, err = e.run()
+    check('status: 78 PORT again (its branch already pushed)', nexts(out).get('78') == 'PORT+LABEL', out + err)
+    rc, out, err = e.run('--plan')
+    rc, log = e.run_plan(out)
+    check('a new plan finished', rc == 0 and mirrored(e, ['dse6/p02-flag', 'dse6/p04-nodes-import']), log)
+
+
+def t_rerun_plan():
+    print('a plan runs only once; an expired plan does not run; no comment twice')
+    e = Env('rerun_plan')
+    series(e)
+    rc, out, err = e.run('--plan')
+    rc, log = e.run_plan(out)
+    st1 = json.dumps(e.load())
+    rc, log = e.run_plan(out)
+    check('second run refused, nothing changed', rc == 1 and 'PLAN_ALREADY_RUN' in log and json.dumps(e.load()) == st1,
+          log)
+    e.load()
+    e.eol_pr(80)['labels'] = ['dse6-split']
+    e.save()
+    rc, out, err = e.run('--plan')
+    edit_plan(e.plan_path(out), r'^CREATED=\d+$', 'CREATED=1', regex=True)
+    rc, log = e.run_plan(out)
+    check('expired plan refused', rc == 1 and 'PLAN_EXPIRED' in log, log)
+    rc, out, err = e.run('--plan')
+    rc, log = e.run_plan(out)
+    p80 = e.load() and e.eol_pr(80)
+    check('label-only plan: no second comment',
+          rc == 0 and len(p80['comments']) == 1 and 'dse6-ported-to-origin' in p80['labels'], log + str(p80))
+    e.load()
+    e.eol_pr(82)['labels'] = ['dse6-split']
+    e.eol_pr(82)['comments'] = []
+    e.save()
+    rc, out, err = e.run('--plan')
+    url = 'https://github.com/datastax/cassandra/pull/%d' % e.opr('dse6/p06-auth-index')['number']
+    e.load()
+    e.eol_pr(82)['comments'] = ['Ported to datastax/cassandra: ' + url]
+    e.save()
+    rc, log = e.run_plan(out)
+    p82 = e.load() and e.eol_pr(82)
+    check('a comment posted meanwhile is not posted twice',
+          rc == 0 and len(p82['comments']) == 1 and 'already there' in log, log)
+
+
+def t_half_retarget():
+    print('RETARGET stopped between the eolivelli push and the eolivelli base change; committer identity')
+    e = Env('half_retarget')
+    series(e)
+    full_port(e)
+    e.squash_merge(e.opr('dse6/p01-fixtures')['number'])
+    sh('git', '-C', e.repo, 'config', 'user.email', OTHER)
+    rc, out, err = e.run('--plan')
+    rc, log = e.run_plan(out, MOCK_FAIL_EDIT_BASE='eolivelli/cassandra:78')
+    check('plan stopped at the eolivelli base step',
+          rc == 1 and re.search(r'STEP_FAIL \d+\. #78 RETARGET: give eolivelli PR #78 base', log), log)
+    rc, out, err = e.run()
+    n = nexts(out)
+    check('status: 78 OWNER with the gh pr edit command, 80/82 SKIP', n.get('78') == 'OWNER'
+          and 'gh pr edit 78 --repo eolivelli/cassandra --base main-5.0' in out and n.get('80') == 'SKIP', out + err)
+    e.load()
+    e.eol_pr(78)['base'] = 'main-5.0'
+    e.save()
+    rc, out, err = e.run('--plan')
+    n = nexts(out)
+    check('after the owner command: 78 RESTACK+BASE, 80/82 RESTACK',
+          n.get('78') == 'RESTACK+BASE' and n.get('80') == 'RESTACK' and n.get('82') == 'RESTACK', out + err)
+    rc, log = e.run_plan(out)
+    check('plan ran, mirrored',
+          rc == 0 and mirrored(e, ['dse6/p02-flag', 'dse6/p04-nodes-import', 'dse6/p06-auth-index']), log)
+    who = sh('git', '-C', e.ori, 'log', '--format=%ae %ce', 'main-5.0..dse6/p04-nodes-import')
+    check('rebased commits: the required author and committer, whatever the checkout configures',
+          set(who.split('\n')) == {AUTH + ' ' + AUTH}, who)
+
+
+def t_two_stacks():
+    print('two RETARGET stacks in one plan')
+    e = Env('two_stacks')
+    series(e)
+    e.branch('dse6/p03-dse-local-keyspaces', 'main-5.0', ['f03'])
+    e.branch('dse6/p05-startup-checks', 'dse6/p03-dse-local-keyspaces', ['f05'])
+    e.eolpr(79, 'dse6/p03-dse-local-keyspaces', 'main-5.0')
+    e.eolpr(81, 'dse6/p05-startup-checks', 'dse6/p03-dse-local-keyspaces')
+    full_port(e)
+    e.squash_merge(e.opr('dse6/p01-fixtures')['number'])
+    e.squash_merge(e.opr('dse6/p03-dse-local-keyspaces')['number'])
+    rc, out, err = e.run('--plan')
+    n = nexts(out)
+    check('78 and 81 first PRs of a RETARGET, 80 in the stack',
+          n.get('78') == 'RETARGET' and n.get('81') == 'RETARGET' and n.get('80') == 'RETARGET', out + err)
+    steps = re.findall(r'^  (\d+)\. (#\d+ \S+)', out, re.M)
+    check('both rebases come before any push', [x[1] for x in steps[:2]] == ['#78 RETARGET:', '#81 RETARGET:'],
+          str(steps))
+    rc, log = e.run_plan(out)
+    check('plan ran, both stacks mirrored on main-5.0',
+          rc == 0 and mirrored(e, ['dse6/p02-flag', 'dse6/p04-nodes-import', 'dse6/p05-startup-checks'])
+          and e.opr('dse6/p05-startup-checks')['base'] == 'main-5.0', log)
+    rc, out, err = e.run()
+    check('rerun: all DONE', set(nexts(out).values()) == {'DONE'}, out)
+
+
+def t_cycle():
+    print('a cycle of bases: STOP for those PRs, the others proceed')
+    e = Env('cycle')
+    e.branch('dse6/a', 'main-5.0', ['fa'])
+    e.branch('dse6/b', 'dse6/a', ['fb'])
+    e.eolpr(90, 'dse6/a', 'dse6/b')
+    e.eolpr(91, 'dse6/b', 'dse6/a')
+    e.branch('dse6/c', 'main-5.0', ['fc'])
+    e.eolpr(92, 'dse6/c', 'main-5.0')
+    rc, out, err = e.run('--plan')
+    check('90/91 STOP, 92 PORT', nexts(out) == {'90': 'STOP', '91': 'STOP', '92': 'PORT+LABEL'} and 'cycle' in out,
+          out + err)
+
+
+def t_stop_in_stack():
+    print('a STOP inside a RETARGET stack: the consent says the owner restacks it')
+    e = Env('stop_in_stack')
+    series(e)
+    full_port(e)
+    e.load()
+    for p in e.st['origin']['prs']:
+        if p['head'] == 'dse6/p06-auth-index':
+            p['author'] = 'someoneelse'
+    e.save()
+    e.squash_merge(e.opr('dse6/p01-fixtures')['number'])
+    rc, out, err = e.run('--plan')
+    check('82 STOP, the consent warns', nexts(out).get('82') == 'STOP'
+          and '#82 STOP (above the rebased #78: the owner restacks it after this plan)' in out, out + err)
+
+
+def t_merged_commits():
+    print('a PR still holding the commits of a merged origin PR: OWNER, nothing pushed')
+    e = Env('merged_commits')
+    series(e)
+    full_port(e)
+    e.squash_merge(e.opr('dse6/p01-fixtures')['number'])
+    e.load()
+    e.eol_pr(78)['base'] = 'main-5.0'
+    e.save()
+    rc, out, err = e.run('--plan')
+    check('78 OWNER (merged commits), the PRs above it SKIP', nexts(out).get('78') == 'OWNER'
+          and 'already merged' in out and nexts(out).get('80') == 'SKIP', out + err)
+
+
+def t_guards():
+    print('guards: the remote URL check, gh not logged in, a usage error')
+    e = Env('guards')
+    series(e)
+    rc, out, err = e.run(script=e.script_unpatched)
+    check('remotes that are not the GitHub repositories: exit 3', rc == 3
+          and 'expected github.com/eolivelli/cassandra' in err, out + err)
+    e.load()
+    e.st['auth_fail'] = True
+    e.save()
+    rc, out, err = e.run()
+    check('gh not logged in: exit 3', rc == 3 and 'gh is not logged in' in err, out + err)
+    rc, out, err = e.run('--bogus')
+    check('usage error: exit 2', rc == 2 and 'Usage:' in err, out + err)
+
+
+TESTS = [t_full_port, t_check_single, t_restack, t_base_change, t_retarget, t_retarget_conflict, t_lease,
+         t_bad_author, t_author_variants, t_saml, t_label_missing, t_eol_label_created, t_retarget_partial,
+         t_fork_origin, t_closed_origin, t_create_fails, t_rerun_plan, t_half_retarget, t_two_stacks, t_cycle,
+         t_stop_in_stack, t_merged_commits, t_guards]
+
+
+def main():
+    global ROOT, TOOLS_DIR, BASE_ENV
+    names = [t.__name__ for t in TESTS]
+    ap = argparse.ArgumentParser(description='Mock test suite of the dse6-pr-sync Bob skill (never contacts GitHub).')
+    where = ap.add_mutually_exclusive_group()
+    where.add_argument('--work-dir', help='work in this directory, which must be missing or empty (kept)')
+    where.add_argument('--keep', action='store_true', help='keep the temporary directory, and print its path')
+    ap.add_argument('scenario', nargs='*', help='run only these scenarios: %s' % ' '.join(names))
+    args = ap.parse_args()
+    unknown = [x for x in args.scenario if x not in names]
+    if unknown:
+        ap.error('unknown scenario(s): %s' % ' '.join(unknown))
+    if args.work_dir:
+        ROOT = os.path.abspath(args.work_dir)
+        if os.path.exists(ROOT) and (not os.path.isdir(ROOT) or os.listdir(ROOT)):
+            ap.error('--work-dir must be missing or an empty directory: %s' % ROOT)
+        os.makedirs(ROOT, exist_ok=True)
+    else:
+        ROOT = tempfile.mkdtemp(prefix='dse6-pr-sync-test-')
+    scenarios = 0
+    try:
+        TOOLS_DIR, BASE_ENV = build_env(ROOT)
+        for t in TESTS:
+            if args.scenario and t.__name__ not in args.scenario:
+                continue
+            scenarios += 1
+            try:
+                t()
+            except Exception:
+                traceback.print_exc()
+                CRASHES.append(t.__name__)
+    except SetupError as ex:
+        print('FAIL: %s' % ex)
+        return 1
+    finally:
+        if args.work_dir or args.keep:
+            print('work directory kept: ' + ROOT)
+        else:
+            try:
+                shutil.rmtree(ROOT)
+            except OSError as ex:
+                print('WARNING: could not remove the work directory %s: %s' % (ROOT, ex))
+    if FAILS or CRASHES:
+        print('FAIL: %d of %d check(s) failed, %d of %d scenario(s) crashed: %s' % (
+            len(FAILS), CHECKS[0], len(CRASHES), scenarios, '; '.join(FAILS + [c + ' crashed' for c in CRASHES])))
+        return 1
+    print('PASS: %d check(s) in %d scenario(s)' % (CHECKS[0], scenarios))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

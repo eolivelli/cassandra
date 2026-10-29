@@ -115,7 +115,7 @@ Progress lines go to stderr; the table to stdout, base before upper. For each PR
 
 - **branch / base** — the PR's head branch (and head SHA), its base on eolivelli/cassandra, `draft` for a draft PR.
 - **author** — `OK` if every commit of the PR is by `enrico.olivelli@ibm.com` without co-authors, and git and GitHub
-  list the same commits; `BAD: …` otherwise.
+  list the same commits; otherwise the problem: `BAD AUTHORS: …` and/or `MISMATCH: …`.
 - **origin** — the peer PR on datastax/cassandra: `#<m> <open|merged|closed>, base <branch>, head <sha>, matched by <branch|title>, <url>`, or `none`.
 - **olabel** — the origin label: `yes` if the origin PR has the label `dse-to-hcd2`, `no` if not, `-` without origin PR.
 - **label** — `yes` if the eolivelli PR already has the label `dse6-ported-to-origin`.
@@ -431,3 +431,4 @@ If the plan stopped (§ 4), report as § 4 says, then, only if the user asks, ma
 - Never acts on PRs that do **not** carry the `dse6-split` label.
 - Never creates the label `dse-to-hcd2` on datastax/cassandra (the owner does).
 - Never turns a draft into a ready PR: a draft eolivelli PR gives a draft origin PR.
+- Never runs `test/`: the mock tests of `pr-sync-status.sh` are for its maintainers only (`test/README.md`).

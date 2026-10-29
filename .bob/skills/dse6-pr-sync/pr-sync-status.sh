@@ -1277,7 +1277,7 @@ echo "==========================================================================
 jq -r '.[] |
   "#\(.number)  \(.title)",
   "    branch  \(.branch) (\(.head_sha[0:10]))  base \(.base)\(if .draft then "  draft" else "" end)",
-  "    author  \(if .author_ok then "OK" else "BAD: \(.author_problem // "no commits")" end) (\(.commits | length) commit(s))",
+  "    author  \(if .author_ok then "OK" else (.author_problem // "BAD AUTHORS: no commits") end) (\(.commits | length) commit(s))",
   "    origin  \(if .origin_pr == null then "none" else
        "#\(.origin_pr.number) \(.origin_pr.state), base \(.origin_pr.base), head \(.origin_pr.head_sha[0:10]), matched by \(.origin_pr.matched_by), \(.origin_pr.url)" end)",
   "    olabel  \(if .origin_pr == null then "-" elif .origin_pr.labelled then "yes" else "no" end)",

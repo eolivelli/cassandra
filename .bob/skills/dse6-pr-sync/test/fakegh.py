@@ -1,0 +1,394 @@
+#!/usr/bin/env python3
+#
+# Copyright IBM Corp.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+
+# Fake gh and curl for the mock tests of pr-sync-status.sh (see README.md), backed by a JSON state file and two
+# local bare repositories that stand in for eolivelli/cassandra and datastax/cassandra. Never contacts GitHub.
+#
+# Usage: fakegh.py gh <gh arguments> | fakegh.py curl <curl arguments>
+# Environment: MOCK_STATE (the state file), MOCK_EOL and MOCK_ORIGIN (the bare repositories), MOCK_LOG (optional:
+# every call is appended to it, one JSON array per line), MOCK_FAIL_CREATE=<branch> (gh pr create fails for that
+# head), MOCK_FAIL_EDIT_BASE=<repo>:<n> (gh pr edit --base fails for that PR).
+#
+# It accepts only the subcommands, flags and --json fields the skill uses, and fails like gh on anything else, so a
+# typo in the script does not pass unnoticed. Its --jq filters run with the system jq, while gh runs its own jq
+# engine (gojq): a filter that works only in one of them is not caught here.
+#
+# State file keys: login; saml (gh cannot reach datastax/cassandra), saml_no_url (the SAML error has no SSO URL),
+# auth_fail (gh auth status fails), rate_exhausted (the unauthenticated REST budget is used up); eol.prs, eol.labels;
+# origin.prs, origin.labels. An eolivelli PR: number, head, base, title, body, draft, labels, comments, and
+# gh_drop_commit (GitHub lists one commit less than git). An origin PR: number, head, base, state (open, merged,
+# closed), title, body, draft, labels, author, head_repo, head_sha, merged_at, merge_commit.
+
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.parse
+
+STATE = os.environ['MOCK_STATE']
+EOL = os.environ['MOCK_EOL']
+ORI = os.environ['MOCK_ORIGIN']
+ORIGIN_REPO = 'datastax/cassandra'
+EOL_REPO = 'eolivelli/cassandra'
+
+# The flags each gh subcommand accepts (True: a flag without value), and the --json fields of each kind of PR.
+FLAGS = {
+    ('api',): {'--jq': False, '--paginate': True},
+    ('auth', 'status'): {'--hostname': False},
+    ('label', 'create'): {'--repo': False, '--color': False, '--description': False},
+    ('pr', 'list'): {'--repo': False, '--label': False, '--state': False, '--limit': False, '--json': False,
+                     '--jq': False, '--head': False},
+    ('pr', 'view'): {'--repo': False, '--json': False, '--jq': False},
+    ('pr', 'create'): {'--repo': False, '--head': False, '--base': False, '--draft': True, '--title': False,
+                       '--body-file': False, '--label': False},
+    ('pr', 'edit'): {'--repo': False, '--base': False, '--add-label': False},
+    ('pr', 'comment'): {'--repo': False, '--body': False},
+}
+EOL_FIELDS = {'number', 'title', 'url', 'state', 'isDraft', 'headRefName', 'baseRefName', 'headRefOid', 'labels',
+              'body', 'commits'}
+ORIGIN_VIEW_FIELDS = {'number', 'state', 'baseRefName'}
+ORIGIN_LIST_FIELDS = {'number', 'headRepositoryOwner'}
+
+
+def load():
+    with open(STATE) as f:
+        return json.load(f)
+
+
+def save(s):
+    with open(STATE, 'w') as f:
+        json.dump(s, f, indent=1)
+
+
+def git(repo, *a):
+    r = subprocess.run(['git', '-C', repo] + list(a), capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def branch_sha(repo, b):
+    return git(repo, 'rev-parse', '--verify', '-q', 'refs/heads/' + b)
+
+
+def die(msg, code=1):
+    sys.stderr.write(msg + '\n')
+    sys.exit(code)
+
+
+def jqout(obj, flt):
+    if flt is None:
+        print(json.dumps(obj))
+        return
+    r = subprocess.run(['jq', '-r', flt], input=json.dumps(obj), capture_output=True, text=True)
+    sys.stdout.write(r.stdout)
+    if r.returncode:
+        die(r.stderr.strip(), r.returncode)
+
+
+def saml_error(s):
+    # Modelled on what gh prints for an organization with SAML single sign-on: the first sentence, then the URL.
+    msg = ('gh: Resource protected by organization SAML enforcement. You must grant your OAuth token access to this '
+           'organization. (HTTP 403)')
+    if not s.get('saml_no_url'):
+        msg += '\nAuthorize in your web browser: https://github.com/orgs/datastax/sso?authorization_request=MOCK'
+    die(msg)
+
+
+def pick_fields(obj, spec, allowed):
+    fields = spec.split(',')
+    bad = [f for f in fields if f not in allowed]
+    if bad:
+        die('Unknown JSON field: "%s"' % bad[0])
+    return {k: v for k, v in obj.items() if k in fields}
+
+
+# ── eolivelli PRs, as gh returns them ────────────────────────────────────────
+
+def eol_commits(p):
+    out = git(EOL, 'log', '--format=%H%x09%ae%x09%(trailers:key=Co-authored-by,valueonly,separator=%x2C)',
+              'refs/heads/%s..refs/heads/%s' % (p['base'], p['head'])) or ''
+    res = []
+    for line in reversed([x for x in out.split('\n') if x]):
+        sha, ae, co = (line.split('\t') + ['', ''])[:3]
+        emails = [ae] + re.findall(r'<([^>]+)>', co)
+        res.append({'oid': sha, 'authors': [{'email': e} for e in emails]})
+    if p.get('gh_drop_commit') and res:
+        res = res[1:]
+    return res
+
+
+def eol_obj(p):
+    return {'number': p['number'], 'title': p['title'],
+            'url': 'https://github.com/%s/pull/%d' % (EOL_REPO, p['number']),
+            'state': p.get('state', 'OPEN'), 'isDraft': p.get('draft', True), 'headRefName': p['head'],
+            'baseRefName': p['base'], 'headRefOid': branch_sha(EOL, p['head']),
+            'labels': [{'name': x} for x in p.get('labels', [])], 'body': p.get('body', ''),
+            'commits': eol_commits(p)}
+
+
+# ── origin PRs, as the REST API returns them ─────────────────────────────────
+
+def ori_rest(p):
+    sha = p.get('head_sha')
+    if p['state'] == 'open':
+        sha = branch_sha(ORI, p['head']) or sha
+    return {'number': p['number'], 'title': p['title'],
+            'html_url': 'https://github.com/%s/pull/%d' % (ORIGIN_REPO, p['number']),
+            'state': 'open' if p['state'] == 'open' else 'closed', 'merged_at': p.get('merged_at'),
+            'base': {'ref': p['base']},
+            'head': {'ref': p['head'], 'sha': sha, 'repo': {'full_name': p.get('head_repo', ORIGIN_REPO)}},
+            'user': {'login': p.get('author', 'eolivelli')}, 'merge_commit_sha': p.get('merge_commit'),
+            'labels': [{'name': x} for x in p.get('labels', [])]}
+
+
+def rest(path):
+    """(HTTP status, body) of a REST path of api.github.com."""
+    s = load()
+    u = urllib.parse.urlparse(path)
+    q = urllib.parse.parse_qs(u.query)
+    p = u.path
+    if p == 'user':
+        return 200, {'login': s['login']}
+    if p == 'repos/' + ORIGIN_REPO:
+        return 200, {'full_name': ORIGIN_REPO}
+    if p == 'repos/%s/pulls' % ORIGIN_REPO:
+        owner, _, head = q.get('head', [':'])[0].partition(':')
+        state = q.get('state', ['open'])[0]
+        res = []
+        for x in s['origin']['prs']:
+            if x['head'] != head or x.get('head_repo', ORIGIN_REPO).split('/')[0] != owner:
+                continue
+            if state != 'all' and (x['state'] == 'open') != (state == 'open'):
+                continue
+            res.append(ori_rest(x))
+        return 200, res
+    m = re.match(r'repos/%s/pulls/(\d+)$' % ORIGIN_REPO, p)
+    if m:
+        for x in s['origin']['prs']:
+            if x['number'] == int(m.group(1)):
+                return 200, ori_rest(x)
+        return 404, {'message': 'Not Found'}
+    if p == 'search/issues':
+        items = [{'number': x['number'], 'title': x['title']} for x in s['origin']['prs']
+                 if x.get('author', 'eolivelli') == s['login']]
+        return 200, {'total_count': len(items), 'items': items}
+    m = re.match(r'repos/(datastax|eolivelli)/cassandra/labels/(.+)$', p)
+    if m:
+        labels = s['origin']['labels'] if m.group(1) == 'datastax' else s['eol']['labels']
+        return (200, {'name': m.group(2)}) if m.group(2) in labels else (404, {'message': 'Not Found'})
+    m = re.match(r'repos/%s/issues/(\d+)/comments$' % EOL_REPO, p)
+    if m:
+        for x in s['eol']['prs']:
+            if x['number'] == int(m.group(1)):
+                return 200, [{'body': c} for c in x.get('comments', [])]
+    return 404, {'message': 'Not Found'}
+
+
+def log(argv):
+    if os.environ.get('MOCK_LOG'):
+        with open(os.environ['MOCK_LOG'], 'a') as f:
+            f.write(json.dumps(argv) + '\n')
+
+
+# ── curl (unauthenticated REST) ──────────────────────────────────────────────
+
+def curl(args):
+    hdr = body = url = None
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ('-D', '-o', '-w', '-H', '--max-time'):
+            if a == '-D':
+                hdr = args[i + 1]
+            elif a == '-o':
+                body = args[i + 1]
+            i += 2
+        elif a.startswith('-'):
+            i += 1
+        else:
+            url = a
+            i += 1
+    prefix = 'https://api.github.com/'
+    if not url or not url.startswith(prefix) or not hdr or not body:
+        die('fake curl: unexpected call: %s' % ' '.join(args), 2)
+    s = load()
+    s['curl_calls'] = s.get('curl_calls', 0) + 1
+    save(s)
+    if s.get('rate_exhausted'):
+        code, obj, left = 403, {'message': 'API rate limit exceeded'}, 0
+    else:
+        code, obj = rest(url[len(prefix):])
+        left = max(0, 60 - s['curl_calls'])
+    with open(hdr, 'w') as f:
+        f.write('HTTP/2 %d\r\nx-ratelimit-remaining: %d\r\nx-ratelimit-reset: 1793300000\r\n\r\n' % (code, left))
+    with open(body, 'w') as f:
+        f.write(json.dumps(obj))
+    sys.stdout.write(str(code))
+
+
+# ── gh ───────────────────────────────────────────────────────────────────────
+
+def opts(cmd, args):
+    allowed = FLAGS[cmd]
+    o = {}
+    pos = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a.startswith('--'):
+            if a not in allowed:
+                die('unknown flag: %s\n\nUsage:  gh %s [flags]' % (a, ' '.join(cmd)))
+            if allowed[a]:
+                o[a] = True
+                i += 1
+            else:
+                if i + 1 >= len(args):
+                    die('flag needs an argument: %s' % a)
+                o[a] = args[i + 1]
+                i += 2
+        else:
+            pos.append(a)
+            i += 1
+    return o, pos
+
+
+def find(lst, n):
+    for x in lst:
+        if x['number'] == int(n):
+            return x
+    die('GraphQL: Could not resolve to a PullRequest with the number of %s. (repository.pullRequest)' % n)
+
+
+def gh(args):
+    s = load()
+    if args[:2] == ['auth', 'status']:
+        opts(('auth', 'status'), args[2:])
+        if s.get('auth_fail'):
+            die('You are not logged into any GitHub hosts. To log in, run: gh auth login')
+        return
+    if args[:1] == ['api']:
+        o, pos = opts(('api',), args[1:])
+        if len(pos) != 1:
+            die('accepts 1 arg(s), received %d' % len(pos))
+        if 'datastax' in pos[0] and s.get('saml'):
+            saml_error(s)
+        code, obj = rest(pos[0])
+        if code != 200:
+            die('gh: Not Found (HTTP 404)')
+        jqout(obj, o.get('--jq'))
+        return
+    if args[:2] == ['label', 'create']:
+        o, pos = opts(('label', 'create'), args[2:])
+        key = 'origin' if o['--repo'] == ORIGIN_REPO else 'eol'
+        if key == 'origin' and s.get('saml'):
+            saml_error(s)
+        if pos[0] in s[key]['labels']:
+            die('label with name "%s" already exists; use `--force` to update its color and description' % pos[0])
+        s[key]['labels'].append(pos[0])
+        save(s)
+        return
+    if len(args) < 2 or args[0] != 'pr' or ('pr', args[1]) not in FLAGS:
+        die('fake gh: unsupported command: gh %s' % ' '.join(args))
+    sub = args[1]
+    o, pos = opts(('pr', sub), args[2:])
+    repo = o.get('--repo')
+    if repo not in (ORIGIN_REPO, EOL_REPO):
+        die('fake gh: unexpected --repo %s' % repo)
+    ori = repo == ORIGIN_REPO
+    if ori and s.get('saml'):
+        saml_error(s)
+    if sub == 'list':
+        if ori:
+            res = [{'number': x['number'],
+                    'headRepositoryOwner': {'login': x.get('head_repo', ORIGIN_REPO).split('/')[0]}}
+                   for x in s['origin']['prs'] if x['head'] == o['--head']]
+            res = [pick_fields(r, o['--json'], ORIGIN_LIST_FIELDS) for r in res]
+        else:
+            res = [pick_fields(eol_obj(x), o['--json'], EOL_FIELDS) for x in s['eol']['prs']
+                   if x.get('state', 'OPEN') == 'OPEN' and o['--label'] in x.get('labels', [])]
+        jqout(res, o.get('--jq'))
+        return
+    if sub == 'view':
+        if ori:
+            x = find(s['origin']['prs'], pos[0])
+            st = {'open': 'OPEN', 'merged': 'MERGED'}.get(x['state'], 'CLOSED')
+            obj = pick_fields({'state': st, 'baseRefName': x['base'], 'number': x['number']}, o['--json'],
+                              ORIGIN_VIEW_FIELDS)
+        else:
+            obj = pick_fields(eol_obj(find(s['eol']['prs'], pos[0])), o['--json'], EOL_FIELDS)
+        jqout(obj, o.get('--jq'))
+        return
+    if sub == 'create':
+        if not ori:
+            die('fake gh: pr create is only expected on %s' % ORIGIN_REPO)
+        head = o['--head']
+        if os.environ.get('MOCK_FAIL_CREATE') == head:
+            die('pull request create failed: GraphQL: something went wrong (mock)')
+        if any(x['head'] == head and x['state'] == 'open' for x in s['origin']['prs']):
+            die('a pull request for branch "%s" into branch "%s" already exists' % (head, o['--base']))
+        if not branch_sha(ORI, head):
+            die("pull request create failed: GraphQL: Head sha can't be blank, Head ref must be a branch")
+        if not branch_sha(ORI, o['--base']):
+            die('pull request create failed: GraphQL: Base ref must be a branch')
+        lab = o.get('--label')
+        if lab and lab not in s['origin']['labels']:
+            die("could not add label: '%s' not found" % lab)
+        n = max([9000] + [x['number'] for x in s['origin']['prs']]) + 1
+        with open(o['--body-file']) as f:
+            body = f.read()
+        s['origin']['prs'].append({'number': n, 'title': o['--title'], 'head': head, 'base': o['--base'],
+                                   'state': 'open', 'draft': bool(o.get('--draft')), 'labels': [lab] if lab else [],
+                                   'body': body, 'author': s['login']})
+        save(s)
+        subprocess.run(['git', '-C', ORI, 'update-ref', 'refs/pull/%d/head' % n, branch_sha(ORI, head)], check=True)
+        print('https://github.com/%s/pull/%d' % (ORIGIN_REPO, n))
+        return
+    if sub == 'edit':
+        x = find(s['origin']['prs'] if ori else s['eol']['prs'], pos[0])
+        if '--base' in o:
+            if os.environ.get('MOCK_FAIL_EDIT_BASE') == '%s:%s' % (repo, pos[0]):
+                die('failed to update base (mock)')
+            if not branch_sha(ORI if ori else EOL, o['--base']):
+                die('GraphQL: Proposed base branch does not exist (updatePullRequest)')
+            x['base'] = o['--base']
+        if '--add-label' in o:
+            labels = s['origin']['labels'] if ori else s['eol']['labels']
+            if o['--add-label'] not in labels:
+                die("'%s' not found" % o['--add-label'])
+            if o['--add-label'] not in x.setdefault('labels', []):
+                x['labels'].append(o['--add-label'])
+        save(s)
+        print('https://github.com/%s/pull/%s' % (repo, pos[0]))
+        return
+    if sub == 'comment':
+        if ori:
+            die('fake gh: pr comment is only expected on %s' % EOL_REPO)
+        x = find(s['eol']['prs'], pos[0])
+        x.setdefault('comments', []).append(o['--body'])
+        save(s)
+        print('https://github.com/%s/pull/%s#issuecomment-1' % (repo, pos[0]))
+        return
+
+
+if __name__ == '__main__':
+    log(sys.argv[1:])
+    if len(sys.argv) < 2 or sys.argv[1] not in ('gh', 'curl'):
+        die('usage: fakegh.py gh|curl <arguments>', 2)
+    if sys.argv[1] == 'curl':
+        curl(sys.argv[2:])
+    else:
+        gh(sys.argv[2:])

@@ -1,0 +1,90 @@
+<!--
+Copyright IBM Corp.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+# Mock test suite of the dse6-pr-sync skill
+
+For maintainers of `pr-sync-status.sh`. This suite is not part of the skill: the skill never runs it.
+
+It runs `pr-sync-status.sh` (status, `--plan`, `--check`, `--json`) and the plan scripts it writes, and checks
+the resulting branches, PRs, labels and comments. **It never contacts GitHub.** Instead:
+
+- two local bare repositories stand in for `eolivelli/cassandra` and `datastax/cassandra`; a throwaway checkout
+  has them as its `eolivelli` and `origin` remotes, and runs a copy of the script with the check of the remote
+  URLs left out (one scenario runs the unmodified script and expects that check to refuse the local remotes);
+- `fakegh.py` stands in for `gh` and `curl`, backed by a JSON state file per scenario: the PRs of both
+  repositories, their labels and comments, SAML blocking, a used-up REST budget. It accepts only the subcommands,
+  flags and `--json` fields the skill uses and fails like gh on anything else;
+- every command gets an environment built from a whitelist: a `PATH` with only the fake `gh` and `curl` and links
+  to the local tools the script needs (no real `gh` or `curl` can be reached), its own `HOME`, no user or system git
+  configuration (`GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`), the C locale. All of it lives in a temporary
+  directory removed at the end.
+
+Every run of the status script is also checked to be read-only: no write call of gh, no ref moved in either bare
+repository, no change of the fake GitHub state.
+
+## Running
+
+From the root of the checkout:
+
+```bash
+python3 -I .bob/skills/dse6-pr-sync/test/test.py
+```
+
+It takes a few minutes and ends with one line, `PASS: <k> check(s) in <s> scenario(s)` (exit code 0) or
+`FAIL: …` with the failed checks and crashed scenarios (exit code 1). Options:
+
+- `t_restack t_retarget …`: run only those scenarios;
+- `--keep`: keep the temporary directory (its path is printed), to look at the generated plans and repositories;
+- `--work-dir DIR`: work in `DIR`, which must be missing or empty, and keep it.
+
+Requires Python 3.7 or newer (standard library only), git 2.28 or newer, jq, bash 4.3 or newer, and GNU coreutils
+and findutils (`date -d`, `find -delete`), as the skill itself does.
+
+## Limits of the fakes
+
+- `--jq` filters run with the system `jq`, while gh runs its own engine (gojq): a filter that works only in one of
+  them is not caught here.
+- GitHub updates a PR's head a few seconds after a push; the fakes update it at once, so that delay (which the
+  script reports as `GitHub has not caught up`) is not tested.
+- The SAML error text is modelled on what gh prints (first sentence, then the SSO URL); its exact layout may differ.
+
+## Scenarios
+
+| Scenario | What it covers |
+|----------|----------------|
+| `t_full_port` | One plan ports a stack of three levels plus a sibling (P01, P02, P04 and P06 on P02): drafts as drafts and a ready PR as ready, the `dse-to-hcd2` label, the body references rewritten, the eolivelli labels and comments; a PR ported by hand gets `ORIGIN_LABEL`; a rerun is all `DONE`, `PLAN=EMPTY`; `--json` |
+| `t_check_single` | `--check` of single PRs: `WAIT` for an unsynced lower PR, a plan of one PR, `ORIGIN_LABEL` |
+| `t_restack` | A middle branch rewritten on eolivelli and its uppers restacked: `RESTACK` of all three with leases; then a fast-forward `UPDATE` |
+| `t_base_change` | P05 moved from P02 to P04 on eolivelli: `RESTACK+BASE` |
+| `t_retarget` | The bottom PR squash-merged on origin: `RETARGET` of the stack above it on both repositories, one PR of the stack not ported yet, eolivelli `main-5.0` fast-forwarded; `--check` of a PR of the stack is `WAIT` |
+| `t_retarget_conflict` | A conflict in a `RETARGET` rebase: nothing moves on either repository, the worktree is removed |
+| `t_lease` | A branch moved between the plan and its run: the preflight stops; a force-push refused by its own lease |
+| `t_bad_author` | A bad author in a middle PR: it is `STOP`, the PRs above it `SKIP`, the others are ported |
+| `t_author_variants` | A `Co-authored-by` trailer, and git and GitHub listing different commits: `STOP` |
+| `t_saml` | gh blocked by SAML on datastax: reads through curl, `PLAN=BLOCKED` with the SSO URL (or "see gh auth status" without one), `--check` `STOP`; a label-only plan still works; a used-up REST budget is exit 3 |
+| `t_label_missing` | `dse-to-hcd2` missing on datastax: `ORIGIN_LABEL_MISSING`, `STOP`, never created |
+| `t_eol_label_created` | `dse6-ported-to-origin` missing on eolivelli: the plan creates it, and the consent says so |
+| `t_retarget_partial` | `RETARGET` when GitHub already gave the origin PR base `main-5.0` (lower branch deleted) |
+| `t_fork_origin` | An origin PR matched by title with its head on a fork: only that PR stops |
+| `t_closed_origin` | An origin PR closed without merge: `STOP`, and for the PR above it too |
+| `t_create_fails` | `gh pr create` fails after the push: one `STEP_FAIL`, body file removed, a new plan finishes |
+| `t_rerun_plan` | A plan runs only once (`PLAN_ALREADY_RUN`), an old one does not run (`PLAN_EXPIRED`), a comment posted meanwhile is not posted twice |
+| `t_half_retarget` | A `RETARGET` stopped between the eolivelli push and the eolivelli base change: `OWNER` with the owner's command, then a new plan finishes; the rebased commits have the required author and committer whatever the checkout's git configuration |
+| `t_two_stacks` | Two `RETARGET` stacks in one plan; both rebases run before any push |
+| `t_cycle` | A cycle of bases: `STOP` for those PRs, the others proceed |
+| `t_stop_in_stack` | A `STOP` PR inside a `RETARGET` stack: the consent says the owner restacks it |
+| `t_merged_commits` | A PR retargeted to `main-5.0` on eolivelli while it still holds the commits of a merged origin PR: `OWNER`, nothing pushed |
+| `t_guards` | Remotes that are not the GitHub repositories, gh not logged in, a usage error |
