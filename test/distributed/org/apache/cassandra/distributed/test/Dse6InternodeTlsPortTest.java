@@ -16,7 +16,13 @@
 
 package org.apache.cassandra.distributed.test;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.ConnectException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.SocketException;
 
 import com.google.common.collect.ImmutableMap;
 import org.junit.Test;
@@ -27,6 +33,7 @@ import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.Feature;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.shared.WithProperties;
+import org.apache.cassandra.net.DseCompat;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_CURRENT_VERSION;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
@@ -35,16 +42,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Internode TLS in the DSE 6 compatibility mode: every DSE 6 node dials an upgraded node's {@code ssl_storage_port} for
- * the connections it encrypts, so a node in {@code DSE_6} mode with internode encryption on listens there, TLS only,
- * although {@code legacy_ssl_storage_port_enabled} is false, and logs why at INFO; the same node with {@code NONE} does
- * not (upstream). The two nodes, one in each mode, keep talking over TLS on {@code storage_port}.
+ * Internode TLS in the DSE 6 compatibility mode: DSE 6 nodes dial an upgraded node's {@code ssl_storage_port} for the
+ * connections they encrypt (DSE 6.8 and 6.9 before 6.9.7 always, DSE 6.9.7+ once it has stored a messaging version
+ * below DSE 6.9.7's for the node), so a node in {@code DSE_6} mode with internode encryption on listens there, TLS
+ * only, although {@code legacy_ssl_storage_port_enabled} is false, and logs why at INFO; the same node with
+ * {@code NONE} does not (upstream). The extra socket refuses a plain connection. The two nodes, one in each mode, keep
+ * talking over TLS on {@code storage_port}.
  * <p>
- * Only the inbound side is tested here. No DSE node takes part (the port DSE dials is the collection answer A45 Q45.2;
- * its lab check is Q44): the in-JVM HCD 1.2 peer does not choose its port the way DSE does, and the two nodes of this
- * software talk at version 12, so the port this node dials a DSE node on ({@code DseTlsPorts.dialsSslStoragePort}) is
- * covered by {@code DseTlsPortsTest} and by the lab only. The node enters the mode on a restart, as an upgraded DSE node
- * does, after a first start without it on the storage settings DSE reads (see {@code Dse6GuardsTest}).
+ * Only the inbound side is tested here. No DSE node takes part, and no in-JVM node chooses its port the way DSE does:
+ * the two nodes of this software talk at a 4.0 or later version, so the port this node dials a DSE node on
+ * ({@code DseTlsPorts.dialsSslStoragePort}) is covered by {@code DseTlsPortsTest}. The node enters the mode on a
+ * restart, as an upgraded DSE node does, after a first start without it on the storage settings DSE reads.
  */
 public class Dse6InternodeTlsPortTest extends AbstractEncryptionOptionsImpl
 {
@@ -91,6 +99,9 @@ public class Dse6InternodeTlsPortTest extends AbstractEncryptionOptionsImpl
             upgraded.startup();
 
             assertThat(new TlsConnection(host(upgraded), SSL_STORAGE_PORT).connect()).isEqualTo(NEGOTIATED);
+            // DSE's pre-4.0 first messages (at 11, at 12 and flagged with 255), sent here without TLS: no reply
+            for (byte version : new byte[]{ 11, 12, (byte) DseCompat.DSE_VERSION_BYTE })
+                assertPlainConnectionRefused(host(upgraded), new byte[]{ (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA, 0, 0, version, 0 });
             assertThat(upgraded.logs().grep(EXTRA_SOCKET_LOG).getResult()).hasSize(1);
             assertNotListening(cluster.get(2));
             assertThat(cluster.get(2).logs().grep(EXTRA_SOCKET_LOG).getResult()).isEmpty();
@@ -106,6 +117,33 @@ public class Dse6InternodeTlsPortTest extends AbstractEncryptionOptionsImpl
     private void assertNotListening(IInvokableInstance node)
     {
         assertThatThrownBy(() -> new TlsConnection(host(node), SSL_STORAGE_PORT).connect()).isInstanceOf(ConnectException.class);
+    }
+
+    /**
+     * A plain first handshake message sent to ssl_storage_port gets nothing back but the end of the stream, a reset or
+     * a TLS alert (content type 21): never a handshake reply.
+     */
+    private static void assertPlainConnectionRefused(String host, byte[] firstMessage) throws IOException
+    {
+        try (Socket socket = new Socket())
+        {
+            socket.connect(new InetSocketAddress(host, SSL_STORAGE_PORT), 10_000);
+            socket.setSoTimeout(30_000);
+            OutputStream out = socket.getOutputStream();
+            out.write(firstMessage);
+            out.flush();
+            InputStream in = socket.getInputStream();
+            int first;
+            try
+            {
+                first = in.read();
+            }
+            catch (SocketException e)
+            {
+                return; // reset by the node
+            }
+            assertThat(first).as("first byte of the answer to a plain first message").isIn(-1, 21);
+        }
     }
 
     private static String host(IInvokableInstance node)

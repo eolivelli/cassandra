@@ -264,7 +264,10 @@ public class DseHandshakeTest
         }
     }
 
-    /** The legacy SSL port is used only in DSE_6 mode, for a peer below 4.0, over TLS, with the legacy port enabled. */
+    /**
+     * The legacy SSL port is used only in DSE_6 mode, for a peer below 4.0, over TLS, with the legacy port enabled, when
+     * the peer's DSE version is not known (the choice by DSE version is {@code DseTlsPortsTest}'s).
+     */
     @Test
     public void legacySslPortOnlyForPre40PeersInDse6Mode() throws Exception
     {

@@ -32,45 +32,45 @@ import org.apache.cassandra.utils.CassandraVersion;
 
 /**
  * The internode TLS ports of the DSE 6 compatibility mode: where this node listens for DSE 6 nodes and which port it
- * dials them on, when internode encryption is on. Outside DSE 6 compatibility mode every method answers what upstream
- * does: no extra socket, no pre-4.0 port choice.
+ * dials them on, when internode encryption is on. Outside DSE 6 compatibility mode every public method answers what
+ * upstream does: no extra socket, no pre-4.0 port choice.
  * <p>
- * DSE has two port models (reviews {@code collect/REVIEW-ROUND3.md} A45 §1 and A46 §1):
+ * DSE has two port models, read in DSE's code:
  * <ul>
- *   <li>DSE 6.9.7 and later (messaging version {@link DseCompat#DSE_697_VERSION}; collection answer A45 Q45.2, Q45.3,
- *       consistent with the Apache 4.0 development code of CASSANDRA-10404) always listen on {@code storage_port}:
- *       plain with {@code internode_encryption: none}, TLS required with {@code internode_encryption: all} and
- *       {@code optional: false}, optional with {@code optional: true} or with {@code dc} and {@code rack} (A59 Q59.2);
+ *   <li>DSE 6.9.7 and later (messaging version {@link DseCompat#DSE_697_VERSION}, consistent with the Apache 4.0
+ *       development code of CASSANDRA-10404) always listen on {@code storage_port}: plain with
+ *       {@code internode_encryption: none}, TLS required with {@code internode_encryption: all} and
+ *       {@code optional: false}, optional with {@code optional: true} or with {@code dc} and {@code rack};
  *       {@code ssl_storage_port} is opened too, always TLS only, only when {@code internode_encryption} is not
  *       {@code none} and DSE's own {@code enable_legacy_ssl_storage_port} is true. They choose the port of a peer by
  *       the messaging version stored for it, whatever that setting: {@code storage_port} for a version of 6.9.7 or
- *       later (or none stored), {@code ssl_storage_port} for any lower version. This software speaks the dialect at 11
- *       with DSE and gossips 12, both lower, so a DSE 6.9.7+ node dials an upgraded node's {@code ssl_storage_port} for
- *       the connections it encrypts once it has stored 11 or 12 for the node (A45 Q45.2 row (b) and item 3, A19 Q19.04,
- *       A53 Q53.3 for 12); with none stored, or with the {@code DSE_697} entry of the node's DSE life (kept when the
- *       node is marked dead, A59 Q59.4), it dials {@code storage_port} (A45 Q45.2 rows (a) and (d), A53 Q53.2).</li>
- *   <li>DSE 6.8 has the port rule of Apache Cassandra 3.11 and no {@code enable_legacy_ssl_storage_port} (A45 Q45.1
- *       item 5, A46 Q46.1, both checked on the 6.8.65 binary in the A46 review §1; the other 6.8 releases do not name
- *       the setting, by A47's scan): it listens with TLS on {@code ssl_storage_port} whenever
- *       {@code internode_encryption} is not {@code none} (and in plain on {@code storage_port} unless it is
- *       {@code all}), and connects with TLS to {@code ssl_storage_port} only. DSE 6.9.0 to 6.9.6 have the same model,
- *       read in their code (A59's addendum, A46 Q46.2): they dial {@code ssl_storage_port} on every encrypted
- *       connection, whatever the peer's version, have neither the setting nor {@code DSE_697}, and under {@code all}
- *       listen on {@code ssl_storage_port} only; 6.9.7 is the first release with the choice by version. The lab check
- *       is Q44.</li>
+ *       later (or none stored), {@code ssl_storage_port} for any lower version. Every version this software gives DSE,
+ *       by the handshake (the dialect, 11) or by gossip, is lower, so a DSE 6.9.7+ node dials an upgraded node's
+ *       {@code ssl_storage_port} for the connections it encrypts once it has stored one for the node; with none
+ *       stored, or with the {@code DSE_697} entry of the node's DSE life (kept when the node is marked dead), it dials
+ *       {@code storage_port}.</li>
+ *   <li>DSE 6.8 has the port rule of Apache Cassandra 3.11 and no {@code enable_legacy_ssl_storage_port} (checked on
+ *       the DSE 6.8.65 binary; the code of no other 6.8 release names the setting either): it listens with TLS on
+ *       {@code ssl_storage_port} whenever {@code internode_encryption} is not {@code none} (and in plain on
+ *       {@code storage_port} unless it is {@code all}), and connects with TLS to {@code ssl_storage_port} only. DSE
+ *       6.9.0 to 6.9.6 have the same model: they dial {@code ssl_storage_port} on every encrypted connection, whatever
+ *       the peer's version, have neither the setting nor {@code DSE_697}, and under {@code all} listen on
+ *       {@code ssl_storage_port} only; 6.9.7 is the first release with the choice by version.</li>
  * </ul>
  * Hence the two rules of this class, both for DSE 6 compatibility mode only:
  * <ul>
  *   <li>{@link #listensOnSslStoragePortForDse}: with internode encryption on, this node also listens, TLS only, on
  *       {@code ssl_storage_port} when {@code legacy_ssl_storage_port_enabled} is false (with it true it does already,
- *       as upstream);</li>
+ *       as upstream) and {@code ssl_storage_port} differs from {@code storage_port};</li>
  *   <li>{@link #dialsSslStoragePort}: a DSE 6 peer is dialled the way DSE 6.9.7+ dials its own peers, by its DSE
  *       version: {@code ssl_storage_port} below 6.9.7, {@code storage_port} from 6.9.7 on; a peer whose DSE version is
- *       not known follows {@code legacy_ssl_storage_port_enabled}, as before.</li>
+ *       not known follows {@code legacy_ssl_storage_port_enabled}.</li>
  * </ul>
  * So no setting of either side has to change for internode TLS: neither DSE's {@code enable_legacy_ssl_storage_port}
  * nor this node's {@code legacy_ssl_storage_port_enabled}; {@code ssl_storage_port} and {@code internode_encryption}
- * must be DSE's values (the preflight tool lists them among the settings to carry).
+ * must be DSE's values (the preflight tool lists them among the settings to carry). Observed with DSE 6.9.26 nodes
+ * under {@code internode_encryption: all}: they connect to an upgraded node on {@code ssl_storage_port}, and it dials
+ * them on {@code storage_port}.
  */
 public final class DseTlsPorts
 {
@@ -143,9 +143,9 @@ public final class DseTlsPorts
     /**
      * The DSE messaging version of a DSE 6 release ({@code 4.0.0.<build>}, read by
      * {@link DseCompat#dse6MinorAndPatch}), or {@link #UNKNOWN} for any other release: {@code 4.0.0.6865} is DSE
-     * 6.8.65, {@code 4.0.0.697} DSE 6.9.7, {@code 4.0.0.6926} DSE 6.9.26 (A04, the captures of {@code test/data/dse-compat}).
-     * Only the comparison with 6.9.7 matters to the caller, so 6.0 to 6.7 map to the lowest version without telling them
-     * apart.
+     * 6.8.65 and {@code 4.0.0.6926} DSE 6.9.26 (the releases of the captures of {@code test/data/dse-compat}),
+     * {@code 4.0.0.697} DSE 6.9.7. Only the comparison with 6.9.7 matters to the caller, so 6.0 to 6.7 map to the
+     * lowest version without telling them apart.
      */
     @VisibleForTesting
     static int dseMessagingVersionOfRelease(@Nullable CassandraVersion release)
