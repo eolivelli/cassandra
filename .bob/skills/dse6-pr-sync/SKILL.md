@@ -1,8 +1,8 @@
 ---
 name: dse6-pr-sync
-description: Use when the user wants to sync, port, or mirror PRs from eolivelli/cassandra that carry the dse6-split label to datastax/cassandra; or when the user wants to list the current PR status and mapping between the two repos; or when the user wants to add the dse6-ported-to-origin label and link comment after a PR lands in datastax/cassandra; or when a lower PR of the series was merged on datastax/cassandra and the PR above it must be retargeted to main-5.0.
+description: Use when the user wants to sync, port, or mirror PRs from eolivelli/cassandra that carry the dse6-split label to datastax/cassandra, one PR or the whole series at once (sync all); or when the user wants to list the current PR status and mapping between the two repos; or when eolivelli branches were rewritten or restacked and the datastax/cassandra branches must follow; or when the user wants to add the dse6-ported-to-origin label and link comment after a PR lands in datastax/cassandra, or the dse-to-hcd2 label on the datastax/cassandra PRs; or when a lower PR of the series was merged on datastax/cassandra and the PRs above it must be rebased and retargeted to main-5.0.
 metadata:
-  argument-hint: "[list | sync | status | retarget]"
+  argument-hint: "[list | status | sync-all | sync <n> | retarget]"
 ---
 
 # dse6-pr-sync — Keep eolivelli/cassandra PRs in sync with datastax/cassandra
@@ -18,38 +18,48 @@ This skill manages the lifecycle of PRs that carry the **`dse6-split`** label in
 
 **Target branch: `main-5.0`** (HCD 2.0). Never `main`: `main` is the HCD 1.2 line, thousands of commits away.
 
-**Stacked PRs.** Some PRs have as base another PR's branch, not `main-5.0`. Examples: #78 (`dse6/p02-flag`) has
-base `dse6/p01-fixtures` (#77); #80 (`dse6/p04-nodes-import`) has base `dse6/p02-flag` (#78). On `datastax/cassandra`
-the stack is mirrored: the PR of `dse6/p02-flag` gets base `dse6/p01-fixtures`, so it shows only its own commits. A
-stacked PR waits (`WAIT`) until the PR below it is ported, and is then ported while that PR is open on origin. If
-it does not contain the lower PR's current head, or the lower PR is already merged on origin before the upper one
-is ported, the owner first rebases the upper one on eolivelli (`OWNER`); a lower PR closed without merge, or merged
-anywhere but `main-5.0`, is a `STOP`.
+**eolivelli is the source of truth; origin mirrors it.** For every open `dse6-split` PR of eolivelli/cassandra:
+- the origin PR exists (opened by this skill as a draft when the eolivelli PR is a draft), with the label
+  **`dse-to-hcd2`**;
+- the origin branch holds exactly the eolivelli head (same SHA);
+- the origin PR has the same base as the eolivelli PR: `main-5.0`, or for a stacked PR the lower PR's branch;
+- the eolivelli PR has the label `dse6-ported-to-origin` and a comment with the link to the origin PR.
 
-**Out of scope, on purpose: restacking an origin branch.** When a lower origin branch changes (an `UPDATE` of § 3f,
-or the rebase of § 5), the origin PRs stacked directly on it no longer contain its head and must be rebased onto
-it. That is a force-push to origin, and the owner allows this skill only one force-push, the one of § 5. So the
-status shows `OWNER` for those PRs, with the owner's commands; the owner does the restack by hand.
+The owner rewrites (force-pushes) and restacks the eolivelli branches; the skill brings origin to the same state.
+
+**Stacked PRs.** Some PRs have as base another PR's branch, not `main-5.0`, and the stacks form a tree. Example:
+#77 (`dse6/p01-fixtures`, base `main-5.0`) ← #78 (`dse6/p02-flag`) ← #80 (`dse6/p04-nodes-import`) and
+#82 (`dse6/p06-auth-index`). The script orders the PRs base before upper (ties: lower PR number first) and syncs
+them in that order, so a lower branch is always on origin, at the right SHA, before the PR above it is pushed or
+retargeted.
+
+**A lower PR merged on origin.** When datastax squash-merges the origin PR of a lower branch into `main-5.0`, the
+PRs above it still hold its original commits. The skill rebases the whole stack above it (`RETARGET`, § 5) on both
+repositories and gives the first PR above it base `main-5.0` on both.
 
 **Key constraint:** Every commit of the PR (its own commits, against its base) must have author email
-`enrico.olivelli@ibm.com`, and no `Co-authored-by` trailer. If any commit differs, stop and report — do not push.
+`enrico.olivelli@ibm.com`, and no `Co-authored-by` trailer. A PR that fails this is a `STOP`: nothing is pushed for
+it, and the PRs above it are skipped (`SKIP`).
 
-**Never push to origin without explicit user consent** (see § 3d, § 3f and § 5c below).
+**Never write to GitHub without explicit user consent.** Every write is done by a plan script that the status
+script generates; the user answers one consent question for the whole plan (§ 3, § 6).
 
 **Rules for Bob**
 
-* **The script does the logic.** `pr-sync-status.sh` reads both repositories, matches the PRs, checks the authors
-  and decides the next step of each PR (the `NEXT` line). Its `--check` mode also prints the consent question
-  (`CONSENT=` line) and the exact commands of that step. Do not decide anything it has not printed, do not compute
-  branch names, SHAs, bases or questions yourself, and do not change the commands it prints.
+* **The script does the logic.** `pr-sync-status.sh` reads both repositories, matches the PRs, checks the authors,
+  decides the next step of each PR (the `NEXT` line) and writes the plan script with the exact commands. Do not
+  decide anything it has not printed, do not compute branch names, SHAs, bases or questions yourself, never type
+  git or gh commands that write, and never edit the plan script.
 * **Use the shell blocks as written.** Run every command with `execute_command`, in bash, from the root of the
-  checkout. The only placeholder you replace is `<n>`, with the eolivelli PR number from the status table.
+  checkout. The only values you replace are `<n>` (the eolivelli PR number from the status table) and the plan
+  script path, copied from the `RUN=` line.
 * **Stop on anything unexpected.** Every step lists what it expects. If the output differs (an error, a different
   `NEXT`, a missing line), stop and tell the user the step and the lines you saw. Do not retry, recover or improvise.
 * **Asking the user.** Where this skill says to ask the user, use `ask_followup_question` when your tools have it;
   else stop and ask in your reply. Ask the `CONSENT=` text of the script, word for word. Only the answer `yes` is
   consent.
-* **One PR at a time**, lowest PR number first.
+* **One plan at a time.** Run a plan script only once, right after the user's yes. After it ends (done or stopped),
+  run § 1 again before anything else.
 
 ---
 
@@ -78,7 +88,7 @@ Expected:
   discard their changes.
 
 The skill never checks out a branch in this working tree and never creates a local branch: it pushes commits by
-SHA, and § 5 rebases in a separate temporary worktree under `~/.cache/dse6-pr-sync/`.
+SHA, and the rebases of § 5 happen in a separate temporary worktree under `~/.cache/dse6-pr-sync/`.
 
 ---
 
@@ -90,36 +100,44 @@ Run the status script to show all open `dse6-split` PRs and their mapping:
 bash .bob/skills/dse6-pr-sync/pr-sync-status.sh
 ```
 
-It takes 10 to 60 seconds (it may run `git fetch` for stacked PRs). Progress lines go to stderr; the table to
-stdout. For each PR it prints:
+It takes 10 to 60 seconds (it runs `git fetch` of `main-5.0` and the `dse6/*` branches of both repositories).
+Progress lines go to stderr; the table to stdout, base before upper. For each PR it prints:
 
 ```
 #78  DSE 6 compatibility: the `internode_compatibility_mode` flag and the on-disk output DSE reads
     branch  dse6/p02-flag (995026f296)  base dse6/p01-fixtures  draft
     author  OK (1 commit(s))
-    origin  none
-    label   no
-    NEXT    WAIT: port #77 (dse6/p01-fixtures) first.
+    origin  #2737 open, base dse6/p01-fixtures, head 3f8cc78756, matched by branch, https://github.com/datastax/cassandra/pull/2737
+    olabel  no
+    label   yes
+    NEXT    RESTACK+ORIGIN_LABEL: origin PR #2737 is open. RESTACK: … ORIGIN_LABEL: …
 ```
 
 - **branch / base** — the PR's head branch (and head SHA), its base on eolivelli/cassandra, `draft` for a draft PR.
-- **author** — `OK` if every commit of the PR is by `enrico.olivelli@ibm.com` without co-authors; `BAD: <emails>` otherwise.
+- **author** — `OK` if every commit of the PR is by `enrico.olivelli@ibm.com` without co-authors, and git and GitHub
+  list the same commits; `BAD: …` otherwise.
 - **origin** — the peer PR on datastax/cassandra: `#<m> <open|merged|closed>, base <branch>, head <sha>, matched by <branch|title>, <url>`, or `none`.
+- **olabel** — the origin label: `yes` if the origin PR has the label `dse-to-hcd2`, `no` if not, `-` without origin PR.
 - **label** — `yes` if the eolivelli PR already has the label `dse6-ported-to-origin`.
-- **owner** — only with `NEXT OWNER` or `STOP`, and not always: the commands (or the steps) for the owner.
+- **owner** — only with `NEXT OWNER`, and not always: the command (or the steps) for the owner.
   **Never run or do them**: tell them to the user. (`--check` prints them as `OWNER_COMMAND=` or `OWNER_STEPS=`.)
-- **NEXT** — the next step, one of:
+- **NEXT** — the next step: one or more actions joined by `+` (for example `PORT+LABEL`, `RESTACK+BASE`), or one
+  word (`DONE`, `WAIT`, `SKIP`, `OWNER`, `STOP`), then the explanation.
 
 | NEXT | Meaning | What you do |
 |------|---------|-------------|
-| `PORT` | Not on origin yet; ready to port (base `main-5.0`, or the lower branch, open on origin) | § 3 |
-| `LABEL` | The origin PR is open or merged; the eolivelli PR lacks the label | § 4 |
-| `UPDATE` | The eolivelli PR has new commits on top of its open origin PR (a fast-forward) | § 3f |
-| `RETARGET` | The origin PR of the lower branch was merged into `main-5.0`; this PR's origin PR still holds the lower commits | § 5 |
-| `WAIT` | The lower PR must be ported first | nothing; it becomes `PORT` after the lower PR is ported |
-| `OWNER` | The owner must do something by hand first (rebase or reset an eolivelli branch, restack an origin branch) | tell the user the `NEXT` line and the `owner` line |
-| `STOP` | Something is wrong (authors, bases, an origin PR closed, stale or different) | tell the user the `NEXT` line; do nothing on that PR |
-| `DONE` | Ported and labelled | nothing |
+| `PORT` | Not on origin yet: push the branch, open the origin PR (draft if the eolivelli PR is a draft) with the eolivelli base and the label `dse-to-hcd2`. Always comes with `LABEL` | § 6 (or § 3) |
+| `UPDATE` | The eolivelli PR has new commits on top of the origin branch: push them (fast-forward, no force) | § 6 (or § 3) |
+| `RESTACK` | The origin branch is not in the history of the eolivelli head (the owner rewrote or restacked the eolivelli branch): force-push the eolivelli head to origin, with a lease | § 6 (or § 3) |
+| `BASE` | The origin PR has another base than the eolivelli PR: change the origin PR's base | § 6 (or § 3) |
+| `RETARGET` | A lower PR was merged on origin into `main-5.0`: rebase the stack above it on both repositories (§ 5) | § 6 (or § 3 on the first PR of the stack) |
+| `ORIGIN_LABEL` | The origin PR (open or merged) lacks the label `dse-to-hcd2`: add it | § 6 (or § 3) |
+| `LABEL` | The eolivelli PR lacks the label `dse6-ported-to-origin` (and the link comment): add them | § 6 (or § 3) |
+| `DONE` | In sync and labelled on both repositories | nothing |
+| `WAIT` | Only from `--check`: a lower PR must be synced first, or the PR moves with the `RETARGET` of a lower PR | the check of the PR the text names, or § 6 |
+| `SKIP` | A lower PR is `STOP`, `OWNER` or `SKIP`: nothing is done until that one is fixed | nothing; report it |
+| `OWNER` | The owner must do something by hand first (restack the eolivelli branch onto its base, or finish a retarget on eolivelli) | tell the user the `NEXT` line and the `owner` line |
+| `STOP` | Something is wrong (authors, bases, an origin PR closed or by someone else, the origin label missing, …) | tell the user the `NEXT` line; do nothing on that PR |
 
 Matching logic (in order), on origin PRs in any state (open, merged, closed):
 1. Head branch on origin == head branch on eolivelli (head `datastax:<branch>`).
@@ -127,24 +145,28 @@ Matching logic (in order), on origin PRs in any state (open, merged, closed):
 
 If neither matches, the PR is considered unported. A **merged** origin PR counts as ported.
 
-The last lines give the counts (total, ported, author problems) and the PR numbers per `NEXT`. Report them.
+The last lines give the counts (total, ported, author problems) and the PR numbers per `NEXT`. Report them. If a
+line `ORIGIN_LABEL_MISSING: …` is printed, the label `dse-to-hcd2` does not exist on datastax/cassandra: tell the
+user (the line has the owner's `gh label create` command); this skill never creates it, and every `PORT` and
+`ORIGIN_LABEL` is a `STOP` until the owner does.
 
 **Reading datastax/cassandra.** gh may be blocked on datastax/cassandra by the organization's SAML single sign-on.
 Then the script says `NOTE: gh cannot read datastax/cassandra` and reads it with unauthenticated GitHub REST, then
 ends with two `WARNING: ORIGIN_API=curl` lines, the second one with the SSO URL to open. The table header says
-`origin read via: curl`, and the `NEXT` text of `PORT`, `UPDATE` and `RETARGET` ends with `BLOCKED now`. In that case:
-- § 1 and § 4 work normally;
-- § 3 and § 5 cannot be done: gh cannot create or edit PRs on datastax/cassandra, and `--check` answers `NEXT=STOP`
-  for them. Tell the user to authorize the gh token for the datastax organization (the SSO URL of the `WARNING`
-  line) and stop.
+`origin read via: curl`, and the `NEXT` text of every PR whose actions write to datastax/cassandra (`PORT`,
+`UPDATE`, `RESTACK`, `BASE`, `RETARGET`, `ORIGIN_LABEL`) ends with `BLOCKED now`. In that case:
+- § 1 and § 2 work normally, and § 3 works for a PR whose `NEXT` is only `LABEL`;
+- every other action cannot be done: gh cannot push PRs, edit them or add labels on datastax/cassandra. `--plan`
+  prints `PLAN=BLOCKED`, `--check` answers `NEXT=STOP`. Tell the user to authorize the gh token for the datastax
+  organization (the SSO URL of the `WARNING` line) and stop.
 
 The unauthenticated REST budget is 60 requests per hour, per IP address, shared with every other session on the
-machine. A status run takes 1 request, plus 1 per PR, plus 1 or 2 for the title search, plus 1 per PR found by
-title: about 8 for 5 PRs, about 30 for 26. A `--check` takes about 4. When the budget is used up, the script says
-`ERROR: … used up until <time>`.
+machine. A status (or `--plan`) run takes 2 requests, plus 1 per PR, plus 1 or 2 for the title search when a PR is
+not found by branch, plus 1 per PR found by title: about 15 for 11 PRs, about 30 for 26. A `--check` takes about
+3, plus 1 per PR below the checked one, plus 1 per PR above it when it is the first PR of a `RETARGET` stack. When the budget is used up, the script says `ERROR: … used up until <time>`.
 
-If the script ends with `ERROR: cannot read …` (exit code 3), nothing it would say about that repository is known:
-report the line and stop. Never treat that as "not found".
+If the script ends with `ERROR: …` (exit code 3), nothing it would say about that repository is known: report the
+line and stop. Never treat that as "not found".
 
 Machine-readable output, for the same data: `bash .bob/skills/dse6-pr-sync/pr-sync-status.sh --json`.
 
@@ -152,15 +174,15 @@ Machine-readable output, for the same data: `bash .bob/skills/dse6-pr-sync/pr-sy
 
 ## § 2 — Author check
 
-Before any push, verify every commit of the PR is authored by `enrico.olivelli@ibm.com`:
+To see one PR's commits and the author check:
 
 ```bash
 # Replace <n> with the eolivelli PR number from the status table
 bash .bob/skills/dse6-pr-sync/pr-sync-status.sh --check <n>
 ```
 
-It fetches the PR's base and head branches from `eolivelli`, lists the PR's own commits with
-`git log eolivelli/<base>..eolivelli/<head>`, compares them with GitHub's list of the PR's commits, and prints:
+It lists the PR's own commits with `git log eolivelli/<base>..eolivelli/<head>`, compares them with GitHub's list
+of the PR's commits, and prints:
 
 ```
 COMMITS (git log eolivelli/dse6/p01-fixtures..eolivelli/dse6/p02-flag):
@@ -169,233 +191,206 @@ AUTHOR_CHECK=OK (1 commit(s), required author enrico.olivelli@ibm.com, no co-aut
 ```
 
 If the line is `AUTHOR_CHECK=BAD`, or a `BAD AUTHORS:` or `MISMATCH:` line appears, **stop and report** those
-lines. Do not proceed with that PR.
+lines. Nothing is done for that PR, nor for the PRs above it.
+
+The same output may go on with `PLAN=READY`, the numbered steps, `CONSENT=` and `RUN=` lines. In § 2 ignore them:
+do not ask the consent question and do not run anything. Those lines are for § 3.
+
+The status (§ 1) and the plan (§ 6) run the same check on every PR before deciding anything.
 
 Exit code of `--check`: 0 when `NEXT` is not `STOP`; 1 when `NEXT` is `STOP` (a failed author check among others);
 3 when a repository could not be read.
 
 ---
 
-## § 3 — Port a PR to datastax/cassandra
+## § 3 — Sync one PR (`--check <n>`)
 
-Do this section for **one PR at a time**, only for a PR whose `NEXT` is `PORT` in § 1.
+Use this when the user asks for one PR only. For the whole series, use § 6. Do it for a PR whose `NEXT` in § 1 is
+made of actions (`PORT`, `UPDATE`, `RESTACK`, `BASE`, `RETARGET`, `ORIGIN_LABEL`, `LABEL`).
 
-### 3a. Fetch the branch
-
-```bash
-# Replace <n> with the eolivelli PR number
-bash .bob/skills/dse6-pr-sync/pr-sync-status.sh --check <n>
-```
-
-This fetches the branches itself (into `eolivelli/<branch>` and `origin/<base>`; no checkout, no local branch).
-
-### 3b. Re-run author check (mandatory)
-
-The `--check` of 3a is the author check of § 2. In its output, expect all of these:
-- `AUTHOR_CHECK=OK`, and no `BAD AUTHORS:` or `MISMATCH:` line;
-- `COMMITS_TO_PUSH=<k> (origin/<base>..<branch>, the same as the PR's)`;
-- `NEXT=PORT: …`, a `CONSENT=` line, then a `COMMANDS` block of five lines.
-
-Anything else: stop and report the output. (`NEXT=STOP` here, with the reason, is a stop too.)
-
-### 3c. Show the user the commits to be pushed
-
-Report to the user the `PR=`, `TITLE=`, `DRAFT=`, `HEAD_BRANCH=` and `ORIGIN_BASE=` lines and the `COMMITS` list
-of 3a. `ORIGIN_BASE` is the target branch of the origin PR: `main-5.0`, or for a stacked PR the lower branch (for
-example `dse6/p01-fixtures`), already on origin. A draft eolivelli PR gives a draft origin PR. If a `BODY_REFS=`
-line is there, say that those references to other PRs are written as `eolivelli/cassandra#<n>` in the origin PR's
-body (a bare `#<n>` would link to an unrelated PR of datastax/cassandra).
-
-### 3d. Ask for consent — MANDATORY
-
-Ask the user the text of the `CONSENT=` line, word for word. It has this form:
-
-> "Ready to push branch `<branch>` (<k> commit(s), head `<sha>`) to `datastax/cassandra` and open a [draft] PR
-> titled `<title>` with base `<ORIGIN_BASE>`. Proceed? (yes / no)"
-
-**Do not push** until the user answers yes. If the user says no, stop.
-
-### 3e. Push and open the PR (only after consent)
-
-Run the five lines of the `COMMANDS` block of 3a, one by one, in order, exactly as printed. They have this form
-(the script fills in the values; do not type them yourself):
-
-```bash
-mkdir -p ~/.cache/dse6-pr-sync
-git push origin <HEAD_SHA>:refs/heads/<HEAD_BRANCH>
-gh pr view <n> --repo eolivelli/cassandra --json body --jq '<filter that rewrites #<n> references>' > ~/.cache/dse6-pr-sync/body-<n>.md
-gh pr create --repo datastax/cassandra --head <HEAD_BRANCH> --base <ORIGIN_BASE> [--draft] --title "$(gh pr view <n> --repo eolivelli/cassandra --json title --jq .title)" --body-file ~/.cache/dse6-pr-sync/body-<n>.md
-rm -f ~/.cache/dse6-pr-sync/body-<n>.md
-```
-
-Expected:
-- `git push` prints `* [new branch]  <sha> -> <branch>` (or `Everything up-to-date` when the branch is already there
-  at that SHA). Anything else (`rejected`, `error`): stop and report; do not force-push.
-- `gh pr create` prints the URL of the new PR, `https://github.com/datastax/cassandra/pull/<m>`. Capture it.
-  The title comes from the eolivelli PR through `$(…)`, so its backticks are safe; keep the command as printed.
-
-Then run § 1 again: the PR now shows `origin  #<m> open, base <ORIGIN_BASE>, …` and `NEXT    LABEL`. Continue
-with § 4.
-
-### 3f. Update an open origin PR (`NEXT` is `UPDATE`)
-
-The eolivelli PR got new commits (for example review fixes) on top of the head of its open origin PR. They are
-pushed as a fast-forward: no force.
+### 3a. Check
 
 ```bash
 # Replace <n> with the eolivelli PR number
 bash .bob/skills/dse6-pr-sync/pr-sync-status.sh --check <n>
 ```
 
-Expect `AUTHOR_CHECK=OK`, `COMMITS_TO_PUSH=<k> (git log ORIGIN_HEAD_SHA..HEAD_SHA):` with the new commits,
-`NEXT=UPDATE: …`, a `CONSENT=` line and a `COMMANDS` block of one line. Anything else: stop and report.
+Expect, in this order: `PR=`, `TITLE=`, `DRAFT=`, `HEAD_BRANCH=`, `HEAD_SHA=`, `EOLIVELLI_BASE=`, the `COMMITS`
+list, `AUTHOR_CHECK=OK`, `ORIGIN_PR=` (and `ORIGIN_LABEL=` when there is an origin PR), `ORIGIN_BRANCH_SHA=`,
+`LOWER=` (stacked PR only), `ORIGIN_BASE=`, `NEXT=<actions>: …`, then the plan: a line `PLAN=READY (<k> step(s) …):`,
+the numbered steps, a `CONSENT=` line and a `RUN=` line.
 
-Report the new commits, ask the `CONSENT=` text word for word, and only after yes run the one command:
+- `NEXT=WAIT: …`: a lower PR must be synced first, or the PR moves with the `RETARGET` of a lower PR. Tell the user
+  the line. The text names the PR to check instead; or use § 6.
+- `NEXT=DONE`, `SKIP` or `OWNER`: tell the user the `NEXT` line (and the `OWNER_COMMAND=` or `OWNER_STEPS=` line);
+  nothing to run.
+- `NEXT=STOP: …` (exit code 1): tell the user the line; stop.
+- Anything else missing (no `PLAN=READY`, no `CONSENT=` or no `RUN=` with `NEXT` made of actions): stop and report.
+
+For the first PR of a `RETARGET` stack, the plan covers that PR and every PR of the stack above it (§ 5).
+
+### 3b. Show the user
+
+Report the `PR=`, `TITLE=`, `DRAFT=`, `HEAD_BRANCH=` and `ORIGIN_BASE=` lines, the `COMMITS` list, the `NEXT` line
+and the numbered steps of the plan. `ORIGIN_BASE` is the base the origin PR has or gets: `main-5.0`, or for a
+stacked PR the lower branch. A `PORT` step that says `the body references #… become eolivelli/cassandra#<n>` means
+those references are written that way in the origin PR's body (a bare `#<n>` would link to an unrelated PR of
+datastax/cassandra).
+
+### 3c. Ask for consent — MANDATORY
+
+Ask the user the text of the `CONSENT=` line, word for word. **Run nothing** until the user answers yes. If the user
+says no, stop.
+
+### 3d. Run the plan (only after consent)
+
+Run the `RUN=` line exactly as printed (one command), for example:
 
 ```bash
-git push origin <HEAD_SHA>:refs/heads/<HEAD_BRANCH>
+bash /home/<user>/.cache/dse6-pr-sync/plan-20261029-101500.sh
 ```
 
-Expected: `<old>..<new>  <sha> -> <branch>`. A `rejected` line: stop and report; do not force-push. Then run § 1
-again: PRs stacked on this one may now show `OWNER` (their origin branch must be rebased onto the new head, by the
-owner); tell the user.
+Then read its output as described in § 4, and run § 1 again.
 
 ---
 
-## § 4 — Label and comment on the eolivelli PR
+## § 4 — The plan script and its output
 
-After a peer PR exists in datastax/cassandra (whether just created in § 3, or found by the status
-script in § 1), add the label and comment to the eolivelli PR. Do it for a PR whose `NEXT` is `LABEL`.
+The plan script (`~/.cache/dse6-pr-sync/plan-<id>.sh`, written by `--plan` or `--check`) does every write of the
+plan, in the order of its numbered steps, and stops at the first failure. Its output:
 
-```bash
-# Replace <n> with the eolivelli PR number
-bash .bob/skills/dse6-pr-sync/pr-sync-status.sh --check <n>
-```
+- `PLAN <id>` first; then for each step `STEP <k>. <what>`, the command output, and `STEP_OK <k>. <what>`;
+- step `0. preflight` first re-reads every SHA, base and state the plan relies on (a lease): if a branch moved or a
+  PR changed since the plan was made, it prints `STEP_FAIL 0. preflight: LEASE: …` and nothing is written;
+- a `PORT` step prints `ORIGIN_PR_CREATED #<n> https://github.com/datastax/cassandra/pull/<m>`;
+- a `RETARGET` rebase prints `REBASE_OK #<n>: <k> commit(s), new head <sha>` for each PR of the stack;
+- the last line is `PLAN_DONE <id>` when every step ran. Exit code 0.
 
-Expect `NEXT=LABEL: …`, a `CONSENT=` line and a `COMMANDS` block of one to three lines (`gh label create` only when
-the label does not exist yet; `gh pr comment` only when the eolivelli PR has no comment with the link yet, else the
-script prints `COMMENT=already posted (…)` before the block). Anything else: stop and report.
+On a failure the script prints `STEP_FAIL <k>. <what>: <reason>` and `PLAN_STOPPED <id>: the steps after this one
+did not run.`, removes its temporary worktree, and exits 1. Then:
+1. Do not run the plan script again, and do not run any command of it by hand.
+2. Tell the user the `STEP_FAIL` line and which steps had `STEP_OK` before it (those are done).
+3. Run § 1 again and report the table. The status shows what is left; a new plan (§ 6) continues from there, once
+   the user asks for it. The status may also show:
+   - `STOP` with `GitHub has not caught up` for a PR just pushed: normal for a minute after a push; run § 1 again
+     a minute later;
+   - `OWNER` with `only its base is left` and the owner's `gh pr edit … --base main-5.0` command, when the plan
+     stopped between the eolivelli push and the eolivelli base change of a `RETARGET`: tell the user the command;
+     after the owner ran it, a new plan finishes the sync.
 
-**This section requires user consent too.** Present:
-- eolivelli PR: `#<n>` — title, URL (the `PR=` and `TITLE=` lines)
-- Action: add label `dse6-ported-to-origin` and post a comment linking to the origin PR (the `ORIGIN_PR=` line)
+The reasons you may see:
 
-Ask the `CONSENT=` text word for word. It is:
+| `STEP_FAIL` reason | Meaning |
+|--------------------|---------|
+| `LEASE: <remote> <branch> is at …, the plan read …` | The branch moved since the plan was made (someone pushed). Nothing after it was done. |
+| `LEASE: <repo>#<m> is now …, the plan read …` | The PR changed state or base since the plan was made. |
+| `LEASE: datastax/cassandra already has a PR with head …` | Someone opened the origin PR meanwhile. |
+| `REBASE_CONFLICT: …` | A `RETARGET` rebase stopped on a conflict; it was aborted. The rebases run right after step 0, so nothing at all was written. The owner resolves it by hand. |
+| `REBASE_BAD: …` | The rebased commits differ from the original ones (authors, committer or subjects); nothing at all was written. |
+| `the command above failed (exit …)` | A git or gh command failed; its error is printed just above (for example a push `rejected` or `stale info`, which is a lease failure too). |
+| `interrupted` | The plan was stopped (Ctrl-C or killed). |
 
-> "Add label dse6-ported-to-origin and a link comment to PR #<n> in eolivelli/cassandra? (yes / no)"
-
-or, when the comment is already there, "Add label dse6-ported-to-origin to PR #<n> in eolivelli/cassandra (the link
-comment is already there)? (yes / no)".
-
-If yes, run the `COMMANDS` lines one by one, in order, exactly as printed. They have this form:
-
-```bash
-gh label create dse6-ported-to-origin --repo eolivelli/cassandra --color 0075ca --description "This PR has been ported to datastax/cassandra"
-gh pr comment <n> --repo eolivelli/cassandra --body "Ported to datastax/cassandra: <origin_pr_url>"
-gh pr edit <n> --repo eolivelli/cassandra --add-label dse6-ported-to-origin
-```
-
-Expected: `gh label create` prints nothing or `✓ Label "dse6-ported-to-origin" created`; `gh pr comment` prints the
-comment's URL; `gh pr edit` prints the PR URL. The comment comes before the label, so a PR with the label always has
-its comment; a rerun after a failed label does not post the comment again.
-
-After success, run the status script again (§ 1) and confirm the PR now shows `label   yes`.
+Two lines come instead of `STEP 0`'s checks, with exit code 1, when the plan does not start at all (nothing is
+written; there is no `STEP_FAIL` line then):
+- `PLAN_EXPIRED <id>: …`: the plan is older than 2 hours. Make a new one (§ 6, or § 3) and ask the consent again.
+- `PLAN_ALREADY_RUN <id>: …`: this plan was already run once. Run § 1 and report; make a new plan only if the user
+  asks.
 
 ---
 
 ## § 5 — Retarget after a lower PR was merged
 
-When the origin PR of a lower branch (for example `dse6/p01-fixtures`) is merged into `main-5.0` (squash), the
-origin PR above it (for example `dse6/p02-flag`) still holds the lower branch's original commits, and still has the
-lower branch as base. Its branch must be rebased with `git rebase --onto origin/main-5.0 <old tip of the lower
-branch>`, which replays only its own commits, and the PR must get base `main-5.0`. The same holds when GitHub
-already retargeted the origin PR to `main-5.0` by itself: the script finds the merged origin PR whose head sits
-right below the PR's own commits.
+When the origin PR of a lower branch (for example `dse6/p01-fixtures`) is merged into `main-5.0` (squash), the PR
+above it (for example `dse6/p02-flag`, the first PR of the stack) and every PR above that one still hold the lower
+branch's original commits. The `NEXT` of those PRs is `RETARGET` (with `PORT` too for a PR of the stack not on
+origin yet). The plan does, for the whole stack at once:
 
-**This rewrites the commits of a branch on origin. It is the only place where this skill force-pushes**: with
-`--force-with-lease`, to the one branch on origin, expecting the SHA the script read, and only after the user's
-consent. Nowhere else (§ 8). It never rewrites or pushes an eolivelli branch.
+1. In a temporary worktree, rebase the first PR's own commits onto origin `main-5.0` (`git rebase --onto
+   <origin main-5.0> <head of the merged origin PR>`), then each PR above onto its rebased lower PR, replaying only
+   its own commits (`git rebase --onto <rebased lower> <old lower head>`). Each rebase must print `REBASE_OK`: the
+   same authors and subjects as before, and author and committer `enrico.olivelli@ibm.com` (the rebase runs with
+   that identity, whatever the git configuration says). These rebases run right after step 0, before any write of
+   the plan: a conflict stops the plan with nothing written at all.
+2. Fast-forward eolivelli `main-5.0` to origin `main-5.0` (a normal push, no force), when it is behind, so that the
+   eolivelli PR shows only its own commits once its base is `main-5.0`.
+3. Push the rebased branches to eolivelli in one atomic push, each with `--force-with-lease` to the SHA the plan read.
+4. Give the first eolivelli PR base `main-5.0`.
+5. Push the rebased branches that have an open origin PR to origin in one atomic push, same leases.
+6. Give the first origin PR base `main-5.0` (skipped when GitHub already retargeted it).
+7. Then, as usual, open the origin PRs of the stack that were not ported yet, and add the labels.
 
-Do this section for a PR whose `NEXT` is `RETARGET` in § 1.
+So eolivelli and origin stay equal: the owner has nothing to do on eolivelli. The owner should not rebase the stack
+on eolivelli by hand before this runs (nor retarget it to `main-5.0` there: a PR that still holds the commits of a
+merged origin PR is an `OWNER`, so that they are not pushed again), and should close the eolivelli PR of the merged
+lower branch (or delete its branch) only after the stack above it shows no `RETARGET`.
 
-### 5a. Check
+A PR of the stack that is `STOP` (for example its origin PR is by someone else) is not rebased: the `CONSENT=` line
+names it as `(above the rebased #<n>: the owner restacks it after this plan)`. Tell the user.
 
-```bash
-# Replace <n> with the eolivelli PR number
-bash .bob/skills/dse6-pr-sync/pr-sync-status.sh --check <n>
-```
-
-Expect `AUTHOR_CHECK=OK`, the lines `ORIGIN_PR=`, `ORIGIN_HEAD_SHA=`, `LOWER_OLD_TIP=` and
-`COMMITS_TO_REPLAY=<k>` with its list, then `NEXT=RETARGET: …`, a `CONSENT=` line and a `COMMANDS` block of nine
-lines. Anything else: stop and report.
-
-### 5b. Show the user
-
-Report the `ORIGIN_PR=` line, the `LOWER_OLD_TIP=` line (it names the merged origin PR) and the
-`COMMITS_TO_REPLAY` list.
-
-### 5c. Ask for consent — MANDATORY
-
-Ask the `CONSENT=` text word for word. It has this form:
-
-> "Rebase branch `<branch>` of origin PR #<m> onto origin/main-5.0 (replaying the <k> commit(s) above), force-push
-> it to datastax/cassandra with --force-with-lease, and retarget origin PR #<m> to main-5.0? (yes / no)"
-
-**Do not run anything** until the user answers yes. If the user says no, stop.
-
-### 5d. Rebase, push and retarget (only after consent)
-
-Run the nine `COMMANDS` lines one by one, in order, exactly as printed. They have this form:
-
-```bash
-mkdir -p ~/.cache/dse6-pr-sync
-git worktree remove --force ~/.cache/dse6-pr-sync/rebase-<n> 2>/dev/null; git worktree prune
-git fetch origin main-5.0
-git worktree add --detach ~/.cache/dse6-pr-sync/rebase-<n> <ORIGIN_HEAD_SHA>
-git -C ~/.cache/dse6-pr-sync/rebase-<n> rebase --onto origin/main-5.0 <LOWER_OLD_TIP>
-test "$(git -C ~/.cache/dse6-pr-sync/rebase-<n> log --format='%ae %s' origin/main-5.0..HEAD)" = "$(git log --format='%ae %s' <LOWER_OLD_TIP>..<ORIGIN_HEAD_SHA>)" && echo REBASE_OK || echo REBASE_BAD
-git -C ~/.cache/dse6-pr-sync/rebase-<n> push --force-with-lease=refs/heads/<branch>:<ORIGIN_HEAD_SHA> origin HEAD:refs/heads/<branch>
-gh pr edit <m> --repo datastax/cassandra --base main-5.0
-git worktree remove --force ~/.cache/dse6-pr-sync/rebase-<n>
-```
-
-Expected:
-- the second line may print nothing (no leftover worktree); `git worktree add` prints `HEAD is now at …`;
-- `git rebase` ends with `Successfully rebased and updated detached HEAD.` If it stops on a conflict instead, run
-  `git -C ~/.cache/dse6-pr-sync/rebase-<n> rebase --abort` and the last line (`git worktree remove …`), then stop
-  and report the conflict. Do not resolve it, do not push. Nothing has changed on GitHub yet;
-- the `test` line prints `REBASE_OK`. `REBASE_BAD`: run the last line, stop and report; do not push;
-- `git push` prints `+ <old>...<new> HEAD -> <branch> (forced update)`. A `stale info` or `rejected` line means the
-  branch moved on origin: run the last line, stop and report; do not retry;
-- `gh pr edit` prints the URL of the origin PR (when the PR already had base `main-5.0`, as the `CONSENT=` line then
-  says, it changes nothing). If it fails, report it and run the last line: the branch is
-  already rebased onto `main-5.0` but the PR still has the old lower branch as base, so it shows every change of
-  `main-5.0` since the patches were cut (and may ask reviews from code owners). The next § 1 shows a `STOP` with the
-  wrong base. Recovery: after a new yes from the user, run the printed `gh pr edit` line again.
-
-Then run § 1 again and tell the user:
-- **the eolivelli PR #<n> must follow** (the owner does that side; this skill does not touch eolivelli branches):
-  the owner sets the eolivelli branch to the rebased origin commit and retargets #<n> to `main-5.0`. § 1 shows the
-  commands in the `owner` line of `NEXT    OWNER`, once the PR is labelled (until then it shows `LABEL`). The owner
-  should not rebase an already ported PR on eolivelli on their own before § 5: setting it to the origin commit
-  afterwards keeps the two SHAs equal;
-- the PRs stacked on this one, if any, now show `OWNER` (their origin branch must be restacked by the owner, see
-  "Out of scope" at the top).
+The `--check` of a PR above the first one says `WAIT` (it moves with the first PR); the `--check` of the first PR
+plans the whole stack (§ 3).
 
 ---
 
-## § 6 — Sync multiple PRs (batch)
+## § 6 — Sync all (batch, one consent)
 
-To process all `dse6-split` PRs in one session:
+To bring the whole series in sync in one go:
 
-1. Run § 1 (status).
-2. Take the PR with the lowest number whose `NEXT` is `PORT`, `UPDATE`, `LABEL` or `RETARGET`, and run its section
-   (§ 3, § 3f, § 4 or § 5). Each PR needs its own consent prompt (§ 3d, § 3f, § 4, § 5c).
-3. Run § 1 again (a port changes the `NEXT` of the PRs stacked on it, from `WAIT` to `PORT`), and repeat step 2
-   until no PR has `NEXT` `PORT`, `UPDATE`, `LABEL` or `RETARGET`, or the user says stop.
-4. Never act on a PR whose `NEXT` is `WAIT`, `OWNER`, `STOP` or `DONE`. List the `OWNER` and `STOP` ones, with
-   their `NEXT` lines (and `owner` lines), in the final report.
-5. After all PRs, run § 1 again and report the final table.
+### 6a. Make the plan
+
+```bash
+bash .bob/skills/dse6-pr-sync/pr-sync-status.sh --plan
+```
+
+It prints the status table of § 1, then one of:
+
+- `PLAN=READY (<k> step(s), in this order; …):`, the numbered steps, a `CONSENT=` line and a `RUN=` line (exit
+  code 0). Go to 6b.
+- `PLAN=EMPTY: no PR has an action to run.` (exit code 0): report the table (and every `SKIP`, `OWNER` and `STOP`
+  PR with its `NEXT` line); you are done.
+- `PLAN=BLOCKED: …` (exit code 1): gh cannot write to datastax/cassandra. Tell the user the line (it has the SSO URL
+  to open); stop.
+
+The plan holds, base before upper, every action of every PR whose `NEXT` is made of actions. A PR that is `STOP`,
+`OWNER` or `SKIP` is not in it, and neither are the PRs above it; the other PRs are.
+
+### 6b. Show the user
+
+Report the numbered steps and, from the table, every PR whose `NEXT` is `SKIP`, `OWNER` or `STOP` with its `NEXT`
+line (and `owner` line).
+
+### 6c. Ask for consent — MANDATORY
+
+Ask the user the text of the `CONSENT=` line, word for word. It has this form:
+
+> "Run sync plan <id> on <k> PR(s) (#…): port <k> (new PR(s) on datastax/cassandra with label dse-to-hcd2, drafts
+> as drafts: #…); update <k> (fast-forward); restack <k>; change the base of <k>; retarget <k> stack(s) onto
+> main-5.0 (<k> PR(s), on both repositories); add label dse-to-hcd2 to <k> existing origin PR(s); create the
+> label dse6-ported-to-origin on eolivelli/cassandra; label <k> eolivelli PR(s) dse6-ported-to-origin;
+> <k> force-push(es) with lease: origin dse6/…, eolivelli dse6/…; fast-forward eolivelli main-5.0 to origin
+> main-5.0 (no force); not touched: #… STOP. Proceed? (yes / no)"
+
+(only the parts that apply). **Run nothing** until the user answers yes. If the user says no, stop.
+
+### 6d. Run the plan (only after consent)
+
+Run the `RUN=` line exactly as printed (one command):
+
+```bash
+bash /home/<user>/.cache/dse6-pr-sync/plan-<id>.sh
+```
+
+It takes from a few seconds to a few minutes. Read its output as in § 4. Expected: `STEP_OK` for every step, and
+`PLAN_DONE <id>` as the last line.
+
+### 6e. Report
+
+Run § 1 again. Expected: every PR of the plan now `DONE` (a `PORT` creates the origin PR with both labels in the same
+plan). Right after a push GitHub may still report the old head for a minute: a `STOP` with `GitHub has not caught up`
+then; run § 1 again a minute later, once. Report the final table, the origin PR URLs of the `ORIGIN_PR_CREATED` lines, and the `SKIP`, `OWNER` and
+`STOP` PRs with their `NEXT` lines.
+
+If the plan stopped (§ 4), report as § 4 says, then, only if the user asks, make a new plan (6a).
 
 ---
 
@@ -403,27 +398,36 @@ To process all `dse6-split` PRs in one session:
 
 | Situation | Action |
 |-----------|--------|
-| Non-`enrico.olivelli@ibm.com` author, or a co-author, on any commit | Stop, report the PR number and offending emails. Do not push. |
+| Non-`enrico.olivelli@ibm.com` author, or a co-author, on any commit | That PR is `STOP`, the PRs above it `SKIP`. Report the PR number and offending emails. Nothing is pushed for them. |
 | `pr-sync-status.sh` prints `ERROR: …` (exit code 3) | Report the line verbatim. Stop: the state of that repository is unknown, not "not found". |
 | `ERROR: … unauthenticated REST limit … used up until <time>` | Tell the user; run again after that time. |
-| Status ends with `WARNING: ORIGIN_API=curl` | § 3, § 3f and § 5 cannot be done; the user must authorize the gh token for the datastax organization (SSO URL in the `WARNING` line). |
-| `git push` rejected (non-fast-forward) | Stop, report. Do not force-push. |
-| `gh pr create` fails | Report the error verbatim. Do not retry without user instruction. If the push of 3e succeeded, say so: the next § 1 shows `NEXT PORT` again, and the push is then a no-op. The body file left in `~/.cache/dse6-pr-sync/` is overwritten by the next port. |
-| Label or comment `gh` call fails | Report the error. The PR is partially done; tell the user which step succeeded. |
-| `git rebase` conflict, or `REBASE_BAD`, in § 5 | Abort the rebase, remove the worktree, report. Do not push. |
-| `pr-sync-status.sh` exits non-zero | Report the exit code and last lines of stderr. |
+| Status ends with `WARNING: ORIGIN_API=curl`, or `PLAN=BLOCKED` | No action that writes to datastax/cassandra can be done; the user must authorize the gh token for the datastax organization (SSO URL in the `WARNING` line). |
+| `ORIGIN_LABEL_MISSING: …` | The label `dse-to-hcd2` is missing on datastax/cassandra. Tell the user the line (the owner's command is in it). Never create it. |
+| `NEXT OWNER` | Tell the user the `NEXT` line and the `owner` line. Never run the owner's commands. |
+| The plan script prints `STEP_FAIL …` | § 4: do not rerun it or any of its commands; report the line and the steps done; run § 1. |
+| `PLAN_EXPIRED …` | Make a new plan (§ 6a) and ask the consent again. |
+| `PLAN_ALREADY_RUN …` | The plan ran already. Run § 1 and report. Do not make a new plan unless the user asks. |
+| `pr-sync-status.sh` exits non-zero otherwise | Report the exit code and last lines of stderr. |
 
 ---
 
 ## § 8 — What this skill never does
 
-- Never force-pushes (`--force`, `--force-with-lease`, `+refspec`) to any remote. **One exception**: § 5d pushes the
-  rebased branch to origin with `--force-with-lease=refs/heads/<branch>:<sha>`, after the user's consent in § 5c.
-- Never modifies commits (no rebase, no amend) on a branch without explicit user instruction. The rebase of § 5
-  happens in a temporary worktree, on a detached HEAD, after the consent of § 5c.
-- Never pushes to `eolivelli/cassandra` (read-only from this skill's perspective; only the comment and the label of
-  § 4 change its PRs).
+- Never force-pushes (`--force`, `--force-with-lease`, `+refspec`), except in these two cases, always with
+  `--force-with-lease=refs/heads/<branch>:<the SHA the plan read>` and only after the user's yes to the plan:
+  - (a) `RESTACK`: the eolivelli head to the origin `dse6/*` branch of an open origin PR authored by the gh user,
+    after the author check of the eolivelli commits passed;
+  - (b) `RETARGET`: the rebased stack to the `dse6/*` branches on origin and on eolivelli.
+- Never force-pushes `main-5.0`, `main`, any branch not named `dse6/*`, or the branch of a PR without the
+  `dse6-split` label. The only push to `main-5.0` is the fast-forward of eolivelli `main-5.0` to origin `main-5.0`
+  in a `RETARGET` (a normal push, refused by git if it is not a fast-forward).
+- Never writes to GitHub outside a plan script the user said yes to.
+- Never edits, creates or closes an origin PR authored by someone else, and never pushes to an origin branch whose
+  PR is merged or closed.
+- Never modifies commits (no rebase, no amend) outside the `RETARGET` steps, which rebase in a temporary worktree,
+  on a detached HEAD.
 - Never checks out a branch, creates a local branch or changes a file in the user's working tree.
 - Never targets `main` on datastax/cassandra: the base is `main-5.0`, or the lower `dse6/…` branch for a stacked PR.
 - Never acts on PRs that do **not** carry the `dse6-split` label.
-- Never skips the consent prompt in §§ 3d, 3f, 4 and 5c.
+- Never creates the label `dse-to-hcd2` on datastax/cassandra (the owner does).
+- Never turns a draft into a ready PR: a draft eolivelli PR gives a draft origin PR.
