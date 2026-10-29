@@ -1,6 +1,6 @@
 ---
 name: dse6-pr-sync
-description: Use when the user wants to sync, port, or mirror PRs from eolivelli/cassandra that carry the dse6-split label to datastax/cassandra, one PR or the whole series at once (sync all); or when the user wants to list the current PR status and mapping between the two repos; or when eolivelli branches were rewritten or restacked and the datastax/cassandra branches must follow; or when the user wants to add the dse6-ported-to-origin label and link comment after a PR lands in datastax/cassandra, or the dse-to-hcd2 label on the datastax/cassandra PRs; or when a lower PR of the series was merged on datastax/cassandra and the PRs above it must be rebased and retargeted to main-5.0.
+description: Use when the user wants to sync, port, or mirror PRs from eolivelli/cassandra that carry the dse6-split label to datastax/cassandra, one PR or the whole series at once (sync all); or when the user wants to list the current PR status and mapping between the two repos; or when eolivelli branches were rewritten or restacked and the datastax/cassandra branches must follow; or when the user wants to add the dse6-ported-to-origin label and link comment after a PR lands in datastax/cassandra, or the dse-to-hcd2 label on the datastax/cassandra PRs; or when the preview branch dse-to-hcd-server-side-preview was rebuilt and must follow on datastax/cassandra; or when a lower PR of the series was merged on datastax/cassandra and the PRs above it must be rebased and retargeted to main-5.0.
 metadata:
   argument-hint: "[list | status | sync-all | sync <n> | retarget]"
 ---
@@ -32,6 +32,28 @@ The owner rewrites (force-pushes) and restacks the eolivelli branches; the skill
 #82 (`dse6/p06-auth-index`). The script orders the PRs base before upper (ties: lower PR number first) and syncs
 them in that order, so a lower branch is always on origin, at the right SHA, before the PR above it is pushed or
 retargeted.
+
+**The preview branch `dse-to-hcd-server-side-preview`.** It is `main-5.0` plus merges of the tops of the
+server-side stacks, rebuilt often by the owner on eolivelli. Its eolivelli PR (a draft with the `dse6-split` label,
+base `main-5.0`, title starting `HCD-608: [PREVIEW]`) is never merged: it only keeps the branch in sync on origin.
+Some PRs (the preflight tool, from P22) have it as base. The skill treats it like a `dse6/*` branch, with these
+rules:
+- after a rebuild its `NEXT` is `RESTACK` (a force-push with lease, in the plan like any other), and the PRs stacked
+  on it follow once the owner has restacked them on eolivelli;
+- it is never rebased by a `RETARGET`, and never treated as a merged lower PR: when a real lower PR is merged on
+  origin, the owner rebuilds the preview on eolivelli and the skill restacks it;
+- a PR stacked on it keeps it as base until the owner rebases it and changes that base on eolivelli; then the skill
+  mirrors the change (`BASE`). A base changed without the rebase is a `STOP`: the PR's own commits would still hold
+  the preview's merge commits, which only the preview PR may have;
+- the merge commits of the preview are checked like any other commit: the owner makes them with the author
+  `enrico.olivelli@ibm.com` (for example `git -c user.email=enrico.olivelli@ibm.com merge …`), else the preview is a
+  `STOP` (`BAD AUTHORS`);
+- `STOP` when the preview PR is not a draft, its title does not start with `HCD-608: [PREVIEW]`, or its base is not
+  `main-5.0`; when a PR that the preview merges has the preview as base, on eolivelli or on origin (the preview is
+  then not pushed either: GitHub would mark that PR as merged); and when an origin PR has the preview as base while
+  its eolivelli PR does not, and its origin branch never held the preview (someone else retargeted it there);
+- when the origin preview PR shows merged, every PR with an action is a `STOP`: the server-side stacks may be in
+  `main-5.0` then, and the owner sorts it out by hand.
 
 **A lower PR merged on origin.** When datastax squash-merges the origin PR of a lower branch into `main-5.0`, the
 PRs above it still hold its original commits. The skill rebases the whole stack above it (`RETARGET`, § 5) on both
@@ -100,7 +122,8 @@ Run the status script to show all open `dse6-split` PRs and their mapping:
 bash .bob/skills/dse6-pr-sync/pr-sync-status.sh
 ```
 
-It takes 10 to 60 seconds (it runs `git fetch` of `main-5.0` and the `dse6/*` branches of both repositories).
+It takes 10 to 60 seconds (it runs `git fetch` of `main-5.0`, the `dse6/*` branches and the preview branch of both
+repositories).
 Progress lines go to stderr; the table to stdout, base before upper. For each PR it prints:
 
 ```
@@ -163,7 +186,9 @@ ends with two `WARNING: ORIGIN_API=curl` lines, the second one with the SSO URL 
 The unauthenticated REST budget is 60 requests per hour, per IP address, shared with every other session on the
 machine. A status (or `--plan`) run takes 2 requests, plus 1 per PR, plus 1 or 2 for the title search when a PR is
 not found by branch, plus 1 per PR found by title: about 15 for 11 PRs, about 30 for 26. A `--check` takes about
-3, plus 1 per PR below the checked one, plus 1 per PR above it when it is the first PR of a `RETARGET` stack. When the budget is used up, the script says `ERROR: … used up until <time>`.
+3, plus 1 per PR below the checked one, plus 1 per PR above it when it is the first PR of a `RETARGET` stack; while
+a preview PR is open, a `--check` reads every PR, like a status run. When the budget is used up, the script says
+`ERROR: … used up until <time>`.
 
 If the script ends with `ERROR: …` (exit code 3), nothing it would say about that repository is known: report the
 line and stop. Never treat that as "not found".
@@ -367,8 +392,8 @@ Ask the user the text of the `CONSENT=` line, word for word. It has this form:
 > as drafts: #…); update <k> (fast-forward); restack <k>; change the base of <k>; retarget <k> stack(s) onto
 > main-5.0 (<k> PR(s), on both repositories); add label dse-to-hcd2 to <k> existing origin PR(s); create the
 > label dse6-ported-to-origin on eolivelli/cassandra; label <k> eolivelli PR(s) dse6-ported-to-origin;
-> <k> force-push(es) with lease: origin dse6/…, eolivelli dse6/…; fast-forward eolivelli main-5.0 to origin
-> main-5.0 (no force); not touched: #… STOP. Proceed? (yes / no)"
+> <k> force-push(es) with lease: origin dse6/…, origin dse-to-hcd-server-side-preview, eolivelli dse6/…;
+> fast-forward eolivelli main-5.0 to origin main-5.0 (no force); not touched: #… STOP. Proceed? (yes / no)"
 
 (only the parts that apply). **Run nothing** until the user answers yes. If the user says no, stop.
 
@@ -415,19 +440,22 @@ If the plan stopped (§ 4), report as § 4 says, then, only if the user asks, ma
 
 - Never force-pushes (`--force`, `--force-with-lease`, `+refspec`), except in these two cases, always with
   `--force-with-lease=refs/heads/<branch>:<the SHA the plan read>` and only after the user's yes to the plan:
-  - (a) `RESTACK`: the eolivelli head to the origin `dse6/*` branch of an open origin PR authored by the gh user,
+  - (a) `RESTACK`: the eolivelli head to the origin `dse6/*` branch, or the preview branch
+    `dse-to-hcd-server-side-preview`, of an open origin PR authored by the gh user,
     after the author check of the eolivelli commits passed;
   - (b) `RETARGET`: the rebased stack to the `dse6/*` branches on origin and on eolivelli.
-- Never force-pushes `main-5.0`, `main`, any branch not named `dse6/*`, or the branch of a PR without the
-  `dse6-split` label. The only push to `main-5.0` is the fast-forward of eolivelli `main-5.0` to origin `main-5.0`
-  in a `RETARGET` (a normal push, refused by git if it is not a fast-forward).
+- Never force-pushes `main-5.0`, `main`, any branch other than `dse6/*` and `dse-to-hcd-server-side-preview`, or the
+  branch of a PR without the `dse6-split` label. The only push to `main-5.0` is the fast-forward of eolivelli
+  `main-5.0` to origin `main-5.0` in a `RETARGET` (a normal push, refused by git if it is not a fast-forward).
 - Never writes to GitHub outside a plan script the user said yes to.
 - Never edits, creates or closes an origin PR authored by someone else, and never pushes to an origin branch whose
   PR is merged or closed.
 - Never modifies commits (no rebase, no amend) outside the `RETARGET` steps, which rebase in a temporary worktree,
   on a detached HEAD.
 - Never checks out a branch, creates a local branch or changes a file in the user's working tree.
-- Never targets `main` on datastax/cassandra: the base is `main-5.0`, or the lower `dse6/…` branch for a stacked PR.
+- Never targets `main` on datastax/cassandra: the base is `main-5.0`, or the lower `dse6/…` branch (or the preview
+  branch) for a stacked PR.
+- Never rebases the preview branch, and never merges its PR.
 - Never acts on PRs that do **not** carry the `dse6-split` label.
 - Never creates the label `dse-to-hcd2` on datastax/cassandra (the owner does).
 - Never turns a draft into a ready PR: a draft eolivelli PR gives a draft origin PR.

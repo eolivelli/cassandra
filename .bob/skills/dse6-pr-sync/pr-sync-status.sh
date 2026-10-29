@@ -33,7 +33,7 @@
 #     enrico.olivelli@ibm.com, without co-authors;
 #   - its peer PR on datastax/cassandra (open, merged or closed), matched by head branch, then by title, and the
 #     origin labels;
-#   - for a stacked PR (base dse6/...), the lower PR, on both repositories;
+#   - for a stacked PR (base dse6/... or the preview branch), the lower PR, on both repositories;
 #   - the dse6-ported-to-origin label of the eolivelli PR,
 # and prints the next step (NEXT): one or more actions joined by "+" (RETARGET, PORT, UPDATE, RESTACK, BASE,
 # ORIGIN_LABEL, LABEL), or one of DONE, WAIT, SKIP, OWNER, STOP (see SKILL.md).
@@ -63,7 +63,15 @@ PORTED_LABEL="dse6-ported-to-origin"
 ORIGIN_LABEL="dse-to-hcd2"
 WORK_DIR="$HOME/.cache/dse6-pr-sync"
 PLAN_MAX_AGE=7200
-BRANCH_RE='^dse6/[A-Za-z0-9._/-]+$'
+# The preview branch: main-5.0 plus merges of the tops of the server-side stacks, rebuilt often by the owner. Its
+# eolivelli PR (draft, never merged) keeps the origin branch in sync; other PRs (the preflight tool) are stacked on it.
+PREVIEW_BRANCH="dse-to-hcd-server-side-preview"
+# The branches this skill pushes and accepts as bases (besides main-5.0).
+BRANCH_RE="^(dse6/[A-Za-z0-9._/-]+|$PREVIEW_BRANCH)\$"
+# The preview PR: a draft, with this title prefix.
+PREVIEW_TITLE="HCD-608: [PREVIEW]"
+# GitHub lists at most this many commits of a PR.
+GH_COMMITS_MAX=250
 # Actions that write to datastax/cassandra (blocked when gh cannot reach it).
 ORIGIN_WRITES=" RETARGET PORT UPDATE RESTACK BASE ORIGIN_LABEL "
 # Actions that change an origin branch or base (a PR stacked on it waits for them in --check).
@@ -289,23 +297,28 @@ origin_pr_by_title() {
 # ── branches of both repositories (git) ──────────────────────────────────────────────────────────────────────────────
 
 declare -A EOL_SHA_OF=() ORIGIN_SHA_OF=()
-# read_heads <remote> <array name>: <array>[<branch>] = sha, for main-5.0 and every dse6/* branch.
+# read_heads <remote> <array name>: <array>[<branch>] = sha, for main-5.0, every dse6/* branch and the preview branch.
 # shellcheck disable=SC2034  # arr is a name reference to the caller's array
 read_heads() {
   local out sha ref
-  out=$(git -C "$REPO_DIR" ls-remote "$1" "refs/heads/$MAIN_BRANCH" 'refs/heads/dse6/*' 2>"$TMP/git.err") ||
+  out=$(git -C "$REPO_DIR" ls-remote "$1" "refs/heads/$MAIN_BRANCH" 'refs/heads/dse6/*' "refs/heads/$PREVIEW_BRANCH" \
+    2>"$TMP/git.err") ||
     die "git ls-remote $1 failed: $(tr '\n' ' ' <"$TMP/git.err")"
   local -n arr="$2"
   while read -r sha ref; do
-    if [[ -n "$sha" && ( "$ref" == "refs/heads/$MAIN_BRANCH" || "$ref" == refs/heads/dse6/* ) ]]; then
+    if [[ -n "$sha" && ( "$ref" == "refs/heads/$MAIN_BRANCH" || "$ref" == refs/heads/dse6/* ||
+          "$ref" == "refs/heads/$PREVIEW_BRANCH" ) ]]; then
       arr["${ref#refs/heads/}"]="$sha"
     fi
   done <<<"$out"
 }
-log "Fetching $MAIN_BRANCH and the dse6/* branches of both repositories..."
+log "Fetching $MAIN_BRANCH, the dse6/* branches and $PREVIEW_BRANCH of both repositories..."
 for remote in eolivelli origin; do
+  # The preview branch is fetched with a pattern so that the fetch does not fail while it is missing on a remote
+  # (branches whose name starts with it come too; they are ignored).
   git -C "$REPO_DIR" fetch --quiet --no-write-fetch-head "$remote" "+refs/heads/$MAIN_BRANCH:refs/remotes/$remote/$MAIN_BRANCH" \
-    "+refs/heads/dse6/*:refs/remotes/$remote/dse6/*" 2>"$TMP/git.err" ||
+    "+refs/heads/dse6/*:refs/remotes/$remote/dse6/*" \
+    "+refs/heads/$PREVIEW_BRANCH*:refs/remotes/$remote/$PREVIEW_BRANCH*" 2>"$TMP/git.err" ||
     die "git fetch $remote failed: $(tr '\n' ' ' <"$TMP/git.err")"
 done
 read_heads eolivelli EOL_SHA_OF
@@ -368,7 +381,7 @@ done
 # Results per PR number.
 declare -A P_CLASS=() P_TOKENS=() P_TEXT=() P_OWNER_CMD=() P_OWNER_STEPS=() P_ORIGIN=() P_OBRANCH=() P_OLEASE=()
 declare -A P_DBASE=() P_GROUP=() P_OLDP=() P_NEWP=() P_GITLOG=() P_AUTHOR=() P_AUTHOR_TEXT=() P_EVAL=() P_LOWER=()
-declare -A EVALUATED=()
+declare -A EVALUATED=() P_PREVIEW_CONFLICT=()
 
 has_token() { [[ " ${P_TOKENS[$1]:-} " == *" $2 "* ]]; }
 origin_writes() {
@@ -415,7 +428,8 @@ evaluate() {
   local origin match o_num o_state o_base o_head o_sha o_author o_repo o_labelled o_branch_sha
   local lower="" l_num="" lo="null" lo_state="none" lo_num="" lo_tip="" lo_base="" lo_merge=""
   local dbase="" group="" old_parent="" new_parent="" cls="" text="" owner_cmd="" owner_steps="" t
-  local author_check="OK" author_text="" push="" half_retarget merged_pr
+  local author_check="OK" author_text="" push="" half_retarget merged_pr preview_inside own_merges o_merges
+  local preview_conflict=""
   local -a tokens=()
   pr="${P_JSON[$num]}"
   title=$(jq -r '.title' <<<"$pr")
@@ -471,8 +485,29 @@ evaluate() {
   o_branch_sha="${ORIGIN_SHA_OF[${o_head:-$head}]:-}"
   P_OLEASE[$num]="${o_branch_sha:-none}"
 
-  # The lower PR's origin peer, for a stacked PR (base dse6/...).
-  if [[ "$base" == dse6/* ]]; then
+  # Merge commits among the PR's own commits: only the preview has them (the stacks are linear).
+  own_merges=0
+  if [[ -n "$git_log" ]]; then
+    own_merges=$(git -C "$REPO_DIR" rev-list --merges --count "$base_sha..$sha")
+  fi
+  # An origin PR with base the preview while the eolivelli PR has another base: either the owner moved it off the
+  # preview on eolivelli (its origin head then still holds the preview's merge commits), or someone else retargeted
+  # it onto the preview on origin (its origin head has no merge commit).
+  o_merges=""
+  if [[ "$o_state" == "open" && "$o_base" == "$PREVIEW_BRANCH" && "$base" != "$PREVIEW_BRANCH" && -n "$o_sha" ]]; then
+    ensure_commit origin "refs/pull/$o_num/head" "$o_sha"
+    o_merges=$(git -C "$REPO_DIR" rev-list --merges --count "$ORIGIN_MAIN_SHA..$o_sha")
+  fi
+  # A PR merged into the preview branch (a server-side stack) can never have the preview as base.
+  preview_inside=""
+  if [[ "$head" != "$PREVIEW_BRANCH" && -n "${EOL_SHA_OF[$PREVIEW_BRANCH]:-}" && "${EOL_SHA_OF[$head]:-}" == "$sha" ]]; then
+    have_commit "${EOL_SHA_OF[$PREVIEW_BRANCH]}"
+    is_ancestor "$sha" "${EOL_SHA_OF[$PREVIEW_BRANCH]}"
+    [[ "$ANC" == "no" ]] || preview_inside=yes
+  fi
+
+  # The lower PR's origin peer, for a stacked PR (base dse6/... or the preview branch).
+  if [[ "$base" == dse6/* || "$base" == "$PREVIEW_BRANCH" ]]; then
     lower="$base"
     l_num="${BY_HEAD[$base]:-}"
     if [[ -n "$l_num" && -n "${P_ORIGIN[$l_num]+set}" ]]; then
@@ -490,7 +525,7 @@ evaluate() {
   # A RETARGET that stopped between the eolivelli push and the eolivelli base change: the PR already sits on the
   # merged main-5.0 but still has the merged branch as base (its commit list then holds main-5.0's commits too).
   half_retarget=""
-  if [[ "$lo_state" == "merged" && "$lo_base" == "$MAIN_BRANCH" && -n "$lo_merge" && "${EOL_SHA_OF[$head]:-}" == "$sha" ]] &&
+  if [[ "$lower" != "$PREVIEW_BRANCH" && "$lo_state" == "merged" && "$lo_base" == "$MAIN_BRANCH" && -n "$lo_merge" && "${EOL_SHA_OF[$head]:-}" == "$sha" ]] &&
      git -C "$REPO_DIR" cat-file -e "$lo_merge^{commit}" 2>/dev/null; then
     ensure_commit origin "refs/pull/$lo_num/head" "$lo_tip"
     is_ancestor "$lo_tip" "$sha"
@@ -503,15 +538,28 @@ evaluate() {
   if [[ -n "${CYCLIC[$num]:-}" ]]; then
     cls=STOP; text="its base $base is part of a cycle of bases among the dse6-split PRs; tell the user."
   elif ! [[ "$head" =~ $BRANCH_RE ]]; then
-    cls=STOP; text="branch $head is not a dse6/... branch: this skill syncs only dse6/* branches; tell the user."
+    cls=STOP; text="branch $head is neither a dse6/... branch nor $PREVIEW_BRANCH: this skill syncs only those; tell the user."
   elif [[ -n "$half_retarget" ]]; then
     cls=OWNER
     text="#$num already sits on the merged $MAIN_BRANCH (a sync plan rebased it), but its base on $EOLIVELLI_REPO is still $lower, whose origin PR #$lo_num is merged: only its base is left; tell the user."
     owner_cmd="gh pr edit $num --repo $EOLIVELLI_REPO --base $MAIN_BRANCH"
   elif [[ "${EOL_SHA_OF[$head]:-}" != "$sha" ]]; then
     cls=STOP; text="eolivelli $head is at ${EOL_SHA_OF[$head]:-nothing} on git, GitHub says ${sha:0:10}: it moved while reading; run again."
-  elif [[ "$base" != "$MAIN_BRANCH" && "$base" != dse6/* ]]; then
-    cls=STOP; text="unexpected base '$base' on $EOLIVELLI_REPO (expected $MAIN_BRANCH or dse6/...); tell the user."
+  elif [[ "$base" != "$MAIN_BRANCH" && "$base" != dse6/* && "$base" != "$PREVIEW_BRANCH" ]]; then
+    cls=STOP; text="unexpected base '$base' on $EOLIVELLI_REPO (expected $MAIN_BRANCH, dse6/... or $PREVIEW_BRANCH); tell the user."
+  elif [[ "$head" == "$PREVIEW_BRANCH" && "$base" != "$MAIN_BRANCH" ]]; then
+    cls=STOP; text="the preview PR #$num has base $base on $EOLIVELLI_REPO: it must have base $MAIN_BRANCH; tell the user."
+  elif [[ "$head" == "$PREVIEW_BRANCH" && $(jq -r '.isDraft' <<<"$pr") != "true" ]]; then
+    cls=STOP; text="the preview PR #$num is not a draft on $EOLIVELLI_REPO: it is never to be merged, so it must be a draft; tell the user."
+  elif [[ "$head" == "$PREVIEW_BRANCH" && "$title" != "$PREVIEW_TITLE"* ]]; then
+    cls=STOP; text="the preview PR #$num has a title that does not start with \"$PREVIEW_TITLE\"; tell the user."
+  elif [[ -n "$preview_inside" && "$base" == "$PREVIEW_BRANCH" ]]; then
+    cls=STOP; preview_conflict=yes
+    text="#$num is merged into the preview branch $PREVIEW_BRANCH, so it cannot have it as base on $EOLIVELLI_REPO; tell the user."
+  elif [[ "$n_commits" -ge "$GH_COMMITS_MAX" ]]; then
+    cls=STOP; text="GitHub lists at most $GH_COMMITS_MAX commits of a PR and #$num has $n_commits or more, so its author check cannot be done; tell the user."
+  elif [[ "$head" != "$PREVIEW_BRANCH" && "$own_merges" -gt 0 ]]; then
+    cls=STOP; text="#$num has $own_merges merge commit(s) among its own commits (did it keep the preview's commits when its base changed?): only the preview PR may have them; tell the user."
   elif [[ -z "$base_sha" ]]; then
     cls=STOP; text="the base branch $base does not exist on $EOLIVELLI_REPO; tell the user."
   elif [[ "$n_commits" -eq 0 ]]; then
@@ -520,12 +568,22 @@ evaluate() {
     cls=STOP; text="the author check failed ($author_text); do not port; tell the user."
   elif [[ "$o_state" == "closed" ]]; then
     cls=STOP; text="origin PR #$o_num is closed without merge; tell the user."
+  elif [[ "$head" == "$PREVIEW_BRANCH" && "$o_state" == "merged" ]]; then
+    cls=STOP; text="origin PR #$o_num of the preview branch $PREVIEW_BRANCH shows merged into $o_base: the preview is never merged; tell the user."
+  elif [[ "$lower" == "$PREVIEW_BRANCH" && "$lo_state" == "merged" ]]; then
+    cls=STOP; text="its base is the preview branch $PREVIEW_BRANCH, whose origin PR #$lo_num shows merged: the preview is never merged; tell the user."
+  elif [[ -n "$preview_inside" && "$o_base" == "$PREVIEW_BRANCH" ]]; then
+    cls=STOP; preview_conflict=yes
+    text="origin PR #$o_num has base $PREVIEW_BRANCH on $ORIGIN_REPO (retargeted there by someone else), but #$num is merged into the preview branch; tell the user."
+  elif [[ "$o_merges" == "0" ]]; then
+    cls=STOP
+    text="origin PR #$o_num has base $PREVIEW_BRANCH on $ORIGIN_REPO but #$num has $base on $EOLIVELLI_REPO, and the origin branch never held the preview: someone else retargeted it there; tell the user."
   elif [[ "$o_state" == "merged" ]]; then
     [[ "$o_labelled" == "true" ]] || tokens+=(ORIGIN_LABEL)
     [[ "$labelled" == "true" ]] || tokens+=(LABEL)
     text="origin PR #$o_num is merged."
   else
-    # The lower PR: the eolivelli base when it is dse6/...
+    # The lower PR: the eolivelli base when it is dse6/... or the preview branch (never merged, never a RETARGET).
     if [[ -n "$lower" ]]; then
       if [[ "$lo_state" == "merged" ]]; then
         if [[ "$lo_base" != "$MAIN_BRANCH" ]]; then
@@ -585,10 +643,11 @@ evaluate() {
           text="not on $ORIGIN_REPO yet: open a PR there with base $dbase."
         fi
       else
-        # The origin PR is open. Before pushing to its branch: a dse6/* branch on datastax/cassandra, known to git.
+        # The origin PR is open. Before pushing to its branch: a dse6/* (or the preview) branch on datastax/cassandra,
+        # known to git.
         if [[ "$o_sha" != "$sha" || -n "$group" ]]; then
           if ! [[ "$o_head" =~ $BRANCH_RE ]]; then
-            cls=STOP; text="the head branch $o_head of origin PR #$o_num is not a dse6/... branch: this skill pushes only to dse6/* branches; tell the user."
+            cls=STOP; text="the head branch $o_head of origin PR #$o_num is neither a dse6/... branch nor $PREVIEW_BRANCH: this skill pushes only to those; tell the user."
           elif [[ "$o_repo" != "$ORIGIN_REPO" ]]; then
             cls=STOP; text="the head of origin PR #$o_num is on ${o_repo:-a deleted repository}, not on $ORIGIN_REPO; tell the user."
           elif [[ "$o_branch_sha" != "$o_sha" ]]; then
@@ -621,7 +680,8 @@ evaluate() {
   fi
 
   # The commits to push must not hold the commits of an origin PR already merged (they are in main-5.0, squashed).
-  if [[ -z "$cls" && -z "$group" ]] && [[ " ${tokens[*]} " == *" PORT "* || " ${tokens[*]} " == *" UPDATE "* || " ${tokens[*]} " == *" RESTACK "* || " ${tokens[*]} " == *" BASE "* ]]; then
+  # Not for the preview branch: it merges the stacks by design, and the owner rebuilds it after a merge.
+  if [[ -z "$cls" && -z "$group" && "$head" != "$PREVIEW_BRANCH" ]] && [[ " ${tokens[*]} " == *" PORT "* || " ${tokens[*]} " == *" UPDATE "* || " ${tokens[*]} " == *" RESTACK "* || " ${tokens[*]} " == *" BASE "* ]]; then
     if [[ "$o_state" == "open" && "$o_base" == dse6/* && "$o_base" != "$dbase" ]]; then
       origin_pr_by_branch "$o_base"
     fi
@@ -693,6 +753,7 @@ evaluate() {
   P_GITLOG[$num]="$git_log"
   P_AUTHOR[$num]="$author_check"
   P_AUTHOR_TEXT[$num]="$author_text"
+  P_PREVIEW_CONFLICT[$num]="$preview_conflict"
   if [[ "$cls" == "ACT" && -n "$group" ]]; then
     P_GROUP[$num]="$group"; P_OLDP[$num]="$old_parent"; P_NEWP[$num]="$new_parent"
   fi
@@ -720,6 +781,46 @@ evaluate() {
       owner_steps: (if $owner_steps == "" then null else $owner_steps end),
       retarget: (if $group == "" then null else
         {root: ($group | tonumber), old_parent: $oldp, new_parent: $newp} end)}')
+}
+
+# demote <n> <class> <text>: replaces the result of an evaluated PR (no actions any more).
+demote() {
+  P_CLASS[$1]="$2"
+  P_TOKENS[$1]=""
+  P_TEXT[$1]="$3"
+  P_GROUP[$1]=""
+  P_EVAL[$1]=$(jq -c --arg nx "$2" --arg t "$3" '.next = $nx | .next_text = $t | .retarget = null' <<<"${P_EVAL[$1]}")
+}
+
+# preview_rules: the rules of the preview branch that need every PR evaluated, then the SKIP of the PRs above a
+# PR they stopped.
+# - The origin preview PR shows merged: every server-side stack may be in main-5.0 now; nothing is synced.
+# - A PR merged into the preview has the preview as base: pushing the preview would mark that PR as merged on
+#   GitHub, so the preview is not pushed.
+preview_rules() {
+  local pv="${BY_HEAD[$PREVIEW_BRANCH]:-}" n l why=""
+  [[ -n "$pv" && -n "${EVALUATED[$pv]:-}" ]] || return 0
+  if [[ $(jq -r '.state // "none"' <<<"${P_ORIGIN[$pv]}") == "merged" ]]; then
+    for n in "${TOPO[@]}"; do
+      if [[ -n "${EVALUATED[$n]:-}" && "$n" != "$pv" && "${P_CLASS[$n]}" == "ACT" ]]; then
+        demote "$n" STOP "the preview PR #$pv shows merged on $ORIGIN_REPO: the server-side stacks may be in $MAIN_BRANCH now, so nothing is synced until the owner sorts it out; tell the user."
+      fi
+    done
+    return 0
+  fi
+  for n in "${TOPO[@]}"; do
+    if [[ -n "${P_PREVIEW_CONFLICT[$n]:-}" ]]; then why="$why #$n"; fi
+  done
+  if [[ -n "$why" && "${P_CLASS[$pv]}" == "ACT" ]]; then
+    demote "$pv" STOP "PR(s)$why, merged into the preview, have it as base: pushing the preview would mark them as merged on GitHub; fix their base first; tell the user."
+  fi
+  for n in "${TOPO[@]}"; do
+    l=$(lower_of "$n")
+    if [[ -n "$l" && -n "${EVALUATED[$n]:-}" && "${P_CLASS[$n]}" == "ACT" ]] &&
+       [[ "${P_CLASS[$l]:-}" == "STOP" || "${P_CLASS[$l]:-}" == "OWNER" || "${P_CLASS[$l]:-}" == "SKIP" ]]; then
+      demote "$n" SKIP "its lower PR #$l (${P_BASE[$n]}) is ${P_CLASS[$l]}: it waits until #$l is fixed."
+    fi
+  done
 }
 
 rate_note() {
@@ -1169,6 +1270,10 @@ if [[ "$MODE" == "check" ]]; then
     SEEN[$l]=1
     c="$l"
   done
+  # The rules of the preview branch look at every PR.
+  if [[ -n "${BY_HEAD[$PREVIEW_BRANCH]:-}" ]]; then
+    for n in "${TOPO[@]}"; do SEEN[$n]=1; done
+  fi
   for n in "${TOPO[@]}"; do
     if [[ -n "${SEEN[$n]:-}" ]]; then evaluate "$n"; fi
   done
@@ -1180,7 +1285,7 @@ if [[ "$MODE" == "check" ]]; then
       l=$(lower_of "$n")
       if [[ -n "$l" && -n "${ABOVE[$l]:-}" && -z "${ABOVE[$n]:-}" ]]; then
         ABOVE[$n]=1
-        evaluate "$n"
+        if [[ -z "${EVALUATED[$n]:-}" ]]; then evaluate "$n"; fi
       fi
     done
     for n in "${TOPO[@]}"; do
@@ -1188,6 +1293,7 @@ if [[ "$MODE" == "check" ]]; then
     done
   fi
 
+  preview_rules
   N="$CHECK_PR"
   L=$(lower_of "$N")
   if [[ "${P_CLASS[$N]}" == "ACT" && -n "${P_GROUP[$N]:-}" && "${P_GROUP[$N]}" != "$N" ]]; then
@@ -1255,6 +1361,7 @@ fi
 for n in "${TOPO[@]}"; do
   evaluate "$n"
 done
+preview_rules
 
 RESULTS=$(for n in "${TOPO[@]}"; do echo "${P_EVAL[$n]}"; done | jq -cs '.')
 

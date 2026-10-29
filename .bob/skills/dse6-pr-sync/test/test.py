@@ -190,9 +190,9 @@ class Env:
         self.g('fetch', '-q', remote)
         self.g('checkout', '-q', '-B', local, '%s/%s' % (remote, branch))
 
-    def eolpr(self, n, head, base, labels=('dse6-split',), body='', draft=True):
+    def eolpr(self, n, head, base, labels=('dse6-split',), body='', draft=True, title=None):
         self.load()
-        self.st['eol']['prs'].append({'number': n, 'head': head, 'base': base, 'title': 'title of ' + head,
+        self.st['eol']['prs'].append({'number': n, 'head': head, 'base': base, 'title': title or 'title of ' + head,
                                       'labels': list(labels), 'draft': draft, 'body': body})
         self.save()
 
@@ -896,10 +896,167 @@ def t_guards():
     check('usage error: exit 2', rc == 2 and 'Usage:' in err, out + err)
 
 
+PREVIEW = 'dse-to-hcd-server-side-preview'
+PREVIEW_PR = 97
+P22_PR = 96
+
+
+def build_preview(e, tops, email=AUTH):
+    """The preview branch on eolivelli: main-5.0 plus a merge of each stack top (eolivelli heads)."""
+    e.checkout_remote('preview', 'eol', 'main-5.0')
+    for t in tops:
+        e.g('-c', 'user.email=' + email, 'merge', '-q', '--no-ff', '-m', 'preview: merge ' + t, 'eol/' + t)
+    e.g('push', '-q', '-f', 'eol', 'preview:refs/heads/' + PREVIEW)
+    return e.g('rev-parse', 'HEAD')
+
+
+def preview_series(e, with_p05=False):
+    """series() plus the preview PR #97 (P04 and P06 merged) and P22 #96 stacked on it: a lower number than the
+    preview, so that only the bases put it after the preview."""
+    series(e, with_p05=with_p05)
+    build_preview(e, ['dse6/p04-nodes-import', 'dse6/p06-auth-index'])
+    e.eolpr(PREVIEW_PR, PREVIEW, 'main-5.0', title='HCD-608: [PREVIEW] the server-side stacks merged')
+    e.branch('dse6/p22-preflight', 'preview', ['f22'])
+    e.eolpr(P22_PR, 'dse6/p22-preflight', PREVIEW)
+
+
+def set_origin(e, head, **kw):
+    e.load()
+    for p in e.st['origin']['prs']:
+        if p['head'] == head:
+            p.update(kw)
+    e.save()
+
+
+def t_preview():
+    print('the preview branch: ported, rebuilt and restacked, a PR stacked on it, a RETARGET that leaves it alone')
+    e = Env('preview')
+    preview_series(e)
+    rc, out, err = e.run('--plan')
+    n = nexts(out)
+    check('preview and P22 PORT+LABEL with the rest', n.get('97') == 'PORT+LABEL' and n.get('96') == 'PORT+LABEL'
+          and n.get('78') == 'PORT+LABEL', out + err)
+    order = re.findall(r'^#(\d+) ', out, re.M)
+    check('P22 (#96) after the preview (#97), by base', order.index('96') > order.index('97'), str(order))
+    rc, log = e.run_plan(out)
+    check('plan ran', rc == 0 and 'PLAN_DONE' in log, log)
+    check('origin preview and P22 mirror eolivelli', mirrored(e, [PREVIEW, 'dse6/p22-preflight']))
+    check('origin bases: preview on main-5.0, P22 on the preview', e.opr(PREVIEW)['base'] == 'main-5.0'
+          and e.opr('dse6/p22-preflight')['base'] == PREVIEW)
+    # The owner rewrites P02, restacks P04 and P06, rebuilds the preview and restacks P22 on eolivelli.
+    old02 = e.ref(e.eol, 'dse6/p02-flag')
+    old_preview = e.ref(e.eol, PREVIEW)
+    e.checkout_remote('x', 'eol', 'dse6/p02-flag')
+    e.g('commit', '-q', '--amend', '-m', 'commit p02 reworded')
+    new02 = e.g('rev-parse', 'HEAD')
+    e.g('push', '-q', '-f', 'eol', 'x:refs/heads/dse6/p02-flag')
+    for b in ('dse6/p04-nodes-import', 'dse6/p06-auth-index'):
+        e.g('checkout', '-q', '-B', 'y', 'eol/' + b)
+        e.g('rebase', '-q', '--onto', new02, old02)
+        e.g('push', '-q', '-f', 'eol', 'y:refs/heads/' + b)
+    new_preview = build_preview(e, ['dse6/p04-nodes-import', 'dse6/p06-auth-index'])
+    e.checkout_remote('p22', 'eol', 'dse6/p22-preflight')
+    e.g('rebase', '-q', '--onto', new_preview, old_preview)
+    e.g('push', '-q', '-f', 'eol', 'p22:refs/heads/dse6/p22-preflight')
+    rc, out, err = e.run('--check', '96')
+    check('--check of P22 WAITs for the preview', re.search(r'^NEXT=WAIT: its lower PR #97', out, re.M) is not None,
+          out + err)
+    rc, out, err = e.run('--plan')
+    n = nexts(out)
+    check('after the rebuild: preview and P22 RESTACK', n.get('97') == 'RESTACK' and n.get('96') == 'RESTACK'
+          and n.get('80') == 'RESTACK', out + err)
+    check('the consent lists the force-push of the preview', 'origin ' + PREVIEW in consent(out), consent(out))
+    rc, log = e.run_plan(out)
+    check('plan ran, all mirrored', rc == 0 and mirrored(e, [PREVIEW, 'dse6/p22-preflight', 'dse6/p02-flag']), log)
+    # The bottom of the chain merged on origin: the RETARGET leaves the preview and P22 alone.
+    e.squash_merge(e.opr('dse6/p01-fixtures')['number'])
+    before = (e.ref(e.eol, PREVIEW), e.ref(e.ori, PREVIEW), e.ref(e.ori, 'dse6/p22-preflight'))
+    rc, out, err = e.run('--plan')
+    n = nexts(out)
+    check('RETARGET of P02 and its stack; preview and P22 DONE', n.get('78') == 'RETARGET'
+          and n.get('97') == 'DONE' and n.get('96') == 'DONE', out + err)
+    rc, log = e.run_plan(out)
+    check('plan ran; the preview and P22 untouched on both repositories', rc == 0 and before == (
+        e.ref(e.eol, PREVIEW), e.ref(e.ori, PREVIEW), e.ref(e.ori, 'dse6/p22-preflight')), log)
+    # The owner changes the base of P22 on eolivelli without rebasing it: its commits hold the preview's merges.
+    e.load()
+    e.eol_pr(P22_PR)['base'] = 'main-5.0'
+    e.save()
+    rc, out, err = e.run()
+    check('P22 off the preview without a rebase: STOP (merge commits)', nexts(out).get('96') == 'STOP'
+          and 'merge commit(s) among its own commits' in out, out + err)
+    # Then the owner rebases it: the skill mirrors the base change.
+    e.checkout_remote('p22', 'eol', 'dse6/p22-preflight')
+    e.g('rebase', '-q', '--onto', 'eol/main-5.0', 'eol/' + PREVIEW)
+    e.g('push', '-q', '-f', 'eol', 'p22:refs/heads/dse6/p22-preflight')
+    rc, out, err = e.run('--plan')
+    check('P22 off the preview: RESTACK+BASE', nexts(out).get('96') == 'RESTACK+BASE', out + err)
+    rc, log = e.run_plan(out)
+    check('plan ran, origin P22 has base main-5.0', rc == 0 and mirrored(e, ['dse6/p22-preflight'])
+          and e.opr('dse6/p22-preflight')['base'] == 'main-5.0', log)
+
+
+def t_preview_guards():
+    print('the preview branch: never merged, no PR it merges stacked on it, no retarget onto it by someone else')
+    e = Env('preview_guards')
+    preview_series(e, with_p05=True)
+    full_port(e)
+    # A PR merged into the preview retargeted onto it on origin, while the preview was rebuilt: the preview is not
+    # pushed (GitHub would mark that PR as merged).
+    set_origin(e, 'dse6/p06-auth-index', base=PREVIEW)
+    old_preview = e.ref(e.eol, PREVIEW)
+    e.checkout_remote('preview', 'eol', PREVIEW)
+    e.commit('fpreview', 'x\n', 'preview: one more change')
+    e.g('push', '-q', 'eol', 'preview:refs/heads/' + PREVIEW)
+    rc, out, err = e.run('--plan')
+    n = nexts(out)
+    check('82 STOP (retargeted onto the preview), the preview STOP naming #82, P22 not touched', n.get('82') == 'STOP'
+          and 'retargeted there by someone else' in out and n.get('97') == 'STOP' and 'PR(s) #82, merged into' in out
+          and n.get('96') in ('SKIP', 'OWNER'), out + err)
+    check('nothing to push for the preview', PREVIEW not in '\n'.join(re.findall(r'^  \d+\. .*$', out, re.M)), out)
+    # Restore: 82 back on P02, the preview back to what origin has.
+    set_origin(e, 'dse6/p06-auth-index', base='dse6/p02-flag')
+    e.g('push', '-q', '-f', 'eol', '%s:refs/heads/%s' % (old_preview, PREVIEW))
+    # A PR not merged into the preview retargeted onto it on origin by someone else.
+    set_origin(e, 'dse6/p05-startup-checks', base=PREVIEW)
+    rc, out, err = e.run()
+    check('81 STOP: someone else retargeted it onto the preview', nexts(out).get('81') == 'STOP'
+          and 'never held the preview' in out, out + err)
+    set_origin(e, 'dse6/p05-startup-checks', base='dse6/p02-flag')
+    # The preview PR must be a draft, with the title prefix, on main-5.0.
+    for field, value, text in (('draft', False, 'must be a draft'), ('title', 'title of the preview', 'title'),
+                               ('base', 'dse6/p01-fixtures', 'must have base main-5.0')):
+        e.load()
+        saved = e.eol_pr(PREVIEW_PR)[field]
+        e.eol_pr(PREVIEW_PR)[field] = value
+        e.save()
+        rc, out, err = e.run()
+        check('preview PR with %s %r: STOP' % (field, value), nexts(out).get('97') == 'STOP' and text in out, out + err)
+        e.load()
+        e.eol_pr(PREVIEW_PR)[field] = saved
+        e.save()
+    # A merge commit of the preview by another address.
+    build_preview(e, ['dse6/p04-nodes-import', 'dse6/p06-auth-index'], email=OTHER)
+    rc, out, err = e.run()
+    check('a preview merge by another address: STOP (BAD AUTHORS)', nexts(out).get('97') == 'STOP'
+          and 'BAD AUTHORS' in out and OTHER in out, out + err)
+    e.g('push', '-q', '-f', 'eol', '%s:refs/heads/%s' % (old_preview, PREVIEW))
+    # The preview shown merged on origin: nothing is synced.
+    e.load()
+    e.eol_pr(80)['labels'] = ['dse6-split']
+    e.save()
+    set_origin(e, PREVIEW, state='merged', merged_at='2026-10-29T10:00:00Z', head_sha=e.ref(e.ori, PREVIEW))
+    rc, out, err = e.run('--plan')
+    n = nexts(out)
+    check('the preview shown merged: STOP for it, for P22 and for every PR with an action', n.get('97') == 'STOP'
+          and 'the preview is never merged' in out and n.get('96') == 'STOP'
+          and 'its base is the preview branch' in out and n.get('80') == 'STOP' and 'PLAN=EMPTY' in out, out + err)
+
+
 TESTS = [t_full_port, t_check_single, t_restack, t_base_change, t_retarget, t_retarget_conflict, t_lease,
          t_bad_author, t_author_variants, t_saml, t_label_missing, t_eol_label_created, t_retarget_partial,
          t_fork_origin, t_closed_origin, t_create_fails, t_rerun_plan, t_half_retarget, t_two_stacks, t_cycle,
-         t_stop_in_stack, t_merged_commits, t_guards]
+         t_stop_in_stack, t_merged_commits, t_guards, t_preview, t_preview_guards]
 
 
 def main():
