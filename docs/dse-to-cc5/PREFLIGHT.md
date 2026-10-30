@@ -27,8 +27,8 @@ root or as the user DSE runs as, so that it can read DSE's files.
 | The DSE installation (`ds_version.txt`) | `--dse-home`, else `DSE_HOME`, else `/opt/dse`, else `/usr/share/dse` |
 | The data, metadata, commit log and hints directories | the directories of `cassandra.yaml`, else DSE's defaults under `/var/lib/cassandra` |
 | `nodes/local` and `nodes/peers` | DSE's metadata directory: this node's release, identity, workloads, and what it knows of its peers |
-| The schema and the grants | the sstables of `system_schema` and `system_auth.role_permissions` in the data directories |
-| The sstables, hints and commit log segments | their file names (and, for sstables, the transaction logs of each table directory) |
+| The schema and the grants | the sstables of `system_schema` and `system_auth.role_permissions` in the data directories, in DSE 6's trie format only (a `big` sstable is not opened) |
+| The sstables, hints and commit log segments | their file names (and, for sstables, the transaction logs of each table directory; for DSE hints files, the header of each) |
 | The live state (optional) | the output of read-only `nodetool` commands, with `--nodetool` |
 
 The YAML files are read as plain YAML maps, never through HCD 2.0's configuration loader, so DSE-only keys do not
@@ -36,8 +36,10 @@ stop the tool. The tool runs as a client: it does not read or need the configura
 from.
 
 **What it writes.** Only its own output: the screen report, and the files named with `--json` (and `--cql` in the
-rollback mode), each written to a temporary file and then renamed. It never writes to DSE's data, configuration or
-metadata. The `nodetool` commands it runs are read-only: `version`, `status`, `describecluster`, `nodesyncservice
+rollback mode), each written to a new temporary file next to it and then renamed. It never writes to DSE's data,
+configuration or metadata, and opens no sstable that it could change (section 3, `UNREADABLE_SCHEMA`; section 5). No
+secret reaches the output: the settings to carry name the TLS keys, never their passwords, and `system_auth.roles` is
+not read. The `nodetool` commands it runs are read-only: `version`, `status`, `describecluster`, `nodesyncservice
 status`, `compactionstats`, `netstats`, `listpendinghints`, `gossipinfo` and `tpstats` (the last two are only recorded
 in the report).
 
@@ -51,15 +53,15 @@ reminds of it in every report, naming the two commands).
 The usage, as `--help` prints it:
 
 ```
-usage: dsepreflight [options]                     inspect this DSE node
+usage: dsepreflight [options]                                 inspect this DSE node
        dsepreflight --aggregate <directory> [--json <file>]   check the reports of a cluster
-       dsepreflight --paxos-rollback [options]   list the open Paxos rounds of a node to roll back to DSE
+       dsepreflight --paxos-rollback [options]                list the open Paxos rounds of a node to roll back to DSE
 ```
 
 | Mode | Typical command | When |
 |---|---|---|
 | Node | `JAVA_HOME=<jdk17> <hcd>/tools/bin/dsepreflight --nodetool <dse home>/bin/nodetool --json /tmp/preflight-$(hostname).json` | On every DSE node before the first upgrade (runbook section 1 item 0), and on the next node before each upgrade (section 3a, P0) |
-| Aggregate | `dsepreflight --aggregate <directory> [--json <file>]` | Once every node's JSON report is in one directory, with the same build of the tool (section 1 item 0). It reads only the reports, so it runs anywhere |
+| Aggregate | `dsepreflight --aggregate <directory> [--json <file>]` | Once every node's JSON report is in one directory, with the same release of the tool, within 24 hours of the node reports (section 1 item 0). It reads only the reports, so it runs anywhere |
 | Rollback | `JAVA_HOME=<jdk17> <hcd>/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos-reads.cql --json /tmp/paxos-$(hostname).json` | On a node being rolled back to DSE, with HCD 2.0 stopped after its drain and DSE not started (section 4, steps 5 and 6) |
 
 **Options.**
@@ -70,14 +72,15 @@ usage: dsepreflight [options]                     inspect this DSE node
 | `--data-dir <dir>` (repeatable), `--metadata-dir <dir>` | node, rollback | Instead of `data_file_directories` and `metadata_directory` of `cassandra.yaml` |
 | `--commitlog-dir <dir>`, `--hints-dir <dir>` | node | Instead of `commitlog_directory` and `hints_directory` of `cassandra.yaml` |
 | `--nodetool <path>` | node | DSE's `nodetool`, to read the live state of the running node |
-| `--nodetool-arg=<arg>` (repeatable) | node | An argument put before every `nodetool` command; write it `--nodetool-arg=<arg>` when it starts with a dash. For example `--nodetool-arg=-u --nodetool-arg=<user> --nodetool-arg=-pw --nodetool-arg=<password>` |
+| `--nodetool-arg=<arg>` (repeatable) | node | An argument put before every `nodetool` command; write it `--nodetool-arg=<arg>` when it starts with a dash. For example `--nodetool-arg=-u --nodetool-arg=<user> --nodetool-arg=-pwf --nodetool-arg=<password file>`: give the password in a file with `-pwf`, never with `-pw`, which the process list shows |
 | `--nodetool-timeout <seconds>` | node | The time limit of each `nodetool` command; default 120 |
-| `--json <file>` | all | Also write the report as JSON |
+| `--json <file>` | all | Also write the report as JSON. In the aggregate mode it refuses to replace an existing file that is not an aggregate report of the tool (exit 2), so that a node report named by mistake is not lost |
 | `-h`, `--help` | all | Print the help |
 | `--snapshot <tag>`, `--paxos-dir <dir>` (repeatable), `--not-restored`, `--dc <name>`, `--serial-consistency <keyspace>=<level>` (repeatable), `--cql <file>` | rollback | See section 5 below |
 
 The rollback-only options outside the rollback mode, and `--aggregate`, the `--nodetool` options, `--commitlog-dir`
-and `--hints-dir` in it, are usage errors (exit 2). The aggregate mode ignores the node options.
+and `--hints-dir` in it, are usage errors (exit 2). With `--aggregate`, every other option but `--json` and `--help` is
+a usage error too.
 
 **Exit codes.**
 
@@ -85,23 +88,28 @@ and `--hints-dir` in it, are usage errors (exit 2). The aggregate mode ignores t
 |---|---|---|---|
 | Node | `READY`: no blocking finding (warnings allowed) | `BLOCKED`: at least one blocking finding | Wrong usage, or an error that stopped the inspection |
 | Aggregate | `READY` | The cluster is not ready (any blocking finding of the aggregate, `NODE_BLOCKED` included) | Wrong usage, the directory is not a directory, or an error |
-| Rollback | `NOTHING_TO_READ`, `READS_LISTED` or `NO_READ_NEEDED` | `NEEDS_ATTENTION` | Wrong usage (the error says which), no `pre-cc5-<timestamp>` snapshot (or several without `--snapshot`, or none of the tag given), no readable schema, or an error |
+| Rollback | `NOTHING_TO_READ`, `READS_LISTED` or `NO_READ_NEEDED` | `NEEDS_ATTENTION` | Wrong usage (the error says which; a `--snapshot` that is a path rather than a tag), no `pre-hcd-<timestamp>` snapshot (or several without `--snapshot`, or none of the tag given; the error adds the problems found before it), no readable schema, or an error |
 
 **The JSON report.** Each report is one JSON object with `tool` (`dsepreflight`), `format_version` (1), `kind`
-(`node`, `aggregate` or `paxos_rollback`), `software_version` (the HCD 2.0 build), `generated_at` and `result`.
+(`node`, `aggregate` or `paxos_rollback`), `software_version` (the HCD 2.0 release of the tool), `generated_at` and
+`result`.
 
 - A node report adds `hostname`; `node` (host id, addresses, cluster name, data center, rack, releases and schema
   version from `nodes/local`, and `installed_dse_version` from `ds_version.txt`); `peers` (from `nodes/peers`);
-  `findings` (each with `severity`, `code`, `message`, and `remedy` except on notes); `upgrade_path`;
-  `access_controls`; `inputs` (the files and directories read, the schema summary, the sstable bytes, the free space,
-  the commit log segments by version); and `live` (the `nodetool` outputs).
+  `findings` (each with `severity`, `code`, `message`, and `remedy` except on notes); `upgrade_path`; `access_controls`
+  (`authorization_enabled`, whether DSE checks permissions, and `role_permissions_rows`, the rows of
+  `system_auth.role_permissions` read, for the aggregate's `NO_GRANTS_READ`); `inputs` (the files and directories read,
+  the schema summary, the sstable bytes, the free space, the commit log segments by version); and `live` (the `nodetool`
+  outputs).
 - An aggregate report adds `reports_read`, `findings`, `nodes`, `data_centers` and `warnings_by_code` (section 4 below).
-- A rollback report adds the data center and its source, the directories and sstables read, the `partitions` with
-  their reads, the `problems`, and the cqlsh files written (section 5 below).
+- A rollback report adds the data center and its source, the snapshot, `valid_until` (until when its reads hold), the
+  directories and sstables read, the `partitions` with their reads, the `problems`, and the cqlsh files written
+  (section 5 below).
 
-The screen report of a node prints a header (node, DSE release, number of peers), the result with its counts, the
-findings by severity, the upgrade path, and the exit code of each `nodetool` command. The peers, the inputs, the
-access controls and the `nodetool` outputs are in the JSON only.
+The screen report of a node prints a header (node, DSE release, number of peers), the result with its counts
+(`Result: READY (0 blocking, 2 warnings, 5 notes)`, for example), the findings by severity (`[<code>] <message>`, then
+`What to do:` and the remedy), the upgrade path with its "Upgrade steps for this node", and the exit code of each
+`nodetool` command. The peers, the inputs, the access controls and the `nodetool` outputs are in the JSON only.
 
 **The upgrade path.** Every node report also gives, under `upgrade_path`:
 
@@ -112,8 +120,15 @@ access controls and the `nodetool` outputs are in the JSON only.
   `uuid_sstable_identifiers_enabled: false`, the SAI pin line for `jvm-server.options`), and those taken from DSE's
   files: cluster name, tokens, partitioner, snitch and `cassandra-rackdc.properties`, seeds, addresses, ports,
   directories, internode compression and encryption, client encryption, and the security classes.
-- `runbook_steps`: the runbook steps that apply to this node, each with what the tool found for it (with internode TLS
-  on DSE 6.9.7 and later, a step for DSE's legacy TLS port).
+- `upgrade_steps`: the steps of the upgrade that apply to this node, each with what the tool found for it, labelled
+  `Preflight`, `EC2 names` (with an EC2 snitch), `Internode TLS on DSE 6.9` (with internode TLS on DSE 6.9.7 and later:
+  DSE's legacy TLS port), `Security`, `DSE core only`, `Materialized views`, `NodeSync`, `SAI version pin`,
+  `During the mixed phase`, `Sstable formats`, `Drivers`, `Hints`, `Snapshot`, `Install` and `Internode TLS` (with
+  internode TLS). Most steps whose inputs could not all be read say `not checked completely (not read: …)` and name them
+  (for example `dse.yaml`, the schema or the schema tables not read, `system_auth.role_permissions`, `nodes/local`,
+  every data directory); the `Sstable formats` step says
+  `not checked (the data directories could not be inspected completely)`. The steps cite no runbook section; the
+  findings below give the sections that cover them.
 
 ## 3. Node mode: every finding
 
@@ -139,8 +154,8 @@ numbers in [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md), which keeps the full te
 ### DSE features outside DSE core
 
 HCD 2.0 supports DSE core only (appendix B). An upgraded node refuses to start while the workloads, the keyspaces,
-the search indexes or `solr.data` remain; the `dse.yaml` settings below are caught by the preflight only. Most
-remedies cite section 1 item 1b.
+the search indexes or `solr.data` remain; the `dse.yaml` settings below are caught by the preflight only. The runbook
+covers most of them in section 1 item 1b.
 
 | Code | Severity | What it checks | What the operator does |
 |---|---|---|---|
@@ -165,13 +180,14 @@ remedies cite section 1 item 1b.
 
 ### Security
 
-The background is [SECURITY.md](SECURITY.md). The remedies of `RESTRICT` and `ROW_LEVEL_ACCESS` cite section 1
-item 1; "Security first" in the runbook covers all of them.
+The background is [SECURITY.md](SECURITY.md). The runbook covers `RESTRICT` and `ROW_LEVEL_ACCESS` in section 1
+item 1, and all of them in "Security first". The node report's `Security` step says whether access controls were
+found, and which of its inputs (`dse.yaml`, the schema, `system_auth.role_permissions`) it could not read.
 
 | Code | Severity | What it checks | What the operator does |
 |---|---|---|---|
 | `RESTRICT` | blocking | Rows of `system_auth.role_permissions` with a non-empty `restricted` set: DSE `RESTRICT` entries, which HCD 2.0 ignores (ignored, they would grant access) | `UNRESTRICT` each of them on DSE |
-| `ROW_LEVEL_ACCESS` | blocking | DSE row-level access control, from any of: `authorization_options.allow_row_level_security: true` in `dse.yaml`; `rows/…` resources in `system_auth.role_permissions`; tables with the `DSE_RLACA` schema extension | `UNRESTRICT ROWS ON <keyspace>.<table>` on every restricted table, `REVOKE` the row-level grants, then `allow_row_level_security: false` |
+| `ROW_LEVEL_ACCESS` | blocking | DSE row-level access control, from any of: `authorization_options.allow_row_level_security: true` in `dse.yaml`; `rows/…` resources granted permissions in `system_auth.role_permissions` (a row without permissions grants nothing); tables with the `DSE_RLACA` schema extension | `UNRESTRICT ROWS ON <keyspace>.<table>` on every restricted table, `REVOKE` the row-level grants, then `allow_row_level_security: false` |
 | `SCHEME_PERMISSIONS` | blocking | `DseAuthenticator` with `authentication_options.enabled` and `scheme_permissions: true` in `dse.yaml`: HCD 2.0 ignores the `EXECUTE` grants on `authentication_schemes/…`, so a role DSE keeps out could log in | On DSE, give the roles that must log in `EXECUTE` on their scheme, make the others unable to log in (`ALTER ROLE … WITH LOGIN = false`), then `scheme_permissions: false` |
 | `AUTH_SCHEME` | blocking | DSE authentication or role management HCD 2.0 does not have: `DseAuthenticator` enabled with `ldap` or `kerberos` in `default_scheme` or `other_schemes`; `DseRoleManager` with `role_management_options.mode: ldap`; any other `com.datastax.bdp.` authenticator, role manager or authorizer | Move every role to internal authentication on DSE (`default_scheme: internal` without `other_schemes`, `mode: internal`) |
 | `AUTH_CONFIG_CHANGE` | warning | `DseAuthenticator`, `DseRoleManager` or `DseAuthorizer` in their internal modes: no class of that name in HCD 2.0; the roles and grants of `system_auth` are kept. The message gives the mapping (`PasswordAuthenticator` or `AllowAllAuthenticator`, `CassandraRoleManager`, `CassandraAuthorizer` or `AllowAllAuthorizer`). Reported only when `AUTH_SCHEME` is not | Set these classes in HCD 2.0's `cassandra.yaml` (they are in the settings to carry) |
@@ -194,7 +210,7 @@ node would fail to load shows here first.
 
 | Code | Severity | What it checks | What the operator does |
 |---|---|---|---|
-| `UNREADABLE_SCHEMA` | blocking | `system_schema.keyspaces`, `tables` or `columns` is in no data directory, or a schema table cannot be read, or `keyspaces` has no row; views exist but DSE's `system_schema.hidden_columns` is missing; `system_auth.role_permissions` cannot be read | Point the tool at the node's data directories (`--data-dir`), run it as root or the DSE user; a damaged sstable is repaired, or the schema restored from a snapshot, on DSE |
+| `UNREADABLE_SCHEMA` | blocking | `system_schema.keyspaces`, `tables` or `columns` is in no data directory, or a schema table cannot be read, or `keyspaces` has no row; views exist but DSE's `system_schema.hidden_columns` is missing; `system_auth.role_permissions` cannot be read. An sstable of these tables in the `big` format cannot be read: the tool refuses it before opening it, since opening it offline could delete its `Summary.db` or rewrite its `TOC.txt` (`SSTABLE_FORMAT` reports it too) | Point the tool at the node's data directories (`--data-dir`), run it as root or the DSE user; on a running node, run it again (an sstable may have been compacted away while it was read); for a `big` sstable, `nodetool upgradesstables` on DSE first; a damaged sstable is repaired, or the schema restored from a snapshot, on DSE |
 | `UNLOADABLE_KEYSPACE` | blocking | A keyspace whose replication HCD 2.0 cannot load | `ALTER KEYSPACE` on DSE to `NetworkTopologyStrategy` or `SimpleStrategy` |
 | `UNLOADABLE_TYPE` | blocking | A user type HCD 2.0 cannot load (a DSE-only field type, for example) | Change or drop it on DSE, with the tables that use it |
 | `UNLOADABLE_TABLE` | blocking | A table HCD 2.0 cannot load (its flags, options or columns); a view HCD 2.0 cannot load (its options, its columns, or a compaction or compression class HCD 2.0 does not have), or whose base table cannot be loaded; a dropped column whose type HCD 2.0 cannot parse | Tables: change or drop them on DSE. Views: drop them on DSE and create them again once no node runs DSE. Dropped columns: recreate the table without that history (copy the data to a new table), or contact support |
@@ -220,7 +236,7 @@ node would fail to load shows here first.
 
 | Code | Severity | What it checks | What the operator does |
 |---|---|---|---|
-| `INTERNODE_TLS` | blocking or warning, by DSE release and DSE's `enable_legacy_ssl_storage_port` (table below) | DSE encrypts internode traffic (`server_encryption_options.internode_encryption` other than `none`). The message also says what is validated (runbook header and section 0) | By case, in the table below; in every case, the HCD 2.0 settings listed after it |
+| `INTERNODE_TLS` | blocking or warning, by DSE release and DSE's `enable_legacy_ssl_storage_port` (table below) | DSE encrypts internode traffic (`server_encryption_options.internode_encryption` other than `none`). The message also says what is validated (the runbook's header and section 0 give the details) | By case, in the table below; in every case, the HCD 2.0 settings listed after it |
 
 The cases of `INTERNODE_TLS`. The release is the one `nodes/local` records. DSE reads the key as true when it is
 `true`, `yes` or `on`, in any case, quoted or not; a quoted value with spaces is not true.
@@ -249,8 +265,8 @@ In every case, in HCD 2.0's `cassandra.yaml` (section 3b step 3):
   HCD 2.0.
 
 The tool reads `enable_legacy_ssl_storage_port` in DSE's file, not what the running DSE uses, and only on the node it
-inspects. On DSE 6.9.7 and later with internode TLS, the node report's `runbook_steps` adds a step `Section 1,
-internode TLS on DSE 6.9`, and the aggregate is `READY` only if every node passes (`NODE_BLOCKED` names the blocked
+inspects. On DSE 6.9.7 and later with internode TLS, the node report's `upgrade_steps` adds a step
+`Internode TLS on DSE 6.9: …`, and the aggregate is `READY` only if every node passes (`NODE_BLOCKED` names the blocked
 ones). Keep the runbook's check by hand as a cross-check (section 1, "Internode TLS on DSE 6.9"; section 3a, P3).
 
 Whether the nodes agree on `storage_port` and on their TLS settings is checked by the aggregate (section 4 below).
@@ -263,7 +279,9 @@ Whether the nodes agree on `storage_port` and on their TLS settings is checked b
 | `OLDER_TRIE` | info | Trie sstables older than `bb` (DSE 6.0 to 6.7), which HCD 2.0 reads as they are | Nothing |
 | `SSTABLE_WITHOUT_TOC` | warning | sstables without a `TOC.txt`, named, up to 20 per table; HCD 2.0 writes the missing one when it opens them; neither DSE 6.8 nor DSE 6.9 writes it at its start (DSE 6.9 from DSE's code, not run; their `nodetool verify`, offline sstable tools and backup service do) | Find out why before the upgrade. With a `ba` or `bb` sstable among them (the versions whose format supports DSE's zero-copy streaming), a likely cause right after a repair (section 1 item 6, step 8 of the order of work; with several data centers also item 7) or another streaming operation is DSE's zero-copy streaming, which writes an sstable without `TOC.txt` (DSE 6.8 and 6.9 alike; a partially streamed one also without `Filter.db` and `Digest.crc32`): if DSE's `system.log` or its archives have the line `ZeroCopySSTableWriter … Writing partial component DATA to <the sstable's Data.db file>` (or, for an sstable streamed whole, `… Writing entire component DATA to <the sstable's Data.db file>`) for every such sstable of the table (the finding names the first 20; section 1 item 0 lists them all), the warning can be accepted (HCD 2.0 reads such an sstable); otherwise look for an incomplete copy or restore, or a damaged disk |
 | `TXN_LOG_UNREADABLE` | warning | Transaction logs that cannot be read; every sstable of those directories was checked instead. HCD 2.0 refuses to start while such a log remains | Run the tool again once DSE's operation is over; a log left after DSE's drain and stop must go (restart DSE) before the upgrade |
-| `LOW_DISK_SPACE` | warning | Per file system: less usable space than the bytes of the sstables it holds (the upgrade snapshot keeps every sstable after compaction rewrites it); or the free space cannot be read | Free space, or plan to clear the snapshot (`nodetool clearsnapshot -t pre-cc5-<timestamp>`) as soon as a rollback is no longer needed; check with `df` |
+| `LOW_DISK_SPACE` | warning | Per file system: less usable space than the bytes of the sstables it holds (the upgrade snapshot keeps every sstable after compaction rewrites it); or the free space cannot be read | Free space, or plan to clear the snapshot (`nodetool clearsnapshot -t pre-hcd-<timestamp>`) as soon as a rollback is no longer needed; check with `df` |
+| `HINTS_COMPRESSION` | blocking | DSE's `cassandra.yaml` sets `hints_compression`, so DSE writes compressed hints files; or DSE hints files still on the node record parameters in their header, a compression or an encryption (the message names each file with the names of its parameters, never their values). HCD 2.0 cannot convert such a file at its start: it keeps the file and does not deliver its hints. *(Not validated: unit tests only; DSE was not run with the setting. Blocking, with the check of the files' headers, confirmed by the upgrade owner)* | Remove `hints_compression` from DSE's `cassandra.yaml` and restart DSE on the node (section 1, "Required DSE release": with the restarts of step 2b of the order of work); the files written before keep their compression: with every node up, wait until DSE has delivered them and they are gone, before the first node of the cluster is upgraded, then run the tool again, which names the compressed files left. For an encrypted file, turn off DSE's `transparent_data_encryption_options` (`TDE_COMMITLOG`) and wait for the files written before in the same way; the tool's remedy names `hints_compression` only |
+| `HINTS_UNREADABLE` | warning | DSE hints files whose header cannot be read (a checksum that does not match, a header cut short), so whether they are compressed is not known | Run the tool again (DSE may have been writing them); if a file stays unreadable, find out why before the first node of the cluster is upgraded: HCD 2.0 cannot convert a damaged hints file either |
 | `PENDING_HINTS` | warning | DSE hints files not delivered yet, by target; files for host ids in neither `nodes/local` nor `nodes/peers` (dropped at the conversion); or the hints directory cannot be listed | Before the node is upgraded, wait until the files for DSE nodes are gone (HCD 2.0 converts and delivers the others); find out which nodes unknown host ids were for (section 3b, steps 0 and 3b) |
 | `NON_DSE_HINTS` | warning | Hints files DSE did not write (left by an earlier run of HCD 2.0) | Remove them as the rollback procedure says (section 4) |
 | `HINTS` | info | No hints directory | Nothing |
@@ -274,7 +292,7 @@ Whether the nodes agree on `storage_port` and on their TLS settings is checked b
 
 | Code | Severity | What it checks | What the operator does |
 |---|---|---|---|
-| `LIVE_UNAVAILABLE` | warning | A `nodetool` command failed, timed out or could not run | Check that DSE runs and that `nodetool` reaches it (host, port, credentials: `--nodetool-arg`) |
+| `LIVE_UNAVAILABLE` | warning | A `nodetool` command failed, timed out or could not run | Check that DSE runs and that `nodetool` reaches it (host, port, user and password file: `--nodetool-arg`, with `-pwf <file>` rather than `-pw <password>`, which the process list shows) |
 | `LIVE_COMMAND_UNKNOWN` | info | A command this DSE release does not have (DSE 6.8 has no `listpendinghints`); the hints directory is still checked on disk | Nothing |
 | `LIVE_STATUS` | warning | Nodes not `UN` in `nodetool status` | Every node must be `UN` before a node is upgraded (section 3a, P1) |
 | `LIVE_SCHEMA` | warning | More than one schema version in `nodetool describecluster` | One version before the first upgrade; exactly two in the mixed phase, which is expected (section 3a, P2) |
@@ -296,30 +314,40 @@ Whether the nodes agree on `storage_port` and on their TLS settings is checked b
 
 ## 4. Aggregate mode
 
-The aggregate reads every `*.json` file of one directory and checks the cluster as a whole, whatever the number of
-data centers. Its result is `READY` (exit 0) when it has no blocking finding, else `BLOCKED` (exit 1).
+The aggregate reads the regular files named `*.json` of one directory, not its subdirectories, and follows no link;
+it checks the cluster as a whole, whatever the number of data centers. It never reads a node's files and needs no
+running node. Its result is `READY` (exit 0) when it has no blocking finding, else `BLOCKED` (exit 1). It reads each
+report strictly and fails closed: every key the node inspection always writes must be there, with its type, once.
+
+`READY` needs all of these: every report is a complete node report of this tool, of its report format and of the
+release of the tool that aggregates, written at most 24 hours before the aggregate; no node report is blocked; every
+node runs the same DSE release, with one schema version and one cluster name; no node is reported twice; every DSE
+peer a report lists has a report of its own (a peer already on HCD 2.0 needs none); every DSE node has the same
+`storage_port`.
 
 | Code | Severity | What it checks | What the operator does |
 |---|---|---|---|
-| `NODE_BLOCKED` | blocking | Node reports with blocking findings (or a result other than `READY`), each listed with its blocking codes | Resolve them, then run the tool on those nodes again |
+| `NODE_BLOCKED` | blocking | Node reports not ready: each listed with its blocking codes, or as `BLOCKED` without a blocking finding | Resolve them, then run the tool on those nodes again |
 | `MISSING_REPORT` | blocking | A DSE node listed in some report's `peers` has no report of its own (a peer already on HCD 2.0 needs none) | Run the tool on it and add its report; a stale entry of a node that left is refreshed by a restart of DSE on the nodes listing it |
 | `DUPLICATE_REPORT` | blocking | More than one report for one node: the same host id, or the same broadcast address | Keep the latest report of each node |
 | `MIXED_RELEASES` | blocking | The nodes run different DSE releases | One release on every node, 6.9 preferred (section 3a, P3) |
 | `SCHEMA_DISAGREEMENT` | blocking | The nodes record different schema versions in `nodes/local` | Wait for schema agreement (`nodetool describecluster`), then run the tool on every node again |
 | `CLUSTER_NAMES` | blocking | The reports come from more than one cluster | Aggregate one cluster at a time |
-| `MIXED_TOOL_BUILDS` | blocking | The reports come from different builds of the tool, or from another build than the one aggregating | Run the tool of the HCD 2.0 build to be installed on every node, and aggregate with that build |
+| `MIXED_TOOL_BUILDS` | blocking | The reports come from different releases of the tool, or from another release than the one aggregating | Run the tool of the HCD 2.0 release to be installed on every node, and aggregate with that release |
 | `MIXED_STORAGE_PORTS` | blocking | The DSE nodes differ in `storage_port`. A report without one counts as 7000, the default of both products; `07000` reads as octal and `0x1B62` as hexadecimal, as a YAML loader reads them. Why it matters: DSE's pre-4.0 messages give addresses without a port, and HCD 2.0 completes them with its own `storage_port` | Make every DSE node's `cassandra.yaml` set the `storage_port` DSE runs with, the same everywhere. Check by hand DSE's JVM options for `-Dcassandra.storage_port` (and, with internode encryption, `-Dcassandra.ssl_storage_port`): each must be absent or give the file's port (appendix A.11). Run the tool again. Carry that port into HCD 2.0 unchanged (section 3b step 3) |
-| `UNREADABLE_REPORT` | blocking | A file that is not a report of this tool, has no node section, a newer report format, an empty entry in its peers, findings or settings, or cannot be parsed | Run the tool again on those nodes with `--json`, with the same build |
-| `NO_REPORT` | blocking | No node report in the directory | Collect the `--json` report of every DSE node into one directory |
+| `UNREADABLE_REPORT` | blocking | A file that is not JSON or not a JSON object, is over 16 MiB, writes a key twice, or is not a node report of this tool and of its report format (another tool, another `kind`, no or another `format_version`); a node report without a key the node inspection always writes (`software_version`, `generated_at`, `result`, `node`, `peers`, `findings`, `upgrade_path` with its `settings`, `access_controls`), with a value of the wrong type, a `result` other than `READY` or `BLOCKED`, a `generated_at` that is no time, an empty entry in its peers, findings or settings, or a finding without a code or severity; a `READY` report whose node section lacks the host id, the addresses, the cluster name, the release or the schema version | Run the tool again on those nodes with `--json`, with the same release, and remove from the directory any file that is not a node report of this tool |
+| `STALE_REPORT` | blocking | Reports written more than 24 hours before the aggregate, or more than 10 minutes after its time (the message gives the time of each and of the aggregate). *(The blocking and both limits confirmed by the upgrade owner)* | Run the tool again on those nodes, then aggregate the new reports at once; check the clocks of the nodes if a report was written after the aggregate |
+| `NO_REPORT` | blocking | No readable node report in the directory | Collect the `--json` report of every DSE node into one directory |
 | `INTERNODE_TLS` | warning | The DSE nodes differ in `internode_encryption`, or, with encryption, in `ssl_storage_port` | Give every DSE node the same settings before the upgrade; the remedy explains which port each product dials, and asks for the JVM option check by hand (appendix A.11) |
 | `TOPOLOGY_MISMATCH` | warning | A node recorded with more than one data center or rack: in its own `nodes/local` and in the `nodes/peers` of the others (also for a node without a report) | Check that node's snitch settings and `nodetool status` on the nodes that record it otherwise, then run the tool again on them |
 | `NO_GRANTS_READ` | warning | Some node checks permissions, but no report read a row of `system_auth.role_permissions`, so the access-control checks had nothing to check | Inspect every node with all its data directories, after `nodetool flush system_auth` |
 | `UPGRADED_PEERS` | info | Nodes already on HCD 2.0, listed as peers (no report needed) | Nothing |
 | `AGGREGATE_REPORT_SKIPPED` | info | Aggregate reports found in the directory, skipped | Nothing |
+| `NOT_A_FILE_SKIPPED` | info | Entries of the directory named `*.json` that are not regular files (directories, links), skipped | Nothing |
 | `PAXOS_ROLLBACK_REPORT_SKIPPED` | info | Rollback-mode reports found in the directory, skipped | Nothing |
 
-A report whose `upgrade_path` is null, or whose `cassandra.yaml` could not be read (it is already in
-`NODE_BLOCKED`), is left out of the `MIXED_STORAGE_PORTS` and `INTERNODE_TLS` comparisons.
+A report whose `cassandra.yaml` could not be read (it is already in `NODE_BLOCKED`) is left out of the
+`MIXED_STORAGE_PORTS` and `INTERNODE_TLS` comparisons; a report without `upgrade_path` is an `UNREADABLE_REPORT`.
 
 **Output.** The aggregate prints `Reports read: <n>, in <m> data centers` (and how many reports have no data center
 recorded), then the nodes grouped by data center, each with its file, rack, result and counts, as each node's
@@ -334,20 +362,23 @@ Before a node rolled back to DSE starts, its open Paxos rounds must be completed
 restore replaces `system.paxos` with the pre-upgrade snapshot (section 4, steps 5 and 6). The tool runs with HCD 2.0
 stopped after its drain and DSE not started. It does not check that precondition.
 
-**Its options.** `--snapshot <tag>` names the snapshot the rollback restores; it is needed when the node has several
-`pre-cc5-*` snapshots, which is always the case after an earlier rollback and re-upgrade. `--paxos-dir <dir>` adds a
-directory of `system.paxos` sstables, needed when the restore of `system` already ran: pass each quarantined
-`<quarantine>/pre-cc5-<timestamp>/<n>/system/paxos-<id>` table directory that holds HCD 2.0's sstables (section 4 step
-5). `--not-restored` states that `system` has not been restored yet; it is refused with `--paxos-dir`. `--dc <name>`
-gives this node's data center; by default it comes from `nodes/local`, else `cassandra-rackdc.properties`.
+**Its options.** `--snapshot <tag>` names the snapshot the rollback restores, by its tag, not a path; it is needed when
+the node has several `pre-hcd-*` snapshots, which is always the case after an earlier rollback and re-upgrade.
+`--paxos-dir <dir>` adds a directory of `system.paxos` sstables, needed when the restore of `system` already ran: pass
+each quarantined `<quarantine>/pre-hcd-<timestamp>/<n>/system/paxos-<id>` table directory that holds HCD 2.0's sstables
+(section 4 step 5). `--not-restored` states that `system` has not been restored yet; it is refused with `--paxos-dir`.
+`--dc <name>` gives this node's data center; by default it comes from `nodes/local`, else `cassandra-rackdc.properties`.
 `--serial-consistency` and `--cql` are described below.
 
 **What it lists.** It reads, each sstable on its own, the `system.paxos` sstables of the data directories, of the
-`pre-cc5-<timestamp>` snapshot (the only one, or the one named with `--snapshot`) and of each `--paxos-dir`. A row
-is open when `proposal_ballot` is set and `most_recent_commit_at` is absent or older (by time-UUID timestamp); empty
-proposals (from a serial read or an LWT that did not apply) count. It finds each table by `cf_id` in the schema of
-the data directories and of the snapshot, renders the partition key as CQL, and writes one `SELECT … LIMIT 1` serial
-read per partition.
+`pre-hcd-<timestamp>` snapshot (the only one, or the one named with `--snapshot`) and of each `--paxos-dir`. It opens
+sstables offline, without validation, and only in the trie format: a `big` sstable is refused before it is opened, since
+opening it could delete its `Summary.db` or rewrite its `TOC.txt`, and is a problem of the report (check it by hand with
+`sstabledump` on a copy of its files). A row is open when `proposal_ballot` is set and `most_recent_commit_at` is absent
+or older (by time-UUID timestamp); empty proposals (from a serial read or an LWT that did not apply) count. A proposal
+no later than its commit is listed too when the commit expires before the proposal within 24 hours of the run, since DSE
+would then read the proposal alone. It finds each table by `cf_id` in the schema of the data directories and of the
+snapshot, renders the partition key as CQL, and writes one `SELECT … LIMIT 1` serial read per partition.
 
 **What each partition gets**, by the keyspace's replication and the serial consistency:
 
@@ -367,10 +398,14 @@ read per partition.
 | `NOTHING_TO_READ` | 0 | No partition has an open round |
 | `READS_LISTED` | 0 | Every open round is covered by the reads listed, or needs none: run the reads (step 6) |
 | `NO_READ_NEEDED` | 0 | Open rounds, none of which needs a read |
-| `NEEDS_ATTENTION` | 1 | Some partitions need a decision (`CHOOSE`, `MANUAL`, `CANNOT_PROTECT`, `CHECK`), or the report lists problems: unreadable sstables, schemas or nodes files; `system.paxos` missing from the data directories or the snapshot; a `--paxos-dir` with no `system.paxos` sstable, read twice, or not the directory it names; a `system` that looks restored or partly restored (pass `--paxos-dir` or `--not-restored`); an unknown data center, or one that contradicts the nodes files (pass or check `--dc`); a directory whose sstables cannot be listed; a `--serial-consistency` keyspace in no schema |
+| `NEEDS_ATTENTION` | 1 | Some partitions need a decision (`CHOOSE`, `MANUAL`, `CANNOT_PROTECT`, `CHECK`), or the report lists problems: unreadable sstables (a `big` one included), schemas or nodes files; a data directory without `system.paxos` (`system/paxos-<id>`), whose Paxos state is then not read (check `--data-dir`), or `system.paxos` missing from the snapshot; an unreadable `cassandra.yaml`, for which DSE's default directories were assumed (pass `--conf-dir` or `--cassandra-yaml`, or `--data-dir` and `--metadata-dir`); a `--paxos-dir` with no `system.paxos` sstable, read twice, or not the directory it names; a `system` that looks restored or partly restored (pass `--paxos-dir` or `--not-restored`); an unknown data center, or one that contradicts the nodes files (pass or check `--dc`), or no data center in the nodes files with an unreadable `cassandra-rackdc.properties` (pass `--dc`, or `--rackdc <file>`); a directory whose sstables cannot be listed; a `--serial-consistency` keyspace in no schema |
 
 On exit 1, read the report, run the tool again with the options it names, and repeat until only entries that need a
 decision are left (section 4 step 5 lists them).
+
+**How long the reads hold.** The tool reads the Paxos state as of its run. The screen output, both cqlsh files and the
+JSON (`valid_until`) give a time 24 hours after the run: if DSE does not start before it, run the tool again, and run
+the reads of the new files.
 
 **The cqlsh files.** With `--cql <file>`, the tool writes the `SERIAL` reads to `<file>` and the `LOCAL_SERIAL` reads to
 `<file>-local-serial.cql` (`<file>` without its `.cql`), deleting both files of an earlier run first. Without `--cql` it
@@ -391,7 +426,6 @@ The tool sees DSE's files, not the running process, and only one node at a time.
 | With internode TLS on DSE 6.9.7 and later: that the running DSE uses `enable_legacy_ssl_storage_port` (it was restarted since it was set, and `ss -tln` lists both ports); in the mixed phase, the key on the DSE nodes other than the next one | Section 1, "Internode TLS on DSE 6.9"; section 3a, P3 |
 | That every node runs the required DSE patch release (the tool checks 6.8 or 6.9, and one release across nodes) | Section 1, "Required DSE release"; section 3a, P3 |
 | `hint_window_persistent_enabled` unset or `true` in DSE's `cassandra.yaml` | Section 1, "Required DSE release" |
-| `hints_compression` unset in DSE's `cassandra.yaml` (HCD 2.0 cannot convert a compressed DSE hints file) | Section 1, "Required DSE release" |
 | The seed lists, with several data centers | Section 1, order of work step 4b; section 3, "Seeds" |
 | JDK 17 and the HCD 2.0 tarball staged on each node | Section 3, "Staging, before 3a" |
 | The per-table NodeSync flag, and the short `gc_grace_seconds` | Section 1 item 6 |
