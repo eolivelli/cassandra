@@ -4985,3 +4985,24 @@ P22 amended, every PR ported); `plan/stages.md` the decision; `plan/runbook-sour
 `README.md` the status.
 
 Decision 3dz records it.
+
+## 2026-10-30 — the preflight tool's TDE texts fixed, P18's streaming refusal kept (3dz)
+
+The owner answered 7.2.21 (7.1.41: P18's refusal of the plain-text retry kept on streaming connections, no code change:
+no streaming with a DSE 6 node works with this software anyway) and 7.2.22 (7.1.42: the preflight tool's TDE texts
+fixed, no new detection, since the TDE gates go away once TDE support lands). P22's follow-up `d99b74159b`; P23 to P25
+rebased on it (`4500dfd9af`, `86155e3946`, `9c3ecca631`); `57a86d1e49` on `dse-to-cc5-split-fixes`, built on the
+integration branch at `f8502591f8`, which fast-forwarded to it, then merged with `97a74f49e7` as `e3750a9afb`; it
+replaces `ccfdbce99b`, made on `2b49cfe285`, with the same patch and the same code tree, tested there
+(`DsePreflightTest`, checkstyle). The code of DSE 6.8.65 and 6.9.26 shows that `system_info_encryption` also encrypts
+`system.batches`, `system.paxos`, `system_backups.backup_stores` and `system_backups.backup_configurations`, the commit
+log and the saved caches, and that `transparent_data_encryption_options` adds nothing to a hints file's header:
+`TDE_COMMITLOG` now names the commit log only, `TDE_TABLE`'s remedy rewrites the four tables (`nodetool upgradesstables
+-a system batches paxos` and `nodetool upgradesstables -a system_backups`) with the system key kept until the rewrite is
+done and the older hints files are delivered, and both `HINTS_COMPRESSION` remedies say "compressed or encrypted".
+`PREFLIGHT.md`, both runbooks, `OVERVIEW.md` (its counts measured again at `57a86d1e49`: 152 main files, +23,931/−544;
+847 test files, +62,793/−289; 999 files, +86,724/−833, group 12 +16 and +43), `README.md`, `plan/stages.md`,
+`plan/runbook-sources.md`, `plan/patches.md` and the annotation of A06 follow (`97a74f49e7` and this entry's commit).
+Still deferred, as new detection: commit log segments and `system_backups` sstables left encrypted.
+
+Decision 3dz (`plan/stages.md`) records it.
