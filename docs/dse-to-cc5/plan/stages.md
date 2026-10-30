@@ -3858,6 +3858,30 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    P16's and P17's texts (appendices A.3, A.4, A.7, A.9), awaiting the owner's approval. `OVERVIEW.md` §8's counts
    measured again against `b8bdd16490` (151 main files, +22,896/−541; 843 test files, +59,858/−289; 994 files,
    +82,754/−830). Details in `HISTORY.md` (2026-10-30).
+3dy. (2026-10-30) **The preflight tool and the two-DC tests opened: all 26 patches open.** P22 (#99, `ba13ced3d3`, on
+   the preview branch: node inspection), P23 (#100, `49e59dc403`: schema inspection), P24 (#101, `35094ffb65`: cluster
+   aggregate), P25 (#102, `52af03c110`: Paxos rollback) and P21 (#103, `9d13ffbccc`, on the preview branch as 7.2.17
+   recommends: the two-DC tests) are open, draft, label `dse6-split`, their fixes on the integration branch
+   (`d040ecca9f`, `84dc15e9ea`, `74c0c885c7`, `ed17b13c51`, `612b479b15`). New in P22: the blocking `HINTS_COMPRESSION`
+   on DSE's `hints_compression` and, beyond the owner's approval, on DSE hints files whose header records a compression
+   or an encryption, with the warning `HINTS_UNREADABLE` (7.2.19); in P24 the blocking `STALE_REPORT`, reports more than
+   24 hours older than the aggregate or 10 minutes newer (7.2.20); in P23 and P25 the refusal of `big` sstables before
+   they are opened (opening one offline may delete or rewrite its files), and in P25 a data directory without
+   `system.paxos` reported. P06's javadocs of `CassandraAuthorizer` restored by P23, not P22. The completeness check
+   with every patch open: no split error, the 1.7 exclusions and six texts of the sibling rule (P15 with P19 and P20)
+   left to whichever of each pair merges second. The documents describe the tool as it now is (`PREFLIGHT.md`, the
+   runbook and its reference: no runbook section in the tool's texts, `upgrade_steps`, the new findings, `-pwf`, the
+   24-hour limits), awaiting the owner's approval; the owner's C7 rename, `pre-hcd-<timestamp>` for the snapshot, its
+   copy of the node metadata and the quarantine, in the documents and in the lab (which keeps reading the old names).
+   `OVERVIEW.md` §8's counts measured again against `b8bdd16490` (151 main files, +23,482/−541; 844 test files,
+   +60,840/−289; 995 files, +84,322/−830). The owner's answers the same day, verbatim: "7.2.11: b", "7.2.18: yes",
+   "7.2.17: yes", "7.2.13: yes", "7.2.14: translate as a follow-up", "7.2.15: let's keep it", "7.2.16: ye", "P22:
+   block", "P24: yes": the plain fallback refused in `DSE_6` towards a pre-4.0 or unknown peer (P18 follow-up), a lost
+   HCD 2.0 node removable and the replacement refusal reworded (P15 follow-up), P21 on the preview branch, "or repair
+   the view" (P20 follow-up), the view updates DSE stored on its own disk translated by a new P26 on P20, the label kept
+   on the preview's origin PR, the lost-node silence threshold a property (P15 follow-up), both new preflight findings
+   blocking; recorded as decided, the code in progress (`plan/patches.md` 7.1.33 to 7.1.40). Details in `HISTORY.md`
+   (2026-10-30, 3dy).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

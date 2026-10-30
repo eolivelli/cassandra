@@ -20,7 +20,9 @@ correction of how DSE stores `MODIFY`, approved the same day (3du); the runbook'
 DSE's `hints_compression` added to section 1 at the owner's request (3dv, not validated); and the procedure for a DSE
 node lost for good during the upgrade (section 6), which follows the code change the owner chose, with the texts of
 appendices A.3, A.4, A.7 and A.9 as HCD 2.0 now words them and the advice for a view batch in section 6, added on
-2026-10-30, awaiting the owner's approval (3dx, not validated);
+2026-10-30, awaiting the owner's approval (3dx, not validated), with the preflight tool's texts and checks as HCD 2.0
+now ships them and the snapshot named `pre-hcd-<timestamp>`, corrected the same day, awaiting the owner's approval
+(3dy, not validated);
 `RUNBOOK-REFERENCE.md` is its reference (1.2 approved by decisions 3bh, 3bk, 3bl, 3bm, 3bo, 3bp, 3bs, 3bt, 3bu, 3bw,
 3bx, 3by, 3cd, 3ce, 3ci and 3q; the runbook split decided by 3bq; first version of 2026-10-06, stage 12). The product
 code is on the stacked stage branches (stages 0–10 and 12b delivered, stage 14's code rounds, and stage 15 (a)'s sync
@@ -190,9 +192,19 @@ and, for the SSL fallback with optional internode encryption, an explicit `optio
 code turned out to ignore with `dc` and `rack`, so it was not written and the question is put to the owner again. A DSE
 node lost for good during the upgrade can now be removed, at the owner's choice ("Fix in DSE_6 too"), with a runbook
 procedure not validated until a lab check the owner has to run. P14 (fork PR #92), P19 (#93), P15 (#95), P20 (#96),
-P16 (#97) and P17 (#98) are open, their fixes on the integration branch; P21 needs a base holding both
-branches of P13 (proposed: the preview branch), and P22 to P25 go on the preview branch now that P17 is in it
-(`plan/patches.md` 7.1.25 to 7.1.32, 7.2.11 and 7.2.13 to 7.2.18; 3dx).
+P16 (#97) and P17 (#98) are open, their fixes on the integration branch; P21 needed a base holding both
+branches of P13 (proposed: the preview branch, where it is now open, below), and P22 to P25 go on the preview branch
+now that P17 is in it
+(`plan/patches.md` 7.1.25 to 7.1.32, 7.2.11 and 7.2.13 to 7.2.18; 3dx). P22 to P25, the preflight tool (fork PRs #99
+to #102, P22 on the preview branch, each next one on the one before), and P21, the two-DC tests (#103, on the preview
+branch, as recommended and then chosen by the owner), are open, their fixes on the integration branch: all 26
+patches are open, and the completeness check finds no split error. New in the tool: the blocking `HINTS_COMPRESSION`
+(with a check of the hints files' headers beyond the owner's approval) and `STALE_REPORT`, both confirmed by the
+owner; the documents and the lab follow the tool and its `pre-hcd-` snapshot tag. The owner answered the open questions
+the same day: the plain fallback of optional internode encryption refused in `DSE_6` (P18), a lost HCD 2.0 node
+removable (P15), "or repair the view" (P20), the lost-node silence threshold a property (P15), each a follow-up in
+progress, and a new patch, P26, for the view updates DSE stored on its own disk (`plan/patches.md` 7.1.33 to 7.1.40;
+3dy).
 Next: at the release cut, the release's version number in the runbook's header and section 1. Stage 15's TDE work is
 parked (3ck) and out of scope of the first version, as are stage 13 and the validation at scale (3dd). This branch holds
 the documents, questionnaires, answers and lab automation; `HISTORY.md` has the details.

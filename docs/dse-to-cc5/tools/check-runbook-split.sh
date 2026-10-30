@@ -242,7 +242,8 @@ EOF
 #     upgrade runbook", "the preflight section of the upgrade runbook";
 #   in prose: the remaining phrases below (the runbook's preflight, remedy, replication rules, ...), and two phrases of
 #     DsePreflightTest's javadocs about the tool's texts ("cite the runbook", "a proposed runbook change"), which cite
-#     no part of it;
+#     no part of it, and a third one since 2026-10-30, on the document references no text of the tool may hold ("the
+#     upgrade runbook, its sections and appendices");
 #   in PREFLIGHT.md, which cites only the runbook's sections (its "Sections cited are those of RUNBOOK.md"), every
 #     "section N[, item X | step(s) X [and Y] | PX [to PY] [and PZ] | TX | FX | "<heading>" | order of work step X]" and
 #     appendix, with or without "runbook" before it, and the named headings above, but "section N below" or "above",
@@ -251,6 +252,9 @@ EOF
 # or plan .md file or of SECURITY.md, A42 or A57, a bare check label ("P1 checked between nodes") and identifiers
 # (runbookSteps, runbook_steps, method names): none of them is a runbook citation. The code cites one appendix, A.11
 # (R-e's "check it by hand: runbook appendix A.11").
+# Since 2026-10-30 the preflight tool cites no runbook section (its texts and its upgrade steps, the former
+# runbook_steps, were reworded): the entries for it below describe the code as it was, are reported as not cited any
+# more, and stay so that the check still maps an older code ref.
 cat > "$T/citations" <<'EOF'
 section 0|s0|S:tools/dsepreflight/NodeInspector, SchemaInspector (TDE, decision 3i)
 section 1|s1|S:tools/dsepreflight/DsePreflight, NodeInspector (INTERNODE_TLS); T:DsePreflightTest
@@ -291,6 +295,7 @@ runbook's header its validated matrix and its not validated list and section 0|v
 runbook security first|security|S:tools/dsepreflight/SchemaInspector (LONE_WRITE_GRANT's remedy); T:DsePreflightTest
 cite the runbook|-|T:DsePreflightTest (a javadoc on the tool's texts)
 proposed runbook change|-|T:DsePreflightTest (a javadoc on the plan ids no text may hold)
+the upgrade runbook its sections and appendices|-|T:DsePreflightTest (a javadoc on the document references no text may hold)
 rollback procedure of the runbook|s4|S:service/Dse6AccessControlCheck, Dse6NonCoreTraces; T:dsecompat tests, Dse6AccessControlCheckTest, Dse6NonCoreTracesTest, Dse6IndexClassesTest; SEC
 dse 6 upgrade runbook|-|S:config/InternodeCompatibilityMode, service/Dse6NonCoreTraces, Dse6SaiVersionPin, StartupChecks; T:several
 preflight section of the upgrade runbook|s1-item0|S:tools/dsepreflight/DsePreflight (usage)
@@ -342,6 +347,7 @@ BEGIN {
             "replication rules of the runbook|as the runbook prescribes|the runbook requires|the runbook passes|" \
             "as the runbook quotes it|step of the upgrade runbook|runbook's remedy|runbook keeps paxos_variant v1|" \
             "runbook's rule on paxos repair|\\(see the runbook\\)|runbook steps for this node|" \
+            "the upgrade runbook, its sections and appendices|" \
             "steps of the runbook that apply|the runbook step add|the runbook \\(.runbook\\.md", NAMED, "|")
 }
 function prep(i,   l) {

@@ -23,9 +23,9 @@ replaces them on DSE before upgrading the first node.
 **The check at startup.** An upgraded node refuses on the table extension key `DSE_RLACA`, the only one DSE writes (by
 `RESTRICT ROWS`, removed by `UNRESTRICT ROWS`). Other extension keys are not DSE access controls; the first startup pass
 lists them in one INFO line. The check reads `system_auth.role_permissions` and the schema at startup in `DSE_6` mode.
-It refuses when any row has a non-empty `restricted` set or a `rows/…` resource, or when a table carries `DSE_RLACA`.
-The refusal lists the roles, resources and tables (with the tenant column) and the statements to run on DSE, for
-example:
+It refuses when any row has a non-empty `restricted` set or a `rows/…` resource granted permissions, or when a table
+carries `DSE_RLACA`. The refusal lists the roles, resources and tables (with the tenant column) and the statements to
+run on DSE, for example:
 ```
 internode_compatibility_mode DSE_6 refused: DSE access controls that this software does not enforce would grant access if ignored (found by this node's replica): row-level restricted tables in the schema [ks.t (tenant column tenant)]. Roll this node back to DSE, remove them there (UNRESTRICT ROWS ON ks.t) and upgrade it again; or start with -Dcassandra.internode_compatibility_mode.ignore_dse_restrictions=true to drop them knowingly
 ```

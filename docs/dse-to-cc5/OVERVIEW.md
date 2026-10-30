@@ -163,8 +163,10 @@ The full list is [section 0 of RUNBOOK.md](RUNBOOK.md#s0).
   upgrade owner's request, that DSE does not compress its hints files (HCD 2.0 cannot convert them; not validated).
   The additions of 2026-10-30, a procedure for a DSE node lost for good during the upgrade, which follows the code
   change the upgrade owner chose, with the refusal and log texts HCD 2.0 now writes for it and for the access-control
-  check, and the advice for a batch that writes to a materialized view, await the upgrade owner's approval (not
-  validated).
+  check, and the advice for a batch that writes to a materialized view, and the corrections of the same day for the
+  preflight tool as HCD 2.0 now ships it (its texts cite no runbook section any more, its new checks of DSE's
+  compressed hints files and of the age of the reports it aggregates, how long the reads of a rollback hold, and the
+  snapshot of each upgrade named `pre-hcd-<timestamp>`), await the upgrade owner's approval (not validated).
   [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md) is its reference, with the same section numbers: the full procedure, the
   rationale, the edge cases and what was validated.
 - **Validated on DSE 6.9.26**: one data center of three nodes, and two data centers of three nodes each, with
@@ -183,11 +185,12 @@ The full list is [section 0 of RUNBOOK.md](RUNBOOK.md#s0).
 
 ## 7. Tools
 
-- **`dsepreflight`** runs on a DSE node from the unpacked HCD 2.0 tarball, with JDK 17. It reads the node's files
-  and asks its `nodetool`, and never changes either. It reports `READY` (exit 0) or blocking findings (exit 1), each
-  with a remedy; exit 2 means it could not inspect the node. `dsepreflight --aggregate` checks the reports of every
-  node together. `dsepreflight --paxos-rollback` lists the open Paxos rounds of a node being rolled back.
-  [PREFLIGHT.md](PREFLIGHT.md) describes every check it makes, and what it leaves to the operator.
+- **`dsepreflight`** runs on a DSE node from the unpacked HCD 2.0 tarball, with JDK 17. It reads the node's files and
+  asks its `nodetool`, and never changes either. It reports `READY` (exit 0) or blocking findings (exit 1), each with a
+  remedy; exit 2 means it could not inspect the node. `dsepreflight --aggregate` checks the reports of every node
+  together, each written at most 24 hours before it. `dsepreflight --paxos-rollback` lists the open Paxos rounds of a
+  node being rolled back. [PREFLIGHT.md](PREFLIGHT.md) describes every check it makes, and what it leaves to the
+  operator.
 - **`nodetool compatstatus`** runs against an HCD 2.0 node. It prints the compatibility modes, the sstable format
   written, each peer's messaging version, the DSE peers seen, the SAI version pinned, the DSE access controls not
   enforced and the requests refused during the upgrade, among others.
@@ -219,11 +222,11 @@ groups its tests also use are in parentheses. A later code round may still add a
 | 9 | Gossip | DSE's gossip states and their numbering, the echo retries to DSE nodes, and the gossip exchange with DSE peers. | `gms/DseGossipStates`, `gms/DseEchoRetries`, `gms/EndpointState`, `gms/Gossiper`, `gms/GossipDigestAck` | 11, +1,175/−144 | 6, +2,607/−212 | 2, 3, 10 (1) | Shared path: the gossip state serializer and the digest handlers. |
 | 10 | Operational guards and the schema freeze | Refuses schema changes, topology changes, repair, import and similar operations during the upgrade, and the reads DSE cannot serve. | `service/DseUpgradeGuards`, `service/DseReadGuard`, `service/StorageService`, `service/StorageProxy`, `cql3/statements/schema/AlterSchemaStatement` | 11, +1,139/−23 | 8, +2,110/−1 | 2, 3, 4, 7, 8, 9 | Calls on shared entry points. The guards also act in `NONE` while a DSE peer is known; they are inert in a cluster that never ran DSE. |
 | 11 | Startup checks | Refuses `DSE_6` on a node that already ran without it, without the SAI pin, or with a DSE version to gossip that it may not use; warns about EC2 names that differ from DSE's; refuses `NONE` while a DSE peer or the upgrade marker remains. | `service/StartupChecks`, `service/Dse6SaiVersionPin`, `service/DseUpgradeMarker`, `service/CassandraDaemon`, `locator/Ec2Snitch` | 5, +1,074/−74 | 3, +1,500/−0 | 2, 3, 4, 5, 6, 8 (1) | Runs in `NONE` too. Inert on a node that never saw DSE. |
-| 12 | The preflight tool | `dsepreflight`: the offline check of a DSE node, the cluster aggregate and the Paxos rollback listing. | the `tools/dsepreflight/*` classes, the `tools/bin/dsepreflight` script | 13, +6,840/−1 | 5, +5,685/−0 | 2, 3, 4, 5, 7, 8, 11 (1) | None: a new offline tool. |
+| 12 | The preflight tool | `dsepreflight`: the offline check of a DSE node, the cluster aggregate and the Paxos rollback listing. | the `tools/dsepreflight/*` classes, the `tools/bin/dsepreflight` script | 13, +7,426/−1 | 6, +6,664/−0 | 2, 3, 4, 5, 7, 8, 11 (1) | None: a new offline tool. |
 | 13 | `nodetool compatstatus` | The operator's view of the mode, the peers and the refusals, and the JMX attributes behind it. | `tools/nodetool/CompatStatus`, `tools/NodeProbe`, `net/MessagingServiceMBeanImpl` | 5, +543/−1 | 1, +634/−0 | 2, 3, 5, 8, 11 | None: a new command and new read-only attributes. |
-| 14 | In-JVM tests and build | Mixed-cluster tests with HCD 1.2 nodes standing in for DSE, their harness, and the build and CI targets that run them. | `test/distributed/…/dsecompat/`, `build.xml`, `.build/run-tests.sh`, `.build/build-rat.xml`, `test/bin/build-hcd12-dtest-jar.sh` | 5, +89/−4 | 36, +7,608/−2 | all | Every in-JVM test node now runs two DSE startup checks and waits for its queued sstable deletions at stop (`Instance`), and the existing `jvm-dtest` split leaves out the new tests that start HCD 1.2 nodes, which get their own target. |
+| 14 | In-JVM tests and build | Mixed-cluster tests with HCD 1.2 nodes standing in for DSE, their harness, and the build and CI targets that run them. | `test/distributed/…/dsecompat/`, `build.xml`, `.build/run-tests.sh`, `.build/build-rat.xml`, `test/bin/build-hcd12-dtest-jar.sh` | 5, +89/−4 | 36, +7,611/−2 | all | Every in-JVM test node now runs two DSE startup checks and waits for its queued sstable deletions at stop (`Instance`), and the existing `jvm-dtest` split leaves out the new tests that start HCD 1.2 nodes, which get their own target. |
 | 15 | Misc | `.gitignore` and `.gitmodules`: the HCD 1.2 jar's build directory, a local working directory and this project's lab submodule. | `.gitignore`, `.gitmodules` | 2, +8/−0 | 0 | – | None. Only `build-hcd12/` belongs in an HCD 2.0 pull request, with group 14. |
-| | **Total** | | | **151, +22,896/−541** | **843, +59,858/−289** | | **994 files, +82,754/−830**, as the diff reports. |
+| | **Total** | | | **151, +23,482/−541** | **844, +60,840/−289** | | **995 files, +84,322/−830**, as the diff reports. |
 
 The test data holds 442 binary files; `git diff --numstat` counts no lines for them. A few files hold changes of
 several groups and would be split by hunk across pull requests: above all `service/StorageService` (guards, the new

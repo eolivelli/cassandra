@@ -4676,3 +4676,179 @@ integration commits and restore lists), P15's lost-node design, P20's new code, 
 `RUNBOOK-REFERENCE.md`, `SECURITY.md`, `OVERVIEW.md` and `README.md` the additions.
 
 Decision 3dx records it.
+
+## 2026-10-30 — the preflight tool and the two-DC tests opened: all 26 patches open; the owner's answers (3dy)
+
+**P22 opened.** Draft fork PR #99, `HCD-608: [P22] DSE 6 compatibility: preflight tool, node inspection`, label
+`dse6-split`, branch `dse6/p22-preflight-node` on the preview branch at `f228cb324a`, one commit, `ba13ced3d3`, opened
+on 2026-10-30; three review rounds, clean (the read-only behaviour and the secrets checked). 17 files, +5 983/−3 (12
+production files, +3 539/−3, `NodeInspector` 2 029; 5 test files, +2 444). Beyond the plan: the three javadocs of
+`CassandraAuthorizer` and the class javadoc of `CassandraAuthorizerDseNamesTest`, P06's texts planned for P22, go to
+P23, whose schema inspection alone calls those methods; `DseTableReader` is cut to the table directories and the table
+described from the sstable headers (its row reading joins P23; the snapshot read, `readSSTable` and
+`isTableDirectoryName` join P25), and `DseNodeFixture` likewise (`writeRows`, `deletePartitions`, `write` join P23); a
+new test helper, `hints/HintsDescriptorBytes`; a new test, `rowLevelAccessControlInDseYamlBlocks`, on both sides; the
+tests read the reports with `JsonUtils` (`ClusterAggregate.READER` is P24's); nothing of P07's view tests (P15 restored
+them). New code, on both sides: `HINTS_COMPRESSION`, blocking, when DSE's `cassandra.yaml` sets `hints_compression`
+(7.1.22, 7.1.30: approved, blocking to confirm) and also, at the reviewer's request and beyond the owner's approval,
+when a DSE hints file still on the node records parameters (a compression or an encryption) in its header, the message
+naming each file with the names of its parameters, never their values; `HINTS_UNREADABLE`, a warning, for a header that
+cannot be read. Both are put to the owner (`plan/patches.md` 7.2.19; answered below). The cleanups: C1; C4
+(`theDse6865FixtureNodeIsReadyAndLeftUntouched`); C6, no runbook, section or `SECURITY.md` reference in the tool's
+runtime texts, the upgrade steps labelled (`Snapshot: …`), the heading "Upgrade steps for this node", the JSON key
+`upgrade_steps` for `runbook_steps`; C7, `pre-hcd-<timestamp>` in the disk-space finding and the snapshot step. No
+server behaviour changes, in any mode: a `CassandraRelevantEnv` constant and a javadoc (a row of 1.2). The gate, green
+(JDK 17): `DsePreflightTest` (66), `DsePreflightToolTest` (2), `DseNodesFilesTest` (6), `DseTlsPortsTest` (9),
+`CassandraAuthorizerDseNamesTest` (3), `ant artifacts` with `--help` run from the tarball, checkstyle, checkstyle-test
+and `ant rat-check`. On the integration branch: `d040ecca9f`, built on `4a6152399d` (the merge of 3dx's documents),
+fast-forwarded and mirrored. Texts later patches restore, listed under P22: P23 (the schema inspection's parts of
+`NodeInspector`, `access_controls`, the quieting of `StatsMetadata`, `DseTableReader`'s rows, the javadocs of
+`CassandraAuthorizer`, the fixture's writers, the schema versions of the tests), P24 (the aggregate's sentences, usage,
+misuse, printing and exit codes, `DEFAULT_STORAGE_PORT`, `AGGREGATE`), P25 (the rollback mode, the script's header,
+`sstablesIn`, the guard against document references).
+
+**P23 opened.** Draft fork PR #100, `HCD-608: [P23] DSE 6 compatibility: preflight tool, schema inspection`, branch
+`dse6/p23-preflight-schema` on P22, one commit, `49e59dc403`; four review rounds, clean (read-only, no secret,
+`system_auth.roles` never read, names escaped). 13 files: 9 production files (+1 205/−28; `SchemaInspector` 930) and 4
+test files (+766/−25). Changed in review, on both sides: a `big` sstable is refused before it is opened, in
+`DseTableReader.read()` and not in the reader the Paxos rollback shares (opening it offline may delete `Summary.db` or
+rewrite `TOC.txt`; P22's `SSTABLE_FORMAT` reports it anyway), with `UNREADABLE_SCHEMA`'s remedy naming
+`nodetool upgradesstables` and a run again on a running node; names escaped; custom index classes looked up without
+being initialised; an iterator closed; the `Security` step honest (a review for proxy grants, and "not checked
+completely (not read: dse.yaml)" for an input not read); an empty `rows/` grant not blocking; the count of the views
+step. Beyond the plan: P22's restores (`NodeReport`, `DsePreflight`, `DseTableReader`, `DseNodeFixture`,
+`DsePreflightToolTest`) and P06's three javadocs of `CassandraAuthorizer` with `CassandraAuthorizerDseNamesTest`. No
+server behaviour changes (1.2): `createTableParamsFromRow` public, `nonCoreKeyspaceFeature` added, javadocs. The gate,
+green: `DsePreflightTest` (101), `DsePreflightToolTest` (2), `DseNodesFilesTest` (6),
+`CassandraAuthorizerDseNamesTest` (3), `Dse6NonCoreTracesTest` (17), `DseViewHiddenColumnsTest` (10),
+`SchemaKeyspaceTest` (11), the tarball's `--help`, checkstyle and RAT. On the integration branch: `84dc15e9ea`, built
+on `d040ecca9f`. Texts it leaves for P24 (the aggregate's clauses, `DEFAULT_STORAGE_PORT`, `AGGREGATE`, test helpers
+made package-visible) and P25 (the snapshot read, `readSSTable`, `sstablesIn`, `isTableDirectoryName`), with two risks
+for P25: `readSSTable` opened `big` sstables, and the snapshot's schema read refused the `big` format with a remedy
+wrong on a node being rolled back.
+
+**P24 opened.** Draft fork PR #101, `HCD-608: [P24] DSE 6 compatibility: preflight tool, cluster aggregate`, branch
+`dse6/p24-preflight-aggregate` on P23, one commit, `35094ffb65`; four review rounds, clean. 8 files: 5 production files
+(+919/−17; `ClusterAggregate` 781) and 3 test files (+1 370/−10; `ClusterAggregateTest` 1 315). Changed in review, on
+both sides: strict reading of the reports (every key the node inspection always writes, the tool, kind, report format
+and result checked, a `READY` report giving its node's host id, address, cluster name, release and schema version; a
+value of the wrong type, a key written twice or a file over 16 MiB is unreadable); links not followed, the entries that
+are not regular files listed (`NOT_A_FILE_SKIPPED`); `--aggregate` refuses every other option but `--json` and `--help`;
+`--json` never replaces a file that is not an aggregate report; the findings printed before the JSON is written;
+"release" for "build"; `NODE_BLOCKED` "nodes not ready"; new and blocking, `STALE_REPORT`, a report written more than 24
+hours before the aggregate or more than 10 minutes after it, put to the owner with its limits (`plan/patches.md` 7.2.20;
+answered below); a Paxos-only option with `--aggregate` refused with "does not apply to --aggregate" on the integration
+branch too. Beyond the plan: P22's and P23's restores in `NodeInspector`, `NodeReport` and `SchemaInspector`. C4:
+`reportsOfTheFixtureNodesAgreeOnceTheyDescribeTheSameCluster`. No server code (1.2). The gate, green:
+`ClusterAggregateTest` (34), `DsePreflightTest` (101), `DsePreflightToolTest` (3), and from the tarball `--help`, two
+fixture nodes inspected and aggregated (exit 1, as expected), an earlier aggregate report skipped, a missing directory
+(exit 2); checkstyle and RAT. On the integration branch: `74c0c885c7`, built on `84dc15e9ea`. Texts it leaves for P25:
+the usage line of `--paxos-rollback`, the order of the misuse checks, the error prefix, the help header and footer, the
+script's header, the skip of rollback reports with `PAXOS_ROLLBACK_REPORT_SKIPPED`, a test expectation.
+
+**P25 opened.** Draft fork PR #102, `HCD-608: [P25] DSE 6 compatibility: preflight tool, Paxos rollback`, branch
+`dse6/p25-preflight-paxos-rollback` (the plan said `dse6/p25-preflight-paxos`) on P24, one commit, `52af03c110`; four
+review rounds, clean. 8 files, +4 391/−39 (6 production files, +2 117/−32; 2 test files, +2 274/−7). P23's first risk
+was real and is fixed, on both sides: opening a `big` sstable offline deletes a `Summary.db` it cannot load and can
+rewrite or create `TOC.txt`, so `readSSTable` refuses a sstable that is not of the trie format before opening it ("check
+it by hand with sstabledump on a copy of its files"), and the tests compare a fingerprint of every node file before and
+after each run; the second: the reader's message is neutral, the node inspection keeping its `upgradesstables` remedy.
+A review blocker, fixed: a data directory without `system.paxos` was skipped silently, so open rounds could be missed
+with exit 0; it is a problem of the report now, as are an unreadable `cassandra.yaml` with DSE's default directories
+assumed and an unknown data center with an unreadable rackdc file. Also changed: a proposal no later than its commit is
+listed when the commit expires before it within 24 hours of the run; `valid_until`, 24 hours after the run, in the
+output, both cqlsh files and the JSON; `--snapshot` takes a tag only; `written_by` from `proposal_version` only; the
+guard `DOCUMENT_REFERENCE` in `DsePreflightTest`; C4's test names; C7, `pre-hcd-` and `hcd-written-quarantine`. After
+the port, P25's tool sources equal the integration branch's. No server code (1.2). The gate, green:
+`PaxosRollbackTest` (29), `DsePreflightTest` (101), `DsePreflightToolTest` (3), `ClusterAggregateTest` (34), and from
+the tarball `--help` (the lines the lab reads present) and `--paxos-rollback` on a fixture node (exit 0, the node's
+files unchanged); checkstyle and RAT. On the integration branch: `ed17b13c51`, built on `74c0c885c7`.
+
+**P21 opened.** Draft fork PR #103, `HCD-608: [P21] DSE 6 compatibility: mixed-cluster tests with two data centers`,
+branch `dse6/p21-multi-dc-tests` (the plan said `dse6/p21-two-dc-tests`) on the preview branch at `f228cb324a`, one
+commit, `9d13ffbccc`; two review rounds, clean. 7 test classes, +1 528, test-only (a row of 1.2). Its base follows the
+recommendation of 7.2.17, decided while the patches were being prepared; the owner then agreed ("7.2.17: yes", below).
+The gate, green: `ant test-jvm-dtest-dse` on the seven classes (8 tests), checkstyle-test and RAT. On the integration
+branch: `612b479b15` (the comments of the two-DC tests), built on `ed17b13c51`; the integration branch and
+`dse-to-cc5-split-fixes` are at `612b479b15`, mirrored to the IBM remote (the integration branch and the preview
+branch). P21's classes equal the integration branch's.
+
+**Every patch open; the completeness check.** With P21 to P25, all 26 patches, P00 to P25, are open as draft PRs with
+the label `dse6-split` and the author `enrico.olivelli@ibm.com` (the committer is still the personal address on P00,
+P01, P02, P04 and P05, `plan/patches.md` section 4); none of P13 to P17 and P19 to P25 is ported to origin.
+The check of section 5 of `plan/patches.md`, run on `main-5.0` at `b8bdd16490` with the tops of P00, P17, P18, P20,
+P25 and P21, met one conflict, the sibling rule's sentence of `DseViewHiddenColumnCatalog` (P15 and P20), resolved
+with the integration branch's content, and then differed from the integration branch at `612b479b15` in 12 files: the
+six exclusions of 1.7 (the `bdp/` entry of `.gitignore`, the two shipped yaml files, `test/conf/latest_diff.yaml`,
+`DefaultMemtableConfigurationTest`, `MixedModeReadWriteTest`) and six texts of the sibling rule not restored yet, each
+by whichever of the pair merges second: P15 and P19, the suffix ": repair is refused while it is in progress" of
+`BatchlogManager`'s `repairWhen` with `DseBatchlogReplayTest`, the guard comments of `DseBatchlogStateTest`, the
+javadoc, guard comments and repair-refusal assertions of `DsePaxosStateTest` (with the import of `NodeToolResult`), the
+clause of `DsePaxosRowsTest`; P15 and P20, the comment on `allowDdl` of `DseViewWireFormatTest` and the switch of the
+mode around its import. No split error. The preview branch was not rebuilt: `f228cb324a` differs from the integration
+branch by P21 to P25, the excluded files and those six files.
+
+**The documents.** `PREFLIGHT.md` describes the tool as it now is: `HINTS_COMPRESSION` (blocking, both conditions, as
+the owner confirmed, below, and, for an encrypted DSE hints file, transparent data encryption turned off, a remedy the
+tool's text lacks, 7.2.19) and `HINTS_UNREADABLE`; the aggregate's strict reading, `STALE_REPORT` (blocking, 24 hours
+and 10 minutes, as the owner confirmed), `NOT_A_FILE_SKIPPED`, `NODE_BLOCKED`'s "nodes not ready", the release of the
+tool, the options of `--aggregate` and of its `--json`; `UNREADABLE_SCHEMA`'s `big` sstables and remedy, the empty
+`rows/` rows of `ROW_LEVEL_ACCESS`, `LIVE_UNAVAILABLE`'s `-pwf`; `upgrade_steps` with its labels and "not checked
+completely", `access_controls` with its two keys, the screen report, the usage as `--help` now spaces it; the rollback
+mode's tag-only `--snapshot`, trie-only reading, the proposal listed when its commit expires, the new problems and
+`valid_until`; section 6 loses the row of `hints_compression`. `RUNBOOK.md` and `RUNBOOK-REFERENCE.md` no longer say
+that the tool cites the runbook ("How to use this runbook", the order of work, the header), quote the `DSE_RELEASE` note
+and the remedies that end with the check by hand of DSE's JVM options as the tool now words them, name `upgrade_steps`
+and the step `Internode TLS on DSE 6.9:`, say that the preflight blocks on `hints_compression` and compressed DSE hints
+files (the reference drops "The preflight does not check the setting"), give `-pwf` for `nodetool`, the aggregate's
+release of the tool, its 24-hour limit and its strict reading, the rollback mode's new problems, its refusal of `big`
+sstables and the 24-hour validity of its reads; appendix B and the "Not validated" lists have `HINTS_COMPRESSION` and
+`STALE_REPORT`; the status block of `RUNBOOK.md` and a line of the reference's Header history name these corrections,
+awaiting the upgrade owner's approval. The owner's C7 rename: the snapshot of section 3b step 1, the copy of the node
+metadata directory under its name and the quarantine of section 4's restore are `pre-hcd-<timestamp>` in the runbook,
+its reference and `PREFLIGHT.md` (`OVERVIEW.md` and `SECURITY.md` name neither). `SECURITY.md` says that the startup
+check refuses a `rows/…` resource granted permissions, as the check and the preflight read it.
+`tools/check-runbook-split.sh` accepts the javadoc of the tool's new guard against document references, and says why its
+entries for the tool are kept. `OVERVIEW.md` §6 names the corrections and §7 the aggregate's 24 hours; §8's counts are
+measured again against `b8bdd16490` (151 main files, +23,482/−541; 844 test files, +60,840/−289; 995 files,
++84,322/−830): group 12 main +586, tests +979 and one file (`HintsDescriptorBytes`, counted with the preflight's tests),
+group 14 tests +3.
+
+**The lab.** Lab commit `cccb5ff` on the lab's master: `upgrade-node.yml` takes the snapshot `pre-hcd-<timestamp>`;
+`rollback-node.yml` finds this upgrade's tag, `pre-hcd-<timestamp>` or `pre-cc5-<timestamp>` for a node upgraded by an
+earlier lab commit, and passes it to `dsepreflight --paxos-rollback` with `--snapshot`, which every build of the tool
+takes as it is, so the lab keeps working with tarballs from before and after the rename; the lab names its own
+quarantine (the tool names none), now `hcd-written-quarantine/<timestamp>`, and reads
+`cc5-written-quarantine/<timestamp>` instead when an earlier lab commit already restored that rollback there. The
+comments of the Paxos playbook and its script and the lab's README follow. Checked with
+`ansible-playbook --syntax-check` and the choice of the tag on sample directories, not on a lab cluster; the preflight
+texts the lab skill reads (`Result:`, `exit=`, `Reports read:`, the help line of `--paxos-rollback`, "Only the directory
+given is read, not its subdirectories", the `[DSE_RELEASE]` note) are unchanged. The submodule points at it.
+
+**The owner's answers.** Put to the owner with this round: 7.2.11 (reopened), 7.2.13 to 7.2.18, and the new 7.2.19
+(`HINTS_COMPRESSION` blocking or a warning, and the header check) and 7.2.20 (`STALE_REPORT` blocking, and its limits).
+The owner, verbatim, on 2026-10-30: "7.2.11: b", "7.2.18: yes", "7.2.17: yes", "7.2.13: yes", "7.2.14: translate as a
+follow-up", "7.2.15: let's keep it", "7.2.16: ye" (read as yes), "P22: block", "P24: yes" (`plan/patches.md` 7.1.33 to
+7.1.40). So: 7.2.11 (b), in `DSE_6` `OutboundConnection` refuses its plain fallback towards a peer at a pre-4.0 or
+unknown version, a follow-up commit on P18 and on the integration branch; 7.2.18 (b), the exception of the removal
+extended to an HCD 2.0 node lost during the upgrade and the replacement's refusal reworded to the removal, a follow-up
+commit on P15 and on the integration branch, the runbook's section 6 entry to follow once the code lands; 7.2.17, P21
+stays on the preview branch; 7.2.13 (b), "or repair the view" in the advice of a kept view batch, a follow-up commit on
+P20 and on the integration branch; 7.2.14, the view updates DSE stored on its own disk translated by a new patch, P26,
+"DSE 6 compatibility: view updates DSE stored on its own disk", on P20 (its entry, a row of the summary and of section
+8, planned); 7.2.15, the origin PR of the preview keeps the label `dse-to-hcd2`, the skill unchanged; 7.2.16, the
+silence threshold of a lost DSE node a system property, a follow-up commit on P15 whose worker names it (1.6 of the plan
+records it once known); 7.2.19 and 7.2.20, `HINTS_COMPRESSION` (with the header check) and `STALE_REPORT` (24 hours, 10
+minutes) stay blocking. Recorded as decided; the code is in progress, and the documents change with each follow-up as it
+lands. `PREFLIGHT.md` and the reference say both findings are confirmed, and the reference's Header history adds it.
+
+`plan/patches.md` records P21 to P25 as opened (their entries: files, deviations, review changes, behaviour, gates,
+integration commits, restore lists), the rows of 1.2, C6 and C7 done in the tool, the sizes, the shared-files table
+(seven rows), the graph and the preview branch, the titles, authors and labels of section 4, the completeness check
+(section 5, and under P15, P19 and P20), section 6 (the commits, the renames in the documents and the lab, C6 in the
+documents), the decisions made while preparing and the owner's answers (7.1.33 to 7.1.40), 7.2.11 and 7.2.13 to 7.2.20
+decided, the new P26 (its entry, the summary, the graph, the merge waves, the status), the follow-ups of P15, P18 and
+P20, risk 7.3.6 and the status rows; `plan/stages.md` the decision; `plan/runbook-sources.md` the sources and the
+counts; `README.md` the status.
+
+Decision 3dy records it.

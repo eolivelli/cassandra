@@ -224,6 +224,11 @@ is quoted in each row.
   to version 2.2", its clause on the corrections awaiting approval removed; the inline marks of 3du are now
   "*(… not validated.)*" or "*(Not validated.)*"; the status block names the check of `hints_compression` added to
   section 1 at the owner's request.
+- 3dy (2026-10-30, awaiting the upgrade owner's approval): the status block names the corrections of the same day for
+  the preflight tool as HCD 2.0 now ships it (P22 to P25, fork PRs #99 to #102; on the integration branch `d040ecca9f`,
+  `84dc15e9ea`, `74c0c885c7` and `ed17b13c51`): its texts cite no runbook section (cleanup C6 of `plan/patches.md`),
+  its new checks (`HINTS_COMPRESSION`, `STALE_REPORT`, the 24-hour `valid_until` of the rollback mode) and the snapshot
+  tag `pre-hcd-<timestamp>` (cleanup C7); the closing clause "and the preflight tool cites them" removed.
 
 ### `validated`
 
@@ -272,6 +277,8 @@ is quoted in each row.
 - 3dx (2026-10-30, awaiting the upgrade owner's approval): the removal of a DSE node lost for good and the rule that
   counts a node as lost (`s6-lost-node` below); P15's in-JVM `Dse6LostDseNodeTest` and `Dse6UpgradeGuardsTest` inject
   gossip states; the lab check planned as answer A62 (its prompt with the owner) has not run.
+- 3dy (2026-10-30): `HINTS_COMPRESSION` (P22) and `STALE_REPORT` (P24) blocking, unit tests only
+  (`DsePreflightTest`, `ClusterAggregateTest`); DSE was not run with `hints_compression`.
 
 ## The sections
 
@@ -291,6 +298,9 @@ In the order of the reference; anchors without ids are not listed.
 - Decision 3g: production operators work by hand; the lab playbooks only automate the same steps for tests.
 - Decision 3cj (2) and the owner's answers of 2026-10-21: the bullet "facts carry their source (answer ids, lab
   milestones, decisions)" removed; no ids in user-facing docs.
+- 3dy (2026-10-30): neither `dsepreflight` nor HCD 2.0's messages cite a runbook section: cleanup C6, done in the
+  tool by P22 to P25, and guarded by `DsePreflightTest` (`DOCUMENT_REFERENCE`, P25); the upgrade steps labelled
+  (`NodeInspector.buildUpgradePath`); `PREFLIGHT.md` gives the sections.
 
 ### `security`
 
@@ -400,6 +410,14 @@ In the order of the reference; anchors without ids are not listed.
   DSE nodes on the node being upgraded, and DSE keeps the hints for an upgraded node until its own upgrade (`s3b-load`),
   so a compressed file held for a node upgraded meanwhile would reach HCD 2.0. The preflight does not read the key
   (`PREFLIGHT.md` section 6, a new row); a preflight finding is new code of P22 (`plan/patches.md`).
+- 3dy (2026-10-30, awaiting the upgrade owner's approval): the preflight checks it, where the text said it did not:
+  `NodeInspector`'s `HINTS_COMPRESSION` (P22, `ba13ced3d3`; integration `d040ecca9f`), blocking when DSE's
+  `cassandra.yaml` sets `hints_compression` (`isSetValue`) and when a DSE hints file (`-v` in its name) records
+  parameters in its header (`hintsFileParameters`: the header's checksums, then its JSON parameters, their names only in
+  the message); `HINTS_UNREADABLE`, a warning, for a header it cannot read. The check of the headers was added at P22's
+  reviewer's request, beyond the owner's approval (7.1.22, 7.1.30): `plan/patches.md` 7.2.19 asked the owner, with the
+  blocking, and the owner kept both ("P22: block", 7.1.40). Unit tests only (`DsePreflightTest`, with the helper
+  `HintsDescriptorBytes`).
 
 ### `s1-build`
 
@@ -425,6 +443,14 @@ In the order of the reference; anchors without ids are not listed.
   (A59 addendum, A58 follow-up 17), `conf/cassandra_latest.yaml` pin (decision 3cf).
 - Stage 15 (a)'s next code round of 2026-10-21 (fork PR #64): the preflight texts (queued items 1 to 3, L04 findings 1
   and 3) and the 114-bucket cell count histogram (L04 finding 4); the `DSE_RELEASE` note as the quick check.
+- 3dy (2026-10-30, awaiting the upgrade owner's approval): the `DSE_RELEASE` note "… is accepted; the upgrade requires
+  the latest DSE 6.9 patch release, which this tool does not check" (`NodeInspector`, P22; it said "the runbook
+  requires" and cited section 1); the step `Internode TLS on DSE 6.9:` of `upgrade_steps` (it was `runbook_steps`, with
+  `Section 1, internode TLS on DSE 6.9:`); the `INTERNODE_TLS` text ends at what is validated (the clause on the
+  runbook's header and section 0 dropped); the remedies' check by hand ends "the command line of the running DSE process
+  lists the -D options it was started with" (`NodeInspector.CHECK_SSL_STORAGE_PORT_OPTION`, `ClusterAggregate`'s
+  `MIXED_STORAGE_PORTS`; it said "runbook appendix A.11"). The lab's quick check reads the help lines of
+  `--paxos-rollback` and `--paxos-dir` and the `[DSE_RELEASE]` code, which these texts do not change.
 
 ### `s1-tls69`
 
@@ -448,6 +474,10 @@ In the order of the reference; anchors without ids are not listed.
   1); at most 20 sstables per table (the round of fork PR #64, confirmed by the owner 2026-10-21).
 - 3dd (approved by 3de): both zero-copy lines at INFO, so in `system.log` (A61 Q61.1 to Q61.3); `debug.log` and "its
   log level was not checked" removed: "Corrections after A61 and the consistency pass", above.
+- 3dy (2026-10-30, awaiting the upgrade owner's approval): `-pwf <password file>` for `nodetool`, never `-pw` (the
+  option help of `--nodetool-arg` and `LIVE_UNAVAILABLE`'s remedy, P22); the aggregate's release of the tool
+  (`MIXED_TOOL_BUILDS` reworded to "release", P24) and its 24-hour limit (`STALE_REPORT`, P24,
+  `ClusterAggregate.MAX_REPORT_AGE`).
 
 ### `s1-order-2b`
 
@@ -533,6 +563,10 @@ In the order of the reference; anchors without ids are not listed.
   removed): a snapshot left behind would count as an earlier upgrade in way back 4 and in section 4 step 5. Not run on a
   node: the lab's `upgrade-node.yml` takes the same copy (lab commit `f340880`, which also undoes the attempt on a
   failure), its shell block run on scratch directories only, one with the copy on another file system.
+- 3dy (2026-10-30, awaiting the upgrade owner's approval): the tag `pre-hcd-<timestamp>`, where it was
+  `pre-cc5-<timestamp>` (cleanup C7: `PaxosRollback.SNAPSHOT_PREFIX`, P25; the disk-space finding and the snapshot step
+  of `NodeInspector`, P22), in section 3b step 1, way back 4, section 4 steps 5 and the restore, and the copy of the
+  node metadata directory under the snapshot's name. The lab takes the same tag (lab commit `cccb5ff`).
 
 ### `s3b-step3`
 
@@ -697,11 +731,23 @@ In the order of the reference; anchors without ids are not listed.
   run (lab commit `f340880`), and runs the check as a report only, before its Paxos block (the runbook stops on what the
   lab only shows; its storage mode is asserted, and its `upgrade-node.yml` always sets `bb`, numeric identifiers and the
   SAI pin), its shell block run on scratch directories only, the check by its syntax only.
+- 3dy (2026-10-30, awaiting the upgrade owner's approval), from P25 (`52af03c110`; integration `ed17b13c51`):
+  `--snapshot` takes a tag, not a path (`PaxosRollback`'s usage error); the trie format only, a `big` sstable refused
+  before it is opened (`DseTableReader.readSSTable`: opening one offline deletes a `Summary.db` it cannot load and can
+  rewrite `TOC.txt`, found by P23's review and confirmed by P25's tests); a proposal no later than its commit listed
+  when the commit expires before it within 24 hours (`COMMIT_EXPIRY_MARGIN_SECONDS`); the problems of an unreadable
+  `cassandra.yaml` with DSE's default directories assumed, of a data directory without `system/paxos-<id>` (a blocker of
+  P25's review: its rounds were skipped with exit 0) and of no data center in the nodes files with an unreadable
+  `cassandra-rackdc.properties`; the usage error adds the problems found before it (`problemsSoFar`). Unit tests
+  (`PaxosRollbackTest`) and a run from the tarball on a fixture node; not run on a lab cluster.
 
 ### `s4-step6`
 
 - A51: both files run through the DSE node of the rolled-back node's data center; its keyspaces had three replicas per
   data center (the replication-factor-2 rules covered by unit tests only); "the labs validated a DSE coordinator only".
+- 3dy (2026-10-30, awaiting the upgrade owner's approval): the reads hold 24 hours: `valid_until` in the JSON, and
+  "Run the tool again if DSE does not start before <time> (within 24 hours of the run): the Paxos state is read as of
+  the run." in the screen output and both cqlsh files (`PaxosRollback.validity`, P25).
 
 ### `s4-restore`
 
@@ -986,6 +1032,13 @@ In the order of the reference; anchors without ids are not listed.
 - A45: DSE 6.8 with `all` listens on `ssl_storage_port` only (from DSE 6.8.65's code).
 - The quoted aggregate `INTERNODE_TLS` remedy of 2026-10-19 vs 2026-10-20 (A58 follow-up 17, A59 addendum): now the
   2026-10-20 text only.
+- 3dy (2026-10-30, awaiting the upgrade owner's approval): the upgrade steps and their labels (P22); `HINTS_COMPRESSION`
+  and `HINTS_UNREADABLE` (P22); the aggregate's strict reading (`ClusterAggregate.problem`, `REQUIRED_KEYS`, the 16 MiB
+  limit, a key written twice), the regular files named `*.json` only, no link followed (`NOT_A_FILE_SKIPPED`), the
+  options it takes (`DsePreflight.AGGREGATE_OPTIONS`), `--json` that replaces only an aggregate report, "nodes not
+  ready" (`NODE_BLOCKED`), "release" for "build", and `STALE_REPORT` (24 hours, 10 minutes: `MAX_REPORT_AGE`,
+  `MAX_CLOCK_SKEW`), all P24's (`35094ffb65`; integration `74c0c885c7`), unit tests only; the blocking of `STALE_REPORT`
+  and its limits confirmed by the owner ("P24: yes", `plan/patches.md` 7.2.20, 7.1.40).
 
 ### `b`
 
@@ -993,6 +1046,8 @@ In the order of the reference; anchors without ids are not listed.
   `MIXED_STORAGE_PORTS` rows, now the required build's remedies.
 - Stage 12b (2026-10-08): the `INTERNODE_TLS` block (unit tests only).
 - Decision 3k: DSE 6.9 preferred.
+- 3dy (2026-10-30): the row of `hints_compression` and compressed DSE hints files (`HINTS_COMPRESSION`, P22; unit tests
+  only).
 
 ### `c`
 
@@ -1029,7 +1084,10 @@ In the order of the reference; anchors without ids are not listed.
   (`plan/patches.md` 7.1.22). "Its additions of 2026-10-30, the procedure for a DSE node lost for good during the
   upgrade (section 6), which follows the code change the upgrade owner chose, with the texts of appendices A.3, A.4,
   A.7 and A.9 as HCD 2.0 now words them and the advice for a materialized view in section 6's entry on a batch that
-  cannot be decoded, await the upgrade owner's approval (not validated)": 3dx (`plan/patches.md` 7.1.32).
+  cannot be decoded, await the upgrade owner's approval (not validated)": 3dx (`plan/patches.md` 7.1.32). "And its
+  corrections of the same day, the preflight tool's texts as it now words them (…), its new checks (…) and the snapshot
+  tag `pre-hcd-<timestamp>` (…), await the upgrade owner's approval": 3dy (P22 to P25 of `plan/patches.md`; the header
+  section above).
 - "No lab round has run such a build yet" (the Build required row): now "No validation run has used such a build
   yet" (3cu: the local runs L01 to L04 are not lab rounds and are not credited); since version 2.2, 3dc: "that
   release".
@@ -1060,7 +1118,8 @@ In the order of the reference; anchors without ids are not listed.
   2026-10-29, at the upgrade owner's request: …" (the check of `hints_compression` in section 1, step 2b's list,
   appendix A.10's "which section 1 rules out"): 3dv (`plan/patches.md` 7.1.22). "Corrected on 2026-10-30, with the code
   change the upgrade owner chose, awaiting the upgrade owner's approval: …" (the lost DSE node, appendices A.3, A.4, A.7
-  and A.9, the advice for a view batch): 3dx (`plan/patches.md` 7.1.32).
+  and A.9, the advice for a view batch): 3dx (`plan/patches.md` 7.1.32). "Corrected again on 2026-10-30, with the
+  preflight tool as HCD 2.0 now ships it, awaiting the upgrade owner's approval: …": 3dy (the sections above).
 - Version 1.2's revision of 2026-10-20 no longer names "the default memtable pinned to `TrieMemtableStage2`": 3de (the
   owner: the pin "is not relevant to this work").
 
@@ -1093,6 +1152,9 @@ In the order of the reference; anchors without ids are not listed.
 - 3dx: the example refusal without "(the rollback procedure of the runbook)" (C6, P16), and the override logged at
   every start (`Dse6AccessControlCheck.warnOfTheOverridesSet`, P16's review), where it said "at every start where it
   drops something (or where a read fails)".
+- 3dy (2026-10-30): the refusal for a `rows/…` resource granted permissions, where it said a `rows/…` resource: a row of
+  a `rows/` resource without permissions grants nothing (`Dse6AccessControlCheck`, as P16 opened it; P23's
+  `SchemaInspector` reads it the same way).
 
 ### `OVERVIEW.md`
 
@@ -1231,6 +1293,16 @@ In the order of the reference; anchors without ids are not listed.
   `MessagingServiceMBean` (+2) and `CompatStatus` (one line fewer); group 14
   `Dse6GuardsTest` (2 lines fewer). The totals: 151 main files, +22,896/−541; 843 test files, +59,858/−289; 994 files,
   +82,754/−830.
+- 3dy: section 6's runbook line names the corrections of 2026-10-30 for the preflight tool (its texts without runbook
+  sections, its new checks of compressed DSE hints files and of the age of the reports, the 24-hour validity of a
+  rollback's reads, the snapshot named `pre-hcd-<timestamp>`), awaiting the upgrade owner's approval; section 7 says
+  that the aggregate takes reports written at most 24 hours before it. Section 8's counts measured again against
+  `b8bdd16490`, after the fixes of P22 to P25 and P21 reached the integration branch (`d040ecca9f`, `84dc15e9ea`,
+  `74c0c885c7`, `ed17b13c51`, `612b479b15`, each a fast-forward): group 12 +586 in its main files (the
+  `tools/dsepreflight` classes and `tools/bin/dsepreflight`; `nodes/DseNodeRecord`, in group 5, changed six lines and
+  keeps its count) and +979 in its tests, with one test file more, `hints/HintsDescriptorBytes` (+46, the helper of the
+  check of the hints files' headers, counted with the preflight's tests); group 14 +3 (the comments of the two-DC
+  tests). The totals: 151 main files, +23,482/−541; 844 test files, +60,840/−289; 995 files, +84,322/−830.
 
 ### `PREFLIGHT.md`
 
@@ -1245,6 +1317,15 @@ In the order of the reference; anchors without ids are not listed.
   of scope of this upgrade", the words of its `system_info_encryption` finding, where it said "for now".
 - 3dv: section 6, a row for `hints_compression` unset in DSE's `cassandra.yaml`, which the tool does not read
   (`plan/patches.md` 7.1.22).
+- 3dy (2026-10-30): every new or changed finding of P22 to P25 (`HINTS_COMPRESSION`, `HINTS_UNREADABLE`, `STALE_REPORT`,
+  `NOT_A_FILE_SKIPPED`, the strict `UNREADABLE_REPORT`, `NODE_BLOCKED`'s "nodes not ready", `MIXED_TOOL_BUILDS`'s
+  release, `UNREADABLE_SCHEMA`'s `big` sstables and remedy, `ROW_LEVEL_ACCESS`'s empty `rows/` rows,
+  `LIVE_UNAVAILABLE`'s `-pwf`), the JSON key `upgrade_steps` with its labels and `access_controls` with its two keys,
+  the rollback report's `valid_until`, the usage as `--help` prints it (the spacing of P24 and P25), the options of the
+  aggregate mode, the rollback mode's problems, trie-only reading and 24-hour validity, `pre-hcd-<timestamp>`; section 6
+  loses the row of `hints_compression`, which the tool now checks. Sources: the tool at `612b479b15`, equal to P25's
+  branch (`52af03c110`); the blocking of `HINTS_COMPRESSION` with the check of the headers and of `STALE_REPORT` with
+  its limits marked as confirmed by the upgrade owner ("P22: block", "P24: yes": `plan/patches.md` 7.1.40).
 
 ## The Header history of the reference before version 2.1
 
