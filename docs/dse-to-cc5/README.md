@@ -6,7 +6,7 @@ Cassandra" shipped as HCD 2.0) possible, and about automating it.
 
 **Start here:** [OVERVIEW.md](OVERVIEW.md), the design in one page for readers new to the project.
 
-Status (2026-10-30): **runbook version 2.2, not for production**: version 2.0, the short operator runbook split from 1.2
+Status (2026-10-31): **runbook version 2.2, not for production**: version 2.0, the short operator runbook split from 1.2
 (stage 14b) and approved by the upgrade owner (decision 3cp), with the runbook changes R9, R10 and R11 the owner
 approved on 2026-10-21 (decision 3cq), the two corrections after A60 (decision 3db), no build date (decision 3dc) and
 the corrections after A61 (decision 3dd), all approved (the wording written beyond 3dc and 3dd's corrections on
@@ -22,7 +22,10 @@ node lost for good during the upgrade (section 6), which follows the code change
 appendices A.3, A.4, A.7 and A.9 as HCD 2.0 now words them and the advice for a view batch in section 6, added on
 2026-10-30, awaiting the owner's approval (3dx, not validated), with the preflight tool's texts and checks as HCD 2.0
 now ships them and the snapshot named `pre-hcd-<timestamp>`, corrected the same day, awaiting the owner's approval
-(3dy, not validated);
+(3dy, not validated), and the corrections of 2026-10-31 with the code changes the owner chose (a node lost for good,
+DSE or HCD 2.0, with its silence threshold a property; the advice for a view batch; the view updates DSE stored now
+replayed; no plain-text retry of internode TLS towards DSE nodes, also in `SECURITY.md`), awaiting the owner's approval
+(3dz, not validated);
 `RUNBOOK-REFERENCE.md` is its reference (1.2 approved by decisions 3bh, 3bk, 3bl, 3bm, 3bo, 3bp, 3bs, 3bt, 3bu, 3bw,
 3bx, 3by, 3cd, 3ce, 3ci and 3q; the runbook split decided by 3bq; first version of 2026-10-06, stage 12). The product
 code is on the stacked stage branches (stages 0–10 and 12b delivered, stage 14's code rounds, and stage 15 (a)'s sync
@@ -204,7 +207,12 @@ owner; the documents and the lab follow the tool and its `pre-hcd-` snapshot tag
 the same day: the plain fallback of optional internode encryption refused in `DSE_6` (P18), a lost HCD 2.0 node
 removable (P15), "or repair the view" (P20), the lost-node silence threshold a property (P15), each a follow-up in
 progress, and a new patch, P26, for the view updates DSE stored on its own disk (`plan/patches.md` 7.1.33 to 7.1.40;
-3dy).
+3dy). The follow-ups of P15, P18 and P20 are done and P26 is open (#104, on P20), all on the integration branch; P18's
+refusal also covers streams, beyond the owner's decision, for the owner to confirm (7.2.21); every PR of the series is
+ported to `datastax/cassandra`; the preview branch is rebuilt, with P21 to P25 rebased on it, and P22's remedy names
+the setting that encrypts DSE's hints files, `system_info_encryption` in `dse.yaml` (not transparent data encryption,
+as the documents said), corrected in the documents too (7.2.19); whether to fix the tool's TDE texts is put to the
+owner (7.2.22; 3dz).
 Next: at the release cut, the release's version number in the runbook's header and section 1. Stage 15's TDE work is
 parked (3ck) and out of scope of the first version, as are stage 13 and the validation at scale (3dd). This branch holds
 the documents, questionnaires, answers and lab automation; `HISTORY.md` has the details.
@@ -273,7 +281,7 @@ team (DSE 6.8.65 too, and anything else that does not need DSE's code: decision 
 | `plan/removal-ticket.md` | The code to remove once DSE 6 support is dropped: guarded call sites, new files, data that outlives the flag drop. | engineers |
 | `plan/upgrade-automation.md` | Requirements for the real upgrade tool (lab and production). Details later. | engineers |
 | `plan/runbook-sources.md` | The sources of the user-facing documents, which carry no ids: for each section of the runbook and its reference, the decisions, answers and runs behind it; where each change of version 2.1 landed, and those of version 2.2 with the build-date text it removed, word for word; the reference's Header history as it stood before. | engineers |
-| `plan/patches.md` | The plan to split the work into pull requests (decision 3dm): the patches P00 to P25, their files, tests, bases, gates and status; the completeness check; the cleanups. | engineers |
+| `plan/patches.md` | The plan to split the work into pull requests (decision 3dm): the patches P00 to P26, their files, tests, bases, gates and status; the completeness check; the cleanups. | engineers |
 | `plan/gate-3ch-unit-classes.txt` | The unit test classes of the merge gate (decisions 3ch and 3cx): this work's own test classes. | engineers |
 | `tools/check-runbook-split.sh` | Read-only check of the runbook split (stage 14b): the code's runbook citations, the anchors, links and Appendix R, no SHA or PR number, and no id of the project in the five user-facing documents. | engineers |
 

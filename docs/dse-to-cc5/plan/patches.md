@@ -1,7 +1,7 @@
 # Patches: the DSE 6 compatibility work as reviewable pull requests
 
 This plan cuts the code of `dse-to-cc5-integration` into 26 self-contained pull requests (and one more, P26, new code
-decided later, decision 3dy) on
+decided later, decision 3dy, opened as decision 3dz records) on
 github.com/eolivelli/cassandra, stacked where the code requires it. The input is the code-only view
 `eolivelli/dse-to-cc5-code-only`: three commits on `8cccc5f3ed9` (the merge base when the view was cut, equal to
 `eolivelli/main-5.0` then; now `b8bdd16490`, section 4):
@@ -60,17 +60,18 @@ Some code runs in every mode on purpose: it reads what DSE left on disk, and tha
 | P12 | `EndpointState` loses the HCD-241 pre-4.0 state translation; gossip is otherwise unchanged byte for byte (decision 3dw: `DsePeerGossipTest.withoutTheModeTheAcksAreWrittenAndReadAsBefore`, every version from 4.0 on); `nodetool compatstatus`, on a node without the mode, notes a DSE node known from gossip only as `(DSE 6 node known from gossip only; reachable in DSE_6 mode only)` | unreachable since `minimum_version` is 40: dead code with `NONE`; the note is printed only for a DSE node's own gossip value |
 | P13 | no production change (decision 3dw); the default build and test targets are unchanged and never need the HCD 1.2 dtest jar; `.build/run-tests.sh` has the new target type `jvm-dtest-dse`, and its `jvm-dtest` split leaves out the new classes that extend `DseDialectTestBase` (and refuses them with `-t`); `.build/docker/run-tests.sh` gives `jvm-dtest-dse` the memory of the other jvm-dtest types; `.gitignore` and `ide/idea-iml-file.xml` name `build-hcd12/` | test infrastructure only |
 | P14 | none (decision 3dx): the schema exchange, the definitions of the replicated system keyspaces, the refusals of what needs tables DSE lacks and the trace rows are each gated by the mode; outbound schema pushes keep their version rule in every mode, which a new test pins | – |
-| P15 | as opened (decision 3dx): `refuseJoinWithDsePeersInGossip` runs in every mode at bootstrap and replace, and refuses only when a gossip state of the shadow round carries a pre-4.0 `NET_VERSION` (DSE's own, 256 or more, or 11 or less), the node being replaced not counted; every other guard (the refused `join` of a node that has not completed its bootstrap included) and `StorageProxy.setPaxosVariant` (the v2 variants only) refuse while a peer is recorded at a pre-4.0 messaging version, which without the mode only a DSE `NET_VERSION` gossiped by an upgraded peer causes, and the removal of a lost DSE 6 node is then allowed as in `DSE_6` (P15's entry); the upgrade marker is no trigger; the schema freeze, the periodic status line and the refusal of repair messages are `DSE_6` only; new `MessagingService.isInstantiated` and `DsePeers.presumedSnapshot` (empty without the mode); the final write of the record of DSE peers at drain is a no-op without the mode | only a gossiped DSE `NET_VERSION` or a pre-4.0 peer triggers the guards, and `minimum_version` stays 40; the guards never create the messaging service without the mode |
+| P15 | as opened (decision 3dx): `refuseJoinWithDsePeersInGossip` runs in every mode at bootstrap and replace, and refuses only when a gossip state of the shadow round carries a pre-4.0 `NET_VERSION` (DSE's own, 256 or more, or 11 or less), the node being replaced not counted; every other guard (the refused `join` of a node that has not completed its bootstrap included) and `StorageProxy.setPaxosVariant` (the v2 variants only) refuse while a peer is recorded at a pre-4.0 messaging version, which without the mode only a DSE `NET_VERSION` gossiped by an upgraded peer causes, and the removal of a lost DSE 6 node is then allowed as in `DSE_6` (P15's entry); the upgrade marker is no trigger; the schema freeze, the periodic status line and the refusal of repair messages are `DSE_6` only; new `MessagingService.isInstantiated` and `DsePeers.presumedSnapshot` (empty without the mode); the final write of the record of DSE peers at drain is a no-op without the mode. Follow-up (decision 3dz): the removal of a lost node of this software (one that gossips a `NET_VERSION` of 4.0 or later) is allowed in `NONE` as in `DSE_6`, while the guards are active there (a DSE 6 node seen in gossip); the new startup check `checkLostNodeSilence` runs in every mode and refuses a start only when `cassandra.internode_compatibility_mode.lost_node_silence_seconds` is set to a value it refuses (1.6), and logs at INFO a value it takes, in `NONE` too; `StorageService.DEFAULT_RING_DELAY_MILLIS` is a new constant, the same 30 s | only a gossiped DSE `NET_VERSION` or a pre-4.0 peer triggers the guards, and `minimum_version` stays 40; the guards never create the messaging service without the mode; the property is unset by default, and a cluster that never ran DSE has no node the guards act on |
 | P16 | as opened (decision 3dx): the check never runs without the mode (both startup passes and the periodic check return at once, the periodic task is scheduled in `DSE_6` only), and its three properties are read only by it; `nodetool compatstatus` prints one more line, `DSE access controls ignored  : not checked (internode_compatibility_mode NONE)`, and its description names the access controls; the MessagingService MBean attribute `DseAccessControlCheck` is an empty map; the source of the lone DSE write grants that `compatstatus` prints reads `the rows read since startup; no startup check with internode_compatibility_mode NONE` (P06's: `the rows read since startup`) | nothing is read, checked or refused without the mode |
 | P17 | as opened (decision 3dx): the check never runs without the mode (`verifyAtStartup` returns at once, the search-index branches of `SecondaryIndexManager` and `IndexMetadata` are gated); `nodetool compatstatus` prints one more line, `Non-core DSE traces          : not checked (internode_compatibility_mode NONE)`, and its description names it; the MessagingService MBean attribute `DseNonCoreTraces` is null; the `NONE` refusal of a `com.datastax.bdp` index class ends "the index must be dropped on DSE before the upgrade (a node in DSE_6 mode refuses a DSE Search index and loads any other as a no-op index)" | an index of an unknown class is refused, or loaded as a no-op index with the ignore property, as before |
-| P18 | none (decision 3dw): no extra listener and no port change; `withLegacyPortIfNecessary` returns the same settings object | – |
+| P18 | none (decision 3dw): no extra listener and no port change; `withLegacyPortIfNecessary` returns the same settings object. Follow-up (decision 3dz): `DseTlsPorts.sslFallback`, called by `OutboundConnection` and `NettyStreamingConnectionFactory`, returns the SSL fallback strategy it is given outside `DSE_6`, with nothing looked up | – |
 | P19 | `BatchlogManager` decodes a batch stored at a DSE 6 version at the dialect and `PaxosRows` reads DSE's rows, in every mode (decision 3dx). Visible without the mode, for rows that already fail: a batch whose decoding throws a `RuntimeException` or an `AssertionError`, or that has no version, is kept with an ERROR instead of aborting the replay cycle (the ERRORs capped at 10 per run of the node, then one ERROR saying so and DEBUG lines, the periodic WARN listing the kept batches); a batch below version 12 whose decoding throws an `IOException` is kept, not skipped; a batch without mutations is removed; a `system.paxos` row without a ballot reads as no state instead of a `NullPointerException` | the versions this software stores are below 256; the `IOException` path is unchanged for versions 40 to 255; only rows that failed before are handled differently |
-| P20 | the wire is unchanged without the mode (decision 3dx); the one change in every mode is the wording of the ERROR of a kept batch whose mutation writes to a materialized view: "repair the base table <ks.table> of view <ks.view>, which restores the view rows only where the replicas of the base table differ, or rebuild the view (drop it and create it again, with materialized_views_enabled: true), which restores all of them" (P19's "repair the tables it writes to" for the other tables); the new field of `ColumnFilter` is not in its `equals`, `hashCode`, `toString` or serialized form | only the text of an ERROR for a batch that cannot be decoded changes |
+| P20 | the wire is unchanged without the mode (decision 3dx); the one change in every mode is the wording of the ERROR of a kept batch whose mutation writes to a materialized view, since the follow-up of decision 3dz: "repair the view <ks.view> on every node (the view replicas that miss its updates are usually other nodes), which restores the lost view rows that another replica of the view holds, or repair its base table <ks.table>, which restores the lost view rows only where the replicas of the base table differ, or rebuild the view (drop it and create it again, with materialized_views_enabled: true), which restores all the view rows" (as opened: "repair the base table <ks.table> of view <ks.view>, …, which restores all of them"; P19's "repair the tables it writes to" for the other tables); the new field of `ColumnFilter` is not in its `equals`, `hashCode`, `toString` or serialized form | only the text of an ERROR for a batch that cannot be decoded changes |
 | P21 | none (decision 3dy): test-only, seven in-JVM test classes | – |
 | P22 | none in the server, in any mode (decision 3dy): a new `CassandraRelevantEnv.DSE_HOME`, a javadoc of `DseTlsPorts`, and the new `nodes/DseNodesFiles` and `nodes/DseNodeRecord`, used by the tool only; the preflight tool is new, offline and read-only | – |
 | P23 | none in the server, in any mode (decision 3dy): `SchemaKeyspace.createTableParamsFromRow` public, the new `Dse6NonCoreTraces.nonCoreKeyspaceFeature`, javadocs of `CassandraAuthorizer` and `DseViewHiddenColumns` | – |
 | P24 | none (decision 3dy): the preflight tool only | – |
 | P25 | none (decision 3dy): the preflight tool only | – |
+| P26 | none (decision 3dz): the translation needs the mode, and the catalog of DSE's hidden columns is not read without it; a view update DSE stored fails to decode as before (a DSE batch is kept with its ERROR, a mutation of a DSE commit log segment fails its replay; the hints conversion runs in `DSE_6` only) | – |
 
 ### 1.3 Headers
 
@@ -187,9 +188,12 @@ test change state, to keep in mind in review:
   functions (failing stand-ins in tests), `DseEchoRetries.setClock`, `DseViewHiddenColumnCatalog.setInstance`.
 * `DseUpgradeGuards.setLostPeerSilenceMillis` (P15, decision 3dx; public): how long a DSE 6 peer that is down must be
   silent to count as lost, a negative value restoring the default (the largest of 30 minutes, `max_hint_window` and
-  twice the ring delay); the in-JVM `Dse6LostDseNodeTest` and `Dse6UpgradeGuardsTest` set it.
+  twice the ring delay); the in-JVM `Dse6LostDseNodeTest` and `Dse6UpgradeGuardsTest` set it. *Gone (decision 3dz):
+  P15's follow-up replaced it with the property of 1.6, which the tests set once their nodes have started;
+  `DseUpgradeGuards.isLostDsePeer` is now package-private, for the tests.*
 * `DatabaseDescriptor.setInternodeCompatibilityMode` (public).
 * Resets: `DsePeers.reset`, `DseCompatRefusals.reset`, `DsePeersRecord.clear`/`awaitPersisted`,
+  `DseTlsPorts.resetPlainFallbackRefusalLog` (P18's follow-up, decision 3dz),
   `Dse6SaiVersionPin.resetStatus`, `Dse6NonCoreTraces.resetStatus`, `Dse6AccessControlCheck.resetLastCheck`,
   `CassandraAuthorizer.resetLoneDseWriteGrants`,
   `CC4UpgradeNodesPersistence.resetPendingCompletion`/`awaitPendingCompletion`.
@@ -200,7 +204,8 @@ None is reachable from configuration. They stay unless a reviewer asks.
 
 ### 1.6 System properties
 
-Nine new `CassandraRelevantProperties`, all documented in the runbook, so all needed in production:
+Nine new `CassandraRelevantProperties`, all documented in the runbook, so all needed in production (ten since decision
+3dz, the last row):
 
 | Property | Default | Use | Patch |
 |---|---|---|---|
@@ -213,13 +218,16 @@ Nine new `CassandraRelevantProperties`, all documented in the runbook, so all ne
 | `cassandra.internode_compatibility_mode.dse_restrictions_local_check_only` | `false` | start when the cluster-wide read fails | P16 |
 | `cassandra.internode_compatibility_mode.ignore_dse_restrictions` | `false` | start despite unenforced DSE access controls (they are dropped) | P16 |
 | `cassandra.internode_compatibility_mode.ignore_dse_peer_workloads` | `false` | start despite non-Cassandra workloads in `nodes/peers` | P17 |
+| `cassandra.internode_compatibility_mode.lost_node_silence_seconds` | (unset: the largest of 30 minutes, `max_hint_window` and twice the ring delay) | how long nothing must have been heard of a node that is down for it to count as lost during the upgrade, so that it can be removed; at least the larger of one minute and twice the ring delay (60 s with the default ring delay), else the start is refused, in every mode (`StartupChecks.checkLostNodeSilence`); a value taken is logged at INFO | P15 (its follow-up, decision 3dz) |
 
 Plus the environment variable `DSE_HOME` (`CassandraRelevantEnv`, P22) and the existing `cassandra.sai.latest.version`
 documented in `conf/jvm-server.options` (P09). P16 as opened (decision 3dx) adds its three properties with the defaults
 above (120, `false`, `false`). The silence after which P15 counts a DSE 6 node as lost (the largest of 30 minutes,
 `max_hint_window` and twice the ring delay) is no property: tests set it through the hook of 1.5; whether operators
 should get one is 7.2.16. *Decided (decision 3dy, 7.1.37): a property, added by a follow-up commit on P15's PR, its
-name recorded here once its worker has chosen it.*
+name recorded here once its worker has chosen it.* *Done (decision 3dz): the last row of the table; the hook of 1.5 is
+gone. The value is read at each use and checked only at startup; a value below the floor is refused rather than
+corrected, so that the node never uses a silence the operator did not set.*
 
 ### 1.7 Exclusions
 
@@ -280,7 +288,11 @@ batch and in the tests of the batchlog and the Paxos state, their guard comments
 the javadoc of `DseViewHiddenColumnCatalog`, which both extend, so the two branches also conflict on that sentence when
 merged; the comment on `allowDdl` and the switch of the mode around the import of `DseViewWireFormatTest`; P15's longer
 repair suffix in the ERROR of a kept batch), P16 and P20 (the comment on the views at the startup calls of
-`CassandraDaemon` and of the in-JVM `Instance`).
+`CassandraDaemon` and of the in-JVM `Instance`). P26 (decision 3dz), on P20, extends the class javadoc of
+`DseViewHiddenColumnCatalog` too, in the paragraph after P15's and P20's sentence (P20's sentence on how the catalog
+decides the exchange of view data, and P26's on the view updates DSE stored and the catalog read before the replays):
+a trial merge of the tops of P17 and P26 conflicts on that one sentence, as P17's and P20's do, and P26 restores
+nothing of P15's (the completeness check of decision 3dz, section 5).
 
 ## 2. The patches
 
@@ -334,7 +346,7 @@ title also the sequence number of the patch (P01, P02...), not in the commit mes
 | P23 | DSE 6 compatibility: preflight tool, schema inspection | P22 | – | ~870 | ~600 |
 | P24 | DSE 6 compatibility: preflight tool, cluster aggregate | P23 | – | ~770 | ~1 100 |
 | P25 | DSE 6 compatibility: preflight tool, Paxos rollback | P24 | – | ~1 870 | ~2 000 |
-| P26 | DSE 6 compatibility: view updates DSE stored on its own disk | P20 | P00 | (planned) | (planned) |
+| P26 | DSE 6 compatibility: view updates DSE stored on its own disk | P20 | P00 | ~210 | ~950 |
 
 Totals: production ≈ 21 500, as in the code-only view. Tests: the column, an estimate, sums to about 42 700; the
 code-only view has 40 678 test lines outside the fixtures, plus the 8 186 text lines of the fixtures that P01's "365
@@ -359,7 +371,9 @@ restores), P15 812 and 2 036, P16 1 231 and 1 806, P19 343 and 2 438, P20 785 an
 opened (decision 3dy): P22 3 539 production and 2 444 test lines (`NodeInspector` 2 029; the javadocs of
 `CassandraAuthorizer` went to P23, and the parts of `DseTableReader` and `DseNodeFixture` that P23 and P25 use went to
 them), P23 1 205 and 766, P24 919 and 1 370, P25 2 117 and 2 274 (its script lines counted as production), and P21
-none and 1 528. With P21 to P25 opened, all 26 patches are open (section 8).
+none and 1 528. With P21 to P25 opened, all 26 patches are open (section 8). As opened (decision 3dz): P26 211
+production and 953 test lines; with their follow-up commits, P15 941 and 2 461 (the follow-up 209 and 491), P18 328 and
+1 125 (126 and 513), P20 791 and 1 458 (13 and 12).
 
 ### P00 — In-JVM dtests: wait for the queued sstable deletions at instance stop; WithProperties restores absent properties
 
@@ -1483,7 +1497,8 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
 * Restacked (decision 3dx, 2026-10-29): PR #91's base is now `dse6/p07-view-sstables`, its head `fa38d73192`, the same
   content but that comment, so that P03, P06 and P07 are below it and its "After" column names P00 only. It needs P00
   merged first: without it `Dse6RollbackArtefactsTest` fails at times (P00's entry); its PR body says "merges after
-  #75". Not ported to origin yet.
+  #75". *Ported to origin (found when decision 3dz was recorded): `datastax/cassandra#2751`, draft, label
+  `dse-to-hcd2`, with the fork PR's title, head and base.*
 
 ### P14 — DSE 6 compatibility: schema exchange and system keyspace definitions
 
@@ -1539,7 +1554,8 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   "(DseUpgradeGuards)" in the bullet on `repair_history`; in `StorageService.setUpSystemKeyspace`, ", and would break
   the schema freeze of the upgrade". So P15 touches `DefaultSchemaUpdateHandler`, `MigrationCoordinator`,
   `DseSystemKeyspaces` and `Dse6SchemaExchangeTest` (texts only).
-* Not ported to origin yet.
+* Ported to origin (found when decision 3dz was recorded): `datastax/cassandra#2752`, draft, label
+  `dse-to-hcd2`, with the fork PR's title, head and base.
 
 ### P15 — DSE 6 compatibility: operational guards and the schema freeze
 
@@ -1637,7 +1653,7 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
     the node being replaced, so once every node runs `NONE` and no other DSE 6 node is in gossip, a node without the
     mode can replace a lost one;
   * the test hook `DseUpgradeGuards.setLostPeerSilenceMillis` (1.5); the threshold is no property (7.2.16; decided
-    otherwise, decision 3dy: a property, in a follow-up commit, 7.1.37);
+    otherwise, decision 3dy: a property, in a follow-up commit, 7.1.37; done, decision 3dz, below);
   * the runbook's procedure "A DSE node lost for good during the upgrade" (`RUNBOOK.md` section 6, the reference's
     detail, appendix A.7), not validated: a lab check that a stopped DSE node becomes lost after the threshold and a
     running one never does, in both modes (planned as answer A62 of the collection, no answer yet; the prompt is with
@@ -1647,7 +1663,8 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
     refusal names, which section 5 does not reach while the lost node is in the ring (F1). *Decided (decision 3dy,
     7.1.39): the exception extended to an HCD 2.0 node lost during the upgrade, the refusal of a replacement reworded
     to the removal, in a follow-up commit on P15's PR and on the integration branch, in progress; then the runbook's
-    section 6 entry, with the texts of that commit.*
+    section 6 entry, with the texts of that commit.* *Done (decision 3dz), below; the runbook's entry is now "A node
+    lost for good during the upgrade".*
 * As opened (draft PR #95, `HCD-608: [P15] DSE 6 compatibility: operational guards and the schema freeze`, label
   `dse6-split`, branch `dse6/p15-guards` on `dse6/p14-schema-exchange` at `ded2a3386f`, one commit, `be1fd14788`,
   opened on 2026-10-29, decision 3dx; eight review rounds in all, clean): 39 files, of which 20 production files
@@ -1695,7 +1712,51 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   of `NodeToolResult`) and `DsePaxosRowsTest` (": DSE_6 refuses DDL and import"); with P20, `DseViewWireFormatTest`
   (the comment on `allowDdl` and the switch of the mode to `NONE` around the import). The sentence of
   `DseViewHiddenColumnCatalog` that both extend is the merge conflict, resolved with the integration branch's wording.
-* Not ported to origin yet.
+* The follow-up commit (decision 3dz; 7.2.16 and 7.2.18, the owner's "7.2.16: ye" and "7.2.18: yes", 7.1.37 and
+  7.1.39): `8a4b6c9b18`, the second commit of PR #95, on 2026-10-30; the PR now has 43 files, +3 402/−102 (22
+  production files, +941/−61; 21 test files, +2 461/−41), the follow-up itself 5 production files (+209/−84) and 5
+  test files (+491/−67). P16 was restacked on it as `9a9b2aead8` (a javadoc of `Dse6GuardsTest` naming the new test
+  class, an import of `Dse6UpgradeGuardsTest`) and P17 as `bdc0f8c00e` (the same patch). On the integration branch:
+  `c033c63435` on `dse-to-cc5-split-fixes`, built on `a19d77fdaa` (P26's), the integration branch fast-forwarded to it.
+  * A node lost for good (`DseUpgradeGuards.isLostNode`, with the same silence rule) is a DSE 6 node (a pre-4.0
+    `NET_VERSION`, or recorded at a pre-4.0 version) or a node of this software (a `NET_VERSION` of 4.0 or later but not
+    DSE's own: 4.0 in `DSE_6`, its own version without the mode, as `DseDialectVersions.gossipedVersion40OrLater`, now
+    public, reads it); never this node itself, nor a peer whose gossip state carries no readable `NET_VERSION` and that
+    is not recorded at a pre-4.0 version. `assassinate` of a lost node and `removenode force` of lost nodes only stream
+    nothing and are allowed whatever DSE 6 nodes are alive; `removenode` is allowed once every DSE 6 node still in the
+    cluster is lost (it streams between the lost node's other replicas and the nodes that take over its ranges, which
+    nodes of this software do with each other in either mode, and DSE 6 nodes cannot do with this software). A peer on
+    the record of DSE 6 peers that gossips 4.0 or later and is lost no longer counts among the live DSE 6 nodes. Once
+    removed, the node has left the ring and the record of DSE 6 peers of the nodes that see the removal, so a start in
+    `NONE` is no longer refused for it, and the flag drop can pass F1.
+  * The texts: the replacement's refusal in `DSE_6` (`REPLACE_REMEDY`) names only the removal: "a replacement cannot
+    start in internode_compatibility_mode DSE_6; remove the node lost for good instead, a DSE 6 node or a node of this
+    software (nodetool removenode once every DSE 6 node still in the cluster is lost, nodetool assassinate otherwise),
+    and add a new node once the upgrade is finished"; the WARNs of the allowed removals name "the DSE 6 node <node>" or
+    "the node <node> of this software" and give the silence in seconds, the forced removal "the lost nodes [<nodes>]",
+    and the caveat says "being upgraded or rolled back"; the refusal of `removenode` names the lost node the same way.
+    The javadocs say that the code still lets a node without the mode replace a lost node once every node runs without
+    the mode, but that a lost DSE 6 node stays on the record, which refuses those starts until it is removed.
+  * The property `cassandra.internode_compatibility_mode.lost_node_silence_seconds` (1.6); the new startup check
+    `StartupChecks.checkLostNodeSilence`, in every mode, refuses a value that is not a whole number of seconds or is
+    below the larger of one minute and twice the ring delay (read from `cassandra.ring_delay_ms` without initialising
+    `StorageService`, whose default is now the constant `StorageService.DEFAULT_RING_DELAY_MILLIS`), and logs a value
+    it takes at INFO; the test hook `setLostPeerSilenceMillis` is gone (1.5).
+  * Files: `config/CassandraRelevantProperties.java`, `net/DseDialectVersions.java`, `service/DseUpgradeGuards.java`,
+    `service/StartupChecks.java`, `service/StorageService.java`; tests `Dse6UpgradeGuardsTest`, `Dse6StartupChecksTest`,
+    in-JVM `Dse6LostDseNodeTest` (also the record of DSE 6 peers before and after a removal), `Dse6GuardsTest` (the new
+    replacement refusal) and the new in-JVM `Dse6LostNodeOfThisSoftwareTest` (`removenode` with streaming in both modes,
+    `assassinate` while a DSE 6 node is alive; a class of its own for the time of one test JVM).
+  * Behaviour outside `DSE_6`: 1.2's row (the removal of a lost node of this software in `NONE` while the guards are
+    active; the startup check refuses only a value it refuses).
+  * Gate as run, green (JDK 17): `Dse6UpgradeGuardsTest`, `Dse6StartupChecksTest`, `DseDialectVersionsTest`,
+    `DseUpgradeGuardsWithoutMessagingTest`, `DsePeersRecordTest`, `StorageServiceServerTest`; in-JVM
+    `Dse6LostDseNodeTest`, `Dse6LostNodeOfThisSoftwareTest`, `Dse6GuardsTest`, `BootstrapTest`; checkstyle,
+    checkstyle-test and `ant rat-check` (the commit message; the method counts not recorded).
+  * The runbook's section 6 entry, now "A node lost for good during the upgrade", and appendix A.7 quote these texts
+    (decision 3dz), still not validated until the lab check planned as answer A62.
+* Ported to origin (found when decision 3dz was recorded): `datastax/cassandra#2755`, draft, label
+  `dse-to-hcd2`, with the fork PR's title, head and base.
 
 ### P16 — DSE 6 compatibility: startup check of DSE access controls
 
@@ -1767,7 +1828,11 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   the wording of the integration branch in `MixedModeMultiDcAccessControlTest`; P22 (preflight tool), the three javadocs
   of `CassandraAuthorizer` already listed under P06 (`Dse6AccessControlCheck.permissionsEntry` stays public for the
   preflight's `SchemaInspector`, P23). *P21's done; the javadocs restored by P23 instead of P22 (decision 3dy).*
-* Not ported to origin yet.
+* Restacked on P15's follow-up (decision 3dz): `9a9b2aead8` (the javadoc of `Dse6GuardsTest` names the removal of a
+  node lost for good as the tests of `Dse6LostDseNodeTest` and `Dse6LostNodeOfThisSoftwareTest`; an import of
+  `Dse6UpgradeGuardsTest`).
+* Ported to origin (found when decision 3dz was recorded): `datastax/cassandra#2757`, draft, label
+  `dse-to-hcd2`, with the fork PR's title, head and base.
 
 ### P17 — DSE 6 compatibility: refusal of non-core DSE features
 
@@ -1837,7 +1902,9 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   `Dse6NonCoreTraces.nonCoreKeyspaceFeature`; P20 (view data on the wire), the comment on the views at the startup
   calls of `CassandraDaemon` and `Instance` (the sibling rule of 1.8, with P16's part); P22 calls
   `Dse6NonCoreTraces.nonCore`, public for it. *P23's done (decision 3dy).*
-* Not ported to origin yet.
+* Restacked on the restacked P16 (decision 3dz): `bdc0f8c00e`, the same patch.
+* Ported to origin (found when decision 3dz was recorded): `datastax/cassandra#2758`, draft, label
+  `dse-to-hcd2`, with the fork PR's title, head and base.
 
 ### P18 — DSE 6 compatibility: internode TLS ports of DSE 6 peers
 
@@ -1875,6 +1942,43 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   "(the preflight tool lists them among the settings to carry)". *Done (decision 3dy).*
 * Ported to origin (found when decision 3dw was recorded): `datastax/cassandra#2750`, draft, base
   `dse6/p11-handshake`, label `dse-to-hcd2`.
+* The follow-up commit (decision 3dz; 7.2.11, the owner's "7.2.11: b", 7.1.33): `c840621f9c`, the second commit of PR
+  #90, on 2026-10-30; the PR now has 11 files, +1 453/−6 (7 production files, +328/−6; 4 test files, +1 125), the
+  follow-up itself 3 production files (+126/−6) and the new test `net/DseTlsFallbackTest` (+513). The origin port,
+  #2750, carries the same head. On the integration branch: `a47965428c` on `dse-to-cc5-split-fixes`, built on
+  `cdfe5b5737` (P20's follow-up), the integration branch fast-forwarded to it.
+  * In `DSE_6`, when the configuration encrypts the connection to a peer (`OutboundConnectionSettings.withEncryption`:
+    `internode_encryption: all`, and `dc` or `rack` towards another data center or rack) and the peer is not known at
+    messaging version 4.0 or later, the SSL fallback strategy `NO_SSL` is replaced by `SERVER_CONFIG`, the configured
+    TLS connection, in messaging (`OutboundConnection`), and is not tried in streaming
+    (`NettyStreamingConnectionFactory`); the encrypted strategies (`SERVER_CONFIG`, `MTLS`, `SSL`) are kept
+    (`DseTlsPorts.sslFallback`). A peer counts as known at 4.0 or later only when the attempt connects at 4.0 or later,
+    the connection's versions or the node's know it, and neither knows it at a pre-4.0 version; a DSE version gossiped
+    by a DSE node (256 or more) counts as the dialect, and the node's versions are read because the connection's are a
+    copy taken when it was created.
+  * The refusal is logged at WARN once per peer for the life of the process: "DSE 6 compatibility mode: refusing the
+    unencrypted fallback of the internode connections to <peer>: internode_encryption (<setting>) encrypts the
+    connections to this peer and <reason>, so a failed TLS connection is not retried in plain text: the connections to
+    it keep failing while the peer does not accept TLS on port <port>; check the peer's internode_encryption and
+    ssl_storage_port, and the certificates and truststores of both nodes", the reason being "its messaging version is
+    not known yet (it may be a DSE 6 node)" or "it is at messaging version <n>, below 4.0 (DSE 6 nodes are at 11)". A
+    peer that accepts only plain text is never reached: messaging retries it with TLS, with the usual delays and failure
+    lines, and a streaming connection to it fails. A peer known at 4.0 or later (HCD 1.2 outside the dialect, nodes of
+    this software), an unencrypted connection (`none`, or `dc` and `rack` within the data center or rack) and mode
+    `NONE` keep the upstream fallback.
+  * Beyond the owner's decision, which named `OutboundConnection`: the refusal also covers streaming connections, at
+    the reviewer's suggestion. **Owner to confirm** (7.2.11); recommended: keep it: no streaming with a DSE 6 node works
+    with this software, so the refusal costs nothing there, and towards a peer of unknown version it keeps data from
+    being streamed unencrypted to another data center or rack.
+  * Behaviour outside `DSE_6`: none (1.2's row).
+  * Gate as run, green (JDK 17): `DseTlsFallbackTest` (new: the decision in both modes for every `internode_encryption`
+    and `optional` setting, towards peers in the local rack, another rack and another data center, for every way the
+    connection's and the node's versions know the peer; the strategies and the WARN once per peer; through real sockets
+    against a node that accepts only plain text, messaging and streaming), `DseTlsPortsTest`, in-JVM
+    `Dse6InternodeTlsPortTest`, `DseHandshakeTest`, `ConnectionTest`, in-JVM `InternodeEncryptionEnforcementTest`;
+    checkstyle, checkstyle-test and `ant rat-check`.
+  * The runbook's section 1 ("Internode TLS: no plain-text retry towards DSE nodes"), appendix A.9 and `SECURITY.md`
+    section 4 describe it (decision 3dz).
 
 ### P19 — DSE 6 compatibility: batchlog and Paxos state stored by DSE
 
@@ -1925,7 +2029,8 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
 * A question for the owner from P19's work, on the advice of a kept batch that writes to a view (decision 3dx): "repair
   the tables it writes to" may not suit a view; change it in P19 or in P20? Asked as Q1 of the expanded questions, the
   owner: "b" (7.1.27): P20 rewords it (P20's entry).
-* Not ported to origin yet.
+* Ported to origin (found when decision 3dz was recorded): `datastax/cassandra#2753`, draft, label
+  `dse-to-hcd2`, with the fork PR's title, head and base.
 
 ### P20 — DSE 6 compatibility: materialized view data exchanged with DSE 6 peers
 
@@ -1978,7 +2083,7 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   * not translated, documented in `DseViewWireFormat`: the view mutations DSE stored on its own disk before the upgrade
     (its batchlog and its hints), decoded at DSE's own messaging version, name the hidden column: such a batch is kept
     as undecodable, with the ERROR above, and such a hint is dropped by the hints conversion and counted among the hints
-    of an unknown column (7.2.14).
+    of an unknown column (7.2.14). *Translated since P26 (decision 3dz), when the translation is certain.*
 * Behaviour outside `DSE_6`: 1.2's row (decision 3dx): only the wording of the view-batch ERROR.
 * Gate as run, green (JDK 17): `DseViewWireFormatTest` (14), `DseBatchlogReplayTest` (20),
   `DseViewHiddenColumnCatalogTest` (7), `DseViewUpdatesFixtureTest` (6), `DseViewHiddenColumnsTest` (10),
@@ -2001,10 +2106,25 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
 * Questions for the owner from P20's work (decision 3dx): add "or repair the view" to the advice (a repair of the base
   table finds no difference when the base write reached every base replica; 7.2.13); translate the view mutations DSE
   stored on its own disk (7.2.14).
-* Not ported to origin yet.
+* Ported to origin (found when decision 3dz was recorded): `datastax/cassandra#2756`, draft, label
+  `dse-to-hcd2`, with the fork PR's title, head and base.
 * The owner's answers on P20's questions (decision 3dy): "7.2.13: yes", "or repair the view" added to the advice, in a
   follow-up commit on this PR and on the integration branch, in progress (7.1.34); "7.2.14: translate as a follow-up",
   P26 (7.1.35).
+* The follow-up commit (decision 3dz; 7.2.13): `8bce824c5b`, the second commit of PR #96, on 2026-10-30; the PR now
+  has 25 files, +2 249/−89 (15 production files, +791/−67; 10 test files, +1 458/−22), the follow-up itself
+  `BatchlogManager` (`describeRepair` and its javadoc, +13/−7) and `DseBatchlogReplayTest` (+12/−11, its two tests of a
+  kept batch of a view renamed after the repair of the view). The advice for a view, in every mode: "repair the view
+  <ks.view> on every node (the view replicas that miss its updates are usually other nodes), which restores the lost
+  view rows that another replica of the view holds, or repair its base table <ks.table>, which restores the lost view
+  rows only where the replicas of the base table differ, or rebuild the view (drop it and create it again, with
+  materialized_views_enabled: true), which restores all the view rows", followed in `DSE_6` by P19's " (once the DSE 6
+  upgrade is finished)" (on the integration branch P15's longer suffix, " (once the DSE 6 upgrade is finished: repair
+  is refused while it is in progress)", by the sibling rule). The batchlog holds the view updates a base replica sends
+  to its paired view replica, usually another node: hence the repair of the view on every node, first; the advice for
+  a batch that writes to no view is unchanged. On the integration branch: `cdfe5b5737` on `dse-to-cc5-split-fixes`,
+  built on `a534eda18a` (the merge of 3dy's documents), the integration branch fast-forwarded to it. The runbook's
+  section 6 and its reference quote it (decision 3dz).
 
 ### P21 — DSE 6 compatibility: mixed-cluster tests with two data centers
 
@@ -2035,7 +2155,8 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
 * On the integration branch: `612b479b15` on `dse-to-cc5-split-fixes` (the comments of the two-DC tests), built on
   `ed17b13c51` (P25's), which the integration branch fast-forwarded to, mirrored to the IBM remote. P21's seven classes
   equal the integration branch's.
-* Not ported to origin yet.
+* Ported to origin (found when decision 3dz was recorded): `datastax/cassandra#2763`, draft, label
+  `dse-to-hcd2`, with the fork PR's title, head and base.
 
 ### P22 — DSE 6 compatibility: preflight tool, node inspection
 
@@ -2136,7 +2257,13 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
     with `wrongUsageExitsWithTwo`; `run` and `assertNoPlanDecisionIds` of the tests widened;
   * P25 (Paxos rollback): the mode, its options, help and exit codes; the sentence of the script's header;
     `sstablesIn` package-private; the guard against document references in `noTextOfTheToolHoldsAPlanDecisionId`.
-* Not ported to origin yet.
+* Ported to origin (found when decision 3dz was recorded): `datastax/cassandra#2759`, draft, label
+  `dse-to-hcd2`, with the fork PR's title, head and base.
+* Amended and rebased (decision 3dz): `180569f3ab`, one commit on the rebuilt preview branch at `a7b7c2fcf5`, 17
+  files, +6 012/−3: the remedy of `HINTS_COMPRESSION` names `system_info_encryption` with `hints_compression`, the
+  restart and the key kept in place, and `HINTS_UNREADABLE` and the step `Hints:` say "compressed or encrypted"
+  (7.2.19); on the integration branch `2b49cfe285`, built on `c033c63435`, the integration branch fast-forwarded to it.
+  The tool's `TDE_COMMITLOG` and `TDE_TABLE` texts: 7.2.22.
 
 ### P23 — DSE 6 compatibility: preflight tool, schema inspection
 
@@ -2200,7 +2327,8 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
     risks for P25, named here: `readSSTable` opened `big` sstables (an unloadable `Summary.db` deleted), and the read
     of the snapshot's schema refused the `big` format with the remedy "upgradesstables on DSE", wrong on a node being
     rolled back; both handled in P25 (P25's entry).
-* Not ported to origin yet.
+* Ported to origin (found when decision 3dz was recorded): `datastax/cassandra#2760`, draft, label
+  `dse-to-hcd2`, with the fork PR's title, head and base.
 
 ### P24 — DSE 6 compatibility: preflight tool, cluster aggregate
 
@@ -2245,7 +2373,8 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   header of `tools/bin/dsepreflight`; in `ClusterAggregate` the skip of `PaxosRollbackReport.KIND` (after the
   aggregate's skip, before the strict check) with `PAXOS_ROLLBACK_REPORT_SKIPPED`; the expectation of
   `wrongUsageExitsWithTwo`.
-* Not ported to origin yet.
+* Ported to origin (found when decision 3dz was recorded): `datastax/cassandra#2761`, draft, label
+  `dse-to-hcd2`, with the fork PR's title, head and base.
 
 ### P25 — DSE 6 compatibility: preflight tool, Paxos rollback
 
@@ -2295,7 +2424,8 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   name `pre-hcd-<timestamp>`; the lab takes `pre-hcd-<timestamp>` and quarantines into `hcd-written-quarantine`,
   reading the old names too. Until the documents were renamed, a node snapshotted with the runbook's tag got exit 2
   from a build with P25 unless `--snapshot` was passed; the lab passes it.
-* Not ported to origin yet.
+* Ported to origin (found when decision 3dz was recorded): `datastax/cassandra#2762`, draft, label
+  `dse-to-hcd2`, with the fork PR's title, head and base.
 
 ### P26 — DSE 6 compatibility: view updates DSE stored on its own disk
 
@@ -2311,44 +2441,107 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   `MixedModeMaterializedViewTest`; the texts that say such updates are not translated (`DseViewWireFormat`, the ERROR
   of a view batch, the runbook's entry on a batch that cannot be decoded) change with it, on the integration branch
   too.
-* Behaviour outside `DSE_6`: to state when it is cut (P19's replay and P08's conversion run in every mode).
-* Cleanup: to state when it is cut.
+* Behaviour outside `DSE_6`: to state when it is cut (P19's replay and P08's conversion run in every mode). *Stated
+  as opened (decision 3dz), below: none; P19's replay runs in every mode, but P08's conversion of DSE's hints files
+  runs in `DSE_6` only (`HintsService`), so "P08's conversion runs in every mode" was wrong.*
+* Cleanup: to state when it is cut. *Stated as opened (decision 3dz), below: none needed.*
+* The planned gate's texts (decision 3dz): `DseViewWireFormat`'s javadoc and the runbook's entry changed; the ERROR of
+  a view batch did not, since a batch is still kept with it when the translation is not certain, and its advice
+  (P20's follow-up) still applies then.
+* As opened (draft PR #104, `HCD-608: [P26] DSE 6 compatibility: view updates DSE stored on its own disk`, label
+  `dse6-split`, branch `dse6/p26-view-stored-updates` on `dse6/p20-view-wire` at `8bce824c5b`, one commit,
+  `7c43bffe6e`, opened on 2026-10-30, decision 3dz; three review rounds, clean; its body says "merges after #75"): 12
+  files, +1 164/−42, of which 6 production files (+211/−37) and 6 test files (+953/−5).
+  * The design: DSE 6.8 and 6.9 store the update of a materialized view, for a paired view replica, in their own
+    layout, in the batches of their batchlog, in hints for a view replica that is down and in their commit log
+    segments, which this software decodes at `MessagingService.VERSION_DSE_68` (168), a version it never sends data at.
+    In `DSE_6`, the rows of such an update that name DSE's hidden column of the view are translated as the inbound rows
+    of a DSE 6 peer are (`DseViewWireFormat.translatesStored`, `inboundHiddenColumn`, `resolveStoredHiddenColumn`; the
+    overload of `Columns.deserialize` taking `storedByDse`; `SerializationHeader.deserializeForMessaging`): they get the
+    liveness of their hidden cells and the column is dropped, so the batch is replayed, the hint converted and
+    delivered, the commit log mutation replayed; sent on to a DSE 6 peer, the update carries the hidden cells again.
+  * Data safety: only when the catalog lists exactly that column for the view, as for the wire. When the catalog cannot
+    be read, refuses the view, lists no hidden column for it or lists another one, the column is not translated, a WARN
+    once per view says why ("DSE 6 compatibility mode: a view update DSE 6 stored on the disk of this node before the
+    upgrade (in a batch of its batchlog, a hint of its hints files or a mutation of its commit log) names the column
+    <column> of materialized view <view>, which is not translated: <reason>. The update is read as one naming a column
+    unknown here (a batch is kept in the batchlog, a hint is dropped, a mutation of the commit log fails its replay),
+    rather than written as view rows that may be wrong; this is logged once per view"), and the update fails to decode
+    as before; such a case is not counted as a refusal of view data in `compatstatus`
+    (`DseViewHiddenColumnCatalog.readableInstance`, `loadFailure` and `storedTranslatedColumn`, package-private): no
+    DSE 6 node is involved. DSE 6.0's batches, decoded at `VERSION_40` (12), are not translated (views with hidden
+    columns came with DSE 6.7). A batch is replayed or kept as before, so none is replayed twice and nothing kept before
+    is dropped. The startup order was already right: on a node with views the check of the views reads the catalog
+    before the commit log replay, the hints conversion and the batchlog replay (on a node without views no view update
+    can decode, its table being unknown).
+  * Beyond the plan: the commit log too (the plan named the batchlog and the hints only), with
+    `DseCommitLogReplayTest`; `DseFixtures` (P01's file) gains `dse68Mutation`, checked to reproduce byte for byte the
+    mutations of the DSE 6.8.65 and 6.9.26 hints fixtures, `dseHint`, `writeDseHintsFile` with given hints and
+    `dseViewUpdate`, since no DSE-written fixture holds a stored view update; the new in-JVM
+    `dsecompat/Dse6StoredViewUpdatesTest` (a DSE batch kept without the mode, then the batch and a DSE hints file
+    translated at the first start in `DSE_6`; two nodes of this software, since the HCD 1.2 stand-in has no hidden view
+    columns); the javadocs of `SerializationHeader`, `UnfilteredSerializer` (comments only), `DseHintsConverter` and
+    `DseViewHiddenColumnCatalog` (the class javadoc, after the sentence of the sibling rule, 1.8).
+  * Files: `db/view/DseViewWireFormat.java`, `db/view/DseViewHiddenColumnCatalog.java`, `db/Columns.java`,
+    `db/SerializationHeader.java`, `db/rows/UnfilteredSerializer.java`, `hints/DseHintsConverter.java`; tests
+    `DseViewWireFormatTest`, `DseBatchlogReplayTest`, `DseHintsConversionTest`, `DseCommitLogReplayTest`, `DseFixtures`,
+    in-JVM `Dse6StoredViewUpdatesTest`.
+  * Behaviour outside `DSE_6`: none (1.2's row).
+  * Cleanup: none needed (C1 clean).
+  * Gate as run, green (JDK 17): `DseViewWireFormatTest` (16), `DseBatchlogReplayTest` (24), `BatchlogManagerTest` (9),
+    `DseHintsConversionTest` (63), `DseHintsFileTest` (8), `DseCommitLogReplayTest` (18),
+    `DseViewHiddenColumnCatalogTest` (7); in-JVM `Dse6StoredViewUpdatesTest` (1), `MixedModeMaterializedViewTest` (1),
+    `MixedModeDseBatchlogTest` (1); checkstyle, checkstyle-test and `ant rat-check`. A mixed-version test of the
+    translation is not feasible (the HCD 1.2 stand-in has no hidden view columns).
+  * On the integration branch: `a19d77fdaa` on `dse-to-cc5-split-fixes`, built on `a47965428c` (P18's follow-up), the
+    integration branch fast-forwarded to it. The texts that said such updates are not translated changed with it:
+    `DseViewWireFormat`'s javadoc in the patch, the runbook's entry on a batch that cannot be decoded and the
+    reference's hints paragraph in the documents (decision 3dz).
+  * For the collection (no answer yet): a real DSE hints file, and a `system.batches` row, holding the update of a
+    materialized view, written by DSE 6.8.65 or 6.9.26, to check the translation on DSE's own bytes rather than on the
+    layout `DseFixtures.dse68Mutation` reproduces.
+* Ported to origin (found when decision 3dz was recorded): `datastax/cassandra#2764`, draft, base
+  `dse6/p20-view-wire`, label `dse-to-hcd2`.
 
 ### Shared files: which hunk goes where
 
 | File | Patches |
 |---|---|
 | `net/Message.java` | P10 (all) |
-| `service/StartupChecks.java` | P05 (walk rewrite, artefacts, marker and `writeUpgradeMarker`, record, EC2, `getPreFlightChecks`), P09 (SAI pin), P12 (gossiped DSE version) |
+| `service/StartupChecks.java` | P05 (walk rewrite, artefacts, marker and `writeUpgradeMarker`, record, EC2, `getPreFlightChecks`), P09 (SAI pin), P12 (gossiped DSE version), P15 (`checkLostNodeSilence`, its follow-up, decision 3dz) |
 | `service/DsePeersRecord.java` | P05 (all the code), P11 and P12 (the class javadoc, extended in turn, listed under P05), P15 (the final write at drain, `persistAtDrain`, 7.1.15; done, decision 3dx) |
-| `net/DsePeers.java`, `net/DseDialectVersions.java` | P11 (the identification by a handshake, the seed), P12 (the gossip parts, the presumption of seeded peers, and in `DsePeers` the WARN of a `DSE_6` node with no DSE peer known, `warnIfNoneKnownAtStartup`, 7.1.14), P15 (the mentions of `DseUpgradeGuards` in `DsePeers`, and the accessor `presumedSnapshot`, decision 3dx); listed under P11 and P12 (decision 3dw) |
+| `net/DsePeers.java`, `net/DseDialectVersions.java` | P11 (the identification by a handshake, the seed), P12 (the gossip parts, the presumption of seeded peers, and in `DsePeers` the WARN of a `DSE_6` node with no DSE peer known, `warnIfNoneKnownAtStartup`, 7.1.14), P15 (the mentions of `DseUpgradeGuards` in `DsePeers`, and the accessor `presumedSnapshot`, decision 3dx; in `DseDialectVersions`, `gossipedVersion40OrLater` public with a clause of its javadoc, its follow-up, decision 3dz); listed under P11 and P12 (decision 3dw) |
 | `config/DatabaseDescriptor.java` | P02 (all the code), P11 (the WARN of the mode, the javadocs of `applyInternodeCompatibilityMode` and `isDse6CompatibilityMode`), P15 (the end of the `isDse6CompatibilityMode` javadoc); texts of 1.8, listed under P02 |
 | `config/Config.java` | P02 (all the code), P11 (the javadoc of `internode_compatibility_mode`) |
 | `config/InternodeCompatibilityMode.java` | P02, P11, P12, P15 (the class javadoc, extended in turn; P11 also the first line and `NONE`) |
-| `config/CassandraRelevantProperties.java` | P02, P05, P09, P16, P17 (section 1.6); P12 and P15 (the javadocs of `…_DSE_VERSION` and `…_ALLOW_DDL`, listed under P02) |
+| `config/CassandraRelevantProperties.java` | P02, P05, P09, P16, P17 (section 1.6); P12 and P15 (the javadocs of `…_DSE_VERSION` and `…_ALLOW_DDL`, listed under P02); P15 (`…_LOST_NODE_SILENCE_SECONDS`, its follow-up, decision 3dz) |
 | `net/DseCompat.java` | P02 (all the code; its texts per 1.8), P11 and P12 (javadocs; P12 also the message of the `dse_version` refusal), listed under P02 |
 | `net/DseCompatRefusals.java` | P02 (all the code), P10 and P15 (the class javadoc, extended in turn) |
 | `auth/CassandraAuthorizer.java` | P06 (all the code but the branches of `loneDseWriteGrantsSource`), P14, P15 and P23 (javadocs; P23 where the plan said P22, decision 3dy), P16 (the branches of `loneDseWriteGrantsSource`, a field comment and javadocs); listed under P06 |
-| `service/StorageService.java` | P03 (keyspace call sites, `getEffectiveOwnership`), P12 (`NET_VERSION`, `addDseState`), P14 (`setUpSystemKeyspace`), P15 (guards) |
+| `service/StorageService.java` | P03 (keyspace call sites, `getEffectiveOwnership`), P12 (`NET_VERSION`, `addDseState`), P14 (`setUpSystemKeyspace`), P15 (guards; `DEFAULT_RING_DELAY_MILLIS`, its follow-up, decision 3dz) |
 | `gms/Gossiper.java` | P12, P15 (`assassinate`) |
 | `gms/EndpointState.java` | P12 (all) |
 | `net/HandshakeProtocol.java` | P11 (all) |
 | `net/InboundConnectionInitiator.java`, `net/OutboundConnectionInitiator.java` | P11 (all the code), P12 (comments on the gossip ordinals, listed under P11; decision 3dw) |
-| `net/OutboundConnection.java` | P10 (pre-4.0 sizes, refusals), P11 (`initiateMessaging` hunk, version and dialect), P18 (`withLegacyPortIfNecessary` call) |
+| `net/OutboundConnection.java` | P10 (pre-4.0 sizes, refusals), P11 (`initiateMessaging` hunk, version and dialect), P18 (`withLegacyPortIfNecessary` call; the `DseTlsPorts.sslFallback` call, its follow-up, decision 3dz) |
 | `locator/InetAddressAndPort.java` | P10 (all the code), P11 ("handshake and" in a comment of `Serializer.serialize`, listed under P10) |
 | `net/EndpointMessagingVersions.java` | P02 (`snapshot`), P05 (the rest but `assume`), P11 (`assume`) |
 | `net/MessagingService.java` | P05 (`EndpointMessagingVersions(!testOnly)`), P10 (refusal), P11 (seed, the accessor `inboundSockets()`), P15 (`isInstantiated`) |
 | `net/MessagingServiceMBean*.java`, `tools/NodeProbe.java`, `tools/nodetool/CompatStatus.java` | P02, P05, P06, P09, P11, P16, P17 (one section each; each also extends the `compatstatus` description, a shared text of 1.8; since the restack of decision 3dx all on one chain, so they no longer conflict); in `CompatStatus` also P12 (a comment, a javadoc and the note of a DSE node known from gossip only, listed under P02, and the "gossip ordinals: …" wording of the DSE peers, listed under P11), in the MBean and its implementation also P12 (the javadoc and the gossip ordinals of `getDsePeers`, listed under P11) |
 | `nodes/CC4UpgradeNodesPersistence.java` | P04 (all) |
 | `nodes/CC4NodesFileReader.java`, `nodes/DseNodeWorkloads.java` | P04 (all the code), P17 (two field comments of `CC4NodesFileReader` and the class javadoc of `DseNodeWorkloads`, listed under P04) |
-| `batchlog/BatchlogManager.java` | P19 (all but the advice for a view), P20 (`describeRepair`: the advice of the ERROR for a batch that writes to a view, decision 3dx); P15's clause on the repair refusal in the ending of `DSE_6`, by the sibling rule of 1.8 |
-| `batchlog/DseBatchlogReplayTest` | P19 (the tests), P20 (the methods of the view advice); the text P15's clause changes, by the sibling rule |
+| `batchlog/BatchlogManager.java` | P19 (all but the advice for a view), P20 (`describeRepair`: the advice of the ERROR for a batch that writes to a view, decision 3dx; the repair of the view first, its follow-up, decision 3dz); P15's clause on the repair refusal in the ending of `DSE_6`, by the sibling rule of 1.8 |
+| `batchlog/DseBatchlogReplayTest` | P19 (the tests), P20 (the methods of the view advice), P26 (the methods of a DSE batch of a view, decision 3dz); the text P15's clause changes, by the sibling rule |
 | `service/DseUpgradeGuards.java` | P15 (all but the access-control recheck), P16 (the recheck, its scheduling and its javadoc; listed under P15, decision 3dx) |
 | `schema/DefaultSchemaUpdateHandler.java`, `schema/MigrationCoordinator.java`, `schema/DseSystemKeyspaces.java`, `schema/Dse6SchemaExchangeTest` | P14 (all the code), P15 (the texts of the schema freeze; listed under P14, decision 3dx) |
-| `db/view/DseViewHiddenColumnCatalog.java` | P07 (all the code), P15 (the clause of its javadoc on the schema freeze), P20 (its texts on the view data exchanged with DSE 6 nodes; `REFUSED_VIEW` made public); P15 and P20 extend the same sentence of its javadoc and conflict there when merged (the sibling rule of 1.8; decision 3dx) |
+| `db/view/DseViewHiddenColumnCatalog.java` | P07 (all the code), P15 (the clause of its javadoc on the schema freeze), P20 (its texts on the view data exchanged with DSE 6 nodes; `REFUSED_VIEW` made public), P26 (`readableInstance`, `loadFailure`, `storedTranslatedColumn`, and the class javadoc's sentences on the view updates DSE stored, after the sentence of the sibling rule; decision 3dz); P15 and P20 extend the same sentence of its javadoc and conflict there when merged (the sibling rule of 1.8; decision 3dx), P26 another one, without a conflict of its own |
 | `db/view/DseViewHiddenColumnsTest`, `db/view/DseViewHiddenColumnCatalogTest`, `db/view/DseViewUpdatesFixtureTest` | P07 (the tests), P15 (the class comment on the freeze, the switch of the mode around `importInto`), P20 (the messages of P07's restore, the null check of `restoreDdlFreeze`); decision 3dx |
 | `db/filter/ColumnFilter.java`, `db/ReadCommand.java`, `db/ReadResponse.java`, `db/rows/UnfilteredRowIteratorSerializer.java` | P10 (pre-4.0), P20 (views) |
-| `db/SerializationHeader.java`, `db/rows/UnfilteredSerializer.java` | P07 (sstables), P10 (`UnfilteredSerializer` deletion times), P20 (messaging) |
+| `db/SerializationHeader.java`, `db/rows/UnfilteredSerializer.java` | P07 (sstables), P10 (`UnfilteredSerializer` deletion times), P20 (messaging), P26 (the view updates DSE stored: `deserializeForMessaging`, javadocs, and comments only in `UnfilteredSerializer`; decision 3dz) |
+| `db/Columns.java` | P20 (the overload of `deserialize` with `dseViewHiddenColumns`), P26 (the overload with `storedByDse`, decision 3dz) |
+| `hints/DseHintsConverter.java`, `hints/DseHintsConversionTest` | P08 (all), P26 (a clause of the converter's class javadoc, the methods of a DSE hint of a view; decision 3dz) |
+| `dsecompat/DseFixtures` | P01 (all), P26 (`dse68Mutation`, `dseHint`, `writeDseHintsFile` with given hints, `dseViewUpdate`; decision 3dz) |
+| `dsecompat/DseCommitLogReplayTest` | P08 (the tests), P13 and P15 (texts, listed under P08), P26 (the methods of a view update in a DSE segment, decision 3dz) |
 | `db/partitions/PartitionUpdate.java` | P19 (`isEmpty`), P20 (`forPeer`) |
 | `db/filter/RowFilter.java` | P10 (`kindCode`), P20 (refusal) |
 | `index/SecondaryIndexManager.java`, `schema/IndexMetadata.java` | P06, P17 (search index; the end of the `NONE` refusal) |
@@ -2369,7 +2562,7 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
 | `service/reads/repair/BlockingReadRepairTest` | P10 (the tests), P13 (a sentence, listed under P10) |
 | `dsecompat/Dse6RollbackArtefactsTest` | P13 (the test), P15 (the clause on the repair refusal, listed under P13; decision 3dx) |
 | `dsecompat/DseBatchlogStateTest`, `dsecompat/DsePaxosStateTest`, `service/paxos/uncommitted/DsePaxosRowsTest` | P19 (the tests), P15 (the repair refusal and the guard comments, by the sibling rule of 1.8; listed under P19, decision 3dx) |
-| `db/view/DseViewWireFormatTest` | P20 (the tests), P15 (the comment on `allowDdl` and the switch of the mode around `importInto`, by the sibling rule of 1.8; decision 3dx) |
+| `db/view/DseViewWireFormatTest` | P20 (the tests), P15 (the comment on `allowDdl` and the switch of the mode around `importInto`, by the sibling rule of 1.8; decision 3dx), P26 (the methods of the view updates DSE stored, decision 3dz) |
 | `tools/dsepreflight/NodeInspector.java`, `tools/dsepreflight/NodeReport.java` | P22 (all but what follows), P23 (the schema inspection, `access_controls`, the `Materialized views` step), P24 (`DEFAULT_STORAGE_PORT`, `AGGREGATE`, the aggregate's wording of the steps and javadocs); decision 3dy |
 | `tools/dsepreflight/DsePreflight.java` | P22 (node mode), P23 (the quieting of `StatsMetadata`), P24 (`--aggregate`, `printAggregate`, the aggregate's misuse), P25 (`--paxos-rollback` and its options, the misuse order, the error prefix, the help header and footer); decision 3dy |
 | `tools/dsepreflight/DseTableReader.java` | P22 (the table directories, the table from the sstable headers), P23 (the reading of rows, the refusal of a `big` sstable there), P25 (the read of a snapshot, `readSSTable`, `sstablesIn`, `isTableDirectoryName`, the refusal of a `big` sstable in `readSSTable`); decision 3dy |
@@ -2488,7 +2681,8 @@ after P12, and the chain from P04 to P16 is fourteen deep (risk 7.3.5).*
   `[P03]`, #80 `[P04]`, #81 `[P05]`, #82 `[P06]`, #83 `[P07]`, #84 `[P08]`; each later PR is opened so (P09: #85,
   `HCD-608: [P09] …`; P10: #86, `HCD-608: [P10] …`; decision 3dw: P11 #88, P12 #89, P18 #90, P13 #91, each
   `HCD-608: [Pnn] …`; decision 3dx: P14 #92, P19 #93, P15 #95, P20 #96, P16 #97, P17 #98, and the mock PR of the preview
-  branch, #94, `HCD-608: [PREVIEW] …`; decision 3dy: P22 #99, P23 #100, P24 #101, P25 #102, P21 #103). The title of
+  branch, #94, `HCD-608: [PREVIEW] …`; decision 3dy: P22 #99, P23 #100, P24 #101, P25 #102, P21 #103; decision 3dz:
+  P26 #104). The title of
   P00's port, `datastax/cassandra#2733`, was not changed (the owner ports with the skill, which matches an origin PR by
   its head branch before its title; not checked, the gh token not being authorized for the datastax organization's
   single sign-on). Check before each push: `gh pr view <n> -R eolivelli/cassandra --json title` starts with
@@ -2586,7 +2780,12 @@ after P12, and the chain from P04 to P16 is fourteen deep (risk 7.3.5).*
   (decision 3dy): P22 (#99) and P21 (#103) on the preview branch at `f228cb324a`, P23 (#100) on P22, P24 (#101) on P23,
   P25 (#102) on P24; P21 per 7.2.17's recommendation, which the owner then chose (7.1.38). The preview branch was not
   rebuilt in this round: `f228cb324a` differs from the integration branch by P21 to P25, the excluded files of 1.7 and
-  the six files of the sibling rule not restored yet (section 5).* Open, for the owner: whether the origin PR of the
+  the six files of the sibling rule not restored yet (section 5).* *Rebuilt (decision 3dz), after the follow-ups of
+  P15, P18 and P20, the restack of P16 and P17 and P26: `a7b7c2fcf5`, on `main-5.0` at `b8bdd16490`, merges of
+  `dse6/p00-dtest-instance-stop`, `dse6/p17-non-core` (the chain P01 to P17), `dse6/p18-tls-ports` and
+  `dse6/p26-view-stored-updates` (P19, P20 and P26), author and committer the IBM address; the body of the mock PR #94
+  updated. P21 (`17ac3d75af`) and P22 to P25 (`180569f3ab`, `b8a9327335`, `2af97becd5`, `bb7eb312ad`) rebased on it,
+  P22 amended for 7.2.19, the others the same patches.* Open, for the owner: whether the origin PR of the
   preview carries the label `dse-to-hcd2`, which every origin PR of the series has (7.2.15). *Decided (decision 3dy,
   "7.2.15: let's keep it", 7.1.36): it keeps the label; no change to the skill.*
 * The skill and the preview branch (decision 3dx): `0111d9ac94` on `dse-to-cc5-integration`, "Teach the dse6-pr-sync
@@ -2604,7 +2803,8 @@ after P12, and the chain from P04 to P16 is fourteen deep (risk 7.3.5).*
   `dse6/p03-dse-local-keyspaces`, #83 to `dse6/p06-auth-index`, #91 to `dse6/p07-view-sstables`). The origin ports of
   P03, P06 and P07 (`datastax/cassandra` #2738, #2741, #2742) still have their earlier heads and bases: the skill
   restacks them (`RESTACK`, `BASE`), with P13, P14 and P19 once they are ported. Three review rounds. The PR bodies of
-  P13 to P16 and P20 say "merges after #75".
+  P13 to P16 and P20 say "merges after #75". *Done (decision 3dz): the three origin ports restacked, P13, P14 and P19
+  ported (above); P26's PR body says "merges after #75" too.*
 * The first port (decision 3dt): P00 is `datastax/cassandra#2733` (same title, head `86c8705c39`, base `main-5.0`),
   opened on 2026-10-28 and marked ready for review by the owner the same day. The fork PR #75 has the comment "Ported to
   datastax/cassandra: https://github.com/datastax/cassandra/pull/2733" and the label `dse6-ported-to-origin`, which the
@@ -2620,11 +2820,20 @@ after P12, and the chain from P04 to P16 is fourteen deep (risk 7.3.5).*
   Then (decision 3dw, found when that round was recorded): P11 as `datastax/cassandra#2748` (base `dse6/p10-codec`),
   P12 as #2749 (base `dse6/p11-handshake`) and P18 as #2750 (base `dse6/p11-handshake`), drafts with the fork PR's
   title and head, label `dse-to-hcd2`; the fork PRs #88, #89 and #90 have the comment and the label
-  `dse6-ported-to-origin`. P13 (#91) is not ported yet.
+  `dse6-ported-to-origin`. P13 (#91) is not ported yet. *Then (decision 3dz, found when that round was recorded): on
+  2026-10-30 the owner ported every other PR of the series, P13 as `datastax/cassandra#2751`, P14 #2752, P19 #2753, the
+  preview's mock PR #2754, P15 #2755, P20 #2756, P16 #2757, P17 #2758, P22 #2759, P23 #2760, P24 #2761, P25 #2762,
+  P21 #2763 and P26 #2764, drafts with the fork PR's title, head and base, label `dse-to-hcd2`; the fork PRs have the
+  comment and the label `dse6-ported-to-origin`. The origin ports of P03, P06 and P07 now have the restacked heads and
+  bases (#2738 on `dse6/p12-gossip`, #2741 on `dse6/p03-dse-local-keyspaces`, #2742 on `dse6/p06-auth-index`), and
+  every origin head equalled its fork PR's (checked through the unauthenticated REST API when this round was
+  recorded), but those of the preview branch and of P21 to P25, which their rebuild and rebase then moved on the fork:
+  on `datastax/cassandra` they are still at `f228cb324a`, `9d13ffbccc`, `ba13ced3d3`, `49e59dc403`, `35094ffb65` and
+  `52af03c110` (`git ls-remote`), for the skill to sync.*
 * Every PR of the series carries the GitHub label `dse6-split` (decision 3dp; the owner, on 2026-10-28: "can you please
   mark each PR of this series with a GH label ? I will use that label to check the status of the porting to origin").
   The label exists on github.com/eolivelli/cassandra; #75, #77, #78, #79, #80, #81, #82, #83, #84, #85, #86, #88, #89,
-  #90, #91, #92, #93, #95, #96, #97, #98, #99, #100, #101, #102 and #103 carry it, as does the mock PR #94 of the
+  #90, #91, #92, #93, #95, #96, #97, #98, #99, #100, #101, #102, #103 and #104 carry it, as does the mock PR #94 of the
   preview branch (decision 3dx), and
   each later PR gets it when it is opened (`gh pr create … --label dse6-split`, or `gh pr edit <n> --add-label
   dse6-split`). The series at a glance: `gh pr list -R eolivelli/cassandra --label dse6-split --state all`.
@@ -2682,6 +2891,18 @@ cd - && git worktree remove --force $S/split-check
   the repair refusal with the import of `NodeToolResult`, and the clause ": DSE_6 refuses DDL and import" of
   `DsePaxosRowsTest`; P15 and P20, the comment on `allowDdl` of `DseViewWireFormatTest` and the switch of the mode to
   `NONE` around its import.
+* Run again with the follow-ups and P26 (decision 3dz, 2026-10-30), with `git merge-tree` in place of the worktree
+  (the same merges, no checkout): `main-5.0` at `b8bdd16490` and the tops of P00, P17 (`bdc0f8c00e`), P18
+  (`c840621f9c`), P26 (`7c43bffe6e`, which holds P19 and P20), P25 and P21, against the integration branch at
+  `c033c63435`. P26's top conflicts on the sibling rule's sentence of `DseViewHiddenColumnCatalog` alone (P26's own
+  sentences merge cleanly); P25's top, on the preview branch at `f228cb324a`, which still holds P15 and P16 as they
+  were before the follow-up and the restack, conflicts on `Dse6GuardsTest`, `Dse6UpgradeGuardsTest` and
+  `Dse6NonCoreTraces`, a stale base the rebuild of the preview settles; each resolved with the integration branch's
+  content. Within `PATHS` the diff then holds the same 12 files as above (the six exclusions and the six texts of the
+  sibling rule, none of them new), and no split error. Run again once the preview branch was rebuilt (`a7b7c2fcf5`)
+  and P21 to P25 rebased, against the integration branch at `2b49cfe285` (P22's remedy ported): the one conflict is
+  the sibling rule's sentence of `DseViewHiddenColumnCatalog` (P26's top); the same 12 files, no item of P15 and P26
+  for the sibling rule, no split error.
 * `patch-tops.txt` lists the open branches that no other branch stacks on, plus nothing for merged patches (they are in
   `origin/main-5.0` already). The integration branch must contain the same `origin/main-5.0` (section 4, first item).
 * Expected `--stat`: only `conf/cassandra.yaml`, `conf/cassandra_latest.yaml`, `test/conf/latest_diff.yaml`,
@@ -2948,18 +3169,25 @@ The owner, on this plan's open questions:
     the owner, verbatim, for 7.1.33 to 7.1.40: "7.2.11: b", "7.2.18: yes", "7.2.17: yes", "7.2.13: yes", "7.2.14:
     translate as a follow-up", "7.2.15: let's keep it", "7.2.16: ye", "P22: block", "P24: yes"): (b), in `DSE_6`
     `OutboundConnection` refuses its plain (non-TLS) fallback towards a peer at a pre-4.0 or unknown version; new code
-    of P18 (a follow-up commit on its PR) and of the integration branch, in progress.
+    of P18 (a follow-up commit on its PR) and of the integration branch, in progress. *Done (decision 3dz): P18's
+    `c840621f9c`, the integration branch's `a47965428c`; streaming too, beyond the decision (7.2.21).*
 34. "Or repair the view" in the advice of a kept view batch (7.2.13): (b), added; a follow-up commit on P20's PR and on
-    the integration branch, in progress.
+    the integration branch, in progress. *Done (decision 3dz): P20's `8bce824c5b`, the integration branch's
+    `cdfe5b5737`; the repair of the view comes first, on every node.*
 35. The view mutations DSE stored on its own disk (7.2.14): translated, as a follow-up: a new patch, P26, "DSE 6
-    compatibility: view updates DSE stored on its own disk", on P20 (P26's entry), planned.
+    compatibility: view updates DSE stored on its own disk", on P20 (P26's entry), planned. *Done (decision 3dz): PR
+    #104, `7c43bffe6e`; the integration branch's `a19d77fdaa`.*
 36. The label `dse-to-hcd2` on the origin PR of the preview (7.2.15): kept ("let's keep it"); the skill unchanged.
 37. The silence threshold of a lost DSE node (7.2.16): "ye", read as yes: a system property, named by the worker of
-    P15's follow-up commit (1.6 records it once known), documented in the runbook; in progress.
+    P15's follow-up commit (1.6 records it once known), documented in the runbook; in progress. *Done (decision 3dz):
+    `cassandra.internode_compatibility_mode.lost_node_silence_seconds` (1.6), P15's `8a4b6c9b18`, the integration
+    branch's `c033c63435`; the runbook's section 6.*
 38. P21's base (7.2.17): (a), the preview branch, where P21 is open.
 39. What the removal of a lost node does not cover (7.2.18): (b), the exception extended to an HCD 2.0 node lost during
     the upgrade, and the refusal of a replacement reworded to the removal; a follow-up commit on P15's PR and on the
-    integration branch, in progress; the runbook's section 6 entry follows once the code lands, with its texts.
+    integration branch, in progress; the runbook's section 6 entry follows once the code lands, with its texts. *Done
+    (decision 3dz): the same commits as 7.1.37; the runbook's section 6 entry is "A node lost for good during the
+    upgrade".*
 40. P22's `HINTS_COMPRESSION` and P24's `STALE_REPORT` (7.2.19, 7.2.20): "P22: block": blocking, with the check of
     the headers, as recommended; "P24: yes": blocking, 24 hours and 10 minutes. Done in the patches as opened; the
     user-facing documents say both are confirmed.
@@ -3070,7 +3298,9 @@ blocks (7.2.20); both confirmed by the owner the same day (7.1.40).
    does not help, and the runbook says to stop the upgrade and report it (P7 fails while the file is there). Among the
    causes of such a file is a compressed DSE hints file (DSE's `hints_compression` set), which the converter refuses as
    it did before P08's review and which neither section 1 nor the preflight looks for; an encrypted one comes only with
-   TDE, which section 0 of the runbook requires disabled and the preflight blocks on (`TDE_COMMITLOG`). Also in this
+   TDE, which section 0 of the runbook requires disabled and the preflight blocks on (`TDE_COMMITLOG`) (*wrong, decision
+   3dz: DSE encrypts its hints with `dse.yaml`'s `system_info_encryption`, on which the preflight blocks as
+   `TDE_TABLE`; 7.2.19*). Also in this
    correction: the reference's appendix A.3 quotes the WARN of lone `UPDATE` or `TRUNCATE` grants as `13ff7f38fe` words
    it ("…, DataStax Enterprise permissions: this software has MODIFY only, …"). None of it is validated: the lab's
    builds log the earlier lines. To ask the owner: (a) approve; (b) approve, and also have section 1 check that DSE's
@@ -3150,10 +3380,19 @@ blocks (7.2.20); both confirmed by the owner the same day (7.1.40).
     question: refuse the `NO_SSL` fallback in `DSE_6` towards a peer at a pre-4.0 version, or whose version is not known
     yet; (c) require `internode_encryption: all` during the upgrade for clusters that use `dc` or `rack` (a DSE change
     before item 0, with its own rolling restart). Recommended: (b), a small, `DSE_6`-only change; until it lands, the
-    runbook says nothing new.*
-    *Decided 2026-10-30 (decision 3dy), the owner, verbatim: "7.2.11: b" (7.1.33): in `DSE_6`, `OutboundConnection`
-    refuses its plain (non-TLS) fallback towards a peer at a pre-4.0 or unknown version; new code of P18, in a follow-up
-    commit on its PR, and on the integration branch, in progress. Until it lands, the runbook says nothing new.*
+    runbook says nothing new.* *Decided 2026-10-30 (decision 3dy), the owner, verbatim: "7.2.11: b" (7.1.33): in
+    `DSE_6`, `OutboundConnection` refuses its plain (non-TLS) fallback towards a peer at a pre-4.0 or unknown version;
+    new code of P18, in a follow-up commit on its PR, and on the integration branch, in progress. Until it lands, the
+    runbook says nothing new.* *Implemented (decision 3dz), as the owner decided ("7.2.11: b"): P18's second commit
+    `c840621f9c` and the integration branch's `a47965428c` (P18's entry): in `DSE_6`, for a connection the configuration
+    encrypts to a peer not known at 4.0 or later, `NO_SSL` is replaced by the configured TLS connection in messaging and
+    not tried in streaming, with a WARN once per peer. Streaming is beyond the decision, the reviewer's suggestion:
+    7.2.21. The runbook's section 1 ("Internode TLS: no plain-text retry towards DSE nodes"), appendix A.9 and
+    `SECURITY.md` section 4 say what it does, that `optional` has no effect with `dc` or `rack`, that TLS must work
+    between the upgraded nodes and every DSE node they encrypt to, and the edge case of `all` without `optional: false`
+    (unset counts as `true` when a keystore is set: `EncryptionOptions.applyConfig`; `DseTlsFallbackTest` covers the
+    unset case only without a keystore, where it is not optional) and a DSE node that accepts only plain text, which
+    stays unreachable until it accepts TLS.*
 12. **P12's startup WARN with no DSE peer known** (decision 3dw; 7.1.14). P12 adds it with the words of its entry; P15's
     periodic status line says, once no DSE peer is left, to drop the mode and delete the marker once every node runs
     this software, and the two agree. Shown to the owner with P12's PR (#89's body): (a) keep it; (b) drop it, P15's
@@ -3166,7 +3405,9 @@ blocks (7.2.20); both confirmed by the owner the same day (7.1.40).
     (a repair of the view table itself, which compares the view's replicas), in P20 and on the integration branch.
     *Decided 2026-10-30 (decision 3dy), the owner, verbatim: "7.2.13: yes" (7.1.34): (b), "or repair the view" added to
     the advice, in a follow-up commit on P20's PR and on the integration branch, in progress; the runbook's quote of the
-    advice follows once it lands.*
+    advice follows once it lands.* *Implemented (decision 3dz), as the owner decided ("7.2.13: yes"): P20's second
+    commit `8bce824c5b`, the integration branch's `cdfe5b5737`; the repair of the view, on every node, comes first, then
+    the repair of the base table, then the rebuild (P20's entry); the runbook's section 6 and its reference quote it.*
 14. **The view mutations DSE stored on its own disk** (decision 3dx, from P20). `DseViewWireFormat` translates the
     hidden column of DSE views on the wire only. A view update in DSE's batchlog or hints, written before the upgrade
     and decoded at DSE's own messaging version, names the hidden column: such a batch is kept as undecodable, with the
@@ -3175,7 +3416,11 @@ blocks (7.2.20); both confirmed by the owner the same day (7.1.40).
     view's rebuild restores the rows); (b) translate them too, new code of P19 (batchlog) and P08 (hints), or of a later
     patch.
     *Decided 2026-10-30 (decision 3dy), the owner, verbatim: "7.2.14: translate as a follow-up" (7.1.35): (b), as a new
-    patch, P26, on P20 (P26's entry), planned.*
+    patch, P26, on P20 (P26's entry), planned.* *Implemented (decision 3dz), as the owner decided ("7.2.14: translate
+    as a follow-up"): P26, PR #104 at `7c43bffe6e`, and the integration branch's `a19d77fdaa`; also the view updates of
+    DSE's commit log segments, beyond the plan; only when the translation is certain, else a WARN once per view and the
+    behaviour of before. The runbook's section 6 entry on a batch that cannot be decoded, the reference's hints
+    paragraph and appendix A.10 say so.*
 15. **The label `dse-to-hcd2` on the origin PR of the preview** (decision 3dx). Every origin PR of the series carries it
     (7.1.23); the preview's mock PR is never merged. To ask the owner: (a) leave it off, so that a listing of the label
     shows only PRs meant to merge (recommended); (b) put it on, so that the label lists everything the skill syncs.
@@ -3188,7 +3433,11 @@ blocks (7.2.20); both confirmed by the owner the same day (7.1.40).
     runbook.
     *Decided 2026-10-30 (decision 3dy), the owner, verbatim: "7.2.16: ye" (meaning yes; 7.1.37): (b), a system property
     under `cassandra.internode_compatibility_mode.`, documented in the runbook; a follow-up commit on P15's PR and on
-    the integration branch, in progress, whose worker names it (1.6 records it once known).*
+    the integration branch, in progress, whose worker names it (1.6 records it once known).* *Implemented (decision
+    3dz), as the owner decided ("7.2.16: ye"): `cassandra.internode_compatibility_mode.lost_node_silence_seconds`,
+    unset by default (the old rule), at least the larger of one minute and twice the ring delay, a lower value or one
+    that is not a whole number refused at startup in every mode, a value taken logged at INFO (1.6; P15's second commit
+    `8a4b6c9b18`, the integration branch's `c033c63435`); the runbook's section 6 step 2 and appendix A.7.*
 17. **P21's base** (decision 3dx). P21's tests need P16 and P17 (`MixedModeMultiDcAccessControlTest`) and P20
     (`MixedModeMultiDcViewTest`), which are on the two branches of P13 (P14 → … → P17 and P19 → P20); no branch holds
     both. To ask the owner: (a) open P21 on the preview branch, like P22 to P25, now that P17 is in it (a test-only PR
@@ -3213,7 +3462,11 @@ blocks (7.2.20); both confirmed by the owner the same day (7.1.40).
     *Decided 2026-10-30 (decision 3dy), the owner, verbatim: "7.2.18: yes" (7.1.39): (b), the exception of the removal
     extended to an HCD 2.0 node lost during the upgrade, and `REPLACE_REMEDY` reworded to the removal, in a follow-up
     commit on P15's PR and on the integration branch, in progress; the runbook's section 6 entry follows once the code
-    lands.*
+    lands.* *Implemented (decision 3dz), as the owner decided ("7.2.18: yes"): in the same commits as 7.2.16, a node of
+    this software lost for good is removed like a lost DSE 6 node, `removenode` once every DSE 6 node still in the
+    cluster is lost, and `REPLACE_REMEDY` names only the removal (P15's entry); the runbook's section 6 entry, "A node
+    lost for good during the upgrade", and appendix A.7 quote the new texts, still not validated until the lab check
+    planned as answer A62.*
 19. **`HINTS_COMPRESSION`: blocking or a warning, and the check of the hints files' headers** (decision 3dy, P22). The
     owner approved the finding on DSE's `hints_compression` (7.1.22, 7.1.30) without saying whether it blocks; P22
     blocks, as recommended: the hints of a compressed DSE hints file are lost after the upgrade (HCD 2.0 keeps the file
@@ -3229,7 +3482,29 @@ blocks (7.2.20); both confirmed by the owner the same day (7.1.40).
     `transparent_data_encryption_options` (`PREFLIGHT.md` and the runbook's appendix B add the remedy for it). *Decided
     2026-10-30 (decision 3dy), the owner, verbatim: "P22: block" (7.1.40): (a), `HINTS_COMPRESSION` blocks, with the
     check of the headers, as recommended. The gap of the remedy for an encrypted file stays a follow-up for P22 and the
-    integration branch.*
+    integration branch.* *Corrected and implemented (decision 3dz). Read in DSE 6.9.26's code: DSE encrypts its hints
+    files while `dse.yaml` sets `enabled: true` under `system_info_encryption`, not through
+    `transparent_data_encryption_options` as written above: it writes them through its encrypting compressor
+    (`EncryptingLZ4Compressor`), which the file's header records as the hints compression, and reads the key back from
+    the header and its key provider, so the key must stay in place while the old files drain. P22 amended (one commit,
+    `180569f3ab`; 17 files, +6 012/−3) and the integration branch's `2b49cfe285`: the remedy of the finding on the hints
+    files' headers now reads "DSE writes such files while its cassandra.yaml sets hints_compression, or while dse.yaml
+    sets enabled: true under system_info_encryption, with which DSE encrypts its hints files through their compression
+    (the header records the encryption as a compression): remove hints_compression from DSE's cassandra.yaml and set
+    enabled: false under system_info_encryption in dse.yaml, each one that is set, and restart DSE on this node, so that
+    the hints files it writes from then on are neither compressed nor encrypted; the files written before keep their
+    compression or encryption: with every node up, and the key DSE encrypted them with still in place, wait until DSE
+    has delivered them and they are gone, before the first node of the cluster is upgraded, then run this tool again";
+    the upgrade step `Hints:` and the message of `HINTS_UNREADABLE` say "compressed or encrypted"; `DsePreflightTest`
+    asserts the whole remedy and a file whose header records DSE's encrypting compressor. `PREFLIGHT.md`, the runbook's
+    section 1 and appendix B and the reference follow, where they named `transparent_data_encryption_options` for the
+    hints. The finding on the key `hints_compression` keeps its remedy, which names that key only;
+    `system_info_encryption` itself is `TDE_TABLE`'s. The evidence is a reading of DSE 6.9.26's code, not recorded as a
+    collection answer yet, and DSE 6.8 was not checked; the collection's A06 (Q06.08, medium confidence) had named
+    transparent data encryption for the hints, and is annotated. For the collection: the class and method that build a
+    hints file's header parameters in DSE 6.8.65 and 6.9.26, whether `transparent_data_encryption_options` adds any, and
+    whether DSE applies `system_info_encryption` only at its start. Left: the tool's `TDE_COMMITLOG` and `TDE_TABLE`
+    texts (7.2.22).*
 20. **`STALE_REPORT`: blocking, and its limits** (decision 3dy, P24, a change of its review). The aggregate blocks on a
     node report written more than 24 hours before the aggregate, or more than 10 minutes after it (a clock skew), so
     that it never declares a cluster ready on reports older than the state they describe. To ask the owner: (a) keep it,
@@ -3238,6 +3513,29 @@ blocks (7.2.20); both confirmed by the owner the same day (7.1.40).
     instead. `PREFLIGHT.md` and the runbook's reference said it awaited the owner's confirmation (now: confirmed). PR
     #101's body does not ask it: it is asked here. *Decided 2026-10-30 (decision 3dy), the owner, verbatim: "P24: yes"
     (7.1.40): (a), `STALE_REPORT` stays blocking, with 24 hours and 10 minutes.*
+
+21. **The refusal of the plain fallback in streaming** (decision 3dz, P18's follow-up). The owner's decision (7.1.33)
+    named `OutboundConnection`, the messaging connections. At its reviewer's suggestion, P18's follow-up also stops the
+    streaming connection factory (`NettyStreamingConnectionFactory`) before `NO_SSL` for the same peers, so that a
+    stream to a peer not known at 4.0 or later is never opened in plain text where the configuration encrypts it. To
+    ask the owner: (a) keep it (recommended: no streaming with a DSE 6 node works with this software, so it costs
+    nothing there, and towards a peer of unknown version it keeps data from being streamed unencrypted to another data
+    center or rack); (b) messaging only, as decided, the streaming hunk dropped from P18 and the integration branch.
+    Until answered, the documents describe the code as it is (streaming included).
+
+22. **The texts of the preflight's TDE findings** (decision 3dz, from 7.2.19's finding in DSE 6.9.26's code). P22's
+    `TDE_COMMITLOG` says that with `transparent_data_encryption_options` "the commit log and hints DSE writes are
+    encrypted" and that its remedy makes "the segments and hints it writes from then on" unencrypted; DSE encrypts its
+    hints with `system_info_encryption` instead. The node-level `TDE_TABLE` for `system_info_encryption` (P22) says to
+    turn it off and rewrite the system tables, but names neither the restart of DSE nor the hints files encrypted
+    before, which need the key in place until they are delivered (`HINTS_COMPRESSION` says both, for the files it
+    finds); the finding on the key `hints_compression` names neither `system_info_encryption` nor the key; and
+    `TDE_TABLE`'s "turn it off on DSE and rewrite the system tables" gives no order, while the rewrite has to follow the
+    restart of DSE (DSE is taken to read `dse.yaml` at its start, not checked: a collection item of 7.2.19), and nothing
+    detects system sstables still encrypted once the setting is off (found in review). To ask the owner: (a) fix the
+    texts, a small follow-up of P22 (both findings are in `NodeInspector`) and of the integration branch, with
+    `DsePreflightTest` (recommended: the texts are wrong, not just incomplete); (b) leave them, TDE being out of scope
+    of this version. Until answered, `PREFLIGHT.md` describes what DSE does and says what the tool's texts lack.
 
 New ones are added here; answered ones are recorded in 7.1 and keep their number here.
 
@@ -3298,30 +3596,30 @@ Every PR in the table carries the label `dse6-split` (section 4); the owner foll
 | P00 | `dse6/p00-dtest-instance-stop` | main-5.0 | #75 (draft) | PR open; ported to origin (`datastax/cassandra#2733`, ready for review; label `dse6-ported-to-origin`, 3dt; label `dse-to-hcd2` on the origin PR, 3dv) | at `86c8705c39` (rewritten with the author of section 4, 3ds, then with the subject `HCD-608: …` and without trailing blank lines, 3dt; the same tree); new tests `InstanceStopDeletesObsoleteSSTablesTest`, `WithPropertiesTest`; review fixes ported to the integration branch (`357e1c5f0c`); P13 to P17, P19 and P20 merge after it (3dx) |
 | P01 | `dse6/p01-fixtures` | main-5.0 | #77 (draft) | PR open; ported to origin (`datastax/cassandra#2736`, draft, label `dse-to-hcd2`, 3dv) | at `db3552a989` (rewritten with the author of section 4, 3ds, 3dr having recorded it as a re-push; then with the subject `HCD-608: …` and without trailing blank lines, 3dt; the same tree); C1; RAT also excludes `test/**/*.tsv`; cleanups and review fixes ported to the integration branch (`14868e32a0`) |
 | P02 | `dse6/p02-flag` | P01 | #78 (draft) | PR open; ported to origin (`datastax/cassandra#2737`, draft, label `dse-to-hcd2`, 3dv) | at `3f8cc78756` (one commit, the text fixes squashed in; `ddc2303024` rewritten with the author of section 4, 3ds, then with the subject `HCD-608: …` and without trailing blank lines, 3dt; the same tree); C1, C3, C5; new test `DseCompatTest` (the release-version test moved from `DseDialectVersionsTest`); `CompatStatusTest` trimmed (`printsTheDialectPeersAndTheRefusalsInDse6Mode`, taken over by the integration branch; the `DSE_6` methods of P05, P09, P16 and P17 added by them; new `aServerWithoutTheAttributesHasNoCompatibilityStatus`; `requireAuthentication()` back in P06); `CompatStatus` with P02's lines only, P05, P06, P09, P11, P12, P16 and P17 restore the rest; texts per 1.8, what P09, P10, P11, P12 and P15 restore listed under P02; cleanups and review fixes ported to the integration branch (`32dad18ee3`, then the split of `CompatStatusTest`, `f7ea1c46e7`) |
-| P03 | `dse6/p03-dse-local-keyspaces` | P12 | #79 (draft) | PR open; ported to origin (`datastax/cassandra#2738`, draft, label `dse-to-hcd2`, 3dv) | at `2ada826a20` (restacked on P12, the same content, 3dx; before: `ee9089be56`, one commit; `ef9ab28d88` rewritten with the author of section 4, 3ds, then with the subject `HCD-608: …` and without trailing blank lines, 3dt; the same tree); new test `DseLocalKeyspacesTest`; new code: `StorageService.getEffectiveOwnership(null)` on the keyspaces that own token ranges (a 13th call site, 1.2); two javadocs and a comment reworded; nothing to restore (1.8); ported to the integration branch (`031262ddbe`); merges after P12; the origin port to restack (3dx) |
+| P03 | `dse6/p03-dse-local-keyspaces` | P12 | #79 (draft) | PR open; ported to origin (`datastax/cassandra#2738`, draft, label `dse-to-hcd2`, 3dv) | at `2ada826a20` (restacked on P12, the same content, 3dx; before: `ee9089be56`, one commit; `ef9ab28d88` rewritten with the author of section 4, 3ds, then with the subject `HCD-608: …` and without trailing blank lines, 3dt; the same tree); new test `DseLocalKeyspacesTest`; new code: `StorageService.getEffectiveOwnership(null)` on the keyspaces that own token ranges (a 13th call site, 1.2); two javadocs and a comment reworded; nothing to restore (1.8); ported to the integration branch (`031262ddbe`); merges after P12; the origin port restacked (3dz) |
 | P04 | `dse6/p04-nodes-import` | P02 | #80 (draft) | PR open; ported to origin (`datastax/cassandra#2739`, draft, label `dse-to-hcd2`, 3dv) | at `244879399b` (one commit; first pushed as `7b3f0f804b`, rewritten with the author of section 4, 3ds, then with the subject `HCD-608: …` and without trailing blank lines, 3dt; the same tree); C1, C7 (the import marker names `.imported-by-hcd-<host id>`, `.hcd-import-marker.tmp`); new method `dse6ModeImportsTheMixedPhaseFilesOfOneDataCenter`, `readsPeersOfBothVersions` split in two; two methods of `CC4NodesFileReaderDseTest` and its network imports join P11; review fixes of the nodes import; behaviour outside `DSE_6` (1.2), kept as it is by the owner ("Leave as is", 7.1.8); texts P17 restores listed under P04; ported to the integration branch (`d5d5c0e7c3`) |
 | P05 | `dse6/p05-startup-checks` | P04 | #81 (draft) | PR open; ported to origin (`datastax/cassandra#2740`, draft, label `dse-to-hcd2`, 3dv) | at `6e0f8fc39e` (one commit; first pushed as `ca39c518a0`, then rewritten with the subject `HCD-608: …` and without trailing blank lines as `e24b7f7efd`, the same tree, 3dt; restacked on P04 on 2026-10-29, the same content, 3du); C1, C6; `EndpointMessagingVersions.assume` joins P11; `DsePeersRecordTest`'s one `DsePeers` method joins P12, none P11; review-added code (`DsePeersRecord.parseEntry`, `unparsedEntries`, `persistOn`, `StartupChecks.writeUpgradeMarker`); texts P11 and P12 restore listed under P05; the WARN with no DSE peer known goes to P12, the final write at drain to P15; open item: the `checkDse6Artefacts` javadoc and message (a follow-up commit on the PR); ported to the integration branch (`fcbe601220`, which also ports P02's "chosen by the callers") |
-| P06 | `dse6/p06-auth-index` | P03 | #82 (draft) | PR open; ported to origin (`datastax/cassandra#2741`, draft, label `dse-to-hcd2`, 3dv) | at `a5800076ca` (restacked on P03, 3dx: `63d9ae43cb` and `a5800076ca`, the one conflict of the restack resolved in the first, against the `compatstatus` sections of P05, P09, P11 and P12; before: `dd4e0e3e85`, two commits: `2ab06cc0f8`, opened as `47c1dab625` with the subject `HCD-608: …` and rebased on P02's rewritten head, the same tree, 3dt; then the texts on how DSE stores `MODIFY`, 3du); C1, C2, C6; `ResourcesTest` touched (`unknownResourceTypesAreNullNotErrors`); `Dse6IndexClassesTest`'s search method joins P17; the branches of `loneDseWriteGrantsSource` join P16; review-added code (a literal `MODIFY` revoked in `DSE_6`, the statement read, multi-part `NoopIndex` targets, foreign resource names fail closed) and five tests; texts P14, P15, P16, P17 and P22 restore listed under P06; the two assertions of `printsDseLoneWriteGrants` dropped on the integration branch too (3dp); 7.2.5 answered, the pair kept (7.1.16); the follow-up commit on P06's code texts and PR body done, and the corrected `SECURITY.md` and reference texts approved (7.1.17; 3du); the warning of a lone `UPDATE` keeps "inserts, updates and deletes" (7.1.18); ported to the integration branch (`3a0f434853`, merged as `ff43ae87d1`; the second commit as `13ff7f38fe`, merged as `888ed3cdd3`; the restack's reflow of a javadoc as `1cb0c68c4b`); P14 and P15 restore its texts, P16 its branches of `loneDseWriteGrantsSource` (done, 3dx); P14 needs it below (data safety, 3dx); merges after P12; the origin port to restack |
-| P07 | `dse6/p07-view-sstables` | P06 | #83 (draft) | PR open; ported to origin (`datastax/cassandra#2742`, draft, label `dse-to-hcd2`, 3dv) | at `071c060034` (restacked on P06, 3dx: `64ae90683d`, `8d77a951ef`, `071c060034`; before: `33233102af`, three commits: the patch, `37ead6fb6f`, and a DSE-written view fixture, `3265fd93e0`, 3du; the SAI property of `Dse6ViewStartupTest`, 3dv); C1, C8; new tests `DseViewHiddenColumnCatalogTest`, in-JVM `Dse6ViewStartupTest`, `DseViewUpdatesFixtureTest`; the fixtures of DSE 6.8.65 and 6.9.26 in P07, not P01 (no restack); review-added code (`LIVENESS_WITHOUT_HIDDEN_CELL`, DSE's table id only, `FSError` and `AssertionError` at the catalog's load, no DSE path for static rows); the four facts checked: (c) false in the safe direction, no code change; texts P15, P20, P22 and P23 restore listed under P07; the SAI property of `Dse6ViewStartupTest` set by P07 itself, nothing restored in P22 (7.2.8, decided: (c), 3dv); the `NullPointerException` of `restoreDdlFreeze` (3dv) closed by P20's null check (3dx); P15 and P20 restore its texts (done, 3dx); ported to the integration branch (`f0b3a45ce2`, `4afe9872c5`; the comment of the third commit, `e7cffb093c`); merges after P12; the origin port to restack |
+| P06 | `dse6/p06-auth-index` | P03 | #82 (draft) | PR open; ported to origin (`datastax/cassandra#2741`, draft, label `dse-to-hcd2`, 3dv) | at `a5800076ca` (restacked on P03, 3dx: `63d9ae43cb` and `a5800076ca`, the one conflict of the restack resolved in the first, against the `compatstatus` sections of P05, P09, P11 and P12; before: `dd4e0e3e85`, two commits: `2ab06cc0f8`, opened as `47c1dab625` with the subject `HCD-608: …` and rebased on P02's rewritten head, the same tree, 3dt; then the texts on how DSE stores `MODIFY`, 3du); C1, C2, C6; `ResourcesTest` touched (`unknownResourceTypesAreNullNotErrors`); `Dse6IndexClassesTest`'s search method joins P17; the branches of `loneDseWriteGrantsSource` join P16; review-added code (a literal `MODIFY` revoked in `DSE_6`, the statement read, multi-part `NoopIndex` targets, foreign resource names fail closed) and five tests; texts P14, P15, P16, P17 and P22 restore listed under P06; the two assertions of `printsDseLoneWriteGrants` dropped on the integration branch too (3dp); 7.2.5 answered, the pair kept (7.1.16); the follow-up commit on P06's code texts and PR body done, and the corrected `SECURITY.md` and reference texts approved (7.1.17; 3du); the warning of a lone `UPDATE` keeps "inserts, updates and deletes" (7.1.18); ported to the integration branch (`3a0f434853`, merged as `ff43ae87d1`; the second commit as `13ff7f38fe`, merged as `888ed3cdd3`; the restack's reflow of a javadoc as `1cb0c68c4b`); P14 and P15 restore its texts, P16 its branches of `loneDseWriteGrantsSource` (done, 3dx); P14 needs it below (data safety, 3dx); merges after P12; the origin port restacked (3dz) |
+| P07 | `dse6/p07-view-sstables` | P06 | #83 (draft) | PR open; ported to origin (`datastax/cassandra#2742`, draft, label `dse-to-hcd2`, 3dv) | at `071c060034` (restacked on P06, 3dx: `64ae90683d`, `8d77a951ef`, `071c060034`; before: `33233102af`, three commits: the patch, `37ead6fb6f`, and a DSE-written view fixture, `3265fd93e0`, 3du; the SAI property of `Dse6ViewStartupTest`, 3dv); C1, C8; new tests `DseViewHiddenColumnCatalogTest`, in-JVM `Dse6ViewStartupTest`, `DseViewUpdatesFixtureTest`; the fixtures of DSE 6.8.65 and 6.9.26 in P07, not P01 (no restack); review-added code (`LIVENESS_WITHOUT_HIDDEN_CELL`, DSE's table id only, `FSError` and `AssertionError` at the catalog's load, no DSE path for static rows); the four facts checked: (c) false in the safe direction, no code change; texts P15, P20, P22 and P23 restore listed under P07; the SAI property of `Dse6ViewStartupTest` set by P07 itself, nothing restored in P22 (7.2.8, decided: (c), 3dv); the `NullPointerException` of `restoreDdlFreeze` (3dv) closed by P20's null check (3dx); P15 and P20 restore its texts (done, 3dx); ported to the integration branch (`f0b3a45ce2`, `4afe9872c5`; the comment of the third commit, `e7cffb093c`); merges after P12; the origin port restacked (3dz) |
 | P08 | `dse6/p08-commitlog-hints` | P09 | #84 (draft) | PR open; ported to origin (`datastax/cassandra#2744`, draft, base `dse6/p09-sai-pin`, label `dse-to-hcd2`, 3dv) | at `01722bd817` (one commit, opened as `122f18c75a` on P02, 3du; restacked on P09 with the same content, 3dv); C1, C2; review-added conversion behaviour (hints of an unknown column dropped and counted, distinct WARNs for content that cannot be converted, hints of a host not in the ring, empty files and orphan companions deleted, files gone before their conversion counted); a cut file kept all or nothing (7.1.20); `DseHintsAcknowledgementTest` and `HintMessages` join P10; texts P13 and P15 restore listed under P08; the runbook's hints lines approved, with the check of `hints_compression` in section 1 (7.1.22, 3dv); ported to the integration branch (`164fb26700`) |
 | P09 | `dse6/p09-sai-pin` | P05 | #85 (draft) | PR open; ported to origin (`datastax/cassandra#2743`, draft, label `dse-to-hcd2`, 3dv) | at `ac5c1a2c3f` (one commit, 3du); C1, C6, C8; on `dse6/p05-startup-checks`, which is on P04; the rollback to DSE 6.9.26 with `ca` recorded as observed; texts P11 and P15 restore listed under P09; does not restore P07's SAI property (P07 sets it, 7.2.8: (c), 3dv); P08 stacked on it (3dv); ported to the integration branch (`fe3d4a2b43`) |
 | P10 | `dse6/p10-codec` | P08 | #86 (draft) | PR open; ported to origin (`datastax/cassandra#2745`, draft, base `dse6/p08-commitlog-hints`, label `dse-to-hcd2`, 3dv) | at `4cc064840c` (one commit, 3dv); C1, C2, new code 7.1.4 (on the integration branch already, `70e73478bd`); uses P02 and P08 only; 1.2's row (none on the wire or in behaviour; the differences on paths unreachable without the mode in the PR body); the `ReadResponse` hunk with `DseViewWireFormat.columnFilterFor` and the `dseViewHiddenColumns` argument of `ColumnFilter` join P20, `refusedWhenSerializedOnAConnectionAtVersion11` (the test of `OutboundConnection.onRefusedForPre40Peer`) P11, the gossip verbs of `V11SerializationAuditTest` P12; texts P11, P12, P13 and P15 restore listed under P10; review fixes (`DataLimits` errors outside the dialect, the pre-4.0 size inference, the guard loop with the mode off), three new tests and two extended; ported to the integration branch (`5cb1a69636`) |
 | P11 | `dse6/p11-handshake` | P10 | #88 (draft) | PR open; ported to origin (`datastax/cassandra#2748`, draft, base `dse6/p10-codec`, label `dse-to-hcd2`, 3dw) | at `874b36252f` (one commit, 3dw); C1, C2; C8 does not apply (no link to `DseTlsPorts`); `refusedWhenSerializedOnAConnectionAtVersion11` also tests P10's `OutboundConnection.onRefusedForPre40Peer`; restores texts of P02, P05, P09 and P10; `DsePeers` cut to the identification by a handshake, its gossip methods, the presumption and three test methods join P12, `legacySslPortOnlyForPre40PeersInDse6Mode` P18; `MessagingService.inboundSockets()`; 1.2's row (visible with `NONE`: the handshake timeout, a debug and a trace line, the `DsePeers` attribute, a `compatstatus` line); review fixes (the third message's address, the exact echo, a short LZ4 block, the reconnection after a raised version); texts P12, P15 and P18 restore listed under P11; ported to the integration branch (`c6debdf154`) |
 | P12 | `dse6/p12-gossip` | P11 | #89 (draft) | PR open; ported to origin (`datastax/cassandra#2749`, draft, base `dse6/p11-handshake`, label `dse-to-hcd2`, 3dw) | at `ad0fe66942` (one commit, 3dw); C1, C2; restores texts of P02, P05, P10 and P11; the `dse_version` refusal reworded on both sides (3dp), asserted whole; new code: the WARN of a `DSE_6` start with no DSE peer known (7.1.14), shown to the owner with the PR (7.2.12); `NET_VERSION` re-read in `onRestart`; a state of a non-DSE sender with a value at ordinal 21 dropped; 1.2's row (the HCD-241 translation removed, a `compatstatus` note); texts P15 restores listed under P12; ported to the integration branch (`07c80efda5`) |
-| P13 | `dse6/p13-dtest-harness` | P07 | #91 (draft) | PR open (3dw); not ported to origin yet | at `fa38d73192` (restacked on P07, 3dx; opened as `b2bd37d202` on P12, one commit, 3dw; the branch name was planned as `dse6/p13-harness`); C1, C7; restores texts of P08 and P10; no production change; merges after P00 (`Dse6RollbackArtefactsTest` fails at times without it), its joins on P03, P06 and P07 gone with the restack; `Dse6GossipTest` a plain in-JVM dtest (P16's additions there), its HCD 1.2 test moved to `Dse6DialectSmokeTest`; the first mixed-cluster run of P10–P12: no failure; no CI stage runs `jvm-dtest-dse` yet; its comment slip on the repair refusal left out by the restack, P15 restores it; texts P15, P16, P19 and P20 restore listed under P13 (all done, 3dx); ported to the integration branch (`20d642a147`) |
-| P14 | `dse6/p14-schema-exchange` | P13 | #92 (draft) | PR open (3dx); not ported to origin yet | at `ded2a3386f` (one commit; opened as `7711ae8756`, restacked on the new P13 with P06's texts restored, 3dx); C1; four review rounds, data safety clean; needs P06 below it (no `resource_role_permissons_index` in DSE 6.9.26's `system_auth`), and merges after P00; only a DSE 6 peer gets the empty schema answer, other peers a failure response; new tests `DseSystemKeyspacesTest`, `StorageServiceDse6SystemKeyspacesTest`; restores P06's texts (7.2.9: (b)); 1.2's row: none; texts P15 restores listed under P14; ported to the integration branch (`8893a373d2`) |
-| P15 | `dse6/p15-guards` | P14 | #95 (draft) | PR open (3dx); not ported to origin yet | at `be1fd14788` (one commit, 3dx); C1, C2, C3, C8; eight review rounds; merges after P00; restores texts of P02, P06, P07 (but the part P20 also extends), P09, P10, P11, P12, P13 and P14; keeps "chosen by the callers" (7.2.2: (b)); the final write of the record at drain done (7.1.15); a lost DSE 6 node can be removed (assassinate; removenode force; removenode once every other DSE 6 node is lost), a replacement refused in `DSE_6` (7.1.32), the test hook `setLostPeerSilenceMillis` (1.5), the lab check to run (A62), the threshold as a property (7.2.16, decided: a follow-up); new refusal of `join`; new `Dse6LostDseNodeTest`, `DseUpgradeGuardsWithoutMessagingTest`, `DsePeersRecordDrainTest`; `knownAtStartup` not reused (the plan was wrong); 1.2's row rewritten; texts P16, P17 and P20 restore listed under P15, the sibling rule with P19 and P20; ported to the integration branch (`9bdd59de4d`); follow-up commits decided (3dy): the silence threshold as a property (7.2.16) and the removal of a lost HCD 2.0 node with the replacement refusal reworded (7.2.18), in progress |
-| P16 | `dse6/p16-access-controls` | P15 | #97 (draft) | PR open (3dx); not ported to origin yet | at `fdb49d804d` (one commit, 3dx; the branch was planned as `dse6/p16-access-control`); C1, C2, C6, C8; five review rounds; merges after P00; P06 in the chain below it; restores texts of P06, P13 and P15; `Dse6UpgradeGuardsTest` touched, `Dse6GuardsTest` kept whole; review changes ported to the integration branch, P21's `MixedModeMultiDcAccessControlTest` among them; 1.2's row (a `compatstatus` line, an MBean attribute, the source of the lone grants); its proposed restores of P14's and P15's items obsolete (7.2.9: (b)); texts P17, P20 (sibling rule), P21 and P22 restore listed under P16; ported to the integration branch (`703b9d6d6f`, pushed by its worker) |
-| P17 | `dse6/p17-non-core` | P16 | #98 (draft) | PR open (3dx); not ported to origin yet | at `6e1d0ee6ef` (one commit, 3dx); C1, C6; three review rounds; P03 and P06 in the chain below it; merges after P00; the remedies for a DSE-only index aligned on "dropped on DSE before the upgrade" (3dt), the `NONE` refusal's ending reworded; the open item of the node files' message closed (the copy of the nodes directory, 3ds); `nonCoreKeyspaceFeature` left to P23; 1.2's row (a `compatstatus` line, an MBean attribute, the `NONE` refusal's text); restores texts of P04, P06, P15 and P16; ported to the integration branch (`c5f79d64e4`) |
-| P18 | `dse6/p18-tls-ports` | P11 | #90 (draft) | PR open; ported to origin (`datastax/cassandra#2750`, draft, base `dse6/p11-handshake`, label `dse-to-hcd2`, 3dw) | at `7dd3453655` (one commit, 3dw); C1; C8 does not apply; `legacySslPortOnlyForPre40PeersInDse6Mode` moved from P11; needs nothing of P12; 1.2's row: none; the SSL fallback with optional encryption, an existing behaviour (7.2.11, decided: (b), a follow-up); a text P22 restores listed under P18; ported to the integration branch (`5c5f10067d`); follow-up commit decided (3dy): the plain fallback refused in `DSE_6` towards a pre-4.0 or unknown peer (7.2.11: (b)), in progress |
-| P19 | `dse6/p19-batchlog-paxos` | P13 | #93 (draft) | PR open (3dx); not ported to origin yet | at `dc096521d7` (one commit; opened as `4826faa3fc`, restacked on the new P13, 3dx); C1; four review rounds; the fixture schema of P13 used by its two in-JVM tests; review changes (kept-batch ERRORs capped, a lenient version read, the repair timing only in `DSE_6`, new tests); 1.2's row (rows that already failed); texts of the sibling P15 left out, restored by whichever merges second; ported to the integration branch (`e19fe7d865`) |
-| P20 | `dse6/p20-view-wire` | P19 | #96 (draft) | PR open (3dx); not ported to origin yet | at `7255ad8d9e` (one commit, 3dx); C1, C8; two review rounds; on P19 (decided while preparing: the owner's view-batch wording changes P19's code); merges after P00; new code: the advice of a kept view batch (7.1.27); adds the view hunks P10 left out; restores the texts of P07 and the `hidden_columns` lines of P13; closes P07's `restoreDdlFreeze` item; the sibling rule with P15 and P16; 7.2.13 and 7.2.14 decided (a follow-up, P26); 1.2's row (the view-batch ERROR only); ported to the integration branch (`1751a64229`); follow-up commit decided (3dy): "or repair the view" (7.2.13), in progress; P26 on it (7.2.14) |
-| P21 | `dse6/p21-multi-dc-tests` | preview | #103 (draft) | PR open (3dy); not ported to origin yet | at `9d13ffbccc` (one commit, 3dy; the branch was planned as `dse6/p21-two-dc-tests`); C1, C6; two review rounds; on the preview branch, per 7.2.17: (a), the owner's choice (7.1.38); test-only, 1.2's row: none; takes the integration branch's wording of `MixedModeMultiDcAccessControlTest` (P16's port, 3dx); ported to the integration branch (`612b479b15`) |
-| P22 | `dse6/p22-preflight-node` | preview | #99 (draft) | PR open (3dy); not ported to origin yet | at `ba13ced3d3` (one commit, 3dy); C1, C4, C6, C7; three review rounds; restores a text of P18 (3dw); the javadocs of `CassandraAuthorizer` restored by P23 instead (3dy); `DseTableReader` and `DseNodeFixture` cut, their other parts in P23 and P25; new test helper `HintsDescriptorBytes`; new code: `HINTS_COMPRESSION`, blocking, on the key and on the headers of DSE hints files (7.1.22, 7.1.30; the header check beyond the approval, 7.2.19), and `HINTS_UNREADABLE`; `upgrade_steps`, `pre-hcd-`; 1.2's row: none in the server; texts P23, P24 and P25 restore listed under P22; ported to the integration branch (`d040ecca9f`) |
-| P23 | `dse6/p23-preflight-schema` | P22 | #100 (draft) | PR open (3dy); not ported to origin yet | at `49e59dc403` (one commit, 3dy); C1, C6; four review rounds; restores P07's, P06's (the javadocs of `CassandraAuthorizer`, planned for P22) and P22's texts; `big` sstables refused before they are opened; names escaped; `access_controls`; 1.2's row: none in the server; texts P24 and P25 restore listed under P23; ported to the integration branch (`84dc15e9ea`) |
-| P24 | `dse6/p24-preflight-aggregate` | P23 | #101 (draft) | PR open (3dy); not ported to origin yet | at `35094ffb65` (one commit, 3dy); C4, C6; four review rounds; restores P22's and P23's texts; strict reading of the reports, `NOT_A_FILE_SKIPPED`, `--aggregate` with `--json` and `--help` only; new `STALE_REPORT`, blocking, 24 hours and 10 minutes (7.2.20); 1.2's row: none; texts P25 restores listed under P24; ported to the integration branch (`74c0c885c7`) |
-| P25 | `dse6/p25-preflight-paxos-rollback` | P24 | #102 (draft) | PR open (3dy); not ported to origin yet | at `52af03c110` (one commit, 3dy; the branch was planned as `dse6/p25-preflight-paxos`); C1, C2, C4, C6, C7 (`pre-hcd-`, `hcd-written-quarantine`); four review rounds; restores P22's, P23's and P24's texts; non-trie sstables refused before they are opened (P23's risk, confirmed); a data directory without `system.paxos` a problem (a review blocker); `valid_until`; the guard `DOCUMENT_REFERENCE`; 1.2's row: none; its tool sources equal the integration branch's; ported to the integration branch (`ed17b13c51`) |
-| P26 | `dse6/p26-view-stored-updates` (proposed) | P20 | | planned (3dy): new code decided by the owner (7.2.14: translate as a follow-up, 7.1.35) | translates the view updates of DSE's batchlog and hints; depends on P08, P19, P20 |
+| P13 | `dse6/p13-dtest-harness` | P07 | #91 (draft) | PR open (3dw); ported to origin (`datastax/cassandra#2751`, draft, label `dse-to-hcd2`, 3dz) | at `fa38d73192` (restacked on P07, 3dx; opened as `b2bd37d202` on P12, one commit, 3dw; the branch name was planned as `dse6/p13-harness`); C1, C7; restores texts of P08 and P10; no production change; merges after P00 (`Dse6RollbackArtefactsTest` fails at times without it), its joins on P03, P06 and P07 gone with the restack; `Dse6GossipTest` a plain in-JVM dtest (P16's additions there), its HCD 1.2 test moved to `Dse6DialectSmokeTest`; the first mixed-cluster run of P10–P12: no failure; no CI stage runs `jvm-dtest-dse` yet; its comment slip on the repair refusal left out by the restack, P15 restores it; texts P15, P16, P19 and P20 restore listed under P13 (all done, 3dx); ported to the integration branch (`20d642a147`) |
+| P14 | `dse6/p14-schema-exchange` | P13 | #92 (draft) | PR open (3dx); ported to origin (`datastax/cassandra#2752`, draft, label `dse-to-hcd2`, 3dz) | at `ded2a3386f` (one commit; opened as `7711ae8756`, restacked on the new P13 with P06's texts restored, 3dx); C1; four review rounds, data safety clean; needs P06 below it (no `resource_role_permissons_index` in DSE 6.9.26's `system_auth`), and merges after P00; only a DSE 6 peer gets the empty schema answer, other peers a failure response; new tests `DseSystemKeyspacesTest`, `StorageServiceDse6SystemKeyspacesTest`; restores P06's texts (7.2.9: (b)); 1.2's row: none; texts P15 restores listed under P14; ported to the integration branch (`8893a373d2`) |
+| P15 | `dse6/p15-guards` | P14 | #95 (draft) | PR open (3dx); ported to origin (`datastax/cassandra#2755`, draft, label `dse-to-hcd2`, 3dz) | at `8a4b6c9b18` (two commits, 3dz; before: `be1fd14788`, one commit, 3dx); C1, C2, C3, C8; eight review rounds; merges after P00; restores texts of P02, P06, P07 (but the part P20 also extends), P09, P10, P11, P12, P13 and P14; keeps "chosen by the callers" (7.2.2: (b)); the final write of the record at drain done (7.1.15); a lost DSE 6 node can be removed (assassinate; removenode force; removenode once every other DSE 6 node is lost), a replacement refused in `DSE_6` (7.1.32), the test hook `setLostPeerSilenceMillis` (1.5), the lab check to run (A62), the threshold as a property (7.2.16, decided: a follow-up); new refusal of `join`; new `Dse6LostDseNodeTest`, `DseUpgradeGuardsWithoutMessagingTest`, `DsePeersRecordDrainTest`; `knownAtStartup` not reused (the plan was wrong); 1.2's row rewritten; texts P16, P17 and P20 restore listed under P15, the sibling rule with P19 and P20; ported to the integration branch (`9bdd59de4d`); follow-up commits decided (3dy): the silence threshold as a property (7.2.16) and the removal of a lost HCD 2.0 node with the replacement refusal reworded (7.2.18), done (3dz): the property `cassandra.internode_compatibility_mode.lost_node_silence_seconds` (1.6) with the startup check `checkLostNodeSilence`, the hook of 1.5 gone, a lost node of this software removable, `REPLACE_REMEDY` naming the removal only, new in-JVM `Dse6LostNodeOfThisSoftwareTest`; ported to the integration branch (`c033c63435`) |
+| P16 | `dse6/p16-access-controls` | P15 | #97 (draft) | PR open (3dx); ported to origin (`datastax/cassandra#2757`, draft, label `dse-to-hcd2`, 3dz) | at `9a9b2aead8` (one commit, restacked on P15's follow-up, 3dz; before: `fdb49d804d`, 3dx; the branch was planned as `dse6/p16-access-control`); C1, C2, C6, C8; five review rounds; merges after P00; P06 in the chain below it; restores texts of P06, P13 and P15; `Dse6UpgradeGuardsTest` touched, `Dse6GuardsTest` kept whole; review changes ported to the integration branch, P21's `MixedModeMultiDcAccessControlTest` among them; 1.2's row (a `compatstatus` line, an MBean attribute, the source of the lone grants); its proposed restores of P14's and P15's items obsolete (7.2.9: (b)); texts P17, P20 (sibling rule), P21 and P22 restore listed under P16; ported to the integration branch (`703b9d6d6f`, pushed by its worker); restacked on P15's follow-up (a javadoc and an import of its tests, 3dz) |
+| P17 | `dse6/p17-non-core` | P16 | #98 (draft) | PR open (3dx); ported to origin (`datastax/cassandra#2758`, draft, label `dse-to-hcd2`, 3dz) | at `bdc0f8c00e` (one commit, restacked, the same patch, 3dz; before: `6e1d0ee6ef`, 3dx); C1, C6; three review rounds; P03 and P06 in the chain below it; merges after P00; the remedies for a DSE-only index aligned on "dropped on DSE before the upgrade" (3dt), the `NONE` refusal's ending reworded; the open item of the node files' message closed (the copy of the nodes directory, 3ds); `nonCoreKeyspaceFeature` left to P23; 1.2's row (a `compatstatus` line, an MBean attribute, the `NONE` refusal's text); restores texts of P04, P06, P15 and P16; ported to the integration branch (`c5f79d64e4`) |
+| P18 | `dse6/p18-tls-ports` | P11 | #90 (draft) | PR open; ported to origin (`datastax/cassandra#2750`, draft, base `dse6/p11-handshake`, label `dse-to-hcd2`, 3dw) | at `c840621f9c` (two commits, 3dz; before: `7dd3453655`, one commit, 3dw); C1; C8 does not apply; `legacySslPortOnlyForPre40PeersInDse6Mode` moved from P11; needs nothing of P12; 1.2's row: none; the SSL fallback with optional encryption, an existing behaviour (7.2.11, decided: (b), a follow-up); a text P22 restores listed under P18; ported to the integration branch (`5c5f10067d`); follow-up commit decided (3dy): the plain fallback refused in `DSE_6` towards a pre-4.0 or unknown peer (7.2.11: (b)), done (3dz): `DseTlsPorts.sslFallback` for messaging and, beyond the decision, streaming (owner to confirm, 7.2.21), the WARN once per peer, new `DseTlsFallbackTest`; the origin port at the same head; ported to the integration branch (`a47965428c`) |
+| P19 | `dse6/p19-batchlog-paxos` | P13 | #93 (draft) | PR open (3dx); ported to origin (`datastax/cassandra#2753`, draft, label `dse-to-hcd2`, 3dz) | at `dc096521d7` (one commit; opened as `4826faa3fc`, restacked on the new P13, 3dx); C1; four review rounds; the fixture schema of P13 used by its two in-JVM tests; review changes (kept-batch ERRORs capped, a lenient version read, the repair timing only in `DSE_6`, new tests); 1.2's row (rows that already failed); texts of the sibling P15 left out, restored by whichever merges second; ported to the integration branch (`e19fe7d865`) |
+| P20 | `dse6/p20-view-wire` | P19 | #96 (draft) | PR open (3dx); ported to origin (`datastax/cassandra#2756`, draft, label `dse-to-hcd2`, 3dz) | at `8bce824c5b` (two commits, 3dz; before: `7255ad8d9e`, one commit, 3dx); C1, C8; two review rounds; on P19 (decided while preparing: the owner's view-batch wording changes P19's code); merges after P00; new code: the advice of a kept view batch (7.1.27); adds the view hunks P10 left out; restores the texts of P07 and the `hidden_columns` lines of P13; closes P07's `restoreDdlFreeze` item; the sibling rule with P15 and P16; 7.2.13 and 7.2.14 decided (a follow-up, P26); 1.2's row (the view-batch ERROR only); ported to the integration branch (`1751a64229`); follow-up commit decided (3dy): "or repair the view" (7.2.13), done (3dz): the repair of the view on every node first; ported to the integration branch (`cdfe5b5737`); P26 on it (7.2.14) |
+| P21 | `dse6/p21-multi-dc-tests` | preview | #103 (draft) | PR open (3dy); ported to origin (`datastax/cassandra#2763`, draft, label `dse-to-hcd2`, 3dz; the origin head still the one before the rebase) | at `17ac3d75af` (one commit, rebased on the rebuilt preview branch, the same patch, 3dz; before: `9d13ffbccc`, 3dy; the branch was planned as `dse6/p21-two-dc-tests`); C1, C6; two review rounds; on the preview branch, per 7.2.17: (a), the owner's choice (7.1.38); test-only, 1.2's row: none; takes the integration branch's wording of `MixedModeMultiDcAccessControlTest` (P16's port, 3dx); ported to the integration branch (`612b479b15`) |
+| P22 | `dse6/p22-preflight-node` | preview | #99 (draft) | PR open (3dy); ported to origin (`datastax/cassandra#2759`, draft, label `dse-to-hcd2`, 3dz; the origin head still the one before the rebase) | at `180569f3ab` (one commit, amended with the remedy for encrypted DSE hints files, 7.2.19, and rebased on the rebuilt preview branch, 3dz; before: `ba13ced3d3`, 3dy); C1, C4, C6, C7; three review rounds; restores a text of P18 (3dw); the javadocs of `CassandraAuthorizer` restored by P23 instead (3dy); `DseTableReader` and `DseNodeFixture` cut, their other parts in P23 and P25; new test helper `HintsDescriptorBytes`; new code: `HINTS_COMPRESSION`, blocking, on the key and on the headers of DSE hints files (7.1.22, 7.1.30; the header check beyond the approval, 7.2.19), and `HINTS_UNREADABLE`; `upgrade_steps`, `pre-hcd-`; 1.2's row: none in the server; texts P23, P24 and P25 restore listed under P22; ported to the integration branch (`d040ecca9f`; the remedy for encrypted hints files `2b49cfe285`, 3dz) |
+| P23 | `dse6/p23-preflight-schema` | P22 | #100 (draft) | PR open (3dy); ported to origin (`datastax/cassandra#2760`, draft, label `dse-to-hcd2`, 3dz; the origin head still the one before the rebase) | at `b8a9327335` (one commit, rebased, the same patch, 3dz; before: `49e59dc403`, 3dy); C1, C6; four review rounds; restores P07's, P06's (the javadocs of `CassandraAuthorizer`, planned for P22) and P22's texts; `big` sstables refused before they are opened; names escaped; `access_controls`; 1.2's row: none in the server; texts P24 and P25 restore listed under P23; ported to the integration branch (`84dc15e9ea`) |
+| P24 | `dse6/p24-preflight-aggregate` | P23 | #101 (draft) | PR open (3dy); ported to origin (`datastax/cassandra#2761`, draft, label `dse-to-hcd2`, 3dz; the origin head still the one before the rebase) | at `2af97becd5` (one commit, rebased, the same patch, 3dz; before: `35094ffb65`, 3dy); C4, C6; four review rounds; restores P22's and P23's texts; strict reading of the reports, `NOT_A_FILE_SKIPPED`, `--aggregate` with `--json` and `--help` only; new `STALE_REPORT`, blocking, 24 hours and 10 minutes (7.2.20); 1.2's row: none; texts P25 restores listed under P24; ported to the integration branch (`74c0c885c7`) |
+| P25 | `dse6/p25-preflight-paxos-rollback` | P24 | #102 (draft) | PR open (3dy); ported to origin (`datastax/cassandra#2762`, draft, label `dse-to-hcd2`, 3dz; the origin head still the one before the rebase) | at `bb7eb312ad` (one commit, rebased, the same patch, 3dz; before: `52af03c110`, 3dy; the branch was planned as `dse6/p25-preflight-paxos`); C1, C2, C4, C6, C7 (`pre-hcd-`, `hcd-written-quarantine`); four review rounds; restores P22's, P23's and P24's texts; non-trie sstables refused before they are opened (P23's risk, confirmed); a data directory without `system.paxos` a problem (a review blocker); `valid_until`; the guard `DOCUMENT_REFERENCE`; 1.2's row: none; its tool sources equal the integration branch's; ported to the integration branch (`ed17b13c51`) |
+| P26 | `dse6/p26-view-stored-updates` | P20 | #104 (draft) | PR open (3dz); ported to origin (`datastax/cassandra#2764`, draft, base `dse6/p20-view-wire`, label `dse-to-hcd2`, 3dz) | at `7c43bffe6e` (one commit, 3dz); new code decided by the owner (7.2.14: translate as a follow-up, 7.1.35); three review rounds, clean; merges after P00 (its PR body: "merges after #75"); translates the view updates of DSE's batchlog, hints and, beyond the plan, commit log segments, only when the catalog lists exactly the column (else a WARN once per view and the behaviour of before); 1.2's row: none; `DseFixtures` (P01's) gains the DSE layout helpers, no DSE-written fixture holding such an update (a collection item); the class javadoc of `DseViewHiddenColumnCatalog` extended after the sentence of the sibling rule, no conflict of its own; new in-JVM `Dse6StoredViewUpdatesTest`; ported to the integration branch (`a19d77fdaa`) |
 
 Status values: planned, in progress, blocked, PR open, merged.
 
@@ -3330,7 +3628,16 @@ The preview branch (section 4, decision 3dx): `dse-to-hcd-server-side-preview` a
 IBM mirror; mock PR #94 (draft, label `dse6-split`, never merged); not on `datastax/cassandra` yet (the skill's next
 plan). With P17 in it, P22 to P25 (and P21, if the owner agrees, 7.2.17; the owner agreed, 7.1.38) can be opened on it.
 *Opened (decision 3dy): P22 (#99) and P21 (#103) on it, P23 to P25 stacked on P22; the branch was not rebuilt.*
+*Decision 3dz: on `datastax/cassandra` as the mock PR's port, #2754 (label `dse-to-hcd2`, still at `f228cb324a`
+there). Rebuilt as `a7b7c2fcf5`: merges of P00, P17 (the chain P01 to P17), P18 and P26 (P19, P20 and P26); P21 to P25
+rebased on it (section 4).*
 
 All 26 patches, P00 to P25, are open (decision 3dy), as draft PRs with the label `dse6-split`, and P26 is planned
 (7.2.14); follow-up commits on P15, P18 and P20 are in progress (7.2.11, 7.2.13, 7.2.16, 7.2.18); P00 to P12 and P18 are
-ported to origin; the completeness check of section 5 finds no split error.
+ported to origin; the completeness check of section 5 finds no split error. *Decision 3dz: all 27 patches, P00 to P26,
+are open (P26 as #104, on P20, merging after #75); the follow-up commits of P15 (`8a4b6c9b18`), P18 (`c840621f9c`)
+and P20 (`8bce824c5b`) are done, P16 and P17 restacked (`9a9b2aead8`, `bdc0f8c00e`); every PR of the series, and the
+preview's mock PR, is ported to origin (the preview's and P21 to P25's new heads not synced there yet); the preview
+branch is rebuilt (`a7b7c2fcf5`) and P21 to P25 rebased on it, P22 amended with the remedy for encrypted DSE hints
+files (7.2.19, done); the completeness check finds no split error; open for the owner: streaming in P18's refusal
+(7.2.21) and the texts of the tool's TDE findings (7.2.22).*

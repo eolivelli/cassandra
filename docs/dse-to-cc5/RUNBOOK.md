@@ -17,8 +17,14 @@
 > its corrections of the same day, the preflight tool's texts as it now words them (they cite no runbook section any
 > more; section 1, appendix A.11), its new checks (the hints files of section 1, the age of the reports the aggregate
 > reads, how long the reads of section 4 step 6 hold) and the snapshot tag `pre-hcd-<timestamp>` (section 3b step 1,
-> section 4), await the upgrade owner's approval (not validated); not for production.** The versions and what each
-> changed are in the reference's [Header history](RUNBOOK-REFERENCE.md#history).
+> section 4), and its corrections of 2026-10-31, with the code changes the upgrade owner chose (section 6's procedure
+> for a node lost for good, now a DSE node or an HCD 2.0 node, with its silence threshold as a system property and the
+> texts of appendix A.7; the advice for a materialized view in section 6's entry on a batch that cannot be decoded; the
+> view updates DSE stored, which HCD 2.0 now replays, section 6 and appendix A.10; no plain-text retry of internode TLS
+> towards DSE nodes, section 1 and appendix A.9; `system_info_encryption` in `dse.yaml` as the setting with which DSE
+> encrypts its hints files, section 1 and appendix B), await the upgrade owner's approval (not validated); not for
+> production.** The versions and what each changed are in the reference's
+> [Header history](RUNBOOK-REFERENCE.md#history).
 > This is the operator's text: what to do, how to check it, and when to stop. Each section ends with a "Details" link
 > to [`RUNBOOK-REFERENCE.md`](RUNBOOK-REFERENCE.md), the reference: the rationale, the edge cases and the detail of
 > what was validated. Section, item, step and check numbers are the same in both files.
@@ -66,8 +72,11 @@ and no wrong read.
 - The `LOCAL_SERIAL` reads of section 4 step 6 through an HCD 2.0 coordinator ([step 6](#s4-step6)).
 - DSE's deletions of old view entries in the other data centers ([section 1 item 2](#s1-item2)).
 - The echo request sent again to every peer ([section 3b step 6c](#s3b-step6c)).
-- The removal of a DSE node lost for good during the upgrade, the silence after which HCD 2.0 counts it as lost, and
-  how DSE nodes take its assassination by HCD 2.0 ([section 6](#s6-lost-node)).
+- The removal of a node lost for good during the upgrade, a DSE node or an HCD 2.0 node, the silence after which HCD
+  2.0 counts it as lost, and how DSE nodes take its assassination by HCD 2.0 ([section 6](#s6-lost-node)).
+- The replay of the view updates DSE stored in its batchlog, hints and commit log (tests with updates built in DSE's
+  layout only) ([section 6](#s6-batch)); the refusal of a plain-text retry towards DSE nodes (unit tests only)
+  ([section 1](#s1-tls-fallback)).
 - The preflight's blocking `INTERNODE_TLS`, `MIXED_STORAGE_PORTS`, `HINTS_COMPRESSION` and `STALE_REPORT` (unit tests
   only) ([section 1](#s1-tls69), [Required DSE release](#s1-release), [appendix A.11](#a11)); the
   `-Dcassandra.ssl_storage_port` part of appendix A.11's check by hand (1) ([A.11](#a11)).
@@ -106,7 +115,7 @@ rolling restart sets the mode to `NONE`, the *flag drop* (section 5): the point 
    index (F4); then regular repairs.
 
 From the preflight until the flag drop: no schema change, no grant, no role change, no topology change (but the removal
-of a DSE node lost for good, section 6) and no repair other than the full repair before the first node. Upgraded nodes
+of a node lost for good, section 6) and no repair other than the full repair before the first node. Upgraded nodes
 refuse schema and topology changes and repair, but not grants (except `UNMASK` and `SELECT_MASKED`) or role changes; DSE
 nodes refuse none of these. The mixed phase, the flag drop and its repair must finish within the smallest
 `gc_grace_seconds` of the tables that take deletes, counted from the start of that repair (section 1 item 6). Every
@@ -163,7 +172,7 @@ deviations are reported.
 
 Details: [reference, "How to use this runbook"](RUNBOOK-REFERENCE.md#use).
 
-## <a id="security"></a>Security first: DSE access controls this software does not enforce
+## <a id="security"></a>Security first: DSE access controls this software does not enforce, and internode TLS
 
 The same rules as `SECURITY.md`. Anything that restricts access in DSE and is ignored here would grant access after the
 upgrade, so the upgrade fails fast on them:
@@ -195,6 +204,8 @@ upgrade, so the upgrade fails fast on them:
    minutes) logs at ERROR what it finds.
 5. While both products run, each node enforces its own rules: a request may be allowed by one coordinator and refused by
    another.
+6. Internode TLS: an upgraded node never retries in plain text a connection it encrypts to a DSE node (section 1,
+   "Internode TLS: no plain-text retry towards DSE nodes"; `SECURITY.md` section 4).
 
 Details: [reference, "Security first"](RUNBOOK-REFERENCE.md#security).
 
@@ -227,9 +238,11 @@ Details: [reference, "Stopping a node"](RUNBOOK-REFERENCE.md#stop).
   of scope: before DSE 6.8.65 and 6.9.23 DSE has no persistent hint window and its hints for upgraded nodes grow for the
   whole mixed phase. The preflight does not check the patch release.
 * **No encrypted (TDE) tables, no KMIP key provider: out of scope of this version.** Only clusters without encrypted
-  tables and with `transparent_data_encryption_options` disabled; the preflight blocks on both (`TDE_TABLE`,
-  `TDE_COMMITLOG`). Check on a DSE node that no table or view uses the `Encryptor` compression class, or any class whose
-  name contains `Encrypt`: `SELECT keyspace_name, table_name, compression FROM system_schema.tables;` and
+  tables, with `transparent_data_encryption_options` disabled and with `system_info_encryption` disabled in `dse.yaml`
+  (with it DSE 6.9.26 also encrypts its hints files, DSE 6.8 not checked: section 1, "Required DSE release"); the
+  preflight blocks on all three (`TDE_TABLE`, `TDE_COMMITLOG`). Check on a DSE node that no table or view uses the
+  `Encryptor` compression class, or any class whose name contains `Encrypt`:
+  `SELECT keyspace_name, table_name, compression FROM system_schema.tables;` and
   `SELECT keyspace_name, view_name, compression FROM system_schema.views;`. A cluster that uses a KMIP key provider is
   out of scope of this version.
 * **Internode TLS and compression.** `internode_compression` `dc` or `all` both ran. With internode TLS (any
@@ -278,9 +291,13 @@ hints uncompressed, but the files written before keep their compression. Before 
 node up, wait until
 `find <hints_dir> -name '*-v*.hints' ! -name '*-Statistics.hints' ! -newer /root/hints-uncompressed-since` prints
 nothing (DSE delivers those files), then `rm /root/hints-uncompressed-since`; if one stays, report it to the upgrade
-owner. Do not set the key again during the upgrade *(not validated)*. The preflight blocks while the key is set or a
-DSE hints file on the node records a compression or an encryption in its header (`HINTS_COMPRESSION`, naming the
-files) *(not validated, unit tests only)*. No tool checks the patch release: check `dse -v` on every node.
+owner. Do not set the key again during the upgrade *(not validated)*. DSE 6.9.26 also encrypts its hints files, through
+their compression, while `dse.yaml` sets `enabled: true` under `system_info_encryption` (DSE 6.8 not checked), a setting
+section 0 rules out: set `enabled: false` there with the same restart, then run `nodetool upgradesstables -a system` on
+the node (section 0, appendix B), and wait for the older files the same way, with the key DSE encrypted them with still
+in place. The preflight blocks with `TDE_TABLE` while `system_info_encryption` is enabled, and with `HINTS_COMPRESSION`
+while `hints_compression` is set or a DSE hints file on the node is compressed or encrypted, as its header records
+(naming the files) *(not validated, unit tests only)*. No tool checks the patch release: check `dse -v` on every node.
 
 <a id="s1-build"></a>**Build requirement.** Use the HCD 2.0 release of the header's "Build required" (the required build
 below): every text, check, override and `nodetool compatstatus` line quoted here comes from it. A quick check of a
@@ -313,6 +330,19 @@ on DSE 6.9.7 and later when the key is not set to a value DSE reads as true (`IN
 unit tests only)*; it reads the file, not the running DSE, so keep the check by hand. Nothing else changes: HCD 2.0
 keeps `legacy_ssl_storage_port_enabled: false`. Without the setting the upgrade works, but a rollback needs the extra
 steps T0 to T3 of section 4. DSE 6.8 has no such setting and needs none.
+
+<a id="s1-tls-fallback"></a>**Internode TLS: no plain-text retry towards DSE nodes** (required, DSE 6.8 and 6.9). An
+upgraded node never retries in plain text a connection that its `server_encryption_options` encrypt to a DSE node, or to
+a node whose messaging version it does not know yet: after a failed TLS connection it retries with TLS, for messages and
+streams alike. So TLS must work between the upgraded nodes and every DSE node they encrypt to: with
+`internode_encryption: all` every DSE node, with `dc` those of the other data centers, with `rack` those of the other
+racks. With `dc` or `rack`, `optional` in `server_encryption_options` has no effect: HCD 2.0 takes the encryption as
+optional whatever it says. A DSE node that accepts only plain text where the upgraded node encrypts (for example a DSE
+node without internode TLS in a cluster set to `all` without `optional: false`, an unset `optional` counting as `true`
+when a keystore is set) stays unreachable from the upgraded nodes until it accepts TLS: finish turning internode TLS on
+before item 0 (section 0). An upgraded node that refuses the retry logs, once per peer, the WARN `DSE 6 compatibility
+mode: refusing the unencrypted fallback of the internode connections to <peer>: …` (appendix A.9) *(not validated, unit
+tests only)*.
 
 <a id="s1-order"></a>**Order of work.** The items below keep their numbers, which are not the order in which they
 are done. Do them in this order:
@@ -429,7 +459,7 @@ to upgraded nodes (`Cannot write message READS.NODESYNC ... to legacy node`). Wr
 configuration before its first start on HCD 2.0.
 
 <a id="s1-item5"></a>**5. No topology or schema changes** for the whole mixed phase: no node added, replaced,
-decommissioned, removed or moved (a DSE node lost for good: section 6), no data center added, no repair, no
+decommissioned, removed or moved (a node lost for good: section 6), no data center added, no repair, no
 `upgradesstables`, no `import`, no DDL. Upgraded nodes refuse these (appendix A.7); DDL run on a DSE node is not
 prevented (section 0): make sure no application, tool or person runs DDL through any node until the flag drop.
 
@@ -1260,7 +1290,8 @@ Details: [reference, section 5](RUNBOOK-REFERENCE.md#s5).
 | After the last rollback (no node on HCD 2.0), a repair on DSE fails, or `Cannot write message <verb> … to legacy node` or `Group <x> does not support messaging version <x>` | section 4, "After the last rollback": report it if it happens after the restarts, or without internode TLS on DSE 6.9 |
 | `WriteTimeout` (write type `CAS`) to a serial read | section 0 |
 | `schema push (ignored)` in `compatstatus`, DSE schema version changed | section 0 |
-| A DSE node is gone for good (host lost or retired) during the upgrade | below |
+| A node, DSE or HCD 2.0, is gone for good (host lost or retired) during the upgrade | below |
+| WARN `refusing the unencrypted fallback of the internode connections to <peer>` | section 1, "Internode TLS: no plain-text retry towards DSE nodes"; appendix A.9 |
 
 ### <a id="s6-paxos"></a>`Cannot decode system.paxos.<column> of table <id>, row_key 0x<key>`
 
@@ -1284,8 +1315,10 @@ The batch stays in the batchlog, never replayed, and does not block the others; 
 replicas. To drop it, as a superuser on that node: save it
 (`SELECT mutations, version FROM system.batches WHERE id = <id>`), delete it
 (`DELETE FROM system.batches WHERE id = <id>`), and repair the tables it names after the flag drop; for a materialized
-view, the ERROR says to repair its base table or rebuild the view: do what it says after F3 and F4 *(the decoding of
-DSE's batches: not validated on a captured row)*.
+view, the ERROR says to repair the view on every node, or its base table, or to rebuild the view: do what it says after
+F3 and F4. A view update DSE stored gets this ERROR only when HCD 2.0 cannot translate the view's hidden column, after
+the WARN `DSE 6 compatibility mode: a view update DSE 6 stored on the disk of this node before the upgrade …` (appendix
+A.10) *(the decoding of DSE's batches: not validated on a captured row)*.
 
 ### <a id="s6-txn"></a>`Unexpected files detected for sstable [<name>]: last update time [...] should have been [...]`
 
@@ -1308,29 +1341,35 @@ behind the restart gate, never an upgraded node), then T3; after the last rollba
 *Prevention:* DSE's legacy TLS port on every DSE node before the first upgrade (section 1). If it happens with that
 setting, or on DSE 6.8, report it.
 
-### <a id="s6-lost-node"></a>A DSE node lost for good during the upgrade
+### <a id="s6-lost-node"></a>A node lost for good during the upgrade
 
-*(Not validated.)* Only for a DSE node that will never come back, never for one that is restarting, being upgraded or
-only cut off; every step with the upgrade owner's go-ahead. While the node is in the ring, P1 stops every further
-upgrade.
+*(Not validated.)* For a DSE node or an HCD 2.0 node that will never come back, never for one that is restarting,
+being upgraded or rolled back, or only cut off; every step with the upgrade owner's go-ahead. While the node is in the
+ring, P1 stops every further upgrade.
 1. Confirm out of band that the node is gone for good (its process stopped, its host retired).
-2. Run the HCD 2.0 commands below on an upgraded node that has been up longer than the threshold: the largest of 30
-   minutes, `max_hint_window` and twice the ring delay (3 hours with the default `max_hint_window`), during which
-   nothing may have been heard of the lost node. Refused with the generic `<operation> is refused while the DSE 6
-   upgrade is in progress…`: the node does not count as lost there yet; wait.
-3. While other DSE nodes are alive: `nodetool assassinate <address>` on an upgraded node; then `nodetool status` on
-   every DSE node must no longer list it, otherwise stop and report. Until F3, reads at `QUORUM` or `LOCAL_QUORUM` can
-   miss writes that reached only the lost node and one other replica.
-4. Once no other DSE node is alive (the others upgraded or lost): `nodetool removenode <host id>` on an upgraded node;
-   if it hangs, `nodetool removenode force`.
-5. No replacement during the upgrade: add a new node after the flag drop.
+2. Run the HCD 2.0 commands below on an upgraded node that has been up longer than the silence threshold, during which
+   nothing may have been heard of the lost node: by default the largest of 30 minutes, `max_hint_window` and twice the
+   ring delay (3 hours with the default `max_hint_window`). Only with the upgrade owner's decision, the system property
+   `-Dcassandra.internode_compatibility_mode.lost_node_silence_seconds=<seconds>` sets it (in
+   `conf/jvm-server.options`, read at the node's next start, which starts the count again): at least the larger of one
+   minute and twice the ring delay (60 seconds with the default ring delay), otherwise the node refuses to start
+   (appendix A.7); a value it takes is logged at INFO, `A node that is down counts as lost during the DSE 6 upgrade
+   once nothing has been heard of it for <n> seconds …`. Refused with the generic `<operation> is refused while the
+   DSE 6 upgrade is in progress…`: the node does not count as lost there yet; wait.
+3. While DSE nodes other than the lost node are alive: `nodetool assassinate <address>` on an upgraded node; then
+   `nodetool status` on every DSE node must no longer list it, otherwise stop and report. Until F3, reads at `QUORUM`
+   or `LOCAL_QUORUM` can miss writes that reached only the lost node and one other replica.
+4. Once no DSE node other than the lost node is alive (the others upgraded, or lost too):
+   `nodetool removenode <host id>` on an upgraded node; if it hangs, `nodetool removenode force`.
+5. No replacement during the upgrade: an upgraded node refuses to start as one, its text naming the removal. Remove
+   the node (steps 3 and 4) and add a new node after the flag drop.
 6. After a rollback to DSE, the removed node is back in DSE's ring, down: remove it there with DSE's
    `nodetool removenode`.
 7. F1 must find the node neither in `compatstatus` nor in `dse-peers-seen` (otherwise report it); F3 as usual.
 
-Each allowed removal logs a WARN `Allowing the removal of the DSE 6 node <node>, silent for <n> minutes, …` (or
-`Allowing the assassination …`, `Allowing the forced removal …`): expected. An HCD 2.0 node lost during the upgrade
-cannot be removed before the flag drop, which it blocks (P1, F1): report it.
+Each allowed removal logs a WARN, expected: `Allowing the removal of the DSE 6 node <node>, silent for <n> seconds, …`
+(`… of the node <node> of this software, …` for an HCD 2.0 node), `Allowing the assassination of …` or
+`Allowing the forced removal of the lost nodes [<nodes>], …`.
 
 Details: [reference, section 6](RUNBOOK-REFERENCE.md#s6).
 
@@ -1445,10 +1484,14 @@ it.
 `removenode force`, `rebuild`, `bootstrap resume`, `join` (a node that has not completed its bootstrap),
 `upgradesstables`, `recompress_sstables`, `import`, `refresh`, `assassinate`, `resetlocalschema`, `changing
 paxos_variant to <variant>`; counted in `nodetool compatstatus`), and at startup `bootstrapping a new node … is
-refused…` or `replacing a node is refused…` (an upgraded node's text names the ways to remove a lost DSE node) — wait
-for the flag drop (section 1 item 5); for a DSE node gone for good, section 6, "A DSE node lost for good during the
-upgrade" (a generic refusal of `assassinate` or `removenode` of such a node: section 6, step 2). `removenode of the DSE
-6 node <node> lost for good is refused while DSE 6 nodes not known to be lost are in the cluster…` — section 6, step 3.
+refused…` or `replacing a node is refused…` (an upgraded node's text names the removal of a node lost for good) — wait
+for the flag drop (section 1 item 5); for a node gone for good, DSE or HCD 2.0, section 6, "A node lost for good during
+the upgrade" (a generic refusal of `assassinate` or `removenode` of such a node: section 6, step 2).
+`removenode of <lost node> lost for good is refused while DSE 6 nodes not known to be lost are in the cluster…`
+(`<lost node>`: `the DSE 6 node <node>` or `the node <node> of this software`) — section 6, step 3.
+`-Dcassandra.internode_compatibility_mode.lost_node_silence_seconds=<value> is refused: …` (refused at startup, in
+either mode) — set a whole number of seconds at least as large as the text says, or remove the option for the default
+(section 6, step 2).
 `repair is refused during the DSE 6 upgrade…` — run repair after the flag drop. `schema changes are frozen during the
 DSE 6 upgrade…` — run the DDL after the flag drop; do not use `allow_ddl`. `<permissions> cannot be granted with
 internode_compatibility_mode DSE_6…` (an explicit `GRANT UNMASK` or `SELECT_MASKED`) and the client warning
@@ -1474,6 +1517,9 @@ same remedy.
 * WARN `Ignoring the schema pushes of peers…` — a schema change was made on DSE: section 0.
 * INFO `DSE 6 compatibility mode: also listening for TLS-only internode connections on …` — expected with internode TLS
   (section 3b step 4).
+* WARN `DSE 6 compatibility mode: refusing the unencrypted fallback of the internode connections to <peer>: …`, once per
+  peer — TLS to that node fails: fix its `internode_encryption`, `ssl_storage_port`, certificates or truststores
+  (section 1, "Internode TLS: no plain-text retry towards DSE nodes"); until then the connections to it keep failing.
 * WARN `DSE 6 compatibility mode: not sending <verb> to <ip>…`, or
   `<connection> not sending <verb>: the verb does not exist…` — report any not explained by an operator action.
 * WARN `Cannot find index type <class> of index <index>; running in internode_compatibility_mode DSE_6…` — an index
@@ -1494,6 +1540,11 @@ same remedy.
   report it to the upgrade owner.
 * WARN `DSE 6 compatibility mode: dropped <n> hint(s) of the hints file <file>…` (a column HCD 2.0 does not know) or
   `dropped the <n> hint(s) …` (a host not in the ring, which section 3b step 0 stops on: report it) — writes for F3.
+* WARN `DSE 6 compatibility mode: a view update DSE 6 stored on the disk of this node before the upgrade …`, once per
+  view — HCD 2.0 cannot translate the view's hidden column: report it. A batch is kept (section 6 says how to restore
+  the view) and a hint dropped (writes for F3); a mutation of a DSE commit log segment fails its replay, and the node
+  does not start (`Unexpected error deserializing mutation; saved to <file>…`, at section 3b step 4): stop and
+  report it.
 * WARN `DSE 6 compatibility mode: the hints file <file> … is empty, … and could not be deleted…` — fix the reason
   (permissions) and restart the node; P7 fails while the file is there.
 * WARN `DSE 6 compatibility mode: unable to delete <file>, a companion file of …` — it holds no hint; HCD 2.0 tries
@@ -1581,7 +1632,7 @@ Everything below is done on DSE, before section 1 item 0. "Blocks" means the pre
 | `RESTRICT`, row-level access control, scheme permissions | "Security first" | blocks [`RESTRICT`, `ROW_LEVEL_ACCESS`, `SCHEME_PERMISSIONS`], refuses (the first two) |
 | LDAP or Kerberos, LDAP role management, other DSE security classes | internal authentication (`authentication_options.default_scheme: internal` without `other_schemes`, `role_management_options.mode: internal`) | blocks [`AUTH_SCHEME`] |
 | NodeSync | the service off for good (section 1 item 3); the per-table flag off (section 1 item 6); regular repairs after the upgrade (section 5) | warns [`NODESYNC`, `LIVE_NODESYNC`] (the per-table flag is not checked) |
-| Encrypted tables, transparent data encryption | decrypt (`ALTER TABLE … WITH compression = {'class': 'LZ4Compressor'}`, then `nodetool upgradesstables -a` on every node); `transparent_data_encryption_options.enabled: false` and a restart of every node | blocks [`TDE_TABLE`, `TDE_COMMITLOG`] |
+| Encrypted tables, transparent data encryption | decrypt (`ALTER TABLE … WITH compression = {'class': 'LZ4Compressor'}`, then `nodetool upgradesstables -a` on every node); `transparent_data_encryption_options.enabled: false` and a restart of every node; `system_info_encryption` off in `dse.yaml` (`enabled: false`), a restart of DSE on every node, then `nodetool upgradesstables -a system` on every node, and, with the key DSE encrypted them with still in place, the wait until the hints files written before are delivered (`HINTS_COMPRESSION`) | blocks [`TDE_TABLE`, `TDE_COMMITLOG`] |
 | Tiered storage, DSE-only compaction or compression classes | `ALTER TABLE … WITH compaction = {'class': 'SizeTieredCompactionStrategy'}` (or `LeveledCompactionStrategy`); remove `tiered_storage_options` | blocks [`TIERED_STORAGE`, `UNLOADABLE_CLASS`] |
 | Indexes of classes HCD 2.0 does not have (other than Search) | `DROP INDEX`; recreate as SAI after the flag drop if needed | blocks [`UNLOADABLE_CLASS`] |
 | Materialized views with hidden columns other than `.v` | drop them; recreate after the flag drop (section 1 item 2) | blocks [`VIEW_HIDDEN_COLUMNS`] |
@@ -1591,7 +1642,7 @@ Everything below is done on DSE, before section 1 item 0. "Blocks" means the pre
 | Keyspaces, types or tables HCD 2.0 cannot load | change them as the finding says | blocks [`UNLOADABLE_KEYSPACE`, `UNLOADABLE_TYPE`, `UNLOADABLE_TABLE`] |
 | sstables DSE 6 did not write, or `big` sstables | `nodetool upgradesstables` on DSE (P5) | blocks [`SSTABLE_FORMAT`] |
 | Internode TLS on DSE 6.9.7+ without DSE's legacy TLS port | `enable_legacy_ssl_storage_port: true` on every DSE node, at the restarts of step 2b or a rolling restart of its own (section 1, "Internode TLS on DSE 6.9"); in the mixed phase, report to the upgrade owner first (section 3b step 3); check DSE's JVM options by hand (appendix A.11) | blocks [`INTERNODE_TLS`] |
-| `hints_compression` in DSE's `cassandra.yaml`, or DSE hints files written compressed or encrypted | remove the key with the restarts of step 2b; with every node up, wait until DSE has delivered the files written before (section 1, "Required DSE release"); for encrypted files, transparent data encryption off (`TDE_COMMITLOG`, above) and the same wait | blocks [`HINTS_COMPRESSION`] *(not validated, unit tests only)* |
+| `hints_compression` in DSE's `cassandra.yaml`, or DSE hints files written compressed or encrypted | remove the key with the restarts of step 2b; with every node up, wait until DSE has delivered the files written before (section 1, "Required DSE release"); for encrypted files, `enabled: false` under `system_info_encryption` in `dse.yaml` with the same restart, then `nodetool upgradesstables -a system` (the row above), and the same wait with the key still in place | blocks [`HINTS_COMPRESSION`] *(not validated, unit tests only)* |
 | A DSE release other than 6.8/6.9, or several releases | one DSE 6.8 or 6.9 release on every node (6.9 preferred) | blocks [`DSE_RELEASE`, `MIXED_RELEASES`] |
 | DSE nodes that differ in `storage_port` (none set counts as 7000) | the same `storage_port` in every DSE node's `cassandra.yaml`, the one DSE runs with; DSE's JVM options checked by hand (appendix A.11) | blocks [`MIXED_STORAGE_PORTS`] *(not validated, unit tests only)* |
 | Proxy login or proxy execution used by applications | make the applications log in as the role they need | warns [`PROXY_GRANT`] |

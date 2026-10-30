@@ -112,7 +112,8 @@ FAIL=0
 fail() { echo "FAIL: $*"; FAIL=1; }
 
 # ANCHORS: anchor|label|status|section. The anchor scheme of stage 14b's plan ("scheme"), with the twelve additions the
-# draft inventory proposed, accepted with the split ("accepted"). The label is what the text of the anchor (the rest of
+# draft inventory proposed, accepted with the split ("accepted"), and those added since, also "accepted" (among them
+# s6-lost-node, decision 3dx, and s1-tls-fallback, decision 3dz). The label is what the text of the anchor (the rest of
 # its line after <a id="..."></a>, else the text before the anchor on that line, else the next non-empty line) starts
 # with, once list markers, heading marks and bold are taken off, when the label ends with "." or a space; any other
 # label must occur in that text. The section is the section anchor ("-" for a section anchor itself) after which, and
@@ -130,6 +131,7 @@ s1|1. Before the first node|scheme|-
 s1-release|Required DSE release|scheme|s1
 s1-build|Build requirement|scheme|s1
 s1-tls69|Internode TLS on DSE 6.9|scheme|s1
+s1-tls-fallback|Internode TLS: no plain-text retry|accepted|s1
 s1-order|Order of work|scheme|s1
 s1-order-2b|The `dse.yaml` and `cassandra.yaml` changes|scheme|s1
 s1-item0|0.|scheme|s1
@@ -206,7 +208,7 @@ s6-variant|requires paxos_variant v1|accepted|s6
 s6-batch|of system.batches|accepted|s6
 s6-txn|Unexpected files detected|accepted|s6
 s6-tls-dn|After a rollback with internode TLS|accepted|s6
-s6-lost-node|A DSE node lost for good during the upgrade|accepted|s6
+s6-lost-node|A node lost for good during the upgrade|accepted|s6
 a|Appendix A|accepted|-
 a1|A.1 |scheme|a
 a2|A.2 |scheme|a
