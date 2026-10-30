@@ -53,7 +53,10 @@ import org.apache.cassandra.utils.FBUtilities;
  *       open with the flagged one). DSE 6.8.65 does not: it closes the socket without a third message and
  *       reconnects at 11 on a new one, with a plain first message that identifies nothing, and is identified by the
  *       evidence below;</li>
- *   <li>it answers our 4.0-style first handshake message with a DSE messaging version (256 or more);</li>
+ *   <li>it answers our 4.0-style first handshake message with a DSE messaging version
+ *       ({@link DseCompat#isDseHandshakeVersion});</li>
+ *   <li>it answers our pre-4.0 first handshake message at 11 with a DSE messaging version instead of echoing 11, as
+ *       observed with DSE 6.8.65 (DSE 6.9.26 echoes 11, which identifies nothing);</li>
  *   <li>gossip carries a DSE {@code NET_VERSION} (256 or more) for it, whichever node relayed the state:
  *       {@code NET_VERSION} has ordinal 11 in DSE and here, so it is read correctly before the relaying peer's
  *       dialect is known. This is how a DSE node first heard of through another node is identified before any
@@ -68,18 +71,21 @@ import org.apache.cassandra.utils.FBUtilities;
  * for this node reconnects with a plain pre-4.0 first message at 11, which looks exactly like HCD 1.2's, so the record
  * survives reconnects. It is forgotten when the gossiper removes or evicts the endpoint, and it is not persisted: after
  * a restart a DSE peer is identified again by the first gossip message carrying its state, or by the handshake when this
- * node does not know its version and sends the 4.0-style first message, which DSE answers with its own version, or by
- * an inbound first message only DSE sends when a third message follows, as DSE 6.9.26 sends it and DSE 6.8.65 does not
- * (see the first item). The record of peers at a pre-4.0 version that {@code DsePeersRecord} persists for the startup
- * checks does not tell a DSE node from HCD 1.2 at the dialect, so it neither identifies nor presumes a peer.
+ * node does not know its version and sends the 4.0-style first message, which DSE answers with its own version, or
+ * when this node sends a DSE 6.8.65 peer the pre-4.0 first message, which it answers with its own version (see the
+ * third item), or by an inbound first message only DSE sends when a third message follows, as DSE 6.9.26 sends it and
+ * DSE 6.8.65 does not (see the first item). The record of peers at a pre-4.0 version that {@code DsePeersRecord}
+ * persists for the startup checks does not tell a DSE node from HCD 1.2 at the dialect, so it neither identifies nor
+ * presumes a peer.
  * <p>
- * A peer stored with a DSE 6 release ({@link DseDialectVersions}) is first connected to at the dialect, which DSE
- * answers with 11, like HCD 1.2: that handshake identifies nothing, while the 4.0-style probe used to identify a DSE peer
- * before any gossip message could be sent to it. Such a peer is <em>presumed</em> to be a DSE node instead
- * ({@link #presume}): the gossip acks this node sends it carry no endpoint state at all, only digests, since this node's
- * ordinals would make DSE fail on its port states and DSE's would be misread, some states dropped, by a node
- * of this software the stale release took for DSE. The states it sends are read as from a peer not identified. The
- * presumption ends with the first of:
+ * A peer stored with a DSE 6 release ({@link DseDialectVersions}) is first connected to at the dialect, which
+ * DSE 6.9.26 answers with 11, like HCD 1.2: that handshake identifies nothing, while the 4.0-style probe used to
+ * identify a DSE peer before any gossip message could be sent to it (DSE 6.8.65 answers with its own version, which
+ * identifies it: the third item). Such a peer is <em>presumed</em> to be a DSE node instead ({@link #presume}): the
+ * gossip acks this node sends it carry no endpoint state at all, only digests, since this node's ordinals would make
+ * DSE fail on its port states and DSE's would be misread, some states dropped, by a node of this software the stale
+ * release took for DSE. The states it sends are read as from a peer not identified. The presumption ends with the first
+ * of:
  * <ul>
  *   <li>any evidence above, which turns it into a record: a DSE node sends its own state in answer to this node's gossip
  *       (after a restart this node has none of it, and asks for it);</li>
@@ -91,11 +97,12 @@ import org.apache.cassandra.utils.FBUtilities;
  *       presuming the other (both restarted with stale releases of each other, as in an upgrade of the whole cluster at
  *       once), where neither would otherwise send its state.</li>
  * </ul>
- * In practice that costs one gossip round after this node starts. No ordinary sequence makes a DSE node send such a
- * message (a node in its shadow round asks for nothing, and a DSE node sends its own state when this node's digest asks
- * for it); only a race could, such as the entry of the peer being created here between this node's message and the
- * answer. The peer is then treated as not identified yet, as without the presumption, until its own state identifies
- * it (the failure mode below).
+ * In practice that costs one gossip round after this node starts, for a DSE 6.9.26 peer not identified by its own first
+ * connection (none for DSE 6.8.65, which the answer to the first connection to it identifies). No ordinary sequence
+ * makes a DSE node send such a message (a node in its shadow round asks for nothing, and a DSE node sends its own state
+ * when this node's digest asks for it); only a race could, such as the entry of the peer being created here between
+ * this node's message and the answer. The peer is then treated as not identified yet, as without the presumption, until
+ * its own state identifies it (the failure mode below).
  * <p>
  * The answer to a shadow round is never withheld: it goes with DSE's ordinals to a presumed peer, so that it cannot be
  * taken for the minimal ack of a seed in its own shadow round. A node of this software reads it as a regular ack from a
@@ -108,14 +115,15 @@ import org.apache.cassandra.utils.FBUtilities;
  * <p>
  * Failure mode: a DSE peer not identified yet is treated like HCD 1.2, with this software's ordinals. That takes a DSE
  * node that reconnected with a plain first message at 11 or less, of which this node stores no {@code NET_VERSION},
- * that it has not connected to with the 4.0-style handshake, and a gossip message that does not carry the node's own
- * state: in practice the first exchange after this node restarted (it then stores an empty state for every saved peer),
- * when the DSE node still has 11 stored for it. Then the states this node sends it at ordinals 15 and above are
- * misread, and DSE drops the message when its port states are not numbers; of the states it receives,
- * those of DSE nodes are left out whole, recognised by the values DSE has where this software never has them (see
- * {@code DseGossipStates.receivedFrom}), and asked for again later. It lasts until the first gossip exchange that
- * carries the node's own state, which identifies it: at the latest the answer to this node's request for the state of
- * a node whose state it does not have.
+ * whose answers to this node's first messages carried no DSE messaging version (DSE 6.9.26 echoes the pre-4.0 one), and
+ * a gossip message that does not carry the node's own state: in practice the first exchange after this node restarted
+ * (it then stores an empty state for every saved peer), when the DSE node still has 11 stored for it. Then, unless the
+ * node is presumed (stored with a DSE 6 release, whose acks carry no endpoint state), the states this node sends it at
+ * ordinals 15 and above are misread, and DSE drops the message when its port states are not numbers; of the states it
+ * receives, presumed or not, those of DSE nodes are left out whole, recognised by the values DSE has where this
+ * software never has them (see {@code DseGossipStates.receivedFrom}), and asked for again later. It lasts until the
+ * first gossip exchange that carries the node's own state, which identifies it: at the latest the answer to this node's
+ * request for the state of a node whose state it does not have.
  */
 public final class DsePeers
 {
@@ -258,13 +266,17 @@ public final class DsePeers
     }
 
     /**
-     * Records {@code peer} as a DSE node when the 4-byte reply to our 4.0-style first handshake message carries a DSE
-     * messaging version (256 or more): a 3.x or HCD 1.2 node answers 10 or 11.
+     * Records {@code peer} as a DSE node when the 4-byte reply to our first handshake message carries a DSE messaging
+     * version ({@link DseCompat#isDseHandshakeVersion}): a 3.x or HCD 1.2 node answers a version below 256, never
+     * {@code relative << 8}.
+     *
+     * @param toPre40FirstMessage whether our first message was the pre-4.0 one rather than the 4.0-style one, which the
+     *                            evidence tells apart
      */
-    static void fromPre40Reply(InetAddressAndPort peer, int peerVersion)
+    static void fromPre40Reply(InetAddressAndPort peer, int peerVersion, boolean toPre40FirstMessage)
     {
-        if (peerVersion >= DseCompat.DSE_HANDSHAKE_MIN)
-            identify(peer, "handshake reply with the DSE messaging version " + peerVersion);
+        if (DseCompat.isDseHandshakeVersion(peerVersion))
+            identify(peer, (toPre40FirstMessage ? "pre-4.0 handshake reply" : "handshake reply") + " with the DSE messaging version " + peerVersion);
     }
 
     /**
