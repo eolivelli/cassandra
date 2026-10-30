@@ -289,6 +289,12 @@ Cipher and IV strategy: DSE uses AES typically, with the IV stored in the encryp
 
 **Confidence.** MEDIUM (class naming and split confirmed; specific cipher choices and key file format not extracted — `com.datastax.bdp.cassandra.crypto` source not read)
 
+**Annotation (2026-10-30, decision 3dz).** The hints part is contradicted by a later reading of DSE 6.9.26's code:
+DSE encrypts its hints files while `dse.yaml` enables `system_info_encryption`, through its encrypting compressor
+(`EncryptingLZ4Compressor`), which the hints file's header records as its compression, and not through
+`transparent_data_encryption_options`; the key comes from the header and DSE's key provider. Not checked on DSE 6.8;
+not recorded as an answer of its own yet (`plan/patches.md` 7.2.19).
+
 **Notes.** CC5 does not implement DSE TDE; it will not be able to read encrypted SSTable components, encrypted commit log segments, or encrypted hints files. Any data directory that has TDE enabled must be fully decrypted before rolling upgrade to CC5. This is a preflight check requirement.
 
 ---

@@ -4852,3 +4852,136 @@ P20, risk 7.3.6 and the status rows; `plan/stages.md` the decision; `plan/runboo
 counts; `README.md` the status.
 
 Decision 3dy records it.
+
+## 2026-10-30 — the follow-ups of P15, P18 and P20 done, P26 opened, every PR ported to origin (3dz)
+
+**P20's follow-up** (7.2.13, the owner's "7.2.13: yes", 3dy): `8bce824c5b`, the second commit of fork PR #96, on
+2026-10-30; on the integration branch `cdfe5b5737`, built on `a534eda18a` (the merge of 3dy's documents). The ERROR of
+a kept batch whose mutation writes to a view now says, in every mode, "repair the view <ks.view> on every node (the view
+replicas that miss its updates are usually other nodes), which restores the lost view rows that another replica of the
+view holds, or repair its base table <ks.table>, which restores the lost view rows only where the replicas of the base
+table differ, or rebuild the view (drop it and create it again, with materialized_views_enabled: true), which restores
+all the view rows", followed in `DSE_6` by " (once the DSE 6 upgrade is finished)" (with P15's longer suffix on the
+integration branch, by the sibling rule). The batchlog holds the view updates for a paired view replica, usually
+another node, hence the repair of the view on every node, first. `DseBatchlogReplayTest` asserts it.
+
+**P18's follow-up** (7.2.11, the owner's "7.2.11: b", 3dy): `c840621f9c`, the second commit of fork PR #90, on
+2026-10-30; on the integration branch `a47965428c`. In `DSE_6`, when the configuration encrypts the connection to a peer
+(`all`, or `dc` and `rack` towards another data center or rack) and the peer is not known at messaging version 4.0 or
+later (neither the connection's versions nor the node's know it there; a DSE version gossiped by a DSE node, 256 or
+more, counts as the dialect), the SSL fallback `NO_SSL` is replaced by `SERVER_CONFIG` in messaging and not tried in
+streaming (`DseTlsPorts.sslFallback`, called by `OutboundConnection` and `NettyStreamingConnectionFactory`), with a WARN
+once per peer ("DSE 6 compatibility mode: refusing the unencrypted fallback of the internode connections to {peer}:
+…"); peers known at 4.0 or later, unencrypted connections and mode `NONE` keep the upstream fallback. New test
+`DseTlsFallbackTest`. The refusal also covers streaming connections: beyond the owner's decision, at the reviewer's
+suggestion; put to the owner as `plan/patches.md` 7.2.21 (owner to confirm; recommended: keep it).
+
+**P26 opened** (7.2.14, the owner's "7.2.14: translate as a follow-up", 3dy): draft fork PR #104, `HCD-608: [P26] DSE 6
+compatibility: view updates DSE stored on its own disk`, label `dse6-split`, branch `dse6/p26-view-stored-updates` on
+`dse6/p20-view-wire` at `8bce824c5b`, one commit, `7c43bffe6e`, opened on 2026-10-30; 12 files, +1 164/−42 (6
+production files, +211/−37; 6 test files, +953/−5); three review rounds, clean; merges after #75. On the integration
+branch `a19d77fdaa`. The view updates DSE 6.8 and 6.9 stored in their own layout (batches of their batchlog, hints,
+and, beyond the plan's entry, commit log segments), decoded at `VERSION_DSE_68` (168) and naming DSE's hidden column of
+the view, are translated as on the wire (`DseViewWireFormat.translatesStored`, `inboundHiddenColumn`,
+`resolveStoredHiddenColumn`; an overload of `Columns.deserialize`; `SerializationHeader.deserializeForMessaging`), so
+the batch is replayed, the hint converted and delivered, the commit log mutation replayed; only when the catalog lists
+exactly that column, else the behaviour of before with a WARN once per view, not counted as a refusal in
+`compatstatus`. DSE 6.0 (version 12) is not translated; the startup order was already right; behaviour outside `DSE_6`:
+none. No DSE-written fixture holds a stored view update: `DseFixtures.dse68Mutation` builds them in DSE's layout,
+checked byte for byte against the hints fixtures; for the collection, a real DSE hints file and a `system.batches` row
+holding a view update.
+
+**P15's follow-up** (7.2.18 and 7.2.16, the owner's "7.2.18: yes" and "7.2.16: ye", 3dy): `8a4b6c9b18`, the second
+commit of fork PR #95, on 2026-10-30; P16 restacked on it as `9a9b2aead8` (a javadoc and an import of its tests), P17 as
+`bdc0f8c00e` (the same patch); on the integration branch `c033c63435`. `DseUpgradeGuards.isLostNode` counts as lost,
+with the same silence rule, a DSE 6 node or a node of this software (it gossips 4.0 or later, as
+`DseDialectVersions.gossipedVersion40OrLater`, now public, reads it); `removenode` is allowed once every DSE 6 node
+still in the cluster is lost; a removed node leaves the ring and the record of DSE 6 peers, so the start in `NONE`
+passes and the flag drop is reachable. The silence is the system property
+`cassandra.internode_compatibility_mode.lost_node_silence_seconds`: unset, the old rule (the largest of 30 minutes,
+`max_hint_window` and twice the ring delay); its floor the larger of one minute and twice the ring delay (60 seconds by
+default); below it, or not a whole number, the start is refused by the new `StartupChecks.checkLostNodeSilence`, in
+every mode; a value taken is logged at INFO. The test hook `setLostPeerSilenceMillis` is gone (`plan/patches.md` 1.5);
+new `StorageService.DEFAULT_RING_DELAY_MILLIS`; new in-JVM `Dse6LostNodeOfThisSoftwareTest`. The replacement's refusal
+names only the removal; the WARNs of the allowed removals give the silence in seconds and name "the DSE 6 node <node>"
+or "the node <node> of this software".
+
+**Every PR ported to origin.** Found while recording this round: on 2026-10-30 the owner ported the PRs not yet ported,
+P13 to P17, P19 to P26 and the preview's mock PR, as `datastax/cassandra` #2751 to #2764 (drafts, the fork PR's title,
+head and base, label `dse-to-hcd2`; the fork PRs have the comment and the label `dse6-ported-to-origin`), and the
+origin ports of P03, P06 and P07 now have the restacked heads and bases; every origin head equalled its fork PR's
+(checked through the unauthenticated REST API), but those of the preview branch and of P21 to P25, which their rebuild
+and rebase then moved on the fork, for the skill to sync.
+
+**The completeness check** (section 5 of `plan/patches.md`), run with `git merge-tree` on `b8bdd16490` with the tops of
+P00, P17, P18, P26, P25 and P21, against the integration branch at `c033c63435`: P26's top conflicts on the sibling
+rule's sentence of `DseViewHiddenColumnCatalog` alone (P26 extends the class javadoc after it, without a conflict of its
+own), and P25's top, on the stale preview branch, on three files the preview's rebuild settles; resolved with the
+integration branch's content, the union differs from the integration branch in the same 12 files as at 3dy: no split
+error, nothing new for the sibling rule.
+
+**The preview branch rebuilt, P21 to P25 rebased, P22 amended** (in the same round, by another worker): the preview
+branch is `a7b7c2fcf5`, `main-5.0` at `b8bdd16490` with merges of P00, P17 (the chain P01 to P17), P18 and P26 (P19,
+P20 and P26), the body of the mock PR #94 updated; P21 `17ac3d75af`, P22 `180569f3ab`, P23 `b8a9327335`, P24
+`2af97becd5`, P25 `bb7eb312ad`, all the same patches but P22, amended for 7.2.19 (17 files, +6 012/−3). Read in DSE
+6.9.26's jars: DSE encrypts its hints files with `dse.yaml`'s `system_info_encryption`, through its encrypting
+compressor (`EncryptingLZ4Compressor`), which the header records as the hints compression, and decrypts them with the
+key the header names, from its key provider, so the key must stay in place while the old files drain; not with
+`transparent_data_encryption_options`, as the documents said since 3dy (read in DSE 6.9.26's code; DSE 6.8 not
+checked; the collection's answer A06, Q06.08, of medium confidence, had named transparent data encryption for the
+hints, and is annotated). The remedy of `HINTS_COMPRESSION`'s finding on the files now names
+`hints_compression` and `system_info_encryption`, the restart of DSE, the key kept in place and the wait;
+`HINTS_UNREADABLE` and the step `Hints:` say "compressed or encrypted". On the integration branch `2b49cfe285`, which
+the integration branch and `dse-to-cc5-split-fixes` point at. Run again on those heads, against `2b49cfe285`, the
+completeness check finds the one conflict of the sibling rule's sentence and the same 12 files: no split error. 7.2.19
+is implemented. Left, for the owner (`plan/patches.md` 7.2.22): the tool's `TDE_COMMITLOG` still says that
+`transparent_data_encryption_options` encrypts DSE's hints, and the node-level `TDE_TABLE` for `system_info_encryption`
+names neither the restart nor the hints encrypted before; recommended: fix the texts in a small follow-up of P22 (and
+the integration branch), since they are wrong, not just incomplete; or leave them, TDE being out of scope.
+
+**The documents.** `RUNBOOK.md` and `RUNBOOK-REFERENCE.md`, same section numbers: section 6's entry is now "A node lost
+for good during the upgrade" (anchor `s6-lost-node` kept, its label changed in `tools/check-runbook-split.sh`), for a
+DSE node or an HCD 2.0 node, with P15's follow-up texts: the replacement's refusal naming only the removal (step 5), the
+WARNs in seconds and with the kind of node, the refusal of `removenode` naming the kind of node, step 2's threshold
+settable by the new property with its floor, its startup refusal and its INFO line (appendix A.7 quotes the refusals),
+steps 3 and 4 for "DSE nodes other than the lost node", without "An HCD 2.0 node lost during the upgrade cannot be
+removed … report it" (and the reference's paragraph "not covered"); still not validated until the lab check A62, which
+should now also cover a stopped HCD 2.0 node and the property. Section 6's entry on a batch that cannot be decoded
+quotes P20's new advice and, with the reference's section 3b step 3b and appendix A.10, says that the view updates DSE
+stored are now replayed, with P26's WARN when they cannot be translated (where the reference said such a batch always
+gets the ERROR). Section 1 has a new paragraph, "Internode TLS: no plain-text retry towards DSE nodes" (anchor
+`s1-tls-fallback`, accepted in the script, rows of Appendix R), required for DSE 6.8 and 6.9: what the refusal does in
+`DSE_6`, that `optional` has no effect with `dc` or `rack`, that TLS must work between the upgraded nodes and every DSE
+node they encrypt to, that a DSE node that accepts only plain text stays unreachable until it accepts TLS (the case of
+`all` without `optional: false`, an unset `optional` counting as `true` when a keystore is set, and a DSE node without
+TLS), and the WARN (appendix A.9 and a row of section 6's table, and a sixth item of "Security first"); `SECURITY.md`
+has a new section 4 with the same facts, its title and introduction widened to it. The hints encrypted by DSE:
+`PREFLIGHT.md` (the rows of `HINTS_COMPRESSION` and `HINTS_UNREADABLE` with the tool's new texts; `TDE_COMMITLOG`'s row
+says that DSE 6.9.26 encrypts its hints with `system_info_encryption` instead, where the tool's message names the hints;
+`TDE_TABLE`'s adds the restart and the hints encrypted before), the runbook's section 1 and appendix B, and the
+reference's "Required DSE release", appendix A.10 and appendix B name `system_info_encryption` where they named
+`transparent_data_encryption_options`; section 0 of both files names `system_info_encryption` among what the cluster
+must not use, and appendix B gives its remedy; the preflight blocks on it with `TDE_TABLE`, on the key
+`hints_compression` and on the files' headers with `HINTS_COMPRESSION`, as the documents now say; the collection's
+answer A06 (Q06.08) is annotated. Appendix A.10 of `RUNBOOK.md` says that a DSE commit log mutation that cannot be
+translated keeps the node from starting: stop and report. The "Not validated" lists, the status block of `RUNBOOK.md`
+and a line of the reference's Header history name these corrections of 2026-10-30, awaiting the upgrade owner's
+approval; "The procedure in brief" and section 1 item 5 say "a node lost for good". `OVERVIEW.md` §3 (the exception for
+a node, DSE or HCD 2.0), §6 (the corrections) and §8, whose counts are measured again against `b8bdd16490` at
+`2b49cfe285` (152 main files, +23,915/−544; 847 test files, +62,750/−289; 999 files, +86,665/−833: group 1 +107 in its
+tests, group 2 +7, group 3 +122 and one main file, `NettyStreamingConnectionFactory`, with +513 and one test file in its
+tests, group 4 +173 and +159, group 6 +7 and +491, group 10 +92 and +211, group 11 +27 and +42, group 14 +363 and two
+test files, group 12 +5 and +24, P22's remedy). Checked with `tools/check-runbook-split.sh`.
+
+`plan/patches.md` records the four follow-ups as implemented (the entries of P15, P18, P20 and P26, with their files,
+behaviour, gates and integration commits; the rows of 1.2, P26's among them; 1.5, the hook gone and a reset added; 1.6,
+the tenth property; the sibling rule of 1.8 and the shared-files table, P26's rows and the sentence of
+`DseViewHiddenColumnCatalog`; the summary's sizes; section 4, the ports and the preview being rebuilt; section 5's run;
+7.1.33 to 7.1.35, 7.1.37 and 7.1.39 done; 7.2.11, 7.2.13, 7.2.14, 7.2.16 and 7.2.18 implemented, with the owner's
+words; 7.2.19 corrected (the setting that encrypts DSE's hints) and implemented, with the earlier wrong sentence marked;
+the new 7.2.21, streaming in P18's refusal, and 7.2.22, the tool's TDE texts, for the owner; section 8, P26 open as
+#104 on P20, merging after #75, the heads, P16 and P17 restacked, P21 to P25 rebased on the rebuilt preview branch,
+P22 amended, every PR ported); `plan/stages.md` the decision; `plan/runbook-sources.md` the sources and the counts;
+`README.md` the status.
+
+Decision 3dz records it.

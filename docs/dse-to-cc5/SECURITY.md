@@ -1,10 +1,12 @@
-# Security: DSE access controls this software does not enforce
+# Security: DSE access controls this software does not enforce, and internode encryption
 
 **Read this before upgrading a DSE 6 cluster.** The runbook (`RUNBOOK.md`, version 2.2, with its reference
 `RUNBOOK-REFERENCE.md`) reproduces these rules in its section "Security first"; the preflight tool
 (`dsepreflight`, runbook section 1 item 0) blocks on every control of section 1 below and warns on those of section 2
 (except LDAP, Kerberos and LDAP role management, which block, `AUTH_SCHEME`), and an upgraded node refuses to start on
 the controls it can see (section 1).
+
+Sections 1 to 3 are about DSE's access controls; section 4 is about internode encryption during the upgrade.
 
 DataStax Enterprise stores access controls that this software does not understand. Anything that
 *restricts* access in DSE and is silently ignored here would **grant access after the upgrade**. The
@@ -65,6 +67,34 @@ While DSE and upgraded nodes coexist, each node enforces its own rules: the same
 coordinator and refused by another. The fail-fast check of section 1 removes the dangerous case (a DSE restriction
 ignored by an upgraded coordinator); the fail-closed cases of section 2 can still make requests coordinated by
 upgraded nodes fail where DSE nodes accept them (an application that logs in by proxy, for example).
+
+## 4. Internode encryption: no plain-text retry towards DSE nodes
+
+Upstream, with optional internode encryption, a node retries a failed TLS connection with each fallback in turn, the
+last one in plain text, for its message connections and its streams. `internode_encryption: dc` and `rack` make the
+encryption optional whatever `optional` in `server_encryption_options` says, so under `dc` or `rack` a failed TLS
+connection to a node of another data center or rack could be retried unencrypted. In `internode_compatibility_mode:
+DSE_6` an upgraded node never retries in plain text a connection its configuration encrypts (`all`, or `dc` and `rack`
+towards another data center or rack) to a peer it does not know at messaging version 4.0 or later: a DSE node, or a
+node whose version it has not learned yet. It retries messages with TLS, and stops a stream after its encrypted
+attempts. Nodes known at 4.0 or later (the other upgraded nodes), the connections the configuration does not encrypt,
+and a node in `NONE` keep the upstream behaviour.
+
+- TLS must work between the upgraded nodes and every DSE node they encrypt to: with `all` every DSE node, with `dc`
+  those of the other data centers, with `rack` those of the other racks (runbook section 1, "Internode TLS: no
+  plain-text retry towards DSE nodes").
+- With `dc` or `rack`, setting `optional: false` changes nothing: the encryption stays optional.
+- A peer that accepts only plain text where the upgraded node encrypts stays unreachable from the upgraded nodes until
+  it accepts TLS. The case to look for: a cluster set to `all` without `optional: false` (unset counts as `true` when a
+  keystore is set) in which a DSE node has no internode TLS yet; upstream an upgraded node would reach it in plain text,
+  in `DSE_6` it does not. Turning internode TLS on is finished on DSE before the upgrade starts.
+- The upgraded node logs, once per peer: `DSE 6 compatibility mode: refusing the unencrypted fallback of the internode
+  connections to <peer>: internode_encryption (<setting>) encrypts the connections to this peer and <reason>, so a
+  failed TLS connection is not retried in plain text: the connections to it keep failing while the peer does not accept
+  TLS on port <port>; check the peer's internode_encryption and ssl_storage_port, and the certificates and truststores
+  of both nodes`.
+
+*(Not validated: unit tests only.)*
 
 ## Open items
 
