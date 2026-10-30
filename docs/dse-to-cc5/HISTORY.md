@@ -4479,3 +4479,200 @@ item 24, the decisions made while the patches were prepared), the new 7.2.9 to 7
 the status rows; `plan/stages.md` the decision; `plan/runbook-sources.md` the counts; `README.md` the status.
 
 Decision 3dw records it.
+
+## 2026-10-30 — P03, P06 and P07 in the chain, a preview branch, a lost DSE node, six PRs opened (3dx)
+
+**The restack.** On 7.2.9 and 7.2.10 of 3dw (the restores of P06's and P07's texts planned for P14 and P15, and the
+bases of P16, P17 and P20), the owner, verbatim, on 2026-10-29: "1. move them into the chain" (`plan/patches.md` 7.1.25;
+both decided: (b)). The insertion point, below P13, was the option as written. Done the same day, three review rounds:
+P03 (#79, `2ada826a20`) on `dse6/p12-gossip`, P06 (#82, `a5800076ca`, two commits) on P03, P07 (#83, `071c060034`, three
+commits) on P06, P13 (#91, `fa38d73192`) on P07, and P14 and P19 on the new P13; the fork PRs' bases changed. The chain
+is now P01 → P02 → P04 → P05 → P09 → P08 → P10 → P11 → P12 → P03 → P06 → P07 → P13 → P14 → P15 → P16 → P17, with P19
+on P13, P20 on P19, P18 on P11 and P00 on `main-5.0`. The one conflict was P06's first commit against the `compatstatus`
+sections of P05, P09, P11 and P12, resolved to the integration branch's order (DSE peers, record, SAI pin, lone grants,
+refusals); on the integration branch, `1cb0c68c4b` reflows the javadoc of `CassandraAuthorizer.maintainsResourceIndex`
+as the restack left it. P14 now restores P06's texts itself, P15 P06's and P07's freeze texts and the clause of
+`Dse6RollbackArtefactsTest` that P13 had carried before P15's guards (a slip of rule 1.8, which the restack dropped from
+P13), and P16's proposed restores of P14's and P15's items are obsolete. P13 to P16 (and P17, P20) merge after P00:
+without it, `Dse6RollbackArtefactsTest` fails at times (a compaction of `system_schema.tables` still running at the
+harness stop leaves its transaction log; on P14's head alone 2 runs in 4 failed, 1 in 5 before the restack; with P00
+merged in locally 7 in 7 passed); their PR bodies say "merges after #75". P14 needs P06 below it, a data-safety finding
+of its review: DSE 6.9.26's `system_auth` has no `resource_role_permissons_index`, which P06 maintains only when it
+exists; without P06, `GRANT` and `REVOKE` fail after updating `role_permissions` and a `DROP` of a keyspace, table,
+function or role leaves the grants on it behind. The origin ports of P03, P06 and P07 (`datastax/cassandra` #2738,
+#2741, #2742) still have their earlier heads and bases, for the skill to restack; P13 to P17, P19 and P20 are not ported
+(P18 is, as `datastax/cassandra#2750`). The cost, risk 7.3.5: P03, P06 and P07 merge only after P12, and the chain from
+P04 to P16 is fourteen deep. Noted at the check: the commits of P00, P01, P02, P04 and P05 have the IBM author and the
+owner's personal address as committer.
+
+**The preview branch.** The owner, verbatim, on 2026-10-29: "2. we need some dse-to-hcd-server-side-preview branch so
+that you can send the preflight tool PR against it" (7.1.26), and later, on Q5: "b (you can have a mock PR to help
+keeping the branch in sync)" (7.1.31). `dse-to-hcd-server-side-preview` is `main-5.0` plus a `--no-ff` merge of the top
+of each server-side stack, author and committer `enrico.olivelli@ibm.com`, rebuilt and force-pushed as the stacks
+change, to the eolivelli fork and the IBM mirror: first `71560ee3eb` (P00, P14, P18, P19), then `5db14273ea` (P00, P15,
+P18, P19), then `9650ef15fb` (P00, P15, P18, P20), now `f228cb324a` (on `b8bdd16490`: P00, P17, P18 and P20, that is
+the chain P01 to P17, P18, P19 and P20).
+The mock PR is fork PR #94, `HCD-608: [PREVIEW] DSE 6 compatibility: server-side patches, base of the preflight tool
+PRs (do not merge)`, draft, label `dse6-split`, base `main-5.0`. P22 to P25 target the preview branch on both
+repositories. The skill learned it in `0111d9ac94`, "Teach the dse6-pr-sync Bob skill the server-side preview branch"
+(25 scenarios, 205 checks): the preview branch as a head and a base, `RESTACK` after a rebuild, never rebased by a
+`RETARGET`, merge commits allowed only in the preview PR, and new `STOP` cases. Open, for the owner (7.2.15): the label
+`dse-to-hcd2` on the origin PR of the preview; recommended: leave it off.
+
+**The expanded questions.** Asked "3. please expand the questions", the questions were expanded for the owner; the
+owner, verbatim, on 2026-10-29: "Q1: b Q2: a Q3: a Q4: a Q5: b (you can have a mock PR to help keeping the branch in
+sync)". Q1 (where the advice of a kept DSE batch that writes to a view changes): (b), P20, as new code in every mode, on
+both sides (7.1.27); its wording is below, and P20 raises two new questions (7.2.13: add "or repair the view", since a
+repair of the base table finds no difference when the base write reached every base replica; 7.2.14: translate the
+view updates DSE stored on its own disk, its batchlog and hints, which today are kept with that ERROR or dropped and
+counted as hints of an unknown column). Q2 (7.2.11, the SSL fallback with optional internode encryption): (a), no code
+change, the runbook's section 1 and `PREFLIGHT.md` to say that with `dc` or `rack` internode encryption `optional:
+false` is set explicitly in `server_encryption_options` on the HCD 2.0 side (7.1.28). Not written: checked against the
+code while recording this, the setting has no effect with `dc` or `rack`. `ServerEncryptionOptions.applyConfigInternal`
+sets `isOptional = super.isOptional || internode_encryption == rack || internode_encryption == dc` ("regardless of the
+optional flag"), so `getOptional()` stays true and `OutboundConnection` cycles its fallbacks down to `NO_SSL` after a
+TLS failure as before; `EncryptionOptionsTest` asserts the policy `OPTIONAL` for `optional: false` with `dc` and
+`rack`. 7.2.11 is put to the owner again, with (b), a `DSE_6`-only refusal of the plain fallback towards a peer at a
+pre-4.0 or unknown version, recommended; neither document changed. Q3 (7.2.12): (a), both P12's startup WARN and P15's
+periodic status line stay (7.1.29). Q4: (a), P22's finding of `hints_compression` approved; whether it blocks was not
+answered explicitly, the recommendation was to block, so P22 blocks and its PR body asks the owner to confirm (7.1.30).
+Q5: (b), above.
+
+**A DSE node lost for good.** P15's review found a blocker, F1: a DSE node dead for good during the upgrade could never
+be removed or replaced, even after the mode was dropped (the upgraded nodes keep its DSE `NET_VERSION` from gossip;
+`removenode`, `removenode force` and `assassinate` refused; a replacement refused in every mode). Asked with three
+options (a minimal fix in `NONE` and a runbook procedure; a runbook procedure only; a fix in `DSE_6` too), the owner
+chose "Fix in DSE_6 too" (7.1.32). The design, six review rounds, both sides: a DSE node is lost when it gossips a
+pre-4.0 `NET_VERSION` or is recorded at a pre-4.0 version, its gossip state is held, it is not alive, and nothing new
+has been heard of it (no newer heartbeat, directly or relayed, no new generation) for the largest of 30 minutes,
+`max_hint_window` and twice the ring delay; `assassinate` of a lost DSE node is allowed whatever DSE nodes are alive;
+`removenode force` only when every node removed is a lost DSE node; `removenode`, which streams, only once every other
+DSE node is lost too; a replacement stays refused in `DSE_6`, and in `NONE` the shadow round no longer counts the node
+replaced; a WARN for each allowed removal; the test hook `DseUpgradeGuards.setLostPeerSilenceMillis` (`plan/patches.md`
+1.5). Open: the lab check that a stopped DSE node becomes lost after the threshold and a running one never does, in both
+modes (planned as answer A62, with no answer yet; the prompt was shared with the owner, to run on an HCD 2.0 tarball
+built from the integration branch at `9bdd59de4d` or later); the threshold as a system property (7.2.16; recommended:
+no). The runbook has the procedure in a new section 6 entry, "A DSE node lost for good during the upgrade" (anchor
+`s6-lost-node`, accepted in `tools/check-runbook-split.sh`; a row of the symptom table, rows of Appendix R, an item of
+"Not validated"), from P15's worker's seven steps, reworked in review: confirm out of band; the silence threshold (3
+hours with the default `max_hint_window`), measured on the node where the command runs, a generic refusal meaning the
+node does not count as lost there yet; while other DSE nodes are alive, `nodetool assassinate`, then `nodetool status`
+on every DSE node must no longer list the node (DSE's handling of an assassination by HCD 2.0 is not validated), and
+until F3 a read at `QUORUM` can miss a write that reached only the lost node and one other replica; once no other DSE
+node is alive, `nodetool removenode`, and `removenode force` if it hangs; no replacement during the upgrade, a new node
+after the flag drop; after a rollback to DSE, the node removed again on DSE; F1 must no longer find the node, then F3.
+Dropped from the proposal in review: DSE's own `nodetool removenode` from a live DSE node during the mixed phase
+(section 1 item 5 forbids it, and it would stream from upgraded replicas), the replacement in `NONE` once every node
+runs `NONE` (the flag drop's F1 does not pass while the lost node is in the ring), the same for an HCD 2.0 node lost
+during the upgrade (the guards count only DSE nodes as lost: such a node cannot be removed and blocks the flag drop,
+7.2.18), and `ignore_dse_peers` at a refused start in `NONE` (appendix A.2 keeps it for a lost marker; F1 and F2 check
+and delete the record). Section 1 item 5 and "The procedure in brief" point to the exception, and P1 stops further
+upgrades while the node is in the ring, so with DSE nodes left the assassination is the way on. The reference adds the
+rule, the why of each step and the three WARNs in full. Appendix A.7 now lists `join` (`nodetool join` by a node that
+has not completed its bootstrap, a refusal new in P15, counted as `join`), quotes the replacement's refusal in `DSE_6`
+with its ways out and the refusal of `removenode` of a lost DSE node while another is not known to be lost, and points
+to section 6; appendix A.9 quotes the status line's new clause on entries of the record of DSE 6 peers that are not
+addresses. All of it marked not validated, awaiting the owner's approval (the status block of `RUNBOOK.md`, a line of
+the reference's Header history; `OVERVIEW.md` §3 and §6 and `README.md` follow). With P16 opened, appendix A.3 and
+`SECURITY.md` quote the access-control texts as P16 words them on the integration branch (no "(the rollback procedure of
+the runbook)", the new advice on stale rows, the refusal when `system_auth.role_permissions` is not in the schema, the
+WARNs of the two fallback properties at every start and of the periodic check with `ignore_dse_restrictions`), and the
+introduction of appendix A no longer says those two warn only when they act; section 6's entry on an undecodable batch
+quotes the advice for a view (P20's, with P15's longer suffix on the integration branch), to follow after F3 and F4.
+`plan/runbook-sources.md` has the sources. Checked with `tools/check-runbook-split.sh`.
+
+**P19 opened.** Draft fork PR #93, `HCD-608: [P19] DSE 6 compatibility: batchlog and Paxos state stored by DSE`, label
+`dse6-split`, branch `dse6/p19-batchlog-paxos` on P13, opened on 2026-10-29 as `4826faa3fc`, restacked as
+`dc096521d7`; 11 files, +2 781/−29; four review rounds, clean (no batch lost or replayed twice, no Paxos row misread,
+in either mode). Its in-JVM tests use P13's `fixtureSchema(version, rf)` (3dw's "to check" closed). Left out:
+`DsePaxosStateTest` runs no repair in `DSE_6` (the refusal is P15's); `PartitionUpdate.forPeer` is P20's. Changed in
+review, on both sides: the ERRORs of kept batches capped at 10, then one ERROR, then DEBUG; a lenient version read; the
+repair timing only in `DSE_6`; `PaxosRows.getAccepted(Row, long, long)` kept; new tests (versions 256 and 512, an
+unknown table before 4.0, an unknown column, an `AssertionError` injected with Byteman, an empty version, an unknown DSE
+version refused in both modes); the test keyspace `lab_6926` renamed `dse_6926`. Visible without the mode, only for
+rows that already failed (1.2's row). On the integration branch: `e19fe7d865`. P15 and P19 are siblings: whichever
+merges second restores in a follow-up commit the repair refusal in the ERROR of a kept batch and in the tests, and the
+guard comments (the sibling rule, a new paragraph of rule 1.8).
+
+**P14 opened.** Draft fork PR #92, branch `dse6/p14-schema-exchange`, opened as `7711ae8756` and restacked as
+`ded2a3386f` (which adds P06's restored texts and the bullet on `resource_role_permissons_index` of
+`DseSystemKeyspaces`); 17 files, +1 420/−23; four review rounds, data safety clean. New tests `DseSystemKeyspacesTest`
+and `StorageServiceDse6SystemKeyspacesTest`; in review, in the mode only a DSE 6 peer gets the empty schema answer,
+other peers a failure response, so they retry. No behaviour outside `DSE_6` (1.2). On the integration branch:
+`8893a373d2`. P15 restores its freeze texts (`DefaultSchemaUpdateHandler`, `MigrationCoordinator`, `DseSystemKeyspaces`,
+`StorageService.setUpSystemKeyspace`).
+
+**P15 opened.** Draft fork PR #95, branch `dse6/p15-guards` on P14, `be1fd14788`; 39 files, production +812/−57, tests
++2 036/−40; eight review rounds in all, clean. Beyond the plan: P14's, P06's, P07's (but the part P20 also extends) and
+P13's restores; the final write of the record of DSE peers at drain (`DsePeersRecord.persistAtDrain`, `DSE_6` only,
+waiting up to 10 s for a pending write; 7.1.15 done); `DsePeers.presumedSnapshot`; the new tests
+`DseUpgradeGuardsWithoutMessagingTest`, `DsePeersRecordDrainTest` and the in-JVM `Dse6LostDseNodeTest` (4 methods, a
+class of its own after `Dse6GuardsTest` ran out of memory with 12 methods); the refusal of `join`;
+`checkSchemaChangeAllowed` removed (unused). The plan's optional reuse of `DsePeers.knownAtStartup` was not done (it
+returns strings). Outside `DSE_6`: the join check of the shadow round in every mode; every other guard while a DSE
+`NET_VERSION` is seen, the removal of a lost DSE node excepted; the marker no trigger (1.2's row rewritten). On the
+integration branch: `9bdd59de4d`. Texts it leaves for P16 (the access-control recheck of `DseUpgradeGuards` and its
+tests), P17 (`Dse6GuardsTest.noneModeIsUnchanged`, the non-core tests, a javadoc clause) and P20 (the rest of the freeze
+clause of `DseViewHiddenColumnCatalog`, by the sibling rule).
+
+**P20 opened.** Draft fork PR #96, branch `dse6/p20-view-wire` on `dse6/p19-batchlog-paxos` (decided while the patches
+were being prepared, not by the owner, who can overrule it: the owner's wording changes P19's code), `7255ad8d9e`; 15
+production files (+785/−67), 10 test files (+1 457/−22); two review rounds. New code (Q1 (b)): the ERROR of a kept
+batch whose mutation writes to a view says "repair the base table <ks.t> of view <ks.v>, which restores the view rows
+only where the replicas of the base table differ, or rebuild the view (drop it and create it again, with
+materialized_views_enabled: true), which restores all of them", with P19's timing suffix in `DSE_6`. Beyond the plan:
+a view method in `ColumnFilterTest`; `BatchlogManager` and `DseBatchlogReplayTest`; P07's restores; the null check of
+`restoreDdlFreeze` in the four view test classes, which closes P07's open item. Outside `DSE_6` only the wording of
+that ERROR changes; the new field of `ColumnFilter` is in none of its `equals`, `hashCode`, `toString` or serialized
+form. The HCD 1.2 jar of the restack's worktree failed (`ClassNotFoundException` of `MessagingService`); the in-JVM run
+used a jar built by the script in the worktree. On the integration branch: `1751a64229`. With P15 (the freeze clause of
+`DseViewHiddenColumnCatalog`, on which the two branches conflict, the comment and import switch of
+`DseViewWireFormatTest`, P15's longer repair suffix) and with P16 (the comment on the views in `CassandraDaemon` and
+`Instance`), the sibling rule applies.
+
+**P16 opened.** Draft fork PR #97, branch `dse6/p16-access-controls` (planned as `dse6/p16-access-control`) on P15,
+`fdb49d804d`; 17 files, +3 037/−50; five review rounds, clean. Beyond the plan: `Dse6UpgradeGuardsTest`;
+`Dse6GuardsTest` kept whole. Changed in review, beyond the integration branch and ported to it: with
+`ignore_dse_restrictions` the periodic check logs the controls added after the start at WARN once each; a WARN at every
+start with a fallback property set; an invalid wait value refused from the first pass; a missing `role_permissions`
+refused at the second pass; the stale-replica advice; a `rows/` resource without permissions is not a grant; unsafe
+names shown as cut hex; `compatstatus` "at least N" for a check of the replica only; P21's
+`MixedModeMultiDcAccessControlTest` adjusted. Outside `DSE_6`: a `compatstatus` line, an empty MBean attribute and the
+wording of the lone grants' source (1.2's row); the three properties default to 120, `false` and `false`. Its worker
+pushed `703b9d6d6f` to the integration branch itself, a fast-forward from `1751a64229`. Texts it leaves for P17, P20
+(sibling rule), P21 and P22 are listed in its entry.
+
+**P17 opened.** Draft fork PR #98, `HCD-608: [P17] DSE 6 compatibility: refusal of non-core DSE features`, branch
+`dse6/p17-non-core` on P16, `6e1d0ee6ef`, opened on 2026-10-30; 18 files, +2 180/−29 (12 production files, +590/−17; 6
+test files, +1 590/−12); three review rounds, clean. The remedies for a DSE-only index are aligned (3dt's to-do): the
+WARN of an unknown index class loaded as a no-op index in `DSE_6`, the warning of `NoopIndex` and the `NONE` refusal
+all say to drop the index on DSE before the upgrade, the `NONE` refusal ending "(a node in DSE_6 mode refuses a DSE
+Search index and loads any other as a no-op index)" where the plan kept "(the DSE_6 startup checks refuse it)". The open
+item of 3ds is closed on both sides: unreadable node files are to be restored "from the copy of the nodes directory made
+before the upgrade". `Dse6NonCoreTraces.nonCoreKeyspaceFeature` joins P23 (its file list gains `Dse6NonCoreTraces`).
+Changed in review: a `solr.data` trace must be a directory, `printDseNonCoreTraces` private, javadocs, a test constant
+renamed `NTS_SWITCHED_KEYSPACES`. Outside `DSE_6`: a `compatstatus` line, a null MBean attribute and the `NONE`
+refusal's text (1.2's row). On the integration branch: `c5f79d64e4`, a fast-forward from `703b9d6d6f`. Appendices A.4
+and A.9 of the reference quote its texts (no reference to the runbook, the copy of the nodes directory, the aligned
+remedy), `plan/runbook-sources.md` has the sources. The preview branch was rebuilt on P17's top, with P00, P18 and P20
+(`f228cb324a`).
+
+**Status.** P14, P15, P16, P17, P19 and P20 are open (draft, label `dse6-split`, `HCD-608: [Pnn] …`), with P00 to P13
+and P18. P21 needs a base holding both branches of P13 (P16 and P17 for its access-control test, P20 for its view test):
+proposed to the owner, the preview branch, like P22 to P25, now that P17 is in it, which moves no open PR (7.2.17); the
+alternatives are restacking P19 and P20 on P17, or waiting for one branch to be merged. P22 to P25 go on the preview
+branch now that P17 is in it. `OVERVIEW.md` §8's counts are measured again against `b8bdd16490`, since the fixes of P19,
+P14, P15, P20, P16 and P17 and the restack changed the integration code (the skill is under `.bob/`, not counted): 151
+main files, +22,896/−541; 843 test files, +59,858/−289; 994 files, +82,754/−830. The change: group 2 (main +6), group 3
+(main +49, tests +119 and one file), group 4 (main +11, tests +46), group 5 (main +1, tests +2), group 6 (main +104,
+tests +408), group 7 (main +3, tests +202 and two files), group 8 (main +98, tests +166), group 9 (main one line fewer),
+group 10 (main +262, tests +540 and one file), group 13 (main +4, tests +10), group 14 (tests +400 and one file).
+`plan/patches.md` records the restack (rule 1.8 and its sibling rule, section 2's summary and entries, section 3's graph
+and merge waves, sections 4 and 5, the shared-files table), the preview branch and the skill (section 4), P14, P15, P16,
+P17, P19 and P20 as opened (the rows of 1.2, the test hook of 1.5, the defaults of 1.6, their deviations, gates,
+integration commits and restore lists), P15's lost-node design, P20's new code, P22's approved finding, 7.1.25 to
+7.1.32, 7.2.9, 7.2.10 and 7.2.12 decided, 7.2.11 reopened, the new 7.2.13 to 7.2.17, risk 7.3.5, and the status rows;
+`plan/stages.md` the decision; `plan/runbook-sources.md` the sources and the counts; `RUNBOOK.md`,
+`RUNBOOK-REFERENCE.md`, `SECURITY.md`, `OVERVIEW.md` and `README.md` the additions.
+
+Decision 3dx records it.
