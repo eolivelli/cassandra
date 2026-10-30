@@ -72,14 +72,14 @@ public final class NodeReport
     /** what the access control checks read, for the aggregate mode */
     @JsonProperty("access_controls")
     public AccessControls accessControls = new AccessControls();
-    /** the files and directories read, by role */
+    /** the files and directories read, by role, and what the inspection measured in them (sizes, free space, segment counts) */
     @JsonProperty("inputs")
     public Map<String, Object> inputs = new LinkedHashMap<>();
     /** the output of each {@code nodetool} command run with {@code --nodetool}, by command */
     @JsonProperty("live")
     public Map<String, LiveCommand> live = new LinkedHashMap<>();
 
-    /** This node, from DSE's {@code nodes/local}, {@code cassandra.yaml}, {@code cassandra-rackdc.properties} and {@code ds_version.txt}. */
+    /** This node, from DSE's {@code nodes/local} and the {@code ds_version.txt} of its installation. */
     @JsonIgnoreProperties(ignoreUnknown = true)
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public static final class Node
@@ -128,7 +128,7 @@ public final class NodeReport
         public String dseVersion;
         @JsonProperty("schema_version")
         public String schemaVersion;
-        /** whether the recorded release is not a DSE 6 one: the peer already runs this software */
+        /** whether the recorded release has the major version of this build: the peer already runs this software */
         @JsonProperty("upgraded")
         public boolean upgraded;
     }
@@ -138,7 +138,7 @@ public final class NodeReport
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public static final class UpgradePath
     {
-        /** the DSE release, such as {@code DSE 6.8.65 (release 4.0.0.6865, build 6.8.65-4a7b9eb)} */
+        /** the DSE release, such as {@code DSE 6.8.65 (release 4.0.0.6865, installation 6.8.65-4a7b9eb)} */
         @JsonProperty("dse_release")
         public String dseRelease;
         /** the SAI on-disk version to pin, {@code aa} or {@code ca}; null when the release is not 6.8 or 6.9 */
@@ -147,9 +147,9 @@ public final class NodeReport
         /** the settings to carry into the configuration of HCD 2.0, by key */
         @JsonProperty("settings")
         public Map<String, String> settings = new LinkedHashMap<>();
-        /** the steps of the runbook that apply to this node, with what this node needs */
-        @JsonProperty("runbook_steps")
-        public List<String> runbookSteps = new ArrayList<>();
+        /** the upgrade steps that apply to this node, with what this node needs */
+        @JsonProperty("upgrade_steps")
+        public List<String> upgradeSteps = new ArrayList<>();
     }
 
     /** What the access control checks of a node read. */

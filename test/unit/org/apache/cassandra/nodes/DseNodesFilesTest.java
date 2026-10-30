@@ -92,7 +92,7 @@ public class DseNodesFilesTest
         assertThat(peers).hasSize(2);
         DseNodeRecord upgraded = peers.stream().filter(p -> p.peer.getHostAddress().equals("192.168.57.13")).findFirst().orElseThrow();
         assertThat(upgraded.releaseVersion).isEqualTo("5.0.7.0-SNAPSHOT");
-        // the DSE version upgraded nodes gossip to DSE nodes (stage 8)
+        // the DSE version upgraded nodes gossip to DSE nodes
         assertThat(upgraded.dseVersion).isEqualTo("6.8.1");
         assertThat(DseNodesFiles.readLocal(DseFixtures.nodesDirectoryMixed()).broadcastAddress.getHostAddress()).isEqualTo("192.168.57.12");
     }

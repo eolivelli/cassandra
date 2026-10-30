@@ -316,7 +316,7 @@ public class ClusterAggregateTest
                          "always, DSE 6.9.7+ once it has stored a messaging version below DSE 6.9.7's for them (12 from gossip, 11 from a " +
                          "handshake); and check DSE's JVM options for a -Dcassandra.ssl_storage_port, which must be absent or give that same " +
                          "ssl_storage_port (required: DSE honours it over cassandra.yaml, and this tool reads cassandra.yaml only; check it by " +
-                         "hand: runbook appendix A.11)");
+                         "hand: the command line of the running DSE process lists the -D options it was started with)");
     }
 
     /**

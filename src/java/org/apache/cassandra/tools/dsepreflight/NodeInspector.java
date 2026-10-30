@@ -16,11 +16,14 @@
 
 package org.apache.cassandra.tools.dsepreflight;
 
+import java.io.BufferedInputStream;
+import java.io.DataInputStream;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.nio.file.FileStore;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -36,6 +39,7 @@ import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import java.util.zip.CRC32;
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -72,6 +76,7 @@ import org.apache.cassandra.service.DsePeersRecord;
 import org.apache.cassandra.service.DseUpgradeMarker;
 import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.JsonUtils;
 
 import static org.apache.cassandra.tools.dsepreflight.Finding.blocking;
 import static org.apache.cassandra.tools.dsepreflight.Finding.info;
@@ -94,7 +99,7 @@ final class NodeInspector
     /** A hints file: {@code <host id>-<timestamp>-<version>.hints}; DSE writes {@code v1}, this software a number. */
     static final Pattern HINTS_FILE = Pattern.compile("([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-(\\d+)-(v?)(\\d+)\\.hints");
     static final Pattern COMMITLOG_FILE = Pattern.compile("CommitLog-(\\d+)-(\\d+)\\.log(\\.replayed)?");
-    /** The DSE authentication schemes HCD 2.0 does not have (A36 Q36.06). */
+    /** The DSE authentication schemes HCD 2.0 does not have. */
     static final Set<String> UNSUPPORTED_SCHEMES = Set.of("ldap", "kerberos");
     static final String DSE_CLASS_PREFIX = "com.datastax.bdp.";
     static final String GOSSIPING_PROPERTY_FILE_SNITCH = "GossipingPropertyFileSnitch";
@@ -107,6 +112,8 @@ final class NodeInspector
     static final int HCD_20_MAJOR = 5;
     /** What DSE's nodetool answers for a command it does not have (DSE 6.8 has no listpendinghints). */
     static final String UNKNOWN_COMMAND = "Found unexpected parameters";
+    /** The longest parameters the header of a DSE hints file is taken to hold; a longer length is a damaged header. */
+    static final int MAX_HINTS_PARAMETERS_BYTES = 64 * 1024;
     /** The default {@code ssl_storage_port} of DSE 6 and of HCD 2.0. */
     static final String DEFAULT_SSL_STORAGE_PORT = "7001";
     /**
@@ -116,11 +123,12 @@ final class NodeInspector
     static final String DEFAULT_STORAGE_PORT = "7000";
     /**
      * What a remedy that has {@code ssl_storage_port} carried asks of DSE's JVM options: DSE honours a
-     * {@code -Dcassandra.ssl_storage_port} over its {@code cassandra.yaml} (A59 Q59.2), which this tool does not read.
+     * {@code -Dcassandra.ssl_storage_port} over its {@code cassandra.yaml}, which this tool does not read.
      */
     static final String CHECK_SSL_STORAGE_PORT_OPTION = "check DSE's JVM options for a -Dcassandra.ssl_storage_port, which must be absent " +
                                                         "or give that same ssl_storage_port (required: DSE honours it over cassandra.yaml, " +
-                                                        "and this tool reads cassandra.yaml only; check it by hand: runbook appendix A.11)";
+                                                        "and this tool reads cassandra.yaml only; check it by hand: the command line of the " +
+                                                        "running DSE process lists the -D options it was started with)";
 
     private final NodeLayout layout;
     @Nullable
@@ -169,7 +177,7 @@ final class NodeInspector
         report.softwareVersion = FBUtilities.getReleaseVersionString();
         report.generatedAt = FBUtilities.now().toString();
         report.hostname = hostname;
-        recordInputs();
+        guarded("the inputs", this::recordInputs);
         String snitch = dseSnitch();
         boolean rackdcUsed = snitch != null && snitch.endsWith(GOSSIPING_PROPERTY_FILE_SNITCH);
         boolean ec2 = isEc2Snitch(snitch);
@@ -224,11 +232,11 @@ final class NodeInspector
         findings.add(info("SSTABLES_ONLY",
                           "system_schema and system_auth are read from their sstables, so changes a running DSE node has not flushed yet (a GRANT, a " +
                           "RESTRICT, a schema change) are not seen: run nodetool flush system_schema && nodetool flush system_auth (two " +
-                          "commands, one keyspace each) right before the tool (runbook section 1, item 0)"));
+                          "commands, one keyspace each) right before the tool"));
         guarded("the metadata directory", this::inspectMetadataDirectory);
         if (live != null)
             guarded("the live state", this::inspectLive);
-        buildUpgradePath();
+        guarded("the upgrade path", this::buildUpgradePath);
 
         findings.sort(Comparator.comparing(f -> f.severity));
         report.result = report.blocked() ? NodeReport.BLOCKED : NodeReport.READY;
@@ -360,15 +368,13 @@ final class NodeInspector
             findings.add(blocking("DSE_RELEASE",
                                   "this node runs DSE " + local.dseVersion + " (release " + local.releaseVersion + "); only DSE 6.8 and 6.9 are upgraded in place " +
                                   "to HCD 2.0 (6.9 preferred)",
-                                  "upgrade every node to the latest DSE 6.9 (or 6.8) patch release first, following DataStax's procedure (runbook " +
-                                  "section 1, \"Required DSE release\")"));
+                                  "upgrade every node to the latest DSE 6.9 (or 6.8) patch release first, following DataStax's procedure"));
         else if ("aa".equals(sai))
-            findings.add(info("DSE_RELEASE", "DSE 6.8 (" + dseVersionOrRelease() + ") is accepted; the runbook requires the latest DSE 6.8 or 6.9 " +
-                              "patch release, which this tool does not check (runbook section 1, \"Required DSE release\"); DSE 6.9 is " +
-                              "preferred (runbook appendix B)"));
+            findings.add(info("DSE_RELEASE", "DSE 6.8 (" + dseVersionOrRelease() + ") is accepted; the upgrade requires the latest DSE 6.8 or 6.9 " +
+                              "patch release, which this tool does not check; DSE 6.9 is preferred"));
         else
-            findings.add(info("DSE_RELEASE", "DSE 6.9 (" + dseVersionOrRelease() + ") is accepted; the runbook requires the latest DSE 6.9 patch " +
-                              "release, which this tool does not check (runbook section 1, \"Required DSE release\")"));
+            findings.add(info("DSE_RELEASE", "DSE 6.9 (" + dseVersionOrRelease() + ") is accepted; the upgrade requires the latest DSE 6.9 patch " +
+                              "release, which this tool does not check"));
 
         if (installed != null && local.dseVersion != null)
         {
@@ -378,7 +384,7 @@ final class NodeInspector
                                       "the DSE installation " + layout.dseHome + " is " + installed + " (ds_version.txt) but this node last ran DSE " + local.dseVersion +
                                       " (nodes/local)",
                                       "restart DSE so that the node runs the installed release (or reinstall the release it runs); every node must run one " +
-                                      "release before the upgrade (runbook section 3a, P3)"));
+                                      "release before the upgrade"));
         }
     }
 
@@ -435,7 +441,7 @@ final class NodeInspector
         if (!otherReleases.isEmpty())
             findings.add(blocking("MIXED_RELEASES",
                                   "DSE nodes run different releases: this node " + local.releaseVersion + ", peers (nodes/peers) " + list(otherReleases),
-                                  "bring every DSE node to the same release (6.9 preferred) before the upgrade (runbook section 3a, P3)"));
+                                  "bring every DSE node to the same release (6.9 preferred) before the upgrade"));
         if (!notDse6.isEmpty())
             findings.add(blocking("PEER_RELEASE",
                                   "peers recorded with a release that is neither DSE 6 nor HCD 2.0: " + list(notDse6) + "; every node must run DSE 6.8 or 6.9 " +
@@ -452,7 +458,7 @@ final class NodeInspector
     private static String restartAsCassandra(String who)
     {
         return "restart " + who + " as a plain Cassandra node (dse cassandra without -s, -k or -g; SOLR_ENABLED, SPARK_ENABLED and GRAPH_ENABLED set to " +
-               "0 in /etc/default/dse for a package install) while every other node is up (runbook section 1, item 1b)";
+               "0 in /etc/default/dse for a package install) while every other node is up";
     }
 
     // ---- cassandra.yaml and dse.yaml ----
@@ -463,22 +469,20 @@ final class NodeInspector
         Map<String, Object> dse = layout.dseConf;
 
         Object nodesync = get(yaml, "nodesync", "enabled");
-        nodesyncDisabledInYaml = nodesync != null && "false".equalsIgnoreCase(nodesync.toString().trim());
+        nodesyncDisabledInYaml = nodesync != null && NodeLayout.isFalse(nodesync);
         if (!yaml.isEmpty() && !nodesyncDisabledInYaml)
             findings.add(warning("NODESYNC",
                                  "DSE's cassandra.yaml does not set enabled: false under nodesync: (" + (nodesync == null ? "absent, NodeSync starts at every DSE start" : "enabled: " + nodesync) +
                                  "); while NodeSync runs, DSE closes its connections to upgraded nodes",
-                                 "add enabled: false under nodesync: in DSE's cassandra.yaml and run nodetool nodesyncservice disable on every DSE node " +
-                                 "(runbook section 1, item 3)"));
+                                 "add enabled: false under nodesync: in DSE's cassandra.yaml and run nodetool nodesyncservice disable on every DSE node"));
 
         if (!yaml.isEmpty())
             checkAuthentication(yaml, dse);
         if (isTrue(get(dse, "authorization_options", "allow_row_level_security")))
             findings.add(blocking("ROW_LEVEL_ACCESS",
                                   "authorization_options.allow_row_level_security is true in dse.yaml: DSE row-level access control is on, and HCD 2.0 does not " +
-                                  "enforce it (SECURITY.md section 1)",
-                                  "UNRESTRICT ROWS on every restricted table, REVOKE the row-level grants, then set allow_row_level_security: false " +
-                                  "(runbook section 1, item 1)"));
+                                  "enforce it",
+                                  "UNRESTRICT ROWS on every restricted table, REVOKE the row-level grants, then set allow_row_level_security: false"));
         checkSnitch(yaml, dse);
         checkInternodeTls(yaml);
         String partitioner = getString(yaml, "partitioner");
@@ -497,17 +501,26 @@ final class NodeInspector
         if (isTrue(get(yaml, "transparent_data_encryption_options", "enabled")))
             findings.add(blocking("TDE_COMMITLOG",
                                   "transparent_data_encryption_options.enabled is true in DSE's cassandra.yaml: the commit log and hints DSE writes are encrypted; " +
-                                  "encryption is out of scope of this upgrade (runbook section 0), and HCD 2.0's replay of DSE's commit log and " +
+                                  "encryption is out of scope of this upgrade, and HCD 2.0's replay of DSE's commit log and " +
                                   "conversion of its hints were not validated with encrypted files",
                                   "set enabled: false under transparent_data_encryption_options and restart DSE on every node, so that the segments and hints " +
                                   "it writes from then on are not encrypted, before the upgrade"));
+        Object hintsCompression = yaml.get("hints_compression");
+        if (isSetValue(hintsCompression))
+            findings.add(blocking("HINTS_COMPRESSION",
+                                  "DSE's cassandra.yaml sets hints_compression (" + compressorOf(hintsCompression) + "): DSE writes compressed hints files, " +
+                                  "and HCD 2.0 cannot convert a compressed DSE hints file at its start: it keeps the file and does not deliver its hints",
+                                  "remove hints_compression from DSE's cassandra.yaml and restart DSE on this node, so that the hints files it writes from " +
+                                  "then on are not compressed; the files written before keep their compression: with every node up, wait until DSE has " +
+                                  "delivered them and they are gone from its hints directory, before the first node of the cluster is upgraded (this tool " +
+                                  "names the compressed files left)"));
 
         if (dse.isEmpty())
             return;
         if (isTrue(get(dse, "system_info_encryption", "enabled")))
             findings.add(blocking("TDE_TABLE",
                                   "system_info_encryption.enabled is true in dse.yaml: DSE encrypts its system tables; encrypted tables are out of scope of " +
-                                  "this upgrade (runbook section 0)",
+                                  "this upgrade",
                                   "turn it off on DSE and rewrite the system tables (nodetool upgradesstables -a system) on every node before the upgrade"));
         if (isTrue(get(dse, "config_encryption_active")))
             findings.add(warning("CONFIG_ENCRYPTION",
@@ -521,16 +534,16 @@ final class NodeInspector
         if (isTrue(get(dse, "advanced_replication_options", "enabled")))
             findings.add(blocking("ADVANCED_REPLICATION",
                                   "advanced_replication_options.enabled is true in dse.yaml; HCD 2.0 does not support DSE Advanced Replication",
-                                  "stop Advanced Replication, set enabled: false, migrate what dse_advrep holds if it is needed and drop it (runbook section 1, item 1b)"));
+                                  "stop Advanced Replication, set enabled: false, migrate what dse_advrep holds if it is needed and drop it"));
         String advrepDirectory = getString(dse, "advanced_replication_options", "advanced_replication_directory");
         if (advrepDirectory != null && nonEmptyDirectory(Path.of(advrepDirectory)))
             findings.add(blocking("ADVANCED_REPLICATION",
                                   "the DSE Advanced Replication directory " + advrepDirectory + " holds files",
-                                  "stop Advanced Replication, then delete the directory (runbook section 1, item 1b)"));
+                                  "stop Advanced Replication, then delete the directory"));
         if (isTrue(get(dse, "dsefs_options", "enabled")))
             findings.add(blocking("DSEFS",
                                   "dsefs_options.enabled is true in dse.yaml; HCD 2.0 does not support DSEFS",
-                                  "disable DSEFS, migrate what its keyspace holds if it is needed and drop it (runbook section 1, item 1b)"));
+                                  "disable DSEFS, migrate what its keyspace holds if it is needed and drop it"));
         Object tiered = get(dse, "tiered_storage_options");
         if (tiered instanceof Map && !((Map<?, ?>) tiered).isEmpty())
             findings.add(blocking("TIERED_STORAGE",
@@ -540,7 +553,7 @@ final class NodeInspector
         if (solrDataDir != null && Files.exists(Path.of(solrDataDir)))
             findings.add(blocking("SOLR_DATA",
                                   "the DSE Search data directory " + solrDataDir + " (solr_data_dir in dse.yaml) exists",
-                                  "drop every search index on DSE, then delete the directory (runbook section 1, item 1b)"));
+                                  "drop every search index on DSE, then delete the directory"));
     }
 
     /**
@@ -615,8 +628,7 @@ final class NodeInspector
                 if (enabled && isTrue(get(dse, "authentication_options", "scheme_permissions")))
                     findings.add(blocking("SCHEME_PERMISSIONS",
                                           "authentication_options.scheme_permissions is true in dse.yaml: DSE lets a role log in only with the schemes it has " +
-                                          "EXECUTE on (resources authentication_schemes/...); HCD 2.0 ignores those grants, so a role DSE keeps out could log in after the upgrade " +
-                                          "(the access control category of SECURITY.md section 1)",
+                                          "EXECUTE on (resources authentication_schemes/...); HCD 2.0 ignores those grants, so a role DSE keeps out could log in after the upgrade",
                                           "on DSE, give the roles that must log in EXECUTE on their scheme and make the others unable to log in (ALTER ROLE ... " +
                                           "WITH LOGIN = false), then set scheme_permissions: false, before the upgrade"));
                 String transitional = getString(dse, "authentication_options", "transitional_mode");
@@ -753,7 +765,7 @@ final class NodeInspector
                                  "DSE derives the data center and rack of " + snitch + " with the legacy EC2 names only (" + names + "); HCD 2.0 " +
                                  "defaults to ec2_naming_scheme=standard and refuses to start on a ring with legacy names",
                                  "set ec2_naming_scheme=legacy in the cassandra-rackdc.properties of HCD 2.0 on every node, and carry dc_suffix" +
-                                 dcSuffixNote() + " (runbook section 1, item 0)"));
+                                 dcSuffixNote()));
         }
         String clusterName = getString(yaml, "cluster_name");
         if (local != null && clusterName != null && local.clusterName != null && !clusterName.equals(local.clusterName))
@@ -789,8 +801,8 @@ final class NodeInspector
      * and dials each one on the port its release listens on (DSE 6.8 and 6.9 before 6.9.7: {@code ssl_storage_port}; 6.9.7
      * and later: {@code storage_port}), so HCD 2.0's {@code legacy_ssl_storage_port_enabled} stays false and the operator
      * carries the TLS settings and {@code ssl_storage_port}, and checks that DSE's JVM options set no other
-     * {@code -Dcassandra.ssl_storage_port} ({@link #CHECK_SSL_STORAGE_PORT_OPTION}, A59 Q59.2). On DSE 6.9.7 and later,
-     * DSE's own {@code enable_legacy_ssl_storage_port} must be true on every DSE node (runbook section 1): the other DSE
+     * {@code -Dcassandra.ssl_storage_port} ({@link #CHECK_SSL_STORAGE_PORT_OPTION}). On DSE 6.9.7 and later, DSE's own
+     * {@code enable_legacy_ssl_storage_port} must be true on every DSE node before the first upgrade: the other DSE
      * nodes go on dialing a node rolled back to DSE on its {@code ssl_storage_port}, where it listens only with that
      * setting. Blocking there when the setting is false or absent; a warning with the settings to carry in every other
      * case with internode encryption on (DSE 6.8 and 6.9.0 to 6.9.6 do not have the setting and always listen with TLS on
@@ -827,11 +839,10 @@ final class NodeInspector
                        "; carry ssl_storage_port: " + sslStoragePort(yaml) + " (" + CHECK_SSL_STORAGE_PORT_OPTION + "); leave " +
                        "legacy_ssl_storage_port_enabled false and do not " +
                        "carry enable_legacy_ssl_storage_port, the old name of that HCD 2.0 setting: in DSE_6 mode HCD 2.0 listens with TLS " +
-                       "on ssl_storage_port for the DSE nodes and dials each one on the port its release listens on (runbook section 3b, step 3)";
+                       "on ssl_storage_port for the DSE nodes and dials each one on the port its release listens on";
         String sets = "DSE's cassandra.yaml sets internode_encryption: " + encryption + " (server_encryption_options)";
         String validated = "internode TLS between DSE and HCD 2.0 is validated on DSE 6.9.26 with all, rack and dc, in one data center " +
-                           "and between two, and on DSE 6.8.65 with all in one data center only; the runbook's header (its Validated " +
-                           "matrix and its Not validated list) and section 0 give the details and what is not validated";
+                           "and between two, and on DSE 6.8.65 with all in one data center only";
         boolean keyPresent = block.containsKey("enable_legacy_ssl_storage_port");
         legacyPortOn = isDseTrue(legacy);
         legacyPortValue = legacy;
@@ -847,11 +858,11 @@ final class NodeInspector
             findings.add(warning("INTERNODE_TLS",
                                  sets + ", and the TLS ports of this node's DSE release are not known (" + release + "); " + validated,
                                  (legacyPortOn ? "this cassandra.yaml sets enable_legacy_ssl_storage_port: " + shownTrueValue(legacy) + ": keep " +
-                                                 "it on every DSE node if this node runs DSE 6.9.7 or later (required, runbook section 1), and " +
+                                                 "it on every DSE node if this node runs DSE 6.9.7 or later (required), and " +
                                                  "check that DSE was restarted since it was set: ss -tln lists ssl_storage_port as well as " +
                                                  "storage_port"
                                                : "if this node runs DSE 6.9.7 or later, set enable_legacy_ssl_storage_port: true on every DSE " +
-                                                 "node (required, runbook section 1): " + line + ", then " + legacyPortRestart()) +
+                                                 "node (required): " + line + ", then " + legacyPortRestart()) +
                                  (keyPresent ? "; if it runs DSE 6.8 or 6.9.0 to 6.9.6, remove the enable_legacy_ssl_storage_port line instead " +
                                                "(DSE refuses a cassandra.yaml with a key it does not have)"
                                              : "") +
@@ -865,9 +876,9 @@ final class NodeInspector
                              ? dse + " does not have enable_legacy_ssl_storage_port and always listens with TLS on ssl_storage_port, so DSE 6.8 " +
                                "needs no TLS change for the upgrade"
                              : dse + " predates enable_legacy_ssl_storage_port (DSE 6.9.7 is the first release with it) and the required 6.9 " +
-                               "release (runbook section 1, \"Required DSE release\"): after DSE's own upgrade to it, set " +
-                               "enable_legacy_ssl_storage_port: true on every DSE node before the first upgrade (required, runbook section 1, " +
-                               "\"Internode TLS on DSE 6.9\"); until then DSE always listens with TLS on ssl_storage_port";
+                               "release (the latest DSE 6.9 patch release): after DSE's own upgrade to it, set enable_legacy_ssl_storage_port: " +
+                               "true on every DSE node before the first upgrade (required); until then DSE always listens with TLS on " +
+                               "ssl_storage_port";
             String remove = keyPresent ? "; remove the enable_legacy_ssl_storage_port line from DSE's cassandra.yaml until DSE runs 6.9.7 or " +
                                          "later: " + dse + " does not have that setting, and DSE refuses a cassandra.yaml with a key it does not have"
                                        : "";
@@ -877,11 +888,10 @@ final class NodeInspector
         if (legacyPortOn)
         {
             findings.add(warning("INTERNODE_TLS",
-                                 sets + " on " + dse + ", with enable_legacy_ssl_storage_port: " + shownTrueValue(legacy) + ", as required " +
-                                 "(runbook section 1); " + validated,
-                                 "keep enable_legacy_ssl_storage_port: true on every DSE node (required, runbook section 1), and check that DSE " +
-                                 "was restarted since it was set: ss -tln lists ssl_storage_port as well as storage_port (runbook section 1); on " +
-                                 "HCD 2.0, " + carry));
+                                 sets + " on " + dse + ", with enable_legacy_ssl_storage_port: " + shownTrueValue(legacy) + ", as required; " +
+                                 validated,
+                                 "keep enable_legacy_ssl_storage_port: true on every DSE node (required), and check that DSE was restarted since it " +
+                                 "was set: ss -tln lists ssl_storage_port as well as storage_port; on HCD 2.0, " + carry));
             return;
         }
         findings.add(blocking("INTERNODE_TLS",
@@ -891,25 +901,25 @@ final class NodeInspector
                                                             : "sets enable_legacy_ssl_storage_port: " + shownYamlValue(legacy)) +
                               ": with internode TLS on DSE 6.9.7 and later, that setting must be true on every DSE node, or a node rolled " +
                               "back to DSE listens with TLS on storage_port only while the other DSE nodes go on dialing its " +
-                              "ssl_storage_port, and they can see it DN until each of them is restarted (runbook section 1)",
-                              "set enable_legacy_ssl_storage_port: true on every DSE node (required, runbook section 1, \"Internode TLS on " +
-                              "DSE 6.9\"): " + line + ", then " + legacyPortRestart() + ", and run this tool again; on HCD 2.0, " + carry));
+                              "ssl_storage_port, and they can see it DN until each of them is restarted",
+                              "set enable_legacy_ssl_storage_port: true on every DSE node (required): " + line + ", then " + legacyPortRestart() +
+                              ", and run this tool again; on HCD 2.0, " + carry));
     }
 
     /**
      * How DSE's {@code enable_legacy_ssl_storage_port} takes effect: a restart of each DSE node that did not run with it,
-     * one at a time, before the first upgrade (runbook section 1), or, once a peer runs HCD 2.0 ({@code UPGRADED_PEERS}),
-     * after reporting to the upgrade owner, as runbook section 3b, step 3 says.
+     * one at a time, before the first upgrade, or, once a peer runs HCD 2.0 ({@code UPGRADED_PEERS}), after reporting to
+     * the upgrade owner.
      */
     private String legacyPortRestart()
     {
         String restart = "restart each DSE node whose cassandra.yaml did not set it to true (this tool's report of each node says), one at a " +
-                         "time, as \"Stopping a node\" says, with every other node up and P1 checked between nodes, and check with ss -tln on " +
-                         "each that DSE listens on ssl_storage_port";
+                         "time, each drained before it stops, with every other node up and every node up and normal (UN in nodetool status) " +
+                         "before the next one, and check with ss -tln on each that DSE listens on ssl_storage_port";
         if (report.peers.stream().anyMatch(peer -> peer.upgraded))
-            return "since the upgrade has started (UPGRADED_PEERS), report to the upgrade owner, then " + restart + " (runbook section 3b, step 3)";
-        return restart + ", before the first upgrade (at the restarts of step 2b of the order of work if they are still to come, else in a " +
-               "rolling restart of its own; runbook section 1)";
+            return "since the upgrade has started (UPGRADED_PEERS), report to the upgrade owner, then " + restart;
+        return restart + ", before the first upgrade (in a rolling restart of DSE that is still to come before the upgrade, else in a " +
+               "rolling restart of its own)";
     }
 
     /**
@@ -944,7 +954,7 @@ final class NodeInspector
     }
 
     /**
-     * Whether internode TLS on a DSE release needs DSE's {@code enable_legacy_ssl_storage_port: true} (runbook section 1):
+     * Whether internode TLS on a DSE release needs DSE's {@code enable_legacy_ssl_storage_port: true}:
      * true from DSE 6.9.7, the first release with that setting and with the port rule of {@code DseTlsPorts}; false for
      * DSE 6.8 and 6.9.0 to 6.9.6, which always listen with TLS on {@code ssl_storage_port}; null for any other release
      * (not a DSE 6 release, DSE 6.0 to 6.7, whose ports were not read, or a build number
@@ -966,9 +976,9 @@ final class NodeInspector
     }
 
     /**
-     * What the remedy of {@code INTERNODE_TLS} says of DSE's {@code keystore_type} and {@code truststore_type} (collection
-     * answer A02), which HCD 2.0 replaces with one {@code store_type}: the value to set, or what to do when they differ;
-     * empty when DSE sets neither.
+     * What the remedy of {@code INTERNODE_TLS} says of DSE's {@code keystore_type} and {@code truststore_type}, which
+     * HCD 2.0 replaces with one {@code store_type}: the value to set, or what to do when they differ; empty when DSE sets
+     * neither.
      */
     private static String storeTypeNote(Map<?, ?> block)
     {
@@ -991,7 +1001,7 @@ final class NodeInspector
 
     /**
      * The keys of DSE's {@code server_encryption_options} that HCD 2.0's {@code cassandra.yaml} does not have, such as
-     * DSE's {@code keystore_type} and {@code truststore_type} (collection answer A02): HCD 2.0 refuses to start on them.
+     * DSE's {@code keystore_type} and {@code truststore_type}: HCD 2.0 refuses to start on them.
      * A key is known when it is one of {@link #hcd20ServerEncryptionKeys}, or a dotted name of nested properties whose
      * every part HCD 2.0's loader resolves, as it does; the values are not looked at.
      */
@@ -1097,6 +1107,34 @@ final class NodeInspector
         return String.valueOf(key);
     }
 
+    /** Whether a YAML value is set to something: neither absent, nor written with no value, nor an empty list, map or string. */
+    @VisibleForTesting
+    static boolean isSetValue(@Nullable Object value)
+    {
+        if (value == null)
+            return false;
+        if (value instanceof Collection)
+            return !((Collection<?>) value).isEmpty();
+        if (value instanceof Map)
+            return !((Map<?, ?>) value).isEmpty();
+        return !value.toString().trim().isEmpty();
+    }
+
+    /**
+     * The compressor of a {@code hints_compression} setting, a list of one {@code class_name} with its {@code parameters}
+     * in a {@code cassandra.yaml}: its {@code class_name}, or the value as written when it holds none.
+     */
+    private static String compressorOf(Object hintsCompression)
+    {
+        if (hintsCompression instanceof List && !((List<?>) hintsCompression).isEmpty() && ((List<?>) hintsCompression).get(0) instanceof Map)
+        {
+            Object className = ((Map<?, ?>) ((List<?>) hintsCompression).get(0)).get("class_name");
+            if (className != null)
+                return "class_name " + className;
+        }
+        return String.valueOf(hintsCompression);
+    }
+
     private static boolean isDseClass(@Nullable String className)
     {
         return className != null && className.startsWith(DSE_CLASS_PREFIX);
@@ -1180,7 +1218,7 @@ final class NodeInspector
             if (solrData.exists())
                 findings.add(blocking("SOLR_DATA",
                                       "the DSE Search data directory " + solrData + " exists; an upgraded node refuses to start with it",
-                                      "drop every search index on DSE, then delete it (runbook section 1, item 1b)"));
+                                      "drop every search index on DSE, then delete it"));
             long bytes = 0;
             try
             {
@@ -1253,30 +1291,29 @@ final class NodeInspector
 
     /**
      * The remedy of {@code SSTABLE_WITHOUT_TOC}. With an sstable among them in a version DSE streams with zero-copy
-     * ({@code ba} or {@code bb}: from {@code b}, before {@code c}, A16, A22), it names DSE's zero-copy streaming first,
-     * which writes no TOC.txt for an sstable it receives, whole or in part, and DSE's start does not add the file (A60
-     * Q60.4: the same code in DSE 6.8.65 and 6.9.26, Q60.4 C; seen on DSE 6.8.65 after the repair of runbook section 1,
-     * item 6, and at its restart, local run L04, finding 1): a partially streamed sstable is logged by
-     * {@code ZeroCopySSTableWriter} as "Writing partial component DATA" and also lacks its filter and digest, a whole
-     * one as "Writing entire component DATA" (A60 Q60.4 A.2). In every DSE release 6.8.0 to 6.9.26 both lines are
-     * logged at INFO by the class logger (with no level guard, as read in 6.8.65 and 6.9.26), and DSE's shipped
-     * logback.xml sends INFO and above to system.log and DEBUG and above to debug.log (A61 Q61.1 to Q61.3), so the
-     * remedy sends the operator to system.log or its archives only. Then it names an incomplete copy or restore, or a
-     * damaged disk; otherwise ({@code aa}, which DSE does not stream with zero-copy, {@code big}, newer or unknown
-     * sstables) only these two causes.
+     * ({@code ba} or {@code bb}: from {@code b}, before {@code c}), it names DSE's zero-copy streaming first, which writes
+     * no TOC.txt for an sstable it receives, whole or in part, and DSE's start does not add the file (the same code in
+     * DSE 6.8.65 and 6.9.26; observed with DSE 6.8.65 after a repair, and at its restart): a partially streamed sstable
+     * is logged by {@code ZeroCopySSTableWriter} as "Writing partial component DATA" and also lacks its filter and
+     * digest, a whole one as "Writing entire component DATA". In every DSE release 6.8.0 to 6.9.26 both lines are logged
+     * at INFO by the class logger (with no level guard, as read in 6.8.65 and 6.9.26), and DSE's shipped logback.xml
+     * sends INFO and above to system.log and DEBUG and above to debug.log, so the remedy sends the operator to
+     * system.log or its archives only. Then it names an incomplete copy or restore, or a damaged disk; otherwise
+     * ({@code aa}, which DSE does not stream with zero-copy, {@code big}, newer or unknown sstables) only these two
+     * causes.
      */
     private static String withoutTocRemedy(Map<String, List<String>> byTable)
     {
         boolean zeroCopy = byTable.values().stream().flatMap(List::stream).anyMatch(NodeInspector::isZeroCopyVersion);
         if (!zeroCopy)
             return "find out why they have none (an incomplete copy or restore, a damaged disk) before the upgrade";
-        return "find out why they have none before the upgrade; a likely cause right after a repair (runbook section 1, item 6, step 8 of " +
-               "the order of work; with several data centers also item 7) or another streaming operation is DSE's zero-copy streaming, " +
+        return "find out why they have none before the upgrade; a likely cause right after a repair or another streaming operation is " +
+               "DSE's zero-copy streaming, " +
                "which writes an sstable without TOC.txt (DSE 6.8 and 6.9 alike; a partially streamed one also without Filter.db and " +
                "Digest.crc32): if DSE's system.log or its archives have the line ZeroCopySSTableWriter ... Writing partial component " +
                "DATA to <the sstable's Data.db file> (or, for an sstable streamed whole, ... Writing entire component DATA to <the " +
-               "sstable's Data.db file>) for every such sstable of the table (the finding names the first " + WITHOUT_TOC_LISTED + "; " +
-               "runbook section 1, item 0 lists them all), the warning can be accepted (HCD 2.0 reads such an sstable); otherwise look " +
+               "sstable's Data.db file>) for every such sstable of the table (the finding names the first " + WITHOUT_TOC_LISTED + " of " +
+               "each table), the warning can be accepted (HCD 2.0 reads such an sstable); otherwise look " +
                "for an incomplete copy or restore, or a damaged disk";
     }
 
@@ -1314,7 +1351,7 @@ final class NodeInspector
 
     /**
      * Whether a {@code -Data.db} file name is a trie sstable of DSE 6 in a version DSE streams with zero-copy: {@code bb},
-     * or an older trie version from {@code b} on ({@code ba}), the versions from {@code b} and before {@code c} (A22).
+     * or an older trie version from {@code b} on ({@code ba}), the versions from {@code b} and before {@code c}.
      */
     private static boolean isZeroCopyVersion(String fileName)
     {
@@ -1381,15 +1418,15 @@ final class NodeInspector
     static final String NEWER_TRIE = "trie sstables newer than bb, which DSE 6 does not write (written by another software into DSE's data directories)";
     static final String OLDER_TRIE = "trie sstables older than bb (written by DSE 6.0 to 6.7), which HCD 2.0 reads as they are";
     /**
-     * Neither DSE 6.8 nor DSE 6.9 writes a missing TOC.txt at its start (A60 Q60.4 B.3; the same code in DSE 6.8.65 and
-     * 6.9.26, Q60.4 C): seen on DSE 6.8.65, whose restart left an sstable it had received by zero-copy streaming
-     * without a TOC.txt (local run L04, finding 1); DSE 6.9 from its code only. Not covered: DSE's registration of
-     * extra components (an SAI index build) writes a TOC.txt listing only those when there is none (A60 Q60.4 B.4), a
-     * path A60 did not trace for a received sstable, and L04's sstable had no SAI index.
+     * Neither DSE 6.8 nor DSE 6.9 writes a missing TOC.txt at its start (the same code in DSE 6.8.65 and 6.9.26):
+     * observed with DSE 6.8.65, whose restart left an sstable it had received by zero-copy streaming without a TOC.txt;
+     * DSE 6.9 from its code only. Not covered: DSE's registration of extra components (an SAI index build) writes a
+     * TOC.txt listing only those when there is none, a path not traced for a received sstable, and the sstable observed
+     * had no SAI index.
      */
     static final String WITHOUT_TOC = "sstables without a TOC.txt (HCD 2.0 writes the missing one when it opens them; neither DSE 6.8 nor " +
                                       "DSE 6.9 writes it at its start)";
-    /** The newest big version DSE 6 reads (A06.01; the startup checks of {@code DSE_6} use the same). */
+    /** The newest big version DSE 6 reads (the startup checks of {@code DSE_6} use the same). */
     static final String DSE_6_MAX_BIG_VERSION = "me";
     static final String NON_NUMERIC_ID = "sstables with a non-numeric identifier, which DSE 6 does not write";
     static final String UNKNOWN_NAME = "sstable files of an unknown format or name";
@@ -1432,7 +1469,7 @@ final class NodeInspector
     private static String formatRemedy(String problem)
     {
         if (problem.equals(BIG_FORMAT))
-            return "run nodetool upgradesstables on DSE first, so that every sstable is rewritten in DSE 6's trie format (runbook section 3a, P5)";
+            return "run nodetool upgradesstables on DSE first, so that every sstable is rewritten in DSE 6's trie format";
         return "find out what wrote these files: DSE cannot read them either; move them out of the data directories once their data is safe";
     }
 
@@ -1468,7 +1505,7 @@ final class NodeInspector
                                          "the file system of " + directories.get(entry.getKey()) + " has " + usable + " bytes free for " + entry.getValue() +
                                          " bytes of sstables: the upgrade snapshot keeps every current sstable on disk until it is cleared, so as compaction " +
                                          "rewrites them after the upgrade up to that much more space is needed",
-                                         "free space, or plan to clear the snapshot (nodetool clearsnapshot -t pre-cc5-<timestamp>) as soon as a rollback " +
+                                         "free space, or plan to clear the snapshot (nodetool clearsnapshot -t pre-hcd-<timestamp>) as soon as a rollback " +
                                          "of this node is no longer needed"));
             }
             catch (IOException e)
@@ -1498,6 +1535,8 @@ final class NodeInspector
             targets.put(local.hostId.toString(), "this node");
         Map<String, Integer> notInRing = new TreeMap<>();
         List<String> notDse = new ArrayList<>();
+        List<String> compressed = new ArrayList<>();
+        List<String> unreadableHeaders = new ArrayList<>();
         try
         {
             for (File file : directory.listUnchecked(File::isFile))
@@ -1511,6 +1550,17 @@ final class NodeInspector
                     notDse.add(file.name());
                     continue;
                 }
+                try
+                {
+                    // the names of the parameters only: the values of an encryption may hold key material
+                    Map<String, Object> parameters = hintsFileParameters(file.toPath());
+                    if (!parameters.isEmpty())
+                        compressed.add(file.name() + " (" + String.join(", ", new TreeSet<>(parameters.keySet())) + ')');
+                }
+                catch (IOException | RuntimeException e)
+                {
+                    unreadableHeaders.add(file.name() + " (" + rootCause(e) + ')');
+                }
                 String target = targets.get(hostId);
                 if (target == null)
                     notInRing.merge(hostId, 1, Integer::sum);
@@ -1521,7 +1571,7 @@ final class NodeInspector
         catch (RuntimeException e)
         {
             findings.add(warning("PENDING_HINTS", "cannot list the hints directory " + directory + " (" + e.getMessage() + ')',
-                                 "check it by hand before the node is upgraded (runbook section 3b, step 0)"));
+                                 "check it by hand before the node is upgraded"));
             return;
         }
         if (!pendingHintsByTarget.isEmpty())
@@ -1531,7 +1581,7 @@ final class NodeInspector
             findings.add(warning("PENDING_HINTS",
                                  "DSE hints files not delivered yet: " + list(items),
                                  "before this node is upgraded, wait until the files for DSE nodes are gone; HCD 2.0 converts and delivers the others at " +
-                                 "its first start (runbook section 3b, steps 0 and 3b)"));
+                                 "its first start"));
         }
         if (!notInRing.isEmpty())
         {
@@ -1540,12 +1590,63 @@ final class NodeInspector
             findings.add(warning("PENDING_HINTS",
                                  "DSE hints files for host ids neither in nodes/local nor in nodes/peers: " + list(items) + "; they are dropped when HCD 2.0 " +
                                  "converts them, and their writes come back only with a repair",
-                                 "find out which nodes they were for (nodetool status) before the upgrade (runbook section 3b, step 0)"));
+                                 "find out which nodes they were for (nodetool status) before the upgrade"));
         }
+        if (!compressed.isEmpty())
+            findings.add(blocking("HINTS_COMPRESSION",
+                                  "DSE hints files written compressed or encrypted (the parameters their header records): " + list(compressed) +
+                                  "; HCD 2.0 cannot convert such a file at its start: it keeps the file and does not deliver its hints",
+                                  "with every node up, wait until DSE has delivered them and they are gone, before the first node of the cluster is " +
+                                  "upgraded, then run this tool again; DSE writes such files while its cassandra.yaml sets hints_compression"));
+        if (!unreadableHeaders.isEmpty())
+            findings.add(warning("HINTS_UNREADABLE",
+                                 "DSE hints files whose header cannot be read, so whether they are compressed is not known: " + list(unreadableHeaders),
+                                 "run this tool again (DSE may have been writing them); if a file stays unreadable, find out why before the first node " +
+                                 "of the cluster is upgraded: HCD 2.0 cannot convert a damaged hints file either"));
         if (!notDse.isEmpty())
             findings.add(warning("NON_DSE_HINTS",
                                  "hints files that DSE did not write (left by an earlier run of HCD 2.0 on this node): " + list(notDse) + "; DSE ignores them",
-                                 "remove them as the rollback procedure says (runbook section 4)"));
+                                 "remove them, as the rollback of a node to DSE does: DSE never delivers them"));
+    }
+
+    /**
+     * The parameters of the descriptor at the start of a DSE hints file, where DSE records its compression or encryption
+     * (none for a file it neither compresses nor encrypts), read as {@code HintsDescriptor} lays it out: the version, the
+     * timestamp, the host id, the length of the parameters and the CRC32 so far, the parameters as JSON and the CRC32 of
+     * the whole; empty for an empty file (one DSE created and never wrote). Read here rather than through
+     * {@code HintsDescriptor.deserialize}, which is not public: the tool leaves the server's hints code as it is.
+     *
+     * @throws IOException when the descriptor cannot be read whole or does not match its checksums
+     */
+    @VisibleForTesting
+    static Map<String, Object> hintsFileParameters(Path file) throws IOException
+    {
+        if (Files.size(file) == 0)
+            return Map.of();
+        try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(file, StandardOpenOption.READ))))
+        {
+            CRC32 crc = new CRC32();
+            FBUtilities.updateChecksumInt(crc, in.readInt());
+            for (int i = 0; i < 3; i++)
+            {
+                // the timestamp and the two halves of the host id, each checksummed low half first
+                long value = in.readLong();
+                FBUtilities.updateChecksumInt(crc, (int) (value & 0xFFFFFFFFL));
+                FBUtilities.updateChecksumInt(crc, (int) (value >>> 32));
+            }
+            int length = in.readInt();
+            FBUtilities.updateChecksumInt(crc, length);
+            if (in.readInt() != (int) crc.getValue())
+                throw new IOException("the checksum of its header does not match");
+            if (length < 0 || length > MAX_HINTS_PARAMETERS_BYTES)
+                throw new IOException("its header gives parameters of " + length + " bytes");
+            byte[] parameters = new byte[length];
+            in.readFully(parameters);
+            crc.update(parameters, 0, length);
+            if (in.readInt() != (int) crc.getValue())
+                throw new IOException("the checksum of its parameters does not match");
+            return JsonUtils.fromJsonMap(parameters);
+        }
     }
 
     private static boolean isUpgraded(DseNodeRecord peer)
@@ -1622,7 +1723,7 @@ final class NodeInspector
             findings.add(warning("COMMITLOG_VERSION",
                                  "commit log segments of versions other than DSE's " + DSE_COMMITLOG_VERSION + " (version: count) " + others + "; DSE refuses to replay " +
                                  "them (written by another software)",
-                                 "find out what wrote them; drain DSE before the upgrade (runbook section 3b, step 2)"));
+                                 "find out what wrote them; drain DSE before the upgrade"));
         if (!replayed.isEmpty())
             findings.add(info("COMMITLOG", "commit log segments already replayed by HCD 2.0 (left by an earlier run of HCD 2.0 on this node): " + list(replayed)));
     }
@@ -1635,12 +1736,12 @@ final class NodeInspector
             findings.add(info("MIXED_PHASE_MARKER", "the upgrade marker " + marker + " exists: HCD 2.0 writes it at its first start in DSE_6 mode (or " +
                                                     "someone created it by hand), and a rollback leaves it, in the mixed phase and after the last " +
                                                     "rollback alike; keep it while any node runs HCD 2.0 and, after the last rollback, while the " +
-                                                    "node may be upgraded again (runbook section 4); delete it at the flag drop (runbook section 5, " +
-                                                    "F2) or when the upgrade is abandoned for good (runbook section 1, item 6); while it exists, " +
-                                                    "HCD 2.0 refuses to start on this node with internode_compatibility_mode NONE (runbook " +
-                                                    "appendix A.2)" +
+                                                    "node may be upgraded again; delete it once every node of the cluster runs HCD 2.0, before " +
+                                                    "internode_compatibility_mode is set to NONE, or when the upgrade is abandoned for good; while it exists, " +
+                                                    "HCD 2.0 refuses to start on this node with internode_compatibility_mode NONE" +
                                                     (marker.length() == 0 ? "; this one is empty: if HCD 2.0 has not started on this node since its " +
-                                                                            "drain, see runbook section 3b, way back 4" : "") +
+                                                                            "drain, remove it only if this node never ran HCD 2.0 before (an empty " +
+                                                                            "marker may also be one made by hand at an earlier upgrade)" : "") +
                                                     "; DSE does not read it"));
         File nodes = new File(directory, "nodes");
         boolean ranHcd = new File(directory, DsePeersRecord.FILE_NAME).exists();
@@ -1668,7 +1769,8 @@ final class NodeInspector
                                                       " (the hints directory is checked on disk)"));
         if (!unavailable.isEmpty())
             findings.add(warning("LIVE_UNAVAILABLE", "the live state could not be read completely: " + list(unavailable),
-                                 "check that DSE runs and that nodetool reaches it (host, port, credentials: --nodetool-arg)"));
+                                 "check that DSE runs and that nodetool reaches it (host, port, user and password file: --nodetool-arg, with -pwf " +
+                                 "<file> rather than -pw <password>, which the process list shows)"));
 
         String status = output("status");
         if (status != null)
@@ -1682,7 +1784,7 @@ final class NodeInspector
             }
             if (!notUp.isEmpty())
                 findings.add(warning("LIVE_STATUS", "nodes not up and normal (nodetool status): " + list(notUp),
-                                     "every node must be UN before a node is upgraded (runbook section 3a, P1)"));
+                                     "every node must be UN before a node is upgraded"));
         }
         String describe = output("describecluster");
         if (describe != null)
@@ -1693,13 +1795,12 @@ final class NodeInspector
                 versions.add(matcher.group(1));
             if (versions.size() > 1)
                 findings.add(warning("LIVE_SCHEMA", "the cluster has " + versions.size() + " schema versions (nodetool describecluster): " + versions,
-                                     "one schema version before the first upgrade; exactly two (DSE nodes, upgraded nodes) during the mixed phase " +
-                                     "(runbook section 3a, P2)"));
+                                     "one schema version before the first upgrade; exactly two (DSE nodes, upgraded nodes) during the mixed phase"));
         }
         String nodesync = output("nodesyncservice status");
         if (nodesync != null && nodesync.toLowerCase().contains("running") && !nodesync.toLowerCase().contains("not running"))
             findings.add(warning("LIVE_NODESYNC", "the NodeSync service is running (nodetool nodesyncservice status)",
-                                 "run nodetool nodesyncservice disable on every DSE node (runbook section 1, item 3)"));
+                                 "run nodetool nodesyncservice disable on every DSE node"));
         String compactions = output("compactionstats");
         if (compactions != null)
         {
@@ -1709,16 +1810,16 @@ final class NodeInspector
                                      "let them finish before the node is upgraded"));
             if (compactions.contains("Validation") || compactions.contains("Anticompaction"))
                 findings.add(warning("LIVE_REPAIR", "a repair is running (Validation or Anticompaction in nodetool compactionstats)",
-                                     "let it finish; no repair may run during the upgrade (runbook section 3a, P6)"));
+                                     "let it finish; no repair may run during the upgrade"));
         }
         String netstats = output("netstats");
         if (netstats != null && !netstats.contains("Not sending any streams"))
             findings.add(warning("LIVE_STREAMS", "streams are running (nodetool netstats)",
-                                 "let them finish before the node is upgraded (runbook section 3a, P6)"));
+                                 "let them finish before the node is upgraded"));
         String hints = output("listpendinghints");
         if (hints != null && !hints.contains("does not have any pending hints") && !hints.trim().isEmpty())
             findings.add(warning("LIVE_HINTS", "the node has pending hints (nodetool listpendinghints)",
-                                 "wait until the hints for DSE nodes are delivered before the node is upgraded (runbook section 3b, step 0)"));
+                                 "wait until the hints for DSE nodes are delivered before the node is upgraded"));
     }
 
     /** The output of a live command that succeeded; null otherwise. */
@@ -1823,36 +1924,52 @@ final class NodeInspector
         if (roleManager != null)
             settings.put("role_manager", mapped(roleManager, "DseRoleManager", "CassandraRoleManager"));
 
-        List<String> steps = path.runbookSteps;
-        steps.add("Section 1, item 0: run this tool on every DSE node, collect the JSON reports and check them with dsepreflight --aggregate <directory>");
+        List<String> steps = path.upgradeSteps;
+        steps.add("Preflight: run this tool on every DSE node, collect the JSON reports and check them with dsepreflight --aggregate <directory>");
         if (isEc2Snitch(dseSnitch()))
         {
             String quoteNote = ec2DcSuffixQuoteNote();
-            steps.add("Section 1, item 0 (EC2 names): set ec2_naming_scheme=legacy" + ec2DcSuffixSetting() + " in the cassandra-rackdc.properties of HCD 2.0 " +
+            steps.add("EC2 names: set ec2_naming_scheme=legacy" + ec2DcSuffixSetting() + " in the cassandra-rackdc.properties of HCD 2.0 " +
                       "on every node (" + (quoteNote.isEmpty() ? "" : quoteNote + "; ") + "see EC2_NAMING)");
         }
         boolean internodeTls = !yaml.isEmpty() && !internodeEncryption(yaml).equalsIgnoreCase("none");
         if (internodeTls && Boolean.TRUE.equals(legacyPortRequired))
-            steps.add("Section 1, internode TLS on DSE 6.9: " +
+            steps.add("Internode TLS on DSE 6.9: " +
                       (legacyPortOn
                        ? "enable_legacy_ssl_storage_port: " + shownTrueValue(legacyPortValue) + " is set in this node's cassandra.yaml; " +
                          "check that DSE was restarted since " +
                          "(ss -tln lists ssl_storage_port); the report of every DSE node checks its own file, and the aggregate is READY " +
                          "only if all of them pass"
                        : "set enable_legacy_ssl_storage_port: true on every DSE node, then " + legacyPortRestart() + " (see INTERNODE_TLS)"));
-        steps.add("Section 1, item 1 (security): " + (has("RESTRICT", "ROW_LEVEL_ACCESS") ? "resolve the blocking access control findings above"
-                                                                                                         : "no DSE access control this software ignores was found"));
-        steps.add("Section 1, item 1b (DSE core only): " + (has("NON_CORE_WORKLOAD", "NON_CORE_KEYSPACE", "GRAPH_KEYSPACE", "SEARCH_INDEX", "SOLR_DATA", "ADVANCED_REPLICATION", "DSEFS")
-                                                            ? "remove the traces of DSE Search, Graph, Analytics, DSEFS and Advanced Replication listed above"
-                                                            : "no trace of DSE Search, Graph, Analytics, DSEFS or Advanced Replication was found"));
-        steps.add("Section 1, item 2 (materialized views): " + (schema == null || !schema.schemaRead ? "not checked (schema unreadable)"
+        boolean dseYamlRead = !layout.unreadable.containsKey(NodeLayout.DSE_YAML);
+        if (has("RESTRICT", "ROW_LEVEL_ACCESS", "SCHEME_PERMISSIONS"))
+            steps.add("Security: resolve the blocking access control findings above");
+        else
+            steps.add("Security: " + (dseYamlRead ? "no DSE access control this software ignores was found"
+                                                  : "not checked (dse.yaml cannot be read)"));
+        List<String> notRead = new ArrayList<>();
+        if (local == null)
+            notRead.add("nodes/local");
+        if (!dseYamlRead)
+            notRead.add("dse.yaml");
+        if (!dataDirectoriesScanned)
+            notRead.add("every data directory");
+        if (schema == null || !schema.schemaRead)
+            notRead.add("the schema");
+        if (has("NON_CORE_WORKLOAD", "NON_CORE_KEYSPACE", "GRAPH_KEYSPACE", "SEARCH_INDEX", "SOLR_DATA", "ADVANCED_REPLICATION", "DSEFS"))
+            steps.add("DSE core only: remove the traces of DSE Search, Graph, Analytics, DSEFS and Advanced Replication listed above");
+        else if (notRead.isEmpty())
+            steps.add("DSE core only: no trace of DSE Search, Graph, Analytics, DSEFS or Advanced Replication was found");
+        else
+            steps.add("DSE core only: not checked completely (not read: " + String.join(", ", notRead) + ')');
+        steps.add("Materialized views: " + (schema == null || !schema.schemaRead ? "not checked (schema unreadable)"
                                                                 : schema.viewsRefused.isEmpty() ? schema.viewsHandled.size() + " view(s), none to drop"
                                                                                                 : "drop " + list(schema.viewsRefused) + " before the upgrade"));
-        steps.add("Section 1, item 3 (NodeSync): " + (nodesyncDisabledInYaml ? "enabled: false is set under nodesync: in DSE's cassandra.yaml; check nodetool nodesyncservice status"
-                                                                              : "add enabled: false under nodesync: in DSE's cassandra.yaml and run nodetool nodesyncservice disable"));
-        steps.add("Section 1, item 4 and section 2 (SAI version pin): " + (path.saiVersion == null ? "no SAI version can be chosen for this release"
-                                                                                                    : "add -Dcassandra.sai.latest.version=" + path.saiVersion + " to conf/jvm-server.options of HCD 2.0 before its first start"));
-        steps.add("Section 1, item 5: no topology or schema change, no repair and no upgradesstables during the mixed phase");
+        steps.add("NodeSync: " + (nodesyncDisabledInYaml ? "enabled: false is set under nodesync: in DSE's cassandra.yaml; check nodetool nodesyncservice status"
+                                                         : "add enabled: false under nodesync: in DSE's cassandra.yaml and run nodetool nodesyncservice disable"));
+        steps.add("SAI version pin: " + (path.saiVersion == null ? "no SAI version can be chosen for this release"
+                                                                 : "add -Dcassandra.sai.latest.version=" + path.saiVersion + " to conf/jvm-server.options of HCD 2.0 before its first start"));
+        steps.add("During the mixed phase: no topology or schema change, no repair and no upgradesstables");
         String p5;
         if (!dataDirectoriesScanned)
             p5 = "not checked (the data directories could not be inspected completely)";
@@ -1864,14 +1981,15 @@ final class NodeInspector
             p5 = "run nodetool upgradesstables on DSE first, and move the files DSE 6 did not write out of the data directories (see SSTABLE_FORMAT)";
         else
             p5 = "move the files DSE 6 did not write out of the data directories once their data is safe (see SSTABLE_FORMAT)";
-        steps.add("Section 3a, P5 (sstable formats): " + p5);
-        steps.add("Section 3a, P8: every driver pins native protocol V4; DSE continuous paging leaves no trace on disk, so check the drivers' settings " +
+        steps.add("Sstable formats: " + p5);
+        steps.add("Drivers: every driver pins native protocol V4; DSE continuous paging leaves no trace on disk, so check the drivers' settings " +
                   "(continuous paging is not available once a coordinator runs HCD 2.0)");
-        steps.add("Section 3b, step 0 (hints): " + (pendingHintsByTarget.isEmpty() ? "no DSE hints file pending" : pendingHintsByTarget.size() + " target(s) with DSE hints files pending; see the warning above"));
-        steps.add("Section 3b, step 1 (snapshot): nodetool flush, then nodetool snapshot -t pre-cc5-<UTC timestamp>; copy cassandra.yaml, dse.yaml and cassandra-rackdc.properties aside");
-        steps.add("Section 3b, step 3: install HCD 2.0 with the settings to carry listed here");
+        steps.add("Hints: " + (has("HINTS_COMPRESSION") ? "compressed DSE hints files, or hints_compression set: see HINTS_COMPRESSION; " : "") +
+                  (pendingHintsByTarget.isEmpty() ? "no DSE hints file pending" : pendingHintsByTarget.size() + " target(s) with DSE hints files pending; see the warning above"));
+        steps.add("Snapshot: nodetool flush, then nodetool snapshot -t pre-hcd-<UTC timestamp>; copy cassandra.yaml, dse.yaml and cassandra-rackdc.properties aside");
+        steps.add("Install: install HCD 2.0 with the settings to carry listed here");
         if (internodeTls)
-            steps.add("Section 3b, step 3 (internode TLS): carry the keys of server_encryption_options HCD 2.0 accepts and " +
+            steps.add("Internode TLS: carry the keys of server_encryption_options HCD 2.0 accepts and " +
                       "ssl_storage_port, leave legacy_ssl_storage_port_enabled false (see INTERNODE_TLS)");
     }
 
@@ -1886,7 +2004,7 @@ final class NodeInspector
         return ", dc_suffix=" + shownDcSuffix(suffix);
     }
 
-    /** What the settings and the runbook step add when DSE's {@code dc_suffix} is shown quoted; empty otherwise. */
+    /** What the settings and the upgrade step add when DSE's {@code dc_suffix} is shown quoted; empty otherwise. */
     private String ec2DcSuffixQuoteNote()
     {
         String suffix = layout.unreadable.containsKey(NodeLayout.RACKDC) ? null : layout.rackdcProperties.getProperty("dc_suffix");

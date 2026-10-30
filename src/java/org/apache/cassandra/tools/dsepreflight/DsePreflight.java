@@ -47,10 +47,10 @@ import org.apache.cassandra.utils.logging.LoggingSupportFactory;
 
 /**
  * {@code dsepreflight}: the preflight inspection of a DataStax Enterprise 6.8/6.9 node before its in-place upgrade to
- * HCD 2.0 (stage 12b of the DSE 6 upgrade plan; runbook section 1). Run on every DSE node, DSE running or stopped, from
- * the unpacked HCD 2.0 tarball; it reads the node's files and never writes to them. It reports whether and how the node
- * can be upgraded, and exits with {@value #EXIT_BLOCKED} when it finds a feature that forbids the upgrade. The aggregate
- * mode checks the reports of every node of a cluster together.
+ * HCD 2.0. Run on every DSE node, DSE running or stopped, from the unpacked HCD 2.0 tarball; it reads the node's files
+ * and never writes to them. It reports whether and how the node can be upgraded, and exits with {@value #EXIT_BLOCKED}
+ * when it finds a feature that forbids the upgrade. The aggregate mode checks the reports of every node of a cluster
+ * together.
  * <p>
  * Exit codes: {@value #EXIT_READY} ready (warnings allowed), {@value #EXIT_BLOCKED} blocking findings (or, in the
  * aggregate mode, a cluster that is not ready), {@value #EXIT_ERROR} wrong usage or an error that stopped the inspection.
@@ -136,9 +136,9 @@ public final class DsePreflight
             // none of its directories is created
             DatabaseDescriptor.clientInitialization(false);
         }
-        catch (RuntimeException e)
+        catch (Throwable e)
         {
-            err.println("cannot initialise the tool: " + e.getMessage());
+            err.println("cannot initialise the tool: " + e);
             return EXIT_ERROR;
         }
         String misuse = misuse(cmd);
@@ -156,8 +156,9 @@ public final class DsePreflight
                 return paxosRollback(cmd, out, err);
             return inspect(cmd, out, err);
         }
-        catch (IOException | RuntimeException e)
+        catch (Throwable e)
         {
+            // an error too, so that the exit code is never that of blocking findings
             err.println((cmd.hasOption("paxos-rollback") ? "the listing of the open Paxos rounds failed: " : "the inspection failed: ") + e);
             return EXIT_ERROR;
         }
@@ -210,9 +211,10 @@ public final class DsePreflight
         }
 
         NodeReport report = new NodeInspector(layout, live).inspect(hostname());
+        // printed first, so that a report that cannot be written as JSON still leaves the findings with the operator
+        printNodeReport(report, out);
         if (cmd.hasOption("json"))
             writeAtomically(Path.of(cmd.getOptionValue("json")), JsonUtils.JSON_OBJECT_PRETTY_WRITER.writeValueAsBytes(report));
-        printNodeReport(report, out);
         return report.blocked() ? EXIT_BLOCKED : EXIT_READY;
     }
 
@@ -350,8 +352,8 @@ public final class DsePreflight
         out.println("  SAI on-disk version to pin: " + (report.upgradePath.saiVersion == null ? "none (release not supported)" : report.upgradePath.saiVersion));
         out.println("  Settings to carry into HCD 2.0:");
         report.upgradePath.settings.forEach((key, value) -> out.println("    " + key + ": " + value));
-        out.println("  Runbook steps for this node:");
-        report.upgradePath.runbookSteps.forEach(step -> out.println("    - " + step));
+        out.println("  Upgrade steps for this node:");
+        report.upgradePath.upgradeSteps.forEach(step -> out.println("    - " + step));
         if (!report.live.isEmpty())
         {
             out.println();
@@ -424,11 +426,15 @@ public final class DsePreflight
         }
     }
 
-    /** Writes a report to a temporary file next to {@code target}, then renames it, so that a report is never left half written. */
+    /**
+     * Writes a report to a new temporary file next to {@code target}, then renames it, so that a report is never left half
+     * written. The temporary file is created with a name of its own, readable by its owner only, so that no existing file,
+     * or link, of that directory is written through.
+     */
     private static void writeAtomically(Path target, byte[] content) throws IOException
     {
         Path absolute = target.toAbsolutePath();
-        Path temporary = absolute.resolveSibling(absolute.getFileName() + ".tmp");
+        Path temporary = Files.createTempFile(absolute.getParent(), absolute.getFileName() + ".", ".tmp");
         try
         {
             Files.write(temporary, content);
@@ -491,7 +497,8 @@ public final class DsePreflight
                                 .desc("DSE's nodetool, to collect the live state of the running node (read-only commands)").build());
         options.addOption(Option.builder().longOpt("nodetool-arg").hasArg().argName("arg")
                                 .desc("an argument passed to every nodetool command before it, written --nodetool-arg=<arg> when it starts with a dash, " +
-                                      "such as --nodetool-arg=-h --nodetool-arg=10.0.0.1 (repeat for each)").build());
+                                      "such as --nodetool-arg=-h --nodetool-arg=10.0.0.1 (repeat for each); give a password with -pwf <file>, never " +
+                                      "with -pw, which the process list shows").build());
         options.addOption(Option.builder().longOpt("nodetool-timeout").hasArg().argName("seconds")
                                 .desc("the time limit of each nodetool command; default " + DEFAULT_NODETOOL_TIMEOUT_SECONDS).build());
         options.addOption(Option.builder().longOpt("json").hasArg().argName("file").desc("also write the report as JSON to this file").build());
@@ -529,7 +536,7 @@ public final class DsePreflight
     {
         PrintWriter writer = new PrintWriter(new OutputStreamWriter(stream, StandardCharsets.UTF_8));
         new HelpFormatter().printHelp(writer, 120, USAGE,
-                                      "\nInspects a DSE 6.8/6.9 node, read-only, before its upgrade to HCD 2.0; see the preflight section of the upgrade runbook. " +
+                                      "\nInspects a DSE 6.8/6.9 node, read-only, before its upgrade to HCD 2.0. " +
                                       "With --paxos-rollback, lists the open Paxos rounds of a node to roll back to DSE and writes their serial reads; see " +
                                       "section 4 of the runbook.\n\n",
                                       options, 2, 2,

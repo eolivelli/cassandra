@@ -117,9 +117,10 @@ final class DseNodeFixture
     }
 
     /**
-     * The first node of the lab cluster, 192.168.57.11 in rack {@code rack1}, as it was before any node was upgraded:
-     * the nodes files of {@code nodes/dse-6.8.65} (both peers on DSE), with the configuration of the second node moved
-     * to the first node's address and rack (the lab renders the same configuration for every node but these).
+     * The first node of the cluster the fixtures were taken from, 192.168.57.11 in rack {@code rack1}, as it was before
+     * any node was upgraded: the nodes files of {@code nodes/dse-6.8.65} (both peers on DSE), with the configuration of
+     * the second node moved to the first node's address and rack (the nodes of that cluster have the same configuration
+     * but for these).
      */
     static DseNodeFixture create(Path root) throws IOException
     {

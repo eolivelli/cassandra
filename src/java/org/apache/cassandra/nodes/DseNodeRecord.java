@@ -22,9 +22,9 @@ import javax.annotation.Nullable;
 
 /**
  * What DataStax Enterprise records for a node in its {@code nodes/local} file (the node itself) or for a peer in its
- * {@code nodes/peers} file, as far as the DSE 6 preflight inspection uses it (collection answers A17, A28, A36 Q36.08):
- * the identity, the releases and the workloads. Every field is null when DSE did not write it. Read by
- * {@link DseNodesFiles}; the node itself never imports these fields beyond what {@link CC4NodesFileReader} reads.
+ * {@code nodes/peers} file, as far as the DSE 6 preflight inspection uses it: the identity, the releases and the
+ * workloads. Every field but {@link #workloads} is null when DSE did not write it. Read by {@link DseNodesFiles}; the
+ * node itself never imports these fields beyond what {@link CC4NodesFileReader} reads.
  */
 public final class DseNodeRecord
 {

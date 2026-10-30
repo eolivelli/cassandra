@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import javax.annotation.Nullable;
@@ -33,6 +34,9 @@ import javax.annotation.Nullable;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
+import org.yaml.snakeyaml.error.Mark;
+import org.yaml.snakeyaml.error.MarkedYAMLException;
+import org.yaml.snakeyaml.error.YAMLException;
 
 import org.apache.cassandra.io.util.File;
 
@@ -169,7 +173,7 @@ final class NodeLayout
         }
         catch (IOException | RuntimeException e)
         {
-            unreadable.put(what, path + " (" + e.getMessage() + ')');
+            unreadable.put(what, path + " (" + reason(e) + ')');
             return Collections.emptyMap();
         }
     }
@@ -183,9 +187,27 @@ final class NodeLayout
         }
         catch (IOException | RuntimeException e)
         {
-            unreadable.put(RACKDC, path + " (" + e.getMessage() + ')');
+            unreadable.put(RACKDC, path + " (" + reason(e) + ')');
         }
         return properties;
+    }
+
+    /**
+     * Why a configuration file cannot be read, as the report says it: for a YAML syntax error the problem and where it is,
+     * without the excerpt of the line the YAML parser adds to its message, since the line may hold a secret (a password of
+     * {@code dse.yaml}, for instance); the message of the error otherwise.
+     */
+    static String reason(Throwable e)
+    {
+        if (e instanceof MarkedYAMLException)
+        {
+            MarkedYAMLException yaml = (MarkedYAMLException) e;
+            Mark mark = yaml.getProblemMark();
+            return "not valid YAML: " + yaml.getProblem() + (mark == null ? "" : " at line " + (mark.getLine() + 1) + ", column " + (mark.getColumn() + 1));
+        }
+        if (e instanceof YAMLException)
+            return "not valid YAML";
+        return String.valueOf(e.getMessage());
     }
 
     /** The {@code ds_version.txt} of the DSE installation, such as {@code DSVersion=6.8.65-4a7b9eb}, as its value; null when absent. */
@@ -247,9 +269,28 @@ final class NodeLayout
         return value == null ? null : value.toString();
     }
 
-    /** Whether a YAML value is the boolean true, or the string {@code true} in any case. */
+    /**
+     * Whether DSE may read a YAML value as true: {@code true}, {@code yes} or {@code on} in any case, the YAML 1.1 booleans
+     * DSE's loader reads even when they are quoted. A value with spaces around one of them, which DSE does not read as a
+     * boolean, is counted too, so that a check that blocks on a setting errs on the side of blocking.
+     */
     static boolean isTrue(@Nullable Object value)
     {
-        return value != null && Boolean.parseBoolean(value.toString().trim());
+        if (value == null)
+            return false;
+        String text = value.toString().trim().toLowerCase(Locale.ROOT);
+        return text.equals("true") || text.equals("yes") || text.equals("on");
+    }
+
+    /**
+     * Whether DSE may read a YAML value as false: {@code false}, {@code no} or {@code off} in any case, as DSE reads them
+     * even quoted; a value with spaces around one of them is counted too, as by {@link #isTrue}.
+     */
+    static boolean isFalse(@Nullable Object value)
+    {
+        if (value == null)
+            return false;
+        String text = value.toString().trim().toLowerCase(Locale.ROOT);
+        return text.equals("false") || text.equals("no") || text.equals("off");
     }
 }

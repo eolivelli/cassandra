@@ -30,7 +30,7 @@ public final class Finding
     {
         /** the node cannot be upgraded until it is resolved: the tool exits with a non-zero code */
         BLOCKING,
-        /** the upgrade can go ahead, but something is lost or must be done (see the runbook) */
+        /** the upgrade can go ahead, but something is lost or must be done */
         WARNING,
         /** for the record */
         INFO
@@ -38,7 +38,7 @@ public final class Finding
 
     @JsonProperty("severity")
     public Severity severity;
-    /** a stable identifier of the kind of finding, such as {@code SEARCH_INDEX} */
+    /** a stable identifier of the kind of finding, such as {@code SOLR_DATA} */
     @JsonProperty("code")
     public String code;
     @JsonProperty("message")
