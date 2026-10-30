@@ -19,15 +19,19 @@ package org.apache.cassandra.tools.dsepreflight;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.junit.BeforeClass;
 import org.junit.Rule;
@@ -119,7 +123,7 @@ public class ClusterAggregateTest
     // ---- reports of the fixture nodes ----
 
     @Test
-    public void reportsOfTheLabNodesAgreeOnceTheyDescribeTheSameCluster() throws IOException
+    public void reportsOfTheFixtureNodesAgreeOnceTheyDescribeTheSameCluster() throws IOException
     {
         Path reports = temporaryFolder.newFolder("reports").toPath();
         DseNodeFixture first = DseNodeFixture.create(temporaryFolder.newFolder().toPath());
@@ -253,7 +257,7 @@ public class ClusterAggregateTest
         Aggregate first = aggregate(reports, reports.resolve("aggregate.json"));
         assertThat(first.exitCode).isEqualTo(DsePreflight.EXIT_BLOCKED);
         assertThat(first.messages("MIXED_TOOL_BUILDS")).contains("0.0.1-a on 10.0.0.1").contains("0.0.2-b on 10.0.0.2")
-                                                       .contains("; this aggregate runs the build " + FBUtilities.getReleaseVersionString());
+                                                       .contains("; this aggregate runs the release " + FBUtilities.getReleaseVersionString());
         assertThat(first.json).containsEntry("kind", NodeReport.AGGREGATE);
         Aggregate second = aggregate(reports, reports.resolve("aggregate.json"));
         assertThat(second.codes("BLOCKING")).containsExactly("MIXED_TOOL_BUILDS");
@@ -263,7 +267,7 @@ public class ClusterAggregateTest
         // the aggregating build among the builds of the reports: not named again
         rewrite(reports.resolve("node2.json"), report -> report.softwareVersion = FBUtilities.getReleaseVersionString());
         Aggregate third = aggregate(reports);
-        assertThat(third.messages("MIXED_TOOL_BUILDS")).contains("0.0.1-a on 10.0.0.1").doesNotContain("this aggregate runs the build");
+        assertThat(third.messages("MIXED_TOOL_BUILDS")).contains("0.0.1-a on 10.0.0.1").doesNotContain("this aggregate runs the release");
     }
 
     /**
@@ -347,7 +351,7 @@ public class ClusterAggregateTest
         Aggregate notReady = aggregate(reports);
         assertThat(notReady.exitCode).as(notReady.out).isEqualTo(DsePreflight.EXIT_BLOCKED);
         assertThat(notReady.codes("BLOCKING")).containsExactly("NODE_BLOCKED");
-        assertThat(notReady.messages("NODE_BLOCKED")).isEqualTo("nodes with blocking findings: 10.0.0.2 [INTERNODE_TLS]");
+        assertThat(notReady.messages("NODE_BLOCKED")).isEqualTo("nodes not ready: 10.0.0.2 [INTERNODE_TLS]");
 
         Path readyReports = cluster(3);
         rewrite(readyReports.resolve("node2.json"), report -> {
@@ -386,9 +390,9 @@ public class ClusterAggregateTest
                          "JVM options for a -Dcassandra.storage_port, which must be absent or give that same port, and, with internode encryption, " +
                          "for a -Dcassandra.ssl_storage_port, which must be absent or give the ssl_storage_port of the node's cassandra.yaml, the " +
                          "port HCD 2.0 carries (required: DSE honours both over cassandra.yaml, and this tool reads cassandra.yaml only; check " +
-                         "them by hand: runbook appendix A.11), and run the tool again on those nodes; then carry that storage_port into HCD 2.0 " +
-                         "unchanged: DSE's pre-4.0 messages give their addresses without a port, the coordinator of a forwarded write included, " +
-                         "and HCD 2.0 gives each of them its own storage_port (runbook section 3b, step 3)");
+                         "them by hand: the command line of the running DSE process lists the -D options it was started with), and run the tool " +
+                         "again on those nodes; then carry that storage_port into HCD 2.0 unchanged: DSE's pre-4.0 messages give their addresses " +
+                         "without a port, the coordinator of a forwarded write included, and HCD 2.0 gives each of them its own storage_port");
 
         // a quoted 07000 (the report's loader keeps it a string) is octal for a typed loader, 3584: not 7000
         rewrite(reports.resolve("node3.json"), report -> report.upgradePath.settings.put("storage_port", "07000"));
@@ -449,19 +453,15 @@ public class ClusterAggregateTest
         assertThat(unread.codes("BLOCKING")).containsExactly("NODE_BLOCKED");
         assertThat(unread.codes("WARNING")).doesNotContain("INTERNODE_TLS");
 
-        // a report whose upgrade_path is null is not compared either: the two others on 7010 do not block with it, as a
-        // default 7000 would (a report without upgrade_path reads with empty settings instead, compared as the defaults)
+        // a report whose upgrade_path is null cannot be used: its ports are neither taken for the defaults nor left out
         rewrite(reports.resolve("node1.json"), report -> {
             report.findings.removeIf(f -> f.code.equals("UNREADABLE_INPUT"));
             report.result = NodeReport.READY;
         });
-        Map<String, Object> node1 = JsonUtils.JSON_OBJECT_MAPPER.readValue(Files.readAllBytes(reports.resolve("node1.json")), new TypeReference<Map<String, Object>>() {});
-        node1.put("upgrade_path", null);
-        Files.write(reports.resolve("node1.json"), JsonUtils.JSON_OBJECT_PRETTY_WRITER.writeValueAsBytes(node1));
-        assertThat(ClusterAggregate.READER.<NodeReport>readValue(Files.readAllBytes(reports.resolve("node1.json"))).upgradePath).isNull();
+        editJson(reports.resolve("node1.json"), json -> json.put("upgrade_path", null));
         Aggregate withoutSettings = aggregate(reports);
-        assertThat(withoutSettings.exitCode).as(withoutSettings.out).isEqualTo(DsePreflight.EXIT_READY);
-        assertThat(withoutSettings.codes("BLOCKING")).isEmpty();
+        assertThat(withoutSettings.exitCode).as(withoutSettings.out).isEqualTo(DsePreflight.EXIT_BLOCKED);
+        assertThat(withoutSettings.messages("UNREADABLE_REPORT")).isEqualTo("reports that cannot be read: node1.json (without upgrade_path)");
     }
 
     @Test
@@ -500,7 +500,7 @@ public class ClusterAggregateTest
             rewrite(reports.resolve(file), report -> report.softwareVersion = "4.9.9");
         Aggregate aggregate = aggregate(reports);
         assertThat(aggregate.exitCode).isEqualTo(DsePreflight.EXIT_BLOCKED);
-        assertThat(aggregate.messages("MIXED_TOOL_BUILDS")).contains("the reports were written by the build 4.9.9 of the tool, and this aggregate runs the build " +
+        assertThat(aggregate.messages("MIXED_TOOL_BUILDS")).contains("the reports were written by the release 4.9.9 of the tool, and this aggregate runs the release " +
                                                                      FBUtilities.getReleaseVersionString());
     }
 
@@ -659,7 +659,7 @@ public class ClusterAggregateTest
                                      "the nodes/peers of [10.0.0.1, 10.0.0.2, 10.0.0.5]; data center dc1, rack r3 in the nodes/peers " +
                                      "of [10.0.0.4]; data center dc3, rack r3 in the nodes/peers of [10.0.0.3])");
 
-        rewrite(reports.resolve("node5.json"), report -> report.node.hostId = null);
+        rewrite(reports.resolve("node5.json"), ClusterAggregateTest::withoutHostId);
         Files.copy(reports.resolve("node5.json"), reports.resolve("node5-again.json"));
         Aggregate duplicate = aggregate(reports);
         assertThat(duplicate.messages("DUPLICATE_REPORT")).contains("address 10.0.0.5: [10.0.0.5 (node5-again.json), 10.0.0.5 (node5.json)]");
@@ -689,8 +689,8 @@ public class ClusterAggregateTest
     public void reportsWithoutAHostIdAreToldApartByAddress() throws IOException
     {
         Path reports = twoDataCenters();
-        rewrite(reports.resolve("node1.json"), report -> report.node.hostId = null);
-        rewrite(reports.resolve("node2.json"), report -> report.node.hostId = null);
+        rewrite(reports.resolve("node1.json"), ClusterAggregateTest::withoutHostId);
+        rewrite(reports.resolve("node2.json"), ClusterAggregateTest::withoutHostId);
         assertThat(aggregate(reports).codes("BLOCKING")).doesNotContain("DUPLICATE_REPORT");
 
         // the duplicate rule compares broadcast addresses only, in both checks: node 2's report is kept although node 4
@@ -708,7 +708,7 @@ public class ClusterAggregateTest
         Path copy = reports.resolve("node3-copy.json");
         Files.copy(reports.resolve("node3.json"), copy);
         rewrite(copy, report -> {
-            report.node.hostId = null;
+            withoutHostId(report);
             peer(report, "10.0.0.4").dataCenter = "dc1";
         });
         Aggregate duplicate = aggregate(reports);
@@ -800,6 +800,15 @@ public class ClusterAggregateTest
         assertThat(aggregate.codes("BLOCKING")).contains("NODE_BLOCKED").doesNotContain("DUPLICATE_REPORT");
         assertThat(dataCenters(aggregate)).containsEntry(ClusterAggregate.UNKNOWN, Map.of(ClusterAggregate.UNKNOWN, List.of("host5", "host6")));
         assertThat(aggregate.out).contains("Reports read: 6, in 2 data centers, 2 with no data center recorded\n");
+
+        // nor, their nodes/local unread, their release, schema version and cluster name: not compared, NODE_BLOCKED names them
+        for (String file : List.of("node5.json", "node6.json"))
+            rewrite(reports.resolve(file), report -> {
+                report.node.releaseVersion = null;
+                report.node.schemaVersion = null;
+                report.node.clusterName = null;
+            });
+        assertThat(aggregate(reports).codes("BLOCKING")).contains("NODE_BLOCKED").doesNotContain("MIXED_RELEASES", "SCHEMA_DISAGREEMENT", "CLUSTER_NAMES");
 
         // their own data center and racks differ: merged into one node, they would be a mismatch
         rewrite(reports.resolve("node5.json"), report -> {
@@ -930,6 +939,217 @@ public class ClusterAggregateTest
         assertThat(aggregate.json).containsEntry("reports_read", 1);
     }
 
+    /**
+     * Fail closed: a key the node inspection always writes, left out, is never read as its default (a report of this tool,
+     * of a node, of this format, with empty sections); a report of another kind or format, or with another result, is
+     * not taken either.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    public void incompleteOrForeignReportsCannotBeUsed() throws IOException
+    {
+        Map<String, String> messages = new TreeMap<>();
+        for (String key : List.of("tool", "kind", "format_version", "software_version", "generated_at", "result", "node", "peers", "findings",
+                                  "upgrade_path", "access_controls"))
+        {
+            Path reports = cluster(1);
+            editJson(reports.resolve("node1.json"), json -> json.remove(key));
+            Aggregate aggregate = aggregate(reports);
+            assertThat(aggregate.exitCode).as(key).isEqualTo(DsePreflight.EXIT_BLOCKED);
+            assertThat(aggregate.codes("BLOCKING")).as(key).containsExactlyInAnyOrder("UNREADABLE_REPORT", "NO_REPORT");
+            messages.put(key, aggregate.messages("UNREADABLE_REPORT"));
+        }
+        assertThat(messages.get("tool")).endsWith("node1.json (not a report of dsepreflight)");
+        assertThat(messages.get("kind")).endsWith("node1.json (no kind)");
+        assertThat(messages.get("format_version")).endsWith("node1.json (no report format)");
+        for (String key : List.of("software_version", "generated_at", "result", "node", "peers", "findings", "upgrade_path", "access_controls"))
+            assertThat(messages.get(key)).as(key).endsWith("node1.json (without " + key + ')');
+
+        // the smallest document that read as a ready report before every key was required
+        Path minimal = temporaryFolder.newFolder().toPath();
+        Files.write(minimal.resolve("node1.json"), ("{\"result\": \"READY\", \"software_version\": \"" + FBUtilities.getReleaseVersionString() + "\"}")
+                                                   .getBytes(StandardCharsets.UTF_8));
+        assertThat(aggregate(minimal).messages("UNREADABLE_REPORT")).endsWith("node1.json (not a report of dsepreflight)");
+
+        Path reports = cluster(2);
+        editJson(reports.resolve("node1.json"), json -> json.put("kind", "something"));
+        editJson(reports.resolve("node2.json"), json -> json.put("format_version", 0));
+        Aggregate others = aggregate(reports);
+        assertThat(others.codes("BLOCKING")).containsExactlyInAnyOrder("UNREADABLE_REPORT", "NO_REPORT");
+        assertThat(others.messages("UNREADABLE_REPORT")).contains("node1.json (kind \"something\", not a node report)")
+                                                       .contains("node2.json (report format 0, not this tool's " + NodeReport.FORMAT_VERSION + ')');
+
+        reports = cluster(4);
+        editJson(reports.resolve("node1.json"), json -> json.put("result", null));
+        editJson(reports.resolve("node2.json"), json -> json.put("result", "OK"));
+        editJson(reports.resolve("node3.json"), json -> json.put("generated_at", "yesterday"));
+        editJson(reports.resolve("node4.json"), json -> ((Map<String, Object>) json.get("upgrade_path")).remove("settings"));
+        Aggregate results = aggregate(reports);
+        assertThat(results.messages("UNREADABLE_REPORT")).contains("node1.json (without result)")
+                                                        .contains("node2.json (result \"OK\", neither READY nor BLOCKED)")
+                                                        .contains("node3.json (generated_at \"yesterday\" is not a time)")
+                                                        .contains("node4.json (without upgrade_path.settings)");
+        assertThat(results.json).containsEntry("reports_read", 0);
+
+        // valid JSON, but not a node report: a value of the wrong type, a key a finding does not have, a format that is no
+        // integer, a key written twice
+        reports = cluster(4);
+        editJson(reports.resolve("node1.json"), json -> json.put("peers", "x"));
+        editJson(reports.resolve("node2.json"), json -> ((List<Map<String, Object>>) json.get("findings")).get(0).put("extra", 1));
+        editJson(reports.resolve("node3.json"), json -> json.put("format_version", 1.0));
+        String node4 = new String(Files.readAllBytes(reports.resolve("node4.json")), StandardCharsets.UTF_8);
+        Files.write(reports.resolve("node4.json"), node4.replaceFirst("\\{", "{\"result\": \"READY\",").getBytes(StandardCharsets.UTF_8));
+        Aggregate typed = aggregate(reports);
+        assertThat(typed.messages("UNREADABLE_REPORT")).contains("node1.json (not a node report: ")
+                                                      .contains("node2.json (not a node report: ")
+                                                      .contains("node3.json (report format 1.0 is not an integer)")
+                                                      .contains("node4.json (a key written twice: Duplicate field 'result'");
+        assertThat(typed.json).containsEntry("reports_read", 0);
+    }
+
+    /** A ready report names its node fully; a blocked one may not, its nodes/local unread. */
+    @Test
+    public void aReadyReportMustNameItsNode() throws IOException
+    {
+        Path reports = cluster(5);
+        rewrite(reports.resolve("node1.json"), report -> report.node.hostId = null);
+        rewrite(reports.resolve("node2.json"), report -> {
+            report.node.broadcastAddress = null;
+            report.node.listenAddress = null;
+        });
+        rewrite(reports.resolve("node3.json"), report -> report.node.clusterName = null);
+        rewrite(reports.resolve("node4.json"), report -> report.node.releaseVersion = null);
+        rewrite(reports.resolve("node5.json"), report -> report.node.schemaVersion = null);
+        Aggregate aggregate = aggregate(reports);
+        assertThat(aggregate.exitCode).isEqualTo(DsePreflight.EXIT_BLOCKED);
+        for (int i = 1; i <= 5; i++)
+            assertThat(aggregate.messages("UNREADABLE_REPORT")).contains("node" + i + ".json (ready, but its node section lacks the host id, the " +
+                                                                         "addresses, the cluster name, the release or the schema version)");
+
+        // only the broadcast address missing: the listen address names the node
+        reports = cluster(2);
+        rewrite(reports.resolve("node1.json"), report -> report.node.broadcastAddress = null);
+        Aggregate listen = aggregate(reports);
+        assertThat(listen.exitCode).as(listen.out).isEqualTo(DsePreflight.EXIT_READY);
+    }
+
+    /** A ready result with a blocking finding, or a blocked one without, is a node that is not ready. */
+    @Test
+    public void theResultAndTheFindingsMustAgree() throws IOException
+    {
+        Path reports = cluster(3);
+        rewrite(reports.resolve("node1.json"), report -> report.findings.add(Finding.blocking("SEARCH_INDEX", "DSE Search indexes: ks.t.i", "drop it")));
+        rewrite(reports.resolve("node2.json"), report -> report.result = NodeReport.BLOCKED);
+        Aggregate aggregate = aggregate(reports);
+        assertThat(aggregate.exitCode).isEqualTo(DsePreflight.EXIT_BLOCKED);
+        assertThat(aggregate.messages("NODE_BLOCKED")).isEqualTo("nodes not ready: 10.0.0.1 [SEARCH_INDEX], 10.0.0.2 (BLOCKED, without a blocking finding)");
+    }
+
+    /**
+     * Only the regular files named *.json of the directory are read: a subdirectory, a link (even to a report) and a file
+     * of another name are not; a file too large for a report, or a JSON document that is no object, cannot be used.
+     */
+    @Test
+    public void onlyTheRegularJsonFilesOfTheDirectoryAreRead() throws IOException
+    {
+        Path reports = cluster(2);
+        Path outside = temporaryFolder.newFolder().toPath().resolve("node3.json");
+        Files.copy(reports.resolve("node2.json"), outside);
+        Files.createSymbolicLink(reports.resolve("link.json"), outside);
+        Files.createDirectory(reports.resolve("sub.json"));
+        Files.copy(reports.resolve("node2.json"), reports.resolve("sub.json").resolve("node2-again.json"));
+        Files.write(reports.resolve("notes.txt"), "not a report".getBytes(StandardCharsets.UTF_8));
+        Aggregate aggregate = aggregate(reports);
+        assertThat(aggregate.exitCode).as(aggregate.out).isEqualTo(DsePreflight.EXIT_READY);
+        assertThat(aggregate.json).containsEntry("reports_read", 2);
+        assertThat(aggregate.messages("NOT_A_FILE_SKIPPED")).isEqualTo("entries of the directory named *.json that are not regular files " +
+                                                                        "(directories, links), skipped: link.json, sub.json");
+
+        Files.write(reports.resolve("null.json"), "null".getBytes(StandardCharsets.UTF_8));
+        Files.write(reports.resolve("array.json"), "[1, 2]".getBytes(StandardCharsets.UTF_8));
+        Files.write(reports.resolve("empty.json"), new byte[0]);
+        try (RandomAccessFile big = new RandomAccessFile(reports.resolve("big.json").toFile(), "rw"))
+        {
+            big.setLength(ClusterAggregate.MAX_REPORT_BYTES + 1);
+        }
+        Aggregate unusable = aggregate(reports);
+        assertThat(unusable.exitCode).isEqualTo(DsePreflight.EXIT_BLOCKED);
+        assertThat(unusable.messages("UNREADABLE_REPORT")).contains("null.json (not a JSON object)")
+                                                         .contains("array.json (not a JSON object)")
+                                                         .contains("empty.json (not a JSON object)")
+                                                         .contains("big.json (" + (ClusterAggregate.MAX_REPORT_BYTES + 1) + " bytes, more than the " +
+                                                                   ClusterAggregate.MAX_REPORT_BYTES + " a report may have)");
+        assertThat(unusable.json).containsEntry("reports_read", 2);
+    }
+
+    /** A directory holding only aggregate reports holds no report. */
+    @Test
+    public void aDirectoryOfAggregateReportsOnlyHasNoReport() throws IOException
+    {
+        Path reports = cluster(1);
+        aggregate(reports, reports.resolve("aggregate.json"));
+        Files.delete(reports.resolve("node1.json"));
+        Aggregate aggregate = aggregate(reports);
+        assertThat(aggregate.codes("BLOCKING")).containsExactly("NO_REPORT");
+        assertThat(aggregate.messages("AGGREGATE_REPORT_SKIPPED")).endsWith("skipped: aggregate.json");
+    }
+
+    /** A report written more than a day before the aggregate, or after it beyond the clock skew allowed, blocks. */
+    @Test
+    public void staleReportsBlock() throws IOException
+    {
+        Path reports = cluster(3);
+        Instant now = FBUtilities.now();
+        rewrite(reports.resolve("node1.json"), report -> report.generatedAt = now.minus(ClusterAggregate.MAX_REPORT_AGE).minusSeconds(1).toString());
+        rewrite(reports.resolve("node2.json"), report -> report.generatedAt = now.plus(ClusterAggregate.MAX_CLOCK_SKEW).plusSeconds(1).toString());
+        rewrite(reports.resolve("node3.json"), report -> report.generatedAt = now.minus(ClusterAggregate.MAX_REPORT_AGE).plusSeconds(1).toString());
+        ClusterAggregate.AggregateReport aggregate = ClusterAggregate.aggregate(reports, FBUtilities.getReleaseVersionString(), now);
+        assertThat(aggregate.result).isEqualTo(NodeReport.BLOCKED);
+        assertThat(aggregate.reportsRead).isEqualTo(3);
+        Finding stale = aggregate.findings.stream().filter(f -> f.code.equals("STALE_REPORT")).findFirst().orElseThrow(AssertionError::new);
+        assertThat(stale.severity).isEqualTo(Finding.Severity.BLOCKING);
+        assertThat(stale.message).startsWith("reports written more than 24 hours before this aggregate, or later than its time: node1.json (written at ")
+                                 .contains("node2.json (written at ")
+                                 .doesNotContain("node3.json")
+                                 .endsWith("; this aggregate runs at " + now);
+        assertThat(aggregate.findings).noneMatch(f -> f.severity == Finding.Severity.BLOCKING && !f.code.equals("STALE_REPORT"));
+    }
+
+    /** Without --json the aggregate is printed only; --json never replaces a file that is not an aggregate report. */
+    @Test
+    public void theJsonOptionWritesOnlyAnAggregateReport() throws IOException
+    {
+        Path reports = cluster(2);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        int exitCode;
+        try (PrintStream stream = new PrintStream(out, true, StandardCharsets.UTF_8))
+        {
+            exitCode = DsePreflight.run(new String[]{ "--aggregate", reports.toString() }, stream, stream);
+        }
+        assertThat(exitCode).isEqualTo(DsePreflight.EXIT_READY);
+        assertThat(out.toString(StandardCharsets.UTF_8)).contains("Reports read: 2").contains("Result: READY");
+        try (Stream<Path> files = Files.list(reports))
+        {
+            assertThat(files.map(f -> f.getFileName().toString())).containsExactlyInAnyOrder("node1.json", "node2.json");
+        }
+
+        byte[] node1 = Files.readAllBytes(reports.resolve("node1.json"));
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        try (PrintStream stream = new PrintStream(err, true, StandardCharsets.UTF_8))
+        {
+            exitCode = DsePreflight.run(new String[]{ "--aggregate", reports.toString(), "--json", reports.resolve("node1.json").toString() }, stream, stream);
+        }
+        assertThat(exitCode).isEqualTo(DsePreflight.EXIT_ERROR);
+        assertThat(err.toString(StandardCharsets.UTF_8)).contains("--json names an existing file that is not an aggregate report of dsepreflight, " +
+                                                                  "which it would replace: " + reports.resolve("node1.json"));
+        assertThat(Files.readAllBytes(reports.resolve("node1.json"))).isEqualTo(node1);
+
+        // an earlier aggregate report is replaced
+        Path json = temporaryFolder.newFolder().toPath().resolve("aggregate.json");
+        aggregate(reports, json);
+        assertThat(aggregate(reports, json).exitCode).isEqualTo(DsePreflight.EXIT_READY);
+    }
+
     // ---- helpers ----
 
     /** The reports of {@code size} nodes all in data center dc1 and rack r1, recording each other so. */
@@ -1026,6 +1246,7 @@ public class ClusterAggregateTest
             NodeReport report = new NodeReport();
             report.result = NodeReport.READY;
             report.softwareVersion = FBUtilities.getReleaseVersionString();
+            report.generatedAt = FBUtilities.now().toString();
             report.hostname = "host" + i;
             report.node.hostId = hostId(i);
             report.node.broadcastAddress = address(i);
@@ -1064,6 +1285,25 @@ public class ClusterAggregateTest
     private static void write(Path file, NodeReport report) throws IOException
     {
         Files.write(file, JsonUtils.JSON_OBJECT_PRETTY_WRITER.writeValueAsBytes(report));
+    }
+
+    /**
+     * The report of a node whose nodes/local records no host id: blocked, as a ready report must give one, and still
+     * aggregated.
+     */
+    private static void withoutHostId(NodeReport report)
+    {
+        report.node.hostId = null;
+        report.result = NodeReport.BLOCKED;
+        report.findings.add(Finding.blocking("UNREADABLE_INPUT", "nodes/local records no host id", "restart DSE on this node"));
+    }
+
+    /** Edits a report as a JSON map, to write what the tool never writes. */
+    private static void editJson(Path file, Consumer<Map<String, Object>> edit) throws IOException
+    {
+        Map<String, Object> json = JsonUtils.JSON_OBJECT_MAPPER.readValue(Files.readAllBytes(file), new TypeReference<Map<String, Object>>() {});
+        edit.accept(json);
+        Files.write(file, JsonUtils.JSON_OBJECT_PRETTY_WRITER.writeValueAsBytes(json));
     }
 
     private static void rewrite(Path file, Consumer<NodeReport> edit) throws IOException

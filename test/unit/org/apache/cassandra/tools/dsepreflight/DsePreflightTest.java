@@ -42,6 +42,7 @@ import java.util.zip.CRC32;
 import javax.annotation.Nullable;
 
 import com.google.common.base.Throwables;
+import org.apache.commons.cli.Option;
 import org.junit.Assume;
 import org.junit.BeforeClass;
 import org.junit.Rule;
@@ -2425,9 +2426,26 @@ public class DsePreflightTest
         assertThat(arguments.err).contains("unexpected arguments: [unexpected]");
         Run notADirectory = run(json, "--aggregate", json.resolveSibling("missing").toString());
         assertThat(notADirectory.exitCode).isEqualTo(DsePreflight.EXIT_ERROR);
+        assertThat(notADirectory.err).contains("--aggregate needs a directory of JSON reports: " + json.resolveSibling("missing"));
+        // every other option is refused with --aggregate, which would ignore it
+        List<String> refused = new ArrayList<>();
+        for (Option option : DsePreflight.options().getOptions())
+        {
+            String name = option.getLongOpt();
+            if (DsePreflight.AGGREGATE_OPTIONS.contains(name))
+                continue;
+            refused.add(name);
+            Run misuse = run(json, "--aggregate", temporaryFolder.getRoot().toString(), option.hasArg() ? "--" + name + "=x" : "--" + name);
+            assertThat(misuse.exitCode).as(name).isEqualTo(DsePreflight.EXIT_ERROR);
+            // the Paxos rollback mode refuses --aggregate first
+            assertThat(misuse.err).as(name).startsWith(name.equals("paxos-rollback") ? "--aggregate does not apply to --paxos-rollback"
+                                                                                     : "--" + name + " does not apply to --aggregate");
+        }
+        assertThat(refused).contains("dse-home", "data-dir", "nodetool", "nodetool-timeout");
         Run help = run(json, "--help");
         assertThat(help.exitCode).isEqualTo(DsePreflight.EXIT_READY);
-        assertThat(help.out).contains("--aggregate").contains("--nodetool").contains("Exit codes");
+        assertThat(help.out).contains("--aggregate").contains("With --aggregate, checks the JSON reports of the")
+                            .contains("--nodetool").contains("Exit codes: 0 ready (warnings allowed), 1 blocking findings or cluster not ready");
         assertThat(json).doesNotExist();
     }
 

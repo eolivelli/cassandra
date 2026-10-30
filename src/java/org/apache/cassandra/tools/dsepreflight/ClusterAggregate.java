@@ -19,7 +19,12 @@ package org.apache.cassandra.tools.dsepreflight;
 import java.io.IOException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -34,7 +39,10 @@ import java.util.TreeSet;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.core.JsonLocation;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectReader;
 
 import org.yaml.snakeyaml.LoaderOptions;
@@ -51,24 +59,27 @@ import static org.apache.cassandra.tools.dsepreflight.NodeInspector.list;
 /**
  * The aggregate mode of the preflight inspection: reads the JSON reports of the nodes of a cluster (every
  * {@code *.json} file of one directory, as the operator collected them) and checks the cluster as a whole. It reads
- * nothing but the reports, so it runs anywhere, and in time linear in the number of nodes. The cluster is ready when:
- * every report reads and comes from this tool; no report has a blocking finding; every node runs the same DSE release,
- * with one schema version and one cluster name; no node is reported twice (one host id or one broadcast address); every
- * node a report lists as a DSE peer has a report of its own (a peer recorded with a release of this software is an
- * upgraded node and needs none); and every node has the same {@code storage_port} ({@code MIXED_STORAGE_PORTS}: DSE's
- * pre-4.0 messages carry addresses without a port, which HCD 2.0 completes with its own {@code storage_port}, runbook
- * section 3b, step 3). It warns when the DSE nodes differ in their internode TLS settings ({@code internode_encryption},
+ * nothing but the reports, so it runs anywhere, in time linear in the total size of the reports (each lists the peers
+ * of its node), and it fails closed: a file of the directory that is not a complete node report of this tool, of this
+ * report format, written by the release of the tool that aggregates, blocks the cluster, as does a report written more
+ * than {@link #MAX_REPORT_AGE} before the aggregate. Aggregate reports in the directory are skipped, and so are the
+ * entries that are not regular files (links are not followed). The cluster is ready when: every report reads and comes
+ * from this tool; no report is blocked; every node runs the same DSE release, with one schema version and one cluster
+ * name; no node is reported twice (one host id or one broadcast address); every node a report lists as a DSE peer has a
+ * report of its own (a peer recorded with a release of this software is an upgraded node and needs none); and every
+ * node has the same {@code storage_port} ({@code MIXED_STORAGE_PORTS}: DSE's pre-4.0 messages carry addresses without a
+ * port, which HCD 2.0 completes with its own {@code storage_port}, so the port must be one and the same on every node).
+ * It warns when the DSE nodes differ in their internode TLS settings ({@code internode_encryption},
  * {@code ssl_storage_port}), and when the reports record a node with more than one data center or rack, in its own
  * {@code nodes/local} and in the {@code nodes/peers} of the others ({@code TOPOLOGY_MISMATCH}). A node report whose
- * settings lack a port compares as the default of both products (its {@code cassandra.yaml} sets none; a report without
- * {@code upgrade_path} reads with empty settings, so every port is the default), while one whose {@code upgrade_path}
- * is null, or that could not read {@code cassandra.yaml}, is not compared on the internode settings. The tool reads
+ * settings lack a port compares as the default of both products (its {@code cassandra.yaml} sets none), while one that
+ * could not read {@code cassandra.yaml} is not compared on the internode settings. The tool reads
  * {@code cassandra.yaml} only, not a {@code -Dcassandra.storage_port} or {@code -Dcassandra.ssl_storage_port} in DSE's
- * JVM options, which DSE honours over the file (L01 for the first, A59 Q59.2 for both): each must be absent or give the
- * file's port (the second with internode encryption, as HCD 2.0 carries that port), which the remedies of
- * {@code MIXED_STORAGE_PORTS} and {@code INTERNODE_TLS}, and the node report's {@code INTERNODE_TLS}, say. Every check
- * is cluster-wide, whatever the number of data centers; the nodes are listed by data center, with the rack of each (the
- * JSON groups them by rack too).
+ * JVM options, which DSE honours over the file (observed with DSE 6.8.65 and 6.9.26 for the first, read in DSE's code
+ * for both): each must be absent or give the file's port (the second with internode encryption, as HCD 2.0 carries that
+ * port), which the remedies of {@code MIXED_STORAGE_PORTS} and {@code INTERNODE_TLS}, and the node report's
+ * {@code INTERNODE_TLS}, say. Every check is cluster-wide, whatever the number of data centers; the nodes are listed by
+ * data center, with the rack of each (the JSON groups them by rack too).
  */
 final class ClusterAggregate
 {
@@ -80,7 +91,19 @@ final class ClusterAggregate
      */
     static final int NAMED_RECORDERS = 10;
 
-    static final ObjectReader READER = JsonUtils.JSON_OBJECT_MAPPER.readerFor(NodeReport.class).without(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+    /** The size above which a file is not taken for a node report: a report of a node with a thousand peers is far smaller. */
+    static final long MAX_REPORT_BYTES = 16L * 1024 * 1024;
+    /** How long before the aggregate a report may have been written: an older one may no longer describe its node. */
+    static final Duration MAX_REPORT_AGE = Duration.ofHours(24);
+    /** How far after the aggregate a report may have been written, for the clocks of the nodes. */
+    static final Duration MAX_CLOCK_SKEW = Duration.ofMinutes(10);
+    /** The keys every node report has, with a value that is not null. */
+    private static final List<String> REQUIRED_KEYS = List.of("software_version", "generated_at", "result", "node", "peers", "findings",
+                                                              "upgrade_path", "access_controls");
+
+    static final ObjectReader READER = JsonUtils.JSON_OBJECT_MAPPER.readerFor(NodeReport.class);
+    /** Reads a report as a tree, refusing a key written twice, of which the last would otherwise be taken. */
+    private static final ObjectReader TREE_READER = JsonUtils.JSON_OBJECT_MAPPER.reader().with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
 
     /** The aggregate report, written as JSON with {@code --json}. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -120,55 +143,91 @@ final class ClusterAggregate
 
     static AggregateReport aggregate(Path directory) throws IOException
     {
-        return aggregate(directory, FBUtilities.getReleaseVersionString());
+        return aggregate(directory, FBUtilities.getReleaseVersionString(), FBUtilities.now());
     }
 
     /**
-     * @param build the release of the build that aggregates, which the builds of the reports must match
+     * @param build the release of the build that aggregates, which the releases of the builds that wrote the reports
+     *              must match
+     * @param now   the time of the aggregate, which every report must have been written close to
      */
-    static AggregateReport aggregate(Path directory, String build) throws IOException
+    static AggregateReport aggregate(Path directory, String build, Instant now) throws IOException
     {
         AggregateReport aggregate = new AggregateReport();
         Map<Path, NodeReport> reports = new TreeMap<>();
         List<String> unreadable = new ArrayList<>();
         List<String> skipped = new ArrayList<>();
         List<String> skippedPaxos = new ArrayList<>();
+        List<String> notFiles = new ArrayList<>();
+        List<String> stale = new ArrayList<>();
         try (DirectoryStream<Path> files = Files.newDirectoryStream(directory, "*.json"))
         {
             for (Path file : files)
             {
-                if (!Files.isRegularFile(file))
-                    continue;
+                String name = file.getFileName().toString();
                 try
                 {
-                    NodeReport report = READER.readValue(Files.readAllBytes(file));
-                    if (!NodeReport.TOOL.equals(report.tool))
-                        unreadable.add(file.getFileName() + " (not a report of " + NodeReport.TOOL + ')');
-                    else if (NodeReport.AGGREGATE.equals(report.kind))
-                        skipped.add(file.getFileName().toString());
-                    else if (PaxosRollbackReport.KIND.equals(report.kind))
-                        skippedPaxos.add(file.getFileName().toString());
-                    else if (report.node == null)
-                        unreadable.add(file.getFileName() + " (no node section)");
-                    else if (report.formatVersion > NodeReport.FORMAT_VERSION)
-                        unreadable.add(file.getFileName() + " (report format " + report.formatVersion + ", newer than this tool's " + NodeReport.FORMAT_VERSION + ')');
-                    else
+                    // a link is not followed, so that nothing outside the directory is read
+                    BasicFileAttributes attributes = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                    if (!attributes.isRegularFile())
                     {
-                        if (report.peers == null)
-                            report.peers = new ArrayList<>();
-                        if (report.findings == null)
-                            report.findings = new ArrayList<>();
-                        if (report.peers.contains(null) || report.findings.stream().anyMatch(f -> f == null || f.code == null || f.severity == null)
-                            || (report.upgradePath != null && report.upgradePath.settings != null && report.upgradePath.settings.containsValue(null)))
-                            unreadable.add(file.getFileName() + " (an empty entry in peers, findings or upgrade_path.settings, or a finding without " +
-                                           "a code or severity)");
-                        else
-                            reports.put(file, report);
+                        notFiles.add(name);
+                        continue;
                     }
+                    if (attributes.size() > MAX_REPORT_BYTES)
+                    {
+                        unreadable.add(name + " (" + attributes.size() + " bytes, more than the " + MAX_REPORT_BYTES + " a report may have)");
+                        continue;
+                    }
+                    JsonNode tree = TREE_READER.readTree(Files.readAllBytes(file));
+                    if (tree != null && tree.isObject() && NodeReport.TOOL.equals(tree.path("tool").textValue()) &&
+                        NodeReport.AGGREGATE.equals(tree.path("kind").textValue()))
+                    {
+                        skipped.add(name);
+                        continue;
+                    }
+                    if (tree != null && tree.isObject() && NodeReport.TOOL.equals(tree.path("tool").textValue()) &&
+                        PaxosRollbackReport.KIND.equals(tree.path("kind").textValue()))
+                    {
+                        skippedPaxos.add(name);
+                        continue;
+                    }
+                    String problem = problem(tree);
+                    NodeReport report = null;
+                    if (problem == null)
+                    {
+                        try
+                        {
+                            report = READER.readValue(tree);
+                            problem = problem(report);
+                        }
+                        catch (JsonProcessingException e)
+                        {
+                            // valid JSON, but a value of the wrong type, or a key a section does not have
+                            problem = "not a node report: " + e.getOriginalMessage();
+                        }
+                    }
+                    if (problem != null)
+                    {
+                        unreadable.add(name + " (" + problem + ')');
+                        continue;
+                    }
+                    Instant generatedAt = Instant.parse(report.generatedAt);
+                    if (generatedAt.isBefore(now.minus(MAX_REPORT_AGE)) || generatedAt.isAfter(now.plus(MAX_CLOCK_SKEW)))
+                        stale.add(name + " (written at " + report.generatedAt + ')');
+                    reports.put(file, report);
+                }
+                catch (JsonProcessingException e)
+                {
+                    JsonLocation location = e.getLocation();
+                    // the strict reader also refuses a key written twice, in a document that is JSON otherwise
+                    String what = e.getOriginalMessage() != null && e.getOriginalMessage().startsWith("Duplicate field") ? "a key written twice" : "not JSON";
+                    unreadable.add(name + " (" + what + ": " + e.getOriginalMessage() +
+                                   (location == null ? "" : ", at line " + location.getLineNr() + ", column " + location.getColumnNr()) + ')');
                 }
                 catch (IOException | RuntimeException e)
                 {
-                    unreadable.add(file.getFileName() + " (" + e.getMessage() + ')');
+                    unreadable.add(name + " (" + e.getClass().getSimpleName() + ": " + e.getMessage() + ')');
                 }
             }
         }
@@ -176,9 +235,18 @@ final class ClusterAggregate
         List<Finding> findings = aggregate.findings;
         if (!unreadable.isEmpty())
             findings.add(blocking("UNREADABLE_REPORT", "reports that cannot be read: " + list(unreadable),
-                                  "run the tool again on those nodes with --json, with the same build of HCD 2.0"));
+                                  "run the tool again on those nodes with --json, with the same release of HCD 2.0, and remove from the " +
+                                  "directory any file that is not a node report of this tool"));
         if (reports.isEmpty())
             findings.add(blocking("NO_REPORT", "no report in " + directory, "collect the --json report of every DSE node into one directory"));
+        if (!stale.isEmpty())
+            findings.add(blocking("STALE_REPORT", "reports written more than " + MAX_REPORT_AGE.toHours() + " hours before this aggregate, or " +
+                                                  "later than its time: " + list(stale) + "; this aggregate runs at " + now,
+                                  "run the tool again on those nodes, then aggregate the new reports at once (check the clocks of the " +
+                                  "nodes if a report was written after the aggregate)"));
+        if (!notFiles.isEmpty())
+            findings.add(info("NOT_A_FILE_SKIPPED", "entries of the directory named *.json that are not regular files (directories, links), " +
+                                                    "skipped: " + list(notFiles)));
         if (!skipped.isEmpty())
             findings.add(info("AGGREGATE_REPORT_SKIPPED", "aggregate reports in the directory, skipped: " + list(skipped)));
         if (!skippedPaxos.isEmpty())
@@ -220,18 +288,22 @@ final class ClusterAggregate
             {
                 Set<String> codes = new TreeSet<>();
                 report.findings.stream().filter(f -> f.severity == Finding.Severity.BLOCKING).forEach(f -> codes.add(f.code));
-                blockedNodes.add(node + ' ' + codes);
+                blockedNodes.add(node + (codes.isEmpty() ? " (" + report.result + ", without a blocking finding)" : " " + codes));
             }
             for (Finding finding : report.findings)
                 if (finding.severity == Finding.Severity.WARNING)
                     aggregate.warningsByCode.computeIfAbsent(finding.code, c -> new ArrayList<>()).add(node);
-            releases.computeIfAbsent(String.valueOf(report.node.releaseVersion), r -> new ArrayList<>()).add(node);
-            schemaVersions.computeIfAbsent(String.valueOf(report.node.schemaVersion), s -> new ArrayList<>()).add(node);
-            clusterNames.computeIfAbsent(String.valueOf(report.node.clusterName), c -> new ArrayList<>()).add(node);
+            // a blocked report may name none of them (its nodes/local unread): NODE_BLOCKED names it already
+            if (report.node.releaseVersion != null)
+                releases.computeIfAbsent(report.node.releaseVersion, r -> new ArrayList<>()).add(node);
+            if (report.node.schemaVersion != null)
+                schemaVersions.computeIfAbsent(report.node.schemaVersion, s -> new ArrayList<>()).add(node);
+            if (report.node.clusterName != null)
+                clusterNames.computeIfAbsent(report.node.clusterName, c -> new ArrayList<>()).add(node);
             builds.computeIfAbsent(String.valueOf(report.softwareVersion), b -> new ArrayList<>()).add(node);
             // a node whose cassandra.yaml could not be read is blocked for that already (NODE_BLOCKED): its settings say
             // nothing of the internode settings DSE runs with
-            if (report.upgradePath != null && report.upgradePath.settings != null && !cassandraYamlUnread(report))
+            if (!cassandraYamlUnread(report))
             {
                 internodeTls.computeIfAbsent(internodeTls(report.upgradePath.settings), t -> new ArrayList<>()).add(node);
                 String storagePort = report.upgradePath.settings.get("storage_port");
@@ -239,9 +311,9 @@ final class ClusterAggregate
                 storagePorts.computeIfAbsent("storage_port " + (storagePort == null ? NodeInspector.DEFAULT_STORAGE_PORT : portNumber(storagePort)),
                                              p -> new ArrayList<>()).add(node);
             }
-            if (report.accessControls != null && Boolean.TRUE.equals(report.accessControls.authorizationEnabled))
+            if (Boolean.TRUE.equals(report.accessControls.authorizationEnabled))
                 authorizationOn = true;
-            if (report.accessControls != null && report.accessControls.rolePermissionsRows != null)
+            if (report.accessControls.rolePermissionsRows != null)
                 rolePermissionsRows += report.accessControls.rolePermissionsRows;
             // the reports of one node, named with their files for DUPLICATE_REPORT
             String nodeAndFile = node + " (" + entry.getKey().getFileName() + ')';
@@ -255,9 +327,8 @@ final class ClusterAggregate
                 byBroadcastAddress.computeIfAbsent(report.node.broadcastAddress, a -> new ArrayList<>()).add(nodeAndFile);
                 hostIdsByAddress.computeIfAbsent(report.node.broadcastAddress, a -> new TreeSet<>())
                                 .add(report.node.hostId == null ? "" : report.node.hostId);
-            }
-            if (report.node.broadcastAddress != null)
                 reportedAddresses.add(report.node.broadcastAddress);
+            }
             if (report.node.listenAddress != null)
                 reportedAddresses.add(report.node.listenAddress);
         }
@@ -265,11 +336,11 @@ final class ClusterAggregate
         aggregate.dataCenters.values().forEach(racks -> racks.values().forEach(nodes -> nodes.sort(null)));
 
         if (!blockedNodes.isEmpty())
-            findings.add(blocking("NODE_BLOCKED", "nodes with blocking findings: " + list(blockedNodes),
+            findings.add(blocking("NODE_BLOCKED", "nodes not ready: " + list(blockedNodes),
                                   "resolve the blocking findings of each node report, then run the tool on those nodes again"));
         if (releases.size() > 1)
             findings.add(blocking("MIXED_RELEASES", "the nodes run different DSE releases: " + groups(releases),
-                                  "bring every DSE node to the same release (6.9 preferred) before the upgrade (runbook section 3a, P3)"));
+                                  "bring every DSE node to the same release (6.9 preferred) before the upgrade"));
         if (schemaVersions.size() > 1)
             findings.add(blocking("SCHEMA_DISAGREEMENT", "the nodes record different schema versions in nodes/local: " + groups(schemaVersions),
                                   "wait for schema agreement (nodetool describecluster shows one version), then run the tool on every node again"));
@@ -279,13 +350,13 @@ final class ClusterAggregate
                                          "controls (RESTRICT, row-level access control, lone grants) had nothing to check on any node",
                                          "check that every node was inspected with all its data directories, after nodetool flush system_auth"));
         if (builds.size() > 1)
-            findings.add(blocking("MIXED_TOOL_BUILDS", "the reports come from different builds of the tool, whose rules may differ: " + groups(builds) +
-                                                       (builds.containsKey(build) ? "" : "; this aggregate runs the build " + build),
-                                  "run the tool of the HCD 2.0 build to be installed on every node again, and aggregate with that build"));
+            findings.add(blocking("MIXED_TOOL_BUILDS", "the reports come from different releases of the tool, whose rules may differ: " + groups(builds) +
+                                                       (builds.containsKey(build) ? "" : "; this aggregate runs the release " + build),
+                                  "run the tool of the HCD 2.0 release to be installed on every node again, and aggregate with that release"));
         else if (builds.size() == 1 && !builds.containsKey(build))
-            findings.add(blocking("MIXED_TOOL_BUILDS", "the reports were written by the build " + builds.keySet().iterator().next() + " of the tool, and this " +
-                                                       "aggregate runs the build " + build + ", whose rules may differ",
-                                  "aggregate with the build that wrote the reports, or run the tool of this build on every node again"));
+            findings.add(blocking("MIXED_TOOL_BUILDS", "the reports were written by the release " + builds.keySet().iterator().next() + " of the tool, and this " +
+                                                       "aggregate runs the release " + build + ", whose rules may differ",
+                                  "aggregate with the release that wrote the reports, or run the tool of this release on every node again"));
         if (internodeTls.size() > 1)
             findings.add(Finding.warning("INTERNODE_TLS", "the DSE nodes differ in their internode TLS settings: " + groups(internodeTls),
                                          "give every DSE node the same internode_encryption and ssl_storage_port before the upgrade: for the " +
@@ -302,10 +373,10 @@ final class ClusterAggregate
                                   "DSE's JVM options for a -Dcassandra.storage_port, which must be absent or give that same port, and, with " +
                                   "internode encryption, for a -Dcassandra.ssl_storage_port, which must be absent or give the ssl_storage_port of " +
                                   "the node's cassandra.yaml, the port HCD 2.0 carries (required: DSE honours both over cassandra.yaml, and this " +
-                                  "tool reads cassandra.yaml only; check them by hand: runbook appendix A.11), and run the tool again on those " +
-                                  "nodes; then carry that storage_port into HCD 2.0 unchanged: DSE's pre-4.0 messages give their addresses without " +
-                                  "a port, the coordinator of a forwarded write included, and HCD 2.0 gives each of them its own storage_port " +
-                                  "(runbook section 3b, step 3)"));
+                                  "tool reads cassandra.yaml only; check them by hand: the command line of the running DSE process lists the -D " +
+                                  "options it was started with), and run the tool again on those nodes; then carry that storage_port into HCD 2.0 " +
+                                  "unchanged: DSE's pre-4.0 messages give their addresses without a port, the coordinator of a forwarded write " +
+                                  "included, and HCD 2.0 gives each of them its own storage_port"));
         if (clusterNames.size() > 1)
             findings.add(blocking("CLUSTER_NAMES", "the reports come from more than one cluster: " + groups(clusterNames),
                                   "aggregate the reports of one cluster at a time"));
@@ -367,6 +438,71 @@ final class ClusterAggregate
     }
 
     /**
+     * Why a JSON document is not a node report of this tool and format, before it is read as one; null when it is one.
+     * Every key the node inspection writes is required, so that a key left out is never read as its default.
+     */
+    private static String problem(JsonNode tree)
+    {
+        if (tree == null || !tree.isObject())
+            return "not a JSON object";
+        if (!NodeReport.TOOL.equals(tree.path("tool").textValue()))
+            return "not a report of " + NodeReport.TOOL;
+        JsonNode kind = tree.get("kind");
+        if (!NodeReport.NODE.equals(tree.path("kind").textValue()))
+            return kind == null ? "no kind" : "kind " + kind + ", not a node report";
+        JsonNode format = tree.get("format_version");
+        if (format == null || format.isNull())
+            return "no report format";
+        if (!format.isInt())
+            return "report format " + format + " is not an integer";
+        if (format.intValue() > NodeReport.FORMAT_VERSION)
+            return "report format " + format.intValue() + ", newer than this tool's " + NodeReport.FORMAT_VERSION;
+        if (format.intValue() != NodeReport.FORMAT_VERSION)
+            return "report format " + format.intValue() + ", not this tool's " + NodeReport.FORMAT_VERSION;
+        List<String> missing = new ArrayList<>();
+        for (String key : REQUIRED_KEYS)
+            if (!tree.hasNonNull(key))
+                missing.add(key);
+        if (tree.path("upgrade_path").isObject() && !tree.path("upgrade_path").hasNonNull("settings"))
+            missing.add("upgrade_path.settings");
+        if (!missing.isEmpty())
+            return "without " + String.join(", ", missing);
+        JsonNode result = tree.get("result");
+        if (!NodeReport.READY.equals(result.textValue()) && !NodeReport.BLOCKED.equals(result.textValue()))
+            return "result " + result + ", neither " + NodeReport.READY + " nor " + NodeReport.BLOCKED;
+        JsonNode generatedAt = tree.get("generated_at");
+        try
+        {
+            if (!generatedAt.isTextual())
+                return "generated_at " + generatedAt + " is not a time";
+            Instant.parse(generatedAt.textValue());
+        }
+        catch (DateTimeParseException e)
+        {
+            return "generated_at " + generatedAt + " is not a time";
+        }
+        return null;
+    }
+
+    /**
+     * Why a node report cannot be aggregated; null when it can. A ready report must name its node fully, as the node
+     * inspection of a node whose {@code nodes/local} it read does: host id, an address, cluster name, release and schema
+     * version.
+     */
+    private static String problem(NodeReport report)
+    {
+        if (report.peers.contains(null) || report.findings.stream().anyMatch(f -> f == null || f.code == null || f.severity == null)
+            || report.upgradePath.settings.containsValue(null))
+            return "an empty entry in peers, findings or upgrade_path.settings, or a finding without a code or severity";
+        NodeReport.Node node = report.node;
+        if (NodeReport.READY.equals(report.result) &&
+            (node.hostId == null || (node.broadcastAddress == null && node.listenAddress == null) || node.clusterName == null ||
+             node.releaseVersion == null || node.schemaVersion == null))
+            return "ready, but its node section lacks the host id, the addresses, the cluster name, the release or the schema version";
+        return null;
+    }
+
+    /**
      * The internode TLS settings of a node report that must be equal on every DSE node, as one value to group by:
      * {@code internode_encryption} (lower case) and, unless it is {@code none}, {@code ssl_storage_port}, which nothing
      * uses without encryption.
@@ -388,18 +524,19 @@ final class ClusterAggregate
     }
 
     /**
-     * A {@code storage_port} of a node report's settings (as DSE's {@code cassandra.yaml} gives it, with no note) as the
-     * number a typed YAML loader, HCD 2.0's and DSE's (SnakeYAML's integer construct, 2.0 in DSE and 2.4 here, the same
-     * code, which DSE applies to a quoted value too: L01, A59 Q59.3), reads into an {@code int} setting: an unquoted
-     * {@code 07000} is octal, 3584, and {@code 0x1B62} hexadecimal, 7010 (the loader of the node report already read an
-     * unquoted one so), and a quoted one is read the same way. A value that this tool does not read as an integer, a
-     * quoted one with spaces around it included, is given as written, in double quotes, and so differs from every port.
-     * Known differences: this tool lets YAML 1.1's integer pattern decide whether the integer construct runs, while
-     * DSE's typed loader runs it on any value of an {@code int} setting, so a value the construct reads but the pattern
-     * rejects (a leading underscore, {@code _7000}, or a base-60 group above 59, {@code 1:6940}) is an integer for DSE
-     * and not here; this can only make MIXED_STORAGE_PORTS block a cluster it need not, never miss a difference (values
-     * DSE refuses at start, such as a quoted one carrying a YAML comment, tag or anchor, which this tool reads as a
-     * YAML document, aside).
+     * A {@code storage_port} of a node report's settings (as DSE's {@code cassandra.yaml} gives it, with no note) as
+     * the number a typed YAML loader, HCD 2.0's and DSE's (SnakeYAML's integer construct, 2.0 in DSE and 2.4 here, the
+     * same code, which DSE applies to a quoted value too, as observed with DSE 6.8.65 and 6.9.26 and read in the
+     * SnakeYAML classes DSE ships), reads into an {@code int} setting: an unquoted {@code 07000} is octal, 3584, and
+     * {@code 0x1B62} hexadecimal, 7010 (the loader of the node report already read an unquoted one so), and a quoted
+     * one is read the same way. A value that this tool does not read as an integer, a quoted one with spaces around it
+     * included, is given as written, in double quotes, and so differs from every port. Known differences: this tool
+     * lets YAML 1.1's integer pattern decide whether the integer construct runs, while DSE's typed loader runs it on
+     * any value of an {@code int} setting, so a value the construct reads but the pattern rejects (a leading
+     * underscore, {@code _7000}, or a base-60 group above 59, {@code 1:6940}) is an integer for DSE and not here; this
+     * can only make MIXED_STORAGE_PORTS block a cluster it need not, never miss a difference (values DSE refuses at
+     * start, such as a quoted one carrying a YAML comment, tag or anchor, which this tool reads as a YAML document,
+     * aside).
      */
     private static String portNumber(String setting)
     {

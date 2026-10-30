@@ -23,12 +23,15 @@ import java.io.PrintWriter;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.google.common.annotations.VisibleForTesting;
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.DefaultParser;
@@ -62,13 +65,15 @@ public final class DsePreflight
     public static final int EXIT_ERROR = 2;
 
     static final long DEFAULT_NODETOOL_TIMEOUT_SECONDS = 120;
-    static final String USAGE = "dsepreflight [options]                     inspect this DSE node\n" +
+    static final String USAGE = "dsepreflight [options]                                 inspect this DSE node\n" +
                                 "       dsepreflight --aggregate <directory> [--json <file>]   check the reports of a cluster\n" +
                                 "       dsepreflight --paxos-rollback [options]   list the open Paxos rounds of a node to roll back to DSE";
     /** The options of the Paxos rollback mode only. */
     static final List<String> PAXOS_ROLLBACK_ONLY = List.of("snapshot", "paxos-dir", "not-restored", "dc", "serial-consistency", "cql");
     /** The options the Paxos rollback mode does not take. */
     static final List<String> PAXOS_ROLLBACK_EXCLUDED = List.of("aggregate", "nodetool", "nodetool-arg", "nodetool-timeout", "commitlog-dir", "hints-dir");
+    /** The options the aggregate mode takes; it refuses every other, so that none is silently ignored. */
+    static final Set<String> AGGREGATE_OPTIONS = Set.of("aggregate", "json", "help");
 
     private DsePreflight()
     {
@@ -143,7 +148,7 @@ public final class DsePreflight
             err.println("cannot initialise the tool: " + e);
             return EXIT_ERROR;
         }
-        String misuse = misuse(cmd);
+        String misuse = misuse(options, cmd);
         if (misuse != null)
         {
             err.println(misuse);
@@ -161,7 +166,8 @@ public final class DsePreflight
         catch (Throwable e)
         {
             // an error too, so that the exit code is never that of blocking findings
-            err.println((cmd.hasOption("paxos-rollback") ? "the listing of the open Paxos rounds failed: " : "the inspection failed: ") + e);
+            err.println((cmd.hasOption("paxos-rollback") ? "the listing of the open Paxos rounds failed: "
+                         : cmd.hasOption("aggregate") ? "the aggregate failed: " : "the inspection failed: ") + e);
             return EXIT_ERROR;
         }
     }
@@ -221,7 +227,7 @@ public final class DsePreflight
     }
 
     /** Why the options given do not go together; null when they do. */
-    private static String misuse(CommandLine cmd)
+    private static String misuse(Options options, CommandLine cmd)
     {
         if (cmd.hasOption("paxos-rollback"))
         {
@@ -230,6 +236,10 @@ public final class DsePreflight
                     return "--" + option + " does not apply to --paxos-rollback";
             return null;
         }
+        if (cmd.hasOption("aggregate"))
+            for (Option option : options.getOptions())
+                if (!AGGREGATE_OPTIONS.contains(option.getLongOpt()) && cmd.hasOption(option.getLongOpt()))
+                    return "--" + option.getLongOpt() + " does not apply to --aggregate";
         for (String option : PAXOS_ROLLBACK_ONLY)
             if (cmd.hasOption(option))
                 return "--" + option + " applies only to --paxos-rollback";
@@ -328,13 +338,37 @@ public final class DsePreflight
             err.println("--aggregate needs a directory of JSON reports: " + directory);
             return EXIT_ERROR;
         }
+        Path json = cmd.hasOption("json") ? Path.of(cmd.getOptionValue("json")) : null;
+        if (json != null && Files.exists(json, LinkOption.NOFOLLOW_LINKS) && !isAggregateReport(json))
+        {
+            // a node report given by mistake would be lost
+            err.println("--json names an existing file that is not an aggregate report of " + NodeReport.TOOL + ", which it would replace: " + json);
+            return EXIT_ERROR;
+        }
         ClusterAggregate.AggregateReport aggregate = ClusterAggregate.aggregate(directory);
         aggregate.softwareVersion = FBUtilities.getReleaseVersionString();
         aggregate.generatedAt = FBUtilities.now().toString();
-        if (cmd.hasOption("json"))
-            writeAtomically(Path.of(cmd.getOptionValue("json")), JsonUtils.JSON_OBJECT_PRETTY_WRITER.writeValueAsBytes(aggregate));
+        // printed first, so that a report that cannot be written as JSON still leaves the findings with the operator
         printAggregate(aggregate, out);
+        if (json != null)
+            writeAtomically(json, JsonUtils.JSON_OBJECT_PRETTY_WRITER.writeValueAsBytes(aggregate));
         return NodeReport.READY.equals(aggregate.result) ? EXIT_READY : EXIT_BLOCKED;
+    }
+
+    /** Whether {@code file} is a regular file (not a link) holding an aggregate report of this tool. */
+    private static boolean isAggregateReport(Path file)
+    {
+        try
+        {
+            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > ClusterAggregate.MAX_REPORT_BYTES)
+                return false;
+            JsonNode tree = JsonUtils.JSON_OBJECT_MAPPER.readTree(Files.readAllBytes(file));
+            return tree != null && NodeReport.TOOL.equals(tree.path("tool").textValue()) && NodeReport.AGGREGATE.equals(tree.path("kind").textValue());
+        }
+        catch (IOException | RuntimeException e)
+        {
+            return false;
+        }
     }
 
     static void printNodeReport(NodeReport report, PrintStream out)
@@ -504,7 +538,7 @@ public final class DsePreflight
         options.addOption(Option.builder().longOpt("nodetool-timeout").hasArg().argName("seconds")
                                 .desc("the time limit of each nodetool command; default " + DEFAULT_NODETOOL_TIMEOUT_SECONDS).build());
         options.addOption(Option.builder().longOpt("json").hasArg().argName("file").desc("also write the report as JSON to this file").build());
-        options.addOption(Option.builder().longOpt("aggregate").hasArg().argName("dir")
+        options.addOption(Option.builder().longOpt("aggregate").hasArg().argName("directory")
                                 .desc("check the JSON reports (*.json) of the nodes of a cluster in this directory, instead of inspecting this node").build());
         options.addOption(Option.builder().longOpt("paxos-rollback")
                                 .desc("instead of inspecting a DSE node: on a node to roll back to DSE, with HCD 2.0 stopped after its drain and DSE not started, " +
@@ -539,6 +573,7 @@ public final class DsePreflight
         PrintWriter writer = new PrintWriter(new OutputStreamWriter(stream, StandardCharsets.UTF_8));
         new HelpFormatter().printHelp(writer, 120, USAGE,
                                       "\nInspects a DSE 6.8/6.9 node, read-only, before its upgrade to HCD 2.0. " +
+                                      "With --aggregate, checks the JSON reports of the nodes of a cluster together. " +
                                       "With --paxos-rollback, lists the open Paxos rounds of a node to roll back to DSE and writes their serial reads; see " +
                                       "section 4 of the runbook.\n\n",
                                       options, 2, 2,

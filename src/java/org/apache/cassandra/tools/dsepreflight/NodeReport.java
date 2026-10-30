@@ -28,8 +28,9 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 
 /**
  * The report of the preflight inspection of one DSE node, written as JSON with {@code --json} and read back by the
- * aggregate mode. Plain fields, so that the aggregate mode of a later build still reads an earlier report: unknown
- * properties are ignored on reading, and {@link #FORMAT_VERSION} changes only when a field changes meaning.
+ * aggregate mode, which takes only complete reports of {@link #FORMAT_VERSION} written by the release of the tool it
+ * runs. Plain fields; unknown properties of the report and of its sections are ignored on reading (not those of a
+ * {@link Finding}, whose fields are fixed), and {@link #FORMAT_VERSION} changes only when a field changes meaning.
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 @JsonInclude(JsonInclude.Include.NON_NULL)
