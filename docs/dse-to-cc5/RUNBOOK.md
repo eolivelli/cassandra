@@ -828,8 +828,8 @@ node, `nodetool compatstatus` with the DSE peers at 11; no ERROR `Batch <id> of 
 `DSE 6 compatibility mode: also listening for TLS-only internode connections on …` (when `ssl_storage_port` differs from
 `storage_port`), and with `rack` or `dc` and `require_client_auth: true` the upstream WARN
 `Setting require_client_auth is incompatible with 'rack' and 'dc' internode_encryption values. …`: keep the settings
-carried from DSE. A few seconds of refused connections to a DSE 6.8 node whose version the node does not know yet are
-harmless. With an EC2 snitch, no WARN
+carried from DSE. With internode TLS, a few seconds of refused connections to a DSE 6.8 node whose version the node
+does not know yet are harmless (each attempt chooses the port again, until that node's gossip arrives). With an EC2 snitch, no WARN
 `DSE 6 compatibility mode: <Ec2Snitch or Ec2MultiRegionSnitch> names this node's data center …` may appear (appendix
 A.2). If the node refuses to start, look its text up in appendix A.
 

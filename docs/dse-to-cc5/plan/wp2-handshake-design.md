@@ -76,7 +76,9 @@ Requested version = `versions.get(peer)` as today. Two paths:
 
 1. **Version already known as 11** (from gossip mapping §4 or a previous inbound handshake): send a
    pre-4.0 Initiate (`flags = 11 << 8` plus framing/streaming bits, no min/max, no CRC, no address).
-   DSE replies msg2 = 11 (A19 Q19.01, exact match). Send msg3 `ConfirmOutboundPre40(11, broadcastAddress)`,
+   DSE replies msg2 = 11 (A19 Q19.01, exact match; *erratum 2026-10-30: that is DSE 6.9.26, DSE 6.8.65 replies with
+   its own version, 1024, which maps to 11; either answer is accepted, a well-formed DSE version only at 11, any other
+   answer is refused with its raw value, A19 Q19.01's erratum*). Send msg3 `ConfirmOutboundPre40(11, broadcastAddress)`,
    then the pre-4.0 pipeline at 11.
 2. **Version unknown or ≥ 12**: send the normal 4.0-style Initiate (requested 110, min 12, max 110).
    DSE answers with a 4-byte msg2 = 1536 (or 1024/1280) and waits for msg3 (A19 Q19.01). We read the
