@@ -461,9 +461,8 @@ public class Dse6GuardsTest extends TestBaseImpl
             }
             String refusal = "internode_compatibility_mode DSE_6 refused: found traces of DSE features that this software does not " +
                              "support; only DSE core (the Cassandra workload) can be upgraded. DSE Advanced Replication: keyspace " +
-                             "dse_advrep. Roll this node back to DSE (the rollback procedure of the runbook), remove them there (stop " +
-                             "Advanced Replication, migrate what its keyspace holds if it is needed and drop it, empty or not) and " +
-                             "upgrade it again (see the DSE 6 upgrade runbook)";
+                             "dse_advrep. Roll this node back to DSE, remove them there (stop Advanced Replication, migrate what its " +
+                             "keyspace holds if it is needed and drop it, empty or not) and upgrade it again";
             Throwable check = catchThrowable(() -> node.runOnInstance(Dse6GuardsTest::nonCoreTracesCheck));
             assertThat(check).isNotNull();
             assertThat(messages(check)).contains(refusal);
@@ -491,7 +490,7 @@ public class Dse6GuardsTest extends TestBaseImpl
             {
                 cluster.schemaChange(withKeyspace("CREATE TABLE %s.searched (k int PRIMARY KEY, v text)"));
             }
-            // the row of system_schema.indexes DSE writes for CREATE SEARCH INDEX ON the table (class and target of A36), and
+            // the row of system_schema.indexes DSE writes for CREATE SEARCH INDEX ON the table (its class and target), and
             // the empty solr.data directory of a Search node, in the first data directory
             node.executeInternal("INSERT INTO system_schema.indexes (keyspace_name, table_name, index_name, kind, options) " +
                                  "VALUES (?, 'searched', 'searched_solr_query_index', 'CUSTOM', " +
@@ -510,10 +509,9 @@ public class Dse6GuardsTest extends TestBaseImpl
             assertThat(messages(failure)).contains("internode_compatibility_mode DSE_6 refused: found traces of DSE features that this software " +
                                                    "does not support; only DSE core (the Cassandra workload) can be upgraded. DSE Search: " +
                                                    "index " + KEYSPACE + ".searched.searched_solr_query_index (com.datastax.bdp.search.solr." +
-                                                   "Cql3SolrSecondaryIndex), directory " + solrData + ". Roll this node back to DSE (the " +
-                                                   "rollback procedure of the runbook), remove them there (drop the search indexes (DROP SEARCH " +
-                                                   "INDEX ON <keyspace>.<table>); delete the solr.data directories once no search index is left) " +
-                                                   "and upgrade it again (see the DSE 6 upgrade runbook)");
+                                                   "Cql3SolrSecondaryIndex), directory " + solrData + ". Roll this node back to DSE, remove " +
+                                                   "them there (drop the search indexes (DROP SEARCH INDEX ON <keyspace>.<table>); delete the " +
+                                                   "solr.data directories once no search index is left) and upgrade it again");
             assertThat(messages(failure)).doesNotContain("the schema contains the DSE Search index");
             shutdownIfRunning(node);
         }

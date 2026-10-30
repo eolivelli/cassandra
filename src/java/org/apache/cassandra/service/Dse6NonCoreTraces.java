@@ -52,8 +52,8 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_
 /**
  * In {@code internode_compatibility_mode: DSE_6}, refuses to start while the node finds any trace of the DSE features
  * this software does not support and never will: DSE Search (Solr), DSE Graph, DSE Analytics (Spark, Hive), DSEFS and
- * CFS, and DSE Advanced Replication. Only DSE core, the Cassandra workload, is upgraded (owner decision 3j of
- * 2026-09-28). The traces, even empty ones (collection answer A36):
+ * CFS, and DSE Advanced Replication. Only DSE core, the Cassandra workload, is upgraded. The traces, even empty
+ * ones:
  * <ul>
  *     <li>a DSE workload other than {@code Cassandra} in DSE's {@code nodes/local} (this node) or {@code nodes/peers}
  *     (its peers, as DSE last recorded them): a {@code workloads} set with a workload other than {@code Cassandra}
@@ -64,7 +64,7 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_
  *     {@code nodes/local}, which it checks when it is upgraded;</li>
  *     <li>DSE Search: an index of a DSE Search class ({@code com.datastax.bdp.search.solr.*}, and the
  *     {@code com.datastax.bdp.cassandra.index.solr.*} names this software also knows as DSE indexes, see
- *     {@code CreateIndexStatement.DSE_INDEXES}), a {@code solr.data} entry in a data directory;</li>
+ *     {@code CreateIndexStatement.DSE_INDEXES}), a {@code solr.data} directory in a data directory;</li>
  *     <li>DSE Graph: a keyspace whose {@code graph_engine} in {@code system_schema.keyspaces} is not null;</li>
  *     <li>DSE Analytics, DSEFS and CFS: the keyspaces {@code dse_analytics}, {@code HiveMetaStore}, {@code dsefs},
  *     {@code cfs} and {@code cfs_archive};</li>
@@ -73,9 +73,9 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_
  * Not traces: DSE core's own keyspaces ({@code dse_system}, {@code dse_system_local}, {@code dse_security},
  * {@code dse_perf}, {@code dse_leases}, {@code dse_insights}, {@code dse_insights_local}, {@code dse_audit}), the
  * {@code system*} keyspaces, and {@code solr_admin}: DSE core creates it on every node, whatever its workload (it is
- * in the schema of the single-node Cassandra-workload DSE 6.9.26 cluster of collection answer A27, see
+ * in the schema of a single-node Cassandra-workload DSE 6.9.26 cluster, see
  * {@code test/data/dse-compat/schema/dse-6.9.26/describe-schema.txt}; DSE 6.9's {@code SolrKeyspace} is in
- * {@code dse-core}, A21), so its presence tells nothing about DSE Search. What {@code dse.yaml} relocates is not seen,
+ * {@code dse-core}), so its presence tells nothing about DSE Search. What {@code dse.yaml} relocates is not seen,
  * since this software does not read {@code dse.yaml}: a DSEFS keyspace renamed by {@code dsefs_options.keyspace_name},
  * a Solr data directory moved by {@code solr_data_dir}, the log directory of Advanced Replication
  * ({@code advanced_replication_options.advanced_replication_directory}); the DSE Search indexes, the workloads and
@@ -87,20 +87,22 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_
  * restarted as a Cassandra-only node while this node was down keeps its old workloads.
  * {@code cassandra.internode_compatibility_mode.ignore_dse_peer_workloads=true} ignores those entries only (and an
  * unreadable {@code nodes/peers}), with a warning on every start; every other trace describes this node's own disk or
- * the schema of the whole cluster, is never stale, and has no override. With {@code NONE} nothing is read or checked.
+ * the schema of the whole cluster, is never stale, and has no override. An absent {@code nodes/local} or
+ * {@code nodes/peers} holds no workload to check: it is not a trace, and is not reported. With {@code NONE} nothing
+ * is read or checked.
  * <p>
  * The check runs at startup once the schema is loaded from disk and before any keyspace is opened, so that no index
  * of a DSE Search class is instantiated ({@code SecondaryIndexManager} refuses one in this mode as well). As for the
  * other startup refusals of the mode, the node has written its first files by then (the import of DSE's node metadata,
- * its local metadata, commit log segments), so a refused node goes back to DSE by the rollback procedure of the
- * runbook, which the refusal names.
+ * its local metadata, commit log segments), so a refused node goes back to DSE by a rollback, which the refusal
+ * names.
  */
 public final class Dse6NonCoreTraces
 {
     private static final Logger logger = LoggerFactory.getLogger(Dse6NonCoreTraces.class);
 
     static final String REFUSED = "internode_compatibility_mode DSE_6 refused: ";
-    /** The directory DSE Search keeps its index files in, in the first data directory by default (A36). */
+    /** The directory DSE Search keeps its index files in, in the first data directory by default. */
     public static final String SOLR_DATA = "solr.data";
     static final String THIS_NODE = "this node (nodes/local)";
     /** DSE's workload of a node it knows nothing about yet. */
@@ -157,7 +159,7 @@ public final class Dse6NonCoreTraces
         }
     }
 
-    /** The keyspaces of the features this software does not support; names are case-sensitive (A36 Q36.04, Q36.05). */
+    /** The keyspaces of the features this software does not support; names are case-sensitive. */
     static final Map<String, Feature> NON_CORE_KEYSPACES = ImmutableMap.<String, Feature>builder()
                                                                        .put("dse_analytics", Feature.ANALYTICS)
                                                                        .put("HiveMetaStore", Feature.ANALYTICS)
@@ -168,7 +170,7 @@ public final class Dse6NonCoreTraces
                                                                        .build();
 
     /**
-     * The packages of the DSE Search index classes: DSE 6's (A36 Q36.07), and the one of the other DSE Search class
+     * The packages of the DSE Search index classes: DSE 6's, and the one of the other DSE Search class
      * names this software lists as DSE indexes ({@code CreateIndexStatement.DSE_INDEXES}).
      */
     private static final List<String> SEARCH_INDEX_PACKAGES = ImmutableList.of("com.datastax.bdp.search.solr.",
@@ -264,14 +266,13 @@ public final class Dse6NonCoreTraces
     /**
      * The refusal of an index of a DSE Search class in {@code DSE_6} mode by {@code SecondaryIndexManager} and
      * {@code IndexMetadata.validate}: the startup check refuses such a schema first, so it is only met by an index that
-     * gets past it.
+     * gets past it, or by a {@code CREATE CUSTOM INDEX} of such a class while the schema freeze of the mode is lifted.
      */
     public static String searchIndexRefusal(String keyspace, String table, String index, String className)
     {
         return REFUSED + "the schema contains the DSE Search index " + keyspace + '.' + table + '.' + index + " (" + className +
-               "); DSE Search is not supported by this software. Roll this node back to DSE (the rollback procedure of " +
-               "the runbook), drop the search index there (DROP SEARCH INDEX ON " + keyspace + '.' + table + ") and " +
-               "upgrade it again";
+               "); DSE Search is not supported by this software. Roll this node back to DSE, drop the search index " +
+               "there (DROP SEARCH INDEX ON " + keyspace + '.' + table + ") and upgrade it again";
     }
 
     /** Runs the check in {@code DSE_6}; does nothing with {@code NONE}. */
@@ -383,14 +384,14 @@ public final class Dse6NonCoreTraces
         }
     }
 
-    /** The {@code solr.data} entries of the data directories. */
+    /** The {@code solr.data} directories of the data directories. */
     @VisibleForTesting
     static void addSolrDataTraces(Traces traces, File[] dataDirectories)
     {
         for (File dataDirectory : dataDirectories)
         {
             File solrData = new File(dataDirectory, SOLR_DATA);
-            if (solrData.exists())
+            if (solrData.isDirectory())
                 traces.add(Kind.SOLR_DATA_DIRECTORY, "directory " + solrData);
         }
     }
@@ -492,14 +493,13 @@ public final class Dse6NonCoreTraces
                                       : "found traces of DSE features that this software does not support") +
                       "; only DSE core (the Cassandra workload) can be upgraded. " + String.join("; ", groups));
         if (!remedies.isEmpty())
-            sentences.add("Roll this node back to DSE (the rollback procedure of the runbook), remove them there (" +
-                          String.join("; ", remedies) + ") and upgrade it again (see the DSE 6 upgrade runbook)");
+            sentences.add("Roll this node back to DSE, remove them there (" + String.join("; ", remedies) + ") and upgrade it again");
         boolean localUnreadable = kinds.contains(Kind.UNREADABLE_NODES_LOCAL);
         boolean peersUnreadable = kinds.contains(Kind.UNREADABLE_NODES_PEERS);
         if (localUnreadable || peersUnreadable)
             sentences.add("Make " + (localUnreadable && peersUnreadable ? "nodes/local and nodes/peers" : localUnreadable ? "nodes/local" : "nodes/peers") +
                           " readable: the files DSE wrote in the metadata directory, left in place in DSE_6 mode (restore them from the " +
-                          "pre-upgrade snapshot if they are damaged)" +
+                          "copy of the nodes directory made before the upgrade if they are damaged)" +
                           (peersUnreadable ? "; -D" + INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getKey() + "=true leaves nodes/peers unchecked" : ""));
         if (kinds.contains(Kind.PEER_ENTRY))
             sentences.add("An entry of nodes/peers is stale when that node has since been restarted as a Cassandra-only node or has left " +

@@ -975,7 +975,8 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
         return "internode_compatibility_mode NONE refused: the schema still contains the DSE-only index " +
                baseCfs.getKeyspaceName() + '.' + baseCfs.getTableName() + '.' + indexDef.name + " (" + className + "). DSE Search and the " +
                "other DSE features outside DSE core are not supported by this software, and a cluster using them cannot be upgraded: the " +
-               "index must be dropped on DSE before the upgrade (the DSE_6 startup checks refuse it)";
+               "index must be dropped on DSE before the upgrade (a node in DSE_6 mode refuses a DSE Search index and loads any other as a " +
+               "no-op index)";
     }
 
     @Nullable
@@ -1017,8 +1018,8 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
                         // an index type this software does not have, in a schema from the product being upgraded from (DSE
                         // Search indexes are refused above)
                         logger.warn("Cannot find index type {} of index {}; running in internode_compatibility_mode DSE_6, " +
-                                    "so it is loaded as a no-op index (drop it before switching internode_compatibility_mode back to NONE; " +
-                                    "a node in NONE mode refuses to load it)", className, indexDef.name);
+                                    "so it is loaded as a no-op index (a node in NONE mode refuses to load it: it must be dropped on DSE before the " +
+                                    "upgrade)", className, indexDef.name);
                         indexClass = NoopIndex.class;
                     }
                     else if (className.startsWith(DSE_INDEX_CLASS_PREFIX))

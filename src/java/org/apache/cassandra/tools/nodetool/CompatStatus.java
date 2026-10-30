@@ -159,8 +159,7 @@ public class CompatStatus extends NodeTool.NodeToolCmd
             out.printf("SAI version pinned           : %s%n", pin.orElse("unknown (not checked yet)"));
     }
 
-    @VisibleForTesting
-    static void printDseNonCoreTraces(NodeProbe probe, PrintStream out)
+    private static void printDseNonCoreTraces(NodeProbe probe, PrintStream out)
     {
         // the server returns null before the check: an Optional tells it from a server without the attribute
         Optional<String> traces = ifReported(() -> Optional.ofNullable(probe.getDseNonCoreTraces()));

@@ -100,8 +100,8 @@ public class Dse6IndexClassesTest extends CQLTester
         .hasMessage("internode_compatibility_mode NONE refused: the schema still contains the DSE-only index " +
                     KEYSPACE + '.' + currentTable() + ".dse_solr_index (com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex). " +
                     "DSE Search and the other DSE features outside DSE core are not supported by this software, and a cluster " +
-                    "using them cannot be upgraded: the index must be dropped on DSE before the upgrade (the DSE_6 startup checks " +
-                    "refuse it)");
+                    "using them cannot be upgraded: the index must be dropped on DSE before the upgrade (a node in DSE_6 mode " +
+                    "refuses a DSE Search index and loads any other as a no-op index)");
         IndexMetadata foreign = IndexMetadata.fromSchemaMetadata("foreign_index",
                                                                  IndexMetadata.Kind.CUSTOM,
                                                                  Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, FOREIGN_INDEX,
@@ -117,8 +117,8 @@ public class Dse6IndexClassesTest extends CQLTester
             // one warning, from the manager; the no-op index does not repeat it (and never logs at ERROR in this mode)
             assertThat(managerLog.list.stream().filter(e -> e.getLevel() == Level.WARN).map(ILoggingEvent::getFormattedMessage))
             .containsExactly("Cannot find index type " + FOREIGN_INDEX + " of index foreign_index; running in " +
-                             "internode_compatibility_mode DSE_6, so it is loaded as a no-op index (drop it before switching " +
-                             "internode_compatibility_mode back to NONE; a node in NONE mode refuses to load it)");
+                             "internode_compatibility_mode DSE_6, so it is loaded as a no-op index (a node in NONE mode refuses to load " +
+                             "it: it must be dropped on DSE before the upgrade)");
             assertThat(managerLog.list).noneMatch(e -> e.getLevel() == Level.ERROR);
             assertThat(noopLog.list).isEmpty();
         }));
@@ -127,8 +127,9 @@ public class Dse6IndexClassesTest extends CQLTester
         assertThat(((NoopIndex) noop).getUnsupportedMessage())
         .isEqualTo("Custom index " + KEYSPACE + ".foreign_index of type '" + FOREIGN_INDEX + "' on column c " +
                    "is not supported by this software. The DSE 6 compatibility mode (internode_compatibility_mode: DSE_6) is enabled " +
-                   "so using a noop index that will ignore writes and won't be queryable. Please drop this index before switching " +
-                   "internode_compatibility_mode back to NONE and/or use a Storage Attached Index (SAI) instead.");
+                   "so using a noop index that will ignore writes and won't be queryable. Please drop this index on DSE before the " +
+                   "upgrade (a node in internode_compatibility_mode NONE refuses to load it) and/or use a Storage Attached Index " +
+                   "(SAI) instead.");
 
         // but a DSE Search index is refused (DSE Search is not supported): the startup check refuses it first
         assertThatThrownBy(() -> cfs.indexManager.addIndex(solrLike, true))
@@ -140,9 +141,8 @@ public class Dse6IndexClassesTest extends CQLTester
     private String searchIndexRefusal(String index, String className)
     {
         return "internode_compatibility_mode DSE_6 refused: the schema contains the DSE Search index " + KEYSPACE + '.' + currentTable() + '.' +
-               index + " (" + className + "); DSE Search is not supported by this software. Roll this node back to DSE (the rollback " +
-               "procedure of the runbook), drop the search index there (DROP SEARCH INDEX ON " + KEYSPACE + '.' + currentTable() + ") " +
-               "and upgrade it again";
+               index + " (" + className + "); DSE Search is not supported by this software. Roll this node back to DSE, drop the search " +
+               "index there (DROP SEARCH INDEX ON " + KEYSPACE + '.' + currentTable() + ") and upgrade it again";
     }
 
     @Test

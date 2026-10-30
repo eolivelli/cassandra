@@ -116,17 +116,17 @@ public class DseSchemaLoadTest extends CQLTester
                                                                                  .build();
 
     /**
-     * The keyspaces the lab cluster of milestone M1 switches to {@code NetworkTopologyStrategy} (lab role
-     * {@code dse_security}, {@code dse_replicated_keyspaces}); DSE creates them with {@code SimpleStrategy}.
+     * The keyspaces the DSE 6.8.65 and 6.9.26 test clusters switched to {@code NetworkTopologyStrategy}; DSE creates
+     * them with {@code SimpleStrategy}.
      */
-    private static final Set<String> NTS_IN_THE_LAB = ImmutableSet.of("system_auth", "system_distributed", "system_traces",
-                                                                      "dse_security", "dse_leases", "dse_perf");
+    private static final Set<String> NTS_SWITCHED_KEYSPACES = ImmutableSet.of("system_auth", "system_distributed", "system_traces",
+                                                                              "dse_security", "dse_leases", "dse_perf");
 
     /** The latest of the fixed timestamps this software writes the {@code system_schema} rows of the replicated system keyspaces with. */
     private static final long LATEST_REPLICATED_SYSTEM_KEYSPACE_GENERATION = Math.max(TraceKeyspace.GENERATION,
                                                                                        Math.max(AuthKeyspace.GENERATION, SystemDistributedKeyspace.GENERATION));
 
-    /** Columns of {@code system_schema.tables} DSE writes with the same value for every table (capture {@code system-schema-tables.json}). */
+    /** Columns of {@code system_schema.tables} DSE writes with the same value for every table (as DSE 6.9.26 writes them). */
     private static final String DSE_CONSTANT_TABLE_COLUMNS = "extensions, dclocal_read_repair_chance, read_repair_chance";
     private static final String DSE_CONSTANT_TABLE_VALUES = "{}, 0.0, 0.0";
 
@@ -140,7 +140,7 @@ public class DseSchemaLoadTest extends CQLTester
 
     /**
      * The native network (and so {@code StorageService.initServer}) is started once, in NONE mode: in DSE_6 mode a
-     * fresh node that has not bootstrapped is refused (stage 9), and an upgraded node always starts bootstrapped.
+     * fresh node that has not bootstrapped is refused (the guards of the upgrade), and an upgraded node always starts bootstrapped.
      */
     @BeforeClass
     public static void startNetworkBeforeTheModeIsSet()
@@ -182,13 +182,13 @@ public class DseSchemaLoadTest extends CQLTester
 
     /**
      * The dump has no custom index, so the mode changes nothing in the load itself (DSE index classes are
-     * covered by {@code Dse6IndexClassesTest}); this run also uses the lab's NetworkTopologyStrategy keyspaces.
+     * covered by {@code Dse6IndexClassesTest}); this run also switches those keyspaces to NetworkTopologyStrategy.
      */
     @Test
     public void dseSchemaLoadsInDse6Mode() throws Throwable
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-        // the DDL of the checks (ALTER TABLE, and ALTER KEYSPACE refused for its strategy) would meet the schema freeze of stage 9
+        // the DDL of the checks (ALTER TABLE, and ALTER KEYSPACE refused for its strategy) would meet the schema freeze of the mode
         try (WithProperties allowDdl = new WithProperties().set(CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
         {
             loadAndCheckDseSchema(true);
@@ -227,7 +227,7 @@ public class DseSchemaLoadTest extends CQLTester
         .hasMessage("Unable to use given strategy class: LocalStrategy is reserved for internal use.");
     }
 
-    private void loadAndCheckDseSchema(boolean ntsAsInTheLab) throws Throwable
+    private void loadAndCheckDseSchema(boolean ntsSwitched) throws Throwable
     {
         // precondition, the NONE case: with no DSE keyspace loaded yet the filtered lists are the unfiltered ones, in order
         assertThat(Schema.instance.getNonLocalStrategyKeyspaces()).isSameAs(Schema.instance.distributedKeyspaces());
@@ -237,8 +237,8 @@ public class DseSchemaLoadTest extends CQLTester
         DseSchema dse = DseSchema.parse(new String(Files.readAllBytes(DseFixtures.describeSchema(DseFixtures.DseVersion.DSE_6_9_26)), StandardCharsets.UTF_8));
         assertThat(dse.replication.keySet()).containsExactlyInAnyOrderElementsOf(EXPECTED_STRATEGIES.keySet());
         String localDc = DatabaseDescriptor.getLocalDataCenter();
-        if (ntsAsInTheLab)
-            NTS_IN_THE_LAB.forEach(ks -> dse.replication.put(ks, ImmutableMap.of("class", NetworkTopologyStrategy.class.getName(), localDc, "1")));
+        if (ntsSwitched)
+            NTS_SWITCHED_KEYSPACES.forEach(ks -> dse.replication.put(ks, ImmutableMap.of("class", NetworkTopologyStrategy.class.getName(), localDc, "1")));
 
         // an upgraded node has only DSE's rows for the replicated system keyspaces: remove the ones this software
         // wrote (at its fixed generation timestamps). DSE's rows are written at the current time here; the timestamps
@@ -278,7 +278,7 @@ public class DseSchemaLoadTest extends CQLTester
         for (Map.Entry<String, Class<?>> expected : EXPECTED_STRATEGIES.entrySet())
         {
             String name = expected.getKey();
-            Class<?> strategy = ntsAsInTheLab && NTS_IN_THE_LAB.contains(name) ? NetworkTopologyStrategy.class : expected.getValue();
+            Class<?> strategy = ntsSwitched && NTS_SWITCHED_KEYSPACES.contains(name) ? NetworkTopologyStrategy.class : expected.getValue();
             KeyspaceMetadata ksm = Schema.instance.getKeyspaceMetadata(name);
             assertThat(ksm).as(name).isNotNull();
             assertThat(ksm.params.replication.klass).as(name).isEqualTo(strategy);
@@ -366,7 +366,7 @@ public class DseSchemaLoadTest extends CQLTester
         .isInstanceOf(IllegalStateException.class)
         .hasMessage("Ownership values for keyspaces with LocalStrategy are meaningless");
         // with DSE's EverywhereStrategy and LocalStrategy keyspaces among the user keyspaces, ownership without a keyspace
-        // is refused, as in HCD 1.2 (DSE itself reports it: captures/dse-6.9.26-0c77b67/nodetool-status.txt of A27)
+        // is refused, as in HCD 1.2 (DSE 6.9.26 itself reports it in nodetool status)
         assertThatThrownBy(() -> StorageService.instance.effectiveOwnership(null))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage("Non-system keyspaces don't have the same replication settings, effective ownership information is meaningless");
@@ -408,7 +408,7 @@ public class DseSchemaLoadTest extends CQLTester
         assertThat(replicatedSystemKeyspaces()).isEqualTo(afterAdditions);
         for (String keyspace : SchemaConstants.REPLICATED_SYSTEM_KEYSPACE_NAMES)
             assertThat(Schema.instance.getKeyspaceMetadata(keyspace).params.replication.klass).as(keyspace)
-                                                                                          .isEqualTo(ntsAsInTheLab ? NetworkTopologyStrategy.class : SimpleStrategy.class);
+                                                                                          .isEqualTo(ntsSwitched ? NetworkTopologyStrategy.class : SimpleStrategy.class);
         assertThat(Schema.instance.getKeyspaceMetadata("dse_system_local").params.replication.klass).isEqualTo(LocalStrategy.class);
     }
 
@@ -484,7 +484,7 @@ public class DseSchemaLoadTest extends CQLTester
             assertThat(DsePeersRecord.peers()).containsExactly(dsePeer);
 
             // the answer as it goes on the wire at version 11, through the serializer of the response verb: a count of
-            // zero and nothing else (the 3.0 layout has no compatibility flag, A15 Q15.03)
+            // zero and nothing else (the 3.0 layout has no compatibility flag)
             Message<NoPayload> pull = Message.builder(Verb.SCHEMA_PULL_REQ, NoPayload.noPayload).from(dsePeer).build();
             Message<Collection<Mutation>> answer = pull.responseWith(handler.schemaMutationsForPull(dsePeer));
             assertThat(answer.verb()).isEqualTo(Verb.SCHEMA_PULL_RSP);
@@ -529,11 +529,11 @@ public class DseSchemaLoadTest extends CQLTester
     /**
      * DSE's schema, from cqlsh's description of it, as DSE stores it in {@code system_schema}: tables with DSE's option
      * values verbatim (including {@code nodesync} and DSE's spellings such as {@code '99PERCENTILE'}) and the columns
-     * DSE writes for every table (as in the {@code system-schema-tables.json} capture), types as field name and type
-     * strings. Two parts are assumptions, not captured: the replication class is stored fully qualified
+     * DSE writes for every table (as DSE 6.9.26 writes them), types as field name and type strings. Two parts are
+     * assumptions, not observed on DSE: the replication class is stored fully qualified
      * ({@code org.apache.cassandra.locator.<class>}, as cqlsh prints only the short name), and the {@code type} of a
-     * column is written as this software renders it (the captured {@code system-schema-columns.json} has simple and
-     * one-level types only, the dump also nested frozen ones). The local system keyspaces ({@code system},
+     * column is written as this software renders it (the {@code system_schema.columns} rows observed on DSE have simple
+     * and one-level types only, the dump also nested frozen ones). The local system keyspaces ({@code system},
      * {@code system_schema}) are skipped: this software defines them itself and never loads their rows.
      */
     private static final class DseSchema

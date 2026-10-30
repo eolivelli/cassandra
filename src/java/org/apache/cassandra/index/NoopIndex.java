@@ -69,7 +69,7 @@ public final class NoopIndex implements Index, INotificationConsumer
     private static final String DSE6_UNSUPPORTED_MESSAGE = "Custom index %s.%s of type '%s' %s is not supported by this software. "
                                                            + "The DSE 6 compatibility mode (internode_compatibility_mode: DSE_6) is enabled "
                                                            + "so using a noop index that will ignore writes and won't be queryable. "
-                                                           + "Please drop this index before switching internode_compatibility_mode back to NONE "
+                                                           + "Please drop this index on DSE before the upgrade (a node in internode_compatibility_mode NONE refuses to load it) "
                                                            + "and/or use a Storage Attached Index (SAI) instead.";
     @VisibleForTesting
     static final Callable<?> NO_OP_TASK = () -> null;

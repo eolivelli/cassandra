@@ -75,8 +75,8 @@ public class Dse6NonCoreTracesTest extends CQLTester
     private static final String OVERRIDE_KEY = INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getKey();
     private static final String SOLR_INDEX = "com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex";
     private static final String NO_TRACE = "DSE 6 compatibility mode: no trace of DSE Search, Graph, Analytics, DSEFS, CFS or Advanced Replication found";
-    private static final String REMEDY_PREFIX = ". Roll this node back to DSE (the rollback procedure of the runbook), remove them there (";
-    private static final String REMEDY_SUFFIX = ") and upgrade it again (see the DSE 6 upgrade runbook)";
+    private static final String REMEDY_PREFIX = ". Roll this node back to DSE, remove them there (";
+    private static final String REMEDY_SUFFIX = ") and upgrade it again";
     private static final String PEER_ADVICE = ". An entry of nodes/peers is stale when that node has since been restarted as a Cassandra-only " +
                                               "node or has left the cluster: if every entry listed from nodes/peers is stale, start with -D" +
                                               OVERRIDE_KEY + "=true instead (it warns at every start; this software never rewrites " +
@@ -284,6 +284,8 @@ public class Dse6NonCoreTracesTest extends CQLTester
     {
         File first = new File(Files.createDirectories(root.resolve("data1")));
         File second = new File(Files.createDirectories(root.resolve("data2")));
+        // a plain file of that name is not DSE Search's directory
+        Files.createFile(root.resolve("data1").resolve("solr.data"));
         Traces none = new Traces();
         Dse6NonCoreTraces.addSolrDataTraces(none, new File[]{ first, second });
         assertThat(none.all).isEmpty();
@@ -572,7 +574,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
             Path nodes = DseFixtures.installNodesDirectory(DatabaseDescriptor.getMetadataDirectory().toPath(), DseVersion.DSE_6_9_26, false);
             Files.write(nodes.resolve("peers"), new byte[]{ (byte) 0x91, (byte) 0x85, 0x01 });
             String readable = "Make nodes/peers readable: the files DSE wrote in the metadata directory, left in place in DSE_6 mode (restore " +
-                              "them from the pre-upgrade snapshot if they are damaged); -D" + OVERRIDE_KEY + "=true leaves nodes/peers unchecked";
+                              "them from the copy of the nodes directory made before the upgrade if they are damaged); -D" + OVERRIDE_KEY + "=true leaves nodes/peers unchecked";
             // the collection goes on after the unreadable file: one refusal lists the keyspace too
             assertThatThrownBy(Dse6NonCoreTraces::verifyAtStartup)
             .isInstanceOfSatisfying(StartupException.class, e -> assertThat(e.returnCode).isEqualTo(StartupException.ERR_WRONG_DISK_STATE))
@@ -624,7 +626,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
                             "not support; only DSE core (the Cassandra workload) can be upgraded. DSE files that cannot be read: nodes/local " +
                             "(java.lang.RuntimeException: Failed to read the DSE workloads from the node metadata file " + nodes.resolve("local") +
                             "), so the workloads of this node are unknown. Make nodes/local readable: the files DSE wrote in the metadata directory, left in place in DSE_6 mode " +
-                            "(restore them from the pre-upgrade snapshot if they are damaged)");
+                            "(restore them from the copy of the nodes directory made before the upgrade if they are damaged)");
             }
         }
         finally
