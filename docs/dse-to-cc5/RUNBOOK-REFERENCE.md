@@ -3149,7 +3149,7 @@ data directory without `system.paxos`, and step 6 that its reads hold for 24 hou
 quarantine of section 4, are named `pre-hcd-<timestamp>`, where they were named with the internal codename *(not
 validated)*. The upgrade owner confirmed the same day that `HINTS_COMPRESSION`, with its check of the files' headers,
 and `STALE_REPORT`, with its limits, block.
-Corrected on 2026-10-31, with the code changes the upgrade owner chose, awaiting the upgrade owner's approval: section
+Corrected on 2026-10-30, with the code changes the upgrade owner chose, awaiting the upgrade owner's approval: section
 6's procedure is now for a node lost for good, a DSE node or an HCD 2.0 node, which HCD 2.0 counts as lost and removes
 the same way (`removenode` once every DSE node still in the cluster is lost), with a silence threshold that
 `-Dcassandra.internode_compatibility_mode.lost_node_silence_seconds` can set (at least the larger of one minute and

@@ -279,7 +279,7 @@ is quoted in each row.
   gossip states; the lab check planned as answer A62 (its prompt with the owner) has not run.
 - 3dy (2026-10-30): `HINTS_COMPRESSION` (P22) and `STALE_REPORT` (P24) blocking, unit tests only
   (`DsePreflightTest`, `ClusterAggregateTest`); DSE was not run with `hints_compression`.
-- 3dz (2026-10-31, awaiting the upgrade owner's approval): the lost node now a DSE node or an HCD 2.0 node (P15's
+- 3dz (2026-10-30, awaiting the upgrade owner's approval): the lost node now a DSE node or an HCD 2.0 node (P15's
   follow-up; in-JVM `Dse6LostDseNodeTest` and `Dse6LostNodeOfThisSoftwareTest` inject the lost node's gossip state);
   the replay of the view updates DSE stored (P26: `DseFixtures.dse68Mutation` builds them in DSE's layout, checked
   against the hints fixtures of DSE 6.8.65 and 6.9.26; no DSE-written stored view update, a collection item); the
@@ -425,7 +425,7 @@ In the order of the reference; anchors without ids are not listed.
   reviewer's request, beyond the owner's approval (7.1.22, 7.1.30): `plan/patches.md` 7.2.19 asked the owner, with the
   blocking, and the owner kept both ("P22: block", 7.1.40). Unit tests only (`DsePreflightTest`, with the helper
   `HintsDescriptorBytes`).
-- 3dz (2026-10-31, awaiting the upgrade owner's approval; not validated): DSE encrypts its hints files with `dse.yaml`'s
+- 3dz (2026-10-30, awaiting the upgrade owner's approval; not validated): DSE encrypts its hints files with `dse.yaml`'s
   `system_info_encryption`, through its encrypting compressor (`EncryptingLZ4Compressor`), which the header records as
   the hints compression, and decrypts them with the key the header names, from its key provider: read in DSE 6.9.26's
   jars (7.2.19), where the documents said `transparent_data_encryption_options`. The remedy as P22's amended commit
@@ -479,7 +479,7 @@ In the order of the reference; anchors without ids are not listed.
 
 ### `s1-tls-fallback`
 
-- 3dz (2026-10-31; a new anchor, accepted in `tools/check-runbook-split.sh`; awaiting the upgrade owner's approval; not
+- 3dz (2026-10-30; a new anchor, accepted in `tools/check-runbook-split.sh`; awaiting the upgrade owner's approval; not
   validated): the owner's "7.2.11: b" (`plan/patches.md` 7.1.33), implemented by P18's follow-up (`c840621f9c`; on the
   integration branch since `a47965428c`): `DseTlsPorts.sslFallback` and `plainFallbackRefusal`, called by
   `OutboundConnection` and `NettyStreamingConnectionFactory` (streaming beyond the decision, owner to confirm, 7.2.21);
@@ -620,7 +620,7 @@ In the order of the reference; anchors without ids are not listed.
   those dropped and counted. Source: `DseHintsConverter` of P08 (`122f18c75a`; on the integration branch `164fb26700`):
   a hint whose decoding fails on an unknown column is dropped, counted as `unknownColumn` and named in a WARN, where it
   failed the whole file.
-- 3dz (2026-10-31, awaiting the upgrade owner's approval; reference only): a DSE hint of a view translated and
+- 3dz (2026-10-30, awaiting the upgrade owner's approval; reference only): a DSE hint of a view translated and
   delivered when the catalog lists exactly its hidden column, otherwise the WARN of appendix A.10 and the hint dropped
   for an unknown column: P26 (`7c43bffe6e`; on the integration branch since `a19d77fdaa`; `DseViewWireFormat`,
   `Columns.deserialize` with `storedByDse`, `DseHintsConverter`'s javadoc).
@@ -895,7 +895,7 @@ In the order of the reference; anchors without ids are not listed.
   view, new code of P20 at the owner's word (`plan/patches.md` 7.1.27; `BatchlogManager.describeRepair`, on the
   integration branch since `1751a64229`); the DSE view update in DSE's batchlog that cannot be decoded:
   `DseViewWireFormat`'s javadoc (P20; `plan/patches.md` 7.2.14).
-- 3dz (2026-10-31, awaiting the upgrade owner's approval): the advice for a view as P20's follow-up words it, the
+- 3dz (2026-10-30, awaiting the upgrade owner's approval): the advice for a view as P20's follow-up words it, the
   repair of the view on every node first (`BatchlogManager.describeRepair`, P20's `8bce824c5b`; on the integration
   branch since `cdfe5b5737`, with P15's suffix by the sibling rule; `plan/patches.md` 7.1.34); "the ERROR says to repair
   the view on every node, or its base table, or to rebuild the view", where it said "to repair its base table or
@@ -939,7 +939,7 @@ In the order of the reference; anchors without ids are not listed.
   `refuseJoinWithDsePeersInGossip` (P15 at `be1fd14788`; on the integration branch since `9bdd59de4d`, the same texts at
   `703b9d6d6f`). The lab check planned as answer A62 (a stopped DSE node becomes lost after the threshold, a running one
   never does, in both modes) has not run.
-- 3dz (2026-10-31, awaiting the upgrade owner's approval; not validated): the owner's "7.2.18: yes" and "7.2.16: ye"
+- 3dz (2026-10-30, awaiting the upgrade owner's approval; not validated): the owner's "7.2.18: yes" and "7.2.16: ye"
   (`plan/patches.md` 7.1.39 and 7.1.37), implemented by P15's follow-up (`8a4b6c9b18`; on the integration branch since
   `c033c63435`): the heading "A node lost for good during the upgrade" (the label in `tools/check-runbook-split.sh`
   follows) and the symptom row; the rule for both kinds of node (`DseUpgradeGuards.isLostNode`, `lostNodeKind`,
@@ -1023,7 +1023,7 @@ In the order of the reference; anchors without ids are not listed.
 - 3dx (2026-10-30, awaiting the upgrade owner's approval): `join` among the refused operations, the replacement's text
   in `DSE_6` with its ways out, the refusal of `removenode` of a lost DSE node while another is not known to be lost,
   and the pointer to section 6, from P15 (`be1fd14788`; `StorageService.joinRing`, `DseUpgradeGuards`).
-- 3dz (2026-10-31, awaiting the upgrade owner's approval): the replacement's refusal as P15's follow-up words it, naming
+- 3dz (2026-10-30, awaiting the upgrade owner's approval): the replacement's refusal as P15's follow-up words it, naming
   only the removal (`REPLACE_REMEDY`), the refusal of `removenode` naming "the DSE 6 node <node>" or "the node <node> of
   this software" (`describe`), the two startup refusals of
   `cassandra.internode_compatibility_mode.lost_node_silence_seconds` (`checkLostNodeSilence`,
@@ -1047,7 +1047,7 @@ In the order of the reference; anchors without ids are not listed.
 - 3dx (2026-10-30, awaiting the upgrade owner's approval): the periodic status line with the entries of the record of
   DSE 6 peers that are not addresses (`DseUpgradeGuards.statusLine`, P15); the WARN of an unknown index class loaded as
   a no-op index in `DSE_6`, aligned by P17 on "it must be dropped on DSE before the upgrade".
-- 3dz (2026-10-31, awaiting the upgrade owner's approval): the WARN of the refused plain-text retry, as
+- 3dz (2026-10-30, awaiting the upgrade owner's approval): the WARN of the refused plain-text retry, as
   `DseTlsPorts.sslFallback` logs it once per peer (P18's follow-up, `c840621f9c`; on the integration branch since
   `a47965428c`), with the reasons of `plainFallbackRefusal`; the row of section 6's table that points to it.
 
@@ -1070,7 +1070,7 @@ In the order of the reference; anchors without ids are not listed.
 - 3dv (2026-10-29): in both files, a compressed file is one "written while DSE's `hints_compression` was set" (the
   reference adds "which section 1 rules out", `s1-release`, above), since such a file can remain after the key is
   removed.
-- 3dz (2026-10-31, awaiting the upgrade owner's approval): the WARN of a view update DSE stored that is not translated,
+- 3dz (2026-10-30, awaiting the upgrade owner's approval): the WARN of a view update DSE stored that is not translated,
   once per view (`DseViewWireFormat.resolveStoredHiddenColumn`, P26 at `7c43bffe6e`; on the integration branch since
   `a19d77fdaa`), with what follows for a batch, a hint and a commit log mutation; a commit log replay error stops the
   start with the default `commit_failure_policy` (`CommitLogReplayer.shouldSkipSegmentOnError`,
@@ -1187,7 +1187,7 @@ In the order of the reference; anchors without ids are not listed.
   change the upgrade owner chose, awaiting the upgrade owner's approval: …" (the lost DSE node, appendices A.3, A.4, A.7
   and A.9, the advice for a view batch): 3dx (`plan/patches.md` 7.1.32). "Corrected again on 2026-10-30, with the
   preflight tool as HCD 2.0 now ships it, awaiting the upgrade owner's approval: …": 3dy (the sections above).
-  "Corrected on 2026-10-31, with the code changes the upgrade owner chose, awaiting the upgrade owner's approval: …":
+  "Corrected on 2026-10-30, with the code changes the upgrade owner chose, awaiting the upgrade owner's approval: …":
   3dz (the sections above; `plan/patches.md` 7.1.33 to 7.1.35, 7.1.37 and 7.1.39). The status block of `RUNBOOK.md`
   names the same corrections.
 - Version 1.2's revision of 2026-10-20 no longer names "the default memtable pinned to `TrieMemtableStage2`": 3de (the
@@ -1225,7 +1225,7 @@ In the order of the reference; anchors without ids are not listed.
 - 3dy (2026-10-30): the refusal for a `rows/…` resource granted permissions, where it said a `rows/…` resource: a row of
   a `rows/` resource without permissions grants nothing (`Dse6AccessControlCheck`, as P16 opened it; P23's
   `SchemaInspector` reads it the same way).
-- 3dz (2026-10-31, awaiting the upgrade owner's approval): the new section 4, internode encryption without a
+- 3dz (2026-10-30, awaiting the upgrade owner's approval): the new section 4, internode encryption without a
   plain-text retry towards DSE nodes (`s1-tls-fallback` above; P18's follow-up, `plan/patches.md` 7.1.33 and 7.2.21).
 
 ### `OVERVIEW.md`
@@ -1376,7 +1376,7 @@ In the order of the reference; anchors without ids are not listed.
   check of the hints files' headers, counted with the preflight's tests); group 14 +3 (the comments of the two-DC
   tests). The totals: 151 main files, +23,482/−541; 844 test files, +60,840/−289; 995 files, +84,322/−830.
 - 3dz: section 3's exception for a node gone for good, DSE or HCD 2.0 (P15's follow-up), and section 6's runbook line
-  on the corrections of 2026-10-31, awaiting the upgrade owner's approval. Section 8's counts measured again against
+  on the corrections of 2026-10-30, awaiting the upgrade owner's approval. Section 8's counts measured again against
   `b8bdd16490`, after the follow-ups of P20, P18 and P15 and P26 reached the integration branch (`cdfe5b5737`,
   `a47965428c`, `a19d77fdaa`, `c033c63435`, each a fast-forward from the merge of 3dy's documents, `a534eda18a`); "as
   of 2026-10-30" stays (the code of that day): group 1 `DseFixtures` (+107); group 2 `CassandraRelevantProperties`
@@ -1416,7 +1416,7 @@ In the order of the reference; anchors without ids are not listed.
   loses the row of `hints_compression`, which the tool now checks. Sources: the tool at `612b479b15`, equal to P25's
   branch (`52af03c110`); the blocking of `HINTS_COMPRESSION` with the check of the headers and of `STALE_REPORT` with
   its limits marked as confirmed by the upgrade owner ("P22: block", "P24: yes": `plan/patches.md` 7.1.40).
-- 3dz (2026-10-31, awaiting the upgrade owner's approval; not validated): DSE encrypts its hints files with `dse.yaml`'s
+- 3dz (2026-10-30, awaiting the upgrade owner's approval; not validated): DSE encrypts its hints files with `dse.yaml`'s
   `system_info_encryption`, through its encrypting compressor (`EncryptingLZ4Compressor`), which the header records as
   the hints compression, and decrypts them with the key the header names, from its key provider: read in DSE 6.9.26's
   jars (7.2.19), where the documents said `transparent_data_encryption_options`. The remedy as P22's amended commit

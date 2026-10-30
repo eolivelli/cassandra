@@ -4853,7 +4853,7 @@ counts; `README.md` the status.
 
 Decision 3dy records it.
 
-## 2026-10-31 — the follow-ups of P15, P18 and P20 done, P26 opened, every PR ported to origin (3dz)
+## 2026-10-30 — the follow-ups of P15, P18 and P20 done, P26 opened, every PR ported to origin (3dz)
 
 **P20's follow-up** (7.2.13, the owner's "7.2.13: yes", 3dy): `8bce824c5b`, the second commit of fork PR #96, on
 2026-10-30; on the integration branch `cdfe5b5737`, built on `a534eda18a` (the merge of 3dy's documents). The ERROR of
@@ -4965,7 +4965,7 @@ must not use, and appendix B gives its remedy; the preflight blocks on it with `
 `hints_compression` and on the files' headers with `HINTS_COMPRESSION`, as the documents now say; the collection's
 answer A06 (Q06.08) is annotated. Appendix A.10 of `RUNBOOK.md` says that a DSE commit log mutation that cannot be
 translated keeps the node from starting: stop and report. The "Not validated" lists, the status block of `RUNBOOK.md`
-and a line of the reference's Header history name these corrections of 2026-10-31, awaiting the upgrade owner's
+and a line of the reference's Header history name these corrections of 2026-10-30, awaiting the upgrade owner's
 approval; "The procedure in brief" and section 1 item 5 say "a node lost for good". `OVERVIEW.md` §3 (the exception for
 a node, DSE or HCD 2.0), §6 (the corrections) and §8, whose counts are measured again against `b8bdd16490` at
 `2b49cfe285` (152 main files, +23,915/−544; 847 test files, +62,750/−289; 999 files, +86,665/−833: group 1 +107 in its

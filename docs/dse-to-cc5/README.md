@@ -6,7 +6,7 @@ Cassandra" shipped as HCD 2.0) possible, and about automating it.
 
 **Start here:** [OVERVIEW.md](OVERVIEW.md), the design in one page for readers new to the project.
 
-Status (2026-10-31): **runbook version 2.2, not for production**: version 2.0, the short operator runbook split from 1.2
+Status (2026-10-30): **runbook version 2.2, not for production**: version 2.0, the short operator runbook split from 1.2
 (stage 14b) and approved by the upgrade owner (decision 3cp), with the runbook changes R9, R10 and R11 the owner
 approved on 2026-10-21 (decision 3cq), the two corrections after A60 (decision 3db), no build date (decision 3dc) and
 the corrections after A61 (decision 3dd), all approved (the wording written beyond 3dc and 3dd's corrections on
@@ -22,7 +22,7 @@ node lost for good during the upgrade (section 6), which follows the code change
 appendices A.3, A.4, A.7 and A.9 as HCD 2.0 now words them and the advice for a view batch in section 6, added on
 2026-10-30, awaiting the owner's approval (3dx, not validated), with the preflight tool's texts and checks as HCD 2.0
 now ships them and the snapshot named `pre-hcd-<timestamp>`, corrected the same day, awaiting the owner's approval
-(3dy, not validated), and the corrections of 2026-10-31 with the code changes the owner chose (a node lost for good,
+(3dy, not validated), and the corrections of 2026-10-30 with the code changes the owner chose (a node lost for good,
 DSE or HCD 2.0, with its silence threshold a property; the advice for a view batch; the view updates DSE stored now
 replayed; no plain-text retry of internode TLS towards DSE nodes, also in `SECURITY.md`), awaiting the owner's approval
 (3dz, not validated);

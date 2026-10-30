@@ -3882,7 +3882,7 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    on the preview's origin PR, the lost-node silence threshold a property (P15 follow-up), both new preflight findings
    blocking; recorded as decided, the code in progress (`plan/patches.md` 7.1.33 to 7.1.40). Details in `HISTORY.md`
    (2026-10-30, 3dy).
-3dz. (2026-10-31) **The follow-ups of P15, P18 and P20 done, P26 opened.** P20's second commit (`8bce824c5b`): the
+3dz. (2026-10-30) **The follow-ups of P15, P18 and P20 done, P26 opened.** P20's second commit (`8bce824c5b`): the
    advice of a kept view batch repairs the view on every node first (7.2.13). P18's second commit (`c840621f9c`): in
    `DSE_6` no plain-text retry of a connection the configuration encrypts to a peer not known at 4.0 or later, for
    messaging and, beyond the owner's decision, streaming (owner to confirm, 7.2.21; recommended: keep), with a WARN once
@@ -3903,7 +3903,7 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    behaviour in section 6, section 3b step 3b and appendix A.10, a new section 1 paragraph on the refused plain-text
    retry with its WARN (appendix A.9) and `SECURITY.md` section 4, awaiting the owner's approval; `OVERVIEW.md` §8's
    counts measured again against `b8bdd16490` (152 main files, +23,915/−544; 847 test files, +62,750/−289; 999 files,
-   +86,665/−833). Details in `HISTORY.md` (2026-10-31, 3dz).
+   +86,665/−833). Details in `HISTORY.md` (2026-10-30, 3dz).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

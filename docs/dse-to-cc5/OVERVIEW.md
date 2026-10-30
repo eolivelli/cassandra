@@ -167,7 +167,7 @@ The full list is [section 0 of RUNBOOK.md](RUNBOOK.md#s0).
   preflight tool as HCD 2.0 now ships it (its texts cite no runbook section any more, its new checks of DSE's
   compressed hints files and of the age of the reports it aggregates, how long the reads of a rollback hold, and the
   snapshot of each upgrade named `pre-hcd-<timestamp>`), await the upgrade owner's approval (not validated). So do the
-  corrections of 2026-10-31, with the code changes the upgrade owner chose: the procedure covers a node lost for good,
+  corrections of 2026-10-30, with the code changes the upgrade owner chose: the procedure covers a node lost for good,
   DSE or HCD 2.0, with a silence threshold an operator can set; the advice for a batch that writes to a materialized
   view repairs the view first; HCD 2.0 now replays the view updates DSE stored in its batchlog, hints and commit log;
   an upgraded node no longer retries internode TLS in plain text towards DSE nodes; and the setting with which DSE

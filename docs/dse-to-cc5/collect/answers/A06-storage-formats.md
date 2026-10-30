@@ -289,7 +289,7 @@ Cipher and IV strategy: DSE uses AES typically, with the IV stored in the encryp
 
 **Confidence.** MEDIUM (class naming and split confirmed; specific cipher choices and key file format not extracted — `com.datastax.bdp.cassandra.crypto` source not read)
 
-**Annotation (2026-10-31, decision 3dz).** The hints part is contradicted by a later reading of DSE 6.9.26's code:
+**Annotation (2026-10-30, decision 3dz).** The hints part is contradicted by a later reading of DSE 6.9.26's code:
 DSE encrypts its hints files while `dse.yaml` enables `system_info_encryption`, through its encrypting compressor
 (`EncryptingLZ4Compressor`), which the hints file's header records as its compression, and not through
 `transparent_data_encryption_options`; the key comes from the header and DSE's key provider. Not checked on DSE 6.8;

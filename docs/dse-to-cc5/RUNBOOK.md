@@ -17,7 +17,7 @@
 > its corrections of the same day, the preflight tool's texts as it now words them (they cite no runbook section any
 > more; section 1, appendix A.11), its new checks (the hints files of section 1, the age of the reports the aggregate
 > reads, how long the reads of section 4 step 6 hold) and the snapshot tag `pre-hcd-<timestamp>` (section 3b step 1,
-> section 4), and its corrections of 2026-10-31, with the code changes the upgrade owner chose (section 6's procedure
+> section 4), and its corrections of 2026-10-30, with the code changes the upgrade owner chose (section 6's procedure
 > for a node lost for good, now a DSE node or an HCD 2.0 node, with its silence threshold as a system property and the
 > texts of appendix A.7; the advice for a materialized view in section 6's entry on a batch that cannot be decoded; the
 > view updates DSE stored, which HCD 2.0 now replays, section 6 and appendix A.10; no plain-text retry of internode TLS
