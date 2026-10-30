@@ -55,6 +55,16 @@
 
 **Confidence.** HIGH
 
+> **Erratum (2026-10-30, local run on DSE 6.8.65).** The table is DSE 6.9's (read from 6.9.25; DSE 6.9.26 echoes 11 as
+> it says). DSE 6.8.65 answers a plain pre-4.0 first message at `11` with its own version, `1024` (relative 4 << 8),
+> not with `11`. An upgraded node whose check required the exact echo (the review fix of split P11, integration
+> commit `c6debdf154`) refused it: DEBUG `Result of connection initiation ... is INCOMPATIBLE` and `Incompatible peer:
+> /<ip>:7000, messaging version: 1024` once a second, then ERROR `Unable to gossip with any peers` in the shadow
+> round after 60 s. With the check before it, which compared the answer after mapping a DSE version to the dialect, the
+> upgraded node sent its third message at 11 and DSE 6.8.65 accepted it on the same socket (L04 on build `125c9a2d960`,
+> and the lab runs on DSE 6.8.65). The fix (P11's follow-up) accepts the echo or, at 11, a well-formed DSE version.
+> What DSE 6.8 answers to `10` and `12`, and the lines of its `handleStart` that give `1024`, have not been read.
+
 ---
 
 ### Q19.02 — DSE-initiated sequence, per attempt
