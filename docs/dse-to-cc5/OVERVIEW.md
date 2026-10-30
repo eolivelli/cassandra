@@ -109,9 +109,11 @@ flowchart LR
    every node to the latest DSE 6.8 or 6.9 patch release. Remove what HCD 2.0 does not support: DSE features outside DSE
    core, and the access controls listed in [SECURITY.md](SECURITY.md). Configure every client driver to use native
    protocol version 4, which both products accept. Turn off the NodeSync flag of every replicated table (the NodeSync
-   service itself goes off after the preflight). Choose the SAI version to pin. With several data centers, put the
-   replicated system keyspaces in every data center. Then restart every DSE node once, so the changes take effect; with
-   internode TLS on DSE 6.9, turn on DSE's legacy TLS port in that restart (required: the preflight blocks without it).
+   service itself goes off after the preflight). Choose the SAI version to pin. Give `system_auth` three replicas (or as
+   many as the nodes), so that with three nodes or more an upgraded node can start while one node is down, and with
+   several data centers put the replicated system keyspaces in every data center. Then restart every DSE node once, so
+   the changes take effect; with internode TLS on DSE 6.9, turn on DSE's legacy TLS port in that restart (required: the
+   preflight blocks without it).
 2. **Run the preflight tool on every DSE node** ([section 1, item 0](RUNBOOK.md#s1-item0)). Fix every blocking finding
    and run it again, until every node and the whole cluster report `READY`. Then run a full repair.
 3. **Upgrade the nodes one at a time** ([section 3](RUNBOOK.md#s3)). With several data centers, finish one data center
@@ -172,14 +174,23 @@ The full list is [section 0 of RUNBOOK.md](RUNBOOK.md#s0).
   view repairs the view first; HCD 2.0 now replays the view updates DSE stored in its batchlog, hints and commit log;
   an upgraded node no longer retries internode TLS in plain text towards DSE nodes; the setting with which DSE
   encrypts its hints files is named correctly, `system_info_encryption`; and the preflight's findings on encryption
-  name what that setting encrypts and the order of the restart and of the rewrite (not validated).
+  name what that setting encrypts and the order of the restart and of the rewrite (not validated). The corrections of
+  the same day from a test cluster on DSE 6.9.26 and test runs on DSE 6.8.65 and 6.9.26 also await the upgrade owner's
+  approval: the procedure
+  for a DSE node lost for good, now validated up to its assassination; hints that a DSE node with NodeSync left on
+  applies but does not acknowledge; the whole key directory of DSE kept while encrypted data is left, the order of the
+  restart and of the rewrite confirmed but for the replay of encrypted commit log segments and the rewrite once every
+  node runs with the setting off; `system_auth` with three replicas in a single data center too; the replay of the
+  view updates DSE stored, now validated.
   [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md) is its reference, with the same section numbers: the full procedure, the
   rationale, the edge cases and what was validated.
 - **Validated on DSE 6.9.26**: one data center of three nodes, and two data centers of three nodes each, with
   internode TLS off and with `internode_encryption` set to `dc`, `rack` and `all`. The full rolling upgrade,
   rollbacks and the flag drop all ran.
 - **Validated on DSE 6.8.65**, in one data center: without internode TLS the full rolling upgrade, the flag drop and
-  rollbacks; with `internode_encryption: all`, the mixed phase with one node upgraded. In two data centers, development
+  rollbacks; with `internode_encryption: all`, the mixed phase with one node upgraded; on a smaller test cluster, the
+  replay of the view updates DSE stored and the order of the restart and of the rewrite with `system_info_encryption`
+  (as on DSE 6.9.26). In two data centers, development
   runs only.
 - **Not validated:** several data centers on DSE 6.8; some rollback cases with internode TLS. The runbook's header
   lists every item, under ["Not validated"](RUNBOOK.md#not-validated).
