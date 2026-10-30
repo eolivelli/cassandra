@@ -264,7 +264,7 @@ where a reviewer should look hardest.
 | A manager | This page, then [section 0 of RUNBOOK.md](RUNBOOK.md#s0) (the limits). |
 | An operator | [SECURITY.md](SECURITY.md), then [RUNBOOK.md](RUNBOOK.md) from the top, with the "Details" links of each section to [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md); [PREFLIGHT.md](PREFLIGHT.md) for the checks of the preflight tool. |
 | An engineer | [plan/compat-mode-design.md](plan/compat-mode-design.md), [plan/stages.md](plan/stages.md) and [plan/removal-ticket.md](plan/removal-ticket.md) (the code to remove once DSE 6 support is dropped); section 8 above for the code areas; [PREFLIGHT.md](PREFLIGHT.md) for what the preflight tool checks. |
-| Curious about the history | [README.md](README.md) and [HISTORY.md](HISTORY.md). |
+| Curious about the history | [README.md](README.md) (status) and [plan/stages.md](plan/stages.md) (decisions). |
 
 ## 10. Glossary
 

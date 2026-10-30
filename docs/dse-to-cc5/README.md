@@ -215,7 +215,11 @@ as the documents said), corrected in the documents too (7.2.19); the tool's TDE 
 P22's follow-up with P23 to P25 rebased on it, and the documents follow (7.1.42; 3dz).
 Next: at the release cut, the release's version number in the runbook's header and section 1. Stage 15's TDE work is
 parked (3ck) and out of scope of the first version, as are stage 13 and the validation at scale (3dd). This branch holds
-the documents, questionnaires, answers and lab automation; `HISTORY.md` has the details.
+the documents, questionnaires, answers and lab automation; `plan/stages.md` and `plan/patches.md` record the decisions
+and the steps. The chronological log `HISTORY.md` was removed on 2026-10-30 at the owner's request: the mentions of it
+in the plan and the collection files refer to its copy in the git history, found with
+`git log --diff-filter=D -- docs/dse-to-cc5/HISTORY.md`, then read with
+`git show <commit>^:docs/dse-to-cc5/HISTORY.md`.
 
 **Scope of the first version** (decision 3q): one data center (the labs have three racks, one node each), for the
 owner's team to review, not for production. Several data centers and large clusters are stage 14 of
@@ -263,7 +267,6 @@ team (DSE 6.8.65 too, and anything else that does not need DSE's code: decision 
 | `RUNBOOK.md` | The operator runbook, version 2.2 (version 2.0, approved by the owner, with the changes approved on 2026-10-21; version 2.2 names the HCD 2.0 release required, without a build date; one or more data centers; not for production): only what the operator does, with a "Details" link per section to the reference. Security, preflight, per-node procedure, rollback, flag drop, troubleshooting, error texts, DSE features to remove, drivers. | operators, everyone |
 | `RUNBOOK-REFERENCE.md` | The reference of the runbook: the full procedure (version 1.2's text with every approved correction since), the rationale, the edge cases, what was and was not validated, the version history, and Appendix R, where each step went. Same section numbers and anchors as `RUNBOOK.md`; no ids of the project (decision 3cv). | reviewers, engineers |
 | `PREFLIGHT.md` | Every check of the preflight tool `dsepreflight`: its modes, options, exit codes and report, every finding code with its severity, condition, remedy and runbook section, and what it does not check. | operators, engineers |
-| `HISTORY.md` | Chronological log of every step, decision and outcome; source for the final report. Owned by the engineering side, not by the collector. | everyone |
 | `background/feasibility-report-2026-09-22.md` | The original study: gates, evidence index, two-hop path. Read first. | everyone |
 | `background/dse69-vs-cassandra311.md` | Earlier fact sheet produced from the DSE 6.9 source (formats, protocols, gossip). | everyone |
 | `background/what-we-already-know.md` | DSE-compatibility code that already exists in `main-5.0` and in `origin/hcd-1.2.3`, so nobody re-collects it. | everyone |

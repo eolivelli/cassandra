@@ -47,8 +47,8 @@ Two read-only surveys of H and M (2026-09-25) settle the size of the wire work:
   message that names the stage and the answers it relies on. No stage merges with failing tests.
   *Since 2026-10-20 (decision 3ch):* every merge into `dse-to-cc5-integration` runs all the DSE
   unit test classes and all the DSE in-JVM test classes, and is pushed only when they are green,
-  or when every failure is explained and recorded (in this plan and in `HISTORY.md`); a failure
-  so recorded is an exception to the rule above, and is named as one in both. The upgrade tests
+  or when every failure is explained and recorded in this plan (decision 3ch, amended by 3ea); a failure so recorded
+  is an exception to the rule above, and is named as one there. The upgrade tests
   that need upstream Cassandra 4.0 or 4.1 dtest jars (the four of decision 3cg among them) are
   not part of this gate, nor of any other test run of this work (decision 3co). *Since 2026-10-21 (decision 3cx):*
   the gate's unit test classes are those of `plan/gate-3ch-unit-classes.txt`: the test classes this work changed in
@@ -63,7 +63,7 @@ Two read-only surveys of H and M (2026-09-25) settle the size of the wire work:
   milestone, stage, test class, runbook change, pull request or commit of this work, and credit no run; they state
   what to do, why it is safe and what is or is not validated. `plan/runbook-sources.md` keeps the sources of each part
   (a change to these documents adds its sources there), and `tools/check-runbook-split.sh` (check (g)) keeps the ids
-  out. The plan, the collection files, `README.md`, `HISTORY.md` and the code's comments keep their ids.
+  out. The plan, the collection files, `README.md` and the code's comments keep their ids.
 * **`NONE` invariance**: every stage runs the existing unit tests of the packages it touches with
   the default configuration and must not change them; stages that touch `net/` also run
   `test-jvm-dtest-some` for `MessageForwardingTest`, `GossipTest`, `NativeMixedVersionTest`.
@@ -87,7 +87,7 @@ Two read-only surveys of H and M (2026-09-25) settle the size of the wire work:
 * JDK 17 for this tree; JDK 11 to build the H dtest jar (stage 5).
 * *Since 2026-10-20 (decision 3cl), until the owner says otherwise:* independent work may
   run in parallel workers, each in its own worktree and on its own files; the rule of one task
-  at a time (adopted after the review round of 2026-09-25/26, `HISTORY.md`) is suspended
+  at a time (adopted after the review round of 2026-09-25/26) is suspended
   meanwhile. Every patch still has its picky review before it is pushed.
 
 ## 2. The stages
@@ -668,8 +668,8 @@ health gate with a 10-minute stop-and-report timeout, no fixed wait; after the l
 Content: operator runbook (the product deliverable, decision 3g: detailed manual procedures, not playbooks) whose
 **first section is `SECURITY.md`** (the DSE access controls this software ignores, and the fail-fast checks), then the
 preflight checklist, the per-node procedure, rollback, flag drop, error texts of stages 1, 2 and 9, the DSE feature
-removal list, driver requirements, the list of guarded call sites for the removal ticket; `HISTORY.md` entry and
-report (`AGENTS.md` stays, decision 3r).
+removal list, driver requirements, the list of guarded call sites for the removal ticket; the log entry (then
+`HISTORY.md`) and report (`AGENTS.md` stays, decision 3r).
 
 **First version (decision 3q):** for the owner's team to review, never for production, so no preflight gate on several
 data centers; runbook §0 says so. It is validated on one data center with three racks, one node each (both labs):
@@ -3205,15 +3205,15 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    answering the corrective step stage 15 (a) proposed after its two exceptions to §1's "no stage merges with failing
    tests"): all the DSE unit test classes and all the DSE in-JVM test classes run on every merge into
    `dse-to-cc5-integration`, and the merge is pushed only when they are green, or when every failure is explained and
-   recorded, in this plan and in `HISTORY.md`, as an exception to the rule that no stage merges with failing tests. §1
-   says so, next to that rule. The proposal's second part, the rollback test's follow-up settled before the next code
-   merge, is not part of the rule as the owner stated it: that follow-up is in the next code round (stage 15 (a), update
-   of 2026-10-20), whose merge into `dse-to-cc5-integration` is then pushed only with `Dse6RollbackArtefactsTest` green
-   or its failures explained and recorded. *2026-10-20: stage 15 (a)'s code round ran this gate on its branch and again
-   on its merge into `dse-to-cc5-integration` before the push; `Dse6RollbackArtefactsTest` was green 12 times in a row
-   after the fix of its root cause (the in-JVM stop's sstable deletions), and the two unit classes that cannot finish
-   within the class timeout (killed by it, or, on the merge, one failing on the port the killed fork held) were green
-   alone (stage 15 (a)).*
+   recorded in this plan (and, until 3ea, in `HISTORY.md`) as an exception to the rule that no stage merges with failing
+   tests. §1 says so, next to that rule. The proposal's second part, the rollback test's follow-up settled before the
+   next code merge, is not part of the rule as the owner stated it: that follow-up is in the next code round (stage 15
+   (a), update of 2026-10-20), whose merge into `dse-to-cc5-integration` is then pushed only with
+   `Dse6RollbackArtefactsTest` green or its failures explained and recorded. *2026-10-20: stage 15 (a)'s code round ran
+   this gate on its branch and again on its merge into `dse-to-cc5-integration` before the push;
+   `Dse6RollbackArtefactsTest` was green 12 times in a row after the fix of its root cause (the in-JVM stop's sstable
+   deletions), and the two unit classes that cannot finish within the class timeout (killed by it, or, on the merge, one
+   failing on the port the killed fork held) were green alone (stage 15 (a)).*
 3ci. (2026-10-20) **The runbook changes R-a to R-e of the A59 review are approved** (owner, verbatim: "approved all the
    runbook changes"; `collect/REVIEW-ROUND3.md`, A59 review). They follow DSE 6.9.26's code (A59 Q59.4, Q59.5). R-a:
    section 6's cause of the rolled-back node seen `DN` with internode TLS; at the node's generation change DSE stores
@@ -3907,6 +3907,10 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    section 1 and appendix B (7.1.42); `OVERVIEW.md` §8's counts measured again
    against `b8bdd16490`, at `57a86d1e49` (152 main files, +23,931/−544; 847 test files, +62,793/−289; 999 files,
    +86,724/−833). Details in `HISTORY.md` (2026-10-30, the two 3dz entries).
+3ea. (2026-10-30) **`HISTORY.md` deleted** (owner, verbatim: "you can delete the HISTORY.md file. it is no more
+   useful"). This plan and `plan/patches.md` record the decisions and the steps; the record of a failure that 3ch
+   requires goes in this plan only. The mentions of `HISTORY.md` left in this plan, `plan/patches.md` and the collection
+   files refer to its copy in the git history, as `README.md` says. `AGENTS.md` keeps its list unchanged (decision 3r).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

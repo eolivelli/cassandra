@@ -459,7 +459,7 @@ In the order of the reference; anchors without ids are not listed.
 - Stage 14's preflight changes of 2026-10-16 and 2026-10-19 (`MIXED_STORAGE_PORTS`, `INTERNODE_TLS` texts).
 - Lab M4 (2026-10-03): the Paxos-state fix was found there; A39 review (2026-10-04): the batchlog fix.
 - A49, A51, A56, A57, A58 and the M1 re-run: which lab run used which build (credits removed; the runs are in
-  `HISTORY.md` and the answers).
+  the answers).
 - A49: the aggregate's `Reports read: 6, in 2 data centers` line.
 - A51, A57, A58: `INTERNODE_TLS` validated between two data centers with `dc`, `rack`, `all`.
 - Stage 15 (a)'s code round of 2026-10-20 (fork PRs #61 to #63): transaction logs named for DSE (L03), the INFO line's
@@ -1651,5 +1651,5 @@ approved by the upgrade owner the same day (decision 3ci). **Not for production*
 Stage 14b (begun on 2026-10-20, decision 3cj) splits the runbook in two: this file keeps the text above, version 1.2
 with R-a to R-e, as the reference, and `RUNBOOK.md` becomes version 2.0, the short operator runbook, "the same procedure
 as 1.2 plus R-a to R-e; not for production", approved by the upgrade owner on 2026-10-20 (a decision of
-`plan/stages.md`). Changes to this text after the split are logged in `plan/stages.md` and `HISTORY.md`, not in this
+`plan/stages.md`). Changes to this text after the split are logged in `plan/stages.md`, not in this
 header.
