@@ -1003,14 +1003,15 @@ public class DsePreflightTest
         assertThat(NodeInspector.isSetValue(Map.of())).isFalse();
         assertThat(NodeInspector.isSetValue(" ")).isFalse();
         assertThat(NodeInspector.isSetValue(Map.of("class_name", "LZ4Compressor"))).isTrue();
-        assertThat(run.report.upgradePath.upgradeSteps).anyMatch(s -> s.startsWith("Hints: compressed DSE hints files, or hints_compression set: " +
+        assertThat(run.report.upgradePath.upgradeSteps).anyMatch(s -> s.startsWith("Hints: compressed or encrypted DSE hints files, or hints_compression set: " +
                                                                                     "see HINTS_COMPRESSION; "));
     }
 
     /**
      * HINTS_COMPRESSION from the hints files themselves: a DSE hints file whose header records a compression blocks, so
-     * that the files written before hints_compression was removed are found; the parameters are named, never their
-     * values. A header that cannot be read is a warning.
+     * that the files written before hints_compression was removed are found, and so does a file DSE encrypted while
+     * system_info_encryption was enabled in dse.yaml, whose header records the encryption as a compression; the parameters
+     * are named, never their values. A header that cannot be read is a warning.
      */
     @Test
     public void compressedDseHintsFilesBlock() throws IOException
@@ -1024,7 +1025,14 @@ public class DsePreflightTest
         assertThat(run.messages("HINTS_COMPRESSION"))
         .isEqualTo("DSE hints files written compressed or encrypted (the parameters their header records): " + compressed + " (compression); HCD " +
                    "2.0 cannot convert such a file at its start: it keeps the file and does not deliver its hints");
-        assertThat(run.findings("HINTS_COMPRESSION").get(0).remedy).contains("before the first node of the cluster is upgraded");
+        assertThat(run.findings("HINTS_COMPRESSION").get(0).remedy)
+        .isEqualTo("DSE writes such files while its cassandra.yaml sets hints_compression, or while dse.yaml sets enabled: true under " +
+                   "system_info_encryption, with which DSE encrypts its hints files through their compression (the header records the " +
+                   "encryption as a compression): remove hints_compression from DSE's cassandra.yaml and set enabled: false under " +
+                   "system_info_encryption in dse.yaml, each one that is set, and restart DSE on this node, so that the hints files it " +
+                   "writes from then on are neither compressed nor encrypted; the files written before keep their compression or " +
+                   "encryption: with every node up, and the key DSE encrypted them with still in place, wait until DSE has delivered " +
+                   "them and they are gone, before the first node of the cluster is upgraded, then run this tool again");
         assertThat(run.out).doesNotContain("s3cr3t");
         assertThat(run.codes(Finding.Severity.WARNING)).doesNotContain("HINTS_UNREADABLE");
         assertThat(NodeInspector.hintsFileParameters(node.hints.resolve(plain))).isEmpty();
@@ -1033,6 +1041,22 @@ public class DsePreflightTest
         Files.write(written, HintsDescriptorBytes.header(UUID.randomUUID(), -1, 1790335633211L, "LZ4Compressor"));
         assertThat(NodeInspector.hintsFileParameters(written)).containsOnlyKeys("compression");
         assertThat(NodeInspector.hintsFileParameters(DseFixtures.hintsFile(DseVersion.DSE_6_8_65))).isEmpty();
+
+        // a file DSE encrypted while system_info_encryption was enabled: its header records DSE's encrypting compressor
+        DseNodeFixture encryptedNode = node();
+        String encrypted = UUID.randomUUID() + "-1790335633212-v1.hints";
+        writeDseHintsHeader(encryptedNode.hints.resolve(encrypted),
+                            "{\"compression\":{\"class_name\":\"org.apache.cassandra.io.compress.EncryptingLZ4Compressor\"," +
+                            "\"parameters\":{\"cipher_algorithm\":\"AES/ECB/PKCS5Padding\",\"secret_key_strength\":\"128\"," +
+                            "\"secret_key_file\":\"k3y-s3cr3t\"}}}");
+        Run encryptedRun = assertBlocked(run(encryptedNode), "HINTS_COMPRESSION");
+        assertThat(encryptedRun.messages("HINTS_COMPRESSION"))
+        .isEqualTo("DSE hints files written compressed or encrypted (the parameters their header records): " + encrypted + " (compression); HCD " +
+                   "2.0 cannot convert such a file at its start: it keeps the file and does not deliver its hints");
+        assertThat(encryptedRun.findings("HINTS_COMPRESSION").get(0).remedy).isEqualTo(run.findings("HINTS_COMPRESSION").get(0).remedy);
+        assertThat(encryptedRun.report.upgradePath.upgradeSteps).anyMatch(s -> s.startsWith("Hints: compressed or encrypted DSE hints files, or " +
+                                                                                            "hints_compression set: see HINTS_COMPRESSION; "));
+        assertThat(encryptedRun.out).doesNotContain("EncryptingLZ4Compressor").doesNotContain("AES/ECB/PKCS5Padding").doesNotContain("k3y-s3cr3t");
 
         // a header cut short, or damaged: not known, a warning
         DseNodeFixture cut = node();

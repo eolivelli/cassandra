@@ -1596,11 +1596,16 @@ final class NodeInspector
             findings.add(blocking("HINTS_COMPRESSION",
                                   "DSE hints files written compressed or encrypted (the parameters their header records): " + list(compressed) +
                                   "; HCD 2.0 cannot convert such a file at its start: it keeps the file and does not deliver its hints",
-                                  "with every node up, wait until DSE has delivered them and they are gone, before the first node of the cluster is " +
-                                  "upgraded, then run this tool again; DSE writes such files while its cassandra.yaml sets hints_compression"));
+                                  "DSE writes such files while its cassandra.yaml sets hints_compression, or while dse.yaml sets enabled: true under " +
+                                  "system_info_encryption, with which DSE encrypts its hints files through their compression (the header records the " +
+                                  "encryption as a compression): remove hints_compression from DSE's cassandra.yaml and set enabled: false under " +
+                                  "system_info_encryption in dse.yaml, each one that is set, and restart DSE on this node, so that the hints files it " +
+                                  "writes from then on are neither compressed nor encrypted; the files written before keep their compression or " +
+                                  "encryption: with every node up, and the key DSE encrypted them with still in place, wait until DSE has delivered " +
+                                  "them and they are gone, before the first node of the cluster is upgraded, then run this tool again"));
         if (!unreadableHeaders.isEmpty())
             findings.add(warning("HINTS_UNREADABLE",
-                                 "DSE hints files whose header cannot be read, so whether they are compressed is not known: " + list(unreadableHeaders),
+                                 "DSE hints files whose header cannot be read, so whether they are compressed or encrypted is not known: " + list(unreadableHeaders),
                                  "run this tool again (DSE may have been writing them); if a file stays unreadable, find out why before the first node " +
                                  "of the cluster is upgraded: HCD 2.0 cannot convert a damaged hints file either"));
         if (!notDse.isEmpty())
@@ -1997,7 +2002,7 @@ final class NodeInspector
         steps.add("Sstable formats: " + p5);
         steps.add("Drivers: every driver pins native protocol V4; DSE continuous paging leaves no trace on disk, so check the drivers' settings " +
                   "(continuous paging is not available once a coordinator runs HCD 2.0)");
-        steps.add("Hints: " + (has("HINTS_COMPRESSION") ? "compressed DSE hints files, or hints_compression set: see HINTS_COMPRESSION; " : "") +
+        steps.add("Hints: " + (has("HINTS_COMPRESSION") ? "compressed or encrypted DSE hints files, or hints_compression set: see HINTS_COMPRESSION; " : "") +
                   (pendingHintsByTarget.isEmpty() ? "no DSE hints file pending" : pendingHintsByTarget.size() + " target(s) with DSE hints files pending; see the warning above"));
         steps.add("Snapshot: nodetool flush, then nodetool snapshot -t pre-hcd-<UTC timestamp>; copy cassandra.yaml, dse.yaml and cassandra-rackdc.properties aside");
         steps.add("Install: install HCD 2.0 with the settings to carry listed here");
