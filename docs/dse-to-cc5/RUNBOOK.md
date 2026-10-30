@@ -22,7 +22,9 @@
 > texts of appendix A.7; the advice for a materialized view in section 6's entry on a batch that cannot be decoded; the
 > view updates DSE stored, which HCD 2.0 now replays, section 6 and appendix A.10; no plain-text retry of internode TLS
 > towards DSE nodes, section 1 and appendix A.9; `system_info_encryption` in `dse.yaml` as the setting with which DSE
-> encrypts its hints files, section 1 and appendix B), await the upgrade owner's approval (not validated); not for
+> encrypts its hints files, section 1 and appendix B; the preflight's findings on encryption, which name what
+> `system_info_encryption` encrypts and the order of the restart and of the rewrite, section 0, section 1 and appendix
+> B), await the upgrade owner's approval (not validated); not for
 > production.** The versions and what each changed are in the reference's
 > [Header history](RUNBOOK-REFERENCE.md#history).
 > This is the operator's text: what to do, how to check it, and when to stop. Each section ends with a "Details" link
@@ -239,12 +241,12 @@ Details: [reference, "Stopping a node"](RUNBOOK-REFERENCE.md#stop).
   whole mixed phase. The preflight does not check the patch release.
 * **No encrypted (TDE) tables, no KMIP key provider: out of scope of this version.** Only clusters without encrypted
   tables, with `transparent_data_encryption_options` disabled and with `system_info_encryption` disabled in `dse.yaml`
-  (with it DSE 6.9.26 also encrypts its hints files, DSE 6.8 not checked: section 1, "Required DSE release"); the
-  preflight blocks on all three (`TDE_TABLE`, `TDE_COMMITLOG`). Check on a DSE node that no table or view uses the
-  `Encryptor` compression class, or any class whose name contains `Encrypt`:
-  `SELECT keyspace_name, table_name, compression FROM system_schema.tables;` and
-  `SELECT keyspace_name, view_name, compression FROM system_schema.views;`. A cluster that uses a KMIP key provider is
-  out of scope of this version.
+  (with it DSE also encrypts the tables `system.batches`, `system.paxos`, `system_backups.backup_stores` and
+  `system_backups.backup_configurations`, its commit log, saved caches and hints files: section 1, "Required DSE
+  release"); the preflight blocks on all three (`TDE_TABLE`, `TDE_COMMITLOG`). Check on a DSE node that no table or view
+  uses the `Encryptor` compression class, or any class whose name contains `Encrypt`: `SELECT keyspace_name, table_name,
+  compression FROM system_schema.tables;` and `SELECT keyspace_name, view_name, compression FROM system_schema.views;`.
+  A cluster that uses a KMIP key provider is out of scope of this version.
 * **Internode TLS and compression.** `internode_compression` `dc` or `all` both ran. With internode TLS (any
   `internode_encryption` but `none`): on HCD 2.0 carry DSE's `server_encryption_options` keys and `ssl_storage_port`,
   and keep `legacy_ssl_storage_port_enabled: false` (section 3b step 3); on DSE 6.9 set
@@ -291,13 +293,16 @@ hints uncompressed, but the files written before keep their compression. Before 
 node up, wait until
 `find <hints_dir> -name '*-v*.hints' ! -name '*-Statistics.hints' ! -newer /root/hints-uncompressed-since` prints
 nothing (DSE delivers those files), then `rm /root/hints-uncompressed-since`; if one stays, report it to the upgrade
-owner. Do not set the key again during the upgrade *(not validated)*. DSE 6.9.26 also encrypts its hints files, through
-their compression, while `dse.yaml` sets `enabled: true` under `system_info_encryption` (DSE 6.8 not checked), a setting
-section 0 rules out: set `enabled: false` there with the same restart, then run `nodetool upgradesstables -a system` on
-the node (section 0, appendix B), and wait for the older files the same way, with the key DSE encrypted them with still
-in place. The preflight blocks with `TDE_TABLE` while `system_info_encryption` is enabled, and with `HINTS_COMPRESSION`
-while `hints_compression` is set or a DSE hints file on the node is compressed or encrypted, as its header records
-(naming the files) *(not validated, unit tests only)*. No tool checks the patch release: check `dse -v` on every node.
+owner. Do not set the key again during the upgrade *(not validated)*. DSE 6.8.65 and 6.9.26 (read in their code; later
+patch releases taken to do the same) also encrypt their hints files, through their compression, while `dse.yaml` sets
+`enabled: true` under `system_info_encryption`, a setting section 0 rules out: set `enabled: false` there with the same
+restart, on every node, with the system key (in DSE's `system_key_directory`) still in place (the restart replays the
+older commit log segments, encrypted too); then, once DSE runs with it off on every node, run `nodetool upgradesstables
+-a system batches paxos` and `nodetool upgradesstables -a system_backups` on every node (section 0, appendix B), and
+wait for the older hints files the same way, with the system key still in place. The preflight blocks with `TDE_TABLE`
+while `system_info_encryption` is enabled, and with `HINTS_COMPRESSION` while `hints_compression` is set or a DSE hints
+file on the node is compressed or encrypted, as its header records (naming the files) *(not validated, unit tests
+only)*. No tool checks the patch release: check `dse -v` on every node.
 
 <a id="s1-build"></a>**Build requirement.** Use the HCD 2.0 release of the header's "Build required" (the required build
 below): every text, check, override and `nodetool compatstatus` line quoted here comes from it. A quick check of a
@@ -1632,7 +1637,7 @@ Everything below is done on DSE, before section 1 item 0. "Blocks" means the pre
 | `RESTRICT`, row-level access control, scheme permissions | "Security first" | blocks [`RESTRICT`, `ROW_LEVEL_ACCESS`, `SCHEME_PERMISSIONS`], refuses (the first two) |
 | LDAP or Kerberos, LDAP role management, other DSE security classes | internal authentication (`authentication_options.default_scheme: internal` without `other_schemes`, `role_management_options.mode: internal`) | blocks [`AUTH_SCHEME`] |
 | NodeSync | the service off for good (section 1 item 3); the per-table flag off (section 1 item 6); regular repairs after the upgrade (section 5) | warns [`NODESYNC`, `LIVE_NODESYNC`] (the per-table flag is not checked) |
-| Encrypted tables, transparent data encryption | decrypt (`ALTER TABLE … WITH compression = {'class': 'LZ4Compressor'}`, then `nodetool upgradesstables -a` on every node); `transparent_data_encryption_options.enabled: false` and a restart of every node; `system_info_encryption` off in `dse.yaml` (`enabled: false`), a restart of DSE on every node, then `nodetool upgradesstables -a system` on every node, and, with the key DSE encrypted them with still in place, the wait until the hints files written before are delivered (`HINTS_COMPRESSION`) | blocks [`TDE_TABLE`, `TDE_COMMITLOG`] |
+| Encrypted tables, transparent data encryption | decrypt (`ALTER TABLE … WITH compression = {'class': 'LZ4Compressor'}`, then `nodetool upgradesstables -a` on every node); `transparent_data_encryption_options.enabled: false` and a restart of every node with the keystore it names still in place; `system_info_encryption` off in `dse.yaml` (`enabled: false`), a restart of DSE on every node with the system key still in place, then, once DSE runs with it off on every node, `nodetool upgradesstables -a system batches paxos` and `nodetool upgradesstables -a system_backups` on every node, and, with the system key still in place, the wait until the hints files written before are delivered (`HINTS_COMPRESSION`) | blocks [`TDE_TABLE`, `TDE_COMMITLOG`] |
 | Tiered storage, DSE-only compaction or compression classes | `ALTER TABLE … WITH compaction = {'class': 'SizeTieredCompactionStrategy'}` (or `LeveledCompactionStrategy`); remove `tiered_storage_options` | blocks [`TIERED_STORAGE`, `UNLOADABLE_CLASS`] |
 | Indexes of classes HCD 2.0 does not have (other than Search) | `DROP INDEX`; recreate as SAI after the flag drop if needed | blocks [`UNLOADABLE_CLASS`] |
 | Materialized views with hidden columns other than `.v` | drop them; recreate after the flag drop (section 1 item 2) | blocks [`VIEW_HIDDEN_COLUMNS`] |
@@ -1642,7 +1647,7 @@ Everything below is done on DSE, before section 1 item 0. "Blocks" means the pre
 | Keyspaces, types or tables HCD 2.0 cannot load | change them as the finding says | blocks [`UNLOADABLE_KEYSPACE`, `UNLOADABLE_TYPE`, `UNLOADABLE_TABLE`] |
 | sstables DSE 6 did not write, or `big` sstables | `nodetool upgradesstables` on DSE (P5) | blocks [`SSTABLE_FORMAT`] |
 | Internode TLS on DSE 6.9.7+ without DSE's legacy TLS port | `enable_legacy_ssl_storage_port: true` on every DSE node, at the restarts of step 2b or a rolling restart of its own (section 1, "Internode TLS on DSE 6.9"); in the mixed phase, report to the upgrade owner first (section 3b step 3); check DSE's JVM options by hand (appendix A.11) | blocks [`INTERNODE_TLS`] |
-| `hints_compression` in DSE's `cassandra.yaml`, or DSE hints files written compressed or encrypted | remove the key with the restarts of step 2b; with every node up, wait until DSE has delivered the files written before (section 1, "Required DSE release"); for encrypted files, `enabled: false` under `system_info_encryption` in `dse.yaml` with the same restart, then `nodetool upgradesstables -a system` (the row above), and the same wait with the key still in place | blocks [`HINTS_COMPRESSION`] *(not validated, unit tests only)* |
+| `hints_compression` in DSE's `cassandra.yaml`, or DSE hints files written compressed or encrypted | remove the key with the restarts of step 2b; with every node up, wait until DSE has delivered the files written before (section 1, "Required DSE release"); for encrypted files, `enabled: false` under `system_info_encryption` in `dse.yaml` with the same restart, then, once DSE runs with it off on every node, `nodetool upgradesstables -a system batches paxos` and `nodetool upgradesstables -a system_backups` on every node (the row above), and the same wait with the system key still in place | blocks [`HINTS_COMPRESSION`] *(not validated, unit tests only)* |
 | A DSE release other than 6.8/6.9, or several releases | one DSE 6.8 or 6.9 release on every node (6.9 preferred) | blocks [`DSE_RELEASE`, `MIXED_RELEASES`] |
 | DSE nodes that differ in `storage_port` (none set counts as 7000) | the same `storage_port` in every DSE node's `cassandra.yaml`, the one DSE runs with; DSE's JVM options checked by hand (appendix A.11) | blocks [`MIXED_STORAGE_PORTS`] *(not validated, unit tests only)* |
 | Proxy login or proxy execution used by applications | make the applications log in as the role they need | warns [`PROXY_GRANT`] |

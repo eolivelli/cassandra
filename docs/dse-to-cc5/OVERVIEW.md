@@ -170,8 +170,9 @@ The full list is [section 0 of RUNBOOK.md](RUNBOOK.md#s0).
   corrections of 2026-10-30, with the code changes the upgrade owner chose: the procedure covers a node lost for good,
   DSE or HCD 2.0, with a silence threshold an operator can set; the advice for a batch that writes to a materialized
   view repairs the view first; HCD 2.0 now replays the view updates DSE stored in its batchlog, hints and commit log;
-  an upgraded node no longer retries internode TLS in plain text towards DSE nodes; and the setting with which DSE
-  encrypts its hints files is named correctly, `system_info_encryption` (not validated).
+  an upgraded node no longer retries internode TLS in plain text towards DSE nodes; the setting with which DSE
+  encrypts its hints files is named correctly, `system_info_encryption`; and the preflight's findings on encryption
+  name what that setting encrypts and the order of the restart and of the rewrite (not validated).
   [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md) is its reference, with the same section numbers: the full procedure, the
   rationale, the edge cases and what was validated.
 - **Validated on DSE 6.9.26**: one data center of three nodes, and two data centers of three nodes each, with

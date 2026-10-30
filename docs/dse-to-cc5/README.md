@@ -208,11 +208,11 @@ the same day: the plain fallback of optional internode encryption refused in `DS
 removable (P15), "or repair the view" (P20), the lost-node silence threshold a property (P15), each a follow-up in
 progress, and a new patch, P26, for the view updates DSE stored on its own disk (`plan/patches.md` 7.1.33 to 7.1.40;
 3dy). The follow-ups of P15, P18 and P20 are done and P26 is open (#104, on P20), all on the integration branch; P18's
-refusal also covers streams, beyond the owner's decision, for the owner to confirm (7.2.21); every PR of the series is
+refusal also covers streams, beyond the owner's decision, kept by the owner (7.1.41); every PR of the series is
 ported to `datastax/cassandra`; the preview branch is rebuilt, with P21 to P25 rebased on it, and P22's remedy names
 the setting that encrypts DSE's hints files, `system_info_encryption` in `dse.yaml` (not transparent data encryption,
-as the documents said), corrected in the documents too (7.2.19); whether to fix the tool's TDE texts is put to the
-owner (7.2.22; 3dz).
+as the documents said), corrected in the documents too (7.2.19); the tool's TDE texts are fixed as the owner decided,
+P22's follow-up with P23 to P25 rebased on it, and the documents follow (7.1.42; 3dz).
 Next: at the release cut, the release's version number in the runbook's header and section 1. Stage 15's TDE work is
 parked (3ck) and out of scope of the first version, as are stage 13 and the validation at scale (3dd). This branch holds
 the documents, questionnaires, answers and lab automation; `HISTORY.md` has the details.

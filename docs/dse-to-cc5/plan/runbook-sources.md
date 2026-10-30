@@ -394,6 +394,11 @@ In the order of the reference; anchors without ids are not listed.
 - 3dd (approved by 3de): scale, TDE and KMIP "out of scope of this version" (the owner's scope of 2026-10-21), where
   the text resting on 3ak, 3i and 3x said "deferred", "not supported yet" and "expected": "Corrections after A61 and
   the consistency pass", above.
+- 3dz (2026-10-30, 7.2.19, then the owner's decision 7.1.42; not validated): with `system_info_encryption` DSE also
+  encrypts its hints files (7.2.19), and, read in the code of DSE 6.8.65 and 6.9.26, the tables `system.batches`,
+  `system.paxos`, `system_backups.backup_stores` and `system_backups.backup_configurations` (the callers of
+  `CompressionParams.forSystemTables`), its commit log and saved caches (`DseDaemon.maybeEncryptCommitLog`,
+  `maybeEncryptSavedCache`), as P22's follow-up words `TDE_TABLE` (`d99b74159b`).
 
 ### `s1-release`
 
@@ -431,6 +436,12 @@ In the order of the reference; anchors without ids are not listed.
   jars (7.2.19), where the documents said `transparent_data_encryption_options`. The remedy as P22's amended commit
   words it (`180569f3ab`; on the integration branch `2b49cfe285`): both settings, the restart, the key kept in place,
   the wait. In `RUNBOOK.md` section 1 and the reference's "Required DSE release".
+- 3dz (2026-10-30, the owner's decision 7.1.42; not validated): the restart with the system key in place, then, once DSE
+  runs with `system_info_encryption` off on every node, `nodetool upgradesstables -a system batches paxos` and `nodetool
+  upgradesstables -a system_backups` on every node, the system key kept until the rewrite is done and the older hints
+  files are delivered, as P22's follow-up words `TDE_TABLE` (`d99b74159b`; for the integration branch `ccfdbce99b`);
+  what the setting encrypts read in the code of DSE 6.8.65 and 6.9.26 (`PREFLIGHT.md` below), where this paragraph named
+  `nodetool upgradesstables -a system` only and said that DSE 6.8 was not checked.
 
 ### `s1-build`
 
@@ -482,7 +493,7 @@ In the order of the reference; anchors without ids are not listed.
 - 3dz (2026-10-30; a new anchor, accepted in `tools/check-runbook-split.sh`; awaiting the upgrade owner's approval; not
   validated): the owner's "7.2.11: b" (`plan/patches.md` 7.1.33), implemented by P18's follow-up (`c840621f9c`; on the
   integration branch since `a47965428c`): `DseTlsPorts.sslFallback` and `plainFallbackRefusal`, called by
-  `OutboundConnection` and `NettyStreamingConnectionFactory` (streaming beyond the decision, owner to confirm, 7.2.21);
+  `OutboundConnection` and `NettyStreamingConnectionFactory` (streaming beyond the decision, kept by the owner, 7.1.41);
   the WARN as `DseTlsPorts` logs it. `optional` without effect under `dc` and `rack`:
   `ServerEncryptionOptions.applyConfigInternal` and `EncryptionOptionsTest` (3dx, 7.2.11). The edge case of `all` with
   `optional` not `false` (an unset `optional` counts as `true` when a keystore is set, `EncryptionOptions.applyConfig`;
@@ -1115,6 +1126,11 @@ In the order of the reference; anchors without ids are not listed.
   only).
 - 3dz: the row's remedy for encrypted files, `enabled: false` under `system_info_encryption` with the key kept in
   place, where it said `transparent_data_encryption_options` (7.2.19; `s1-release` above).
+- 3dz (2026-10-30, the owner's decision 7.1.42; not validated): the rows of encrypted tables and of `hints_compression`
+  name the restart with the system key in place, then, once DSE runs with `system_info_encryption` off on every node,
+  `nodetool upgradesstables -a system batches paxos` and `nodetool upgradesstables -a system_backups`, and the restart
+  for `transparent_data_encryption_options` keeps its keystore in place, as P22's follow-up words `TDE_TABLE` and
+  `TDE_COMMITLOG` (`d99b74159b`; `s1-release` and `s0` above).
 
 ### `c`
 
@@ -1188,8 +1204,8 @@ In the order of the reference; anchors without ids are not listed.
   and A.9, the advice for a view batch): 3dx (`plan/patches.md` 7.1.32). "Corrected again on 2026-10-30, with the
   preflight tool as HCD 2.0 now ships it, awaiting the upgrade owner's approval: …": 3dy (the sections above).
   "Corrected on 2026-10-30, with the code changes the upgrade owner chose, awaiting the upgrade owner's approval: …":
-  3dz (the sections above; `plan/patches.md` 7.1.33 to 7.1.35, 7.1.37 and 7.1.39). The status block of `RUNBOOK.md`
-  names the same corrections.
+  3dz (the sections above; `plan/patches.md` 7.1.33 to 7.1.35, 7.1.37, 7.1.39, 7.2.19 and 7.1.42). The status block of
+  `RUNBOOK.md` names the same corrections.
 - Version 1.2's revision of 2026-10-20 no longer names "the default memtable pinned to `TrieMemtableStage2`": 3de (the
   owner: the pin "is not relevant to this work").
 
@@ -1226,7 +1242,8 @@ In the order of the reference; anchors without ids are not listed.
   a `rows/` resource without permissions grants nothing (`Dse6AccessControlCheck`, as P16 opened it; P23's
   `SchemaInspector` reads it the same way).
 - 3dz (2026-10-30, awaiting the upgrade owner's approval): the new section 4, internode encryption without a
-  plain-text retry towards DSE nodes (`s1-tls-fallback` above; P18's follow-up, `plan/patches.md` 7.1.33 and 7.2.21).
+  plain-text retry towards DSE nodes (`s1-tls-fallback` above; P18's follow-up, `plan/patches.md` 7.1.33 and 7.2.21;
+  streaming kept, 7.1.41).
 
 ### `OVERVIEW.md`
 
@@ -1422,9 +1439,17 @@ In the order of the reference; anchors without ids are not listed.
   jars (7.2.19), where the documents said `transparent_data_encryption_options`. The remedy as P22's amended commit
   words it (`180569f3ab`; on the integration branch `2b49cfe285`): both settings, the restart, the key kept in place,
   the wait. The rows of `HINTS_COMPRESSION` and `HINTS_UNREADABLE` take the tool's new texts ("compressed or
-  encrypted"); the row of `TDE_COMMITLOG` says that the tool's message wrongly names the hints, and the row of
-  `TDE_TABLE` adds the restart and the hints encrypted before, which its remedy does not name (the tool's texts: the
-  owner's question 7.2.22).
+  encrypted"); the row of `TDE_COMMITLOG` said that the tool's message wrongly named the hints, and the row of
+  `TDE_TABLE` added the restart and the hints encrypted before, which its remedy did not name (the owner's question
+  7.2.22).
+- 3dz (2026-10-30, the owner's decision 7.1.42; not validated): the rows of `TDE_COMMITLOG`, `TDE_TABLE` and
+  `HINTS_COMPRESSION` follow the texts of P22's follow-up (`d99b74159b`; for the integration branch `ccfdbce99b`):
+  `NodeInspector`'s `TDE_COMMITLOG` (the commit log only, the keystore kept for the restart's replay), `TDE_TABLE` for
+  `system_info_encryption` (`SYSTEM_INFO_ENCRYPTED_TABLES`, the commit log, saved caches and hints files; the remedy's
+  order with `SYSTEM_INFO_REWRITE`) and the two remedies of `HINTS_COMPRESSION`; what the setting encrypts read in the
+  code of DSE 6.8.65 and 6.9.26 (the callers of `CompressionParams.forSystemTables`, `DseDaemon.maybeEncryptCommitLog`,
+  `maybeEncryptHints` and `maybeEncryptSavedCache`). The runbook's section 0, section 1 and appendix B and the reference
+  follow.
 
 ## The Header history of the reference before version 2.1
 
