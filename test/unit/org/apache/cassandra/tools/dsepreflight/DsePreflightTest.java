@@ -52,14 +52,17 @@ import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.EncryptionOptions;
 import org.apache.cassandra.config.YamlConfigurationLoader;
+import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
-import org.apache.cassandra.hints.HintsDescriptorBytes;
 import org.apache.cassandra.exceptions.ConfigurationException;
+import org.apache.cassandra.hints.HintsDescriptorBytes;
 import org.apache.cassandra.io.sstable.SSTableTxnWriter;
 import org.apache.cassandra.io.sstable.UUIDBasedSSTableId;
+import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
+import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.schema.CompressionParams;
 import org.apache.cassandra.service.DseUpgradeMarker;
 import org.apache.cassandra.utils.ByteBufferUtil;
@@ -300,7 +303,11 @@ public class DsePreflightTest
         // the printed variant is the one the DSE_6 mode accepts
         assertThat(DatabaseDescriptor.isDse6PaxosVariant(Config.PaxosVariant.valueOf(report.upgradePath.settings.get("paxos_variant")))).isTrue();
         assertThat(report.upgradePath.upgradeSteps).anyMatch(s -> s.contains("-Dcassandra.sai.latest.version=aa"))
-                                                   .anyMatch(s -> s.startsWith("Materialized views: 1 view(s), none to drop"));
+                                                   .contains("Materialized views: 1 view(s), none to drop")
+                                                   // DSE grants the proxy permissions to the creator of every role
+                                                   .contains("Security: review the access control warnings above")
+                                                   .contains("DSE core only: no trace of DSE Search, Graph, Analytics, DSEFS or Advanced " +
+                                                             "Replication was found");
         // DSE core's own keyspaces, solr_admin and dse_leases included, are no trace of a forbidden feature
         // LOW_DISK_SPACE depends on the file system of the temporary directory, so it is not asserted either way
         assertThat(run.codes(Finding.Severity.WARNING)).contains("AUTH_CONFIG_CHANGE", "PROXY_GRANT")
@@ -312,6 +319,8 @@ public class DsePreflightTest
         assertThat(report.accessControls.authorizationEnabled).isTrue();
         assertThat(report.accessControls.rolePermissionsRows).isEqualTo(25);
         assertThat(run.messages("PROXY_GRANT")).contains("role 'cassandra' on roles/dseadmin: [PROXY.EXECUTE, PROXY.LOGIN]");
+        assertThat(run.messages("AUTH_REPLICA")).contains("read from this node's replica (25 rows)")
+                                                .endsWith("so check the reports of every node (the aggregate mode does)");
         assertThat(run.messages("VIEWS_HANDLED")).contains("lab.wide_by_v (hidden column .v)");
         assertThat(run.messages("DSE_RELEASE")).isEqualTo("DSE 6.8 (6.8.65) is accepted; the upgrade requires the latest DSE 6.8 or 6.9 patch " +
                                                           "release, which this tool does not check; DSE 6.9 is preferred");
@@ -556,7 +565,7 @@ public class DsePreflightTest
         assertThat(run.messages("TDE_TABLE")).contains("lab.secret (compression class org.apache.cassandra.io.compress.Encryptor)")
                                              .contains("system_info_encryption.enabled is true");
         assertThat(run.messages("TDE_TABLE")).contains("encrypted (TDE) tables: lab.secret (compression class org.apache.cassandra.io.compress.Encryptor); " +
-                                                       "the upgrade applies to clusters without encrypted tables or views (runbook section 0)")
+                                                       "the upgrade applies to clusters without encrypted tables or views")
                                              .contains("system_info_encryption.enabled is true in dse.yaml: DSE encrypts its system tables; encrypted " +
                                                        "tables are out of scope of this upgrade");
     }
@@ -649,12 +658,14 @@ public class DsePreflightTest
                        row("app", "data/lab/wide").with("permissions", Set.of("UPDATE", "SELECT")),
                        row("app", "data/lab").with("permissions", Set.of("SELECT", "BACKUP")).with("grantables", Set.of("SELECT")),
                        row("app", "search/lab/wide").with("permissions", Set.of("SEARCH.UPDATE")),
-                       row("writer", "data/lab/wide").with("permissions", Set.of("UPDATE", "TRUNCATE")));
+                       row("writer", "data/lab/wide").with("permissions", Set.of("UPDATE", "TRUNCATE")),
+                       row("bell\u0007role", "data/lab/wide").with("permissions", Set.of("TRUNCATE")));
         Run run = assertReady(run(node));
         assertThat(run.messages("LONE_WRITE_GRANT")).startsWith("DSE UPDATE or TRUNCATE granted alone: ")
-                                                    .contains("role 'app' on data/lab/wide: UPDATE").doesNotContain("writer");
+                                                    .contains("role 'app' on data/lab/wide: [UPDATE]").doesNotContain("writer")
+                                                    .contains("on data/lab/wide: [TRUNCATE]").doesNotContain("\u0007");
         assertThat(run.findings("LONE_WRITE_GRANT").get(0).remedy).isEqualTo("GRANT MODIFY where the role should also have the other permission, or " +
-                                                                             "accept the loss (runbook, \"Security first\", rule 2)");
+                                                                             "accept the loss");
         assertThat(run.messages("DSE_ONLY_PERMISSION")).contains("role 'app' on data/lab: [BACKUP]");
         assertThat(run.messages("DSE_ONLY_RESOURCE")).contains("role 'app' on search/lab/wide: [SEARCH.UPDATE]");
         assertThat(run.messages("DELEGATION")).contains("role 'app' on data/lab: [SELECT]");
@@ -791,6 +802,10 @@ public class DsePreflightTest
         }
         Run schemaRun = assertBlocked(run(noSchema), "UNREADABLE_SCHEMA");
         assertThat(schemaRun.messages("UNREADABLE_SCHEMA")).contains("no data directory holds system_schema.keyspaces");
+        assertThat(schemaRun.report.upgradePath.upgradeSteps)
+        .contains("Security: review the access control warnings above; not checked completely (not read: the schema)",
+                  "DSE core only: not checked completely (not read: the schema)",
+                  "Materialized views: not checked completely (not read: the schema)");
     }
 
     // ---- live state ----
@@ -1073,7 +1088,8 @@ public class DsePreflightTest
         assertThat(malformedRun.messages("UNREADABLE_INPUT")).contains("cannot read dse.yaml").contains("not valid YAML").contains("at line ");
         String malformedReport = new String(Files.readAllBytes(malformedJson), StandardCharsets.UTF_8);
         assertThat(malformedRun.out + malformedRun.err + malformedReport).doesNotContain("ldap-s3cr3t");
-        assertThat(malformedRun.report.upgradePath.upgradeSteps).contains("Security: not checked (dse.yaml cannot be read)");
+        assertThat(malformedRun.report.upgradePath.upgradeSteps).contains("Security: review the access control warnings above; not checked " +
+                                                                          "completely (not read: dse.yaml)");
     }
 
     /** The JSON report is written through a temporary file of its own, which does not stay; a report that cannot be written is an error. */
@@ -1142,7 +1158,7 @@ public class DsePreflightTest
         Run run = assertBlocked(run(node), "TDE_TABLE");
         assertThat(run.messages("TDE_TABLE"))
         .isEqualTo("encrypted (TDE) materialized views: lab.wide_by_v (compression class org.apache.cassandra.io.compress.Encryptor); the " +
-                   "upgrade applies to clusters without encrypted tables or views (runbook section 0)");
+                   "upgrade applies to clusters without encrypted tables or views");
         assertThat(run.findings("TDE_TABLE").get(0).remedy).startsWith("decrypt them on DSE (ALTER MATERIALIZED VIEW ... WITH compression = ");
     }
 
@@ -1300,6 +1316,7 @@ public class DsePreflightTest
         }
         Run noHiddenColumns = assertBlocked(run(node), "UNREADABLE_SCHEMA");
         assertThat(noHiddenColumns.messages("UNREADABLE_SCHEMA")).contains("materialized views but no data directory holds DSE's system_schema.hidden_columns");
+        assertThat(noHiddenColumns.report.upgradePath.upgradeSteps).contains("Materialized views: not checked completely (not read: system_schema.hidden_columns)");
 
         DseNodeFixture corrupt = node();
         try (Stream<Path> files = Files.walk(corrupt.data.resolve("system_schema")))
@@ -1309,6 +1326,7 @@ public class DsePreflightTest
         }
         Run corrupted = assertBlocked(run(corrupt), "UNREADABLE_SCHEMA");
         assertThat(corrupted.messages("UNREADABLE_SCHEMA")).contains("cannot read system_schema.tables");
+        assertThat(corrupted.findings("UNREADABLE_SCHEMA").get(0).remedy).contains("if DSE is running, an sstable may have been compacted away");
     }
 
     @Test
@@ -1379,6 +1397,124 @@ public class DsePreflightTest
     }
 
     // ---- more warnings ----
+
+    @Test
+    public void aRowLevelResourceWithoutPermissionsIsNoGrant() throws IOException
+    {
+        // as the startup check reads it: a rows/ row with no permissions grants nothing; its delegation is still reported
+        DseNodeFixture node = node();
+        node.writeRows("system_auth", "role_permissions", ROLE_KEY, RESOURCE_KEY,
+                       row("analyst", "rows/tenant1/data/lab/wide").with("grantables", Set.of("SELECT")));
+        Run run = assertReady(run(node));
+        assertThat(run.codes(Finding.Severity.BLOCKING)).doesNotContain("ROW_LEVEL_ACCESS");
+        assertThat(run.messages("DELEGATION")).contains("role 'analyst' on rows/tenant1/data/lab/wide: [SELECT]");
+    }
+
+    @Test
+    public void withoutAnyGrantTheSecurityStepNamesWhatWasRead() throws IOException
+    {
+        DseNodeFixture node = node();
+        List<Object> roles = new ArrayList<>();
+        for (UntypedResultSet.Row row : DseTableReader.read(List.of(new File(node.data)), "system_auth", "role_permissions",
+                                                            ROLE_KEY, RESOURCE_KEY).rows)
+            if (!roles.contains(row.getString("role")))
+                roles.add(row.getString("role"));
+        node.deletePartitions("system_auth", "role_permissions", ROLE_KEY, RESOURCE_KEY, roles.toArray());
+        Run run = assertReady(run(node));
+        assertThat(run.report.accessControls.rolePermissionsRows).isZero();
+        assertThat(run.report.upgradePath.upgradeSteps).contains("Security: no DSE access control this software ignores was found in dse.yaml, the " +
+                                                                 "schema and this node's replica of system_auth.role_permissions");
+    }
+
+    @Test
+    public void anUnreadableRolePermissionsTableBlocks() throws IOException
+    {
+        DseNodeFixture node = node();
+        corruptData(rolePermissionsDirectory(node));
+        Run run = assertBlocked(run(node), "UNREADABLE_SCHEMA");
+        assertThat(run.messages("UNREADABLE_SCHEMA")).contains("cannot read system_auth.role_permissions");
+        assertThat(run.report.accessControls.rolePermissionsRows).isNull();
+        assertThat(run.report.upgradePath.upgradeSteps).contains("Security: not checked completely (not read: system_auth.role_permissions)");
+    }
+
+    @Test
+    public void anUnreadableOptionalSchemaTableLeavesTheStepsIncomplete() throws IOException
+    {
+        DseNodeFixture indexes = node();
+        corruptData(schemaTableDirectory(indexes, "indexes"));
+        Run run = assertBlocked(run(indexes), "UNREADABLE_SCHEMA");
+        assertThat(run.messages("UNREADABLE_SCHEMA")).contains("cannot read system_schema.indexes");
+        assertThat(run.report.upgradePath.upgradeSteps).contains("DSE core only: not checked completely (not read: system_schema.indexes)");
+
+        DseNodeFixture hidden = node();
+        corruptData(schemaTableDirectory(hidden, SchemaInspector.HIDDEN_COLUMNS));
+        Run hiddenRun = assertBlocked(run(hidden), "UNREADABLE_SCHEMA");
+        assertThat(hiddenRun.findings("UNREADABLE_SCHEMA")).hasSize(1);
+        assertThat(hiddenRun.messages("UNREADABLE_SCHEMA")).contains("cannot read system_schema." + SchemaInspector.HIDDEN_COLUMNS)
+                                                           .doesNotContain("no data directory holds");
+        assertThat(hiddenRun.report.upgradePath.upgradeSteps).contains("Materialized views: not checked completely (not read: system_schema." +
+                                                                       SchemaInspector.HIDDEN_COLUMNS + ')');
+    }
+
+    @Test
+    public void anSSTableOfTheBigFormatIsNotOpened() throws IOException
+    {
+        // opening a big sstable loads its summary, which may delete Summary.db or rewrite TOC.txt: the tool refuses it
+        DseNodeFixture node = node();
+        node.writeRows(BigFormat.getInstance(), "system_schema", "keyspaces", KEYSPACES_KEY, List.of(),
+                       row("big_written").with("durable_writes", true).with("replication", simpleStrategy()));
+        Map<String, String> before = node.fingerprint();
+        Run run = assertBlocked(run(node), "UNREADABLE_SCHEMA");
+        assertThat(node.fingerprint()).as("the tool wrote to the node's files").isEqualTo(before);
+        assertThat(run.messages("UNREADABLE_SCHEMA")).contains("format, which this tool does not read: run nodetool upgradesstables on DSE first");
+        assertThat(run.codes(Finding.Severity.BLOCKING)).contains("SSTABLE_FORMAT");
+    }
+
+    @Test
+    public void aViewDseListsNoHiddenColumnForIsANote() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.deletePartitions("system_schema", SchemaInspector.HIDDEN_COLUMNS, KEYSPACES_KEY, COLUMNS_KEY, "lab");
+        Run run = assertReady(run(node));
+        assertThat(run.messages("VIEW_OLD_FORMAT")).contains("lab.wide_by_v");
+        assertThat(run.report.upgradePath.upgradeSteps).contains("Materialized views: 1 view(s), none to drop");
+    }
+
+    @Test
+    public void viewsHcd20CannotLoadAreToDrop() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.writeRows("system_schema", "views", KEYSPACES_KEY, List.of("view_name"),
+                       view("lab", "no_columns", "wide"), view("lab", "orphan", "gone"));
+        node.writeRows("system_schema", "columns", KEYSPACES_KEY, COLUMNS_KEY,
+                       column("lab", "orphan", "pk", "partition_key", 0, "int"), column("lab", "orphan", "v", "clustering", 0, "text"));
+        Run run = assertBlocked(run(node), "UNLOADABLE_TABLE");
+        assertThat(run.messages("UNLOADABLE_TABLE")).contains("lab.no_columns: no column in system_schema.columns")
+                                                    .contains("lab.orphan: its base table lab.gone cannot be loaded");
+        assertThat(run.report.upgradePath.upgradeSteps).contains("Materialized views: drop lab.no_columns, lab.orphan before the upgrade");
+    }
+
+    @Test
+    public void anIndexClassThatIsNoIndexBlocks() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.writeRows("system_schema", "indexes", KEYSPACES_KEY, INDEXES_KEY,
+                       row("lab", "wide", "not_an_index").with("kind", "CUSTOM").with("options", Map.of("class_name", "java.lang.String", "target", "v")));
+        Run run = assertBlocked(run(node), "UNLOADABLE_CLASS");
+        assertThat(run.messages("UNLOADABLE_CLASS")).contains("lab.wide.not_an_index (java.lang.String is not an index class)");
+    }
+
+    @Test
+    public void triggersWarn() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.writeRows("system_schema", "triggers", KEYSPACES_KEY, List.of("table_name", "trigger_name"),
+                       row("lab", "wide", "audit\u0007log").with("options", Map.of("class", "com.example.AuditTrigger")));
+        Run run = assertReady(run(node));
+        assertThat(run.messages("TRIGGER")).isEqualTo("triggers: lab.wide.audit\\u0007log (class com.example.AuditTrigger)");
+        // a character beyond the basic multilingual plane takes eight digits, so that no digit after it reads as its own
+        assertThat(SchemaInspector.safe("tag\uDB40\uDC01" + "1")).isEqualTo("tag\\U000e00011");
+    }
 
     @Test
     public void theToolAsksForAFlushOfTheTablesItReadsWhateverTheCommitLog() throws IOException
@@ -2323,13 +2459,25 @@ public class DsePreflightTest
 
     /**
      * Adds a table {@code (pk int PRIMARY KEY, v text, <extra columns>)} with DSE's table options to the schema of the
-     * node, in the keyspace given (created when it is not {@code lab} or {@code system_auth}).
+     * node, in the keyspace given, which must exist ({@code lab} or {@code system_auth}, for instance): no keyspace row is
+     * written.
      */
     private static void addTable(DseNodeFixture node, String keyspace, String table, Map<String, String> compaction, Map<String, String> compression,
                                  Set<String> flags, Map<String, String> extraColumns) throws IOException
     {
         node.writeRows("system_schema", "tables", KEYSPACES_KEY, TABLES_KEY,
-                       row(keyspace, table).with("id", UUID.randomUUID())
+                       withTableOptions(row(keyspace, table), compaction, compression).with("flags", flags));
+        List<DseNodeFixture.SchemaRow> columns = new ArrayList<>();
+        columns.add(column(keyspace, table, "pk", "partition_key", 0, "int"));
+        columns.add(column(keyspace, table, "v", "regular", -1, "text"));
+        extraColumns.forEach((name, type) -> columns.add(column(keyspace, table, name, "regular", -1, type)));
+        node.writeRows("system_schema", "columns", KEYSPACES_KEY, COLUMNS_KEY, columns.toArray(new DseNodeFixture.SchemaRow[0]));
+    }
+
+    /** {@code row} with a new id and DSE's table options, those of a table and of a view alike. */
+    private static DseNodeFixture.SchemaRow withTableOptions(DseNodeFixture.SchemaRow row, Map<String, String> compaction, Map<String, String> compression)
+    {
+        return row.with("id", UUID.randomUUID())
                                            .with("bloom_filter_fp_chance", 0.01)
                                            .with("caching", Map.of("keys", "ALL", "rows_per_partition", "NONE"))
                                            .with("comment", "")
@@ -2339,7 +2487,6 @@ public class DsePreflightTest
                                            .with("dclocal_read_repair_chance", 0.0)
                                            .with("default_time_to_live", 0)
                                            .with("extensions", Map.of())
-                                           .with("flags", flags)
                                            .with("gc_grace_seconds", 864000)
                                            .with("max_index_interval", 2048)
                                            .with("memtable_flush_period_in_ms", 0)
@@ -2347,12 +2494,34 @@ public class DsePreflightTest
                                            .with("nodesync", Map.of("enabled", "true", "incremental", "true"))
                                            .with("read_repair", "BLOCKING")
                                            .with("read_repair_chance", 0.0)
-                                           .with("speculative_retry", "99PERCENTILE"));
-        List<DseNodeFixture.SchemaRow> columns = new ArrayList<>();
-        columns.add(column(keyspace, table, "pk", "partition_key", 0, "int"));
-        columns.add(column(keyspace, table, "v", "regular", -1, "text"));
-        extraColumns.forEach((name, type) -> columns.add(column(keyspace, table, name, "regular", -1, type)));
-        node.writeRows("system_schema", "columns", KEYSPACES_KEY, COLUMNS_KEY, columns.toArray(new DseNodeFixture.SchemaRow[0]));
+                                           .with("speculative_retry", "99PERCENTILE");
+    }
+
+    /** A row of {@code system_schema.views}: the view {@code keyspace.view} of {@code baseTable}, with DSE's table options. */
+    private static DseNodeFixture.SchemaRow view(String keyspace, String view, String baseTable)
+    {
+        return withTableOptions(row(keyspace, view), stcs(), lz4()).with("base_table_id", UUID.randomUUID())
+                                                                    .with("base_table_name", baseTable)
+                                                                    .with("include_all_columns", false)
+                                                                    .with("where_clause", "v IS NOT NULL AND pk IS NOT NULL");
+    }
+
+    private static Path schemaTableDirectory(DseNodeFixture node, String table) throws IOException
+    {
+        try (Stream<Path> tables = Files.list(node.data.resolve("system_schema")))
+        {
+            return tables.filter(p -> p.getFileName().toString().startsWith(table + '-')).findFirst().orElseThrow();
+        }
+    }
+
+    /** Overwrites the {@code Data.db} files of a table directory with bytes no sstable reader can decode. */
+    private static void corruptData(Path tableDirectory) throws IOException
+    {
+        try (Stream<Path> files = Files.list(tableDirectory))
+        {
+            for (Path data : files.filter(p -> p.getFileName().toString().endsWith("-Data.db")).collect(Collectors.toList()))
+                Files.write(data, new byte[]{ 0, 1, 2, 3 });
+        }
     }
 
     private static DseNodeFixture.SchemaRow column(String keyspace, String table, String name, String kind, int position, String type)

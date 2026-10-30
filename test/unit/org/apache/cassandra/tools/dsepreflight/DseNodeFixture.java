@@ -52,6 +52,7 @@ import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.SSTableTxnWriter;
 import org.apache.cassandra.io.sstable.SequenceBasedSSTableId;
+import org.apache.cassandra.io.sstable.format.SSTableFormat;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.schema.TableMetadata;
@@ -244,6 +245,12 @@ final class DseNodeFixture
      */
     void writeRows(String keyspace, String table, List<String> partitionKey, List<String> clustering, SchemaRow... rows) throws IOException
     {
+        writeRows(BtiFormat.getInstance(), keyspace, table, partitionKey, clustering, rows);
+    }
+
+    /** {@link #writeRows(String, String, List, List, SchemaRow...)} in the sstable format given. */
+    void writeRows(SSTableFormat<?, ?> format, String keyspace, String table, List<String> partitionKey, List<String> clustering, SchemaRow... rows) throws IOException
+    {
         TableMetadata metadata = DseTableReader.metadataFromSSTables(List.of(new File(data)), keyspace, table, partitionKey, clustering);
         long timestamp = FBUtilities.timestampMicros();
         Map<String, PartitionUpdate.SimpleBuilder> partitions = new TreeMap<>();
@@ -256,7 +263,7 @@ final class DseNodeFixture
         }
         List<PartitionUpdate> updates = new ArrayList<>();
         partitions.values().forEach(p -> updates.add(p.build()));
-        write(keyspace, table, metadata, updates);
+        write(format, keyspace, table, metadata, updates);
     }
 
     /** Deletes the partitions of {@code keyspace.table} with the keys given, in one more sstable. */
@@ -267,7 +274,7 @@ final class DseNodeFixture
         List<PartitionUpdate> updates = new ArrayList<>();
         for (Object key : keys)
             updates.add(PartitionUpdate.simpleBuilder(metadata, key).timestamp(timestamp).delete().build());
-        write(keyspace, table, metadata, updates);
+        write(BtiFormat.getInstance(), keyspace, table, metadata, updates);
     }
 
     /**
@@ -281,12 +288,12 @@ final class DseNodeFixture
         PartitionUpdate.SimpleBuilder partition = PartitionUpdate.simpleBuilder(metadata, row.partitionKey).timestamp(FBUtilities.timestampMicros());
         Row.SimpleBuilder builder = partition.row(row.clustering);
         row.columns.forEach(builder::add);
-        SSTableTxnWriter writer = writer(keyspace, table, metadata, 1);
+        SSTableTxnWriter writer = writer(BtiFormat.getInstance(), keyspace, table, metadata, 1);
         writer.append(partition.build().unfilteredIterator());
         return writer;
     }
 
-    private SSTableTxnWriter writer(String keyspace, String table, TableMetadata metadata, int keys) throws IOException
+    private SSTableTxnWriter writer(SSTableFormat<?, ?> format, String keyspace, String table, TableMetadata metadata, int keys) throws IOException
     {
         Path directory;
         try (Stream<Path> tables = Files.list(data.resolve(keyspace)))
@@ -294,15 +301,15 @@ final class DseNodeFixture
             directory = tables.filter(p -> DseTableReader.isDirectoryOf(p.getFileName().toString(), table)).findFirst()
                               .orElseThrow(() -> new IllegalStateException("no directory of " + keyspace + '.' + table));
         }
-        Descriptor descriptor = new Descriptor(new File(directory), keyspace, table, new SequenceBasedSSTableId(generation++), BtiFormat.getInstance());
+        Descriptor descriptor = new Descriptor(new File(directory), keyspace, table, new SequenceBasedSSTableId(generation++), format);
         SerializationHeader header = new SerializationHeader(true, metadata, metadata.regularAndStaticColumns(), EncodingStats.NO_STATS);
         return SSTableTxnWriter.create(TableMetadataRef.forOfflineTools(metadata), descriptor, keys, 0, null, false, header, Collections.emptyList(), null);
     }
 
-    private void write(String keyspace, String table, TableMetadata metadata, List<PartitionUpdate> updates) throws IOException
+    private void write(SSTableFormat<?, ?> format, String keyspace, String table, TableMetadata metadata, List<PartitionUpdate> updates) throws IOException
     {
         updates.sort((a, b) -> a.partitionKey().compareTo(b.partitionKey()));
-        try (SSTableTxnWriter writer = writer(keyspace, table, metadata, updates.size()))
+        try (SSTableTxnWriter writer = writer(format, keyspace, table, metadata, updates.size()))
         {
             for (PartitionUpdate update : updates)
                 writer.append(update.unfilteredIterator());

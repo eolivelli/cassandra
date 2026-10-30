@@ -38,7 +38,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class DsePreflightToolTest extends OfflineToolUtils
 {
-    /** The threads reading sstables may leave behind. */
+    /** The threads the tool may leave behind, most of them started by the read of the sstables. */
     private static final String[] OPTIONAL_THREADS = { "Reference-Reaper", "NonPeriodicTasks:[1-9]", "ScheduledTasks:[1-9]", "ScheduledFastTasks:[1-9]",
                                                        "OptionalTasks:[1-9]", "ForkJoinPool.commonPool-worker-[0-9]+",
                                                        "process reaper", "ObjectCleanerThread", "Strong-Reference-Leak-Detector:[1-9]",

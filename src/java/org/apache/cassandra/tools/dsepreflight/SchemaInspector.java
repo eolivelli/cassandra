@@ -57,7 +57,6 @@ import org.apache.cassandra.schema.TableParams;
 import org.apache.cassandra.schema.Types;
 import org.apache.cassandra.service.Dse6AccessControlCheck;
 import org.apache.cassandra.service.Dse6NonCoreTraces;
-import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.Pair;
 
 import static org.apache.cassandra.tools.dsepreflight.Finding.blocking;
@@ -78,11 +77,11 @@ import static org.apache.cassandra.tools.dsepreflight.NodeInspector.list;
 final class SchemaInspector
 {
     static final String SCHEMA = SchemaConstants.SCHEMA_KEYSPACE_NAME;
-    /** DSE's table of the hidden columns of materialized views (A21 Q21.04). */
+    /** DSE's table of the hidden columns of materialized views. */
     static final String HIDDEN_COLUMNS = DseViewHiddenColumnCatalog.HIDDEN_COLUMNS;
     /** DSE 6.8's tables of the schema of DSE Graph (Core engine) keyspaces, absent without graph keyspaces. */
     static final List<String> GRAPH_SCHEMA_TABLES = List.of("vertices", "edges");
-    /** The DSE class of tiered storage, the only one of its hierarchy that a table names (A36 Q36.05). */
+    /** The DSE class of tiered storage, the only one of its hierarchy that a table names. */
     static final String TIERED_COMPACTION_STRATEGY = "org.apache.cassandra.db.compaction.TieredCompactionStrategy";
     static final String PROXY_PERMISSION_PREFIX = "PROXY.";
 
@@ -107,13 +106,17 @@ final class SchemaInspector
     private final Set<String> graphSchemaKeyspaces = new TreeSet<>();
     private final Map<String, TableMetadata> built = new HashMap<>();
     private boolean hiddenColumnsTableFound;
+    /** the tables of {@code system_schema} that could not be read, or that are required and absent */
+    private final Set<String> schemaTablesNotRead = new TreeSet<>();
 
     /** whether the schema could be read; the summary depends on it */
     boolean schemaRead;
     /** the materialized views whose data this software exchanges with DSE 6 nodes, with how */
     final List<String> viewsHandled = new ArrayList<>();
-    /** the materialized views to drop before the upgrade */
+    /** the materialized views whose hidden columns HCD 2.0 does not reproduce, with those columns */
     final List<String> viewsRefused = new ArrayList<>();
+    /** the names of the materialized views to drop before the upgrade: those of {@link #viewsRefused} and the unloadable ones */
+    final Set<String> viewsToDrop = new TreeSet<>();
     int keyspaceCount;
     int tableCount;
     int viewCount;
@@ -121,6 +124,8 @@ final class SchemaInspector
     int rolePermissionsRows;
     /** whether {@code system_auth.role_permissions} could be read */
     boolean rolePermissionsRead;
+    /** whether a directory of {@code system_auth.role_permissions} exists in the data directories */
+    boolean rolePermissionsFound;
 
     SchemaInspector(List<File> dataDirectories, @Nullable String dsefsKeyspace, IPartitioner partitioner, List<Finding> findings)
     {
@@ -153,6 +158,51 @@ final class SchemaInspector
         return new ArrayList<>(keyspaces.keySet());
     }
 
+    /**
+     * What the checks of DSE Search and Graph in the schema could not read: the schema, or the tables of it they read
+     * that could not be read; empty when they read everything.
+     */
+    List<String> nonCoreInputsNotRead()
+    {
+        if (!schemaRead)
+            return List.of("the schema");
+        List<String> notRead = new ArrayList<>();
+        for (String table : schemaTablesNotRead)
+            if (table.equals(SchemaKeyspaceTables.INDEXES) || GRAPH_SCHEMA_TABLES.contains(table))
+                notRead.add(SCHEMA + '.' + table);
+        return notRead;
+    }
+
+    /**
+     * What the check of the materialized views could not read: the schema, {@code system_schema.views}, or DSE's
+     * {@code system_schema.hidden_columns} when the schema has views; empty when it read everything.
+     */
+    List<String> viewInputsNotRead()
+    {
+        if (!schemaRead)
+            return List.of("the schema");
+        List<String> notRead = new ArrayList<>();
+        if (schemaTablesNotRead.contains(SchemaKeyspaceTables.VIEWS))
+            notRead.add(SCHEMA + '.' + SchemaKeyspaceTables.VIEWS);
+        if (!views.isEmpty() && !hiddenColumnsTableFound)
+            notRead.add(SCHEMA + '.' + HIDDEN_COLUMNS);
+        return notRead;
+    }
+
+    /**
+     * What the checks of the DSE access controls in the schema and in {@code system_auth.role_permissions} could not
+     * read; empty when they read everything.
+     */
+    List<String> accessControlInputsNotRead()
+    {
+        List<String> notRead = new ArrayList<>();
+        if (!schemaRead)
+            notRead.add("the schema");
+        if (!rolePermissionsRead || !rolePermissionsFound)
+            notRead.add("system_auth." + AuthKeyspace.ROLE_PERMISSIONS);
+        return notRead;
+    }
+
     // ---- reading ----
 
     private boolean readSchema()
@@ -180,7 +230,9 @@ final class SchemaInspector
         if (!unreadable.isEmpty())
             findings.add(blocking("UNREADABLE_SCHEMA",
                                   "cannot read " + list(unreadable) + ", so the schema cannot be checked completely",
-                                  "run the tool as the user DSE runs as (or as root); if an sstable is damaged, repair it on DSE first"));
+                                  "run the tool as the user DSE runs as (or as root); if DSE is running, an sstable may have been compacted away while it " +
+                                  "was read: run the tool again; if an sstable is not in DSE 6's trie format, run nodetool upgradesstables on DSE " +
+                                  "first; if an sstable is damaged, repair it on DSE first"));
         if (keyspaceRows == null || tableRows == null || columnRows == null)
             return false;
         if (keyspaceRows.rows.isEmpty())
@@ -242,6 +294,7 @@ final class SchemaInspector
             if (required && !rows.found)
             {
                 missing.add(SCHEMA + '.' + table);
+                schemaTablesNotRead.add(table);
                 return null;
             }
             return rows;
@@ -249,6 +302,7 @@ final class SchemaInspector
         catch (Exception e)
         {
             unreadable.add(SCHEMA + '.' + table + " (" + e + ')');
+            schemaTablesNotRead.add(table);
             return null;
         }
     }
@@ -278,14 +332,14 @@ final class SchemaInspector
             }
             catch (RuntimeException e)
             {
-                unloadable.add(name + ": " + e.getMessage());
+                unloadable.add(name + ": " + message(e));
             }
         }
         for (Map.Entry<String, List<String>> entry : nonCore.entrySet())
             findings.add(blocking("NON_CORE_KEYSPACE",
                                   entry.getKey() + " keyspaces: " + list(entry.getValue()) + "; HCD 2.0 supports only DSE core (the Cassandra workload), " +
                                   "and an upgraded node refuses to start while they exist, even when empty",
-                                  "migrate what they hold elsewhere if it is needed and drop them on DSE, empty or not (runbook section 1, item 1b)"));
+                                  "migrate what they hold elsewhere if it is needed and drop them on DSE, empty or not"));
         Set<String> graphTraces = new TreeSet<>(graph);
         for (String keyspace : graphSchemaKeyspaces)
             if (!keyspaces.containsKey(keyspace) || !keyspaces.get(keyspace).has("graph_engine"))
@@ -293,7 +347,7 @@ final class SchemaInspector
         if (!graphTraces.isEmpty())
             findings.add(blocking("GRAPH_KEYSPACE",
                                   "DSE Graph keyspaces: " + list(graphTraces) + "; HCD 2.0 does not support DSE Graph, and an upgraded node refuses to start while they exist",
-                                  "migrate the graph data elsewhere and drop these keyspaces on DSE (runbook section 1, item 1b)"));
+                                  "migrate the graph data elsewhere and drop these keyspaces on DSE"));
         if (!unloadable.isEmpty())
             findings.add(blocking("UNLOADABLE_KEYSPACE",
                                   "keyspaces whose replication HCD 2.0 cannot load: " + list(unloadable),
@@ -319,7 +373,7 @@ final class SchemaInspector
             }
             catch (RuntimeException e)
             {
-                unloadable.add(entry.getKey() + ": " + e.getMessage());
+                unloadable.add(entry.getKey() + ": " + message(e));
             }
         }
         if (!unloadable.isEmpty())
@@ -354,7 +408,7 @@ final class SchemaInspector
                 }
                 catch (RuntimeException e)
                 {
-                    unloadableTables.add(name + ": flags " + e.getMessage());
+                    unloadableTables.add(name + ": flags " + message(e));
                 }
                 TableParams params = checkTableParams(keyspace.getKey(), entry.getKey(), row, tiered, encrypted, unloadableClasses, unloadableTables);
                 TableMetadata metadata = build(keyspace.getKey(), entry.getKey(), row, flags, params, typesByKeyspace, false, unloadableTables);
@@ -370,8 +424,7 @@ final class SchemaInspector
                                   "and remove tiered_storage_options from dse.yaml"));
         if (!encrypted.isEmpty())
             findings.add(blocking("TDE_TABLE",
-                                  "encrypted (TDE) tables: " + list(encrypted) + "; the upgrade applies to clusters without encrypted tables or views " +
-                                  "(runbook section 0)",
+                                  "encrypted (TDE) tables: " + list(encrypted) + "; the upgrade applies to clusters without encrypted tables or views",
                                   "decrypt them on DSE (ALTER TABLE ... WITH compression = {'class': 'LZ4Compressor'}, then nodetool upgradesstables -a " +
                                   "on every node) before the upgrade"));
         if (!unloadableClasses.isEmpty())
@@ -419,7 +472,7 @@ final class SchemaInspector
             }
             catch (RuntimeException e)
             {
-                unloadableClasses.add(name + ": compression " + compression + " (" + e.getMessage() + ')');
+                unloadableClasses.add(name + ": compression " + compression + " (" + message(e) + ')');
                 classesLoad = false;
             }
         }
@@ -436,7 +489,7 @@ final class SchemaInspector
             }
             catch (RuntimeException e)
             {
-                unloadableClasses.add(name + ": compaction class " + compactionClass + " (" + e.getMessage() + ')');
+                unloadableClasses.add(name + ": compaction class " + compactionClass + " (" + message(e) + ')');
                 classesLoad = false;
             }
         }
@@ -480,7 +533,7 @@ final class SchemaInspector
         }
         catch (RuntimeException | AssertionError e)
         {
-            unloadable.add(keyspace + '.' + table + ": " + e.getMessage());
+            unloadable.add(keyspace + '.' + table + ": " + message(e));
             return null;
         }
     }
@@ -526,11 +579,12 @@ final class SchemaInspector
             }
             try
             {
-                Class<?> indexClass = FBUtilities.classForName(expanded, "custom indexer");
+                // loaded without being initialised: no code of the class runs in the tool
+                Class<?> indexClass = Class.forName(expanded, false, SchemaInspector.class.getClassLoader());
                 if (!Index.class.isAssignableFrom(indexClass))
                     unloadable.add(name + " (" + expanded + " is not an index class)");
             }
-            catch (RuntimeException e)
+            catch (ClassNotFoundException | LinkageError | RuntimeException e)
             {
                 unloadable.add(name + " (" + expanded + ')');
             }
@@ -538,7 +592,7 @@ final class SchemaInspector
         if (!search.isEmpty())
             findings.add(blocking("SEARCH_INDEX",
                                   "DSE Search indexes: " + list(search) + "; HCD 2.0 does not support DSE Search, and an upgraded node refuses to start with them",
-                                  "DROP SEARCH INDEX ON <keyspace>.<table> on DSE for each, then delete the solr.data directories (runbook section 1, item 1b)"));
+                                  "DROP SEARCH INDEX ON <keyspace>.<table> on DSE for each, then delete the solr.data directories"));
         if (!unloadable.isEmpty())
             findings.add(blocking("UNLOADABLE_CLASS",
                                   "indexes of a class HCD 2.0 does not have: " + list(unloadable) + "; an upgraded node would load them as indexes that do " +
@@ -560,16 +614,16 @@ final class SchemaInspector
             {
                 String name = keyspace.getKey() + '.' + entry.getKey();
                 UntypedResultSet.Row row = entry.getValue();
+                int unloadableBefore = unloadable.size();
                 TableParams params = checkTableParams(keyspace.getKey(), entry.getKey(), row, viewsTiered, viewsEncrypted, unloadable, unloadable);
                 TableMetadata view = build(keyspace.getKey(), entry.getKey(), row, Set.of(), params, typesByKeyspace, true, unloadable);
                 TableMetadata base = built.get(keyspace.getKey() + '.' + row.getString("base_table_name"));
-                if (view == null)
-                    continue;
-                if (base == null)
-                {
+                if (view != null && base == null)
                     unloadable.add(name + ": its base table " + keyspace.getKey() + '.' + row.getString("base_table_name") + " cannot be loaded");
+                if (unloadable.size() > unloadableBefore)
+                    viewsToDrop.add(name);
+                if (view == null || base == null)
                     continue;
-                }
                 List<HiddenColumn> hidden = hiddenColumns.getOrDefault(Pair.create(keyspace.getKey(), entry.getKey()), List.of());
                 ColumnMetadata derived = DseViewHiddenColumns.requiredHiddenColumn(view, base);
                 if (hidden.isEmpty())
@@ -581,15 +635,16 @@ final class SchemaInspector
                 }
                 else if (DseViewHiddenColumnCatalog.reproduces(hidden, derived))
                 {
-                    viewsHandled.add(name + " (hidden column " + derived.name + ')');
+                    viewsHandled.add(name + " (hidden column " + safe(derived.name.toString()) + ')');
                 }
                 else
                 {
-                    viewsRefused.add(name + ": DSE keeps the hidden columns " + hidden);
+                    viewsRefused.add(name + ": DSE keeps the hidden columns " + safe(hidden.toString()));
+                    viewsToDrop.add(name);
                 }
             }
         }
-        if (!views.isEmpty() && !hiddenColumnsTableFound)
+        if (!views.isEmpty() && !hiddenColumnsTableFound && !schemaTablesNotRead.contains(HIDDEN_COLUMNS))
             findings.add(blocking("UNREADABLE_SCHEMA",
                                   "the schema has materialized views but no data directory holds DSE's system_schema." + HIDDEN_COLUMNS +
                                   ", so whether their data can be exchanged with DSE 6 nodes cannot be checked",
@@ -598,7 +653,7 @@ final class SchemaInspector
             findings.add(blocking("VIEW_HIDDEN_COLUMNS",
                                   "materialized views with DSE hidden columns HCD 2.0 does not reproduce (it handles only the hidden column of the one " +
                                   "regular base column in the view primary key): " + list(viewsRefused),
-                                  DseViewHiddenColumns.REMEDY + " (runbook section 1, item 2)"));
+                                  DseViewHiddenColumns.REMEDY));
         if (!oldFormat.isEmpty())
             findings.add(info("VIEW_OLD_FORMAT",
                               "materialized views DSE lists no hidden column for (DSE's old view format): " + list(oldFormat) +
@@ -613,7 +668,7 @@ final class SchemaInspector
         if (!viewsEncrypted.isEmpty())
             findings.add(blocking("TDE_TABLE",
                                   "encrypted (TDE) materialized views: " + list(viewsEncrypted) + "; the upgrade applies to clusters without encrypted " +
-                                  "tables or views (runbook section 0)",
+                                  "tables or views",
                                   "decrypt them on DSE (ALTER MATERIALIZED VIEW ... WITH compression = {'class': 'LZ4Compressor'}, then nodetool " +
                                   "upgradesstables -a on every node) before the upgrade"));
         if (!unloadable.isEmpty())
@@ -631,14 +686,14 @@ final class SchemaInspector
         for (UntypedResultSet.Row row : droppedColumns)
         {
             String keyspace = row.getString("keyspace_name");
-            String name = keyspace + '.' + row.getString("table_name") + '.' + row.getString("column_name");
+            String name = keyspace + '.' + row.getString("table_name") + '.' + safe(row.getString("column_name"));
             try
             {
                 CQLTypeParser.parseDroppedType(keyspace, row.has("type") ? row.getString("type") : null);
             }
             catch (RuntimeException e)
             {
-                unloadable.add(name + " (type " + (row.has("type") ? row.getString("type") : null) + ": " + e.getMessage() + ')');
+                unloadable.add(name + " (type " + (row.has("type") ? row.getString("type") : null) + ": " + message(e) + ')');
             }
         }
         if (!unloadable.isEmpty())
@@ -659,11 +714,11 @@ final class SchemaInspector
             if (language == null || "java".equalsIgnoreCase(language))
                 continue;
             List<String> arguments = row.has("argument_types") ? row.getFrozenList("argument_types", UTF8Type.instance) : List.of();
-            String name = row.getString("keyspace_name") + '.' + row.getString("function_name") + '(' + String.join(", ", arguments) + ')';
+            String name = row.getString("keyspace_name") + '.' + safe(row.getString("function_name")) + '(' + safe(String.join(", ", arguments)) + ')';
             if ("javascript".equalsIgnoreCase(language))
                 javascript.add(name);
             else
-                other.add(name + " (language " + language + ')');
+                other.add(name + " (language " + safe(language) + ')');
         }
         if (!javascript.isEmpty())
             findings.add(blocking("JAVASCRIPT_UDF",
@@ -681,7 +736,8 @@ final class SchemaInspector
         for (UntypedResultSet.Row row : triggers)
         {
             Map<String, String> options = row.has("options") ? row.getFrozenTextMap("options") : Map.of();
-            found.add(row.getString("keyspace_name") + '.' + row.getString("table_name") + '.' + row.getString("trigger_name") + " (class " + options.get("class") + ')');
+            found.add(row.getString("keyspace_name") + '.' + row.getString("table_name") + '.' + safe(row.getString("trigger_name")) + " (class " +
+                      safe(options.get("class")) + ')');
         }
         if (!found.isEmpty())
             findings.add(warning("TRIGGER",
@@ -704,11 +760,14 @@ final class SchemaInspector
             findings.add(blocking("UNREADABLE_SCHEMA",
                                   "cannot read system_auth." + AuthKeyspace.ROLE_PERMISSIONS + " (" + e + "), so the DSE access controls this software does not " +
                                   "enforce cannot be checked",
-                                  "run the tool as the user DSE runs as (or as root); if an sstable is damaged, repair it on DSE first"));
+                                  "run the tool as the user DSE runs as (or as root); if DSE is running, an sstable may have been compacted away while it " +
+                                  "was read: run the tool again; if an sstable is not in DSE 6's trie format, run nodetool upgradesstables on DSE " +
+                                  "first; if an sstable is damaged, repair it on DSE first"));
             return;
         }
         rolePermissionsRows = rows.rows.size();
         rolePermissionsRead = true;
+        rolePermissionsFound = rows.found;
         if (!rows.found)
             findings.add(warning("NO_ROLE_PERMISSIONS",
                                  "no data directory holds system_auth." + AuthKeyspace.ROLE_PERMISSIONS + ", which DSE creates on every node: the DSE access " +
@@ -737,7 +796,9 @@ final class SchemaInspector
                 delegations.add(Dse6AccessControlCheck.permissionsEntry(role, resource, row.getSet(Dse6AccessControlCheck.GRANTABLES_COLUMN, UTF8Type.instance)));
             if (resource.startsWith(Dse6AccessControlCheck.ROWS_RESOURCE_PREFIX))
             {
-                rowGrants.add(Dse6AccessControlCheck.permissionsEntry(role, resource, permissions));
+                // as the startup check reads them: a row of a rows/ resource with no permissions grants nothing
+                if (!permissions.isEmpty())
+                    rowGrants.add(Dse6AccessControlCheck.permissionsEntry(role, resource, permissions));
                 continue;
             }
             if (permissions.isEmpty())
@@ -755,25 +816,23 @@ final class SchemaInspector
             }
             String loneName = CassandraAuthorizer.dseLoneWriteGrantName(resource, permissions);
             if (loneName != null)
-                lone.add("role '" + role + "' on " + resource + ": " + loneName);
+                lone.add(Dse6AccessControlCheck.permissionsEntry(role, resource, Set.of(loneName)));
             List<String> unknown = CassandraAuthorizer.unknownPermissionNames(resource, permissions);
             unknown.removeAll(proxyNames);
             if (!unknown.isEmpty())
                 unknownPermissions.add(Dse6AccessControlCheck.permissionsEntry(role, resource, new TreeSet<>(unknown)));
         }
-        Collections.sort(restrictions);
-        Collections.sort(rowGrants);
+        for (List<String> entries : List.of(restrictions, rowGrants, proxy, delegations, lone, unknownPermissions, unknownResources))
+            Collections.sort(entries);
         if (!restrictions.isEmpty())
             findings.add(blocking("RESTRICT",
                                   "DSE RESTRICT entries in system_auth.role_permissions: " + list(restrictions) + "; HCD 2.0 does not enforce them, so ignored " +
-                                  "they would grant access, and an upgraded node refuses to start while they exist (SECURITY.md section 1)",
-                                  "UNRESTRICT each of them on DSE before the upgrade (runbook section 1, item 1)"));
+                                  "they would grant access, and an upgraded node refuses to start while they exist",
+                                  "UNRESTRICT each of them on DSE before the upgrade"));
         if (!rowGrants.isEmpty())
             findings.add(blocking("ROW_LEVEL_ACCESS",
-                                  "DSE row-level access control grants in system_auth.role_permissions: " + list(rowGrants) + "; HCD 2.0 does not enforce them " +
-                                  "(SECURITY.md section 1)",
-                                  "REVOKE the row-level grants and run UNRESTRICT ROWS on every restricted table on DSE before the upgrade " +
-                                  "(runbook section 1, item 1)"));
+                                  "DSE row-level access control grants in system_auth.role_permissions: " + list(rowGrants) + "; HCD 2.0 does not enforce them",
+                                  "REVOKE the row-level grants and run UNRESTRICT ROWS on every restricted table on DSE before the upgrade"));
         // DSE grants every permission of a role to the role that creates it, PROXY.LOGIN and PROXY.EXECUTE included, so
         // these rows exist on most clusters whether or not an application logs in by proxy: a warning, not a refusal
         if (!proxy.isEmpty())
@@ -792,8 +851,7 @@ final class SchemaInspector
             findings.add(warning("LONE_WRITE_GRANT",
                                  "DSE UPDATE or TRUNCATE granted alone: " + list(lone) + "; HCD 2.0 has MODIFY only, which grants both, so it " +
                                  "drops these grants rather than widen them, and the roles lose them",
-                                 "GRANT MODIFY where the role should also have the other permission, or accept the loss (runbook, \"Security first\", " +
-                                 "rule 2)"));
+                                 "GRANT MODIFY where the role should also have the other permission, or accept the loss"));
         if (!unknownPermissions.isEmpty())
             findings.add(warning("DSE_ONLY_PERMISSION",
                                  "DSE permissions HCD 2.0 does not have, which it ignores: " + list(unknownPermissions),
@@ -827,17 +885,46 @@ final class SchemaInspector
                 Set<String> others = new TreeSet<>(extensions.keySet());
                 others.remove(Dse6AccessControlCheck.RLAC_EXTENSION_KEY);
                 if (!others.isEmpty())
-                    otherExtensions.add(name + ": " + others);
+                    otherExtensions.add(name + ": " + safe(others.toString()));
             }
         }
         if (!restricted.isEmpty())
             findings.add(blocking("ROW_LEVEL_ACCESS",
                                   "tables restricted to rows by DSE row-level access control (" + Dse6AccessControlCheck.RLAC_EXTENSION_KEY + "): " +
-                                  list(restricted) + "; HCD 2.0 does not enforce it (SECURITY.md section 1)",
-                                  "UNRESTRICT ROWS ON <keyspace>.<table> for each on DSE, and REVOKE the row-level grants (runbook section 1, item 1)"));
+                                  list(restricted) + "; HCD 2.0 does not enforce it",
+                                  "UNRESTRICT ROWS ON <keyspace>.<table> for each on DSE, and REVOKE the row-level grants"));
         if (!otherExtensions.isEmpty())
             findings.add(info("TABLE_EXTENSIONS",
                               "tables with schema extensions other than " + Dse6AccessControlCheck.RLAC_EXTENSION_KEY + ", kept and not interpreted by HCD 2.0: " +
                               list(otherExtensions)));
+    }
+
+    /** The message of an error, or the error itself when it has none, with the names it quotes shown as {@link #safe} shows them. */
+    private static String message(Throwable e)
+    {
+        return safe(e.getMessage() == null ? e.toString() : e.getMessage());
+    }
+
+    /**
+     * A name of the schema as a finding shows it: as it is, but for the control, format and line or paragraph separator
+     * characters a quoted identifier or an option may hold, each written as a backslash, then a u and four hexadecimal
+     * digits, or a U and eight for a character beyond the basic multilingual plane. The names of
+     * {@code system_auth.role_permissions} are shown as the startup check shows them instead
+     * ({@link Dse6AccessControlCheck#permissionsEntry}).
+     */
+    @Nullable
+    static String safe(@Nullable String name)
+    {
+        if (name == null)
+            return null;
+        StringBuilder shown = new StringBuilder(name.length());
+        name.codePoints().forEach(c -> {
+            int type = Character.getType(c);
+            if (Character.isISOControl(c) || type == Character.FORMAT || type == Character.LINE_SEPARATOR || type == Character.PARAGRAPH_SEPARATOR)
+                shown.append(Character.isBmpCodePoint(c) ? String.format("\\u%04x", c) : String.format("\\U%08x", c));
+            else
+                shown.appendCodePoint(c);
+        });
+        return shown.toString();
     }
 }

@@ -49,6 +49,7 @@ import org.apache.cassandra.io.sstable.format.SSTableFormat.Components;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.sstable.format.StatsComponent;
 import org.apache.cassandra.io.sstable.format.TOCComponent;
+import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.sstable.metadata.MetadataType;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.FileUtils;
@@ -77,17 +78,13 @@ final class DseTableReader
     /** The rows of a table, and the sstables they were read from. */
     static final class TableRows
     {
-        final String keyspace;
-        final String table;
         final List<UntypedResultSet.Row> rows;
         final List<String> sstables;
         /** whether a directory of the table exists in any data directory */
         final boolean found;
 
-        TableRows(String keyspace, String table, List<UntypedResultSet.Row> rows, List<String> sstables, boolean found)
+        TableRows(List<UntypedResultSet.Row> rows, List<String> sstables, boolean found)
         {
-            this.keyspace = keyspace;
-            this.table = table;
             this.rows = rows;
             this.sstables = sstables;
             this.found = found;
@@ -100,7 +97,7 @@ final class DseTableReader
      * @param partitionKey the names of the partition key columns
      * @param clustering the names of the clustering columns; an sstable with more clustering columns names the others
      *                   {@code clustering<n>}
-     * @throws IOException when a directory or an sstable cannot be read
+     * @throws IOException when a directory or an sstable cannot be read, or an sstable is not in a trie format
      * @throws RuntimeException when an sstable cannot be decoded
      */
     static TableRows read(List<File> dataDirectories, String keyspace, String table, List<String> partitionKey, List<String> clustering) throws IOException
@@ -123,12 +120,19 @@ final class DseTableReader
         for (Descriptor descriptor : descriptors)
             names.add(descriptor.baseFile().toString());
         if (descriptors.isEmpty())
-            return new TableRows(keyspace, table, List.of(), names, found);
+            return new TableRows(List.of(), names, found);
+        // only the trie formats DSE 6 writes are opened: opening an sstable of the big format loads its summary, which
+        // deletes a Summary.db it cannot load and may rewrite TOC.txt (the scan of the data directories reports such
+        // sstables, which DSE must rewrite with upgradesstables)
+        for (Descriptor descriptor : descriptors)
+            if (!(descriptor.version.format instanceof BtiFormat))
+                throw new IOException(descriptor.baseFile() + " is in the " + descriptor.version.format.name() + " format, which this tool does not " +
+                                      "read: run nodetool upgradesstables on DSE first");
 
         TableMetadata metadata = metadataFromHeaders(keyspace, table, descriptors, partitionKey, clustering);
         List<UntypedResultSet.Row> rows = new ArrayList<>();
         rows(descriptors, metadata, rows::add);
-        return new TableRows(keyspace, table, rows, names, found);
+        return new TableRows(rows, names, found);
     }
 
     /**
@@ -174,10 +178,10 @@ final class DseTableReader
             for (SSTableReader reader : readers)
                 scanners.add(reader.getScanner());
             // from here the merge owns the scanners, and closes them
-            UnfilteredPartitionIterator merged = UnfilteredPartitionIterators.merge(new ArrayList<>(scanners), UnfilteredPartitionIterators.MergeListener.NOOP);
-            scanners.clear();
-            try (PartitionIterator partitions = UnfilteredPartitionIterators.filter(merged, FBUtilities.nowInSeconds()))
+            try (UnfilteredPartitionIterator merged = UnfilteredPartitionIterators.merge(new ArrayList<>(scanners), UnfilteredPartitionIterators.MergeListener.NOOP))
             {
+                scanners.clear();
+                PartitionIterator partitions = UnfilteredPartitionIterators.filter(merged, FBUtilities.nowInSeconds());
                 while (partitions.hasNext())
                 {
                     try (RowIterator partition = partitions.next())

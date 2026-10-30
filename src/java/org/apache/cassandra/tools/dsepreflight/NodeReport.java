@@ -157,10 +157,10 @@ public final class NodeReport
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public static final class AccessControls
     {
-        /** whether DSE checks permissions: {@code DseAuthorizer} with {@code authorization_options.enabled}, or another authorizer */
+        /** whether DSE checks permissions: {@code DseAuthorizer} with {@code authorization_options.enabled}, or any authorizer but {@code AllowAllAuthorizer} */
         @JsonProperty("authorization_enabled")
         public Boolean authorizationEnabled;
-        /** the rows of {@code system_auth.role_permissions} read from this node's replica; null when they could not be read */
+        /** the rows of {@code system_auth.role_permissions} read from this node's replica; 0 when no data directory holds the table, null when it could not be read */
         @JsonProperty("role_permissions_rows")
         public Integer rolePermissionsRows;
     }

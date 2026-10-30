@@ -1942,11 +1942,20 @@ final class NodeInspector
                          "only if all of them pass"
                        : "set enable_legacy_ssl_storage_port: true on every DSE node, then " + legacyPortRestart() + " (see INTERNODE_TLS)"));
         boolean dseYamlRead = !layout.unreadable.containsKey(NodeLayout.DSE_YAML);
+        List<String> securityNotRead = new ArrayList<>();
+        if (!dseYamlRead)
+            securityNotRead.add("dse.yaml");
+        securityNotRead.addAll(schema == null ? List.of("the schema", "system_auth.role_permissions") : schema.accessControlInputsNotRead());
+        String securityIncomplete = securityNotRead.isEmpty() ? "" : "not checked completely (not read: " + String.join(", ", securityNotRead) + ')';
         if (has("RESTRICT", "ROW_LEVEL_ACCESS", "SCHEME_PERMISSIONS"))
-            steps.add("Security: resolve the blocking access control findings above");
+            steps.add("Security: resolve the blocking access control findings above" + (securityIncomplete.isEmpty() ? "" : "; " + securityIncomplete));
+        else if (warns("PROXY_GRANT", "DELEGATION", "LONE_WRITE_GRANT", "DSE_ONLY_PERMISSION", "DSE_ONLY_RESOURCE"))
+            steps.add("Security: review the access control warnings above" + (securityIncomplete.isEmpty() ? "" : "; " + securityIncomplete));
+        else if (!securityIncomplete.isEmpty())
+            steps.add("Security: " + securityIncomplete);
         else
-            steps.add("Security: " + (dseYamlRead ? "no DSE access control this software ignores was found"
-                                                  : "not checked (dse.yaml cannot be read)"));
+            steps.add("Security: no DSE access control this software ignores was found in dse.yaml, the schema and this node's replica of " +
+                      "system_auth.role_permissions");
         List<String> notRead = new ArrayList<>();
         if (local == null)
             notRead.add("nodes/local");
@@ -1954,17 +1963,21 @@ final class NodeInspector
             notRead.add("dse.yaml");
         if (!dataDirectoriesScanned)
             notRead.add("every data directory");
-        if (schema == null || !schema.schemaRead)
-            notRead.add("the schema");
+        notRead.addAll(schema == null ? List.of("the schema") : schema.nonCoreInputsNotRead());
         if (has("NON_CORE_WORKLOAD", "NON_CORE_KEYSPACE", "GRAPH_KEYSPACE", "SEARCH_INDEX", "SOLR_DATA", "ADVANCED_REPLICATION", "DSEFS"))
             steps.add("DSE core only: remove the traces of DSE Search, Graph, Analytics, DSEFS and Advanced Replication listed above");
         else if (notRead.isEmpty())
             steps.add("DSE core only: no trace of DSE Search, Graph, Analytics, DSEFS or Advanced Replication was found");
         else
             steps.add("DSE core only: not checked completely (not read: " + String.join(", ", notRead) + ')');
-        steps.add("Materialized views: " + (schema == null || !schema.schemaRead ? "not checked (schema unreadable)"
-                                                                : schema.viewsRefused.isEmpty() ? schema.viewsHandled.size() + " view(s), none to drop"
-                                                                                                : "drop " + list(schema.viewsRefused) + " before the upgrade"));
+        List<String> viewsNotRead = schema == null ? List.of("the schema") : schema.viewInputsNotRead();
+        if (schema != null && !schema.viewsToDrop.isEmpty())
+            steps.add("Materialized views: drop " + list(schema.viewsToDrop) + " before the upgrade" +
+                      (viewsNotRead.isEmpty() ? "" : "; not checked completely (not read: " + String.join(", ", viewsNotRead) + ')'));
+        else if (!viewsNotRead.isEmpty())
+            steps.add("Materialized views: not checked completely (not read: " + String.join(", ", viewsNotRead) + ')');
+        else
+            steps.add("Materialized views: " + schema.viewCount + " view(s), none to drop");
         steps.add("NodeSync: " + (nodesyncDisabledInYaml ? "enabled: false is set under nodesync: in DSE's cassandra.yaml; check nodetool nodesyncservice status"
                                                          : "add enabled: false under nodesync: in DSE's cassandra.yaml and run nodetool nodesyncservice disable"));
         steps.add("SAI version pin: " + (path.saiVersion == null ? "no SAI version can be chosen for this release"
@@ -2015,6 +2028,13 @@ final class NodeInspector
     {
         Set<String> wanted = Set.of(codes);
         return findings.stream().anyMatch(f -> f.severity == Finding.Severity.BLOCKING && wanted.contains(f.code));
+    }
+
+    /** Whether a warning with one of {@code codes} was found. */
+    private boolean warns(String... codes)
+    {
+        Set<String> wanted = Set.of(codes);
+        return findings.stream().anyMatch(f -> f.severity == Finding.Severity.WARNING && wanted.contains(f.code));
     }
 
     private static String mapped(String className, String dseSimpleName, String replacement)

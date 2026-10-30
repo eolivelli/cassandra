@@ -83,8 +83,10 @@ public final class DsePreflight
 
     /**
      * Quiets the loggers whose messages are noise in the output of the tool, where anything that matters to the
-     * inspection is a finding: every DSE sstable carries metadata this software skips with a warning, and a transaction
-     * log the scan cannot read (finding TXN_LOG_UNREADABLE) is also logged with the whole listing of its directory.
+     * inspection is a finding: the statistics of an sstable read by the tool can hold a partition size or cell
+     * count histogram with values beyond the largest bucket of this software, which it logs with a warning as it clears
+     * that bucket, and a transaction log the scan cannot read (finding TXN_LOG_UNREADABLE) is also logged with the whole
+     * listing of its directory.
      */
     private static void quietLibraryWarnings()
     {
