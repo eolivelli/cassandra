@@ -46,14 +46,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Logged batches and counter writes across two data centers, between HCD 1.2 nodes at messaging version 11 (standing in
- * for DSE 6) and nodes of this software in {@code DSE_6} mode, in the layout of {@link TwoDataCenters}: one rack per data
- * center, three replicas in each. A logged batch stores its batchlog on the two other nodes of the coordinator's data
- * center (both products choose them in the local data center, with no regard to their version: collection answer A43
- * Q43.02, on the dse-to-cc5 branch), at least one of them of the other version for every coordinator in this layout,
- * then writes to both data centers and removes the batchlog. A counter write goes to a leader picked at random among the
- * live replicas of the coordinator's data center (A43 Q43.02), which applies it and replicates the result to both data
- * centers; with no replica in the coordinator's data center, the closest replica of the other one leads, and a
- * data-center-local level is unavailable.
+ * for DSE 6) and nodes of this software in {@code DSE_6} mode, in the layout of {@link TwoDataCenters}: one rack per
+ * data center, three replicas in each. A logged batch stores its batchlog on the two other nodes of the coordinator's
+ * data center (both products choose them in the local data center, with no regard to their version), at least one of
+ * them of the other version for every coordinator in this layout, then writes to both data centers and removes the
+ * batchlog. A counter write goes to a leader picked at random among the live replicas of the coordinator's data center,
+ * which applies it and replicates the result to both data centers; with no replica in the coordinator's data center,
+ * the closest replica of the other one leads, and a data-center-local level is unavailable.
  */
 public class MixedModeMultiDcBatchlogCounterTest extends DseDialectTestBase
 {

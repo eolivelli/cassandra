@@ -37,10 +37,11 @@ import static org.apache.cassandra.distributed.test.dsecompat.TwoDataCenters.rem
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The cluster-wide pass of the DSE access-control check ({@code Dse6AccessControlCheck.verifyAfterJoin}, stage 9) on the
- * upgraded nodes of two data centers, in the layout of {@link TwoDataCenters}, with {@code system_auth} replicated as DSE
- * clusters of several data centers have it: by {@code NetworkTopologyStrategy}, or left on {@code SimpleStrategy}. The
- * pass reads {@code system_auth.role_permissions} at {@code auth_read_consistency_level}, {@code LOCAL_QUORUM} by default.
+ * The cluster-wide pass of the DSE access-control check ({@code Dse6AccessControlCheck.verifyAfterJoin}) on the
+ * upgraded nodes of two data centers, in the layout of {@link TwoDataCenters}, with {@code system_auth} replicated as
+ * DSE clusters of several data centers have it: by {@code NetworkTopologyStrategy}, or left on {@code SimpleStrategy}.
+ * The pass reads {@code system_auth.role_permissions} at {@code auth_read_consistency_level}, {@code LOCAL_QUORUM} by
+ * default.
  * <ul>
  * <li>With {@code NetworkTopologyStrategy} and replicas in both data centers, the read stays in the node's data center: it
  *     finds a row-level grant the node does not hold, held in its data center by HCD 1.2 nodes only (node 1) or by one node

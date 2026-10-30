@@ -57,15 +57,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Lightweight transactions at {@code LOCAL_SERIAL} and {@code SERIAL} in two data centers, between HCD 1.2 nodes at
- * messaging version 11 (standing in for DSE 6) and nodes of this software in {@code DSE_6} mode (Paxos v1 on both), in the
- * layout of {@link TwoDataCenters}, three replicas in each data center. At {@code LOCAL_SERIAL} the prepare and propose
- * rounds stay in the coordinator's data center, but the commit goes to every replica of every data center (as in DSE 6,
- * collection answer A45 Q45.7, on the dse-to-cc5 branch), so an LWT coordinated by DSE reaches the upgraded replicas of the
- * other data center, and the reverse. A replica that is down when the commit is sent gets a hint from the coordinator:
- * this software delivers it to a DSE 6 node at version 11. DSE 6 keeps the hints it writes for an upgraded node (it sends
- * hints only to nodes of its schema version, A47), so read repair or the repair after the flag drop brings the write
- * there: the test checks that the HCD 1.2 coordinator writes the hint and that a read repairs the row, not what HCD
- * 1.2's dispatch does with the hint, which is not DSE's code.
+ * messaging version 11 (standing in for DSE 6) and nodes of this software in {@code DSE_6} mode (Paxos v1 on both), in
+ * the layout of {@link TwoDataCenters}, three replicas in each data center. At {@code LOCAL_SERIAL} the prepare and
+ * propose rounds stay in the coordinator's data center, but the commit goes to every replica of every data center (as
+ * in DSE 6), so an LWT coordinated by DSE reaches the upgraded replicas of the other data center, and the reverse. A
+ * replica that is down when the commit is sent gets a hint from the coordinator: this software delivers it to a DSE 6
+ * node at version 11. DSE 6 keeps the hints it writes for an upgraded node (it sends hints only to nodes of its schema
+ * version), so read repair or the repair after the flag drop brings the write there: the test checks that the HCD 1.2
+ * coordinator writes the hint and that a read repairs the row, not what HCD 1.2's dispatch does with the hint, which is
+ * not DSE's code.
  * <p>
  * The statements go through the native protocol (the in-JVM coordinator of HCD 1.2 cannot set a serial consistency).
  */
@@ -206,6 +206,8 @@ public class MixedModeMultiDcPaxosTest extends DseDialectTestBase
         awaitAsserted(60, () -> assertThat(hintsFiles(cluster, coordinator, downHostId)).as("hints of node 2 for node 5").isNotEmpty());
 
         cluster.get(down).startup();
+        // node 2 does not dispatch its hint: the in-JVM nodes run without gossip, which would start the dispatch,
+        // and the test does not start it by hand, so only the read at ALL below can bring the row
         assertRows(cluster.get(down).executeInternal("SELECT v FROM " + TABLE + " WHERE k = ?", k));
         assertRows(cluster.coordinator(down).execute("SELECT v FROM " + TABLE + " WHERE k = ?", ALL, k), row(1));
         assertRows(cluster.get(down).executeInternal("SELECT v FROM " + TABLE + " WHERE k = ?", k), row(1));

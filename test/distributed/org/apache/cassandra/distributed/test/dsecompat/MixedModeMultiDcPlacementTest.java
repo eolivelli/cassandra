@@ -43,13 +43,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * Replica placement across two data centers and two racks per data center, computed by HCD 1.2 nodes at messaging
  * version 11 (standing in for DSE 6) and by nodes of this software in {@code DSE_6} mode, in the layout of
- * {@link TwoDataCenters#testCaseWithTwoRacks}: in each data center a rack of two nodes ({@code rack1}: 1 and 2, 4 and 5)
- * and a rack of one ({@code rack2}: 3, 6), as in the two-data-center DSE lab (A49). With three racks of one node, the
- * rack-aware walk of {@code NetworkTopologyStrategy} takes the next nodes as {@code SimpleStrategy} does, so the earlier
- * placement checks could not tell the strategies apart (A42 review, section 1); here, with a replication factor of 2 in
- * a data center of three nodes in two racks, the walk skips the second node of a rack it has seen. A choice between nodes
- * of a seen rack (more replicas than racks, fewer than nodes) needs four nodes in a data center, more than this layout
- * and the lab have.
+ * {@link TwoDataCenters#testCaseWithTwoRacks}: in each data center a rack of two nodes ({@code rack1}: 1 and 2, 4 and
+ * 5) and a rack of one ({@code rack2}: 3, 6), as observed on a DSE 6.9.26 cluster of two data centers. With one rack
+ * per data center ({@link TwoDataCenters#testCase}) or one rack per node, the rack-aware walk of
+ * {@code NetworkTopologyStrategy} takes the next nodes as {@code SimpleStrategy} does, so such a layout cannot tell the
+ * strategies apart; here, with a replication factor of 2 in a data center of three nodes in two racks, the walk skips
+ * the second node of a rack it has seen. A choice between nodes of a seen rack (more replicas than racks, fewer than
+ * nodes) needs four nodes in a data center, more than this layout has.
  * <p>
  * For every token range of every keyspace, the replicas each node computes, of either version, equal, in the same order,
  * those every node computed while the whole cluster ran HCD 1.2; the replicas of sample keys agree on every node, and

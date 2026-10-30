@@ -44,17 +44,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * Materialized views across two data centers, between HCD 1.2 nodes at messaging version 11 (standing in for DSE 6) and
  * nodes of this software in {@code DSE_6} mode, in the layout of {@link TwoDataCenters}, two replicas of three in each
- * data center, so that a base replica and its paired view replica (paired in the base replica's own data center, collection
- * answer A43 Q43.11, on the dse-to-cc5 branch) are often different nodes, of either version: the test checks that some
- * view update goes between versions. Base rows are written at {@code EACH_QUORUM} or {@code LOCAL_QUORUM} through a
- * coordinator of each version in each data center and read at {@code ALL} through a node of the other version in the
- * other data center; that node then updates or deletes them, and the writer reads them at {@code ALL}. Every node is
- * also read locally: two replicas in each data center hold each live view row. Only writers 2 and 4 can show a view
- * update between versions (the two other nodes of writer 1's data center, and of writer 6's, are of one version); which
- * ones do is fixed by the keys and the tokens of the layout.
+ * data center, so that a base replica and its paired view replica (paired in the base replica's own data center, in
+ * DSE 6 too) are often different nodes, of either version: the test checks that some view update goes between versions.
+ * Base rows are written at {@code EACH_QUORUM} or {@code LOCAL_QUORUM} through a coordinator of each version in each
+ * data center and read at {@code ALL} through a node of the other version in the other data center; that node then
+ * updates or deletes them, and the writer reads them at {@code ALL}. Every node is also read locally: two replicas in
+ * each data center hold each live view row. Only writers 2 and 4 can show a view update between versions (the two other
+ * nodes of writer 1's data center, and of writer 6's, are of one version); which ones do is fixed by the keys and the
+ * tokens of the layout.
  * <p>
- * HCD 1.2 has no hidden view columns (see {@link MixedModeMaterializedViewTest}); DSE 6's own view code (the deletions of
- * old view entries it sends to every replica of every data center, A43 Q43.11) is checked in the lab only.
+ * HCD 1.2 has no hidden view columns (see {@link MixedModeMaterializedViewTest}); DSE 6's own view code (the deletions
+ * of old view entries it sends to every replica of every data center, as the DSE 6.9.26 source does) is not exercised
+ * here: it needs DSE 6 itself.
  */
 public class MixedModeMultiDcViewTest extends DseDialectTestBase
 {

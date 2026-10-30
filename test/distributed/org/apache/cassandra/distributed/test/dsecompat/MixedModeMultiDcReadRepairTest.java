@@ -39,14 +39,14 @@ import static org.apache.cassandra.net.Verb.READ_REQ;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The additional writes of a blocking read repair across two data centers, between HCD 1.2 nodes at messaging version 11
- * (standing in for DSE 6, which sends them too: collection answer A45 Q45.12, on the dse-to-cc5 branch) and nodes of this
- * software in {@code DSE_6} mode, in the layout of {@link TwoDataCenters}, three replicas in each data center. A
- * {@code QUORUM} read (four replicas of six) contacts the coordinator's data center and one replica of the other; when
- * the repair of a stale contacted replica is not acknowledged in time, the coordinator sends the merged repair to the
- * replicas it did not contact, all in the other data center, and counts their acknowledgements instead. Through a
- * coordinator of each version in each data center, the uncontacted replicas include a node of the other version every
- * time a DSE 6 stand-in coordinates in {@code datacenter1}, or an upgraded node in {@code datacenter2}.
+ * The additional writes of a blocking read repair across two data centers, between HCD 1.2 nodes at messaging
+ * version 11 (standing in for DSE 6, which sends them too) and nodes of this software in {@code DSE_6} mode, in the
+ * layout of {@link TwoDataCenters}, three replicas in each data center. A {@code QUORUM} read (four replicas of six)
+ * contacts the coordinator's data center and one replica of the other; when the repair of a stale contacted replica is
+ * not acknowledged in time, the coordinator sends the merged repair to the replicas it did not contact, all in the
+ * other data center, and counts their acknowledgements instead. Through a coordinator of each version in each data
+ * center, the uncontacted replicas include a node of the other version every time a DSE 6 stand-in coordinates in
+ * {@code datacenter1}, or an upgraded node in {@code datacenter2}.
  */
 public class MixedModeMultiDcReadRepairTest extends DseDialectTestBase
 {
