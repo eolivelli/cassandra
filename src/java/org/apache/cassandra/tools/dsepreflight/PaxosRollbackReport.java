@@ -94,9 +94,15 @@ public final class PaxosRollbackReport
     /** the directories taken from DSE's defaults because DSE's {@code cassandra.yaml} does not set them */
     @JsonProperty("defaults_assumed")
     public List<String> defaultsAssumed = new ArrayList<>();
-    /** the {@code pre-cc5-<timestamp>} snapshot read; null when none was */
+    /** the {@code pre-hcd-<timestamp>} snapshot read; null when none was */
     @JsonProperty("snapshot")
     public String snapshot;
+    /**
+     * until when the reads listed cover the Paxos state read: a commit that expires sooner and before the proposal of its
+     * row is not counted on; the tool is run again if DSE does not start by then
+     */
+    @JsonProperty("valid_until")
+    public String validUntil;
     /** whether the operator stated with {@code --not-restored} that system has not been restored yet */
     @JsonProperty("not_restored")
     public boolean notRestored;
@@ -254,10 +260,13 @@ public final class PaxosRollbackReport
         public String source;
         @JsonProperty("sstable")
         public String sstable;
-        /** {@code DSE} (a messaging version of 256 or more), {@code HCD 2.0} (below 256) or {@code unknown} (no version) */
+        /**
+         * by {@code proposal_version}: {@code DSE} (256 or more), {@code HCD 2.0} (from the 4.0 version, below 256) or
+         * {@code unknown} (below the 4.0 version, or no {@code proposal_version})
+         */
         @JsonProperty("written_by")
         public String writtenBy;
-        /** {@code proposal_version}, else {@code most_recent_commit_version}; null when the row has neither */
+        /** {@code proposal_version}; null when the row has none */
         @JsonProperty("version")
         public Integer version;
         @JsonProperty("proposal_ballot")

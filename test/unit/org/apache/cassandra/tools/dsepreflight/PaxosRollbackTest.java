@@ -24,6 +24,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -38,6 +40,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import com.fasterxml.jackson.databind.ObjectReader;
+import org.junit.Assume;
 import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
@@ -94,14 +97,14 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 6.8.65 node laid out from the fixtures ({@link DseNodeFixture}) as the rollback finds it: test tables added to its
  * schema, {@code system.paxos} sstables written with the rows Paxos v1 writes (a promise, an accepted proposal, a commit
  * that nulls the proposal, each with the timestamp of its ballot) in HCD 2.0's layout in the data directory, and in
- * DSE's layout in the {@code pre-cc5-<timestamp>} snapshot: the rows DSE 6.8.65 left on the lab
- * ({@link DseFixtures#paxosRows()}), and the cells of the sstables of the M5 rollback
+ * DSE's layout in the {@code pre-hcd-<timestamp>} snapshot: the rows DSE 6.8.65 left on its test cluster
+ * ({@link DseFixtures#paxosRows()}), and the cells of the sstables of the dump of a rollback
  * ({@link DseFixtures#paxosRollbackDump()}), written back cell by cell, in the {@code bti} format version {@code bb} DSE
  * 6.8 writes; and the sstable of {@code system.paxos} DSE 6.9.26 wrote itself ({@link DseFixtures#dse6926PaxosSSTableDirectory()}).
  */
 public class PaxosRollbackTest
 {
-    private static final String TAG = "pre-cc5-20261003T155007Z";
+    private static final String TAG = "pre-hcd-20261003T155007Z";
     private static final TableId PAXOS_ID = TableId.fromString("b7b7f0c2-fd0a-3410-8c05-3ef614bb7c2d");
     private static final String PAXOS_DIRECTORY = "paxos-b7b7f0c2fd0a34108c053ef614bb7c2d";
     private static final int TTL = DseFixtures.PAXOS_DSE_TTL_SECONDS;
@@ -115,12 +118,12 @@ public class PaxosRollbackTest
     private static final ObjectReader REPORT_READER = JsonUtils.JSON_OBJECT_MAPPER.readerFor(PaxosRollbackReport.class);
     private static final String SIMPLE = "org.apache.cassandra.locator.SimpleStrategy";
     private static final String NTS = "org.apache.cassandra.locator.NetworkTopologyStrategy";
-    /** The keyspace of the table of DSE 6.9.26's sstable of system.paxos ({@code lab.lwt} on its lab cluster). */
-    private static final String DSE_6_9_26_KEYSPACE = "lab_6926";
+    /** The keyspace of the table of DSE 6.9.26's sstable of system.paxos ({@code lab.lwt} on its test cluster). */
+    private static final String DSE_6_9_26_KEYSPACE = "dse_6926";
     /** When DSE 6.9.26's sstable of system.paxos is read directly: 2026-10-03T12:00:00Z, before its cells expire. */
     private static final long DSE_6_9_26_READ_AT = 1791028800L;
 
-    /** {@code rf3.px}: the id of {@code m5.px} on the lab, so that the rows of the M5 capture belong to it. */
+    /** {@code rf3.px}: the id of {@code m5.px} in the rollback dump, so that the rows of the dump belong to it. */
     private static final UUID RF3 = UUID.fromString("0f59f853-bf41-11f1-9b7d-b57cc343566d");
     private static final UUID RF2 = UUID.fromString("11111111-bf41-11f1-9b7d-b57cc343566d");
     private static final UUID RF1 = UUID.fromString("22222222-bf41-11f1-9b7d-b57cc343566d");
@@ -238,7 +241,7 @@ public class PaxosRollbackTest
 
     // ---- the node ----
 
-    /** The lab node with the test tables, a snapshot of its schema, and no Paxos state yet. */
+    /** The DSE 6.8.65 node of the fixtures with the test tables, a snapshot of its schema, and no Paxos state yet. */
     private DseNodeFixture node() throws IOException
     {
         // on its real path: a problem names the real path of a directory reached through a symbolic link
@@ -614,8 +617,8 @@ public class PaxosRollbackTest
                            .contains("cqlsh input written to " + cql.toAbsolutePath() + " (SERIAL, through any other node) and " + local.toAbsolutePath());
     }
 
-    /** The cells of the sstables of the M5 capture, by sstable ({@code bb-7}, {@code bb-8}, {@code bb-3}). */
-    private static Map<String, List<PartitionUpdate>> m5SSTables() throws IOException
+    /** The cells of the sstables of the rollback dump, by sstable ({@code bb-7}, {@code bb-8}, {@code bb-3}). */
+    private static Map<String, List<PartitionUpdate>> rollbackDumpSSTables() throws IOException
     {
         Map<String, List<PartitionUpdate>> sstables = new LinkedHashMap<>();
         TableMetadata hcd = paxosMetadata(true);
@@ -659,10 +662,10 @@ public class PaxosRollbackTest
     }
 
     @Test
-    public void readsTheRowsOfTheM5RollbackCellByCell() throws IOException
+    public void readsTheRowsOfTheRollbackDumpCellByCell() throws IOException
     {
         DseNodeFixture node = node();
-        Map<String, List<PartitionUpdate>> sstables = m5SSTables();
+        Map<String, List<PartitionUpdate>> sstables = rollbackDumpSSTables();
         // before the restore: bb-7 and bb-8 in the data directory, DSE's bb-3 in the snapshot
         writeSSTable(paxosDirectory(node), paxosMetadata(true), BtiFormat.getInstance(), sstables.get("bb-7"));
         writeSSTable(paxosDirectory(node), paxosMetadata(true), BtiFormat.getInstance(), sstables.get("bb-8"));
@@ -673,15 +676,15 @@ public class PaxosRollbackTest
         assertThat(node.fingerprint()).as("the node's files after the run").isEqualTo(before);
         assertThat(run.report.sstables).extracting(s -> s.source + " " + s.rows + " " + s.openRows)
                                        .containsExactly("data directory 16 15", "data directory 3 0", "snapshot " + TAG + " 3 2");
-        assertM5Partitions(run, "data directory", false);
+        assertRollbackDumpPartitions(run, "data directory", false);
     }
 
     @Test
-    public void readsTheQuarantineOfTheM5RollbackAfterTheRestore() throws IOException
+    public void readsTheQuarantineOfTheRollbackDumpAfterTheRestore() throws IOException
     {
         DseNodeFixture node = node();
-        Map<String, List<PartitionUpdate>> sstables = m5SSTables();
-        // after the restore, as the capture shows it: DSE's bb-3 in the snapshot and back in the data directory, HCD 2.0's
+        Map<String, List<PartitionUpdate>> sstables = rollbackDumpSSTables();
+        // after the restore, as the dump shows it: DSE's bb-3 in the snapshot and back in the data directory, HCD 2.0's
         // bb-7 and bb-8 in a quarantine
         Descriptor dse = writeSSTable(paxosSnapshot(node), paxosMetadata(false), BtiFormat.getInstance(), sstables.get("bb-3"));
         try (Stream<Path> files = Files.list(paxosSnapshot(node)))
@@ -689,7 +692,7 @@ public class PaxosRollbackTest
             for (Path file : (Iterable<Path>) files::iterator)
                 Files.copy(file, paxosDirectory(node).resolve(file.getFileName()));
         }
-        Path quarantine = node.root.resolve("cc5-written-quarantine").resolve("system").resolve(PAXOS_DIRECTORY);
+        Path quarantine = node.root.resolve("hcd-written-quarantine").resolve("system").resolve(PAXOS_DIRECTORY);
         writeSSTable(quarantine, paxosMetadata(true), BtiFormat.getInstance(), sstables.get("bb-7"));
         writeSSTable(quarantine, paxosMetadata(true), BtiFormat.getInstance(), sstables.get("bb-8"));
 
@@ -707,7 +710,7 @@ public class PaxosRollbackTest
                                                         "snapshot " + TAG + ' ' + dse.baseFile().name() + " 3 2",
                                                         "--paxos-dir " + quarantine + " bb-2-bti 16 15",
                                                         "--paxos-dir " + quarantine + " bb-3-bti 3 0");
-        assertM5Partitions(run, "--paxos-dir " + quarantine, true);
+        assertRollbackDumpPartitions(run, "--paxos-dir " + quarantine, true);
         assertThat(run.report.directories).extracting(d -> d.source + ' ' + d.path + ' ' + d.sstables + ' ' + d.rows)
                                           .containsExactly("data directory " + paxosDirectory(node) + " 1 3",
                                                            "snapshot " + TAG + ' ' + paxosSnapshot(node) + " 1 3",
@@ -720,7 +723,7 @@ public class PaxosRollbackTest
     }
 
     /**
-     * The layout of M5b: a {@code --paxos-dir} naming the quarantine, or its system directory, instead of the table
+     * A layout seen in a rollback: a {@code --paxos-dir} naming the quarantine, or its system directory, instead of the table
      * directory of system.paxos in it read nothing, and the run used to succeed with nothing to read although HCD 2.0's
      * open rounds were in the table directory.
      */
@@ -728,14 +731,14 @@ public class PaxosRollbackTest
     public void reportsAPaxosDirectoryThatHoldsNoPaxosSSTable() throws IOException
     {
         DseNodeFixture node = node();
-        Map<String, List<PartitionUpdate>> sstables = m5SSTables();
+        Map<String, List<PartitionUpdate>> sstables = rollbackDumpSSTables();
         writeSSTable(paxosSnapshot(node), paxosMetadata(false), BtiFormat.getInstance(), sstables.get("bb-3"));
         try (Stream<Path> files = Files.list(paxosSnapshot(node)))
         {
             for (Path file : (Iterable<Path>) files::iterator)
                 Files.copy(file, paxosDirectory(node).resolve(file.getFileName()));
         }
-        Path root = node.root.resolve("cc5-written-quarantine").resolve("20261003T163700Z");
+        Path root = node.root.resolve("hcd-written-quarantine").resolve("20261003T163700Z");
         Path system = root.resolve("system");
         Path quarantine = system.resolve(PAXOS_DIRECTORY);
         writeSSTable(quarantine, paxosMetadata(true), BtiFormat.getInstance(), sstables.get("bb-7"));
@@ -766,7 +769,7 @@ public class PaxosRollbackTest
         assertThat(alsoGiven.report.problems).containsExactly("--paxos-dir " + root + " holds no system.paxos sstable (no *-Data.db file): nothing was read " +
                                                               "from it. --paxos-dir" + expected + "; it holds the directory " + quarantine + " (2 sstables, " +
                                                               "already read as --paxos-dir " + quarantine + "): drop this --paxos-dir" + notDescended);
-        assertM5Partitions(alsoGiven, "--paxos-dir " + quarantine, true);
+        assertRollbackDumpPartitions(alsoGiven, "--paxos-dir " + quarantine, true);
         assertThat(alsoGiven.report.directories).extracting(d -> d.source + ' ' + d.sstables + ' ' + d.rows)
                                                 .containsExactly("data directory 1 3", "snapshot " + TAG + " 1 3", "--paxos-dir " + root + " 0 0",
                                                                  "--paxos-dir " + quarantine + " 2 19");
@@ -847,7 +850,7 @@ public class PaxosRollbackTest
         Run unlistedRun = assertExit(run(node, "--paxos-dir", unlisted.toString()), DsePreflight.EXIT_BLOCKED);
         assertThat(unlistedRun.report.problems).hasSize(1);
         assertThat(unlistedRun.report.problems.get(0)).startsWith("cannot list the sstables of " + unlisted + " (")
-                                                     .endsWith("): check them by hand with sstabledump");
+                                                     .endsWith("): check them by hand with sstabledump on a copy of their files");
         PaxosRollbackReport.Directory unlistedDirectory = unlistedRun.report.directories.get(2);
         assertThat(unlistedDirectory.source).isEqualTo("--paxos-dir " + unlisted);
         assertThat(unlistedDirectory.sstables).isNull();
@@ -855,7 +858,7 @@ public class PaxosRollbackTest
         assertThat(unlistedDirectory.rows).isNull();
         String listing = unlistedRun.report.problems.get(0);
         assertThat(unlistedDirectory.error).isEqualTo("cannot be listed: " + listing.substring(("cannot list the sstables of " + unlisted + " (").length(),
-                                                                                                  listing.length() - "): check them by hand with sstabledump".length()));
+                                                                                                  listing.length() - "): check them by hand with sstabledump on a copy of their files".length()));
         assertThat(unlistedRun.out).contains("  --paxos-dir " + unlisted + ": " + unlisted + " (" + unlistedDirectory.error + ")\n");
         // its parent: the table directory is named as one to pass
         Path unlistedRoot = node.root.resolve("unlisted");
@@ -898,7 +901,7 @@ public class PaxosRollbackTest
         assertThat(severalDot.report.directories.get(2).path).isEqualTo(system.toString());
         Run dotted = assertExit(run(node, "--paxos-dir", systemDot.resolve(PAXOS_DIRECTORY).toString()), DsePreflight.EXIT_READY);
         assertThat(dotted.report.problems).isEmpty();
-        assertM5Partitions(dotted, "--paxos-dir " + systemDot.resolve(PAXOS_DIRECTORY), true);
+        assertRollbackDumpPartitions(dotted, "--paxos-dir " + systemDot.resolve(PAXOS_DIRECTORY), true);
         // a symbolic link to the system directory under another name: its table directories would not be read as those of
         // system.paxos through it, so none is named
         Path systemLink = Files.createSymbolicLink(node.root.resolve("system-link"), system);
@@ -968,12 +971,12 @@ public class PaxosRollbackTest
         Run twice = assertExit(run(node, "--paxos-dir", quarantine.toString(), "--paxos-dir", sameQuarantine.toString()), DsePreflight.EXIT_BLOCKED);
         assertThat(twice.report.problems).containsExactly("--paxos-dir " + sameQuarantine + " is the directory already read as --paxos-dir " + quarantine +
                                                           ", read once: drop this --paxos-dir");
-        assertM5Partitions(twice, "--paxos-dir " + quarantine, true);
+        assertRollbackDumpPartitions(twice, "--paxos-dir " + quarantine, true);
 
         // the table directory: read, no problem
         Run right = assertExit(run(node, "--paxos-dir", quarantine.toString()), DsePreflight.EXIT_READY);
         assertThat(right.report.problems).isEmpty();
-        assertM5Partitions(right, "--paxos-dir " + quarantine, true);
+        assertRollbackDumpPartitions(right, "--paxos-dir " + quarantine, true);
 
         // two with sstables, none given: both named
         writeSSTable(otherId, paxosMetadata(true), BtiFormat.getInstance(), sstables.get("bb-8"));
@@ -999,7 +1002,7 @@ public class PaxosRollbackTest
         // the table directory and an empty one: the first is read, the second is a problem and has its line
         Run both = assertExit(run(node, "--paxos-dir", quarantine.toString(), "--paxos-dir", empty.toString()), DsePreflight.EXIT_BLOCKED);
         assertThat(both.report.problems).containsExactly(emptyRun.report.problems.get(0));
-        assertM5Partitions(both, "--paxos-dir " + quarantine, true);
+        assertRollbackDumpPartitions(both, "--paxos-dir " + quarantine, true);
         assertThat(both.report.directories).extracting(d -> d.source + ' ' + d.sstables + ' ' + d.rows)
                                            .containsExactly("data directory 1 3", "snapshot " + TAG + " 1 3", "--paxos-dir " + quarantine + " 2 19",
                                                             "--paxos-dir " + empty + " 0 0");
@@ -1045,7 +1048,7 @@ public class PaxosRollbackTest
         // HCD 2.0 wrote no system.paxos sstable (no LWT, no compaction): the data directory holds DSE's sstable as the snapshot
         // does, which is also what it holds after the restore: the operator says which
         DseNodeFixture node = node();
-        Map<String, List<PartitionUpdate>> sstables = m5SSTables();
+        Map<String, List<PartitionUpdate>> sstables = rollbackDumpSSTables();
         writeSSTable(paxosSnapshot(node), paxosMetadata(false), BtiFormat.getInstance(), sstables.get("bb-3"));
         try (Stream<Path> files = Files.list(paxosSnapshot(node)))
         {
@@ -1107,7 +1110,7 @@ public class PaxosRollbackTest
         DseNodeFixture node = node();
         Path second = node.root.resolve("data2");
         Path secondPaxos = second.resolve("system").resolve(PAXOS_DIRECTORY);
-        Descriptor descriptor = writeSSTable(secondPaxos.resolve("snapshots").resolve(TAG), paxosMetadata(false), BtiFormat.getInstance(), m5SSTables().get("bb-3"));
+        Descriptor descriptor = writeSSTable(secondPaxos.resolve("snapshots").resolve(TAG), paxosMetadata(false), BtiFormat.getInstance(), rollbackDumpSSTables().get("bb-3"));
         try (Stream<Path> files = Files.list(secondPaxos.resolve("snapshots").resolve(TAG)))
         {
             for (Path file : (Iterable<Path>) files::iterator)
@@ -1125,7 +1128,7 @@ public class PaxosRollbackTest
         assertThat(run.out).contains("  data directory: " + secondPaxos + " (0 sstables, 0 rows)\n");
 
         // an sstable HCD 2.0 wrote in the second data directory only: not restored, and read
-        Descriptor hcd = writeSSTable(secondPaxos, paxosMetadata(true), BtiFormat.getInstance(), m5SSTables().get("bb-7"));
+        Descriptor hcd = writeSSTable(secondPaxos, paxosMetadata(true), BtiFormat.getInstance(), rollbackDumpSSTables().get("bb-7"));
         Run notRestored = assertExit(run(node, "--data-dir", node.data.toString(), "--data-dir", second.toString()), DsePreflight.EXIT_READY);
         assertThat(notRestored.report.problems).isEmpty();
         assertThat(notRestored.report.sstables).extracting(s -> s.path).contains(hcd.baseFile().toString());
@@ -1137,7 +1140,7 @@ public class PaxosRollbackTest
      * has the same problem, which needs no other action when the number passed is the number of data directories, and
      * which names the number passed otherwise (one of two, two of three, three of two, two of one); the problems keep the
      * order of the directories given before a problem found later in the scan. One empty and another holding sstables:
-     * the empty one is the wrong directory to pass (the runbook passes only the directories that hold {@code *-Data.db}
+     * the empty one is the wrong directory to pass (the rollback passes only the directories that hold {@code *-Data.db}
      * files, or each one when none does), in whichever order they are given, also when its quarantine, the system
      * directory of its quarantine or a symbolic link to its quarantine is given instead, and also when two directories
      * given hold sstables.
@@ -1146,7 +1149,7 @@ public class PaxosRollbackTest
     public void reportsTheEmptyPaxosDirectoriesOfSeveralDataDirectories() throws IOException
     {
         DseNodeFixture node = node();
-        Map<String, List<PartitionUpdate>> sstables = m5SSTables();
+        Map<String, List<PartitionUpdate>> sstables = rollbackDumpSSTables();
         // system restored in both data directories: DSE's bb-3 back in the first, nothing in the second
         writeSSTable(paxosSnapshot(node), paxosMetadata(false), BtiFormat.getInstance(), sstables.get("bb-3"));
         try (Stream<Path> files = Files.list(paxosSnapshot(node)))
@@ -1224,7 +1227,7 @@ public class PaxosRollbackTest
         {
             Run oneEmpty = assertExit(run(node, dataDirectories, order.toArray(new Path[0])), DsePreflight.EXIT_BLOCKED);
             assertThat(oneEmpty.report.problems).containsExactly(firstEmpty + drop);
-            assertM5Partitions(oneEmpty, "--paxos-dir " + secondQuarantine, true);
+            assertRollbackDumpPartitions(oneEmpty, "--paxos-dir " + secondQuarantine, true);
         }
         // its quarantine instead: dropped too, not named as the one to pass
         Run quarantineGiven = assertExit(run(node, dataDirectories, firstRoot, secondQuarantine), DsePreflight.EXIT_BLOCKED);
@@ -1248,10 +1251,10 @@ public class PaxosRollbackTest
                                                               "read from it. --paxos-dir" + PAXOS_DIRECTORY_EXPECTED + drop + "; it is reached through a " +
                                                               "symbolic link, and its real path is " + firstQuarantine.toRealPath() + ": the layout is " +
                                                               "read from the path given");
-        // the second alone, as the runbook passes it: nothing left to decide
+        // the second alone, as the rollback passes it: nothing left to decide
         Run followed = assertExit(run(node, dataDirectories, secondQuarantine), DsePreflight.EXIT_READY);
         assertThat(followed.report.problems).isEmpty();
-        assertM5Partitions(followed, "--paxos-dir " + secondQuarantine, true);
+        assertRollbackDumpPartitions(followed, "--paxos-dir " + secondQuarantine, true);
 
         // a third one holding sstables of system.paxos too: both are named
         Path thirdQuarantine = node.root.resolve("quarantine3").resolve("system").resolve(PAXOS_DIRECTORY);
@@ -1271,10 +1274,10 @@ public class PaxosRollbackTest
     }
 
     /**
-     * The 15 open partitions of the M5 capture, those of HCD 2.0 read from {@code hcdSource}, DSE's {@code bb-3} also in the
+     * The 15 open partitions of the rollback dump, those of HCD 2.0 read from {@code hcdSource}, DSE's {@code bb-3} also in the
      * data directory when {@code restored}.
      */
-    private static void assertM5Partitions(Run run, String hcdSource, boolean restored)
+    private static void assertRollbackDumpPartitions(Run run, String hcdSource, boolean restored)
     {
         // ids 10 and 11 (DSE), 20 to 22 (HCD 2.0, non-empty), 100 to 109 (HCD 2.0, empty); not id 12 (no proposal ballot)
         List<Integer> ids = new ArrayList<>(List.of(10, 11, 20, 21, 22));
@@ -1309,7 +1312,7 @@ public class PaxosRollbackTest
     }
 
     @Test
-    public void readsEachSSTableOnItsOwnAndTheSnapshotWithTheDseRowsOfTheLab() throws IOException
+    public void readsEachSSTableOnItsOwnAndTheSnapshotWithTheDse6865PaxosRows() throws IOException
     {
         DseNodeFixture node = node();
         List<DseFixtures.PaxosRow> rows = DseFixtures.paxosRows();
@@ -1346,7 +1349,7 @@ public class PaxosRollbackTest
         assertThat(run.report.sstables).extracting(s -> s.source).containsExactly("data directory", "data directory", "snapshot " + TAG);
         assertThat(run.report.rowsRead).isEqualTo(2 + rows.size());
 
-        // the lab's rows: the 100 rows of lab.lwt and the 9 conditional batches of bbtest.t are committed; the 9 empty
+        // the DSE 6.8.65 rows: the 100 rows of lab.lwt and the 9 conditional batches of bbtest.t are committed; the 9 empty
         // proposals the serial reads of the upgraded node left after an empty commit are open
         List<DseFixtures.PaxosRow> expectedOpen = rows.stream()
                                                       .filter(r -> r.proposalBallot != null &&
@@ -1376,7 +1379,7 @@ public class PaxosRollbackTest
     }
 
     /**
-     * The {@code system.paxos} sstable DSE 6.9.26 left on the first node of its lab cluster ({@link DseFixtures#dse6926PaxosSSTableDirectory()}),
+     * The {@code system.paxos} sstable DSE 6.9.26 left on the first node of its test cluster ({@link DseFixtures#dse6926PaxosSSTableDirectory()}),
      * in the snapshot as DSE left it: read as DSE's, it holds committed rows only, so no round of it is open (whether its
      * cells, which expire in October 2026, are still live or not). Next to it in the snapshot, two rounds DSE 6.9 left open,
      * tagged 1536 as DSE 6.9 tags them: a proposal accepted and never committed, made of the bytes of one of those commits,
@@ -1385,7 +1388,7 @@ public class PaxosRollbackTest
      * table's serial consistency.
      */
     @Test
-    public void readsTheDse6926PaxosSSTableOfTheLabInTheSnapshot() throws IOException
+    public void readsTheDse6926PaxosSSTableInTheSnapshot() throws IOException
     {
         // the sstables this test writes into the snapshot must not take DSE's generation 4
         generation = 5;
@@ -1406,8 +1409,9 @@ public class PaxosRollbackTest
         UUID cfId = DseFixtures.PAXOS_DSE_6_9_26_LWT_TABLE_ID;
         UUID proposal = timeUuid(base);
         UUID emptyProposal = timeUuid(base + 10);
-        // with the maximum timestamp Long.MIN_VALUE, as the first 6.8.65 lab node wrote its empty commits (README,
-        // paxos/dse-6.8.65): read with this software's own layout its bytes never look empty, whatever the date
+        // with the maximum timestamp Long.MIN_VALUE, as the first node of the DSE 6.8.65 test cluster wrote its empty commits
+        // (the bytes of the fixture paxos/dse-6.8.65): read with this software's own layout its bytes never look empty,
+        // whatever the date
         ByteBuffer empty = dse68EmptyUpdate(cfId, intKey(9002), Long.MIN_VALUE);
         // empty at DSE's layout; at this software's own, the bytes of the maximum timestamp would be read as the key and the flags
         assertThat(PartitionUpdate.PartitionUpdateSerializer.isEmpty(empty.duplicate(), DeserializationHelper.Flag.LOCAL, null, MessagingService.VERSION_DSE_68)).isTrue();
@@ -1613,7 +1617,7 @@ public class PaxosRollbackTest
     // ---- the replication rules ----
 
     @Test
-    public void appliesTheReplicationRulesOfTheRunbook() throws IOException
+    public void appliesTheReplicationRules() throws IOException
     {
         DseNodeFixture node = nodeWithEmptyPaxosSnapshot();
         TableMetadata paxos = paxosMetadata(true);
@@ -1789,7 +1793,7 @@ public class PaxosRollbackTest
     // ---- inputs ----
 
     @Test
-    public void readsTheSchemaOfTheSnapshotAloneAndExtraDirectoriesInTheBigFormat() throws IOException
+    public void readsTheSchemaOfTheSnapshotAlone() throws IOException
     {
         DseNodeFixture node = nodeWithEmptyPaxosSnapshot();
         // the schema sstables of the data directory are gone: the snapshot's describe the tables
@@ -1805,11 +1809,11 @@ public class PaxosRollbackTest
         }
         TableMetadata paxos = paxosMetadata(true);
         Path quarantine = node.root.resolve("quarantine").resolve("system").resolve(PAXOS_DIRECTORY);
-        Descriptor big = writeSSTable(quarantine, paxos, BigFormat.getInstance(),
-                                      List.of(accept(paxos, intKey(4), RF3, timeUuid(base), update(4, 1, HCD_VERSION), HCD_VERSION)));
-        // without the components a reader may rebuild, which a read-only run must not write
-        Files.delete(big.fileFor(BigFormat.Components.SUMMARY).toPath());
-        Files.delete(big.fileFor(BigFormat.Components.FILTER).toPath());
+        Descriptor descriptor = writeSSTable(quarantine, paxos, BtiFormat.getInstance(),
+                                             List.of(accept(paxos, intKey(4), RF3, timeUuid(base), update(4, 1, HCD_VERSION), HCD_VERSION)));
+        // without the components a reader may write when they are missing, which a read-only run must not write
+        Files.delete(descriptor.fileFor(BtiFormat.Components.FILTER).toPath());
+        Files.delete(descriptor.fileFor(BtiFormat.Components.TOC).toPath());
 
         Map<String, String> before = node.fingerprint();
         Run run = assertExit(run(node, "--paxos-dir", quarantine.toString()), DsePreflight.EXIT_READY);
@@ -1818,8 +1822,251 @@ public class PaxosRollbackTest
         assertThat(run.report.problems).isEmpty();
         assertThat(run.report.sstables).hasSize(1);
         assertThat(run.report.sstables.get(0).source).isEqualTo("--paxos-dir " + quarantine);
-        assertThat(run.report.sstables.get(0).format).startsWith("big ");
         assertThat(run.partition(RF3, hex(intKey(4))).where).isEqualTo("id = 4");
+    }
+
+    /**
+     * An sstable of the big format is never opened, as opening it loads its summary, which deletes a Summary.db it cannot
+     * load: a system.paxos sstable of the big format is a problem of the report, a schema of the big format is not read,
+     * and the files of the node stay as they are. Neither DSE 6 nor HCD 2.0 in DSE_6 mode writes the big format, and a
+     * node being rolled back cannot rewrite it, so no text names upgradesstables.
+     */
+    @Test
+    public void opensNoSSTableOfTheBigFormatAndLeavesItsFilesAsTheyAre() throws IOException
+    {
+        DseNodeFixture node = nodeWithEmptyPaxosSnapshot();
+        TableMetadata paxos = paxosMetadata(true);
+        Path quarantine = node.root.resolve("quarantine").resolve("system").resolve(PAXOS_DIRECTORY);
+        Descriptor big = writeSSTable(quarantine, paxos, BigFormat.getInstance(),
+                                      List.of(accept(paxos, intKey(4), RF3, timeUuid(base), update(4, 1, HCD_VERSION), HCD_VERSION)));
+        Path summary = big.fileFor(BigFormat.Components.SUMMARY).toPath();
+        unloadableSummary(summary);
+        assertThat(summaryLeftByOpening(big, paxos, summary)).as("whether opening a copy of the sstable leaves its Summary.db").isFalse();
+
+        Map<String, String> before = node.fingerprint();
+        Run run = assertExit(run(node, "--paxos-dir", quarantine.toString()), DsePreflight.EXIT_BLOCKED);
+        assertThat(node.fingerprint()).as("the node's files after the run").isEqualTo(before);
+        String refused = big.baseFile() + " is in the big format, which this tool does not read: opening it could delete or rewrite some of its files";
+        assertThat(run.report.problems).containsExactly("cannot read " + big.baseFile() + " (java.io.IOException: " + refused + "): check it by hand with " +
+                                                        "sstabledump on a copy of its files");
+        assertThat(run.report.sstables).hasSize(1);
+        assertThat(run.report.sstables.get(0).format).startsWith("big ");
+        assertThat(run.report.sstables.get(0).error).isEqualTo("java.io.IOException: " + refused);
+        assertThat(run.out + run.err).doesNotContain("upgradesstables");
+
+        // a schema of the big format in the data directory: the snapshot's describes the tables alone
+        node.writeRows(BigFormat.getInstance(), "system_schema", "keyspaces", KEYSPACES_KEY, List.of(),
+                       row("big_written").with("durable_writes", true).with("replication", simple(3)));
+        unloadableSummary(onlyBigSummary(node.data.resolve("system_schema")));
+        Map<String, String> beforeSchema = node.fingerprint();
+        Run schema = assertExit(run(node, "--not-restored"), DsePreflight.EXIT_BLOCKED);
+        assertThat(node.fingerprint()).as("the node's files after the run").isEqualTo(beforeSchema);
+        assertThat(schema.report.schemas).containsExactly("snapshot " + TAG);
+        assertThat(schema.report.problems).hasSize(1);
+        assertThat(schema.report.problems.get(0)).startsWith("cannot read system_schema of the data directories (java.io.IOException: ")
+                                                 .contains(" is in the big format, which this tool does not read: opening it could delete or rewrite some of its files")
+                                                 .endsWith("): the tables are taken from the schema of the snapshot " + TAG + " alone, and a partition of a table " +
+                                                           "not in it is listed to handle by hand; this problem needs no other action when no partition is listed to handle by hand");
+        assertThat(schema.out + schema.err).doesNotContain("upgradesstables");
+
+        // the same sstable in the snapshot too, as the snapshot links it: no schema can be read
+        snapshotSchema(node);
+        Map<String, String> beforeNone = node.fingerprint();
+        Run none = assertExit(run(node), DsePreflight.EXIT_ERROR);
+        assertThat(node.fingerprint()).as("the node's files after the run").isEqualTo(beforeNone);
+        assertThat(none.err).contains("cannot read system_schema in the data directories ")
+                            .contains("cannot read system_schema of the data directories (java.io.IOException: ")
+                            .contains("cannot read system_schema of the snapshot " + TAG + " (java.io.IOException: ")
+                            .contains(" is in the big format, which this tool does not read")
+                            .doesNotContain("upgradesstables");
+    }
+
+    /** Makes a Summary.db of the big format one that cannot be loaded: its minimum index interval is not the table's. */
+    private static void unloadableSummary(Path summary) throws IOException
+    {
+        byte[] bytes = Files.readAllBytes(summary);
+        ByteBuffer buffer = ByteBuffer.wrap(bytes);
+        buffer.putInt(0, buffer.getInt(0) + 1);
+        Files.write(summary, bytes);
+    }
+
+    /** Opens a copy of a big sstable offline, as the reader would, and returns whether the copy of its Summary.db is left. */
+    private boolean summaryLeftByOpening(Descriptor descriptor, TableMetadata metadata, Path summary) throws IOException
+    {
+        Path copy = Files.createDirectories(temporaryFolder.newFolder().toPath().resolve("system").resolve(PAXOS_DIRECTORY));
+        try (Stream<Path> files = Files.list(summary.getParent()))
+        {
+            for (Path file : (Iterable<Path>) files::iterator)
+                if (file.getFileName().toString().startsWith(descriptor.baseFile().name()))
+                    Files.copy(file, copy.resolve(file.getFileName()));
+        }
+        Descriptor copied = new Descriptor(new File(copy), descriptor.ksname, descriptor.cfname, descriptor.id, descriptor.version.format);
+        SSTableReader reader = SSTableReader.open(null, copied, TOCComponent.loadTOC(copied, false), TableMetadataRef.forOfflineTools(metadata), false, true);
+        reader.selfRef().release();
+        return Files.exists(copy.resolve(summary.getFileName()));
+    }
+
+    /** The one Summary.db of the big format in the table directories of a keyspace directory, snapshots left out. */
+    private static Path onlyBigSummary(Path keyspaceDirectory) throws IOException
+    {
+        try (Stream<Path> files = Files.walk(keyspaceDirectory, 2))
+        {
+            List<Path> summaries = files.filter(f -> f.getFileName().toString().endsWith("-big-Summary.db")).collect(Collectors.toList());
+            assertThat(summaries).hasSize(1);
+            return summaries.get(0);
+        }
+    }
+
+    /**
+     * A data directory without system.paxos is a problem even when another one has it: absent, its system directory not
+     * listable, or without a directory of system.paxos, its open rounds would be missed.
+     */
+    @Test
+    public void reportsEveryDataDirectoryWithoutPaxosState() throws IOException
+    {
+        DseNodeFixture node = nodeWithEmptyPaxosSnapshot();
+        writeSSTable(paxosDirectory(node), paxosMetadata(true), BtiFormat.getInstance(), List.of(emptyProposal(paxosMetadata(true), RF3, intKey(1))));
+        Path absent = node.root.resolve("absent");
+        Path noSystem = Files.createDirectories(node.root.resolve("no-system"));
+        Path noPaxos = Files.createDirectories(node.root.resolve("no-paxos").resolve("system").resolve("batches-919a4bc57a333573b03e13fc3f68b465")).getParent().getParent();
+        Map<String, String> before = node.fingerprint();
+        Run run = assertExit(run(node, "--data-dir", node.data.toString(), "--data-dir", absent.toString(), "--data-dir", noSystem.toString(),
+                                 "--data-dir", noPaxos.toString()), DsePreflight.EXIT_BLOCKED);
+        assertThat(node.fingerprint()).as("the node's files after the run").isEqualTo(before);
+        assertThat(run.report.result).isEqualTo(PaxosRollbackReport.NEEDS_ATTENTION);
+        assertThat(run.report.problems).containsExactly("no directory of system.paxos (system/paxos-<id>) in the data directories " + absent + " (not a directory), " +
+                                                        noSystem + " (no system directory), " + noPaxos + " (no system/paxos-<id>): the Paxos state of those " +
+                                                        "data directories was not read; check the data directories (--data-dir)");
+        assertThat(run.reads(RF3, intKey(1))).containsExactly("SERIAL READ");
+
+        // one of them
+        Run one = assertExit(run(node, "--data-dir", node.data.toString(), "--data-dir", absent.toString()), DsePreflight.EXIT_BLOCKED);
+        assertThat(one.report.problems).containsExactly("no directory of system.paxos (system/paxos-<id>) in the data directory " + absent + " (not a directory): " +
+                                                        "the Paxos state of that data directory was not read; check the data directories (--data-dir)");
+    }
+
+    /** A data directory whose system directory cannot be listed is a problem too; not run where permissions do not apply (root). */
+    @Test
+    public void reportsADataDirectoryThatCannotBeListed() throws IOException
+    {
+        DseNodeFixture node = nodeWithEmptyPaxosSnapshot();
+        writeSSTable(paxosDirectory(node), paxosMetadata(true), BtiFormat.getInstance(), List.of(emptyProposal(paxosMetadata(true), RF3, intKey(1))));
+        Path system = Files.createDirectories(node.root.resolve("unlistable").resolve("system"));
+        Map<String, String> before = node.fingerprint();
+        system.toFile().setReadable(false);
+        try
+        {
+            Assume.assumeFalse("the directory is still readable", Files.isReadable(system));
+            Run run = assertExit(run(node, "--data-dir", node.data.toString(), "--data-dir", system.getParent().toString()), DsePreflight.EXIT_BLOCKED);
+            assertThat(run.report.problems).containsExactly("no directory of system.paxos (system/paxos-<id>) in the data directory " + system.getParent() +
+                                                            " (its system directory cannot be listed): the Paxos state of that data directory was not read; " +
+                                                            "check the data directories (--data-dir)");
+        }
+        finally
+        {
+            system.toFile().setReadable(true);
+        }
+        assertThat(node.fingerprint()).as("the node's files after the run").isEqualTo(before);
+    }
+
+    /** An unreadable cassandra-rackdc.properties is a problem when nothing else names this node's data center. */
+    @Test
+    public void reportsAnUnreadableRackdcFileWhenTheDataCenterIsUnknown() throws IOException
+    {
+        DseNodeFixture node = nodeWithEmptyPaxosSnapshot();
+        Path nodes = node.metadata.resolve("nodes");
+        Files.delete(nodes.resolve("local"));
+        Files.delete(nodes.resolve("peers"));
+        Path rackdc = node.root.resolve("absent.properties");
+        Run run = assertExit(run(node, "--rackdc", rackdc.toString(), "--not-restored"), DsePreflight.EXIT_BLOCKED);
+        assertThat(run.report.dataCenter).isNull();
+        assertThat(run.report.problems).hasSize(1);
+        assertThat(run.report.problems.get(0)).startsWith("cannot read cassandra-rackdc.properties " + rackdc + " (")
+                                              .endsWith("), and the nodes files name no data center for this node: pass --dc, or --rackdc <file>");
+        // the data center given: no problem
+        Run given = assertExit(run(node, "--rackdc", rackdc.toString(), "--not-restored", "--dc", "dc1"), DsePreflight.EXIT_READY);
+        assertThat(given.report.problems).isEmpty();
+    }
+
+    /** An unreadable cassandra.yaml is a problem when DSE's default directories are assumed in its place. */
+    @Test
+    public void reportsAnUnreadableCassandraYaml() throws IOException
+    {
+        DseNodeFixture node = nodeWithEmptyPaxosSnapshot();
+        writeSSTable(paxosDirectory(node), paxosMetadata(true), BtiFormat.getInstance(), List.of(emptyProposal(paxosMetadata(true), RF3, intKey(1))));
+        Path yaml = node.root.resolve("absent.yaml");
+        // with every directory given, nothing is assumed
+        Run given = assertExit(run(node, "--cassandra-yaml", yaml.toString(), "--data-dir", node.data.toString(), "--metadata-dir", node.metadata.toString()),
+                               DsePreflight.EXIT_READY);
+        assertThat(given.report.problems).isEmpty();
+        // the default directories of DSE are those of the machine: the runs that assume them only where they do not exist
+        Assume.assumeFalse("/var/lib/cassandra exists", Files.exists(Path.of("/var/lib/cassandra")));
+        Run run = assertExit(run(node, "--cassandra-yaml", yaml.toString(), "--data-dir", node.data.toString(), "--dc", "dc1"), DsePreflight.EXIT_BLOCKED);
+        assertThat(run.report.problems).hasSize(1);
+        assertThat(run.report.problems.get(0)).startsWith("cannot read cassandra.yaml " + yaml + " (")
+                                              .endsWith("): DSE's defaults are assumed (metadata_directory: /var/lib/cassandra/metadata), which may not be " +
+                                                        "this node's directories: pass --conf-dir or --cassandra-yaml, or --data-dir and --metadata-dir");
+        // the default data directory holds no snapshot: the usage error names the unreadable cassandra.yaml too
+        Run noSnapshot = assertExit(run(node, "--cassandra-yaml", yaml.toString(), "--metadata-dir", node.metadata.toString()), DsePreflight.EXIT_ERROR);
+        assertThat(noSnapshot.err).contains("no pre-hcd-<timestamp> snapshot of the system or system_schema tables in the data directories [/var/lib/cassandra/data]")
+                                  .contains(" (problems found before: cannot read cassandra.yaml " + yaml + " (")
+                                  .contains("DSE's defaults are assumed (data_file_directories: /var/lib/cassandra/data)");
+    }
+
+    /**
+     * A proposal no later than its commit is open again for DSE once the commit has expired, when the commit expires first:
+     * listed when that happens within the margin of the run; a proposal whose version is below 4.0 is written by an unknown
+     * software and not decoded.
+     */
+    @Test
+    public void listsAProposalWhoseCommitExpiresFirst() throws IOException
+    {
+        DseNodeFixture node = nodeWithEmptyPaxosSnapshot();
+        TableMetadata paxos = paxosMetadata(true);
+        UUID proposal = timeUuid(base);
+        UUID commit = timeUuid(base + 10);
+        int soon = (int) TimeUnit.HOURS.toSeconds(3);
+        List<PartitionUpdate> updates = new ArrayList<>();
+        // 1: the commit expires in 3 hours, the proposal in 10 days: listed
+        updates.add(cells(paxos, intKey(1), RF3, micros(proposal), TTL, "proposal_ballot", proposal, "proposal", update(1, 1, HCD_VERSION), "proposal_version", HCD_VERSION));
+        updates.add(cells(paxos, intKey(1), RF3, micros(commit), soon, "most_recent_commit_at", commit, "most_recent_commit", update(1, 2, HCD_VERSION),
+                          "most_recent_commit_version", HCD_VERSION));
+        // 2: the commit expires in 10 days, the proposal in 3 hours: not listed
+        updates.add(cells(paxos, intKey(2), RF3, micros(proposal), soon, "proposal_ballot", proposal, "proposal", update(2, 1, HCD_VERSION), "proposal_version", HCD_VERSION));
+        updates.add(cells(paxos, intKey(2), RF3, micros(commit), TTL, "most_recent_commit_at", commit, "most_recent_commit", update(2, 2, HCD_VERSION),
+                          "most_recent_commit_version", HCD_VERSION));
+        // 3: the commit expires first, but beyond the margin: not listed
+        int later = (int) (PaxosRollback.COMMIT_EXPIRY_MARGIN_SECONDS + TimeUnit.HOURS.toSeconds(1));
+        updates.add(cells(paxos, intKey(3), RF3, micros(proposal), TTL, "proposal_ballot", proposal, "proposal", update(3, 1, HCD_VERSION), "proposal_version", HCD_VERSION));
+        updates.add(cells(paxos, intKey(3), RF3, micros(commit), later, "most_recent_commit_at", commit, "most_recent_commit", update(3, 2, HCD_VERSION),
+                          "most_recent_commit_version", HCD_VERSION));
+        // 4: the commit never expires: not listed
+        updates.add(cells(paxos, intKey(4), RF3, micros(proposal), TTL, "proposal_ballot", proposal, "proposal", update(4, 1, HCD_VERSION), "proposal_version", HCD_VERSION));
+        updates.add(cells(paxos, intKey(4), RF3, micros(commit), (Integer) null, "most_recent_commit_at", commit, "most_recent_commit", update(4, 2, HCD_VERSION),
+                          "most_recent_commit_version", HCD_VERSION));
+        // 5: an open proposal of a version below 4.0, after a commit of HCD 2.0
+        updates.add(cells(paxos, intKey(5), RF3, micros(proposal), TTL, "most_recent_commit_at", proposal, "most_recent_commit", update(5, 1, HCD_VERSION),
+                          "most_recent_commit_version", HCD_VERSION));
+        updates.add(cells(paxos, intKey(5), RF3, micros(commit), TTL, "proposal_ballot", commit, "proposal", update(5, 2, HCD_VERSION), "proposal_version", 11));
+        writeSSTable(paxosDirectory(node), paxos, BtiFormat.getInstance(), updates);
+
+        Run run = assertExit(run(node), DsePreflight.EXIT_READY);
+        assertThat(run.report.partitions).extracting(p -> p.where).containsExactly("id = 1", "id = 5");
+        PaxosRollbackReport.OpenRow expiring = run.partition(RF3, hex(intKey(1))).openRows.get(0);
+        assertThat(expiring.note).startsWith("the commit, later than the proposal, expires at ")
+                                 .endsWith(", within 24 hours of this run and before the proposal: listed, since DSE would read the proposal alone once the commit " +
+                                           "has expired");
+        assertThat(expiring.writtenBy).isEqualTo("HCD 2.0");
+        PaxosRollbackReport.OpenRow old = run.partition(RF3, hex(intKey(5))).openRows.get(0);
+        assertThat(old.writtenBy).isEqualTo("unknown");
+        assertThat(old.emptyProposal).isNull();
+        assertThat(old.note).isEqualTo("proposal_version 11 is below 4.0, neither DSE 6 nor HCD 2.0: whether the proposal is empty is unknown");
+        String validity = "Run the tool again if DSE does not start before " + run.report.validUntil + " (within 24 hours of the run): the Paxos state is " +
+                          "read as of the run.";
+        assertThat(Instant.parse(run.report.validUntil)).isAfter(FBUtilities.now().plus(23, ChronoUnit.HOURS)).isBefore(FBUtilities.now().plus(25, ChronoUnit.HOURS));
+        assertThat(run.out).contains(validity);
+        assertThat(PaxosRollback.cql(run.report, PaxosRollback.SERIAL)).contains("\n-- " + validity + "\n");
+        assertThat(PaxosRollback.cql(run.report, PaxosRollback.LOCAL_SERIAL)).contains("\n-- " + validity + "\n");
     }
 
     @Test
@@ -1840,7 +2087,7 @@ public class PaxosRollbackTest
         Run run = assertExit(run(node, "--paxos-dir", other.toString()), DsePreflight.EXIT_BLOCKED);
         assertThat(run.report.result).isEqualTo(PaxosRollbackReport.NEEDS_ATTENTION);
         assertThat(run.report.sstables).extracting(s -> s.error == null).containsExactly(false, false, false);
-        assertThat(run.report.problems).anyMatch(p -> p.startsWith("cannot read " + corrupt.baseFile()) && p.endsWith("check it by hand with sstabledump (runbook section 4, step 5)"));
+        assertThat(run.report.problems).anyMatch(p -> p.startsWith("cannot read " + corrupt.baseFile()) && p.endsWith("check it by hand with sstabledump on a copy of its files"));
         assertThat(run.report.problems).anyMatch(p -> p.endsWith("not an sstable of system.paxos: its directory names system.batches (the directory of an sstable of " +
                                                                  "system.paxos is laid out as <...>/system/paxos-<id>)"));
         assertThat(run.out).contains("  PROBLEM: cannot read ");
@@ -1911,7 +2158,7 @@ public class PaxosRollbackTest
     }
 
     @Test
-    public void reportsTheInputsTheRunbookRequiresThatAreMissing() throws IOException
+    public void reportsTheRequiredInputsThatAreMissing() throws IOException
     {
         // the snapshot of the schema but none of system.paxos
         DseNodeFixture node = node();
@@ -1933,7 +2180,7 @@ public class PaxosRollbackTest
     public void refusesWhatIsNotARollbackOfThisNode() throws IOException
     {
         DseNodeFixture node = node();
-        // no pre-cc5 snapshot at all
+        // no pre-hcd snapshot at all
         Path moved = temporaryFolder.newFolder("moved").toPath();
         try (Stream<Path> tables = Files.list(node.data.resolve("system_schema")))
         {
@@ -1941,19 +2188,22 @@ public class PaxosRollbackTest
                 Files.move(table.resolve("snapshots"), moved.resolve(table.getFileName()));
         }
         Run none = assertExit(run(node), DsePreflight.EXIT_ERROR);
-        assertThat(none.err).contains("no pre-cc5-<timestamp> snapshot of the system or system_schema tables in the data directories")
-                            .contains("pass --snapshot <tag>, the snapshot taken before the upgrade (runbook section 3b), or --data-dir if the data directories " +
+        assertThat(none.err).contains("no pre-hcd-<timestamp> snapshot of the system or system_schema tables in the data directories")
+                            .contains("pass --snapshot <tag>, the snapshot taken before the upgrade, or --data-dir if the data directories " +
                                       "are not those of DSE's cassandra.yaml");
 
         // two of them
         Files.createDirectories(paxosSnapshot(node));
-        Files.createDirectories(paxosDirectory(node).resolve("snapshots").resolve("pre-cc5-20261004T000000Z"));
+        Files.createDirectories(paxosDirectory(node).resolve("snapshots").resolve("pre-hcd-20261004T000000Z"));
         Run two = assertExit(run(node), DsePreflight.EXIT_ERROR);
-        assertThat(two.err).contains("several pre-cc5-<timestamp> snapshots in the data directories: " + TAG + ", pre-cc5-20261004T000000Z");
+        assertThat(two.err).contains("several pre-hcd-<timestamp> snapshots in the data directories: " + TAG + ", pre-hcd-20261004T000000Z");
         Run chosen = assertExit(run(node, "--snapshot", TAG, "--not-restored"), DsePreflight.EXIT_READY);
         assertThat(chosen.report.schemas).containsExactly("data directories");
-        assertThat(assertExit(run(node, "--snapshot", "pre-cc5-none"), DsePreflight.EXIT_ERROR).err)
-            .contains("no snapshot pre-cc5-none of the system or system_schema tables");
+        for (String path : List.of("..", ".", "../" + TAG, ""))
+            assertThat(assertExit(run(node, "--snapshot", path), DsePreflight.EXIT_ERROR).err)
+                .as(path).contains("--snapshot takes the tag of a snapshot, not a path: " + path);
+        assertThat(assertExit(run(node, "--snapshot", "pre-hcd-none"), DsePreflight.EXIT_ERROR).err)
+            .contains("no snapshot pre-hcd-none of the system or system_schema tables");
 
         // options of the mode without it, and the reverse
         assertThat(assertExit(run(node.args("--cql", "x.cql")), DsePreflight.EXIT_ERROR).err).contains("--cql applies only to --paxos-rollback");
@@ -1983,8 +2233,16 @@ public class PaxosRollbackTest
         DseNodeFixture node = nodeWithEmptyPaxosSnapshot();
         Path reports = temporaryFolder.newFolder("reports").toPath();
         assertExit(run(node, reports.resolve("paxos.json"), "--not-restored"), DsePreflight.EXIT_READY);
-        Run aggregate = run(new String[]{ "--aggregate", reports.toString() });
+        Path aggregateJson = temporaryFolder.getRoot().toPath().resolve("aggregate.json");
+        Run aggregate = run(new String[]{ "--aggregate", reports.toString(), "--json", aggregateJson.toString() });
         assertThat(aggregate.out).contains("[PAXOS_ROLLBACK_REPORT_SKIPPED] Paxos rollback reports (--paxos-rollback) in the directory, skipped: paxos.json")
                                  .doesNotContain("UNREADABLE_REPORT");
+        // an INFO finding, and the report is not counted as a node's: no node report is left
+        ClusterAggregate.AggregateReport result = JsonUtils.JSON_OBJECT_MAPPER.readerFor(ClusterAggregate.AggregateReport.class).readValue(aggregateJson.toFile());
+        assertThat(result.findings).filteredOn(f -> f.code.equals("PAXOS_ROLLBACK_REPORT_SKIPPED"))
+                                   .singleElement().satisfies(f -> assertThat(f.severity).isEqualTo(Finding.Severity.INFO));
+        assertThat(result.nodes).isEmpty();
+        assertThat(result.reportsRead).isZero();
+        assertThat(aggregate.exitCode).isEqualTo(DsePreflight.EXIT_BLOCKED);
     }
 }

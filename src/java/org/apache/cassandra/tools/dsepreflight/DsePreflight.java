@@ -67,7 +67,7 @@ public final class DsePreflight
     static final long DEFAULT_NODETOOL_TIMEOUT_SECONDS = 120;
     static final String USAGE = "dsepreflight [options]                                 inspect this DSE node\n" +
                                 "       dsepreflight --aggregate <directory> [--json <file>]   check the reports of a cluster\n" +
-                                "       dsepreflight --paxos-rollback [options]   list the open Paxos rounds of a node to roll back to DSE";
+                                "       dsepreflight --paxos-rollback [options]                list the open Paxos rounds of a node to roll back to DSE";
     /** The options of the Paxos rollback mode only. */
     static final List<String> PAXOS_ROLLBACK_ONLY = List.of("snapshot", "paxos-dir", "not-restored", "dc", "serial-consistency", "cql");
     /** The options the Paxos rollback mode does not take. */
@@ -246,7 +246,7 @@ public final class DsePreflight
         return null;
     }
 
-    /** The Paxos rollback mode: runbook section 4, steps 5 and 6. */
+    /** The Paxos rollback mode: the open Paxos rounds of a node to roll back to DSE, and the serial reads that complete them. */
     private static int paxosRollback(CommandLine cmd, PrintStream out, PrintStream err) throws IOException
     {
         NodeLayout layout = layout(cmd);
@@ -254,6 +254,8 @@ public final class DsePreflight
         options.dataDirectories.addAll(layout.dataDirectories);
         options.metadataDirectory = layout.metadataDirectory;
         options.defaultsAssumed.addAll(layout.defaultsAssumed);
+        options.cassandraYamlUnreadable = layout.unreadable.get(NodeLayout.CASSANDRA_YAML);
+        options.rackdcUnreadable = layout.unreadable.get(NodeLayout.RACKDC);
         String rackdcDataCenter = layout.rackdcProperties.getProperty("dc");
         options.rackdcDataCenter = rackdcDataCenter == null || rackdcDataCenter.trim().isEmpty() ? null : rackdcDataCenter.trim();
         options.snapshot = cmd.getOptionValue("snapshot");
@@ -542,10 +544,10 @@ public final class DsePreflight
                                 .desc("check the JSON reports (*.json) of the nodes of a cluster in this directory, instead of inspecting this node").build());
         options.addOption(Option.builder().longOpt("paxos-rollback")
                                 .desc("instead of inspecting a DSE node: on a node to roll back to DSE, with HCD 2.0 stopped after its drain and DSE not started, " +
-                                      "list the partitions with an open Paxos round in system.paxos of HCD 2.0 and of the pre-cc5 snapshot, and write the serial " +
-                                      "reads that complete them (runbook section 4, steps 5 and 6)").build());
+                                      "list the partitions with an open Paxos round in system.paxos of HCD 2.0 and of the pre-hcd snapshot, and write the serial " +
+                                      "reads that complete them").build());
         options.addOption(Option.builder().longOpt("snapshot").hasArg().argName("tag")
-                                .desc("with --paxos-rollback: the snapshot the rollback restores; default the only pre-cc5-* snapshot of the node").build());
+                                .desc("with --paxos-rollback: the snapshot the rollback restores; default the only pre-hcd-* snapshot of the node").build());
         options.addOption(Option.builder().longOpt("paxos-dir").hasArg().argName("dir")
                                 .desc("with --paxos-rollback: one more directory of system.paxos sstables to read, laid out as <...>/system/paxos-<id>; " +
                                       "required after the restore of system, with the directories HCD 2.0's sstables were moved to (repeat for each). " +
@@ -574,8 +576,7 @@ public final class DsePreflight
         new HelpFormatter().printHelp(writer, 120, USAGE,
                                       "\nInspects a DSE 6.8/6.9 node, read-only, before its upgrade to HCD 2.0. " +
                                       "With --aggregate, checks the JSON reports of the nodes of a cluster together. " +
-                                      "With --paxos-rollback, lists the open Paxos rounds of a node to roll back to DSE and writes their serial reads; see " +
-                                      "section 4 of the runbook.\n\n",
+                                      "With --paxos-rollback, lists the open Paxos rounds of a node to roll back to DSE and writes their serial reads.\n\n",
                                       options, 2, 2,
                                       "\nExit codes: 0 ready (warnings allowed), 1 blocking findings or cluster not ready, 2 usage or inspection error. " +
                                       "With --paxos-rollback: 0 no open round, or every one covered by the reads listed (or needing none), 1 open rounds that " +

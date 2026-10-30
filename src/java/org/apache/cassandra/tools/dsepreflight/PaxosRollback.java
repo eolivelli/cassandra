@@ -21,7 +21,9 @@ import java.io.PrintStream;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -31,6 +33,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
@@ -46,11 +49,14 @@ import org.apache.cassandra.db.marshal.ByteBufferAccessor;
 import org.apache.cassandra.db.marshal.CompositeType;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.DeserializationHelper;
+import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.locator.ReplicationFactor;
 import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.nodes.DseNodeRecord;
 import org.apache.cassandra.nodes.DseNodesFiles;
 import org.apache.cassandra.schema.CQLTypeParser;
@@ -59,26 +65,30 @@ import org.apache.cassandra.schema.SchemaKeyspaceTables;
 import org.apache.cassandra.schema.Types;
 import org.apache.cassandra.tools.dsepreflight.PaxosRollbackReport.Action;
 import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.FBUtilities;
 
 /**
- * The Paxos rollback mode of {@code dsepreflight} ({@code --paxos-rollback}): steps 5 and 6 of the rollback of a node
- * to DSE in the upgrade runbook (section 4). Run on the node to roll back, with HCD 2.0 stopped after its drain and DSE
- * not started, from the unpacked HCD 2.0 tarball; it reads the node's files offline and never writes to them.
+ * The Paxos rollback mode of {@code dsepreflight} ({@code --paxos-rollback}): the steps of the rollback of a node to DSE
+ * that protect its open Paxos rounds. Run on the node to roll back, with HCD 2.0 stopped after its drain and DSE not
+ * started, from the unpacked HCD 2.0 tarball; it reads the node's files offline and never writes to them: it opens only
+ * sstables of the trie format, offline and without validation, which neither rebuilds nor saves any component, and
+ * writes only the files given with {@code --json} and {@code --cql}.
  * <p>
  * It lists the partitions with an open Paxos round in the {@code system.paxos} sstables of the data directories (those
- * HCD 2.0 left, flushed by the drain) and in those of the {@code pre-cc5-<timestamp>} snapshot the rollback restores,
+ * HCD 2.0 left, flushed by the drain) and in those of the {@code pre-hcd-<timestamp>} snapshot the rollback restores,
  * and writes the serial reads that complete or supersede those rounds through another node before DSE starts. Each
- * sstable is read on its own, as the runbook prescribes (a row that a later sstable shadows is still listed: one read too
- * many is harmless, one too few is not). A row is open when {@code proposal_ballot} is live and either
- * {@code most_recent_commit_at} is absent or the timestamp of the proposal ballot is greater than that of the commit (the
- * 60-bit timestamps of the time UUIDs, as {@code Commit.isAfter} of Paxos v1 compares them, never their text). A row
- * with only a promise is not open; an empty proposal (left by a serial read or an LWT that did not apply) is, and is
- * marked as such.
+ * sstable is read on its own (a row that a later sstable shadows is still listed: one read too many is harmless, one too
+ * few is not). A row is open when {@code proposal_ballot} is live and either {@code most_recent_commit_at} is absent or
+ * the timestamp of the proposal ballot is greater than that of the commit (the 60-bit timestamps of the time UUIDs, as
+ * {@code Commit.isAfter} of Paxos v1 compares them, never their text). A row with only a promise is not open; an empty
+ * proposal (left by a serial read or an LWT that did not apply) is, and is marked as such. Liveness is that of the run:
+ * a proposal no later than its commit is listed too when the commit expires before it within
+ * {@link #COMMIT_EXPIRY_MARGIN_SECONDS}, so the tool is run again if DSE does not start within that time.
  * <p>
  * The tables are found by {@code cf_id} in {@code system_schema}, read offline from the data directories and from the
  * snapshot; the serialized partition key ({@code row_key}) is rendered as CQL literals of the partition key types, each
- * checked by parsing it back to the same bytes. Per keyspace the replication rules of the runbook apply: no read where
- * every quorum includes all the other replicas (a total replication factor of 2 at {@code SERIAL}, a local one of 2 at
+ * checked by parsing it back to the same bytes. Per keyspace these replication rules apply: no read where every quorum
+ * includes all the other replicas (a total replication factor of 2 at {@code SERIAL}, a local one of 2 at
  * {@code LOCAL_SERIAL}), no protection where this node is the whole quorum (1).
  * <p>
  * A partition is read at the serial consistency its table is written at, never at the other: where the two are
@@ -87,10 +97,15 @@ import org.apache.cassandra.utils.ByteBufferUtil;
  * only where both are the same quorum: a keyspace whose replicas are all in this node's data center (any keyspace of a
  * cluster with one data center, by the nodes files). Elsewhere it lists no read until the operator names the consistency
  * with {@code --serial-consistency <keyspace>=<level>} ({@code *} for every keyspace not named).
+ * <p>
+ * The sstables are streamed, but the partitions with an open round are all held, and printed without {@code --cql}: one
+ * per partition that a serial read or an LWT touched within the TTL of {@code system.paxos} without a later commit
+ * (empty proposals included). A cluster with very many such partitions needs a larger heap than the 512M of
+ * {@code tools/bin/dsepreflight} ({@code MAX_HEAP_SIZE}) and {@code --cql}.
  */
 final class PaxosRollback
 {
-    private static final String SNAPSHOT_PREFIX = "pre-cc5-";
+    private static final String SNAPSHOT_PREFIX = "pre-hcd-";
     static final String SERIAL = "SERIAL";
     static final String LOCAL_SERIAL = "LOCAL_SERIAL";
     private static final String DATA_DIRECTORY = "data directory";
@@ -106,8 +121,13 @@ final class PaxosRollback
     private static final String LOCAL_STRATEGY = "LocalStrategy";
     private static final String EVERYWHERE_STRATEGY = "EverywhereStrategy";
     private static final String LOCATOR_PACKAGE = "org.apache.cassandra.locator.";
+    /**
+     * How long after the run a commit must stay live for the tool to count on it: a commit that expires sooner, and before
+     * the proposal of its row, may be gone when DSE starts, which then reads the proposal alone as an open round.
+     */
+    static final long COMMIT_EXPIRY_MARGIN_SECONDS = TimeUnit.DAYS.toSeconds(1);
 
-    /** A wrong use of the mode, or an input the runbook requires that is missing: exit code {@link DsePreflight#EXIT_ERROR}. */
+    /** A wrong use of the mode, or an input the rollback requires that is missing: exit code {@link DsePreflight#EXIT_ERROR}. */
     static final class UsageException extends Exception
     {
         UsageException(String message)
@@ -135,6 +155,12 @@ final class PaxosRollback
         Map<String, String> serialConsistencies = new TreeMap<>();
         /** the directories taken from DSE's defaults because DSE's {@code cassandra.yaml} does not set them */
         List<String> defaultsAssumed = new ArrayList<>();
+        /** why DSE's {@code cassandra.yaml} cannot be read; null when it was */
+        @Nullable
+        String cassandraYamlUnreadable;
+        /** why DSE's {@code cassandra-rackdc.properties} cannot be read; null when it was */
+        @Nullable
+        String rackdcUnreadable;
         String hostname;
         String softwareVersion;
         String generatedAt;
@@ -264,6 +290,8 @@ final class PaxosRollback
     /** the number of nodes in each data center by the nodes files; null when they cannot tell */
     @Nullable
     private Map<String, Integer> nodesByDataCenter;
+    /** the time of the run, in seconds: the expiry of a commit is compared with it */
+    private final long nowInSeconds = FBUtilities.nowInSeconds();
 
     PaxosRollback(Options options)
     {
@@ -273,7 +301,7 @@ final class PaxosRollback
     /**
      * Reads the node and builds the report.
      *
-     * @throws UsageException when an input the runbook requires cannot be found: the snapshot, or any schema
+     * @throws UsageException when an input the rollback requires cannot be found: the snapshot, or any schema
      */
     PaxosRollbackReport run() throws UsageException
     {
@@ -283,6 +311,15 @@ final class PaxosRollback
         options.dataDirectories.forEach(d -> report.dataDirectories.add(d.toString()));
         report.defaultsAssumed.addAll(options.defaultsAssumed);
         report.notRestored = options.notRestored;
+        report.validUntil = Instant.ofEpochSecond(nowInSeconds + COMMIT_EXPIRY_MARGIN_SECONDS).toString();
+        if (options.cassandraYamlUnreadable != null)
+        {
+            List<String> directories = options.defaultsAssumed.stream().filter(d -> d.startsWith("data_file_directories:") || d.startsWith("metadata_directory:"))
+                                                              .collect(Collectors.toList());
+            if (!directories.isEmpty())
+                report.problems.add("cannot read cassandra.yaml " + options.cassandraYamlUnreadable + ": DSE's defaults are assumed (" + String.join(", ", directories) +
+                                    "), which may not be this node's directories: pass --conf-dir or --cassandra-yaml, or --data-dir and --metadata-dir");
+        }
         String snapshot = snapshot();
         report.snapshot = snapshot;
         readDataCenters();
@@ -313,9 +350,12 @@ final class PaxosRollback
 
     // ---- inputs ----
 
-    /** The tag of the snapshot to read: the one given, else the only {@code pre-cc5-*} snapshot of the node. */
+    /** The tag of the snapshot to read: the one given, else the only {@code pre-hcd-*} snapshot of the node. */
     private String snapshot() throws UsageException
     {
+        if (options.snapshot != null && (options.snapshot.isEmpty() || options.snapshot.equals(".") || options.snapshot.equals("..") ||
+                                         options.snapshot.contains("/")))
+            throw new UsageException("--snapshot takes the tag of a snapshot, not a path: " + options.snapshot);
         Set<String> tags = new TreeSet<>();
         for (File dataDirectory : options.dataDirectories)
             for (String keyspace : List.of(SchemaConstants.SYSTEM_KEYSPACE_NAME, SchemaConstants.SCHEMA_KEYSPACE_NAME))
@@ -326,24 +366,31 @@ final class PaxosRollback
         if (options.snapshot != null)
         {
             if (tags.isEmpty())
-                throw new UsageException("no snapshot " + options.snapshot + " of the system or system_schema tables in the data directories " + options.dataDirectories);
+                throw new UsageException("no snapshot " + options.snapshot + " of the system or system_schema tables in the data directories " + options.dataDirectories +
+                                         problemsSoFar());
             return options.snapshot;
         }
         if (tags.isEmpty())
             throw new UsageException("no " + SNAPSHOT_PREFIX + "<timestamp> snapshot of the system or system_schema tables in the data directories " + options.dataDirectories +
-                                     ": pass --snapshot <tag>, the snapshot taken before the upgrade (runbook section 3b), or --data-dir if the data " +
-                                     "directories are not those of DSE's cassandra.yaml");
+                                     ": pass --snapshot <tag>, the snapshot taken before the upgrade, or --data-dir if the data directories are not " +
+                                     "those of DSE's cassandra.yaml" + problemsSoFar());
         if (tags.size() > 1)
             throw new UsageException("several " + SNAPSHOT_PREFIX + "<timestamp> snapshots in the data directories: " + String.join(", ", tags) +
-                                     "; pass --snapshot <tag>, the one the rollback restores");
+                                     "; pass --snapshot <tag>, the one the rollback restores" + problemsSoFar());
         return tags.iterator().next();
+    }
+
+    /** The problems found before a usage error, which may be its cause, appended to its message; empty when there is none. */
+    private String problemsSoFar()
+    {
+        return report.problems.isEmpty() ? "" : " (problems found before: " + String.join("; ", report.problems) + ')';
     }
 
     /**
      * The directories of {@code system.paxos} to read: those of the data directories, their snapshot, and those given
      * with {@code --paxos-dir}. A data directory without {@code system.paxos}, or a snapshot without it, is a problem:
-     * the runbook requires both to be read. Without {@code --paxos-dir}, data directories that hold only sstables of the
-     * snapshot are a problem too ({@link #restoreState}): the sstables HCD 2.0 wrote may be elsewhere. A directory of
+     * both must be read. Without {@code --paxos-dir}, data directories that hold only sstables of the snapshot are a
+     * problem too ({@link #restoreState}): the sstables HCD 2.0 wrote may be elsewhere. A directory of
      * {@code --paxos-dir} that holds no sstable of {@code system.paxos} is a problem of {@link #scan}. A snapshot directory
      * of {@code system.paxos} that holds no sstable is not: DSE had no Paxos state when the snapshot was taken. A
      * {@code --paxos-dir} is read through its normalized absolute path; one whose normalized path is not, or cannot be
@@ -354,10 +401,24 @@ final class PaxosRollback
     private List<Source> sources(String snapshot)
     {
         List<Source> sources = new ArrayList<>();
+        List<String> withoutPaxos = new ArrayList<>();
         boolean snapshotFound = false;
         for (File dataDirectory : options.dataDirectories)
         {
-            for (File tableDirectory : tableDirectories(new File(dataDirectory, SchemaConstants.SYSTEM_KEYSPACE_NAME), SystemKeyspace.PAXOS))
+            // every data directory holds a directory of each table (the node creates them at its start): one without it is
+            // a wrong data directory, or one whose Paxos state cannot be read
+            File systemDirectory = new File(dataDirectory, SchemaConstants.SYSTEM_KEYSPACE_NAME);
+            File[] listed = systemDirectory.tryList(f -> f.isDirectory() && isTableDirectory(f, SystemKeyspace.PAXOS));
+            if (listed == null || listed.length == 0)
+            {
+                withoutPaxos.add(dataDirectory + (!dataDirectory.isDirectory() ? " (not a directory)"
+                                                  : !systemDirectory.isDirectory() ? " (no system directory)"
+                                                  : listed == null ? " (its system directory cannot be listed)"
+                                                  : " (no system/paxos-<id>)"));
+                continue;
+            }
+            Arrays.sort(listed, Comparator.comparing(File::toString));
+            for (File tableDirectory : listed)
             {
                 sources.add(new Source(DATA_DIRECTORY, tableDirectory));
                 File snapshotDirectory = new File(new File(tableDirectory, Directories.SNAPSHOT_SUBDIR), snapshot);
@@ -371,6 +432,10 @@ final class PaxosRollback
         if (sources.isEmpty())
             report.problems.add("no directory of system.paxos (system/paxos-<id>) in the data directories " + options.dataDirectories +
                                 ": nothing was read; check the data directories (--data-dir)");
+        else if (!withoutPaxos.isEmpty())
+            report.problems.add("no directory of system.paxos (system/paxos-<id>) in the data " + (withoutPaxos.size() == 1 ? "directory " : "directories ") +
+                                String.join(", ", withoutPaxos) + ": the Paxos state of " + (withoutPaxos.size() == 1 ? "that data directory" : "those data directories") +
+                                " was not read; check the data directories (--data-dir)");
         for (Source source : sources)
             readDirectories.putIfAbsent(realPath(source.directory), source.label);
         List<Source> given = new ArrayList<>();
@@ -434,7 +499,7 @@ final class PaxosRollback
      * How the {@code system.paxos} sstables of the data directories compare with those of the snapshot, by name and size.
      * The same sstables are the layout after the restore of {@code system}, where the sstables HCD 2.0 wrote are elsewhere,
      * and also the layout of a node where HCD 2.0 wrote no {@code system.paxos} sstable, which the tool cannot tell apart
-     * (DSE 6 has no {@code system.local} sstable either, A25): the operator says which. Only some of the snapshot's is a
+     * (DSE 6 has no {@code system.local} sstable either): the operator says which. Only some of the snapshot's is a
      * restore in progress or interrupted, or the layout of a node where HCD 2.0 dropped snapshot sstables whose cells had
      * all expired (system tables have no gc_grace_seconds, and Paxos cells carry a TTL) without writing any: the operator
      * says which too.
@@ -552,6 +617,9 @@ final class PaxosRollback
             report.dataCenter = options.rackdcDataCenter;
             report.dataCenterSource = "cassandra-rackdc.properties";
         }
+        if (report.dataCenter == null && options.rackdcUnreadable != null)
+            report.problems.add("cannot read cassandra-rackdc.properties " + options.rackdcUnreadable + ", and the nodes files name no data center for this " +
+                                "node: pass --dc, or --rackdc <file>");
         if (local != null && local.dataCenter != null && peers != null && peers.stream().allMatch(p -> p.dataCenter != null))
         {
             Map<String, Integer> counts = new TreeMap<>();
@@ -587,27 +655,38 @@ final class PaxosRollback
                 report.problems.add("--serial-consistency names keyspace " + keyspace + ", which is in no schema read: check its name");
     }
 
-    /** Reads {@code system_schema} of the data directories, then of the snapshot for what they do not have. */
+    /**
+     * Reads {@code system_schema} of the data directories, then of the snapshot for what they do not have. A schema that
+     * cannot be read is a problem of the report while the other one is read, which then describes the tables alone.
+     */
     private void readSchema(String snapshot) throws UsageException
     {
         List<String> absent = new ArrayList<>();
-        boolean live = readSchema(null, "data directories", absent);
-        boolean fromSnapshot = readSchema(snapshot, "snapshot " + snapshot, absent);
+        List<String> unreadable = new ArrayList<>();
+        String liveLabel = "data directories";
+        String snapshotLabel = "snapshot " + snapshot;
+        boolean live = readSchema(null, liveLabel, absent, unreadable);
+        boolean fromSnapshot = readSchema(snapshot, snapshotLabel, absent, unreadable);
         if (!live && !fromSnapshot)
         {
             List<String> reasons = new ArrayList<>(absent);
             reasons.addAll(report.problems);
+            reasons.addAll(unreadable);
             throw new UsageException("cannot read system_schema in the data directories " + options.dataDirectories + " nor in their snapshot " + snapshot + ": " +
                                      String.join("; ", reasons));
         }
+        for (String problem : unreadable)
+            report.problems.add(problem + ": the tables are taken from the schema of the " + (live ? liveLabel : snapshotLabel) + " alone, and a partition of " +
+                                "a table not in it is listed to handle by hand; this problem needs no other action when no partition is listed to " +
+                                "handle by hand");
     }
 
     /**
      * Reads one schema; returns whether it was read. A schema that is absent is added to {@code absent}, which is not a
      * problem while the other one is read (both describe the same tables: the schema does not change during the upgrade); a
-     * schema that cannot be read is a problem of the report.
+     * schema that cannot be read is added to {@code unreadable}, a problem of the report while the other one is read.
      */
-    private boolean readSchema(@Nullable String snapshot, String label, List<String> absent)
+    private boolean readSchema(@Nullable String snapshot, String label, List<String> absent, List<String> unreadable)
     {
         String schema = SchemaConstants.SCHEMA_KEYSPACE_NAME;
         try
@@ -648,23 +727,24 @@ final class PaxosRollback
                 if ("partition_key".equals(row.getString("kind")))
                     keyColumns.computeIfAbsent(row.getString("keyspace_name"), k -> new HashMap<>()).computeIfAbsent(row.getString("table_name"), k -> new ArrayList<>()).add(row);
 
-            replication.forEach(keyspaces::putIfAbsent);
+            // built apart and merged once the whole schema is read, so that a schema that fails half-way adds nothing
+            Map<UUID, Table> read = new HashMap<>();
             for (UntypedResultSet.Row row : tableRows.rows)
             {
                 UUID id = row.getUUID("id");
-                if (tables.containsKey(id))
-                    continue;
                 String keyspace = row.getString("keyspace_name");
                 String table = row.getString("table_name");
-                tables.put(id, table(keyspace, table, keyColumns.getOrDefault(keyspace, Map.of()).getOrDefault(table, List.of()),
-                                     types.getOrDefault(keyspace, Types.none()), typeProblems.get(keyspace)));
+                read.putIfAbsent(id, table(keyspace, table, keyColumns.getOrDefault(keyspace, Map.of()).getOrDefault(table, List.of()),
+                                           types.getOrDefault(keyspace, Types.none()), typeProblems.get(keyspace)));
             }
+            replication.forEach(keyspaces::putIfAbsent);
+            read.forEach(tables::putIfAbsent);
             report.schemas.add(label);
             return true;
         }
         catch (IOException | RuntimeException e)
         {
-            report.problems.add("cannot read system_schema of the " + label + " (" + e + ')');
+            unreadable.add("cannot read system_schema of the " + label + " (" + e + ')');
             return false;
         }
     }
@@ -712,7 +792,7 @@ final class PaxosRollback
         {
             String reason = e.getMessage() != null ? e.getMessage() : e.toString();
             directory.error = "cannot be listed: " + reason;
-            report.problems.add("cannot list the sstables of " + source.directory + " (" + reason + "): check them by hand with sstabledump");
+            report.problems.add("cannot list the sstables of " + source.directory + " (" + reason + "): check them by hand with sstabledump on a copy of their files");
             return;
         }
         descriptors.sort(Comparator.comparing(d -> d.baseFile().toString()));
@@ -739,9 +819,9 @@ final class PaxosRollback
             try
             {
                 // streamed: a system.paxos sstable of a cluster with many LWTs is large; only the open rows are kept
-                DseTableReader.readSSTable(descriptor, PAXOS_KEY, PAXOS_CLUSTERING, row -> {
+                DseTableReader.readSSTable(descriptor, PAXOS_KEY, PAXOS_CLUSTERING, (row, cells) -> {
                     sstable.rows++;
-                    PaxosRollbackReport.OpenRow open = openRow(row, source.label, descriptor.baseFile().name());
+                    PaxosRollbackReport.OpenRow open = openRow(row, cells, nowInSeconds, source.label, descriptor.baseFile().name());
                     if (open == null)
                         return;
                     sstable.openRows++;
@@ -758,7 +838,7 @@ final class PaxosRollback
             catch (IOException | RuntimeException e)
             {
                 sstable.error = e.toString();
-                report.problems.add("cannot read " + sstable.path + " (" + e + "): check it by hand with sstabledump (runbook section 4, step 5)");
+                report.problems.add("cannot read " + sstable.path + " (" + e + "): check it by hand with sstabledump on a copy of its files");
             }
             report.rowsRead += sstable.rows;
             directory.rows += sstable.rows;
@@ -993,10 +1073,14 @@ final class PaxosRollback
     /**
      * The open round of a row of {@code system.paxos}; null when the row has none. A row whose proposal ballot is set but
      * whose proposal or proposal version is missing is listed too: Paxos would ignore such a proposal, so the read is only
-     * one too many.
+     * one too many. A proposal no later than the commit of its row is listed too when the commit expires before it and
+     * within {@link #COMMIT_EXPIRY_MARGIN_SECONDS} of the run (a proposal accepted after its commit, with an older ballot):
+     * once the commit has expired, DSE would read the proposal alone.
+     *
+     * @param cells the live cells of the row
      */
     @Nullable
-    private static PaxosRollbackReport.OpenRow openRow(UntypedResultSet.Row row, String source, String sstable)
+    private static PaxosRollbackReport.OpenRow openRow(UntypedResultSet.Row row, Row cells, long nowInSeconds, String source, String sstable)
     {
         if (!row.has("proposal_ballot"))
             return null;
@@ -1006,7 +1090,16 @@ final class PaxosRollback
         if (proposal.version() != 1 || (commit != null && commit.version() != 1))
             notes.add("a ballot is not a time UUID: listed, since the order of the proposal and the commit cannot be told");
         else if (commit != null && proposal.timestamp() <= commit.timestamp())
-            return null;
+        {
+            Cell<?> commitCell = cell(cells, "most_recent_commit_at");
+            Cell<?> proposalCell = cell(cells, "proposal_ballot");
+            if (commitCell == null || !commitCell.isExpiring() || commitCell.localDeletionTime() >= nowInSeconds + COMMIT_EXPIRY_MARGIN_SECONDS ||
+                (proposalCell != null && proposalCell.isExpiring() && proposalCell.localDeletionTime() <= commitCell.localDeletionTime()))
+                return null;
+            notes.add("the commit, later than the proposal, expires at " + Instant.ofEpochSecond(commitCell.localDeletionTime()) + ", within " +
+                      TimeUnit.SECONDS.toHours(COMMIT_EXPIRY_MARGIN_SECONDS) + " hours of this run and before the proposal: listed, since DSE would read the " +
+                      "proposal alone once the commit has expired");
+        }
 
         PaxosRollbackReport.OpenRow open = new PaxosRollbackReport.OpenRow();
         open.source = source;
@@ -1014,13 +1107,17 @@ final class PaxosRollback
         open.proposalBallot = proposal.toString();
         open.mostRecentCommitAt = commit == null ? null : commit.toString();
         Integer proposalVersion = row.has("proposal_version") ? row.getInt("proposal_version") : null;
-        Integer commitVersion = row.has("most_recent_commit_version") ? row.getInt("most_recent_commit_version") : null;
-        open.version = proposalVersion != null ? proposalVersion : commitVersion;
-        open.writtenBy = open.version == null ? "unknown" : open.version >= DseCompat.DSE_60_VERSION ? DSE : HCD;
+        open.version = proposalVersion;
+        open.writtenBy = proposalVersion == null || proposalVersion < MessagingService.VERSION_40 ? "unknown"
+                         : proposalVersion >= DseCompat.DSE_60_VERSION ? DSE : HCD;
         ByteBuffer update = row.has("proposal") ? row.getBytes("proposal") : null;
         if (update == null || !update.hasRemaining() || proposalVersion == null)
         {
             notes.add("the proposal or its version is missing: listed conservatively, Paxos ignores such a proposal");
+        }
+        else if (proposalVersion < MessagingService.VERSION_40)
+        {
+            notes.add("proposal_version " + proposalVersion + " is below 4.0, neither DSE 6 nor HCD 2.0: whether the proposal is empty is unknown");
         }
         else if (DseCompat.isUnknownStoredDseVersion(proposalVersion))
         {
@@ -1040,6 +1137,16 @@ final class PaxosRollback
         }
         open.note = notes.isEmpty() ? null : String.join("; ", notes);
         return open;
+    }
+
+    /** The cell of a column of a row; null when the row has none. */
+    @Nullable
+    private static Cell<?> cell(Row row, String column)
+    {
+        for (Cell<?> cell : row.cells())
+            if (cell.column().name.toString().equals(column))
+                return cell;
+        return null;
     }
 
     // ---- the plan ----
@@ -1106,7 +1213,7 @@ final class PaxosRollback
         partition.reads.add(new PaxosRollbackReport.Read(consistency, Action.MANUAL, reason));
     }
 
-    /** The read of a partition at one serial consistency, by the replication rules of the runbook. */
+    /** The read of a partition at one serial consistency, by the replication rules of the class javadoc. */
     private PaxosRollbackReport.Read read(String consistency, Replication replication, String why)
     {
         String prefix = replication.description + "; " + why + ": ";
@@ -1117,7 +1224,7 @@ final class PaxosRollback
         String what = serial ? "total replication factor" : "replication factor in data center " + report.dataCenter;
         if (replicas == null)
             return new PaxosRollbackReport.Read(consistency, Action.CHECK,
-                                                prefix + replication.unknown + ": the read is listed, check by hand that it is needed and enough (runbook section 4, step 6)");
+                                                prefix + replication.unknown + ": the read is listed, check by hand that it is needed and enough");
         if (replicas == 0)
             throw new IllegalStateException("zero replicas are handled by plan()");
         if (replicas == 1)
@@ -1320,8 +1427,9 @@ final class PaxosRollback
         if (PaxosRollbackReport.NEEDS_ATTENTION.equals(report.result))
             out.append(attention(report, consistency));
         out.append("-- ").append(consistency).append(" reads completing the open Paxos rounds of ").append(report.hostname)
-           .append(" before its rollback to DSE (upgrade runbook, section 4, step 6).\n");
+           .append(" before its rollback to DSE.\n");
         out.append("-- Written by ").append(NodeReport.TOOL).append(' ').append(report.softwareVersion).append(" at ").append(report.generatedAt).append(".\n");
+        out.append("-- ").append(validity(report)).append('\n');
         if (serial)
             out.append("-- Run it through another node (a DSE node while one exists), as a role with SELECT on these tables, with every other replica\n")
                .append("-- of these partitions up: cqlsh <node> -f <this file>.");
@@ -1370,6 +1478,13 @@ final class PaxosRollback
         return "-- INCOMPLETE: " + String.join("; ", parts) + ". See the report before running this file.\n";
     }
 
+    /** When the reads stop covering the Paxos state read: a commit that expires within the margin is not counted on. */
+    private static String validity(PaxosRollbackReport report)
+    {
+        return "Run the tool again if DSE does not start before " + report.validUntil + " (within " + TimeUnit.SECONDS.toHours(COMMIT_EXPIRY_MARGIN_SECONDS) +
+               " hours of the run): the Paxos state is read as of the run.";
+    }
+
     private static String count(long n, String singular, String plural)
     {
         return n + " " + (n == 1 ? singular : plural);
@@ -1409,6 +1524,7 @@ final class PaxosRollback
     {
         out.println("DSE 6 rollback: open Paxos rounds of this node (" + NodeReport.TOOL + ' ' + report.softwareVersion + ')');
         out.println("Precondition, not verified by the tool: HCD 2.0 stopped after a successful drain (nodetool drain exited 0, DRAINED in system.log), DSE not started.");
+        out.println(validity(report));
         out.println("Host: " + report.hostname + "; data center: " + (report.dataCenter == null ? "unknown" : report.dataCenter + " (" + report.dataCenterSource + ')') +
                     (report.singleDataCenter == null ? "; the nodes files do not tell whether the cluster has one data center"
                                                      : report.singleDataCenter ? "; one data center in the nodes files" : "; several data centers in the nodes files"));
