@@ -54,6 +54,21 @@ In detail:
   between one DSE node and the rolled-back node until every DSE node was restarted (the restart after the last rollback,
   section 4); without that port, a rollback with T1 and T3 in which the other DSE nodes saw the rolled-back node `DN`
   until one of them was restarted, the other recovering by itself about two minutes later.
+- **A DSE node lost for good, DSE 6.9.26, one data center** (three nodes, one upgraded, `max_hint_window` 10 minutes,
+  so a silence threshold of 30 minutes): a DSE node stopped for good; right away, `nodetool assassinate` and
+  `nodetool removenode` of it on the upgraded node refused with the generic text of appendix A.7; a second DSE node
+  stopped for a few minutes and started again: its assassination refused while it was down and again after its start;
+  at 15 minutes, both assassinations refused; after the threshold (the commands ran 144 minutes after the stop),
+  `removenode` of the lost node refused while the other DSE node was alive, with the text of appendix A.7, and its
+  assassination allowed, with the WARN `Allowing the assassination of the DSE 6 node <node>, silent for <n> seconds,
+  …` (section 6), the node then gone from the ring of the upgraded node and of the DSE node left.
+- **Test runs, DSE 6.8.65 and 6.9.26, one data center** (two or three nodes in one rack, on one machine): DSE's own
+  hints files converted at HCD 2.0's first start and delivered to a DSE node; the view updates DSE stored in its
+  batchlog (messaging version 1024 on DSE 6.8.65, 1536 on DSE 6.9.26), its hints files and its commit log, replayed by
+  HCD 2.0 with the view's hidden column translated, the view rows on the DSE view replica in DSE's own encoding (section
+  3b step 3b, section 6); with `system_info_encryption`, what DSE encrypts, the preflight's findings on it, and the
+  order of the restart and of the rewrite, except the replay of encrypted commit log segments and the rewrite once
+  every node runs with the setting off (section 1, "Required DSE release").
 - **Two data centers, DSE 6.9.26** (`system_auth`, `system_distributed`, `system_traces`, `dse_security`, `dse_leases`
   and `dse_perf` on `NetworkTopologyStrategy` with three replicas in each data center, set when the cluster was created,
   before any data: section 1 item 7; `internode_compression: dc`):
@@ -129,19 +144,23 @@ data centers and were not validated are marked *(several data centers: not valid
 - DSE's own deletions of old view entries in the other data centers (the views check passed across two data centers,
   also with a data center running both products).
 - The echo request sent again to every peer in `DSE_6` mode (checked only on purpose, between two upgraded nodes).
-- The removal of a node lost for good during the upgrade, a DSE node or an HCD 2.0 node (section 6), the rule by which
-  HCD 2.0 counts a node as lost (in-JVM tests with injected gossip states only, for both kinds), and how DSE nodes
-  take its assassination by HCD 2.0.
-- The replay of the view updates DSE stored in its batchlog, its hints files and its commit log (section 6, "Batch …
-  cannot be decoded"; section 3b step 3b): tested with updates built in DSE's layout, checked byte for byte against the
-  hints DSE 6.8.65 and 6.9.26 wrote, but on no update DSE itself stored.
+- The removal of an HCD 2.0 node lost for good during the upgrade (section 6; the rule by which HCD 2.0 counts it as
+  lost: in-JVM tests with injected gossip states only); for a DSE node, `removenode` once no other DSE node is alive
+  and `removenode force` (step 4), steps 5 to 7 (a replacement refused, the removal again on DSE after a rollback, F1),
+  several data centers and DSE 6.8; the silence threshold set by the system property of step 2; the moment at which a
+  silent DSE node starts to count as lost (it was refused at 15 minutes and allowed at 144, the threshold being 30).
+- A view update DSE stored that HCD 2.0 cannot translate, with the WARN of appendix A.10 (section 6, "Batch … cannot be
+  decoded"; section 3b step 3b): no test run had one.
+- The preflight's `TDE_TABLE` on the four tables `system_info_encryption` encrypts with the setting off, and the
+  remedies' texts on the key directory and its keytab (section 1, "Required DSE release"): unit tests only, the test run
+  having had the earlier texts.
 - The refusal of a plain-text retry of internode TLS towards DSE nodes (section 1, "Internode TLS: no plain-text retry
   towards DSE nodes"): unit tests with real sockets only.
 - The preflight's blocking `INTERNODE_TLS` (unit tests only; where it ran it did not block: no internode TLS, or DSE's
-  legacy TLS port set), the preflight's blocking `HINTS_COMPRESSION` (unit tests only; DSE was not run with
-  `hints_compression`), and the preflight aggregate's blocking `MIXED_STORAGE_PORTS` and `STALE_REPORT` (unit tests
-  only); the
-  `-Dcassandra.ssl_storage_port` part of appendix A.11's check by hand (1) (run with the `storage_port` pattern only).
+  legacy TLS port set), the preflight's blocking `HINTS_COMPRESSION` on `hints_compression` (unit tests only; DSE was
+  not run with it; on encrypted hints files it ran, DSE 6.8.65 and 6.9.26), and the preflight aggregate's blocking
+  `MIXED_STORAGE_PORTS` and `STALE_REPORT` (unit tests only); the `-Dcassandra.ssl_storage_port` part of appendix A.11's
+  check by hand (1) (run with the `storage_port` pattern only).
 - EC2 snitches (no test cluster ran on EC2; section 1 item 0), `Ec2MultiRegionSnitch` across regions with its private
   and broadcast addresses, and `prefer_local` reconnection to a private address (each test node had one address).
 - TDE and KMIP: out of scope of this version (section 0).
@@ -189,8 +208,9 @@ without internode TLS and with `internode_encryption: dc`, `rack` and `all`) and
    (section 1, "Order of work", step 2b; with no such change, no restart is needed). With internode TLS on DSE 6.9, turn
    on DSE's legacy TLS port in that restart (required: without it, a node rolled back to DSE can stay unreachable for
    the other DSE nodes until one of them is restarted; the preflight blocks without it; section 1, "Internode TLS on
-   DSE 6.9"). With several data centers, put `system_auth`, `system_distributed`, `system_traces` and DSE's replicated
-   keyspaces on `NetworkTopologyStrategy` with replicas in every data center and repair them (section 1 item 7).
+   DSE 6.9"). Put `system_auth` on `NetworkTopologyStrategy` with three replicas, or as many as the data center has
+   nodes, and with several data centers also `system_distributed`, `system_traces` and DSE's replicated keyspaces, with
+   replicas in every data center, and repair them (section 1 item 7).
 2. **Run the preflight tool on every DSE node** (section 1, item 0). `dsepreflight` only reads the node's files and
    reports `READY` (exit 0) or blocking findings (exit 1), each with what to do; exit 2 means it could not inspect the
    node. Fix the findings and run it again until every node and the aggregate of all the reports, of every data center,
@@ -228,7 +248,7 @@ The whole procedure:
 
 ```mermaid
 flowchart TD
-    A["Prepare the cluster on DSE (section 1, section 2); with several data centers, the replicated system keyspaces on NetworkTopologyStrategy and repaired (section 1 item 7)"]
+    A["Prepare the cluster on DSE (section 1, section 2); system_auth, and with several data centers the other replicated system keyspaces, on NetworkTopologyStrategy and repaired (section 1 item 7)"]
     A --> B["Run dsepreflight on every DSE node of every data center (section 1 item 0)"]
     B --> C{"Every node and the aggregate READY?"}
     C -- no --> D["Fix the findings on DSE"]
@@ -405,9 +425,10 @@ request, unlike a refused one, may have run, so retrying it is safe only for an 
   DSE's legacy TLS port on, and the flag drop; reads and writes at `ONE`, `QUORUM`, `ALL`, `LOCAL_QUORUM` and
   `EACH_QUORUM`, views, LWTs, counters and batches across the two data centers, with one product in each and with a data
   center running both. On DSE 6.8.65 the same ran as development runs only (header). Several data centers on DSE 6.8
-  stay unvalidated (DSE 6.9 is the target release); the procedure is the same. With several data centers: `system_auth`,
-  `system_distributed`, `system_traces` and DSE's replicated keyspaces must be on `NetworkTopologyStrategy` with
-  replicas in every data center, and repaired, before the preflight (section 1 item 7); the upgrade goes one data center
+  stay unvalidated (DSE 6.9 is the target release); the procedure is the same. `system_auth` must be on
+  `NetworkTopologyStrategy` with three replicas, or as many as the nodes, and, with several data centers, `system_auth`,
+  `system_distributed`, `system_traces` and DSE's replicated keyspaces with replicas in every data center, and
+  repaired, before the preflight (section 1 item 7). With several data centers the upgrade goes one data center
   at a time, the seeds last in each, a data center with a rolled-back node is finished before any other node is
   upgraded, and no upgrade step is made while a data center is down (section 3, "Order across data centers"). Not
   validated with several data centers (the header lists every item): a rollback with `rack` or `all` between data
@@ -586,25 +607,51 @@ hints file DSE writes after the restart is uncompressed. Do not set `hints_compr
 DSE also encrypts its hints files while `dse.yaml` sets `enabled: true` under `system_info_encryption`, and not through
 `transparent_data_encryption_options`: it then writes them through an encrypting compressor, which the file's header
 records as its compression, and reads them back with the key the header names, from DSE's key provider (read in the code
-of DSE 6.8.65 and 6.9.26, later patch releases taken to do the same; an earlier, less certain reading of DSE's code had
-named transparent data encryption for the hints). The same setting encrypts the tables `system.batches`, `system.paxos`,
-`system_backups.backup_stores` and `system_backups.backup_configurations`, the commit log (through the same compressor)
-and the saved caches. Section 0 rules the setting out: set `enabled: false` under `system_info_encryption` with the same
-restart of step 2b, on every node, with the system key (in DSE's `system_key_directory`) still in place (the restart
-replays the older commit log segments); then, once DSE runs with it off on every node, run `nodetool upgradesstables -a
-system batches paxos` and `nodetool upgradesstables -a system_backups` on every node (section 0, appendix B), and wait
-for the older hints files in the same way, with the system key still in place, since DSE needs it to read the older
-sstables and to deliver the older files. The preflight blocks with `TDE_TABLE` while `dse.yaml` enables
-`system_info_encryption`, and with `HINTS_COMPRESSION` while DSE's `cassandra.yaml` sets `hints_compression` and while a
-DSE hints file on the node records parameters in its header, compressed or encrypted (it names each such file with the
-names of its parameters, never their values), so a run after the restart shows whether the older files are gone. The
-remedy of the finding on the files names both settings, the restart, the key kept in place, the wait and the rewrite of
-the tables; the remedy of the finding on `hints_compression` names that key only; that of `TDE_TABLE` gives the steps in
-this order (`PREFLIGHT.md`). A DSE hints file whose header it cannot read is the warning `HINTS_UNREADABLE` (`… so
-whether they are compressed or encrypted is not known`; run the tool again: DSE may have been writing it; a file that
-stays unreadable is reported, as HCD 2.0 cannot convert a damaged file either). *(Not validated: DSE was not run with
-the setting; the preflight's check, unit tests only. The upgrade owner confirmed that it blocks, with its check of the
-files' headers.)* No tool checks the patch release: check `dse -v` on every node.
+of DSE 6.8.65 and 6.9.26 and seen in a test run of both, later patch releases taken to do the same; an earlier, less
+certain reading of DSE's code had named transparent data encryption for the hints). The same setting encrypts the tables
+`system.batches`, `system.paxos`, `system_backups.backup_configurations` and `system_backups.backup_stores` (their
+compression becomes `EncryptingLZ4Compressor`; no other table changes), the commit log (through the same compressor) and
+the saved caches (DSE's start logs `Saved cache encryption configured`; no saved cache file was inspected);
+`transparent_data_encryption_options` encrypts only the commit log, the hints header staying `{}`. DSE applies the
+setting only at its start: turned off, it keeps writing the same encrypted hints file and encrypted commit log segments
+until it restarts; after the restart the new hints files and segments are plain, and the schema of the four tables is
+back to `LZ4Compressor`, set by DSE itself (so these tables are not altered by hand), but their sstables stay encrypted
+until they are rewritten. Section 0 rules the setting out: set `enabled: false` under `system_info_encryption` with the
+same restart of step 2b, on every node, with DSE's whole `system_key_directory` still in place, its
+`system/system_table_keytab` included (the restart replays the older commit log segments); then, once DSE runs with it
+off on every node, run `nodetool upgradesstables -a system batches paxos` and
+`nodetool upgradesstables -a system_backups` on every node (section 0, appendix B), and wait for the older hints files
+in the same way, with that directory still in place, since DSE needs it to read the older sstables and to deliver the
+older files. The table key DSE encrypts with is `system/system_table_keytab`, which DSE writes next to `system_key` at
+its first start with the setting: a start without it writes a new one with no WARN or ERROR, and the older encrypted
+hints files then fail (`Failed to dispatch hints file <file>: file is corrupted`, caused by
+`javax.crypto.BadPaddingException`) and, with `disk_failure_policy: stop` (DSE's default), the node stops its native
+transport and gossip; with only `system_key` put back and the new keytab left, the next start exits (`Exiting forcefully
+due to file system exception on startup, disk failure policy "stop"`); with the original keytab back, DSE delivered the
+file (seen on DSE 6.8.65; the key's absence was not tried on DSE 6.9.26, and no encrypted sstable or segment was read
+without it). *(The order, confirmed by a test run of DSE 6.8.65 and 6.9.26: the setting applied only at a start; the
+restart making the new hints files and segments plain and leaving the sstables encrypted; the two commands rewriting
+them; the older encrypted files delivered with the directory in place, and not without it. Not run: the replay of
+encrypted commit log segments at the restart, both restarts following a drain; the rewrite once every node runs with the
+setting off, which ran with a node down; a rewrite before the restart.)* The preflight blocks with `TDE_TABLE` while
+`dse.yaml` enables `system_info_encryption`, naming the four tables in that finding only, and, with the setting off,
+while the schema still records those four tables encrypted (DSE not restarted since, or `system_schema` not flushed
+since), with a remedy of its own, the restart then the rewrite, never an `ALTER TABLE`; and with `HINTS_COMPRESSION`
+while DSE's `cassandra.yaml` sets `hints_compression` and while a DSE hints file on the node records parameters in its
+header, compressed or encrypted (it names each such file with the names of its parameters, never their values), so a run
+after the restart shows whether the older files are gone. The remedy of the finding on the files names both settings,
+the restart, the whole key directory kept in place, the wait and the rewrite of the tables; the remedy of the finding on
+`hints_compression` names that key only; that of `TDE_TABLE` gives the steps in this order (`PREFLIGHT.md`). Once the
+setting is off, DSE restarted and `system_schema` flushed, the tool no longer blocks on it although sstables of those
+tables may still be encrypted: it does not check the rewrite. A DSE hints file whose header it cannot read is the
+warning `HINTS_UNREADABLE` (`… so whether they are compressed or encrypted is not known`; run the tool again: DSE may
+have been writing it; a file that stays unreadable is reported, as HCD 2.0 cannot convert a damaged file either).
+*(`hints_compression`: not validated, DSE was not run with the setting, the preflight's check of it unit tests only.
+With `system_info_encryption` on, the preflight's `TDE_TABLE` and `HINTS_COMPRESSION` fired on DSE 6.8.65 and 6.9.26 on
+the encrypted hints files and tables, and with `transparent_data_encryption_options` `TDE_COMMITLOG`, the screen report
+and the JSON holding no key or password; that run had the texts before the key directory and the four tables' finding of
+their own, which unit tests only cover. The upgrade owner confirmed that it blocks, with its check of the files'
+headers.)* No tool checks the patch release: check `dse -v` on every node.
 
 <a id="s1-build"></a>**Build requirement.** Use the HCD 2.0 release that contains the whole DSE 6 compatibility work,
 including its sync with the `main-5.0` code line, run on JDK 17 (header, "Build required"; the required build below):
@@ -720,8 +767,8 @@ done. Do them in this order:
 3. Item 6, first part: read the deadlines, decide on the short `gc_grace_seconds`, save the `nodesync` maps and turn
    the NodeSync flag off on every table of the replicated keyspaces, user tables and DSE's own (schema changes, before
    item 0).
-3b. With several data centers: item 7, the replication of the replicated system keyspaces, the `ALTER KEYSPACE`s and
-   the repair right after them (schema changes, before item 0).
+3b. Item 7, the replication of the replicated system keyspaces (with one data center, `system_auth` only), the
+   `ALTER KEYSPACE`s and the repair right after them (schema changes, before item 0).
 4. Item 4: decide the SAI pin (section 2).
 4b. With several data centers: write down the order of the data centers (the operator's choice) and, in each, the
    nodes that are not seeds, then the seeds (section 3, "Order across data centers"); check every node's seed list,
@@ -818,7 +865,18 @@ Then section 3 for the first node.
    of the DSE `cassandra.yaml` (it keeps the service off across restarts), and run `nodetool nodesyncservice disable` so
    no restart is needed now; `nodetool nodesyncservice status` must say it is not running. Without the yaml key DSE
    turns NodeSync back on at every start. While it runs, DSE closes its own connections to upgraded nodes
-   (`Cannot write message READS.NODESYNC ... to legacy node`). Write down the date and time (item 6).
+   (`Cannot write message READS.NODESYNC ... to legacy node`). DSE sends its acknowledgements of the hints an upgraded
+   node delivers on one of those connections, so they are lost while it keeps closing it: the hints reach the DSE node,
+   but the upgraded node logs for the same file, every 10 seconds in a test run, `Finished hinted handoff of file <file>
+   to endpoint /<peer>: <host id>, partially`, and the WARN `DSE 6 compatibility mode: hints not acknowledged by DSE 6
+   node <node>: <n> in file <file>; the file stays and is sent again from that page. …` at most every 10 minutes per
+   node (section 3b, "Hints to DSE nodes"), and the DSE node logs over and over `Encountered error on connection
+   SMALL_MESSAGE with id <n> from /<dse> to /<upgraded> …, the state might be unrecoverable, closing the
+   connection` with `java.lang.IllegalStateException: Cannot write message READS.NODESYNC (<n>): /<dse> -> /<upgraded>
+   to legacy node`. Remedy: this item on every DSE node, the yaml key included (or DSE turns NodeSync back on at its
+   next start); the file then finishes, with no `partially` (seen on DSE 6.9.26: 11 seconds after
+   `nodetool nodesyncservice disable` on the DSE nodes). The same flood without the symptom on the hints happened in
+   other test runs: the deliveries went through. Write down the date and time (item 6).
 4. <a id="s1-item4"></a>**Pin the SAI on-disk version**: decide the value now (section 2). It goes into the
    configuration of every node before its first start on HCD 2.0.
 5. <a id="s1-item5"></a>**No topology or schema changes** for the whole mixed phase: no node added, replaced,
@@ -957,15 +1015,27 @@ Then section 3 for the first node.
      runs). If a user table was skipped, do not start the upgrade: turn its flag off as above, then run item 0 (new
      preflight reports, a new recorded schema version) and this repair again. If a view or a table of DSE's keyspaces
      was skipped, do not start the upgrade: report it to the upgrade owner.
-7. <a id="s1-item7"></a>**Several data centers: the replication of the replicated system keyspaces** (with one data
-   center, skip this item). Done at step 3b of the order of work, after item 6's first part and before item 0. In
-   `keyspaces.txt` (item 6), each of `system_auth`, `system_distributed`, `system_traces` and DSE's keyspaces replicated
-   per data center (`dse_security`, `dse_leases`, `dse_perf`, and any other `system_*` or `dse_*` keyspace, or
-   `solr_admin`, on `SimpleStrategy` or `NetworkTopologyStrategy`; leave those on `EverywhereStrategy` or
-   `LocalStrategy` as they are) must be on `NetworkTopologyStrategy` with every data center listed, with at least three
-   replicas in each, or as many as the data center has nodes if fewer; keep a higher replication factor as it is. If
-   every one already is, write it down and go on. Otherwise, as DSE's own guidance for several data centers says, in
-   this order:
+7. <a id="s1-item7"></a>**The replication of the replicated system keyspaces** (with one data center, `system_auth`
+   only). Done at step 3b of the order of work, after item 6's first part and before item 0. With one data center,
+   `system_auth` must be on `NetworkTopologyStrategy` with that data center listed, with at least three replicas, or as
+   many as it has nodes if fewer (`ALTER KEYSPACE system_auth WITH replication = {'class': 'NetworkTopologyStrategy',
+   '<dc1>': 3};`), then repaired as sub-step 3 says; the other keyspaces below stay as they are, and the sub-steps
+   apply to `system_auth` alone. Why: DSE's default for `system_auth` is `SimpleStrategy` with one replica, and the
+   startup check of an upgraded node reads it at `LOCAL_QUORUM` (section 3b, "Starting an upgraded node while other
+   replicas are down"), so an upgraded node cannot start while the one node holding that replica is down. Seen on DSE
+   6.9.26 in a test run of two nodes with that default and the holder down: the node converted its hints, then refused
+   to start with `internode_compatibility_mode DSE_6 refused: unable to read system_auth.role_permissions at
+   LOCAL_QUORUM (Cannot achieve consistency level LOCAL_QUORUM) after 24 attempts in 115 s …`; the three-node runs that
+   had `system_auth` at three replicas started with a peer down. With fewer than three nodes, `system_auth` on every
+   node still needs them all at `LOCAL_QUORUM`, so an upgraded node still cannot start while another node is down. The
+   preflight does not check this replication: check it by hand (item 0 lists what the tool leaves to the operator). With
+   several data centers, in `keyspaces.txt` (item 6), each of `system_auth`, `system_distributed`, `system_traces` and
+   DSE's keyspaces replicated per data center (`dse_security`, `dse_leases`, `dse_perf`, and any other `system_*` or
+   `dse_*` keyspace, or `solr_admin`, on `SimpleStrategy` or `NetworkTopologyStrategy`; leave those on
+   `EverywhereStrategy` or `LocalStrategy` as they are) must be on `NetworkTopologyStrategy` with every data center
+   listed, with at least three replicas in each, or as many as the data center has nodes if fewer; keep a higher
+   replication factor as it is. If every one already is, write it down and go on. Otherwise, as DSE's own guidance for
+   several data centers says, in this order:
    1. the NodeSync flag is off on every table of these keyspaces: item 6's first part did it (its check printed `0`):
       DSE's repair skips a table whose flag is on;
    2. through one DSE node, once per keyspace to change: `ALTER KEYSPACE <keyspace> WITH replication = {'class':
@@ -986,7 +1056,7 @@ Then section 3 for the first node.
       F3's repair of `system_distributed`, one data center after the other, need replicas in every data center. The
       validated runs with two data centers set this replication when the cluster was created, before any data, and ran
       `nodetool repair -full <keyspace>` on every node right after (with the NodeSync flags still on, so that repair
-      copied nothing) *(several data centers: not validated on a cluster that already holds roles and data)*.
+      copied nothing) *(with one data center or several: not validated on a cluster that already holds roles and data)*.
 
 ## <a id="s2"></a>2. Pin the SAI on-disk version (every upgraded node, whole mixed phase)
 
@@ -1376,7 +1446,13 @@ from the staging (section 3), then 3a.
    validated.)* A DSE hint that updates a materialized view names the view's hidden column: HCD 2.0 translates it, as
    it does the view data of DSE nodes, and delivers the hint, when DSE's `system_schema.hidden_columns` on the node
    lists exactly that column for the view; otherwise it logs the WARN of appendix A.10 once per view and drops the hint,
-   counted for an unknown column *(not validated on a hint DSE wrote)*.
+   counted for an unknown column (the translation and the delivery validated on hints DSE 6.8.65 and 6.9.26 wrote; the
+   WARN's path not validated). HCD 2.0's replay of DSE's commit log at the same start applies the base table's
+   mutations again and so writes the view batches again for the views of this node's base rows still in the commit log
+   (after a crash or a `kill -9`, not after the drain of step 0): the same view updates can then be delivered more than
+   once, from DSE's hints, from DSE's batches and from HCD 2.0's own batches, with the cells and write timestamps of the
+   original writes, which is harmless (seen on both releases: 11 view updates delivered three times, 11 from DSE's hints
+   file and 22 from the batchlog replay).
 4. <a id="s3b-step4"></a>Start it and enable it at boot (`systemctl enable --now hcd`). Expected WARNs at this first
    start: `Running in internode_compatibility_mode DSE_6: …` (appendix A.1) and, for each DSE commit log segment,
    `Commit log segment <file> was written by DataStax Enterprise 6 and read at the start …` (appendix A.10). If it held
@@ -1486,7 +1562,9 @@ node's own data center: `nodetool compatstatus` shows `DSE access controls ignor
 be in the node's data center, so the `LOCAL_QUORUM` read can be unavailable and the node then refuses to start after
 the wait: section 1 item 7 rules that out. There, `dse_restrictions_local_check_only` is no remedy: where the
 `LOCAL_QUORUM` read is unavailable with every node up, it is so at every start, so the check would always rely on this
-node's replica alone, and can miss a grant (shown by an in-JVM test).
+node's replica alone, and can miss a grant (shown by an in-JVM test). With one data center and `system_auth` at DSE's
+default, one replica, the node cannot start while the node holding it is down (seen on DSE 6.9.26: section 1 item 7):
+item 7 rules that out too, for three nodes or more.
 
 <a id="s3b-seeds"></a>**Seeds** (precaution, partly validated). Do not change seed lists during the mixed phase and,
 where possible, upgrade the seed nodes last, so that a DSE node that restarts still finds a DSE seed; with several data
@@ -1550,7 +1628,12 @@ Do not change `max_hint_window_in_ms`, `hint_window_persistent_enabled` or `hint
 hints not acknowledged by DSE 6 node <node>: <n> in file <file>`. Once, after a DSE node restart or overload, it is
 harmless: the file is sent again. The WARN comes at most every 10 minutes per node; repeating across 10-minute periods
 for the same file means that DSE node drops a hint in it and the hints behind it wait until they expire: run
-`nodetool truncatehints <ip>` on the upgraded node; the repair after the flag drop brings the writes.
+`nodetool truncatehints <ip>` on the upgraded node; the repair after the flag drop brings the writes. One exception:
+when that DSE node logs `Cannot write message READS.NODESYNC ... to legacy node`, NodeSync runs there and DSE closes the
+connection that carries its acknowledgements; the hints are applied but not acknowledged, with `Finished hinted handoff
+of file <file> to endpoint /<peer>: <host id>, partially` every few seconds: turn NodeSync off on every DSE node as
+section 1 item 3 says, and the file finishes; do not truncate its hints (section 1 item 3), although the WARN's own text
+advises `nodetool truncatehints` when it repeats.
 
 <a id="s3b-tools"></a>**Offline sstable tools** on an upgraded node (`sstabledump`, `sstablemetadata` and the others of
 `<hcd>/tools/bin`): run them with HCD 2.0's `conf/cassandra.yaml`, the one of the `DSE_6` mode. With it the transaction
@@ -2199,6 +2282,7 @@ awk -v t='<YYYY-MM-DD HH:MM:SS>' 'BEGIN {if (t !~ /^[0-9][0-9][0-9][0-9]-[0-9][0
 | After a rollback with internode TLS, other nodes show the rolled-back node `DN` and requests through it fail | below; section 4, "With internode TLS on DSE 6.9" |
 | ERROR `Unexpected error while negotiating internode protocol handshake` on a DSE node | expected on a node rolled back to DSE, at most once per upgraded node at its DSE start (section 4, "What to expect in the logs at DSE's start"); anywhere else, report it (section 3b step 5) |
 | `hints not acknowledged by DSE 6 node` | section 3b, "Hints to DSE nodes" |
+| `Finished hinted handoff of file <file> to endpoint /<peer>: <host id>, partially` every few seconds for the same file, and `hints not acknowledged by DSE 6 node`, with `Cannot write message READS.NODESYNC ... to legacy node` on that DSE node | NodeSync left on: section 1 item 3 |
 | `unable to convert the hints file` | section 3b step 4; appendix A.10 |
 | `dropped <n> hint(s) of the hints file` (or `dropped the <n> hint(s)`) | section 3b step 4; appendix A.10 |
 | A DSE coordinator fails SAI queries (`Cannot write message … to legacy node`) | section 3b step 6b |
@@ -2261,10 +2345,13 @@ every node, restores, where a repair of the base table finds no difference. A vi
 before the upgrade names the view's hidden column, which HCD 2.0 translates, as it does the view data of DSE nodes, so
 the batch is replayed, when DSE's `system_schema.hidden_columns` on the node lists exactly that column for the view;
 otherwise HCD 2.0 logs, once per view, the WARN of appendix A.10 (`… names the column <column> of materialized view
-<view>, which is not translated: <reason>. …`), and the batch cannot be decoded and gets this ERROR, as before *(not
-validated: tested with batches built in DSE's layout)*. A batch older than the `gc_grace_seconds` of its tables
-would not be replayed even if it could be decoded. DSE 6.9.26's version 1536 is DSE's own; the 6.8 value and the layout
-are inferred from `system.paxos`; the decoding of a real DSE batch row is not validated.
+<view>, which is not translated: <reason>. …`), and the batch cannot be decoded and gets this ERROR, as before (the
+replay validated on DSE 6.8.65's and 6.9.26's own view batches, with no ERROR and the view rows on the DSE view replica
+in DSE's encoding; the WARN's path not validated). A batch older than the `gc_grace_seconds` of its tables would not be
+replayed even if it could be decoded. DSE 6.9.26 stores its batches at version 1536 and DSE 6.8.65 at 1024, both
+decoded and replayed in test runs. When HCD 2.0 also replays DSE's commit log at the same start, after a crash rather
+than a drain, it writes the view batches of the base rows of this node again, so a view update can be delivered more
+than once, with the same cells and write timestamps: harmless (section 3b step 3b).
 
 ### <a id="s6-txn"></a>`Unexpected files detected for sstable [<name>]: last update time [...] should have been [...]`
 
@@ -2341,8 +2428,12 @@ it to the upgrade owner.
 
 ### <a id="s6-lost-node"></a>A node lost for good during the upgrade
 
-*(Not validated: the rule by which HCD 2.0 counts a node as lost has not been checked against the gossip of a real
-node that stopped, nor how DSE nodes take its assassination by HCD 2.0; the tests of the code inject gossip states.)*
+*(A DSE node, validated on DSE 6.9.26 in one data center of three nodes, one upgraded, up to its assassination: the
+generic refusals before the silence threshold, a DSE node stopped for a few minutes and started again never counted as
+lost, then, past the threshold, `removenode` refused while another DSE node was alive and the assassination allowed with
+its WARN, the node gone from the ring of the upgraded node and of the DSE node (header, "Validated"). Not validated:
+step 4 onwards, an HCD 2.0 node (the tests of the code inject gossip states), the system property of step 2, several
+data centers, DSE 6.8, and the moment a silent node starts to count as lost.)*
 The topology guards of appendix A.7 refuse every removal and replacement while the upgrade is in progress, and an
 upgraded node keeps the DSE messaging version a DSE node gossiped even after the flag drop, so without an exception a
 node that dies for good during the upgrade, a DSE node or an HCD 2.0 node, could never be removed, and the flag drop
@@ -2860,7 +2951,9 @@ step says `not checked (the data directories could not be inspected completely)`
 cite a runbook section (`PREFLIGHT.md` maps each finding to its section). The hints files: `HINTS_COMPRESSION`
 (blocking: DSE's `cassandra.yaml` sets `hints_compression`, or a DSE hints file is compressed or encrypted, as its
 header records; section 1, "Required DSE release"; `system_info_encryption` is `TDE_TABLE`) and
-`HINTS_UNREADABLE` (a warning: a header that cannot be read) *(not validated, unit tests only)*.
+`HINTS_UNREADABLE` (a warning: a header that cannot be read) *(`HINTS_COMPRESSION` on `hints_compression` and
+`HINTS_UNREADABLE`: not validated, unit tests only; `HINTS_COMPRESSION` on encrypted files, run on DSE 6.8.65 and
+6.9.26)*.
 
 Aggregate mode (`--aggregate <directory>`) exits 1 unless every report is ready (`NODE_BLOCKED`, `nodes not ready: …`,
 names each node with its blocking codes, `INTERNODE_TLS` included), with one DSE release (`MIXED_RELEASES`), one schema
@@ -2957,7 +3050,7 @@ start.
 | `RESTRICT`, row-level access control, scheme permissions | "Security first" | blocks [`RESTRICT`, `ROW_LEVEL_ACCESS`, `SCHEME_PERMISSIONS`], refuses (the first two) |
 | LDAP or Kerberos authentication, LDAP role management, other DSE security classes | move every role to internal authentication (`authentication_options.default_scheme: internal` without `other_schemes`, `role_management_options.mode: internal`) | blocks [`AUTH_SCHEME`] |
 | NodeSync | the service off for good (section 1 item 3); the per-table flag off on every table of the replicated keyspaces, user tables and DSE's own (section 1 item 6); after the upgrade, regular repairs in its place (section 5) | warns [`NODESYNC`, `LIVE_NODESYNC`] (the service; the per-table flag is not checked) |
-| Encrypted tables, transparent data encryption | decrypt the tables (`ALTER TABLE … WITH compression = {'class': 'LZ4Compressor'}`, then `nodetool upgradesstables -a` on every node); `transparent_data_encryption_options.enabled: false` and a restart of every node with the keystore it names still in place (section 0); `system_info_encryption` off in `dse.yaml` (`enabled: false`), a restart of DSE on every node with the system key still in place, then, once DSE runs with it off on every node, `nodetool upgradesstables -a system batches paxos` and `nodetool upgradesstables -a system_backups` on every node, and, with the system key still in place, the wait until the hints files written before are delivered (`HINTS_COMPRESSION`) | blocks [`TDE_TABLE`, `TDE_COMMITLOG`] |
+| Encrypted tables, transparent data encryption | decrypt the tables (`ALTER TABLE … WITH compression = {'class': 'LZ4Compressor'}`, then `nodetool upgradesstables -a` on every node); `transparent_data_encryption_options.enabled: false` and a restart of every node with the keystore it names still in place (section 0); `system_info_encryption` off in `dse.yaml` (`enabled: false`), a restart of DSE on every node with its whole `system_key_directory` still in place, `system/system_table_keytab` included (without the directory's original keytab DSE makes a new one with no warning and stops serving on the older encrypted hints files: seen on DSE 6.8.65, not tried on DSE 6.9.26), then, once DSE runs with it off on every node, `nodetool upgradesstables -a system batches paxos` and `nodetool upgradesstables -a system_backups` on every node, and, with that directory still in place, the wait until the hints files written before are delivered (`HINTS_COMPRESSION`); the four system tables are not altered by hand: DSE sets their compression back at the restart (section 1, "Required DSE release"; the order confirmed by a test run of DSE 6.8.65 and 6.9.26, but for the replay of encrypted commit log segments and the rewrite once every node runs with the setting off, which did not run) | blocks [`TDE_TABLE`, `TDE_COMMITLOG`] |
 | Tiered storage, DSE-only compaction or compression classes | `ALTER TABLE … WITH compaction = {'class': 'SizeTieredCompactionStrategy'}` (or `LeveledCompactionStrategy`; both products have both, and the preflight's remedies name them); remove `tiered_storage_options` | blocks [`TIERED_STORAGE`, `UNLOADABLE_CLASS`] |
 | Indexes of classes HCD 2.0 does not have (other than Search) | `DROP INDEX`; recreate as SAI after the flag drop if needed | blocks [`UNLOADABLE_CLASS`] |
 | Materialized views with hidden columns other than `.v` | drop them; recreate after the flag drop (section 1 item 2) | blocks [`VIEW_HIDDEN_COLUMNS`] |
@@ -2967,7 +3060,7 @@ start.
 | Keyspaces, types or tables HCD 2.0 cannot load | change them on DSE as the finding says | blocks [`UNLOADABLE_KEYSPACE`, `UNLOADABLE_TYPE`, `UNLOADABLE_TABLE`] |
 | sstables in formats DSE 6 did not write or `big` sstables | `nodetool upgradesstables` on DSE (P5) | blocks [`SSTABLE_FORMAT`] |
 | Internode TLS on DSE 6.9.7+ without DSE's legacy TLS port (`server_encryption_options.enable_legacy_ssl_storage_port` not set to a value DSE reads as true: `false`, empty, absent or anything else) | set `enable_legacy_ssl_storage_port: true` on every DSE node, with the DSE restarts of step 2b, or a rolling restart of its own after it (section 1, "Internode TLS on DSE 6.9"); in the mixed phase, report to the upgrade owner first (section 3b step 3). Before the first upgrade, also check DSE's JVM options for a `-Dcassandra.ssl_storage_port`, which must be absent or give the `ssl_storage_port` of the node's `cassandra.yaml`, the port HCD 2.0 carries (required: DSE honours it over `cassandra.yaml`; by hand, appendix A.11, check (1); the remedy asks it) | blocks [`INTERNODE_TLS`] *(not validated, unit tests only)* |
-| `hints_compression` in DSE's `cassandra.yaml`, or DSE hints files whose header records a compression or an encryption | remove the key with the DSE restarts of step 2b of the order of work; DSE then writes uncompressed files, and those written before keep their compression: with every node up, wait until DSE has delivered them, before the first upgrade (section 1, "Required DSE release"); for encrypted files, written while `system_info_encryption` is enabled in `dse.yaml`, `enabled: false` under it with the same restart, then, once DSE runs with it off on every node, `nodetool upgradesstables -a system batches paxos` and `nodetool upgradesstables -a system_backups` on every node (`TDE_TABLE`, the row above), and the same wait, with the system key still in place; the preflight names the files left | blocks [`HINTS_COMPRESSION`] *(not validated, unit tests only)* |
+| `hints_compression` in DSE's `cassandra.yaml`, or DSE hints files whose header records a compression or an encryption | remove the key with the DSE restarts of step 2b of the order of work; DSE then writes uncompressed files, and those written before keep their compression: with every node up, wait until DSE has delivered them, before the first upgrade (section 1, "Required DSE release"); for encrypted files, written while `system_info_encryption` is enabled in `dse.yaml`, `enabled: false` under it with the same restart, then, once DSE runs with it off on every node, `nodetool upgradesstables -a system batches paxos` and `nodetool upgradesstables -a system_backups` on every node (`TDE_TABLE`, the row above), and the same wait, with the whole `system_key_directory` still in place; the preflight names the files left | blocks [`HINTS_COMPRESSION`] *(on `hints_compression`: not validated, unit tests only; on encrypted files, run on DSE 6.8.65 and 6.9.26)* |
 | A DSE release other than 6.8/6.9, or several releases | bring every node to one DSE 6.8 or 6.9 release (6.9 preferred) | blocks [`DSE_RELEASE`, `MIXED_RELEASES`] |
 | DSE nodes that differ in `storage_port` (a node whose `cassandra.yaml` sets none counts as 7000) | make the `cassandra.yaml` of every DSE node set the `storage_port` DSE runs with, the same on every node, and check DSE's JVM options for a `-Dcassandra.storage_port`, which must be absent or give that same port, and, with internode encryption, for a `-Dcassandra.ssl_storage_port`, which must be absent or give the `ssl_storage_port` of the node's `cassandra.yaml` (required: DSE honours both over `cassandra.yaml`; check them, and the port DSE listens on, by hand: appendix A.11; the remedy names both): DSE's pre-4.0 messages give their addresses without a port, and HCD 2.0 gives each of them its own `storage_port` (section 3b step 3, appendix A.11) | blocks [`MIXED_STORAGE_PORTS`] (unit tests only; the JVM options and the port in use by hand: appendix A.11) |
 | Proxy login or proxy execution used by applications | make the applications log in as the role they need | warns [`PROXY_GRANT`] |
@@ -3172,6 +3265,23 @@ in place while the older files drain, where they named `transparent_data_encrypt
 0, section 1, "Required DSE release", and appendix B quote the preflight's findings on encryption as HCD 2.0 now words
 them: the four tables, the commit log, the saved caches and the hints files `system_info_encryption` encrypts, the
 restart of DSE on every node with the system key in place, then the rewrite of those tables.
+Corrected on 2026-10-30, from a test cluster on DSE 6.9.26 and test runs on DSE 6.8.65 and 6.9.26, with the preflight
+tool as HCD 2.0 now ships it, awaiting the upgrade owner's approval: section 6's procedure for a DSE node lost for good
+is validated on DSE 6.9.26 in one data center up to the assassination (the refusals before the silence threshold, a DSE
+node stopped for a few minutes and started again not counted as lost, `removenode` refused while another DSE node is
+alive, the assassination with its WARN), the HCD 2.0 node, step 4 onwards, the system property, several data centers,
+DSE 6.8 and the moment a silent node starts to count as lost still not validated;
+section 1 item 3, section 3b ("Hints to DSE nodes") and section 6 name a consequence of NodeSync left on, hints applied
+but not acknowledged (`…, partially` and `hints not acknowledged`), and its remedy; section 1, "Required DSE release",
+appendix B and `PREFLIGHT.md` ask to keep DSE's whole `system_key_directory`, its `system/system_table_keytab` included,
+with what happens without it, mark the order of the restart and of the rewrite confirmed, but for the replay of
+encrypted commit log segments and the rewrite once every node runs with the setting off, and say that the preflight
+names the four system tables only in the finding of `system_info_encryption`, or, with the setting off before DSE's
+restart, in a finding of their own that points to the restart and the rewrite; section 1 item 7 now asks for
+`system_auth` on `NetworkTopologyStrategy` with three replicas, or as many as the nodes, with one data center too, and
+its repair, before the first node, and section 3b says why; the replay of the view updates DSE stored is validated on
+both releases, and section 3b step 3b and section 6 say that a view update can be delivered more than once,
+harmlessly *(not validated: the one-data-center requirement on `system_auth`, on a cluster that holds roles and data)*.
 
 ## <a id="r"></a>Appendix R. Where each step went
 
@@ -3294,7 +3404,7 @@ Columns:
 | `s1-order` | Order 2. Appendix C (P8) | [s1-order](RUNBOOK.md#s1-order) |
 | `s1-order-2b` | Order 2b. The `dse.yaml` and `cassandra.yaml` changes; restart every DSE node, unless no file changed; the marker of a node where `hints_compression` was removed, and the wait before step 5 | [s1-order-2b](RUNBOOK.md#s1-order-2b) |
 | `s1-order` | Order 3. Item 6, first part: the NodeSync flags off | [s1-order](RUNBOOK.md#s1-order) |
-| `s1-order` | Order 3b. Item 7, with several data centers | [s1-order](RUNBOOK.md#s1-order) |
+| `s1-order` | Order 3b. Item 7 (with one data center, `system_auth` only) | [s1-order](RUNBOOK.md#s1-order) |
 | `s1-order` | Order 4. Item 4: decide the SAI pin | [s1-order](RUNBOOK.md#s1-order) |
 | `s1-order` | Order 4b. The order of the data centers; the seed lists | [s1-order](RUNBOOK.md#s1-order) |
 | `s1-order` | Order 5. Item 0: the preflight, the aggregate, the schema version | [s1-order](RUNBOOK.md#s1-order) |
@@ -3323,12 +3433,12 @@ Columns:
 | `s1-item6` | Item 6. If the upgrade is abandoned: the maps back, NodeSync on, the upgrade marker deleted | [s1-item6](RUNBOOK.md#s1-item6), marked not validated |
 | `s1-item6` | Item 6. The full repair right before the first node; the time limit | [s1-item6](RUNBOOK.md#s1-item6) |
 | `s1-item6` | Item 6. Check which tables the repair covered | [s1-item6](RUNBOOK.md#s1-item6) |
-| `s1-item7` | Item 7. Several data centers: the replicated system keyspaces on `NetworkTopologyStrategy` | [s1-item7](RUNBOOK.md#s1-item7) |
+| `s1-item7` | Item 7. The replicated system keyspaces on `NetworkTopologyStrategy` (with one data center, `system_auth` only) | [s1-item7](RUNBOOK.md#s1-item7) |
 | `s1-item7` | Item 7, sub-step 1: the NodeSync flags already off | [s1-item7](RUNBOOK.md#s1-item7) |
 | `s1-item7` | Item 7, sub-step 2: `ALTER KEYSPACE` through one DSE node | [s1-item7](RUNBOOK.md#s1-item7) |
 | `s1-item7` | Item 7, sub-step 3: the repair on every node right after | [s1-item7](RUNBOOK.md#s1-item7) |
 | `s1-item7` | Item 7, sub-step 4: the order of work goes on | [s1-item7](RUNBOOK.md#s1-item7) |
-| `s1-item7` | Item 7. Why; the validated clusters had it set when they were created | reference only: rationale and validation detail (pointer: [s1-item7](RUNBOOK.md#s1-item7)) |
+| `s1-item7` | Item 7. Why; the validated clusters had it set when they were created; `system_auth` at one replica with one data center | reference only: rationale and validation detail (pointer: [s1-item7](RUNBOOK.md#s1-item7)) |
 
 ### 2. Pin the SAI on-disk version
 
@@ -3479,7 +3589,7 @@ Columns:
 | `s6-tls-dn` | Cause | reference only: rationale |
 | `s6-tls-dn` | With several data centers | reference only: validation detail |
 | `s6-tls-dn` | Remedy and prevention | [s6-tls-dn](RUNBOOK.md#s6-tls-dn) |
-| `s6-lost-node` | A node lost for good, DSE or HCD 2.0: when HCD 2.0 counts it as lost, why the exception, what each removal streams, the scope (not validated) | [s6-lost-node](RUNBOOK.md#s6-lost-node) for the scope and the mark; the rule and why stay here |
+| `s6-lost-node` | A node lost for good, DSE or HCD 2.0: when HCD 2.0 counts it as lost, why the exception, what each removal streams, the scope (a DSE node validated up to its assassination; the rest not validated) | [s6-lost-node](RUNBOOK.md#s6-lost-node) for the scope and the mark; the rule and why stay here |
 | `s6-lost-node` | Steps 1 to 7: confirm, the silence threshold and the generic refusal before it, `assassinate` and the check on the DSE nodes, `removenode`, no replacement, the removal again on DSE after a rollback, F1 and F3 | [s6-lost-node](RUNBOOK.md#s6-lost-node); why each step (streaming, the read risk until F3, DSE's record of its peers, F1) stays here |
 | `s6-lost-node` | Step 2: the silence threshold as a system property, its floor, the startup refusal and the INFO line | [s6-lost-node](RUNBOOK.md#s6-lost-node) for the property, the floor and the first words of the INFO line; why the floor, and the refusal's full text (appendix A.7), stay here |
 | `s6-lost-node` | The WARNs of an allowed removal | [s6-lost-node](RUNBOOK.md#s6-lost-node) for their first words; the full texts stay here |
