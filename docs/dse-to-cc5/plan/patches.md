@@ -2965,7 +2965,7 @@ cd - && git worktree remove --force $S/split-check
 ## 6. Documents and the integration branch
 
 * No document is in a patch (decision 3dm: "Only code changes"). RUNBOOK.md, RUNBOOK-REFERENCE.md, PREFLIGHT.md,
-  SECURITY.md, OVERVIEW.md, README.md, HISTORY.md and the design notes stay on `dse-to-cc5` and
+  SECURITY.md, OVERVIEW.md, README.md and the design notes stay on `dse-to-cc5` and
   `dse-to-cc5-integration`. Comments that point at them are cleanups (C2); runtime messages lose their references (C6).
 * This plan lives in `docs/dse-to-cc5/plan/patches.md` on `dse-to-cc5`, merged into `dse-to-cc5-integration` as usual.
   The status table (section 8) is updated there as patches move.
@@ -3029,7 +3029,7 @@ cd - && git worktree remove --force $S/split-check
 * Known, not in any patch: `ant rat-check` on the integration branch fails on this project's own files without a
   license header, which are not product files: every such file of `docs/dse-to-cc5/` (over 4 000 "Unknown Licenses" in
   RAT's report), `AGENTS.md` and the `.bob` skills. The ant output names only the first few (the `.bob` skills'
-  `SKILL.md` files, `AGENTS.md`, `HISTORY.md`). The patches carry none of them, and the `ant rat-check` of each patch
+  `SKILL.md` files, `AGENTS.md`). The patches carry none of them, and the `ant rat-check` of each patch
   opened so far is green.
 * Open items (decision 3ds; kept by 3dt, in the entries of P05 and P17 too), texts of the code that the copy of DSE's
   `nodes/` makes inaccurate, for the patch that owns each, then the integration branch. P05's PR is open, so its part
