@@ -6,7 +6,7 @@ Cassandra" shipped as HCD 2.0) possible, and about automating it.
 
 **Start here:** [OVERVIEW.md](OVERVIEW.md), the design in one page for readers new to the project.
 
-Status (2026-10-29): **runbook version 2.2, not for production**: version 2.0, the short operator runbook split from 1.2
+Status (2026-10-30): **runbook version 2.2, not for production**: version 2.0, the short operator runbook split from 1.2
 (stage 14b) and approved by the upgrade owner (decision 3cp), with the runbook changes R9, R10 and R11 the owner
 approved on 2026-10-21 (decision 3cq), the two corrections after A60 (decision 3db), no build date (decision 3dc) and
 the corrections after A61 (decision 3dd), all approved (the wording written beyond 3dc and 3dd's corrections on
@@ -17,7 +17,10 @@ the upgrade owner's request (3ds, not validated), with the check at every rollba
 stop and report at every refusal of appendix A.2, approved the same day (3dt, not validated), and the reference's
 correction of how DSE stores `MODIFY`, approved the same day (3du); the runbook's and the reference's correction of
 2026-10-29, the lines HCD 2.0 now logs when it converts DSE's hints files (3du), approved the same day, with a check of
-DSE's `hints_compression` added to section 1 at the owner's request (3dv, not validated);
+DSE's `hints_compression` added to section 1 at the owner's request (3dv, not validated); and the procedure for a DSE
+node lost for good during the upgrade (section 6), which follows the code change the owner chose, with the texts of
+appendices A.3, A.4, A.7 and A.9 as HCD 2.0 now words them and the advice for a view batch in section 6, added on
+2026-10-30, awaiting the owner's approval (3dx, not validated);
 `RUNBOOK-REFERENCE.md` is its reference (1.2 approved by decisions 3bh, 3bk, 3bl, 3bm, 3bo, 3bp, 3bs, 3bt, 3bu, 3bw,
 3bx, 3by, 3cd, 3ce, 3ci and 3q; the runbook split decided by 3bq; first version of 2026-10-06, stage 12). The product
 code is on the stacked stage branches (stages 0–10 and 12b delivered, stage 14's code rounds, and stage 15 (a)'s sync
@@ -178,7 +181,18 @@ are open, their fixes on the integration branch; the owner ported P11, P12 and P
 are in progress; P20 is blocked, since its base does not hold the code of P07 it needs, and the same holds for P16 and
 P17 with P06 (and P03), and for restores of texts of P06 and P07 planned in P14 and P15: to ask the owner, with a
 proposal, as is an existing fallback to a plain connection with optional internode encryption that P18's review found
-(`plan/patches.md` 7.2.9 to 7.2.12; 3dw).
+(`plan/patches.md` 7.2.9 to 7.2.12; 3dw). The owner chose to move P03, P06 and P07 into the chain below P13 ("move
+them into the chain"), done the same day; asked for a preview branch, `dse-to-hcd-server-side-preview` (`main-5.0` plus
+merges of the stack tops, kept in sync on `datastax/cassandra` by the skill through a mock draft PR, fork PR #94), the
+base of the preflight tool PRs; and answered the expanded questions: P20 rewords the advice of a kept batch that writes
+to a view, P12's startup WARN stays with P15's status line, the preflight finding of `hints_compression` is approved,
+and, for the SSL fallback with optional internode encryption, an explicit `optional: false` in the runbook, which the
+code turned out to ignore with `dc` and `rack`, so it was not written and the question is put to the owner again. A DSE
+node lost for good during the upgrade can now be removed, at the owner's choice ("Fix in DSE_6 too"), with a runbook
+procedure not validated until a lab check the owner has to run. P14 (fork PR #92), P19 (#93), P15 (#95), P20 (#96),
+P16 (#97) and P17 (#98) are open, their fixes on the integration branch; P21 needs a base holding both
+branches of P13 (proposed: the preview branch), and P22 to P25 go on the preview branch now that P17 is in it
+(`plan/patches.md` 7.1.25 to 7.1.32, 7.2.11 and 7.2.13 to 7.2.18; 3dx).
 Next: at the release cut, the release's version number in the runbook's header and section 1. Stage 15's TDE work is
 parked (3ck) and out of scope of the first version, as are stage 13 and the validation at scale (3dd). This branch holds
 the documents, questionnaires, answers and lab automation; `HISTORY.md` has the details.

@@ -206,6 +206,7 @@ s6-variant|requires paxos_variant v1|accepted|s6
 s6-batch|of system.batches|accepted|s6
 s6-txn|Unexpected files detected|accepted|s6
 s6-tls-dn|After a rollback with internode TLS|accepted|s6
+s6-lost-node|A DSE node lost for good during the upgrade|accepted|s6
 a|Appendix A|accepted|-
 a1|A.1 |scheme|a
 a2|A.2 |scheme|a

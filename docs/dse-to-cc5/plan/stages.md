@@ -3826,6 +3826,38 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    restack P07 into the chain (7.2.10); P20 is blocked meanwhile. `OVERVIEW.md` §8's counts measured again against
    `b8bdd16490` (151 main files, +22,359/−541; 838 test files, +57,965/−289; 989 files, +80,324/−830). Details in
    `HISTORY.md` (2026-10-29).
+3dx. (2026-10-30) **P03, P06 and P07 moved into the chain; a preview branch for the preflight PRs; the owner's answers
+   to the expanded questions; a DSE node lost for good can be removed; P14, P15, P16, P17, P19 and P20 opened.** The
+   owner, on 7.2.9 and 7.2.10 of `plan/patches.md`: "1. move them into the chain": P03, P06 and P07 restacked below P13
+   the same day (three review rounds), the chain P01 → P02 → P04 → P05 → P09 → P08 → P10 → P11 → P12 → P03 → P06 → P07 →
+   P13 → P14 → P15 → P16 → P17, P19 on P13, P20 on P19 (decided while the patches were being prepared, not by the owner,
+   who can overrule it), P18 on P11, P00 on `main-5.0`; P13 to P17, P19 and P20 merge after P00, without which
+   `Dse6RollbackArtefactsTest` fails at times; the restack's one conflict, P06's first commit against the `compatstatus`
+   sections of P05, P09, P11 and P12, resolved to the integration branch's order, and its reflow of a javadoc is
+   `1cb0c68c4b`. The owner: "2. we need some dse-to-hcd-server-side-preview branch so that you can send the preflight
+   tool PR against it": `dse-to-hcd-server-side-preview`, `main-5.0` plus merges of the stack tops with the IBM
+   identity, rebuilt and force-pushed as the stacks change (now `f228cb324a`: P00, P17, P18, P20), with the mock draft
+   PR #94, never merged; P22 to P25 target it on both repositories. The owner, on the expanded questions, verbatim: "Q1:
+   b Q2: a Q3: a Q4: a Q5: b (you can have a mock PR to help keeping the branch in sync)": P20 rewords the advice of a
+   kept batch that writes to a view (new code, every mode, both sides); for the SSL fallback with optional internode
+   encryption, an explicit `optional: false` on the HCD 2.0 side in the runbook and `PREFLIGHT.md`, not written, since
+   `ServerEncryptionOptions` makes the encryption optional with `dc` and `rack` whatever `optional` says (7.2.11
+   reopened, a `DSE_6`-only refusal of the plain fallback recommended); P12's startup WARN and P15's status line both
+   stay; P22's finding of `hints_compression` approved, blocking, to confirm in its PR; the preview branch kept in sync
+   on `datastax/cassandra` by the skill through the mock PR (`0111d9ac94`; the label `dse-to-hcd2` on that PR open,
+   recommended off). On P15's review finding F1, a DSE node lost for good that could never be removed, the owner chose
+   "Fix in DSE_6 too": `assassinate` of a lost DSE node, `removenode force` of lost DSE nodes only and `removenode` once
+   every other DSE node is lost are allowed, a replacement stays refused in `DSE_6` and is possible in `NONE` once no
+   other DSE node is in gossip (which the flag drop's F1 does not reach while the lost node is in the ring: the runbook
+   removes it instead; that and a lost HCD 2.0 node are 7.2.18); the runbook's section 6 has the procedure, not
+   validated until the lab check planned as answer A62 (prompt with the owner, no answer yet); the threshold as a
+   property is open (recommended: no). P14 (#92, `ded2a3386f`), P19 (#93, `dc096521d7`), P15 (#95, `be1fd14788`), P20
+   (#96, `7255ad8d9e`), P16 (#97, `fdb49d804d`) and P17 (#98, `6e1d0ee6ef`) are open, draft, label `dse6-split`, their
+   fixes on the integration branch (`8893a373d2`, `e19fe7d865`, `9bdd59de4d`, `1751a64229`, `703b9d6d6f`, `c5f79d64e4`);
+   P21 needs a base with both branches of P13 (proposed: the preview branch). The runbook and its reference quote P15's,
+   P16's and P17's texts (appendices A.3, A.4, A.7, A.9), awaiting the owner's approval. `OVERVIEW.md` §8's counts
+   measured again against `b8bdd16490` (151 main files, +22,896/−541; 843 test files, +59,858/−289; 994 files,
+   +82,754/−830). Details in `HISTORY.md` (2026-10-30).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

@@ -129,6 +129,8 @@ data centers and were not validated are marked *(several data centers: not valid
 - DSE's own deletions of old view entries in the other data centers (the views check passed across two data centers,
   also with a data center running both products).
 - The echo request sent again to every peer in `DSE_6` mode (checked only on purpose, between two upgraded nodes).
+- The removal of a DSE node lost for good during the upgrade (section 6), the rule by which HCD 2.0 counts a DSE node
+  as lost (in-JVM tests with injected gossip states only), and how DSE nodes take its assassination by HCD 2.0.
 - The preflight's blocking `INTERNODE_TLS` (unit tests only; where it ran it did not block: no internode TLS, or DSE's
   legacy TLS port set) and the preflight aggregate's blocking `MIXED_STORAGE_PORTS` (unit tests only); the
   `-Dcassandra.ssl_storage_port` part of appendix A.11's check by hand (1) (run with the `storage_port` pattern only).
@@ -206,12 +208,13 @@ without internode TLS and with `internode_encryption: dc`, `rack` and `all`) and
    of the reverse index of the permissions (F4). Nothing replaces NodeSync on HCD 2.0: from then on, schedule regular
    repairs (section 5).
 
-From the preflight (section 1 item 0) until the flag drop: no schema change, no grant and no role change; apart from
-the full repair right before the first node, no topology change and no repair (section 1 item 5, "Security first"
-rule 4). Upgraded nodes refuse schema changes, topology changes and repair, but not grants or role changes; DSE nodes
-refuse none of them: a schema change run through a DSE node is not prevented (section 0). The whole mixed phase, the
-flag drop and its repair must finish within the smallest `gc_grace_seconds` of the tables that take deletes, counted
-from the start of that repair (section 1 item 6). Every planned node stop follows "Stopping a node".
+From the preflight (section 1 item 0) until the flag drop: no schema change, no grant and no role change; apart from the
+full repair right before the first node, no topology change (but the removal of a DSE node lost for good, section 6) and
+no repair (section 1 item 5, "Security first" rule 4). Upgraded nodes refuse schema changes, topology changes and
+repair, but not grants or role changes; DSE nodes refuse none of them: a schema change run through a DSE node is not
+prevented (section 0). The whole mixed phase, the flag drop and its repair must finish within the smallest
+`gc_grace_seconds` of the tables that take deletes, counted from the start of that repair (section 1 item 6). Every
+planned node stop follows "Stopping a node".
 
 The whole procedure:
 
@@ -291,8 +294,8 @@ flowchart LR
   node, section 5 (the flag drop). Section 4 rolls one node back to DSE at any time before the flag drop. Section 6 is
   troubleshooting.
 * Section numbers, items, steps and P/T/F checks are stable: the preflight tool (`dsepreflight`) cites them ("runbook
-  section 1, item 1b", "section 3a, P5", "section 4, step 5") and `SECURITY.md section 1`; the node's refusals point
-  to "the rollback procedure of the runbook" (section 4) or "the DSE 6 upgrade runbook".
+  section 1, item 1b", "section 3a, P5", "section 4, step 5") and `SECURITY.md section 1`; HCD 2.0's own messages
+  cite no runbook section (a refusal says "Roll this node back to DSE": section 4).
 * Commands are for a package install of DSE (`/etc/dse`, `systemctl … dse`) and an HCD 2.0 tarball install; adapt the
   paths for a tarball install of DSE. HCD 2.0 logs in UTC. Keep every command output that a step asks to save.
 * This reference gives the rationale, the edge cases and what was validated; the operator runbook, `RUNBOOK.md`, holds
@@ -751,12 +754,12 @@ Then section 3 for the first node.
 4. <a id="s1-item4"></a>**Pin the SAI on-disk version**: decide the value now (section 2). It goes into the
    configuration of every node before its first start on HCD 2.0.
 5. <a id="s1-item5"></a>**No topology or schema changes** for the whole mixed phase: no node added, replaced,
-   decommissioned, removed or moved, no repair, no `upgradesstables`, no `import`, no DDL. Upgraded nodes refuse these
-   (appendix A, "Operations refused during the upgrade"); DDL run on a DSE node does not reach the upgraded nodes and is
-   not prevented (section 0): make sure no application, tool or person runs DDL through any node until the flag drop.
-   Adding a data center is forbidden too: a new HCD 2.0 data center cannot be filled from DSE nodes, and a new DSE data
-   center would stream from upgraded nodes as well, which is refused; the token allocation of new nodes does not matter
-   since the topology is frozen.
+   decommissioned, removed or moved (except a DSE node lost for good, section 6), no repair, no `upgradesstables`, no
+   `import`, no DDL. Upgraded nodes refuse these (appendix A, "Operations refused during the upgrade"); DDL run on a DSE
+   node does not reach the upgraded nodes and is not prevented (section 0): make sure no application, tool or person
+   runs DDL through any node until the flag drop. Adding a data center is forbidden too: a new HCD 2.0 data center
+   cannot be filled from DSE nodes, and a new DSE data center would stream from upgraded nodes as well, which is
+   refused; the token allocation of new nodes does not matter since the topology is frozen.
 6. <a id="s1-item6"></a>**A full repair first, and a time limit.** Read the deadline first: `SELECT keyspace_name,
    table_name, gc_grace_seconds, nodesync FROM system_schema.tables;` and `SELECT keyspace_name, view_name,
    gc_grace_seconds, nodesync FROM system_schema.views;` on a DSE node, with
@@ -2119,6 +2122,7 @@ awk -v t='<YYYY-MM-DD HH:MM:SS>' 'BEGIN {if (t !~ /^[0-9][0-9][0-9][0-9]-[0-9][0
 | After the last rollback (no node on HCD 2.0), a repair on DSE fails, or a DSE node logs `Cannot write message <verb> … to legacy node` or `Group <x> does not support messaging version <x>` | section 4, the end of "With internode TLS on DSE 6.9": with internode TLS on DSE 6.9, every DSE node is restarted before any repair, and if it happens after those restarts, report it; without internode TLS on DSE 6.9, report it |
 | `WriteTimeout` (write type `CAS`) to a serial read | section 0 |
 | `schema push (ignored)` in `compatstatus`, DSE schema version changed | section 0 |
+| A DSE node is gone for good (host lost or retired) during the upgrade | below |
 
 ### <a id="s6-paxos"></a>`Cannot decode system.paxos.<column> of table <id>, row_key 0x<key>`
 
@@ -2154,16 +2158,21 @@ a v2 variant while DSE nodes are still in gossip.
 ### <a id="s6-batch"></a>`Batch <id> of system.batches, stored with messaging version <n>, cannot be decoded`
 
 HCD 2.0 replays the batches DSE left in `system.batches` (versions 768, 1024, 1280 and 1536 with DSE's 6.8 layout, 256
-and 512 with the 3.0 layout). A batch it cannot decode (an unknown version, or bytes that do not decode) is kept in
-the batchlog, never replayed and never deleted, and does not block the other batches: the node logs this ERROR for it
-once per start (`… stored without a messaging version, cannot be decoded …` for a row with no version), and every 10
-minutes a WARN `<k> batches of system.batches cannot be decoded and are kept in the batchlog, not replayed: …`. The
-batch's mutations may be missing on some replicas. To drop it, as a superuser and as the ERROR says: save it (`SELECT
-mutations, version FROM system.batches WHERE id = <id>` with cqlsh connected to that node), delete it on that node
-(`DELETE FROM system.batches WHERE id = <id>`), and repair the tables it names once the upgrade is finished (repair is
-refused during the mixed phase). A batch older than the `gc_grace_seconds` of its tables would not be replayed even if
-it could be decoded. DSE 6.9.26's version 1536 is DSE's own; the 6.8 value and the layout are inferred from
-`system.paxos`; the decoding of a real DSE batch row is not validated.
+and 512 with the 3.0 layout). A batch it cannot decode (an unknown version, or bytes that do not decode) is kept in the
+batchlog, never replayed and never deleted, and does not block the other batches: the node logs this ERROR for it once
+per start (`… stored without a messaging version, cannot be decoded …` for a row with no version), and every 10 minutes
+a WARN `<k> batches of system.batches cannot be decoded and are kept in the batchlog, not replayed: …`. The batch's
+mutations may be missing on some replicas. To drop it, as a superuser and as the ERROR says: save it (`SELECT mutations,
+version FROM system.batches WHERE id = <id>` with cqlsh connected to that node), delete it on that node (`DELETE FROM
+system.batches WHERE id = <id>`), and repair the tables it names once the upgrade is finished (repair is refused during
+the mixed phase). For a mutation whose table is a materialized view the ERROR says instead `repair the base table
+<ks.table> of view <ks.view>, which restores the view rows only where the replicas of the base table differ, or rebuild
+the view (drop it and create it again, with materialized_views_enabled: true), which restores all of them` (in `DSE_6`
+followed by ` (once the DSE 6 upgrade is finished: repair is refused while it is in progress)`): do that after F3 and F4
+(a rebuild drops the view). A DSE view update stored in DSE's batchlog before the upgrade names the view's hidden
+column, so such a batch cannot be decoded and gets this ERROR. A batch older than the `gc_grace_seconds` of its tables
+would not be replayed even if it could be decoded. DSE 6.9.26's version 1536 is DSE's own; the 6.8 value and the layout
+are inferred from `system.paxos`; the decoding of a real DSE batch row is not validated.
 
 ### <a id="s6-txn"></a>`Unexpected files detected for sstable [<name>]: last update time [...] should have been [...]`
 
@@ -2238,6 +2247,70 @@ internode TLS on DSE 6.9"). *Prevention:* DSE's legacy TLS port on every DSE nod
 section 1 requires ("Internode TLS on DSE 6.9"). If this happens with that setting, or on DSE 6.8, report
 it to the upgrade owner.
 
+### <a id="s6-lost-node"></a>A DSE node lost for good during the upgrade
+
+*(Not validated: the rule by which HCD 2.0 counts a DSE node as lost has not been checked against the gossip of a real
+DSE node that stopped, nor how DSE nodes take its assassination by HCD 2.0; the tests of the code inject gossip
+states.)* The topology guards of appendix A.7 refuse every removal and replacement while the upgrade is in progress,
+and an upgraded node keeps the DSE messaging version a DSE node gossiped even after the flag drop, so without an
+exception a DSE node that dies for good during the upgrade could never be removed, and the flag drop could never pass
+F1 (P1 requires every node `UN`). HCD 2.0 makes one, for a DSE node it counts as lost: a node that gossips a pre-4.0
+messaging version or is recorded at one (a peer known only from the record of DSE 6 peers, or presumed from DSE's node
+files, is not enough), whose gossip state the node holds, that is not alive, and of which nothing new has been heard
+(no newer heartbeat, directly or relayed by another node, and no new generation) for the largest of 30 minutes,
+`max_hint_window` and twice the ring delay (3 hours with the default `max_hint_window: 3h`). A node that restarts, or
+that only this node cannot reach, gossips again (directly or through the others) and is not lost; a node that stays
+silent longer than the threshold, a very slow restart for example, cannot be told from a lost one, which is why step 1
+comes first. The exception holds in `DSE_6` and in `NONE` alike. Only for a DSE node that will never come back; never
+for a node that is restarting, being upgraded or only cut off. Every step with the upgrade owner's go-ahead. While the
+node is in the ring it is `DN`, so section 3a's P1 stops every further upgrade: with DSE nodes left, step 3 is the way
+to go on.
+1. Confirm out of band that the node is gone for good: its process stopped, its host retired or unreachable for good.
+2. The silence is measured on the node where the command runs, from the last news of the lost node that this node
+   received; a restart of this node starts the count again (it learns the lost node's state anew from the others). Run
+   the HCD 2.0 commands below on an upgraded node that has been up longer than the threshold. Before that, `nodetool
+   assassinate`, `removenode` and `removenode force` of the node get the generic refusal of appendix A.7
+   (`<operation> is refused while the DSE 6 upgrade is in progress …`): the node does not count as lost on that node
+   yet; wait, or run the command on a node that has been up longer.
+3. While other DSE nodes are alive: `nodetool assassinate <address>` on an upgraded node. It is allowed for a lost DSE
+   node whatever DSE nodes are alive, and streams nothing: the nodes that take over the lost node's ranges hold none of
+   its data until a full repair, which runs only after the flag drop (section 5, F3). Until then, a read at `QUORUM` or
+   `LOCAL_QUORUM` that pairs such a node with a replica that missed a write can miss that write when the write reached
+   only the lost node and one other replica; plan for it (the applications, the deadline of section 1 item 6). Then run
+   `nodetool status` on every DSE node: none may list the lost node any more; if one does, the DSE nodes and the HCD 2.0
+   nodes disagree on the replicas of its ranges: stop and report. `nodetool removenode` is refused while a DSE node not
+   known to be lost is in the cluster (appendix A.7), since it streams the lost node's data from its other replicas,
+   which a DSE node cannot do with this software.
+4. Once no other DSE node is alive (the others upgraded or lost): `nodetool removenode <host id>` on an upgraded node.
+   It streams the lost node's data from its other replicas, all of them HCD 2.0 nodes, to the nodes that take over its
+   ranges. If it hangs: `nodetool removenode force`, accepted only when every node being removed is a lost DSE node (it
+   streams nothing more, so the data not yet streamed is held by fewer replicas until F3). A DSE node that comes back
+   during the removal takes over ranges without their data until F3.
+5. No replacement during the upgrade: an upgraded node, in `DSE_6`, refuses to start as a replacement (appendix A.7).
+   Remove the node (steps 3 and 4) and add a new node after the flag drop. The refusal's text also names a replacement
+   once every node runs `NONE`, which section 5 does not reach while the lost node is in the ring (F1): use the removal.
+6. DSE keeps its own record of its peers: after a rollback to DSE, a node removed by HCD 2.0 is back in DSE's ring,
+   down, and must be removed again there with DSE's `nodetool removenode`, as each WARN below says. Section 1 item 5
+   still holds: no other removal through a DSE node during the mixed phase.
+7. Afterwards: a removed node leaves the record of DSE 6 peers once its removal is seen; F1 must find it neither in
+   `nodetool compatstatus` nor in `dse-peers-seen` (otherwise report it); F3 after the flag drop, within the deadline of
+   section 1 item 6 (`gc_grace_seconds`).
+
+Each allowed removal logs a WARN with its consequences, expected after these steps:
+`Allowing the assassination of the DSE 6 node <node>, silent for <n> minutes, during the DSE 6 upgrade: nothing is
+streamed, so the data of its ranges is held by fewer replicas until a full repair, which runs once the upgrade is
+finished; <caveat>`, `Allowing the removal of the DSE 6 node <node>, silent for <n> minutes, during the DSE 6 upgrade:
+its data is streamed from its other replicas, all of this software (a DSE 6 node that comes back meanwhile takes over
+ranges without their data until a full repair, which runs once the upgrade is finished); <caveat>` and `Allowing the
+forced removal of the DSE 6 nodes [<nodes>], each silent for at least <n> minutes, during the DSE 6 upgrade: the data
+not yet streamed is held by fewer replicas until a full repair, which runs once the upgrade is finished; <caveat>`,
+where `<caveat>` is `the guard cannot tell a node lost for good from one silent for longer (restarting slowly, being
+upgraded): make sure first that it will not come back; after a rollback to DSE the node is back in DSE's ring, down (DSE
+keeps its own record of its peers): remove it again there with DSE's nodetool removenode`.
+
+An HCD 2.0 node lost during the upgrade is not covered: the guards count only DSE nodes as lost, so it cannot be removed
+before the flag drop, and it blocks the flag drop (P1, F1). Report it to the upgrade owner.
+
 ## <a id="a"></a>Appendix A. Error and refusal texts
 
 The refusals and the texts an operator acts on, quoted from the HCD 2.0 source of the required build (section 1, "Build
@@ -2248,9 +2321,9 @@ remedies below say what to do in this procedure. Left out: DEBUG and INFO lines 
 confirm an override set on purpose (each override names itself in its WARN), and the WARNs of rare file-system failures
 (a file that cannot be moved, deleted or listed: they name the file and what to do). Override properties go into
 `conf/jvm-server.options` (or `JVM_EXTRA_OPTS`) as `-D<property>=true` and none is used without the upgrade owner's
-decision; each logs a WARN at every start, except `allow_ddl` (no log line), `ignore_dse_peers` (a WARN only when the
-marker or the record of DSE peers is present), `dse_restrictions_local_check_only` (a WARN only when the cluster-wide
-read fails) and `ignore_dse_restrictions` (a WARN only when it drops something or a read fails).
+decision; each logs a WARN at every start, except `allow_ddl` (no log line) and `ignore_dse_peers` (a WARN only when the
+marker or the record of DSE peers is present). `dse_restrictions_local_check_only` and `ignore_dse_restrictions` log
+`<property>=true is set: …` at every start, and more WARNs when they act (appendix A.3).
 
 ### <a id="a1"></a>A.1 Configuration of the mode, refused at startup
 
@@ -2326,23 +2399,30 @@ unreachable`. With an EC2 snitch on the standard names, WARN `DSE 6 compatibilit
 Ec2MultiRegionSnitch> names this node's data center <dc> and rack <rack> with ec2_naming_scheme=standard, the default;
 DSE 6 always used the legacy EC2 names (data center us-east and rack 1a for the zone us-east-1a), so the data center
 and rack checks refuse the start of a node that ran DSE, unless cassandra.ignore_dc and cassandra.ignore_rack are set.
-Set ec2_naming_scheme=legacy, and DSE's dc_suffix, in cassandra-rackdc.properties (see the DSE 6 upgrade runbook,
-section 1, item 0)`, followed by the upstream refusal of the changed data center or rack — set what it says (section 1
+Set ec2_naming_scheme=legacy in cassandra-rackdc.properties, with the dc_suffix of DSE's cassandra-rackdc.properties
+when it sets one`, followed by the upstream refusal of the changed data center or rack — set what it says (section 1
 item 0) and start again; do not use `ignore_dc` or `ignore_rack`.
 
 ### <a id="a3"></a>A.3 DSE access controls (`SECURITY.md`), refused at startup
 
 * `internode_compatibility_mode DSE_6 refused: DSE access controls that this software does not enforce would grant
-  access if ignored (found by <source>): <what>. Roll this node back to DSE (the rollback procedure of the runbook),
-  remove them there (<remedies>) and upgrade it again; or start with
+  access if ignored (found by <source>): <what>. Roll this node back to DSE, remove them there (<remedies>) and upgrade
+  it again; or start with
   -Dcassandra.internode_compatibility_mode.ignore_dse_restrictions=true to drop them knowingly` — `<source>` is
   `this node's replica` (first pass), `a LOCAL_QUORUM read` (second pass, after joining) or `this node's replica
   only: the cluster-wide read failed (…)` (with `dse_restrictions_local_check_only`); `<what>` lists `RESTRICT
   [<entries>]`, `row-level grants [<entries>]` and `row-level restricted tables in the schema [<ks>.<table> (tenant
   column <column>)]`; `<remedies>` are `UNRESTRICT the roles`, `REVOKE the row-level grants` and `UNRESTRICT ROWS ON
-  <ks>.<table>` (the first 20 tables named). When the rows come from this node's replica it adds `The replica may also
-  hold partitions this node no longer owns: if the rows listed from system_auth.role_permissions are stale, run
-  nodetool cleanup system_auth on DSE.` Remedy: section 4, then the statements on DSE, then section 3 again.
+  <ks>.<table>` (the first 20 tables named). When the rows come from this node's replica it adds, before `Roll this
+  node back`, `The rows listed from system_auth.role_permissions may be stale: the replica may hold partitions this node
+  no longer owns (once it is rolled back to DSE, run nodetool cleanup system_auth on it), or miss a removal made on DSE
+  while this node was down (once it is rolled back to DSE, hints or nodetool repair system_auth deliver it).` Remedy:
+  section 4, then the statements on DSE, then section 3 again.
+* `internode_compatibility_mode DSE_6 refused: system_auth.role_permissions is not in the schema, so the DSE access
+  controls this software does not enforce cannot be checked; start with
+  -Dcassandra.internode_compatibility_mode.ignore_dse_restrictions=true to start without that check` — at the second
+  pass, after joining (the first pass, before a new node has the schema, records the check as not made); a node DSE ran
+  always has that table: report it.
 * `internode_compatibility_mode DSE_6 refused: unable to read system_auth.role_permissions on this node (<error>), so
   the DSE access controls this software does not enforce cannot be checked` — the node's own `system_auth` cannot be
   read: check its data directories (section 3b step 3).
@@ -2363,39 +2443,48 @@ node does not enforce: <what>; <…>do not run GRANT, REVOKE, RESTRICT, UNRESTRI
 DSE nodes during the upgrade<…>` — someone changed access controls on DSE during the upgrade: report it; the node
 refuses its next start. WARN `DSE access controls that this software does not enforce are ignored
 (cassandra.internode_compatibility_mode.ignore_dse_restrictions=true) and access opens up accordingly (<source>):
-<what>` with the override. WARN `Found <n> grant(s) of UPDATE or TRUNCATE alone in system_auth.role_permissions
-(<source>), DataStax Enterprise permissions: this software has MODIFY only, …` *(not validated)* and `DSE AUTHORIZE FOR
-delegation in system_auth.role_permissions is not enforced by this software and is dropped …`, and, once per permission
-name, `Ignoring the unknown permission 'PROXY.LOGIN' granted to role '<role>' on resource '<resource>' …` (and the same
-for `PROXY.EXECUTE` and the other DSE-only permissions; `SECURITY.md` section 2, "Security first" rule 2).
+<what>` with the override, and from the periodic check, once for each control added after the start, `The periodic check
+(<source>) found DSE access controls this software does not enforce, dropped knowingly
+(cassandra.internode_compatibility_mode.ignore_dse_restrictions=true) and access opens up accordingly: <what>`; at every
+start, `cassandra.internode_compatibility_mode.ignore_dse_restrictions=true is set: the DSE access controls this
+software does not enforce are dropped knowingly instead of refusing the start, and the cluster-wide check is not
+retried; remove it once they are removed on DSE` and
+`cassandra.internode_compatibility_mode.dse_restrictions_local_check_only=true is set: when the cluster-wide check of
+the DSE access controls fails, only this node's replica is checked, and the cluster-wide check is not retried; remove it
+at the next restart`, each with its property. WARN `Found <n> grant(s) of UPDATE or TRUNCATE alone in
+system_auth.role_permissions (<source>), DataStax Enterprise permissions: this software has MODIFY only, …` *(not
+validated)* and `DSE AUTHORIZE FOR delegation in system_auth.role_permissions is not enforced by this software and is
+dropped …`, and, once per permission name, `Ignoring the unknown permission 'PROXY.LOGIN' granted to role '<role>' on
+resource '<resource>' …` (and the same for `PROXY.EXECUTE` and the other DSE-only permissions; `SECURITY.md` section 2,
+"Security first" rule 2).
 
 ### <a id="a4"></a>A.4 DSE features outside DSE core, refused at startup
 
 * `internode_compatibility_mode DSE_6 refused: found traces of DSE features that this software does not support; only
-  DSE core (the Cassandra workload) can be upgraded. <feature>: <traces>[; …]. Roll this node back to DSE (the
-  rollback procedure of the runbook), remove them there (<remedies>) and upgrade it again (see the DSE 6 upgrade
-  runbook)` — `<feature>` is `DSE workloads other than Cassandra`, `DSE Search`, `DSE Graph`, `DSE Analytics, DSEFS
-  and CFS` or `DSE Advanced Replication`; the traces are workloads of `this node (nodes/local)` or of a `peer <ip>
-  (nodes/peers)`, keyspaces, `index <ks>.<table>.<index> (<class>)` and `directory <path>` (a `solr.data` directory).
-  With traces in `nodes/peers` it adds `An entry of nodes/peers is stale when that node has since been restarted as a
-  Cassandra-only node or has left the cluster: if every entry listed from nodes/peers is stale, start with
-  -Dcassandra.internode_compatibility_mode.ignore_dse_peer_workloads=true instead (…)`. Remedy: section 1 item 1b and
-  appendix B, after a rollback (section 4).
+  DSE core (the Cassandra workload) can be upgraded. <feature>: <traces>[; …]. Roll this node back to DSE, remove them
+  there (<remedies>) and upgrade it again` — `<feature>` is `DSE workloads other than Cassandra`, `DSE Search`, `DSE
+  Graph`, `DSE Analytics, DSEFS and CFS` or `DSE Advanced Replication`; the traces are workloads of `this node
+  (nodes/local)` or of a `peer <ip> (nodes/peers)`, keyspaces, `index <ks>.<table>.<index> (<class>)` and `directory
+  <path>` (a `solr.data` directory). With traces in `nodes/peers` it adds `An entry of nodes/peers is stale when that
+  node has since been restarted as a Cassandra-only node or has left the cluster: if every entry listed from nodes/peers
+  is stale, start with -Dcassandra.internode_compatibility_mode.ignore_dse_peer_workloads=true instead (…)`. Remedy:
+  section 1 item 1b and appendix B, after a rollback (section 4).
 * The same prefix with `cannot check for traces of DSE features that this software does not support; …` and `Make
   <nodes/local|nodes/peers|nodes/local and nodes/peers> readable: the files DSE wrote in the metadata directory, left
-  in place in DSE_6 mode (restore them from the pre-upgrade snapshot if they are damaged)[;
+  in place in DSE_6 mode (restore them from the copy of the nodes directory made before the upgrade if they are
+  damaged)[;
   -Dcassandra.internode_compatibility_mode.ignore_dse_peer_workloads=true leaves nodes/peers unchecked]` — DSE's node
   files cannot be read: fix their permissions or restore them.
 * `internode_compatibility_mode DSE_6 refused: the schema contains the DSE Search index <ks>.<table>.<index>
-  (<class>); DSE Search is not supported by this software. Roll this node back to DSE (the rollback procedure of the
-  runbook), drop the search index there (DROP SEARCH INDEX ON <ks>.<table>) and upgrade it again` — as above.
+  (<class>); DSE Search is not supported by this software. Roll this node back to DSE, drop the search index there
+  (DROP SEARCH INDEX ON <ks>.<table>) and upgrade it again` — as above.
 
 Logged when the check passes (INFO): `DSE 6 compatibility mode: no trace of DSE Search, Graph, Analytics, DSEFS, CFS
 or Advanced Replication found`. In `NONE` mode (after the flag drop), refused at startup:
 `internode_compatibility_mode NONE refused: the schema still contains the DSE-only index <ks>.<table>.<index>
 (<class>). DSE Search and the other DSE features outside DSE core are not supported by this software, and a cluster
-using them cannot be upgraded: the index must be dropped on DSE before the upgrade (the runbook's preflight and the
-DSE_6 startup checks refuse it)` — a search index that escaped the checks: report it.
+using them cannot be upgraded: the index must be dropped on DSE before the upgrade (a node in DSE_6 mode refuses a DSE
+Search index and loads any other as a no-op index)` — an index that escaped the preflight and the checks: report it.
 
 ### <a id="a5"></a>A.5 SAI version pin, refused at startup
 
@@ -2438,19 +2527,33 @@ version pinned to <aa|ca> (cassandra.sai.latest.version), <derived from DSE <…
 ### <a id="a7"></a>A.7 Operations refused during the upgrade
 
 `<operation> is refused while the DSE 6 upgrade is in progress (internode_compatibility_mode: DSE_6[, DSE 6 peers:
-[<peers>]]); finish the upgrade of every node and drop the mode first` on an upgraded node, and `<operation> is
-refused while the DSE 6 upgrade is in progress (internode_compatibility_mode: NONE, but DSE 6 peers are in the
-cluster: [<peers>]); finish upgrading (or remove) the DSE 6 nodes first` on a node in `NONE` that still sees DSE
-nodes. The operations: `repair`, `decommission`, `move`, `removenode`, `removenode force`, `rebuild`, `bootstrap
-resume`, `upgradesstables`, `recompress_sstables`, `import`, `refresh`, `assassinate`, `resetlocalschema` and
-`changing paxos_variant to <variant>`; each refusal is counted under that name in `nodetool compatstatus` (`Requests
-refused (upgrade)`). Remedy: wait for the flag drop (section 1 item 5).
+[<peers>]]); finish the upgrade of every node and drop the mode first` on an upgraded node, and `<operation> is refused
+while the DSE 6 upgrade is in progress (internode_compatibility_mode: NONE, but DSE 6 peers are in the cluster:
+[<peers>]); finish upgrading (or remove) the DSE 6 nodes first` on a node in `NONE` that still sees DSE nodes. The
+operations: `repair`, `decommission`, `move`, `removenode`, `removenode force`, `rebuild`, `bootstrap resume`, `join`
+(`nodetool join` of a node started without joining the ring that has not completed its bootstrap), `upgradesstables`,
+`recompress_sstables`, `import`, `refresh`, `assassinate`, `resetlocalschema` and `changing paxos_variant to <variant>`;
+each refusal is counted under that name in `nodetool compatstatus` (`Requests refused (upgrade)`). Remedy: wait for the
+flag drop (section 1 item 5). `assassinate`, `removenode force` and `removenode` of a DSE node lost for good are allowed
+as section 6 says ("A DSE node lost for good during the upgrade", with the WARNs of each allowed removal); `removenode`
+of a lost DSE node while another DSE node is not known to be lost is refused with `removenode of the DSE 6 node <node>
+lost for good is refused while DSE 6 nodes not known to be lost are in the cluster ([<nodes>][; known without a gossip
+state (on record or presumed): [<nodes>]]): it streams data with the other replicas, which DSE 6 nodes cannot do with
+this software; upgrade those DSE 6 nodes first, or remove the lost node with nodetool assassinate <address> (no
+streaming: the data of its ranges is then held by fewer replicas until a full repair, which runs once the upgrade is
+finished)` (counted as `removenode`) — section 6, step 3. Before the lost node counts as lost on the node where the
+command runs, `assassinate`, `removenode` and `removenode force` of it get the generic text above: section 6, step 2.
 
 At startup, a new or replacing node is refused: `bootstrapping a new node (bootstrap state <state>) is refused while
-the DSE 6 upgrade is in progress (…)` or `replacing a node is refused while …` (in `DSE_6`), and `bootstrapping a new
-node is refused while the DSE 6 upgrade is in progress (DSE 6 nodes in gossip: [<peers>]); finish upgrading (or
-remove) the DSE 6 nodes first` (or `replacing a node …`) for a node without the mode. Remedy: no topology change until
-after the flag drop.
+the DSE 6 upgrade is in progress (…); finish the upgrade of every node and drop the mode first` or `replacing a node is
+refused while the DSE 6 upgrade is in progress (internode_compatibility_mode: DSE_6[, DSE 6 peers: [<peers>]]); a
+replacement cannot start in internode_compatibility_mode DSE_6; remove a DSE 6 node lost for good instead (nodetool
+removenode once every other DSE 6 node is lost too, nodetool assassinate otherwise) and add a node once the upgrade is
+finished; it can be replaced only once every node runs internode_compatibility_mode NONE and no other DSE 6 node is in
+gossip, as can a node of this software lost during the upgrade` (in `DSE_6`), and `bootstrapping a new node is refused
+while the DSE 6 upgrade is in progress (DSE 6 nodes in gossip: [<peers>]); finish upgrading (or remove) the DSE 6 nodes
+first` (or `replacing a node …`, the node being replaced not counted) for a node without the mode. Remedy: no topology
+change until after the flag drop; for a DSE node lost for good, section 6.
 
 Repair messages: `repair is refused during the DSE 6 upgrade: repair messages cannot be exchanged with a peer speaking
 the pre-4.0 dialect (DSE 6); run repair after the flag is dropped`.
@@ -2495,7 +2598,11 @@ to yet, and once every node is upgraded but the mode is still `DSE_6`. The remed
 * WARN every 10 minutes: `DSE 6 upgrade in progress (internode_compatibility_mode: DSE_6): <n> peer(s) speaking the
   pre-4.0 dialect or on record as DSE 6 peers: [<peers>]; requests refused so far: <n>[ {<reason>=<count>, …}]`;
   once no DSE peer is left: `… no peer speaks the pre-4.0 dialect any more and none is on record; once every node runs
-  this software, drop the mode and delete the upgrade marker` — the cue for section 5.
+  this software, drop the mode and delete the upgrade marker` — the cue for section 5. When the record of DSE 6 peers
+  has lines that are not addresses, the line says `… no peer speaks the pre-4.0 dialect any more` (without the cue) or
+  lists the peers, then `; the record of DSE 6 peers <path> has entries that are not addresses, which keep a start with
+  internode_compatibility_mode NONE refused until they are removed by hand: [<entries>]` before the refusals — report
+  it to the upgrade owner (F1 requires a record without entries).
 * INFO (at most every 10 minutes): `Answering with no schema the schema pulls of peers that do not speak this node's
   messaging version, DSE 6 nodes in the first place (for example <ip>): in internode_compatibility_mode DSE_6 the
   schema is frozen and this node's schema must not reach the DSE 6 nodes` — expected (section 3, "Expected load").
@@ -2515,8 +2622,8 @@ to yet, and once every node is upgraded but the mode is still `DSE_6`. The remed
   does not exist in the pre-4.0 dialect this peer speaks (DSE 6 compatibility mode)` for one queued before the peer's
   version was known. Report any that is not explained by an operator action.
 * WARN `Cannot find index type <class> of index <index>; running in internode_compatibility_mode DSE_6, so it is
-  loaded as a no-op index (drop it before switching internode_compatibility_mode back to NONE; a node in NONE mode
-  refuses to load it)` — an index class section 1 (appendix B, `UNLOADABLE_CLASS`) should have removed: report it.
+  loaded as a no-op index (a node in NONE mode refuses to load it: it must be dropped on DSE before the upgrade)` — an
+  index class section 1 (appendix B, `UNLOADABLE_CLASS`) should have removed: report it.
 * Materialized views: `materialized view data with a DSE hidden column this software does not reproduce` and `read of
   a materialized view filtering on a DSE hidden column` (counted refusals; the messages from DSE are refused rather
   than return wrong view rows) — a view section 1 item 2 should have dropped: report it.
@@ -2860,6 +2967,22 @@ removed with the changes of step 2b of the order of work if it does (that step's
 hints files written before that restart are delivered; section 3b, "Expected load", adds the key to the hints settings
 not to change during the upgrade; appendix A.10 says that section 1 rules out a compressed DSE hints file *(not
 validated)*.
+Corrected on 2026-10-30, with the code change the upgrade owner chose, awaiting the upgrade owner's approval: section 6
+has a procedure for a DSE node lost for good during the upgrade (HCD 2.0 allows the assassination and, once every other
+DSE node is upgraded or lost, the removal of a DSE node it counts as lost, and refuses a replacement in `DSE_6`), to
+which section 1 item 5 and "The procedure in brief" point; appendix A.7 quotes the refusal of a `nodetool join` by a
+node that has not completed its bootstrap, the refusal of a replacement in `DSE_6` with its ways out, the refusal of the
+removal of a lost DSE node while another DSE node is not known to be lost, and points to section 6; appendix A.9 quotes
+the periodic status line with the entries of the record of DSE 6 peers that are not addresses; appendix A.3 quotes the
+texts of the access-control check as HCD 2.0 now words them (the refusal when `system_auth.role_permissions` is not in
+the schema, the possibly stale rows of the replica, the WARNs of its two fallback properties at every start and of the
+periodic check with `ignore_dse_restrictions`), and the introduction of appendix A says that those two properties now
+warn at every start; appendices A.4 and A.9 quote the texts of the check of DSE features outside DSE core and of a
+DSE-only index as HCD 2.0 now words them (no reference to the runbook, the copy of the nodes directory instead of the
+pre-upgrade snapshot, one remedy: dropped on DSE before the upgrade); section 6's entry on a batch that cannot be
+decoded quotes the advice for a materialized view; "How to use this runbook" (and the header of `RUNBOOK.md`) no longer
+says that HCD 2.0's messages cite the runbook, and appendix A.2 quotes the EC2 WARN as HCD 2.0 now words it *(not
+validated)*.
 
 ## <a id="r"></a>Appendix R. Where each step went
 
@@ -3161,6 +3284,10 @@ Columns:
 | `s6-tls-dn` | Cause | reference only: rationale |
 | `s6-tls-dn` | With several data centers | reference only: validation detail |
 | `s6-tls-dn` | Remedy and prevention | [s6-tls-dn](RUNBOOK.md#s6-tls-dn) |
+| `s6-lost-node` | A DSE node lost for good: when HCD 2.0 counts it as lost, why the exception, the scope (not validated) | [s6-lost-node](RUNBOOK.md#s6-lost-node) for the scope and the mark; the rule and why stay here |
+| `s6-lost-node` | Steps 1 to 7: confirm, the silence threshold and the generic refusal before it, `assassinate` and the check on the DSE nodes, `removenode`, no replacement, the removal again on DSE after a rollback, F1 and F3 | [s6-lost-node](RUNBOOK.md#s6-lost-node); why each step (streaming, the read risk until F3, DSE's record of its peers, F1) stays here |
+| `s6-lost-node` | An HCD 2.0 node lost during the upgrade: not covered | [s6-lost-node](RUNBOOK.md#s6-lost-node) |
+| `s6-lost-node` | The WARNs of an allowed removal | [s6-lost-node](RUNBOOK.md#s6-lost-node) for their first words; the full texts stay here |
 
 ### Appendix A. Error and refusal texts
 

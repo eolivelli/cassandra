@@ -27,7 +27,7 @@ It refuses when any row has a non-empty `restricted` set or a `rows/…` resourc
 The refusal lists the roles, resources and tables (with the tenant column) and the statements to run on DSE, for
 example:
 ```
-internode_compatibility_mode DSE_6 refused: DSE access controls that this software does not enforce would grant access if ignored (found by this node's replica): row-level restricted tables in the schema [ks.t (tenant column tenant)]. Roll this node back to DSE (the rollback procedure of the runbook), remove them there (UNRESTRICT ROWS ON ks.t) and upgrade it again; or start with -Dcassandra.internode_compatibility_mode.ignore_dse_restrictions=true to drop them knowingly
+internode_compatibility_mode DSE_6 refused: DSE access controls that this software does not enforce would grant access if ignored (found by this node's replica): row-level restricted tables in the schema [ks.t (tenant column tenant)]. Roll this node back to DSE, remove them there (UNRESTRICT ROWS ON ks.t) and upgrade it again; or start with -Dcassandra.internode_compatibility_mode.ignore_dse_restrictions=true to drop them knowingly
 ```
 The check runs twice at startup: on this node's replica of `system_auth.role_permissions` (source `this node's
 replica`), then, once the node has joined the ring, on a read of the whole table at `auth_read_consistency_level`
@@ -35,7 +35,8 @@ replica`), then, once the node has joined the ring, on a read of the whole table
 `cassandra.internode_compatibility_mode.dse_restrictions_check_wait_seconds` (120 s) while the replicas are not
 reachable (runbook section 3, "Starting an upgraded node while other replicas are down"). The same list appears in
 `nodetool compatstatus` (`DSE access controls ignored`) and, from the check repeated every 10 minutes, at ERROR. The
-override is logged at `WARN` at every start where it drops something (or where a read fails). **Limitation:** the
+override is logged at `WARN` at every start, and again for what it drops (at startup, then for each control the
+periodic check finds added). **Limitation:** the
 tables come from each upgraded node's own schema, which DSE DDL does not reach during the upgrade: a `RESTRICT ROWS`
 run on DSE after a node was upgraded is not detected, so `GRANT`, `REVOKE`, `RESTRICT`, `UNRESTRICT`, `RESTRICT ROWS`
 and `UNRESTRICT ROWS` must not be run on DSE nodes during the upgrade.

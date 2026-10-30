@@ -269,6 +269,9 @@ is quoted in each row.
   2.2: the build dates removed", above.
 - 3dd (approved by 3de): scale, TDE and KMIP "out of scope of this version": "Corrections after A61 and the
   consistency pass", above.
+- 3dx (2026-10-30, awaiting the upgrade owner's approval): the removal of a DSE node lost for good and the rule that
+  counts a node as lost (`s6-lost-node` below); P15's in-JVM `Dse6LostDseNodeTest` and `Dse6UpgradeGuardsTest` inject
+  gossip states; the lab check planned as answer A62 (its prompt with the owner) has not run.
 
 ## The sections
 
@@ -812,6 +815,10 @@ In the order of the reference; anchors without ids are not listed.
 
 - A39 Q39.08: DSE 6.9.26's batch messaging version 1536, from DSE's source.
 - Q40.04: no `system.batches` row of DSE captured (the decoding of a real DSE batch row not validated).
+- 3dx (2026-10-30, awaiting the upgrade owner's approval): the advice of the ERROR for a mutation of a materialized
+  view, new code of P20 at the owner's word (`plan/patches.md` 7.1.27; `BatchlogManager.describeRepair`, on the
+  integration branch since `1751a64229`); the DSE view update in DSE's batchlog that cannot be decoded:
+  `DseViewWireFormat`'s javadoc (P20; `plan/patches.md` 7.2.14).
 
 ### `s6-txn`
 
@@ -834,6 +841,22 @@ In the order of the reference; anchors without ids are not listed.
 - A42: rollbacks without internode TLS did not show the symptom.
 - Decision 3ad: DSE's legacy TLS port required on DSE 6.9 (prevention).
 
+### `s6-lost-node`
+
+- 3dx (2026-10-30; a new anchor, accepted in `tools/check-runbook-split.sh`; awaiting the upgrade owner's approval; not
+  validated): the owner's choice on P15's review finding F1, "Fix in DSE_6 too" (`plan/patches.md` 7.1.32); the
+  procedure proposed by P15's worker, in seven steps, reworked in review: step 7 no longer says to use
+  `ignore_dse_peers` when a start in `NONE` stays refused (appendix A.2 keeps that override for a lost marker only; F1
+  and F2 of section 5 check and delete the record); DSE's own `removenode` during the mixed phase, the replacement in
+  `NONE` and the HCD 2.0 node lost during the upgrade dropped (section 1 item 5; F1; `plan/patches.md` 7.2.18); the read
+  risk of an assassination (writes missed at `QUORUM` until F3), the check of `nodetool status` on the DSE nodes, the
+  threshold with the default `max_hint_window` (3 hours) and the generic refusal before it added. The rule and the texts
+  are `DseUpgradeGuards.isLostDsePeer`, `lostPeerSilenceNanos`, `refuseAssassinateWhileUpgrading`,
+  `refuseRemoveNodeWhileUpgrading`, `refuseForcedRemovalWhileUpgrading`, `refuseReplacementWhileUpgrading` and
+  `refuseJoinWithDsePeersInGossip` (P15 at `be1fd14788`; on the integration branch since `9bdd59de4d`, the same texts at
+  `703b9d6d6f`). The lab check planned as answer A62 (a stopped DSE node becomes lost after the threshold, a running one
+  never does, in both modes) has not run.
+
 ### `a`
 
 - Stages 1, 2, 9 and 15 (a): the stages whose refusals appendix A quotes (preamble).
@@ -849,6 +872,11 @@ In the order of the reference; anchors without ids are not listed.
 
 - Stage 2: the startup checks.
 - 3dd (approved by 3de): the EC2 naming WARN's "section 1, item 0" (the A61 code round, `258870fd6eb`).
+- 3dx (2026-10-30, awaiting the upgrade owner's approval): the EC2 naming WARN as the code words it since P05's port
+  (`fcbe601220`, C6): "Set ec2_naming_scheme=legacy in cassandra-rackdc.properties, with the dc_suffix of DSE's
+  cassandra-rackdc.properties when it sets one", where the reference still quoted the earlier text with its runbook
+  citation. `use`: HCD 2.0's own messages cite no runbook section since P16's and P17's C6 (`703b9d6d6f`,
+  `c5f79d64e4`).
 - 3ds (2026-10-28, approved by 3dt, `plan/patches.md` 7.2.4): the refusal (`checkDse6Artefacts`)
   lists files DSE cannot read, which section 4 does not remove and section 4 step 5's check stops on, now at every
   rollback: so it is always stopped and reported, where 3dr rolled a node back when `nodes/local` was present and no
@@ -867,6 +895,12 @@ In the order of the reference; anchors without ids are not listed.
 ### `a3`
 
 - Stage 9: the DSE access-control refusals. R11 (7): the proxy-grant WARN `Ignoring the unknown permission …` quoted.
+- 3dx (2026-10-30, awaiting the upgrade owner's approval): the texts of `Dse6AccessControlCheck` as P16 opened them
+  (`fdb49d804d`; on the integration branch `703b9d6d6f`): the refusal without "(the rollback procedure of the runbook)"
+  (C6) and with the new advice on possibly stale rows of the replica; the new refusal when
+  `system_auth.role_permissions` is not in the schema (second pass); the WARNs of `ignore_dse_restrictions` and
+  `dse_restrictions_local_check_only` at every start (`warnOfTheOverridesSet`) and of the periodic check with
+  `ignore_dse_restrictions`; the introduction of appendix A follows, and so does `SECURITY.md`.
 - 3du (2026-10-29, approved by 3dv, `plan/patches.md` 7.1.22): the WARN of lone `UPDATE` or `TRUNCATE` grants quoted as
   `Dse6AccessControlCheck` logs it since `13ff7f38fe` (P06's texts on the integration branch; the warning itself is
   P16's): "…, DataStax Enterprise permissions: this software has MODIFY only, …", where it said "…, written by DataStax
@@ -878,6 +912,11 @@ In the order of the reference; anchors without ids are not listed.
 - 3ds (2026-10-28): DSE's node files that cannot be read are restored "from the copy of section 3b step 1", where it
   said "from the snapshot", which holds no `nodes/` (the product message, `Dse6NonCoreTraces`, still says "the
   pre-upgrade snapshot": an open item of `plan/patches.md` section 6, for P17).
+- 3dx (2026-10-30, awaiting the upgrade owner's approval): the texts of `Dse6NonCoreTraces` and of the `NONE` refusal
+  of a DSE-only index as P17 opened them (`6e1d0ee6ef`; on the integration branch `c5f79d64e4`): no "(the rollback
+  procedure of the runbook)" nor "(see the DSE 6 upgrade runbook)" (C6), "the copy of the nodes directory made before
+  the upgrade" where it said "the pre-upgrade snapshot" (the open item of 3ds closed), the `NONE` refusal's ending "(a
+  node in DSE_6 mode refuses a DSE Search index and loads any other as a no-op index)".
 
 ### `a5`
 
@@ -886,6 +925,9 @@ In the order of the reference; anchors without ids are not listed.
 ### `a6`, `a7`
 
 - Stage 9: the security settings that need tables DSE lacks; the operations refused during the upgrade.
+- 3dx (2026-10-30, awaiting the upgrade owner's approval): `join` among the refused operations, the replacement's text
+  in `DSE_6` with its ways out, the refusal of `removenode` of a lost DSE node while another is not known to be lost,
+  and the pointer to section 6, from P15 (`be1fd14788`; `StorageService.joinRing`, `DseUpgradeGuards`).
 
 ### `a8`
 
@@ -901,6 +943,9 @@ In the order of the reference; anchors without ids are not listed.
 
 - Stages 7 to 9: gossip, schema and messaging texts. R9: the INFO line of the extra TLS listener with its ending of
   2026-10-20 (A58 follow-up 15), no caveat on older builds (build requirement now 2026-10-21).
+- 3dx (2026-10-30, awaiting the upgrade owner's approval): the periodic status line with the entries of the record of
+  DSE 6 peers that are not addresses (`DseUpgradeGuards.statusLine`, P15); the WARN of an unknown index class loaded as
+  a no-op index in `DSE_6`, aligned by P17 on "it must be dropped on DSE before the upgrade".
 
 ### `a10`
 
@@ -981,7 +1026,10 @@ In the order of the reference; anchors without ids are not listed.
   appendix A.10) and a WARN quoted in the reference's appendix A.3, awaits the upgrade owner's approval (not
   validated)": 3du (`plan/patches.md` 7.2.7); "awaits the upgrade owner's approval" there replaced by "was approved the
   same day, with a check of DSE's `hints_compression` added to section 1 at the upgrade owner's request": 3dv
-  (`plan/patches.md` 7.1.22).
+  (`plan/patches.md` 7.1.22). "Its additions of 2026-10-30, the procedure for a DSE node lost for good during the
+  upgrade (section 6), which follows the code change the upgrade owner chose, with the texts of appendices A.3, A.4,
+  A.7 and A.9 as HCD 2.0 now words them and the advice for a materialized view in section 6's entry on a batch that
+  cannot be decoded, await the upgrade owner's approval (not validated)": 3dx (`plan/patches.md` 7.1.32).
 - "No lab round has run such a build yet" (the Build required row): now "No validation run has used such a build
   yet" (3cu: the local runs L01 to L04 are not lab rounds and are not credited); since version 2.2, 3dc: "that
   release".
@@ -1010,7 +1058,9 @@ In the order of the reference; anchors without ids are not listed.
   on 2026-10-29, awaiting the upgrade owner's approval: …" (the hints conversion lines): 3du (`plan/patches.md` 7.2.7);
   now "Corrected on 2026-10-29, and approved by the upgrade owner the same day: …": 3dv. "Corrected again on
   2026-10-29, at the upgrade owner's request: …" (the check of `hints_compression` in section 1, step 2b's list,
-  appendix A.10's "which section 1 rules out"): 3dv (`plan/patches.md` 7.1.22).
+  appendix A.10's "which section 1 rules out"): 3dv (`plan/patches.md` 7.1.22). "Corrected on 2026-10-30, with the code
+  change the upgrade owner chose, awaiting the upgrade owner's approval: …" (the lost DSE node, appendices A.3, A.4, A.7
+  and A.9, the advice for a view batch): 3dx (`plan/patches.md` 7.1.32).
 - Version 1.2's revision of 2026-10-20 no longer names "the default memtable pinned to `TrieMemtableStage2`": 3de (the
   owner: the pin "is not relevant to this work").
 
@@ -1040,6 +1090,9 @@ In the order of the reference; anchors without ids are not listed.
   `authentication_schemes/<scheme>`, A21; a stage 12b follow-up): closed and removed, the tool's text naming
   `authentication_schemes/...` (`NodeInspector`, the required build).
 - `ignore_dse_peer_workloads`: decision 3j.
+- 3dx: the example refusal without "(the rollback procedure of the runbook)" (C6, P16), and the override logged at
+  every start (`Dse6AccessControlCheck.warnOfTheOverridesSet`, P16's review), where it said "at every start where it
+  drops something (or where a read fails)".
 
 ### `OVERVIEW.md`
 
@@ -1154,6 +1207,30 @@ In the order of the reference; anchors without ids are not listed.
   `MixedModeForwardingTest` and `MixedModeHintsTest` (one line fewer each); group 14's risk now says that the
   `jvm-dtest` split leaves out the new tests that start HCD 1.2 nodes. The totals: 151 main files, +22,359/−541; 838
   test files, +57,965/−289; 989 files, +80,324/−830.
+- 3dx: section 3's exception for a DSE node gone for good (P15, `plan/patches.md` 7.1.32), and section 6's runbook line
+  on the additions of 2026-10-30, awaiting the upgrade owner's approval. Section 8's counts measured again on
+  2026-10-30, after the fixes of P19, P14, P15, P20 and P16 and the restack reached the integration branch
+  (`e19fe7d865`, `8893a373d2`, `1cb0c68c4b`, `9bdd59de4d`, `1751a64229` and `703b9d6d6f`, the integration branch
+  fast-forwarded to each; the merge base is still `b8bdd16490`; the skill change `0111d9ac94` is under `.bob/`, not
+  counted), "as of 2026-10-29" now "as of 2026-10-30": group 2 `CassandraRelevantProperties` (+6); group 3
+  `DsePeersRecord` (+43) and `DsePeers` (+6), with `DsePeersRecordTest` (+40) and the new `DsePeersRecordDrainTest`
+  (+79); group 4 `DseViewWireFormat` (+10) and `DseViewHiddenColumnCatalog` (+1), with `ColumnFilterTest` (+33),
+  `DseViewWireFormatTest` (+7), `DseViewHiddenColumnCatalogTest`, `DseViewHiddenColumnsTest` and
+  `DseViewUpdatesFixtureTest` (+2 each); group 6 `BatchlogManager` (+94, one line more removed) and `PaxosRows` (+10,
+  one line fewer removed), with `DseBatchlogReplayTest` (+341), `BatchlogManagerInterceptorTest` (+36) and
+  `DsePaxosRowsTest` (+31); group 7 `DseSystemKeyspaces` (+3), with the new `StorageServiceDse6SystemKeyspacesTest`
+  (+112) and `DseSystemKeyspacesTest` (+90); group 8 `Dse6AccessControlCheck` (+97) and `CassandraAuthorizer` (+1), with
+  `Dse6AccessControlCheckTest` (+166); group 9 `Gossiper` (one line fewer); group 10 `DseUpgradeGuards` (+223),
+  `DefaultSchemaUpdateHandler` (+30), `StorageService` (+9), `PrepareMessage` (+1) and `SSTableImporter` (one line
+  fewer), with `Dse6UpgradeGuardsTest` (+356), `Dse6SchemaExchangeTest` (+120) and the new
+  `DseUpgradeGuardsWithoutMessagingTest` (+64); group 13 `CompatStatus` (+3), with `CompatStatusTest` (+10); group 14
+  the new in-JVM `Dse6LostDseNodeTest` (+292), `Dse6SystemKeyspacesTest` (+66), `Dse6GuardsTest` (+27),
+  `MixedModeMaterializedViewTest` (+13), `DsePaxosStateTest` (+2), `DseBatchlogStateTest` and `Instance` (+1 each). The
+  totals: 151 main files, +22,894/−541; 843 test files, +59,858/−289; 994 files, +82,752/−830. Then P17's fixes
+  (`c5f79d64e4`, fast-forwarded): group 5 `SecondaryIndexManager` (+1) with `Dse6NonCoreTracesTest` (+2); group 13
+  `MessagingServiceMBean` (+2) and `CompatStatus` (one line fewer); group 14
+  `Dse6GuardsTest` (2 lines fewer). The totals: 151 main files, +22,896/−541; 843 test files, +59,858/−289; 994 files,
+  +82,754/−830.
 
 ### `PREFLIGHT.md`
 
