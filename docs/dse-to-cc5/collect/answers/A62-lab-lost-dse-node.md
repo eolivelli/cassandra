@@ -158,8 +158,8 @@ WARN  [RMI TCP Connection(42)-127.0.0.1] 2026-10-30T17:39:32,855 DseUpgradeGuard
 
 ## Output files
 
-- Run outputs: `/home/eolivelli/lab-demo/demo-6926-one-dc-20261030T143235Z/`
-- Canary and preflight captures: `/home/eolivelli/lab-demo/demo-6926-one-dc-20261030T143235Z/../captures/demo-6926-one-dc-20261030T143235Z/`
+- Run outputs: the run's output directory (`$HOME/lab-demo/<run tag>/`)
+- Canary and preflight captures: the run's captures directory (`captures/<run tag>/`)
 - Key files: `08-assassinate3-early.txt`, `08-removenode3-early.txt`, `08-assassinate2-down.txt`, `08-assassinate2-t15.txt`, `08-assassinate3-t15.txt`, `08-assassinate2-t35.txt`, `08-removenode3-t35.txt`, `08-assassinate3-t35.txt`, `08-status1-after.txt`, `08-status2-after.txt`
 
 ---
