@@ -439,7 +439,7 @@ In the order of the reference; anchors without ids are not listed.
 - 3dz (2026-10-30, the owner's decision 7.1.42; not validated): the restart with the system key in place, then, once DSE
   runs with `system_info_encryption` off on every node, `nodetool upgradesstables -a system batches paxos` and `nodetool
   upgradesstables -a system_backups` on every node, the system key kept until the rewrite is done and the older hints
-  files are delivered, as P22's follow-up words `TDE_TABLE` (`d99b74159b`; for the integration branch `ccfdbce99b`);
+  files are delivered, as P22's follow-up words `TDE_TABLE` (`d99b74159b`; for the integration branch `57a86d1e49`);
   what the setting encrypts read in the code of DSE 6.8.65 and 6.9.26 (`PREFLIGHT.md` below), where this paragraph named
   `nodetool upgradesstables -a system` only and said that DSE 6.8 was not checked.
 
@@ -1408,8 +1408,9 @@ In the order of the reference; anchors without ids are not listed.
   (+55) and `Dse6GuardsTest` (+3). `UnfilteredSerializer` and `DseDialectVersions` changed lines without changing their
   counts. Group 3's description and risk name the refusal of the plain-text retry and the streams, group 4's the view
   updates DSE stored. Then P22's remedy (`2b49cfe285`, fast-forwarded): group 12 `NodeInspector` (+5), with
-  `DsePreflightTest` (+24). The totals: 152 main files, +23,915/−544; 847 test files, +62,750/−289; 999 files,
-  +86,665/−833.
+  `DsePreflightTest` (+24); then the TDE texts (`57a86d1e49`, fast-forwarded, then merged as `e3750a9afb`): group 12
+  `NodeInspector` (+16), with `DsePreflightTest` (+43). The totals, at `57a86d1e49`: 152 main files, +23,931/−544; 847
+  test files, +62,793/−289; 999 files, +86,724/−833.
 
 ### `PREFLIGHT.md`
 
@@ -1443,7 +1444,7 @@ In the order of the reference; anchors without ids are not listed.
   `TDE_TABLE` added the restart and the hints encrypted before, which its remedy did not name (the owner's question
   7.2.22).
 - 3dz (2026-10-30, the owner's decision 7.1.42; not validated): the rows of `TDE_COMMITLOG`, `TDE_TABLE` and
-  `HINTS_COMPRESSION` follow the texts of P22's follow-up (`d99b74159b`; for the integration branch `ccfdbce99b`):
+  `HINTS_COMPRESSION` follow the texts of P22's follow-up (`d99b74159b`; for the integration branch `57a86d1e49`):
   `NodeInspector`'s `TDE_COMMITLOG` (the commit log only, the keystore kept for the restart's replay), `TDE_TABLE` for
   `system_info_encryption` (`SYSTEM_INFO_ENCRYPTED_TABLES`, the commit log, saved caches and hints files; the remedy's
   order with `SYSTEM_INFO_REWRITE`) and the two remedies of `HINTS_COMPRESSION`; what the setting encrypts read in the

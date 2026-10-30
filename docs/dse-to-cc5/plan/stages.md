@@ -3899,14 +3899,14 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    integration branch `2b49cfe285`): DSE encrypts its hints with `dse.yaml`'s `system_info_encryption`, not
    `transparent_data_encryption_options`, and the remedy names it, the restart and the key kept in place (7.2.19, done;
    the documents corrected); the tool's TDE texts put to the owner (7.2.22; fixed as the owner decided, 7.1.42: P22's
-   follow-up `d99b74159b`, P23 to P25 rebased on it, `ccfdbce99b` for the integration branch). The completeness check:
+   follow-up `d99b74159b`, P23 to P25 rebased on it, `57a86d1e49` for the integration branch). The completeness check:
    no split error. The documents: the runbook's section 6 entry "A node lost for good during the upgrade" (DSE or HCD
    2.0, the property, the new texts, still not validated until A62), P20's advice and P26's behaviour in section 6,
    section 3b step 3b and appendix A.10, a new section 1 paragraph on the refused plain-text retry with its WARN
    (appendix A.9) and `SECURITY.md` section 4, awaiting the owner's approval; the preflight's TDE rows, section 0,
    section 1 and appendix B (7.1.42); `OVERVIEW.md` §8's counts measured again
-   against `b8bdd16490` (152 main files, +23,915/−544; 847 test files, +62,750/−289; 999 files, +86,665/−833). Details
-   in `HISTORY.md` (2026-10-30, 3dz).
+   against `b8bdd16490`, at `57a86d1e49` (152 main files, +23,931/−544; 847 test files, +62,793/−289; 999 files,
+   +86,724/−833). Details in `HISTORY.md` (2026-10-30, the two 3dz entries).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
