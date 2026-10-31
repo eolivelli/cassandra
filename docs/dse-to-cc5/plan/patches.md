@@ -2414,6 +2414,24 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   blocking codes, every message and remedy whole). Five review rounds. Gate, green (JDK 17): `DsePreflightTest` (103),
   checkstyle, checkstyle-test. P24 and P25 rebased on it (`828bbb6c7a`, `98e58446ae`, the same patches;
   `DsePreflightTest` 103 on P25). The integration branch: P22's entry.
+* Second follow-up commit (2026-10-31, the owner's decision on 7.2.23, 7.1.44): `5e367f2e3f`, with the subject of the
+  PR's commit, the new blocking finding `SYSTEM_AUTH_REPLICATION` of the schema inspection and the upgrade step
+  "Replication of system_auth". It blocks while `system_auth` is not on `NetworkTopologyStrategy`, lists no data
+  center with a replica, leaves out a data center of `nodes/local` and `nodes/peers`, gives one fewer than three
+  replicas (fewer than its nodes when it has fewer than three), or more replicas than its nodes where that raises its
+  `LOCAL_QUORUM`, or when the schema read has no `system_auth`; its remedy gives the `ALTER KEYSPACE system_auth` with
+  every data center the node knows and the replicas each needs, with the NodeSync flag off first, the checks of the
+  schema version, `nodetool repair -full system_auth` on every node and a new run, before the first node, with the
+  caveat for data centers of fewer than three nodes and, with several data centers, the other keyspaces of item 7
+  left to the check by hand. In the mixed phase it still blocks, its remedy to upgrade no further node and report to
+  the upgrade owner. When the nodes files are missing or unreadable, or some nodes record no data center, the nodes
+  counted are a lower bound: no upper bound, no cap, three replicas asked in each data center named, a warning when
+  nothing else is found. The decisions taken while implementing are in 7.1.44. Twelve review rounds, the last clean
+  but for a test javadoc, fixed. Gate, green (JDK 17): `DsePreflightTest` (125, 22 new), `DsePreflightToolTest` (2),
+  checkstyle, checkstyle-test. P24 and P25 restacked on it (`04cd3147a1`, `8730071e04`, the same patches;
+  `DsePreflightTest` 125 on P25). The integration branch: `36d3cf24ad` on `dse-to-cc5-split-fixes`, built on the
+  integration branch at `497130fee4` (its tip; the integration branch fast-forwards to it), `DsePreflightTest` 125,
+  `DsePreflightToolTest` 3, `ClusterAggregateTest` 34, `PaxosRollbackTest` 29.
 
 ### P24 — DSE 6 compatibility: preflight tool, cluster aggregate
 
@@ -3292,6 +3310,26 @@ The owner, on this plan's open questions:
     only, no new detection code." The four tables' finding of their own is taken as within it: it splits an existing
     finding by table name, on the schema rows the tool already read, and reads nothing new. Done (P22's and P23's
     entries).
+44. The preflight check of the replication of `system_auth` (7.2.23), decided on 2026-10-31, the owner: (a), add the
+    check, blocking, as the runbook's section 1 item 7 requires the replication before the first node. Done (P23's
+    entry): the finding `SYSTEM_AUTH_REPLICATION` of the schema inspection, a follow-up commit on P23's PR (P24 and P25
+    restacked on it) and on the integration branch; blocking, in the mixed phase too, when the replication can no longer
+    be changed, with the remedy to upgrade no further node and report to the upgrade owner, as for DSE's legacy TLS
+    port (decided while implementing, not by the owner, who can overrule it); the runbook's section 1 items 0 and 7,
+    the reference and `PREFLIGHT.md` say the tool checks it. Also decided while implementing, the same way: the check
+    covers `system_auth` only, as the owner's instruction for it names (option (a) of 7.2.23 also named the other
+    keyspaces of item 7 with several data centers; they stay a check by hand, and the tool says so); every data center
+    the nodes files record is held to three replicas, or its nodes, not only the node's own, as item 7 asks of each;
+    "keep a higher replication factor" read as up to the nodes of the data center, since more replicas than nodes can
+    raise `LOCAL_QUORUM` (five on three nodes need all three up): the tool blocks such a factor where it raises the
+    quorum, its `ALTER` lowers any such factor to the nodes when they are all counted, and items 7 of both runbook files
+    say so.
+45. The sstables of the four tables `system_info_encryption` encrypted (7.2.24), decided on 2026-10-31, the owner:
+    confirmed, no code; the deferral stands, TDE support coming soon. The reference, `PREFLIGHT.md` and the remedies
+    keep saying that the tool does not check the rewrite.
+46. The WARN `hints not acknowledged by DSE 6 node` and NodeSync (7.2.25), decided on 2026-10-31, the owner: (b), leave
+    the WARN's text: NodeSync is turned off as part of the upgrade procedure, so there is no need for it. No code; the
+    runbook's section 1 item 3 and section 3b keep covering the case.
 
 Also decided: the generic in-JVM dtest fix (`Instance`, `WithProperties`) is its own PR off `main-5.0`, P00, merged
 before P13; `DseCompat` lands whole in P02 (its texts per 1.8: P11 and P12 extend them). The six restored legacy framing
@@ -3662,12 +3700,17 @@ blocks (7.2.20); both confirmed by the owner the same day (7.1.40).
     is not on `NetworkTopologyStrategy` with the node's data center at three replicas or more, or as many as the nodes
     `nodes/peers` lists there, and, with several data centers, every data center listed for the keyspaces of item 7
     (recommended: the keyspace rows are already read, and the failure comes at the start of an upgraded node, late); (b)
-    leave it to the check by hand. No code until answered.
+    leave it to the check by hand. No code until answered. *Decided 2026-10-31, the owner (7.1.44): (a), add the check,
+    blocking. Done: `SYSTEM_AUTH_REPLICATION`, P23's follow-up and the integration branch's commit (P23's entry);
+    every data center that `nodes/local` and `nodes/peers` record is held to three replicas, or as many as its nodes,
+    as the runbook's item 7 asks of each, not only the node's own; blocking in the mixed phase too (7.1.44); with
+    several data centers the other keyspaces of item 7 stay a check by hand.*
 24. **The sstables of the four tables `system_info_encryption` encrypted, left encrypted after the restart** (from L06,
     2026-10-30; a reminder of 7.2.22's deferral). Once the setting is off and DSE restarted, their schema is
     `LZ4Compressor` again, the tool no longer reports `TDE_TABLE`, and their sstables stay encrypted until the two
     `upgradesstables` commands run; nothing checks that they ran. With TDE support due soon (the owner, 7.1.42), no code
-    is proposed: the runbook and the remedies say the tool does not check the rewrite.
+    is proposed: the runbook and the remedies say the tool does not check the rewrite. *Decided 2026-10-31, the owner
+    (7.1.45): confirmed, no code; the deferral stands, TDE support coming soon.*
 25. **The WARN `hints not acknowledged by DSE 6 node` and NodeSync** (from L05, 2026-10-30). The WARN of
     `HintsDispatcher` advises `nodetool truncatehints` when it repeats for the same file. When the cause is NodeSync
     left on, on a DSE node (it closes the connection that carries the hint acknowledgements), the hints are applied and
@@ -3675,7 +3718,8 @@ blocks (7.2.20); both confirmed by the owner the same day (7.1.40).
     and that the WARN's own advice does not apply then. To ask the owner: (a) add to the WARN "if that node runs
     NodeSync (nodetool nodesyncservice status), turn it off instead", a text change of the patch that adds the WARN and
     of the integration branch (recommended: the operator sees the WARN before the runbook); (b) leave the text, the
-    runbook covering it. No code until answered.
+    runbook covering it. No code until answered. *Decided 2026-10-31, the owner (7.1.46): (b), leave the text:
+    NodeSync is turned off as part of the upgrade procedure, so there is no need for it. No code.*
 
 New ones are added here; answered ones are recorded in 7.1 and keep their number here.
 
@@ -3756,9 +3800,9 @@ Every PR in the table carries the label `dse6-split` (section 4); the owner foll
 | P20 | `dse6/p20-view-wire` | P19 | #96 (draft) | PR open (3dx); ported to origin (`datastax/cassandra#2756`, draft, label `dse-to-hcd2`, 3dz) | at `8a2390b74c` (restacked on P11's follow-up, the same patch, 2026-10-30; before: `8bce824c5b`, two commits, 3dz; before: `7255ad8d9e`, one commit, 3dx); C1, C8; two review rounds; on P19 (decided while preparing: the owner's view-batch wording changes P19's code); merges after P00; new code: the advice of a kept view batch (7.1.27); adds the view hunks P10 left out; restores the texts of P07 and the `hidden_columns` lines of P13; closes P07's `restoreDdlFreeze` item; the sibling rule with P15 and P16; 7.2.13 and 7.2.14 decided (a follow-up, P26); 1.2's row (the view-batch ERROR only); ported to the integration branch (`1751a64229`); follow-up commit decided (3dy): "or repair the view" (7.2.13), done (3dz): the repair of the view on every node first; ported to the integration branch (`cdfe5b5737`); P26 on it (7.2.14) |
 | P21 | `dse6/p21-multi-dc-tests` | preview | #103 (draft) | PR open (3dy); ported to origin (`datastax/cassandra#2763`, draft, label `dse-to-hcd2`, 3dz; the origin head still the one before the rebase) | at `c6b83197dc` (rebased on the rebuilt preview branch, the same patch, 2026-10-30; before: `17ac3d75af`, one commit, rebased on the rebuilt preview branch, the same patch, 3dz; before: `9d13ffbccc`, 3dy; the branch was planned as `dse6/p21-two-dc-tests`); C1, C6; two review rounds; on the preview branch, per 7.2.17: (a), the owner's choice (7.1.38); test-only, 1.2's row: none; takes the integration branch's wording of `MixedModeMultiDcAccessControlTest` (P16's port, 3dx); ported to the integration branch (`612b479b15`) |
 | P22 | `dse6/p22-preflight-node` | preview | #99 (draft) | PR open (3dy); ported to origin (`datastax/cassandra#2759`, draft, label `dse-to-hcd2`, 3dz; the origin head still the one before the rebase) | at `b580893480` (the second follow-up, the whole key directory and its keytab in the TDE remedies, from L06, 2026-10-30, five review rounds, ported to the integration branch with P23's as `02dfb47dcb` on `dse-to-cc5-split-fixes`, 7.1.43; before: `671bbffd3d`, rebased on the rebuilt preview branch, the same patch, 2026-10-30; before: `d99b74159b`, two commits: `180569f3ab`, amended with the remedy for encrypted DSE hints files, 7.2.19, and rebased on the rebuilt preview branch, 3dz; on it the follow-up `d99b74159b` of the TDE texts, 7.2.22; before: `ba13ced3d3`, 3dy); C1, C4, C6, C7; three review rounds, five for the follow-up; restores a text of P18 (3dw); the javadocs of `CassandraAuthorizer` restored by P23 instead (3dy); `DseTableReader` and `DseNodeFixture` cut, their other parts in P23 and P25; new test helper `HintsDescriptorBytes`; new code: `HINTS_COMPRESSION`, blocking, on the key and on the headers of DSE hints files (7.1.22, 7.1.30; the header check beyond the approval, 7.2.19), and `HINTS_UNREADABLE`; `upgrade_steps`, `pre-hcd-`; 1.2's row: none in the server; texts P23, P24 and P25 restore listed under P22; ported to the integration branch (`d040ecca9f`; the remedy for encrypted hints files `2b49cfe285`, 3dz; the TDE texts `57a86d1e49`, 7.2.22, on `dse-to-cc5-split-fixes` and the integration branch, built on `f8502591f8`, fast-forwarded, merged as `e3750a9afb`; it replaces `ccfdbce99b`) |
-| P23 | `dse6/p23-preflight-schema` | P22 | #100 (draft) | PR open (3dy); ported to origin (`datastax/cassandra#2760`, draft, label `dse-to-hcd2`, 3dz; the origin head still the one before the rebase) | at `1dbacc0242` (two commits: the PR's commit rebased on P22's second follow-up and the follow-up, the system tables of `TDE_TABLE`, from L06, 2026-10-30, five review rounds, ported to the integration branch with P22's as `02dfb47dcb`, 7.1.43; before: `7d3e51000c`, restacked on P11's follow-up, the same patch, 2026-10-30; before: `4500dfd9af`, one commit, rebased on P22's follow-up, 7.2.22, its `encryptedTablesBlock` taking the new texts; before: `b8a9327335`, rebased, 3dz; `49e59dc403`, 3dy); C1, C6; four review rounds; restores P07's, P06's (the javadocs of `CassandraAuthorizer`, planned for P22) and P22's texts; `big` sstables refused before they are opened; names escaped; `access_controls`; 1.2's row: none in the server; texts P24 and P25 restore listed under P23; ported to the integration branch (`84dc15e9ea`) |
-| P24 | `dse6/p24-preflight-aggregate` | P23 | #101 (draft) | PR open (3dy); ported to origin (`datastax/cassandra#2761`, draft, label `dse-to-hcd2`, 3dz; the origin head still the one before the rebase) | at `828bbb6c7a` (rebased on P23's follow-up, the same patch, 2026-10-30; before: `ca843622e6`, restacked on P11's follow-up, the same patch, 2026-10-30; before: `86155e3946`, one commit, rebased on P22's follow-up, the same patch, 7.2.22; before: `2af97becd5`, rebased, 3dz; `35094ffb65`, 3dy); C4, C6; four review rounds; restores P22's and P23's texts; strict reading of the reports, `NOT_A_FILE_SKIPPED`, `--aggregate` with `--json` and `--help` only; new `STALE_REPORT`, blocking, 24 hours and 10 minutes (7.2.20); 1.2's row: none; texts P25 restores listed under P24; ported to the integration branch (`74c0c885c7`) |
-| P25 | `dse6/p25-preflight-paxos-rollback` | P24 | #102 (draft) | PR open (3dy); ported to origin (`datastax/cassandra#2762`, draft, label `dse-to-hcd2`, 3dz; the origin head still the one before the rebase) | at `98e58446ae` (rebased on P24, the same patch, 2026-10-30; before: `ce5283134f`, restacked on P11's follow-up, the same patch, 2026-10-30; before: `9c3ecca631`, one commit, rebased on P22's follow-up, the same patch, 7.2.22; before: `bb7eb312ad`, rebased, 3dz; `52af03c110`, 3dy; the branch was planned as `dse6/p25-preflight-paxos`); C1, C2, C4, C6, C7 (`pre-hcd-`, `hcd-written-quarantine`); four review rounds; restores P22's, P23's and P24's texts; non-trie sstables refused before they are opened (P23's risk, confirmed); a data directory without `system.paxos` a problem (a review blocker); `valid_until`; the guard `DOCUMENT_REFERENCE`; 1.2's row: none; its tool sources equal the integration branch's; ported to the integration branch (`ed17b13c51`) |
+| P23 | `dse6/p23-preflight-schema` | P22 | #100 (draft) | PR open (3dy); ported to origin (`datastax/cassandra#2760`, draft, label `dse-to-hcd2`, 3dz; the origin head still the one before the rebase) | at `5e367f2e3f` (three commits: the second follow-up, `SYSTEM_AUTH_REPLICATION`, 2026-10-31, 7.1.44, twelve review rounds, ported to the integration branch as `36d3cf24ad`; before: `1dbacc0242`, two commits: the PR's commit rebased on P22's second follow-up and the follow-up, the system tables of `TDE_TABLE`, from L06, 2026-10-30, five review rounds, ported to the integration branch with P22's as `02dfb47dcb`, 7.1.43; before: `7d3e51000c`, restacked on P11's follow-up, the same patch, 2026-10-30; before: `4500dfd9af`, one commit, rebased on P22's follow-up, 7.2.22, its `encryptedTablesBlock` taking the new texts; before: `b8a9327335`, rebased, 3dz; `49e59dc403`, 3dy); C1, C6; four review rounds, five for the follow-up, twelve for the second; restores P07's, P06's (the javadocs of `CassandraAuthorizer`, planned for P22) and P22's texts; `big` sstables refused before they are opened; names escaped; `access_controls`; 1.2's row: none in the server; texts P24 and P25 restore listed under P23; ported to the integration branch (`84dc15e9ea`) |
+| P24 | `dse6/p24-preflight-aggregate` | P23 | #101 (draft) | PR open (3dy); ported to origin (`datastax/cassandra#2761`, draft, label `dse-to-hcd2`, 3dz; the origin head still the one before the rebase) | at `04cd3147a1` (restacked on P23's second follow-up, the same patch, 2026-10-31; before: `828bbb6c7a`, rebased on P23's follow-up, the same patch, 2026-10-30; before: `ca843622e6`, restacked on P11's follow-up, the same patch, 2026-10-30; before: `86155e3946`, one commit, rebased on P22's follow-up, the same patch, 7.2.22; before: `2af97becd5`, rebased, 3dz; `35094ffb65`, 3dy); C4, C6; four review rounds; restores P22's and P23's texts; strict reading of the reports, `NOT_A_FILE_SKIPPED`, `--aggregate` with `--json` and `--help` only; new `STALE_REPORT`, blocking, 24 hours and 10 minutes (7.2.20); 1.2's row: none; texts P25 restores listed under P24; ported to the integration branch (`74c0c885c7`) |
+| P25 | `dse6/p25-preflight-paxos-rollback` | P24 | #102 (draft) | PR open (3dy); ported to origin (`datastax/cassandra#2762`, draft, label `dse-to-hcd2`, 3dz; the origin head still the one before the rebase) | at `8730071e04` (restacked on P24, the same patch, 2026-10-31; before: `98e58446ae`, rebased on P24, the same patch, 2026-10-30; before: `ce5283134f`, restacked on P11's follow-up, the same patch, 2026-10-30; before: `9c3ecca631`, one commit, rebased on P22's follow-up, the same patch, 7.2.22; before: `bb7eb312ad`, rebased, 3dz; `52af03c110`, 3dy; the branch was planned as `dse6/p25-preflight-paxos`); C1, C2, C4, C6, C7 (`pre-hcd-`, `hcd-written-quarantine`); four review rounds; restores P22's, P23's and P24's texts; non-trie sstables refused before they are opened (P23's risk, confirmed); a data directory without `system.paxos` a problem (a review blocker); `valid_until`; the guard `DOCUMENT_REFERENCE`; 1.2's row: none; its tool sources equal the integration branch's; ported to the integration branch (`ed17b13c51`) |
 | P26 | `dse6/p26-view-stored-updates` | P20 | #104 (draft) | PR open (3dz); ported to origin (`datastax/cassandra#2764`, draft, base `dse6/p20-view-wire`, label `dse-to-hcd2`, 3dz) | at `fbf0335bbd` (restacked on P11's follow-up, the same patch, 2026-10-30; before: `7c43bffe6e`, one commit, 3dz); new code decided by the owner (7.2.14: translate as a follow-up, 7.1.35); three review rounds, clean; merges after P00 (its PR body: "merges after #75"); translates the view updates of DSE's batchlog, hints and, beyond the plan, commit log segments, only when the catalog lists exactly the column (else a WARN once per view and the behaviour of before); 1.2's row: none; `DseFixtures` (P01's) gains the DSE layout helpers, no DSE-written fixture holding such an update (a collection item); the class javadoc of `DseViewHiddenColumnCatalog` extended after the sentence of the sibling rule, no conflict of its own; new in-JVM `Dse6StoredViewUpdatesTest`; ported to the integration branch (`a19d77fdaa`) |
 
 Status values: planned, in progress, blocked, PR open, merged.
@@ -3786,3 +3830,6 @@ the integration branch.* *On 2026-10-30, P11's follow-up (`52cc593e3e`, a DSE ve
 message, DSE 6.8.65's 1024): P12 to P26 restacked on it (P12 with its texts on the presumption), the preview branch
 rebuilt as `a3f162688d` (the merge of P00 kept, `53c2805598`; P17, P18 and P26 merged again, P26's conflict in
 `DseViewHiddenColumnCatalog` resolved as before), P21 to P25 rebased on it; `3feefa9dcc` for the integration branch.*
+*On 2026-10-31, P23's second follow-up (`5e367f2e3f`, `SYSTEM_AUTH_REPLICATION`, 7.1.44): P24 and P25 restacked on it
+(`04cd3147a1`, `8730071e04`); `36d3cf24ad` for the integration branch, on `dse-to-cc5-split-fixes`. The owner's
+answers to 7.2.24 and 7.2.25 need no code (7.1.45, 7.1.46).*

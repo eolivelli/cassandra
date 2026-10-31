@@ -28,9 +28,11 @@
 > (section 6's procedure for a DSE node lost for good; NodeSync left on as a cause of hints not acknowledged, section 1
 > item 3, section 3b and section 6; the whole `system_key_directory` kept while encrypted data is left, and the order of
 > the restart and of the rewrite, section 1 and appendix B; `system_auth` with one data center, section 1 item 7 and
-> section 3b; the replay of the view updates DSE stored, section 6), await the upgrade owner's approval (what these
-> corrections report as validated is in the Validated list below; the rest is not validated); not for
-> production.** The versions and what each changed are in the reference's
+> section 3b; the replay of the view updates DSE stored, section 6), and its correction of 2026-10-31 (the preflight's
+> check of the replication of `system_auth`, the code change the upgrade owner chose, section 1 items 0 and 7, and with
+> it the higher replication factor of item 7 bounded by the nodes of the data center), await the upgrade owner's
+> approval (what these corrections report as validated is in the Validated list below; the rest is not validated); not
+> for production.** The versions and what each changed are in the reference's
 > [Header history](RUNBOOK-REFERENCE.md#history).
 > This is the operator's text: what to do, how to check it, and when to stop. Each section ends with a "Details" link
 > to [`RUNBOOK-REFERENCE.md`](RUNBOOK-REFERENCE.md), the reference: the rationale, the edge cases and the detail of
@@ -97,6 +99,8 @@ the setting off (section 1).
   encrypted hints files it ran) and `STALE_REPORT` (unit tests only) ([section 1](#s1-tls69), [Required DSE
   release](#s1-release), [appendix A.11](#a11)); the `-Dcassandra.ssl_storage_port` part of appendix A.11's check by
   hand (1) ([A.11](#a11)).
+- The preflight's `SYSTEM_AUTH_REPLICATION`, blocking and warning, and the higher replication factor of item 7 bounded
+  by the nodes of the data center (unit tests only) ([item 0](#s1-item0), [item 7](#s1-item7)).
 - EC2 snitches, `Ec2MultiRegionSnitch` across regions, `prefer_local` ([item 0](#s1-item0), [step 3](#s3b-step3)).
 - A DSE node started, or a rollback, while every seed it lists runs HCD 2.0; a data center down during the mixed phase
   ([Seeds](#s3b-seeds), [section 3](#s3-order-dc)).
@@ -444,10 +448,14 @@ whole, `… Writing entire component DATA to <that sstable's Data.db file>`) for
 `for f in <table directory>/*-Data.db; do [ -e "${f%Data.db}TOC.txt" ] || echo "$f"; done` lists them all) (the full
 repair of item 6 comes after this item, so expect it again at P0 of the first node); otherwise do what its remedy says.
 Keep each report: its "Settings to carry" and "SAI on-disk version to pin" feed section 2 and section 3b step 3. The
-tool does not check the per-table NodeSync flag, the short `gc_grace_seconds` (item 6) or the replication of item 7:
-check them by hand. With several data centers, aggregate the reports of every node of every data center together: every
-data center and rack it lists must be the one `nodetool status` shows, and no `TOPOLOGY_MISMATCH` may be left
-unexplained (appendix A.11).
+tool blocks while `system_auth` is not replicated as item 7 asks (`SYSTEM_AUTH_REPLICATION`; in the mixed phase, when
+the replication can no longer be changed, its remedy is to upgrade no further node and report to the upgrade owner; a
+warning asking for the check by hand when the data centers of the nodes are not all known, or a nodes file is missing or
+cannot be read, and nothing else is found) *(blocking and warning: not validated, unit tests only)*; it does not check
+the per-table NodeSync flag, the short `gc_grace_seconds` (item 6) or, with several data centers, the replication of
+item 7's other keyspaces: check them by hand. With several data centers, aggregate the reports of every node of every
+data center together: every data center and rack it lists must be the one `nodetool status` shows, and no
+`TOPOLOGY_MISMATCH` may be left unexplained (appendix A.11).
 
    **EC2 snitches** *(not validated)*. If DSE runs `Ec2Snitch` or `Ec2MultiRegionSnitch` (as `endpoint_snitch`, or as
    the `delegated_snitch` of `dse.yaml` behind `DseDelegateSnitch`), whatever names `nodetool status` shows: in HCD
@@ -572,9 +580,13 @@ keyspaces below stay as they are; the steps below apply to `system_auth` alone. 
 center (`dse_security`, `dse_leases`, `dse_perf`, any other `system_*` or `dse_*` keyspace, or `solr_admin`, on
 `SimpleStrategy` or `NetworkTopologyStrategy`; leave `EverywhereStrategy` and `LocalStrategy` as they are) must be on
 `NetworkTopologyStrategy` with every data center listed, at least three replicas in each (or as many as it has nodes);
-keep a higher replication factor. If every keyspace this item names (with one data center, `system_auth`) already is,
-write it down and go on. Otherwise, in this order *(with one data center or several: not validated on a cluster that
-already holds roles and data)*:
+keep a higher replication factor, up to the nodes of the data center (more replicas than nodes can raise `LOCAL_QUORUM`:
+five replicas on three nodes need all three up). The preflight (item 0, run after this item) blocks with
+`SYSTEM_AUTH_REPLICATION` while `system_auth` is not replicated as this item asks in the data centers that the node's
+`nodes/local` and `nodes/peers` record, and its remedy gives the `ALTER KEYSPACE` of sub-step 2 for them *(not
+validated, unit tests only)*; with several data centers, check the other keyspaces by hand. If every keyspace this item
+names (with one data center, `system_auth`) already is, write it down and go on. Otherwise, in this order *(with one
+data center or several: not validated on a cluster that already holds roles and data)*:
    1. the NodeSync flag is off on these keyspaces' tables (item 6's first part, its check printed `0`);
    2. through one DSE node, per keyspace:
       `ALTER KEYSPACE <keyspace> WITH replication = {'class': 'NetworkTopologyStrategy', '<dc1>': 3, '<dc2>': 3};`

@@ -229,6 +229,10 @@ is quoted in each row.
   `84dc15e9ea`, `74c0c885c7` and `ed17b13c51`): its texts cite no runbook section (cleanup C6 of `plan/patches.md`),
   its new checks (`HINTS_COMPRESSION`, `STALE_REPORT`, the 24-hour `valid_until` of the rollback mode) and the snapshot
   tag `pre-hcd-<timestamp>` (cleanup C7); the closing clause "and the preflight tool cites them" removed.
+- 7.1.44 (2026-10-31, awaiting the upgrade owner's approval): the status block, and `OVERVIEW.md`'s status paragraph,
+  name the correction of 2026-10-31: the preflight's check of the replication of `system_auth`, the code change the
+  owner chose (7.2.23 (a)), and with it the higher replication factor of item 7 bounded by the nodes of the data
+  center, decided while implementing (7.1.44).
 
 ### `validated`
 
@@ -276,14 +280,20 @@ is quoted in each row.
   consistency pass", above.
 - 3dx (2026-10-30, awaiting the upgrade owner's approval): the removal of a DSE node lost for good and the rule that
   counts a node as lost (`s6-lost-node` below); P15's in-JVM `Dse6LostDseNodeTest` and `Dse6UpgradeGuardsTest` inject
-  gossip states; the lab check planned as answer A62 (its prompt with the owner) has not run.
+  gossip states; the lab check planned as answer A62 (its prompt with the owner) had not run then (it ran the same
+  day: `s6-lost-node` below).
 - 3dy (2026-10-30): `HINTS_COMPRESSION` (P22) and `STALE_REPORT` (P24) blocking, unit tests only
   (`DsePreflightTest`, `ClusterAggregateTest`); DSE was not run with `hints_compression`.
 - 3dz (2026-10-30, awaiting the upgrade owner's approval): the lost node now a DSE node or an HCD 2.0 node (P15's
-  follow-up; in-JVM `Dse6LostDseNodeTest` and `Dse6LostNodeOfThisSoftwareTest` inject the lost node's gossip state);
-  the replay of the view updates DSE stored (P26: `DseFixtures.dse68Mutation` builds them in DSE's layout, checked
-  against the hints fixtures of DSE 6.8.65 and 6.9.26; no DSE-written stored view update, a collection item); the
+  follow-up; in-JVM `Dse6LostDseNodeTest` and `Dse6LostNodeOfThisSoftwareTest` inject the lost node's gossip state); the
+  replay of the view updates DSE stored (P26: `DseFixtures.dse68Mutation` builds them in DSE's layout, checked against
+  the hints fixtures of DSE 6.8.65 and 6.9.26; no DSE-written stored view update, a collection item; validated since on
+  DSE 6.8.65 and 6.9.26 by the docs commit `23249cfbf8` (whose source is left to the next documents round: the note
+  under the reference's `history` below), the WARN path of an update it cannot translate still not validated); the
   refusal of the plain-text retry (P18's follow-up: `DseTlsFallbackTest`, unit tests with real sockets, no lab run).
+- 7.1.44 (2026-10-31, awaiting the upgrade owner's approval): `SYSTEM_AUTH_REPLICATION`, blocking and warning, unit
+  tests only (`DsePreflightTest`, P23's `5e367f2e3f`); the higher replication factor of item 7 bounded by the nodes of
+  the data center, a rule decided while implementing, not exercised.
 
 ## The sections
 
@@ -515,6 +525,11 @@ In the order of the reference; anchors without ids are not listed.
   option help of `--nodetool-arg` and `LIVE_UNAVAILABLE`'s remedy, P22); the aggregate's release of the tool
   (`MIXED_TOOL_BUILDS` reworded to "release", P24) and its 24-hour limit (`STALE_REPORT`, P24,
   `ClusterAggregate.MAX_REPORT_AGE`).
+- 7.1.44 (2026-10-31, awaiting the upgrade owner's approval; unit tests only): the tool checks the replication of
+  `system_auth`, where the text said it did not (the owner's answer to 7.2.23, (a)): `SYSTEM_AUTH_REPLICATION` of P23's
+  second follow-up `5e367f2e3f` (integration `36d3cf24ad`), blocking; in the mixed phase its remedy is to upgrade no
+  further node and report to the upgrade owner; a warning when the nodes counted are a lower bound; with several data
+  centers the other keyspaces of item 7 stay checks by hand (decided while implementing, 7.1.44).
 
 ### `s1-order-2b`
 
@@ -546,6 +561,15 @@ In the order of the reference; anchors without ids are not listed.
 - Decision 3ai: the replicated system keyspaces on `NetworkTopologyStrategy` with several data centers.
 - A49 (and the other two-data-center lab runs): replication set at cluster creation, before any data; the repair copied
   nothing.
+- L05 (2026-10-30, awaiting the upgrade owner's approval; the docs commit `23249cfbf8`, which did not record it here):
+  `system_auth` on `NetworkTopologyStrategy` with three replicas, or as many as the nodes, with one data center too,
+  and its repair, before the first node; the refusal `internode_compatibility_mode DSE_6 refused: unable to read
+  system_auth.role_permissions at LOCAL_QUORUM …` seen on DSE 6.9.26 with the default and the holder down (open
+  question 7.2.23 then).
+- 7.1.44 (2026-10-31, awaiting the upgrade owner's approval; unit tests only): the preflight (item 0) checks
+  `system_auth`'s replication, `SYSTEM_AUTH_REPLICATION` (P23's `5e367f2e3f`, integration `36d3cf24ad`); "keep a higher
+  replication factor" bounded by the nodes of the data center, since more replicas than nodes can raise `LOCAL_QUORUM`
+  (decided while implementing, 7.1.44).
 
 ### `s2`
 
@@ -949,7 +973,7 @@ In the order of the reference; anchors without ids are not listed.
   `refuseRemoveNodeWhileUpgrading`, `refuseForcedRemovalWhileUpgrading`, `refuseReplacementWhileUpgrading` and
   `refuseJoinWithDsePeersInGossip` (P15 at `be1fd14788`; on the integration branch since `9bdd59de4d`, the same texts at
   `703b9d6d6f`). The lab check planned as answer A62 (a stopped DSE node becomes lost after the threshold, a running one
-  never does, in both modes) has not run.
+  never does, in both modes) had not run then (it ran the same day, below).
 - 3dz (2026-10-30, awaiting the upgrade owner's approval; not validated): the owner's "7.2.18: yes" and "7.2.16: ye"
   (`plan/patches.md` 7.1.39 and 7.1.37), implemented by P15's follow-up (`8a4b6c9b18`; on the integration branch since
   `c033c63435`): the heading "A node lost for good during the upgrade" (the label in `tools/check-runbook-split.sh`
@@ -961,7 +985,14 @@ In the order of the reference; anchors without ids are not listed.
   removal only (`REPLACE_REMEDY`), with the replacement in `NONE` kept as the reason it is not the way; dropped: "An
   HCD 2.0 node lost during the upgrade cannot be removed … report it" in both files and the reference's paragraph
   "not covered". Step 6 also for an HCD 2.0 node, which ran DSE before (DSE's record of its peers). The lab check A62
-  should now also cover a stopped HCD 2.0 node and the property.
+  should now also cover a stopped HCD 2.0 node and the property (A62 did not: below).
+- A62 (2026-10-30, DSE 6.9.26, one data center of three nodes; the docs commit `23249cfbf8`, recorded here on
+  2026-10-31): the procedure for a DSE node lost for good validated up to the assassination (the refusals before the
+  silence threshold, a DSE node stopped for a few minutes and started again not counted as lost, `removenode` refused
+  while another DSE node is alive, the assassination with its WARN); the HCD 2.0 node, step 4 onwards, the system
+  property, several data centers, DSE 6.8 and the moment a silent node starts to count as lost not validated. The
+  other sources of that docs commit are left to the next documents round (the note under the reference's `history`
+  below).
 
 ### `a`
 
@@ -1205,7 +1236,23 @@ In the order of the reference; anchors without ids are not listed.
   preflight tool as HCD 2.0 now ships it, awaiting the upgrade owner's approval: …": 3dy (the sections above).
   "Corrected on 2026-10-30, with the code changes the upgrade owner chose, awaiting the upgrade owner's approval: …":
   3dz (the sections above; `plan/patches.md` 7.1.33 to 7.1.35, 7.1.37, 7.1.39, 7.2.19 and 7.1.42). The status block of
-  `RUNBOOK.md` names the same corrections.
+  `RUNBOOK.md` names the same corrections. "Corrected on 2026-10-31, with the code change the upgrade owner chose, the
+  preflight's check of the replication of `system_auth`, awaiting the upgrade owner's approval: …": 7.1.44 (the
+  owner's answer to 7.2.23; the higher factor bounded by the nodes decided while implementing).
+- Left to the next documents round (noted on 2026-10-31): the sources of the docs commit `23249cfbf8` (2026-10-30, from
+  A62, L05 and L06) not recorded in this file, among them: the status block's "its corrections of 2026-10-30 from a
+  test cluster on DSE 6.9.26 and test runs on DSE 6.8.65 and 6.9.26" and this history's "Corrected on 2026-10-30, from
+  a test cluster …"; the lines it added to the Validated list (`validated`) and its changes to the Not validated list
+  (`not-validated`: the lost node, a view update HCD 2.0 cannot translate, `TDE_TABLE`, `HINTS_COMPRESSION` split,
+  the plain-text retry in its own entry);
+  L06's whole key directory, its keytab and the order of the restart and of the rewrite (`s1-release`, `b`, `s0` with
+  its check by hand that excepts the four system tables, `PREFLIGHT.md`); the hints not acknowledged with NodeSync
+  left on (`s1-item3`, `s3b-hints`, and the troubleshooting table of the reference's `s6`, a new heading here); the
+  replay of the view updates DSE stored, validated on DSE 6.8.65 and 6.9.26, the WARN path of an update it cannot
+  translate still not validated (`s3b-step3b`, `s6-batch`, `a10`); `HINTS_COMPRESSION` validated for encrypted files;
+  DSE 6.9.26 without `listpendinghints`; `OVERVIEW.md`'s status paragraph and DSE 6.8.65 line. Recorded already: L05
+  under `s1-item7` only (its other anchors, `brief`, `s0`, `s1-order`, `s3b`, and `OVERVIEW.md` and
+  `PREFLIGHT.md`, not), and the lost DSE node (A62, `s6-lost-node`).
 - Version 1.2's revision of 2026-10-20 no longer names "the default memtable pinned to `TrieMemtableStage2`": 3de (the
   owner: the pin "is not relevant to this work").
 
