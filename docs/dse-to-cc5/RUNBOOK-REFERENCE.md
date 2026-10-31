@@ -62,6 +62,15 @@ In detail:
   `removenode` of the lost node refused while the other DSE node was alive, with the text of appendix A.7, and its
   assassination allowed, with the WARN `Allowing the assassination of the DSE 6 node <node>, silent for <n> seconds,
   …` (section 6), the node then gone from the ring of the upgraded node and of the DSE node left.
+- **An HCD 2.0 node lost for good, DSE 6.9.26, one data center** (three nodes, two upgraded): on an upgraded node,
+  `-Dcassandra.internode_compatibility_mode.lost_node_silence_seconds=30` (set in the service's override in the test
+  cluster, read at the node's start as from `conf/jvm-server.options`) refused at startup with the text of appendix A.7
+  and `=120` taken, with its INFO line; the other upgraded node stopped for good; right away, its assassination refused
+  with the generic text of appendix A.7; past the threshold (the lost node silent for 266 seconds at its assassination),
+  the assassination of the live DSE node refused, `removenode` of the lost node refused while that DSE node was alive,
+  its text naming the DSE node and the assassination, and the lost node's assassination allowed, with the WARN `Allowing
+  the assassination of the node <node> of this software, silent for <n> seconds, …` (section 6), the node then gone from
+  the ring of the upgraded node and of the DSE node.
 - **Test runs, DSE 6.8.65 and 6.9.26, one data center** (two or three nodes in one rack, on one machine): DSE's own
   hints files converted at HCD 2.0's first start and delivered to a DSE node; the view updates DSE stored in its
   batchlog (messaging version 1024 on DSE 6.8.65, 1536 on DSE 6.9.26), its hints files and its commit log, replayed by
@@ -144,11 +153,11 @@ data centers and were not validated are marked *(several data centers: not valid
 - DSE's own deletions of old view entries in the other data centers (the views check passed across two data centers,
   also with a data center running both products).
 - The echo request sent again to every peer in `DSE_6` mode (checked only on purpose, between two upgraded nodes).
-- The removal of an HCD 2.0 node lost for good during the upgrade (section 6; the rule by which HCD 2.0 counts it as
-  lost: in-JVM tests with injected gossip states only); for a DSE node, `removenode` once no other DSE node is alive
-  and `removenode force` (step 4), steps 5 to 7 (a replacement refused, the removal again on DSE after a rollback, F1),
-  several data centers and DSE 6.8; the silence threshold set by the system property of step 2; the moment at which a
-  silent DSE node starts to count as lost (it was refused at 15 minutes and allowed at 144, the threshold being 30).
+- For a lost node, DSE or HCD 2.0 (section 6): `removenode` once no other DSE node is alive and `removenode force`
+  (step 4), steps 5 to 7 (a replacement refused, the removal again on DSE after a rollback, F1), several data centers
+  and DSE 6.8; the moment at which a silent node starts to count as lost (a DSE node was refused at 15 minutes and
+  allowed at 144 minutes, the threshold being 30 minutes; an HCD 2.0 node, refused before 90 seconds and allowed at 266
+  seconds, the threshold being 120 seconds); the procedure in `NONE` mode (every run was in `DSE_6` mode).
 - A view update DSE stored that HCD 2.0 cannot translate, with the WARN of appendix A.10 (section 6, "Batch … cannot be
   decoded"; section 3b step 3b): no test run had one.
 - The preflight's `TDE_TABLE` on the four tables `system_info_encryption` encrypts with the setting off, and the
@@ -161,6 +170,9 @@ data centers and were not validated are marked *(several data centers: not valid
   not run with it; on encrypted hints files it ran, DSE 6.8.65 and 6.9.26), and the preflight aggregate's blocking
   `MIXED_STORAGE_PORTS` and `STALE_REPORT` (unit tests only); the `-Dcassandra.ssl_storage_port` part of appendix A.11's
   check by hand (1) (run with the `storage_port` pattern only).
+- The preflight's `SYSTEM_AUTH_REPLICATION` (section 1 items 0 and 7), blocking and warning: unit tests only, no test
+  cluster having run the tool with `system_auth` short of the replication item 7 asks; and the higher replication
+  factor of item 7 bounded by the nodes of the data center, a rule of the runbook not exercised.
 - EC2 snitches (no test cluster ran on EC2; section 1 item 0), `Ec2MultiRegionSnitch` across regions with its private
   and broadcast addresses, and `prefer_local` reconnection to a private address (each test node had one address).
 - TDE and KMIP: out of scope of this version (section 0).
@@ -817,11 +829,15 @@ Then section 3 for the first node.
    repair of item 6 comes after this item, so expect the warning again at P0 of the first node. Otherwise look for an
    incomplete copy or restore, or a damaged disk, as its remedy says. Keep each node's report: its "Settings to carry"
    and "SAI on-disk version to pin" are the input to section 2 and section 3b step 3. Two checks the tool does not make:
-   the per-table NodeSync flag and the short `gc_grace_seconds` of item 6 (do them by hand, item 6); nor does it check
-   the replication of item 7 (do it by hand). With several data centers, run the tool on every node of every data center
-   and aggregate all the reports together: the aggregate lists the nodes by data center, with the rack of each
-   (`Reports read: <n>, in <m> data centers`); every data center and rack must be the one `nodetool status` shows, and
-   no `TOPOLOGY_MISMATCH` may be left unexplained (appendix A.11).
+   the per-table NodeSync flag and the short `gc_grace_seconds` of item 6 (do them by hand, item 6). Of the replication
+   of item 7 it checks `system_auth`'s only, and blocks while it is not the one item 7 asks (`SYSTEM_AUTH_REPLICATION`;
+   in the mixed phase, when it can no longer be changed, its remedy is to upgrade no further node and report to the
+   upgrade owner; a warning asking for the check by hand when the data centers of the nodes are not all known, or a
+   nodes file is missing or cannot be read, and nothing else is found) *(blocking and warning: not validated, unit tests
+   only)*. With several data centers, check the other keyspaces of item 7 by hand, then run the tool on every node of
+   every data center and aggregate all the reports together: the aggregate lists the nodes by data center, with the rack
+   of each (`Reports read: <n>, in <m> data centers`); every data center and rack must be the one `nodetool status`
+   shows, and no `TOPOLOGY_MISMATCH` may be left unexplained (appendix A.11).
 
    **EC2 snitches** (not validated: never run on EC2). If DSE runs `Ec2Snitch` or `Ec2MultiRegionSnitch` (as
    `endpoint_snitch` in `cassandra.yaml`, or as the `delegated_snitch` of `dse.yaml` behind `DseDelegateSnitch`),
@@ -1028,14 +1044,27 @@ Then section 3 for the first node.
    LOCAL_QUORUM (Cannot achieve consistency level LOCAL_QUORUM) after 24 attempts in 115 s …`; the three-node runs that
    had `system_auth` at three replicas started with a peer down. With fewer than three nodes, `system_auth` on every
    node still needs them all at `LOCAL_QUORUM`, so an upgraded node still cannot start while another node is down. The
-   preflight does not check this replication: check it by hand (item 0 lists what the tool leaves to the operator). With
-   several data centers, in `keyspaces.txt` (item 6), each of `system_auth`, `system_distributed`, `system_traces` and
-   DSE's keyspaces replicated per data center (`dse_security`, `dse_leases`, `dse_perf`, and any other `system_*` or
-   `dse_*` keyspace, or `solr_admin`, on `SimpleStrategy` or `NetworkTopologyStrategy`; leave those on
-   `EverywhereStrategy` or `LocalStrategy` as they are) must be on `NetworkTopologyStrategy` with every data center
-   listed, with at least three replicas in each, or as many as the data center has nodes if fewer; keep a higher
-   replication factor as it is. If every one already is, write it down and go on. Otherwise, as DSE's own guidance for
-   several data centers says, in this order:
+   preflight (item 0, run after this item) checks the replication of `system_auth`: it blocks with
+   `SYSTEM_AUTH_REPLICATION` while `system_auth` is not on `NetworkTopologyStrategy` with every data center that the
+   node's `nodes/local` and `nodes/peers` record listed, at three replicas or more, or as many as the data center's
+   nodes if fewer, and also while a data center has more replicas than nodes where that raises its `LOCAL_QUORUM` (five
+   replicas on three nodes need all three up); its remedy gives, with the NodeSync flag off on `system_auth`'s tables
+   (sub-step 1), the `ALTER KEYSPACE` with those data centers and replicas (a higher replication factor kept up to the
+   nodes of the data center), then `nodetool repair -full system_auth` on every node; once a node runs HCD 2.0 the
+   replication can no longer be changed (no schema change in the mixed phase, and the upgraded nodes do not receive
+   DSE's schema changes), so the finding's remedy is then to upgrade no further node and report to the upgrade owner.
+   When the data center of some or all nodes is not known from `nodes/local` and `nodes/peers`, or one of the two files
+   is missing or cannot be read, it checks against the nodes it knows, as a lower bound (the class only when no data
+   center is known), and, when it finds nothing else, warns, asking for the check by hand *(blocking and warning: not
+   validated, unit tests only)*. With several data centers it does not check the other keyspaces below: check them by
+   hand (item 0 lists what the tool leaves to the operator); in `keyspaces.txt` (item 6), each of `system_auth`,
+   `system_distributed`, `system_traces` and DSE's keyspaces replicated per data center (`dse_security`, `dse_leases`,
+   `dse_perf`, and any other `system_*` or `dse_*` keyspace, or `solr_admin`, on `SimpleStrategy` or
+   `NetworkTopologyStrategy`; leave those on `EverywhereStrategy` or `LocalStrategy` as they are) must be on
+   `NetworkTopologyStrategy` with every data center listed, with at least three replicas in each, or as many as the data
+   center has nodes if fewer; keep a higher replication factor as it is, up to the nodes of the data center (more
+   replicas than nodes can raise `LOCAL_QUORUM`: five replicas on three nodes need all three up). If every one already
+   is, write it down and go on. Otherwise, as DSE's own guidance for several data centers says, in this order:
    1. the NodeSync flag is off on every table of these keyspaces: item 6's first part did it (its check printed `0`):
       DSE's repair skips a table whose flag is on;
    2. through one DSE node, once per keyspace to change: `ALTER KEYSPACE <keyspace> WITH replication = {'class':
@@ -2431,9 +2460,13 @@ it to the upgrade owner.
 *(A DSE node, validated on DSE 6.9.26 in one data center of three nodes, one upgraded, up to its assassination: the
 generic refusals before the silence threshold, a DSE node stopped for a few minutes and started again never counted as
 lost, then, past the threshold, `removenode` refused while another DSE node was alive and the assassination allowed with
-its WARN, the node gone from the ring of the upgraded node and of the DSE node (header, "Validated"). Not validated:
-step 4 onwards, an HCD 2.0 node (the tests of the code inject gossip states), the system property of step 2, several
-data centers, DSE 6.8, and the moment a silent node starts to count as lost.)*
+its WARN, the node gone from the ring of the upgraded node and of the DSE node. An HCD 2.0 node, validated on DSE 6.9.26
+in one data center of three nodes, two upgraded, up to its assassination, with the system property of step 2: a value
+below the floor refused at startup and one above it taken, with its INFO line; the generic refusal before the
+threshold; then, past it, the assassination of the live DSE node refused, `removenode` of the lost node refused while
+that DSE node was alive and its assassination allowed with its WARN, the node gone from the rings (header,
+"Validated"). Not validated: step 4 onwards, several data centers, DSE 6.8, the moment a silent node starts to
+count as lost, and the `NONE` mode.)*
 The topology guards of appendix A.7 refuse every removal and replacement while the upgrade is in progress, and an
 upgraded node keeps the DSE messaging version a DSE node gossiped even after the flag drop, so without an exception a
 node that dies for good during the upgrade, a DSE node or an HCD 2.0 node, could never be removed, and the flag drop
@@ -2944,13 +2977,13 @@ refuses a `cassandra.yaml` key it does not have); for a release whose ports the 
 requirement on 6.9.7 and later; each with the settings to carry. The tool reads the file, not the running DSE, so the
 check by hand of section 1 stays. The node report also lists the upgrade steps that apply to the node (`upgrade_steps`;
 on screen "Upgrade steps for this node"), each labelled (`Preflight`, `EC2 names`, `Internode TLS on DSE 6.9`,
-`Security`, `DSE core only`, `Materialized views`, `NodeSync`, `SAI version pin`, `During the mixed phase`,
-`Sstable formats`, `Drivers`, `Hints`, `Snapshot`, `Install`, `Internode TLS`), with what the tool found for each; most
-steps whose inputs it could not all read say `not checked completely (not read: …)` and name them (the `Sstable formats`
-step says `not checked (the data directories could not be inspected completely)`). Neither the steps nor the findings
-cite a runbook section (`PREFLIGHT.md` maps each finding to its section). The hints files: `HINTS_COMPRESSION`
-(blocking: DSE's `cassandra.yaml` sets `hints_compression`, or a DSE hints file is compressed or encrypted, as its
-header records; section 1, "Required DSE release"; `system_info_encryption` is `TDE_TABLE`) and
+`Security`, `DSE core only`, `Materialized views`, `NodeSync`, `Replication of system_auth`, `SAI version pin`, `During
+the mixed phase`, `Sstable formats`, `Drivers`, `Hints`, `Snapshot`, `Install`, `Internode TLS`), with what the tool
+found for each; most steps whose inputs it could not all read say `not checked completely (not read: …)` and name them
+(the `Sstable formats` step says `not checked (the data directories could not be inspected completely)`). Neither the
+steps nor the findings cite a runbook section (`PREFLIGHT.md` maps each finding to its section). The hints files:
+`HINTS_COMPRESSION` (blocking: DSE's `cassandra.yaml` sets `hints_compression`, or a DSE hints file is compressed or
+encrypted, as its header records; section 1, "Required DSE release"; `system_info_encryption` is `TDE_TABLE`) and
 `HINTS_UNREADABLE` (a warning: a header that cannot be read) *(`HINTS_COMPRESSION` on `hints_compression` and
 `HINTS_UNREADABLE`: not validated, unit tests only; `HINTS_COMPRESSION` on encrypted files, run on DSE 6.8.65 and
 6.9.26)*.
@@ -3282,6 +3315,20 @@ restart, in a finding of their own that points to the restart and the rewrite; s
 its repair, before the first node, and section 3b says why; the replay of the view updates DSE stored is validated on
 both releases, and section 3b step 3b and section 6 say that a view update can be delivered more than once,
 harmlessly *(not validated: the one-data-center requirement on `system_auth`, on a cluster that holds roles and data)*.
+Corrected on 2026-10-31, with the code change the upgrade owner chose, the preflight's check of the replication of
+`system_auth`, awaiting the upgrade owner's approval: section 1 items 0 and 7 and `PREFLIGHT.md` say that the preflight
+now blocks with `SYSTEM_AUTH_REPLICATION` while `system_auth` is not replicated as item 7 asks, in the data centers the
+node records (in the mixed phase, when the replication can no longer be changed, with the remedy to upgrade no further
+node and report to the upgrade owner), and that with several data centers the other keyspaces of item 7 are still
+checked by hand; items 7 of both files bound the higher replication factor to keep by the nodes of the data center,
+since more replicas than nodes can raise `LOCAL_QUORUM` *(not validated: the check, blocking and warning, unit tests
+only; the bound on the factor, not exercised)*.
+Corrected on 2026-10-31, from a test run on DSE 6.9.26, awaiting the upgrade owner's approval: section 6's procedure
+for an HCD 2.0 node lost for good is validated on DSE 6.9.26 in one data center up to the assassination, with the
+silence threshold as a system property (a value below the floor refused at startup, one above it taken and logged; the
+refusal before the threshold; past it, the assassination of the live DSE node refused, the lost node's `removenode`
+refused while that DSE node was alive, its assassination allowed with its WARN); step 4 onwards, several data centers,
+DSE 6.8, the moment a silent node starts to count as lost and the `NONE` mode still not validated.
 
 ## <a id="r"></a>Appendix R. Where each step went
 
@@ -3589,7 +3636,7 @@ Columns:
 | `s6-tls-dn` | Cause | reference only: rationale |
 | `s6-tls-dn` | With several data centers | reference only: validation detail |
 | `s6-tls-dn` | Remedy and prevention | [s6-tls-dn](RUNBOOK.md#s6-tls-dn) |
-| `s6-lost-node` | A node lost for good, DSE or HCD 2.0: when HCD 2.0 counts it as lost, why the exception, what each removal streams, the scope (a DSE node validated up to its assassination; the rest not validated) | [s6-lost-node](RUNBOOK.md#s6-lost-node) for the scope and the mark; the rule and why stay here |
+| `s6-lost-node` | A node lost for good, DSE or HCD 2.0: when HCD 2.0 counts it as lost, why the exception, what each removal streams, the scope (a DSE node and an HCD 2.0 node validated up to their assassination, the system property with it; the rest not validated) | [s6-lost-node](RUNBOOK.md#s6-lost-node) for the scope and the mark; the rule and why stay here |
 | `s6-lost-node` | Steps 1 to 7: confirm, the silence threshold and the generic refusal before it, `assassinate` and the check on the DSE nodes, `removenode`, no replacement, the removal again on DSE after a rollback, F1 and F3 | [s6-lost-node](RUNBOOK.md#s6-lost-node); why each step (streaming, the read risk until F3, DSE's record of its peers, F1) stays here |
 | `s6-lost-node` | Step 2: the silence threshold as a system property, its floor, the startup refusal and the INFO line | [s6-lost-node](RUNBOOK.md#s6-lost-node) for the property, the floor and the first words of the INFO line; why the floor, and the refusal's full text (appendix A.7), stay here |
 | `s6-lost-node` | The WARNs of an allowed removal | [s6-lost-node](RUNBOOK.md#s6-lost-node) for their first words; the full texts stay here |
