@@ -109,11 +109,13 @@ flowchart LR
    every node to the latest DSE 6.8 or 6.9 patch release. Remove what HCD 2.0 does not support: DSE features outside DSE
    core, and the access controls listed in [SECURITY.md](SECURITY.md). Configure every client driver to use native
    protocol version 4, which both products accept. Turn off the NodeSync flag of every replicated table (the NodeSync
-   service itself goes off after the preflight). Choose the SAI version to pin. Give `system_auth` three replicas (or as
-   many as the nodes), so that with three nodes or more an upgraded node can start while one node is down (the preflight
-   checks it and blocks while it is not so), and with several data centers put the replicated system keyspaces in every
-   data center. Then restart every DSE node once, so the changes take effect; with internode TLS on DSE 6.9, turn on
-   DSE's legacy TLS port in that restart (required: the preflight blocks without it).
+   service itself goes off after the preflight). Choose the SAI version to pin. Give `system_auth` replicas in every
+   data center; three (or as many as the nodes) are recommended, so that with three nodes or more an upgraded node can
+   start while one node is down (the preflight blocks where an upgraded node could not start at all, a data center with
+   no replica for example, and warns below the recommendation in a data center of three nodes or more; single-node and
+   small development clusters can be upgraded as they are). With several data centers put the replicated system
+   keyspaces in every data center. Then restart every DSE node once, so the changes take effect; with internode TLS on
+   DSE 6.9, turn on DSE's legacy TLS port in that restart (required: the preflight blocks without it).
 2. **Run the preflight tool on every DSE node** ([section 1, item 0](RUNBOOK.md#s1-item0)). Fix every blocking finding
    and run it again, until every node and the whole cluster report `READY`. Then run a full repair.
 3. **Upgrade the nodes one at a time** ([section 3](RUNBOOK.md#s3)). With several data centers, finish one data center
@@ -180,11 +182,13 @@ The full list is [section 0 of RUNBOOK.md](RUNBOOK.md#s0).
   for a DSE node lost for good, now validated up to its assassination; hints that a DSE node with NodeSync left on
   applies but does not acknowledge; the whole key directory of DSE kept while encrypted data is left, the order of the
   restart and of the rewrite confirmed but for the replay of encrypted commit log segments and the rewrite once every
-  node runs with the setting off; `system_auth` with three replicas in a single data center too; the replay of the
-  view updates DSE stored, now validated. So do the corrections of 2026-10-31: the preflight now checks the replication
-  of `system_auth`, the code change the upgrade owner chose, and with it the higher replication factor the runbook keeps
-  is bounded by the nodes of the data center (not validated); and, from a test run on DSE 6.9.26, the procedure for an
-  HCD 2.0 node lost for good, with the silence threshold an operator can set, validated up to its assassination.
+  node runs with the setting off; the replication of `system_auth` with one data center too (its three replicas a
+  recommendation since 2026-10-31); the replay of the view updates DSE stored, now validated. So do the corrections of
+  2026-10-31: the preflight now checks the replication of `system_auth`, the code change the upgrade owner chose, which
+  needs replicas in every data center and only recommends three, so that single-node and small development clusters can
+  be upgraded as they are, and with it the higher replication factor the runbook keeps is bounded by the nodes of the
+  data center (not validated); and, from a test run on DSE 6.9.26, the procedure for an HCD 2.0 node lost for good, with
+  the silence threshold an operator can set, validated up to its assassination.
   [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md) is its reference, with the same section numbers: the full procedure, the
   rationale, the edge cases and what was validated.
 - **Validated on DSE 6.9.26**: one data center of three nodes, and two data centers of three nodes each, with

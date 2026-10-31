@@ -25,12 +25,14 @@ now ships them and the snapshot named `pre-hcd-<timestamp>`, corrected the same 
 (3dy, not validated), and the corrections of 2026-10-30 with the code changes the owner chose (a node lost for good,
 DSE or HCD 2.0, with its silence threshold a property; the advice for a view batch; the view updates DSE stored now
 replayed; no plain-text retry of internode TLS towards DSE nodes, also in `SECURITY.md`), awaiting the owner's approval
-(3dz, not validated), the corrections of the same day from L05, L06 and A62 (`system_auth` with three replicas in one
-data center too, among them), awaiting the owner's approval, and the correction of 2026-10-31, the preflight's check of
-the replication of `system_auth` (`plan/patches.md` 7.1.44, the owner's answer to 7.2.23; not validated), with the
-higher replication factor of item 7 bounded by the nodes, awaiting the owner's approval; the answers to 7.2.24 and
-7.2.25 (7.1.45, 7.1.46) need no code; and, from A63, the procedure for an HCD 2.0 node lost for good, with the property
-of the silence threshold, validated on DSE 6.9.26 up to its assassination, awaiting the owner's approval;
+(3dz, not validated), the corrections of the same day from L05, L06 and A62 (the replication of `system_auth` with one
+data center too, its three replicas a recommendation since the next day, among them), awaiting the owner's approval, and
+the correction of 2026-10-31, the preflight's check of the replication of `system_auth` (`plan/patches.md` 7.1.44, the
+owner's answer to 7.2.23; not validated), with the higher replication factor of item 7 bounded by the nodes, and, after
+the owner's answers to its choices, replicas of `system_auth` required in every data center and three only recommended
+(single-node and small development clusters upgraded as they are), awaiting the owner's approval; the answers to 7.2.24
+and 7.2.25 (7.1.45, 7.1.46) need no code; and, from A63, the procedure for an HCD 2.0 node lost for good, with the
+property of the silence threshold, validated on DSE 6.9.26 up to its assassination, awaiting the owner's approval;
 `RUNBOOK-REFERENCE.md` is its reference (1.2 approved by decisions 3bh, 3bk, 3bl, 3bm, 3bo, 3bp, 3bs, 3bt, 3bu, 3bw,
 3bx, 3by, 3cd, 3ce, 3ci and 3q; the runbook split decided by 3bq; first version of 2026-10-06, stage 12). The product
 code is on the stacked stage branches (stages 0–10 and 12b delivered, stage 14's code rounds, and stage 15 (a)'s sync
