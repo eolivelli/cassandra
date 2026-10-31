@@ -231,8 +231,11 @@ is quoted in each row.
   tag `pre-hcd-<timestamp>` (cleanup C7); the closing clause "and the preflight tool cites them" removed.
 - 7.1.44 (2026-10-31, awaiting the upgrade owner's approval): the status block, and `OVERVIEW.md`'s status paragraph,
   name the correction of 2026-10-31: the preflight's check of the replication of `system_auth`, the code change the
-  owner chose (7.2.23 (a)), and with it the higher replication factor of item 7 bounded by the nodes of the data
-  center, decided while implementing (7.1.44).
+  owner chose (7.2.23 (a)), and with it the higher replication factor of item 7 bounded by the nodes of the data center,
+  decided while implementing (7.1.44). With the owner's answers to its choices (2026-10-31), the same block and
+  paragraph, and `README.md`'s status, say that item 7 now asks for replicas of `system_auth` in every data center and
+  recommends three, or as many as the nodes, so that single-node and small development clusters can be upgraded as they
+  are.
 - A63 (2026-10-31, awaiting the upgrade owner's approval): the status block ("its corrections of 2026-10-31, … and from
   a test run on DSE 6.9.26"), `OVERVIEW.md`'s status paragraph and `README.md` name the procedure for an HCD 2.0 node
   lost for good, validated up to its assassination, and the system property of its silence threshold.
@@ -300,7 +303,10 @@ is quoted in each row.
   refusal of the plain-text retry (P18's follow-up: `DseTlsFallbackTest`, unit tests with real sockets, no lab run).
 - 7.1.44 (2026-10-31, awaiting the upgrade owner's approval): `SYSTEM_AUTH_REPLICATION`, blocking and warning, unit
   tests only (`DsePreflightTest`, P23's `5e367f2e3f`); the higher replication factor of item 7 bounded by the nodes of
-  the data center, a rule decided while implementing, not exercised.
+  the data center, a rule decided while implementing, not exercised. With the owner's answers to its choices
+  (2026-10-31): the finding regraded (P23's `29b83b5df5`, unit tests only), and a single node, or a data center with
+  fewer than three replicas of `system_auth`, upgraded as it is, not exercised (the test run of two nodes with DSE's
+  default, L05, only showed the start refused while the other node was down).
 - A63 (2026-10-31, awaiting the upgrade owner's approval): the lost node's entry no longer names an HCD 2.0 node or the
   system property; it keeps `removenode` once no other DSE node is alive, steps 5 to 7, several data centers, DSE 6.8,
   the moment a silent node starts to count as lost, and the `NONE` mode (A62 and A63 ran in `DSE_6` only).
@@ -319,6 +325,11 @@ In the order of the reference; anchors without ids are not listed.
 - R11 (1) (L04 section 7 item 1): the restart of step 2b only when `dse.yaml` or `cassandra.yaml` changed.
 - 3dz: "the removal of a node lost for good", where it said "of a DSE node lost for good" (P15's follow-up,
   `plan/patches.md` 7.1.39); the same in section 1 item 5 of both files and in the reference's order of work.
+- 7.1.44, the owner's answers to its choices (2026-10-31, awaiting the upgrade owner's approval): the procedure in brief
+  asks for `system_auth` with replicas in every data center, three, or as many as the nodes, recommended, with several
+  data centers on `NetworkTopologyStrategy` with the other replicated system keyspaces, repaired once changed (item 7),
+  where it asked for three replicas, or as many as the nodes; the same in the reference's order of work and its diagram,
+  and in `OVERVIEW.md`'s step 1.
 
 ### `use`
 
@@ -419,6 +430,10 @@ In the order of the reference; anchors without ids are not listed.
   `system.paxos`, `system_backups.backup_stores` and `system_backups.backup_configurations` (the callers of
   `CompressionParams.forSystemTables`), its commit log and saved caches (`DseDaemon.maybeEncryptCommitLog`,
   `maybeEncryptSavedCache`), as P22's follow-up words `TDE_TABLE` (`d99b74159b`).
+- 7.1.44, the owner's answers to its choices (2026-10-31, awaiting the upgrade owner's approval): the known limitations
+  ask for `system_auth` with replicas in every data center, three, or as many as the nodes, recommended, single-node and
+  small development clusters as they are, where they asked for three replicas, or as many as the nodes; the same in the
+  reference's section 0.
 
 ### `s1-release`
 
@@ -540,6 +555,11 @@ In the order of the reference; anchors without ids are not listed.
   second follow-up `5e367f2e3f` (integration `36d3cf24ad`), blocking; in the mixed phase its remedy is to upgrade no
   further node and report to the upgrade owner; a warning when the nodes counted are a lower bound; with several data
   centers the other keyspaces of item 7 stay checks by hand (decided while implementing, 7.1.44).
+- 7.1.44, the owner's answers to its choices (2026-10-31, awaiting the upgrade owner's approval; unit tests only): the
+  tool blocks only where an upgraded node could not start even with every node up, warns below the recommendation in a
+  data center of three nodes or more, or with so many replicas above its nodes that `LOCAL_QUORUM` needs every node (its
+  remedy optional; in the mixed phase it only states the risk), and asks for the check by hand when the data centers are
+  not all known (P23's `29b83b5df5`, integration `2ea81d5c5e`).
 
 ### `s1-order-2b`
 
@@ -580,6 +600,17 @@ In the order of the reference; anchors without ids are not listed.
   `system_auth`'s replication, `SYSTEM_AUTH_REPLICATION` (P23's `5e367f2e3f`, integration `36d3cf24ad`); "keep a higher
   replication factor" bounded by the nodes of the data center, since more replicas than nodes can raise `LOCAL_QUORUM`
   (decided while implementing, 7.1.44).
+- 7.1.44, the owner's answers to its choices (2026-10-31, awaiting the upgrade owner's approval): replicas of
+  `system_auth` required in every data center, no more than its nodes can make a `LOCAL_QUORUM` of, three, or as many as
+  the nodes, recommended, so that single-node and small development clusters can be upgraded as they are (the owner: "I
+  would not focus too much on the number 3"); in a data center of one or two nodes no replication lets a node be down,
+  and DSE's `EverywhereStrategy` is graded by the quorum of the ring, which over several data centers it never meets
+  (decided while implementing); where the preflight warns, the operator changes the replication or writes down that
+  every node of that data center must be up while an upgraded node there starts; sub-step 2 sets three replicas, or as
+  many as the nodes if fewer, a higher factor kept up to the nodes; the reference's anchor table titles the item "The
+  replication of the replicated system keyspaces", where it said "on `NetworkTopologyStrategy`"; with several data
+  centers the other keyspaces keep three, or the nodes. The preflight's grading: P23's `29b83b5df5`, integration
+  `2ea81d5c5e`.
 
 ### `s2`
 
@@ -723,6 +754,11 @@ In the order of the reference; anchors without ids are not listed.
 - A49: `DSE access controls ignored  : 0 (found by a LOCAL_QUORUM read)` on every upgraded node of two data centers.
 - Stage 14's in-JVM test: with `system_auth` on `SimpleStrategy` the refusal and the grant `dse_restrictions_local_
   check_only` misses ("shown by an in-JVM test").
+- 7.1.44, the owner's answers to its choices (2026-10-31, awaiting the upgrade owner's approval): the last sentence
+  says that the three replicas item 7 recommends rule out a node unable to start while a node holding a replica is down,
+  from three nodes on, and that with fewer no replication does; the reference's "With several data centers and
+  `system_auth` on `SimpleStrategy`", where it said "With `system_auth` on `SimpleStrategy`", since `SimpleStrategy` is
+  allowed with one data center.
 
 ### `s3b-seeds`
 
@@ -1258,7 +1294,8 @@ In the order of the reference; anchors without ids are not listed.
   3dz (the sections above; `plan/patches.md` 7.1.33 to 7.1.35, 7.1.37, 7.1.39, 7.2.19 and 7.1.42). The status block of
   `RUNBOOK.md` names the same corrections. "Corrected on 2026-10-31, with the code change the upgrade owner chose, the
   preflight's check of the replication of `system_auth`, awaiting the upgrade owner's approval: …": 7.1.44 (the
-  owner's answer to 7.2.23; the higher factor bounded by the nodes decided while implementing). "Corrected on
+  owner's answer to 7.2.23; the higher factor bounded by the nodes decided while implementing; with the owner's
+  answers to its choices, of the same day, item 7 no longer requiring three replicas of `system_auth`). "Corrected on
   2026-10-31, from a test run on DSE 6.9.26, awaiting the upgrade owner's approval: …": A63 (`s6-lost-node`).
 - Left to the next documents round (noted on 2026-10-31): the sources of the docs commit `23249cfbf8` (2026-10-30, from
   A62, L05 and L06) not recorded in this file, among them: the status block's "its corrections of 2026-10-30 from a
