@@ -181,9 +181,10 @@ The full list is [section 0 of RUNBOOK.md](RUNBOOK.md#s0).
   applies but does not acknowledge; the whole key directory of DSE kept while encrypted data is left, the order of the
   restart and of the rewrite confirmed but for the replay of encrypted commit log segments and the rewrite once every
   node runs with the setting off; `system_auth` with three replicas in a single data center too; the replay of the
-  view updates DSE stored, now validated. So does the correction of 2026-10-31: the preflight now checks the replication
+  view updates DSE stored, now validated. So do the corrections of 2026-10-31: the preflight now checks the replication
   of `system_auth`, the code change the upgrade owner chose, and with it the higher replication factor the runbook keeps
-  is bounded by the nodes of the data center (not validated).
+  is bounded by the nodes of the data center (not validated); and, from a test run on DSE 6.9.26, the procedure for an
+  HCD 2.0 node lost for good, with the silence threshold an operator can set, validated up to its assassination.
   [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md) is its reference, with the same section numbers: the full procedure, the
   rationale, the edge cases and what was validated.
 - **Validated on DSE 6.9.26**: one data center of three nodes, and two data centers of three nodes each, with

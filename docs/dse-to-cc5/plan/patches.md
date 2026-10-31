@@ -1679,7 +1679,11 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   * the runbook's procedure "A DSE node lost for good during the upgrade" (`RUNBOOK.md` section 6, the reference's
     detail, appendix A.7), not validated: a lab check that a stopped DSE node becomes lost after the threshold and a
     running one never does, in both modes (planned as answer A62 of the collection, no answer yet; the prompt is with
-    the owner, to run on an HCD 2.0 tarball built from the integration branch at `9bdd59de4d` or later);
+    the owner, to run on an HCD 2.0 tarball built from the integration branch at `9bdd59de4d` or later) *Update
+    (2026-10-31, A62 and A63): A62, 2026-10-30, a DSE node validated on DSE 6.9.26 in one data center up to its
+    assassination; A63, 2026-10-31, an HCD 2.0 node validated the same way, with the property of the silence threshold
+    (30 seconds refused at startup, 120 taken); step 4 onwards, several data centers, DSE 6.8, the moment a silent
+    node starts to count as lost and `NONE` mode (every run in `DSE_6`) still not validated.*;
   * not covered, put to the owner (7.2.18): an HCD 2.0 node lost during the upgrade (the guards count only DSE nodes as
     lost, so it cannot be removed and blocks the flag drop), and the replacement in `NONE` that the replacement's
     refusal names, which section 5 does not reach while the lost node is in the ring (F1). *Decided (decision 3dy,
@@ -1776,7 +1780,11 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
     `Dse6LostDseNodeTest`, `Dse6LostNodeOfThisSoftwareTest`, `Dse6GuardsTest`, `BootstrapTest`; checkstyle,
     checkstyle-test and `ant rat-check` (the commit message; the method counts not recorded).
   * The runbook's section 6 entry, now "A node lost for good during the upgrade", and appendix A.7 quote these texts
-    (decision 3dz), still not validated until the lab check planned as answer A62.
+    (decision 3dz), still not validated until the lab check planned as answer A62. *Update (2026-10-31, A62 and A63):
+    A62, 2026-10-30, a DSE node validated on DSE 6.9.26 in one data center up to its assassination; A63, 2026-10-31, an
+    HCD 2.0 node validated the same way, with the property of the silence threshold (30 seconds refused at startup, 120
+    taken); step 4 onwards, several data centers, DSE 6.8, the moment a silent node starts to count as lost and
+    `NONE` mode (every run in `DSE_6`) still not validated.*
 * Ported to origin (found when decision 3dz was recorded): `datastax/cassandra#2755`, draft, label
   `dse-to-hcd2`, with the fork PR's title, head and base.
 
@@ -3267,7 +3275,11 @@ The owner, on this plan's open questions:
     with three options (a minimal fix in `NONE` and a runbook procedure; a runbook procedure only; a fix in `DSE_6`
     too): "Fix in DSE_6 too". P15's design (P15's entry), the runbook's procedure "A DSE node lost for good during the
     upgrade" (section 6 of `RUNBOOK.md` and of the reference, appendix A.7; not validated until the lab check planned
-    as answer A62, whose prompt the owner has, to run; 7.2.18 for what it does not cover).
+    as answer A62, whose prompt the owner has, to run; 7.2.18 for what it does not cover). *Update (2026-10-31, A62 and
+    A63): A62, 2026-10-30, a DSE node validated on DSE 6.9.26 in one data center up to its assassination; A63,
+    2026-10-31, an HCD 2.0 node validated the same way, with the property of the silence threshold (30 seconds refused
+    at startup, 120 taken); step 4 onwards, several data centers, DSE 6.8, the moment a silent node starts to count
+    as lost and `NONE` mode (every run in `DSE_6`) still not validated.*
 33. The plain fallback of optional internode encryption (7.2.11, reopened by decision 3dx; on 2026-10-30, decision 3dy;
     the owner, verbatim, for 7.1.33 to 7.1.40: "7.2.11: b", "7.2.18: yes", "7.2.17: yes", "7.2.13: yes", "7.2.14:
     translate as a follow-up", "7.2.15: let's keep it", "7.2.16: ye", "P22: block", "P24: yes"): (b), in `DSE_6`
@@ -3605,7 +3617,11 @@ blocks (7.2.20); both confirmed by the owner the same day (7.1.40).
     this software lost for good is removed like a lost DSE 6 node, `removenode` once every DSE 6 node still in the
     cluster is lost, and `REPLACE_REMEDY` names only the removal (P15's entry); the runbook's section 6 entry, "A node
     lost for good during the upgrade", and appendix A.7 quote the new texts, still not validated until the lab check
-    planned as answer A62.*
+    planned as answer A62.* *Update (2026-10-31, A62 and A63): A62, 2026-10-30, a DSE node validated on DSE 6.9.26 in
+    one data center up to its assassination; A63, 2026-10-31, an HCD 2.0 node validated the same way, with the property
+    of the silence threshold (30 seconds refused at startup, 120 taken); step 4 onwards, several data centers, DSE 6.8,
+    the moment a silent node starts to count as lost and `NONE` mode (every run in `DSE_6`) still not
+    validated.*
 19. **`HINTS_COMPRESSION`: blocking or a warning, and the check of the hints files' headers** (decision 3dy, P22). The
     owner approved the finding on DSE's `hints_compression` (7.1.22, 7.1.30) without saying whether it blocks; P22
     blocks, as recommended: the hints of a compressed DSE hints file are lost after the upgrade (HCD 2.0 keeps the file
@@ -3832,4 +3848,6 @@ rebuilt as `a3f162688d` (the merge of P00 kept, `53c2805598`; P17, P18 and P26 m
 `DseViewHiddenColumnCatalog` resolved as before), P21 to P25 rebased on it; `3feefa9dcc` for the integration branch.*
 *On 2026-10-31, P23's second follow-up (`5e367f2e3f`, `SYSTEM_AUTH_REPLICATION`, 7.1.44): P24 and P25 restacked on it
 (`04cd3147a1`, `8730071e04`); `36d3cf24ad` for the integration branch, on `dse-to-cc5-split-fixes`. The owner's
-answers to 7.2.24 and 7.2.25 need no code (7.1.45, 7.1.46).*
+answers to 7.2.24 and 7.2.25 need no code (7.1.45, 7.1.46). The lab answer A63 (2026-10-31, `912bb42570`): the
+procedure for an HCD 2.0 node lost for good and the property of the silence threshold validated on DSE 6.9.26, the
+runbook's section 6, its header lists and the reference marked so.*

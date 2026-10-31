@@ -3850,14 +3850,18 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    every other DSE node is lost are allowed, a replacement stays refused in `DSE_6` and is possible in `NONE` once no
    other DSE node is in gossip (which the flag drop's F1 does not reach while the lost node is in the ring: the runbook
    removes it instead; that and a lost HCD 2.0 node are 7.2.18); the runbook's section 6 has the procedure, not
-   validated until the lab check planned as answer A62 (prompt with the owner, no answer yet); the threshold as a
-   property is open (recommended: no). P14 (#92, `ded2a3386f`), P19 (#93, `dc096521d7`), P15 (#95, `be1fd14788`), P20
-   (#96, `7255ad8d9e`), P16 (#97, `fdb49d804d`) and P17 (#98, `6e1d0ee6ef`) are open, draft, label `dse6-split`, their
-   fixes on the integration branch (`8893a373d2`, `e19fe7d865`, `9bdd59de4d`, `1751a64229`, `703b9d6d6f`, `c5f79d64e4`);
-   P21 needs a base with both branches of P13 (proposed: the preview branch). The runbook and its reference quote P15's,
-   P16's and P17's texts (appendices A.3, A.4, A.7, A.9), awaiting the owner's approval. `OVERVIEW.md` §8's counts
-   measured again against `b8bdd16490` (151 main files, +22,896/−541; 843 test files, +59,858/−289; 994 files,
-   +82,754/−830). Details in `HISTORY.md` (2026-10-30).
+   validated until the lab check planned as answer A62 (prompt with the owner, no answer yet) *Update (2026-10-31, A62
+   and A63): A62, 2026-10-30, a DSE node validated on DSE 6.9.26 in one data center up to its assassination; A63,
+   2026-10-31, an HCD 2.0 node validated the same way, with the property of the silence threshold (30 seconds refused at
+   startup, 120 taken); step 4 onwards, several data centers, DSE 6.8, the moment a silent node starts to count as
+   lost and `NONE` mode (every run in `DSE_6`) still not validated.*; the threshold as a property is open
+   (recommended: no; decided otherwise in 3dy, "7.2.16: ye", 7.1.37; done in 3dz). P14 (#92, `ded2a3386f`), P19 (#93,
+   `dc096521d7`), P15 (#95, `be1fd14788`), P20 (#96, `7255ad8d9e`), P16 (#97, `fdb49d804d`) and P17 (#98, `6e1d0ee6ef`)
+   are open, draft, label `dse6-split`, their fixes on the integration branch (`8893a373d2`, `e19fe7d865`, `9bdd59de4d`,
+   `1751a64229`, `703b9d6d6f`, `c5f79d64e4`); P21 needs a base with both branches of P13 (proposed: the preview branch).
+   The runbook and its reference quote P15's, P16's and P17's texts (appendices A.3, A.4, A.7, A.9), awaiting the
+   owner's approval. `OVERVIEW.md` §8's counts measured again against `b8bdd16490` (151 main files, +22,896/−541; 843
+   test files, +59,858/−289; 994 files, +82,754/−830). Details in `HISTORY.md` (2026-10-30).
 3dy. (2026-10-30) **The preflight tool and the two-DC tests opened: all 26 patches open.** P22 (#99, `ba13ced3d3`, on
    the preview branch: node inspection), P23 (#100, `49e59dc403`: schema inspection), P24 (#101, `35094ffb65`: cluster
    aggregate), P25 (#102, `52af03c110`: Paxos rollback) and P21 (#103, `9d13ffbccc`, on the preview branch as 7.2.17
@@ -3901,12 +3905,16 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    the documents corrected); the tool's TDE texts put to the owner (7.2.22; fixed as the owner decided, 7.1.42: P22's
    follow-up `d99b74159b`, P23 to P25 rebased on it, `57a86d1e49` for the integration branch). The completeness check:
    no split error. The documents: the runbook's section 6 entry "A node lost for good during the upgrade" (DSE or HCD
-   2.0, the property, the new texts, still not validated until A62), P20's advice and P26's behaviour in section 6,
-   section 3b step 3b and appendix A.10, a new section 1 paragraph on the refused plain-text retry with its WARN
-   (appendix A.9) and `SECURITY.md` section 4, awaiting the owner's approval; the preflight's TDE rows, section 0,
-   section 1 and appendix B (7.1.42); `OVERVIEW.md` §8's counts measured again
-   against `b8bdd16490`, at `57a86d1e49` (152 main files, +23,931/−544; 847 test files, +62,793/−289; 999 files,
-   +86,724/−833). Details in `HISTORY.md` (2026-10-30, the two 3dz entries).
+   2.0, the property, the new texts, still not validated until A62; *Update (2026-10-31, A62 and A63): A62, 2026-10-30,
+   a DSE node validated on DSE 6.9.26 in one data center up to its assassination; A63, 2026-10-31, an HCD 2.0 node
+   validated the same way, with the property of the silence threshold (30 seconds refused at startup, 120 taken); step 4
+   onwards, several data centers, DSE 6.8, the moment a silent node starts to count as lost and `NONE` mode
+   (every run in `DSE_6`) still not validated.*), P20's advice and P26's behaviour in section 6, section 3b step 3b and
+   appendix A.10, a new section 1 paragraph on the refused plain-text retry with its WARN (appendix A.9) and
+   `SECURITY.md` section 4, awaiting the owner's approval; the preflight's TDE rows, section 0, section 1 and appendix B
+   (7.1.42); `OVERVIEW.md` §8's counts measured again against `b8bdd16490`, at `57a86d1e49` (152 main files,
+   +23,931/−544; 847 test files, +62,793/−289; 999 files, +86,724/−833). Details in `HISTORY.md` (2026-10-30, the two
+   3dz entries).
 3ea. (2026-10-30) **`HISTORY.md` deleted** (owner, verbatim: "you can delete the HISTORY.md file. it is no more
    useful"). This plan and `plan/patches.md` record the decisions and the steps; the record of a failure that 3ch
    requires goes in this plan only. The mentions of `HISTORY.md` left in this plan, `plan/patches.md` and the collection

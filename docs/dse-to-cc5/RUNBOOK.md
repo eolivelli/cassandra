@@ -28,12 +28,13 @@
 > (section 6's procedure for a DSE node lost for good; NodeSync left on as a cause of hints not acknowledged, section 1
 > item 3, section 3b and section 6; the whole `system_key_directory` kept while encrypted data is left, and the order of
 > the restart and of the rewrite, section 1 and appendix B; `system_auth` with one data center, section 1 item 7 and
-> section 3b; the replay of the view updates DSE stored, section 6), and its correction of 2026-10-31 (the preflight's
-> check of the replication of `system_auth`, the code change the upgrade owner chose, section 1 items 0 and 7, and with
-> it the higher replication factor of item 7 bounded by the nodes of the data center), await the upgrade owner's
-> approval (what these corrections report as validated is in the Validated list below; the rest is not validated); not
-> for production.** The versions and what each changed are in the reference's
-> [Header history](RUNBOOK-REFERENCE.md#history).
+> section 3b; the replay of the view updates DSE stored, section 6), and its corrections of 2026-10-31, with the code
+> change the upgrade owner chose (the preflight's check of the replication of `system_auth`, section 1 items 0 and 7,
+> and with it the higher replication factor of item 7 bounded by the nodes of the data center) and from a test run on
+> DSE 6.9.26 (section 6's procedure for an HCD 2.0 node lost for good, validated up to its assassination, and the system
+> property of its silence threshold), await the upgrade owner's approval (what these corrections report as validated
+> is in the Validated list below; the rest is not validated); not for production.** The versions and what each changed
+> are in the reference's [Header history](RUNBOOK-REFERENCE.md#history).
 > This is the operator's text: what to do, how to check it, and when to stop. Each section ends with a "Details" link
 > to [`RUNBOOK-REFERENCE.md`](RUNBOOK-REFERENCE.md), the reference: the rationale, the edge cases and the detail of
 > what was validated. Section, item, step and check numbers are the same in both files.
@@ -63,11 +64,13 @@ section 0), counters and batches through DSE and upgraded coordinators of two da
 with a data center running both; the preflight aggregate `READY` on six nodes in two data centers; clients at
 `LOCAL_QUORUM`/`LOCAL_SERIAL`, `QUORUM`/`SERIAL` and `EACH_QUORUM`/`SERIAL` through the upgrades with no failed request
 and no wrong read; in one data center, the assassination of a DSE node lost for good during the upgrade, after the
-refusals before its silence threshold, with its `removenode` refused while another DSE node was alive (section 6). On
-DSE 6.8.65 and 6.9.26, one data center of two or three nodes in one rack: the replay of the view updates DSE stored in
-its batchlog, hints and commit log (section 6), and the order of the restart and of the rewrite with
-`system_info_encryption`, except the replay of encrypted commit log segments and the rewrite once every node runs with
-the setting off (section 1).
+refusals before its silence threshold, with its `removenode` refused while another DSE node was alive, and of an HCD 2.0
+node lost for good, with the silence threshold set by the system property (a value below the floor refused at startup,
+one above it taken and logged), the assassination of the live DSE node refused and the lost node's `removenode` refused
+while that DSE node was alive (section 6). On DSE 6.8.65 and 6.9.26, one data center of two or three nodes in one rack:
+the replay of the view updates DSE stored in its batchlog, hints and commit log (section 6), and the order of the
+restart and of the rewrite with `system_info_encryption`, except the replay of encrypted commit log segments and the
+rewrite once every node runs with the setting off (section 1).
 
 <a id="not-validated"></a>**Not validated** (the header's Not validated row; each also marked where it applies; details:
 [reference](RUNBOOK-REFERENCE.md#not-validated)):
@@ -87,9 +90,9 @@ the setting off (section 1).
 - The `LOCAL_SERIAL` reads of section 4 step 6 through an HCD 2.0 coordinator ([step 6](#s4-step6)).
 - DSE's deletions of old view entries in the other data centers ([section 1 item 2](#s1-item2)).
 - The echo request sent again to every peer ([section 3b step 6c](#s3b-step6c)).
-- The removal of an HCD 2.0 node lost for good during the upgrade; for a DSE node, `removenode` once no other DSE node
-  is alive, steps 5 to 7, several data centers and DSE 6.8; the moment a silent node starts to count as lost; the
-  silence threshold set by the system property ([section 6](#s6-lost-node)).
+- For a lost node, DSE or HCD 2.0: `removenode` once no other DSE node is alive and `removenode force`, steps 5 to 7,
+  several data centers and DSE 6.8; the moment a silent node starts to count as lost; the procedure in `NONE` mode
+  ([section 6](#s6-lost-node)).
 - A view update DSE stored that HCD 2.0 cannot translate, with its WARN ([section 6](#s6-batch)).
 - The preflight's `TDE_TABLE` on the four tables `system_info_encryption` encrypts with the setting off, and the
   remedies' texts on the key directory (unit tests only; the test run had the earlier texts)
@@ -1407,13 +1410,17 @@ setting, or on DSE 6.8, report it.
 
 ### <a id="s6-lost-node"></a>A node lost for good during the upgrade
 
-*(A DSE node: validated on DSE 6.9.26 in one data center, steps 1 to 3: the generic refusals before the silence
+*(Validated on DSE 6.9.26 in one data center, steps 1 to 3. A DSE node: the generic refusals before the silence
 threshold, a DSE node stopped for a few minutes and started again not counted as lost, then `removenode` refused while
 another DSE node was alive, the assassination allowed with its WARN and the node gone from the ring of the upgraded node
-and of the DSE node. Not validated: step 4 onwards, an HCD 2.0 node, the system property of step 2, the moment a silent
-node starts to count as lost.)* For a DSE node or an HCD 2.0 node that will never come back, never for one that is
-restarting, being upgraded or rolled back, or only cut off; every step with the upgrade owner's go-ahead. While the node
-is in the ring, P1 stops every further upgrade.
+and of the DSE node. An HCD 2.0 node: the system property of step 2 (a value below the floor refused at startup, one
+above it taken, with its INFO line), the generic refusal before the threshold, then, past it, the assassination of the
+live DSE node refused, `removenode` of the lost node refused while that DSE node was alive (its text naming the DSE node
+and the assassination), the assassination of the lost node allowed with its WARN and the node gone from the rings. Not
+validated: step 4 onwards, several data centers, DSE 6.8, the moment a silent node starts to count as lost, and the
+`NONE` mode.)* For a DSE node or an HCD 2.0 node that will never come back, never for one that is restarting, being
+upgraded or rolled back, or only cut off; every step with the upgrade owner's go-ahead. While the node is in the ring,
+P1 stops every further upgrade.
 1. Confirm out of band that the node is gone for good (its process stopped, its host retired).
 2. Run the HCD 2.0 commands below on an upgraded node that has been up longer than the silence threshold, during which
    nothing may have been heard of the lost node: by default the largest of 30 minutes, `max_hint_window` and twice the

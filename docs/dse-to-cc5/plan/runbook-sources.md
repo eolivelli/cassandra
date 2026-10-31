@@ -233,6 +233,9 @@ is quoted in each row.
   name the correction of 2026-10-31: the preflight's check of the replication of `system_auth`, the code change the
   owner chose (7.2.23 (a)), and with it the higher replication factor of item 7 bounded by the nodes of the data
   center, decided while implementing (7.1.44).
+- A63 (2026-10-31, awaiting the upgrade owner's approval): the status block ("its corrections of 2026-10-31, … and from
+  a test run on DSE 6.9.26"), `OVERVIEW.md`'s status paragraph and `README.md` name the procedure for an HCD 2.0 node
+  lost for good, validated up to its assassination, and the system property of its silence threshold.
 
 ### `validated`
 
@@ -253,6 +256,10 @@ is quoted in each row.
 - DSE 6.8.65, two data centers: the development runs of 2026-10-08 and 2026-10-09 (decision 3k).
 - Since version 2.2, 3dc: "development builds of this work", where it said "earlier builds of this work": "Version 2.2:
   the build dates removed", above.
+- A63 (2026-10-31, awaiting the upgrade owner's approval): the Validated paragraph names the assassination of an HCD 2.0
+  node lost for good, with the system property of the silence threshold (30 seconds refused at startup, 120 taken), the
+  live DSE node's assassination and the lost node's `removenode` refused; the reference adds the run's entry
+  (`912bb42570`).
 
 ### `not-validated`
 
@@ -294,6 +301,9 @@ is quoted in each row.
 - 7.1.44 (2026-10-31, awaiting the upgrade owner's approval): `SYSTEM_AUTH_REPLICATION`, blocking and warning, unit
   tests only (`DsePreflightTest`, P23's `5e367f2e3f`); the higher replication factor of item 7 bounded by the nodes of
   the data center, a rule decided while implementing, not exercised.
+- A63 (2026-10-31, awaiting the upgrade owner's approval): the lost node's entry no longer names an HCD 2.0 node or the
+  system property; it keeps `removenode` once no other DSE node is alive, steps 5 to 7, several data centers, DSE 6.8,
+  the moment a silent node starts to count as lost, and the `NONE` mode (A62 and A63 ran in `DSE_6` only).
 
 ## The sections
 
@@ -993,6 +1003,16 @@ In the order of the reference; anchors without ids are not listed.
   property, several data centers, DSE 6.8 and the moment a silent node starts to count as lost not validated. The
   other sources of that docs commit are left to the next documents round (the note under the reference's `history`
   below).
+- A63 (2026-10-31, DSE 6.9.26, one data center of three nodes, two upgraded; `912bb42570`): the procedure for an HCD 2.0
+  node lost for good validated up to its assassination, with the property
+  `cassandra.internode_compatibility_mode.lost_node_silence_seconds` (30 refused at startup, 120 taken with its INFO
+  line); the early assassination refused with the generic text; past the threshold, the assassination of the live DSE
+  node refused, `removenode` of the lost node refused naming the DSE node and the assassination, the lost node's
+  assassination allowed with its WARN (the node silent for 266 seconds); step 4 onwards, several data centers, DSE 6.8,
+  the moment a silent node starts to count as lost and the `NONE` mode not validated; the header's status block,
+  Validated and Not validated lists, section 6's mark, the reference's Validated entry, its appendix R row and its
+  history, `OVERVIEW.md`'s status paragraph and `README.md` follow (the entries under `header`, `validated`,
+  `not-validated` and the reference's `history`).
 
 ### `a`
 
@@ -1238,7 +1258,8 @@ In the order of the reference; anchors without ids are not listed.
   3dz (the sections above; `plan/patches.md` 7.1.33 to 7.1.35, 7.1.37, 7.1.39, 7.2.19 and 7.1.42). The status block of
   `RUNBOOK.md` names the same corrections. "Corrected on 2026-10-31, with the code change the upgrade owner chose, the
   preflight's check of the replication of `system_auth`, awaiting the upgrade owner's approval: …": 7.1.44 (the
-  owner's answer to 7.2.23; the higher factor bounded by the nodes decided while implementing).
+  owner's answer to 7.2.23; the higher factor bounded by the nodes decided while implementing). "Corrected on
+  2026-10-31, from a test run on DSE 6.9.26, awaiting the upgrade owner's approval: …": A63 (`s6-lost-node`).
 - Left to the next documents round (noted on 2026-10-31): the sources of the docs commit `23249cfbf8` (2026-10-30, from
   A62, L05 and L06) not recorded in this file, among them: the status block's "its corrections of 2026-10-30 from a
   test cluster on DSE 6.9.26 and test runs on DSE 6.8.65 and 6.9.26" and this history's "Corrected on 2026-10-30, from

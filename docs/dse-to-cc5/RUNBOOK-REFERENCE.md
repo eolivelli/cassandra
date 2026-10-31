@@ -62,6 +62,15 @@ In detail:
   `removenode` of the lost node refused while the other DSE node was alive, with the text of appendix A.7, and its
   assassination allowed, with the WARN `Allowing the assassination of the DSE 6 node <node>, silent for <n> seconds,
   …` (section 6), the node then gone from the ring of the upgraded node and of the DSE node left.
+- **An HCD 2.0 node lost for good, DSE 6.9.26, one data center** (three nodes, two upgraded): on an upgraded node,
+  `-Dcassandra.internode_compatibility_mode.lost_node_silence_seconds=30` (set in the service's override in the test
+  cluster, read at the node's start as from `conf/jvm-server.options`) refused at startup with the text of appendix A.7
+  and `=120` taken, with its INFO line; the other upgraded node stopped for good; right away, its assassination refused
+  with the generic text of appendix A.7; past the threshold (the lost node silent for 266 seconds at its assassination),
+  the assassination of the live DSE node refused, `removenode` of the lost node refused while that DSE node was alive,
+  its text naming the DSE node and the assassination, and the lost node's assassination allowed, with the WARN `Allowing
+  the assassination of the node <node> of this software, silent for <n> seconds, …` (section 6), the node then gone from
+  the ring of the upgraded node and of the DSE node.
 - **Test runs, DSE 6.8.65 and 6.9.26, one data center** (two or three nodes in one rack, on one machine): DSE's own
   hints files converted at HCD 2.0's first start and delivered to a DSE node; the view updates DSE stored in its
   batchlog (messaging version 1024 on DSE 6.8.65, 1536 on DSE 6.9.26), its hints files and its commit log, replayed by
@@ -144,11 +153,11 @@ data centers and were not validated are marked *(several data centers: not valid
 - DSE's own deletions of old view entries in the other data centers (the views check passed across two data centers,
   also with a data center running both products).
 - The echo request sent again to every peer in `DSE_6` mode (checked only on purpose, between two upgraded nodes).
-- The removal of an HCD 2.0 node lost for good during the upgrade (section 6; the rule by which HCD 2.0 counts it as
-  lost: in-JVM tests with injected gossip states only); for a DSE node, `removenode` once no other DSE node is alive
-  and `removenode force` (step 4), steps 5 to 7 (a replacement refused, the removal again on DSE after a rollback, F1),
-  several data centers and DSE 6.8; the silence threshold set by the system property of step 2; the moment at which a
-  silent DSE node starts to count as lost (it was refused at 15 minutes and allowed at 144, the threshold being 30).
+- For a lost node, DSE or HCD 2.0 (section 6): `removenode` once no other DSE node is alive and `removenode force`
+  (step 4), steps 5 to 7 (a replacement refused, the removal again on DSE after a rollback, F1), several data centers
+  and DSE 6.8; the moment at which a silent node starts to count as lost (a DSE node was refused at 15 minutes and
+  allowed at 144 minutes, the threshold being 30 minutes; an HCD 2.0 node, refused before 90 seconds and allowed at 266
+  seconds, the threshold being 120 seconds); the procedure in `NONE` mode (every run was in `DSE_6` mode).
 - A view update DSE stored that HCD 2.0 cannot translate, with the WARN of appendix A.10 (section 6, "Batch … cannot be
   decoded"; section 3b step 3b): no test run had one.
 - The preflight's `TDE_TABLE` on the four tables `system_info_encryption` encrypts with the setting off, and the
@@ -2451,9 +2460,13 @@ it to the upgrade owner.
 *(A DSE node, validated on DSE 6.9.26 in one data center of three nodes, one upgraded, up to its assassination: the
 generic refusals before the silence threshold, a DSE node stopped for a few minutes and started again never counted as
 lost, then, past the threshold, `removenode` refused while another DSE node was alive and the assassination allowed with
-its WARN, the node gone from the ring of the upgraded node and of the DSE node (header, "Validated"). Not validated:
-step 4 onwards, an HCD 2.0 node (the tests of the code inject gossip states), the system property of step 2, several
-data centers, DSE 6.8, and the moment a silent node starts to count as lost.)*
+its WARN, the node gone from the ring of the upgraded node and of the DSE node. An HCD 2.0 node, validated on DSE 6.9.26
+in one data center of three nodes, two upgraded, up to its assassination, with the system property of step 2: a value
+below the floor refused at startup and one above it taken, with its INFO line; the generic refusal before the
+threshold; then, past it, the assassination of the live DSE node refused, `removenode` of the lost node refused while
+that DSE node was alive and its assassination allowed with its WARN, the node gone from the rings (header,
+"Validated"). Not validated: step 4 onwards, several data centers, DSE 6.8, the moment a silent node starts to
+count as lost, and the `NONE` mode.)*
 The topology guards of appendix A.7 refuse every removal and replacement while the upgrade is in progress, and an
 upgraded node keeps the DSE messaging version a DSE node gossiped even after the flag drop, so without an exception a
 node that dies for good during the upgrade, a DSE node or an HCD 2.0 node, could never be removed, and the flag drop
@@ -3310,6 +3323,12 @@ node and report to the upgrade owner), and that with several data centers the ot
 checked by hand; items 7 of both files bound the higher replication factor to keep by the nodes of the data center,
 since more replicas than nodes can raise `LOCAL_QUORUM` *(not validated: the check, blocking and warning, unit tests
 only; the bound on the factor, not exercised)*.
+Corrected on 2026-10-31, from a test run on DSE 6.9.26, awaiting the upgrade owner's approval: section 6's procedure
+for an HCD 2.0 node lost for good is validated on DSE 6.9.26 in one data center up to the assassination, with the
+silence threshold as a system property (a value below the floor refused at startup, one above it taken and logged; the
+refusal before the threshold; past it, the assassination of the live DSE node refused, the lost node's `removenode`
+refused while that DSE node was alive, its assassination allowed with its WARN); step 4 onwards, several data centers,
+DSE 6.8, the moment a silent node starts to count as lost and the `NONE` mode still not validated.
 
 ## <a id="r"></a>Appendix R. Where each step went
 
@@ -3617,7 +3636,7 @@ Columns:
 | `s6-tls-dn` | Cause | reference only: rationale |
 | `s6-tls-dn` | With several data centers | reference only: validation detail |
 | `s6-tls-dn` | Remedy and prevention | [s6-tls-dn](RUNBOOK.md#s6-tls-dn) |
-| `s6-lost-node` | A node lost for good, DSE or HCD 2.0: when HCD 2.0 counts it as lost, why the exception, what each removal streams, the scope (a DSE node validated up to its assassination; the rest not validated) | [s6-lost-node](RUNBOOK.md#s6-lost-node) for the scope and the mark; the rule and why stay here |
+| `s6-lost-node` | A node lost for good, DSE or HCD 2.0: when HCD 2.0 counts it as lost, why the exception, what each removal streams, the scope (a DSE node and an HCD 2.0 node validated up to their assassination, the system property with it; the rest not validated) | [s6-lost-node](RUNBOOK.md#s6-lost-node) for the scope and the mark; the rule and why stay here |
 | `s6-lost-node` | Steps 1 to 7: confirm, the silence threshold and the generic refusal before it, `assassinate` and the check on the DSE nodes, `removenode`, no replacement, the removal again on DSE after a rollback, F1 and F3 | [s6-lost-node](RUNBOOK.md#s6-lost-node); why each step (streaming, the read risk until F3, DSE's record of its peers, F1) stays here |
 | `s6-lost-node` | Step 2: the silence threshold as a system property, its floor, the startup refusal and the INFO line | [s6-lost-node](RUNBOOK.md#s6-lost-node) for the property, the floor and the first words of the INFO line; why the floor, and the refusal's full text (appendix A.7), stay here |
 | `s6-lost-node` | The WARNs of an allowed removal | [s6-lost-node](RUNBOOK.md#s6-lost-node) for their first words; the full texts stay here |
