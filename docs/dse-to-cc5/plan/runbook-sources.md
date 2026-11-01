@@ -239,6 +239,17 @@ is quoted in each row.
 - A63 (2026-10-31, awaiting the upgrade owner's approval): the status block ("its corrections of 2026-10-31, … and from
   a test run on DSE 6.9.26"), `OVERVIEW.md`'s status paragraph and `README.md` name the procedure for an HCD 2.0 node
   lost for good, validated up to its assassination, and the system property of its silence threshold.
+- 7.1.47 and L07 (2026-11-01, awaiting the upgrade owner's approval): the status block, `OVERVIEW.md`'s status paragraph
+  and `README.md`'s status name the corrections of 2026-11-01: the preflight's check of the other keyspaces of item 7
+  with several data centers (`KEYSPACE_REPLICATION`, the code change the owner chose, 7.1.47), and, from L07, a single
+  node and a data center of three nodes at one replica of `system_auth` upgraded as they are, with the fix the upgrade
+  owner asked for (a missing `nodes/peers` read as no peer, a `nodes/peers` changed while read or left half written by
+  DSE blocking), and, from the review of the restack of P24 and P25, a missing or empty `nodes/peers` while `nodetool
+  status` lists other nodes blocking when the preflight runs nodetool, the aggregate's `NO_PEERS_RECORDED` and the
+  rollback mode leaving a `nodes/peers` it cannot trust (changed while read, left half written, damaged, attributes
+  unreadable) unused (section 4 in the status block).
+- L07 (2026-11-01, awaiting the upgrade owner's approval): the reference's Scope row adds, to the racks as tested, "one
+  data center of two or three nodes in one rack, and a single node, in test runs".
 
 ### `validated`
 
@@ -263,6 +274,13 @@ is quoted in each row.
   node lost for good, with the system property of the silence threshold (30 seconds refused at startup, 120 taken), the
   live DSE node's assassination and the lost node's `removenode` refused; the reference adds the run's entry
   (`912bb42570`).
+- L07 (2026-11-01, local run on DSE 6.9.26, awaiting the upgrade owner's approval): a single node on DSE's shipped
+  configuration, authentication on and `system_auth` at one replica, upgraded and flag-dropped as it is; one data center
+  of three nodes in one rack at one replica upgraded node by node, the preflight's `SYSTEM_AUTH_REPLICATION` warning and
+  its mixed-phase remedy, the start refused with one node down and the two nodes started together; `RUNBOOK.md`'s
+  Validated paragraph and `OVERVIEW.md`'s Validated item name both, the opening sentences of the Validated paragraph of
+  both files add "or a single node" to the test clusters, and the reference adds the run's entry, "Test runs, DSE
+  6.9.26, a single node and one data center of three nodes".
 
 ### `not-validated`
 
@@ -310,6 +328,20 @@ is quoted in each row.
 - A63 (2026-10-31, awaiting the upgrade owner's approval): the lost node's entry no longer names an HCD 2.0 node or the
   system property; it keeps `removenode` once no other DSE node is alive, steps 5 to 7, several data centers, DSE 6.8,
   the moment a silent node starts to count as lost, and the `NONE` mode (A62 and A63 ran in `DSE_6` only).
+- L07 (2026-11-01, awaiting the upgrade owner's approval): the item "a single node, or a data center with fewer than
+  three replicas of `system_auth`, upgraded as it is" narrowed to what L07 did not run (the flag drop of the three
+  nodes, a rollback of either, several data centers, or a data center of more than three nodes, below three replicas, a
+  data center of two nodes or of three at two replicas, a single node that once had peers, `NetworkTopologyStrategy` or
+  `EverywhereStrategy` on a single node, DSE 6.8), and `SYSTEM_AUTH_REPLICATION`'s warning to its other cases; the
+  preflight's silence on a single node with no `nodes/peers` (P23's fourth follow-up `681ce4c6ce`, integration
+  `752d025a58`), unit tests only, L07 having run the version that warned there.
+- 7.1.47 (2026-11-01, awaiting the upgrade owner's approval): `KEYSPACE_REPLICATION`, unit tests only.
+- L07, the owner's request (2026-11-01, awaiting the upgrade owner's approval): the preflight's blocking
+  `UNREADABLE_INPUT` on a `nodes/peers` changed while read or left half written by DSE, or missing or empty while
+  `nodetool status` lists other nodes (from the review), and its `PENDING_HINTS` info then; the info `NO_PEERS_FILE` on
+  a missing `nodes/peers` and its caveat on the remedies; the aggregate's `NO_PEERS_RECORDED` and the rollback mode
+  leaving a `nodes/peers` it cannot trust (changed while read, left half written, damaged, attributes unreadable) unused
+  (from the review of the restack of P24 and P25); unit tests only.
 
 ## The sections
 
@@ -330,6 +362,8 @@ In the order of the reference; anchors without ids are not listed.
   data centers on `NetworkTopologyStrategy` with the other replicated system keyspaces, repaired once changed (item 7),
   where it asked for three replicas, or as many as the nodes; the same in the reference's order of work and its diagram,
   and in `OVERVIEW.md`'s step 1.
+- 7.1.47 (2026-11-01, awaiting the upgrade owner's approval): `OVERVIEW.md` step 1, "(for the others, the preflight
+  warns where a data center lacks replicas of one)".
 
 ### `use`
 
@@ -560,6 +594,16 @@ In the order of the reference; anchors without ids are not listed.
   data center of three nodes or more, or with so many replicas above its nodes that `LOCAL_QUORUM` needs every node (its
   remedy optional; in the mixed phase it only states the risk), and asks for the check by hand when the data centers are
   not all known (P23's `29b83b5df5`, integration `2ea81d5c5e`).
+- 7.1.47 (2026-11-01, awaiting the upgrade owner's approval; unit tests only): with several data centers the tool checks
+  the other keyspaces of item 7 (`KEYSPACE_REPLICATION`, P23's `681ce4c6ce`, integration `752d025a58`), where the text
+  said it did not; L07: a node with no `nodes/peers` (DSE 6.9.26 did not write it on a node that never had a peer; DSE
+  can also write an empty one) is a single node for the tool, where a missing file counted as not read; item 0 says that
+  the tool warns, asking for the check by hand, also when `nodes/local` is missing or `nodes/peers` is being rewritten
+  by DSE, that `SYSTEM_AUTH_REPLICATION` then blocks only on what blocks whatever the other nodes are, a `nodes/peers`
+  unreadable, changed or half written being a blocking `UNREADABLE_INPUT`, and that `KEYSPACE_REPLICATION` checks the
+  other keyspaces (with one data center, only a replication that gives no node a replica); from L07, the mark of
+  `SYSTEM_AUTH_REPLICATION` adds "the warning on too few replicas validated on DSE 6.9.26 on one data center of three
+  nodes at one replica".
 
 ### `s1-order-2b`
 
@@ -611,6 +655,22 @@ In the order of the reference; anchors without ids are not listed.
   replication of the replicated system keyspaces", where it said "on `NetworkTopologyStrategy`"; with several data
   centers the other keyspaces keep three, or the nodes. The preflight's grading: P23's `29b83b5df5`, integration
   `2ea81d5c5e`.
+- 7.1.47 (2026-11-01, awaiting the upgrade owner's approval; unit tests only): the other keyspaces follow the rule of
+  `system_auth`, replicas in every data center, three recommended (the owner), where they needed at least three; the
+  preflight checks them with several data centers (with one, only a replication that gives no node a replica),
+  `KEYSPACE_REPLICATION`, a warning per keyspace, never blocking (the owner's rule: blocking only where a keyspace
+  really breaks the upgrade; read in the code: an upgraded node needs none of them), its remedy sub-steps 1 to 3 for
+  that keyspace, optional for a low count only (a data center without replicas, or a value that is no number, is to be
+  changed), and in the mixed phase no change; where it warns on another keyspace that a data center has no replica of
+  it, the operator changes it, and where it warns only of fewer replicas than three, changes it or writes down that it
+  stays as it is; when the preflight's step says `not checked (…)` or `incomplete, see INSPECTION_ERROR`, or
+  `SYSTEM_AUTH_REPLICATION` says that the other keyspaces were "checked against the nodes whose data center is known
+  only", the operator checks them by hand; with one data center, a keyspace of which no node holds a replica is fixed
+  with the sub-steps too.
+- L07 (2026-11-01, awaiting the upgrade owner's approval): with one replica of `system_auth`, an upgraded node cannot
+  start while any other node of its data center is down, even one with no row of `role_permissions` (L07 section 2),
+  where the text said "a node holding a replica"; the mark of the preflight's check adds "the warning on too few
+  replicas validated on DSE 6.9.26 on one data center of three nodes at one replica" (L07 section 2).
 
 ### `s2`
 
@@ -630,6 +690,12 @@ In the order of the reference; anchors without ids are not listed.
 
 - Decisions 3bo and 3bp (3bp revising 3bo after its review): staging JDK 17 and HCD 2.0 before the drain.
 - A58 (first run): a package download that timed out after the drain left a node down, the "Why" sentence.
+
+### `s3a-p0`
+
+- L07 (2026-11-01, awaiting the upgrade owner's approval): the `SYSTEM_AUTH_REPLICATION` warning written down at item 7
+  came back at P0 of the second and third nodes with its mixed-phase remedy (L07 section 2); with it the
+  `KEYSPACE_REPLICATION` warnings written down (7.1.47), expected at P0 too.
 
 ### `s3a-p3`
 
@@ -718,6 +784,8 @@ In the order of the reference; anchors without ids are not listed.
   Enterprise 6 found in {}, {} converted and deleted, {} gone before their conversion, {} left in place after a failure;
   {} hint(s) converted, {} dropped ({} for a host not in the ring, {} for an unknown table, {} for an unknown column, {}
   expired)". The validated runs logged the line without the two new counts.
+- L07 (2026-11-01, awaiting the upgrade owner's approval): the WARN `No DSE peers found, the mode can be dropped …` at
+  the start of a node with no DSE node left (the single node, and the last node of the three).
 
 ### `s3b-step5`
 
@@ -759,6 +827,9 @@ In the order of the reference; anchors without ids are not listed.
   from three nodes on, and that with fewer no replication does; the reference's "With several data centers and
   `system_auth` on `SimpleStrategy`", where it said "With `system_auth` on `SimpleStrategy`", since `SimpleStrategy` is
   allowed with one data center.
+- L07 (2026-11-01, awaiting the upgrade owner's approval): with one replica, every other node of the data center must
+  be up, even one that holds no row of `role_permissions`; with two nodes down, neither starts alone, both started
+  together do (L07 section 2).
 
 ### `s3b-seeds`
 
@@ -851,6 +922,11 @@ In the order of the reference; anchors without ids are not listed.
   P25's review: its rounds were skipped with exit 0) and of no data center in the nodes files with an unreadable
   `cassandra-rackdc.properties`; the usage error adds the problems found before it (`problemsSoFar`). Unit tests
   (`PaxosRollbackTest`) and a run from the tarball on a fixture node; not run on a lab cluster.
+- 7.1.47 and L07, from the review of the restack of P24 and P25 (2026-11-01, awaiting the upgrade owner's approval;
+  unit tests only): an exit-1 entry for a `nodes/local` that cannot be read or a `nodes/peers` the tool cannot trust,
+  the data centers unknown, `--serial-consistency` for the keyspaces whose reads the report leaves to choose, the entry
+  kept at exit 1, then step 6, DSE not started before every read has succeeded (P25's second commit `a79c1783f5`,
+  integration `b7b3ed7e31`); the reference adds why running the tool again as it was run finds the same problem.
 
 ### `s4-step6`
 
@@ -957,6 +1033,8 @@ In the order of the reference; anchors without ids are not listed.
 - A42: a request refused with `Server is shutting down` at node 3's drain, before traffic was taken off first; A44: the
   flag drop with the traffic taken off, no refused and no failed request.
 - R10 (5), L03: the WARN `Found a legacy log record …` after the flag drop.
+- L07 (2026-11-01, awaiting the upgrade owner's approval): the WARN `No CC4 peer metadata found to migrate, falling
+  back to system tables` at the first start in `NONE` of a node with no `nodes/peers` (the single node).
 
 ### `s5-f3`
 
@@ -1297,6 +1375,11 @@ In the order of the reference; anchors without ids are not listed.
   owner's answer to 7.2.23; the higher factor bounded by the nodes decided while implementing; with the owner's
   answers to its choices, of the same day, item 7 no longer requiring three replicas of `system_auth`). "Corrected on
   2026-10-31, from a test run on DSE 6.9.26, awaiting the upgrade owner's approval: …": A63 (`s6-lost-node`).
+  "Corrected on 2026-11-01, with the code change the upgrade owner chose, awaiting the upgrade owner's approval: …":
+  7.1.47 (the owner's answer on the other keyspaces of item 7, `KEYSPACE_REPLICATION`). "Corrected on 2026-11-01, from
+  a test run on DSE 6.9.26, awaiting the upgrade owner's approval: …": L07 (`header`, `validated`, `not-validated`,
+  `s1-item0`, `s1-item7`, `s3a-p0`, `s3b-auth-start`, `s3b-step4`, `s5-f2`, and the preflight's reading of a missing
+  `nodes/peers`).
 - Left to the next documents round (noted on 2026-10-31): the sources of the docs commit `23249cfbf8` (2026-10-30, from
   A62, L05 and L06) not recorded in this file, among them: the status block's "its corrections of 2026-10-30 from a
   test cluster on DSE 6.9.26 and test runs on DSE 6.8.65 and 6.9.26" and this history's "Corrected on 2026-10-30, from
@@ -1556,6 +1639,24 @@ In the order of the reference; anchors without ids are not listed.
   code of DSE 6.8.65 and 6.9.26 (the callers of `CompressionParams.forSystemTables`, `DseDaemon.maybeEncryptCommitLog`,
   `maybeEncryptHints` and `maybeEncryptSavedCache`). The runbook's section 0, section 1 and appendix B and the reference
   follow.
+- 7.1.47 and L07 (2026-11-01, awaiting the upgrade owner's approval; unit tests only, but for the warning of
+  `SYSTEM_AUTH_REPLICATION`, run by L07): the new row of `KEYSPACE_REPLICATION` (P23's fourth follow-up `681ce4c6ce`,
+  integration `752d025a58`); the row of `SYSTEM_AUTH_REPLICATION` says that a missing `nodes/peers` is read as no peer,
+  where it said that DSE always writes both files, that its check covers a file being rewritten, and that the other
+  keyspaces are checked by `KEYSPACE_REPLICATION`, its mark now the validated warning; the row of `INSPECTION_ERROR` its
+  warning for the check of `KEYSPACE_REPLICATION`; the row of `UNREADABLE_INPUT` the cases of `nodes/peers` changed or
+  left half written, and the row of `PENDING_HINTS` its info then; the row of `SYSTEM_AUTH_REPLICATION` the mixed-phase
+  caveat of its remedies when `nodes/peers` cannot be read or trusted; the labels of `upgrade_steps` the step
+  "Replication of the other system keyspaces"; the table of what the tool does not check, those keyspaces when one data
+  center is known at most and the data centers of the nodes are not all known, when their check failed
+  (`INSPECTION_ERROR`), and, with several known, the data centers not known; the new row of `NO_PEERS_FILE` (a missing
+  `nodes/peers` read as no peer, from L07), with its sentence in the row of `SYSTEM_AUTH_REPLICATION`; the texts of the
+  `Hints` step (every part pointing to `PENDING_HINTS`, the hints directory not listed) and of the step "Replication of
+  the other system keyspaces" (`incomplete, see INSPECTION_ERROR`, the keyspaces whose replication cannot be read); the
+  header of the screen report (the number of peers `none (no nodes/peers file, see NO_PEERS_FILE)` or `not used (see
+  UNREADABLE_INPUT)`); from the review of the restack of P24 and P25, the aggregate's new row `NO_PEERS_RECORDED` and
+  its line in what `READY` needs (P24's second commit `d669269300`, integration `8277572289`), and the rollback's
+  `NEEDS_ATTENTION` row, a `nodes/peers` not trusted (P25's second commit `a79c1783f5`, integration `b7b3ed7e31`).
 
 ## The Header history of the reference before version 2.1
 

@@ -114,8 +114,10 @@ flowchart LR
    start while one node is down (the preflight blocks where an upgraded node could not start at all, a data center with
    no replica for example, and warns below the recommendation in a data center of three nodes or more; single-node and
    small development clusters can be upgraded as they are). With several data centers put the replicated system
-   keyspaces in every data center. Then restart every DSE node once, so the changes take effect; with internode TLS on
-   DSE 6.9, turn on DSE's legacy TLS port in that restart (required: the preflight blocks without it).
+   keyspaces in every data center (for those other than `system_auth`, the preflight warns where a data center lacks
+   replicas, or, with three nodes or more, has fewer than recommended). Then restart every DSE node once, so the changes
+   take effect; with internode TLS on DSE 6.9, turn on DSE's legacy TLS port in that restart (required: the preflight
+   blocks without it).
 2. **Run the preflight tool on every DSE node** ([section 1, item 0](RUNBOOK.md#s1-item0)). Fix every blocking finding
    and run it again, until every node and the whole cluster report `READY`. Then run a full repair.
 3. **Upgrade the nodes one at a time** ([section 3](RUNBOOK.md#s3)). With several data centers, finish one data center
@@ -189,11 +191,21 @@ The full list is [section 0 of RUNBOOK.md](RUNBOOK.md#s0).
   be upgraded as they are, and with it the higher replication factor the runbook keeps is bounded by the nodes of the
   data center (not validated); and, from a test run on DSE 6.9.26, the procedure for an HCD 2.0 node lost for good, with
   the silence threshold an operator can set, validated up to its assassination.
+  So do the corrections of 2026-11-01: with several data centers the preflight now also checks the replication of the
+  other replicated system keyspaces, with a warning only, the code change the upgrade owner chose (not validated); and,
+  from a test run on DSE 6.9.26, a single node and a data center of three nodes with one replica of `system_auth`,
+  upgraded as they are, now validated (with one replica, every other node of the data center must be up while an
+  upgraded node starts), with the fix the upgrade owner asked for: the preflight reads a node with no `nodes/peers` as
+  having no peer, and blocks on a `nodes/peers` changed while read or left half written by DSE, or missing or empty
+  while `nodetool status` lists other nodes when it runs nodetool; its aggregate blocks on a node report that records no
+  peer beside the reports of other nodes, and its rollback mode leaves a `nodes/peers` it cannot trust (changed while
+  read, left half written, damaged, attributes unreadable) unused (not validated).
   [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md) is its reference, with the same section numbers: the full procedure, the
   rationale, the edge cases and what was validated.
 - **Validated on DSE 6.9.26**: one data center of three nodes, and two data centers of three nodes each, with
   internode TLS off and with `internode_encryption` set to `dc`, `rack` and `all`. The full rolling upgrade,
-  rollbacks and the flag drop all ran.
+  rollbacks and the flag drop all ran. Also, with `system_auth` at DSE's default of one replica, a single node upgraded
+  as it is, flag drop included, and a data center of three nodes upgraded node by node.
 - **Validated on DSE 6.8.65**, in one data center: without internode TLS the full rolling upgrade, the flag drop and
   rollbacks; with `internode_encryption: all`, the mixed phase with one node upgraded; on a smaller test cluster, the
   replay of the view updates DSE stored and the order of the restart and of the rewrite with `system_info_encryption`
