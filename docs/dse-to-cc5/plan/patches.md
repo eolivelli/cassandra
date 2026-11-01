@@ -2464,6 +2464,63 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   (`312b7555ca`, `541f05160c`, the same patches; `DsePreflightTest` 131 and `DsePreflightToolTest` 3 on P25). The
   integration branch: `2ea81d5c5e` on `dse-to-cc5-split-fixes`, built on the integration branch at `7b10eb6285` (its
   tip), `DsePreflightTest` 131, `DsePreflightToolTest` 3.
+* Fourth follow-up commit (2026-11-01, the owner's answer of 7.1.47 and the local run L07): `681ce4c6ce`, with the
+  subject of the PR's commit. The new warning `KEYSPACE_REPLICATION` of the schema inspection, one per keyspace, for the
+  other replicated system keyspaces of item 7 (`system_distributed`, `system_traces`, `dse_security`, `dse_leases`,
+  `dse_perf`, any other `system_*` or `dse_*` keyspace and `solr_admin`, on `SimpleStrategy` or
+  `NetworkTopologyStrategy`; not the keyspaces of `NON_CORE_KEYSPACE`, nor a Graph keyspace), checked in full only when
+  `nodes/local` and `nodes/peers` name several data centers (with one, the data center of every node known, only a
+  replication that gives no node a replica), graded by the code `SYSTEM_AUTH_REPLICATION` now shares
+  (`SchemaInspector.grade` and `change`): a data center with nodes not listed, at 0 or with no number (", so dc2 holds
+  no replica of <keyspace>"); `SimpleStrategy` over several data centers, unless its factor is at least the nodes, all
+  counted (", so a data center of the nodes may hold no replica of part of <keyspace>"); no replica in any data center
+  of the nodes, among them `NetworkTopologyStrategy` listing no data center with a replica, or a `SimpleStrategy` factor
+  missing, 0 or no number (", so no node holds a replica of <keyspace>"); a data center of no node listed with no
+  number; fewer than the three recommended in a data center of three nodes or more ("dc1 has 1 replica and 3 nodes,
+  fewer than the 3 recommended"); never blocking; the message names what HCD 2.0 does with the keyspace ("HCD 2.0 writes
+  the build status of materialized views to system_distributed at ONE and reads it at ONE (and, once repairs are allowed
+  again after the upgrade, writes the repair history there at ANY)"; "HCD 2.0 writes the traces of queries to
+  system_traces at ANY (and, once repairs are allowed again after the upgrade, those of repairs, which it reads back at
+  ONE)"; "HCD 2.0 does not read or write <keyspace>, which only DSE uses"; "HCD 2.0 itself does not use <keyspace> (its
+  clients may)"), then "so this does not stop the upgrade; replicas in every data center, 3 (or as many as its nodes if
+  fewer) recommended, keep it available in each" (that last clause not in the mixed phase); its remedy the `ALTER
+  KEYSPACE` and `nodetool repair -full <keyspace>` of `SYSTEM_AUTH_REPLICATION` for that keyspace, "before the first
+  node of the cluster is upgraded, …" where a data center lacks replicas, "optional, before …" for a low count only, and
+  in the mixed phase "the upgrade has started (UPGRADED_PEERS), so the replication stays as it is (no schema change and
+  no repair in the mixed phase)"; the upgrade step "Replication of the other system keyspaces", naming the keyspaces
+  whose replication cannot be read; with `nodes/peers` not read or not trusted, the blocking remedy of
+  `SYSTEM_AUTH_REPLICATION` and its check by hand end "; only if no peer already runs HCD 2.0, which this tool cannot
+  tell while nodes/peers cannot be read or trusted (in the mixed phase, no schema change and no repair; if one does,
+  upgrade no further node and report to the upgrade owner)" (`KEYSPACE_REPLICATION`, graded then for a replication that
+  gives no node a replica only, ends its remedy the same way); a warning `INSPECTION_ERROR` if the check fails.
+  `SYSTEM_AUTH_REPLICATION`'s texts unchanged but for five: the mixed-phase caveat above, in its remedies; the caveat of
+  a missing `nodes/peers` in its remedies and the note " (no nodes/peers: this node counted alone, see NO_PEERS_FILE)"
+  in its step; its clause on the other keyspaces, now in its remedies only and only when the data centers of the nodes
+  are not all known (three variants), and the reason the nodes counted are a lower bound, now "nodes/local is missing,
+  or nodes/local or nodes/peers could not be read, or nodes/peers was being rewritten by DSE, and the data centers of
+  the nodes are not all known" (it said "nodes/local or nodes/peers is missing or could not be read, …"). From L07: a
+  missing `nodes/peers` is no peer (DSE 6.9.26 wrote none on a single node that never had a peer, which got a warning on
+  DSE's defaults; the fixtures have DSE's empty map for the same case), with an info `NO_PEERS_FILE` (not with
+  `nodes/local` missing or unreadable, or recording no data center; run with `--nodetool`, a blocking `UNREADABLE_INPUT`
+  in its place when `nodetool status` lists more than one node) and, on the remedies of `SYSTEM_AUTH_REPLICATION` and
+  `KEYSPACE_REPLICATION` that change a replication, "; nodes/peers is missing, so this node was counted alone: apply
+  this only if nodetool status lists no other node, otherwise report to the upgrade owner (see NO_PEERS_FILE)"; a
+  `nodes/peers.old` left, a `nodes/peers.txn` without `nodes/peers`, the file changing while read, or its attributes
+  unreadable, a blocking `UNREADABLE_INPUT`, its peers then not used and the nodes counted a lower bound; DSE hints
+  files for host ids of no known node, with `nodes/local` or `nodes/peers` not read or not trusted, an info
+  `PENDING_HINTS` in place of the warning ("…; some may be pending for live DSE peers: this tool checks them once it
+  reads both"), and the upgrade step "Hints: <n> host id(s) with DSE hints files, not checked against nodes/local and
+  nodes/peers (not both read and trusted); see PENDING_HINTS", and with both trusted "<n> host id(s) of no known node
+  with DSE hints files; see PENDING_HINTS", where it said "no DSE hints file pending"; the summary printed before the
+  findings says "Peers in nodes/peers: none (no nodes/peers file, see NO_PEERS_FILE)" or "not used (see
+  UNREADABLE_INPUT)", where it said 0. The choices taken while implementing are in 7.1.47. Twenty review rounds, and
+  three more of the restack with P24's and P25's second commits, the findings of each fixed or answered (the answers in
+  7.1.47 and in the commit message). Gate, green (JDK 17): `DsePreflightTest` (148, seventeen new),
+  `DsePreflightToolTest` (2), checkstyle, checkstyle-test. P24 and P25 restacked on it (`152b56eb85`, `5310e5c2cd`, the
+  same patches), each with a second commit from the review of the restack (their entries). The integration branch:
+  `752d025a58` on `dse-to-cc5-split-fixes`, built on the integration branch at `881d44f4e4` (its tip), then `8277572289`
+  and `b7b3ed7e31` for P24's and P25's second commits; `DsePreflightTest` 148, `DsePreflightToolTest` 3,
+  `ClusterAggregateTest` 36, `PaxosRollbackTest` 29 there and on P25.
 
 ### P24 — DSE 6 compatibility: preflight tool, cluster aggregate
 
@@ -2510,6 +2567,17 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   `wrongUsageExitsWithTwo`.
 * Ported to origin (found when decision 3dz was recorded): `datastax/cassandra#2761`, draft, label
   `dse-to-hcd2`, with the fork PR's title, head and base.
+* Second commit (2026-11-01, from the review of the restack on P23's fourth follow-up, which reads a missing
+  `nodes/peers` as no peer): `d669269300`, the same subject. A blocking `NO_PEERS_RECORDED` ("nodes whose nodes/peers
+  records no other node, although other nodes of the cluster have reports: <node> (no nodes/peers file), <node> (no peer
+  recorded); their reports counted each of them alone", remedy: restart DSE on each, wait until `nodetool status` shows
+  its peers, run the tool again and aggregate again, apply no remedy of `SYSTEM_AUTH_REPLICATION` or
+  `KEYSPACE_REPLICATION` from the reports it replaces, and report to the upgrade owner if `nodes/peers` still records no
+  peer) for a ready report with no peer when the reports are of more than one node (by host id, broadcast address or
+  file); a blocked report is left to `NODE_BLOCKED`; the message says that the reports counted each node alone, also for
+  a report that could not count it (a missing file beside a `nodes/local` without data center, which DSE always
+  records): kept. Gate, green (JDK 17): `ClusterAggregateTest` (36, two new), `DsePreflightTest` (148),
+  `DsePreflightToolTest` (3); checkstyle, checkstyle-test. On the integration branch: `8277572289`.
 
 ### P25 — DSE 6 compatibility: preflight tool, Paxos rollback
 
@@ -2561,6 +2629,20 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   from a build with P25 unless `--snapshot` was passed; the lab passes it.
 * Ported to origin (found when decision 3dz was recorded): `datastax/cassandra#2762`, draft, label
   `dse-to-hcd2`, with the fork PR's title, head and base.
+* Second commit (2026-11-01, from the review of the restack on P23's fourth follow-up): `a79c1783f5`, the same subject.
+  `--paxos-rollback` trusts `nodes/peers` by the node inspection's rules (`NodeInspector.peersFileProblem` and
+  `peersReadFailure`): a `peers.old` left, a `peers.txn` without the file, the file changing while read, its attributes
+  unreadable, or a failed read leave its peers unused and the data centers unknown, a problem of the report ("… (<nodes
+  directory>): the data centers of the cluster are unknown, so the reads of the keyspaces whose replicas may span data
+  centers are left to choose: name their consistency with --serial-consistency <keyspace>=<level>; do not start DSE
+  before every read has succeeded"), not the node inspection's remedies, which would start DSE; a missing `nodes/peers`
+  still leaves the data centers unknown here; where the node inspection's remedy is to run the tool as the user DSE runs
+  as, the clause "; if the file cannot be read for its permissions, run the tool as the user DSE runs as (or as root)";
+  a `nodes/local` that cannot be read, caught on its own, "cannot read nodes/local: <error> (<nodes directory>)" with
+  the same ending and that clause, where it said "cannot read the nodes files of <nodes directory> (<error>): the data
+  centers of the cluster are unknown"; `NodeInspector.PEERS_NOT_CHECKED` for the clause on the releases of the peers.
+  Gate, green (JDK 17): `PaxosRollbackTest` (29), `DsePreflightTest` (148), `DsePreflightToolTest` (3),
+  `ClusterAggregateTest` (36); checkstyle, checkstyle-test. On the integration branch: `b7b3ed7e31`.
 
 ### P26 — DSE 6 compatibility: view updates DSE stored on its own disk
 
@@ -3350,52 +3432,168 @@ The owner, on this plan's open questions:
     check, blocking, as the runbook's section 1 item 7 requires the replication before the first node. Done (P23's
     entry): the finding `SYSTEM_AUTH_REPLICATION` of the schema inspection, a follow-up commit on P23's PR (P24 and P25
     restacked on it) and on the integration branch; blocking, in the mixed phase too, when the replication can no longer
-    be changed, with the remedy to upgrade no further node and report to the upgrade owner, as for DSE's legacy TLS
-    port (decided while implementing, not by the owner, who can overrule it); the runbook's section 1 items 0 and 7,
-    the reference and `PREFLIGHT.md` say the tool checks it. Also decided while implementing, the same way: the check
-    covers `system_auth` only, as the owner's instruction for it names (option (a) of 7.2.23 also named the other
-    keyspaces of item 7 with several data centers; they stay a check by hand, and the tool says so); every data center
-    the nodes files record is held to three replicas, or its nodes, not only the node's own, as item 7 asks of each;
-    "keep a higher replication factor" read as up to the nodes of the data center, since more replicas than nodes can
-    raise `LOCAL_QUORUM` (five on three nodes need all three up): the tool blocks such a factor where it raises the
-    quorum, its `ALTER` lowers any such factor to the nodes when they are all counted, and item 7 of both runbook files
-    says so. With them, the nodes counted taken as a lower bound when the data centers of the nodes are not all known.
-    *The owner's answers to these five choices, 2026-10-31: (1) blocking in the mixed phase, with the remedy to upgrade
-    no further node: yes. (2) Every data center held to three replicas, or its nodes: no, "we should support also
-    upgrading single nodes installations (or datacenters with 1 node), like small development clusters. I would not
-    focus too much on the number 3". (3) `system_auth` only: yes. (4) A factor above the nodes flagged and lowered to
-    them: okay. (5) The data centers not all known handled as a lower bound: okay. Done for (2) (P23's third follow-up
-    `29b83b5df5`, integration `2ea81d5c5e`, P23's entry): the finding is graded by what stops an upgraded node from
-    starting, not by the number three. Blocking only where the upgrade cannot work: a data center with nodes not listed,
-    or at 0 replicas; `NetworkTopologyStrategy` listing no data center with a replica; `SimpleStrategy` (or
-    `EverywhereStrategy`) while the nodes files name several data centers; a class other than the three (with DSE's
-    `EverywhereStrategy`), or none, or replicas that are no number (or a `SimpleStrategy` factor missing or 0); more
-    replicas in a data center than its nodes can make a `LOCAL_QUORUM` of (two on one node, four on two, six on three),
-    which is (4)'s flag kept blocking, since no supported setup has such a factor; the schema with no `system_auth`. No
-    finding for one data center whose replication meets `LOCAL_QUORUM` with every node up: DSE's default,
-    `SimpleStrategy` with one replica, passes on a single node. A warning, its `ALTER` and repair optional (in the mixed
-    phase, no change, only the risk: keep every node of that data center up while an upgraded node there starts), where
-    an upgraded node cannot start while another node of its data center is down and the recommended replicas would let
-    it. Decided while implementing, not by the owner, who can overrule it: no warning in a data center of one or two
-    nodes (on two nodes `LOCAL_QUORUM` needs both whatever the factor, so more replicas would not let a node be down; so
-    one replica on two nodes passes); a factor above the nodes whose quorum the nodes still meet but that needs every
-    node (four or five on three nodes) a warning, not blocking; with the data centers not all known, `SimpleStrategy` no
-    longer blocks (they may be one), only what blocks whatever the other nodes are; the `ALTER` still moves every data
-    center to `NetworkTopologyStrategy` at the recommended replicas; with several data centers the other keyspaces of
-    item 7 keep their requirement of three replicas, or the nodes, in every data center (the answer named
-    `system_auth`). Also while implementing, from the review: DSE's `EverywhereStrategy`, which HCD 2.0 has, graded by
-    the quorum of the whole ring (`LOCAL_QUORUM` counts it for any class but `NetworkTopologyStrategy`): it passes in
-    one data center and always blocks over several (only a data center holding more than half of the nodes meets that
-    quorum, and at most one can), its replicas not carried into the `ALTER`; the texts name `LOCAL_QUORUM` as HCD 2.0's
-    default `auth_read_consistency_level`. Item 7 of both runbook files now requires replicas of `system_auth` in every
-    data center and recommends three, or as many as the nodes, single-node and small development clusters upgraded as
-    they are.*
+    be changed, with the remedy to upgrade no further node and report to the upgrade owner, as for DSE's legacy TLS port
+    (decided while implementing, not by the owner, who can overrule it); the runbook's section 1 items 0 and 7, the
+    reference and `PREFLIGHT.md` say the tool checks it. Also decided while implementing, the same way: the check covers
+    `system_auth` only, as the owner's instruction for it names (option (a) of 7.2.23 also named the other keyspaces of
+    item 7 with several data centers; they stay a check by hand, and the tool says so; *superseded on 2026-11-01,
+    7.1.47*); every data center the nodes files record is held to three replicas, or its nodes, not only the node's own,
+    as item 7 asks of each; "keep a higher replication factor" read as up to the nodes of the data center, since more
+    replicas than nodes can raise `LOCAL_QUORUM` (five on three nodes need all three up): the tool blocks such a factor
+    where it raises the quorum, its `ALTER` lowers any such factor to the nodes when they are all counted, and item 7 of
+    both runbook files says so. With them, the nodes counted taken as a lower bound when the data centers of the nodes
+    are not all known. *The owner's answers to these five choices, 2026-10-31: (1) blocking in the mixed phase, with the
+    remedy to upgrade no further node: yes. (2) Every data center held to three replicas, or its nodes: no, "we should
+    support also upgrading single nodes installations (or datacenters with 1 node), like small development clusters. I
+    would not focus too much on the number 3". (3) `system_auth` only: yes (superseded on 2026-11-01, 7.1.47). (4) A
+    factor above the nodes flagged and lowered to them: okay. (5) The data centers not all known handled as a lower
+    bound: okay. Done for (2) (P23's third follow-up `29b83b5df5`, integration `2ea81d5c5e`, P23's entry): the finding
+    is graded by what stops an upgraded node from starting, not by the number three. Blocking only where the upgrade
+    cannot work: a data center with nodes not listed, or at 0 replicas; `NetworkTopologyStrategy` listing no data center
+    with a replica; `SimpleStrategy` (or `EverywhereStrategy`) while the nodes files name several data centers; a class
+    other than the three (with DSE's `EverywhereStrategy`), or none, or replicas that are no number (or a
+    `SimpleStrategy` factor missing or 0); more replicas in a data center than its nodes can make a `LOCAL_QUORUM` of
+    (two on one node, four on two, six on three), which is (4)'s flag kept blocking, since no supported setup has such a
+    factor; the schema with no `system_auth`. No finding for one data center whose replication meets `LOCAL_QUORUM` with
+    every node up: DSE's default, `SimpleStrategy` with one replica, passes on a single node. A warning, its `ALTER` and
+    repair optional (in the mixed phase, no change, only the risk: keep every node of that data center up while an
+    upgraded node there starts), where an upgraded node cannot start while another node of its data center is down and
+    the recommended replicas would let it. Decided while implementing, not by the owner, who can overrule it: no warning
+    in a data center of one or two nodes (on two nodes `LOCAL_QUORUM` needs both whatever the factor, so more replicas
+    would not let a node be down; so one replica on two nodes passes); a factor above the nodes whose quorum the nodes
+    still meet but that needs every node (four or five on three nodes) a warning, not blocking; with the data centers
+    not all known, `SimpleStrategy` no longer blocks (they may be one), only what blocks whatever the other nodes are;
+    the `ALTER` still moves every data center to `NetworkTopologyStrategy` at the recommended replicas; with several
+    data centers the other keyspaces of item 7 keep their requirement of three replicas, or the nodes, in every data
+    center (the answer named `system_auth`) (superseded on 2026-11-01 by the owner's answer, 7.1.47: they follow the
+    rule of `system_auth`, replicas in every data center, three recommended, and the preflight checks them,
+    `KEYSPACE_REPLICATION`). Also while implementing, from the review: DSE's `EverywhereStrategy`, which HCD 2.0 has,
+    graded by the quorum of the whole ring (`LOCAL_QUORUM` counts it for any class but `NetworkTopologyStrategy`): it
+    passes in one data center and always blocks over several (only a data center holding more than half of the nodes
+    meets that quorum, and at most one can), its replicas not carried into the `ALTER`; the texts name `LOCAL_QUORUM` as
+    HCD 2.0's default `auth_read_consistency_level`. Item 7 of both runbook files now requires replicas of `system_auth`
+    in every data center and recommends three, or as many as the nodes, single-node and small development clusters
+    upgraded as they are.*
 45. The sstables of the four tables `system_info_encryption` encrypted (7.2.24), decided on 2026-10-31, the owner:
     confirmed, no code; the deferral stands, TDE support coming soon. The reference, `PREFLIGHT.md` and the remedies
     keep saying that the tool does not check the rewrite.
 46. The WARN `hints not acknowledged by DSE 6 node` and NodeSync (7.2.25), decided on 2026-10-31, the owner: (b), leave
     the WARN's text: NodeSync is turned off as part of the upgrade procedure, so there is no need for it. No code; the
     runbook's section 1 item 3 and section 3b keep covering the case.
+47. The preflight check of the replication of the other replicated system keyspaces (choice (3) of 7.1.44 and its note
+    on the other keyspaces of item 7, 7.2.23), decided on 2026-11-01, the owner: the other keyspaces follow the same
+    rule as `system_auth`, "replicas in every data center, 3 recommended", and the preflight checks them: "yes, please
+    add that to the preflight"; with it, the severities follow what each keyspace breaks: blocking only if it really
+    breaks the upgrade or the operation of upgraded nodes, otherwise a warning, a low count at most a warning and never
+    one in a single node, a data center of one node, or one of two where more replicas would change nothing; small
+    clusters pass as they are (the owner's request of the same day). Done (P23's entry): P23's fourth follow-up
+    `681ce4c6ce`, P24 and P25 restacked on it (`152b56eb85`, `5310e5c2cd`) with a second commit each (`d669269300`,
+    `a79c1783f5`, their entries), `752d025a58`, `8277572289` and `b7b3ed7e31` for the integration branch, on
+    `dse-to-cc5-split-fixes`; the runbook's section 1 items 0 and 7, section 3b ("Starting an upgraded node while other
+    replicas are down", step 4), section 3a (P0), section 5 (F2), the Validated and Not validated lists of both files
+    (with the opening sentences of the Validated paragraphs), the reference's Scope row, `RUNBOOK.md`'s status block,
+    the reference's change log, `OVERVIEW.md`, `README.md` and `PREFLIGHT.md` (the rows of `SYSTEM_AUTH_REPLICATION`,
+    `KEYSPACE_REPLICATION`, `INSPECTION_ERROR`, `UNREADABLE_INPUT`, `NO_PEERS_FILE` and `PENDING_HINTS`, the labels of
+    `upgrade_steps`, the header of the screen report, the aggregate's `NO_PEERS_RECORDED`, the rollback's
+    `NEEDS_ATTENTION` and the table of what the tool does not check). The new warning `KEYSPACE_REPLICATION` of the
+    schema inspection, one per keyspace, graded by the code `SYSTEM_AUTH_REPLICATION` now shares
+    (`SchemaInspector.grade` and `change`; `SYSTEM_AUTH_REPLICATION`'s texts byte for byte as before, but for its clause
+    on the other keyspaces, the reason the nodes counted are a lower bound, the mixed-phase caveat when `nodes/peers`
+    cannot be read or trusted, and the caveat and the step note of a missing `nodes/peers`), for `system_distributed`,
+    `system_traces`, `dse_security`, `dse_leases`, `dse_perf`, any other `system_*` or `dse_*` keyspace and `solr_admin`
+    on `SimpleStrategy` or `NetworkTopologyStrategy`; its remedy item 7's `ALTER KEYSPACE <keyspace>` and `nodetool
+    repair -full <keyspace>`, not optional where a data center lacks replicas (the rule asks for replicas in every data
+    center), optional for a low count only, and in the mixed phase no change; at P0 of section 3a the warnings written
+    down at item 7 are expected. Decided while implementing, not by the owner, who can overrule it:
+    * never blocking, by the owner's rule above, as read in the code: an upgraded node needs none of these keyspaces to
+      start or to work. HCD 2.0 writes the build status of materialized views to `system_distributed` at `ONE` and reads
+      it at `ONE`, writes the traces of queries to `system_traces` at `ANY`, refuses repairs during the upgrade
+      (afterwards writing the repair history at `ANY` and the repair traces, read back at `ONE`), does not use DSE's
+      keyspaces, and keeps the partition denylist, which reads `system_distributed` at `denylist_consistency_level`, off
+      in `DSE_6`; F3's `nodetool repair -full -pr system_distributed` takes the primary ranges from the replicas, so a
+      data center without replicas repairs nothing and fails nothing. So no blocking case, and no "upgrade no further
+      node" text, for these keyspaces, as the owner's instruction for them asks (blocking only where a keyspace really
+      breaks the upgrade or the upgraded nodes); the runbook's requirement of `NetworkTopologyStrategy` for them with
+      several data centers (decision 3ai) is unchanged, the tool only grading it as a warning;
+    * a new finding name rather than `SYSTEM_AUTH_REPLICATION`, which names one keyspace and blocks, so that a script or
+      the aggregate's `warnings_by_code` keeps the two apart; one finding per keyspace, each with its own replication,
+      `ALTER` and repair, as `TDE_TABLE` and `UNREADABLE_SCHEMA` repeat per case (the aggregate lists a node once per
+      warning it has, so a node with several `KEYSPACE_REPLICATION` warnings is listed several times under that code:
+      P24's behaviour, left as it is);
+    * graded in full only when `nodes/local` and `nodes/peers` name several data centers, as item 7 keeps these
+      keyspaces as they are with one (so DSE's defaults, `system_distributed` at 3, `system_traces` at 2 and DSE's
+      keyspaces at 1 on `SimpleStrategy`, give nothing on a single node or in one data center), but for a replication
+      that gives no node a replica, said with one data center too (the data center of every node known), a broken
+      setting whatever the data centers; with the data centers of some nodes not known, the data centers known are
+      checked against the nodes counted when two or more are known, and with one at most only for a replication that
+      gives no node a replica, `SYSTEM_AUTH_REPLICATION`'s remedy then ending with one of three clauses on the other
+      keyspaces; with `nodes/peers` not read or not trusted, so that the mixed phase cannot be told, the blocking remedy
+      of `SYSTEM_AUTH_REPLICATION` and its check by hand end "; only if no peer already runs HCD 2.0, which this tool
+      cannot tell while nodes/peers cannot be read or trusted (in the mixed phase, no schema change and no repair; if
+      one does, upgrade no further node and report to the upgrade owner)" (`KEYSPACE_REPLICATION`, graded then for a
+      replication that gives no node a replica only, the same way);
+    * a low count graded as for `system_auth`: a warning below three in a data center of three nodes or more ("dc1 has 1
+      replica and 3 nodes, fewer than the 3 recommended"), none in a data center of one or two nodes, although with
+      several data centers HCD 2.0's `ANY` and `ONE` are served by any data center, so no count costs it anything: the
+      warning follows the recommendation, which the message says; nothing for more replicas than nodes, which nothing of
+      HCD 2.0 reads at `LOCAL_QUORUM` (the `ALTER` still lowers such a factor to the nodes); `SimpleStrategy` over
+      several data centers no problem when its factor is at least the nodes, all counted (a replica on every node: DSE's
+      defaults on two data centers of one node); the consequences: ", so dc2 holds no replica of <keyspace>" for a data
+      center of the nodes not listed, at 0 or with no number, ", so a data center of the nodes may hold no replica of
+      part of <keyspace>" for `SimpleStrategy` over several data centers, ", so no node holds a replica of <keyspace>"
+      where no data center of the nodes has a replica (a factor missing, 0 or no number, no data center listed with a
+      replica, or none of the nodes' listed, the nodes all counted), and a data center of no node listed with no number
+      an item without a consequence;
+    * the message names what HCD 2.0 does with the keyspace: the consistency levels above for `system_distributed` and
+      `system_traces` (the repair history and the repair traces "once repairs are allowed again after the upgrade",
+      since repairs are refused in `DSE_6`), "HCD 2.0 does not read or write <keyspace>, which only DSE uses" for DSE
+      core's own (`dse_security`, `dse_leases`, `dse_perf`, `dse_system`, `dse_insights`, `dse_audit`, `solr_admin`,
+      `system_backups`), "HCD 2.0 itself does not use <keyspace> (its clients may)" for another keyspace chosen by its
+      name (a user keyspace named `system_*` or `dse_*` is checked too); the keyspaces of `NON_CORE_KEYSPACE` (a DSEFS
+      keyspace named in `dse.yaml` among them), Graph keyspaces and keyspaces on `EverywhereStrategy` or `LocalStrategy`
+      left out; a keyspace absent from the schema read gives nothing, one whose replication cannot be read is named in
+      the upgrade step ("not checked (its replication cannot be read, see UNLOADABLE_KEYSPACE)");
+    * a failure of the check is a warning `INSPECTION_ERROR`, not blocking as the other guards are, since the check
+      never blocks (untested: nothing in the inputs makes it throw); the check runs before the one of `system_auth`,
+      whose remedy then says when it did not complete; the upgrade step "Replication of the other system keyspaces".
+    From the local run L07 (2026-11-01, DSE 6.9.26: a single node and a data center of three nodes at one replica of
+    `system_auth` upgraded as they are), the owner asking for the fix in this change: DSE writes no `nodes/peers` on a
+    node that never had a peer, which `NodeInspector` took for a file not read (a line of P23's second follow-up
+    `5e367f2e3f`, whose message's "DSE always writes both" this corrects), so a single node on DSE's defaults got a
+    `SYSTEM_AUTH_REPLICATION` warning. Now a missing `nodes/peers` is no peer, with an info `NO_PEERS_FILE` and a caveat
+    on the remedies of `SYSTEM_AUTH_REPLICATION` and `KEYSPACE_REPLICATION`, since a lost file would count the node
+    alone (the fixtures also hold DSE's empty map for a node with no peer: both forms exist), decided while
+    implementing, the same way: the peers not trusted, with a blocking `UNREADABLE_INPUT` as for a `nodes/peers` that
+    cannot be read (the releases and workloads of the peers, and the mixed phase, cannot be checked without them), when
+    a `nodes/peers.old` is left, which DSE and HCD 2.0's import put back in place of `nodes/peers` at the next start,
+    whether `nodes/peers` is there or not; when `nodes/peers` is missing with a `nodes/peers.txn` left (a first write in
+    progress or interrupted, which nothing recovers); when it changed while it was read (its existence, file key, size
+    and modification time looked at before and after the read: a running DSE rewriting it, a read failing because the
+    file was moved away in between included); and when its attributes cannot be read; in each its peers not used and the
+    nodes counted a lower bound, and DSE hints files for host ids of no known node an info `PENDING_HINTS` in place of
+    the warning (also with `nodes/local` missing); the decision `NodeInspector.peersFileProblem`, tested on its own; run
+    with `--nodetool`, a missing `nodes/peers` while `nodetool status` lists more than one node is a lost file, a
+    blocking `UNREADABLE_INPUT` in place of the info ("cannot read nodes/peers: it is missing, but nodetool status lists
+    <n> nodes, so the file is lost …", its remedy to restart DSE on the node, wait until `nodetool status` shows its
+    peers and run the tool again, then to report to the upgrade owner if the file is still missing), and DSE's empty map
+    then a stale file, blocking the same way, also when `nodes/local` records no data center, not with `nodes/local`
+    missing or unreadable (the tool may then not look at DSE's metadata directory at all), with peers recorded the count
+    not compared, as nodes joining or leaving make it differ for a while, and without `--nodetool` DSE's empty map
+    trusted as before, being what DSE writes for a node without a peer, from the review, so that the tool checks itself
+    what the info asks of the operator; the check of `nodes/local` (P22's, `local.old` only) left as it is. The
+    documents, from L07: with one replica of `system_auth` every other node of the data center must be up while an
+    upgraded node starts, even one with no row of `role_permissions`, and with two nodes down they start together
+    (section 1 item 7, section 3b); the single node and the three nodes at one replica in the Validated list, what L07
+    did not run left in the Not validated list; the WARNs `No DSE peers found, the mode can be dropped …` (section 3b
+    step 4) and `No CC4 peer metadata found to migrate, falling back to system tables` (section 5, F2). From the review
+    of the restack of P24 and P25 on it, decided while implementing, the same way: the aggregate blocks on a ready
+    report that records no peer beside the reports of other nodes (P24's second commit, `NO_PEERS_RECORDED`), and
+    `--paxos-rollback` trusts `nodes/peers` by the same rules, with a remedy of its own that never starts DSE (P25's
+    second commit); a missing `nodes/peers` still leaves the rollback's data centers unknown, as the consistency of its
+    reads depends on them. The info `NO_PEERS_FILE`, without proof that the file is lost, asks the operator to report to
+    the upgrade owner if `nodetool status` lists other nodes, while the blocking findings, which have that proof, first
+    ask for a restart of DSE and a new run, then for the report if the file is still missing: kept as they are, for the
+    owner to confirm or overrule.
 
 Also decided: the generic in-JVM dtest fix (`Instance`, `WithProperties`) is its own PR off `main-5.0`, P00, merged
 before P13; `DseCompat` lands whole in P02 (its texts per 1.8: P11 and P12 extend them). The six restored legacy framing
@@ -3776,7 +3974,10 @@ blocks (7.2.20); both confirmed by the owner the same day (7.1.40).
     as the runbook's item 7 asks of each, not only the node's own; blocking in the mixed phase too (7.1.44); with
     several data centers the other keyspaces of item 7 stay a check by hand. Revised the same day by the owner's
     answers to 7.1.44's choices: replicas of `system_auth` required in every data center, three recommended, a warning
-    below them, single-node and small development clusters upgraded as they are (P23's third follow-up).*
+    below them, single-node and small development clusters upgraded as they are (P23's third follow-up). On
+    2026-11-01 the other keyspaces of item 7 too, with the same rule, checked by the new warning
+    `KEYSPACE_REPLICATION` with several data centers (7.1.47, P23's fourth follow-up), and a missing `nodes/peers` read
+    as no peer, from L07.*
 24. **The sstables of the four tables `system_info_encryption` encrypted, left encrypted after the restart** (from L06,
     2026-10-30; a reminder of 7.2.22's deferral). Once the setting is off and DSE restarted, their schema is
     `LZ4Compressor` again, the tool no longer reports `TDE_TABLE`, and their sstables stay encrypted until the two
@@ -3872,9 +4073,9 @@ Every PR in the table carries the label `dse6-split` (section 4); the owner foll
 | P20 | `dse6/p20-view-wire` | P19 | #96 (draft) | PR open (3dx); ported to origin (`datastax/cassandra#2756`, draft, label `dse-to-hcd2`, 3dz) | at `8a2390b74c` (restacked on P11's follow-up, the same patch, 2026-10-30; before: `8bce824c5b`, two commits, 3dz; before: `7255ad8d9e`, one commit, 3dx); C1, C8; two review rounds; on P19 (decided while preparing: the owner's view-batch wording changes P19's code); merges after P00; new code: the advice of a kept view batch (7.1.27); adds the view hunks P10 left out; restores the texts of P07 and the `hidden_columns` lines of P13; closes P07's `restoreDdlFreeze` item; the sibling rule with P15 and P16; 7.2.13 and 7.2.14 decided (a follow-up, P26); 1.2's row (the view-batch ERROR only); ported to the integration branch (`1751a64229`); follow-up commit decided (3dy): "or repair the view" (7.2.13), done (3dz): the repair of the view on every node first; ported to the integration branch (`cdfe5b5737`); P26 on it (7.2.14) |
 | P21 | `dse6/p21-multi-dc-tests` | preview | #103 (draft) | PR open (3dy); ported to origin (`datastax/cassandra#2763`, draft, label `dse-to-hcd2`, 3dz; the origin head still the one before the rebase) | at `c6b83197dc` (rebased on the rebuilt preview branch, the same patch, 2026-10-30; before: `17ac3d75af`, one commit, rebased on the rebuilt preview branch, the same patch, 3dz; before: `9d13ffbccc`, 3dy; the branch was planned as `dse6/p21-two-dc-tests`); C1, C6; two review rounds; on the preview branch, per 7.2.17: (a), the owner's choice (7.1.38); test-only, 1.2's row: none; takes the integration branch's wording of `MixedModeMultiDcAccessControlTest` (P16's port, 3dx); ported to the integration branch (`612b479b15`) |
 | P22 | `dse6/p22-preflight-node` | preview | #99 (draft) | PR open (3dy); ported to origin (`datastax/cassandra#2759`, draft, label `dse-to-hcd2`, 3dz; the origin head still the one before the rebase) | at `b580893480` (the second follow-up, the whole key directory and its keytab in the TDE remedies, from L06, 2026-10-30, five review rounds, ported to the integration branch with P23's as `02dfb47dcb` on `dse-to-cc5-split-fixes`, 7.1.43; before: `671bbffd3d`, rebased on the rebuilt preview branch, the same patch, 2026-10-30; before: `d99b74159b`, two commits: `180569f3ab`, amended with the remedy for encrypted DSE hints files, 7.2.19, and rebased on the rebuilt preview branch, 3dz; on it the follow-up `d99b74159b` of the TDE texts, 7.2.22; before: `ba13ced3d3`, 3dy); C1, C4, C6, C7; three review rounds, five for the follow-up; restores a text of P18 (3dw); the javadocs of `CassandraAuthorizer` restored by P23 instead (3dy); `DseTableReader` and `DseNodeFixture` cut, their other parts in P23 and P25; new test helper `HintsDescriptorBytes`; new code: `HINTS_COMPRESSION`, blocking, on the key and on the headers of DSE hints files (7.1.22, 7.1.30; the header check beyond the approval, 7.2.19), and `HINTS_UNREADABLE`; `upgrade_steps`, `pre-hcd-`; 1.2's row: none in the server; texts P23, P24 and P25 restore listed under P22; ported to the integration branch (`d040ecca9f`; the remedy for encrypted hints files `2b49cfe285`, 3dz; the TDE texts `57a86d1e49`, 7.2.22, on `dse-to-cc5-split-fixes` and the integration branch, built on `f8502591f8`, fast-forwarded, merged as `e3750a9afb`; it replaces `ccfdbce99b`) |
-| P23 | `dse6/p23-preflight-schema` | P22 | #100 (draft) | PR open (3dy); ported to origin (`datastax/cassandra#2760`, draft, label `dse-to-hcd2`, 3dz; the origin head still the one before the rebase) | at `29b83b5df5` (four commits: the third follow-up, `SYSTEM_AUTH_REPLICATION` graded for small clusters after the owner's answers to 7.1.44's choices, 2026-10-31, twelve review rounds, ported to the integration branch as `2ea81d5c5e`; before: `5e367f2e3f`, three commits: the second follow-up, `SYSTEM_AUTH_REPLICATION`, 2026-10-31, 7.1.44, twelve review rounds, ported to the integration branch as `36d3cf24ad`; before: `1dbacc0242`, two commits: the PR's commit rebased on P22's second follow-up and the follow-up, the system tables of `TDE_TABLE`, from L06, 2026-10-30, five review rounds, ported to the integration branch with P22's as `02dfb47dcb`, 7.1.43; before: `7d3e51000c`, restacked on P11's follow-up, the same patch, 2026-10-30; before: `4500dfd9af`, one commit, rebased on P22's follow-up, 7.2.22, its `encryptedTablesBlock` taking the new texts; before: `b8a9327335`, rebased, 3dz; `49e59dc403`, 3dy); C1, C6; four review rounds, five for the follow-up, twelve for the second, twelve for the third; restores P07's, P06's (the javadocs of `CassandraAuthorizer`, planned for P22) and P22's texts; `big` sstables refused before they are opened; names escaped; `access_controls`; 1.2's row: none in the server; texts P24 and P25 restore listed under P23; ported to the integration branch (`84dc15e9ea`) |
-| P24 | `dse6/p24-preflight-aggregate` | P23 | #101 (draft) | PR open (3dy); ported to origin (`datastax/cassandra#2761`, draft, label `dse-to-hcd2`, 3dz; the origin head still the one before the rebase) | at `312b7555ca` (restacked on P23's third follow-up, the same patch, 2026-10-31; before: `04cd3147a1`, restacked on P23's second follow-up, the same patch, 2026-10-31; before: `828bbb6c7a`, rebased on P23's follow-up, the same patch, 2026-10-30; before: `ca843622e6`, restacked on P11's follow-up, the same patch, 2026-10-30; before: `86155e3946`, one commit, rebased on P22's follow-up, the same patch, 7.2.22; before: `2af97becd5`, rebased, 3dz; `35094ffb65`, 3dy); C4, C6; four review rounds; restores P22's and P23's texts; strict reading of the reports, `NOT_A_FILE_SKIPPED`, `--aggregate` with `--json` and `--help` only; new `STALE_REPORT`, blocking, 24 hours and 10 minutes (7.2.20); 1.2's row: none; texts P25 restores listed under P24; ported to the integration branch (`74c0c885c7`) |
-| P25 | `dse6/p25-preflight-paxos-rollback` | P24 | #102 (draft) | PR open (3dy); ported to origin (`datastax/cassandra#2762`, draft, label `dse-to-hcd2`, 3dz; the origin head still the one before the rebase) | at `541f05160c` (restacked on P24, the same patch, after P23's third follow-up, 2026-10-31; before: `8730071e04`, restacked on P24, the same patch, 2026-10-31; before: `98e58446ae`, rebased on P24, the same patch, 2026-10-30; before: `ce5283134f`, restacked on P11's follow-up, the same patch, 2026-10-30; before: `9c3ecca631`, one commit, rebased on P22's follow-up, the same patch, 7.2.22; before: `bb7eb312ad`, rebased, 3dz; `52af03c110`, 3dy; the branch was planned as `dse6/p25-preflight-paxos`); C1, C2, C4, C6, C7 (`pre-hcd-`, `hcd-written-quarantine`); four review rounds; restores P22's, P23's and P24's texts; non-trie sstables refused before they are opened (P23's risk, confirmed); a data directory without `system.paxos` a problem (a review blocker); `valid_until`; the guard `DOCUMENT_REFERENCE`; 1.2's row: none; its tool sources equal the integration branch's; ported to the integration branch (`ed17b13c51`) |
+| P23 | `dse6/p23-preflight-schema` | P22 | #100 (draft) | PR open (3dy); ported to origin (`datastax/cassandra#2760`, draft, label `dse-to-hcd2`, 3dz; the origin head still the one before the rebase) | at `681ce4c6ce` (five commits: the fourth follow-up, `KEYSPACE_REPLICATION` for the other replicated system keyspaces with several data centers after the owner's answer of 7.1.47, and a missing `nodes/peers` read as no peer, from L07, 2026-11-01, twenty review rounds and three of the restack, ported to the integration branch as `752d025a58`; before: `29b83b5df5`, four commits: the third follow-up, `SYSTEM_AUTH_REPLICATION` graded for small clusters after the owner's answers to 7.1.44's choices, 2026-10-31, twelve review rounds, ported to the integration branch as `2ea81d5c5e`; before: `5e367f2e3f`, three commits: the second follow-up, `SYSTEM_AUTH_REPLICATION`, 2026-10-31, 7.1.44, twelve review rounds, ported to the integration branch as `36d3cf24ad`; before: `1dbacc0242`, two commits: the PR's commit rebased on P22's second follow-up and the follow-up, the system tables of `TDE_TABLE`, from L06, 2026-10-30, five review rounds, ported to the integration branch with P22's as `02dfb47dcb`, 7.1.43; before: `7d3e51000c`, restacked on P11's follow-up, the same patch, 2026-10-30; before: `4500dfd9af`, one commit, rebased on P22's follow-up, 7.2.22, its `encryptedTablesBlock` taking the new texts; before: `b8a9327335`, rebased, 3dz; `49e59dc403`, 3dy); C1, C6; four review rounds, five for the follow-up, twelve for the second, twelve for the third, twenty (and three of the restack) for the fourth; restores P07's, P06's (the javadocs of `CassandraAuthorizer`, planned for P22) and P22's texts; `big` sstables refused before they are opened; names escaped; `access_controls`; 1.2's row: none in the server; texts P24 and P25 restore listed under P23; ported to the integration branch (`84dc15e9ea`) |
+| P24 | `dse6/p24-preflight-aggregate` | P23 | #101 (draft) | PR open (3dy); ported to origin (`datastax/cassandra#2761`, draft, label `dse-to-hcd2`, 3dz; the origin head still the one before the rebase) | at `d669269300` (two commits: the PR's commit restacked on P23's fourth follow-up, `152b56eb85`, and the second commit, `NO_PEERS_RECORDED`, 2026-11-01, ported to the integration branch as `8277572289`; before: `312b7555ca`, restacked on P23's third follow-up, the same patch, 2026-10-31; before: `04cd3147a1`, restacked on P23's second follow-up, the same patch, 2026-10-31; before: `828bbb6c7a`, rebased on P23's follow-up, the same patch, 2026-10-30; before: `ca843622e6`, restacked on P11's follow-up, the same patch, 2026-10-30; before: `86155e3946`, one commit, rebased on P22's follow-up, the same patch, 7.2.22; before: `2af97becd5`, rebased, 3dz; `35094ffb65`, 3dy); C4, C6; four review rounds; restores P22's and P23's texts; strict reading of the reports, `NOT_A_FILE_SKIPPED`, `--aggregate` with `--json` and `--help` only; new `STALE_REPORT`, blocking, 24 hours and 10 minutes (7.2.20); 1.2's row: none; texts P25 restores listed under P24; ported to the integration branch (`74c0c885c7`) |
+| P25 | `dse6/p25-preflight-paxos-rollback` | P24 | #102 (draft) | PR open (3dy); ported to origin (`datastax/cassandra#2762`, draft, label `dse-to-hcd2`, 3dz; the origin head still the one before the rebase) | at `a79c1783f5` (two commits: the PR's commit restacked on P24, `5310e5c2cd`, and the second commit, `nodes/peers` trusted by the node inspection's rules, 2026-11-01, ported to the integration branch as `b7b3ed7e31`; before: `541f05160c`, restacked on P24, the same patch, after P23's third follow-up, 2026-10-31; before: `8730071e04`, restacked on P24, the same patch, 2026-10-31; before: `98e58446ae`, rebased on P24, the same patch, 2026-10-30; before: `ce5283134f`, restacked on P11's follow-up, the same patch, 2026-10-30; before: `9c3ecca631`, one commit, rebased on P22's follow-up, the same patch, 7.2.22; before: `bb7eb312ad`, rebased, 3dz; `52af03c110`, 3dy; the branch was planned as `dse6/p25-preflight-paxos`); C1, C2, C4, C6, C7 (`pre-hcd-`, `hcd-written-quarantine`); four review rounds; restores P22's, P23's and P24's texts; non-trie sstables refused before they are opened (P23's risk, confirmed); a data directory without `system.paxos` a problem (a review blocker); `valid_until`; the guard `DOCUMENT_REFERENCE`; 1.2's row: none; its tool sources equal the integration branch's; ported to the integration branch (`ed17b13c51`) |
 | P26 | `dse6/p26-view-stored-updates` | P20 | #104 (draft) | PR open (3dz); ported to origin (`datastax/cassandra#2764`, draft, base `dse6/p20-view-wire`, label `dse-to-hcd2`, 3dz) | at `fbf0335bbd` (restacked on P11's follow-up, the same patch, 2026-10-30; before: `7c43bffe6e`, one commit, 3dz); new code decided by the owner (7.2.14: translate as a follow-up, 7.1.35); three review rounds, clean; merges after P00 (its PR body: "merges after #75"); translates the view updates of DSE's batchlog, hints and, beyond the plan, commit log segments, only when the catalog lists exactly the column (else a WARN once per view and the behaviour of before); 1.2's row: none; `DseFixtures` (P01's) gains the DSE layout helpers, no DSE-written fixture holding such an update (a collection item); the class javadoc of `DseViewHiddenColumnCatalog` extended after the sentence of the sibling rule, no conflict of its own; new in-JVM `Dse6StoredViewUpdatesTest`; ported to the integration branch (`a19d77fdaa`) |
 
 Status values: planned, in progress, blocked, PR open, merged.
@@ -3909,3 +4110,9 @@ procedure for an HCD 2.0 node lost for good and the property of the silence thre
 runbook's section 6, its header lists and the reference marked so. The owner's answers to the choices of 7.1.44
 (2026-10-31): P23's third follow-up (`29b83b5df5`, `SYSTEM_AUTH_REPLICATION` graded for small clusters), P24 and P25
 restacked on it (`312b7555ca`, `541f05160c`); `2ea81d5c5e` for the integration branch, on `dse-to-cc5-split-fixes`.*
+*On 2026-11-01, the owner's answer on the other replicated system keyspaces (7.1.47) and the local run L07 (a single
+node and a data center of three nodes at one replica of `system_auth` upgraded as they are on DSE 6.9.26): P23's fourth
+follow-up (`681ce4c6ce`, `KEYSPACE_REPLICATION`, and a missing `nodes/peers` read as no peer), P24 and P25 restacked on
+it (`152b56eb85`, `5310e5c2cd`), each with a second commit (`d669269300`: `NO_PEERS_RECORDED`; `a79c1783f5`:
+`nodes/peers` trusted by the Paxos rollback as by the node inspection); `752d025a58`, `8277572289` and `b7b3ed7e31` for
+the integration branch, on `dse-to-cc5-split-fixes`.*

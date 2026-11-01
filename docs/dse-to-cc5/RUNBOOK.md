@@ -13,14 +13,14 @@
 > the same day, with a check of DSE's `hints_compression` added to section 1 at the upgrade owner's request (not
 > validated); its additions of 2026-10-30, the procedure for a DSE node lost for good during the upgrade (section 6),
 > which follows the code change the upgrade owner chose, with the texts of appendices A.3, A.4, A.7 and A.9 as HCD 2.0
-> now words them and the advice for a materialized view in section 6's entry on a batch that cannot be decoded, and
-> its corrections of the same day, the preflight tool's texts as it now words them (they cite no runbook section any
-> more; section 1, appendix A.11), its new checks (the hints files of section 1, the age of the reports the aggregate
-> reads, how long the reads of section 4 step 6 hold) and the snapshot tag `pre-hcd-<timestamp>` (section 3b step 1,
-> section 4), and its corrections of 2026-10-30, with the code changes the upgrade owner chose (section 6's procedure
-> for a node lost for good, now a DSE node or an HCD 2.0 node, with its silence threshold as a system property and the
-> texts of appendix A.7; the advice for a materialized view in section 6's entry on a batch that cannot be decoded; the
-> view updates DSE stored, which HCD 2.0 now replays, section 6 and appendix A.10; no plain-text retry of internode TLS
+> now words them and the advice for a materialized view in section 6's entry on a batch that cannot be decoded, and its
+> corrections of the same day, the preflight tool's texts as it now words them (they cite no runbook section any more;
+> section 1, appendix A.11), its new checks (the hints files of section 1, the age of the reports the aggregate reads,
+> how long the reads of section 4 step 6 hold) and the snapshot tag `pre-hcd-<timestamp>` (section 3b step 1, section
+> 4), and its corrections of 2026-10-30, with the code changes the upgrade owner chose (section 6's procedure for a node
+> lost for good, now a DSE node or an HCD 2.0 node, with its silence threshold as a system property and the texts of
+> appendix A.7; the advice for a materialized view in section 6's entry on a batch that cannot be decoded; the view
+> updates DSE stored, which HCD 2.0 now replays, section 6 and appendix A.10; no plain-text retry of internode TLS
 > towards DSE nodes, section 1 and appendix A.9; `system_info_encryption` in `dse.yaml` as the setting with which DSE
 > encrypts its hints files, section 1 and appendix B; the preflight's findings on encryption, which name what
 > `system_info_encryption` encrypts and the order of the restart and of the rewrite, section 0, section 1 and appendix
@@ -34,9 +34,17 @@
 > nodes, so that single-node and small development clusters can be upgraded as they are, and the higher replication
 > factor of item 7 bounded by the nodes of the data center) and from a test run on DSE 6.9.26 (section 6's procedure for
 > an HCD 2.0 node lost for good, validated up to its assassination, and the system property of its silence threshold),
-> await the upgrade owner's approval (what these corrections report as validated is in the Validated list below; the
-> rest is not validated); not for production.** The versions and what each changed are in the reference's [Header
-> history](RUNBOOK-REFERENCE.md#history).
+> and its corrections of 2026-11-01, with the code change the upgrade owner chose (the preflight's check of the other
+> keyspaces of section 1 item 7 with several data centers, section 1 items 0 and 7, and section 3a P0) and from a test
+> run on DSE 6.9.26 (a single node and a data center of three nodes with one replica of `system_auth` upgraded as they
+> are, with the fix the upgrade owner asked for, a node with no `nodes/peers` read as having no peer and a `nodes/peers`
+> changed while read or left half written by DSE now blocking, a missing or empty `nodes/peers` while `nodetool status`
+> lists other nodes blocking when the preflight runs nodetool, the aggregate blocking on a node report that records no
+> peer beside the reports of other nodes, and the rollback mode leaving a `nodes/peers` it cannot trust (changed while
+> read, left half written, damaged, attributes unreadable) unused, section 1 item 0 and section 4; section 1 item 7,
+> section 3b with step 4, and section 5), await the upgrade owner's approval (what these corrections report as validated
+> is in the Validated list below; the rest is not validated); not for production.** The versions and what each changed
+> are in the reference's [Header history](RUNBOOK-REFERENCE.md#history).
 > This is the operator's text: what to do, how to check it, and when to stop. Each section ends with a "Details" link
 > to [`RUNBOOK-REFERENCE.md`](RUNBOOK-REFERENCE.md), the reference: the rationale, the edge cases and the detail of
 > what was validated. Section, item, step and check numbers are the same in both files.
@@ -50,7 +58,7 @@
 
 <a id="validated"></a>**Validated** (the header's Validated row, as a matrix; test clusters of three nodes in three
 racks, or two data centers of three nodes, each with a rack of two nodes and a rack of one, and, where said below, one
-data center of two or three nodes in one rack; development builds of this work; details:
+data center of two or three nodes in one rack, or a single node; development builds of this work; details:
 [reference](RUNBOOK-REFERENCE.md#validated)):
 
 | DSE release, topology | No internode TLS | `internode_encryption: dc` | `rack` | `all` |
@@ -72,7 +80,12 @@ one above it taken and logged), the assassination of the live DSE node refused a
 while that DSE node was alive (section 6). On DSE 6.8.65 and 6.9.26, one data center of two or three nodes in one rack:
 the replay of the view updates DSE stored in its batchlog, hints and commit log (section 6), and the order of the
 restart and of the rewrite with `system_info_encryption`, except the replay of encrypted commit log segments and the
-rewrite once every node runs with the setting off (section 1).
+rewrite once every node runs with the setting off (section 1). On DSE 6.9.26 with authentication, `system_auth` at DSE's
+default (one replica): a single node on DSE's shipped configuration upgraded as it is, flag drop included; one data
+center of three nodes in one rack upgraded as it is, one node at a time with the others up, the preflight's
+`SYSTEM_AUTH_REPLICATION` warning and its mixed-phase remedy as written, and an upgraded node refused at its start while
+another node of the data center was down; with two nodes down, neither started alone and both did when started together
+(section 1 item 7, section 3b, section 5).
 
 <a id="not-validated"></a>**Not validated** (the header's Not validated row; each also marked where it applies; details:
 [reference](RUNBOOK-REFERENCE.md#not-validated)):
@@ -104,9 +117,21 @@ rewrite once every node runs with the setting off (section 1).
   encrypted hints files it ran) and `STALE_REPORT` (unit tests only) ([section 1](#s1-tls69), [Required DSE
   release](#s1-release), [appendix A.11](#a11)); the `-Dcassandra.ssl_storage_port` part of appendix A.11's check by
   hand (1) ([A.11](#a11)).
-- The preflight's `SYSTEM_AUTH_REPLICATION`, blocking and warning, and the higher replication factor of item 7 bounded
-  by the nodes of the data center (unit tests only); a single node, or a data center with fewer than three replicas of
-  `system_auth`, upgraded as it is ([item 0](#s1-item0), [item 7](#s1-item7)).
+- The preflight's `SYSTEM_AUTH_REPLICATION` blocking, its warning on other cases than one data center of three nodes at
+  one replica, its silence on a single node (the test run had a version that warned there), and the higher replication
+  factor of item 7 bounded by the nodes of the data center (unit tests only); not run: the flag drop of a data center of
+  three nodes at one replica of `system_auth`, and a rollback of it or of a single node; not upgraded as they are:
+  several data centers, or a data center of more than three nodes, below three replicas, a data center of two nodes, or
+  of three nodes at two replicas, a single node that once had peers, or one with `system_auth` on
+  `NetworkTopologyStrategy` or `EverywhereStrategy`; on DSE 6.8, none of it ([item 0](#s1-item0), [item 7](#s1-item7)).
+- The preflight's blocking `UNREADABLE_INPUT` on a `nodes/peers` changed while read, left half written by DSE (with a
+  `peers.old` or a `peers.txn`), whose attributes cannot be read, or missing or empty while `nodetool status` lists
+  other nodes, and its `PENDING_HINTS` info and `Hints` step then; the info `NO_PEERS_FILE` on a missing `nodes/peers`,
+  and its caveat on the remedies of `SYSTEM_AUTH_REPLICATION` and `KEYSPACE_REPLICATION`; the aggregate's
+  `NO_PEERS_RECORDED`; the rollback mode leaving a `nodes/peers` it cannot trust (changed while read, left half written,
+  damaged, attributes unreadable) unused (unit tests only) ([item 0](#s1-item0), [section 4 step 5](#s4-step5)).
+- The preflight's `KEYSPACE_REPLICATION` on item 7's other keyspaces, with several data centers, and with one known at
+  most for a replication that gives no node a replica (unit tests only) ([item 0](#s1-item0), [item 7](#s1-item7)).
 - EC2 snitches, `Ec2MultiRegionSnitch` across regions, `prefer_local` ([item 0](#s1-item0), [step 3](#s3b-step3)).
 - A DSE node started, or a rollback, while every seed it lists runs HCD 2.0; a data center down during the mixed phase
   ([Seeds](#s3b-seeds), [section 3](#s3-order-dc)).
@@ -463,12 +488,27 @@ when the replication can no longer be changed, its remedy is to upgrade no furth
 owner); it warns where an upgraded node could not start while another node of its data center is down (one or two
 replicas in a data center of three nodes or more, or so many above its nodes that `LOCAL_QUORUM` needs every node, four
 or five on three nodes), its remedy, item 7's `ALTER` and repair, optional (in the mixed phase it only states the risk);
-and it warns, asking for the check by hand, when the data centers of the nodes are not all known, or a nodes file is
-missing or cannot be read, and nothing blocks *(blocking and warning: not validated, unit tests only)*. It does not
-check the per-table NodeSync flag, the short `gc_grace_seconds` (item 6) or, with several data centers, the replication
-of item 7's other keyspaces: check them by hand. With several data centers, aggregate the reports of every node of every
-data center together: every data center and rack it lists must be the one `nodetool status` shows, and no
-`TOPOLOGY_MISMATCH` may be left unexplained (appendix A.11).
+and it warns, asking for the check by hand, when the data centers of the nodes are not all known, or `nodes/local` is
+missing, or a nodes file cannot be read, or `nodes/peers` is being rewritten by DSE (a missing `nodes/peers` is read as
+no peer: DSE 6.9.26 did not write it on a node that never had a peer; DSE can also write an empty one), and
+`SYSTEM_AUTH_REPLICATION` then blocks only on what blocks whatever the other nodes are (a `nodes/peers` that cannot be
+read, changed while read, or left half written by DSE, with a `peers.old` or a `peers.txn`, is itself a blocking
+`UNREADABLE_INPUT`: follow its remedy; when `nodes/peers` cannot be read or trusted, its blocking remedy and its check
+by hand apply only if no peer runs HCD 2.0 yet, and if one does, upgrade no further node and report to the upgrade
+owner; when `nodes/peers` is missing, as on a node that never had a peer, the info `NO_PEERS_FILE` says that this node
+was counted alone: if `nodetool status` lists other nodes, apply no remedy of `SYSTEM_AUTH_REPLICATION` or
+`KEYSPACE_REPLICATION` and report to the upgrade owner; run with `--nodetool`, the tool checks it itself, a blocking
+`UNREADABLE_INPUT` when `nodetool status` lists other nodes, as for an empty `nodes/peers`, and the aggregate blocks on
+a ready report that records no peer beside the reports of other nodes, `NO_PEERS_RECORDED`) *(blocking: not validated,
+unit tests only; the warning on too few replicas validated on DSE 6.9.26 on one data center of three nodes at one
+replica; the warning on nodes not all known, and the caveat when `nodes/peers` cannot be trusted: unit tests only)*.
+With several data centers it also checks the replication of item 7's other keyspaces (`KEYSPACE_REPLICATION`; with one
+data center known at most, only for a replication that gives no node a replica; a warning, its remedy item 7's `ALTER`
+and repair for that keyspace, optional for a low count only (a data center without replicas, or a value that is no
+number, is to be changed); in the mixed phase, no change) *(not validated, unit tests only)*. It does not check the
+per-table NodeSync flag or the short `gc_grace_seconds` (item 6): check them by hand. With several data centers,
+aggregate the reports of every node of every data center together: every data center and rack it lists must be the one
+`nodetool status` shows, and no `TOPOLOGY_MISMATCH` may be left unexplained (appendix A.11).
 
    **EC2 snitches** *(not validated)*. If DSE runs `Ec2Snitch` or `Ec2MultiRegionSnitch` (as `endpoint_snitch`, or as
    the `delegated_snitch` of `dse.yaml` behind `DseDelegateSnitch`), whatever names `nodetool status` shows: in HCD
@@ -581,36 +621,54 @@ the upgrade: turn its flag off, then run item 0 and this repair again. If a view
 skipped, do not start the upgrade: report it to the upgrade owner.
 
 <a id="s1-item7"></a>**7. The replication of the replicated system keyspaces** (with one data center, `system_auth`
-only). At step 3b of the order of work. An upgraded node reads DSE's access controls from `system_auth` at
-`LOCAL_QUORUM` when it starts and refuses to start when it cannot (section 3b, "Starting an upgraded node while other
-replicas are down"): with DSE's default for `system_auth`, `SimpleStrategy` with one replica, an upgraded node of a
-cluster of several nodes cannot start while a node holding a replica is down (seen on DSE 6.9.26:
-`internode_compatibility_mode DSE_6 refused: unable to read system_auth.role_permissions at LOCAL_QUORUM (Cannot achieve
-consistency level LOCAL_QUORUM) after <n> attempts in <s> s …`). Every data center must hold replicas of `system_auth`
-(with several data centers, on `NetworkTopologyStrategy` listing each; with one, `SimpleStrategy`, or DSE's
-`EverywhereStrategy`, will do), and no data center more than its nodes can make a `LOCAL_QUORUM` of (two replicas or
-more on one node, four or more on two, six or more on three never meet it). Three replicas in each data center, or as
-many as it has nodes if fewer, are recommended: in a data center of three nodes or more they let the upgrade go on while
-a node is down; keep a higher replication factor, up to the nodes of the data center (more replicas than nodes can raise
-`LOCAL_QUORUM`: five replicas on three nodes need all three up). In a data center of one or two nodes, an upgraded node
-cannot start while another node of it is down, whatever the replicas. Single-node and small development clusters can be
-upgraded as they are. With one data center, the other keyspaces below stay as they are, and the steps below apply to
-`system_auth` alone. With several data centers, in `keyspaces.txt`, each of `system_distributed`, `system_traces` and
-DSE's keyspaces replicated per data center (`dse_security`, `dse_leases`, `dse_perf`, any other `system_*` or `dse_*`
-keyspace, or `solr_admin`, on `SimpleStrategy` or `NetworkTopologyStrategy`; leave `EverywhereStrategy` and
-`LocalStrategy` as they are) must be on `NetworkTopologyStrategy` with every data center listed, at least three replicas
-in each (or as many as it has nodes), keeping a higher replication factor up to the nodes of the data center. The
-preflight (item 0, run after this item) checks `system_auth` in the data centers that the node's `nodes/local` and
-`nodes/peers` record, with `SYSTEM_AUTH_REPLICATION`: blocking where a data center has no replica or `LOCAL_QUORUM`
-cannot be met with every node up, a warning below the recommended replicas in a data center of three nodes or more, or
-so many above its nodes that `LOCAL_QUORUM` needs every node (four or five on three nodes); its remedy gives the `ALTER
-KEYSPACE` of sub-step 2 for them *(not validated, unit tests only)*; with several data centers, check the other
-keyspaces by hand. Where the preflight warns (a data center of three nodes or more below the recommendation, or with so
-many replicas above its nodes that `LOCAL_QUORUM` needs every node), either change the replication of `system_auth` with
-the sub-steps below, or write down that every node of that data center must be up while an upgraded node there starts.
-If no keyspace is to change (with one data center: `system_auth` meets the requirement, and its replicas stay as they
-are), write it down and go on. Otherwise, in this order *(with one data center or several: not validated on a cluster
-that already holds roles and data)*:
+only, unless `KEYSPACE_REPLICATION` says that no node holds a replica of one). At step 3b of the order of work. An
+upgraded node reads DSE's access controls from `system_auth` at `LOCAL_QUORUM` when it starts and refuses to start when
+it cannot (section 3b, "Starting an upgraded node while other replicas are down"): with DSE's default for `system_auth`,
+`SimpleStrategy` with one replica, and one data center, an upgraded node of a cluster of several nodes cannot start
+while any other node of the data center is down, since the check reads the whole of `role_permissions` and every node
+holds a part of `system_auth`, even one with no row of that table (seen on DSE 6.9.26: `internode_compatibility_mode
+DSE_6 refused: unable to read system_auth.role_permissions at LOCAL_QUORUM (Cannot achieve consistency level
+LOCAL_QUORUM) after <n> attempts in <s> s …`). Every data center must hold replicas of `system_auth` (with several data
+centers, on `NetworkTopologyStrategy` listing each; with one, `SimpleStrategy`, or DSE's `EverywhereStrategy`, will do),
+and no data center more than its nodes can make a `LOCAL_QUORUM` of (two replicas or more on one node, four or more on
+two, six or more on three never meet it). Three replicas in each data center, or as many as it has nodes if fewer, are
+recommended: in a data center of three nodes or more they let the upgrade go on while a node is down; keep a higher
+replication factor, up to the nodes of the data center (more replicas than nodes can raise `LOCAL_QUORUM`: five replicas
+on three nodes need all three up). In a data center of one or two nodes, an upgraded node cannot start while another
+node of it is down, whatever the replicas. Single-node and small development clusters can be upgraded as they are. With
+one data center, the other keyspaces below stay as they are, and the steps below apply to `system_auth` alone, unless
+the preflight's `KEYSPACE_REPLICATION` says that no node holds a replica of one: then fix that keyspace with the steps
+too. With several data centers, in `keyspaces.txt`, each of `system_distributed`, `system_traces` and DSE's keyspaces
+replicated per data center (`dse_security`, `dse_leases`, `dse_perf`, any other `system_*` or `dse_*` keyspace, or
+`solr_admin`, on `SimpleStrategy` or `NetworkTopologyStrategy`; leave `EverywhereStrategy` and `LocalStrategy` as they
+are) follows the rule of `system_auth`: on `NetworkTopologyStrategy` with every data center listed and replicas in each,
+three recommended (or as many as it has nodes if fewer), keeping a higher replication factor up to the nodes of the data
+center. The preflight (item 0, run after this item) checks `system_auth` in the data centers that the node's
+`nodes/local` and `nodes/peers` record, with `SYSTEM_AUTH_REPLICATION`: blocking where a data center has no replica or
+`LOCAL_QUORUM` cannot be met with every node up, a warning below the recommended replicas in a data center of three
+nodes or more, or so many above its nodes that `LOCAL_QUORUM` needs every node (four or five on three nodes); its remedy
+gives the `ALTER KEYSPACE` of sub-step 2 for them *(blocking: not validated, unit tests only; the warning on too few
+replicas validated on DSE 6.9.26 on one data center of three nodes at one replica; the warning on nodes not all known,
+and the caveat when `nodes/peers` cannot be trusted: unit tests only)*. With several data centers it checks the other
+keyspaces too (with one, only for a replication that gives no node a replica), with `KEYSPACE_REPLICATION`, one warning
+per keyspace and never blocking, since an upgraded node needs none of them to start or to work: where a data center has
+no replica or a value that is no number, `SimpleStrategy` spans the data centers (unless its replication factor is at
+least the nodes, all counted), or a data center of three nodes or more has fewer than the three recommended (no such
+warning in a data center of one or two nodes); its remedy gives sub-steps 1 to 3 for that keyspace, optional for a low
+count only (a data center without replicas, or a value that is no number, is to be changed); in the mixed phase, no
+change *(not validated, unit tests only)*. Where the preflight warns on `system_auth` (a data center of three nodes or
+more below the recommendation, or with so many replicas above its nodes that `LOCAL_QUORUM` needs every node), either
+change its replication with the sub-steps below, or write down that every node of that data center must be up while an
+upgraded node there starts; where it warns on another keyspace, change it with the sub-steps below where the remedy is
+not marked optional, and where it says `optional` (fewer replicas than the three recommended only), change it or write
+down that it stays as it is. For the other keyspaces, the preflight does not flag `SimpleStrategy` whose replication
+factor is at least the nodes (a replica on every node), nor more replicas than the nodes of a data center: the rule
+above still applies to them. When the preflight's step "Replication of the other system keyspaces" says `not checked
+(…)` or `incomplete, see INSPECTION_ERROR`, or its `SYSTEM_AUTH_REPLICATION` says that the other keyspaces were checked
+against the nodes whose data center is known only, check these keyspaces by hand. If no keyspace is to change (with one
+data center: `system_auth` meets the requirement and no `KEYSPACE_REPLICATION` says that no node holds a replica of
+another, and the replicas of `system_auth` stay as they are), write it down and go on. Otherwise, in this order *(with
+one data center or several: not validated on a cluster that already holds roles and data)*:
    1. the NodeSync flag is off on these keyspaces' tables (item 6's first part, its check printed `0`);
    2. through one DSE node, per keyspace:
       `ALTER KEYSPACE <keyspace> WITH replication = {'class': 'NetworkTopologyStrategy', '<dc1>': 3, '<dc2>': 3};`
@@ -688,7 +746,8 @@ Details: [reference, section 3](RUNBOOK-REFERENCE.md#s3).
   `SSTABLE_WITHOUT_TOC` warning is handled as section 1 item 0 says (after the full repair of item 6, expect it for the
   sstables DSE's zero-copy streaming wrote); in the mixed phase the `LIVE_SCHEMA` warning (two schema versions), a
   `PENDING_HINTS` warning for DSE's hints files held for upgraded nodes (3b step 0 leaves them for HCD 2.0 to convert)
-  and the `UPGRADED_PEERS` note are expected.
+  and the `UPGRADED_PEERS` note are expected, and so are the `SYSTEM_AUTH_REPLICATION` and `KEYSPACE_REPLICATION`
+  warnings written down at section 1 item 7, with their mixed-phase remedy.
 - <a id="s3a-p1"></a>P1. `nodetool status` on every node of every data center: every node `UN` in every node's view.
 - <a id="s3a-p2"></a>P2. `nodetool describecluster` on every node of every data center: one schema version before the
   first upgrade; in the mixed phase exactly two, one listing only DSE nodes and one listing only upgraded nodes.
@@ -920,7 +979,9 @@ A.2). If the node refuses to start, look its text up in appendix A.
    `Ignoring incremental node sync metadata … as it is not supported`, `Origin of <n> sstables is unknown or doesn't
    match the local node; commitLogIntervals for them were ignored` (the sstables of DSE's zero-copy streaming),
    `Unable to determine block size for commit log directory: …`, `JMX is not enabled to receive remote connections. …`
-   (local JMX, which `nodetool` uses) and, for proxy grants, the WARN of "Security first", rule 2.
+   (local JMX, which `nodetool` uses), `No DSE peers found, the mode can be dropped …` at the start of a node with no
+   DSE node left (a single node, or the last node of the cluster: the flag drop of section 5 then follows) and, for
+   proxy grants, the WARN of "Security first", rule 2.
 
 <a id="s3b-step5"></a>**5.** Expected on the DSE nodes whose seed list names the upgraded node, once per reconnection:
 `WARN ... Seed gossip version is 11; will not connect with that version`. Not expected:
@@ -969,9 +1030,10 @@ relies on this node's replica of `system_auth` alone, which can miss a grant hel
 data centers, `system_auth` on `NetworkTopologyStrategy` (section 1 item 7) lets the check read in the node's own data
 center (`nodetool compatstatus`: `DSE access controls ignored  : 0 (found by a LOCAL_QUORUM read)`); with
 `SimpleStrategy` the node can refuse at every start, and the flag is no remedy there. With one data center and
-`system_auth` at one replica, DSE's default, the node cannot start while a node holding a replica is down: from three
-nodes on, the three replicas section 1 item 7 recommends rule that out (with fewer than three nodes, an upgraded node
-cannot start while another node is down, whatever the replicas).
+`system_auth` at one replica, DSE's default, the node cannot start while any other node of its data center is down
+(each node holds a part of `system_auth`, and the check reads the whole of `role_permissions`); with two nodes down,
+neither starts alone: start them together. From three nodes on, the three replicas section 1 item 7 recommends rule that
+out (with fewer than three nodes, an upgraded node cannot start while another node is down, whatever the replicas).
 
 <a id="s3b-seeds"></a>**Seeds** (partly validated). Do not change seed lists during the mixed phase; upgrade the seeds
 last (with several data centers, the seeds of each data center last in it). After a DSE seed restarts, wait for `UN` in
@@ -1094,6 +1156,12 @@ need a decision are left (each run rewrites both files):
      `=LOCAL_SERIAL` (`*=<level>` for the others), the level the application uses, never the other;
    * an unknown data center: pass `--dc <name>`; a keyspace with no replica here although the node holds its Paxos
      state: check the replication and the data center;
+   * a `nodes/local` that cannot be read, or a `nodes/peers` the tool cannot trust (changed while read, left half
+     written by DSE, damaged, or its attributes unreadable): the data centers of the cluster are unknown; pass
+     `--serial-consistency <keyspace>=<level>` for the keyspaces whose reads the report leaves to choose (as in the
+     first entry); if the file cannot be read for its permissions, run the tool as root or as the user DSE runs as.
+     This entry keeps exit 1: once every read is named, go to step 6, and do not start DSE before every read has
+     succeeded *(not validated)*;
    * an unreadable `cassandra.yaml` (DSE's default directories assumed) or a data directory without `system.paxos`:
      pass the options the report names (`--conf-dir`, `--cassandra-yaml`, `--data-dir`, `--metadata-dir`);
    * a round that cannot be protected (replication factor 1, step 6) keeps exit 1: accept that its Paxos state is lost
@@ -1323,10 +1391,12 @@ Details: [reference, section 4](RUNBOOK-REFERENCE.md#s4).
   15 s; `nodetool drain`, check it (exit 0 and `DRAINED`); `systemctl stop hcd`; delete
   `<metadata_directory>/dse-upgrade-in-progress`, `dse-peers-seen`, `dse-peers-seen.tmp` and `commitlog/*.log.replayed`;
   `systemctl start hcd`. `compatstatus` must say `NONE`, every node `UN`, counts right at ALL, monitoring green. A few
-  seconds of several schema versions at the first `NONE` start are expected, and so is the WARN
-  `Found a legacy log record … with updateTime based on the stats file, ignoring to allow startup to continue`, once
-  per such record left from the `DSE_6` period. If the start fails: restore
-  `cassandra.yaml` and the JVM options, recreate the marker and start with `DSE_6` (appendix A).
+  seconds of several schema versions at the first `NONE` start are expected, and so is the WARN `Found a legacy log
+  record … with updateTime based on the stats file, ignoring to allow startup to continue`, once per such record left
+  from the `DSE_6` period, and, on a node whose DSE node metadata records no peer (a single node that never had a peer:
+  DSE writes no `nodes/peers` there, or an empty one; seen with no `nodes/peers` only), the WARN `No CC4 peer metadata
+  found to migrate, falling back to system tables`. If the start fails: restore `cassandra.yaml` and the JVM options,
+  recreate the marker and start with `DSE_6` (appendix A).
 - <a id="s5-f3"></a>F3. Every node on `NONE`: `nodetool repair -full -pr`, then
   `nodetool repair -full -pr system_distributed`, on each node in turn (with several data centers, one data center after
   the other). Mandatory, within the deadline of section 1 item 6.
