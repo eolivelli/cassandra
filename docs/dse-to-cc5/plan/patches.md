@@ -3593,7 +3593,9 @@ The owner, on this plan's open questions:
     reads depends on them. The info `NO_PEERS_FILE`, without proof that the file is lost, asks the operator to report to
     the upgrade owner if `nodetool status` lists other nodes, while the blocking findings, which have that proof, first
     ask for a restart of DSE and a new run, then for the report if the file is still missing: kept as they are, for the
-    owner to confirm or overrule.
+    owner to confirm or overrule. *Confirmed on 2026-11-02, the owner: the two remedies stay as they are. The comments
+    that still say DSE always writes `nodes/peers` (`CC4UpgradeNodesPersistence`, `DseNodesFiles`, `CC4NodesFileReader`,
+    `Dse6NonCoreTracesTest`) are left as they are: "the lack of the nodes file is unrealistic in production".*
 
 Also decided: the generic in-JVM dtest fix (`Instance`, `WithProperties`) is its own PR off `main-5.0`, P00, merged
 before P13; `DseCompat` lands whole in P02 (its texts per 1.8: P11 and P12 extend them). The six restored legacy framing
