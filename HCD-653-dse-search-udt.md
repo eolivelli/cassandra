@@ -221,3 +221,58 @@ For completeness (same table as the plain columns): blob to BinaryField, text/va
 Notes:
 1. Only the combinations above were found by reading the validation method end to end (`S/CassandraIndexSchema.java:625-782`).
 2. The line numbers of this section were checked with grep on the file.
+
+## C3 — Indexing a row
+
+### C3.1 How a UDT/tuple value is split into search fields
+
+1. Answer: one Lucene field per leaf value, and one separate **child Lucene document** per UDT/tuple instance. The root columns of the row go in the parent document. Evidence: `S/Cql3SolrSecondaryIndex.java:375-519` (`addTupleToDocuments` creates a new child document, fills it with the leaf fields, and appends it only if it has at least one field :514-517). Confidence HIGH.
+2. The row is read from Cassandra at index time and each cell is turned into field values in `populateDocuments` (`S/AbstractSolrSecondaryIndex.java:1356-1490`). When the column type is a tuple or UDT, `addTupleToDocuments` is called with the split component values (:1445). HIGH.
+3. A nested UDT/tuple produces its own child document through a recursive call (`S/Cql3SolrSecondaryIndex.java:411-424`). So `direc.name.firstname` lives in a child that belongs to the nested UDT `direc.name`, and `direc.city` lives in the child of `direc`. HIGH.
+4. A collection leaf (list or set of simple values) inside a UDT/tuple is added as multi-valued fields on the same child document (:427-465). HIGH.
+5. The child is created only if the tuple field itself is indexed (or docValues) or if one of its sub-fields is a copy field source (:386). `shouldIndexField` is: not a BinaryField, and indexed or has docValues (`S/AbstractSolrSecondaryIndex.java:1198-1202`). HIGH.
+6. Copy fields of a sub-field are applied to the parent document (:507). HIGH.
+
+### C3.2 Collections of UDTs: block join, elements kept together
+
+1. Answer: block join (child documents). Each element of a `list<frozen<udt>>` or `set<frozen<udt>>` calls `addTupleToDocuments`, so each element gets its own child document. `S/Cql3SolrSecondaryIndex.java:635-664` (`addCollectionToDocuments`). Confidence HIGH.
+2. The fields of one element stay together because they are all on the same child document. The query parser `{!tuple}` matches within one child (C4). HIGH.
+3. Multi-valued fields in the parent are not used for UDT elements; they are used only for collections of simple values (:666-672). HIGH.
+4. Block layout: the code first builds the parent as the first document and the children after it, then `postProcessDocuments` moves the parent to the end, so Lucene gets children first, parent last (`S/Cql3SolrSecondaryIndex.java:351-372`). HIGH.
+5. Marker field: every document of a block (only when there is more than one document) gets the field `_parent_`, value `T` on the parent and `F` on the children (:353-366; constants `S/CassandraIndexSchema.java:104-107`). A row without children has no marker. HIGH. Consequence: the filter `-_parent_:F` (C4) works for rows with and without children.
+6. The unique key is added to every document of the block, so that deleting the parent also deletes the children (`S/Cql3SolrSecondaryIndex.java:576-598`, comment at :585-587). The partition-key field goes only to the parent (:560-569). Token fields go to all documents (`S/AbstractSolrSecondaryIndex.java:1052-1085`). HIGH.
+7. The update command treats a request with more than one document as a block (`isBlock`, `S/handler/update/CassandraAddUpdateCommand.java:75`), uses the unique key as the block id (:81) and takes the last document as the parent (:~101). HIGH.
+
+### C3.3 Nulls, unset, null UDT, empty collection
+
+| Case | What is indexed | file:line | Confidence |
+|---|---|---|---|
+| Null or unset sub-field value | Nothing for that sub-field; other sub-fields of the same child are indexed | `S/Cql3SolrSecondaryIndex.java:405-408` | HIGH |
+| Trailing null components (the serialized value is shorter than the type) | Treated as null; the component array is shorter than the type and missing positions are null | `S/Cql3SolrSecondaryIndex.java:402-404` | HIGH |
+| All components null | The child has no fields, so no child document is added (the parent is indexed as usual) | `S/Cql3SolrSecondaryIndex.java:514-517` | HIGH |
+| Null whole UDT/tuple column | No cell exists, so the column is skipped and nothing is indexed for it | `S/AbstractSolrSecondaryIndex.java:~1395-1399` (cell not found: skip) | MEDIUM |
+| Removed or expired cell | Skipped | `S/AbstractSolrSecondaryIndex.java:~1402-1405` | MEDIUM |
+| Empty string in a text/string sub-field | Indexed as an empty value for StrField; the query test uses an empty field with `-field:[* TO *]` (C4) | `S/AbstractSolrSecondaryIndex.java:1147-1160`; `T/functional/Cql3TupleTest.java:821-851` | MEDIUM |
+| Empty string in a numeric (Trie) or DateRange sub-field | Skipped | `S/AbstractSolrSecondaryIndex.java:1151-1154, 1513-1516` | HIGH |
+| Empty frozen `list`/`set` of UDT (collection with zero elements) | Nothing is indexed; an empty accessor is returned | `S/Cql3SolrSecondaryIndex.java:1199`; test `T/functional/FrozenCollectionsTest.java:145` (shouldIndexEmptyFrozenCollectionOfUserDefinedType) | HIGH |
+| BinaryField (blob) sub-field | Never indexed (stored value only comes back from Cassandra) | `S/AbstractSolrSecondaryIndex.java:1198-1202` | HIGH |
+
+### C3.4 Non-frozen UDT: update or delete of a single field
+
+1. The accessor that walks the row filters out the cells of tuple/UDT columns and, for each such column, builds one synthetic "frozen summary cell" (`S/Cql3SolrSecondaryIndex.java:1087-1094` for the filter; :1118-1138 for the summary). The comment at :1065-1079 explains the intent: reuse the frozen tuple logic. HIGH.
+2. The summary cell has the maximum TTL of the sub-cells and the minimum local deletion time of the sub-cells (:1123-1131). HIGH.
+3. The UDT value is rebuilt from the cells: each sub-cell is placed by its cell path index; comment "UDTs only have depth of 1" (:1235-1251). Missing (null) sub-cells stay null. HIGH.
+4. `indexDocument` re-reads the whole row from Cassandra (partition read with the clustering prefix) and builds the document again (`S/Cql3SolrSecondaryIndex.java:797-815`). So an update or a delete of a single UDT field reindexes the whole row document (parent and all children). Confidence HIGH for the re-read; MEDIUM for the claim that the update always goes through this path (the caller of `indexDocument` was not traced for every mutation type).
+5. Test with TTL on a single sub-field of a non-frozen UDT: `T/functional/Cql3SolrTTLTest.java:243` (testNonFrozenTuplesSubFieldsTTL). Test with NULL values in a non-frozen UDT: `T/functional/Cql3TupleTest.java:195` (testNonFrozenUDTWithNULLValues). Tests run in two modes, frozen and non-frozen (`freezeTuples` parameter, :463-476, :489, :521, :552, :716). HIGH.
+
+### C3.5 Deletes
+
+1. Parent and children are deleted together because they share the unique key (see C3.2 item 6). HIGH.
+2. A delete by query (`<delete><query>`) is run against parents only: the query is combined with the exclusion of `_parent_:F` (`S/Cql3CassandraRowWriter.java:46-52`), so children are not counted. Tests: `T/functional/Cql3TupleTest.java:521` (testDeleteByQueryWithSimpleKey, 20 documents become 18 when two rows with children are deleted) and :489, :552. HIGH.
+
+### C3.6 Limits
+
+1. Number of elements: UNANSWERED (no limit found). One sentence: no constant or check on the number of UDT/tuple instances or on the size of a collection exists in the indexing code. Files searched: `S/Cql3SolrSecondaryIndex.java`, `S/AbstractSolrSecondaryIndex.java`, `S/handler/update/CassandraAddUpdateCommand.java`, `S/core/schema/SchemaGenerator.java`, `S/CassandraIndexSchema.java` (grep for max/limit/child/depth/nest returned nothing relevant). Confidence MEDIUM.
+2. Nesting depth: UNANSWERED for a numeric limit; recursion is unbounded in `explodeTupleTypeFields` and `addTupleToDocuments` (`S/core/schema/SchemaGenerator.java:257-261`; `S/Cql3SolrSecondaryIndex.java:411-424`). The Cassandra limit on nesting of frozen types applies on the table side. Test with several levels: `T/functional/Cql3TupleTest.java:1052` and the graph tests (C6). Confidence MEDIUM.
+3. Value size: UNANSWERED, no check found in the files above.
+4. Rejections that act as limits: collections nested in collections are rejected; tuples are rejected in multi-row-document schemas; maps with UDT values are rejected (C2.6).
