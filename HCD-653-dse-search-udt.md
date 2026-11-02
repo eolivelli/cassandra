@@ -276,3 +276,85 @@ Notes:
 2. Nesting depth: UNANSWERED for a numeric limit; recursion is unbounded in `explodeTupleTypeFields` and `addTupleToDocuments` (`S/core/schema/SchemaGenerator.java:257-261`; `S/Cql3SolrSecondaryIndex.java:411-424`). The Cassandra limit on nesting of frozen types applies on the table side. Test with several levels: `T/functional/Cql3TupleTest.java:1052` and the graph tests (C6). Confidence MEDIUM.
 3. Value size: UNANSWERED, no check found in the files above.
 4. Rejections that act as limits: collections nested in collections are rejected; tuples are rejected in multi-row-document schemas; maps with UDT values are rejected (C2.6).
+
+## C4 — Queries
+
+### C4.1 `solr_query` syntax on UDT fields, also inside collections
+
+1. Syntax: the query parser prefix `{!tuple}` followed by `<column>.<sub>[.<sub>...]:<value>` in normal Solr/Lucene syntax. The same text works over HTTP Solr and as the `q` of `solr_query` in CQL. Evidence: `T/functional/Cql3TupleTest.java:780-819` (testSubFieldSearch: UDT `direc.zip`, `direc.city`, tuple `tuplecolumn.field1`, both over HTTP and CQL). Confidence HIGH.
+2. Field inside a collection of UDTs or tuples uses the same path as for a single UDT: `udtcol_list.street:*`, `udtcol_set.street:*`, `tuplecollection_list.field1:3`, `tuplecollection_set.field1:3` (`T/functional/Cql3TupleTest.java:1089-1148`). HIGH.
+3. Nested UDT: `direc.name.firstname:Bilbo`; nested tuple: `nestedtuple.field3.field1:6` (:963-998). HIGH.
+4. Collection leaf inside a UDT: `direc.listfield:listval1`, `direc.setfield:setval1` (:919-961); collection of UDTs inside a UDT: `direc.names.firstname:*` (:1000-1050); collection inside nested UDT collections (:1052-1087). HIGH.
+5. Dynamic map leaf inside a UDT: `direc.mapfieldkey2:dynVal2` (:884-917). HIGH.
+6. The generated name of a UDT/tuple sub-field is used as is in the query; no quoting is needed in `solr_query` (the quoting helper `S/Cql3Utils.java:~403-420` is for CQL column lists). MEDIUM.
+
+### C4.2 The tuple/UDT parser
+
+1. Real name: `tuple`, class `TupleQParserPlugin` (`S/search/TupleQParserPlugin.java:26`), registered in `S/core/CassandraSolrConfig.java:208-210`. HIGH.
+2. What it is: a subclass of the Solr block-join **parent** parser. The text after `{!tuple}` is a query over **child documents**; the parser returns the parents of the matching children. The parent filter is fixed by the class to `_parent_:T` (`S/search/TupleQParserPlugin.java:45`, constants `S/CassandraIndexSchema.java:104-107`). The user never writes the `which` parameter. HIGH.
+3. Meaning: every condition inside one `{!tuple ...}` clause is evaluated on one and the same child document. For a collection of UDTs, "the same child" is "the same element". Evidence for the structure: C3.2; evidence for the behaviour of one clause: tests `T/functional/FrozenCollectionsTest.java:169` (shouldIndexFrozenCollectionOfUserDefinedType uses `{!tuple}names.first:foo`, `names.last:bar` and a combined query). MEDIUM for "same element" because the exact combined query in that test was not re-read for this section; HIGH for the structure (one child document per element).
+4. Because nested UDTs are child documents of their own (C3.1 item 3), two conditions in one clause that address different levels of nesting (for example `direc.city` and `direc.name.firstname`) fall on different child documents. No test combining them in one clause was found. LOW, inferred from the document model.
+5. Forms of the clause: inline `{!tuple}direc.name.firstname:Bilbo`, or with the `v` local parameter: `{!tuple v='direc.name.firstname:Sam'}` (`T/functional/Cql3TupleTest.java:1209-1215, 1231-1240`). HIGH.
+6. Combining several clauses: each `{!tuple}` clause is its own join, so the conditions of two clauses do not need to hit the same child:
+   1. `({!tuple}direc.name.firstname:Sam AND {!tuple}udtcol_list.name.firstname:Sam)` returns 1 row (both conditions hold on the same row, in different columns); with `...Sam AND ...Bilbo` it returns 0 (`T/functional/Cql3TupleTest.java:1150-1262`, testBlockJoins). HIGH.
+   2. OR across clauses works and returns all rows (:1181-1200). HIGH.
+   3. `+{!tuple v='...'} +{!tuple v='...'}` is the equivalent form with the `v` parameter (:1231-1240). HIGH.
+7. Combination with normal queries: a clause can be combined with plain field queries on the parent document in the same `q` (the join returns parents). No dedicated test of the mix was read. LOW.
+8. Combination with `fq`: not tested for the `{!tuple}` parser in the files read. UNANSWERED for fq with `{!tuple}`; searched `T/functional/Cql3TupleTest.java`, `T/functional/FrozenCollectionsTest.java`. The filter cache is used for the parent join query: test `T/functional/Cql3TupleTest.java:93-132` (testParentQueryCaching, DSP-12812; second execution reads the filter cache and does not put again). HIGH for the cache fact.
+9. Parents only: DSE adds the filter `-_parent_:F` to every normal request, so child documents never come back as results (`S/dht/ShardRouter.java:324, 386, 839-845`; `S/fcwarmer/WarmupQueryExecutor.java:65`). A `*:*` count therefore counts parents only. HIGH.
+10. The stock Solr `{!parent}` and `{!child}` parsers are rejected (`S/core/CassandraSolrConfig.java:99-103`); tests `T/functional/Cql3TupleTest.java:598-620`. HIGH.
+11. To look for children explicitly, a query can name the marker field inside the clause: `{!tuple}_parent_:F AND -direc.empty_field:[* TO *]` (`T/functional/Cql3TupleTest.java:821-851`). HIGH.
+
+### C4.3 Query kinds on UDT/tuple fields
+
+All rows are for fields inside `{!tuple}` over HTTP/`solr_query` unless the evidence says otherwise.
+
+| Kind | Supported? | file:line | Confidence |
+|---|---|---|---|
+| term (string, int, etc.) | yes: `direc.city:bcn`, `tuplecolumn.field1:1` | `T/functional/Cql3TupleTest.java:780-819` | HIGH |
+| term, several values | yes: `direc.name.firstname:(Bilbo OR Sam)` | `T/functional/Cql3TupleTest.java:1170-1180` | HIGH |
+| range | yes: `direc.zip:[0 TO 5]`, `[5 TO *]` (used as facet queries) | `T/functional/Cql3TupleTest.java:181-190`; graph range forms `{23 TO *}`, `[23 TO *}`, `{* TO 23}`, `{* TO 23]` in `dse-graph-server/src/test/java/com/datastax/bdp/graphv2/dsedb/query/SearchPreparedStatementTest.java:1015-1075` | HIGH |
+| date term | yes: full ISO form in quotes `direc.time:"1970-01-17T15:17:11.014Z"` | `T/functional/Cql3TupleTest.java:853-882` | HIGH |
+| prefix | yes: `field:some_text*` generated by DSE Graph for prefix predicates on a UDT leaf | `dse-graph-server/src/test/java/com/datastax/bdp/graphv2/dsedb/query/SearchPreparedStatementTest.java:1236-1330` (cases Prefix, TextStartingWith) | MEDIUM (built query text is asserted, not executed) |
+| suffix and wildcard | yes: `field:*some_text` and the regex form `field:/.*some_text.*/` for containing; CQL `LIKE` forms use `*x`, `x*`, `*x*` | `dse-graph-server/src/test/java/com/datastax/bdp/graphv2/dsedb/query/SearchPreparedStatementTest.java:1236-1330`; `S/cql/NativeCQLSolrSelectStatement.java:~300-310` | MEDIUM |
+| phrase / analysed text | phrase with slop `field:"some_text"~3`, token, fuzzy `field:some_text~3`, regex `field:/some_text/` are generated for UDT leaves; they are only meaningful when the leaf is a `TextField` (manual schema). Auto-generated schema maps text to StrField (C2.3) | `dse-graph-server/src/test/java/com/datastax/bdp/graphv2/dsedb/query/SearchPreparedStatementTest.java:1236-1330` | MEDIUM |
+| exists / not null | yes: `direc.zip:*`, `udtcol_list.street:*`, `direc.names.firstname:*` | `T/functional/Cql3TupleTest.java:919-1087` | HIGH |
+| missing sub-field value | yes, with the child filter inside the clause: `_parent_:F AND -direc.empty_field:[* TO *]` (test expects all rows) | `T/functional/Cql3TupleTest.java:821-851` | HIGH |
+| negation | yes inside a clause (above); in generated queries the negation prefix is moved in front of the tuple clause: `-{!tuple}...` | `dse-graph-server/src/main/java/com/datastax/bdp/graphv2/dsedb/query/SearchPreparedStatement.java:185-200`; CQL `<>` path `S/cql/NativeCQLSolrSelectStatement.java:~315` | MEDIUM |
+| IN (several values) | yes (graph `Within` produces `field:(23 OR 45)`) | `dse-graph-server/src/test/java/com/datastax/bdp/graphv2/dsedb/query/SearchPreparedStatementTest.java:1105-1160` | MEDIUM |
+
+### C4.4 Sorting and faceting
+
+| Operation | Supported? | file:line | Confidence |
+|---|---|---|---|
+| sort on a UDT/tuple sub-field, HTTP | no: request fails with a remote Solr exception | `T/functional/Cql3TupleTest.java:134-192` (testTupleExplicitlyUnsupportedFeatures) | HIGH for the fact; the error text is not asserted in the test, so UNANSWERED for the exact text (searched the test and `S/SolrRequestGuardrail.java`) |
+| sort on a UDT/tuple sub-field, CQL `solr_query` with `sort` | no: InvalidQueryException | same test | HIGH |
+| facet field on a sub-field, HTTP | no | same test | HIGH |
+| facet field on a sub-field, CQL `solr_query` | no | same test | HIGH |
+| facet query using `{!tuple}` | yes (two facet queries with ranges return two entries) | same test | HIGH |
+| group on a sub-field | not tested in the files read | UNANSWERED; searched `T/functional/Cql3TupleTest.java`, `S/SolrRequestGuardrail.java` | LOW |
+| why it fails | the sub-fields of a block-join child have docValues only when the leaf type supports it, but the facet and sort run on parent documents; the field cache is disabled by default and a field without docValues fails with "Field cache is disabled, set the field=<x> to be docValues=true and reindex. ..." (`S/DSEFieldCacheImpl.java:~79-90`). This is a reading of the code paths, not a statement made by DSE | `S/DSEFieldCacheImpl.java:75-90`; `dse-search/src/main/java/com/datastax/bdp/config/DseSearchConfig.java:133-134` | LOW |
+| sort or facet on a TextField with docValues | rejected unless the property `textfield.docvalues.queries.allow` is set | `S/DSESearchProperties.java:43,47`; `S/SolrRequestGuardrail.java:94-127` (message "It's not allowed to apply facet, group or sort on TextField <x> with docValues enabled. Use StrField or LowerCaseStrField instead") | HIGH |
+
+### C4.5 CQL `WHERE` on UDT/tuple columns without `solr_query`
+
+1. Supported for equality on a whole UDT or tuple value: `SELECT * FROM <t> WHERE skill={name:'masonry',type:'bricks'}` and `... WHERE skill=('masonry','bricks')`. The statement is turned into one `{!tuple v='<col>.<sub>:(<value>)'}` clause per component. Code `S/cql/NativeCQLSolrSelectStatement.java:205-250` (`addExpression`), template :185. Test `T/functional/NativeCQLSolrQueryTest.java:860-883` (UDT), :914-936 (tuple). HIGH.
+2. A null or missing component is sent as the empty value (:222), so a partial value `skill={name:'masonry'}` is searched as `type` equal to empty and returns 0 rows for a row with a non-empty `type` (test :875, expected count 0 through the search index). A row whose component really is the empty string matches (:878-881). HIGH.
+3. Operators per component: after expansion the component goes through `buildNewSearchClause` (:272-325): CONTAINS, EQ, LIKE_MATCHES (exact, quoted); LT, LTE, GT, GTE (range, two bounds merged per column); LIKE_CONTAINS, LIKE_PREFIX, LIKE_SUFFIX; NEQ (negated clause); IS_NOT (exists); CONTAINS_KEY and IN. Anything else: "Expression not supported: [<x>] [<y>] [<z>]". HIGH for the code. It is not verified that the CQL grammar lets the range or LIKE operators be written on a whole UDT value, so only EQ on a whole value is tested. MEDIUM.
+4. Not supported, with error texts:
+   1. "Searching collections of tuples is unsupported" (:213). Collections of UDTs fall into this case.
+   2. "Searching tuples with nested tuples is unsupported" (:226).
+   3. "Searching tuples with nested collections is unsupported" (:230).
+   Tests: `T/functional/NativeCQLSolrQueryTest.java:885-912` (UDT with a collection, UDT with a nested UDT) and :938-962 (tuples); they check only that the query is invalid, not the text. HIGH.
+5. A single sub-field in CQL `WHERE` (for example `WHERE skill.name = 'x'`): not found in the tests read. UNANSWERED; searched `T/functional/NativeCQLSolrQueryTest.java`, `S/cql/NativeCQLSolrSelectStatement.java`.
+6. Whether the native search path is used: `S/cql/SolrQueryOperationFactory`'s comment says Solr is not used unless the projection is only plain identifiers, `count(*)`, or UDT sub-field selections (`dse-search/src/main/java/com/datastax/bdp/cassandra/cql3/SolrQueryOperationFactory.java:417`). HIGH.
+7. `supportsOperator` (`S/Cql3SolrSecondaryIndex.java:134-203`) rejects with "Operator <x> is not supported. Offending column: <y>" the operators ANN, BOUNDED_ANN, ANALYZER_MATCHES, NOT_IN, NOT_CONTAINS, NOT_CONTAINS_KEY, NOT_LIKE and its variants. It also says: decimal, varint and boolean are backed by strings and only allow EQ, IN, IS NOT, NEQ ("<type> is backed in Solr by a String so it doesn't support operator <x>. Offending column: <y>"); "CONTAINS on a map is not supported."; "Equality on a collections is not supported."; "LIKE operator is only supported against text types."; "Tokenized text only supports LIKE and IS NOT NULL operators. Offeding field: <x> for operator: <y>". These checks are by column type and apply to the top-level column; their effect on sub-fields was not traced. HIGH for the texts, LOW for sub-field effect.
+
+### C4.6 Result shape
+
+1. The whole row comes back. Nothing returns only the matching element of a collection. Evidence: tests assert on the full value of the column, for example the whole `udtcol_list` value (`T/functional/Cql3TupleTest.java:1089-1148`, the first element of the list is read after a match on a field). MEDIUM (negative claim from the tests and from the join design: the result is the parent).
+2. Over HTTP, a UDT/tuple column is returned as a JSON string; nested UDTs are objects inside it; collections of UDTs are lists of JSON strings; dates are in ISO form; blobs are base64 text. Evidence: `T/functional/Cql3TupleTest.java:963-998` (parse of the JSON string), :622-690 (blob and date cases), `S/core/types/TupleField.java:51-62, 173`. HIGH.
+3. Over CQL, the value is returned as the native UDT/tuple value. Single pass queries rebuild the native value from the stored JSON (`S/cql/SinglePassRowResponseHandler.java:238-240`); test `T/functional/Cql3TupleTest.java:642-690`. HIGH.
+4. CSV writer: UDT and tuple columns are written as the JSON string (`T/functional/SolrCsvWriterTest.java:154, 199`). MEDIUM.
+5. Projection of sub-fields in CQL: `SELECT name.lastname, name."firstName" FROM <t> WHERE solr_query=...` is supported; the sub-field maps to the underlying column and aliases are rejected with "Aliased column names, UDFs and similar features are not available for Solr queries. Offending inputs are [<x>] and [<y>]." (`S/cql/SolrSelectStatement.java:~126-138`; test `T/functional/Cql3TupleTest.java:213-259`). HIGH.
+6. Other error texts of `solr_query` statements: "Solr queries do not allow offsets, but OFFSET <x> was provided." exists in 6.9.26 (`S/cql/SolrSelectStatement.java:120-123`; see C8).
