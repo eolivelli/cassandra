@@ -575,3 +575,76 @@ Notes:
 1. The line numbers of the methods were taken from the files with grep.
 2. "name only" rows mean the body was not read for this report; the method name and the line are real.
 3. Completeness: every file of the second file list appears in C6.2-C6.5; `G/dsedb/schema/SearchIndexTest` is summarized in one row and `T/functional/AutoCoreTest.testSupportedTypesViaHttp` is name only.
+
+## C7 — Documentation and examples
+
+### C7.1 User-facing documents, help texts, demo schemas
+
+| Path | What it shows | Confidence |
+|---|---|---|
+| `resources/cassandra/pylib/cqlhelp/cqlCreateSearchIndex.py:37` | cqlsh help of `CREATE SEARCH INDEX`: the column list "can include tuple fields and subfields" | HIGH |
+| `resources/cassandra/pylib/cqlhelp/cqlCreateSearchIndex.py:39` | the list may contain column names, `tuplefield`, or `tuplefield.subfield`; "When a subfield is selected for inclusion, parent fields are always included" | HIGH |
+| `dse-core/src/main/antlr/org/apache/cassandra/cql3/DseSearchParser.g:116-125` | grammar comment of the `CREATE SEARCH INDEX` syntax (COLUMNS, PROFILES, CONFIG, OPTIONS); the column rule itself accepts dotted names at :320-327 | HIGH |
+| `test/conf/solr/*.xml` (13 files with `TupleField`, table in C6.6) | the only sample Solr schemas that show how UDT and tuple fields are declared by hand: a `fieldType` with class `com.datastax.bdp.search.solr.core.types.TupleField`, a field of that type for the column, and one field per sub-field named `<column>.<sub>` | HIGH |
+
+Searched with no result for UDT/tuple search content: `DSE_Search_consistency_guarantees.md` and `DSE69-vs-ApacheCassandra3-differences.md` at the root of the bdp tree (grep for udt, tuple, user defined: no match); `resources/cassandra/CHANGES-DSE.txt` (UDT lines are about sstable headers and null handling in tuples at :33, :75, :84, :85, not about search); `resources/cassandra/pylib/cqlhelp/cqlAlterType.py`, `cqlCreateType.py`, `cqlDropType.py` (no search content); `demos/` (the folders are dsefs, http_receiver, portfolio_manager, solr_stress, spark-jobserver, spark-mllib, triggers, weather_sensors, wikipedia; grep for tuple and udt found only unrelated Python/Java library names); `dse-search/src/main/resources` (grep for tuple: no match). No user manual exists in this tree. The three commands of the header found no `.md`, `.txt`, `.xml` or `.cql` file with "search" in its path. Confidence MEDIUM that nothing else exists, since only these places were searched.
+
+### C7.2 Example queries and statements found
+
+Query strings are copied as they appear in the tests. `<t>` stands for a table name. The data model behind the `direc`, `udtcol_list` and `tuple*` examples is in C6.1.
+
+| Query or statement | file:line |
+|---|---|
+| `{!tuple}skill.name:masonry` | `T/functional/Cql3TupleTest.java:115` |
+| `{!tuple}direc.city:bcn` | `T/functional/Cql3TupleTest.java:796, 809` |
+| `{!tuple}direc.zip:*` | `T/functional/Cql3TupleTest.java:747` |
+| `{!tuple}direc.zip:[0 TO 5]` and `{!tuple}direc.zip:[5 TO *]` (as facet queries) | `T/functional/Cql3TupleTest.java:189-190` |
+| `{!tuple}direc.zip:<n>` (a number from the data) | `T/functional/Cql3TupleTest.java:785, 790` |
+| `{!tuple}tuplecolumn.field1:1` | `T/functional/Cql3TupleTest.java` (testSubFieldSearch, :780-819) |
+| `{!tuple}direc.time:"1970-01-17T15:17:11.014Z"` | `T/functional/Cql3TupleTest.java:858, 872` |
+| `{!tuple}direc.mapfieldkey2:dynVal2` | `T/functional/Cql3TupleTest.java` (testDynFieldSearch, :884-917) |
+| `{!tuple}direc.listfield:listval1`, `{!tuple}direc.setfield:setval1` | `T/functional/Cql3TupleTest.java:924, 932` |
+| `{!tuple}tuplewithcollection.field3:(text1 OR text3)` | `T/functional/Cql3TupleTest.java:1178` |
+| `{!tuple}direc.name.firstname:Bilbo` | `T/functional/Cql3TupleTest.java:968, 988` |
+| `{!tuple}nestedtuple.field3.field1:6` | `T/functional/Cql3TupleTest.java` (testNestedUDTSearch, :963-998) |
+| `{!tuple}direc.names.firstname:*` and `{!tuple}direc.names.firstname:Bilbo` | `T/functional/Cql3TupleTest.java:1005, 1036` |
+| `{!tuple}tuplewithtuplecollection.field3.field1:9` | `T/functional/Cql3TupleTest.java` (testUDTCollectionInsideUDTSearch, :1000-1050) |
+| `{!tuple}direc.names.hobbies:swim1` | `T/functional/Cql3TupleTest.java:1057` |
+| `{!tuple}udtcol_list.street:*` and `{!tuple}udtcol_set.street:*` | `T/functional/Cql3TupleTest.java:1096, 1124` |
+| `{!tuple}tuplecollection_list.field1:3` and `{!tuple}tuplecollection_set.field1:3` | `T/functional/Cql3TupleTest.java` (testCollectionsOfUDTSSearch, :1089-1148) |
+| `{!tuple}direc.name.firstname:(Bilbo OR Sam)` and `{!tuple}udtcol_list.name.firstname:(Bilbo OR Sam)` | `T/functional/Cql3TupleTest.java:1172, 1175` |
+| `({!tuple}direc.name.firstname:Bilbo OR {!tuple}direc.name.firstname:Sam)` | `T/functional/Cql3TupleTest.java:1194, 1204` |
+| `({!tuple}direc.name.firstname:Sam AND {!tuple}udtcol_list.name.firstname:Sam)` returns 1 row; with `Bilbo` in the second clause returns 0 | `T/functional/Cql3TupleTest.java:1215, 1238` |
+| `({!tuple}tuplewithcollection.field3:text3 AND {!tuple}tuplecolumn.field2:text)` returns 1 row; with `text3` in the second clause returns 0 | `T/functional/Cql3TupleTest.java` (testBlockJoins, :1150-1262) |
+| `{!tuple v='direc.name.firstname:Bilbo OR direc.name.firstname:Sam'}` (the test writes it with a leading plus sign) | `T/functional/Cql3TupleTest.java:59, 1210` |
+| `+{!tuple v='direc.name.firstname:Sam'} +{!tuple v='udtcol_list.name.firstname:Sam'}` | `T/functional/Cql3TupleTest.java:1225-1250` |
+| `{!tuple}_parent_:F AND -direc.empty_field:[* TO *]` and `{!tuple}_parent_:F AND -tuplecolumn.field6:[* TO *]` | `T/functional/Cql3TupleTest.java:827, 833` |
+| `{!tuple}name.firstname:fn_0` | `T/functional/Cql3TupleTest.java` (testDeleteByQueryDoesntIssueMultipleCQLStatements, :489-519) |
+| `{!tuple}name.lastname:ln_0` | `T/functional/Cql3SolrTTLTest.java:243-270` |
+| `{!tuple}names.first:foo`, `{!tuple}names.last:bar`, `{!tuple}names.first:John`, `{!tuple}names.last:Smith` | `T/functional/FrozenCollectionsTest.java:184-193` |
+| `{!tuple}skill.name:name_2` | `T/functional/LowerCaseStrFieldTestBase.java:164, 168` |
+| `{!tuple}direct_reports.firstname:*` | `T/functional/Cql3TupleTest.java:405-445` |
+| CQL: `SELECT * FROM <t> WHERE solr_query='{!tuple}direc.city:bcn'` | `T/functional/Cql3TupleTest.java:768, 809` |
+| CQL: `SELECT * FROM <t> WHERE solr_query='{"q":"{!tuple}direc.city:bcn","sort":"direc.city asc"}'` (fails) | `T/functional/Cql3TupleTest.java:157` |
+| CQL: `SELECT id FROM <t> WHERE solr_query='{"q":"id:*","facet":{"field":"direc.city"}}'` (fails) | `T/functional/Cql3TupleTest.java:176-180` |
+| CQL: `SELECT * FROM <t> WHERE solr_query='{"q":"{!tuple}skill.name:name_2","paging":"driver"}'` | `T/functional/LowerCaseStrFieldTestBase.java:168` |
+| CQL: `SELECT json * FROM <t> WHERE solr_query='{!tuple}direc.city:bcn'` | `T/functional/Cql3TupleTest.java:763-779` |
+| CQL: `SELECT * FROM <t> WHERE solr_query='{"q": "*:*", "distrib.singlePass": true}'` | `T/functional/Cql3TupleTest.java:642-690` |
+| CQL native search: `SELECT * FROM <t> WHERE skill={name:'masonry',type:'bricks'}` | `T/functional/NativeCQLSolrQueryTest.java:860-883` |
+| CQL native search: `SELECT * FROM <t> WHERE skill=('masonry','bricks')` | `T/functional/NativeCQLSolrQueryTest.java:914-936` |
+| `CREATE SEARCH INDEX ON <t> WITH COLUMNS id, tuplevalue` | `T/cql/functional/CreateSearchIndexTest.java:985` |
+| `CREATE SEARCH INDEX ON <t> WITH COLUMNS id, tuplevalue.field1` | `T/cql/functional/CreateSearchIndexTest.java:1001` |
+| `CREATE SEARCH INDEX ON <t> WITH COLUMNS id, udtvalue.first` | `T/cql/functional/CreateSearchIndexTest.java:1206` |
+| `CREATE SEARCH INDEX ON <t> WITH COLUMNS * { excluded : true }, tuplevalue.field2 { excluded : false }` | `T/cql/functional/CreateSearchIndexTest.java:1037` |
+| `CREATE SEARCH INDEX ON <t> WITH COLUMNS * { indexed : false }, tuplevalue { indexed : true }` | `T/cql/functional/CreateSearchIndexTest.java:1072` |
+| `CREATE SEARCH INDEX ON <t> WITH COLUMNS * { indexed : false }, tuplevalue.field2.field1 { indexed : true }` | `T/cql/functional/CreateSearchIndexTest.java:1118` |
+| `CREATE SEARCH INDEX ON <t> WITH COLUMNS * { excluded : true, indexed : false }, tuplevalue.field2.field1 { indexed : true }` | `T/cql/functional/CreateSearchIndexTest.java:1136` |
+| `CREATE SEARCH INDEX ON <t> WITH COLUMNS tuplevalues { docValues : true }` | `T/cql/functional/CreateSearchIndexTest.java:450-458` |
+| `CREATE SEARCH INDEX ON <t> WITH COLUMNS id, value, udtvalue { indexed : false }` | `T/cql/functional/CreateSearchIndexTest.java:1325-1340` |
+| `ALTER SEARCH INDEX SCHEMA ON <t> ADD field value2` (tuple column) | `T/cql/functional/AlterSearchIndexTest.java:508-520` |
+| `ALTER SEARCH INDEX SCHEMA ON <t> DROP field value2` and `... DROP field "value2.field1"` | `T/cql/functional/AlterSearchIndexTest.java:563-590` |
+| Generated by DSE Graph (queries after the `{!tuple}` prefix): `complexUdt.nested_udt.a:23`, `tuple.field2.field2.a:{23 TO *}`, `(tuple.field2.field2.a:* AND -tuple.field2.field2.a:23)`, `tuple.field2.field2.a:(23 OR 45)`, `tuple.field2.field2.b:"some_text"~3`, `tuple.field2.field2.b:/some_text/`, `tuple.field2.field2.b:some_text*` | `G/dsedb/query/SearchPreparedStatementTest.java:1019-1330` (G/ as in C6) |
+
+Notes:
+1. The `{!tuple v=...}` example in the test is written with doubled quotes because it goes through a format string; the query that reaches Solr has single quotes around the value.
+2. Examples without a number after the file name were located by method and range, not by exact line.
