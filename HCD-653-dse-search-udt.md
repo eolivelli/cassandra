@@ -401,3 +401,177 @@ No option specific to UDT/tuple indexing was found: UNANSWERED for a dedicated o
 | `textfield.docvalues.queries.allow` (core file `dse-search.properties`) | false | Without it, sort, facet and group on a `TextField` with docValues are rejected | `S/DSESearchProperties.java:39, 43, 47`; `S/SolrRequestGuardrail.java:94-127` | HIGH |
 | `cql_solr_query_paging` (dse.yaml; values include `driver`) | see test setup | Paging mode of `solr_query`; used by the tuple tests (`T/functional/LowerCaseStrFieldTestBase.java:159`); not UDT-specific | `S/cql/CqlSolrQueryExecutor.java:238` | MEDIUM |
 | Shard options (`shard.shuffling.strategy`, `shard.set.cover.finder`, `shard.set.cover.finder.inertia`) | RANDOM, STATIC, 1 | Shard routing; not UDT-specific | `S/DSESearchProperties.java:40-42, 46-49` | HIGH |
+
+## C6 — Tests
+
+`T/` = `dse-search/src/test/java/com/datastax/bdp/search/solr/`. `G/` = `dse-graph-server/src/test/java/com/datastax/bdp/graphv2/`. Resources are in `test/conf/solr/` (the tests refer to them as `solr/<file>`). Scenario lines were written from the test bodies read for this section; where a body was not opened the line says "name only". Run modes: the Cql3TupleTest scenarios named "frozen / non-frozen" run twice, once with frozen UDT/tuple columns and once with non-frozen ones.
+
+### C6.1 Test schema used by the main functional test
+
+`T/functional/Cql3TupleTest.java`, helper `init` (:1263-1316). Types and table:
+
+| Object | Definition in words |
+|---|---|
+| UDT `fullname` | firstname text, lastname text, hobbies frozen list of text |
+| UDT `address` | street text, city text, zip int, time timestamp, empty_field text, listfield list of text, setfield set of text (both non-frozen only in the non-frozen mode), mapfield frozen map text to text, name frozen `fullname`, names frozen list of frozen `fullname` |
+| Table columns | id text primary key, body, date, title, name text; `direc` (`address`); `udtcol_list` list of frozen `address`; `udtcol_set` set of frozen `address`; `tuplecolumn` tuple of int, text, float, map text to text, timestamp, text; `tuplecollection_list` and `tuplecollection_set` of frozen tuple of int, text, float; `tuplewithcollection` tuple of int, text, list of text; `nestedtuple` tuple of int, text, tuple of int; `tuplewithtuplecollection` tuple of int, text, list of tuple of list of int; `tuplewithtuplecollectionwithcollection` the same with text |
+
+Other helpers: `initNonFrozenWithCasedFields` (:1318), `initSimpleWithNestedTuple` (:1337), `initWithSimpleKey` (:1362), `initWithCompoundKey` (:1381), `initUdtDynamicField` (:1401), `initWithNonTupleColumn` (:1423).
+
+### C6.2 `T/functional/Cql3TupleTest.java` (1503 lines)
+
+| Test class | Method | Scenario in one line |
+|---|---|---|
+| Cql3TupleTest | `testParentQueryCaching` (:93) | UDT `skill` with name/type; one row without UDT, one with; query `{!tuple}skill.name:masonry` returns 1; the second run of the same query reads the filter cache and does not put again |
+| Cql3TupleTest | `testTupleExplicitlyUnsupportedFeatures` (:134) | sort on `direc.city` fails over HTTP and CQL; facet field on `direc.city` fails over HTTP and CQL; two facet queries with `{!tuple}` ranges on `direc.zip` work |
+| Cql3TupleTest | `testNonFrozenUDTWithNULLValues` (:195) | non-frozen UDT with NULL fields; name only, body not read |
+| Cql3TupleTest | `testNonFrozenTupleSubFieldProjection` (:213) | `SELECT name.lastname, name."firstName" ... solr_query` returns the sub-field values; aliases are rejected |
+| Cql3TupleTest | `testMissingSchemaTupleField` (:261, DSP-9711) | core created with a manual schema that does not have the UDT column; two inserts (one with UDT); both rows are indexed (2 documents) |
+| Cql3TupleTest | `testTupleCollectionSubFieldAsCopyFieldSource` (:285) | `set<frozen<job_skill>>` with copy field `skills.name` to multi-valued `skill_names`; two filter queries on `skill_names` (masonry, gardening) both match the same 1 row |
+| Cql3TupleTest | `testTupleSubFieldAsCopyFieldSource` (:314, DSP-8471, DSP-9157; parameterized by schema file and frozen/non-frozen) | nested UDT `skill.detail.salary`; copy fields to `primary_skill` and `copied_salary`; queries on the copies return 1; an update with a new UDT value updates the copy |
+| Cql3TupleTest | `testTupleSubFieldAsCopyFieldDestinationNotSupported` (:347) | schema with copy field into `skill.name`: core creation fails with "To avoid ambiguity, the copy field target skill.name should not have a corresponding Cassandra column" |
+| Cql3TupleTest | `testTimeUUIDFieldDoesntFailOnCoreCreation` (:363, DSP-7008) | UDT with int and timeuuid: core creation works |
+| Cql3TupleTest | `testCoreCreationWithSmallerIntFieldInTuple` (:376) | UDT with int, smallint, tinyint: core creation works |
+| Cql3TupleTest | `testNoDuplicatesInRT` (:389, DSP-6268) | live indexing; the same row inserted twice with a UDT; `*:*` returns 1 |
+| Cql3TupleTest | `testNonIndexedSubfieldsSchema` (:405) | manual schema with a non-indexed sub-field of a set of UDT; `{!tuple}direct_reports.firstname:*` returns 0 |
+| Cql3TupleTest | `testNotIndexedInSolrSchema` (:426) | manual schema where the set-of-UDT column is not indexed; same query returns 0 |
+| Cql3TupleTest | `testSolrSchemaIndexingInconsistencies` (:447) | parent not indexed but `direct_reports.lastname` indexed: core creation fails with "Tuple: [direct_reports] is not indexed neither has docValues but you are trying to index one of its subfields: [direct_reports.lastname]" |
+| Cql3TupleTest | `testInsertAndQuery` (:463; frozen / non-frozen) | 102 rows, full schema of C6.1; runs `testCommonScenarios` (below) |
+| Cql3TupleTest | `testInsertAndQueryWithLiveIndexing` (:476; frozen / non-frozen) | the same with the live indexing core option |
+| Cql3TupleTest | `testDeleteByQueryDoesntIssueMultipleCQLStatements` (:489; frozen / non-frozen) | simple key; query `{!tuple}name.firstname:fn_0` returns 1; a delete by query `id:0` issues exactly one delete statement |
+| Cql3TupleTest | `testDeleteByQueryWithSimpleKey` (:521; frozen / non-frozen) | deletes by query on parents; document count goes from 20 to 18 (children are deleted with parents) |
+| Cql3TupleTest | `testDeleteByQueryWithCompoundKey` (:552; frozen / non-frozen) | the same with a compound key |
+| Cql3TupleTest | `testDynamicUDTsAreNotSuppported` (:592) | UDT with a frozen map of text to frozen UDT inside a list of UDT: core creation fails with "Dynamic fields cannot be tuple/UDT on CQL3 tables, offending field: udtcol_list.mapfield*" |
+| Cql3TupleTest | `testParentBlockJoinIsNotSupported` (:598) | `{!parent which=...}` over HTTP fails with a remote Solr exception |
+| Cql3TupleTest | `testChildBlockJoinIsNotSupported` (:610) | `{!child of=...}` over HTTP fails |
+| Cql3TupleTest | `shouldQueryTupleWithBlobCollectionOverHTTP` (:622; frozen / non-frozen) | UDT (int, list of blob); `*:*` returns 1 over HTTP |
+| Cql3TupleTest | `shouldSinglePassQueryTupleWithBlobElement` (:642) | UDT (int, blob); single pass CQL query returns the blob bytes 0x1afb; over HTTP the stored JSON is a string with a=2 and b=base64 `Gvs=` |
+| Cql3TupleTest | `shouldSinglePassQueryTupleWithSimpleDateElement` (:668) | UDT (int, date); single pass query returns 1 row |
+| Cql3TupleTest | `testWithIntegerUniqueKey` (:691) | integer key; insert with UDT gives 2 documents (parent and child); an update of a non-UDT column keeps 2 documents; an insert of other columns on the same key keeps 2 documents (no duplicates) |
+| Cql3TupleTest | `testAddingTupleDoesntCauseDuplicates` (:716, DSP-10177; frozen / non-frozen) | insert without UDT, then add a UDT, then change the UDT: `numFound` is 1 each time |
+
+Scenarios called from `testCommonScenarios` (:743-761), each over HTTP and over CQL `solr_query`, on both UDT and tuple columns:
+
+| Test class | Method | Scenario in one line |
+|---|---|---|
+| Cql3TupleTest | `testSelectJson` (:763) | `select json *` with `{!tuple}direc.city:bcn` and `tuplecolumn.field1:1` returns the expected rows |
+| Cql3TupleTest | `testSubFieldSearch` (:780) | term queries on `direc.zip`, `direc.city`, `tuplecolumn.field1`; the returned JSON string holds the matching zip |
+| Cql3TupleTest | `testEmptySubFieldSearch` (:821) | `{!tuple}_parent_:F AND -direc.empty_field:[* TO *]` and the same on `tuplecolumn.field6` return all rows; the empty field comes back as empty text |
+| Cql3TupleTest | `testDateSubFieldSearch` (:853) | `direc.time:"1970-01-17T15:17:11.014Z"` and the tuple timestamp field |
+| Cql3TupleTest | `testDynFieldSearch` (:884) | `direc.mapfieldkey2:dynVal2` on the dynamic map leaf |
+| Cql3TupleTest | `testCollectionsInsideUDTSearch` (:919) | `direc.listfield:listval1`, `direc.setfield:setval1`, tuple with collection `tuplewithcollection.field3` |
+| Cql3TupleTest | `testNestedUDTSearch` (:963) | `direc.name.firstname:Bilbo` (nested UDT, JSON has the nested object), `nestedtuple.field3.field1:6` |
+| Cql3TupleTest | `testUDTCollectionInsideUDTSearch` (:1000) | `direc.names.firstname:*` and `:Bilbo` (list of UDT inside a UDT), `tuplewithtuplecollection.field3.field1:9` |
+| Cql3TupleTest | `testCollectionsInsideNestedUDTCollectionsSearch` (:1052) | queries on collections inside the UDTs that are inside collections (`direc.names.hobbies:swim1` and the tuple counterpart); body read only by name |
+| Cql3TupleTest | `testCollectionsOfUDTSSearch` (:1089) | `udtcol_list.street:*`, `udtcol_set.street:*`, `tuplecollection_list.field1:3`, `tuplecollection_set.field1:3` |
+| Cql3TupleTest | `testBlockJoins` (:1150) | adds a row with `Sam`; OR across and inside clauses returns all rows; AND across two `{!tuple}` clauses returns 1 when both match the same row, 0 when they do not; also with the `v` parameter form |
+
+### C6.3 Other tests of the search module that cover UDT/tuple
+
+| Test class | Method | Scenario in one line |
+|---|---|---|
+| `T/unit/TupleFieldTest` (441 lines, unit) | `simpleTupleTest` (:86), `simpleUDTTest` (:104) | tuple (text, int) and UDT converted from bytes to JSON (field1 = text, field2 = "32") and back to the same bytes |
+| `T/unit/TupleFieldTest` | `collectionsInTupleTest` (:146), `collectionsInUDTTest` (:168) | tuple/UDT with a set of int, a list of int and a map of text to int: JSON has list and object values, round trip to bytes |
+| `T/unit/TupleFieldTest` | `nestedTupleTest` (:221), `nestedUDTTest` (:251) | tuple/UDT containing a tuple/UDT: nested JSON object, round trip |
+| `T/unit/TupleFieldTest` | `tupleCollectionTest` (:323), `udtCollectionTest` (:354) | tuple/UDT whose third field is a list of tuples/UDTs: JSON list of objects, round trip |
+| `T/unit/TupleFieldTest` | helpers `simpleTuple2JsonTest` 124, `simpleTuple2BBTest` 134, `collectionsInTuple2JsonTest` 192, `collectionsInTuple2BBTest` 203, `nestedTuple2JsonTest` 290, `nestedTuple2BBTest` 304, `tupleCollection2JsonTest` 391, `tupleCollection2BBTest` 403 | the assertions of the scenarios above |
+| `T/core/schema/SchemaGeneratorTest` | `tupleTypeCorrectlyNamesFields` (:169) | tuple (text, int): `value2` TupleField and `value2.field1` StrField, `value2.field2` TrieIntField, all indexed, not multi-valued |
+| `T/core/schema/SchemaGeneratorTest` | `tupleTypeWithTupleTypeField` (:185) | tuple in tuple: `value2.field2` TupleField, `value2.field2.field1`, `.field2` |
+| `T/core/schema/SchemaGeneratorTest` | `userTypeCorrectlyNamesFields` (:207) | UDT: fields named by the UDT field names |
+| `T/core/schema/SchemaGeneratorTest` | `userTypeWithUserTypeField` (:227) | UDT in UDT: `value2.secondfield.innerfirstfield` |
+| `T/core/schema/AutoGenerationDocValuesTest` | `tupleTypeGetsDefaultDocValues` (:126) | int sub-fields get docValues by default, ascii sub-fields do not, the TupleField does not |
+| `T/core/schema/AutoGenerationDocValuesTest` | `tupleTypeGetsRequestedDocValues` (:142), `tupleTypeSubFieldsGetsRequestedDocValues` (:161) | docValues requested on the tuple or on sub-fields |
+| `T/core/schema/AutoGenerationDocValuesTest` | `deepTupleTypeGetsDefaultDocValues` (:180), `deepTupleTypeGetsRequestedDocValues` (:203), `deepTupleTypeSubFieldGetsRequestedDocValues` (:229) | the same on deep nesting |
+| `T/core/schema/FieldMatchingToolsTest` | `columnExistsInMetadata_tupleColumnMatching` (:66) | `value2.field1`, `.field2`, `.field2.field1`, `.field2.field2` exist; `field0`, `field3`, `fieldn`, `blah`, `field1.field1` do not |
+| `T/core/schema/FieldMatchingToolsTest` | `columnExistsInMetadata_udtColumnMatching` (:92) | UDT field names and nested names exist; `blah` and over-deep names do not |
+| `T/core/ResourceUpdateTest` | `tupleTypeIsAddedCorrectly` (:774), `canDropTupleField` (:887), `canDropTupleChildField` (:909) | the same schema update scenarios as in AlterSearchIndexTest, at resource level |
+| `T/cql/functional/AlterSearchIndexTest` | `tupleTypeIsAddedCorrectly` (:508) | `ALTER SEARCH INDEX SCHEMA ... ADD field value2` for a tuple column adds `value2`, `value2.field1` StrField, `value2.field2` TrieIntField |
+| `T/cql/functional/AlterSearchIndexTest` | `canDropTupleField` (:563), `canDropTupleChildField` (:577) | `DROP field value2` removes the tuple and both children; `DROP field "value2.field1"` removes only that child |
+| `T/cql/unit/CreateSearchIndexGrammarTest` | `withTupleColumnsAreAdded` (:77) | the grammar accepts dotted tuple names in COLUMNS (name only) |
+| `T/cql/functional/SchemaChangedWarningsTest` | `addField` (:49) | warning text after adding a field and after RELOAD; not UDT-specific |
+| `T/SchemaValidationTest` | `shouldFailValidationOnMissingCQL3Table` (:352) | manual schema with a tuple on a legacy Thrift table: "Indexes over Tuple/UDT columns are not supported with the legacy Thrift index" |
+| `T/SchemaValidationTest` | `shouldValidateNestedTupleSchema` (:375) | valid nested tuple schema (`tupleFieldSchema.xml`) does not fail |
+| `T/SchemaValidationTest` | `shouldFailValidationOnTupleSubtypeMismatch` (:393) | "Solr type 'ascii' and Cassandra type 'blob' do not match for field 'info.ascii_col'" |
+| `T/SchemaValidationTest` | `shouldFailValidationOnStoredCopyFieldTarget` (:411) | copy field into `info.text_col` fails with "should not have a corresponding Cassandra column" (`schema-tuple-copy-field-target.xml`) |
+| `T/SchemaValidationTest` | `shouldFailValidationOnTupleSubFieldNameMismatch` (:432) | a sub-field name in the schema that is not in the UDT fails (name and setup `setupTupleColumnSchemaMaybeBroken` :500) |
+| `T/core/types/V1TypeMapperTest` | `testV1TypeMapperTupleType` (:350), `testV1TypeMapperReversedTupleType` (:362) | tuple bytes pass through the V1 mapper unchanged, also for a reversed tuple type |
+| `T/core/types/V2TypeMapperTest` | `testV2TypeMapperFormatToSolrTypeTuple` (:79) | tuple value text is passed unchanged to Solr |
+| `T/functional/AutoCoreTest` | `testTupleCollection` (:272) | `list<frozen<address>>` core is created with automatic resource generation; the check class `TestTupleFieldsPresent` returns false (meaning no problem found) |
+| `T/functional/AutoCoreTest` | `testTupleColumn` (:288) | the same with a frozen UDT column |
+| `T/functional/AutoCoreTest` | `testTuplePK` (:304) | UDT as clustering key: "Unsupported key type: TupleField" for "field: id2" |
+| `T/functional/AutoCoreTest` | `testSupportedTypesViaHttp` (:557) and helpers (:846, :863, :880) | name only; the helpers create the three table shapes above |
+| `T/functional/Cql3SolrSchemaTest` | `testSchemaWithTupleNotSupported` (:427), `testSchemaWithTupleCollectionNotSupported` (:440) | a UDT mapped to a `text` field fails with "Solr type 'text' and Cassandra type 'frozen<address>' do not match for field 'value'" (also for the collection) |
+| `T/functional/Cql3SolrSchemaUnsupportedTypesTest` | tuple (:161), UDT auto (:174), UDT with `schema-simple-udt.xml` (:188), list of UDT with `schema-simple-udt-multivalued.xml` (:202), nested tuple/UDT/list (:216) | unsupported leaf types (duration, vector) inside each shape give the errors of C5.2 |
+| `T/functional/Cql3SolrTTLTest` | `testNonFrozenTuplesSubFieldsTTL` (:243, nightly) | non-frozen UDT; `UPDATE ... USING TTL 5 SET name.lastname`; after expiry the old value `ln_0` is no longer found by `{!tuple}name.lastname:ln_0` |
+| `T/functional/Cql3SolrTypeMappingTest` | `UDTField_col` mapping (:936, :1210) | a UDT column in the type-mapping matrix; name only |
+| `T/functional/FrozenCollectionsTest` | `shouldIndexEmptyFrozenCollectionOfUserDefinedType` (:145) | empty frozen list/set of UDT: row is indexed and found by `id:*` and by `id IS NOT NULL` |
+| `T/functional/FrozenCollectionsTest` | `shouldIndexFrozenCollectionOfUserDefinedType` (:169) | frozen list/set of UDT with two elements (foo/bar and John/Smith); `{!tuple}names.first:foo`, `names.last:bar`, `names.first:John`, `names.last:Smith` each return 1; `before:0 AND after:0` returns 1 |
+| `T/functional/MultiRowDocumentTest` | `shouldNotAllowIndexedTupleField` (:123) | `schema-three-keys-with-tuple.xml`: error "Tuples cannot be indexed in schemas that allow multi-row documents." |
+| `T/functional/NativeCQLSolrQueryTest` | `testUDTEQ` (:860) | `WHERE skill={name:'masonry',type:'bricks'}` returns 1 using the search index; partial UDT value returns 0; empty field value matches |
+| `T/functional/NativeCQLSolrQueryTest` | `testUDTWithCollectionFails` (:885), `testUDTWithNestedTupleFails` (:899) | the same query is invalid when the UDT has a collection or a nested UDT |
+| `T/functional/NativeCQLSolrQueryTest` | `testTupleEQ` (:914) | same for a tuple of two texts with `skill=('masonry','bricks')` |
+| `T/functional/NativeCQLSolrQueryTest` | `testTupleWithCollectionFails` (:938), `testTupleWithNestedTupleFails` (:951) | invalid for a tuple with a collection or nested tuple |
+| `T/functional/LowerCaseStrFieldTestBase` | `tupleTest` (:159) | on every node, `{!tuple}skill.name:name_2` returns 40 over HTTP and over `solr_query` with `paging` set to `driver` |
+| `T/functional/SolrCsvWriterTest` | `tupleTest` (:154) | tuple of text and a tuple of two texts: with no field list the sub-fields come back with empty values; with `fl` the column comes as a JSON string |
+| `T/functional/SolrCsvWriterTest` | `udtTest` (:199) | the same for a UDT; body read by name only |
+| `T/functional/SinglePassDistributedQueryTest` | `testAllSupportedTypes` (:431) | one row with a UDT field among all supported types is returned by a single pass query |
+| `T/ng/SolrTestRunner` | `initAllSupportedTypesCqlSchema` (:535) | helper schema that includes `UDTField_col frozen<fullname>` |
+| `T/ ... DateRangeCodecTest` (`dse-search/src/test/java/com/datastax/driver/core/`), `DateRangeIntegrationTest` (`dse-search/src/test/java/org/apache/cassandra/db/marshal/`), `DateRangeSerializerTest` (`dse-search/src/test/java/org/apache/cassandra/serializers/`) | not read | listed by the first grep; the word tuple appears there only incidentally, not UDT search. Confidence LOW |
+
+### C6.4 `T/cql/functional/CreateSearchIndexTest.java` (COLUMNS options with tuples and UDTs)
+
+| Test class | Method | Scenario in one line |
+|---|---|---|
+| CreateSearchIndexTest | `docValuesForTupleFields` (:450) | `COLUMNS tuplevalues { docValues : true }` on a tuple of int, boolean, float: sub-fields 1 and 3 have docValues, sub-field 2 (boolean) and the tuple do not |
+| CreateSearchIndexTest | `docValuesForTupleSubBoolField` (:461) | docValues requested on the boolean sub-field fails with "Field tuplevalues2.field2 of type class org.apache.solr.schema.BoolField is not compatible with docValues=true" |
+| CreateSearchIndexTest | `docValuesForTupleSubFields` (:476) | docValues on `tuplevalues2.field1` only: the tuple has none, the sub-field has |
+| CreateSearchIndexTest | `docValuesTypeDefaults` (:485), `docValuesAllRequested` (:540), `docValuesSpaceSavingProfile` (:595) | docValues options and the space saving profile across all column types including tuples; name only for the tuple parts |
+| CreateSearchIndexTest | `nonIndexedFieldHasDocValues` (:974) | non-indexed field with docValues; name only |
+| CreateSearchIndexTest | `includingTopLevelTupleFieldIncludesAllSubFields` (:985) | `COLUMNS id, tuplevalue` creates `tuplevalue`, `.field1`, `.field2` |
+| CreateSearchIndexTest | `canIncludeIndividualTupleSubField` (:997) | `COLUMNS id, tuplevalue.field1` creates the tuple and `.field1` but not `.field2` |
+| CreateSearchIndexTest | `excludingTopLevelTupleFieldExcludesAllSubFields` (:1009), `canExcludeIndividualTupleSubField` (:1021) | `excluded:true` on the tuple removes all; on one sub-field removes only that |
+| CreateSearchIndexTest | `excludeAllFieldsExceptOneTupleSubField` (:1033), `excludeAllFieldsExceptTupleSubFieldsArbitraryDepth` (:1048) | `COLUMNS * { excluded : true }, tuplevalue.field2 { excluded : false }` and the deep variant |
+| CreateSearchIndexTest | `indexedOffForAllFieldsExceptTupleField` (:1068), `...ArbitraryDepth` (:1082), `indexedOffForAllFieldsExceptTupleSubField` (:1100), `...ArbitraryDepth` (:1114), `excludedAndIndexedOffForAllFieldsExceptTupleSubFieldArbitraryDepth` (:1132) | `COLUMNS * { indexed : false }, tuplevalue { indexed : true }` and variants for sub-fields and depth |
+| CreateSearchIndexTest | `settingStateOfTopLevelTupleFieldSetsStateOfAllSubFields` (:1150), `canControlStateOfTupleSubField` (:1162), `canControlStateOfMultipleLevelTupleSubField` (:1174) | an option on the parent applies to all children; an option on a sub-field applies to it |
+| CreateSearchIndexTest | UDT counterparts (:1186, :1200, :1214, :1228, :1242, :1257, :1281, :1295, :1309) | the same scenarios with UDT columns |
+| CreateSearchIndexTest | `docValuesNotAddedToSubFieldIfParentNotIndexed` (:1325) | UDT `test` (text, frozen tuple of int, int) with `udtvalue { indexed : false }`: all parts have `indexed=false` and the nested parts have no docValues |
+| CreateSearchIndexTest | `invalidTupleSubFieldName` (:1344), `zeroIndexTupleSubFieldName` (:1360), `outOfRangeIndexTupleSubFieldName` (:1376), `nonIntegerIndexTupleSubFieldName` (:1392), `subFieldOnNonTupleField` (:1408), `invalidUDTSubFieldName` (:1424) | each fails with "Undefined name <x> in COLUMNS clause" (for example `tuplevalue.field1.field2` and `udtvalue.last`) |
+
+### C6.5 DSE Graph tests (they generate `{!tuple}` queries from Gremlin predicates)
+
+| Test class | Method | Scenario in one line |
+|---|---|---|
+| `G/dsedb/query/SearchPreparedStatementTest` | `nestedAccessWithComparisonPredicates` (:1019) | for UDT (`complexUdt.nested_udt.a`), tuple (`tuple.field2.field2.a`) and their list/set variants: Eq gives `x:23`, Neq gives `(x:* AND -x:23)`, Gt `{23 TO *}`, Gte `[23 TO *}`, Lt `{* TO 23}`, Lte `{* TO 23]`; all prefixed with `{!tuple}` |
+| `G/dsedb/query/SearchPreparedStatementTest` | `nestedAccessWithINOUT` (:1104) | Within gives `x:(23 OR 45)`, Without gives `(x:* AND -x:(23 OR 45))` |
+| `G/dsedb/query/SearchPreparedStatementTest` | `nestedAccessWithGeoInside` (:1181) | geo predicate errors for wrong value types and the query text `field:"IsWithin(BUFFER(POINT (3 7), 4.000000))"` |
+| `G/dsedb/query/SearchPreparedStatementTest` | `nestedAccessWithTextPredicates` (:1238) | token `b:some_text`, phrase `b:"some_text"~3`, regex `b:/some_text/`, prefix `b:some_text*`, fuzzy `b:some_text~3`, suffix `b:*some_text`, contains `b:/.*some_text.*/`; negative predicates use the negated tuple query |
+| `G/dsedb/query/SearchQueryAssert` | helpers `usesTupleQuery`, `usesNegativeTupleQuery` | assertion helper |
+| `G/dsedb/schema/SearchIndexTest` | `testListAndSetSupportEqOnNestedElements` (:275) and tests at :255-400 | the schema can serve Eq, Contains and text predicates on nested UDT/tuple fields in lists and sets; collection leaves (list, set, map) inside UDTs support Eq and Contains as listed there |
+| `G/engine/SearchIntegrationTest` | `nestedUdtAccess` (:639) | vertex with a UDT with nested UDT and tuple; index created from one property; `has(path, value)` finds the vertex for 9 nested paths |
+| `G/engine/SearchIntegrationTest` | `nestedTupleAccess` (:667) | the same for a tuple with 7 paths |
+| `G/engine/SearchIntegrationTest` | `nestedAccessWithAllSearchPredicates` (:694, nightly) | between, eq, neq, gt, gte, lt, lte, within, without and text predicates on UDT and tuple leaves |
+| `G/engine/SearchIntegrationTest` | `nestedAccessWithAndOr` (:793) | AND and OR of a UDT leaf condition and normal property conditions |
+| `G/engine/SearchIntegrationTest` | `nestedListAndSetAccess` (:1119) | list/set of tuples and UDTs: containing, endingWith, regex, eq, gte, lt, between on `field1`, `field2` and `a`; each condition matches the vertex that has such an element |
+
+### C6.6 Schema and data files used by the tests (`test/conf/solr/`)
+
+| File | Content in one line | Used by |
+|---|---|---|
+| `tupleFieldSchema.xml` | field `info` TupleField plus 19 leaf fields, one per supported CQL type (ascii, bigint, blob as BinaryField, boolean, decimal, double, float, frozen_col, inet, int, list_col, set_col, text as TextField, timestamp, timeuuid, tuple_col, uuid, varchar, varint) | `T/SchemaValidationTest` (:65) |
+| `schema-simple-udt.xml` | `info` TupleField and `info.text_col` | `T/functional/Cql3SolrSchemaUnsupportedTypesTest` (:194), `T/SchemaValidationTest` (:67) |
+| `schema-simple-udt-multivalued.xml` | the same with `multiValued=true` for a list of UDT | `T/functional/Cql3SolrSchemaUnsupportedTypesTest` (:208) |
+| `schema-three-keys-with-tuple.xml` | multi-row-document schema with an indexed `name` TupleField | `T/functional/MultiRowDocumentTest` |
+| `schema-tuple-copy-field-target.xml` | `info.text_col` as copy field destination of `value` | `T/SchemaValidationTest` (:66) |
+| `schema-tuple-subfield-copy-field.xml` | `skill`, `skill.name`, `skill.type`, `skill.detail`, `skill.detail.salary`; copy fields from `skill.name` and `skill.detail.salary` | `T/functional/Cql3TupleTest` (:314) |
+| `schema-tuple-subfield-copy-field-dest.xml` | copy field from `name` into `skill.name` | `T/functional/Cql3TupleTest` (:347) |
+| `schema-collection-subfield-copy-field.xml` | multi-valued `skills` TupleField and copy field from `skills.name` to `skill_names` | `T/functional/Cql3TupleTest` (:285) |
+| `schema-non-indexed-tuple-subfield-copy-field.xml` | same as the sub-field copy schema but all tuple fields `indexed=false` | `T/functional/Cql3TupleTest` (:314) |
+| `nonIndexedTupleSchema.xml` | `direct_reports` multi-valued TupleField not indexed, `name` indexed | `T/functional/Cql3TupleTest` (:426) |
+| `nonIndexedTupleSchemaInconsistencies.xml` | `direct_reports` not indexed but `direct_reports.lastname` indexed | `T/functional/Cql3TupleTest` (:447) |
+| `nonIndexedTupleSubfieldsSchema.xml` | `direct_reports` indexed but `direct_reports.firstname` not indexed | `T/functional/Cql3TupleTest` (:405) |
+| `DSP-1876-schema-cql3.xml` | type matrix schema with fieldType `udt` of class TupleField and field `UDTField_col` | `T/functional/Cql3SolrTypeMappingTest` (:936) |
+
+Notes:
+1. The line numbers of the methods were taken from the files with grep.
+2. "name only" rows mean the body was not read for this report; the method name and the line are real.
+3. Completeness: every file of the second file list appears in C6.2-C6.5; `G/dsedb/schema/SearchIndexTest` is summarized in one row and `T/functional/AutoCoreTest.testSupportedTypesViaHttp` is name only.
