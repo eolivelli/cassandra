@@ -3919,6 +3919,36 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    useful"). This plan and `plan/patches.md` record the decisions and the steps; the record of a failure that 3ch
    requires goes in this plan only. The mentions of `HISTORY.md` left in this plan, `plan/patches.md` and the collection
    files refer to its copy in the git history, as `README.md` says. `AGENTS.md` keeps its list unchanged (decision 3r).
+3eb. (2026-11-03) **DSE 5.1 as a source, collection first.** The owner: "We should start the collection from Bob to
+   include DSE 5.1. We had a request to also include that version. Let's collect the information and see if we can add
+   5.1 on top of the current work, or is it better to rework the current patches to add 5.1 since day 1. Note that the
+   patches have not been committed yet to origin/main-5.0 and no release has been cut." Questionnaire
+   `collect/round2/Q64-dse-51.md`, answer `collect/answers/A64-dse-51.md` (DSE 5.1.51, the latest 5.1.x; the owner
+   told the collector to read that release only). No code until the owner chooses between adding 5.1 on top of the
+   current patches and reworking them to carry 5.1 from the first one.
+3ec. (2026-11-03) **DSE 5.1: the sstables are at the latest format, and the upgrade is direct.** The owner: "we can
+   assume that 5.1.x users upgraded all the sstables to the latest format. Also we want a direct upgrade from 5.1 to
+   HCD 2.0, because clusters are large and doing 2 steps is risky and expensive". So the 5.1 path assumes every sstable
+   at DSE 5.1.51's current format (big `me`, A64 Q64.6) before the first node, the runbook asking for
+   `upgradesstables` on 5.1 as a precondition (the preflight can check it), and it is one hop, DSE 5.1 to HCD 2.0 in a
+   rolling upgrade: no step through DSE 6.x, whatever DSE's own upgrade paths are (Q64.5 item 1 stays unanswered and is
+   no longer needed).
+3ed. (2026-11-03) **DSE 5.1: HCD 2.0 gets a writer of big `me`.** The owner, after a team discussion: "we have to
+   implement a writer for 'me' format. it's the only way to support rollback. it's fine to copy code from DSE in this
+   case". DSE 5.1 writes only big `me`, reads big up to `m*` and refuses to start with an `nb`, `oa` or trie sstable
+   (A64 Q64.7); HCD 2.0 reads `me` but writes big `nb` or `oa`, or BTI, and no commit of `main-5.0` ever wrote `me`
+   (the 4.0 line stopped writing the `m*` versions before `me` existed). So the rollback of a node to DSE 5.1 needs
+   sstables written as `me`: the current version of DSE 5.1.51, which also carries the originating host id. The
+   rollback is needed only during the upgrade, while DSE 5.1 nodes remain, never after the whole cluster runs HCD 2.0.
+   Copying DSE code is allowed for this writer only. Questionnaire `collect/round2/Q65-me-writer-sources.md` (answer
+   `collect/answers/A65-me-writer-sources.md`) finds the DSE code and copies it to the orphan branch
+   `dse-me-writer-sources` of github.com/eolivelli/cassandra (private), which is never merged; the DSE code stays out
+   of `dse-to-cc5` and its answers. Still to decide, after A65: whether HCD 2.0 writes `me` online during the whole
+   mixed phase, or converts its sstables to `me` offline at rollback time. The writer is not the whole rollback: A64
+   also found that DSE 5.1 refuses sstable generations that are not integers (Q64.7, Q64.8; `main-5.0` enables
+   `uuid_sstable_identifiers_enabled` by default), commit log segments of a version other than 6 except the newest
+   (Q64.13), and transaction logs of another format (Q64.10); and the SAI component files an HCD 2.0 node leaves
+   need an answer too (Q65.4); BTI sstables are refused at start as a whole (Q64.7).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
