@@ -3919,6 +3919,20 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    useful"). This plan and `plan/patches.md` record the decisions and the steps; the record of a failure that 3ch
    requires goes in this plan only. The mentions of `HISTORY.md` left in this plan, `plan/patches.md` and the collection
    files refer to its copy in the git history, as `README.md` says. `AGENTS.md` keeps its list unchanged (decision 3r).
+3eb. (2026-11-03) **DSE 5.1 as a source, collection first.** The owner: "We should start the collection from Bob to
+   include DSE 5.1. We had a request to also include that version. Let's collect the information and see if we can add
+   5.1 on top of the current work, or is it better to rework the current patches to add 5.1 since day 1. Note that the
+   patches have not been committed yet to origin/main-5.0 and no release has been cut." Questionnaire
+   `collect/round2/Q64-dse-51.md`, answer `collect/answers/A64-dse-51.md` (DSE 5.1.51, the latest 5.1.x; the owner
+   told the collector to read that release only). No code until the owner chooses between adding 5.1 on top of the
+   current patches and reworking them to carry 5.1 from the first one.
+3ec. (2026-11-03) **DSE 5.1: the sstables are at the latest format, and the upgrade is direct.** The owner: "we can
+   assume that 5.1.x users upgraded all the sstables to the latest format. Also we want a direct upgrade from 5.1 to
+   HCD 2.0, because clusters are large and doing 2 steps is risky and expensive". So the 5.1 path assumes every sstable
+   at DSE 5.1.51's current format (big `me`, A64 Q64.6) before the first node, the runbook asking for
+   `upgradesstables` on 5.1 as a precondition (the preflight can check it), and it is one hop, DSE 5.1 to HCD 2.0 in a
+   rolling upgrade: no step through DSE 6.x, whatever DSE's own upgrade paths are (Q64.5 item 1 stays unanswered and is
+   no longer needed).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
