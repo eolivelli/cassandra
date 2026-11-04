@@ -447,3 +447,333 @@ log (item 3) and for the counted version when a saved row is absent (item 2, sam
 the Search, Graph and advanced replication listeners (not every class was read in full) and for `INTERNAL_IP`, where it was not checked whether HCD 2.0 publishes it.
 
 **Notes.** Confirming it with an HCD 2.0 node in the lab is a later lab task.
+
+---
+
+## B. Schema, repair and Thrift (Q66.5–Q66.7)
+
+### Q66.5 — Schema pull and push between DSE 5.1.51 and a newer peer
+
+**Answer.**
+
+Short form. In DSE 5.1.51 the stored raw messaging version of a peer is written by three places, not one: the gossip
+state `NET_VERSION`, the answer to the node's own first message, and the version in the peer's third message. The
+schema code reads whatever value is held at that instant. The gossiped value (12, 1024, 1536) and the connection value
+(11) keep overwriting each other, so pull and push with a newer peer are not "never": they are open for a short time
+after each handshake and closed after each gossip round.
+
+**1. Every writer of the stored version.** All writes go through `MessagingService.setVersion`
+(`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/net/MessagingService.java:1144-1160`). Its callers in 5.1.51 are three:
+
+| # | Class and method | Value stored | When it runs |
+|---|---|---|---|
+| 1 | `OutboundTcpConnection.connect` (`net/OutboundTcpConnection.java:538`) | The answer to the first message, which is the peer's own current version, read by `handshakeVersion` (`:623-635`, 5000 ms wait). Skipped when the answer is the "no version" marker (`:527-535`). | Every outbound connect attempt, for each of the three pools of a peer (small, large, gossip: `net/OutboundTcpConnectionPool.java:66-68`). |
+| 2 | `IncomingTcpConnection.receiveMessages` (`net/IncomingTcpConnection.java:157`) | The version read from the peer's third message (`:145`), stored for the address in that message. | Every inbound connection, after the node has written its own current version as the answer (`:142`). If the peer closes before it sends the third message, nothing is stored. |
+| 3 | `StorageService.updateNetVersion` (`service/StorageService.java:2298-2308`) | The number in the gossiped `NET_VERSION` string. A string that is not a number raises an assertion error. | From `StorageService.onChange` for `NET_VERSION` (`:2285-2287`) on every gossip delivery of that state, and from `onRestart` (`:3029-3040`) when the old state holds the field. |
+
+Details that decide the table of item 2:
+
+* Caller 3 through `onChange` runs only when the endpoint state is known and not in a dead state (`:2242-2247`) **and the
+  endpoint is already a member of the token ring** (`:2249`). `onRestart` has neither condition. `onJoin` replays all
+  states of a new endpoint through `onChange` (`:3000-3007`); whether `NET_VERSION` or `STATUS` comes first in that replay
+  was not traced.
+* Callers 1 and 2 see a version only after a handshake. `SocketThread` reads the first message's version from bits 8 to
+  15 and passes it to `IncomingTcpConnection`; a version below 7 closes the connection
+  (`net/MessagingService.java:1360-1425`).
+* The only way to forget a version is `resetVersion`, called by `Gossiper.removeEndpoint` (`gms/Gossiper.java:459`), that is
+  when an endpoint is replaced, removed as a fat client or removed from the ring (`:528-532`, `:978`,
+  `StorageService.java:2812-2814`). A peer restart does not clear it. `onDead` only resets the connection pool
+  (`MessagingService.java:694-698`).
+* `getVersion` (`:1195-1206`) returns the node's current version when the peer is unknown, otherwise the smaller of the
+  stored value and the current version. The current version is 11, or 10 with `-Dcassandra.force_3_0_protocol_version=true`
+  (`:101-107`). `getRawVersion` (`:1222-1228`) returns the stored value and throws when unknown; `knowsVersion`
+  (`:1230-1233`) tells whether a value is held.
+* Other effects of `setVersion`: a value below 9 clears the "all nodes 2.2 or newer" flag and a value below 10 clears the
+  "all nodes 3.0 or newer" flag.
+* `Gossiper.initializeNodeUnsafe` (`Gossiper.java:1954-1971`) also puts a `NET_VERSION` state into the state map. It is a
+  test hook and not a production writer.
+
+Readers of the raw value:
+
+* `MigrationManager.shouldPullSchemaFrom` (`service/MigrationManager.java:169-185`): the version must be known and be
+  exactly 10 or 11 (the check named `is30Compatible`), and the peer must not be a gossip-only member.
+* `MigrationManager.announce` (`:614-634`): the push goes as a one-way `DEFINITIONS_UPDATE` to live members other than the
+  local node whose version is known and exactly 10 or 11.
+* `maybeScheduleSchemaPull` (`:93-158`) and `MigrationTask.runMayThrow` (`service/MigrationTask.java:63-78`) test it again.
+  The second test logs at info "Skipped sending a migration request: node <x> has a higher major version now." The first
+  logs at debug "Not pulling schema from <x>, because either the node is dead, it is not a part of the token ring, or DSE
+  version at that node is not compatible".
+* Pull triggers: `StorageService.onJoin` (`:3000-3007`), `onAlive` (`:3009-3015`) and a `SCHEMA` state change (`:2275-2278`).
+  `resetLocalSchema` also tests it (`MigrationManager.java:673`).
+* `RepairMessageVerbHandler.doVerb` tests the version carried by the message itself, not the stored one (see Q66.6).
+
+**2. The value over time.** Peer: HCD 2.0 in DSE 6 compatibility mode, gossips `NET_VERSION` 12, answers 11 to a first
+message of 11. DSE 5.1.51 current version: 11. "Pull" means that `shouldPullSchemaFrom` is true (the digests also have to
+differ), "push" that `announce` includes the peer.
+
+| Point | Raw value held | Pull allowed | Push allowed |
+|---|---|---|---|
+| After its first gossip, before any connection | None can exist in practice: gossip needs a connection, which already stored a value (the next three rows). If a gossip state arrives first, 12 is stored only when the peer is already a ring member, otherwise the value stays unknown. | No (12, or unknown) | No (12, or unknown) |
+| After DSE 5.1.51 opened an outbound connection to it (first message 11, answer 11) | 11 (caller 1 overwrites whatever was held) | Yes, if the digests differ and the peer is not gossip-only | Yes, for a live peer |
+| After it dialled DSE 5.1.51 with a 4.0-style first message, got 11, and closed with no third message | Unchanged: the inbound store runs only after the third message is read. | Unchanged | Unchanged |
+| After it dialled DSE 5.1.51 again with a first message of 11 and sent 11 in its third message | 11 (caller 2) | Yes | Yes |
+| After a later gossip round that carries the same `NET_VERSION` 12 | 12 again. Every state fires `onChange` on each delivery, because 5.1.51 has no CASSANDRA-15097 (Q66.4); the peer must be a ring member and not in a dead state. | No | No |
+| After it restarted | 12: `onRestart` stores the old state's `NET_VERSION` before the node is marked alive. A new connection then overwrites it with 11 as above. | No, until a connection overwrites it | No, until a connection overwrites it |
+
+The value therefore flip-flops between the gossiped 12 and the connection value 11. A pull is decided at three instants
+(`SCHEMA` change, join, alive) that read the value at that moment; a push is decided when the schema changes on the DSE
+5.1.51 node. Both are intermittently open. The window after a handshake lasts until the next gossip round for that
+peer; the order inside a round was not traced.
+
+Peer that gossips 1536 and echoes 11 (DSE 6.9.26). Only the rows whose answer differs:
+
+| Point | Raw value held | Pull allowed | Push allowed |
+|---|---|---|---|
+| After its first gossip, before any connection | 1536 if the peer is a ring member, otherwise unknown | No | No |
+| After DSE 5.1.51 opened an outbound connection to it | 11. DSE 5.1.51 asks with the capped version 11 and the peer echoes 11, as in the HCD case. | Yes | Yes |
+| After it dialled with a first message of 11 and sent its version in the third message | 11 expected: the 6.9.26 handshake sends the smaller of the two versions (`bdp/dse-db/src/java/org/apache/cassandra/net/async/OutboundHandshakeHandler.java:197-237`, `bdp/dse-db/src/java/org/apache/cassandra/net/ProtocolVersion.java:138-145`). | Yes | Yes |
+| After a later gossip round | 1536 | No | No |
+| After it restarted | 1536 | No, until a connection overwrites it | No, until a connection overwrites it |
+
+The DSE 6.8.65 peer (gossips 1024, answers 1024) was not traced to the same depth. Its answer is 1024, which DSE 5.1.51
+stores through caller 1 only if it is not the "no version" marker; the stored 1024 is not 10 or 11, so no pull and no push
+is expected with that peer from the handshake. I did not read the 6.8.65 handshake for the third-message value.
+
+**3. Which A64 sentences were wrong.**
+
+| A64 place | Wrong or not | Corrected statement |
+|---|---|---|
+| Q64.35 item 4.3 (the sentence "A peer whose raw version is 12 or 1024 is therefore skipped for schema pulls and pushes by DSE 5.1") and the Notes of Q64.35 ("never pulls or pushes schema with it") | Rule right, "never" wrong | The rule (exactly 10 or 11) is right. The value tested is not only the gossiped one: handshakes store 11 for a peer that gossips 12, 1024 or 1536 as long as it answers 11. Pull and push are open between a handshake and the next gossip round. |
+| Q64.45 item 3.3 ("so 5.1 neither pulls from nor pushes to it") | Same | Same correction: "neither" becomes "only while a connection has stored 11". |
+| Q64.37 item 4.1 ("stores it as the peer's version") | Right as a mechanism | It is incomplete: the stored value is replaced by the next gossip of `NET_VERSION`. |
+| Q64.54, the paragraph "For the Why-we-ask question" ("will therefore push ... and will pull from it too") | Right only for the instant after a handshake | It will push and pull intermittently: yes after a handshake, no after the next gossip round. |
+| Q64.57 item 3 ("A DSE 6 peer announces messaging version 10 or 11 (Q64.37)") | Wrong | A DSE 6 peer gossips 1024 or 1536 (HCD 2.0 gossips 12). It answers 10 or 11 only in the handshake. The two are different channels. |
+
+**Evidence.**
+
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/net/MessagingService.java:101-112`, `:694-698`, `:1144-1233`, `:1360-1425`.
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/net/OutboundTcpConnection.java:527-538`, `:623-635`; `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/net/IncomingTcpConnection.java:142-157`, `:194-217`; `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/net/OutboundTcpConnectionPool.java:66-68`.
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/service/StorageService.java:2202-2308`, `:3000-3040`; `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/service/MigrationManager.java:93-185`, `:604-634`, `:673`; `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/service/MigrationTask.java:63-78`.
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:459`, `:528-532`, `:978`, `:1954-1971`.
+* `bdp/dse-db/src/java/org/apache/cassandra/net/async/OutboundHandshakeHandler.java:197-237`; `bdp/dse-db/src/java/org/apache/cassandra/net/async/InboundHandshakeHandler.java:304`; `bdp/dse-db/src/java/org/apache/cassandra/net/async/OutboundMessagingConnection.java:544`; `bdp/dse-db/src/java/org/apache/cassandra/net/ProtocolVersion.java:138-145`.
+* A64: `A64-dse-51.md` lines 2407, 2430, 2497, 2957, 3475, 3497 and 3720.
+
+**Confidence.** HIGH for the list of writers and for the readers. MEDIUM for the value-over-time tables: they follow from
+the code but were concluded by reading, not run, and the order of states inside one gossip round was not traced. MEDIUM
+for the 6.9.26 third-message value. The 6.8.65 peer is not fully traced.
+
+**Notes.** The consequence for the runbook rule "no schema change during the upgrade" is that it cannot rely on the
+raw-version check to keep a DSE 5.1.51 node from pushing to an HCD 2.0 peer.
+
+---
+
+### Q66.6 — A DSE 5.1.51 repair coordinator whose replica refuses or drops the prepare
+
+**Answer.**
+
+Yes: the coordinator's `PREPARE_MESSAGE` carries `CAL_BAC`. A failure reply makes the coordinator stop at once; without
+any reply it waits up to the one-hour request timeout. No cleanup is sent in either case, and the parent session stays on
+the neighbours until restart or conviction of the coordinator.
+
+Constants: `CAL_BAC` is the failure-callback parameter, `FAIL` the failure-response parameter and `FAIL_REASON` the
+optional reason (`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/net/MessagingService.java:109-112`). The repair message
+types and their numbers: `VALIDATION_REQUEST` 0, `VALIDATION_COMPLETE` 1, `SYNC_REQUEST` 2, `SYNC_COMPLETE` 3,
+`ANTICOMPACTION_REQUEST` 4, `PREPARE_MESSAGE` 5, `SNAPSHOT` 6, `CLEANUP` 7
+(`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/repair/messages/RepairMessage.java:40-49`). The verb is handled on the
+anti-entropy stage (`MessagingService.java:304`).
+
+**1. The flag.** `sendRR` adds `CAL_BAC` only when its failure flag is true (`MessagingService.java:961-967`); one-way
+sends never carry it.
+
+| Type | Sent by (coordinator or participant) | Expects a reply | Carries `CAL_BAC` | Callback class |
+|---|---|---|---|---|
+| `PREPARE_MESSAGE` | Coordinator, `ActiveRepairService.prepareForRepair` (`service/ActiveRepairService.java:338`), request timeout 1 hour | Yes, `INTERNAL_RESPONSE` | Yes | Anonymous failure-aware callback in `prepareForRepair` (`:308-326`) |
+| `VALIDATION_REQUEST` | Coordinator, `ValidationTask.run` (`repair/ValidationTask.java:52`) | No | No (one-way) | None |
+| `SYNC_REQUEST` | Coordinator, to the replica that streams, in `RemoteSyncTask` (`repair/RemoteSyncTask.java:74`); for a pair that includes the coordinator it syncs locally without a message | No (the answer is a separate `SYNC_COMPLETE`) | No (one-way) | None |
+| `SNAPSHOT` | Coordinator, `SnapshotTask.run` (`repair/SnapshotTask.java:48`), request timeout 1 hour | Yes | Yes | `SnapshotTask.SnapshotCallback` (`:61-86`); failure sets "Could not create snapshot at <x>" |
+| `ANTICOMPACTION_REQUEST` | Coordinator, `AnticompactionTask.run` (`repair/AnticompactionTask.java:79`): for a peer whose release version is above 2.1.5, request timeout 1 day; otherwise one-way (`:84`) | Yes for peers above 2.1.5 (reply sent when the anticompaction finishes, `repair/RepairMessageVerbHandler.java:156`) | Yes for those peers | `AnticompactionTask.AnticompactionCallback` (`:117-140`); failure sets "Anticompaction failed or timed out in <x>" |
+| `CLEANUP` | No sender exists in 5.1.51: the class `CleanupMessage` is built only in its own serializer and in tests (searched `CleanupMessage` in `*.java`). The handler (`RepairMessageVerbHandler.java:161-166`) removes the parent session and replies. | n/a | n/a | n/a |
+| `VALIDATION_COMPLETE` | Participant, to the coordinator: `repair/Validator.java:270`, `:284` and `RepairMessageVerbHandler.java:127` (table dropped) | No | No (one-way) | None. Handled in `ActiveRepairService.handleMessage` (`:169`). |
+| `SYNC_COMPLETE` | Participant, `repair/StreamingRepairTask.java:121`, `:129` | No | No (one-way) | None |
+| any other type | None | | | |
+
+Replies are sent by `RepairMessageVerbHandler` for `PREPARE_MESSAGE` (`:85`), `SNAPSHOT` (`:116`), `ANTICOMPACTION_REQUEST`
+(`:156`) and `CLEANUP` (`:165`). A failure reply is sent in two ways:
+
+* `logErrorAndSendFailureResponse` (`:182-188`) logs at error and sends an `INTERNAL_RESPONSE` with `FAIL` set; used for a
+  dropped table at prepare (`:72`) and snapshot (`:93`).
+* An exception in the handler is caught (`:173-179`): it logs at error "Got error, removing parent repair session", removes
+  the parent session and rethrows. `MessageDeliveryTask.run` (`net/MessageDeliveryTask.java:70-116`) then sends an
+  `INTERNAL_RESPONSE` with `FAIL`, but only if the request carried `CAL_BAC` (`net/MessageIn.java:207-210`).
+
+**2. A failure reply to the prepare.**
+
+1. The `INTERNAL_RESPONSE` arrives. `MessageIn.read` (`net/MessageIn.java:93-131`) looks the callback up by message id,
+   and if it is gone the payload is skipped and the message dropped.
+2. `ResponseVerbHandler.doVerb` (`net/ResponseVerbHandler.java:31-60`) removes the callback. If it was already removed it
+   logs at trace "Callback already removed for <x> (from <x>)". For a failure response it runs the callback's failure
+   method with the sender and the reason (the reason is "unknown" when `FAIL_REASON` is absent, `MessageIn.java:222-239`).
+3. The failure method in `prepareForRepair` (`:320-325`) sets the shared status to false, adds the sender to the failed
+   set and counts the latch down. The coordinator stops waiting for that node at once; it still waits for the other
+   neighbours to reply or fail, up to one hour (`:350`).
+4. When the latch opens with a false status, `failRepair` (`:367-370`) removes the local parent session and throws a
+   runtime error "Got negative replies from endpoints <x>". For a neighbour that the failure detector reports down, the
+   coordinator throws at once with an "Endpoint not alive" text (`:334-344`).
+5. `RepairRunnable.runMayThrow` (`repair/RepairRunnable.java:235-247`) catches it, logs at error "Repair failed:" with the
+   stack trace, marks the parent session failed in the distributed system keyspace and fires the progress events "Repair
+   command #<x> failed with error <x>" and "Repair command #<x> finished with error".
+6. `nodetool repair` prints each progress message with a timestamp prefix (`tools/RepairRunner.java:104-122`), then
+   `nodetool/Repair.java:214-220` raises "Error occurred during repair"; `NodeTool.main` (`tools/NodeTool.java:55-76`) prints
+   the timestamp, a colon, the word error, a colon and the message, then a "-- StackTrace --" block on standard error and **exits with status 2**.
+7. The coordinator sends **nothing** to the neighbours that did prepare. `failRepair` only removes the local session,
+   and `CLEANUP` has no sender. The anticompaction path of `finishParentSession` (`ActiveRepairService.java:415-427`) is not
+   reached from a failed prepare.
+8. For this to work the failure reply must carry the message id of the request and the `FAIL` parameter. It needs no
+   payload and no other parameter (`FAIL_REASON` is optional).
+
+**3. No reply, connection closed.**
+
+1. The callback is registered in an expiring map (`utils/ExpiringMap.java`) whose default expiry is the minimum RPC timeout
+   (`MessagingService.java:586`); `sendRR` registers it with its own timeout, 1 hour for the prepare (`:924-931`), plus the
+   snitch's cross-datacenter latency.
+2. The reaper wakes up every half of the default expiry (`ExpiringMap.java:105`, about 1 second with the shipped
+   write timeout of 2000 ms, `bdp@5.1.51:resources/cassandra/conf/cassandra.yaml:872`) and expires entries past their own
+   timeout. The expiry hook is `MessagingService.java:548-584`.
+3. For a callback registered with the failure flag the hook submits a task on the response stage that runs the failure
+   method with the reason "unknown". So **the failure method does run on expiry**, one hour after the request.
+4. The coordinator's latch wait is also one hour (`ActiveRepairService.java:350`). The two events happen at about the same
+   time. If the latch times out first, `failRepair` throws "Did not get replies from all endpoints."; if the failure method
+   runs first, the text is "Got negative replies from endpoints <x>". Which comes first is a race that was not traced.
+5. A closed connection alone does not fail the repair: the outbound connection is retried and the callback stays
+   registered. The coordinator logs nothing while it waits.
+
+**4. The parent session on the other neighbours.** It stays registered (`ActiveRepairService.java:372-393`). There is no
+timer: searching `ActiveRepairService.java` for expiry or timeout finds only a comment at `:932` that has no code behind
+it. It is removed only by: a `CLEANUP` message (no sender), an error in a later repair message on that replica
+(`RepairMessageVerbHandler.java:176-177`), conviction, removal or restart of the coordinator (`ActiveRepairService.java:919-960`,
+debug text "Removing <x> in parent repair sessions"), `forceTerminateAllRepairSessions`
+(`StorageService.java:3922-3925`), or a restart of the replica. The practical answer is "never, until restart".
+
+For HCD 2.0 (context): without a handler for verb 32 the prepare gets no reply and the coordinator waits up to an hour
+(item 3). A failure reply from HCD 2.0 stops it at once (item 2). It is needed for the three types sent with `CAL_BAC`:
+`PREPARE_MESSAGE`, `SNAPSHOT` and `ANTICOMPACTION_REQUEST`. For the other types a reply would be dropped at the
+coordinator (trace text in item 2, step 2).
+
+**Evidence.**
+
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/service/ActiveRepairService.java:196-212`, `:301-470`, `:528-560`, `:917-960`.
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/repair/RepairMessageVerbHandler.java:50-188`; `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/repair/RepairRunnable.java:235-247`; `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/repair/AnticompactionTask.java:56-140`; `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/repair/SnapshotTask.java:48-86`; `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/repair/StreamingRepairTask.java:121-129`; `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/repair/RemoteSyncTask.java:74`; `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/repair/messages/RepairMessage.java:40-83`.
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/net/MessagingService.java:109-112`, `:304`, `:548-600`, `:924-967`; `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/net/ResponseVerbHandler.java:31-60`; `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/net/MessageDeliveryTask.java:70-116`; `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/net/MessageIn.java:93-131`, `:207-239`; `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/utils/ExpiringMap.java:105`.
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/tools/RepairRunner.java:104-122`; `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/tools/nodetool/Repair.java:214-220`; `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/tools/NodeTool.java:55-76`.
+
+**Confidence.** HIGH for items 1 and 2. MEDIUM-HIGH for item 4 (no timer found by searching, not by running). MEDIUM for
+item 3: the expiry path is clear, the race between the reaper and the latch was not traced.
+
+**Notes.** Nothing was run; the exit status 2 is from the code of `NodeTool.main`.
+
+---
+
+### Q66.7 — Thrift: the packaged `cassandra.yaml` and Thrift reads inside DSE
+
+**Answer.**
+
+The installed `cassandra.yaml` is the file under `resources/cassandra/conf`, with `start_rpc: true`. The unpackaged
+`dse-db/conf/cassandra.yaml` has `start_rpc: false`. Q64.56.1.1 took the wrong file.
+
+**1. The two yaml files.** Output of the four commands, run from the repository root:
+
+```
+672:start_rpc: true
+699:rpc_port: 9160
+232:disk_failure_policy: stop
+669:start_rpc: false
+696:rpc_port: 9160
+229:disk_failure_policy: stop
+```
+
+The first three lines come from `resources/cassandra/conf/cassandra.yaml`, the last three from `dse-db/conf/cassandra.yaml`.
+No key is absent or commented out. The class default is `start_rpc` true as well
+(`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/config/Config.java:144`).
+
+**2. Which file is installed.**
+
+* `copyCassandraResources` (a copy task, `bdp@5.1.51:dse-core/build.gradle:259-275`) copies into `resources/cassandra`:
+  the generated CQL documentation into `doc/cql3`; from the `dse-db` project directory the `*.txt`, `*.md` and `README.asc`
+  files; the files `conf/README.txt`, `conf/cassandra-topology.properties`, `conf/cassandra-rackdc.properties`,
+  `conf/commitlog_archiving.properties`, `conf/cqlshrc.sample`, `conf/hotspot_compiler` and
+  `conf/metrics-reporter-config-sample.yaml`; and `tools/*.yaml`.
+* It does **not** copy `conf/cassandra.yaml` (nor `jvm.options`, `cassandra-env.sh` or `logback.xml`). It cannot overwrite
+  `resources/cassandra/conf/cassandra.yaml`, which is tracked in git. The root `.gitignore` lists the copied files.
+* deb: `bdp@5.1.51:debian/dse-libcassandra.install:1` installs `resources/cassandra/conf/*` to `etc/dse/cassandra`, and
+  `debian/dse.install:13` puts the same tree in `usr/share/dse/templates/cassandra`.
+* rpm: `bdp@5.1.51:redhat/dse-libcassandra.spec:64` copies `resources/cassandra/conf/*` to the `dse/cassandra` configuration
+  directory; `redhat/dse.spec:88` copies them to the templates directory.
+* tarball: `bdp@5.1.51:gradle/dist.gradle:91-100` copies the whole `resources` tree (the modules root directory is
+  `resources`, `bdp@5.1.51:gradle/buildproperties.gradle:49`).
+* None of the lists mentions `dse-db/conf`. So for all three the installed file is the one under `resources/cassandra/conf`.
+
+**3. Which A64 sentences were wrong.**
+
+| A64 place | Verdict | Corrected statement |
+|---|---|---|
+| Q64.5.2 (`start_rpc` true, `resources/cassandra/conf/cassandra.yaml:672`) | Right | `start_rpc` is true in the installed file. |
+| Q64.4.2 (packaged file is the one under `resources`) | Right | None. |
+| Q64.56.1.1 ("the shipped `cassandra.yaml` sets `start_rpc: false`", `dse-db/conf/cassandra.yaml:668-669`) | Wrong | The false value belongs to `dse-db/conf/cassandra.yaml:669`, which is not packaged. The installed value is true (`resources/cassandra/conf/cassandra.yaml:672`). |
+| Q64.9 last bullet, step 6 ("The default in the 5.1.51 `cassandra.yaml` is `disk_failure_policy: stop`") | Value right, citation wrong | Both files say `stop`. The installed file's line is `resources/cassandra/conf/cassandra.yaml:232`, not `dse-db/conf/cassandra.yaml:229`. |
+
+**4. Other ways Thrift starts.**
+
+* `CassandraDaemon.start` (`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/service/CassandraDaemon.java:554-558`): if the
+  system property `cassandra.start_rpc` is set its boolean value decides, otherwise the yaml `start_rpc`
+  (`DatabaseDescriptor.java:1856-1858`). When off it logs at info "Not starting RPC server as requested." followed by a
+  hint to start it through JMX (the start method of `StorageService`) or with `nodetool enablethrift`.
+* The property occurs only as a commented line in `dse-db/conf/jvm.options:66` and `resources/cassandra/conf/jvm.options:94`.
+  A search of all files of the tree for `start_rpc`, `startRPC`, `start-rpc`, `enablethrift` and `rpc_server`, outside tests,
+  found no script, no `dse.yaml` key and no Hadoop, Hive or file system code that sets it; the hits are the yaml files,
+  `jvm.options`, `NEWS.txt:945` and the Java files named here.
+* Start at run time: `StorageService.startRPCServer` (`StorageService.java:386-395`, JMX) and `nodetool enablethrift`
+  (`tools/NodeProbe.java:1094-1096`).
+* `DseDaemon` replaces the server with `DseThriftServer` (`bdp@5.1.51:dse-core/src/main/java/com/datastax/bdp/server/DseDaemon.java:837-840`,
+  `.../server/DseThriftServer.java:30-47`). It refuses the asynchronous server type with SSL or Kerberos: "Async rpc thrift
+  server doesn't support <x>, exit now. Please either change the settings in cassandra.yaml to rpc_server_type: sync, or
+  disable: <x> and restart the server.", and exits the process with status 1. The shipped value is `rpc_server_type: sync`
+  (`resources/cassandra/conf/cassandra.yaml:730`).
+
+**5. How an operator sees it.** `nodetool statusthrift` prints "running" or "not running"
+(`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/tools/nodetool/StatusThrift.java:25-35`); `nodetool info` prints
+"Thrift active : <x>" (`tools/nodetool/Info.java:51`). The count of connected clients is the gauge registered at
+`thrift/CassandraServer.java:2537` as `connectedThriftClients` through `ClientMetrics`, whose name factory uses type
+`Client` (`metrics/ClientMetrics.java:30`) in group `org.apache.cassandra.metrics` (`metrics/DefaultNameFactory.java:26-67`).
+The full JMX name is: domain `org.apache.cassandra.metrics`, key type with value `Client`, key name with value `connectedThriftClients`.
+
+**6. Thrift reads inside DSE.** Searched in 5.1.51: every call that builds a read command with the Thrift flag, Thrift
+limits, the Thrift row filter or the dynamic expression kind, outside the `thrift` package of `dse-db`. Modules of
+`dse-*` searched: all Java and Scala files. No hit in `dse-spark`, `dse-graph`, `dse-hadoop2-client` or `dse-analytics-core`.
+
+| Class | DSE feature | Node whose only workload is Cassandra | Replicas |
+|---|---|---|---|
+| `ReadCommand` legacy deserialisers (`dse-db/.../db/ReadCommand.java:1042-1046`, `:1311`, `:1630`) | None: the wire path that rebuilds Thrift-flagged range and single-partition commands from older-format messages | Yes, it is core code | The command arrives from another node, so it is the replica side of the coordinator path |
+| `CassandraFileSystemThriftStore` (`dse-cfs/.../hadoop/cfs/CassandraFileSystemThriftStore.java:275-277`, reads at `:795`, `:837`, `:1663`, `:1747`), through `CassandraInternalClient` inside the daemon | File system (CFS) | No: CFS is used by Analytics (Hadoop) nodes; the message at `:284` says that Analytics nodes must be enabled to run Hadoop commands | Coordinator path through `CassandraServer` to `StorageProxy` |
+| `KeyIterator` (`dse-core/.../util/KeyIterator.java:94-119`, range read), used by `CassandraFileSystemThriftStore.repairCFS` (`:1377`) | File system (CFS repair) | No (same as above) | Coordinator path, at QUORUM (`:1380`) |
+| `SolrCoreResourceManager` (`dse-search/.../solr/core/SolrCoreResourceManager.java:101-106`, `:627`, `:672`) | Search | No: Search nodes only | Only the keyspace selection and a CQL statement were found; no Thrift read. MEDIUM. |
+| `SchemaTool` (`dse-core/.../util/SchemaTool.java:919-920`, `:1193-1199`) | Schema creation | Runs on any node | Schema updates only, no read |
+| `DseQueryHandler` (`dse-core/.../cassandra/cql3/DseQueryHandler.java:255`) | CQL | Any node | The Thrift flag is used only for the prepared statement id, not for a read |
+| `AdvRepSchemaUtil` (`dse-advrep`) | Advanced replication | Any node | Imports the schema conversion only, no read |
+
+Not found: Hive, Spark and Graph callers. The reads of CFS through the in-process Thrift client are the only reads of DSE
+code that go through the Thrift server code; whether HCD 2.0 must refuse Thrift-flagged reads depends on whether CFS is used,
+which is a workload question and was not looked at.
+
+**Evidence.**
+
+* `bdp@5.1.51:resources/cassandra/conf/cassandra.yaml:232`, `:672`, `:699`, `:730`; `bdp@5.1.51:dse-db/conf/cassandra.yaml:229`, `:669`, `:696`, `:727`.
+* `bdp@5.1.51:dse-core/build.gradle:259-301`; `bdp@5.1.51:.gitignore`; `bdp@5.1.51:debian/dse-libcassandra.install`; `bdp@5.1.51:debian/dse.install`; `bdp@5.1.51:redhat/dse-libcassandra.spec`; `bdp@5.1.51:redhat/dse.spec`; `bdp@5.1.51:gradle/dist.gradle:91-100`.
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/service/StorageService.java:386-395`; `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/thrift/CassandraServer.java:97`, `:2535-2545`; `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/db/ReadCommand.java:1042-1046`.
+* `bdp@5.1.51:dse-core/src/main/java/com/datastax/bdp/util/CassandraInternalClient.java`; `bdp@5.1.51:dse-core/src/main/java/com/datastax/bdp/server/DseServer.java:91`.
+* `bdp@5.1.51:dse-cfs/src/main/java/com/datastax/bdp/hadoop/cfs/CassandraFileSystem.java:51`.
+
+**Confidence.** HIGH for items 1, 2, 3 and 5 (the greps are quoted; the packaging lists were read). MEDIUM for item 4 (a
+negative search) and for item 6 (the Search and CFS rows were read in part; the consistency levels other than the repair
+read were not traced).
+
+**Notes.** The preflight for a 5.1 node should read `start_rpc` from the installed file, true unless the operator changed it.
