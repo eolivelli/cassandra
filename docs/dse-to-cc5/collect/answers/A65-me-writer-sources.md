@@ -8,7 +8,7 @@
 | Comparison baseline | Apache Cassandra `cassandra-3.11.3` (Q65.3 item 3) |
 | Collector | Bob (collector) |
 | Date | 2026-11-04 |
-| Completeness | 5 answered / 6 total (Q65.6 is filled in by the second commit); 4 parts marked UNANSWERED or UNVERIFIED inside Q65.1, Q65.2, Q65.3 and Q65.4 |
+| Completeness | 6 answered / 6 total, 1 UNANSWERED part (the column types the downgrade tool cannot write, Q65.1 item 4) and 2 UNVERIFIED points (Q65.2 format type setter, Q65.4 cleanup of a custom file) |
 
 Citation forms: DSE 5.1.51 is cited as `bdp@5.1.51:` followed by the path and the line range; DSE 6.8.65 the same with
 `bdp@6.8.65:`; DSE 6.9.26 as `bdp/` followed by the path and the line range. In the tables below a path that starts with
@@ -218,7 +218,7 @@ directory `dse-db/src/java/org/apache/cassandra`.
 `bdp@6.8.65:dse-db/src/java/org/apache/cassandra/index/sai/StorageAttachedIndexGroup.java:202-264`;
 `bdp@6.8.65:dse-db/src/java/org/apache/cassandra/io/sstable/metadata/StatsMetadata.java:505-739`;
 `bdp@6.8.65:dse-db/bin/sstabledowngrade`; `bdp@6.8.65:resources/cassandra/bin/sstabledowngrade:41-86`;
-`bdp@6.8.65:dse-db/CHANGES-DSE.txt:93`; blob ids from `git -C "$BDP" rev-parse 6.8.65:<path>` and
+`bdp@6.8.65:dse-db/CHANGES-DSE.txt:93`; blob ids from `git rev-parse 6.8.65:<path>` in the full clone and
 `git -C bdp rev-parse HEAD:<path>`.
 
 **Confidence.** HIGH for items 1 to 3 and for the version written; MEDIUM for item 4 (no refusal on column types was
@@ -558,7 +558,7 @@ refusal comes from the sstable version of the Data file (`nb`, `oa`, trie), as i
    * File counts of other formats under `legacy-sstables` at 6.8.65: `aa` 73, `ac` 33, `ad` 33, `ba` 33, `bb` 56, `ca`
      33, `cb` 33 (65 at 6.9.26), `cc` 40, `ma` 72, `mb` 72, `mc` 88, `md` 72, `me` 88, `na` 72, `nb` 56.
 
-**Evidence.** `git -C "$BDP" ls-tree -r -l 5.1.51 -- dse-db/test/data/legacy-sstables/me/` and the same for `6.8.65`
+**Evidence.** `git ls-tree -r -l 5.1.51` on `dse-db/test/data/legacy-sstables/me/` in the full clone and the same for `6.8.65`
 (counts and sizes added up by directory); `bdp@5.1.51:dse-db/test/unit/org/apache/cassandra/io/sstable/LegacySSTableTest.java:92-755`;
 `bdp@5.1.51:dse-db/test/unit/org/apache/cassandra/io/sstable/metadata/MetadataSerializerTest.java:62-136`;
 `bdp@5.1.51:dse-db/build.gradle:377-378`;
@@ -575,10 +575,31 @@ refusal comes from the sstable version of the Data file (`nb`, `oa`, trie), as i
 
 ### Q65.6 — The branch `dse-me-writer-sources`
 
-**Answer.** To be completed by the second commit, after the blocks C1 to C7 of group C have run.
+**Answer.**
 
-**Evidence.** Pending.
+* Branch: `dse-me-writer-sources` of github.com/eolivelli/cassandra, an orphan branch with one root commit.
+* Commit: `7c64b3467c91ead69ac66baa9313f944cd3af636` (the push printed it, and the remote listing printed the same).
+* Files per tag: `5.1.51` 258; `6.8.65` 144; `6.9.26` 21; plus `FILES.md` 1.
+* Total: **424 files, 5,157,255 bytes** (the 423 files of the list, plus `FILES.md`).
+* Skipped files: **none**. No file was over 1 MB and no file was third-party.
+* Header check: five files had neither the Apache header nor a DataStax copyright in their first 30 lines, and all five
+  were kept because they are DSE's own build, packaging or change-log files: `dse-db/build.gradle` (5.1.51),
+  `debian/dse-libcassandra.install` (6.8.65), `dse-db/CHANGES-DSE.txt` (6.8.65), `redhat/dse-libcassandra.spec` (6.8.65
+  and 6.9.26).
+* What the 5.1.51 files are: the directories `io/sstable`, `io/compress`, `io/util`, `db/rows`, `db/lifecycle` and
+  `utils/obs`, the files named in the questionnaire (serialization header, column index, row index entry, deletion time,
+  the bloom filter files of `utils`), the other 5.1.51 files cited in Q65.3 and Q65.4, the tests of Q65.5 and the 64
+  test sstable files of `me`. The 6.8.65 files are the tool of Q65.1 (scripts, classes, packaging, tests) with the other
+  files cited in Q65.1 and Q65.2 and the 88 test sstable files of `me`. The 6.9.26 files are the 21 files that differ
+  from 6.8.65 (Q65.1 item 2), with the SAI component class that replaces the 6.8.65 one.
+* Checks that ran: C5 printed only the branch name and `staged-done` (no unexpected file, no name matching the
+  credential list, no file over 1 MB, no staged blob different from the blob in the DSE tree), and its search for private
+  keys and passwords printed nothing. `FILES.md` lists tag, path, lines, bytes and blob id for each file and holds no
+  machine path. The worktree, the list file and the local branch were removed by C7; the branch stays on the remote.
 
-**Confidence.** Pending.
+**Evidence.** Output of blocks C1 to C7 as listed above.
 
-**Notes.** Pending.
+**Confidence.** HIGH.
+
+**Notes.** The push printed GitHub's hint to open a pull request; none was opened and none must be (the branch is never
+merged). Nothing was pushed to any other branch or remote for this copy.
