@@ -1,0 +1,684 @@
+import com.datastax.bdp.gradle.tasks.CAntlrTask
+
+plugins {
+    id 'antlr'
+    id "nebula.facet" version "7.0.9"
+    id "org.xbib.gradle.plugin.jflex" version "1.6.0"
+}
+
+version = '3.11.3'
+
+// there are some tools that detect Datastax C* version based on version's fourth digit
+// In order to avoid any surprises, let's append one constructed from DSE version without dots (x.y.z becomes xyz)
+version += '.' + baseVersion.split('\\.').join()
+
+facets {
+    stressTool
+    stressToolTest {
+        parentSourceSet = 'stressTool'
+    }
+    unitTest {
+        parentSourceSet = 'stressTool'
+    }
+    longTest {
+        parentSourceSet = 'unitTest'
+    }
+    burnTest {
+        parentSourceSet = 'unitTest'
+    }
+    jmh {
+        parentSourceSet = 'test'
+    }
+    thrift {
+        parentSourceSet = 'no parent'
+    }
+}
+
+sourceSets {
+    thrift {
+        java {
+            srcDirs += ['interface/thrift/gen-java']
+        }
+    }
+    main {
+        java {
+            srcDirs += ['src/java']
+        }
+        jflex {
+            srcDir 'src/jflex'
+        }
+        resources {
+            srcDirs += ['src/resources']
+        }
+        antlr {
+            srcDirs = ['src/antlr']
+        }
+    }
+    stressTool {
+        java {
+            srcDir 'tools/stress/src'
+            exclude 'tools/stress/src/resources/**'
+        }
+        resources {
+            srcDir 'tools/stress/src/resources'
+        }
+    }
+    stressToolTest {
+        java {
+            srcDir 'tools/stress/test/unit'
+        }
+    }
+    test {
+        java {
+            srcDirs += ['test/unit', 'test/long']
+        }
+        resources {
+            srcDirs += ['test/resources', 'test/conf']
+        }
+        runtimeClasspath += stressTool.output
+    }
+    jmh {
+        java {
+            srcDirs = ['test/microbench']
+        }
+        resources {
+            srcDirs += ['test/resources', 'test/conf']
+        }
+    }
+}
+
+sourceSets.findAll { it.name.endsWith('Test')}.each { set ->
+    def type = set.name - 'Test'
+    set.java.srcDirs += "test/$type"
+    set.resources.srcDirs += ['test/resources', 'test/conf']
+    set.runtimeClasspath += sourceSets.stressTool.output
+    project.configurations."${set.name}Compile".extendsFrom project.configurations.testCompile
+    project.configurations."${set.name}Runtime".extendsFrom project.configurations.testRuntime
+}
+
+sourceSets.findAll { it.name.endsWith('Test') || it.name in ['main', 'test', 'stressTool'] }.each {
+    it.compileClasspath += sourceSets.thrift.output
+    it.runtimeClasspath += sourceSets.thrift.output
+}
+
+allTestCategories = {
+    def categories = [] as Set
+    sourceSets.test.java.matching {
+        include "org/apache/cassandra/categories/*.java"
+    }.visit {
+        categories << (it.relativePath.toString() - '.java').replaceAll('/', '.')
+    }
+
+    categories
+}.memoize()
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.fork = true
+    options.compilerArgs += ['-XDignore.symbol.file']
+    options.forkOptions.javaHome = org.gradle.internal.jvm.Jvm.current().javaHome
+}
+
+configurations {
+    wikitext
+    jamm
+    compile.extendsFrom jamm, thriftCompile
+    testCompile.extendsFrom compileOnly
+    lib {
+        extendsFrom runtime
+        // DB-3046 Exclude httpcomponents - they are needed by libthrift, but they are not present in the equivalent
+        // OSS C* deliverable.
+        exclude group: 'org.apache.httpcomponents', module: 'httpclient'
+        exclude group: 'org.apache.httpcomponents', module: 'httpcore'
+    }
+    thriftJar
+    extraJars.extendsFrom thriftJar
+    stressToolCompile.extendsFrom compile, compileOnly, lib
+}
+
+dependencies {
+    jamm "com.github.jbellis:jamm:${jammVersion}"
+
+    compileOnly ("org.apache.hadoop:hadoop-minicluster:${hadoopVersion}") {
+        exclude group: 'asm', module: 'asm'
+        exclude group: 'org.mortbay.jetty'
+    }
+
+    compileOnly ("com.datastax.dse:dse-java-driver-core:${cassandraDseJavaDriverVersion}:shaded")
+
+    compileOnly "com.google.code.findbugs:jsr305:${findbugsJsr305Version}"
+    compileOnly 'net.ju-n.compile-command-annotations:compile-command-annotations:1.2.0'
+
+    compile "io.airlift:airline:$airlineVersion"
+    compile "org.xerial.snappy:snappy-java:${snappyJavaVersion}"
+    compile "net.jpountz.lz4:lz4:${lz4Version}"
+    compile "com.ning:compress-lzf:${compressLzfVersion}"
+    compile "com.google.guava:guava:${guavaVersion}"
+    compile "commons-cli:commons-cli:${commonsCliVersion}"
+    compile "commons-codec:commons-codec:${commonsCodecVersion}"
+    thriftCompile "org.apache.commons:commons-lang3:${commonsLang3Version}"
+    compile "org.apache.commons:commons-math3:${commonsMath3Version}"
+    compile "com.googlecode.concurrentlinkedhashmap:concurrentlinkedhashmap-lru:${concurrentlinkedhashmapLruVersion}"
+
+    compile ("org.antlr:antlr-runtime:${antlrVersion}") {
+        exclude group: 'org.antlr', module: 'stringtemplate'
+    }
+
+    compile "org.slf4j:slf4j-api:${slf4jVersion}"
+    compile "org.slf4j:log4j-over-slf4j:${slf4jVersion}"
+    compile "org.slf4j:jcl-over-slf4j:${slf4jVersion}"
+    compile "org.codehaus.jackson:jackson-core-asl:${codehausJacksonCoreAslVersion}"
+    compile "org.codehaus.jackson:jackson-mapper-asl:${codehausJacksonMapperAslVersion}"
+    compile "com.googlecode.json-simple:json-simple:${jsonSimpleVersion}"
+    compile "com.boundary:high-scale-lib:${highscalelibVersion}"
+    compile "org.yaml:snakeyaml:${snakeyamlVersion}"
+    compile "com.datastax:jbcrypt:${jbcryptVersion}"
+    compile "io.dropwizard.metrics:metrics-core:${codahaleMetricsVersion}"
+    compile "io.dropwizard.metrics:metrics-jvm:${codahaleMetricsVersion}"
+    compile ("com.addthis.metrics:reporter-config3:${reporterConfig3Version}") {
+        exclude module: 'hibernate-validator'
+    }
+    compile ('com.thinkaurelius.thrift:thrift-server:0.3.7') {
+        exclude group: 'org.slf4j', module: 'slf4j-log4j12'
+        exclude group: 'junit', module: 'junit'
+        exclude group: 'org.apache.httpcomponents'
+    }
+
+    compile "com.clearspring.analytics:stream:${clearspringAnalyticsStreamVersion}"
+    compile "ch.qos.logback:logback-core:${logbackVersion}"
+    compile "ch.qos.logback:logback-classic:${logbackVersion}"
+    thriftCompile ('org.apache.thrift:libthrift:0.9.2') {
+        exclude group: 'commons-logging', module: 'commons-logging'
+        exclude group: 'org.apache.httpcomponents'
+    }
+
+    compile "net.java.dev.jna:jna:${jnaVersion}"
+    compile "io.netty:netty-all:${nettyVersion}"
+    compile "joda-time:joda-time:${jodaTimeVersion}"
+    compile ("org.fusesource:sigar:${sigarVersion}") {
+        exclude group: 'log4j', module: 'log4j'
+    }
+
+    compile "org.eclipse.jdt.core.compiler:ecj:${ecjVersion}"
+    compile "org.caffinitas.ohc:ohc-core-j8:${ohcVersion}"
+
+    compile "org.ow2.asm:asm:${asmVersion}"
+
+    compile "org.gridkit.jvmtool:sjk-cli:${sjkVersion}"
+    compile "org.gridkit.jvmtool:sjk-core:${sjkVersion}"
+    compile "org.gridkit.jvmtool:sjk-stacktrace:${sjkVersion}"
+    compile "org.gridkit.jvmtool:mxdump:${sjkVersion}"
+    compile "org.gridkit.lab:jvm-attach-api:${jvmAttachApiVersion}"
+    compile "com.beust:jcommander:${jcommanderVersion}"
+
+    compile "com.github.rholder:snowball-stemmer:${snowballStemmerVersion}"
+    compile "com.googlecode.concurrent-trees:concurrent-trees:${concurrentTreesVersion}"
+    compile "com.github.ben-manes.caffeine:caffeine:${caffeineVersion}"
+    compile "org.jctools:jctools-core:${jctoolsCoreVersion}"
+    compile "com.carrotsearch:hppc:${hppcVersion}"
+
+    testCompile "junit:junit:${junitVersion}"
+    compileOnly "org.jboss.byteman:byteman-bmunit:${bytemanVersion}"
+    testCompile "org.apache.ant:ant-junit:${antVersion}"
+    testCompile "commons-io:commons-io:${commonsIoVersion}"
+    testCompile ("com.google.guava:guava-testlib:${guavaVersion}") {
+        exclude module: 'guava'
+    }
+    testCompile "org.bouncycastle:bcpkix-jdk15to18:${bouncyCastleVersion}"
+    testCompile "org.bouncycastle:bcprov-jdk15to18:${bouncyCastleVersion}"
+
+    testCompile "org.mockito:mockito-core:${mockitoVersion}"
+    testCompile "org.mockito:mockito-inline:${mockitoVersion}"
+    testCompile "org.assertj:assertj-core:${assertJVersion}"
+
+    lib "org.hdrhistogram:HdrHistogram:${hdrhistogramVersion}"
+    lib ("com.datastax.dse:dse-java-driver-core:${cassandraDseJavaDriverVersion}:shaded") { transitive = false }
+
+    testRuntime files(org.gradle.internal.jvm.Jvm.current().toolsJar)
+
+    wikitext "com.datastax.wikitext:wikitext-core-ant:${wikitextVersion}"
+    wikitext "org.fusesource.wikitext:textile-core:${wikitextVersion}"
+
+    jmhImplementation "org.openjdk.jmh:jmh-core:${jmhVersion}"
+    jmhAnnotationProcessor "org.openjdk.jmh:jmh-generator-annprocess:${jmhVersion}"
+
+    lib "io.dropwizard.metrics:metrics-logback:${codahaleMetricsVersion}"
+
+    // these deps here are totally unneeded at compile nor runtime,
+    // but we need to declare them in order to keep the distribution layout the same
+    // as before importing Apollo codebase into BDP
+    extraJars "de.jflex:jflex:1.6.0"
+
+}
+
+tasks.withType(AntlrTask).configureEach {
+    if (!(it instanceof CAntlrTask))
+        enabled = false
+}
+def generateGrammarSourceCassandra = tasks.register("generateGrammarSourceCassandra", CAntlrTask) { t ->
+    def antlrTask = tasks.getByName("generateGrammarSource") as AntlrTask
+    t.configureFrom(antlrTask)
+    t.outputDirectory = project.file("${antlrTask.outputDirectory}/org/apache/cassandra/cql3")
+    t.maxHeapSize = "1g"
+    t.arguments.addAll([
+            "-Xconversiontimeout",
+            "10000",
+            "-Xmaxinlinedfastates",
+            "10",
+            // Hack to have the correct directories in there
+            "-fo",
+            "${project.projectDir.relativePath(t.outputDirectory)}".toString()
+    ])
+    t.includeFiles = ["Lexer.g", "Parser.g", 'BackupsParser.g']
+}
+
+tasks.named("compileJava") {
+    dependsOn(generateGrammarSourceCassandra)
+}
+
+tasks.named('eclipse') { dependsOn tasks.named('generateGrammarSource') }
+
+processResources {
+    expand ([version: version,
+             baseVersion: project.rootProject.version])
+}
+
+tasks.register('generateConfigWithCompression') {
+    inputs.files('test/conf/cassandra.yaml', 'test/conf/commitlog_compression.yaml')
+    outputs.file("$buildDir/cassandra.compressed.yaml")
+    doLast {
+        outputs.files.singleFile.withWriter { w ->
+            inputs.files.each { w << it.text }
+        }
+    }
+}
+
+tasks.findAll { it.name.endsWith('TestResources')}*.configure {
+    from generateConfigWithCompression
+}
+
+task tweakJunitXmlReports {
+    doLast {
+        tasks.withType(Test).findAll { it.name.endsWith('Compression') }*.reports*.junitXml*.destination.findAll { it.exists() }.collect { new FileNameFinder().getFileNames(it.absolutePath, 'TEST-*.xml') }.flatten().collect { file(it) }.each { report ->
+            report.renameTo(new File(report.parentFile, "TEST-compress-" + report.name.substring(5)))
+        }
+    }
+}
+
+task jmh(type: JavaExec, dependsOn: jmhClasses) {
+    main = 'org.openjdk.jmh.Main'
+    classpath = sourceSets.jmh.compileClasspath + sourceSets.jmh.runtimeClasspath
+}
+
+tasks.create('jmhJar', Jar) {
+    description = 'Build JMH uber jar'
+    group ='Build'
+    dependsOn cleanCompileJmhJava
+    destinationDir = file("$buildDir/test")
+    archiveName = "benchmarks-only.jar"
+    ['jmh', 'test'].each {
+        dependsOn tasks.named("${it}Classes")
+        from (sourceSets.getByName(it).output)
+    }
+    from sourceSets.main.output
+    from {
+        configurations.jmhRuntimeClasspath.filter { f ->
+            f.name.contains('jmh') || ['jopt', 'commons'].any { f.name.startsWith(it) }
+        }.files.collect { zipTree(it)}
+    }
+}
+
+tasks.register('unitTestWithCommitlogCompression', Test) {
+    description = "Run unit tests with sstable and commitlog compression enabled"
+    group = 'Verification'
+    classpath = unitTest.classpath
+    testClassesDirs = unitTest.testClassesDirs
+    reports {
+        html.destination = file("$buildDir/reports/$name")
+        junitXml.destination = file("$buildDir/$name-results")
+    }
+    ext.testNameSuffix = '-compression'
+    systemProperties ([
+            'cassandra.test.compression': true,
+            'cassandra.config': generateConfigWithCompression.outputs.files.singleFile.name
+    ])
+    finalizedBy tweakJunitXmlReports
+}
+
+static String calculate_jvm_stack_size() {
+    def architecture = System.getProperty("os.arch")
+    if (architecture == null){
+        throw new IllegalStateException("Cannot calculate JVM stack size property because 'os.arch' is not set")
+    }
+
+    if (architecture.toLowerCase().contains("aarch64")) {
+        return '-Xss640k'
+    }
+    return '-Xss256k'
+}
+
+tasks.withType(Test).configureEach {
+
+    classpath += sourceSets.thrift.output
+
+    def testData = 'test/data'
+
+    systemProperties ([
+            'storage-config': file('test/conf'),
+            "java.library.path": "${project.file('lib/sigar-bin').absolutePath}",
+            'java.awt.headless': true,
+            'cassandra.debugrefcount': true,
+            'cassandra.memtable_row_overhead_computation_step': 100,
+            'cassandra.test.sstableformatdevelopment': true,
+            // The first time SecureRandom initializes can be slow if it blocks on /dev/random
+            'java.security.egd': 'file:/dev/urandom',
+            'cassandra.test.use_prepared': defaultPropertyValue('cassandraTestUsePrepared', 'true'),
+            'cassandra.keepBriefBrief': true,
+            'legacy-sstable-root': file("${testData}/legacy-sstables"),
+            'invalid-legacy-sstable-root': file("${testData}/invalid-legacy-sstables"),
+            'invalid-sstable-root': file("${testData}/invalid-sstables"),
+            'migration-sstable-root': file("${testData}/migration-sstables"),
+            'cassandra.ring_delay_ms': 1000,
+            'cassandra.tolerate_sstable_size': true,
+            'cassandra.skip_sync': true,
+            'cassandra.testtag': '',
+            'suitename': name,
+            'cassandra.config.loader': 'org.apache.cassandra.OffsetAwareConfigurationLoader'
+            ])
+    jvmArgs ([
+            '-ea',
+            calculate_jvm_stack_size(),
+            '-XX:+StartAttachListener'
+    ])
+    doFirst {
+        systemProperty 'jamm.jar', project.configurations.jamm.singleFile
+        jvmArgs "-javaagent:${project.configurations.jamm.singleFile}"
+        if (maxParallelForks == 1) {
+            maxParallelForks = defaultPropertyValue('maxTestWorkers', Runtime.runtime.availableProcessors() / 2) as Integer
+        }
+    }
+
+    // we should actuall run all the tests, but we want to be compatible with Ant settings here
+    include "**/*Test.class"
+}
+
+def testAllTasks = { [test, unitTestWithCommitlogCompression, stressToolTest] }
+tasks.register('testAll') {
+    dependsOn testAllTasks()
+    description = "Run all tests"
+    group = 'Verification'
+}
+
+rootProject.tasks.named('test') { tasks.addAll(testAllTasks()) }
+
+tasks.register('cqldoc') {
+    description = "Generate CQL HTML documentation"
+    group = 'Documentation'
+    def docDir = 'doc/cql3'
+    inputs.files(fileTree(dir: docDir, include: '*.textile')).withPathSensitivity(PathSensitivity.RELATIVE)
+    outputs.files(fileTree(dir: docDir, includes: ['*.html', '*.css']))
+    outputs.cacheIf Specs.convertClosureToSpec { true }
+    doLast {
+        ant.taskdef(resource: 'wikitexttasks.properties', classpath: configurations.wikitext.asPath)
+        ant."wikitext-to-html"(markupLanguage: "Textile") {
+            fileset(dir: projectDir) {
+                include(name: 'doc/cql3/*.textile')
+            }
+        }
+    }
+}
+
+tasks.register('syncLibDir', Copy) {
+    from configurations.lib
+    into 'lib'
+    doFirst {
+        delete fileTree(dir: 'lib', include: '*.jar')
+    }
+}
+
+// ccm needs to have access to byteman jars under build/lib/jars
+// since they are part of compileOnly configuration, let's copy then
+// everything what we can find there
+tasks.register('copyCompileOnlyJars', Sync) {
+    from configurations.compileOnly
+    into "$buildDir/lib/jars"
+    doFirst {
+        delete fileTree(dir: "$buildDir/lib/jars", include: '*.jar')
+    }
+}
+
+tasks.register('thriftJar', Jar) {
+    dependsOn tasks.named('thriftClasses'), tasks.named('classes')
+    appendix = 'thrift'
+    from sourceSets.thrift.output
+    from (sourceSets.main.output) {
+        include 'org/apache/cassandra/thrift/ITransportFactory*.class'
+        include 'org/apache/cassandra/thrift/TFramedTransportFactory*.class'
+    }
+}
+
+tasks.register('stressToolJar', Jar) {
+    dependsOn tasks.named('jar')
+    description = 'Build stress.jar'
+    group = 'Build'
+    destinationDir = file("$buildDir/tools/lib")
+    baseName = 'stress'
+    from sourceSets.stressTool.output
+    manifest {
+        attributes "Main-Class":"org.apache.cassandra.stress.Stress"
+    }
+}
+
+['jar', 'thriftJar'].each { tn ->
+    tasks.named(tn) {
+        baseName = 'cassandra' // do not change artifact name, to avoid any confusion and potential breaks
+        if (!doRelease) version += "-$buildType"
+        finalizedBy tasks.named('syncLibDir'), tasks.named('copyCompileOnlyJars'), tasks.named('stressToolJar')
+        destinationDir = buildDir
+        manifest {
+            attributes "Implementation-Title": "Cassandra",
+                        "Implementation-Version": version,
+                        "Implementation-Vendor": "Apache"
+        }
+    }
+}
+
+tasks.named('jar') {
+    finalizedBy tasks.named('syncLibDir'), tasks.named('copyCompileOnlyJars'), tasks.named('stressToolJar'), tasks.named('thriftJar')
+    appendix = 'all'
+    exclude 'org/apache/cassandra/thrift/ITransportFactory*.class'
+    exclude 'org/apache/cassandra/thrift/TFramedTransportFactory*.class'
+}
+
+tasks.withType(Jar).configureEach {
+    dependsOn classes
+    metaInf {
+        from 'NOTICE.txt'
+        from 'LICENSE.txt'
+        from ("${sourceSets.main.java.outputDir}/META-INF/hotspot_compiler") {
+            rename { "CompilerHints" }
+        }
+    }
+}
+
+['compileJava', 'compileStressToolJava'].each { tn ->
+    tasks.named(tn) {
+        dependsOn tasks.named('thriftClasses')
+    }
+}
+
+artifacts {
+    thriftJar tasks.named('thriftJar')
+}
+
+tasks.named('classes') {
+    doLast {
+        copy {
+            from "${sourceSets.main.java.outputDir}/META-INF/hotspot_compiler"
+            into 'conf'
+        }
+    }
+}
+
+idea.module {
+    sourceDirs += sourceSets.main.allSource.srcDirs + sourceSets.thrift.allSource.srcDirs
+    ['test', 'jmh', 'burnTest'].each {
+        testSourceDirs += sourceSets.getByName(it).allSource.srcDirs
+    }
+}
+
+eclipse {
+    classpath {
+        defaultOutputDir = file("$buildDir/classes/eclipse")
+
+        file {
+            withXml {
+                def xml = it.asNode()
+                [
+                        [kind: 'lib', path: project.relativePath(processResources.destinationDir)],
+                        [kind: 'src', path: 'conf', including: "hotspot_compiler"],
+                ].each { e ->
+                    def n = xml.appendNode('classpathentry', e)
+                    xml.remove(n)
+                    xml.children().add(0, n)
+                }
+                xml.classpathentry.grep { it['@kind'] == 'lib' && it['@path'].endsWith('stressTool') }.each { xml.remove(it)}
+            }
+        }
+    }
+}
+tasks.named('eclipse') { dependsOn tasks.named('processResources') }
+
+tasks.register('prepRunTmp') {
+    dependsOn jar
+    doFirst {
+        delete "$buildDir/run/tmp"
+    }
+    doLast {
+        mkdir "$buildDir/run/tmp/lni"
+    }
+}
+
+tasks.withType(JavaExec).matching { it.name.startsWith('run') }.all {
+    dependsOn tasks.named('prepRunTmp')
+    group = 'Application'
+
+    systemProperties ([
+            'java.library.path': file('lib/sigar-bin'),
+            'cassandra.storagedir': file('data')
+    ])
+
+    enableAssertions = true
+    if (project.hasProperty('runargs')) {
+        args(runargs.split(','))
+    }
+}
+
+afterEvaluate {
+    tasks.withType(JavaExec).configureEach {
+        if (it.name.startsWith('run'))
+            description += """
+
+To pass the arguments, use runargs project property, i.e. the command line should look like
+
+./gradlew $path -Prunargs=arg1,arg2,...
+"""
+    }
+}
+tasks.register('run', JavaExec) {
+    dependsOn tasks.named('jar')
+    main = 'org.apache.cassandra.service.CassandraDaemon'
+    classpath = sourceSets.main.runtimeClasspath
+    description = 'Run DSE DB instance'
+    systemProperties ([
+            'cassandra.config': file('conf/cassandra.yaml').toURL(),
+            'logback.configurationFile': file('conf/logback.xml').toURL(),
+            'cassandra.logdir': file('data/logs')
+    ])
+}
+
+// Consider the following run configuration as an example.
+// To run cassandra-stress on the command line, execute something like:
+//     ./gradlew :dse-db:runStress "-Prunargs=user ... ... ..."
+// I.e. all arguments to 'Stress' are passed in via the project property 'runargs'.
+tasks.register('runStress', JavaExec) {
+    dependsOn tasks.named('stressToolClasses')
+    description = "Run stress tool"
+    main = 'org.apache.cassandra.stress.Stress'
+    classpath = sourceSets.main.runtimeClasspath +
+            sourceSets.stressTool.runtimeClasspath
+    systemProperties ([
+            'logback.configurationFile': 'logback-tools.xml'
+    ])
+}
+
+tasks.addRule("Pattern: jmh<Benchmark>: run JMH test for given Benchmark (optional)") { taskName ->
+    if (taskName.startsWith('jmh')) {
+        def benchmarkName = taskName - 'jmh'
+        tasks.create(taskName, JavaExec) {
+            dependsOn jmhClasses
+            main = 'org.openjdk.jmh.Main'
+            classpath = sourceSets.jmh.runtimeClasspath
+            args ".*microbench.*${benchmarkName}"
+        }
+    }
+}
+
+tasks.register('genThriftJava', Exec) {
+    group = 'Build'
+    description = 'Generate sources from thrift files'
+    workingDir = 'interface'
+    commandLine 'thrift', '--gen', 'java:hashcode', '-o', file("interface/thrift").absolutePath, 'cassandra.thrift'
+}
+
+tasks.register('dist', Sync) {
+    dependsOn tasks.named('syncLibDir')
+    group = "Build"
+    description = "Assembles DDAC .tar.gz archive"
+    destinationDir = file("$buildDir/dist")
+    from 'CASSANDRA-14092.txt', 'CHANGES.txt', 'NEWS.txt', 'NOTICE.txt', 'CHANGES-DSE.txt'
+    [jar, tasks.thriftJar].each { jarTask ->
+        from(jarTask) {
+            into 'lib'
+        }
+    }
+    ['bin', 'lib', 'conf', 'pylib'].each { dir ->
+        from(dir) {
+            into dir
+        }
+    }
+    from ('tools') {
+        into 'tools'
+        exclude 'stress/**'
+    }
+    from (stressToolJar) {
+        into 'tools/lib'
+        rename { 'stress.jar'}
+    }
+    from ('interface') {
+        into 'interface'
+        include '*.thrift'
+    }
+}
+
+tasks.register('distTar', Tar) {
+    dependsOn tasks.named('dist')
+    group = "Build"
+    description = "Assembles DDAC .tar.gz archive"
+    destinationDir = buildDir
+    baseName = 'ddac'
+    version = rootProject.version
+    into "$baseName-$version"
+    extension = 'tar.gz'
+    compression = Compression.GZIP
+    fileMode = null
+    dirMode = null
+    classifier = 'bin'
+    from dist.destinationDir
+}
+
+tasks.named('assemble') { dependsOn tasks.named('distTar') }
+
+rootProject.tasks.named('artifacts') { dependsOn tasks.named('assemble') }
+
+checkLicensesForConfiguration 'lib'

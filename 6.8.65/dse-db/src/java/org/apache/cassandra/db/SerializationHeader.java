@@ -1,0 +1,700 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.cassandra.db;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.*;
+import java.util.function.Supplier;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import org.apache.cassandra.cql3.ColumnIdentifier;
+import org.apache.cassandra.db.filter.ColumnFilter;
+import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.CompositeType;
+import org.apache.cassandra.db.rows.*;
+import org.apache.cassandra.exceptions.InvalidColumnTypeException;
+import org.apache.cassandra.io.sstable.format.SSTableFormat;
+import org.apache.cassandra.io.sstable.format.SSTableReader;
+import org.apache.cassandra.io.sstable.format.Version;
+import org.apache.cassandra.io.sstable.metadata.IMetadataComponentSerializer;
+import org.apache.cassandra.io.sstable.metadata.MetadataComponent;
+import org.apache.cassandra.io.sstable.metadata.MetadataType;
+import org.apache.cassandra.io.util.DataInputPlus;
+import org.apache.cassandra.io.util.DataOutputPlus;
+import org.apache.cassandra.schema.ColumnMetadata;
+import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.MapsFactory;
+import org.apache.cassandra.utils.SearchIterator;
+
+import static org.apache.cassandra.db.Columns.ColumnSearchIterator;
+
+public class SerializationHeader
+{
+    private static final Logger logger = LoggerFactory.getLogger(SerializationHeader.class);
+
+    public static final Serializer serializer = new Serializer();
+
+    private final boolean isForSSTable;
+
+    private final AbstractType<?> keyType;
+    private final List<AbstractType<?>> clusteringTypes;
+
+    private final RegularAndStaticColumns columns;
+    private final ColumnSearchIterator staticColumnIterator;
+    private final ColumnSearchIterator regularColumnIterator;
+    private final EncodingStats stats;
+
+    private final Map<ByteBuffer, AbstractType<?>> typeMap;
+
+    private SerializationHeader(boolean isForSSTable,
+                                AbstractType<?> keyType,
+                                List<AbstractType<?>> clusteringTypes,
+                                RegularAndStaticColumns columns,
+                                EncodingStats stats,
+                                Map<ByteBuffer, AbstractType<?>> typeMap)
+    {
+        this.isForSSTable = isForSSTable;
+        this.keyType = keyType;
+        this.clusteringTypes = clusteringTypes;
+        this.columns = columns;
+        this.staticColumnIterator = columns.statics.isEmpty() ? null : columns.statics.searchIterator();
+        this.regularColumnIterator = columns.regulars.searchIterator();
+        this.stats = stats;
+        this.typeMap = typeMap;
+    }
+
+    public static SerializationHeader makeWithoutStats(TableMetadata metadata)
+    {
+        return new SerializationHeader(true, metadata, metadata.regularAndStaticColumns(), EncodingStats.NO_STATS);
+    }
+
+    public static SerializationHeader make(TableMetadata metadata, Iterable<SSTableReader> sstables)
+    {
+        // The serialization header has to be computed before the start of compaction (since it's used to write)
+        // the result. This means that when compacting multiple sources, we won't have perfectly accurate stats
+        // (for EncodingStats) since compaction may delete, purge and generally merge rows in unknown ways. This is
+        // kind of ok because those stats are only used for optimizing the underlying storage format and so we
+        // just have to strive for as good as possible. Currently, we stick to a relatively naive merge of existing
+        // global stats because it's simple and probably good enough in most situation but we could probably
+        // improve our merging of inaccuracy through the use of more fine-grained stats in the future.
+        // Note however that to avoid seeing our accuracy degrade through successive compactions, we don't base
+        // our stats merging on the compacted files headers, which as we just said can be somewhat inaccurate,
+        // but rather on their stats stored in StatsMetadata that are fully accurate.
+        EncodingStats.Collector stats = new EncodingStats.Collector();
+        RegularAndStaticColumns.Builder columns = RegularAndStaticColumns.builder();
+        columns.addAll(metadata.regularAndStaticColumns());
+        for (SSTableReader sstable : sstables)
+        {
+            stats.updateTimestamp(sstable.getMinTimestamp());
+            stats.updateLocalDeletionTime(sstable.getMinLocalDeletionTime());
+            stats.updateTTL(sstable.getMinTTL());
+        }
+        return new SerializationHeader(true, metadata, columns.build(), stats.get());
+    }
+
+    public SerializationHeader(boolean isForSSTable,
+                               TableMetadata metadata,
+                               RegularAndStaticColumns columns,
+                               EncodingStats stats)
+    {
+        this(isForSSTable,
+             metadata.partitionKeyType,
+             metadata.comparator.subtypes(),
+             columns,
+             stats,
+             null);
+    }
+
+    public SerializationHeader withNewStats(EncodingStats newStats)
+    {
+        return new SerializationHeader(isForSSTable, keyType, clusteringTypes, columns, newStats, typeMap);
+    }
+
+    public RegularAndStaticColumns columns()
+    {
+        return columns;
+    }
+
+    public SearchIterator<ColumnMetadata, ColumnMetadata> columnsIterator(boolean isStatic)
+    {
+        ColumnSearchIterator iterator = isStatic ? staticColumnIterator : regularColumnIterator;
+
+        assert iterator != null;
+        iterator.rewind();
+        return iterator;
+    }
+
+    public boolean hasStatic()
+    {
+        return !columns.statics.isEmpty();
+    }
+
+    public boolean isForSSTable()
+    {
+        return isForSSTable;
+    }
+
+    public EncodingStats stats()
+    {
+        return stats;
+    }
+
+    public AbstractType<?> keyType()
+    {
+        return keyType;
+    }
+
+    public List<AbstractType<?>> clusteringTypes()
+    {
+        return clusteringTypes;
+    }
+
+    public Columns columns(boolean isStatic)
+    {
+        return isStatic ? columns.statics : columns.regulars;
+    }
+
+    public AbstractType<?> getType(ColumnMetadata column)
+    {
+        return typeMap == null ? column.type : typeMap.get(column.name.bytes);
+    }
+
+    public void writeTimestamp(long timestamp, DataOutputPlus out) throws IOException
+    {
+        out.writeUnsignedVInt(timestamp - stats.minTimestamp);
+    }
+
+    public void writeLocalDeletionTime(int localDeletionTime, DataOutputPlus out) throws IOException
+    {
+        out.writeUnsignedVInt(localDeletionTime - stats.minLocalDeletionTime);
+    }
+
+    public void writeTTL(int ttl, DataOutputPlus out) throws IOException
+    {
+        out.writeUnsignedVInt(ttl - stats.minTTL);
+    }
+
+    public void writeDeletionTime(DeletionTime dt, DataOutputPlus out) throws IOException
+    {
+        writeTimestamp(dt.markedForDeleteAt(), out);
+        writeLocalDeletionTime(dt.localDeletionTime(), out);
+    }
+
+    public long readTimestamp(DataInputPlus in) throws IOException
+    {
+        return in.readUnsignedVInt() + stats.minTimestamp;
+    }
+
+    public int readLocalDeletionTime(DataInputPlus in) throws IOException
+    {
+        return (int)in.readUnsignedVInt() + stats.minLocalDeletionTime;
+    }
+
+    public int readTTL(DataInputPlus in) throws IOException
+    {
+        return (int)in.readUnsignedVInt() + stats.minTTL;
+    }
+
+    public DeletionTime readDeletionTime(DataInputPlus in) throws IOException
+    {
+        long markedAt = readTimestamp(in);
+        int localDeletionTime = readLocalDeletionTime(in);
+        return new DeletionTime(markedAt, localDeletionTime);
+    }
+
+    public long timestampSerializedSize(long timestamp)
+    {
+        return TypeSizes.sizeofUnsignedVInt(timestamp - stats.minTimestamp);
+    }
+
+    public long localDeletionTimeSerializedSize(int localDeletionTime)
+    {
+        return TypeSizes.sizeofUnsignedVInt(localDeletionTime - stats.minLocalDeletionTime);
+    }
+
+    public long ttlSerializedSize(int ttl)
+    {
+        return TypeSizes.sizeofUnsignedVInt(ttl - stats.minTTL);
+    }
+
+    public long deletionTimeSerializedSize(DeletionTime dt)
+    {
+        return timestampSerializedSize(dt.markedForDeleteAt())
+             + localDeletionTimeSerializedSize(dt.localDeletionTime());
+    }
+
+    public void skipTimestamp(DataInputPlus in) throws IOException
+    {
+        in.readUnsignedVInt();
+    }
+
+    public void skipLocalDeletionTime(DataInputPlus in) throws IOException
+    {
+        in.readUnsignedVInt();
+    }
+
+    public void skipTTL(DataInputPlus in) throws IOException
+    {
+        in.readUnsignedVInt();
+    }
+
+    public void skipDeletionTime(DataInputPlus in) throws IOException
+    {
+        skipTimestamp(in);
+        skipLocalDeletionTime(in);
+    }
+
+    public Component toComponent()
+    {
+        Map<ByteBuffer, AbstractType<?>> staticColumns = new LinkedHashMap<>();
+        Map<ByteBuffer, AbstractType<?>> regularColumns = new LinkedHashMap<>();
+        for (ColumnMetadata column : columns.statics)
+            staticColumns.put(column.name.bytes, column.type);
+        for (ColumnMetadata column : columns.regulars)
+            regularColumns.put(column.name.bytes, column.type);
+        return new Component(keyType, clusteringTypes, staticColumns, regularColumns, stats);
+    }
+
+    @Override
+    public String toString()
+    {
+        return String.format("SerializationHeader[key=%s, cks=%s, columns=%s, stats=%s, typeMap=%s]", keyType, clusteringTypes, columns, stats, typeMap);
+    }
+
+    /**
+     * We need the TableMetadata to properly deserialize a SerializationHeader but it's clunky to pass that to
+     * a SSTable component, so we use this temporary object to delay the actual need for the metadata.
+     */
+    public static class Component extends MetadataComponent
+    {
+        private final AbstractType<?> keyType;
+        private final List<AbstractType<?>> clusteringTypes;
+        private final Map<ByteBuffer, AbstractType<?>> staticColumns;
+        private final Map<ByteBuffer, AbstractType<?>> regularColumns;
+        private final EncodingStats stats;
+
+        private Component(AbstractType<?> keyType,
+                          List<AbstractType<?>> clusteringTypes,
+                          Map<ByteBuffer, AbstractType<?>> staticColumns,
+                          Map<ByteBuffer, AbstractType<?>> regularColumns,
+                          EncodingStats stats)
+        {
+            this.keyType = keyType;
+            this.clusteringTypes = clusteringTypes;
+            this.staticColumns = staticColumns;
+            this.regularColumns = regularColumns;
+            this.stats = stats;
+        }
+
+        /**
+         * <em>Only</em> exposed for {@link org.apache.cassandra.io.sstable.SSTableHeaderFix}.
+         */
+        public static Component buildComponentForTools(AbstractType<?> keyType,
+                                                       List<AbstractType<?>> clusteringTypes,
+                                                       Map<ByteBuffer, AbstractType<?>> staticColumns,
+                                                       Map<ByteBuffer, AbstractType<?>> regularColumns,
+                                                       EncodingStats stats)
+        {
+            return new Component(keyType, clusteringTypes, staticColumns, regularColumns, stats);
+        }
+
+        public MetadataType getType()
+        {
+            return MetadataType.HEADER;
+        }
+
+        private static AbstractType<?> validateType(Supplier<String> descriptor,
+                                                    TableMetadata table,
+                                                    ByteBuffer columnName,
+                                                    AbstractType<?> type,
+                                                    boolean isPrimaryKeyColumn)
+        {
+            try
+            {
+                type.validateForColumn(columnName, isPrimaryKeyColumn, table.isCounter(), table.getDroppedColumn(columnName) != null);
+                return type;
+            }
+            catch (InvalidColumnTypeException e)
+            {
+                AbstractType<?> fixed = e.tryFix();
+                if (fixed == null)
+                {
+                    // We don't know how to fix. We log an error here so we know where the problem is coming from. But we
+                    // otherwise use the type verbatim in the off chance that the type breakage doesn't impact anything.
+                    logger.error("Error reading SSTable header {}, the type for column {} in {} is {}, which is "
+                                 + "invalid ({}); Will continue with that type, but something may break.",
+                                 descriptor.get(), ColumnIdentifier.toCQLString(columnName), table, type.asCQL3Type(),
+                                 e.getMessage());
+                    return type;
+                }
+                else
+                {
+                    logger.warn("Error reading SSTable header {}, the type for column {} in {} is {}, which is "
+                                + "invalid ({}); Will continue with modified valid type {}, but please contact "
+                                + "DataStax support if this is incorrect",
+                                descriptor.get(), ColumnIdentifier.toCQLString(columnName), table, type.asCQL3Type(),
+                                e.getMessage(), fixed.asCQL3Type());
+                    return fixed;
+                }
+            }
+        }
+
+        private static AbstractType<?> validatePartitionKeyType(Supplier<String> descriptor,
+                                                                TableMetadata table,
+                                                                AbstractType<?> fullType)
+        {
+            List<ColumnMetadata> pkColumns = table.partitionKeyColumns();
+            int pkCount = pkColumns.size();
+
+            if (pkCount == 1)
+                return validateType(descriptor, table, pkColumns.get(0).name.bytes, fullType, true);
+
+            List<AbstractType<?>> subTypes = fullType.subTypes();
+            assert fullType instanceof CompositeType && subTypes.size() == pkCount
+                : String.format("In %s, got %s as table %s partition key type but partition key is %s",
+                                descriptor, fullType, table, pkColumns);
+
+            return CompositeType.getInstance(validatePKTypes(descriptor, table, pkColumns, subTypes));
+        }
+
+        private static List<AbstractType<?>> validatePKTypes(Supplier<String> descriptor,
+                                                             TableMetadata table,
+                                                             List<ColumnMetadata> columns,
+                                                             List<AbstractType<?>> types)
+        {
+            int count = types.size();
+            List<AbstractType<?>> updated = new ArrayList<>(count);
+            for (int i = 0; i < count; i++)
+            {
+                updated.add(validateType(descriptor,
+                                         table,
+                                         columns.get(i).name.bytes,
+                                         types.get(i),
+                                         true));
+            }
+            return updated;
+        }
+
+        // Adds all the column types from 'columnTypes' to both 'builder' and 'all'.
+        private static void addAll(Supplier<String> descriptor,
+                                   TableMetadata table,
+                                   Map<ByteBuffer, AbstractType<?>> columnTypes,
+                                   RegularAndStaticColumns.Builder builder,
+                                   Map<ByteBuffer, AbstractType<?>> all,
+                                   boolean isStaticColumn)
+        {
+            for (Map.Entry<ByteBuffer, AbstractType<?>> entry : columnTypes.entrySet())
+            {
+                ByteBuffer name = entry.getKey();
+                AbstractType<?> type = validateType(descriptor, table, name, entry.getValue(), false);
+                ColumnMetadata column = isStaticColumn
+                                        ? ColumnMetadata.staticColumn(table, name, type)
+                                        : ColumnMetadata.regularColumn(table, name, type);
+                ColumnMetadata fromTable = table.getColumn(name);
+                // We don't have a way to know if a column is hidden or isRequiredForLiveness from the sstable header
+                // until DB-2423 gets done. In that case, if we detect that a column with the same identifier
+                // is defined as hidden or required for liveness we fallback to it. For more details see DB-1630.
+                if (fromTable != null && (fromTable.isHidden || fromTable.isRequiredForLiveness))
+                    column = fromTable;
+                builder.add(column);
+                all.put(name, type);
+            }
+        }
+
+        public SerializationHeader toHeader(SSTableFormat.Type sstableFormatType,
+                                            Supplier<String> descriptor,
+                                            TableMetadata metadata,
+                                            boolean checkColumnsOrder)
+        {
+            Map<ByteBuffer, AbstractType<?>> typeMap = MapsFactory.newMapForSize(staticColumns.size() + regularColumns.size());
+            RegularAndStaticColumns.Builder builder = RegularAndStaticColumns.builder();
+
+            addAll(descriptor, metadata, staticColumns, builder, typeMap, true);
+            addAll(descriptor, metadata, regularColumns, builder, typeMap, false);
+
+            AbstractType<?> partitionKeys;
+            List<AbstractType<?>> clusterings;
+            if (sstableFormatType == SSTableFormat.Type.BIG && metadata.kind == TableMetadata.Kind.INDEX)
+            {
+                // DB-4111: Gets here for BIG sstables for secondary-indexes.
+                // Cannot validate the partition and primary key types, because pre-DSE-6.0 sstables for 2i
+                // contain the full indexed column type even for 2i on keys/values on map columns / elements
+                // on list/set columns. This has changed with DSE 6.0.
+                partitionKeys = keyType;
+                clusterings = clusteringTypes;
+            }
+            else
+            {
+                partitionKeys = validatePartitionKeyType(descriptor, metadata, keyType);
+                clusterings = validatePKTypes(descriptor,
+                                              metadata,
+                                              metadata.clusteringColumns(),
+                                              clusteringTypes);
+            }
+
+            RegularAndStaticColumns headerColumns = builder.build();
+
+            // we cannot always perform this check as implicitly frozen UDTs can be getting deserialised
+            //  from older sstable big versions for columns that are dropped.
+            //  see e.g. LegacySSTableTest.testVerifyOldDroppedTupleSSTables()
+            if (checkColumnsOrder)
+                checkColumnsOrder(headerColumns.regulars, regularColumns.entrySet());
+
+            checkColumnsOrder(headerColumns.statics, staticColumns.entrySet());
+
+            return new SerializationHeader(true,
+                                           partitionKeys,
+                                           clusterings,
+                                           headerColumns,
+                                           stats,
+                                           typeMap);
+        }
+
+        private void checkColumnsOrder(Iterable<ColumnMetadata> headerColumns, Iterable<Map.Entry<ByteBuffer, AbstractType<?>>> serializedColumns)
+        {
+            Iterator<ColumnMetadata> h = headerColumns.iterator();
+            Iterator<Map.Entry<ByteBuffer, AbstractType<?>>> s = serializedColumns.iterator();
+            while (h.hasNext() && s.hasNext())
+            {
+                ColumnMetadata headerColumn = h.next();
+                Map.Entry<ByteBuffer, AbstractType<?>> serializedColumn = s.next();
+                if (!headerColumn.name.bytes.equals(serializedColumn.getKey()))
+                    throw new IllegalStateException(String.format("Invalid order of columns in serialization header around column %s (column name mismatch)", headerColumn.name));
+
+                if (headerColumn.type.isMultiCell() != serializedColumn.getValue().isMultiCell())
+                    throw new IllegalStateException(String.format("Invalid order of columns in serialization header around column %s (column type mismatch)", headerColumn.name));
+            }
+        }
+
+        @Override
+        public boolean equals(Object o)
+        {
+            if(!(o instanceof Component))
+                return false;
+
+            Component that = (Component)o;
+            return Objects.equals(this.keyType, that.keyType)
+                && Objects.equals(this.clusteringTypes, that.clusteringTypes)
+                && Objects.equals(this.staticColumns, that.staticColumns)
+                && Objects.equals(this.regularColumns, that.regularColumns)
+                && Objects.equals(this.stats, that.stats);
+        }
+
+        @Override
+        public int hashCode()
+        {
+            return Objects.hash(keyType, clusteringTypes, staticColumns, regularColumns, stats);
+        }
+
+        @Override
+        public String toString()
+        {
+            return String.format("SerializationHeader.Component[key=%s, cks=%s, statics=%s, regulars=%s, stats=%s]",
+                                 keyType, clusteringTypes, staticColumns, regularColumns, stats);
+        }
+
+        public AbstractType<?> getKeyType()
+        {
+            return keyType;
+        }
+
+        public List<AbstractType<?>> getClusteringTypes()
+        {
+            return clusteringTypes;
+        }
+
+        public Map<ByteBuffer, AbstractType<?>> getStaticColumns()
+        {
+            return staticColumns;
+        }
+
+        public Map<ByteBuffer, AbstractType<?>> getRegularColumns()
+        {
+            return regularColumns;
+        }
+
+        public EncodingStats getEncodingStats()
+        {
+            return stats;
+        }
+    }
+
+    public static class Serializer implements IMetadataComponentSerializer<Component>
+    {
+        public void serializeForMessaging(SerializationHeader header, ColumnFilter selection, DataOutputPlus out, boolean hasStatic) throws IOException
+        {
+            EncodingStats.serializer.serialize(header.stats, out);
+
+            if (selection == null)
+            {
+                if (hasStatic)
+                    Columns.serializer.serialize(header.columns.statics, out);
+                Columns.serializer.serialize(header.columns.regulars, out);
+            }
+            else
+            {
+                if (hasStatic)
+                    Columns.serializer.serializeSubset(header.columns.statics, selection.fetchedColumns().statics, out);
+                Columns.serializer.serializeSubset(header.columns.regulars, selection.fetchedColumns().regulars, out);
+            }
+        }
+
+        public SerializationHeader deserializeForMessaging(DataInputPlus in, TableMetadata metadata, ColumnFilter selection, boolean hasStatic) throws IOException
+        {
+            EncodingStats stats = EncodingStats.serializer.deserialize(in);
+
+            AbstractType<?> keyType = metadata.partitionKeyType;
+            List<AbstractType<?>> clusteringTypes = metadata.comparator.subtypes();
+
+            Columns statics, regulars;
+            if (selection == null)
+            {
+                statics = hasStatic ? Columns.serializer.deserialize(in, metadata) : Columns.NONE;
+                regulars = Columns.serializer.deserialize(in, metadata);
+            }
+            else
+            {
+                statics = hasStatic ? Columns.serializer.deserializeSubset(selection.fetchedColumns().statics, in) : Columns.NONE;
+                regulars = Columns.serializer.deserializeSubset(selection.fetchedColumns().regulars, in);
+            }
+
+            return new SerializationHeader(false, keyType, clusteringTypes, new RegularAndStaticColumns(statics, regulars), stats, null);
+        }
+
+        public long serializedSizeForMessaging(SerializationHeader header, ColumnFilter selection, boolean hasStatic)
+        {
+            long size = EncodingStats.serializer.serializedSize(header.stats);
+
+            if (selection == null)
+            {
+                if (hasStatic)
+                    size += Columns.serializer.serializedSize(header.columns.statics);
+                size += Columns.serializer.serializedSize(header.columns.regulars);
+            }
+            else
+            {
+                if (hasStatic)
+                    size += Columns.serializer.serializedSubsetSize(header.columns.statics, selection.fetchedColumns().statics);
+                size += Columns.serializer.serializedSubsetSize(header.columns.regulars, selection.fetchedColumns().regulars);
+            }
+            return size;
+        }
+
+        // For SSTables
+        @Override
+        public void serialize(Version version, Component header, DataOutputPlus out) throws IOException
+        {
+            EncodingStats.serializer.serialize(header.stats, out);
+
+            writeType(header.keyType, out);
+            out.writeUnsignedVInt(header.clusteringTypes.size());
+            for (AbstractType<?> type : header.clusteringTypes)
+                writeType(type, out);
+
+            writeColumnsWithTypes(header.staticColumns, out);
+            writeColumnsWithTypes(header.regularColumns, out);
+        }
+
+        // For SSTables
+        @Override
+        public Component deserialize(Version version, DataInputPlus in) throws IOException
+        {
+            EncodingStats stats = EncodingStats.serializer.deserialize(in);
+
+            AbstractType<?> keyType = readType(in);
+            int size = (int)in.readUnsignedVInt();
+            List<AbstractType<?>> clusteringTypes = new ArrayList<>(size);
+            for (int i = 0; i < size; i++)
+                clusteringTypes.add(readType(in));
+
+            Map<ByteBuffer, AbstractType<?>> staticColumns = new LinkedHashMap<>();
+            Map<ByteBuffer, AbstractType<?>> regularColumns = new LinkedHashMap<>();
+
+            readColumnsWithType(in, staticColumns);
+            readColumnsWithType(in, regularColumns);
+
+            return new Component(keyType, clusteringTypes, staticColumns, regularColumns, stats);
+        }
+
+        // For SSTables
+        @Override
+        public int serializedSize(Version version, Component header)
+        {
+            int size = EncodingStats.serializer.serializedSize(header.stats);
+
+            size += sizeofType(header.keyType);
+            size += TypeSizes.sizeofUnsignedVInt(header.clusteringTypes.size());
+            for (AbstractType<?> type : header.clusteringTypes)
+                size += sizeofType(type);
+
+            size += sizeofColumnsWithTypes(header.staticColumns);
+            size += sizeofColumnsWithTypes(header.regularColumns);
+            return size;
+        }
+
+        private void writeColumnsWithTypes(Map<ByteBuffer, AbstractType<?>> columns, DataOutputPlus out) throws IOException
+        {
+            out.writeUnsignedVInt(columns.size());
+            for (Map.Entry<ByteBuffer, AbstractType<?>> entry : columns.entrySet())
+            {
+                ByteBufferUtil.writeWithVIntLength(entry.getKey(), out);
+                writeType(entry.getValue(), out);
+            }
+        }
+
+        private long sizeofColumnsWithTypes(Map<ByteBuffer, AbstractType<?>> columns)
+        {
+            long size = TypeSizes.sizeofUnsignedVInt(columns.size());
+            for (Map.Entry<ByteBuffer, AbstractType<?>> entry : columns.entrySet())
+            {
+                size += ByteBufferUtil.serializedSizeWithVIntLength(entry.getKey());
+                size += sizeofType(entry.getValue());
+            }
+            return size;
+        }
+
+        private void readColumnsWithType(DataInputPlus in, Map<ByteBuffer, AbstractType<?>> typeMap) throws IOException
+        {
+            int length = (int)in.readUnsignedVInt();
+            for (int i = 0; i < length; i++)
+            {
+                ByteBuffer name = ByteBufferUtil.readWithVIntLength(in);
+                typeMap.put(name, readType(in));
+            }
+        }
+
+        private void writeType(AbstractType<?> type, DataOutputPlus out) throws IOException
+        {
+            AbstractType.serializer.serialize(type, out);
+        }
+
+        private AbstractType<?> readType(DataInputPlus in) throws IOException
+        {
+            return AbstractType.serializer.deserialize(in);
+        }
+
+        private int sizeofType(AbstractType<?> type)
+        {
+            return (int)AbstractType.serializer.serializedSize(type);
+        }
+    }
+}
