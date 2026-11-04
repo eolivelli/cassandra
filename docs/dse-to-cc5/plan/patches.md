@@ -4168,24 +4168,28 @@ P11 to P26 not restacked on it yet, and the preview branch not rebuilt; `08175ba
 ## 9. The DSE 5.1 series (P27 onward, decision 3ee)
 
 This section plans the patches that add DSE 5.1.51 as a source of the in-place upgrade to HCD 2.0. Inputs: decisions 3eb
-to 3eg of `plan/stages.md` (3ec: every sstable at big `me` before the first node, one hop, rolling; 3ed: a writer of big
+to 3eh of `plan/stages.md` (3ec: every sstable at big `me` before the first node, one hop, rolling; 3ed: a writer of big
 `me` for the rollback, needed while DSE 5.1 nodes remain; 3ee: a later series, P27 onward, above P00 to P26, which do
 not change; 3ef: DSE 5.1.51 only, and a single-node cluster rolls back keeping its data through the writer of `me`, as a
 node of a larger cluster does, its rollback window not closed by the node running HCD 2.0; 3eg: the IBM header on a DSE
-file copied into P34), the analysis in issue #109 of github.com/eolivelli/cassandra ("the analysis" below: its section 0
-gives the facts 0.1 to 0.6, section 1 the per-patch table, section 2 the work outside the patches, section 3 the
-proposed P27 to P37, section 4 the follow-up questions F1 to F11), the answer A64 (`collect/answers/A64-dse-51.md`,
-cited as `Q64.n`) and the questionnaire Q65 (`collect/round2/Q65-me-writer-sources.md`, answer A65 pending). The
-questionnaire Q66 (`collect/round2/Q66-dse-51-followups.md`, answer A66 pending) asks F2 to F8, F10 and F11, and the
-contradictions C1 to C3 of A64; F9 is to be added to Q65 (3ee). The code citations are on
-`eolivelli/dse-to-cc5-integration`. Paths are as in section 2: relative to `src/java/org/apache/cassandra/` (production)
-and `test/unit/org/apache/cassandra/` (tests); `dsecompat/` names the in-JVM tests under
-`test/distributed/org/apache/cassandra/distributed/test/dsecompat/`, except `dsecompat/DseFixtures`, `DseFixturesTest`
-and `DseCommitLogReplayTest`, which are unit tests under `test/unit/org/apache/cassandra/dsecompat/`.
+file copied into P34; 3eh: P10's LIVE encoding of a complex deletion, which the writer of `me` needs too), the analysis
+in issue #109 of github.com/eolivelli/cassandra ("the analysis" below: its section 0 gives the facts 0.1 to 0.6, section
+1 the per-patch table, section 2 the work outside the patches, section 3 the proposed P27 to P37, section 4 the
+follow-up questions F1 to F11), the answer A64 (`collect/answers/A64-dse-51.md`, cited as `Q64.n`), the questionnaire
+Q65 (`collect/round2/Q65-me-writer-sources.md`) and its answer A65 (`collect/answers/A65-me-writer-sources.md`, cited as
+`Q65.n`), and a sizing study of the writer of `me` (2026-11-04: the fork's source at `b035278ef9` read against the DSE
+5.1.51 copy on the branch `dse-me-writer-sources`, and the test sstables parsed; "the study" below, its results in 9.2.4
+and P34). The questionnaire Q66 (`collect/round2/Q66-dse-51-followups.md`, answer A66 pending) asks F2 to F8, F10 and
+F11, and the contradictions C1 to C3 of A64; F9, which 3ee sent to Q65, is answered by A65 (Q65.3) and the study
+(9.2.4). The code citations are on `eolivelli/dse-to-cc5-integration`. Paths are as in section 2: relative to
+`src/java/org/apache/cassandra/` (production) and `test/unit/org/apache/cassandra/` (tests); `dsecompat/` names the
+in-JVM tests under `test/distributed/org/apache/cassandra/distributed/test/dsecompat/`, except `dsecompat/DseFixtures`,
+`DseFixturesTest` and `DseCommitLogReplayTest`, which are unit tests under `test/unit/org/apache/cassandra/dsecompat/`.
 
-**Waits on** marks every point of a patch that depends on an answer not yet given: "Q65" (A65, and the owner's choice
-between writing `me` online and converting offline, 3ed) and "F2" to "F11" (Q66; F9 in Q65). A patch can be opened
-before its waits are answered only when its PR body lists them as open.
+**Waits on** marks every point of a patch that depends on an answer not yet given: "the owner's choice" (between writing
+`me` online and converting offline, 3ed; 9.7, item 7) and "F2" to "F11" (Q66; F9, answered by A65, no longer waits).
+Nothing waits on Q65 since A65 (9.6). A patch can be opened before its waits are answered only when its PR body lists
+them as open.
 
 ### 9.1 Rules
 
@@ -4310,7 +4314,7 @@ no `dse_version` as 4.8.0 (Q64.49 item 2.2, MEDIUM), which lowers the cluster mi
 5.1 nodes run keeps every gate as in an all-5.1 cluster; 6.8.x would not change the minimum either, but was never run
 against 5.1. P32 implements it. **Waits on F3** (how 5.1.51 reads the state of an HCD node, in the lab). (9.7, item 4.)
 
-#### 9.2.4 The writer of big `me`: online, with a storage compatibility mode (pending the owner and A65)
+#### 9.2.4 The writer of big `me`: online, with a storage compatibility mode (pending the owner)
 
 **Recommendation: write `me` online**, for every sstable the node writes while it runs in `DSE_5_1` mode (flush,
 compaction, scrub, streaming in, offline tools run with the node's configuration), selected by a new
@@ -4319,7 +4323,7 @@ requires `storage_compatibility_mode: DSE_5_1` (as `DSE_6` requires `HCD_1`, `co
 `storage_compatibility_mode: DSE_5_1` is refused without `internode_compatibility_mode: DSE_5_1`, so that the writer
 runs exactly while the node is in `DSE_5_1` mode (9.2.5). The check reads the requested internode mode, as
 `dse6SSTableOutput` does, since an offline tool runs with the internode mode forced to `NONE`. **Pending the owner's
-choice and A65** (3ed leaves online or offline open until A65).
+choice** (3ed left online or offline open until A65; A65 and the study support online, below).
 
 * Why online. An offline conversion at rollback rewrites every sstable the node wrote on HCD 2.0 while the node is
   down, and that competes with the 3-hour hint window of the rollback (the runbook's time limit); its time grows with
@@ -4331,30 +4335,58 @@ choice and A65** (3ed leaves online or offline open until A65).
   while a pre-4.0 peer is recorded, and the writer runs longer than that, 9.2.5). The older bloom filter serialization
   is written (`hasOldBfFormat`). Compaction keeps writing `me` until the flag is dropped.
 * Why a storage compatibility mode. `BigFormat.BigVersion.current_version` is chosen once from the storage compatibility
-  mode (`isBefore(5) ? "nb" : "oa"`, `io/sstable/format/big/BigFormat.java`), and a version is writable only when its
-  first letter equals the current version's (`isCompatibleForWriting`). P34 makes a mode of major 3 give `me` there. The
-  read side changes with it: `isCompatible` accepts a version whose first letter is not above the current version's, so
-  with `me` current every `n*` and `o*` sstable would become unreadable (an import, a stream from a node of another
-  cluster, an `nb` written before the mode); P34 keeps reading up to `oa` while writing `me`, and refuses, in `DSE_5_1`
-  mode, an `n*` or `o*` sstable offered by `nodetool import` or `sstableloader` and an entire-sstable stream of one, so
-  that no such file reaches the data directories, where P29's startup check and P37's rollback check would refuse it.
-  Every rule of `main-5.0` keyed on a storage mode before 5.0 then applies as it does for `HCD_1`: `isBefore(5)` in
-  `CellData` (the expiration cap), `TableParams`, `PartitionerDefinedOrder`, `CassandraIndex`, `CreateRoleStatement`,
-  `DropRoleStatement`, `StorageService`; `isBefore(CASSANDRA_5_0.major)` in `AuthKeyspace`, `SystemKeyspace` (the
-  compaction history), `SystemKeyspaceMigrator41`, `MigrationCoordinator`, `SchemaKeyspace`; `major >= 5` in
-  `CassandraRoleManager` and `AlterRoleStatement`; `validateSstableFormat` (`bti` refused) gets a `DSE_5_1` case, and
-  the message of `MemtableParams`, which names `HCD_1` and `CASSANDRA_4`, names `DSE_5_1` too (1.8). P34 adds a
-  `DSE_5_1` case to `storageMessagingVersion()` (whose `default` would otherwise give `current_version`), `VERSION_40`
-  as for `HCD_1`: the commit log, the hints and the batchlog the node writes are not read by DSE 5.1 after a rollback
-  (9.2.6). Rejected name: `CASSANDRA_3`, which would promise an Apache 3.x downgrade nobody validates.
+  mode (`isBefore(5) ? "nb" : "oa"`, `io/sstable/format/big/BigFormat.java`), and it is the version every writer takes
+  (`getLatestVersion()`; this plan cited an `isCompatibleForWriting`, which the fork does not have: the first-letter
+  rule is `isCompatibleForStreaming`'s). `current_version` is a static final, set when the class is loaded, so P34 makes
+  sure the storage mode is applied before `BigFormat` loads (the caveat of the class initialisation order that the DSE 6
+  trie property's check, `verifyDse6SSTableFormat`, has). P34 makes a mode of major 3 give `me` there. The read side
+  changes with it: `isCompatible` accepts a version whose first letter is not above the current version's, so with `me`
+  current every `n*` and `o*` sstable would become unreadable (an import, a stream from a node of another cluster, an
+  `nb` written before the mode); P34 keeps reading up to `oa` while writing `me` (`isCompatible` gains a rule: up to `o`
+  when the current version is `me`), and refuses, in `DSE_5_1` mode, an `n*` or `o*` sstable offered by `nodetool
+  import` or `sstableloader` and an entire-sstable stream of one, so that no such file reaches the data directories,
+  where P29's startup check and P37's rollback check would refuse it. Every rule of `main-5.0` keyed on a storage mode
+  before 5.0 then applies as it does for `HCD_1`: `isBefore(5)` in `CellData` (the expiration cap), `TableParams`,
+  `PartitionerDefinedOrder`, `CassandraIndex`, `CreateRoleStatement`, `DropRoleStatement`, `StorageService`;
+  `isBefore(CASSANDRA_5_0.major)` in `AuthKeyspace`, `SystemKeyspace` (the compaction history),
+  `SystemKeyspaceMigrator41`, `MigrationCoordinator`, `SchemaKeyspace`; `major >= 5` in `CassandraRoleManager` and
+  `AlterRoleStatement`; `validateSstableFormat` (`bti` refused) gets a `DSE_5_1` case, and the message of
+  `MemtableParams`, which names `HCD_1` and `CASSANDRA_4`, names `DSE_5_1` too (1.8). P34 adds a `DSE_5_1` case to
+  `storageMessagingVersion()` (whose `default` would otherwise give `current_version`), `VERSION_40` as for `HCD_1`: the
+  commit log, the hints and the batchlog the node writes are not read by DSE 5.1 after a rollback (9.2.6). Rejected
+  name: `CASSANDRA_3`, which would promise an Apache 3.x downgrade nobody validates.
 * The row layout. Every big version below `oa` already corresponds to messaging `VERSION_30`
   (`correspondingMessagingVersion` in `BigFormat.BigVersion`), `nb` included, so the rows and the partition index HCD
-  writes for `nb` are close to `me`'s; what differs is the `Statistics.db` field set of `me` (Q64.8 item 3), the
-  bloom filter serialization, chunks always compressed (no uncompressed chunks before `na`), the 114-bucket histograms
-  (already written for DSE 6, `MetadataCollector`), and the digest and CRC components. **Waits on Q65** (Q65.3 for the
-  write path, F9 for `Digest.crc32` vs `adler32`).
-* Rejected for now: an offline tool on the model of DSE 6's own (Q65.1). It can be added later if A65 shows it is cheap;
-  this plan does not need it.
+  writes for `nb` are close to `me`'s; what differs is in the next bullet (A65 Q65.3 and the study).
+* What the study found. DSE 5.1.51's `me` is Apache's `me` on disk but for the length of the cell-count histogram. The
+  fork already has version-gated write code for every `me` component. Ready as it is: `Statistics.db` (the field set and
+  its order match; 8 DSE and 11 Apache `me` `Statistics.db` files of the test data parsed), the partition index
+  (`RowIndexEntry`, `IndexInfo`), `Summary.db`, `CRC.db` and `TOC.txt` (its order differs, which no reader minds). Gaps,
+  with their production lines: `Filter.db`, where `BloomFilterSerializer.serialize` asserts `!oldFormat` though
+  `FilterComponent.save` passes `hasOldBfFormat`, and `OffHeapBitSet.serializeOldBfFormat` (test-only today) writes
+  DSE's layout (~10); `CompressionInfo.db`, where `CompressionMetadata.Writer.writeHeader` always writes
+  `maxCompressedLength`, which `me` does not have, and an uncompressed chunk must be impossible in `me` (the default
+  `min_compress_ratio` 0.0 already gives that; a table's own ratio is refused) (~25); the cell-count histogram of
+  `Statistics.db`, 118 buckets in the fork and 114 in DSE 5.1, so the DSE 6 bucket switch of `MetadataCollector` applies
+  in `DSE_5_1` too (~5); `Data.db`, P10's LIVE encoding of a complex deletion (decision 3eh) with its sstable exclusion
+  lifted for `me` (~20–40); the type names of the serialization header, where the vector type and any type 5.1.51 cannot
+  parse are refused, frozen tuples are written as `FrozenType(TupleType(...))` where Apache's `me` has a bare
+  `TupleType(...)`, and DSE's geo and date-range class names need a lab check (~40); the digest, `Digest.crc32`, written
+  when `cassandra.sstable.checksums.type` is CRC32 (the default), any other checksum type refused. **F9 is answered**
+  (A65 Q65.3, the study): the digest of `me` is `Digest.crc32`, not `adler32`.
+* What else the study found for P34. UUID sstable identifiers: P28 forces them off as `DSE_6` does
+  (`DatabaseDescriptor`, near line 1862; 9.2.6). Refused in `DSE_5_1`, on the model of `applyDse6SSTableOutput`: BTI,
+  the Zstd, Noop, Adaptive and Encryptor compressors, a table's `min_compress_ratio`, a compression selector other than
+  the default, and `flush_compression` adaptive or none. Incremental repair: a pending anticompaction already fails on
+  sstables before `n`; transient replication and the pending-repair id need an explicit refusal. Zero-copy streaming is
+  already off for the old bloom-filter format.
+* Rejected for now: an offline tool. DSE 6.8 and 6.9 have one, `sstabledowngrade` (A65 Q65.1: an offline `Regrader`
+  through compaction that keeps tombstones, takes no snapshot, checks no column type and writes SAI files too). The
+  study finds about as much code either way (offline ~600 production lines, online ~500–800); an offline tool would
+  follow the fork's `StandaloneUpgrader` and `Upgrader`, not DSE 6.8's `StandaloneRegrader` (which carries the DataStax
+  header). It recommends online, as this plan does: the rollback's time does not depend on the data volume, and the
+  writer is exercised during the whole mixed phase. This supports the planned choice; the owner's decision stays open
+  (9.7, item 7).
 
 #### 9.2.5 When the rollback window ends
 
@@ -4385,7 +4417,7 @@ What a DSE 5.1.51 node refuses at start, beyond the sstable versions, and how th
 | sstable generations that are not integers | refused (Q64.7, Q64.8 item 1); `main-5.0` enables `uuid_sstable_identifiers_enabled` by default (`conf/cassandra.yaml`, `Config`) | P28: `DSE_5_1` forces it off, as `DSE_6` does (`DatabaseDescriptor`, the WARN "forces uuid_sstable_identifiers_enabled off"); P37 refuses a rollback with a non-numeric generation |
 | commit log segments of a version other than 6 | start fails, except for the newest segment, which is skipped (Q64.13 item 3) | no writer of version 6: the runbook drains the node and removes its commit log before DSE 5.1 starts; P37 refuses a rollback while a segment holds unflushed data or the node was not drained |
 | transaction logs | an unknown operation name fails the start; 20 names, no `restore` (Q64.10 items 3 and 4) | P29: in `DSE_5_1` mode the logs are named and typed for 5.1 (a 5.1 table beside `DseTransactionLogs.DSE_OPERATION_TYPES`); P37 refuses a rollback with any transaction log left |
-| SAI component files | 5.1 has no SAI (Q64.23); what it does with an unknown component in a table directory or in `TOC.txt` is Q65.4 | P33 refuses `CREATE INDEX ... USING 'sai'` in `DSE_5_1` mode, `allow_ddl` or not; P37 refuses a rollback with any `SAI+` component; **waits on Q65** (Q65.4) for whether removing them is enough |
+| SAI component files | 5.1 has no SAI (Q64.23); an unknown component file next to a `me` sstable is ignored at start, with no warning, carried as a custom component and removed with the sstable, and `TOC.txt` is not read at start (A65 Q65.4); only the Data file's version refuses a start | P33 refuses `CREATE INDEX ... USING 'sai'` in `DSE_5_1` mode, `allow_ddl` or not; P37 refuses a rollback with any `SAI+` component; A65 shows that this refusal is stricter than needed; it stays until the owner answers 9.7, item 9 |
 | hints files of a version other than 1 | loaded, then never delivered (Q64.13 item 4) | P37 refuses a rollback while the node holds hints; the runbook waits for their delivery (`nodetool listpendinghints`), or removes them and repairs the affected tables after the upgrade; no writer of hints version 1 (9.7, item 6) |
 | `system` and `system_schema` written by HCD 2.0 | restored from the `pre-hcd-<timestamp>` snapshot, as for DSE 6 | runbook; P37 checks the snapshot is there |
 | SASI indexes | 5.1 has SASI (Q64.23 item 2); this fork has no SASI (`Config.sasi_indexes_enabled`: "SASI has been removed altogether"), so HCD 2.0 writes no SASI component and a 5.1 SASI index would be incomplete after a rollback | P36 blocks the upgrade while a SASI index exists: it is dropped on DSE 5.1 before the first node (runbook) |
@@ -4408,16 +4440,16 @@ series merges before P25; 3ee puts the series above P00 to P26 anyway. (9.7, ite
 | P31 | DSE 5.1 compatibility: messaging, peers, guards and schema with DSE 5.1 nodes | P30 | – | F5, F8, F11 | ~900 | ~1 800 |
 | P32 | DSE 5.1 compatibility: handshake, gossip and TLS ports with DSE 5.1 nodes | P31 | – | F3, F4, F6, F11 | ~350 | ~900 |
 | P33 | DSE 5.1 compatibility: grants, access controls, non-core features and indexes | P32 | – | F10 | ~400 | ~800 |
-| P34 | DSE 5.1 compatibility: the writer of big `me` and its storage compatibility mode | P33 | – | Q65 (F9 included), the owner's choice | ~2 500–4 000 | ~2 500 |
+| P34 | DSE 5.1 compatibility: the writer of big `me` and its storage compatibility mode | P33 | – | the owner's choice | ~500–800 | ~1 100–1 500 |
 | P35 | DSE 5.1 compatibility: preflight tool, node inspection | P34 | – | F2, F6, F8, F10, F11 | ~1 600 | ~1 600 |
 | P36 | DSE 5.1 compatibility: preflight tool, schema inspection and cluster aggregate | P35 | – | – | ~600 | ~800 |
-| P37 | DSE 5.1 compatibility: preflight tool, Paxos rollback and rollback inspection | P36 | – | Q65 (Q65.4) | ~900 | ~1 300 |
+| P37 | DSE 5.1 compatibility: preflight tool, Paxos rollback and rollback inspection | P36 | – | – | ~900 | ~1 300 |
 
-Sizes as section 2 counts them (added lines, comments included), estimates before any code: production about 8 750
-to 10 250 lines, of which P34 is the largest share and the least certain, and tests about 13 000, close to the
-analysis's "5 000–8 000 production lines plus the writer". S/M/L as the analysis uses them: P27 M (data), P28 M, P29
-M, P30 M, P31 M, P32 M, P33 M, P34 L, P35 L, P36 M, P37 M. P34 can be cut in two (the storage mode and the
-`Statistics.db`/bloom-filter half; the components and the tests against DSE 5.1 fixtures) once A65 shows the code.
+Sizes as section 2 counts them (added lines, comments included), estimates before any code, P34's from the study
+(9.2.4): production about 6 750 to 7 050 lines, P35 the largest share, and tests about 11 800 to 12 200, within the
+analysis's "5 000–8 000 production lines plus the writer" with the writer counted. S/M/L as the analysis uses them: P27
+M (data), P28 M, P29 M, P30 M, P31 M, P32 M, P33 M, P34 M, P35 L, P36 M, P37 M. P34 is not split (the study: at its new
+size one patch is enough).
 
 The rest of the series is outside the patches (9.5): the 5.1 lab matrix, which replaces the in-JVM harness of P13 and
 P21 for 5.1, and the 5.1 runbook.
@@ -4444,9 +4476,11 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
   `dsecompat/DseFixtures` gains 5.1.51 accessors (`DseFixtures.dse51(...)`) rather than a value of its `DseVersion`
   enum, so that the DSE 6 tests that iterate the enum, with their relative messaging versions, do not change (3ee).
 * Tests: `dsecompat/DseFixturesTest` (5.1.51 methods: each fixture present, sstables at `me`, numeric generations).
-* Implements: analysis section 1, P01 row; Q64.65 (no 5.1 capture exists). The captures also answer by observation
-  F2 (the headers of `system.local` and `system.peers`), F10 (the `DSE_RLACA` bytes) and F11 (the real
-  `RELEASE_VERSION`).
+* Implements: analysis section 1, P01 row; Q64.65 (no 5.1 capture exists). The captures also answer by observation F2
+  (the headers of `system.local` and `system.peers`), F10 (the `DSE_RLACA` bytes) and F11 (the real `RELEASE_VERSION`).
+  A65 Q65.5: DSE 5.1.51's own test data has 64 `me` sstable files (the legacy tables, eight of them), copied to
+  `dse-me-writer-sources`; they hold no DSE-only field (the originating host id has no sstable there) and complement the
+  capture, not replace it.
 * Waits on: the capture by the lab on real DSE 5.1.51 nodes (9.5); its procedure is written after Q66.
 * Gate: `DseFixturesTest`; `ant rat-check`.
 * Outside `DSE_5_1`: none (test data and a RAT exclusion).
@@ -4678,36 +4712,45 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
 
 #### P34 — DSE 5.1 compatibility: the writer of big `me` and its storage compatibility mode
 
-* Base: P33. **Pending the owner's choice between online and offline, and A65** (9.2.4); the plan below is the
-  online recommendation.
+* Base: P33. **Pending the owner's choice between online and offline** (9.2.4; A65 and the study support online); the
+  plan below is the online recommendation.
 * Production: `utils/StorageCompatibilityMode.java` (value `DSE_5_1`, major 3; its own case in
   `storageMessagingVersion()`, `VERSION_40`; `validateSstableFormat` refuses `bti`), `config/DatabaseDescriptor.java`
-  (the two `DSE_5_1` settings require each other, 9.2.4; P28's `HCD_1` requirement and its texts replaced),
-  `conf/cassandra.yaml` (comments), `schema/MemtableParams.java` (its message names `DSE_5_1`, 1.8),
-  `io/sstable/format/big/BigFormat.java` (`current_version` `me` for a mode of major 3; `isCompatibleForWriting`;
-  `isCompatible` still reads up to `oa`), `io/sstable/format/big/BigTableWriter.java`,
-  `io/sstable/metadata/MetadataSerializer.java` and `StatsMetadata.java` (the `me` field set, no pending repair,
-  transient flag or checksum, Q64.8 item 3; the originating host id), `utils/BloomFilterSerializer.java` (the old
-  serialization), `io/compress/CompressedSequentialWriter.java` and `CompressionMetadata.java` (every chunk
-  compressed), the digest and CRC components, the refusal of incremental repair, anticompaction and transient
-  replication while the storage mode is `DSE_5_1` (9.2.4), and whatever A65 shows the DSE 5.1.51 write path needs
-  (Q65.3), copied from `dse-me-writer-sources` where it is cheaper than writing it again. Headers as in 9.1's 1.3
-  (3eg).
-* Tests: new `io/sstable/format/big/BigMeWriterTest` (every component written, read back by this software, compared
-  with P27's DSE 5.1.51 sstables field by field: `Statistics.db`, `Filter.db`, `CompressionInfo.db`, `TOC.txt`, the
-  digest; `nb` and `oa` sstables still read), `io/sstable/LegacySSTableTest` (a `me` round trip through the writer),
-  `io/sstable/metadata/MetadataSerializerTest`, `utils/BloomFilterTest`, `io/compress/CompressedSequentialWriterTest`,
-  `utils/StorageCompatibilityModeTest`, `config/Dse51ModeConfigTest` (the two settings), in-JVM `Dse51ModeSmokeTest`
-  (flush, compaction and restart all at `me`; incremental repair refused; after the flag drop new sstables at `nb`).
-* Implements: decisions 3ed and 3eg; analysis section 2, "`me` writer"; Q64.7, Q64.8, Q64.47 item 6; Q65.
-* Waits on: **Q65** (the write path, Q65.3; the DSE tool, Q65.1 and Q65.2), F9 (the digest component, to be added to
-  Q65).
+  (the two `DSE_5_1` settings require each other, 9.2.4; P28's `HCD_1` requirement and its texts replaced; the storage
+  mode applied before `BigFormat` loads; the refusals of 9.2.4 in `DSE_5_1` on the model of `applyDse6SSTableOutput`:
+  BTI, the Zstd, Noop, Adaptive and Encryptor compressors, a compression selector other than the default,
+  `flush_compression` adaptive or none, and a table's `min_compress_ratio`), `conf/cassandra.yaml` (comments),
+  `schema/MemtableParams.java` (its message names `DSE_5_1`, 1.8), `io/sstable/format/big/BigFormat.java`
+  (`current_version` `me` for a mode of major 3, the version `getLatestVersion()` gives; `isCompatible` reads up to `o`
+  when the current version is `me`), `io/sstable/metadata/MetadataCollector.java` (the 114-bucket cell-count histogram
+  in `DSE_5_1` too), `utils/BloomFilterSerializer.java` (the old serialization, `OffHeapBitSet.serializeOldBfFormat`),
+  `io/compress/CompressionMetadata.java` (no `maxCompressedLength` in `me`; no uncompressed chunk),
+  `db/SerializationHeader.java` (P10's LIVE encoding of a complex deletion, decision 3eh, with the sstable exclusion
+  lifted for `me`; the refusal of the vector type and any type 5.1.51 cannot parse; the frozen tuple's type name), the
+  digest (`Digest.crc32`; another `cassandra.sstable.checksums.type` refused), and the refusal of incremental repair
+  (the pending-repair id), anticompaction and transient replication while the storage mode is `DSE_5_1` (9.2.4).
+  `StatsMetadata`, `MetadataSerializer`, the partition index, `Summary.db`, `CRC.db` and `TOC.txt` need no change (the
+  study, 9.2.4). No DSE code needs copying: 186 of the 193 DSE 5.1.51 Java files on `dse-me-writer-sources` carry the
+  ASF header, and the 7 that carry DataStax's (`SSTableHeaderFix` and its test, `BufferRecycler`,
+  `MMappedDiskAccessModeDecider`, `SSTableTracker`, `IndexSummaryBuilderLoggingTest`, `GlobalTidyConcurrencyTest`) are
+  not needed; a file copied after all takes the headers of 9.1's 1.3 (3eg).
+* Tests: new `io/sstable/format/big/BigMeWriterTest` (every component written, read back by this software, compared with
+  P27's DSE 5.1.51 sstables field by field: `Statistics.db`, `Filter.db`, `CompressionInfo.db`, `TOC.txt`, the digest;
+  `nb` and `oa` sstables still read), `io/sstable/LegacySSTableTest` (a `me` round trip through the writer),
+  `io/sstable/metadata/MetadataSerializerTest`, `db/SerializationHeaderTest` (the LIVE encoding in `me`, the refused
+  types), `utils/BloomFilterTest`, `io/compress/CompressedSequentialWriterTest`, `utils/StorageCompatibilityModeTest`,
+  `config/Dse51ModeConfigTest` (the two settings), in-JVM `Dse51ModeSmokeTest` (flush, compaction and restart all at
+  `me`; incremental repair refused; after the flag drop new sstables at `nb`).
+* Implements: decisions 3ed, 3eg and 3eh (the LIVE encoding in `me`); analysis section 2, "`me` writer"; Q64.7, Q64.8,
+  Q64.47 item 6; Q65.3.
+* Waits on: the owner's choice (9.2.4; 9.7, item 7). Q65 is answered (A65), F9 included (9.2.4).
 * Gate: the tests above; `io/sstable/SSTableWriterTest`, `io/sstable/ScrubTest`, `io/sstable/VerifyTest`,
   `tools/StandaloneUpgraderTest`; `ant realclean && ant jar` with each storage mode. Lab: DSE 5.1.51 `sstablemetadata`
-  and `sstableverify` on HCD-written `me` sstables; a 5.1.51 node started on them (user and replicated system
-  keyspaces, a compact table, a counter table, collections, TTL and range tombstones).
+  and `sstableverify` on HCD-written `me` sstables; a 5.1.51 node started on them (user and replicated system keyspaces,
+  a compact table, a counter table, collections, TTL and range tombstones), with the risks the study names (9.5, cell
+  11).
 * Outside `DSE_5_1`: none; `HCD_1`, `CASSANDRA_4`, `UPGRADING` and `NONE` keep their versions and their reads.
-* Size: L; ~2 500–4 000 production, ~2 500 test lines; may be cut in two (9.3).
+* Size: M; ~500–800 production, ~1 100–1 500 test lines (the study); not split (9.3).
 
 #### P35 — DSE 5.1 compatibility: preflight tool, node inspection
 
@@ -4777,8 +4820,9 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
   `tools/dsepreflight/DsePreflightTest` (options and usage).
 * Implements: decision 3ed's "the writer is not the whole rollback" and 3ef; analysis section 1, P25 row; section 2,
   "Rollback for 5.1"; Q64.10, Q64.11, Q64.13, Q64.47, Q64.62.
-* Waits on: **Q65** (Q65.4: what 5.1.51 does with SAI files and an unknown `TOC.txt` entry; the refusal stays until it
-  is answered).
+* Waits on: nothing. Q65.4 is answered (A65): DSE 5.1.51 ignores SAI component files next to a `me` sstable, with no
+  warning, and removes them with the sstable, and does not read `TOC.txt` at start; so the check's refusal of an `SAI+`
+  component is stricter than needed, and it stays until the owner answers 9.7, item 9.
 * Gate: the tests above; `tools/dsepreflight/ClusterAggregateTest`, `DsePreflightToolTest`. Lab: rollback of one HCD
   2.0 node to 5.1.51 in the middle of a rolling upgrade, and of a single-node cluster, each keeping what clients wrote
   on HCD 2.0 (counted rows before and after); the check run before each.
@@ -4805,28 +4849,33 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
   8. two data centers, one of them a single node at one replica (small clusters are supported);
   9. the flag drop after the last node: batches and Paxos rows stored by 5.1 read after it (P31), new sstables at `nb`
      (P34);
-  10. drivers connected with `DSE_V1` during the mixed phase (F7; runbook only).
-* **Collection.** Q66 (F2 to F8, F10, F11), being written; A65 (Q65, with F9 added to it); after Q66, the lab
-  procedure for cell 1.
-* **The 5.1 runbook** (a docs item, no code; `RUNBOOK.md` and `RUNBOOK-REFERENCE.md` gain 5.1 sections or a 5.1
-  sibling, decided when written; PREFLIGHT.md gains P35 to P37). Content: DSE 5.1.51 as the only source release;
+  10. drivers connected with `DSE_V1` during the mixed phase (F7; runbook only);
+  11. the `me` sstables HCD 2.0 writes, read by a real 5.1.51 node (P34; risks the study found): the legacy minimum and
+      maximum clustering values (wrong ones make 5.1 skip rows: range tombstones and static rows), the type names of the
+      serialization header, the column names of a compact table's header, and the commit logs after a rollback (a `me`
+      sstable carries the node's commit log intervals and host id, so the runbook drains the node and removes HCD 2.0's
+      commit logs).
+* **Collection.** Q66 (F2 to F8, F10, F11), being written; A65, answered (2026-11-04; F9 included; with the study,
+  9.2.4); after Q66, the lab procedure for cell 1.
+* **The 5.1 runbook** (a docs item, no code; `RUNBOOK.md` and `RUNBOOK-REFERENCE.md` gain 5.1 sections or a 5.1 sibling,
+  decided when written; PREFLIGHT.md gains P35 to P37). Content: DSE 5.1.51 as the only source release;
   `upgradesstables` on 5.1 before the first node (3ec); `DROP COMPACT STORAGE` and the drop of every SASI index on 5.1
   before the first node; `start_rpc` off and Thrift clients moved; JDK 17 beside Java 8 (Q64.4 notes); the snitch with
   the same data center names (Q64.17); `internode_compatibility_mode: DSE_5_1` with `storage_compatibility_mode:
   DSE_5_1`; drivers on `DSE_V1` falling back to protocol V4, no continuous paging (`transport/ProtocolVersion.java`,
-  Q64.63; F7); no repair and no DDL from 5.1 nodes during the upgrade; `dse cassandra-stop` drains (Q64.66 item 3);
-  port 8609 unused by HCD 2.0 (Q64.60); the rollback (drain, the check of P37, restore `system` and `system_schema`
-  from `pre-hcd-<timestamp>`, remove the commit log and the hints, start DSE 5.1.51; no `nodes/` directory to put
-  back); the flag drop, both settings in one restart (9.2.5), as the end of the rollback window. The runbook rules
-  hold: no plan, question, decision or test ids, no SHAs or PR numbers.
+  Q64.63; F7); no repair and no DDL from 5.1 nodes during the upgrade; `dse cassandra-stop` drains (Q64.66 item 3); port
+  8609 unused by HCD 2.0 (Q64.60); the rollback (drain, the check of P37, restore `system` and `system_schema` from
+  `pre-hcd-<timestamp>`, remove the commit log, whose intervals the `me` sstables carry, and the hints, start DSE
+  5.1.51; no `nodes/` directory to put back); the flag drop, both settings in one restart (9.2.5), as the end of the
+  rollback window. The runbook rules hold: no plan, question, decision or test ids, no SHAs or PR numbers.
 
 ### 9.6 What waits on Q65 and Q66
 
 | Answer | Question | Patches and items waiting |
 |---|---|---|
-| A65 (and the owner) | online or offline `me`; the DSE 5.1.51 write path (Q65.3); a DSE tool that writes `me` (Q65.1, Q65.2) | P34 whole; 9.2.4 |
-| A65, Q65.4 | SAI component files and unknown `TOC.txt` entries on a 5.1 start | P37 (the SAI refusal); 9.2.6 |
-| A65, F9 (to be added to Q65) | `Digest.crc32` or `adler32`; the CRC component of an uncompressed `me` | P34 |
+| the owner (A65 answered) | online or offline `me` (open; A65 and the study support online); the DSE 5.1.51 write path (Q65.3) and a DSE tool that writes `me` (Q65.1, Q65.2), answered | P34's choice of online or offline; 9.2.4 |
+| A65, Q65.4 (answered) | SAI component files and unknown `TOC.txt` entries on a 5.1 start: ignored | nothing; P37's refusal is stricter than needed (9.7, item 9) |
+| A65, F9 (answered) | `Digest.crc32`, not `adler32`; the CRC component of an uncompressed `me` | nothing (P34, 9.2.4) |
 | Q66, F2 | the five DSE columns in the headers of 5.1.51's `system.local`/`system.peers` sstables | P30 (its `SerializationHeader` part), P35 |
 | Q66, F3 | how 5.1.51 reads an HCD node's `DSE_GOSSIP_STATE` and a peer without one | P32; 9.2.3 |
 | Q66, F4 | 5.1's `applyNewStates` and the state churn | P32 (lab check only; the rule is kept) |
@@ -4849,11 +4898,14 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
    preflight tool blocks the property), not accepted (P32, P35).
 6. Hints at rollback: the check refuses while hints remain; the runbook waits for their delivery or removes them and
    repairs; no writer of hints version 1 (9.2.6).
-7. The writer of `me`: online (9.2.4; pending A65 too), with incremental repair, anticompaction and transient
+7. The writer of `me`: online (9.2.4; A65 and the study support it: offline costs about as much code, and online keeps
+   the rollback's time independent of the data volume), with incremental repair, anticompaction and transient
    replication refused while it runs.
 8. The end of the rollback window of a single-node cluster: the flag drop, which sets `internode_compatibility_mode:
    NONE` and `storage_compatibility_mode: HCD_1` together; for larger clusters 3ed's window stands (9.2.5).
-9. SAI indexes refused in `DSE_5_1` mode even with `allow_ddl` (P33).
+9. SAI indexes refused in `DSE_5_1` mode even with `allow_ddl` (P33). A65 (Q65.4) shows the refusal is stricter than
+   needed: DSE 5.1.51 ignores SAI component files next to a `me` sstable, with no warning, and removes them with the
+   sstable; only the Data file's version refuses a start. Open for the owner.
 10. SASI indexes dropped on DSE 5.1 before the first node, the preflight tool blocking (9.2.6, P36).
 11. The header of a DSE file copied into P34. *Decided (decision 3eg, the owner, 2026-11-04): the IBM header on a DSE
     source file new to the tree, as on every new file (1.3); by the plan's reading, which the owner can overrule, a
