@@ -59,7 +59,7 @@ Some code runs in every mode on purpose: it reads what DSE left on disk, and tha
 | P07 | `SerializationHeader` reads, in every mode, an sstable whose header names an unknown column starting with `.` through `DseViewHiddenColumns.resolve` (the hidden column of a DSE view: read, or refused with a DSE-specific `UnknownColumnException`; before, "Unknown column … during deserialization"); `SSTableWriter` drops that column from a header it reuses. As opened (decision 3du): the hidden column of a regular base column in the view primary key is read with one INFO line per view, any other such column refused; `SerializationHeader.make` and `SSTableWriter.Builder.setSerializationHeader` drop the column from a header that has it, any other header returned as it is; `UnfilteredSerializer` takes the new row path only for such a header, never for a static row; a partial stream or a scrub of such an sstable writes the expired liveness of its rows without the hidden cell as it is, so the sstable written has the smallest minimum timestamp until it is compacted (overlapping compactions purge less, no expired sstable of the view is dropped whole, the timestamps of the next compaction take more bytes); the startup check of the views returns at once outside `DSE_6` | this software never writes such a column name, so no sstable it could read before is read differently; a table that is not a view, a static column and a name without the leading `.` fail as before |
 | P08 | none (decision 3du): the segment rename, the hints conversion and the WARN of unacknowledged hints are each gated by the mode; `HintsDescriptor`'s file name pattern is built from a shared host id expression, the same regular expression as before; the CDC segment manager's link clean-up moved to a helper unchanged | – |
 | P09 | `nodetool compatstatus` prints one more line, `SAI version pinned           : not checked (internode_compatibility_mode NONE)`, and the MessagingService MBean has the attribute `DseSaiVersionPin`, null (decision 3du); the check reads and checks nothing | outside `DSE_6` nothing is read, checked or refused |
-| P10 | none on the wire or in behaviour (decision 3dv); on paths that cannot be reached without the mode: below 4.0 the `Message` codec entry points and `InetAddressAndPort.Serializer` throw an `AssertionError` even with assertions disabled (the base code had `assert version >= VERSION_40`); a message whose verb has no serializer of its own (`REQUEST_RSP`, `INTERNAL_RSP`, `UNUSED_CUSTOM_VERB`) is sized and written with the serializer of its callback's request instead of failing on a null serializer; `Message`, `Mutation` and `CounterMutation` hold one more reference, null without the mode; the new `ParamType` ids 2, 3, 4 and 7 are skipped when read from 4.0 on, as unknown ids were; `DataLimits` keeps its ordinals and its errors at every version | every pre-4.0 path is gated and `minimum_version` stays 40, so no peer is at a pre-4.0 version without the mode |
+| P10 | none on the wire or in behaviour (decision 3dv); on paths that cannot be reached without the mode: below 4.0 the `Message` codec entry points and `InetAddressAndPort.Serializer` throw an `AssertionError` even with assertions disabled (the base code had `assert version >= VERSION_40`); a message whose verb has no serializer of its own (`REQUEST_RSP`, `INTERNAL_RSP`, `UNUSED_CUSTOM_VERB`) is sized and written with the serializer of its callback's request instead of failing on a null serializer; `Message`, `Mutation` and `CounterMutation` hold one more reference, null without the mode, and so does a local data response of `ReadResponse` since the follow-up of decision 3eh (its bytes from `VERSION_40` on, and those of `nb`, `oa` and `bti` sstables, unchanged); the new `ParamType` ids 2, 3, 4 and 7 are skipped when read from 4.0 on, as unknown ids were; `DataLimits` keeps its ordinals and its errors at every version | every pre-4.0 path is gated and `minimum_version` stays 40, so no peer is at a pre-4.0 version without the mode |
 | P11 | the handshake and the framing are unchanged (decision 3dw): every pre-4.0 path is gated. Visible without the mode: a handshake whose first message never arrived is closed by the handshake timeout, with an error line naming the remote socket (before, the timeout task failed with a `NullPointerException` and the socket stayed open); the outbound debug line of the handshake versions prints the requested version (it printed the maximum accepted version twice), and the trace line of a first message names its framing instead of printing `true`; the MessagingService MBean has the attribute `DsePeers`, empty; `nodetool compatstatus` prints one more line, `DSE peers                    : not tracked (internode_compatibility_mode NONE)` | `minimum_version` stays 40; the timeout change only closes a socket that was left open |
 | P12 | `EndpointState` loses the HCD-241 pre-4.0 state translation; gossip is otherwise unchanged byte for byte (decision 3dw: `DsePeerGossipTest.withoutTheModeTheAcksAreWrittenAndReadAsBefore`, every version from 4.0 on); `nodetool compatstatus`, on a node without the mode, notes a DSE node known from gossip only as `(DSE 6 node known from gossip only; reachable in DSE_6 mode only)` | unreachable since `minimum_version` is 40: dead code with `NONE`; the note is printed only for a DSE node's own gossip value |
 | P13 | no production change (decision 3dw); the default build and test targets are unchanged and never need the HCD 1.2 dtest jar; `.build/run-tests.sh` has the new target type `jvm-dtest-dse`, and its `jvm-dtest` split leaves out the new classes that extend `DseDialectTestBase` (and refuses them with `-t`); `.build/docker/run-tests.sh` gives `jvm-dtest-dse` the memory of the other jvm-dtest types; `.gitignore` and `ide/idea-iml-file.xml` name `build-hcd12/` | test infrastructure only |
@@ -1137,28 +1137,32 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   `db/CounterMutation.java`, `db/MutationVerbHandler.java`, `db/ReadCommand.java` / `db/ReadResponse.java` /
   `db/filter/ColumnFilter.java` (the `isPre40Layout` hunks; the view hunks join P20; in `ReadResponse` the pre-4.0 hunk
   that calls `DseViewWireFormat.columnFilterFor` joins P20 too, and P10 keeps the base `command.columnFilter()` there,
-  decision 3dv), `db/filter/DataLimits.java`, `db/filter/RowFilter.java` (`kindCode`),
-  `db/rows/UnfilteredSerializer.java` (`checkPre40DeletionTime*`), `db/rows/UnfilteredRowIteratorSerializer.java`
-  (pre-4.0 header), `exceptions/RequestFailureReason.java`, `service/reads/repair/BlockingPartitionRepair.java`,
-  `service/pager/PagingState.java` (comment); new `service/DseReadGuard.java`, `service/StorageProxy.java` (the call
-  `checkReadCommands(group.queries)` for single-partition reads and the call `checkReadCommand(command)` for range
-  reads; decision 3dv, where this list said "the two `checkReadCommand` calls"),
-  `service/reads/range/RangeCommandIterator.java`.
+  decision 3dv; in `ReadResponse` also the re-serialization of a local data response at a DSE 6 peer's pre-4.0 version,
+  the follow-up of decision 3eh), `db/filter/DataLimits.java`, `db/filter/RowFilter.java` (`kindCode`),
+  `db/SerializationHeader.java` (the follow-up: the overloads of `writeDeletionTime` and `deletionTimeSerializedSize`
+  that take the version), `db/rows/UnfilteredSerializer.java` (`checkPre40DeletionTime*`; the follow-up:
+  `checkPre40DeletionTime` public, the version passed), `db/rows/UnfilteredRowIteratorSerializer.java` (pre-4.0 header;
+  the follow-up: the version passed), `exceptions/RequestFailureReason.java`,
+  `service/reads/repair/BlockingPartitionRepair.java`, `service/pager/PagingState.java` (comment); new
+  `service/DseReadGuard.java`, `service/StorageProxy.java` (the call `checkReadCommands(group.queries)` for
+  single-partition reads and the call `checkReadCommand(command)` for range reads; decision 3dv, where this list said
+  "the two `checkReadCommand` calls"), `service/reads/range/RangeCommandIterator.java`.
 * Tests: `net/MessageTest`, `net/V11SerializationAuditTest` (without the gossip payloads of
   `requestsRoundTripAtVersion11`, which join P12), `net/Dse6RefusedVerbTest` (without
   `refusedWhenSerializedOnAConnectionAtVersion11`, which opens a connection at 11 and joins P11),
-  `net/DseForwardFromCaptureTest`,
-  `net/DseForwardToCaptureTest`, `net/ForwardingInfoTest`, `db/MutationVerbHandlerForwardingTest`,
-  `db/filter/ColumnFilterTest` (pre-4.0 methods), `db/filter/DataLimitsTest`,
+  `net/DseForwardFromCaptureTest`, `net/DseForwardToCaptureTest`, `net/ForwardingInfoTest`,
+  `db/MutationVerbHandlerForwardingTest`, `db/filter/ColumnFilterTest` (pre-4.0 methods), `db/filter/DataLimitsTest`,
   `service/reads/repair/BlockingReadRepairTest`, `service/Dse6ReadGuardTest`,
-  `service/reads/range/Dse6EndpointGroupingTest`, `hints/DseHintsAcknowledgementTest`, helper `hints/HintMessages`.
+  `service/reads/range/Dse6EndpointGroupingTest`, `hints/DseHintsAcknowledgementTest`, helper `hints/HintMessages`; the
+  follow-up extends `net/V11SerializationAuditTest`, `db/SerializationHeaderTest` and `db/ReadResponseTest`.
 * Depends on: P02 (`DseCompat`, `DseCompatRefusals`), P08 (`DseHintsAcknowledgementTest`), and a `main-5.0` that
   contains CNDB-19234 (`22e36b32aa`, `RowFilter.optimizerOptions`) for the new code below. Nothing from P04, P05 or P09:
   it stacks on them only to continue the network chain, which P11 continues in turn (P11's legacy framing calls the
   pre-4.0 `Message.Serializer.inferMessageSize(…, version)`, and P11's tests send messages at version 11). Since P08's
   restack on P09 (decision 3dv) its base is P08, which holds P02, P04, P05 and P09 below it, and P10 has no join.
 * Gate: the tests above; `MessageTest`, `ReadCommandTest`, `ReadResponseTest`, `RowFilterTest`,
-  `RangeCommandIteratorTest`, in-JVM `MessageForwardingTest`.
+  `RangeCommandIteratorTest`, in-JVM `MessageForwardingTest`; for the follow-up (decision 3eh) also
+  `UnfilteredSerializerTest`, `SerializationHeaderTest`, `PartitionUpdateTest`, `RowsTest`.
 * Restores what P02 left out for it: in the class javadoc of `net/DseCompatRefusals` (so P10 also touches that file),
   the message features refused to a DSE 6 peer (P02's "Texts restored by later patches").
 * New code (decision 3dm, 7.1.4; its form, option (a) of 7.2.1, confirmed by the owner, decision 3do): in `DSE_6`,
@@ -1178,11 +1182,12 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   served) and `optimizerOptionsCheckRefusesFirstWithAPoolToADsePeer` (CNDB-19234's generic refusal first, nothing
   counted); `V11SerializationAuditTest.optimizerOptionsAreNotSentAtVersion11`; the in-JVM method of
   `Dse6DialectSmokeTest` is P13's.
-* As opened (draft PR #86, `HCD-608: [P10] DSE 6 compatibility: pre-4.0 message codec, payload serializers and the
-  read guard`, label `dse6-split`, branch `dse6/p10-codec` on `dse6/p08-commitlog-hints`, one commit, `4cc064840c`,
-  opened on 2026-10-29, decision 3dv; three review rounds): 28 production files, +1 460/−106, and 14 test files,
-  +4 648/−50, the files as planned. It uses P02 and P08 only. Its base was built first (`ant realclean jar build-test`
-  on `01722bd817`) and five classes of P08, P09 and P05 ran green on it (P08's entry). Left out, for later patches:
+* As opened (draft PR #86, `HCD-608: [P10] DSE 6 compatibility: pre-4.0 message codec, payload serializers and the read
+  guard`, label `dse6-split`, branch `dse6/p10-codec` on `dse6/p08-commitlog-hints`, one commit, `4cc064840c`, opened on
+  2026-10-29, decision 3dv; three review rounds; two commits since the follow-up `b8e6d955d4` of decision 3eh, below):
+  28 production files, +1 460/−106, and 14 test files, +4 648/−50, the files as planned. It uses P02 and P08 only. Its
+  base was built first (`ant realclean jar build-test` on `01722bd817`) and five classes of P08, P09 and P05 ran green
+  on it (P08's entry). Left out, for later patches:
   * P20: the pre-4.0 hunk of `ReadResponse` that builds its iterator with `DseViewWireFormat.columnFilterFor` (P10 keeps
     the base `command.columnFilter()` there), and the `dseViewHiddenColumns` argument with which `ColumnFilter`'s
     serializer deserializes the columns a DSE 6 coordinator names (the hidden column of a view among them);
@@ -1208,7 +1213,9 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
 * New texts (the PR body lists them): the refusal of an SAI optimizer option (above); "a nested group of conditions in
   the WHERE clause"; `Invalid pre-4.0 message: <what> <value>`.
 * Behaviour outside `DSE_6`: 1.2's row (decision 3dv): none on the wire or in behaviour; the PR body lists the
-  differences on paths that cannot be reached without the mode.
+  differences on paths that cannot be reached without the mode. The follow-up (decision 3eh) adds one reference per
+  local data response, null without the mode; the bytes from `VERSION_40` on and in `nb`, `oa` and `bti` sstables are
+  unchanged.
 * Gate as run, green (JDK 17): `MessageTest` (14), `V11SerializationAuditTest` (18), `Dse6RefusedVerbTest` (2),
   `DseForwardFromCaptureTest` (7), `DseForwardToCaptureTest` (14), `ForwardingInfoTest` (2),
   `MutationVerbHandlerForwardingTest` (9), `ColumnFilterTest` (23), `DataLimitsTest` (4), `BlockingReadRepairTest`
@@ -1222,6 +1229,38 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   the integration branch at `e7cffb093c`, which fast-forwarded to it. Tested there as its message lists: P10's gate,
   `FramingTest` and `DseHandshakeTest` (the framing that infers pre-4.0 sizes), in-JVM `Dse6DialectSmokeTest`;
   checkstyle, checkstyle-test.
+* Follow-up (decision 3eh, 2026-11-04): `b8e6d955d4`, "HCD-608: DSE 6 compatibility: a LIVE complex deletion sent to a
+  DSE 6 peer is read as LIVE", on `4cc064840c`. The bug: `SerializationHeader.writeDeletionTime` (the fork's CNDB-17045,
+  on `main-5.0`) writes a zero local-deletion-time delta for a LIVE `DeletionTime`, while DSE 6 (32-bit, the Apache 3.x
+  reader) reads a deletion as live only at `Integer.MAX_VALUE`; `UnfilteredSerializer` writes a LIVE complex deletion
+  for every complex column of a row with any complex deletion, so DSE 6 replicas and coordinators stored or saw non-live
+  complex deletions (digest mismatches, spurious tombstones; no data lost), in the mutations (and everything
+  re-serialized at the peer's version: read repair, batches, counters, Paxos v1 commits, hints) and in the read
+  responses (the replica built the response data at the current version). The fix: new overloads
+  `SerializationHeader.writeDeletionTime(dt, out, version)` and `deletionTimeSerializedSize(dt, version)`: for a
+  messaging header (not an sstable one) at a pre-4.0 version in `DSE_6`, LIVE is written as the delta from the header's
+  minimum local deletion time to `Integer.MAX_VALUE`, and sized to match; `UnfilteredSerializer.checkPre40DeletionTime`
+  public, refusing a header minimum past 2038; `UnfilteredSerializer` and `UnfilteredRowIteratorSerializer` pass the
+  version; in `DSE_6` a local data response of `ReadResponse` re-serializes its data at the pre-4.0 peer's version
+  (cached; one more deserialization, serialization and copy per response to a DSE 6 peer), its re-read with the base
+  `command.columnFilter()` (P20's `DseViewWireFormat.responseColumnFilter` takes its place when P20 is restacked on the
+  follow-up, as on the integration branch). Outside `DSE_6`, from `VERSION_40` on and in `nb`, `oa` and `bti` sstables
+  the bytes are unchanged; the one in-memory cost without the mode is one more reference per local data response, null
+  (1.2's row). Tests: `V11SerializationAuditTest` (new `liveComplexDeletionIsLiveForA32BitReader` and others),
+  `SerializationHeaderTest`, `ReadResponseTest`. Three review rounds. Gate as run, green (JDK 17):
+  `UnfilteredSerializerTest` (4), `SerializationHeaderTest` (6), `V11SerializationAuditTest` (19), `MessageTest` (14),
+  `ReadResponseTest` (9), `PartitionUpdateTest` (3), `RowsTest` (16), `ReadCommandTest` (24), `BlockingReadRepairTest`
+  (13). On the integration branch: `08175bae45` on `dse-to-cc5-split-fixes` ("DSE 6 compatibility, split P10: …"), built
+  on the integration branch at `b035278ef9`, which fast-forwarded to it; the re-read there uses
+  `DseViewWireFormat.responseColumnFilter`, `DseViewWireFormatTest` is extended, and the lines changed are
+  `ReadResponse` +113, `SerializationHeader` +62, `UnfilteredRowIteratorSerializer` 4, `UnfilteredSerializer` 53; tests
+  `ReadResponseTest` 72, `SerializationHeaderTest` 115, `DseViewWireFormatTest` 90, `V11SerializationAuditTest` 275; the
+  gate above and `DseViewWireFormatTest` (17), green; four review rounds. P11 to P26 are not restacked on the follow-up
+  yet, and origin's `datastax/cassandra#2745` is still at `4cc064840c`. Known gaps (decision 3eh): trie `bb` sstables
+  written in `DSE_6` keep the zero delta, so after a rollback DSE 6 reads non-live complex deletions there (digest
+  mismatches, no data lost); the DSE side of the tests is a model of the 32-bit reader, not a DSE capture (a lab check
+  is worth adding); A20 Q20.06's statement that a LIVE `DeletionTime` is "never written on wire" is wrong for complex
+  deletions.
 * Texts restored by later patches (1.8, decision 3dv):
   * P11 (handshake): in the class javadoc of `Dse6RefusedVerbTest`, the sentence on a message refused when it is
     serialized, with `refusedWhenSerializedOnAConnectionAtVersion11` and its fixtures; in the comment of the pre-4.0
@@ -2757,8 +2796,8 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
 | `schema/DefaultSchemaUpdateHandler.java`, `schema/MigrationCoordinator.java`, `schema/DseSystemKeyspaces.java`, `schema/Dse6SchemaExchangeTest` | P14 (all the code), P15 (the texts of the schema freeze; listed under P14, decision 3dx) |
 | `db/view/DseViewHiddenColumnCatalog.java` | P07 (all the code), P15 (the clause of its javadoc on the schema freeze), P20 (its texts on the view data exchanged with DSE 6 nodes; `REFUSED_VIEW` made public), P26 (`readableInstance`, `loadFailure`, `storedTranslatedColumn`, and the class javadoc's sentences on the view updates DSE stored, after the sentence of the sibling rule; decision 3dz); P15 and P20 extend the same sentence of its javadoc and conflict there when merged (the sibling rule of 1.8; decision 3dx), P26 another one, without a conflict of its own |
 | `db/view/DseViewHiddenColumnsTest`, `db/view/DseViewHiddenColumnCatalogTest`, `db/view/DseViewUpdatesFixtureTest` | P07 (the tests), P15 (the class comment on the freeze, the switch of the mode around `importInto`), P20 (the messages of P07's restore, the null check of `restoreDdlFreeze`); decision 3dx |
-| `db/filter/ColumnFilter.java`, `db/ReadCommand.java`, `db/ReadResponse.java`, `db/rows/UnfilteredRowIteratorSerializer.java` | P10 (pre-4.0), P20 (views) |
-| `db/SerializationHeader.java`, `db/rows/UnfilteredSerializer.java` | P07 (sstables), P10 (`UnfilteredSerializer` deletion times), P20 (messaging), P26 (the view updates DSE stored: `deserializeForMessaging`, javadocs, and comments only in `UnfilteredSerializer`; decision 3dz) |
+| `db/filter/ColumnFilter.java`, `db/ReadCommand.java`, `db/ReadResponse.java`, `db/rows/UnfilteredRowIteratorSerializer.java` | P10 (pre-4.0; in `ReadResponse` and `UnfilteredRowIteratorSerializer` also its follow-up, decision 3eh), P20 (views) |
+| `db/SerializationHeader.java`, `db/rows/UnfilteredSerializer.java` | P07 (sstables), P10 (`UnfilteredSerializer` deletion times; its follow-up, decision 3eh: the overloads of `writeDeletionTime` and `deletionTimeSerializedSize` that take the version, `checkPre40DeletionTime` public, the version passed by `UnfilteredSerializer`), P20 (messaging), P26 (the view updates DSE stored: `deserializeForMessaging`, javadocs, and comments only in `UnfilteredSerializer`; decision 3dz) |
 | `db/Columns.java` | P20 (the overload of `deserialize` with `dseViewHiddenColumns`), P26 (the overload with `storedByDse`, decision 3dz) |
 | `hints/DseHintsConverter.java`, `hints/DseHintsConversionTest` | P08 (all), P26 (a clause of the converter's class javadoc, the methods of a DSE hint of a view; decision 3dz) |
 | `dsecompat/DseFixtures` | P01 (all), P26 (`dse68Mutation`, `dseHint`, `writeDseHintsFile` with given hints, `dseViewUpdate`; decision 3dz) |
@@ -4066,7 +4105,7 @@ Every PR in the table carries the label `dse6-split` (section 4); the owner foll
 | P07 | `dse6/p07-view-sstables` | P06 | #83 (draft) | PR open; ported to origin (`datastax/cassandra#2742`, draft, label `dse-to-hcd2`, 3dv) | at `bedd4b2797` (restacked on P11's follow-up, the same patch, 2026-10-30; before: `071c060034`, restacked on P06, 3dx: `64ae90683d`, `8d77a951ef`, `071c060034`; before: `33233102af`, three commits: the patch, `37ead6fb6f`, and a DSE-written view fixture, `3265fd93e0`, 3du; the SAI property of `Dse6ViewStartupTest`, 3dv); C1, C8; new tests `DseViewHiddenColumnCatalogTest`, in-JVM `Dse6ViewStartupTest`, `DseViewUpdatesFixtureTest`; the fixtures of DSE 6.8.65 and 6.9.26 in P07, not P01 (no restack); review-added code (`LIVENESS_WITHOUT_HIDDEN_CELL`, DSE's table id only, `FSError` and `AssertionError` at the catalog's load, no DSE path for static rows); the four facts checked: (c) false in the safe direction, no code change; texts P15, P20, P22 and P23 restore listed under P07; the SAI property of `Dse6ViewStartupTest` set by P07 itself, nothing restored in P22 (7.2.8, decided: (c), 3dv); the `NullPointerException` of `restoreDdlFreeze` (3dv) closed by P20's null check (3dx); P15 and P20 restore its texts (done, 3dx); ported to the integration branch (`f0b3a45ce2`, `4afe9872c5`; the comment of the third commit, `e7cffb093c`); merges after P12; the origin port restacked (3dz) |
 | P08 | `dse6/p08-commitlog-hints` | P09 | #84 (draft) | PR open; ported to origin (`datastax/cassandra#2744`, draft, base `dse6/p09-sai-pin`, label `dse-to-hcd2`, 3dv) | at `01722bd817` (one commit, opened as `122f18c75a` on P02, 3du; restacked on P09 with the same content, 3dv); C1, C2; review-added conversion behaviour (hints of an unknown column dropped and counted, distinct WARNs for content that cannot be converted, hints of a host not in the ring, empty files and orphan companions deleted, files gone before their conversion counted); a cut file kept all or nothing (7.1.20); `DseHintsAcknowledgementTest` and `HintMessages` join P10; texts P13 and P15 restore listed under P08; the runbook's hints lines approved, with the check of `hints_compression` in section 1 (7.1.22, 3dv); ported to the integration branch (`164fb26700`) |
 | P09 | `dse6/p09-sai-pin` | P05 | #85 (draft) | PR open; ported to origin (`datastax/cassandra#2743`, draft, label `dse-to-hcd2`, 3dv) | at `ac5c1a2c3f` (one commit, 3du); C1, C6, C8; on `dse6/p05-startup-checks`, which is on P04; the rollback to DSE 6.9.26 with `ca` recorded as observed; texts P11 and P15 restore listed under P09; does not restore P07's SAI property (P07 sets it, 7.2.8: (c), 3dv); P08 stacked on it (3dv); ported to the integration branch (`fe3d4a2b43`) |
-| P10 | `dse6/p10-codec` | P08 | #86 (draft) | PR open; ported to origin (`datastax/cassandra#2745`, draft, base `dse6/p08-commitlog-hints`, label `dse-to-hcd2`, 3dv) | at `4cc064840c` (one commit, 3dv); C1, C2, new code 7.1.4 (on the integration branch already, `70e73478bd`); uses P02 and P08 only; 1.2's row (none on the wire or in behaviour; the differences on paths unreachable without the mode in the PR body); the `ReadResponse` hunk with `DseViewWireFormat.columnFilterFor` and the `dseViewHiddenColumns` argument of `ColumnFilter` join P20, `refusedWhenSerializedOnAConnectionAtVersion11` (the test of `OutboundConnection.onRefusedForPre40Peer`) P11, the gossip verbs of `V11SerializationAuditTest` P12; texts P11, P12, P13 and P15 restore listed under P10; review fixes (`DataLimits` errors outside the dialect, the pre-4.0 size inference, the guard loop with the mode off), three new tests and two extended; ported to the integration branch (`5cb1a69636`) |
+| P10 | `dse6/p10-codec` | P08 | #86 (draft) | PR open; ported to origin (`datastax/cassandra#2745`, draft, base `dse6/p08-commitlog-hints`, label `dse-to-hcd2`, 3dv) | at `b8e6d955d4` (two commits: `4cc064840c` and the follow-up `b8e6d955d4`, a LIVE complex deletion sent to a DSE 6 peer read as LIVE, 2026-11-04, 3eh; before: one commit, 3dv); C1, C2, new code 7.1.4 (on the integration branch already, `70e73478bd`); uses P02 and P08 only; 1.2's row (none on the wire or in behaviour; the differences on paths unreachable without the mode in the PR body); the `ReadResponse` hunk with `DseViewWireFormat.columnFilterFor` and the `dseViewHiddenColumns` argument of `ColumnFilter` join P20, `refusedWhenSerializedOnAConnectionAtVersion11` (the test of `OutboundConnection.onRefusedForPre40Peer`) P11, the gossip verbs of `V11SerializationAuditTest` P12; texts P11, P12, P13 and P15 restore listed under P10; review fixes (`DataLimits` errors outside the dialect, the pre-4.0 size inference, the guard loop with the mode off), three new tests and two extended; ported to the integration branch (`5cb1a69636`; the follow-up `08175bae45`); P11 to P26 not restacked on the follow-up yet, origin's #2745 still at `4cc064840c` |
 | P11 | `dse6/p11-handshake` | P10 | #88 (draft) | PR open; ported to origin (`datastax/cassandra#2748`, draft, base `dse6/p10-codec`, label `dse-to-hcd2`, 3dw) | at `52cc593e3e` (two commits: `874b36252f` and the follow-up `52cc593e3e`, a DSE version answering the pre-4.0 first message, 2026-10-30; before: one commit, 3dw; C1, C2; C8 does not apply (no link to `DseTlsPorts`); `refusedWhenSerializedOnAConnectionAtVersion11` also tests P10's `OutboundConnection.onRefusedForPre40Peer`; restores texts of P02, P05, P09 and P10; `DsePeers` cut to the identification by a handshake, its gossip methods, the presumption and three test methods join P12, `legacySslPortOnlyForPre40PeersInDse6Mode` P18; `MessagingService.inboundSockets()`; 1.2's row (visible with `NONE`: the handshake timeout, a debug and a trace line, the `DsePeers` attribute, a `compatstatus` line); review fixes (the third message's address, the exact echo, relaxed for DSE 6.8.65 by the follow-up, a short LZ4 block, the reconnection after a raised version); texts P12, P15 and P18 restore listed under P11; ported to the integration branch (`c6debdf154`) |
 | P12 | `dse6/p12-gossip` | P11 | #89 (draft) | PR open; ported to origin (`datastax/cassandra#2749`, draft, base `dse6/p11-handshake`, label `dse-to-hcd2`, 3dw) | at `dc6a70bc13` (restacked on P11's follow-up, 2026-10-30, with its texts on DSE 6.8.65's answer to the pre-4.0 first message, which ends the presumption, and the presumption assertions of `knownDsePeerIsFirstSentThePre40MessageNeverTheProbe`; before: `ad0fe66942`, one commit, 3dw); C1, C2; restores texts of P02, P05, P10 and P11; the `dse_version` refusal reworded on both sides (3dp), asserted whole; new code: the WARN of a `DSE_6` start with no DSE peer known (7.1.14), shown to the owner with the PR (7.2.12); `NET_VERSION` re-read in `onRestart`; a state of a non-DSE sender with a value at ordinal 21 dropped; 1.2's row (the HCD-241 translation removed, a `compatstatus` note); texts P15 restores listed under P12; ported to the integration branch (`07c80efda5`) |
 | P13 | `dse6/p13-dtest-harness` | P07 | #91 (draft) | PR open (3dw); ported to origin (`datastax/cassandra#2751`, draft, label `dse-to-hcd2`, 3dz) | at `007521dfc8` (restacked on P11's follow-up, the same patch, 2026-10-30; before: `fa38d73192`, restacked on P07, 3dx; opened as `b2bd37d202` on P12, one commit, 3dw; the branch name was planned as `dse6/p13-harness`); C1, C7; restores texts of P08 and P10; no production change; merges after P00 (`Dse6RollbackArtefactsTest` fails at times without it), its joins on P03, P06 and P07 gone with the restack; `Dse6GossipTest` a plain in-JVM dtest (P16's additions there), its HCD 1.2 test moved to `Dse6DialectSmokeTest`; the first mixed-cluster run of P10–P12: no failure; no CI stage runs `jvm-dtest-dse` yet; its comment slip on the repair refusal left out by the restack, P15 restores it; texts P15, P16, P19 and P20 restore listed under P13 (all done, 3dx); ported to the integration branch (`20d642a147`) |
@@ -4122,6 +4161,9 @@ follow-up (`681ce4c6ce`, `KEYSPACE_REPLICATION`, and a missing `nodes/peers` rea
 it (`152b56eb85`, `5310e5c2cd`), each with a second commit (`d669269300`: `NO_PEERS_RECORDED`; `a79c1783f5`:
 `nodes/peers` trusted by the Paxos rollback as by the node inspection); `752d025a58`, `8277572289` and `b7b3ed7e31` for
 the integration branch, on `dse-to-cc5-split-fixes`.*
+*On 2026-11-04, P10's follow-up (`b8e6d955d4`, a LIVE complex deletion sent to a DSE 6 peer read as LIVE, decision 3eh):
+P11 to P26 not restacked on it yet, and the preview branch not rebuilt; `08175bae45` for the integration branch, on
+`dse-to-cc5-split-fixes`.*
 
 ## 9. The DSE 5.1 series (P27 onward, decision 3ee)
 

@@ -3988,6 +3988,31 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    as it is. The components of a test sstable copied as a fixture carry none, as the fixtures under
    `test/data/dse-compat/` (1.3). The branch `dse-me-writer-sources` keeps the files as DSE has them, and Q65's size and
    licence checks (block C2) are unchanged: they still decide which files are copied to that branch.
+3eh. (2026-11-04) **DSE 6: a LIVE complex deletion sent to a DSE 6 peer is read as LIVE (P10's follow-up).** Found while
+   sizing the writer of big `me` (decision 3ed; `plan/patches.md` 9.2.4): `SerializationHeader.writeDeletionTime` (the
+   fork's CNDB-17045, on `main-5.0`) writes a zero local-deletion-time delta for a LIVE `DeletionTime`, while DSE 6
+   (32-bit, the Apache 3.x reader) reads a deletion as live only at `Integer.MAX_VALUE`; `UnfilteredSerializer` writes a
+   LIVE complex deletion for every complex column of a row with any complex deletion, so DSE 6 replicas and coordinators
+   stored or saw non-live complex deletions (digest mismatches, spurious tombstones; no data lost). It hit the mutations
+   sent to DSE 6 nodes, with everything re-serialized at the peer's version (read repair, batches, counters, Paxos v1
+   commits, hints), and the read responses (the replica built the response data at the current version). The owner:
+   "let's do it now": a fix in the existing series, P00 to P26, not in the DSE 5.1 one. Done: P10's follow-up
+   `b8e6d955d4` on `dse6/p10-codec` (draft PR #86, on `4cc064840c`), ported as `08175bae45` on `dse-to-cc5-split-fixes`,
+   built on the integration branch at `b035278ef9`, and `dse-to-cc5-integration` fast-forwarded to it. In `DSE_6` a
+   messaging header (not an sstable one) at a pre-4.0 version writes LIVE as the delta from its minimum local deletion
+   time to `Integer.MAX_VALUE` (new overloads of `writeDeletionTime` and `deletionTimeSerializedSize` that take the
+   version; `UnfilteredSerializer.checkPre40DeletionTime`, now public, refuses a header minimum past 2038), and a local
+   data response is re-serialized at the pre-4.0 peer's version (cached; one more deserialization, serialization and
+   copy per response to a DSE 6 peer). Outside `DSE_6`, from `VERSION_40` on and in `nb`, `oa` and `bti` sstables the
+   bytes are unchanged; the one cost without the mode is one more reference, null, per local data response. Tests and
+   gates in `plan/patches.md` (P10's entry), green on both branches; three review rounds on P10, four on the port. Known
+   gaps: (1) trie `bb` sstables written in `DSE_6` keep the zero delta, so after a rollback DSE 6 reads non-live complex
+   deletions there (digest mismatches, no data lost); (2) HCD 1.2 peers at `VERSION_40` or a `VERSION_DS_1x` version,
+   and HCD 1.2 reading `nb` written by HCD 2.0, have the same problem: outside this project (the upgrade from HCD 1.x to
+   2.0 is a separate project), found here and reported to the owner separately; (3) the DSE side of the tests is a model
+   of the 32-bit reader, not a DSE capture: a lab check is worth adding; (4) A20 Q20.06's statement that a LIVE
+   `DeletionTime` is "never written on wire" is wrong for complex deletions (A20 is not edited). The writer of `me`
+   (P34) needs the same LIVE encoding, with the sstable exclusion lifted for `me` (`plan/patches.md` 9.2.4 and P34).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
