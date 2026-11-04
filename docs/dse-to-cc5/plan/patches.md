@@ -16,6 +16,9 @@ The patches carry code only: production code, tests, test data, build files, con
 third commit is in no patch (section 6). All line counts below are added lines as `git diff --numstat` gives them,
 comments included: the code is heavily commented, so the real code is about half of each count.
 
+P27 onward is the DSE 5.1 series of decision 3ee (`plan/stages.md`), stacked above P00 to P26; it is planned in this
+file once the series plan is written, and P00 to P26 do not change for it.
+
 ## 1. Rules for every patch
 
 ### 1.1 Self-contained
