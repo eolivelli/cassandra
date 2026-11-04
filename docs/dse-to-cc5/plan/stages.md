@@ -3949,6 +3949,23 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    `uuid_sstable_identifiers_enabled` by default), commit log segments of a version other than 6 except the newest
    (Q64.13), and transaction logs of another format (Q64.10); and the SAI component files an HCD 2.0 node leaves
    need an answer too (Q65.4); BTI sstables are refused at start as a whole (Q64.7).
+3ee. (2026-11-04) **DSE 5.1 goes on top of the current patches.** The owner, on the analysis of A64: "please publish
+   the anayslis as a GH issue in eolivelli/cassandra, then go with option a". The analysis is issue #109 of
+   github.com/eolivelli/cassandra. This is the choice 3eb left open: DSE 5.1 is a later series of patches, P27 onward,
+   stacked above P00 to P26 (the chain and the preview branch; the base of P27 is fixed in the series plan); option
+   (b), carrying 5.1 from P01, is not taken. P00 to P26 stay as they are, and their DSE 6 behaviour and tests do not
+   change; the analysis's advice to keep tables such as `DSE_OPERATION_TYPES` as data and not to make "DSE" mean DSE 6
+   in new public names applies to the new series, not to the open pull requests. The analysis counts 6 of the 27
+   patches untouched by 5.1 (tests at most), 17 to extend with a row, a rule or a branch, and 4 to redesign: P04 gains
+   a sibling, P22 is redesigned, and the harness of P13 and P21 is replaced by a 5.1 lab matrix unless the series plan
+   decides otherwise. Since, by decision 3ec, a cluster goes from DSE 5.1 straight to HCD 2.0 and so never holds DSE
+   5.1 and DSE 6 at once, no peer-by-peer detection of the two families is needed; but 5.1 nodes must still be
+   recognised as DSE peers (gossiped `NET_VERSION` 10 or 11 with a `3.11.3.<build>` release, or a 5.1 `dse_version`),
+   one rule shared by P05, P11, P12 and P18. The analysis proposes its own value of `internode_compatibility_mode`
+   (`DSE_5`) to select the 5.1 behaviour for the whole node; the series plan settles it. Before code: the owner's
+   answer to the analysis's question F1 (the minimum 5.1.x, and whether a single-node cluster needs a rollback at
+   all), a questionnaire Q66 for F2 to F8, F10 and F11 (F9 goes to Q65), and the series plan, starting from the
+   analysis's proposed P27 to P37; A65 (decision 3ed) feeds the writer of big `me`.
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
