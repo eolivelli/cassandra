@@ -3948,7 +3948,12 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    also found that DSE 5.1 refuses sstable generations that are not integers (Q64.7, Q64.8; `main-5.0` enables
    `uuid_sstable_identifiers_enabled` by default), commit log segments of a version other than 6 except the newest
    (Q64.13), and transaction logs of another format (Q64.10); and the SAI component files an HCD 2.0 node leaves
-   need an answer too (Q65.4); BTI sstables are refused at start as a whole (Q64.7).
+   need an answer too (Q65.4); BTI sstables are refused at start as a whole (Q64.7). *Update (2026-11-04, A65): A65
+   answered Q65, and a sizing study read the fork against the copy on `dse-me-writer-sources` (`plan/patches.md` 9.2.4):
+   the fork already has version-gated write code for every `me` component, the writer of `me` is sized at ~500–800
+   production lines and no DSE code needs copying; online or offline is still the owner's choice (the study, on A65's
+   facts, supports online); Q65.4 is answered: DSE 5.1.51 ignores the SAI component files next to a `me` sstable
+   (`plan/patches.md` 9.2.6, 9.7 item 9).*
 3ee. (2026-11-04) **DSE 5.1 goes on top of the current patches.** The owner, on the analysis of A64: "please publish
    the anayslis as a GH issue in eolivelli/cassandra, then go with option a". The analysis is issue #109 of
    github.com/eolivelli/cassandra. This is the choice 3eb left open: DSE 5.1 is a later series of patches, P27 onward,
@@ -3965,7 +3970,8 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    (`DSE_5`) to select the 5.1 behaviour for the whole node; the series plan settles it. Before code: the owner's
    answer to the analysis's question F1 (the minimum 5.1.x, and whether a single-node cluster needs a rollback at
    all), a questionnaire Q66 for F2 to F8, F10 and F11 (F9 goes to Q65), and the series plan, starting from the
-   analysis's proposed P27 to P37; A65 (decision 3ed) feeds the writer of big `me`.
+   analysis's proposed P27 to P37; A65 (decision 3ed) feeds the writer of big `me`. *Update (2026-11-04, A65): F9 is
+   answered by A65 (Q65.3) and the sizing study: the digest of `me` is `Digest.crc32` (`plan/patches.md` 9.2.4).*
 3ef. (2026-11-04) **DSE 5.1: the release, and the rollback of a single-node cluster.** The owner, on the analysis's
    question F1 (decision 3ee): "1. 5.1.51 is neough for now. 2. yes, because during the upgrade the application that
    uses the database may have written data and we cannot lose it". So the 5.1 series requires DSE 5.1.51 (the release
@@ -3988,6 +3994,32 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    as it is. The components of a test sstable copied as a fixture carry none, as the fixtures under
    `test/data/dse-compat/` (1.3). The branch `dse-me-writer-sources` keeps the files as DSE has them, and Q65's size and
    licence checks (block C2) are unchanged: they still decide which files are copied to that branch.
+3eh. (2026-11-04) **DSE 6: a LIVE complex deletion sent to a DSE 6 peer is read as LIVE (P10's follow-up).** Found while
+   sizing the writer of big `me` (decision 3ed; `plan/patches.md` 9.2.4): `SerializationHeader.writeDeletionTime` (the
+   fork's CNDB-17045, on `main-5.0`) writes a zero local-deletion-time delta for a LIVE `DeletionTime`, while DSE 6
+   (32-bit, the Apache 3.x reader) reads a deletion as live only at `Integer.MAX_VALUE`; `UnfilteredSerializer` writes a
+   LIVE complex deletion for every complex column of a row with any complex deletion, so DSE 6 replicas and coordinators
+   stored or saw non-live complex deletions (digest mismatches, spurious tombstones; no data lost). It hit the mutations
+   sent to DSE 6 nodes, with everything re-serialized at the peer's version (read repair, batches, counters, Paxos v1
+   commits, hints), and the read responses (the replica built the response data at the current version). The owner:
+   "let's do it now": a fix in the existing series, P00 to P26, not in the DSE 5.1 one. Done: P10's follow-up
+   `b8e6d955d4` on `dse6/p10-codec` (draft PR #86, on `4cc064840c`), ported as `08175bae45` on `dse-to-cc5-split-fixes`,
+   built on the integration branch at `b035278ef9`, and `dse-to-cc5-integration` fast-forwarded to it. In `DSE_6` a
+   messaging header (not an sstable one) at a pre-4.0 version writes LIVE as the delta from its minimum local deletion
+   time to `Integer.MAX_VALUE` (new overloads of `writeDeletionTime` and `deletionTimeSerializedSize` that take the
+   version; `UnfilteredSerializer.checkPre40DeletionTime`, now public, refuses a header minimum past 2038), and a local
+   data response is re-serialized at the pre-4.0 peer's version (cached; one more deserialization, serialization and
+   copy per response to a DSE 6 peer). Outside `DSE_6`, from `VERSION_40` on and in `nb`, `oa` and `bti` sstables the
+   bytes are unchanged; the one cost without the mode is one more reference, null, per local data response. Tests and
+   gates in `plan/patches.md` (P10's entry), green on both branches; three review rounds on P10, four on the port. Known
+   gaps: (1) trie `bb` sstables written in `DSE_6` keep the zero delta, so after a rollback DSE 6 reads non-live complex
+   deletions there (digest mismatches, no data lost); (2) HCD 1.2 peers at `VERSION_40` or a `VERSION_DS_1x` version,
+   and HCD 1.2 reading `nb` written by HCD 2.0, have the same problem: outside this project (the upgrade from HCD 1.x to
+   2.0 is a separate project), found here and reported to the owner separately; (3) the DSE side of the tests is a model
+   of the 32-bit reader, not a DSE capture: a lab check is worth adding; (4) A20 Q20.06's statement that a LIVE
+   `DeletionTime` is "never written on wire" is wrong for complex deletions (A20 is not edited). Gaps (1) and (3) are
+   open item 7.2.26 of `plan/patches.md`. The writer of `me` (P34) needs the same LIVE encoding, with the sstable
+   exclusion lifted for `me` (`plan/patches.md` 9.2.4 and P34).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
