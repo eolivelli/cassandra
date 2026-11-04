@@ -3948,7 +3948,12 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    also found that DSE 5.1 refuses sstable generations that are not integers (Q64.7, Q64.8; `main-5.0` enables
    `uuid_sstable_identifiers_enabled` by default), commit log segments of a version other than 6 except the newest
    (Q64.13), and transaction logs of another format (Q64.10); and the SAI component files an HCD 2.0 node leaves
-   need an answer too (Q65.4); BTI sstables are refused at start as a whole (Q64.7).
+   need an answer too (Q65.4); BTI sstables are refused at start as a whole (Q64.7). *Update (2026-11-04, A65): A65
+   answered Q65, and a sizing study read the fork against the copy on `dse-me-writer-sources` (`plan/patches.md` 9.2.4):
+   the fork already has version-gated write code for every `me` component, the writer of `me` is sized at ~500–800
+   production lines and no DSE code needs copying; online or offline is still the owner's choice (the study, on A65's
+   facts, supports online); Q65.4 is answered: DSE 5.1.51 ignores the SAI component files next to a `me` sstable
+   (`plan/patches.md` 9.2.6, 9.7 item 9).*
 3ee. (2026-11-04) **DSE 5.1 goes on top of the current patches.** The owner, on the analysis of A64: "please publish
    the anayslis as a GH issue in eolivelli/cassandra, then go with option a". The analysis is issue #109 of
    github.com/eolivelli/cassandra. This is the choice 3eb left open: DSE 5.1 is a later series of patches, P27 onward,
@@ -3965,7 +3970,8 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    (`DSE_5`) to select the 5.1 behaviour for the whole node; the series plan settles it. Before code: the owner's
    answer to the analysis's question F1 (the minimum 5.1.x, and whether a single-node cluster needs a rollback at
    all), a questionnaire Q66 for F2 to F8, F10 and F11 (F9 goes to Q65), and the series plan, starting from the
-   analysis's proposed P27 to P37; A65 (decision 3ed) feeds the writer of big `me`.
+   analysis's proposed P27 to P37; A65 (decision 3ed) feeds the writer of big `me`. *Update (2026-11-04, A65): F9 is
+   answered by A65 (Q65.3) and the sizing study: the digest of `me` is `Digest.crc32` (`plan/patches.md` 9.2.4).*
 3ef. (2026-11-04) **DSE 5.1: the release, and the rollback of a single-node cluster.** The owner, on the analysis's
    question F1 (decision 3ee): "1. 5.1.51 is neough for now. 2. yes, because during the upgrade the application that
    uses the database may have written data and we cannot lose it". So the 5.1 series requires DSE 5.1.51 (the release
@@ -4011,8 +4017,9 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    and HCD 1.2 reading `nb` written by HCD 2.0, have the same problem: outside this project (the upgrade from HCD 1.x to
    2.0 is a separate project), found here and reported to the owner separately; (3) the DSE side of the tests is a model
    of the 32-bit reader, not a DSE capture: a lab check is worth adding; (4) A20 Q20.06's statement that a LIVE
-   `DeletionTime` is "never written on wire" is wrong for complex deletions (A20 is not edited). The writer of `me`
-   (P34) needs the same LIVE encoding, with the sstable exclusion lifted for `me` (`plan/patches.md` 9.2.4 and P34).
+   `DeletionTime` is "never written on wire" is wrong for complex deletions (A20 is not edited). Gaps (1) and (3) are
+   open item 7.2.26 of `plan/patches.md`. The writer of `me` (P34) needs the same LIVE encoding, with the sstable
+   exclusion lifted for `me` (`plan/patches.md` 9.2.4 and P34).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
