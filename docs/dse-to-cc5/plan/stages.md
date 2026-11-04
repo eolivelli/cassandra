@@ -3977,6 +3977,17 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    runs HCD 2.0; when it ends is for the series plan. For larger clusters 3ed's window stands. The analysis's reading
    that a single-node cluster needs no rollback and no writer of `me` (issue #109, "Single-node clusters") is
    rejected. This settles the first of 3ee's preconditions; Q66 and the series plan remain.
+3eg. (2026-11-04) **DSE 5.1: the header of the DSE files copied into P34.** The owner, on item 11 of the series plan's
+   choices (`plan/patches.md` 9.7): "Licence header -> we have to convert it to the new IBM Apach licensed header in
+   datastax/cassandra". So a DSE source file that P34 adds to the tree as a new file, from the branch
+   `dse-me-writer-sources` (decision 3ed), carries the IBM header, in place of its DataStax copyright or where it has
+   none (`plan/patches.md` 1.3; the in-tree example `src/java/org/apache/cassandra/utils/RandomPlus.java`). Two rules
+   are this plan's reading of "convert it" (DSE's own header), decided while preparing the series, not by the owner, who
+   can overrule them: a copied file under the ASF header, Apache Cassandra code that DSE carries, keeps it, as the six
+   files restored in stage 6 do; DSE code merged into a file that already exists in the tree leaves that file's header
+   as it is. The components of a test sstable copied as a fixture carry none, as the fixtures under
+   `test/data/dse-compat/` (1.3). The branch `dse-me-writer-sources` keeps the files as DSE has them, and Q65's size and
+   licence checks (block C2) are unchanged: they still decide which files are copied to that branch.
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

@@ -4125,18 +4125,19 @@ the integration branch, on `dse-to-cc5-split-fixes`.*
 
 ## 9. The DSE 5.1 series (P27 onward, decision 3ee)
 
-This section plans the patches that add DSE 5.1.51 as a source of the in-place upgrade to HCD 2.0. Inputs: decisions
-3eb to 3ef of `plan/stages.md` (3ec: every sstable at big `me` before the first node, one hop, rolling; 3ed: a writer
-of big `me` for the rollback, needed while DSE 5.1 nodes remain; 3ee: a later series, P27 onward, above P00 to P26,
-which do not change; 3ef: DSE 5.1.51 only, and a single-node cluster rolls back keeping its data through the writer of
-`me`, as a node of a larger cluster does, its rollback window not closed by the node running HCD 2.0), the analysis in
-issue #109 of github.com/eolivelli/cassandra ("the analysis" below: its section 0 gives the facts 0.1 to 0.6, section 1
-the per-patch table, section 2 the work outside the patches, section 3 the proposed P27 to P37, section 4 the
-follow-up questions F1 to F11), the answer A64 (`collect/answers/A64-dse-51.md`, cited as `Q64.n`) and the
-questionnaire Q65 (`collect/round2/Q65-me-writer-sources.md`, answer A65 pending). The questionnaire Q66, for F2 to F8,
-F10 and F11, is being written; F9 is to be added to Q65 (3ee). The code citations are on
-`eolivelli/dse-to-cc5-integration`. Paths are as in section 2: relative to `src/java/org/apache/cassandra/`
-(production) and `test/unit/org/apache/cassandra/` (tests); `dsecompat/` names the in-JVM tests under
+This section plans the patches that add DSE 5.1.51 as a source of the in-place upgrade to HCD 2.0. Inputs: decisions 3eb
+to 3eg of `plan/stages.md` (3ec: every sstable at big `me` before the first node, one hop, rolling; 3ed: a writer of big
+`me` for the rollback, needed while DSE 5.1 nodes remain; 3ee: a later series, P27 onward, above P00 to P26, which do
+not change; 3ef: DSE 5.1.51 only, and a single-node cluster rolls back keeping its data through the writer of `me`, as a
+node of a larger cluster does, its rollback window not closed by the node running HCD 2.0; 3eg: the IBM header on a DSE
+file copied into P34), the analysis in issue #109 of github.com/eolivelli/cassandra ("the analysis" below: its section 0
+gives the facts 0.1 to 0.6, section 1 the per-patch table, section 2 the work outside the patches, section 3 the
+proposed P27 to P37, section 4 the follow-up questions F1 to F11), the answer A64 (`collect/answers/A64-dse-51.md`,
+cited as `Q64.n`) and the questionnaire Q65 (`collect/round2/Q65-me-writer-sources.md`, answer A65 pending). The
+questionnaire Q66 (`collect/round2/Q66-dse-51-followups.md`, answer A66 pending) asks F2 to F8, F10 and F11, and the
+contradictions C1 to C3 of A64; F9 is to be added to Q65 (3ee). The code citations are on
+`eolivelli/dse-to-cc5-integration`. Paths are as in section 2: relative to `src/java/org/apache/cassandra/` (production)
+and `test/unit/org/apache/cassandra/` (tests); `dsecompat/` names the in-JVM tests under
 `test/distributed/org/apache/cassandra/distributed/test/dsecompat/`, except `dsecompat/DseFixtures`, `DseFixturesTest`
 and `DseCommitLogReplayTest`, which are unit tests under `test/unit/org/apache/cassandra/dsecompat/`.
 
@@ -4155,8 +4156,11 @@ Section 1 applies to every patch of the series, with these changes:
   that reads what DSE 5.1 left on disk runs in `NONE` too where the rows outlive the flag (P30, P31), as P07 and P19 do
   for DSE 6. Each patch's entry (9.4) says what it changes outside `DSE_5_1`.
 * **1.3 Headers.** As written: IBM header on every new file. No DSE file is copied into a patch except into P34, and
-  only from the branch `dse-me-writer-sources` (3ed: "it's fine to copy code from DSE in this case"); the header of a
-  file copied there is the owner's call (9.7, item 11).
+  only from the branch `dse-me-writer-sources` (3ed: "it's fine to copy code from DSE in this case"). A DSE source
+  file that P34 adds to the tree carries the IBM header in place of DSE's (3eg); one under the ASF header keeps it, as
+  the six restored files of 1.3; DSE code merged into an existing file leaves its header unchanged; the branch
+  `dse-me-writer-sources` keeps DSE's headers. The ASF and existing-file rules are 3eg's reading of the owner's
+  answer, open to the owner.
 * **1.4 Cleanups.** C1, C2 and C6 apply to new code from the start: no plan, collection, question or lab ids (no
   `Q64`, `F2`, `A65`) in comments, test names or runtime texts. C7 too: no `cc5` in a user-visible name. C8 too: a
   javadoc names a class of a later patch of the series with `{@code}`, and the patch that adds the class turns it into a
@@ -4645,14 +4649,15 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
   serialization), `io/compress/CompressedSequentialWriter.java` and `CompressionMetadata.java` (every chunk
   compressed), the digest and CRC components, the refusal of incremental repair, anticompaction and transient
   replication while the storage mode is `DSE_5_1` (9.2.4), and whatever A65 shows the DSE 5.1.51 write path needs
-  (Q65.3), copied from `dse-me-writer-sources` where it is cheaper than writing it again.
+  (Q65.3), copied from `dse-me-writer-sources` where it is cheaper than writing it again. Headers as in 9.1's 1.3
+  (3eg).
 * Tests: new `io/sstable/format/big/BigMeWriterTest` (every component written, read back by this software, compared
   with P27's DSE 5.1.51 sstables field by field: `Statistics.db`, `Filter.db`, `CompressionInfo.db`, `TOC.txt`, the
   digest; `nb` and `oa` sstables still read), `io/sstable/LegacySSTableTest` (a `me` round trip through the writer),
   `io/sstable/metadata/MetadataSerializerTest`, `utils/BloomFilterTest`, `io/compress/CompressedSequentialWriterTest`,
   `utils/StorageCompatibilityModeTest`, `config/Dse51ModeConfigTest` (the two settings), in-JVM `Dse51ModeSmokeTest`
   (flush, compaction and restart all at `me`; incremental repair refused; after the flag drop new sstables at `nb`).
-* Implements: decision 3ed; analysis section 2, "`me` writer"; Q64.7, Q64.8, Q64.47 item 6; Q65.
+* Implements: decisions 3ed and 3eg; analysis section 2, "`me` writer"; Q64.7, Q64.8, Q64.47 item 6; Q65.
 * Waits on: **Q65** (the write path, Q65.3; the DSE tool, Q65.1 and Q65.2), F9 (the digest component, to be added to
   Q65).
 * Gate: the tests above; `io/sstable/SSTableWriterTest`, `io/sstable/ScrubTest`, `io/sstable/VerifyTest`,
@@ -4808,7 +4813,9 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
    NONE` and `storage_compatibility_mode: HCD_1` together; for larger clusters 3ed's window stands (9.2.5).
 9. SAI indexes refused in `DSE_5_1` mode even with `allow_ddl` (P33).
 10. SASI indexes dropped on DSE 5.1 before the first node, the preflight tool blocking (9.2.6, P36).
-11. The header of a DSE file copied into P34 (1.3 does not cover it).
+11. The header of a DSE file copied into P34. *Decided (decision 3eg, the owner, 2026-11-04): the IBM header on a DSE
+    source file new to the tree, as on every new file (1.3); by the plan's reading, which the owner can overrule, a
+    file under the ASF header keeps it and an existing file keeps its own.*
 12. The branch prefix `dse51/`, the label `dse51-split` (the owner's skill `.bob/skills/dse6-pr-sync` of the
     integration branch selects pull requests by `dse6-split` and would need to learn the new label, and the origin
     label `dse-to-hcd2` to be applied as for P00 to P26), and HCD-608 as the umbrella ticket of the 5.1 series too
