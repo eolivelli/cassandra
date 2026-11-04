@@ -4044,11 +4044,12 @@ blocks (7.2.20); both confirmed by the owner the same day (7.1.40).
     writes in `DSE_6` keep the zero delta, so after a rollback to DSE 6 their LIVE complex deletions read as deletions
     that are not LIVE (digest mismatches, no data lost) for as long as those files live; and the DSE side of the
     follow-up's tests is a model of the 32-bit reader, not a DSE capture. To ask the owner: (a) give `bb` the same
-    encoding in `DSE_6` (a follow-up of the patch that writes `bb` for DSE 6, its sstables then differing from those of
-    `main-5.0`'s trie writer) or (b) accept the gap, the runbook advising a repair of the affected tables after a
-    rollback; and whether the lab adds a check (a row with an assigned and an appended collection written through an HCD
-    2.0 node, then read and compared by digest on DSE 6.8 and 6.9 nodes), as a prompt for the lab. No code until
-    answered.
+    encoding in `DSE_6` (a follow-up of P02, its sstables then differing from those of `main-5.0`'s trie writer;
+    recommended: the mechanism P34 needs for `me` anyway, sized there at ~20–40 lines, and after a rollback DSE 6 reads
+    a LIVE complex deletion as LIVE, as in what it wrote itself) or (b) accept the gap, the runbook advising a repair of
+    the affected tables after a rollback; and whether the lab adds a check (a row with an assigned and an appended
+    collection written through an HCD 2.0 node, then read and compared by digest on DSE 6.8 and 6.9 nodes), as a prompt
+    for the lab (recommended: yes, the tests model the reader but do not prove it). No code until answered.
 
 New ones are added here; answered ones are recorded in 7.1 and keep their number here.
 
@@ -4385,11 +4386,11 @@ choice** (3ed left online or offline open until A65; the study, on A65's facts, 
   `TupleType(...)`, and DSE's geo and date-range class names need a lab check (~40); the digest, `Digest.crc32`, written
   when `cassandra.sstable.checksums.type` is CRC32 (the default), any other checksum type refused (the study gives no
   separate estimate: the checksum writer exists). The rest of P34's ~500–800 lines is the storage mode, `BigFormat`'s
-  version and read rule, the refusals that 9.2.4 adds, the repair and transient refusals, and the texts (1.8). Found for
-  the lab, not for code (9.5, cell 11): the legacy minimum and maximum clustering values of `Statistics.db` (written by
-  the existing code, no change found; wrong values would make 5.1 skip rows), the column names in a compact table's
-  header, and the type names on a real 5.1.51. **F9 is answered** (A65 Q65.3, the study): the digest of `me` is
-  `Digest.crc32`, not `adler32`.
+  version and read rule, the refusals of a table's `min_compress_ratio` and of the checksum type (next bullet), the
+  repair and transient refusals, and the texts (1.8). Found for the lab, not for code (9.5, cell 11): the legacy minimum
+  and maximum clustering values of `Statistics.db` (written by the existing code, no change found; wrong values would
+  make 5.1 skip rows), the column names in a compact table's header, and the type names on a real 5.1.51. **F9 is
+  answered** (A65 Q65.3, the study): the digest of `me` is `Digest.crc32`, not `adler32`.
 * What else the study found for P34. UUID sstable identifiers: P28 forces them off as `DSE_6` does
   (`applyDse6SSTableOutput`, the WARN "forces uuid_sstable_identifiers_enabled off"; 9.2.6). Refused in `DSE_5_1`: P28
   already refuses, beside `applyDse6SSTableOutput`'s checks, BTI, every compressor but LZ4, Snappy and Deflate (so Zstd,
