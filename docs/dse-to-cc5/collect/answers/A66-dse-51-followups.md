@@ -8,7 +8,7 @@
 | Comparison baseline | Apache Cassandra `cassandra-3.11` (the values quoted in Q66) |
 | Collector | Bob (collector) |
 | Date | 2026-11-04 |
-| Completeness | PENDING (set before the last commit) |
+| Completeness | 10 answered / 10 total, 0 UNANSWERED |
 
 Citation forms: DSE 5.1.51 is cited as `bdp@5.1.51:` followed by the path and the line range; DSE 6.8.65 the same with
 `bdp@6.8.65:`; DSE 6.9.26 as `bdp/` followed by the path and the line range. In the sentences of an answer, a bare file
@@ -777,3 +777,439 @@ negative search) and for item 6 (the Search and CFS rows were read in part; the 
 read were not traced).
 
 **Notes.** The preflight for a 5.1 node should read `start_rpc` from the installed file, true unless the operator changed it.
+
+---
+
+## C. Access control, TLS and clients (Q66.8–Q66.10)
+
+### Q66.8 — How DSE 5.1.51 stores row-level access control in the schema
+
+Paths in this section are relative to `bdp@5.1.51:dse-core/src/main/java/com/datastax/bdp/cassandra/` unless a module is named.
+
+**Answer.**
+
+The doubt is right. In a `rows/` resource the second part is the **filtering value of the grant**, not the column name.
+The restricted column is stored only in the table extension `DSE_RLACA`, as the bare bytes of the column name. Version 2
+of row-level access control changes only the internode expression, not the extension and not the grants.
+
+**1. The `rows/` resource.**
+
+* Grammar rule `dseRowResource` (`bdp@5.1.51:dse-core/src/main/antlr/org/apache/cassandra/cql3/DseCoreParser.g:139-143`):
+  a string literal, the word ROWS, the word IN, optionally the word COLUMNFAMILY, then a table name. The comment above it is
+  the grant form "GRANT MODIFY ON 'X' ROWS IN KS.CF". The action builds the resource with the table-level factory and the
+  string literal as the row target. The grammar builds only table-level row resources.
+* Class `DseRowResource` (`auth/DseRowResource.java`): the name is the root `rows`, a slash, the row target, a slash, and
+  the name of the wrapped data resource (`:42-47`). The row target is the string of the grant. The applicable permissions are
+  SELECT and MODIFY only (`:30`). The factory splits a name at slashes, takes the second piece as the row target and
+  rebuilds the data resource from the rest (`:116-132`); so a row target that contains a slash cannot be read back.
+  Its own comments list `rows/top_secret/data`, `rows/top_secret/data/keyspace_name` and `rows/top_secret/data/keyspace_name/table_name`
+  (`:118-120`), with `top_secret` as the row target.
+* The row target is compared with the **value of the restricted column in the row**: `RowLevelAccessControlAuthorizer`
+  collects the targets of the user's roles that hold the permission (`auth/DseAuthorizer.java:323-345`) and tests whether the
+  set contains the string form of the row's value of the column (`auth/RowLevelAccessControlAuthorizer.java:322-347`).
+* Test examples: `GRANT SELECT ON 'USER' ROWS IN KS.TABLE TO USER` after `RESTRICT ROWS ON KS.TABLE USING r`
+  (`bdp@5.1.51:dse-core/src/test/java/com/datastax/bdp/cassandra/auth/functional/RowLevelAccessControlManyNodeTest.java:74-82`,
+  the same in `RowLevelAccessControlLdapTest.java:86-122`, with a user name or an LDAP group name as the target).
+  The stored resource is then `rows/USER/data/KS/TABLE`; the column `r` does not appear in it.
+* Correction (rule 8). **A64 Q64.20, table row 7**, "`rows/COLUMN/` followed by the name of the wrapped data resource",
+  is wrong: the second piece is the filtering value (the row target), not the column. The example `rows/user_id/data/ks1/t1`
+  is a valid name, but `user_id` there is a filtering value. The rest of the row (the wrapped data resource, SELECT and MODIFY)
+  and the sentence of Q64.21 row 1 about the extension are right.
+* Matching detail: the grant lookups keep the entries whose resource starts with `rows` and ends with the name of the data
+  resource asked for (`auth/DseAuthorizer.java:308-309`, `:333-334`). A table is therefore matched by table-level row
+  grants only.
+
+**2. The extension value.**
+
+| Item | Value |
+|---|---|
+| Key in the `extensions` map | `DSE_RLACA` (`auth/RowLevelAccessControlAuthorizer.java:58`) |
+| Map type | frozen map of text to blob, in `system_schema.tables` and in `system_schema.views` (`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/schema/SchemaKeyspace.java:143`, `:207`, `:579`, `:1119`) |
+| Value layout | The bytes of the column name, nothing else: no length prefix, no version byte, no terminator. |
+| Text form of the name | The raw text of the identifier in the statement: lower case if it was not quoted, as written if it was quoted (`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/config/ColumnDefinition.java:548-550`, `:606-609`). |
+| Charset | The writer uses the platform default charset (`cql3/RestrictRowsStatement.java:58`); the reader decodes UTF-8 (`auth/RowLevelAccessControlAuthorizer.java:372-374`, `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/utils/ByteBufferUtil.java:111-114`). They agree for ASCII names. |
+
+Test data: `RLACExpressionTest` stores the column `cc` as the extension value
+(`bdp@5.1.51:dse-core/src/test/java/com/datastax/bdp/cassandra/cql3/RLACExpressionTest.java:110`), which is hex `6363`.
+In the same way `RESTRICT ROWS ... USING r` in the functional test above stores hex `72`. In `cqlsh` or in a dump of the schema table the
+blob shows as `0x6363` or `0x72`; the table-to-CQL helper prints it the same way
+(`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/db/ColumnFamilyStoreCQLHelper.java:408-415`).
+
+**3. Writers and readers.**
+
+`RESTRICT ROWS ON TABLE USING COLUMN` (grammar `DseCoreParser.g:123-130`, class `cql3/RestrictRowsStatement.java`):
+
+1. Validation (`:105-131`): the keyspace must not be one of the system keyspaces ("Restrict Rows Statement cannot be used on
+   a System Keyspace"); the table must exist; the column must exist ("Invalid Column '<x>'"); it must be a partition key or
+   clustering column ("Restrict Rows Statement must be for a Primary Key or a Partition Key column"); its type must be the
+   text type, which is the UTF-8 type ("Restrict Rows Statement can only be used on a UTF8 Column").
+2. Access check (`:83-102`): ALTER on the table, and every registered component authorizer must agree. The Search and Graph
+   modules register one each; they refuse a table with a Search core or a graph keyspace with "Component '<x>' may not be
+   used on a table with Row Level Access Control enabled" (`bdp@5.1.51:dse-search/src/main/java/com/datastax/bdp/cassandra/auth/SearchRowLevelAccessControlComponentAuthorizer.java:13-24`,
+   `bdp@5.1.51:dse-graph/src/main/java/com/datastax/bdp/cassandra/auth/GraphRowLevelAccessControlComponentAuthorizer.java:12-25`).
+3. For a table (`:69-77`): copy the table metadata with the extension map **replaced** by a map that holds only `DSE_RLACA`
+   (any other key would be dropped; item 5 shows there is none), build an update-table schema mutation, merge it locally and
+   announce the table update.
+4. For a view (`:59-68`): the same with the view's own metadata, through a create-view mutation, and a view update
+   notification. The statement writes the view only when the view is named in it; nothing writes the extensions of the views of
+   a restricted base table.
+
+`UNRESTRICT ROWS ON TABLE` (grammar `:132-137`, `cql3/UnRestrictRowsStatement.java`):
+
+1. Validation (`:63-70`): rejects only the keyspace named `system` ("Allowing row level access on the system resource is not
+   supported"). Access check: ALTER on the table; no component check.
+2. It copies the table metadata with an **empty** extension map (`:44-52`), so it removes `DSE_RLACA` and also any other key, and
+   it does not write an empty value. It has no branch for views; the behaviour on a view was not traced.
+3. It does not revoke the `rows/` grants. Grants on a data resource are revoked when that resource is dropped
+   (`auth/DseAuthorizer.java:239-256`).
+
+Readers of the value: `findRlacTargetColumn` (`auth/RowLevelAccessControlAuthorizer.java:349-383`, decodes the bytes as UTF-8
+and returns the name, or none when the key is absent); `authorizeLocalRead` and `verifyRestrictions` (`:225-243`, `:246-319`),
+which look the column up by the raw bytes and assert that it is a primary key column; `DseAuthorizer.isRlacTableResource`
+(`auth/DseAuthorizer.java:260-287`); the Search checks (`bdp@5.1.51:dse-search/src/main/java/com/datastax/bdp/search/solr/servlet/DseHttpSolrCall.java:80`,
+`.../cassandra/cql3/statements/SearchIndexStatement.java:221`, `.../search/solr/core/Cql3CassandraSolrSchemaUpdater.java:45`,
+`.../search/solr/cql/CqlSolrQueryExecutor.java:164`). The value is loaded back into the table parameters when the schema is read
+(`SchemaKeyspace.java:1119`).
+
+**4. Versions.** "Version 2" is the version of the internode filter expression `RLACExpression` only.
+
+| What | V1 | V2 |
+|---|---|---|
+| Value of the expression (`cql3/RLACExpression.java:164-193`, `:212-247`) | The user name in UTF-8, nothing else | A short-length-prefixed user name (the primary role), then a short-length-prefixed serialized authentication scheme of the user, empty when the user has none |
+| Extension `DSE_RLACA` | Same bytes | Same bytes |
+| Grants (`rows/` resources) | Same | Same |
+
+Which version a node writes: V2 when the cluster minimum DSE version (the version notifier of the endpoint state tracker)
+has the same major and minor as one of 5.1.21, 6.0.15, 6.7.13, 6.8.9 and is at least that patch level; otherwise V1
+(`cql3/RLACExpression.java:66-99`, `bdp@5.1.51:dse-core/src/main/java/com/datastax/bdp/gms/DseVersionNotifier.java:196-202`).
+The reader does not take the version from the message: the deserializer ignores its version argument and decides with the
+same local rule (`cql3/RLACExpression.java:101-113`), so sender and receiver must agree on the cluster minimum. DSE 5.1.51
+looks at the minimum only; 6.8.65 looks at the minimum and the maximum DSE version
+(`bdp@6.8.65:dse-core/src/main/java/com/datastax/bdp/cassandra/cql3/RLACExpression.java:107-124`), as 6.9.26 does
+(`bdp/dse-core/src/main/java/com/datastax/bdp/cassandra/cql3/RLACExpression.java:107-124`).
+The version DSE 5.1.51 writes is therefore V2 in a cluster whose DSE nodes are all 5.1.21 or newer, V1 below that; nothing
+about it is stored in the schema.
+
+**5. Other extensions.** None. Searches in 5.1.51: the word `extensions` as an identifier, the method that sets it, the
+option name `EXTENSIONS`, and the key text `DSE_` in all Java and Scala files of `dse-db/src/java` and of every `dse-*`
+module, outside tests. The only writers of a table or view extension are `RestrictRowsStatement` and
+`UnRestrictRowsStatement`. The CQL grammar of `dse-db` has no table option for extensions, so a client cannot set one with
+`CREATE TABLE` or `ALTER TABLE`. Files outside Java and Scala (for example resources with CQL) were not searched for the
+key.
+
+**6. Offline detection.** The key alone says the table is marked. Whether it is in force is decided by the code as follows:
+
+1. Row-level checks run only if `RowLevelAccessControlAuthorizer.isEnabled` holds: the configured authorizer is
+   `DseAuthorizer`, `authorization_options.allow_row_level_security` is true (default false, `bdp@5.1.51:dse-core/src/main/java/com/datastax/bdp/config/DseConfig.java:130`,
+   `:1078`) and authorization is on (`auth/RowLevelAccessControlAuthorizer.java:116-120`,
+   `auth/DseAuthorizer.java:358-372`). With the setting off, the key is ignored by queries; the Search refusals still apply
+   because they look only at the key.
+2. When it is in force, the system user, the anonymous user and superusers skip the check, and so does a user who holds
+   SELECT or MODIFY on the table, its keyspace or the root (`auth/RowLevelAccessControlAuthorizer.java:122-156`). Any other
+   user sees only the rows whose value of the column is the row target of one of the user's `rows/` grants; with no such grant
+   the user sees no rows.
+3. For the preflight: the key present means "row-level access control is configured on this table", whatever the settings:
+   treat the table as in use. The grants and the settings say who is affected.
+
+**Evidence.**
+
+* `bdp@5.1.51:dse-core/src/main/antlr/org/apache/cassandra/cql3/DseCoreParser.g:21-33`, `:123-143`.
+* `bdp@5.1.51:dse-core/src/main/java/com/datastax/bdp/cassandra/auth/DseRowResource.java:26-140`; `.../auth/DseAuthorizer.java:60-80`, `:150-191`, `:227-287`, `:298-372`; `.../auth/RowLevelAccessControlAuthorizer.java:54-384`.
+* `bdp@5.1.51:dse-core/src/main/java/com/datastax/bdp/cassandra/cql3/RestrictRowsStatement.java:41-132`; `.../cql3/UnRestrictRowsStatement.java:31-71`; `.../cql3/RLACExpression.java:42-300`.
+* `bdp@5.1.51:dse-core/src/main/java/com/datastax/bdp/gms/DseVersionNotifier.java:185-202`; `bdp@5.1.51:dse-core/src/main/java/com/datastax/bdp/config/DseConfig.java:130`, `:1074-1079`.
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/schema/SchemaKeyspace.java:143`, `:207`, `:579`, `:1119`; `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/schema/TableParams.java:87-108`, `:393-395`; `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/config/CFMetaData.java:255-258`.
+* `bdp@6.8.65:dse-core/src/main/java/com/datastax/bdp/cassandra/cql3/RLACExpression.java:79-124`; `bdp/dse-core/src/main/java/com/datastax/bdp/cassandra/cql3/RLACExpression.java:78-124`; `bdp/dse-core/src/main/java/com/datastax/bdp/cassandra/auth/RowLevelAccessControlAuthorizer.java:40`.
+* A64: `A64-dse-51.md` lines 305, 1484, 1548, 2211, 3221.
+
+**Confidence.** HIGH for items 1 to 3 and 6 (the statement and authorizer code was read in full). HIGH for the value layout
+of the extension. MEDIUM for item 5 (a negative search over Java and Scala only) and for the 6.9.26 rule (read in the
+header lines, not compared in full).
+
+**Notes.** The view branch of `UNRESTRICT` and the exact announce path after the local merge were not traced.
+
+---
+
+### Q66.9 — TLS: what DSE 5.1.51's source and packaging decide
+
+**Answer.**
+
+Nothing in the 5.1.51 packages or tarball sets TLS protocols, cipher suites or JVM security properties for the server JVM.
+Internode and client connections both use the JDK TLS engine. No Java runtime is shipped and none is required by a package
+dependency; the start scripts check for Java 8 update 40 or later. Which protocols the node then negotiates is decided by the
+JDK that is installed and by the yaml options.
+
+**1. Settings outside the Java code.** Searched in 5.1.51: `bin`, `resources/cassandra/conf`, `resources/dse/conf`, `dse-db/conf`,
+`debian`, `redhat`, `packaging-common` and `gradle` for the words `jdk.tls`, `https.protocols`, `java.security`, `jsse`,
+`enabledProtocols`, `disabledAlgorithms`, `TLSv`, `SSLv`, `cipher` and `protocol`. Result per file:
+
+| File | Result |
+|---|---|
+| `jvm.options` (`bdp@5.1.51:resources/cassandra/conf/jvm.options`, `dse-db/conf/jvm.options`) | None. The only `jdk.` line is the buffer cache size at `resources/cassandra/conf/jvm.options:230` and `dse-db/conf/jvm.options:202`. |
+| `cassandra-env.sh` (`bdp@5.1.51:resources/cassandra/conf/cassandra-env.sh:285-293`, `dse-db/conf/cassandra-env.sh:270-277`) | Commented-out JMX lines only: JMX SSL enabled protocols, cipher suites, and the `javax.net.ssl` key store and trust store paths. They are for the JMX connector, not for the node. |
+| `dse-env.sh`, `dse.in.sh`, `bin/dse`, `dse.init`, `dse.init.systemd`, `dse.default` | None for TLS. `bin/dse:666` and `bin/dsetool:176` set only the login configuration file for Kerberos; `bin/dsetool:96-101` turns on the `ssl.enable` property for the tool, and reads further options from a user properties file in the home directory of the user. |
+| A shipped `java.security` file or override | None: the tree has no file with that name or extension (`git ls-tree` over 5.1.51). |
+| `-Djdk.tls.*`, `-Dhttps.protocols` | None in any file searched. |
+| `debian/*`, `redhat/*` | None. |
+
+**2. The TLS engine.**
+
+* Internode connections: the sockets come from the JDK `SSLContext` created in `SSLFactory.createSSLContext`
+  (`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/security/SSLFactory.java:321-345`); the context is obtained with the
+  configured `protocol` string (default `TLS`, `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/config/EncryptionOptions.java:37`)
+  and the key and trust manager algorithm (default `SunX509`, `:38`). Server sockets and client sockets are created through
+  it (`SSLFactory.java:224-257`; callers `net/MessagingService.java:734` and `net/OutboundTcpConnectionPool.java:155`). Only
+  the cipher suites are set on the socket (`SSLFactory.java:303`, `:317`); the enabled protocol versions are not set.
+* Native transport: `Server.AbstractSecureIntializer` takes the context from `SSLFactory.getSslContext`
+  (`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/transport/Server.java:358`) and builds a `SslHandler` around
+  the engine creation of the context (`:366-374`): a JDK engine, with cipher suites and client authentication set, protocols
+  not set.
+* DSE modules: `DseConfig.getNettySSLContext` asks Netty explicitly for the JDK provider
+  (`bdp@5.1.51:dse-core/src/main/java/com/datastax/bdp/config/DseConfig.java:692`); it is used by the Graph server only
+  (`bdp@5.1.51:dse-graph/src/main/java/com/datastax/bdp/graph/plugin/GremlinServerPlugin.java:275`). The DSE internode
+  messaging for Search, Analytics and other services uses `SSLOptions` with a JDK `SSLEngine`
+  (`bdp@5.1.51:dse-core/src/main/java/com/datastax/bdp/node/transport/SSLOptions.java:34-49`).
+* No setting switches the engine. The search of all Java files of `dse-db` and `dse-core` for the Netty OpenSSL provider
+  class, the OpenSSL helper class and the engine factory call found only the JDK provider line above.
+* Native TLS library: the build files name Netty as the single jar `netty-all`, version `4.0.54.1.dse`
+  (`bdp@5.1.51:build.properties:98`, `dse-db/build.gradle:196`), and no file of the build, packaging lists or notices
+  mentions `tcnative` for the server (searched `*.gradle`, `*.properties`, `*.install`, `*.spec`, `*.xml`, `*.txt`). The only
+  OpenSSL mentions are in the bundled Tomcat documentation (`resources/tomcat/RUNNING.txt:384-436`), which is the Tomcat
+  APR connector and not the node's TLS. So: no netty-tcnative jar in the packages, as far as the sources show. The jar list of
+  a built package was not read (only sources), so confirm it in the lab with a listing of the installed libraries.
+
+**3. The Java runtime.**
+
+* Neither package ships a Java runtime. Searches: files named like a JRE or JDK in the tree (only
+  `docker/dse-test-openjdk8/Dockerfile`, a test image) and the `lib` copies in `gradle/dist.gradle`.
+* deb: no Java dependency. The `Depends` of the `dse` package is `adduser`, `dse-libhadoop2-client-native`, `dse-libcassandra`,
+  `lsb-base`, `procps` and `debianutils` (`bdp@5.1.51:debian/control:13`), with a comment that `debianutils` is for `which`, "to
+  locate java" (`:12`). `dse-libcassandra` depends on Python only (`:53`).
+* rpm: no Java requirement. `dse` requires `dse-libcassandra`, `dse-libhadoop2-client`, `which` and `procps`
+  (`bdp@5.1.51:redhat/dse.spec:16-23`); `dse-libcassandra` requires the Python ABI capability, version 2.7 or later, and the `cassandra` user and
+  group (`bdp@5.1.51:redhat/dse-libcassandra.spec:31-33`).
+* tarball: no runtime either; the start scripts look for `JAVA_HOME`, then `java` on the path
+  (`bdp@5.1.51:bin/dse.in.sh:51-73`, `bin/dse.init:256-284`).
+* Version check: `cassandra-env.sh` runs `java -version`, and refuses to start unless the version is 1.8 with update 40 or
+  later: "DSE 5.1 requires Java 8 update 40 or later. Java <x> is not supported." (`bdp@5.1.51:resources/cassandra/conf/cassandra-env.sh:101-112`).
+
+**4. The DSE drivers' TLS inside DSE.**
+
+| Component | Protocol setting of its own | File and line |
+|---|---|---|
+| `cqlsh` | Yes. The environment variable `SSL_VERSION` or the `version` option of the `ssl` section of the cqlsh configuration file name a Python protocol constant (`TLSv1`, `TLSv1_1`, `TLSv1_2`); with none, it tries `PROTOCOL_TLS`, then `PROTOCOL_TLSv1_2`, `PROTOCOL_TLSv1_1`, `PROTOCOL_TLSv1` in that order. The sample configuration has the option commented out. | `bdp@5.1.51:resources/cassandra/pylib/cqlshlib/sslhandling.py:51-74`; `bdp@5.1.51:dse-db/conf/cqlshrc.sample:103` |
+| `dsetool`, `dse-client-tool` and the other tools built on the client configuration | Yes, the property `cassandra.ssl.protocol` with default `TLS`; the context is created with that name and no protocol list. | `bdp@5.1.51:dse-core/src/main/java/com/datastax/bdp/config/AbstractPropertyBasedClientConfiguration.java:44`, `:288-291`; `bdp@5.1.51:dse-core/src/main/java/com/datastax/bdp/util/SSLUtil.java:147-155`, `:163-184` |
+| Spark connector in DSE | Takes the protocol name and the cipher suites from the client configuration; with no cipher suites it uses the connector's default list. | `bdp@5.1.51:dse-spark/src/main/scala/com/datastax/bdp/spark/DseCassandraConnectionFactory.scala:182`, `:189-194` |
+| Spark UI encryption | Passes the yaml `protocol` and `cipher_suites` of the client encryption options to Spark. | `bdp@5.1.51:dse-spark/src/main/java/com/datastax/bdp/config/DseSparkConfig.java:397-398` |
+| Hive | Hive session factory asks for the context name `SSL`; the Hive server removes protocols named in a deny list from the enabled ones. | `bdp@5.1.51:dse-spark/src/main/java/com/datastax/bdp/hadoop/hive/util/CqlSessionFactory.java:135`; `bdp@5.1.51:dse-spark/src/main/java/org/apache/hive/service/auth/HiveAuthFactory.java:280-295` |
+| Thrift client sockets of DSE | Context name `SSL` and two fixed RSA cipher suites with AES in CBC mode and SHA-1 | `bdp@5.1.51:dse-core/src/main/java/com/datastax/bdp/transport/client/TClientSocketFactory.java:42-43` |
+| LDAP authentication | `ssl_protocol` in `dse.yaml`, default `TLS` | `bdp@5.1.51:dse-core/src/main/java/com/datastax/bdp/config/LdapConfigResolver.java:79`; `bdp@5.1.51:resources/dse/conf/dse.yaml:170` |
+
+For the node itself: the yaml options `protocol` (default `TLS`), `algorithm`, `cipher_suites`, `require_client_auth`,
+`require_endpoint_verification`, and for the client options `optional`, exist in both blocks, with the suites commented out
+(`bdp@5.1.51:resources/cassandra/conf/cassandra.yaml:1082-1104`); the cipher suite comment lists six suites with RSA key
+exchange or DHE and ECDHE with RSA and AES in CBC mode. No other file names TLS protocol versions. With the JDK defaults
+the protocol context `TLS` lets the JDK choose, so the protocols a DSE 5.1.51 node on Java 8 offers depend on the update
+level of that JDK (a later lab task, as the questionnaire says).
+
+**Evidence.**
+
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/security/SSLFactory.java:60-345`; `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/config/EncryptionOptions.java:37-38`; `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/transport/Server.java:350-375`.
+* `bdp@5.1.51:dse-core/src/main/java/com/datastax/bdp/config/DseConfig.java:658-695`; `bdp@5.1.51:dse-core/src/main/java/com/datastax/bdp/node/transport/SSLOptions.java:25-60`.
+* `bdp@5.1.51:resources/cassandra/conf/jvm.options`; `bdp@5.1.51:resources/cassandra/conf/cassandra-env.sh:101-112`, `:285-293`; `bdp@5.1.51:bin/dse.in.sh:51-73`; `bdp@5.1.51:bin/dse`; `bdp@5.1.51:bin/dsetool:96-101`, `:171-176`.
+* `bdp@5.1.51:debian/control:12-13`, `:53`; `bdp@5.1.51:redhat/dse.spec:16-23`; `bdp@5.1.51:redhat/dse-libcassandra.spec:25-34`.
+* `bdp@5.1.51:resources/cassandra/pylib/cqlshlib/sslhandling.py:30-100`; `bdp@5.1.51:resources/cassandra/conf/cassandra.yaml:1064-1104`.
+* `bdp@5.1.51:build.properties:98`; `bdp@5.1.51:dse-db/build.gradle:196`.
+
+**Confidence.** HIGH for items 1 and 3 and for the engine of internode and client connections. MEDIUM for "no native TLS
+library in the packages": the sources and package lists show none, but the content of a built package was not read. MEDIUM for
+the rows of item 4 that were read only at the lines cited.
+
+**Notes.** The protocols and suites a real node negotiates with an HCD 2.0 node on JDK 17 are a later lab task.
+
+---
+
+### Q66.10 — Clients: what DSE 5.1.51's source decides for drivers in a mixed cluster
+
+**Answer.**
+
+DSE 5.1.51 publishes no per-node native port: drivers must use one port for every node, and the port in each event is the
+port of the local server the client is connected to. The `v5-beta` frame is the V4 frame. Unknown `STARTUP` options are
+ignored silently. A peer is announced to drivers when it gossips `STATUS` as normal, `RPC_READY` as true and
+`RPC_ADDRESS`, and is alive. Continuous paging sends ordinary `READ` and `RANGE_SLICE` messages to other replicas.
+
+**1. The paging state at V4.**
+
+*Row mark.* At V4, V5 and `DSE_V1` the row mark is the clustering of the last returned row, serialized with the clustering
+serializer at messaging version 10 (the 3.0 internode version, frozen on purpose: the comment says it must not change for a
+given protocol version). The clustering types used are a list of `BytesType`, one per clustering column, so a later schema
+change of a clustering type cannot break a paging state in flight. At V3 and below the mark is instead the legacy cell
+name of the last cell of the row, which is not used here.
+
+*Which layout a received paging state has.* Steps of `PagingState.deserialize`:
+
+1. A null buffer gives no paging state.
+2. If the protocol version of the request is above V3, the reader tries three layouts in this order: first `DSE_V1`, then V4/V5, then the legacy layout read as V3.
+3. If the protocol version is V3 or below, the order is the legacy layout read at the request's version, then V4/V5 read as V4, then `DSE_V1`.
+4. The test for the two modern layouts reads four unsigned vints without allocating anything: the length of the partition key, then the key itself, the length of the row mark, then the mark itself, the remaining count, and the remaining-in-partition count. A negative length, or a position at or past the end of the buffer before the last vint is read, makes the test fail.
+5. Where the position ends after the fourth vint decides the layout: exactly at the end of the buffer means the V4/V5 layout; exactly one byte before the end means the `DSE_V1` layout, and that byte is the boolean `inclusive`.
+6. Any other result fails the modern test. The legacy test then applies, which reads short lengths.
+7. When the V4/V5 layout is found, V4 is used for decoding unless the request's version is below `DSE_V1`, in which case the request's version is used; V4 and V5 cannot be told apart from the bytes.
+
+*Undecodable state.* When no layout fits, or an I/O error occurs while decoding (the I/O error itself is swallowed), the reader
+throws a protocol error with the text "Invalid value for the paging state". Its error code is PROTOCOL_ERROR, 0x000A. The
+callers are the query options decoder and the result-set decoder.
+
+**2. V5.** The frame of `v5-beta` is the V4 frame. The decoder has one header of 9 bytes: version byte, flags byte, stream id
+as a short, opcode, and body length as an int. The flags are `COMPRESSED`, `TRACING`, `CUSTOM_PAYLOAD`, `WARNING` and
+`USE_BETA`. A beta version (V5) without `USE_BETA` is refused with "Beta version of the protocol used (<x>), but USE_BETA flag
+is unset". No segment, checksum or other V5-specific framing exists in `transport/` (searched for `segment`, `Segment`,
+`checksum`, no hit). The only V5-specific code is a few message encodings (errors, and the duration type). `V5` is flagged beta
+and `CURRENT` is V4.
+
+**3. Unknown `STARTUP` options.** They are ignored: no log line, no refusal. The decoder reads the string map and upper-cases
+the keys. The server acts on three keys only: `CQL_VERSION` (required, at least 2.99.0), `COMPRESSION` (`snappy` or `lz4`, else
+"Unknown compression algorithm: <x>") and `NO_COMPACT`. `PROTOCOL_VERSIONS` is declared but not read. `DRIVER_NAME`,
+`DRIVER_VERSION`, `CLIENT_ID` and `APPLICATION_NAME` are not read anywhere in `dse-db` or `dse-core` (searched, no hit). The
+bundled Python driver already sends `DRIVER_NAME` and `DRIVER_VERSION` (item 7), so every `cqlsh` connection to DSE 5.1 shows
+this case.
+
+**4. The native port of other nodes.** Absent in DSE 5.1: no per-node native port is published or read.
+
+| Place | Result |
+|---|---|
+| Gossip states | The enum has `STATUS`, `LOAD`, `SCHEMA`, `DC`, `RACK`, `RELEASE_VERSION`, `REMOVAL_COORDINATOR`, `INTERNAL_IP`, `RPC_ADDRESS`, `SEVERITY`, `NET_VERSION`, `HOST_ID`, `TOKENS`, `RPC_READY`, padding. No port state |
+| `system.peers` | `peer`, `data_center`, `host_id`, `preferred_ip`, `rack`, `release_version`, `rpc_address`, `schema_version`, `tokens`. No port column. `system.local` has `rpc_address` and `native_protocol_version`, no port |
+| `dse.yaml` | No key for a native port (searched `resources/dse/conf/dse.yaml` for `port`: only the LDAP server address line) |
+| `cassandra.yaml` | `native_transport_port` 9042 and `native_transport_port_ssl` (default null, which means the same as the plain port) exist, for the local node only |
+| Events | The port in a `TOPOLOGY_CHANGE` or `STATUS_CHANGE` is the port of the server that sends it, for every peer |
+
+`native_transport_port_ssl` exists. With client encryption off, one plain server is started. With encryption on and the two
+ports equal, one encrypted server. With encryption on and different ports, two servers: a plain one and an encrypted one
+(`NativeTransportService`). Each server has its own event notifier, so a client on the encrypted port is told the encrypted
+port for all peers. Setting a different SSL port without client encryption is refused at start with "Encryption must be enabled
+in client_encryption_options for native_transport_port_ssl". Drivers must therefore use the same port on every node, and an
+HCD 2.0 node in the cluster must listen on the same native port as the DSE 5.1 nodes.
+
+**5. Events to drivers about other nodes.**
+
+| Event | Sent when | Gossip trigger |
+|---|---|---|
+| `TOPOLOGY_CHANGE` `NEW_NODE` | the endpoint joined the ring and is RPC ready | `STATUS` normal for an endpoint that was not a ring member (`handleStateNormal`). If `RPC_READY` is not yet true, the event is held back and sent at the next up notification |
+| `TOPOLOGY_CHANGE` `REMOVED_NODE` | the endpoint left | the left or removal path (`handleStateLeft`, removal) |
+| `TOPOLOGY_CHANGE` `MOVED_NODE` | the endpoint moved | `STATUS` normal for an endpoint that was moving |
+| `STATUS_CHANGE` `UP` | the endpoint is alive and RPC ready | `onAlive` for a ring member, or `RPC_READY` changing to true |
+| `STATUS_CHANGE` `DOWN` | the endpoint is dead or no longer RPC ready | `onDead`, or `RPC_READY` changing to false |
+| `SCHEMA_CHANGE` | a schema object was created, updated or dropped on this node, per keyspace, table, type, function and aggregate | no state of the peer; the node's migration listener fires after a local apply, including a change pulled from a peer |
+
+Rules around them:
+
+1. "RPC ready" means: the messaging version of the peer is below 2.2, or its gossip `RPC_READY` is true.
+2. The event carries the address from the peer's `RPC_ADDRESS` state; the any-address value is replaced by the peer's own address.
+3. An event about a peer whose RPC address equals this node's broadcast RPC address is dropped (the localhost case).
+4. Repeats of the same status or topology change for one endpoint are suppressed by a table of the latest event per endpoint.
+
+An HCD 2.0 peer must therefore gossip `STATUS` as normal, `RPC_READY` as true and `RPC_ADDRESS`, and be seen alive, for drivers on
+DSE 5.1 nodes to learn it and use it. If it gossips `RPC_ADDRESS` as the any-address value, drivers get its internode address.
+
+**6. Continuous paging and other replicas.** Nothing special goes on the wire: no verb and no flag is specific to continuous
+paging, and `MessagingService` has no such verb (searched). The coordinator pages with the normal pager, one page at a time,
+and each page is an ordinary read command.
+
+1. A query that reads only local data at consistency ONE or LOCAL_ONE is read locally, with no internode message.
+2. Otherwise a single-partition page goes as verb `READ`.
+3. A range page goes as `RANGE_SLICE`: a paging range command is first created as `PAGED_RANGE`, which is converted to `RANGE_SLICE` for any peer at messaging version 10 or above, so only `RANGE_SLICE` is on the wire between DSE 5.1 nodes and for DSE 6 and HCD peers.
+4. Read repair uses the usual mutation verbs, as for a non-continuous read.
+
+Limit kinds (Q64.32 item 4) for those messages:
+
+| Page | Kind | Ordinal |
+|---|---|---|
+| first page of a query without GROUP BY | `CQL_LIMIT`, row limit set to the page size, with the user's per-partition limit | 0 |
+| later page after a returned key | `CQL_PAGING_LIMIT`, with the last returned key and the remaining count for it | 1 |
+| first page of a GROUP BY query | `CQL_GROUP_BY_LIMIT` | 4 |
+| later GROUP BY page after a returned key | `CQL_GROUP_BY_PAGING_LIMIT` | 5 |
+
+The Thrift kinds 2 and 3 are never used here. The GROUP BY ordinals 4 and 5 are the DSE 5.1 ones; DSE 6 and HCD use other
+numbers for them (A64 Q64.32 item 4), so continuous paging with GROUP BY across versions needs the per-peer table that A64
+asks for. Whether a page is read as a data read or a digest read was not traced; it is the normal read path of
+`StorageProxy`.
+
+**7. Drivers inside DSE 5.1.51.**
+
+| Component | Driver and version | Pinned protocol version |
+|---|---|---|
+| `cqlsh` (Python) | `dse-driver` 2.11.1, a zip in `dse-db/lib`, listed in `dse-db/pylib/requirements.txt` and copied by `gradle/dist.gradle` | none by `cqlsh`: it passes a version only if `cqlshrc` section `protocol` key `version` is set. The driver default is `DSE_V2` (0x42), the driver tries lower versions down to V3 when refused |
+| Java components of the server (`dse-core`, `dse-advrep`, `dse-graph-api`, `dse-dsefs` scala driver, demos) | `dse-java-driver-core` 1.8.3-dse+20201217 (`cassandraDseJavaDriverVersion`), unshaded in `dse-core`, `dse-graph-api` and `dse-dsefs`, shaded in `dse-db` | none found in these modules (searched `withProtocolVersion` and the protocol enum in their main sources) |
+| `cassandra-stress` | the same driver (shaded) | option `protocolVersion`, default the value of `DSE_V1` (65), or the newest supported |
+| Hadoop `CqlConfigHelper` | the same driver | only if the property `cassandra.input.native.protocol.version` is set; otherwise the driver default |
+| Spark | `spark-cassandra-connector` 2.0.13 (`sparkCassandraConnectorVersion`), with its own driver excluded; the Spark dependency list maps `dse-java-driver` to version 1.9.0 | none; continuous paging is enabled only when the connection's protocol version is `DSE_V1` or above and the Spark setting is on |
+
+The `dse-driver` 2.11.1 supports `DSE_V2`, `DSE_V1`, V5 (beta) and V4 and V3. Its beta versions need `allow_beta_protocol_version`.
+A DSE 5.1 server accepts V3, V4, V5 with the beta flag, and `DSE_V1`, so a `cqlsh` from this package negotiates `DSE_V1` with a
+DSE 5.1 node and V4 with an HCD 2.0 node, and does so on each new connection; a control connection to a DSE node and a
+request connection to an HCD node can therefore differ unless the version is pinned. Pinning V4 in `cqlshrc` avoids that.
+
+**Evidence.**
+
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/service/pager/PagingState.java:74-113`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/service/pager/PagingState.java:138-148`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/service/pager/PagingState.java:151-198`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/service/pager/PagingState.java:379-422`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/transport/Frame.java:76-103`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/transport/Frame.java:179-201`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/transport/ProtocolVersion.java:48-95`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/transport/messages/StartupMessage.java:43-117`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/gms/ApplicationState.java:20-48`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/db/SystemKeyspace.java:156-193`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/config/Config.java:161-162`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/config/DatabaseDescriptor.java:695-699`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/config/DatabaseDescriptor.java:1924-1943`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/service/NativeTransportService.java:78-108`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/transport/Server.java:108-108`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/transport/Server.java:465-675`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/service/StorageService.java:2282-2284`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/service/StorageService.java:2360-2416`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/service/StorageService.java:2647-2655`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/service/StorageService.java:2801-2801`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/service/StorageService.java:3009-3027`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/gms/EndpointState.java:148-152`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/service/StorageProxy.java:1706-1723`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/service/StorageProxy.java:2452-2477`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/service/StorageProxy.java:2528-2535`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/db/PartitionRangeReadCommand.java:431-436`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/db/SinglePartitionReadCommand.java:1225-1228`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/net/MessagingService.java:256-264`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/cql3/statements/SelectStatement.java:614-636`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/cql3/statements/SelectStatement.java:690-710`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/cql3/statements/SelectStatement.java:1030-1064`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/service/pager/AbstractQueryPager.java:94-141`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/service/pager/SinglePartitionPager.java:95-101`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/service/pager/PartitionRangeQueryPager.java:90-126`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/db/filter/DataLimits.java:84-84`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/db/filter/DataLimits.java:392-400`,
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/db/filter/DataLimits.java:717-746`,
+`bdp@5.1.51:build.properties:13-13`,
+`bdp@5.1.51:build.properties:139-139`,
+`bdp@5.1.51:dse-core/build.gradle:82-84`,
+`bdp@5.1.51:dse-db/build.gradle:147-147`,
+`bdp@5.1.51:dse-db/build.gradle:235-235`,
+`bdp@5.1.51:dse-spark/build.gradle:42-43`,
+`bdp@5.1.51:dse-spark/build.gradle:410-411`,
+`bdp@5.1.51:dse-db/pylib/requirements.txt:6-6`,
+`bdp@5.1.51:gradle/dist.gradle:209-209`,
+`bdp@5.1.51:dse-db/bin/cqlsh.py:164-172`,
+`bdp@5.1.51:dse-db/bin/cqlsh.py:521-525`,
+`bdp@5.1.51:dse-db/bin/cqlsh.py:2352-2352`,
+`bdp@5.1.51:dse-db/lib/dse-driver-internal-only-2.11.1.zip` (inside it: `dse/cluster.py:578`, `dse/cluster.py:1087-1089`,
+`dse/connection.py:110`, `dse/connection.py:1180-1181`, `dse/__init__.py:160`),
+`bdp@5.1.51:dse-db/src/java/org/apache/cassandra/hadoop/cql3/CqlConfigHelper.java:334-337`,
+`bdp@5.1.51:dse-db/tools/stress/src/org/apache/cassandra/stress/settings/SettingsMode.java:160-160`,
+`bdp@5.1.51:dse-spark/src/main/scala/com/datastax/bdp/spark/DseCassandraConnectionFactory.scala:122-132`,
+`docs/dse-to-cc5/collect/answers/A64-dse-51.md`, sections Q64.32 and Q64.63.
+
+**Confidence.** HIGH for items 1 to 5 and for the verbs of item 6. MEDIUM for the limit kinds of later pages (read from the
+pager code, no run) and for the driver versions: the Java driver version is the one the build file names, and the shaded jar
+was not opened. The Python driver was read from the zip in the tree.
+
+**Notes.** The behaviour of real drivers when coordinators differ in their offer of `DSE_V1` is a later lab task. A64 Q64.32
+item 6 is correct; this section only adds the V4 mark encoding and the error.
