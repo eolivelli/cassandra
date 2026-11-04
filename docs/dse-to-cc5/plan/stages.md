@@ -3972,6 +3972,19 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    all), a questionnaire Q66 for F2 to F8, F10 and F11 (F9 goes to Q65), and the series plan, starting from the
    analysis's proposed P27 to P37; A65 (decision 3ed) feeds the writer of big `me`. *Update (2026-11-04, A65): F9 is
    answered by A65 (Q65.3) and the sizing study: the digest of `me` is `Digest.crc32` (`plan/patches.md` 9.2.4).*
+   *Update (2026-11-04, A66): Q66 is answered by A66 (`collect/answers/A66-dse-51-followups.md`, the ten questions, read
+   in the DSE 5.1.51 source): F2 to F8, F10, F11 and the contradictions C1 to C3 of A64. With F1 settled (decision 3ef)
+   and F9 answered (A65), the preconditions of this decision before code are met, except for the owner's choices of the
+   series plan (`plan/patches.md` 9.7), which stay open. The series plan is updated (`plan/patches.md` section 9, 9.6):
+   no patch waits on a question any longer; what A66 read but could not observe goes to the lab matrix (9.5, cells 1, 3,
+   4, 5 and 10); P30's `SerializationHeader` part is required, since a 5.1.51 compaction names all five DSE columns in
+   the header, and P30 also replays the commit log writes of DSE's persister; P31 answers the three repair requests 5.1
+   sends with `CAL_BAC` with a failure response and ignores the schema pushes and answers the pulls of 5.1 nodes with no
+   schema, which A66 shows 5.1 sends whenever a handshake stored messaging version 11 last; P33 refuses DSE's RLAC
+   filter expression; P35 blocks while Thrift is on, as it is unless turned off (the installed `cassandra.yaml` has
+   `start_rpc: true`). A66 corrects A64 in Q64.9 (a citation), Q64.20 (row 7), Q64.35, Q64.37, Q64.45, Q64.54, Q64.56
+   (item 1.1) and Q64.57 (item 3). Two new choices are proposed to the owner (`plan/patches.md` 9.7, items 14 and 15:
+   the native port the HCD nodes keep, and schema changes made on a 5.1 node during the upgrade).*
 3ef. (2026-11-04) **DSE 5.1: the release, and the rollback of a single-node cluster.** The owner, on the analysis's
    question F1 (decision 3ee): "1. 5.1.51 is neough for now. 2. yes, because during the upgrade the application that
    uses the database may have written data and we cannot lose it". So the 5.1 series requires DSE 5.1.51 (the release
@@ -3982,7 +3995,11 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    node of a larger cluster. This amends 3ed for a single-node cluster: its rollback window is not closed when the node
    runs HCD 2.0; when it ends is for the series plan. For larger clusters 3ed's window stands. The analysis's reading
    that a single-node cluster needs no rollback and no writer of `me` (issue #109, "Single-node clusters") is
-   rejected. This settles the first of 3ee's preconditions; Q66 and the series plan remain.
+   rejected. This settles the first of 3ee's preconditions; Q66 and the series plan remain. *Update (2026-11-04, A66):
+   Q66 is answered (A66) and the series plan (`plan/patches.md` section 9) is updated with it, so 3ee's preconditions
+   are met, except for the owner's choices of the series plan (`plan/patches.md` 9.7). A66 changes nothing of this
+   decision: the release rule matches `3.11.3.` and digits, a 5.1.51 node's release being `3.11.3.5151` (Q66.2, from the
+   build files, the lab confirms it), and the single-node rollback keeps the proposal of `plan/patches.md` 9.2.5.*
 3eg. (2026-11-04) **DSE 5.1: the header of the DSE files copied into P34.** The owner, on item 11 of the series plan's
    choices (`plan/patches.md` 9.7): "Licence header -> we have to convert it to the new IBM Apach licensed header in
    datastax/cassandra". So a DSE source file that P34 adds to the tree as a new file, from the branch
