@@ -3966,6 +3966,17 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    answer to the analysis's question F1 (the minimum 5.1.x, and whether a single-node cluster needs a rollback at
    all), a questionnaire Q66 for F2 to F8, F10 and F11 (F9 goes to Q65), and the series plan, starting from the
    analysis's proposed P27 to P37; A65 (decision 3ed) feeds the writer of big `me`.
+3ef. (2026-11-04) **DSE 5.1: the release, and the rollback of a single-node cluster.** The owner, on the analysis's
+   question F1 (decision 3ee): "1. 5.1.51 is neough for now. 2. yes, because during the upgrade the application that
+   uses the database may have written data and we cannot lose it". So the 5.1 series requires DSE 5.1.51 (the release
+   A64 read, and the latest 5.1.x, decision 3eb); an older 5.1.x is not supported for now (whether the preflight
+   refuses it is for the series plan). A single-node cluster too must be able to go back to DSE 5.1 without losing what
+   clients wrote while it ran HCD 2.0: restoring the `pre-hcd-<timestamp>` snapshot alone is not enough, so the
+   rollback keeps the data the node wrote, in sstables DSE 5.1 reads (the writer of big `me`, decision 3ed), as for a
+   node of a larger cluster. This amends 3ed for a single-node cluster: its rollback window is not closed when the node
+   runs HCD 2.0; when it ends is for the series plan. For larger clusters 3ed's window stands. The analysis's reading
+   that a single-node cluster needs no rollback and no writer of `me` (issue #109, "Single-node clusters") is
+   rejected. This settles the first of 3ee's preconditions; Q66 and the series plan remain.
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
