@@ -274,11 +274,16 @@ public class DseViewWireFormatTest extends CQLTester
             // every copy of the command keeps the filter DSE sent
             assertThat(received.withUpdatedLimit(DataLimits.cqlLimits(2)).columnFilter().dseColumnFilter()).isEqualTo(dseFilter);
 
-            ByteBuffer answer = serialize(ReadResponse.serializer, respond(received), VERSION_3014);
+            ReadResponse response = respond(received);
+            ByteBuffer answer = serialize(ReadResponse.serializer, response, VERSION_3014);
             List<Row> dseRows = asDse(() -> rows(deserialize(ReadResponse.serializer, answer, VERSION_3014).makeIterator(dseCommand)));
             assertThat(dseRows).hasSize(local.size());
             for (int i = 0; i < local.size(); i++)
                 assertDseRowOf(local.get(i), dseRows.get(i));
+            // the data is serialized again at 11, with the hidden cells and the filter DSE sent: a view row has no
+            // complex column, so its bytes are those of the data built at the current version
+            ByteBuffer current = serialize(ReadResponse.serializer, response, MessagingService.current_version);
+            assertThat(answer).isEqualTo(pre40Answer(current));
         }
 
         // concretely: the rows written by INSERT, INSERT with a TTL, INSERT then UPDATE of v, and UPDATE
@@ -305,6 +310,74 @@ public class DseViewWireFormatTest extends CQLTester
         assertThat(reversed).hasSize(3);
         assertHiddenCell(reversed.get(0), 14, Cell.NO_TTL, Cell.NO_DELETION_TIME, false);
         assertHiddenCell(reversed.get(2), 11, 3600, expiresAt, false);
+    }
+
+    /**
+     * A view row with an assigned and an appended collection, read by a DSE coordinator: the row layout writes a LIVE
+     * complex deletion for the appended one, and the data sent at 11, with the hidden cells, is the data serialized at
+     * 11, where LIVE is encoded as a 32-bit reader reads it, not the data built at the current version.
+     */
+    @Test
+    public void readFromDseCoordinatorOfCollectionsIsSerializedAt11() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, v text, l1 list<int>, l2 list<int>, PRIMARY KEY (pk, ck))");
+        String viewName = createView(VIEW_QUERY);
+        dseHiddenColumns.put(Pair.create(KEYSPACE, viewName), List.of(DSE_V));
+        TableMetadata listView = getColumnFamilyStore(KEYSPACE, viewName).metadata();
+        TableMetadata dseListView = listView.unbuild().addRegularColumn(".v", UTF8Type.instance).build();
+        ColumnMetadata hidden = dseListView.getColumn(ByteBufferUtil.bytes(".v"));
+        ColumnMetadata l1 = dseListView.getColumn(ByteBufferUtil.bytes("l1"));
+        ColumnMetadata l2 = dseListView.getColumn(ByteBufferUtil.bytes("l2"));
+        execute("INSERT INTO %s (pk, ck, v, l1) VALUES (1, 1, 'a', [1]) USING TIMESTAMP 10");
+        execute("UPDATE %s USING TIMESTAMP 11 SET l2 = l2 + [2] WHERE pk = 1 AND ck = 1");
+
+        long nowInSec = FBUtilities.nowInSeconds();
+        DecoratedKey key = listView.partitioner.decorateKey(ByteBufferUtil.bytes("a"));
+        ClusteringIndexSliceFilter allRows = new ClusteringIndexSliceFilter(Slices.ALL, false);
+        SinglePartitionReadCommand dseCommand = SinglePartitionReadCommand.create(dseListView, nowInSec,
+                                                                                  ColumnFilter.all(dseListView),
+                                                                                  RowFilter.none(), DataLimits.NONE,
+                                                                                  key, allRows);
+        ByteBuffer sent = asDse(() -> serialize(ReadCommand.serializer, dseCommand, VERSION_3014));
+        ReadResponse response = respond(deserialize(ReadCommand.serializer, sent, VERSION_3014));
+        ByteBuffer answer = serialize(ReadResponse.serializer, response, VERSION_3014);
+
+        // the DSE side reads back the row with its hidden cell, the deletion of l1 and the cell appended to l2 (the
+        // reader of this software takes l2's deletion for LIVE whatever its local deletion time: the encoding of LIVE
+        // for a 32-bit reader is checked by the bytes below)
+        List<Row> dseRows = asDse(() -> rows(deserialize(ReadResponse.serializer, answer, VERSION_3014)
+                                                 .makeIterator(dseCommand)));
+        assertThat(dseRows).hasSize(1);
+        Row dseRow = dseRows.get(0);
+        assertThat(dseRow.getCell(hidden)).isNotNull();
+        assertThat(dseRow.hasComplexDeletion()).isTrue();
+        assertThat(dseRow.getComplexColumnData(l1).complexDeletion().markedForDeleteAt()).isEqualTo(9);
+        assertThat(dseRow.getComplexColumnData(l2).complexDeletion().isLive()).isTrue();
+        assertThat(dseRow.getComplexColumnData(l2).cellsCount()).isEqualTo(1);
+
+        // those rows serialized at 11 by the DSE side, with LIVE in the encoding of a 32-bit reader, are the data sent
+        ByteBuffer dseData = asDse(() -> dataAt11(deserialize(ReadResponse.serializer, answer, VERSION_3014),
+                                                  dseCommand));
+        try (DataOutputBuffer expected = new DataOutputBuffer())
+        {
+            ByteBufferUtil.writeWithVIntLength(ByteBufferUtil.EMPTY_BYTE_BUFFER, expected);
+            ByteBufferUtil.writeWithVIntLength(dseData, expected);
+            assertThat(answer).isEqualTo(expected.buffer());
+        }
+        // and they differ from the data built at the current version, which has the zero delta for LIVE
+        ByteBuffer current = serialize(ReadResponse.serializer, response, MessagingService.current_version);
+        assertThat(answer).isNotEqualTo(pre40Answer(current));
+    }
+
+    private static ByteBuffer dataAt11(ReadResponse response, SinglePartitionReadCommand command) throws IOException
+    {
+        try (UnfilteredPartitionIterator partitions = response.makeIterator(command);
+             DataOutputBuffer out = new DataOutputBuffer())
+        {
+            UnfilteredPartitionIterators.serializerForIntraNode()
+                                        .serialize(partitions, command.columnFilter(), out, VERSION_3014);
+            return out.asNewBuffer();
+        }
     }
 
     /** A range read of the view coordinated by DSE, and the one this software sends to a DSE replica. */
@@ -1192,6 +1265,21 @@ public class DseViewWireFormatTest extends CQLTester
             }
         }
         return rows;
+    }
+
+    /** The data response {@code answer}, serialized from 4.0 on, as serialized at 11: without the repaired data. */
+    private static ByteBuffer pre40Answer(ByteBuffer answer) throws IOException
+    {
+        try (DataInputBuffer in = new DataInputBuffer(answer, true);
+             DataOutputBuffer out = new DataOutputBuffer())
+        {
+            ByteBufferUtil.writeWithVIntLength(ByteBufferUtil.readWithVIntLength(in), out);
+            ByteBufferUtil.readWithVIntLength(in);
+            in.readBoolean();
+            ByteBufferUtil.writeWithVIntLength(ByteBufferUtil.readWithVIntLength(in), out);
+            assertThat(in.available()).isZero();
+            return out.buffer();
+        }
     }
 
     private static ReadResponse respond(ReadCommand command)
