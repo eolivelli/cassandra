@@ -140,7 +140,7 @@ public class UnfilteredRowIteratorSerializer
         SerializationHelper helper = new SerializationHelper(header);
 
         if (!partitionDeletion.isLive())
-            header.writeDeletionTime(partitionDeletion, out);
+            header.writeDeletionTime(partitionDeletion, out, version);
 
         if (hasStatic)
             UnfilteredSerializer.serializer.serialize(staticRow, helper, out, version);
@@ -179,7 +179,7 @@ public class UnfilteredRowIteratorSerializer
         size += SerializationHeader.serializer.serializedSizeForMessaging(header, selection, hasStatic);
 
         if (!partitionDeletion.isLive())
-            size += header.deletionTimeSerializedSize(partitionDeletion);
+            size += header.deletionTimeSerializedSize(partitionDeletion, version);
 
         if (hasStatic)
             size += UnfilteredSerializer.serializer.serializedSize(staticRow, helper, version);

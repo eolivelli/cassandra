@@ -63,6 +63,7 @@ import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.FileUtils;
+import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.TableMetadataRef;
@@ -271,7 +272,7 @@ public class SerializationHeaderTest
 
         try (DataOutputBuffer out = new DataOutputBuffer())
         {
-            header.writeDeletionTime(DeletionTime.LIVE, out);
+            header.writeDeletionTime(DeletionTime.LIVE, out, MessagingService.current_version);
 
             try (DataInputBuffer in = new DataInputBuffer(out.getData(), 0, out.getLength()))
             {

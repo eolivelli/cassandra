@@ -137,6 +137,43 @@ public abstract class ReadResponse
         return sb.toString();
     }
 
+    /**
+     * Whether partitions serialized at {@code dataVersion} must be serialized again for a reader at {@code readerVersion}.
+     * The partition format only differs across the 5.0 boundary, in the encoding of a LIVE complex deletion
+     * (see {@link SerializationHeader#writeDeletionTime}), so a query that fetches no complex column keeps its bytes.
+     */
+    static boolean needsReserialization(ColumnFilter selection, int dataVersion, int readerVersion)
+    {
+        if (!MessagingService.isVersion50OrLater(dataVersion) || MessagingService.isVersion50OrLater(readerVersion))
+            return false;
+
+        if (selection == null)
+            return true;
+
+        RegularAndStaticColumns fetched = selection.fetchedColumns();
+        return fetched.statics.hasComplex() || fetched.regulars.hasComplex();
+    }
+
+    /**
+     * Deserializing with the selection of the command is not lossy for the coordinator, which applies the same
+     * selection to what it reads.
+     */
+    static ByteBuffer reserialize(ByteBuffer data, int dataVersion, int readerVersion, TableMetadata metadata, ColumnFilter selection)
+    {
+        try (DataInputBuffer in = new DataInputBuffer(data, true);
+             DataOutputBuffer out = new DataOutputBuffer(data.remaining());
+             UnfilteredPartitionIterator iterator = UnfilteredPartitionIterators.serializerForIntraNode().deserialize(in, dataVersion, metadata, selection, DeserializationHelper.Flag.LOCAL))
+        {
+            UnfilteredPartitionIterators.serializerForIntraNode().serialize(iterator, selection, out, readerVersion);
+            return out.buffer();
+        }
+        catch (IOException e)
+        {
+            // We're (de)serializing in memory so this shouldn't happen
+            throw new RuntimeException(e);
+        }
+    }
+
     protected static ByteBuffer makeDigest(UnfilteredPartitionIterator iterator, ReadCommand command)
     {
         Digest digest = Digest.forReadResponse();
@@ -193,17 +230,44 @@ public abstract class ReadResponse
     // built on the owning node responding to a query
     private static class LocalDataResponse extends DataResponse
     {
+        private final TableMetadata metadata;
+        private final ColumnFilter selection;
+        private volatile ByteBuffer dataForPre50Reader;
+
         private LocalDataResponse(UnfilteredPartitionIterator iter, ReadCommand command, RepairedDataInfo rdi)
         {
             super(build(iter, command.columnFilter()),
                   rdi.getDigest(), rdi.isConclusive(),
                   MessagingService.current_version,
                   DeserializationHelper.Flag.LOCAL);
+            this.metadata = command.metadata();
+            this.selection = command.columnFilter();
         }
 
         private LocalDataResponse(UnfilteredPartitionIterator iter, ColumnFilter selection)
         {
-            super(build(iter, selection), null, false, MessagingService.current_version, DeserializationHelper.Flag.LOCAL);
+            this(iter.metadata(), build(iter, selection), selection);
+        }
+
+        private LocalDataResponse(TableMetadata metadata, ByteBuffer data, ColumnFilter selection)
+        {
+            super(data, null, false, MessagingService.current_version, DeserializationHelper.Flag.LOCAL);
+            this.metadata = metadata;
+            this.selection = selection;
+        }
+
+        @Override
+        ByteBuffer dataFor(int version)
+        {
+            if (!needsReserialization(selection, MessagingService.current_version, version))
+                return super.dataFor(version);
+
+            // Every pre-5.0 version shares one layout, and a response is computed for a single coordinator. It is
+            // sized and then written, so keep the result. A concurrent computation only repeats the work.
+            ByteBuffer reserialized = dataForPre50Reader;
+            if (reserialized == null)
+                dataForPre50Reader = reserialized = reserialize(super.dataFor(version), MessagingService.current_version, version, metadata, selection);
+            return reserialized;
         }
 
         private static ByteBuffer build(UnfilteredPartitionIterator iter, ColumnFilter selection)
@@ -277,6 +341,14 @@ public abstract class ReadResponse
             }
         }
 
+        /**
+         * @return the serialized partitions to send to a reader at the given messaging version
+         */
+        ByteBuffer dataFor(int version)
+        {
+            return data;
+        }
+
         public boolean mayIncludeRepairedDigest()
         {
             return dataSerializationVersion >= MessagingService.VERSION_40;
@@ -328,7 +400,7 @@ public abstract class ReadResponse
                 ByteBufferUtil.writeWithVIntLength(response.repairedDataDigest(), out);
                 out.writeBoolean(response.isRepairedDigestConclusive());
 
-                ByteBuffer data = ((DataResponse)response).data;
+                ByteBuffer data = ((DataResponse)response).dataFor(version);
                 ByteBufferUtil.writeWithVIntLength(data, out);
             }
         }
@@ -365,10 +437,7 @@ public abstract class ReadResponse
                 size += ByteBufferUtil.serializedSizeWithVIntLength(response.repairedDataDigest());
                 size += 1;
 
-                // In theory, we should deserialize/re-serialize if the version asked is different from the current
-                // version as the content could have a different serialization format. So far though, we haven't made
-                // change to partition iterators serialization since 3.0 so we skip this.
-                ByteBuffer data = ((DataResponse)response).data;
+                ByteBuffer data = ((DataResponse)response).dataFor(version);
                 size += ByteBufferUtil.serializedSizeWithVIntLength(data);
             }
             return size;

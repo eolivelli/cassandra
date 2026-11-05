@@ -255,9 +255,26 @@ public abstract class MultiRangeReadResponse extends ReadResponse
      */
     private static class LocalDataResponse extends DataResponse
     {
+        private final MultiRangeReadCommand command;
+        private volatile ByteBuffer dataForPre50Reader;
+
         private LocalDataResponse(UnfilteredPartitionIterator iterator, MultiRangeReadCommand command)
         {
             super(build(iterator, command.columnFilter()), MessagingService.current_version, DeserializationHelper.Flag.FROM_REMOTE);
+            this.command = command;
+        }
+
+        @Override
+        ByteBuffer dataFor(int version)
+        {
+            if (!ReadResponse.needsReserialization(command.columnFilter(), MessagingService.current_version, version))
+                return super.dataFor(version);
+
+            // See ReadResponse.LocalDataResponse.dataFor
+            ByteBuffer reserialized = dataForPre50Reader;
+            if (reserialized == null)
+                dataForPre50Reader = reserialized = ReadResponse.reserialize(super.dataFor(version), MessagingService.current_version, version, command.metadata(), command.columnFilter());
+            return reserialized;
         }
 
         private static ByteBuffer build(UnfilteredPartitionIterator iterator, ColumnFilter selection)
@@ -307,6 +324,14 @@ public abstract class MultiRangeReadResponse extends ReadResponse
             this.data = data;
             this.dataSerializationVersion = dataSerializationVersion;
             this.flag = flag;
+        }
+
+        /**
+         * @return the serialized partitions to send to a reader at the given messaging version
+         */
+        ByteBuffer dataFor(int version)
+        {
+            return data;
         }
 
         public UnfilteredPartitionIterator makeIterator(ReadCommand command)
@@ -386,7 +411,7 @@ public abstract class MultiRangeReadResponse extends ReadResponse
                 ByteBufferUtil.writeWithVIntLength(response.repairedDataDigest(), out);
                 out.writeBoolean(response.isRepairedDigestConclusive());
             }
-            ByteBuffer data = ((DataResponse)response).data;
+            ByteBuffer data = ((DataResponse)response).dataFor(version);
             ByteBufferUtil.writeWithVIntLength(data, out);
         }
 
@@ -415,7 +440,7 @@ public abstract class MultiRangeReadResponse extends ReadResponse
                 size += 1;
             }
             assert version >= MessagingService.VERSION_30;
-            ByteBuffer data = ((DataResponse)response).data;
+            ByteBuffer data = ((DataResponse)response).dataFor(version);
             size += ByteBufferUtil.serializedSizeWithVIntLength(data);
             return size;
         }

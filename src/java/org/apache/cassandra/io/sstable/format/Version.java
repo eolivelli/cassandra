@@ -20,6 +20,7 @@ package org.apache.cassandra.io.sstable.format;
 import java.util.Objects;
 import java.util.regex.Pattern;
 
+import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 
 
@@ -49,6 +50,16 @@ public abstract class Version
     public abstract boolean isLatestVersion();
 
     public abstract int correspondingMessagingVersion(); // Only use by storage that 'storeRows' so far
+
+    /**
+     * The messaging version to serialize the rows of the data file with. It differs from
+     * {@link #correspondingMessagingVersion()} for the BTI versions before {@code da}: they all report
+     * {@link MessagingService#VERSION_50}, but they have the 4.0 layout and HCD 1.x can read them.
+     */
+    public int dataSerializationVersion()
+    {
+        return hasUIntDeletionTime() ? correspondingMessagingVersion() : Math.min(correspondingMessagingVersion(), MessagingService.VERSION_40);
+    }
 
     public abstract boolean hasCommitLogLowerBound();
 

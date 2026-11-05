@@ -49,6 +49,7 @@ import org.apache.cassandra.io.sstable.metadata.MetadataComponent;
 import org.apache.cassandra.io.sstable.metadata.MetadataType;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
+import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.serializers.AbstractTypeSerializer;
@@ -193,16 +194,44 @@ public class SerializationHeader
         out.writeUnsignedVInt32(ttl - stats.minTTL);
     }
 
-    public void writeDeletionTime(DeletionTime dt, DataOutputPlus out) throws IOException
+    /**
+     * @param version the serialization version of the reader; it decides how a LIVE deletion is encoded, see
+     *                {@link #liveLocalDeletionTime(int)}
+     */
+    public void writeDeletionTime(DeletionTime dt, DataOutputPlus out, int version) throws IOException
     {
         writeTimestamp(dt.markedForDeleteAt(), out);
-        // LIVE DeletionTime has localDeletionTime=Long.MAX_VALUE which overflows the 32-bit delta encoding
-        // (Long.MAX_VALUE - minLocalDeletionTime doesn't fit in an int). Write a zero delta instead;
-        // the read side recognizes LIVE by markedForDeleteAt == Long.MIN_VALUE.
-        if (dt.isLive())
-            writeLocalDeletionTime(stats.minLocalDeletionTime, out);
-        else
-            writeLocalDeletionTime(dt.localDeletionTime(), out);
+        writeLocalDeletionTime(dt.isLive() ? liveLocalDeletionTime(version) : dt.localDeletionTime(), out);
+    }
+
+    /**
+     * The local deletion time to encode for a LIVE deletion. Its real value, {@link Long#MAX_VALUE}, overflows the
+     * 32-bit delta encoding.
+     * <p>
+     * From 5.0 on, the reader recognizes LIVE by {@code markedForDeleteAt == Long.MIN_VALUE} and ignores the local
+     * deletion time, so we write a zero delta. A 4.0-based reader (HCD 1.x) only decodes LIVE from
+     * {@code localDeletionTime == Integer.MAX_VALUE}, so it gets what Cassandra 4.0 writes. It would decode a zero delta
+     * as a deletion at {@code Long.MIN_VALUE}. Its row builder happens to discard that deletion (see
+     * {@code BTreeRow.CellResolver}), but the format should not depend on it.
+     * <p>
+     * That value cannot be encoded when the header minimum is not a 32-bit local deletion time. A 4.0-based reader
+     * cannot decode such a header in any case, so we refuse to send it. An sstable is different: this node, or another
+     * 5.0-based one, may be its only reader (BTI {@code cc} sstables are written with no 2038 cap outside of the storage
+     * compatibility modes), and failing would stop flushes and compactions.
+     */
+    private long liveLocalDeletionTime(int version)
+    {
+        if (MessagingService.isVersion50OrLater(version))
+            return stats.minLocalDeletionTime;
+
+        if (stats.minLocalDeletionTime >= 0 && stats.minLocalDeletionTime <= Integer.MAX_VALUE)
+            return Integer.MAX_VALUE;
+
+        if (isForSSTable)
+            return stats.minLocalDeletionTime;
+
+        throw new IllegalStateException(String.format("Cannot serialize a minimum local deletion time of %d at messaging version %d: it does not fit in 32 bits",
+                                                      stats.minLocalDeletionTime, version));
     }
 
     public long readTimestamp(DataInputPlus in) throws IOException
@@ -225,8 +254,9 @@ public class SerializationHeader
         long markedAt = readTimestamp(in);
         long localDeletionTime = readLocalDeletionTime(in);
         // markedForDeleteAt == Long.MIN_VALUE means LIVE (no deletion). The localDeletionTime may be corrupt
-        // due to a 32-bit overflow bug in the delta encoding of Long.MAX_VALUE (CASSANDRA-14227), so we
-        // ignore it and return LIVE directly. This handles both old (broken) and new (fixed) sstables.
+        // due to a 32-bit overflow bug in the delta encoding of Long.MAX_VALUE (CASSANDRA-14227), and its encoding
+        // depends on the version (see liveLocalDeletionTime), so we ignore it and return LIVE directly. This handles
+        // both old (broken) and new (fixed) sstables.
         if (markedAt == Long.MIN_VALUE)
             return DeletionTime.LIVE;
         return DeletionTime.build(markedAt, localDeletionTime);
@@ -247,10 +277,10 @@ public class SerializationHeader
         return TypeSizes.sizeofUnsignedVInt(ttl - stats.minTTL);
     }
 
-    public long deletionTimeSerializedSize(DeletionTime dt)
+    public long deletionTimeSerializedSize(DeletionTime dt, int version)
     {
         return timestampSerializedSize(dt.markedForDeleteAt())
-               + localDeletionTimeSerializedSize(dt.isLive() ? stats.minLocalDeletionTime : dt.localDeletionTime());
+               + localDeletionTimeSerializedSize(dt.isLive() ? liveLocalDeletionTime(version) : dt.localDeletionTime());
     }
 
     public void skipTimestamp(DataInputPlus in) throws IOException
