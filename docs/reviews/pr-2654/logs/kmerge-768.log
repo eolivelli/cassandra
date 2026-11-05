@@ -1,0 +1,63 @@
+WARNING: Using incubator modules: jdk.incubator.vector
+WARNING: A restricted method in java.lang.foreign.AddressLayout has been called
+WARNING: java.lang.foreign.AddressLayout::withTargetLayout has been called by io.github.jbellis.jvector.vector.cnative.NativeSimdOps in an unnamed module
+WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
+WARNING: Restricted methods will be blocked in a future release unless native access is enabled
+
+Nov 05, 2026 1:28:38 PM io.github.jbellis.jvector.vector.VectorizationProvider lookup
+INFO: Native Vector API enabled. Using NativeVectorizationProvider.
+Nov 05, 2026 1:28:38 PM io.github.jbellis.jvector.vector.VectorizationProvider lookup
+INFO: Highway ISA tier: avx2, Env variable JVECTOR_MAX_ISA: (not set)
+Nov 05, 2026 1:29:01 PM io.github.jbellis.jvector.util.PhysicalCoreExecutor resolvePhysicalCoreCount
+INFO: PhysicalCoreExecutor: using 8 worker threads, determined by OS topology probe on "Linux" (detected 8 physical cores, clamped to availableProcessors=16).
+n=1000000 dim=768 sources=4 cores=16; built sources in 361.1s
+K | method | total_s | slowest_shard_s | recall@10 (top-10 over all shards)
+13:35:42 [main] INFO io.github.jbellis.jvector.graph.disk.SidecarCompactionStrategy - Retraining sidecar compressor (ImmutablePQVectors) on merged sources
+13:35:42 [main] INFO io.github.jbellis.jvector.graph.disk.PQRetrainer - Training PQ using balanced sampling across sources
+13:35:42 [main] INFO io.github.jbellis.jvector.graph.disk.PQRetrainer - Collected 128000 training samples
+13:35:42 [main] INFO io.github.jbellis.jvector.graph.disk.PQRetrainer - Extracted 128000 vectors in 116ms; starting PQ refinement
+13:35:52 [main] INFO io.github.jbellis.jvector.graph.disk.PQRetrainer - PQ refinement complete in 9960ms
+13:35:52 [main] INFO io.github.jbellis.jvector.graph.disk.SidecarCompactionStrategy - Full-precision sources: the scratch region holds the vectors in merged order (nothing is trained, nothing quantized is written)
+13:35:57 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - Merged upper layer 1: 31911 nodes
+13:35:57 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - Merged upper layer 2: 905 nodes
+13:35:57 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - Merged upper layer 3: 20 nodes
+13:35:57 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - Upper layers merged in 4279 ms
+13:35:57 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - Merged cells: hub map from the merged upper layers (levels 1..3, 31911 level-1 nodes, 93 MB of level-1 vectors mapped) in 144 ms
+13:35:57 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - Region ordinals: merged hierarchy (levels 1..3), 31911 level-1 nodes walked
+13:36:15 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - Region ordinals assigned (region order): 1000000 ordinals across 4 sources in 17903 ms
+13:36:15 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - Level-0 candidates are scanned and scored on the vectors themselves (3072 B per node in scratch)
+13:36:47 [main] INFO io.github.jbellis.jvector.graph.disk.PQRetrainer - Trained a 192-subspace PQ on 128000 sampled vectors in 32670ms
+13:36:47 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - Diversity comparisons use a 192-subspace wide code (192 B per node); every candidate score stays exact
+13:36:47 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - Writing compacted graph : 1000000 total nodes, maxOrdinal=999999, dimension=768, degree=32
+13:36:59 [main] INFO io.github.jbellis.jvector.graph.disk.QuantizationCompactionStrategy - Sidecar code pre-encode: 1000000 nodes encoded into 183 MB in-output cache across 1 mapping(s) (offset 3212466300)
+13:37:12 [main] INFO io.github.jbellis.jvector.graph.disk.QuantizationCompactionStrategy - Merge-time code pre-encode: 1000000 nodes encoded into 2929 MB in-output cache across 3 mapping(s) (offset 3404466300), plus 183 MB of 192-byte secondary codes
+13:37:12 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - Cross-link: L0 source order [0, 1, 2, 3] (ascending live nodes), 16 reverse slots/node, 1048576 ordinals/band
+13:37:12 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - Diversity code cache ready
+13:37:12 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - Cross-link search budget: searchTopK=32 per target
+13:37:12 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - Compacting level 0 (base layer)
+13:37:13 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - L0 source 0: 250000 nodes in region-ordinal order
+13:37:13 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - Cell walk: source 0 in ranges of 419907 nodes
+13:37:47 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - Cell walk: source 0 ordinals [0, 250000): probes 7025 ms, 168287818 (cell, node) pairs over 3 targets, walk 27470 ms
+13:38:06 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - L0 source 1: 250000 nodes in region-ordinal order
+13:38:06 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - Cell walk: source 1 in ranges of 629861 nodes
+13:38:31 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - Cell walk: source 1 ordinals [250000, 500000): probes 6612 ms, 111997731 (cell, node) pairs over 2 targets, walk 18664 ms
+13:38:47 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - L0 source 2: 250000 nodes in region-ordinal order
+13:38:47 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - Cell walk: source 2 in ranges of 1048576 nodes
+13:39:04 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - Cell walk: source 2 ordinals [500000, 750000): probes 6695 ms, 55744457 (cell, node) pairs over 1 targets, walk 9626 ms
+13:39:17 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - L0 source 3: 250000 nodes in region-ordinal order
+13:39:27 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - Cross-link: 14421 of 1000000 nodes took the retained-only fast path
+13:39:27 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - Finalize prefetch: 24729433 rows touched for 71996166 requested (2.91x shared)
+13:39:27 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - Cell join: 1500000 scans, 2223 codes/scan
+13:39:27 [main] INFO io.github.jbellis.jvector.graph.disk.BandedReverseCandidateBuffer - Reverse offers: 17803215 offers onto 668899 touched targets (16 slots/target), 271 MB spilled
+13:39:27 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - Wide code: 79533336 candidate scores from the wide cache
+13:39:27 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - Writing merged upper layer 1 (31911 nodes)
+13:39:27 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - Writing merged upper layer 2 (905 nodes)
+13:39:27 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - Writing merged upper layer 3 (20 nodes)
+13:39:27 [main] INFO io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexCompactor - Compaction complete: /tmp/work/mb/km11509894144214831360/m1_0
+13:39:27 [main] INFO io.github.jbellis.jvector.graph.disk.SidecarCompactionStrategy - Streaming 1000000 merged ordinals to /tmp/work/mb/km11509894144214831360/m1_0.pq (977 chunks of up to 1024 entries each, from pre-encode cache)
+13:39:27 [main] INFO io.github.jbellis.jvector.graph.disk.SidecarCompactionStrategy - Wrote compacted compressed sidecar to /tmp/work/mb/km11509894144214831360/m1_0.pq
+   K=1 shard=0 merge 225.4s
+Exception in thread "main" java.lang.RuntimeException: SimpleMappedReader doesn't support files above 2GB
+	at io.github.jbellis.jvector.disk.SimpleMappedReader$Supplier.<init>(SimpleMappedReader.java:74)
+	at KMerge.recall(KMerge.java:21)
+	at KMerge.main(KMerge.java:88)

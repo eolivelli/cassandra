@@ -1,0 +1,12 @@
+n=800000 dim=128 sources=4 degree=32 beam=100 cores=16
+source sizes [200000, 200000, 200000, 200000]
+build 4 source graphs: 63.8s
+live | method  | seconds | recall@10
+1.00 | rebuild |    91.5 | 0.8717
+1.00 | merge   |    51.0 | 0.9550
+n=800000 dim=128 sources=4 degree=32 beam=100 cores=16
+source sizes [560000, 80000, 80000, 80000]
+build 4 source graphs: 83.2s
+live | method  | seconds | recall@10
+1.00 | rebuild |    89.5 | 0.8577
+1.00 | merge   |    32.8 | 0.9670
