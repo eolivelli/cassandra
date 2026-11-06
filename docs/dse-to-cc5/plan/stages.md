@@ -3953,7 +3953,7 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    the fork already has version-gated write code for every `me` component, the writer of `me` is sized at ~500–800
    production lines and no DSE code needs copying; online or offline is still the owner's choice (the study, on A65's
    facts, supports online); Q65.4 is answered: DSE 5.1.51 ignores the SAI component files next to a `me` sstable
-   (`plan/patches.md` 9.2.6, 9.7 item 9).*
+   (`plan/patches.md` 9.2.6, 9.7 item 9).* *Update (2026-11-06, decision 3ei): online, as the plan recommends.*
 3ee. (2026-11-04) **DSE 5.1 goes on top of the current patches.** The owner, on the analysis of A64: "please publish
    the anayslis as a GH issue in eolivelli/cassandra, then go with option a". The analysis is issue #109 of
    github.com/eolivelli/cassandra. This is the choice 3eb left open: DSE 5.1 is a later series of patches, P27 onward,
@@ -3984,7 +3984,9 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    filter expression; P35 blocks while Thrift is on, as it is unless turned off (the installed `cassandra.yaml` has
    `start_rpc: true`). A66 corrects A64 in Q64.9 (a citation), Q64.20 (row 7), Q64.35, Q64.37, Q64.45, Q64.54, Q64.56
    (item 1.1) and Q64.57 (item 3). Two new choices are proposed to the owner (`plan/patches.md` 9.7, items 14 and 15:
-   the native port the HCD nodes keep, and schema changes made on a 5.1 node during the upgrade).*
+   the native port the HCD nodes keep, and schema changes made on a 5.1 node during the upgrade).* *Update
+   (2026-11-06, decision 3ei): the owner's choices of `plan/patches.md` 9.7 are decided, so the preconditions of this
+   decision before code are met; code work starts with P28.*
 3ef. (2026-11-04) **DSE 5.1: the release, and the rollback of a single-node cluster.** The owner, on the analysis's
    question F1 (decision 3ee): "1. 5.1.51 is neough for now. 2. yes, because during the upgrade the application that
    uses the database may have written data and we cannot lose it". So the 5.1 series requires DSE 5.1.51 (the release
@@ -4000,6 +4002,8 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    are met, except for the owner's choices of the series plan (`plan/patches.md` 9.7). A66 changes nothing of this
    decision: the release rule matches `3.11.3.` and digits, a 5.1.51 node's release being `3.11.3.5151` (Q66.2, from the
    build files, the lab confirms it), and the single-node rollback keeps the proposal of `plan/patches.md` 9.2.5.*
+   *Update (2026-11-06, decision 3ei): the proposal is decided: the window of a single-node cluster ends at the flag
+   drop.*
 3eg. (2026-11-04) **DSE 5.1: the header of the DSE files copied into P34.** The owner, on item 11 of the series plan's
    choices (`plan/patches.md` 9.7): "Licence header -> we have to convert it to the new IBM Apach licensed header in
    datastax/cassandra". So a DSE source file that P34 adds to the tree as a new file, from the branch
@@ -4037,6 +4041,30 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    `DeletionTime` is "never written on wire" is wrong for complex deletions (A20 is not edited). Gaps (1) and (3) are
    open item 7.2.26 of `plan/patches.md`. The writer of `me` (P34) needs the same LIVE encoding, with the sstable
    exclusion lifted for `me` (`plan/patches.md` 9.2.4 and P34).
+3ei. (2026-11-06) **DSE 5.1: the owner's answers to the series plan's choices, and a writer of hints version 1.** The
+   owner, on the open choices of `plan/patches.md` 9.7: "keep dse6-split / implement the writer for the old hint format
+   / the rest is good, let's go". So: item 12, the pull requests of the 5.1 series take the existing label `dse6-split`
+   and no `dse51-split` label is made (the owner's skill `.bob/skills/dse6-pr-sync` needs no change); the branch prefix
+   `dse51/` and the umbrella ticket HCD-608, as recommended. Item 6: in place of "no writer of hints version 1", HCD 2.0
+   writes, in `DSE_5_1` mode, the hints files DSE 5.1.51 reads (hints version 1, the Apache 3.0 and 3.11 format: the
+   descriptor of version 1 and the mutations at a pre-4.0 messaging version), so that a node rolled back to DSE 5.1.51
+   delivers the hints it stored while it ran HCD 2.0; the rollback check (P37) no longer refuses version-1 hints, and
+   still refuses hints of any other version. The 3.0 messaging version is 10; DSE 5.1.51 writes the mutations of its
+   hints at 11 unless `cassandra.force_3_0_protocol_version` is set (A64 Q64.27 item 2; the series refuses the property,
+   `plan/patches.md` 9.7 item 5), and a mutation has the same bytes at both versions, so the writer takes 11
+   (`plan/patches.md` P38; Q67 asks to confirm the equality in 5.1.51's source). Item 9, as recommended: P33 keeps the
+   refusal of SAI indexes in `DSE_5_1` mode (an SAI index created on an HCD node would split the schema between the two
+   families, since an HCD node never sends its schema to a 5.1 node); P37 warns about leftover SAI component files
+   instead of refusing (5.1.51 ignores them and removes them with their sstable, A65 Q65.4), and the runbook may remove
+   them. Every other item (1 to 5, 7, 8, 10, 13, 14 and 15) as the plan recommends: item 7, the writer of `me` online,
+   with the storage compatibility mode `DSE_5_1` (`plan/patches.md` 9.2.4); item 8, the flag drop ends the rollback
+   window of a single-node cluster (9.2.5). Item 11 was decided by 3eg. Code work starts now. P28 is opened directly on
+   P25 (`dse6/p25-preflight-paxos-rollback`), because P27 (the fixtures) waits on a capture on real DSE 5.1.51 nodes;
+   P27 is inserted below P28 once its capture exists (its files are new test data only, so the rebase of P28 and the
+   patches above it is free of conflicts). The writer of hints is a new patch at the end of the chain, P38 on P37
+   (`plan/patches.md` 9.3 and P38), which waits on the source questionnaire `collect/round2/Q67-dse51-hints.md` (answer
+   `collect/answers/A67-dse51-hints.md`); `plan/patches.md` section 9 is updated (its inputs and its "Waits on" note,
+   9.1, 9.2.4 to 9.2.6, 9.3, P28, P29, P31, P33, P34, P37, P38, 9.5 to 9.7).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

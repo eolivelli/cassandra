@@ -4180,15 +4180,16 @@ P11 to P26 not restacked on it yet, and the preview branch not rebuilt; `08175ba
 ## 9. The DSE 5.1 series (P27 onward, decision 3ee)
 
 This section plans the patches that add DSE 5.1.51 as a source of the in-place upgrade to HCD 2.0. Inputs: decisions 3eb
-to 3eh of `plan/stages.md` (3ec: every sstable at big `me` before the first node, one hop, rolling; 3ed: a writer of big
+to 3ei of `plan/stages.md` (3ec: every sstable at big `me` before the first node, one hop, rolling; 3ed: a writer of big
 `me` for the rollback, needed while DSE 5.1 nodes remain; 3ee: a later series, P27 onward, above P00 to P26, which do
 not change; 3ef: DSE 5.1.51 only, and a single-node cluster rolls back keeping its data through the writer of `me`, as a
 node of a larger cluster does, its rollback window not closed by the node running HCD 2.0; 3eg: the IBM header on a DSE
-file copied into P34; 3eh: P10's LIVE encoding of a complex deletion, which the writer of `me` needs too), the analysis
-in issue #109 of github.com/eolivelli/cassandra ("the analysis" below: its section 0 gives the facts 0.1 to 0.6, section
-1 the per-patch table, section 2 the work outside the patches, section 3 the proposed P27 to P37, section 4 the
-follow-up questions F1 to F11), the answer A64 (`collect/answers/A64-dse-51.md`, cited as `Q64.n`), the questionnaire
-Q65 (`collect/round2/Q65-me-writer-sources.md`) and its answer A65 (`collect/answers/A65-me-writer-sources.md`, cited as
+file copied into P34; 3eh: P10's LIVE encoding of a complex deletion, which the writer of `me` needs too; 3ei: the
+owner's answers to 9.7, among them a writer of hints version 1, P38), the analysis in issue #109 of
+github.com/eolivelli/cassandra ("the analysis" below: its section 0 gives the facts 0.1 to 0.6, section 1 the per-patch
+table, section 2 the work outside the patches, section 3 the proposed P27 to P37, section 4 the follow-up questions F1
+to F11), the answer A64 (`collect/answers/A64-dse-51.md`, cited as `Q64.n`), the questionnaire Q65
+(`collect/round2/Q65-me-writer-sources.md`) and its answer A65 (`collect/answers/A65-me-writer-sources.md`, cited as
 `Q65.n`), and a sizing study of the writer of `me` (2026-11-04: the fork's source at `b035278ef9` read against the DSE
 5.1.51 copy on the branch `dse-me-writer-sources`, and the test sstables parsed; "the study" below, its results in 9.2.4
 and P34). The questionnaire Q66 (`collect/round2/Q66-dse-51-followups.md`) asked F2 to F8, F10 and F11, and the
@@ -4201,14 +4202,17 @@ and `test/unit/org/apache/cassandra/` (tests); `dsecompat/` names the in-JVM tes
 `test/distributed/org/apache/cassandra/distributed/test/dsecompat/`, except `dsecompat/DseFixtures`, `DseFixturesTest`
 and `DseCommitLogReplayTest`, which are unit tests under `test/unit/org/apache/cassandra/dsecompat/`.
 
-**Waits on** marks every point of a patch that depends on an answer not yet given: "the owner's choice" (between writing
-`me` online and converting offline, 3ed; 9.7, item 7). F2 to F11 no longer wait: F9 is answered by A65, the others by
-A66 (9.6). A66 read the source only: where this section relies on one of its MEDIUM points or on what it leaves to a
-later lab task, the point is marked MEDIUM where it is used and checked in a cell of the lab matrix (9.5), named in the
-gate of the patch it feeds; the points no cell can settle (negative searches over the source) are marked as such, and so
-are those no cell needs, because the series keeps them from arising (each with the reason). Nothing waits on Q65 since
-A65, nor on Q66 since A66 (9.6). A patch can be opened before its waits are answered only when its PR body lists them as
-open.
+**Waits on** marks every point of a patch that depends on an answer not yet given. The owner's choices of 9.7 are
+decided (decision 3ei of `plan/stages.md`, 2026-11-06: item 7, the writer of `me` online; item 6, a writer of hints
+version 1, the new P38), so no patch waits on the owner any longer; P38, and P37's warning about hints for HCD 2.0
+targets, wait on the questionnaire Q67 (`collect/round2/Q67-dse51-hints.md`, answer
+`collect/answers/A67-dse51-hints.md`, cited as `Q67.n`), and P27 on its capture (9.5, cell 1). F2 to F11 no longer wait:
+F9 is answered by A65, the others by A66 (9.6). A66 read the source only: where this section relies on one of its MEDIUM
+points or on what it leaves to a later lab task, the point is marked MEDIUM where it is used and checked in a cell of
+the lab matrix (9.5), named in the gate of the patch it feeds; the points no cell can settle (negative searches over the
+source) are marked as such, and so are those no cell needs, because the series keeps them from arising (each with the
+reason). Nothing waits on Q65 since A65, nor on Q66 since A66 (9.6). A patch can be opened before its waits are answered
+only when its PR body lists them as open.
 
 ### 9.1 Rules
 
@@ -4216,7 +4220,7 @@ Section 1 applies to every patch of the series, with these changes:
 
 * **1.1 Self-contained.** As written. Each patch is checked with JDK 17 on top of its base (9.3).
 * **1.2 Default behaviour unchanged.** The 5.1 behaviour is off unless `internode_compatibility_mode: DSE_5_1` is set
-  (9.2.1). Two modes stay as they are: `NONE`, and `DSE_6`, whose behaviour and tests P27 to P37 do not change (3ee);
+  (9.2.1). Two modes stay as they are: `NONE`, and `DSE_6`, whose behaviour and tests P27 to P38 do not change (3ee);
   any change to a `DSE_6` test in this series is a review blocker, unless it only adds a `DSE_5_1` case beside it. Code
   that reads what DSE 5.1 left on disk runs in `NONE` too where the rows outlive the flag (P30, P31), as P07 and P19 do
   for DSE 6. Each patch's entry (9.4) says what it changes outside `DSE_5_1`.
@@ -4240,9 +4244,11 @@ Section 1 applies to every patch of the series, with these changes:
   `Dse6` class that gains a `DSE_5_1` case keeps its name.
 * **Titles and branches.** PR title `HCD-608: [Pnn] DSE 5.1 compatibility: <topic>`, commit subjects
   `HCD-608: DSE 5.1 compatibility: <topic>` (section 4); branches `dse51/pNN-<topic>` on github.com/eolivelli/cassandra;
-  a label `dse51-split` beside `dse6-split` (9.7, item 12). The code is written on the patch branches and each opened
-  patch is ported to `dse-to-cc5-integration` (section 6), as P26 was.
-* **Sections 5 and 8.** The completeness check of section 5 runs over P00 to P37 once the series is opened: the merge
+  the label `dse6-split`, as P00 to P26 (decision 3ei; 9.7, item 12: no `dse51-split` label, so the owner's skill
+  `.bob/skills/dse6-pr-sync`, which selects pull requests by `dse6-split`, needs no change), and on origin the label
+  `dse-to-hcd2`, as for P00 to P26. The code is written on the patch branches and each opened patch is ported to
+  `dse-to-cc5-integration` (section 6), as P26 was.
+* **Sections 5 and 8.** The completeness check of section 5 runs over P00 to P38 once the series is opened: the merge
   of the tops must equal the integration branch, which here receives each patch after it is written. Section 8's
   status table gains a row per patch when it is opened; until then 9.3's summary is the status (all planned).
 
@@ -4356,16 +4362,17 @@ sending no `server_id` is fine (the rack check that reads it runs only when it i
 against 5.1. P32 implements it; the lab checks the 5.1 logs and `system.peers` with HCD nodes (9.5, cell 4). (9.7, item
 4.)
 
-#### 9.2.4 The writer of big `me`: online, with a storage compatibility mode (pending the owner)
+#### 9.2.4 The writer of big `me`: online, with a storage compatibility mode
 
-**Recommendation: write `me` online**, for every sstable the node writes while it runs in `DSE_5_1` mode (flush,
-compaction, scrub, streaming in, offline tools run with the node's configuration), selected by a new
-`storage_compatibility_mode: DSE_5_1`. The two settings go together both ways: `internode_compatibility_mode: DSE_5_1`
-requires `storage_compatibility_mode: DSE_5_1` (as `DSE_6` requires `HCD_1`, `config/DatabaseDescriptor.java`), and
-`storage_compatibility_mode: DSE_5_1` is refused without `internode_compatibility_mode: DSE_5_1`, so that the writer
-runs exactly while the node is in `DSE_5_1` mode (9.2.5). The check reads the requested internode mode, as
-`dse6SSTableOutput` does, since an offline tool runs with the internode mode forced to `NONE`. **Pending the owner's
-choice** (3ed left online or offline open until A65; the study, on A65's facts, supports online, below).
+**Decided: write `me` online** (decision 3ei, 2026-11-06; 9.7, item 7), for every sstable the node writes while it runs
+in `DSE_5_1` mode (flush, compaction, scrub, streaming in, offline tools run with the node's configuration), selected by
+a new `storage_compatibility_mode: DSE_5_1`. The two settings go together both ways:
+`internode_compatibility_mode: DSE_5_1` requires `storage_compatibility_mode: DSE_5_1` (as `DSE_6` requires `HCD_1`,
+`config/DatabaseDescriptor.java`), and `storage_compatibility_mode: DSE_5_1` is refused without
+`internode_compatibility_mode: DSE_5_1`, so that the writer runs exactly while the node is in `DSE_5_1` mode (9.2.5).
+The check reads the requested internode mode, as `dse6SSTableOutput` does, since an offline tool runs with the internode
+mode forced to `NONE`. 3ed left online or offline open until A65; the study, on A65's facts, supported online (below),
+and the owner took it (3ei).
 
 * Why online. An offline conversion at rollback rewrites every sstable the node wrote on HCD 2.0 while the node is
   down, and that competes with the 3-hour hint window of the rollback (the runbook's time limit); its time grows with
@@ -4385,18 +4392,20 @@ choice** (3ed left online or offline open until A65; the study, on A65's facts, 
   side changes with it: `isCompatible` accepts a version whose first letter is not above the current version's, so with
   `me` current every `n*` and `o*` sstable would become unreadable (an import, a stream from a node of another cluster,
   an `nb` written before the mode); P34 keeps reading up to `oa` while writing `me` (`isCompatible` gains a rule: up to
-  `o` when the current version is `me`), and refuses, in `DSE_5_1` mode, an `n*` or `o*` sstable offered by `nodetool
-  import` or `sstableloader` and an entire-sstable stream of one, so that no such file reaches the data directories,
-  where P29's startup check and P37's rollback check would refuse it. Every rule of `main-5.0` keyed on a storage mode
-  before 5.0 then applies as it does for `HCD_1`: `isBefore(5)` in `CellData` (the expiration cap), `TableParams`,
-  `PartitionerDefinedOrder`, `CassandraIndex`, `CreateRoleStatement`, `DropRoleStatement`, `StorageService`;
-  `isBefore(CASSANDRA_5_0.major)` in `AuthKeyspace`, `SystemKeyspace` (the compaction history),
+  `o` when the current version is `me`), and refuses, in `DSE_5_1` mode, an `n*` or `o*` sstable offered by
+  `nodetool import` or `sstableloader` and an entire-sstable stream of one, so that no such file reaches the data
+  directories, where P29's startup check and P37's rollback check would refuse it. Every rule of `main-5.0` keyed on a
+  storage mode before 5.0 then applies as it does for `HCD_1`: `isBefore(5)` in `CellData` (the expiration cap),
+  `TableParams`, `PartitionerDefinedOrder`, `CassandraIndex`, `CreateRoleStatement`, `DropRoleStatement`,
+  `StorageService`; `isBefore(CASSANDRA_5_0.major)` in `AuthKeyspace`, `SystemKeyspace` (the compaction history),
   `SystemKeyspaceMigrator41`, `MigrationCoordinator`, `SchemaKeyspace`; `major >= 5` in `CassandraRoleManager` and
   `AlterRoleStatement`; `validateSstableFormat` (`bti` refused) gets a `DSE_5_1` case, and the message of
   `MemtableParams`, which names `HCD_1` and `CASSANDRA_4`, names `DSE_5_1` too (1.8). P34 adds a `DSE_5_1` case to
   `storageMessagingVersion()` (whose `default` would otherwise give `current_version`), `VERSION_40` as for `HCD_1`: the
-  commit log, the hints and the batchlog the node writes are not read by DSE 5.1 after a rollback (9.2.6). Rejected
-  name: `CASSANDRA_3`, which would promise an Apache 3.x downgrade nobody validates.
+  commit log, the batchlog and the Paxos rows the node writes are not read by DSE 5.1 after a rollback (9.2.6). The
+  hints are: P38 gives them a version of their own, hints version 1 with the mutations at 11, which 5.1.51 reads, and
+  takes their write version off `storageMessagingVersion()` (9.2.6, P38). Rejected name: `CASSANDRA_3`, which would
+  promise an Apache 3.x downgrade nobody validates.
 * The row layout. Every big version below `oa` already corresponds to messaging `VERSION_30`
   (`correspondingMessagingVersion` in `BigFormat.BigVersion`), `nb` included, so the rows and the partition index HCD
   writes for `nb` are close to `me`'s; what differs is in the next bullet (A65 Q65.3 and the study).
@@ -4433,8 +4442,7 @@ choice** (3ed left online or offline open until A65; the study, on A65's facts, 
   study finds about as much code either way (offline ~600 production lines, online ~500–800); an offline tool would
   follow the fork's `StandaloneUpgrader` and `Upgrader`, not DSE 6.8's `StandaloneRegrader` (which carries the DataStax
   header). It recommends online, as this plan does: the rollback's time does not depend on the data volume, and the
-  writer is exercised during the whole mixed phase. This supports the planned choice; the owner's decision stays open
-  (9.7, item 7).
+  writer is exercised during the whole mixed phase. The owner chose online (3ei; 9.7, item 7).
 
 #### 9.2.5 When the rollback window ends
 
@@ -4443,7 +4451,7 @@ roll back keeping its data, through the writer of `me`, as a node of a larger cl
 the window is not closed when the node runs HCD 2.0, and when it ends is for this plan to propose. For larger clusters
 3ed's window stands.
 
-**Proposal (owner to confirm): the window of a single-node cluster ends at the flag drop**, the operator's explicit
+**Decided (3ei; 9.7, item 8): the window of a single-node cluster ends at the flag drop**, the operator's explicit
 step that already ends the rollback for DSE 6 (the runbook's section 4 rolls a node back "at any time before the flag
 drop"). For 5.1 the flag drop sets both settings in one restart: `internode_compatibility_mode: NONE` and
 `storage_compatibility_mode: HCD_1` (9.2.4: neither `DSE_5_1` value is accepted without the other). From then on the
@@ -4465,8 +4473,8 @@ What a DSE 5.1.51 node refuses at start, beyond the sstable versions, and how th
 | sstable generations that are not integers | refused (Q64.7, Q64.8 item 1); `main-5.0` enables `uuid_sstable_identifiers_enabled` by default (`conf/cassandra.yaml`, `Config`) | P28: `DSE_5_1` forces it off, as `DSE_6` does (`DatabaseDescriptor`, the WARN "forces uuid_sstable_identifiers_enabled off"); P37 refuses a rollback with a non-numeric generation |
 | commit log segments of a version other than 6 | start fails, except for the newest segment, which is skipped (Q64.13 item 3) | no writer of version 6: the runbook drains the node and removes its commit log before DSE 5.1 starts; P37 refuses a rollback while a segment holds unflushed data or the node was not drained |
 | transaction logs | an unknown operation name fails the start; 20 names, no `restore` (Q64.10 items 3 and 4) | P29: in `DSE_5_1` mode the logs are named and typed for 5.1 (a 5.1 table beside `DseTransactionLogs.DSE_OPERATION_TYPES`); P37 refuses a rollback with any transaction log left |
-| SAI component files | 5.1 has no SAI (Q64.23); an unknown component file next to a `me` sstable is ignored at start, with no warning, carried as a custom component and removed with the sstable (A65 Q65.4; the removal MEDIUM, unverified beyond the transaction log record), and `TOC.txt` is not read at start; once no transaction log is left (P37), only the Data file's version refuses a start | P33 refuses `CREATE INDEX ... USING 'sai'` in `DSE_5_1` mode, `allow_ddl` or not; P37 refuses a rollback with any `SAI+` component, which A65 shows to be stricter than needed; P33's refusal loses one of its reasons (9.7, item 9) |
-| hints files of a version other than 1 | loaded, then never delivered (Q64.13 item 4) | P37 refuses a rollback while the node holds hints; the runbook waits for their delivery (`nodetool listpendinghints`), or removes them and repairs the affected tables after the upgrade; no writer of hints version 1 (9.7, item 6) |
+| SAI component files | 5.1 has no SAI (Q64.23); an unknown component file next to a `me` sstable is ignored at start, with no warning, carried as a custom component and removed with the sstable (A65 Q65.4; the removal MEDIUM, unverified beyond the transaction log record), and `TOC.txt` is not read at start; once no transaction log is left (P37), only the Data file's version refuses a start | P33 refuses `CREATE INDEX ... USING 'sai'` in `DSE_5_1` mode, `allow_ddl` or not: an SAI index created on an HCD node would split the schema between the two families (P31: an HCD node never sends its schema to a 5.1 node); P37 warns about any `SAI+` component file left, does not refuse, and lists the files, which the runbook may remove before DSE 5.1 starts (decision 3ei; 9.7, item 9) |
+| hints files of a version other than 1 | loaded, then never delivered (Q64.13 item 4, Q64.27 item 4) | P38 (decision 3ei; 9.7, item 6): in `DSE_5_1` mode every hints file is written at version 1, with its mutations at messaging version 11, as 5.1.51 writes its own (Q64.27), so that 5.1.51 delivers them after a rollback; P37 accepts version-1 files and refuses a rollback while a hints file of any other version is left; it warns about a version-1 file for a target that runs HCD 2.0, which 5.1.51 does not deliver while the schema versions differ (Q64.28 item 2.2; P38); the runbook waits for the delivery of the hints for HCD 2.0 targets before the drain (`nodetool listpendinghints`); with such a target down, the rollback goes on with P37's warning, and those hints wait for the target's rollback or this node's next upgrade, or are removed and the tables repaired |
 | `system` and `system_schema` written by HCD 2.0 | restored from the `pre-hcd-<timestamp>` snapshot, as for DSE 6 | runbook; P37 checks the snapshot is there |
 | SASI indexes | 5.1 has SASI (Q64.23 item 2); this fork has no SASI (`Config.sasi_indexes_enabled`: "SASI has been removed altogether"), so HCD 2.0 writes no SASI component and a 5.1 SASI index would be incomplete after a rollback | P36 blocks the upgrade while a SASI index exists: it is dropped on DSE 5.1 before the first node (runbook) |
 
@@ -4477,34 +4485,46 @@ All the series is one chain on **P25** (`dse6/p25-preflight-paxos-rollback`). P2
 (server), P22 to P25 (the preflight tool); P21 (tests only) is not needed. One chain avoids a join between the server
 patches (which need P02, P05, P10 to P12, P15 to P19) and the preflight patches (which need P22 to P25 and the server
 patches of the series), and avoids a second preview branch: the "After" column is empty. The cost: no patch of the
-series merges before P25; 3ee puts the series above P00 to P26 anyway. (9.7, item 2.)
+series merges before P25; 3ee puts the series above P00 to P26 anyway. (9.7, item 2; decided, 3ei.)
+
+**Opening order (decision 3ei).** Code work starts with P28, opened directly on P25
+(`dse6/p25-preflight-paxos-rollback`), because P27 waits on its capture on real DSE 5.1.51 nodes (9.5, cell 1). Once
+the capture exists, P27 is opened on P25 and inserted below P28: P28 is rebased onto P27, and the patches above it
+follow. P27's files are new test data, a new section of the fixtures' `README.md`, new accessors of `DseFixtures`, new
+methods of `DseFixturesTest` and one RAT exclusion, none of which a later patch touches, so the rebase is free of
+conflicts. Until then, a test of P28 or of a later patch that reads a P27 fixture is named as open in its PR body and
+added to its patch when P27 is inserted. The writer of hints version 1 (decision 3ei) is P38, at the end of the chain on
+P37 (its entry gives the reasons).
 
 | # | Title (PR title: `HCD-608: [Pnn] <title>`) | Base | After | Waits on | Prod | Tests |
 |---|---|---|---|---|---|---|
 | P27 | DSE 5.1 compatibility: test fixtures written by DSE 5.1.51 | P25 | – | the lab capture (9.5, cell 1) | 2 (build) | ~900 + data files |
-| P28 | DSE 5.1 compatibility: the `DSE_5_1` mode and the 5.1 peer identity | P27 | – | – | ~600 | ~900 |
+| P28 | DSE 5.1 compatibility: the `DSE_5_1` mode and the 5.1 peer identity | P27 (P25 until P27 is opened) | – | – | ~600 | ~900 |
 | P29 | DSE 5.1 compatibility: startup checks, upgrade marker, commit log, hints and transaction logs | P28 | – | – | ~500 | ~1 000 |
 | P30 | DSE 5.1 compatibility: `system.local` and `system.peers` written by DSE 5.1 | P29 | – | – | ~450 | ~800 |
 | P31 | DSE 5.1 compatibility: messaging, peers, guards and schema with DSE 5.1 nodes | P30 | – | – | ~900 | ~1 900 |
 | P32 | DSE 5.1 compatibility: handshake, gossip and TLS ports with DSE 5.1 nodes | P31 | – | – | ~350 | ~950 |
 | P33 | DSE 5.1 compatibility: grants, access controls, non-core features and indexes | P32 | – | – | ~450 | ~900 |
-| P34 | DSE 5.1 compatibility: the writer of big `me` and its storage compatibility mode | P33 | – | the owner's choice | ~500–800 | ~1 100–1 500 |
+| P34 | DSE 5.1 compatibility: the writer of big `me` and its storage compatibility mode | P33 | – | – | ~500–800 | ~1 100–1 500 |
 | P35 | DSE 5.1 compatibility: preflight tool, node inspection | P34 | – | – | ~1 700 | ~1 700 |
 | P36 | DSE 5.1 compatibility: preflight tool, schema inspection and cluster aggregate | P35 | – | – | ~650 | ~850 |
-| P37 | DSE 5.1 compatibility: preflight tool, Paxos rollback and rollback inspection | P36 | – | – | ~900 | ~1 300 |
+| P37 | DSE 5.1 compatibility: preflight tool, Paxos rollback and rollback inspection | P36 | – | A67 (one warning) | ~950 | ~1 400 |
+| P38 | DSE 5.1 compatibility: the writer of hints version 1 | P37 | – | A67 | ~300 | ~900 |
 
 Sizes as section 2 counts them (added lines, comments included), estimates before any code, P34's from the study
-(9.2.4): production about 7 000 to 7 300 lines, P35 the largest share, and tests about 12 300 to 12 700, within the
-analysis's "5 000–8 000 production lines plus the writer" with the writer counted. Six patches grew with A66
-(2026-11-04; before it, production 6 750 to 7 050 and tests 11 800 to 12 200): P30 by ~50 production and ~100 test
-lines, the replay of the commit log mutations of DSE's persister (Q66.1); P31 by ~100 test lines, the schema exchange
-with 5.1 nodes tested on its own (Q66.5); P32 by ~50 test lines, the delta gossip and the states drivers need (Q66.4,
-Q66.10); P33 by ~50 and ~100, the refusal of DSE's RLAC filter expression (Q66.8); P35 by ~100 and ~100, the reads of
-`start_rpc` and its property, of `dse.yaml` and of `statusthrift`, the native ports and the TLS report, less the check
-of the `DSE_RLACA` key (Q66.7 to Q66.10); P36 by ~50 and ~50, that check, moved from P35 since it reads `system_schema`
-(Q66.8). A66 makes the other patches' points precise without widening them; P27's capture gains data files, not test
-lines. S/M/L as the analysis uses them: P27 M (data), P28 M, P29 M, P30 M, P31 M, P32 M, P33 M, P34 M, P35 L, P36 M, P37
-M. P34 is not split (the study: at its new size one patch is enough).
+(9.2.4): production about 7 350 to 7 650 lines, P35 the largest share, and tests about 13 300 to 13 700, within the
+analysis's "5 000–8 000 production lines plus the writer" with the writer counted. Decision 3ei (2026-11-06) adds P38,
+~300 production and ~900 test lines, and grows P37 by ~50 and ~100 (version-1 hints accepted and listed by target, the
+three warnings; before 3ei, production 7 000 to 7 300 and tests 12 300 to 12 700); the owner's other answers of 3ei
+change no size. Six patches grew with A66 (2026-11-04; before it, production 6 750 to 7 050 and tests 11 800 to 12 200):
+P30 by ~50 production and ~100 test lines, the replay of the commit log mutations of DSE's persister (Q66.1); P31 by
+~100 test lines, the schema exchange with 5.1 nodes tested on its own (Q66.5); P32 by ~50 test lines, the delta gossip
+and the states drivers need (Q66.4, Q66.10); P33 by ~50 and ~100, the refusal of DSE's RLAC filter expression (Q66.8);
+P35 by ~100 and ~100, the reads of `start_rpc` and its property, of `dse.yaml` and of `statusthrift`, the native ports
+and the TLS report, less the check of the `DSE_RLACA` key (Q66.7 to Q66.10); P36 by ~50 and ~50, that check, moved from
+P35 since it reads `system_schema` (Q66.8). A66 makes the other patches' points precise without widening them; P27's
+capture gains data files, not test lines. S/M/L as the analysis uses them: P27 M (data), P28 M, P29 M, P30 M, P31 M, P32
+M, P33 M, P34 M, P35 L, P36 M, P37 M, P38 S. P34 is not split (the study: at its new size one patch is enough).
 
 The rest of the series is outside the patches (9.5): the 5.1 lab matrix, which replaces the in-JVM harness of P13 and
 P21 for 5.1, and the 5.1 runbook.
@@ -4586,7 +4606,7 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
 
 #### P28 — DSE 5.1 compatibility: the `DSE_5_1` mode and the 5.1 peer identity
 
-* Base: P27.
+* Base: P27; opened on P25 until P27's capture exists, then rebased onto P27 (9.3, decision 3ei).
 * Production: `config/InternodeCompatibilityMode.java` (value `DSE_5_1`, `isDse51()`, `isDse()`),
   `config/DatabaseDescriptor.java` (`applyInternodeCompatibilityMode`, the node and the tool paths: the checks below;
   `isDseCompatibilityMode()`, `isDse51CompatibilityMode()`; `checkPaxosVariantAllowed` for both sources),
@@ -4630,12 +4650,12 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
   segment, keyed on DSE 6's version 680, also takes version 6 in `DSE_5_1` mode; Q64.26; the replay of a `system.local`
   or `system.peers` mutation naming a DSE column is P30's, Q66.1), `hints/HintsDispatcher.java` and
   `hints/HintsCatalog.java` (DSE 5.1's hints files are plain version 1, without DSE 6's prefix, so no file is converted,
-  Q64.27; each hint is decoded at 10 and sent at the target's version; the WARN of unacknowledged hints names 5.1,
-  Q64.28), `db/lifecycle/DseTransactionLogs.java`, `LogFile.java`, `LogRecord.java` (the 5.1 operation names, without
-  `restore`; the `me_txn_<type>_<id>.log` name; the remove record rule checked against 5.1's, Q64.10 items 1 to 4),
-  `io/sstable/metadata/MetadataCollector.java` (the 114-bucket histograms in `DSE_5_1` too, Q64.8 item 3); the call
-  sites of `isDse6SSTableOutput()` (`LogFile`, `LogRecord`, `MetadataCollector`) take `DSE_5_1` too, through a new
-  `DatabaseDescriptor.isDseSSTableOutput()`.
+  Q64.27; each hint is decoded at 10 (11 in `DSE_5_1` mode from P38) and sent at the target's version; the WARN of
+  unacknowledged hints names 5.1, Q64.28), `db/lifecycle/DseTransactionLogs.java`, `LogFile.java`, `LogRecord.java` (the
+  5.1 operation names, without `restore`; the `me_txn_<type>_<id>.log` name; the remove record rule checked against
+  5.1's, Q64.10 items 1 to 4), `io/sstable/metadata/MetadataCollector.java` (the 114-bucket histograms in `DSE_5_1` too,
+  Q64.8 item 3); the call sites of `isDse6SSTableOutput()` (`LogFile`, `LogRecord`, `MetadataCollector`) take `DSE_5_1`
+  too, through a new `DatabaseDescriptor.isDseSSTableOutput()`.
 * Tests: a new `service/Dse51StartupChecksTest` beside `service/Dse6StartupChecksTest`, `service/DsePeersRecordTest`
   (the `DSE_6` bytes unchanged), `db/commitlog/DseReplayedSegmentTest` and `dsecompat/DseCommitLogReplayTest` (5.1.51
   segments of P27), `hints/DseHintsFileTest` (5.1.51 hints of P27), `db/lifecycle/DseTransactionLogsTest` (the 5.1
@@ -4704,13 +4724,14 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
 * Base: P30.
 * Production:
   * `net/DseCompat.java`: `enabled()` true in `DSE_5_1` too, the sites of 9.2.1's rows "gossip and TLS" and "views and
-    access controls" pinned to DSE 6 with `isDse6()`; `isPre40Layout` unchanged in form; `storedDecodingVersion` maps
-    the stored versions 10 and 11 to `VERSION_40` in `NONE` and `DSE_5_1`, as it maps DSE 6.0's, since 5.1 stores
-    batches and Paxos rows at 11 (or 10) with the 3.0 layout (Q64.31 item 1, Q64.61 item 2, Q64.62 item 2), and after
-    the flag drop `checkPre40Layout` would otherwise throw on them; in `DSE_6` they keep the pre-4.0 layout they take
-    today (3ee); a legacy `system.batchlog` row at 9 or below (Q64.61 item 2.5) is reported, not decoded; a
-    `system.paxos` row without a version keeps the default it is read with today, `VERSION_40` (5.1 always writes the
-    version, Q64.62 item 1, and its layout is the same at 10, 11 and 12 for a partition update);
+    access controls" pinned to DSE 6 with `isDse6()`; `isPre40Layout` unchanged in form; the texts of the pre-4.0
+    refusals that name DSE 6 compatibility mode (`UnfilteredSerializer.checkPre40DeletionTime`) name both sources (1.8);
+    `storedDecodingVersion` maps the stored versions 10 and 11 to `VERSION_40` in `NONE` and `DSE_5_1`, as it maps DSE
+    6.0's, since 5.1 stores batches and Paxos rows at 11 (or 10) with the 3.0 layout (Q64.31 item 1, Q64.61 item 2,
+    Q64.62 item 2), and after the flag drop `checkPre40Layout` would otherwise throw on them; in `DSE_6` they keep the
+    pre-4.0 layout they take today (3ee); a legacy `system.batchlog` row at 9 or below (Q64.61 item 2.5) is reported,
+    not decoded; a `system.paxos` row without a version keeps the default it is read with today, `VERSION_40` (5.1
+    always writes the version, Q64.62 item 1, and its layout is the same at 10, 11 and 12 for a partition update);
     `batchlog/BatchlogManager.java` and `service/paxos/uncommitted/PaxosRows.java` take the mapping.
   * `db/filter/DataLimits.java`: in `DSE_5_1` mode the pre-4.0 layout writes and reads Apache's ordinals, GROUP BY at 4
     and 5; the kinds 2 and 3 arriving from a 5.1 coordinator (Thrift's `THRIFT_LIMIT` and `SUPER_COLUMN_COUNTING_LIMIT`)
@@ -4856,10 +4877,11 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
   reading as no grant), `index/SecondaryIndexManager.java`, `schema/IndexMetadata.java` and `index/NoopIndex.java` (the
   two Solr index class names of 5.1, Q64.23), `cql3/statements/schema/CreateIndexStatement.java` (the custom-class check
   of `DSE_6` for `DSE_5_1` too, and in `DSE_5_1` mode no SAI index created, `allow_ddl` or not: DSE 5.1 has no SAI, and
-  a rollback would meet its files, 9.2.6), `service/Dse6AccessControlCheck.java` (the RLAC and proxy checks for 5.1: the
-  `DSE_RLACA` table extension and `rows/` grants; no `RESTRICT`, `GrantMode` or delegation, Q64.21; F10 is answered,
-  Q66.8: the restricted column is stored only as the value of the key `DSE_RLACA` in the `extensions` of
-  `system_schema.tables` and `system_schema.views`, the bare bytes of the column's name, and A66 found no other DSE
+  an SAI index created on an HCD node would split the schema between the two families, since an HCD node never sends its
+  schema to a 5.1 node, P31; decision 3ei, 9.7 item 9, 9.2.6), `service/Dse6AccessControlCheck.java` (the RLAC and proxy
+  checks for 5.1: the `DSE_RLACA` table extension and `rows/` grants; no `RESTRICT`, `GrantMode` or delegation, Q64.21;
+  F10 is answered, Q66.8: the restricted column is stored only as the value of the key `DSE_RLACA` in the `extensions`
+  of `system_schema.tables` and `system_schema.views`, the bare bytes of the column's name, and A66 found no other DSE
   extension (MEDIUM: a negative search over the Java and Scala source, which no lab cell settles), so the key present on
   any table or view refuses the start as a table restricted to rows does for DSE 6, whatever
   `authorization_options.allow_row_level_security`, a `dse.yaml` setting this node does not read),
@@ -4905,27 +4927,27 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
 
 #### P34 — DSE 5.1 compatibility: the writer of big `me` and its storage compatibility mode
 
-* Base: P33. **Pending the owner's choice between online and offline** (9.2.4; the study, on A65's facts, supports
-  online); the plan below is the online recommendation.
+* Base: P33. Online, as the owner decided (decision 3ei; 9.2.4; 9.7, item 7).
 * Production: `utils/StorageCompatibilityMode.java` (value `DSE_5_1`, major 3; its own case in
-  `storageMessagingVersion()`, `VERSION_40`; `validateSstableFormat` refuses `bti`), `config/DatabaseDescriptor.java`
-  (the two `DSE_5_1` settings require each other, 9.2.4; P28's `HCD_1` requirement and its texts replaced; the storage
-  mode applied before `BigFormat` loads; beside P28's refusals of BTI, the other compressors, a selector other than the
-  default and `flush_compression` adaptive or none, the refusal of a table's `min_compress_ratio`, 9.2.4),
-  `conf/cassandra.yaml` (comments), `schema/MemtableParams.java` (its message names `DSE_5_1`, 1.8),
-  `io/sstable/format/big/BigFormat.java` (`current_version` `me` for a mode of major 3, the version `getLatestVersion()`
-  gives; `isCompatible` reads up to `o` when the current version is `me`), `io/sstable/metadata/MetadataCollector.java`
-  (the 114-bucket cell-count histogram in `DSE_5_1` too), `utils/BloomFilterSerializer.java` (the old serialization,
-  `OffHeapBitSet.serializeOldBfFormat`), `io/compress/CompressionMetadata.java` (no `maxCompressedLength` in `me`; no
-  uncompressed chunk), `db/SerializationHeader.java` (P10's LIVE encoding of a complex deletion, decision 3eh, with the
-  sstable exclusion lifted for `me`; the refusal of the vector type and any type 5.1.51 cannot parse; the frozen tuple's
-  type name), the digest (`Digest.crc32`; another `cassandra.sstable.checksums.type` refused), and the refusal of
-  incremental repair (the pending-repair id), anticompaction and transient replication while the storage mode is
-  `DSE_5_1` (9.2.4). `StatsMetadata`, `MetadataSerializer`, the partition index, `Summary.db`, `CRC.db` and `TOC.txt`
-  need no change (the study, 9.2.4). No DSE code needs copying (the fork has the write code, 9.2.4); of the 193 DSE
-  5.1.51 Java files on `dse-me-writer-sources`, 186 carry the ASF header and 7 DataStax's (`SSTableHeaderFix` and its
-  test, `BufferRecycler`, `MMappedDiskAccessModeDecider`, `SSTableTracker`, `IndexSummaryBuilderLoggingTest`,
-  `GlobalTidyConcurrencyTest`), none of them needed; a file copied after all takes the headers of 9.1's 1.3 (3eg).
+  `storageMessagingVersion()`, `VERSION_40`, which the hints leave in P38; `validateSstableFormat` refuses `bti`),
+  `config/DatabaseDescriptor.java` (the two `DSE_5_1` settings require each other, 9.2.4; P28's `HCD_1` requirement and
+  its texts replaced; the storage mode applied before `BigFormat` loads; beside P28's refusals of BTI, the other
+  compressors, a selector other than the default and `flush_compression` adaptive or none, the refusal of a table's
+  `min_compress_ratio`, 9.2.4), `conf/cassandra.yaml` (comments), `schema/MemtableParams.java` (its message names
+  `DSE_5_1`, 1.8), `io/sstable/format/big/BigFormat.java` (`current_version` `me` for a mode of major 3, the version
+  `getLatestVersion()` gives; `isCompatible` reads up to `o` when the current version is `me`),
+  `io/sstable/metadata/MetadataCollector.java` (the 114-bucket cell-count histogram in `DSE_5_1` too),
+  `utils/BloomFilterSerializer.java` (the old serialization, `OffHeapBitSet.serializeOldBfFormat`),
+  `io/compress/CompressionMetadata.java` (no `maxCompressedLength` in `me`; no uncompressed chunk),
+  `db/SerializationHeader.java` (P10's LIVE encoding of a complex deletion, decision 3eh, with the sstable exclusion
+  lifted for `me`; the refusal of the vector type and any type 5.1.51 cannot parse; the frozen tuple's type name), the
+  digest (`Digest.crc32`; another `cassandra.sstable.checksums.type` refused), and the refusal of incremental repair
+  (the pending-repair id), anticompaction and transient replication while the storage mode is `DSE_5_1` (9.2.4).
+  `StatsMetadata`, `MetadataSerializer`, the partition index, `Summary.db`, `CRC.db` and `TOC.txt` need no change (the
+  study, 9.2.4). No DSE code needs copying (the fork has the write code, 9.2.4); of the 193 DSE 5.1.51 Java files on
+  `dse-me-writer-sources`, 186 carry the ASF header and 7 DataStax's (`SSTableHeaderFix` and its test, `BufferRecycler`,
+  `MMappedDiskAccessModeDecider`, `SSTableTracker`, `IndexSummaryBuilderLoggingTest`, `GlobalTidyConcurrencyTest`), none
+  of them needed; a file copied after all takes the headers of 9.1's 1.3 (3eg).
 * Tests: new `io/sstable/format/big/BigMeWriterTest` (every component written, read back by this software, compared with
   P27's DSE 5.1.51 sstables field by field: `Statistics.db`, `Filter.db`, `CompressionInfo.db`, `TOC.txt`, the digest;
   `nb` and `oa` sstables still read), `io/sstable/LegacySSTableTest` (a `me` round trip through the writer),
@@ -4937,7 +4959,7 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
   (flush, compaction and restart all at `me`; incremental repair refused; after the flag drop new sstables at `nb`).
 * Implements: decisions 3ed, 3eg and 3eh (the LIVE encoding in `me`); analysis section 2, "`me` writer"; Q64.7, Q64.8,
   Q64.47 item 6; Q65.3.
-* Waits on: the owner's choice (9.2.4; 9.7, item 7). Q65 is answered (A65), F9 included (9.2.4).
+* Waits on: nothing. The owner chose online (3ei); Q65 is answered (A65), F9 included (9.2.4).
 * Gate: the tests above; `io/sstable/SSTableWriterTest`, `io/sstable/ScrubTest`, `io/sstable/VerifyTest`,
   `tools/StandaloneUpgraderTest`; `ant realclean && ant jar` with each storage mode. Lab: DSE 5.1.51 `sstablemetadata`
   and `sstableverify` on HCD-written `me` sstables; a 5.1.51 node started on them (user and replicated system keyspaces,
@@ -5023,33 +5045,180 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
 * Production: `tools/dsepreflight/PaxosRollback.java` and `PaxosRollbackReport.java` (the data centers of a 5.1 node
   from the snapshot's `system.peers`, not `DseNodesFiles`; stored versions 10 and 11 through P31's mapping; the same
   open-round rule, Q64.62 notes), a new `tools/dsepreflight/Dse51RollbackInspection.java` (`--rollback-check`: on a
-  drained HCD 2.0 node about to go back to DSE 5.1.51, it refuses while any sstable is not big `me` or has a
-  non-numeric generation, any transaction log is left, a commit log segment holds unflushed data, hints files remain,
-  an `SAI+` component exists, or the `pre-hcd-<timestamp>` snapshot of `system` and `system_schema` is missing; it
-  lists what the runbook removes before DSE 5.1 starts: the commit log segments, and HCD 2.0's saved caches, which 5.1
-  ignores anyway, Q64.11 item 2; 9.2.6).
+  drained HCD 2.0 node about to go back to DSE 5.1.51, it refuses while any sstable is not big `me` or has a non-numeric
+  generation, any transaction log is left, a commit log segment holds unflushed data, a hints file of a version other
+  than 1 is left (by its name and its descriptor), or the `pre-hcd-<timestamp>` snapshot of `system` and `system_schema`
+  is missing; it accepts hints files of version 1, which 5.1.51 reads and delivers (Q64.27; P38 makes them the only ones
+  a node in `DSE_5_1` mode writes), and lists them by target, with a warning for a target that the node's saved peers
+  show running HCD 2.0 (a release that is not `3.11.3.` and digits; 9.2.2): 5.1.51 dispatches a hints file only to a
+  peer that gossips its own schema version (Q64.28 item 2.2), which an HCD 2.0 node does not (P31), so such hints wait
+  for the target's own rollback or for this node's next upgrade (Q67 asks to confirm the rule); and a warning of its
+  own, the target named unknown, for a target with no saved peer row (a host that left, or one never saved): 5.1.51
+  deletes the files of a host removed from the ring and rewrites for the current replicas a file whose host id it cannot
+  map to an address (Q64.28 items 2.3 and 2.4), so those hints may reach other replicas or none; it warns about any
+  `SAI+` component file left and lists it, without refusing (decision 3ei; 9.7, item 9: 5.1.51 ignores such a file and
+  removes it with its sstable, A65 Q65.4); it lists what the runbook removes before DSE 5.1 starts: the commit log
+  segments, HCD 2.0's saved caches, which 5.1 ignores anyway, Q64.11 item 2, and the `SAI+` files if the operator
+  chooses to; 9.2.6).
 * Tests: `tools/dsepreflight/PaxosRollbackTest` (5.1 snapshot, rows at 11), new
-  `tools/dsepreflight/Dse51RollbackInspectionTest` (each refusal; a node written by HCD 2.0 in `DSE_5_1` mode accepted),
+  `tools/dsepreflight/Dse51RollbackInspectionTest` (each refusal; the three warnings, none of which refuses, each
+  asserted with its own text: an `SAI+` file, a version-1 hints file for an HCD 2.0 target, and one for a target with no
+  saved peer row; P27's 5.1.51 hints files accepted; a node written by HCD 2.0 in `DSE_5_1` mode accepted),
   `tools/dsepreflight/DsePreflightTest` (options and usage).
-* Implements: decision 3ed's "the writer is not the whole rollback" and 3ef; analysis section 1, P25 row; section 2,
-  "Rollback for 5.1"; Q64.10, Q64.11, Q64.13, Q64.47, Q64.62.
-* Waits on: nothing. Q65.4 is answered (A65): DSE 5.1.51 ignores SAI component files next to a `me` sstable, with no
-  warning, and removes them with the sstable (MEDIUM in A65, unverified beyond the transaction log record), and does not
-  read `TOC.txt` at start; so the check's refusal of an `SAI+` component is stricter than needed, and whether it stays a
-  refusal or becomes a file the runbook removes is for the owner (9.7, item 9).
+* Implements: decision 3ed's "the writer is not the whole rollback", 3ef and 3ei (items 6 and 9); analysis section 1,
+  P25 row; section 2, "Rollback for 5.1"; Q64.10, Q64.11, Q64.13, Q64.27, Q64.28, Q64.47, Q64.62; Q65.4.
+* Waits on: A67 (Q67.7), for the warning about hints for an HCD 2.0 target only. Q65.4 is answered (A65): DSE 5.1.51
+  ignores SAI component files next to a `me` sstable, with no warning, and removes them with the sstable (MEDIUM in A65,
+  unverified beyond the transaction log record), and does not read `TOC.txt` at start; so the check warns about an
+  `SAI+` component and does not refuse (decision 3ei; 9.7, item 9; with P33's refusal of SAI indexes such a file is not
+  expected at all). The warning about hints for an HCD 2.0 target rests on A64's reading of the dispatch rule (Q64.28
+  item 2.2, HIGH), which Q67 asks again with the rest of the hints path; if A67 differs, P38 changes the warning
+  (`Dse51RollbackInspection.java`).
 * Gate: the tests above; `tools/dsepreflight/ClusterAggregateTest`, `DsePreflightToolTest`. Lab: rollback of one HCD
   2.0 node to 5.1.51 in the middle of a rolling upgrade, and of a single-node cluster, each keeping what clients wrote
   on HCD 2.0 (counted rows before and after); the check run before each.
 * Outside `DSE_5_1`: none.
-* Size: M; ~900 production, ~1 300 test lines.
+* Size: M; ~950 production, ~1 400 test lines (with 3ei, the version-1 hints and the three warnings; ~900 and ~1 300
+  before).
+
+#### P38 — DSE 5.1 compatibility: the writer of hints version 1
+
+* Base: P37. Decision 3ei (9.7, item 6): in place of "no writer of hints version 1", a node in `DSE_5_1` mode writes
+  the hints files DSE 5.1.51 reads, so that a node rolled back to DSE 5.1.51 delivers the hints it stored while it ran
+  HCD 2.0 (9.2.6).
+* Placement: a patch of its own at the end of the chain, not part of P34 and not a renumbered patch beside it. Reasons:
+  (1) it needs P31, which opens the pre-4.0 codec to `DSE_5_1` (`Mutation.serializedSize` at 10 or 11 throws while
+  `DseCompat.enabled()` is false), and P34, whose storage compatibility mode `DSE_5_1` selects it, so it cannot come
+  before P34; (2) P34 is about sstables, at ~500–800 production lines already, and its review (each component compared
+  with DSE 5.1.51's, field by field) has nothing in common with the hints path; (3) P37 needs nothing from it: P37's
+  check accepts any hints file of version 1, whoever wrote it, since that is the format 5.1.51 reads, so P38 adds a test
+  there, and changes P37's warning about hints for HCD 2.0 targets only if A67 requires it (P37); (4) P35 to P37 keep
+  their numbers, which the plan, the analysis and A66's citations use. The cost: the writer comes last; until P38 a node
+  in `DSE_5_1` mode writes hints at version 2 (`storageMessagingVersion()`, `VERSION_40`, 9.2.4), and P37 refuses a
+  rollback while they are left, as the plan had it before 3ei.
+* When it is active: whenever the storage compatibility mode is `DSE_5_1`, so exactly while the node is in `DSE_5_1`
+  mode (9.2.4), every hints file the node writes is at version 1, for every target, DSE 5.1 or HCD 2.0. Reasons: a hint
+  is serialized once into the shared buffer for all its targets (`HintsBufferPool.write`, `HintsBuffer.Allocation`), so
+  a version per target would serialize it twice when its targets are of both families; and a target's family can change
+  while its file waits (a 5.1 target upgraded, an HCD target rolled back), which the version chosen at write time could
+  not follow. Rejected: version 1 only for 5.1 targets (both reasons), and a converter of version-2 files at rollback
+  time (an offline step whose time grows with the hints held, the reason 9.2.4 gives against an offline `me`).
+* The version of the mutations: 11, `VERSION_3014`. DSE 5.1.51 writes the mutations of its version-1 files at 11, and at
+  10 only with `cassandra.force_3_0_protocol_version` (Q64.27 item 2), which the series refuses (9.7, item 5); a
+  mutation's bytes are the same at 10 and 11 (in the fork the two differ only in `ColumnFilter`, which no mutation
+  carries; Q67 asks to confirm it for 5.1.51's source), so 11 changes nothing for a reader at 10 and lets a hint go to a
+  5.1 target as stored (below).
+* Production:
+  * `hints/HintsDescriptor.java`: `currentStorageVersion()` gives `VERSION_30` (1) for the storage mode `DSE_5_1`
+    (today it maps `storageMessagingVersion()`, which stays `VERSION_40` for the commit log, the batchlog and the Paxos
+    rows, 9.2.4); in `DSE_5_1` mode `messagingVersion()` of a version-1 file is 11, in every other mode 10 as today,
+    so P29's reading of DSE 5.1.51's own files decodes them at the version 5.1.51 wrote them at; a new
+    `currentWriteMessagingVersion()`, the messaging version of the files the node writes.
+  * `hints/HintsBuffer.java`, `hints/HintsBufferPool.java`: the hint sized and serialized at
+    `currentWriteMessagingVersion()` in place of `storageMessagingVersion()`, so the buffer and the descriptor of the
+    file it is flushed to always agree (both come from the storage mode, which does not change while the node runs).
+  * `hints/HintsService.java` (`write`) and `db/rows/UnfilteredSerializer.java`: in `DSE_5_1` mode, before the buffer
+    sizes and allocates the record, a new check walks the mutation as the pre-4.0 codec would write it at 11 (each
+    partition update's deletion, its static row, rows, cells and range tombstone markers, through
+    `UnfilteredSerializer.checkPre40DeletionTime`), whatever its size: the mutation's cache of serialized bytes does not
+    serve, since it holds only mutations below `cassandra.cacheable_mutation_size_limit_bytes` (1 MB by default), and
+    the codec checks the deletion times only while it writes. A mutation it refuses, one with a local deletion or
+    expiration time past 2038 (rare, since the storage mode, of major 3, keeps the 2038 expiration cap of `CellData`,
+    9.2.4), or one whose size at 11 is above the largest hint the buffer takes while it fits at 12 (the LIVE delta of
+    3eh takes up to 5 bytes per complex column where 12 takes 1; the client's write is validated at
+    `storageMessagingVersion()`, 12), is not stored as a hint: counted in `net/DseCompatRefusals.java` (a new reason,
+    printed by `nodetool compatstatus`), with a WARN at most once a minute naming the keyspace and the table and
+    advising a repair of the table. The refusal's text names both sources (P31, 1.8). A column of a type 5.1.51 does not
+    have (the vector type) cannot reach a hint: no table of a 5.1 cluster has one, and the schema freeze (P31) refuses
+    the DDL that would add one. Checked first because the codec's own refusal would come from inside
+    `HintsBuffer.Allocation.write`: the record would not be registered for any host, so nothing broken reaches a file,
+    but the exception would end the hint's task, uncounted, and leave an `ANY` write unanswered.
+  * The callers of `HintsService.write`, which now tells whether the hint was stored: `service/StorageProxy.java`
+    (`submitHint`) counts a created hint and, at consistency level `ANY`, takes the hint as the write only when it was
+    stored (otherwise an `ANY` write with no replica alive times out, as no write took place);
+    `batchlog/BatchlogManager.java` (the hints of a replayed batch's undelivered mutations, and of a batch replayed
+    after its window) deletes the batch as today when a hint is refused, the refusal counted and logged with the repair
+    advice: a refused mutation is refused again at every replay, so keeping the batch would only replay it, and re-apply
+    its delivered mutations, until the flag drop; `hints/HintVerbHandler.java` (a hint received for another host, or for
+    a range this node no longer owns, stored again) still acknowledges it, since the sender could not send it better,
+    and counts and logs the refusal; `HintsService.writeForAllReplicas` (a hint of a host that left) counts and logs it,
+    as the others.
+  * `config/DatabaseDescriptor.java`: in `DSE_5_1` mode `hints_compression` is refused at start unless its class is
+    `LZ4Compressor`, `SnappyCompressor` or `DeflateCompressor`, the compressors P28 allows for tables (Q64.9; Q67 asks
+    to confirm them for the hints and how 5.1.51 resolves the class name it reads in the descriptor). The writer never
+    encrypts a hints file (`HintsService.createDescriptorParams` builds only the compression parameter), as 5.1.51's
+    writer does not (Q64.27 item 3.3): nothing to refuse there (TDE is out of scope, 1.7).
+  * `service/StartupChecks.java`: at a start with `internode_compatibility_mode: NONE` (after the flag drop), a hints
+    file of version 1 left in the hints directory refuses the start, naming the files and the remedy: start once more in
+    `DSE_5_1` mode and wait for their delivery (`nodetool listpendinghints`), or remove them and repair the tables they
+    held. In `NONE` the fork has no reader of version 1 (`Mutation` at 10 or 11 needs `DseCompat.enabled()`, false
+    there), so without the check such a file would fail at every dispatch; the test pins what happens today and the
+    refusal replaces it. The startup checks run before the hints catalog is loaded, so the check lists the hints
+    directory itself, once per start in `NONE`, by file name only (no descriptor read). `DSE_6` is left out: its
+    behaviour does not change (9.1, 1.2), and a DSE 6 node never holds a version-1 file.
+  * `conf/cassandra.yaml` (the comments of `hints_compression` and of the two `DSE_5_1` settings, 1.8).
+  * No change: `HintsWriter`, `CompressedHintsWriter` (the 8-byte block header of Q64.27 item 3.2), the `.crc32`
+    companion (hexadecimal text, as Q64.27 item 1 reads 5.1.51's) and `-Statistics.hints` (a single long in both, Q64.27
+    item 1), the file name `<host id>-<timestamp>-1.hints`, the descriptor layout and its two CRCs, and
+    `HintsDispatchExecutor`'s rule, the dispatch version the lower of the target's version and
+    `storageMessagingVersion()`: a 5.1 target at 11 gets the stored bytes (`HintMessage.Encoded`, the file's version
+    equal to the target's), an HCD 2.0 target, whose dispatch version the storage mode caps at 12 (its own is 110), gets
+    each hint decoded at 11 and encoded again, one deserialization per hint, as for the hints sent to DSE 6 nodes.
+    `Hint.Serializer.getKeyspaceFromBuffer` reads the same bytes at 11 (the modification count, then the table id),
+    which a test pins. `DseHintsConverter` stays DSE 6 only (9.2.1).
+* After a rollback. The rolled-back node holds version-1 files for the targets that were down or not yet answered at its
+  drain. On DSE 5.1.51 a file is dispatched when its target is alive, the store is not in its back-off and the target
+  gossips the node's own schema version (Q64.28 item 2.2): a 5.1 target gets the hints as stored (both at 11), the
+  purpose of the writer. An HCD 2.0 target gossips another schema version (P31: no schema exchange between the
+  families), so its file waits: for the target's own rollback, or for this node's next upgrade, after which HCD 2.0
+  delivers it (P29 reads version 1). So the runbook waits, before the drain, for the delivery of the hints for HCD 2.0
+  targets (`nodetool listpendinghints`, the targets named), and P37 warns about any left; with such a target down, the
+  rollback goes on with that warning, and its hints wait as above, or are removed and the tables repaired. A file for a
+  host that has left the cluster is rewritten by 5.1.51 for the current replicas (Q64.28 item 2.4). What 5.1.51 does
+  with a hint of a table or column it does not know (the HCD 2.0 replicated system tables that 5.1 lacks) is asked in
+  Q67: A64 reads that the receiver skips a hint of an unknown table and acknowledges it (Q64.28 item 1.3), and the
+  reading side of a file is asked too.
+* Tests: new `hints/Dse51HintsWriterTest` (in `DSE_5_1` mode: the file name, the descriptor at version 1 with its
+  parameters and CRCs, the `.crc32` and `-Statistics.hints` companions, compared with P27's DSE 5.1.51 hints files field
+  by field; each hint of P27's files decoded at 11 and encoded again at 11 byte for byte, and decoded at 10 to the same
+  mutation; hints with collections and a LIVE complex deletion, whose delta decodes to `Integer.MAX_VALUE` (3eh), range
+  tombstones, TTLs and a counter table; compressed files with each allowed compressor; a hint past 2038 not stored and
+  counted, not taken as an `ANY` write, the buffer's other records intact; the same with a mutation above 1 MB, whose
+  bytes are not cached; a mutation that fits at 12 and not at 11; the refusal's text), `hints/HintsDescriptorTest`
+  (version 1 for `DSE_5_1`, every other mode's version unchanged; `messagingVersion()` of version 1 by mode),
+  `hints/HintsBufferTest` and `hints/HintsBufferPoolTest` (sized and written at 11 in `DSE_5_1` mode),
+  `hints/HintSerializerGetKeyspaceFromBufferTest` (a hint at 11), `hints/HintsDispatcherTest` (the stored bytes to a
+  target at 11, decoded and encoded again for a target at 12), `hints/DseHintsFileTest` (P29's 5.1.51 files now decoded
+  at 11), `config/Dse51ModeConfigTest` (the refused compressors), `service/Dse51StartupChecksTest` (a version-1 file in
+  `NONE`, none in `DSE_6`), `net/DseCompatRefusalsTest`, `batchlog/BatchlogManagerTest` (a replayed batch with a refused
+  hint deleted, the refusal counted), new `hints/Dse51HintVerbHandlerTest` (a hint received for another host and
+  refused, still acknowledged), `hints/HintsServiceTest` (`writeForAllReplicas` with a refused hint),
+  `tools/dsepreflight/Dse51RollbackInspectionTest` (the files this patch writes accepted by P37's check, a file for an
+  HCD 2.0 target warned about), in-JVM `Dse51ModeSmokeTest` (a node down, writes at `ONE`, the hints files of the other
+  nodes at version 1 and delivered at its restart; after the flag drop, a version-1 file refuses the start).
+* Implements: decision 3ei (item 6); 9.2.6, the hints row; Q64.13 item 4, Q64.27, Q64.28; Q67.
+* Waits on: A67 (Q67, `collect/round2/Q67-dse51-hints.md`): whether DSE 5.1.51's hints package and its serialization of
+  a hint and a mutation at 10 and 11 differ from Apache Cassandra 3.11.3, the descriptor parameters it reads, the file
+  name and CRC rules, and what it does with a file for an unknown host id or of an unexpected version and with a hint of
+  a table or column it does not know. The code can be written before A67; its PR body lists the points open until then,
+  and A67's answers become tests or changes of this patch.
+* Gate: the tests above; `hints/HintsCatalogTest`, `HintsServiceTest`, `HintsCompressionTest`, `HintsReaderTest`,
+  `HintsStoreTest`, `HintsUpgradeTest`; the `DSE_6` hints classes unchanged and green (unit
+  `hints/DseHintsConversionTest`, `DseHintsContentTest`, `DseHintsAcknowledgementTest`; in-JVM
+  `dsecompat/Dse6HintsConversionTest` and `dsecompat/MixedModeHintsTest`); `hints/HintMessageTest` (the encoded path)
+  and `HintsEncryptionTest`. Lab: cell 12 (9.5).
+* Outside `DSE_5_1`: one change, in `NONE` only: the start check that refuses a hints file of version 1. Safe: only DSE
+  5.1 or a node in `DSE_5_1` mode writes such a file, and in `NONE` no reader of it exists. `DSE_6` is unchanged, and
+  every other mode keeps its hints version and its bytes (the existing tests pin them).
+* Size: S; ~300 production, ~900 test lines.
 
 ### 9.5 Work outside the patches
 
-* **The 5.1 lab matrix** (the lab submodule, `docs/dse-to-cc5/lab`), in place of an in-JVM harness for 5.1. P13 and
-  P21 are not extended: HCD 1.2 nodes at messaging version 11 speak neither DSE 6's nor DSE 5.1's dialect exactly (the
+* **The 5.1 lab matrix** (the lab submodule, `docs/dse-to-cc5/lab`), in place of an in-JVM harness for 5.1. P13 and P21
+  are not extended: HCD 1.2 nodes at messaging version 11 speak neither DSE 6's nor DSE 5.1's dialect exactly (the
   analysis, rows P13 and P21), no DSE jar runs in the in-JVM framework, and no upstream 3.11 jar is used. The in-JVM
-  share of the series is the HCD-only `Dse51ModeSmokeTest` of P29 to P34. Cells, each on real DSE 5.1.51 nodes and
-  HCD 2.0 built from the series:
+  share of the series is the HCD-only `Dse51ModeSmokeTest` of P29 to P34 and P38. Cells, each on real DSE 5.1.51 nodes
+  and HCD 2.0 built from the series:
   1. the fixtures of P27, captured first by the procedure in P27's entry (the capture confirms by observation what A66
      read in the source: the headers of `system.local` and `system.peers` after a flush and after a compaction, Q66.1;
      the `DSE_RLACA` bytes, Q66.8; the `RELEASE_VERSION`, Q66.2, MEDIUM; no netty-tcnative among the installed
@@ -5071,7 +5240,8 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
   5. repair started on a 5.1 node during the mixed phase (P31): it fails at once with "Got negative replies from
      endpoints" and status 2 from `nodetool repair`, and the parent session stays on the 5.1 replicas until the
      coordinator restarts (Q66.6);
-  6. rollback of one HCD 2.0 node to 5.1.51 in the middle of the upgrade, keeping its data (P34, P37);
+  6. rollback of one HCD 2.0 node to 5.1.51 in the middle of the upgrade, keeping its data (P34, P37; its hints, cell
+     12);
   7. a single-node cluster: upgrade, writes, rollback keeping the data; and, separately, the flag drop that ends its
      window (9.2.5);
   8. two data centers, one of them a single node at one replica (small clusters are supported);
@@ -5087,40 +5257,56 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
       maximum clustering values (wrong ones make 5.1 skip rows: range tombstones and static rows), the type names of the
       serialization header, the column names of a compact table's header, and the commit logs after a rollback (a `me`
       sstable carries the node's commit log intervals and host id, so the runbook drains the node and removes HCD 2.0's
-      commit logs).
+      commit logs);
+  12. the hints HCD 2.0 writes, delivered by a real 5.1.51 node after a rollback (P38, decision 3ei): three 5.1.51
+      nodes, one upgraded to HCD 2.0 in `DSE_5_1` mode, a second 5.1 node stopped, writes at `ONE` through the HCD node
+      (once with `hints_compression` LZ4, once without), the HCD node's hints files checked at version 1; then the HCD
+      node drained, P37's check run (the version-1 files accepted) and the node rolled back to 5.1.51, the stopped node
+      started: the rows counted on it once the 5.1.51 node logs the end of the hinted handoff, and the files gone. Once
+      more with an HCD 2.0 target down at the drain (a second node upgraded, then stopped): P37's warning, and what
+      5.1.51 does with that file (expected: kept, not dispatched while the schema versions differ, Q64.28 item 2.2;
+      A67). Once with a hint of an HCD 2.0 replicated system table that 5.1.51 lacks: P38's PR names the table (one HCD
+      2.0 writes with hints), and Q67.6 says what 5.1.51 does with it.
 * **Collection.** Q66 (F2 to F8, F10, F11, and C1 to C3), answered by A66 (2026-11-04, from the source; what it leaves
   to observation is in cells 1 to 5 and 10); A65, answered (2026-11-04; F9 included; with the study, 9.2.4); the lab
-  procedure for cell 1 is in P27's entry.
+  procedure for cell 1 is in P27's entry. Q67 (`collect/round2/Q67-dse51-hints.md`, 2026-11-06, source only), for
+  P38: DSE 5.1.51's hints path read against Apache Cassandra 3.11.3; what it leaves to observation goes to cell 12.
 * **The 5.1 runbook** (a docs item, no code; `RUNBOOK.md` and `RUNBOOK-REFERENCE.md` gain 5.1 sections or a 5.1 sibling,
   decided when written; PREFLIGHT.md gains P35 to P37). Content: DSE 5.1.51 as the only source release;
   `upgradesstables` on 5.1 before the first node (3ec); `DROP COMPACT STORAGE` and the drop of every SASI index on 5.1
   before the first node; `start_rpc` off and Thrift clients moved (the installed `cassandra.yaml` has `start_rpc: true`,
   Q66.7, so nearly every 5.1 node needs it set and a restart on 5.1); JDK 17 beside Java 8 (Q64.4 notes); the snitch
-  with the same data center names (Q64.17); `internode_compatibility_mode: DSE_5_1` with `storage_compatibility_mode:
-  DSE_5_1`; drivers on `DSE_V1` falling back to protocol V4, no continuous paging (`transport/ProtocolVersion.java`,
-  Q64.63, Q66.10), `cqlsh` pinned to protocol V4 in `cqlshrc` (Q66.10 item 7: it negotiates `DSE_V1` with a 5.1 node and
-  V4 with an HCD node, connection by connection), the HCD 2.0 nodes on the native port of the 5.1 nodes, and a single
-  native port on 5.1 before the first node (Q66.10 item 4; 9.7, item 14); no repair and no DDL from 5.1 nodes during the
-  upgrade, both contained on the HCD side only: 5.1's version check does not stop its schema pushes to HCD nodes, which
-  ignore them (Q66.5), so a DDL run on a 5.1 node reaches the other 5.1 nodes only (the runbook checks schema agreement
-  among the 5.1 nodes, `nodetool describecluster`, before each node's upgrade), and a repair started on a 5.1 node fails
-  at once but leaves its parent session on the 5.1 replicas until the node that started it restarts (Q66.6); `dse
-  cassandra-stop` drains (Q64.66 item 3), after which at most the last commit log segment holds a write of DSE's
-  persister (Q66.1 item 5); port 8609 unused by HCD 2.0 (Q64.60); the rollback (drain, the check of P37, restore
-  `system` and `system_schema` from `pre-hcd-<timestamp>`, remove the commit log, whose intervals the `me` sstables
-  carry, and the hints, start DSE 5.1.51; no `nodes/` directory to put back); the flag drop, both settings in one
-  restart (9.2.5), as the end of the rollback window. The runbook rules hold: no plan, question, decision or test ids,
-  no SHAs or PR numbers.
+  with the same data center names (Q64.17); `internode_compatibility_mode: DSE_5_1` with
+  `storage_compatibility_mode: DSE_5_1`; drivers on `DSE_V1` falling back to protocol V4, no continuous paging
+  (`transport/ProtocolVersion.java`, Q64.63, Q66.10), `cqlsh` pinned to protocol V4 in `cqlshrc` (Q66.10 item 7: it
+  negotiates `DSE_V1` with a 5.1 node and V4 with an HCD node, connection by connection), the HCD 2.0 nodes on the
+  native port of the 5.1 nodes, and a single native port on 5.1 before the first node (Q66.10 item 4; 9.7, item 14); no
+  repair and no DDL from 5.1 nodes during the upgrade, both contained on the HCD side only: 5.1's version check does not
+  stop its schema pushes to HCD nodes, which ignore them (Q66.5), so a DDL run on a 5.1 node reaches the other 5.1 nodes
+  only (the runbook checks schema agreement among the 5.1 nodes, `nodetool describecluster`, before each node's
+  upgrade), and a repair started on a 5.1 node fails at once but leaves its parent session on the 5.1 replicas until the
+  node that started it restarts (Q66.6); `dse cassandra-stop` drains (Q64.66 item 3), after which at most the last
+  commit log segment holds a write of DSE's persister (Q66.1 item 5); port 8609 unused by HCD 2.0 (Q64.60); the rollback
+  (before the drain, wait for the delivery of the hints for HCD 2.0 targets, `nodetool listpendinghints`, since DSE
+  5.1.51 does not deliver them, P38; with such a target down, go on with P37's warning: those hints wait for the
+  target's rollback or this node's next upgrade, or are removed and the tables repaired; drain, the check of P37,
+  restore `system` and `system_schema` from `pre-hcd-<timestamp>`, remove the commit log, whose intervals the `me`
+  sstables carry, keep the hints files, which DSE 5.1.51 delivers to its 5.1 targets, remove the `SAI+` component files
+  P37 lists if any, or leave them for DSE 5.1.51 to ignore, start DSE 5.1.51; no `nodes/` directory to put back); before
+  the flag drop, wait for the delivery of the node's hints (P38's start check refuses a version-1 hints file after it);
+  the flag drop, both settings in one restart (9.2.5), as the end of the rollback window. The runbook rules hold: no
+  plan, question, decision or test ids, no SHAs or PR numbers.
 
-### 9.6 What waited on Q65 and Q66
+### 9.6 What waited on Q65 and Q66, and what waits on Q67
 
 A65 and A66 answered Q65 and Q66 (2026-11-04). Each row names the patches its answer now feeds; what an answer read in
-the source but could not observe goes to the lab cell named (9.5).
+the source but could not observe goes to the lab cell named (9.5). The owner's choices are decided (3ei, 9.7), and Q67
+(2026-11-06) is open, for P38 and for P37's warning about hints for HCD 2.0 targets.
 
 | Answer | Question | Patches and items it feeds |
 |---|---|---|
-| the owner (A65 answered) | online or offline `me` (open; the study, on A65's facts, supports online); the DSE 5.1.51 write path (Q65.3) and a DSE tool that writes `me` (Q65.1, Q65.2), answered | P34's choice of online or offline; 9.2.4 |
-| A65, Q65.4 (answered) | SAI component files and unknown `TOC.txt` entries on a 5.1 start: ignored | nothing; P37's refusal is stricter than needed, P33's loses one of its reasons (9.7, item 9) |
+| the owner (A65 answered) | online or offline `me`: online (decision 3ei; the study, on A65's facts, supported it); the DSE 5.1.51 write path (Q65.3) and a DSE tool that writes `me` (Q65.1, Q65.2), answered | P34 (online), 9.2.4 |
+| A65, Q65.4 (answered) | SAI component files and unknown `TOC.txt` entries on a 5.1 start: ignored | P37 (a warning, not a refusal, decision 3ei); P33's refusal kept for the schema of the two families (9.7, item 9) |
 | A65, F9 (answered) | `Digest.crc32`, not `adler32`; the CRC component of an uncompressed `me` | nothing (P34, 9.2.4) |
 | A66, Q66.1 (F2, answered) | a flushed header names a DSE column only if a row wrote it, a compacted one names all five (`SerializationHeader.make`); the persister's writes are in the commit log | P30 (its `SerializationHeader` part required; the replay of a persister write), P27 (the capture), P35 (the reader); lab cell 1 confirms the headers |
 | A66, Q66.2 (F11, answered, MEDIUM) | `RELEASE_VERSION` `3.11.3.5151`, from the Gradle files, no build run | P28 (9.2.2's rule: `3.11.3.` and digits; the WARN's build), P31, P32 (the seeding), P35; lab cell 1 confirms the string |
@@ -5132,33 +5318,47 @@ the source but could not observe goes to the lab cell named (9.5).
 | A66, Q66.8 (F10, answered) | `DSE_RLACA`: the column name's bytes; the `rows/` target is a filtering value; V1 or V2 by the cluster minimum | P33 (the start check, the expression refused), P35 (enforcement reported), P36 (the key blocking); lab cell 1 |
 | A66, Q66.9 (F6, answered) | no TLS protocol or suite pinned, the JDK engine, Java 8 update 40 or later, no netty-tcnative | P32 (no change expected), P35 (the settings reported); lab cell 3 |
 | A66, Q66.10 (F7, answered) | no per-node native port; how 5.1 announces a peer to drivers; unknown `STARTUP` options ignored; the V5 beta frame is V4's; continuous paging on `READ` and `RANGE_SLICE`; GROUP BY at 4 and 5; `cqlsh` on `DSE_V1` or V4 | P31 (the ordinals), P32 (the states sent), P35 (the ports reported), the runbook; lab cell 10; 9.7, item 14 |
+| A67 (open) | Q67: DSE 5.1.51's hints package and its serialization of a hint and a mutation at 10 and 11 against Apache Cassandra 3.11.3; the descriptor parameters it reads; the file name and CRC rules; a file for an unknown host id or of an unexpected version; a hint of a table or column it does not know; the dispatch rule | P38 (its tests, its compressors, its start check), P37 (the warning about hints for HCD 2.0 targets); lab cell 12 |
 
-### 9.7 Choices for the owner to confirm
+### 9.7 The owner's choices (decided)
+
+All decided: item 11 by decision 3eg (its two readings, the ASF header kept and an existing file's header kept, stay the
+plan's own, which 3ei does not name and the owner can still overrule), the others by decision 3ei (2026-11-06; the
+owner: "keep dse6-split / implement the writer for the old hint format / the rest is good, let's go"). Each item keeps
+its text, with the decision below it.
 
 1. The source selector `internode_compatibility_mode: DSE_5_1` (9.2.1), and the storage mode of the same name, the two
-   requiring each other (9.2.4).
-2. The base of the series: one chain on P25 (9.3).
+   requiring each other (9.2.4). *Decided (3ei, the owner, 2026-11-06): as recommended.*
+2. The base of the series: one chain on P25 (9.3). *Decided (3ei, the owner, 2026-11-06): as recommended; P28 is opened
+   first, on P25, and P27 is inserted below it once its capture exists (9.3).*
 3. DSE 5.1.51 only: the preflight tool blocks another 5.1.x before the first node; the server logs a WARN for a peer of
    another 5.1.x and does not refuse it (9.2.2). A66 (Q66.2) gives the string the WARN reads: a 5.1.51 node's release is
    `3.11.3.5151`, the `dse-db` version followed by the DSE version without its dots (MEDIUM, no build run; the lab
    capture confirms it); another 5.1.x is also told by its `dse_version` (9.2.2), whatever base version its `dse-db`
-   has.
+   has. *Decided (3ei, the owner, 2026-11-06): as recommended.*
 4. The `dse_version` gossiped to 5.1 nodes: `5.1.51`, `none` refused (9.2.3). A66's facts (Q66.3) support it: a value
    5.1 cannot parse throws on every gossip round that carries it, logged at error, and skips the rest of that gossip
    message; `5.1.51` keeps every gate as in an all-5.1 cluster; and, by the plan's reading, with `none` a 5.1 node with
    no saved row for an HCD node (one bootstrapped or replaced during the mixed phase, or after a `removenode`) would
    count it as 4.8.0, keep its cluster minimum at 4.8.0 at most, its version gates closed, and write RLAC expressions at
    V1 while the other 5.1 nodes write V2 (the other 5.1 nodes keep the `dse_version` they saved while the HCD node ran
-   5.1.51). `active` as a string or a boolean reads the same, and no `server_id` is needed.
+   5.1.51). `active` as a string or a boolean reads the same, and no `server_id` is needed. *Decided (3ei, the owner,
+   2026-11-06): as recommended.*
 5. `-Dcassandra.force_3_0_protocol_version=true` on a 5.1 node: refused (the handshake already refuses version 10, the
-   preflight tool blocks the property), not accepted (P32, P35).
+   preflight tool blocks the property), not accepted (P32, P35). *Decided (3ei, the owner, 2026-11-06): as recommended.*
 6. Hints at rollback: the check refuses while hints remain; the runbook waits for their delivery or removes them and
-   repairs; no writer of hints version 1 (9.2.6).
+   repairs; no writer of hints version 1 (9.2.6). *Decided (3ei, the owner, 2026-11-06): not as proposed: "implement the
+   writer for the old hint format". A new patch, P38 on P37, writes every hints file of a node in `DSE_5_1` mode at
+   version 1, with the mutations at messaging version 11, as DSE 5.1.51 writes its own (Q64.27 item 2), so that a node
+   rolled back to DSE 5.1.51 delivers them; P37 accepts version-1 files and still refuses any other version (9.2.6, P37,
+   P38). P38 waits on Q67.*
 7. The writer of `me`: online (9.2.4; the study, on A65's facts, supports it: offline costs about as much code, and
    online keeps the rollback's time independent of the data volume), with incremental repair, anticompaction and
-   transient replication refused while it runs.
-8. The end of the rollback window of a single-node cluster: the flag drop, which sets `internode_compatibility_mode:
-   NONE` and `storage_compatibility_mode: HCD_1` together; for larger clusters 3ed's window stands (9.2.5).
+   transient replication refused while it runs. *Decided (3ei, the owner, 2026-11-06): as recommended: online (9.2.4,
+   P34).*
+8. The end of the rollback window of a single-node cluster: the flag drop, which sets
+   `internode_compatibility_mode: NONE` and `storage_compatibility_mode: HCD_1` together; for larger clusters 3ed's
+   window stands (9.2.5). *Decided (3ei, the owner, 2026-11-06): as recommended.*
 9. SAI indexes refused in `DSE_5_1` mode even with `allow_ddl` (P33), and a rollback refused while an `SAI+` component
    file is left (P37). A65 (Q65.4) bears on the two differently: DSE 5.1.51 ignores SAI component files next to a `me`
    sstable, with no warning, and removes them with the sstable (MEDIUM in A65, unverified beyond the transaction log
@@ -5168,22 +5368,27 @@ the source but could not observe goes to the lab cell named (9.5).
    P31's schema handling, which A66 (Q66.5) makes necessary, gives P33 a second reason: an HCD node never sends its
    schema to a 5.1 node (pushes not sent, pulls answered with no schema), so an SAI index created on an HCD node would
    exist in the schema of the HCD nodes only, and would split the cluster's schema until the last node runs HCD 2.0.
-   Both open for the owner.
+   *Decided (3ei, the owner, 2026-11-06): as recommended: P33 keeps its refusal of SAI indexes in `DSE_5_1` mode,
+   `allow_ddl` or not (the second reason); P37 warns about leftover SAI component files and does not refuse, and the
+   runbook may remove them (9.2.6, P37).*
 10. SASI indexes dropped on DSE 5.1 before the first node, the preflight tool blocking (9.2.6, P36). A66 (Q66.5) adds a
     reason for "before the first node" rather than during the upgrade: a `DROP INDEX` run on a 5.1 node in the mixed
-    phase reaches the other 5.1 nodes and is ignored by the HCD nodes (P31).
+    phase reaches the other 5.1 nodes and is ignored by the HCD nodes (P31). *Decided (3ei, the owner, 2026-11-06): as
+    recommended.*
 11. The header of a DSE file copied into P34. *Decided (decision 3eg, the owner, 2026-11-04): the IBM header on a DSE
     source file new to the tree, as on every new file (1.3); by the plan's reading, which the owner can overrule, a
     file under the ASF header keeps it and an existing file keeps its own.*
-12. The branch prefix `dse51/`, the label `dse51-split` (the owner's skill `.bob/skills/dse6-pr-sync` of the
-    integration branch selects pull requests by `dse6-split` and would need to learn the new label, and the origin
-    label `dse-to-hcd2` to be applied as for P00 to P26), and HCD-608 as the umbrella ticket of the 5.1 series too
-    (9.1).
+12. The branch prefix `dse51/`, the label `dse51-split` (the owner's skill `.bob/skills/dse6-pr-sync` of the integration
+    branch selects pull requests by `dse6-split` and would need to learn the new label, and the origin label
+    `dse-to-hcd2` to be applied as for P00 to P26), and HCD-608 as the umbrella ticket of the 5.1 series too (9.1).
+    *Decided (3ei, the owner, 2026-11-06): "keep dse6-split": the pull requests of the series take the label
+    `dse6-split`, no `dse51-split` label is made, and the skill needs no change; the prefix `dse51/` and HCD-608 as
+    recommended (9.1).*
 13. The lab matrix of 9.5 in place of an in-JVM harness for 5.1; P13 and P21 unchanged. With A66 the matrix also carries
     what A66 read in the source but could not observe: the captured headers, `RELEASE_VERSION` and `DSE_RLACA` bytes
     (cell 1), the first start after a stop without a drain (cell 2), the TLS negotiation (cell 3), how 5.1.51 reads the
     HCD nodes' gossip and schema traffic (cell 4), the refused repair (cell 5) and the drivers (cell 10); A66 adds no
-    cell.
+    cell. *Decided (3ei, the owner, 2026-11-06): as recommended; item 6's writer adds cell 12 (9.5).*
 14. The native port (new with A66). DSE 5.1.51 publishes no per-node native port, and the port in each event it sends to
     drivers is its own (Q66.10 item 4), so drivers use one port for every node: each HCD 2.0 node keeps the
     `native_transport_port` of the 5.1 nodes until the last of them is upgraded. A 5.1 cluster with two ports
@@ -5193,7 +5398,7 @@ the source but could not observe goes to the lab cell named (9.5).
     rule, with the ports reported by the preflight tool (P35) and no server check (an HCD node cannot see a 5.1 node's
     native port in gossip); for two ports, one port on 5.1 before the first node, with `optional` client encryption
     during the move (the option exists in 5.1.51, Q66.9), the preflight tool blocking while two ports are set; a change
-    of port only after the flag drop.
+    of port only after the flag drop. *Decided (3ei, the owner, 2026-11-06): as recommended.*
 15. Schema changes made on a 5.1 node during the upgrade (new with A66). 5.1's version check does not keep it from
     pushing a schema change to an HCD 2.0 node (Q66.5), and P31 ignores such a push, as for DSE 6, so a DDL run on a 5.1
     node in the mixed phase reaches the other 5.1 nodes only, and the two families' schemas differ. By the plan's
@@ -5205,4 +5410,4 @@ the source but could not observe goes to the lab cell named (9.5).
     compatstatus` as the operator's check and a check of schema agreement among the 5.1 nodes before each node's upgrade
     (`nodetool describecluster`; the cluster aggregate of P36 could report disagreeing schema versions too); applying a
     push from 5.1 is rejected, since the rollback restores `system_schema` and the freeze of 9.2.5 holds until the flag
-    drop.
+    drop. *Decided (3ei, the owner, 2026-11-06): as recommended.*
