@@ -86,7 +86,8 @@ Every new file carries the IBM header, except six files restored from the pre-CA
 (`tools/bin/dsepreflight`, `test/bin/build-hcd12-dtest-jar.sh`) carry the IBM header. Fixture files under
 `test/data/dse-compat/` carry none (they are artefacts written by DSE): `.build/build-rat.xml` excludes
 `test/data/dse-compat/conf/**` and `test/**/*.tsv` (the fixtures' one tab-separated dump,
-`paxos/dse-6.8.65/system-paxos.tsv`, beside the existing `test/**/*.csv` and `test/**/*.txt` rules) from RAT.
+`paxos/dse-6.8.65/system-paxos.tsv`, beside the existing `test/**/*.csv` and `test/**/*.txt` rules) from RAT. A file
+already in the tree keeps its header when a patch changes it.
 
 ### 1.4 Cleanups made during the split
 
@@ -4180,12 +4181,13 @@ P11 to P26 not restacked on it yet, and the preview branch not rebuilt; `08175ba
 ## 9. The DSE 5.1 series (P27 onward, decision 3ee)
 
 This section plans the patches that add DSE 5.1.51 as a source of the in-place upgrade to HCD 2.0. Inputs: decisions 3eb
-to 3ei of `plan/stages.md` (3ec: every sstable at big `me` before the first node, one hop, rolling; 3ed: a writer of big
+to 3ej of `plan/stages.md` (3ec: every sstable at big `me` before the first node, one hop, rolling; 3ed: a writer of big
 `me` for the rollback, needed while DSE 5.1 nodes remain; 3ee: a later series, P27 onward, above P00 to P26, which do
 not change; 3ef: DSE 5.1.51 only, and a single-node cluster rolls back keeping its data through the writer of `me`, as a
 node of a larger cluster does, its rollback window not closed by the node running HCD 2.0; 3eg: the IBM header on a DSE
 file copied into P34; 3eh: P10's LIVE encoding of a complex deletion, which the writer of `me` needs too; 3ei: the
-owner's answers to 9.7, among them a writer of hints version 1, P38), the analysis in issue #109 of
+owner's answers to 9.7, among them a writer of hints version 1, P38; 3ej: the IBM header on every file the series adds
+other than a fixture, a copied DSE file included whatever its header), the analysis in issue #109 of
 github.com/eolivelli/cassandra ("the analysis" below: its section 0 gives the facts 0.1 to 0.6, section 1 the per-patch
 table, section 2 the work outside the patches, section 3 the proposed P27 to P37, section 4 the follow-up questions F1
 to F11), the answer A64 (`collect/answers/A64-dse-51.md`, cited as `Q64.n`), the questionnaire Q65
@@ -4225,11 +4227,12 @@ Section 1 applies to every patch of the series, with these changes:
   that reads what DSE 5.1 left on disk runs in `NONE` too where the rows outlive the flag (P30, P31), as P07 and P19 do
   for DSE 6. Each patch's entry (9.4) says what it changes outside `DSE_5_1`.
 * **1.3 Headers.** As written: IBM header on every new file. No DSE file is copied into a patch except into P34, and
-  only from the branch `dse-me-writer-sources` (3ed: "it's fine to copy code from DSE in this case"). A DSE source
-  file that P34 adds to the tree carries the IBM header in place of DSE's (3eg); one under the ASF header keeps it, as
-  the six restored files of 1.3; DSE code merged into an existing file leaves its header unchanged; the branch
-  `dse-me-writer-sources` keeps DSE's headers. The ASF and existing-file rules are 3eg's reading of the owner's
-  answer, open to the owner.
+  only from the branch `dse-me-writer-sources` (3ed: "it's fine to copy code from DSE in this case"). Every file the
+  series adds to the tree other than a fixture carries the IBM header, as new code (3eg, 3ej): a copied DSE source file
+  too, in place of its DataStax or ASF header, or where it has none. Fixture files carry none, as 1.3 says (P27's DSE
+  5.1.51 artefacts included). A file already in the tree keeps its header when DSE code is merged into it (1.3; 3ej's
+  reading of the owner's words, open to the owner). The six ASF files of 1.3 belong to P00 to P26 and are not touched
+  (3ee). The branch `dse-me-writer-sources` keeps DSE's headers.
 * **1.4 Cleanups.** C1, C2 and C6 apply to new code from the start: no plan, collection, question or lab ids (no
   `Q64`, `F2`, `A65`) in comments, test names or runtime texts. C7 too: no `cc5` in a user-visible name. C8 too: a
   javadoc names a class of a later patch of the series with `{@code}`, and the patch that adds the class turns it into a
@@ -4947,7 +4950,7 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
   study, 9.2.4). No DSE code needs copying (the fork has the write code, 9.2.4); of the 193 DSE 5.1.51 Java files on
   `dse-me-writer-sources`, 186 carry the ASF header and 7 DataStax's (`SSTableHeaderFix` and its test, `BufferRecycler`,
   `MMappedDiskAccessModeDecider`, `SSTableTracker`, `IndexSummaryBuilderLoggingTest`, `GlobalTidyConcurrencyTest`), none
-  of them needed; a file copied after all takes the headers of 9.1's 1.3 (3eg).
+  of them needed; a file copied after all takes the IBM header (9.1's 1.3; 3eg, 3ej).
 * Tests: new `io/sstable/format/big/BigMeWriterTest` (every component written, read back by this software, compared with
   P27's DSE 5.1.51 sstables field by field: `Statistics.db`, `Filter.db`, `CompressionInfo.db`, `TOC.txt`, the digest;
   `nb` and `oa` sstables still read), `io/sstable/LegacySSTableTest` (a `me` round trip through the writer),
@@ -4957,8 +4960,8 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
   refused types), `utils/BloomFilterTest`, `utils/StorageCompatibilityModeTest`, `config/Dse51ModeConfigTest` (the two
   settings; a table's `min_compress_ratio` and a checksum type other than CRC32 refused), in-JVM `Dse51ModeSmokeTest`
   (flush, compaction and restart all at `me`; incremental repair refused; after the flag drop new sstables at `nb`).
-* Implements: decisions 3ed, 3eg and 3eh (the LIVE encoding in `me`); analysis section 2, "`me` writer"; Q64.7, Q64.8,
-  Q64.47 item 6; Q65.3.
+* Implements: decisions 3ed, 3eg, 3eh (the LIVE encoding in `me`) and 3ej; analysis section 2, "`me` writer"; Q64.7,
+  Q64.8, Q64.47 item 6; Q65.3.
 * Waits on: nothing. The owner chose online (3ei); Q65 is answered (A65), F9 included (9.2.4).
 * Gate: the tests above; `io/sstable/SSTableWriterTest`, `io/sstable/ScrubTest`, `io/sstable/VerifyTest`,
   `tools/StandaloneUpgraderTest`; `ant realclean && ant jar` with each storage mode. Lab: DSE 5.1.51 `sstablemetadata`
@@ -5322,10 +5325,9 @@ the source but could not observe goes to the lab cell named (9.5). The owner's c
 
 ### 9.7 The owner's choices (decided)
 
-All decided: item 11 by decision 3eg (its two readings, the ASF header kept and an existing file's header kept, stay the
-plan's own, which 3ei does not name and the owner can still overrule), the others by decision 3ei (2026-11-06; the
-owner: "keep dse6-split / implement the writer for the old hint format / the rest is good, let's go"). Each item keeps
-its text, with the decision below it.
+All decided: item 11 by decisions 3eg and 3ej (the IBM header on every file the series adds other than a fixture), the
+others by decision 3ei (2026-11-06; the owner: "keep dse6-split / implement the writer for the old hint format / the
+rest is good, let's go"). Each item keeps its text, with the decision below it.
 
 1. The source selector `internode_compatibility_mode: DSE_5_1` (9.2.1), and the storage mode of the same name, the two
    requiring each other (9.2.4). *Decided (3ei, the owner, 2026-11-06): as recommended.*
@@ -5375,9 +5377,10 @@ its text, with the decision below it.
     reason for "before the first node" rather than during the upgrade: a `DROP INDEX` run on a 5.1 node in the mixed
     phase reaches the other 5.1 nodes and is ignored by the HCD nodes (P31). *Decided (3ei, the owner, 2026-11-06): as
     recommended.*
-11. The header of a DSE file copied into P34. *Decided (decision 3eg, the owner, 2026-11-04): the IBM header on a DSE
-    source file new to the tree, as on every new file (1.3); by the plan's reading, which the owner can overrule, a
-    file under the ASF header keeps it and an existing file keeps its own.*
+11. The header of a DSE file copied into P34. *Decided (decision 3eg, the owner, 2026-11-04, and 3ej, 2026-11-06): the
+    IBM header on every DSE source file new to the tree, whether DSE gave it the DataStax header, the ASF header or
+    none, as on every new file (1.3); fixture files carry none; a file already in the tree keeps its own (3ej's reading,
+    open to the owner).*
 12. The branch prefix `dse51/`, the label `dse51-split` (the owner's skill `.bob/skills/dse6-pr-sync` of the integration
     branch selects pull requests by `dse6-split` and would need to learn the new label, and the origin label
     `dse-to-hcd2` to be applied as for P00 to P26), and HCD-608 as the umbrella ticket of the 5.1 series too (9.1).

@@ -4014,7 +4014,9 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    files restored in stage 6 do; DSE code merged into a file that already exists in the tree leaves that file's header
    as it is. The components of a test sstable copied as a fixture carry none, as the fixtures under
    `test/data/dse-compat/` (1.3). The branch `dse-me-writer-sources` keeps the files as DSE has them, and Q65's size and
-   licence checks (block C2) are unchanged: they still decide which files are copied to that branch.
+   licence checks (block C2) are unchanged: they still decide which files are copied to that branch. *Update
+   (2026-11-06, decision 3ej): the owner overruled the ASF reading, so every file the series adds other than a fixture
+   carries the IBM header; the existing-file reading stays, see 3ej.*
 3eh. (2026-11-04) **DSE 6: a LIVE complex deletion sent to a DSE 6 peer is read as LIVE (P10's follow-up).** Found while
    sizing the writer of big `me` (decision 3ed; `plan/patches.md` 9.2.4): `SerializationHeader.writeDeletionTime` (the
    fork's CNDB-17045, on `main-5.0`) writes a zero local-deletion-time delta for a LIVE `DeletionTime`, while DSE 6
@@ -4064,7 +4066,20 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    patches above it is free of conflicts). The writer of hints is a new patch at the end of the chain, P38 on P37
    (`plan/patches.md` 9.3 and P38), which waits on the source questionnaire `collect/round2/Q67-dse51-hints.md` (answer
    `collect/answers/A67-dse51-hints.md`); `plan/patches.md` section 9 is updated (its inputs and its "Waits on" note,
-   9.1, 9.2.4 to 9.2.6, 9.3, P28, P29, P31, P33, P34, P37, P38, 9.5 to 9.7).
+   9.1, 9.2.4 to 9.2.6, 9.3, P28, P29, P31, P33, P34, P37, P38, 9.5 to 9.7). *Update (2026-11-06, decision
+   3ej): item 11 is amended by 3ej.*
+3ej. (2026-11-06) **DSE 5.1: the IBM header on every file the series adds, fixtures aside.** The owner, on 3eg's two
+   readings: "Use the new IBM apache license headers for all the files. This will look like new code". So every file the
+   DSE 5.1 series adds to the tree other than a fixture carries the IBM header (`plan/patches.md` 1.3; the in-tree
+   example `src/java/org/apache/cassandra/utils/RandomPlus.java`), a DSE source file copied from the branch
+   `dse-me-writer-sources` (decision 3ed) included, whether DSE gave it the DataStax header, the ASF header or none: the
+   owner overruled 3eg's reading that a copied file under the ASF header keeps it. Fixture files carry none, as 1.3 and
+   3eg say (the DSE 5.1.51 artefacts of P27 included). This plan reads "all the files" as the files the series adds: a
+   file already in the tree keeps its own header when DSE code is merged into it (now written in 1.3), a reading the
+   owner can overrule. The six files restored under the ASF header in stage 6 belong to P00 to P26 and are not touched
+   (3ee). The branch `dse-me-writer-sources` keeps the files as DSE has them. `plan/patches.md` is updated: 1.3 (the
+   existing-file rule) and section 9 (its inputs, 9.1's 1.3, P34, 9.7's introduction and item 11); 3eg and 3ei get an
+   update note.
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
