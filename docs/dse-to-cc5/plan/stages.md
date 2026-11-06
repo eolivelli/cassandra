@@ -4089,7 +4089,27 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    the generated artefacts with captured ones; P31 feeds the 5.1 record; P34 tightens the limit to `me` and changes the
    advice of the compressor refusal again; P35 and P37 read the two new names. P30 in progress on P29; P27's capture in
    progress, run locally on real DSE 5.1.51 nodes (3bz). `plan/patches.md` updated (section 8, section 9's introduction,
-   9.1, 9.2.1, 9.2.4 to 9.2.6, 9.3, P27, P29 to P31, P34, P35, P37, 9.5 to 9.7).*
+   9.1, 9.2.1, 9.2.4 to 9.2.6, 9.3, P27, P29 to P31, P34, P35, P37, 9.5 to 9.7).* *Update (2026-11-06): P27 opened,
+   draft PR #114 (branch `dse51/p27-fixtures` at `7cb5455bbd`, one commit, on P25 at `a79c1783f5`, four review rounds),
+   ported as `b5740e52b9` on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`; `DseFixturesTest` green on both with
+   JDK 17, `ant rat-check` and `ant checkstyle-test` on the patch branch. Captured locally on real DSE 5.1.51 nodes on
+   Java 8 (3bz): a three-node cluster with the Cassandra workload, a one-node cluster started with Search and Graph, a
+   one-node cluster for the transaction logs, the internode bytes through a user-space relay. The capture confirms the
+   headers of `system.local` and `system.peers`, `RELEASE_VERSION` `3.11.3.5151` and `NET_VERSION` 11, the `DSE_RLACA`
+   bytes, `start_rpc: true` as installed, Java 8 and no netty-tcnative, the DSE state at ordinal 9 with its `workloads`
+   concatenated and a `health` key, and the full repair as the default of `nodetool repair` (the last two as A64 has
+   them). It contradicts A64 on `active`, gossiped as the string `"true"`, and A64 and A66 on `workloads` in the system
+   tables, a frozen set; it settles the plan's own assumptions on the default repair (full, not incremental) and on the
+   remove-record times of the transaction logs (milliseconds); it shows that `RESTRICT ROWS` on a view stays on one node
+   and that `UNRESTRICT ROWS` on a view fails and leaves a row after which the node cannot start; the companions of the
+   hints file were not observed. Gaps: the lab playbooks given no 5.1.51 run, `system_auth.roles` left out. Open to the
+   owner (`plan/patches.md` 9.7, items 18 and 19): the remedies for views restricted to rows (recommended: no RLAC
+   statement on views on 5.1, the view dropped and created again, the leftover row's repair chosen after a local run)
+   and the remove-record time (recommended: as the files give it, at P29's restack). Decided by the owner (item 20): the
+   `server_id` the fixtures carry is kept, "option a, keep the values as collected from local machine" (keep the values
+   as captured, the recommendation). P28 and P29 to be restacked on P27 next, so that the chain is P25, P27, P28, P29,
+   P30; P30 in progress on P29. `plan/patches.md` updated (section 8, section 9's introduction, 9.1, 9.2.2, 9.2.3,
+   9.2.6, 9.3, P27 to P33, P35 to P38, 9.5 to 9.7).*
 3ej. (2026-11-06) **DSE 5.1: the IBM header on every file the series adds, fixtures aside.** The owner, on 3eg's two
    readings: "Use the new IBM apache license headers for all the files. This will look like new code". So every file the
    DSE 5.1 series adds to the tree other than a fixture carries the IBM header (`plan/patches.md` 1.3; the in-tree
