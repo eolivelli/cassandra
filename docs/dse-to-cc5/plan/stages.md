@@ -4066,8 +4066,8 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    patches above it is free of conflicts). The writer of hints is a new patch at the end of the chain, P38 on P37
    (`plan/patches.md` 9.3 and P38), which waits on the source questionnaire `collect/round2/Q67-dse51-hints.md` (answer
    `collect/answers/A67-dse51-hints.md`); `plan/patches.md` section 9 is updated (its inputs and its "Waits on" note,
-   9.1, 9.2.4 to 9.2.6, 9.3, P28, P29, P31, P33, P34, P37, P38, 9.5 to 9.7). *Update (2026-11-06, decision
-   3ej): item 11 is amended by 3ej.*
+   9.1, 9.2.4 to 9.2.6, 9.3, P28, P29, P31, P33, P34, P37, P38, 9.5 to 9.7). *Update (2026-11-06, decision 3ej):
+   item 11 is amended by 3ej.*
 3ej. (2026-11-06) **DSE 5.1: the IBM header on every file the series adds, fixtures aside.** The owner, on 3eg's two
    readings: "Use the new IBM apache license headers for all the files. This will look like new code". So every file the
    DSE 5.1 series adds to the tree other than a fixture carries the IBM header (`plan/patches.md` 1.3; the in-tree
