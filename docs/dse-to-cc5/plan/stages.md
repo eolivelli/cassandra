@@ -4134,6 +4134,33 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    earlier record: it removes the marker, or keeps the marker and removes the record (P37 settles which); P32 and P33
    read `Dse51SystemTables.stored()`, whose `StoredColumns.nodeWorkloads()` gives P04's `DseNodeWorkloads`.
    `plan/patches.md` updated (section 8, section 9's introduction, 9.1, 9.3, P27, P30, P32, P33, P35, P37, 9.5 to 9.7).*
+   *Update (2026-11-06): P28 to P30 restacked on P27, so that the chain is P25, P27, P28, P29, P30. #112's base is now
+   `dse51/p27-fixtures`; P27 (`7cb5455bbd`) is unchanged. P28 at `b8f9e486ea`: its five commits rebased unchanged
+   (`a2467fbbb6` to `a1a3330838`) and a test commit; P29 at `bef4734878`: `71e538988a` and a test commit; P30 at
+   `2666543dd1`: `d9e96453df` (a conflict in a test javadoc resolved) and a test commit; three review rounds on each
+   test commit. The production code is unchanged; the test commits are ported as `46b5ec446b` on
+   `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`, built on the integration branch at `9bb2c2c306`, their tests
+   green there with JDK 17. Moved to the captured fixtures: in P28, the 5.1 peer rule on the captured gossip and
+   handshakes; in P29, the records of the transaction logs (the builder gives both captured logs line for line, and the
+   tests of a log DSE 5.1 wrote now run on the captured one), the header of the version-6 segments, the hints file (the
+   generated one equal to the captured one byte for byte, its hints read back as the fixture rows), the startup check on
+   the captured file names and the histograms of the 34 captured sstables; in P30, the captured `system.local` and
+   `system.peers` sstables of both clusters read in every mode with their values, the captured segments replayed (the
+   active one, and the two of the killed node), and an in-JVM start on the captured sstables. Still generated, where the
+   capture does not hold the case: the logs the mode writes, P29's two replay tests, since before P30 the persister's
+   writes in the captured segments stop their replay, the companions of the hints file, the 5.1 rule's other releases
+   and refused values, and in P30 deleted, expired or unreadable inputs and the failure paths of the record.
+   `Dse6StartupChecksTest.theFilesDseWroteAreNotFlagged`, red on P27 alone and through P28's first five commits, is
+   fixed in P28's test commit by leaving out the DSE 5.1.51 fixtures, at the owner's request (2026-11-06, not quoted)
+   that P27 be left as it is. The fixtures give `plan/patches.md` 9.7's item 19 its evidence: the captured remove-record
+   times are in milliseconds, none on a whole second, so DSE 5.1.51, comparing exactly, would find P29's times, cut to
+   the second, different (still open; recommended: the times as the files give them). They raise item 23, open: a hints
+   file without its `-Statistics.hints` companion makes `HintsDescriptor` log an ERROR with a stack trace at each load
+   (recommended: the fix in every mode, in P29, an exception to 9.1's 1.2 the owner grants, with a runbook note; in
+   `DSE_5_1` only otherwise). A flaky test of P28's gate, untouched by the restack:
+   `DsePaxosRowsTest.unknownDseVersionIsRefusedInNone` failed once in a batch run of the restack's gates with a
+   `NoSuchElementException` and passed standalone three times. `plan/patches.md` updated (section 8, section 9's
+   introduction, 9.3, P27 to P30, 9.5, 9.7).*
 3ej. (2026-11-06) **DSE 5.1: the IBM header on every file the series adds, fixtures aside.** The owner, on 3eg's two
    readings: "Use the new IBM apache license headers for all the files. This will look like new code". So every file the
    DSE 5.1 series adds to the tree other than a fixture carries the IBM header (`plan/patches.md` 1.3; the in-tree
