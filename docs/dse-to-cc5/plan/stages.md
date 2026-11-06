@@ -4076,7 +4076,20 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    Carried forward: P29 and P34 fix the advice of the compressor refusal, P31 refuses such a compressor at DDL and
    schema-apply time, and P29, P31 and P34 reword the texts of the mode that P28 wrote and each makes false. P29 in
    progress on P28. `plan/patches.md` updated (its introduction, section 8, 9.1, 9.2.1, 9.2.2, 9.2.4, 9.2.6, 9.3, P28,
-   P29, P31, P34).*
+   P29, P31, P34).* *Update (2026-11-06): P29 opened, draft PR #113 (branch `dse51/p29-startup-disk` at `f1ffccfcd8`,
+   one commit, on P28 at `d9b82a302f`, six review rounds), ported as `28fb442eea` on `dse-to-cc5-split-fixes` and
+   `dse-to-cc5-integration`; its tests green on the patch branch with JDK 17 (no run reported on the integration
+   branch). Until P27, its tests generate the DSE 5.1 artefacts they need. Beyond its entry: big sstables accepted up to
+   `oa`, not `me`, until P34; the 5.1 marker and record are files of their own, `dse51-upgrade-in-progress` and
+   `dse51-peers-seen`; the transaction logs are named with the version written; their records are written as DSE 5.1.51
+   writes them (the path without the trailing `-`, which corrects A64 Q64.10 item 2, and remove-record times cut to the
+   second), and their files are found by the record's URI at start. Open to the owner (`plan/patches.md` 9.7, items 16
+   and 17): refusing a `DSE_6` start while the 5.1 files exist (recommended, in P31), and the WARN of the override
+   naming the DSE 6 files only when both upgrades' files exist (recommended: as it is). Carried forward: P27 replaces
+   the generated artefacts with captured ones; P31 feeds the 5.1 record; P34 tightens the limit to `me` and changes the
+   advice of the compressor refusal again; P35 and P37 read the two new names. P30 in progress on P29; P27's capture in
+   progress, run locally on real DSE 5.1.51 nodes (3bz). `plan/patches.md` updated (section 8, section 9's introduction,
+   9.1, 9.2.1, 9.2.4 to 9.2.6, 9.3, P27, P29 to P31, P34, P35, P37, 9.5 to 9.7).*
 3ej. (2026-11-06) **DSE 5.1: the IBM header on every file the series adds, fixtures aside.** The owner, on 3eg's two
    readings: "Use the new IBM apache license headers for all the files. This will look like new code". So every file the
    DSE 5.1 series adds to the tree other than a fixture carries the IBM header (`plan/patches.md` 1.3; the in-tree
