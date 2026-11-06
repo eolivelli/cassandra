@@ -4109,7 +4109,31 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    `server_id` the fixtures carry is kept, "option a, keep the values as collected from local machine" (keep the values
    as captured, the recommendation). P28 and P29 to be restacked on P27 next, so that the chain is P25, P27, P28, P29,
    P30; P30 in progress on P29. `plan/patches.md` updated (section 8, section 9's introduction, 9.1, 9.2.2, 9.2.3,
-   9.2.6, 9.3, P27 to P33, P35 to P38, 9.5 to 9.7).*
+   9.2.6, 9.3, P27 to P33, P35 to P38, 9.5 to 9.7).* *Update (2026-11-06): P30 opened, draft PR #115 (branch
+   `dse51/p30-system-tables` at `1df79b6138`, one commit, on P29 at `f1ffccfcd8`, ten review rounds), ported as
+   `79f8458d4f` on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`; its tests green on the patch branch with JDK
+   17, and the subset run on the integration branch green but for `Dse6StartupChecksTest.theFilesDseWroteAreNotFlagged`,
+   which fails there as on the base of the port (it lists P27's DSE 5.1.51 commit log fixtures among the files DSE 6
+   wrote). In every mode, `NONE` included, `system.local` and `system.peers` record DSE 5.1's five columns as dropped
+   columns, as `system.local` already records `thrift_version`, so the sstables DSE 5.1 wrote open with those cells
+   skipped; the table definitions change, `DESCRIBE … WITH INTERNALS` shows the five, and the definitions of the local
+   keyspaces that every start saves hold ten more rows of `system_schema.dropped_columns`, the local keyspaces being
+   outside the schema digest. In `DSE_5_1` only: DSE 5.1's writes to those tables, at messaging version 10, replay
+   without the five values, one INFO line per segment, any other unknown column still stopping the start; and at start,
+   before the first write to `system.local`, `workloads` (a frozen set of text), `workload`, `graph` and `dse_version`
+   are read for the node's own row and every peer and kept in `<metadata_directory>/dse51-system-columns`, deleted when
+   the startup checks write the DSE 5.1 marker, the start refused if it cannot be deleted; values only the commit log
+   holds are not captured. Seven deviations from the entry; two of them await the owner's sign-off (`plan/patches.md`
+   9.7, items 21 and 22): the five as dropped system columns in every mode instead of a rule in `SerializationHeader`
+   (recommended: keep), and the durable record instead of a read once at the first start (recommended: keep). Until the
+   restack on P27, to come next for P28 to P30, its tests generate the DSE 5.1 artefacts; the captured ones were checked
+   locally with probes not committed, and the tests gain them at the restack. The lab cell of the first start on a
+   5.1.51 node was not run. Carried forward: P35, P37 and the runbook delete `dse51-system-columns`, its `.tmp` file and
+   its `.unreadable-*` copies with the 5.1 marker at the flag drop, the node stopped, never followed by a restart in
+   `DSE_5_1`; a rollback to DSE 5.1 must not keep both the 5.1 marker and the record, or a later upgrade loads the
+   earlier record: it removes the marker, or keeps the marker and removes the record (P37 settles which); P32 and P33
+   read `Dse51SystemTables.stored()`, whose `StoredColumns.nodeWorkloads()` gives P04's `DseNodeWorkloads`.
+   `plan/patches.md` updated (section 8, section 9's introduction, 9.1, 9.3, P27, P30, P32, P33, P35, P37, 9.5 to 9.7).*
 3ej. (2026-11-06) **DSE 5.1: the IBM header on every file the series adds, fixtures aside.** The owner, on 3eg's two
    readings: "Use the new IBM apache license headers for all the files. This will look like new code". So every file the
    DSE 5.1 series adds to the tree other than a fixture carries the IBM header (`plan/patches.md` 1.3; the in-tree
