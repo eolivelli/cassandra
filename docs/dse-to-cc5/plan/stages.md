@@ -4306,20 +4306,20 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    DSE 5.1 ones; the report keeps its format version; the server's behaviour unchanged. As 3ek decides
    (`plan/patches.md` 9.7, item 18), the tool prints the remedy for a restricted view (the view dropped and created
    again without the restriction) marked as not validated, and reports the leftover row only, with no repair; a local
-   trial on real DSE 5.1.51 nodes is now running to validate that remedy and choose the repair. Open to the owner (items
-   63 to 67), items 64 to 67 recommended as P36 has them and item 63 as a follow-up commit on P36: no replication check
-   for DSE 5.1, where the plan recommends a commit that checks `system_auth` and the other replicated system keyspaces
-   from `system_schema.keyspaces` and the data centers of `system.local` and `system.peers`, graded as for DSE 6 (DSE
-   5.1's default a warning), with the runbook's remedy, since client logins during the mixed phase depend on it; the
-   tool's and P33's texts on a restricted view, which differ until the trial and are aligned in one follow-up after it;
-   the checks and texts beyond the entry, kept; the size, 924 production and 940 test lines against ~650 and ~850, kept
-   as one patch, which brings the series' production lines, summed from `plan/patches.md` 9.3's table, to about 11 450
-   (about 9 850 without the writer); and two points the tests do not reach, kept and noted. The lab cell 16, the
-   aggregate of the matrix's nodes, was not run. Item 60's point 4 is resolved. Carried forward: to the runbook, the
-   schema changes on DSE 5.1 (`DROP COMPACT STORAGE`, the SASI drop, the `REVOKE` of `rows/` grants after `UNRESTRICT
-   ROWS`), the restricted-view remedy marked as not validated, the flush of `system_auth` before the tool and the
-   aggregate of every node's report to find the restricted views. `plan/patches.md` updated (section 8, section 9's
-   introduction, 9.3, P36, 9.5 to 9.7).*
+   trial on real DSE 5.1.51 nodes is now running to validate that remedy and choose the repair (done since: 3ek's update
+   note of the trial). Open to the owner (items 63 to 67), items 64 to 67 recommended as P36 has them and item 63 as a
+   follow-up commit on P36: no replication check for DSE 5.1, where the plan recommends a commit that checks
+   `system_auth` and the other replicated system keyspaces from `system_schema.keyspaces` and the data centers of
+   `system.local` and `system.peers`, graded as for DSE 6 (DSE 5.1's default a warning), with the runbook's remedy,
+   since client logins during the mixed phase depend on it; the tool's and P33's texts on a restricted view, which
+   differ until the trial and are aligned in one follow-up after it; the checks and texts beyond the entry, kept; the
+   size, 924 production and 940 test lines against ~650 and ~850, kept as one patch, which brings the series' production
+   lines, summed from `plan/patches.md` 9.3's table, to about 11 450 (about 9 850 without the writer); and two points
+   the tests do not reach, kept and noted. The lab cell 16, the aggregate of the matrix's nodes, was not run. Item 60's
+   point 4 is resolved. Carried forward: to the runbook, the schema changes on DSE 5.1 (`DROP COMPACT STORAGE`, the SASI
+   drop, the `REVOKE` of `rows/` grants after `UNRESTRICT ROWS`), the restricted-view remedy marked as not validated,
+   the flush of `system_auth` before the tool and the aggregate of every node's report to find the restricted views.
+   `plan/patches.md` updated (section 8, section 9's introduction, 9.3, P36, 9.5 to 9.7).*
 3ej. (2026-11-06) **DSE 5.1: the IBM header on every file the series adds, fixtures aside.** The owner, on 3eg's two
    readings: "Use the new IBM apache license headers for all the files. This will look like new code". So every file the
    DSE 5.1 series adds to the tree other than a fixture carries the IBM header (`plan/patches.md` 1.3; the in-tree
@@ -4390,6 +4390,20 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    follow-up commit on P34, in progress alongside the writing of P35 (PR #120: its next round). P35's Java check
    gains, if item 55 is taken, the build with the fix. `plan/patches.md` is updated (1.6, section 8, section 9's
    introduction, 9.1, 9.2.1, 9.2.6, 9.3, P27, P29 to P35, 9.5, 9.7).*
+   *Update (2026-11-07): the local trial of item 18 done, run (decision 3bz) on a local three-node DSE 5.1.51 cluster
+   with DSE's authenticator, authorizer and role manager and row-level access control on. The remedy for a view
+   restricted to rows works as decided (the `REVOKE` of its `rows/` grants, the view dropped and created again without
+   the restriction; `DROP MATERIALIZED VIEW` alone also removes the grants); a view's `RESTRICT ROWS` stays on the node
+   that ran it only until that node restarts, after which every node takes it. The repair of the row a failed
+   `UNRESTRICT ROWS` on a view leaves is chosen: on a node still running, the `DELETE` of that row of
+   `system_schema.tables`, a drain, a restart, then the view's remedy; for a node already down, one start with
+   `cassandra.ignore_corrupted_schema_tables`, the `DELETE`s and a restart without it, or, where that property does not
+   help, the node's `system_schema` sstables moved aside so that it pulls the schema from its peers, then the `REVOKE`
+   of the view's `rows/` grants and, if the node was not drained, a repair; never `nodetool resetlocalschema`. After the
+   remedies, the grants revoked, nothing P33 refuses at start is left. The texts of P33 and P36 that follow (P36's
+   marker of a remedy not validated removed, the repair of a running node given, the spread at restart stated) are
+   proposed as follow-ups in `plan/patches.md` 9.7's item 64, open to the owner; no code changed. `plan/patches.md`
+   updated (section 8, section 9's introduction, 9.3, P27, P33, P36, 9.5, 9.7).*
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

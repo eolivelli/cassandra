@@ -4149,7 +4149,7 @@ Every PR in the table carries the label `dse6-split` (section 4); the owner foll
 | P33 | `dse51/p33-grants-access-controls-indexes` | P32 | #119 (draft) | PR open (3ei) | at `31e51deb81` (two commits, on P32 at `9ecbc11bb4`: the commit of the review rebased as `d74287dcab`, one conflict in the class javadoc of `InternodeCompatibilityMode` merged with P31's "`NONE` or `DSE_6`", and the commit of decision 3ek; before the restack of 3ek, `d037a90a62` on P32 at `16909884d3`); three review rounds, and four on the second commit; 38 files, +2 774/−181 as opened (production and configuration 21 files, +915/−167; tests 17 files, +1 859/−14), +2 777/−184 for the rebased first commit, 39 files, +3 293/−202 with the second (production and configuration 22 files, +1 059/−188; tests 17 files, +2 234/−14); in `DSE_5_1` the grant, access-control, non-core and index sites take DSE 5.1.51's rules: only DSE 5.1's permissions written, `MODIFY` as one name; `rows/` grants and the `DSE_RLACA` key of a table or a view refuse the start, the access controls checked again periodically; the row a failed `UNRESTRICT ROWS` on a view leaves refused before the schema load, nothing repaired (9.7, item 18); DSE 5.1's RLAC expression refused, counted and answered with a failure; the non-core traces read from the raw rows of `system_schema` and the stored workloads before the schema load, the gossiped workloads once gossip has settled and periodically; DSE 5.1's Search classes refused, SASI as a no-op index, no SAI index created; beyond the entry as planned: the checks on raw rows, the gossiped workloads after the join, `DseViewWireFormat` and `writesDseModify` kept on `DSE_6`, the recheck scheduled, no proxy check, the version-0 view at unit level, the rollback's deletion of the marker and record, the wait of the cluster-wide pass with replicas of `system_auth` down, `NoopIndex`'s names, the serializer's refusal of a user expression and the SAI refusal under `default_secondary_index`, all decided by 3ek (9.7, items 38 to 43; item 43's change taken); `DateTieredCompactionStrategy` refused, decided by 3ek (9.7, item 44); applied here in the second commit: items 43 and 44 (in `DSE_5_1`, a cluster-wide read still failing on the request at the end of the wait falls back to this node's replica with a WARN, unless its `role_permissions` has DSE 6's columns, a guardrail abort or another error still refusing; tables and views on `DateTieredCompactionStrategy` refused before the schema load, with the remedy, the compaction of views read too); `DseViewWireFormatTest.rowsOfTheDseFixtureGoBackToDseAsDseWroteThem` red, as on its base (9.1's 1.1); the lab cells 13 and 14 not run; carries to the runbook the notes of deviations 9 and 10 (the start after the wait on this node's replica, with the WARN) and the switch of tables and views on `DateTieredCompactionStrategy` to `TimeWindowCompactionStrategy` on DSE 5.1 before the first node, and the `REVOKE` of a table's `rows/` grants; to P36 the blocking check of `rows/` grants, the warning of proxy grants (item 41, 3ek) and the remedies of item 18; to P37 the files the rollback deletes; ported to the integration branch (`72d3029bf6`, on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`, built on `7824730b76`; the changes of 3ek, with P29's, P31's and P33's, as `b771bc4cd0` on both, built on `597ba37c07`) |
 | P34 | `dse51/p34-me-writer-storage-mode` | P33 | #120 (draft) | PR open (3ei) | at `7a8cae0db6` (two commits, on P33 at `31e51deb81`: the commit of the review, `8f2fd7ed36`, rebased at the restack of 3ek, conflicts in the yaml comment of the mode, the class javadoc of `InternodeCompatibilityMode` and the imports of `Dse51ModeSmokeTest` resolved with P31's and P33's 3ek texts merged in, `Dse51ModeSmokeTest` started without `dse_restrictions_local_check_only`; before it, `fffafcfbe9` on P33 at `d037a90a62`; and the follow-up commit `7a8cae0db6`); twelve review rounds, and a review of the restack, whose findings on texts that predate it (the guards sentence of `InternodeCompatibilityMode`, the remedies of the start refusals on the DSE 5.1 files naming `storage_compatibility_mode: DSE_5_1` and the big format, `nb` for `me` in `DseTransactionLogsTest`) the follow-up commit addresses; 63 files, +4 740/−472 as opened (production and configuration 36 files, +1 595/−228; tests 27 files, +3 145/−244), +4 735/−465 restacked (production +1 590/−221), 64 files, +4 775/−490 with the follow-up commit (production and configuration 36 files, +1 605/−228; tests 28 files, +3 170/−262); in `DSE_5_1` the node writes big `me` through the new `storage_compatibility_mode: DSE_5_1`, the two settings requiring each other: flush, compaction, scrub and `upgradesstables`, the offline tools run with its configuration and the clients in the mode too (their version tested, no write through them); the components of `me` byte for byte DSE 5.1.51's on P27's sstables but for the order of `TOC.txt`; refused in the mode: column types DSE 5.1 cannot read, another checksum type, transient replication, incremental repair, entire-sstable streams of other versions, a table's `min_compress_ratio`, sstables left on disk with a compressor DSE 5.1 does not read; the advice of the compressor refusals inside the mode (`ignore_dse51_compression`, `allow_ddl`, `upgradesstables -a`); big sstables newer than `me` refused at a start in the mode; outside `DSE_5_1`, the rebuilt bloom filter of a legacy sstable saved in its old layout and the memtable text naming `DSE_5_1`; beyond the entry as planned: the rewrites let run in the mode, the index table's compression, the two changes of `Statistics.db`, the every-mode bloom filter and text, the start check of the sstables on disk, the place of the `min_compress_ratio` refusal, the wider column-type refusals, the import, repair and gate points covered otherwise and the refusal of an entire-sstable stream, and the size, open to the owner (9.7, items 45 to 53), with the declined `sstableupgrade` remedy (item 54); the lab cell 11 not run; a side bug outside the series (`Row.toString` of a non-frozen UDT, 9.5); carries to the runbook the compressor remedy, the rewrite of the `me` sstables after the flag drop before any incremental repair and `stream_entire_sstables: false` on the nodes without the mode while some are in it; ported to the integration branch (`1284bd80f8`, on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`, built on `3be7e12672`, conflicts resolved in `SerializationHeader`, `UnfilteredSerializer` and `SerializationHeaderTest`; after the restack of 3ek, `b771bc4cd0`, the changes of P29, P31 and P33, makes the integration branch P34's tip at `8f2fd7ed36` for the 20 files it touches, but for the integration branch's memtable pin in the two yaml files; the follow-up commit, squashed with P35, as `9c4245cb00` on both, built on `33069ae4e5`) |
 | P35 | `dse51/p35-preflight-node-inspection` | P34 | #121 (draft) | PR open (3ei) | at `7cb24f201a` (one commit, on P34 at `7a8cae0db6`); eleven review rounds; 16 files, +3 968/−162 (production 10 files, +2 513/−160; tests 6 files, +1 455/−2); `dsepreflight` inspects a DSE 5.1.51 node as well as a DSE 6 one, read-only, the inspection chosen from the node's release (DSE 6's `nodes/local`, else `ds_version.txt`, else a `system.local` in big 3.x sstables): the new sibling `Dse51NodeInspector`, the checks both inspections make moved unchanged to package-private helpers of `NodeInspector`; the big sstables of `system.local`, `system.peers` and `system_schema` read from a scratch copy, the node's files unchanged; the report at `FORMAT_VERSION` 1 with a new `dse51` section; blocking: another release, sstables other than big `me`, Thrift on, the two refused JVM options, a second native port, P33's markers (`DateTieredCompactionStrategy` among them), `system_info_encryption`, encrypted or compressed hints and unknown header parameters, hints and commit log segments of other versions, DSE 6's files (fail-closed); reported: whether RLAC is enforced, the TLS settings, the tool's JDK, the snitch; the aggregate refuses DSE 5.1 reports until P36 (`DSE51_REPORT`); the new option `--jvm-options`; no change of behaviour in the server; open to the owner (9.7, items 57 to 62): the Thrift clients gauge named, not read, `jvm.options` read with Apache Cassandra 3.11's rule and `ds_version.txt` looked for in the installation directory only, TLS never blocking, the additions beyond the entry, the size, and the departures not among the PR body's deviations; DSE's Java 8 not checked (item 55); the lab cell 15 not run; carries to the runbook Thrift off, one native port, the remedy for a restricted view after its trial and `--jvm-options`; to P36 `DSE51_REPORT` and the `dse51` section; ported to the integration branch (`9c4245cb00`, squashed with P34's follow-up commit, on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`, built on `33069ae4e5`) |
-| P36 | `dse51/p36-preflight-schema-inspection` | P35 | #122 (draft) | PR open (3ei) | at `c0b7521732` (one commit, on P35 at `7cb24f201a`); five review rounds; 11 files, +1 864/−182, no new file (production 6 files, +924/−134; tests 5 files, +940/−48); `dsepreflight` checks the schema and the access controls of a DSE 5.1.51 node, read offline from the big `me` sstables of `system_schema` and `system_auth.role_permissions` (`SchemaInspector.forDse51`, DSE 6's parsers with what DSE 5.1 has and lacks), and aggregates DSE 5.1 reports (`DSE51_REPORT` lifted); blocking: SASI indexes, views restricted to rows in a node's schema (the remedy, the view dropped and created again, marked as not validated), the row a failed `UNRESTRICT ROWS` on a view leaves (no repair given), tables restricted to rows and `rows/` grants, COMPACT STORAGE with its DSE 5.1 remedy, and DSE 6's other schema checks, graded as for DSE 6; a warning: proxy grants; the aggregate names the nodes of each restricted view and leftover row, and refuses other DSE 5.1 releases and DSE 6 reports beside DSE 5.1 ones; the report at `FORMAT_VERSION` 1, its `dse51` section with the two view lists; no replication check for DSE 5.1; no change of behaviour in the server; open to the owner (9.7, items 63 to 67): the replication of `system_auth`, the tool's and P33's texts on restricted views, the additions beyond the entry, the size and the points the tests do not reach; waits on the local trial of item 18, now running; the lab cell 16 not run; carries to the runbook the schema changes on DSE 5.1, the `REVOKE` after `UNRESTRICT ROWS`, the flush of `system_auth` and the aggregate of every node's report; ported to the integration branch (`9b85bf3f6d`, on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`, built on `3593a4c847`) |
+| P36 | `dse51/p36-preflight-schema-inspection` | P35 | #122 (draft) | PR open (3ei) | at `c0b7521732` (one commit, on P35 at `7cb24f201a`); five review rounds; 11 files, +1 864/−182, no new file (production 6 files, +924/−134; tests 5 files, +940/−48); `dsepreflight` checks the schema and the access controls of a DSE 5.1.51 node, read offline from the big `me` sstables of `system_schema` and `system_auth.role_permissions` (`SchemaInspector.forDse51`, DSE 6's parsers with what DSE 5.1 has and lacks), and aggregates DSE 5.1 reports (`DSE51_REPORT` lifted); blocking: SASI indexes, views restricted to rows in a node's schema (the remedy, the view dropped and created again, marked as not validated), the row a failed `UNRESTRICT ROWS` on a view leaves (no repair given), tables restricted to rows and `rows/` grants, COMPACT STORAGE with its DSE 5.1 remedy, and DSE 6's other schema checks, graded as for DSE 6; a warning: proxy grants; the aggregate names the nodes of each restricted view and leftover row, and refuses other DSE 5.1 releases and DSE 6 reports beside DSE 5.1 ones; the report at `FORMAT_VERSION` 1, its `dse51` section with the two view lists; no replication check for DSE 5.1; no change of behaviour in the server; open to the owner (9.7, items 63 to 67): the replication of `system_auth`, the tool's and P33's texts on restricted views, the additions beyond the entry, the size and the points the tests do not reach; the local trial of item 18 done (2026-11-07: the remedy for a restricted view validated, the repair of the leftover row chosen, the follow-ups of P33's and P36's texts proposed in item 64); the lab cell 16 not run; carries to the runbook the schema changes on DSE 5.1, the `REVOKE` after `UNRESTRICT ROWS`, the flush of `system_auth` and the aggregate of every node's report; ported to the integration branch (`9b85bf3f6d`, on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`, built on `3593a4c847`) |
 
 Status values: planned, in progress, blocked, PR open, merged.
 
@@ -4236,6 +4236,11 @@ items 57 to 62), its deviation 1 under item 55; P36 to P38 planned (9.3).*
 *Later on 2026-11-07, P36 opened as #122 on P35; `9b85bf3f6d` for the integration branch, on `dse-to-cc5-split-fixes`
 and `dse-to-cc5-integration`; its four deviations and the points its tests do not reach open to the owner (9.7, items
 63 to 67); P36 waits on the local trial of 9.7's item 18, now running; P37 and P38 planned (9.3).*
+*Later on 2026-11-07, the local trial of 9.7's item 18 done, run (decision 3bz) on a local three-node DSE 5.1.51 cluster
+(9.5): the remedy for a view restricted to rows validated as P36 states it, the repair of the row a failed `UNRESTRICT
+ROWS` on a view leaves chosen, and a `RESTRICT ROWS` on a view found to spread to every node at the next restart of the
+node that ran it (9.7, item 18); the follow-ups of P33's and P36's texts proposed, open to the owner (9.7, item 64), no
+code changed; P37 and P38 planned (9.3).*
 
 ## 9. The DSE 5.1 series (P27 onward, decision 3ee)
 
@@ -4287,18 +4292,18 @@ and 56, raised by the commits of 3ek in P29 and P31 (2026-11-07), 57 to 62, rais
 raised by P36 (2026-11-07), are open, so P34 to P36 wait on the owner's sign-off of their deviations, and P29 and P31 on
 the owner's choice of items 55 and 56 (P35 too, for a check of DSE's Java 8, item 55). Five of 3ek's decisions change
 opened patches, P29 (items 19 and 23), P31 (item 16) and P33 (items 43 and 44), listed in 9.7's table with their tests,
-all applied (2026-11-07), item 19 with its condition reopened as item 55; P36 waits on the local trial of item 18, on
-real DSE 5.1.51 nodes, now running, which validates the remedy for a view restricted to rows, stated by P36 as not
-validated yet, and chooses the repair of the row a failed `UNRESTRICT ROWS` on a view leaves, which P36 reports only
-(9.5). P38, and P37's warning about hints for HCD 2.0 targets, wait on the questionnaire Q67
-(`collect/round2/Q67-dse51-hints.md`, answer `collect/answers/A67-dse51-hints.md`, cited as `Q67.n`); P27's capture is
-done (9.5, cell 1). F2 to F11 no longer wait: F9 is answered by A65, the others by A66 (9.6). A66 read the source only:
-where this section relies on one of its MEDIUM points or on what it leaves to a later lab task, the point is marked
-MEDIUM where it is used and checked in a cell of the lab matrix (9.5), named in the gate of the patch it feeds, and the
-points P27's capture settles are no longer marked; the points no cell can settle (negative searches over the source) are
-marked as such, and so are those no cell needs, because the series keeps them from arising (each with the reason).
-Nothing waits on Q65 since A65, nor on Q66 since A66 (9.6). A patch can be opened before its waits are answered only
-when its PR body lists them as open.
+all applied (2026-11-07), item 19 with its condition reopened as item 55. The local trial of item 18, run on a local
+three-node DSE 5.1.51 cluster (9.5), is done (2026-11-07): it validated the remedy for a view restricted to rows, stated
+by P36 as not validated yet, and chose the repair of the row a failed `UNRESTRICT ROWS` on a view leaves, which P36
+reports only; P33's and P36's texts follow once the owner takes item 64. P38, and P37's warning about hints for HCD 2.0
+targets, wait on the questionnaire Q67 (`collect/round2/Q67-dse51-hints.md`, answer
+`collect/answers/A67-dse51-hints.md`, cited as `Q67.n`); P27's capture is done (9.5, cell 1). F2 to F11 no longer wait:
+F9 is answered by A65, the others by A66 (9.6). A66 read the source only: where this section relies on one of its MEDIUM
+points or on what it leaves to a later lab task, the point is marked MEDIUM where it is used and checked in a cell of
+the lab matrix (9.5), named in the gate of the patch it feeds, and the points P27's capture settles are no longer
+marked; the points no cell can settle (negative searches over the source) are marked as such, and so are those no cell
+needs, because the series keeps them from arising (each with the reason). Nothing waits on Q65 since A65, nor on Q66
+since A66 (9.6). A patch can be opened before its waits are answered only when its PR body lists them as open.
 
 ### 9.1 Rules
 
@@ -4713,7 +4718,7 @@ capture holds the case (its entry); P37 and P38 planned.*
 | P33 | DSE 5.1 compatibility: grants, access controls, non-core features and indexes | P32 | – | – (3ek applied: 9.7, items 43 and 44) | 1 059 (3ek; 915 opened; ~450 planned) | 2 234 (3ek; 1 859 opened; ~900 planned) |
 | P34 | DSE 5.1 compatibility: the writer of big `me` and its storage compatibility mode | P33 | – | the owner (9.7, items 45 to 54) | 1 605 (follow-up; 1 590 restacked; 1 595 opened; ~500–800 planned) | 3 170 (follow-up; 3 145 opened; ~1 100–1 500 planned) |
 | P35 | DSE 5.1 compatibility: preflight tool, node inspection | P34 | – | the owner (9.7, items 57 to 62; item 55 for a check of DSE's Java 8) | 2 513 (opened; ~1 700 planned) | 1 455 (opened; ~1 700 planned) |
-| P36 | DSE 5.1 compatibility: preflight tool, schema inspection and cluster aggregate | P35 | – | the local trial of 9.7's item 18 (9.5); the owner (9.7, items 63 to 67) | 924 (opened; ~650 planned) | 940 (opened; ~850 planned) |
+| P36 | DSE 5.1 compatibility: preflight tool, schema inspection and cluster aggregate | P35 | – | the owner (9.7, items 63 to 67; item 64 with the follow-up texts proposed after the local trial of item 18, 9.5) | 924 (opened; ~650 planned) | 940 (opened; ~850 planned) |
 | P37 | DSE 5.1 compatibility: preflight tool, Paxos rollback and rollback inspection | P36 | – | A67 (one warning) | ~950 | ~1 400 |
 | P38 | DSE 5.1 compatibility: the writer of hints version 1 | P37 | – | A67 | ~300 | ~900 |
 
@@ -4885,10 +4890,16 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
      one that step 7a below assumed by Apache 3.11's rule; a full repair sends `ANTICOMPACTION_REQUEST` too (P31; 9.5,
      cell 5 and the runbook).
   4. Row-level access control on a view: `RESTRICT ROWS` on a view stays on the coordinator, the other nodes never get
-     the view's extension; `UNRESTRICT ROWS` on a view fails with an `AssertionError` (`Schema.addTable`, from DSE's
+     the view's extension (corrected by the local trial of item 18, below: until the next restart of that node);
+     `UNRESTRICT ROWS` on a view fails with an `AssertionError` (`Schema.addTable`, from DSE's
      `UnRestrictRowsStatement`) and leaves on that node a row of `system_schema.tables` named after the view, beside the
      view, after which the node cannot start again ("Attempting to load already loaded view"). The schema fixture holds
-     that state (P33, P36, the runbook; 9.7, item 18).
+     that state (P33, P36, the runbook; 9.7, item 18). *The local trial of item 18 (2026-11-07, on a local three-node
+     DSE 5.1.51 cluster, run locally as this capture was) corrects and adds: the other nodes get the view's key at the
+     next restart of the node that ran `RESTRICT ROWS` (the schema versions split for about 60 s, then agree, and every
+     node then enforces it), so the key stays on one node only until that restart; `UnRestrictRowsStatement` merges the
+     schema on that node only, which is also why a view's `RESTRICT ROWS` stays local; the leftover row never reaches
+     the other nodes.*
   5. The RLAC read: a user expression of kind 4, the receiver's class registry id 0 (DSE registers the class first), an
      18-byte body naming the role and its authentication scheme, as the only expression of the row filter, and the
      parameter `CAL_BAC` on the message; V2 by Q66.8 item 4's rule (an all-5.1.51 cluster), which the bytes alone do not
@@ -6377,9 +6388,19 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
   `system_auth` are down, after the wait, on its own replica, with the WARN (deviation 10, as item 43 decides and the
   second commit applies), and the switch to `TimeWindowCompactionStrategy` on 5.1 before the first node (item 44); to
   P36 and the runbook, the remedies of item 18 (the view dropped and created again on 5.1; the repair of the leftover
-  row after the local trial) and, for a table, the `REVOKE` of its `rows/` grants after `UNRESTRICT ROWS`, which does
-  not revoke them and whose leftovers P33 refuses (P36 blocks on them, as P23 does for DSE 6); to the lab, cells 13 and
-  14, not run.
+  row, chosen by the local trial, 2026-11-07) and, for a table, the `REVOKE` of its `rows/` grants after `UNRESTRICT
+  ROWS`, which does not revoke them and whose leftovers P33 refuses (P36 blocks on them, as P23 does for DSE 6); to the
+  lab, cells 13 and 14, not run.
+* Proposed after the local trial of item 18 (2026-11-07; 9.7, item 64, open to the owner; no code changed yet): a
+  follow-up commit on this patch that rewords `Dse6AccessControlCheck.restrictedViewsAdvice`, "No remedy is validated
+  yet", and its javadoc ("no remedy, since none has been validated") to the validated remedy (the `REVOKE` of the view's
+  `rows/` grants, the view dropped on 5.1 and created again without the restriction, `DROP MATERIALIZED VIEW` also
+  removing the view's `rows/` grants), says that a `RESTRICT ROWS` on a view stays in the schema of the node that ran it
+  only until that node restarts, after which the other nodes take it from that node's schema, and gives the refusal of
+  the leftover row (`SchemaKeyspace.dse51TableRowsOfViewsRefusal`, "no repair is validated yet") the repair the trial
+  chose for a running node (the `DELETE` of the row of `system_schema.tables`, a drain, a restart, `nodetool
+  describecluster`, then the remedy for the view), pointing to the runbook for a node already down, never `UNRESTRICT
+  ROWS` on a view; the tests' expected texts (`Dse6AccessControlCheckTest.DSE51_VIEW_ADVICE` among them) with them.
 * Size: M; ~450 production, ~900 test lines planned (with A66, the refusal of the RLAC expression; ~400 and ~800
   before); as opened 915 production and configuration lines and 1 859 test lines (9.3), grown with the checks on the raw
   rows of `system_schema` before the schema load, the gossiped workloads and their periodic check, the leftover row and
@@ -6883,7 +6904,9 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
 * Carried from P33 (its entry): the warning of proxy grants (9.7, item 41); the remedies of item 18; for a table, the
   `REVOKE` of its `rows/` grants after `UNRESTRICT ROWS`, which does not revoke them and whose leftovers P33 refuses.
   *Resolved (P36 opened): `PROXY_GRANT` a warning; the `rows/` grants blocking; the remedy for a restricted view stated,
-  marked as not validated; the leftover row reported, with no repair (below).*
+  marked as not validated; the leftover row reported, with no repair (below).* *Since the local trial of item 18
+  (2026-11-07): the remedy validated as stated, the repair of the leftover row chosen; the texts' follow-up proposed
+  (9.7, item 64; below).*
 * Production:
   * The schema inspection (`tools/dsepreflight/SchemaInspector.java`, +507/−37): a DSE 5.1 flavour,
     `SchemaInspector.forDse51`, beside DSE 6's, with the same parsers (types, table parameters, columns, views, dropped
@@ -6983,11 +7006,27 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
   the aggregate, made from node 1's with their identity from its `system.peers`.
 * Implements: analysis section 1, rows P23 and P24; section 2, "COMPACT STORAGE"; Q64.21, Q64.23, Q64.24, Q64.53,
   Q64.56; Q66.8.
-* Waits on: the local trial of 9.7's item 18 on real DSE 5.1.51 nodes, run locally as P27's capture was (decision 3bz;
-  9.5), now running, which validates the remedy for a view restricted to rows (stated here, marked as not validated) and
-  chooses the repair of the row `UNRESTRICT ROWS` leaves (not implemented: the tool reports the row only); the owner's
-  sign-off of 9.7, items 63 to 67 (the PR body's deviations 1 to 4 and the points the tests do not reach). Items 45 to
-  62, open, change none of P36's code as written.
+* Waits on: the owner's sign-off of 9.7, items 63 to 67 (the PR body's deviations 1 to 4 and the points the tests do not
+  reach), item 64 now with the follow-up texts proposed after the local trial of item 18 (below). Items 45 to 62, open,
+  change none of P36's code as written. The local trial of 9.7's item 18, run locally as P27's capture was (decision
+  3bz; 9.5), on a local three-node DSE 5.1.51 cluster, is done (2026-11-07).
+* Validated by the local trial of item 18 (2026-11-07; 9.7, item 18, its results): the remedy `RESTRICTED_VIEW` states
+  works as written, and `DROP MATERIALIZED VIEW` alone also removes the view's `rows/` grants; the repair of the row
+  `VIEW_TABLE_ROW` reports, on a node still running, is the `DELETE` of that row of `system_schema.tables` as a
+  superuser on that node, a drain, a restart, `nodetool describecluster`, then the remedy for the view, the runbook
+  carrying the repairs of a node already down; after a restart of the node that ran `RESTRICT ROWS` on a view, the other
+  nodes hold the view's key too, so any node's report may show it. Proposed, open to the owner (item 64; no code changed
+  yet): a follow-up commit on this patch that removes `SchemaInspector.VIEW_REMEDY_NOT_VALIDATED` and its javadoc, and
+  the marker of every text that carries it (`RESTRICTED_VIEW`, the aggregate's `RESTRICTED_VIEW`, the `Materialized
+  views` step of the upgrade path and P35's `ROW_LEVEL_ACCESS` of the settings), and adds that `DROP MATERIALIZED VIEW`
+  also removes the view's `rows/` grants; words "keeps a RESTRICT ROWS on a view in the schema of the node that ran it
+  only" (`SchemaInspector`, `ClusterAggregate`; "is in the schema of the node that ran it only" in the `Materialized
+  views` step) as "… only until that node restarts; after it, the other nodes take it from that node's schema"; gives
+  `VIEW_TABLE_ROW` the repair of a running node in place of "no repair is validated yet", pointing to the runbook for a
+  node already down, and never `UNRESTRICT ROWS` on a view; and replaces `RESTRICTED_VIEW`'s "do not drop <view> before
+  the upgrade owner has chosen the repair…" by "repair the row VIEW_TABLE_ROW names beside it first (a DROP MATERIALIZED
+  VIEW on that node fails and leaves the row without columns)", and the same wait in the aggregate's `RESTRICTED_VIEW`
+  and in the `Materialized views` step reworded alike; the tests' expected texts with them.
 * Decided (3ek; 9.7, items 18, 41 and 44), applied as the patch is written: the blocking checks of a view's `DSE_RLACA`
   key and of the leftover row on every node, the aggregate naming the nodes; the remedy for a restricted view (dropped
   on 5.1 and created again without the restriction), stated before the trial and marked as not validated; the repair of
@@ -7013,16 +7052,19 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
   its `UNREADABLE_SCHEMA` of the markers, now one finding of the schema inspection; P35's `SSTABLE_FORMAT` test of an
   `mc` sstable in `role_permissions` moved to a user table (9.7, item 65); (4) the size (9.7, item 66). Not among the PR
   body's deviations: P35's `SSTABLES_ONLY` text, which names `system_auth` and a third flush (9.7, item 65); the
-  leftover row reported with no repair, where the entry planned "the repair the local trial chooses", which waits on the
-  trial; and the points the tests do not reach (9.7, item 67). Files not in the entry: with code, `Dse51NodeInspector`,
-  `NodeInspector`, `NodeReport` and `Dse6NonCoreTraces`; in tests, `Dse6NonCoreTracesTest`, `Dse51NodeFixture` and
+  leftover row reported with no repair, where the entry planned "the repair the local trial chooses", which waited on
+  the trial (the repair since chosen by the trial, 2026-11-07, the text proposed under item 64); and the points the
+  tests do not reach (9.7, item 67). Files not in the entry: with code, `Dse51NodeInspector`, `NodeInspector`,
+  `NodeReport` and `Dse6NonCoreTraces`; in tests, `Dse6NonCoreTracesTest`, `Dse51NodeFixture` and
   `DsePreflightToolTest`.
 * Carried forward: to the runbook (9.5), `DROP COMPACT STORAGE` and the drop of every SASI index on DSE 5.1, the
   `REVOKE` of a table's `rows/` grants after `UNRESTRICT ROWS`, the remedy for a restricted view marked as not validated
   until the trial, the flush of `system_auth` before the tool, and the aggregate of every node's report to find the
   views restricted on one node only; to the local trial (9.7, item 18), the remedy for a restricted view and the repair
-  of the leftover row, after which P33's text and P36's marker are aligned (item 64); to the owner, 9.7's items 63 to
-  67; to the lab, cell 16, not run. Nothing to P37.
+  of the leftover row, after which P33's text and P36's marker are aligned (item 64): the trial done (2026-11-07), the
+  remedy validated and the repair chosen, the alignment proposed under item 64; to the runbook too, since the trial, the
+  repairs of the leftover row and the ban on `nodetool resetlocalschema` (9.5); to the owner, 9.7's items 63 to 67; to
+  the lab, cell 16, not run. Nothing to P37.
 * Size: M; ~650 production, ~850 test lines planned (with A66, the check of the `DSE_RLACA` key; ~600 and ~800 before);
   as opened 924 production lines and 940 test lines (9.3), the production about 1.4 times the estimate, grown with the
   leftover row checked over every keyspace, the keyspaces left out, the failure paths and the aggregate's DSE 5.1 texts
@@ -7317,19 +7359,23 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
       that holds it, and a cluster with one node at another 5.1 release, refused; not run by P36.
 * **Collection.** Q66 (F2 to F8, F10, F11, and C1 to C3), answered by A66 (2026-11-04, from the source; what it leaves
   to observation is in cells 1 to 5 and 10); A65, answered (2026-11-04; F9 included; with the study, 9.2.4); cell 1 done
-  by P27's capture, run locally (decision 3bz). Pending (3ek; 9.7, item 18), now running: a local trial on real DSE
-  5.1.51 nodes (decision 3bz) chooses the repair of the row a failed `UNRESTRICT ROWS` on a view leaves, and runs the
-  decided remedy for a view restricted to rows (dropped on 5.1 and created again without the restriction), before the
-  runbook states either; P36 states that remedy marked as not validated and reports the row only, with no repair, until
-  the trial (9.7, items 18 and 64); it may also capture a closed hints file with its companions (P29, P38). Pending too
-  (3ek; 9.7, item 44), for the next questionnaire: whether DSE 6.8 or 6.9 keeps `DateTieredCompactionStrategy` (if so,
-  P17's check has the same gap, outside this series, 3ee, and the owner decides a follow-up there), and a sweep of what
-  this tree's `NEWS.txt` removes after Apache Cassandra 3.11 that a DSE 5.1.51 schema can still name (strategies, types,
-  table options); (3ek; 9.7, item 55) the first Java 8 update, per vendor, carrying the fix of JDK-8177809; and (P35;
-  9.7, item 58) the loop by which DSE 5.1.51's `cassandra-env.sh` reads `jvm.options`, which P35 takes to be Apache
-  Cassandra 3.11's, the other places DSE 5.1.51 takes JVM options from, and where a package install of DSE 5.1.51 keeps
-  `ds_version.txt`. Q67 (`collect/round2/Q67-dse51-hints.md`, 2026-11-06, source only), for P38: DSE 5.1.51's hints path
-  read against Apache Cassandra 3.11.3; what it leaves to observation goes to cell 12.
+  by P27's capture, run locally (decision 3bz). The local trial of 9.7's item 18 (3ek): done (2026-11-07), run (decision
+  3bz) on a local three-node DSE 5.1.51 cluster (`DseAuthenticator`, `DseAuthorizer` and `DseRoleManager`,
+  `allow_row_level_security: true`, `system_auth` at `SimpleStrategy` with three replicas); it ran the decided remedy
+  for a view restricted to rows (dropped on 5.1 and created again without the restriction), which works as written,
+  chose the repair of the row a failed `UNRESTRICT ROWS` on a view leaves, for a node still running and for a node
+  already down, and found that a view's `RESTRICT ROWS` reaches every node at the next restart of the node that ran it
+  (9.7, item 18, its results; the runbook below); P36 states the remedy marked as not validated and reports the row
+  only, with no repair, until the owner takes the follow-ups of item 64. A closed hints file with its companions was not
+  captured, still pending (P29, P38). Pending too (3ek; 9.7, item 44), for the next questionnaire: whether DSE 6.8 or
+  6.9 keeps `DateTieredCompactionStrategy` (if so, P17's check has the same gap, outside this series, 3ee, and the owner
+  decides a follow-up there), and a sweep of what this tree's `NEWS.txt` removes after Apache Cassandra 3.11 that a DSE
+  5.1.51 schema can still name (strategies, types, table options); (3ek; 9.7, item 55) the first Java 8 update, per
+  vendor, carrying the fix of JDK-8177809; and (P35; 9.7, item 58) the loop by which DSE 5.1.51's `cassandra-env.sh`
+  reads `jvm.options`, which P35 takes to be Apache Cassandra 3.11's, the other places DSE 5.1.51 takes JVM options
+  from, and where a package install of DSE 5.1.51 keeps `ds_version.txt`. Q67 (`collect/round2/Q67-dse51-hints.md`,
+  2026-11-06, source only), for P38: DSE 5.1.51's hints path read against Apache Cassandra 3.11.3; what it leaves to
+  observation goes to cell 12.
 * **The 5.1 runbook** (a docs item, no code; `RUNBOOK.md` and `RUNBOOK-REFERENCE.md` gain 5.1 sections or a 5.1 sibling,
   decided when written; PREFLIGHT.md gains P35 to P37). Content: DSE 5.1.51 as the only source release;
   `upgradesstables` on 5.1 before the first node (3ec); `DROP COMPACT STORAGE` and the drop of every SASI index on 5.1
@@ -7337,16 +7383,34 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
   `upgradesstables`, and has no gate); on 5.1, never `RESTRICT ROWS` or `UNRESTRICT ROWS` on a view (P27's capture: the
   first reaches only the node that runs it, the second fails and leaves a row of `system_schema.tables` named after the
   view, after which that node cannot start again), how to find that row (the preflight tool reports it, P36) and how to
-  repair it, as the local trial of 9.7's item 18 chooses, and how to remove a view's restriction: `REVOKE` its `rows/`
-  grants, then drop the view on 5.1 and create it again without the restriction (3ek); that remedy is not validated yet,
-  so the runbook marks it as P36's report does (confirm it with the upgrade owner before running it) until the same
-  trial has run it, and a view with the leftover row beside it is not dropped before the row's repair is chosen; a
-  `RESTRICT ROWS` on a view is in the schema of the node that ran it only, so the reports of every node are aggregated
-  to find the restricted views and the leftover rows (P36's aggregate names the nodes); `start_rpc` off and Thrift
-  clients moved (the installed `cassandra.yaml` has `start_rpc: true`, Q66.7, so nearly every 5.1 node needs it set and
-  a restart on 5.1; P35 blocks while Thrift is on at start, and names the JMX gauge `connectedThriftClients`, which
-  counts the Thrift clients still connected and which the tool does not read, 9.7, item 57); JDK 17 beside Java 8 (Q64.4
-  notes); the snitch with the same data center names (Q64.17); `internode_compatibility_mode: DSE_5_1` with
+  repair it, as the local trial of 9.7's item 18 chose: on a node still running, as a superuser on that node, `DELETE
+  FROM system_schema.tables WHERE keyspace_name = '<keyspace>' AND table_name = '<view>'` (not the rows of
+  `system_schema.columns`, which the view uses, unless a `DROP MATERIALIZED VIEW` was already run on that node, when its
+  rows there are deleted too), a drain, a restart, schema agreement checked with `nodetool describecluster`, then the
+  remedy for a restricted view below, needed anyway since the view's key spreads at the restart (where a `DROP
+  MATERIALIZED VIEW` already ran, it reached the peers and the view is gone: the view created again without the
+  restriction, and its `rows/` grants revoked if any is left); on a node already down and refused at start with
+  `MissingColumns` or "No partition columns found" (a `DROP MATERIALIZED VIEW` run while the row was there), one start
+  with `-Dcassandra.ignore_corrupted_schema_tables=true`, both `DELETE`s, a restart without the property, `nodetool
+  describecluster`, then the view created again without the restriction, and its `rows/` grants revoked if any is left;
+  on a node already down and refused with "Attempting to load already loaded view", where the property does not help,
+  its `system_schema` sstables moved aside and kept, a start that pulls the schema from its peers, the `REVOKE` of the
+  view's `rows/` grants, which the pulled schema leaves, and, if the node was not drained, a repair of it, since its
+  unflushed writes are skipped at the commit log replay, then the preflight tool again on every node, and the remedy for
+  a restricted view if `RESTRICTED_VIEW` still names the view (its key spread earlier, by a restart of the node that ran
+  `RESTRICT ROWS`); never `nodetool resetlocalschema`, which works only after a restart and breaks the logins meanwhile,
+  and no `DROP MATERIALIZED VIEW` of a view with the leftover row beside it before that row is repaired (it fails on
+  that node and leaves the row without columns); and how to remove a view's restriction, validated by the same trial:
+  `REVOKE` its `rows/` grants, then drop the view on 5.1 and create it again without the restriction (3ek; `DROP
+  MATERIALIZED VIEW` alone removes the grants too, the `REVOKE` harmless), the view rebuilt under a new id, its build
+  checked in `system.built_views` and `system_distributed.view_build_status`, the old view's directory left with its
+  snapshots and backups only; a `RESTRICT ROWS` on a view is in the schema of the node that ran it only until that node
+  restarts, after which every node takes it from that node's schema, so the reports of every node are aggregated to find
+  the restricted views and the leftover rows (P36's aggregate names the nodes); `start_rpc` off and Thrift clients moved
+  (the installed `cassandra.yaml` has `start_rpc: true`, Q66.7, so nearly every 5.1 node needs it set and a restart on
+  5.1; P35 blocks while Thrift is on at start, and names the JMX gauge `connectedThriftClients`, which counts the Thrift
+  clients still connected and which the tool does not read, 9.7, item 57); JDK 17 beside Java 8 (Q64.4 notes); the
+  snitch with the same data center names (Q64.17); `internode_compatibility_mode: DSE_5_1` with
   `storage_compatibility_mode: DSE_5_1`; drivers on `DSE_V1` falling back to protocol V4, no continuous paging
   (`transport/ProtocolVersion.java`, Q64.63, Q66.10), `cqlsh` pinned to protocol V4 in `cqlshrc` (Q66.10 item 7: it
   negotiates `DSE_V1` with a 5.1 node and V4 with an HCD node, connection by connection), the HCD 2.0 nodes on the
@@ -7472,6 +7536,9 @@ P33's text if it keeps the marker), item 28 (P38's refusal names DSE 5.1, the re
 notes of items 23, 39, 43 and 44 (9.5). Pending beside them: the two questions item 44 leaves outside it, for the next
 questionnaire (9.5). *Taken by P36 (2026-11-07): items 18, 41 and 44, as decided, the remedy for a restricted view
 stated marked as not validated, the repair of the leftover row still waiting on the trial (item 18's update).*
+*Validated by the local trial (2026-11-07): the remedy for a restricted view as P36 states it, and the repair of the
+leftover row chosen, both for the runbook; P36's and P33's texts follow as item 64 proposes, open to the owner (item
+18's validation note).*
 
 1. The source selector `internode_compatibility_mode: DSE_5_1` (9.2.1), and the storage mode of the same name, the two
    requiring each other (9.2.4). *Decided (3ei, the owner, 2026-11-06): as recommended.*
@@ -7625,7 +7692,52 @@ stated marked as not validated, the repair of the leftover row still waiting on 
     validated on DSE 5.1.51 nodes yet: confirm it with the upgrade owner before running it"), and reports the leftover
     row only, with no repair, telling the operator not to upgrade the node and to report to the upgrade owner. A local
     trial on real DSE 5.1.51 nodes is now running, to validate the remedy and choose the repair; after it, P33's text
-    and P36's marker are aligned (item 64).*
+    and P36's marker are aligned (item 64).* *Validated (2026-11-07, the local trial, run locally as P27's capture was,
+    decision 3bz, on a local three-node DSE 5.1.51 cluster with `DseAuthenticator`, `DseAuthorizer` and
+    `DseRoleManager`, `allow_row_level_security: true` and `system_auth` at `SimpleStrategy` with three replicas): (1) a
+    table's `RESTRICT ROWS` reaches every node with its `DSE_RLACA` key; a view's lands on the node that ran it only, as
+    P27's capture found, the schema versions still agreeing; new: at the next restart of that node the view's key
+    spreads to every node (the schema versions split for about 60 s, then agree, and every node then enforces it), so
+    after any restart any node's report may show it; (2) the remedy 3ek decides works as written: the `REVOKE` of the
+    view's `rows/` grants, `DROP MATERIALIZED VIEW`, then `CREATE MATERIALIZED VIEW` without the restriction, gives the
+    view a new id, rebuilt with all its rows, listed in `system.built_views` and at `SUCCESS` for every host in
+    `system_distributed.view_build_status`; after a drain and a restart of every node, no `DSE_RLACA` key, no stray row
+    of `system_schema.tables` and no `rows/` row of `role_permissions` read at `ALL`; `DROP MATERIALIZED VIEW` alone
+    also removes the view's `rows/` grants (the `REVOKE` redundant but harmless); the old view's directory remains, with
+    its `snapshots` and `backups` only; for the table, `UNRESTRICT ROWS`, then the `REVOKE` of its `rows/` grants; (3)
+    `UNRESTRICT ROWS` on a view fails with an `AssertionError` in `Schema.addTable`, from `UnRestrictRowsStatement`,
+    which merges the schema on that node only (also why a view's `RESTRICT ROWS` stays local), and leaves on that node a
+    row of `system_schema.tables` with the view's name and id, the schema versions still agreeing; after a drain the
+    node does not start ("Attempting to load already loaded view"); the row never reached the other nodes. Repairs
+    tried, each judged by whether the node starts, the schema agrees and the base table is intact ("it works": all
+    three): (a) `DROP MATERIALIZED VIEW` on that node before its restart fails (`MissingColumns`), but the drop reaches
+    the peers and leaves on that node a row of `system_schema.tables` without columns, so the node fails at start with
+    "No partition columns found", Cassandra's error naming the repair (`-Dcassandra.ignore_corrupted_schema_tables=true`
+    and the `DELETE`s); (b) the drop run from another node while that node is down: the node still does not start; (c)
+    recommended, on the node still running: as a superuser on that node, `DELETE FROM system_schema.tables WHERE
+    keyspace_name = '<keyspace>' AND table_name = '<view>'` (not the rows of `system_schema.columns`, which the view
+    uses, unless a `DROP MATERIALIZED VIEW` was already run on that node, when its rows there are deleted too), a drain,
+    a restart, `nodetool describecluster` checked, then the remedy for a restricted view, needed anyway since the key
+    spreads at the restart: it works, nothing left (after (a), whose drop reached the peers, the runbook adds the
+    creation of the view again without the restriction, a step the trial did not run); (d) a node already down after
+    (a), refused with `MissingColumns` or "No partition columns found": one start with
+    `-Dcassandra.ignore_corrupted_schema_tables=true`, both `DELETE`s, a restart without the property: it works (the
+    runbook adds the creation of the view again without the restriction, which (a) dropped, a step the trial did not
+    run); (e) a node already down, refused with "Attempting to load already loaded view": the property does not help;
+    the node's `system_schema` sstables moved aside (kept), a start that pulls the schema from its peers, then the
+    `REVOKE` of the view's `rows/` grants; if the node was not drained, its unflushed writes are skipped at the replay,
+    so a repair follows: it works, with WARN lines only (the trial's record names no other line); moving aside only the
+    sstable that holds the row also works, but only when the row sits alone in it (no DSE 5.1.51 tool deletes a row from
+    an sstable), so not for the runbook; after (e) the runbook adds a run of the preflight tool on every node, not part
+    of the trial, since a key spread earlier would stay in the pulled schema; (f) `nodetool resetlocalschema` works only
+    after a restart and breaks the logins meanwhile: not to be used; (4) after the remedies nothing P33's start checks
+    refuse is left (no `DSE_RLACA` key, no `rows/` row read at `ALL`, no row of `system_schema.tables` of a view, the
+    same on every node), with one caveat: the repair (e) drops the view's restriction but keeps its `rows/` grants,
+    which P33 refuses until they are revoked (hence the `REVOKE` in it). So the item is decided and validated where it
+    waited on the trial: the remedy for a restricted view as decided and as P36 states it, with the drop alone removing
+    the grants; the repair of the leftover row (c) on a running node, (d) and (e) in the runbook for a node already
+    down, `nodetool resetlocalschema` not to be used, never `UNRESTRICT ROWS` on a view (the runbook's ban, 3ek). The
+    texts of P33 and P36 change as item 64 proposes, follow-ups that wait on the owner.*
 19. The update time of a remove record (new with P27's capture). P29 cuts the update time of a remove record written in
     `DSE_5_1` mode to the second, since DSE 5.1.51 compares it exactly with the files' times, which P29 took as read on
     Java 8 at a second's resolution. P27's transaction logs, written by DSE 5.1.51 on Java 8 update 512, contradict that
@@ -8185,7 +8297,28 @@ stated marked as not validated, the repair of the leftover row still waiting on 
     follow-up that rewords P33's text to the validated remedy and removes P36's marker (or, if the trial finds the
     remedy wrong, changes both texts); (b) reword P33's text now, before the trial. **Recommendation:** (a): only the
     trial can say what both texts should state, and one follow-up after it, P33's text with the removal of P36's marker,
-    aligns them in one step.
+    aligns them in one step. *Update (2026-11-07, the local trial done; item 18's validation note): the trial validated
+    the remedy and chose the repair, so (a) becomes this proposal, still open to the owner, no code changed: (1)
+    `SchemaInspector.VIEW_REMEDY_NOT_VALIDATED` and its javadoc removed, and with it the marker of every text that
+    carries it (`RESTRICTED_VIEW`, the aggregate's `RESTRICTED_VIEW`, the `Materialized views` step of the upgrade path
+    and P35's `ROW_LEVEL_ACCESS` of the settings, the tests' expected texts with them), the remedy adding "DROP
+    MATERIALIZED VIEW also removes the view's rows/ grants", and P33's `restrictedViewsAdvice`, "No remedy is validated
+    yet", replaced by the validated remedy; (2) "keeps a RESTRICT ROWS on a view in the schema of the node that ran it
+    only" becomes "… only until that node restarts; after it, the other nodes take it from that node's schema", in
+    `SchemaInspector`'s and `ClusterAggregate`'s texts, with its variants in the `Materialized views` step ("is in the
+    schema of the node that ran it only") and P33's advice ("keeps a RESTRICT ROWS on a view on the node that ran it
+    only"), and in the plan's text (9.5's runbook item says so already); (3) `VIEW_TABLE_ROW`'s "no repair is validated
+    yet", and the same words in P33's refusal of the row (`SchemaKeyspace.dse51TableRowsOfViewsRefusal`), replaced by
+    the repair of a running node (the `DELETE` of the row of `system_schema.tables`, a drain, a restart, `nodetool
+    describecluster`, then the remedy for the view), with a pointer to the runbook for a node already down, and never
+    `UNRESTRICT ROWS` on a view; (4) `RESTRICTED_VIEW`'s "do not drop <view> before the upgrade owner has chosen the
+    repair…" becomes "repair the row VIEW_TABLE_ROW names beside it first (a DROP MATERIALIZED VIEW on that node fails
+    and leaves the row without columns)", and so do the same wait in the aggregate's `RESTRICTED_VIEW` ("do not drop a
+    view beside which VIEW_TABLE_ROW names a row before the upgrade owner has chosen the repair of that row") and in the
+    `Materialized views` step ("only once the upgrade owner has chosen the repair of the row VIEW_TABLE_ROW names"); (5)
+    the runbook gains the two procedures for a node already down and names `nodetool resetlocalschema` as not to be used
+    (9.5). **Recommendation:** all five: (1) to (4) as one follow-up commit on P36 and one on P33 (P33's advice and
+    refusal), their tests' expected texts with them, (5) when the runbook is written.*
 65. Checks and texts beyond the entry (new with P36, its deviation 3, and one text not among its PR body's deviations).
     (1) The keyspaces of P35's markers and the DSEFS keyspace `dse.yaml` names left out of the schema checks, reported
     once by the markers (the DSEFS keyspace through the new `Dse51Markers.dsefsKeyspace`), since their remedy drops the
