@@ -4326,14 +4326,16 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`. Raised by the commits, open with a recommendation in
    `plan/patches.md` 9.7: item 55, the Java 8 builds without the fix of JDK-8177809, which read whole seconds, so that a
    DSE 5.1.51 node on one would see a millisecond record as differing at a start after a rollback (recommended: keep
-   milliseconds, with a runbook requirement of a Java 8 build with the fix, reported by P35; the owner chose for the
-   upgrade from DSE 6 not to cater for builds without the fix, 3cz, which the owner can extend to DSE 5.1); item 56, the
-   first remedy of P31's `DSE_6` refusal, which suits a cluster still in the DSE 5.1 upgrade only (recommended: the
-   refusal reworded to name both cases, a follow-up commit on P31). The review of P34's restack found three texts of P34
-   that predate it (the guards sentence of `InternodeCompatibilityMode`, the remedies of the start refusals on the DSE
-   5.1 files naming `storage_compatibility_mode: DSE_5_1` and the big format, `nb` for `me` in
-   `DseTransactionLogsTest`), left to a follow-up commit in progress with P35. `plan/patches.md` is updated (1.6,
-   section 8, section 9's introduction, 9.1, 9.2.6, 9.3, P27, P29 to P35, 9.5, 9.7).*
+     milliseconds, with a runbook requirement of a Java 8 build with the fix, which P35's Java check reports where the
+     version tells it; the owner chose for the upgrade from DSE 6 not to cater for builds without the fix, 3cz, which
+     the owner can extend to DSE 5.1); item 56, the first remedy of P31's `DSE_6` refusal, which suits a cluster still
+     in the DSE 5.1 upgrade only (recommended: the refusal reworded to name both cases, a follow-up commit on P31). The
+     review of P34's restack found three texts of P34 that predate it (the guards sentence of
+     `InternodeCompatibilityMode`, the remedies of the start refusals on the DSE 5.1 files naming
+     `storage_compatibility_mode: DSE_5_1` and the big format, `nb` for `me` in `DseTransactionLogsTest`), left to a
+     follow-up commit on P34, in progress alongside P35 (PR #120: its next round). P35's Java check gains, if item 55 is
+     taken, the build with the fix. `plan/patches.md` is updated (1.6, section 8, section 9's introduction, 9.1, 9.2.1,
+     9.2.6, 9.3, P27, P29 to P35, 9.5, 9.7).*
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
