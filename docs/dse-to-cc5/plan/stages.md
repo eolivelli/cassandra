@@ -4265,7 +4265,36 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    `Row.toString` of a row with a non-frozen UDT ran out of memory in a test, a candidate issue. Carried forward: to the
    runbook, the compressor remedy, the rewrite of the `me` sstables after the flag drop before any incremental repair,
    and `stream_entire_sstables: false` on the nodes without the mode while some are in it. `plan/patches.md` updated
-   (1.6, section 2's summary, section 8, section 9's introduction, 9.1, 9.2.1, 9.2.4, 9.3, P34, 9.5 to 9.7).*
+   (1.6, section 2's summary, section 8, section 9's introduction, 9.1, 9.2.1, 9.2.4, 9.3, P34, 9.5 to 9.7).* *Update
+   (2026-11-07): P34 gained its follow-up commit `7a8cae0db6`, on `8f2fd7ed36`, with the three texts the review of its
+   restack found (the guards sentence of `InternodeCompatibilityMode`, which now says that `upgradesstables` and
+   `recompress_sstables` run in `DSE_5_1`; the start refusal on the DSE 5.1 files, whose remedy names
+   `storage_compatibility_mode: DSE_5_1` and `sstable.selected_format: big` with the mode, the DSE 6 texts unchanged;
+   `me` in `DseTransactionLogsTest`), and P35 opened, draft PR #121 (branch `dse51/p35-preflight-node-inspection` at
+   `7cb24f201a`, one commit, on P34 at `7a8cae0db6`, eleven review rounds), the two ported, squashed, as `9c4245cb00` on
+   `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`; P35's gate green on the patch branch with JDK 17, and the
+   tests the two touch green at the port. `dsepreflight` now inspects a DSE 5.1.51 node too, read-only, the inspection
+   chosen from the node's release, in a new sibling of the DSE 6 inspection, the checks both make moved unchanged to
+   shared helpers; it reads the big sstables of `system.local`, `system.peers` and `system_schema` from a scratch copy,
+   the node's files unchanged; it blocks another release, sstables other than big `me`, Thrift on, the two refused JVM
+   options, a second native port, P33's markers, `system_info_encryption`, encrypted or compressed hints, hints and
+   commit log segments of other versions and DSE 6's files, and reports whether RLAC is enforced, the TLS settings, the
+   tool's JDK and the snitch; the report keeps its format version, with a new section; the aggregate refuses DSE 5.1
+   reports until P36; a new option, `--jvm-options`; the server's behaviour unchanged. Open to the owner
+   (`plan/patches.md` 9.7, items 57 to 62), each recommended as P35 has it: the Thrift clients gauge named, not read;
+   `jvm.options` read with Apache Cassandra 3.11's rule, and `ds_version.txt` looked for in the installation directory
+   only, both for the next questionnaire; TLS reported, never blocking, until lab cell 3; the checks beyond the entry
+   (DSE 6's checks shared, DSE 6's files blocking fail-closed, unknown hints header parameters blocking, the aggregate's
+   refusal of DSE 5.1 reports, the commit log and hints versions blocking where the DSE 6 inspection warns); the size,
+   2 513 production and 1 455 test lines against ~1 700 and ~1 700, which brings the series' production lines, summed
+   from `plan/patches.md` 9.3's table, to about 11 150 (about 9 550 without the writer); and the departures not among
+   the PR body's deviations (the snitch and JDK checks warnings, the DSE columns read through the sstables' headers,
+   `NodeLayout`'s paths, one DSE 6 test changed). DSE's Java 8 is not checked, the tool running on HCD 2.0's JDK, so the
+   check 3ek's update note gives P35 if item 55 is taken needs a new input, in `Dse51NodeInspector.checkJava` (item 55).
+   The lab cell 15, the tool on each node of the matrix, was not run. Carried forward: to P36, the aggregate of DSE 5.1
+   reports; to the runbook, Thrift off, one native port, the remedy for a restricted view after its trial and
+   `--jvm-options`; to the next questionnaire, the two source questions of item 58. `plan/patches.md` updated (1.6,
+   section 8, section 9's introduction, 9.3, P34 to P36, 9.5 to 9.7).*
 3ej. (2026-11-06) **DSE 5.1: the IBM header on every file the series adds, fixtures aside.** The owner, on 3eg's two
    readings: "Use the new IBM apache license headers for all the files. This will look like new code". So every file the
    DSE 5.1 series adds to the tree other than a fixture carries the IBM header (`plan/patches.md` 1.3; the in-tree
