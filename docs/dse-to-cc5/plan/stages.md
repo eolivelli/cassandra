@@ -4310,6 +4310,32 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    table, with the tests of each, and each patch's entry carries a "Decided (3ek), to apply" note; P35 to P38 and the
    runbook take theirs when they are written. `plan/patches.md` is updated (1.6, section 8, section 9's introduction,
    9.1, 9.2.1, 9.2.6, 9.3, P27, P29 to P33, P35 to P38, 9.5 to 9.7); 3ei and 3ej get an update note.
+   *Update (2026-11-07): 3ek applied to the opened patches. P29 (#113) gained a third commit, at `c5decbcd2f`: in
+   `DSE_5_1` the update time of a remove record is written as the files give it, in milliseconds (`removeRecordTime`,
+   which cut it to the second, removed; the check is a new test,
+   `DseTransactionLogsTest.theRemoveRecordsTheModeWritesCarryTheCapturedTimes`, the test 9.7's table named now checking
+   the captured logs only), and a hints file without its statistics companion loads with the WARN in every mode. P31
+   (#117) gained a second commit, at `0d12f3403e`: a start in `DSE_6` refused while the DSE 5.1 marker is present or the
+   record of DSE 5.1 peers lists a peer or cannot be read, the files checked with `Files.exists`, not
+   `DseUpgradeMarker.exists(DSE_5_1)`, which counts a marker it cannot check as present and would refuse every `DSE_6`
+   node with an unreadable metadata directory; the record's remedy is the `NONE` refusal's, and the override applies in
+   `DSE_6` too, with a WARN of its own. P33 (#119) gained a second commit, at `31e51deb81`: item 43's fallback to this
+   node's replica after the wait, for a read failing on the request only, a guardrail abort or another error still
+   refusing; item 44's refusal of `DateTieredCompactionStrategy`, the compaction of views read. P30, P32 and P34 rebased
+   (`c7c57bbdb1`, `9ecbc11bb4`, `8f2fd7ed36`); the three changes ported to the integration branch as `b771bc4cd0`, on
+   `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`. Raised by the commits, open with a recommendation in
+   `plan/patches.md` 9.7: item 55, the Java 8 builds without the fix of JDK-8177809, which read whole seconds, so that a
+   DSE 5.1.51 node on one would see a millisecond record as differing at a start after a rollback (recommended: keep
+   milliseconds, with a runbook requirement of a Java 8 build with the fix, which P35's Java check reports where the
+   version tells it; the owner chose for the upgrade from DSE 6 not to cater for builds without the fix, 3cz, which
+   the owner can extend to DSE 5.1); item 56, the first remedy of P31's `DSE_6` refusal, which suits a cluster still
+   in the DSE 5.1 upgrade only (recommended: the refusal reworded to name both cases, a follow-up commit on P31). The
+   review of P34's restack found three texts of P34 that predate it (the guards sentence of
+   `InternodeCompatibilityMode`, the remedies of the start refusals on the DSE 5.1 files naming
+   `storage_compatibility_mode: DSE_5_1` and the big format, `nb` for `me` in `DseTransactionLogsTest`), left to a
+   follow-up commit on P34, in progress alongside the writing of P35 (PR #120: its next round). P35's Java check
+   gains, if item 55 is taken, the build with the fix. `plan/patches.md` is updated (1.6, section 8, section 9's
+   introduction, 9.1, 9.2.1, 9.2.6, 9.3, P27, P29 to P35, 9.5, 9.7).*
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
