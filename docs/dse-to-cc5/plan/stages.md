@@ -4236,7 +4236,8 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    P36, a blocking check of `rows/` grants and, if item 41 is taken, the warning of proxy grants, which `UNRESTRICT
    ROWS` does not revoke and P33 refuses; to P37, the rollback's files (item 39); to the runbook, the notes of
    deviations 9 and 10 and the `REVOKE` of a table's `rows/` grants. `plan/patches.md` updated (1.6, section 8, section
-   9's introduction, 9.1, 9.2.1, 9.3, P33, P36, 9.5, 9.7).*
+   9's introduction, 9.1, 9.2.1, 9.3, P33, P36, 9.5, 9.7).* *Update (2026-11-07, decision 3ek): the items left open
+   above, 16 to 19 and 21 to 44, are decided by 3ek, each as the plan recommends.*
 3ej. (2026-11-06) **DSE 5.1: the IBM header on every file the series adds, fixtures aside.** The owner, on 3eg's two
    readings: "Use the new IBM apache license headers for all the files. This will look like new code". So every file the
    DSE 5.1 series adds to the tree other than a fixture carries the IBM header (`plan/patches.md` 1.3; the in-tree
@@ -4248,7 +4249,39 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    owner can overrule. The six files restored under the ASF header in stage 6 belong to P00 to P26 and are not touched
    (3ee). The branch `dse-me-writer-sources` keeps the files as DSE has them. `plan/patches.md` is updated: 1.3 (the
    existing-file rule) and section 9 (its inputs, 9.1's 1.3, P34, 9.7's introduction and item 11); 3eg and 3ei get an
-   update note.
+   update note. *Update (2026-11-07, decision 3ek): the reading is taken, with the rest of 9.7 ("Section 9.7:
+   yes to all").*
+3ek. (2026-11-07) **DSE 5.1: the owner's answers to the series plan's remaining choices, and a local fallback of the
+   access check.** The owner, on the open items of `plan/patches.md` 9.7: "Item 23: ok / Item 43: fall back / Section
+   9.7: yes to all". So every item of 9.7 still open, 16 to 19 and 21 to 44, is decided as the plan recommends, and so
+   is 3ej's reading of item 11 (a file already in the tree keeps its own header when DSE code is merged into it). Item
+   23, the recommendation (c): in P29, `HintsDescriptor.loadStatsComponent` catches `NoSuchFileException`, as it catches
+   `FileNotFoundException`, and logs the WARN meant for an absent statistics companion, in every mode, an exception to
+   9.1's 1.2 that the owner grants, recorded in P29's PR body, with a runbook note that the line is harmless. Item 43,
+   "fall back": P33 changes in `DSE_5_1` only: the access check's cluster-wide pass keeps its retry for up to
+   `dse_restrictions_check_wait_seconds`, and if the cluster-wide read still fails at the end of the wait the node
+   checks its own replica and starts, with a WARN of its own, as long as that replica's `role_permissions` has neither
+   the `restricted` nor the `grantables` column (DSE 5.1's table; a DSE 6-shaped table keeps the refusal); the
+   cluster-wide read when it succeeds and the periodic recheck stay; `DSE_6` is unchanged. Item 16: P31 refuses a start
+   in `DSE_6` while P29's DSE 5.1 marker exists or its record of DSE 5.1 peers lists a peer, an exception to 1.2 for
+   `DSE_6` that the owner grants; item 29's exception to 1.2, already in P31, is granted too. Item 19: P29 writes the
+   update time of a remove record as the files give it, in milliseconds. Item 44: P33 refuses, before the schema load, a
+   table or view compacted by `DateTieredCompactionStrategy`, with the remedy, and reads the compaction of views too;
+   the runbook switches such tables and views to `TimeWindowCompactionStrategy` on 5.1 before the first node; the two
+   questions outside the item (whether DSE 6.8 or 6.9 keeps the class, and a sweep of what this tree's `NEWS.txt`
+   removes after Apache Cassandra 3.11 that a DSE 5.1.51 schema can still name) go to the next questionnaire, pending.
+   Item 18: the runbook forbids `RESTRICT ROWS` and `UNRESTRICT ROWS` on views on 5.1; the remedy for a view restricted
+   to rows is to drop the view on 5.1 and create it again without the restriction (the runbook and P36's text); the
+   repair of the row a failed `UNRESTRICT ROWS` on a view leaves is decided after a local trial on real DSE 5.1.51 nodes
+   (decision 3bz), a pending task that also runs the drop and creation of a restricted view before P36 and the runbook
+   state either; P33 already refuses both states. Item 41: P36 gains a warning of proxy grants. Items 22 and 39: P30's
+   record and P33's two deviations kept as they are; P37 settles which of the 5.1 marker and P30's record the rollback
+   removes, and rewords P33's text if it keeps the marker. The other items (17, 21, 24 to 28, 30 to 38, 40 and 42) keep
+   the patches as they are. The changes to the opened patches, P29 (items 19 and 23), P31 (item 16) and P33 (items 43
+   and 44), are added to their pull requests, the patches above them restacked; `plan/patches.md` 9.7 lists them in one
+   table, with the tests of each, and each patch's entry carries a "Decided (3ek), to apply" note; P35 to P38 and the
+   runbook take theirs when they are written. `plan/patches.md` is updated (1.6, section 8, section 9's introduction,
+   9.1, 9.2.1, 9.2.6, 9.3, P27, P29 to P33, P35 to P38, 9.5 to 9.7); 3ei and 3ej get an update note.
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
