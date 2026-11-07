@@ -4181,7 +4181,30 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    under it. The lab cells 2, 4, 5 and 9 were not run. Carried forward: P32 takes the DSE-flagged handshake in
    `DSE_5_1`, P33 the rest of `CassandraAuthorizer`, and P37 the decoding of DSE 5.1 rows at 10 and 11 by
    `dsepreflight`'s Paxos rollback, which its entry already plans (the PR body names P35). `plan/patches.md` updated
-   (section 8, section 9's introduction, 9.1, 9.2.1, 9.2.4, 9.3, P31 to P33, P37, P38, 9.5, 9.7).*
+   (section 8, section 9's introduction, 9.1, 9.2.1, 9.2.4, 9.3, P31 to P33, P37, P38, 9.5, 9.7).* *Update (2026-11-07):
+   P32 opened, draft PR #118 (branch `dse51/p32-handshake-gossip-tls` at `16909884d3`, one commit, on P31 at
+   `2ee596bb12`, four review rounds), ported as `637fe8c563` on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`
+   without conflict; its gate green on the patch branch and on the integration branch with JDK 17. In `DSE_5_1` the
+   gossip, handshake and TLS sites gated on `DSE_6`, but for four that stay there, take DSE 5.1.51's rules: delta gossip
+   to DSE 5.1 nodes, which fire their listeners for every state they receive; the DSE state in the form DSE 5.1.51
+   writes, with `dse_version` `5.1.51` and `active` the string `"true"`, but with `server_id` null and no `health`; no
+   gossip state above ordinal 24 sent to them; `cassandra.internode_compatibility_mode.dse_version` `5.1.51` only, also
+   the default in the mode, `none` or any other value refusing the start; the saved DSE 5.1 peers seeded at 11, by their
+   stored release or, without one, the `dse_version` DSE 5.1 stored; a DSE 5.1 node at 10 refused both ways, naming the
+   property that makes it speak 10; DSE 6's handshakes refused, a pre-4.0 first message requesting 12 among them, a
+   refusal the PR body's deviations do not list (`plan/patches.md` 9.7, item 32); internode TLS by Apache Cassandra
+   3.11's port rule, `ssl_storage_port`, never retried in plain text, for streaming too. `NONE` and `DSE_6` unchanged.
+   Open to the owner (`plan/patches.md` 9.7, items 31 to 37, each recommended as P32 has it; the PR body's deviations 1
+   to 10 and the refusal of a first message requesting 12): `NET_VERSION` unchanged and `GossipDigestAck` and `Ack2`,
+   `DsePeers.presume` and `refutePresumption` kept on `DSE_6`; the refusals of a DSE 5.1 node at 10 and of DSE 6's
+   handshakes made outbound too; the filter of the ordinals above 24; the release read first by the seeding; the names
+   kept and the new `Dse51GossipStates`; the in-JVM test with the native transport; streaming's refusal of the
+   plain-text fallback; the refusal of a first message requesting 12. With P32's 540 production lines the series'
+   estimate, summed from `plan/patches.md` 9.3's table, is about 8 100 production lines without the writer of `me`, the
+   first time it is above the analysis's 5 000 to 8 000 plus the writer (9.3). The lab cells 3, 4 and 10 were not run;
+   DSE 5.1's serial echo is read in its source only, to be confirmed in the lab (cell 4). Carried forward: P33 reads
+   `Dse51GossipStates.gossipedWorkloads` next to `Dse51SystemTables.StoredColumns.nodeWorkloads()`. `plan/patches.md`
+   updated (1.6, section 8, section 9's introduction, 9.1, 9.2.1, 9.3, P31 to P33, 9.5, 9.7).*
 3ej. (2026-11-06) **DSE 5.1: the IBM header on every file the series adds, fixtures aside.** The owner, on 3eg's two
    readings: "Use the new IBM apache license headers for all the files. This will look like new code". So every file the
    DSE 5.1 series adds to the tree other than a fixture carries the IBM header (`plan/patches.md` 1.3; the in-tree
