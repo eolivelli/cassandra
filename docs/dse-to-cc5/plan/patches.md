@@ -4139,6 +4139,7 @@ Every PR in the table carries the label `dse6-split` (section 4); the owner foll
 | P28 | `dse51/p28-mode-peer-identity` | P27 (P25 until the restack, 9.3) | #112 (draft) | PR open (3ei) | at `b8f9e486ea` (six commits, on P27 at `7cb5455bbd`: the five of the review rebased unchanged, `a2467fbbb6` to `a1a3330838`, and a test-only commit on the fixtures; before the restack, `d9b82a302f`, five commits on P25 at `a79c1783f5`); the first patch of the DSE 5.1 series, opened on P25 while P27 waited on its capture (9.3); five review rounds, and three on the sixth commit; 25 files, +2 035/−84 (production and configuration 13 files, +586/−76, unchanged by the restack; the sixth commit 3 files, +142/−2: the 5.1 peer rule on the captured gossip and handshakes, and `Dse6StartupChecksTest.theFilesDseWroteAreNotFlagged` fixed for P27's fixtures); beyond the entry as planned: the new `schema/Dse51Compressors` (a table compressor DSE 5.1 cannot read refuses the start; called from `CassandraDaemon` and the in-JVM `Instance`), `big` selected for a client with an INFO line, the unknown-value text of the mode in every mode (one assertion of `InternodeCompatibilityModeTest`), `checkDsePeersWithoutFlag` naming the mode (a `DSE_5_1` case in `Dse6StartupChecksTest`), `CassandraRelevantProperties` and `conf/cassandra_latest.yaml`; carries to P29 and P34 the advice of the compressor refusal, to P31 the refusal at DDL and schema-apply time, and to P29, P31 and P34 the texts of the mode each makes false; ported to the integration branch (`e0d9a21864`, on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`, built on `1c7c2a37d5`; the restack's test commits as `46b5ec446b`) |
 | P29 | `dse51/p29-startup-disk` | P28 | #113 (draft) | PR open (3ei) | at `bef4734878` (two commits, on P28 at `b8f9e486ea`: the commit of the review rebased unchanged, `71e538988a`, and a test-only commit on the fixtures; before the restack, `f1ffccfcd8` on P28 at `d9b82a302f`); six review rounds, and three on the second commit; 36 files, +2 715/−227 (production and configuration 17 files, +650/−218, unchanged by the restack; the second commit 8 files, +513/−75); beyond the entry as planned: big sstables accepted up to `oa`, not `me`, until P34; the 5.1 marker and record are files of their own (`dse51-upgrade-in-progress`, `dse51-peers-seen`), not a source field in the DSE 6 ones; the transaction logs named with the version written (`nb`); their records as DSE 5.1.51 writes them (the path without the trailing `-`, remove-record times cut to the second), which corrects A64 Q64.10 item 2 on the path, and their files found by the record's URI at start; files not in the entry: `DseFixtures`, `DseHintsContentTest`, `DseHintsAcknowledgementTest`, the three `Dse51Mode*Test` classes, the new `LogTransactionDse51Test` and the `Config` javadoc; its tests' generated DSE 5.1 artefacts checked against P27's or replaced by them at the restack; points open to the owner (9.7, items 16, 17, 19 and 23); carries to P31 the 5.1 record and the texts it makes reachable, to P34 the limit `me` and the advice of the compressor refusal, to P35 and P37 the two file names; ported to the integration branch (`28fb442eea`, on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`, built on `62c5462355`; the restack's test commits as `46b5ec446b`) |
 | P30 | `dse51/p30-system-tables` | P29 | #115 (draft) | PR open (3ei) | at `2666543dd1` (two commits, on P29 at `bef4734878`: the commit of the review rebased as `d9e96453df`, a conflict in a test javadoc resolved, and a test-only commit on the fixtures; before the restack, `1df79b6138` on P29 at `f1ffccfcd8`); ten review rounds, and three on the second commit; 14 files, +3 267/−24 (production 8 files, +836/−3, unchanged by the restack; the second commit 3 files, +744/−66); beyond the entry as planned: the five DSE 5.1 columns recorded as dropped system columns of `system.local` and `system.peers` in every mode, as `system.local` already records `thrift_version`, not a rule in `SerializationHeader` (the table definitions, `DESCRIBE … WITH INTERNALS` and ten rows of `system_schema.dropped_columns` change in every mode, `NONE` included), and the values read at the first start kept in a durable record, `<metadata_directory>/dse51-system-columns`, both open to the owner (9.7, items 21 and 22); the replay flag from the messaging version, mutations counted, `system.local`, `workload` and `graph` read too; files not in the entry: `SystemKeyspace`, `TableMetadata`, `StartupChecks`, `CassandraDaemon`, the in-JVM `Instance`, `Dse51StartupChecksTest`, `Dse51ModeSmokeTest`; since the restack, tests on the captured `system.local` and `system.peers` sstables and commit log segments, an in-JVM start on DSE-written sstables among them; the lab cell not run; carries to P32 and P33 `Dse51SystemTables.stored()`, to P35, P37 and the runbook the record, its `.tmp` file and its `.unreadable-*` copies, deleted with the 5.1 marker at the flag drop, and to P37 and the runbook a rollback that does not keep both the 5.1 marker and the record; ported to the integration branch (`79f8458d4f`, on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`, built on `8e4dd6257c`; the restack's test commits as `46b5ec446b`) |
+| P31 | `dse51/p31-messaging-peers-schema` | P30 | #117 (draft) | PR open (3ei) | at `2ee596bb12` (one commit, on P30 at `2666543dd1`); eight review rounds; the PR title lacks the `[P31]` of 9.1 and section 4, its retitling left to the owner; 100 files, +4 502/−514 (production and configuration 69 files, +1 426/−440; tests 31 files, +3 076/−74); `DseCompat.enabled()` true in `DSE_5_1`: the pre-4.0 dialect with DSE 5.1 nodes, the guards and the schema freeze of `DSE_6`, repair messages and Thrift reads answered with a failure response, DSE 5.1 peers identified and recorded, compressors DSE 5.1 does not read refused at DDL, schema-apply and JMX time; beyond the entry as planned: the compressor check as a wrapper in `AlterSchemaStatement`, the JMX override checked, sites pinned to `DSE_6`, skipped or opened beyond 9.2.1's table, "held back" for pulls only, the texts naming the release of the mode only, open to the owner with the `NONE` expectation of `DsePaxosRowsTest.decodingVersions` and the `NONE` texts naming DSE 6 (9.7, items 24 to 30); item 16 left out, still open; `DseViewWireFormatTest.rowsOfTheDseFixtureGoBackToDseAsDseWroteThem` red on it as on its base (the sibling rule of P15 and P20, 1.8); the lab cells 2, 4, 5 and 9 not run; carries to P32 the DSE-flagged handshake in `DSE_5_1`, to P33 the rest of `CassandraAuthorizer`, to P37 the decoding of DSE 5.1 Paxos rows by the Paxos rollback (the PR body names P35); ported to the integration branch (`65841acc52`, on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`, built on `5cadcb78f9`) |
 
 Status values: planned, in progress, blocked, PR open, merged.
 
@@ -4197,6 +4198,9 @@ planned (9.3).*
 `dse51/p27-fixtures`, the commits of each PR unchanged (P30's with a conflict in a test javadoc resolved), each PR given
 a test-only commit that reads the fixtures; the production code unchanged; `46b5ec446b` for the integration branch, on
 `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`; 9.7 gains item 23; P31 to P38 planned (9.3).*
+*On 2026-11-07, P31 opened as #117 on P30, `65841acc52` for the integration branch, on `dse-to-cc5-split-fixes` and
+`dse-to-cc5-integration`; five of its deviations and two other points open to the owner (9.7, items 24 to 30), item 16
+left out of it and still open; P32 to P38 planned (9.3).*
 
 ## 9. The DSE 5.1 series (P27 onward, decision 3ee)
 
@@ -4240,25 +4244,30 @@ and `DseCommitLogReplayTest`, which are unit tests under `test/unit/org/apache/c
 
 **Waits on** marks every point of a patch that depends on an answer not yet given. The owner's choices 1 to 15 of 9.7
 are decided (decision 3ei of `plan/stages.md`, 2026-11-06: item 7, the writer of `me` online; item 6, a writer of hints
-version 1, the new P38); P29 raised two more, items 16 and 17, open to the owner: P31 waits on item 16, P29 on item 17;
-P27's capture raised three, items 18 to 20: items 18 and 19 are open to the owner, P33 and P36 waiting on item 18 and
-P29 on item 19; item 20 is decided (the owner, 2026-11-06); P30 raised two, items 21 and 22, its deviations awaiting the
-owner's sign-off, and waits on both; the restack of P28 to P30 on P27 raised one, item 23, open to the owner, P29
-waiting on it. P38, and P37's warning about hints for HCD 2.0 targets, wait on the questionnaire Q67
-(`collect/round2/Q67-dse51-hints.md`, answer `collect/answers/A67-dse51-hints.md`, cited as `Q67.n`); P27's capture is
-done (9.5, cell 1). F2 to F11 no longer wait: F9 is answered by A65, the others by A66 (9.6). A66 read the source only:
-where this section relies on one of its MEDIUM points or on what it leaves to a later lab task, the point is marked
-MEDIUM where it is used and checked in a cell of the lab matrix (9.5), named in the gate of the patch it feeds, and the
-points P27's capture settles are no longer marked; the points no cell can settle (negative searches over the source) are
-marked as such, and so are those no cell needs, because the series keeps them from arising (each with the reason).
-Nothing waits on Q65 since A65, nor on Q66 since A66 (9.6). A patch can be opened before its waits are answered only
-when its PR body lists them as open.
+version 1, the new P38); P29 raised two more, items 16 and 17, open to the owner: P31 waits on item 16, which it leaves
+out, P29 on item 17; P27's capture raised three, items 18 to 20: items 18 and 19 are open to the owner, P33 and P36
+waiting on item 18 and P29 on item 19; item 20 is decided (the owner, 2026-11-06); P30 raised two, items 21 and 22, its
+deviations awaiting the owner's sign-off, and waits on both; the restack of P28 to P30 on P27 raised one, item 23, open
+to the owner, P29 waiting on it; P31 raised seven, items 24 to 30, five of its deviations and two other points awaiting
+the owner's sign-off, and waits on them. P38, and P37's warning about hints for HCD 2.0 targets, wait on the
+questionnaire Q67 (`collect/round2/Q67-dse51-hints.md`, answer `collect/answers/A67-dse51-hints.md`, cited as `Q67.n`);
+P27's capture is done (9.5, cell 1). F2 to F11 no longer wait: F9 is answered by A65, the others by A66 (9.6). A66 read
+the source only: where this section relies on one of its MEDIUM points or on what it leaves to a later lab task, the
+point is marked MEDIUM where it is used and checked in a cell of the lab matrix (9.5), named in the gate of the patch it
+feeds, and the points P27's capture settles are no longer marked; the points no cell can settle (negative searches over
+the source) are marked as such, and so are those no cell needs, because the series keeps them from arising (each with
+the reason). Nothing waits on Q65 since A65, nor on Q66 since A66 (9.6). A patch can be opened before its waits are
+answered only when its PR body lists them as open.
 
 ### 9.1 Rules
 
 Section 1 applies to every patch of the series, with these changes:
 
-* **1.1 Self-contained.** As written. Each patch is checked with JDK 17 on top of its base (9.3).
+* **1.1 Self-contained.** As written. Each patch is checked with JDK 17 on top of its base (9.3). One known failure:
+  `DseViewWireFormatTest.rowsOfTheDseFixtureGoBackToDseAsDseWroteThem` fails on the branches of the series (seen on
+  P30's and P31's, P31's entry), since it imports sstables in `DSE_6`, which P15's guards refuse; the switch of the mode
+  around that import is restored by whichever of P15 and P20 merges second (1.8's sibling rule, decision 3dx), and the
+  integration branch imports with the mode off. A gate of P31 to P38 counts it as known, not as a regression.
 * **1.2 Default behaviour unchanged.** The 5.1 behaviour is off unless `internode_compatibility_mode: DSE_5_1` is set
   (9.2.1). Two modes stay as they are: `NONE`, and `DSE_6`, whose behaviour and tests P27 to P38 do not change (3ee);
   any change to a `DSE_6` test in this series is a review blocker, unless it only adds a `DSE_5_1` case beside it. Code
@@ -4273,7 +4282,10 @@ Section 1 applies to every patch of the series, with these changes:
   3ei has it (P29's 5.1 marker and record, P38's version-1 hints files), and each such refusal is listed under the
   entry's "Outside `DSE_5_1`"; a node that never ran DSE 5.1 or the mode is not affected. The refusal of a `DSE_6` start
   on P29's files that 9.7's item 16 recommends for P31 would be such a refusal in `DSE_6`, an exception the owner
-  decides (open).
+  decides (open; P31 leaves it out). P31 changes the `NONE` expectation of the DSE 6 test
+  `DsePaxosRowsTest.decodingVersions` (the stored versions 10 and 11 decoded at `VERSION_40`, the mapping outside
+  `DSE_6` that P31's entry plans), beyond an added `DSE_5_1` case: an exception to the blocker above that the owner
+  decides (9.7, item 29, open).
 * **1.3 Headers.** As written: IBM header on every new file. No DSE file is copied into a patch except into P34, and
   only from the branch `dse-me-writer-sources` (3ed: "it's fine to copy code from DSE in this case"). Every file the
   series adds to the tree other than a fixture carries the IBM header, as new code (3eg, 3ej): a copied DSE source file
@@ -4301,7 +4313,7 @@ Section 1 applies to every patch of the series, with these changes:
   `dse-to-cc5-integration` (section 6), as P26 was.
 * **Sections 5 and 8.** The completeness check of section 5 runs over P00 to P38 once the series is opened: the merge of
   the tops must equal the integration branch, which here receives each patch after it is written. Section 8's status
-  table gains a row per patch when it is opened (P27 to P30 so far); until then 9.3's summary is the status (planned).
+  table gains a row per patch when it is opened (P27 to P31 so far); until then 9.3's summary is the status (planned).
 
 ### 9.2 Choices this plan makes
 
@@ -4337,12 +4349,12 @@ gains `isDse6()` and `isDse51()`. Every existing gate stays DSE 6 only until a p
 | `isDse6CompatibilityMode()`, configuration | `DatabaseDescriptor` (`checkPaxosVariantAllowed`), `StorageProxy` (`setPaxosVariant`), `AuthConfig` (`checkDse6CompatibilityMode`) | P28 (the Paxos variant at start, in `applyInternodeCompatibilityMode` with `isDsePaxosVariant`, and at run time, in `checkPaxosVariantAllowed` and `setPaxosVariant`, gated on `isDseCompatibilityMode()`; the authenticators that need tables 5.1 lacks, Q64.55: a sibling `checkDse51CompatibilityMode`, gated on `isDse51CompatibilityMode()`) | `AuthConfig.checkDse6CompatibilityMode` (unchanged; its DSE 5.1 counterpart is the sibling) |
 | `isDse6CompatibilityMode()`, startup and disk | `StartupChecks` (artefacts, marker `postAction`, record, EC2), `CommitLog` (move-aside) | P29 (P28 already makes the refusal of `checkDsePeersWithoutFlag` name the mode the node runs in, its `NONE` text unchanged; opened in P29: `checkDse6Artefacts` with the rules of the mode, its post action writing the 5.1 marker, the 5.1 marker and record counted by `checkDsePeersWithoutFlag` in `NONE` only, `checkDse6Ec2NamingScheme`, the move-aside of version-6 segments) | `Dse6SaiVersionPin` and the MBean's `getDseSaiVersionPin` (5.1 skips the pin), `DseHintsConverter` (5.1 hints need no conversion), `CC4NodesFileReader`, `CC4UpgradeNodesPersistence` (no nodes files in 5.1) |
 | `isDse6CompatibilityMode()`, gossip | `StartupChecks` (`checkDse6GossipedDseVersion`) | P32 | – |
-| `isDse6CompatibilityMode()`, auth, indexes, views, non-core | `CassandraAuthorizer` (3), `SecondaryIndexManager` (2), `IndexMetadata` (2), `NoopIndex` (2), `CreateIndexStatement`, `Dse6NonCoreTraces`, the MBean's `getDseNonCoreTraces` (`MessagingServiceMBeanImpl`) | P33 | `DseViewHiddenColumnCatalog` (5.1 views have no hidden column, Q64.24) |
+| `isDse6CompatibilityMode()`, auth, indexes, views, non-core | `CassandraAuthorizer` (3; 2 after P31), `SecondaryIndexManager` (2), `IndexMetadata` (2), `NoopIndex` (2), `CreateIndexStatement`, `Dse6NonCoreTraces`, the MBean's `getDseNonCoreTraces` (`MessagingServiceMBeanImpl`) | P33 (P31 opens `CassandraAuthorizer.maintainsResourceIndex`, through `isDseCompatibilityMode()`: the reverse index maintained only when DSE's `system_auth` has it, which a fresh DSE 5.1.51 install does not; GRANT would otherwise write to a table DSE 5.1.51 lacks) | `DseViewHiddenColumnCatalog` (5.1 views have no hidden column, Q64.24) |
 | `isDse6CompatibilityMode()`, batchlog text | `BatchlogManager` (the repair advice of a kept batch, which names the repair refusal of the guards) | P31 | – |
 | `isDse6SSTableOutput()` | `LogFile` (3), `LogRecord`, `MetadataCollector` | P29, through a new `isDseSSTableOutput()`, with `isDse51SSTableOutput()` where the two sources differ (the operation types, `dseOperationType`; the record path; the remove-record time; the lookup of a record's files by its URI; the source the DEBUG line of a remove record names); `DseTransactionLogs.isDse6RemoveRecord`, which serves both, renamed `isDseRemoveRecord` | – |
 | `DseCompat.enabled()` (31 files; its own body, `DseCompat.enabled`, is P31's change), the codec, the connections, the guards and the schema | `Mutation`, `CounterMutation`, `MutationVerbHandler`, `InetAddressAndPort`, `Message`, `MessagingService`, `EndpointMessagingVersions`, `OutboundConnection`, `HandshakeProtocol`, `InboundConnectionInitiator`, `OutboundConnectionInitiator`, `DseReadGuard`, `RangeCommandIterator`, `PartitionDenylist`, `TraceKeyspace`, `DseUpgradeGuards` (the guards and the schema freeze), `PrepareMessage`, `BlockingPartitionRepair`, `DefaultSchemaUpdateHandler` (no schema exchange), `StorageService.setUpSystemKeyspace` (the definitions of the replicated system keyspaces kept); the identification of peers, which the guards read: `DsePeers`, `DsePeersRecord`, `StorageService` (the `NET_VERSION` handling: the unparsable value and the peer's identity; the record at restart), the MBean's `getDsePeers` (`MessagingServiceMBeanImpl`) | P31 | – |
-| `DseCompat.enabled()`, gossip and TLS | `DseGossipStates`, `EndpointState` (an ordinal beyond the enum), `Gossiper` (the echo retries, 4 sites), `VersionedValue` (`networkVersion`), `StorageService` (`addDseState`), `DseTlsPorts`, `OutboundConnectionSettings` | P32 | `Gossiper` (`DseGossipStates.deriveAddressesAndPorts`: DSE 6 gossips its addresses and ports as separate states, 5.1 gossips the 3.11 ones, Q64.52) |
-| `DseCompat.enabled()`, views and access controls | `DseViewWireFormat`, `Dse6AccessControlCheck` | P33 | – |
+| `DseCompat.enabled()`, gossip and TLS | `DseGossipStates`, `EndpointState` (an ordinal beyond the enum), `Gossiper` (the echo retries, 4 sites), `VersionedValue` (`networkVersion`), `StorageService` (`addDseState`), `DseTlsPorts`, `OutboundConnectionSettings`; added by P31 (pinned to `DSE_6` there): `GossipDigestAck` and `GossipDigestAck2` (`received`), `DsePeers` (`presume`, `refutePresumption`), `MessagingService` (`seedDseDialectPeers`) | P32 | `Gossiper` (`DseGossipStates.deriveAddressesAndPorts`: DSE 6 gossips its addresses and ports as separate states, 5.1 gossips the 3.11 ones, Q64.52) |
+| `DseCompat.enabled()`, views and access controls | `DseViewWireFormat`, `Dse6AccessControlCheck`; added by P31: `DseUpgradeGuards.schedulePeriodicTasks` (the access-control recheck, skipped in `DSE_5_1` with `!isDse51()`, since `isDse6()` would break the unchanged DSE 6 test, which runs with `NONE`) | P33 | – |
 | tool and client paths of `applyInternodeCompatibilityMode` (`isClientOrToolInitialized`: offline tools inherit the on-disk half; a client, which does not read `cassandra.yaml`, gets the `big` format selected) | `DatabaseDescriptor` | P28 (the checks; for a client, `big` selected with an INFO line), P29 (the transaction logs and the 114-bucket histogram of the mode), P34 (the writer) | – |
 
 `DseCompat.enabled()` becomes true for `DSE_5_1` in P31, with the 5.1 `DataLimits` ordinals, so that no patch of the
@@ -4354,7 +4366,13 @@ those definitions, and the guards see the 5.1 peers (P31 identifies them by 9.2.
 In the same patch every site of the rows "gossip and TLS" and "views and access controls" is pinned to DSE 6
 (`DseCompat.isDse6()`), so that between P31 and P33 a `DSE_5_1` node takes, for gossip and TLS, the Apache 4.0 path
 toward 3.x peers (which the analysis, rows P11 and P12, finds to work), and for views and access controls no DSE 6 rule;
-P32 and P33 open them. A site found in review that the table misses is added to it in that review.
+P32 and P33 open them. A site found in review that the table misses is added to it in that review. *Update (2026-11-07,
+P31 opened): `DseCompat.enabled()` is true in `DSE_5_1`, and the row "the codec, the connections, the guards and the
+schema" is open; the sites P31 pinned, skipped or opened beyond the table are in it now: `GossipDigestAck` and
+`GossipDigestAck2`, `DsePeers.presume` and `refutePresumption` and `MessagingService.seedDseDialectPeers` pinned to
+`DSE_6` (row "gossip and TLS"), the access-control recheck of `DseUpgradeGuards` skipped in `DSE_5_1` (row "views and
+access controls"), and `CassandraAuthorizer.maintainsResourceIndex` opened (row "auth, indexes, views, non-core"); their
+sign-off is the owner's (9.7, item 26). The DSE-flagged handshake in `DSE_5_1` is not refused by P31; P32 takes it.*
 
 #### 9.2.2 One rule for a DSE 5.1 peer
 
@@ -4500,7 +4518,7 @@ facts, supported online (below), and the owner took it (3ei).
   9.2.6). Refused in `DSE_5_1`: P28 already refuses, in `applyDse51SSTableOutput`, BTI, a compression selector other
   than the default, and `flush_compression` adaptive or none, and, at start (`schema/Dse51Compressors.java`), a table
   compressed with any compressor but LZ4, Snappy and Deflate (so Zstd, Noop and Adaptive) or encrypted (P31 adds the
-  refusal at DDL and schema-apply time); P34 adds the refusal of a table's `min_compress_ratio` and of a
+  refusal at DDL, schema-apply and JMX time); P34 adds the refusal of a table's `min_compress_ratio` and of a
   `cassandra.sstable.checksums.type` other than CRC32. Incremental repair: a pending anticompaction already fails on
   sstables before `n`; transient replication and the pending-repair id need an explicit refusal. Zero-copy streaming is
   already off for the old bloom-filter format.
@@ -4573,7 +4591,9 @@ DSE 5.1.51 nodes (its entry); P28 and P29 not restacked on it yet, which comes n
 is P25, P27, P28, P29, P30; P30 in progress on P29.* *Later on 2026-11-06: P30 opened as draft PR #115 on P29, its tests
 on DSE 5.1 artefacts generated by the test code until the restack on P27 (its entry); P28 to P30 to be restacked on P27
 next.* *Later on 2026-11-06: P28 to P30 restacked on P27, so that the chain is P25, P27, P28, P29, P30; each gained a
-test-only commit that reads the fixtures, the production code unchanged (their entries).*
+test-only commit that reads the fixtures, the production code unchanged (their entries).* *On 2026-11-07: P31 opened as
+draft PR #117 on P30, one commit, its tests on P27's fixtures where the capture holds the case (its entry); P32 to P38
+planned.*
 
 | # | Title (PR title: `HCD-608: [Pnn] <title>`) | Base | After | Waits on | Prod | Tests |
 |---|---|---|---|---|---|---|
@@ -4581,7 +4601,7 @@ test-only commit that reads the fixtures, the production code unchanged (their e
 | P28 | DSE 5.1 compatibility: the `DSE_5_1` mode and the 5.1 peer identity | P27 | – | – | 586 (opened; ~600 planned) | 1 449 (restacked; 1 307 opened; ~900 planned) |
 | P29 | DSE 5.1 compatibility: startup checks, upgrade marker, commit log, hints and transaction logs | P28 | – | the owner (9.7, items 17, 19 and 23) | 650 (opened; ~500 planned) | 2 065 (restacked; 1 625 opened; ~1 000 planned) |
 | P30 | DSE 5.1 compatibility: `system.local` and `system.peers` written by DSE 5.1 | P29 | – | the owner (9.7, items 21 and 22) | 836 (opened; ~450 planned) | 2 431 (restacked; 1 738 opened; ~800 planned) |
-| P31 | DSE 5.1 compatibility: messaging, peers, guards and schema with DSE 5.1 nodes | P30 | – | the owner (9.7, item 16) | ~950 | ~2 000 |
+| P31 | DSE 5.1 compatibility: messaging, peers, guards and schema with DSE 5.1 nodes | P30 | – | the owner (9.7, items 16 and 24 to 30) | 1 426 (opened; ~950 planned) | 3 076 (opened; ~2 000 planned) |
 | P32 | DSE 5.1 compatibility: handshake, gossip and TLS ports with DSE 5.1 nodes | P31 | – | – | ~350 | ~950 |
 | P33 | DSE 5.1 compatibility: grants, access controls, non-core features and indexes | P32 | – | the owner (9.7, item 18) | ~450 | ~900 |
 | P34 | DSE 5.1 compatibility: the writer of big `me` and its storage compatibility mode | P33 | – | – | ~500–800 | ~1 100–1 500 |
@@ -4591,39 +4611,46 @@ test-only commit that reads the fixtures, the production code unchanged (their e
 | P38 | DSE 5.1 compatibility: the writer of hints version 1 | P37 | – | A67 | ~300 | ~900 |
 
 Sizes as section 2 counts them (added lines, comments included), estimates before any code, P34's from the study
-(9.2.4), P27's to P30's as opened and restacked: production about 7 950 to 8 250 lines, P35 the largest share, and tests
-about 16 850 to 17 250 (rounded to 50), within the analysis's "5 000–8 000 production lines plus the writer" with the
-writer counted. The restack of P28 to P30 on P27 (2026-11-06) adds test lines only, counted on each patch's diff against
-its base, where a test commit replaces some lines of the commit below it: 142 to P28 (1 307 to 1 449), 440 to P29 (1 625
-to 2 065) and 693 to P30 (1 738 to 2 431); the production lines are unchanged (before the restack, tests 15 550 to
-15 950). P27, opened (decision 3ei), has one build line (2 planned), the RAT exclusion of the transaction logs, and
-1 096 test lines (~900 planned: 490 in the new `Dse51Fixtures`, 9 in `DseFixtures`, 597 in `DseFixturesTest`, which
-checks each capture's framing, versions and checksums beyond the presence and the versions the entry named), with 311
-fixture files and 305 lines of the fixtures' `README.md` (before P27 was opened, tests 14 400 to 14 800). P30, opened
-(decision 3ei), has 836 production lines and 1 738 test lines (~450 and ~800 planned; the production grew with the
-dropped system columns and the durable record of the values with its failure handling, the tests with them: 1 216 of the
-test lines are in the new `Dse51SystemTablesTest`); what it carries forward fits within the estimates of P32, P33, P35
-and P37 (before P30 was opened, production 7 550 to 7 850 and tests 14 600 to 15 000). P29, opened (decision 3ei), has
-650 production and configuration lines and 1 625 test lines (~500 and ~1 000 planned; the production grew with the 5.1
-marker and record as files of their own and the transaction log records as DSE 5.1.51 writes them, the tests with
-`LogTransactionDse51Test`, which runs every test of `LogTransactionTest` in `DSE_5_1`, the builders of the generated DSE
-5.1 artefacts and the `DSE_5_1` cases of five test classes the entry did not name; 691 of the test lines are in the
-three new test classes); what it carries forward fits within the estimates of P31, P34, P35 and P37 (before P29 was
-opened, production 7 400 to 7 700 and tests 13 800 to 14 200). P28, opened (decision 3ei), has 586 production and
-configuration lines and 1 307 test lines (~600 and ~900 planned; the tests grew with three test classes of the mode, one
-per initialisation path, and the tests of the compressors at start: 1 069 lines in the five new test classes), and
-carries ~50 production and ~100 test lines to P31, the compressors at DDL and schema-apply time, and ~20 and ~50 to P29,
-the advice of the compressor refusal (before P28 was opened, production 7 350 to 7 650 and tests 13 300 to 13 700).
-Decision 3ei (2026-11-06) adds P38, ~300 production and ~900 test lines, and grows P37 by ~50 and ~100 (version-1 hints
-accepted and listed by target, the three warnings; before 3ei, production 7 000 to 7 300 and tests 12 300 to 12 700);
-the owner's other answers of 3ei change no size. Six patches grew with A66 (2026-11-04; before it, production 6 750 to
-7 050 and tests 11 800 to 12 200): P30 by ~50 production and ~100 test lines, the replay of the commit log mutations of
-DSE's persister (Q66.1); P31 by ~100 test lines, the schema exchange with 5.1 nodes tested on its own (Q66.5); P32 by
-~50 test lines, the delta gossip and the states drivers need (Q66.4, Q66.10); P33 by ~50 and ~100, the refusal of DSE's
-RLAC filter expression (Q66.8); P35 by ~100 and ~100, the reads of `start_rpc` and its property, of `dse.yaml` and of
-`statusthrift`, the native ports and the TLS report, less the check of the `DSE_RLACA` key (Q66.7 to Q66.10); P36 by ~50
-and ~50, that check, moved from P35 since it reads `system_schema` (Q66.8). A66 makes the other patches' points precise
-without widening them. S/M/L as the analysis uses them: P27 M (data), P28 M, P29 M, P30 M, P31 M, P32 M, P33 M, P34 M,
+(9.2.4), P27's to P31's as opened and restacked: production about 8 450 to 8 750 lines, P35 the largest share, and tests
+about 17 950 to 18 350 (rounded to 50), within the analysis's "5 000–8 000 production lines plus the writer" with the
+writer counted, at the top of that range: without the writer the series is at about 7 950, so further growth crosses it.
+P31, opened (decision 3ei), has 1 426 production and configuration lines and 3 076 test lines (~950 and ~2 000 planned;
+the production grew with the repair messages skipped over the frames of a large message, the exception of the Thrift
+refusals, the identification of DSE 5.1 peers and its WARN, the texts that name the release of the mode, and the
+compressor checks as a wrapper of the statements and at JMX time, the tests with them: 1 485 of the test lines are in
+the five new test classes); what it carries forward fits within the estimates of P32, P33 and P37 (before P31 was
+opened, production 7 950 to 8 250 and tests 16 850 to 17 250). The restack of P28 to P30 on P27 (2026-11-06) adds test
+lines only, counted on each patch's diff against its base, where a test commit replaces some lines of the commit below
+it: 142 to P28 (1 307 to 1 449), 440 to P29 (1 625 to 2 065) and 693 to P30 (1 738 to 2 431); the production lines are
+unchanged (before the restack, tests 15 550 to 15 950). P27, opened (decision 3ei), has one build line (2 planned), the
+RAT exclusion of the transaction logs, and 1 096 test lines (~900 planned: 490 in the new `Dse51Fixtures`, 9 in
+`DseFixtures`, 597 in `DseFixturesTest`, which checks each capture's framing, versions and checksums beyond the presence
+and the versions the entry named), with 311 fixture files and 305 lines of the fixtures' `README.md` (before P27 was
+opened, tests 14 400 to 14 800). P30, opened (decision 3ei), has 836 production lines and 1 738 test lines (~450 and
+~800 planned; the production grew with the dropped system columns and the durable record of the values with its failure
+handling, the tests with them: 1 216 of the test lines are in the new `Dse51SystemTablesTest`); what it carries forward
+fits within the estimates of P32, P33, P35 and P37 (before P30 was opened, production 7 550 to 7 850 and tests 14 600 to
+15 000). P29, opened (decision 3ei), has 650 production and configuration lines and 1 625 test lines (~500 and ~1 000
+planned; the production grew with the 5.1 marker and record as files of their own and the transaction log records as DSE
+5.1.51 writes them, the tests with `LogTransactionDse51Test`, which runs every test of `LogTransactionTest` in
+`DSE_5_1`, the builders of the generated DSE 5.1 artefacts and the `DSE_5_1` cases of five test classes the entry did
+not name; 691 of the test lines are in the three new test classes); what it carries forward fits within the estimates of
+P31, P34, P35 and P37 (before P29 was opened, production 7 400 to 7 700 and tests 13 800 to 14 200). P28, opened
+(decision 3ei), has 586 production and configuration lines and 1 307 test lines (~600 and ~900 planned; the tests grew
+with three test classes of the mode, one per initialisation path, and the tests of the compressors at start: 1 069 lines
+in the five new test classes), and carries ~50 production and ~100 test lines to P31, the compressors at DDL and
+schema-apply time, and ~20 and ~50 to P29, the advice of the compressor refusal (before P28 was opened, production 7 350
+to 7 650 and tests 13 300 to 13 700). Decision 3ei (2026-11-06) adds P38, ~300 production and ~900 test lines, and grows
+P37 by ~50 and ~100 (version-1 hints accepted and listed by target, the three warnings; before 3ei, production 7 000 to
+7 300 and tests 12 300 to 12 700); the owner's other answers of 3ei change no size. Six patches grew with A66
+(2026-11-04; before it, production 6 750 to 7 050 and tests 11 800 to 12 200): P30 by ~50 production and ~100 test
+lines, the replay of the commit log mutations of DSE's persister (Q66.1); P31 by ~100 test lines, the schema exchange
+with 5.1 nodes tested on its own (Q66.5); P32 by ~50 test lines, the delta gossip and the states drivers need (Q66.4,
+Q66.10); P33 by ~50 and ~100, the refusal of DSE's RLAC filter expression (Q66.8); P35 by ~100 and ~100, the reads of
+`start_rpc` and its property, of `dse.yaml` and of `statusthrift`, the native ports and the TLS report, less the check
+of the `DSE_RLACA` key (Q66.7 to Q66.10); P36 by ~50 and ~50, that check, moved from P35 since it reads `system_schema`
+(Q66.8). A66 makes the other patches' points precise without widening them. S/M/L as the analysis uses them: P27 M
+(data), P28 M, P29 M, P30 M, P31 L (M planned; opened at 1 426 production and 3 076 test lines), P32 M, P33 M, P34 M,
 P35 L, P36 M, P37 M, P38 S. P34 is not split (the study: at its new size one patch is enough).
 
 The rest of the series is outside the patches (9.5): the 5.1 lab matrix, which replaces the in-JVM harness of P13 and
@@ -5344,164 +5371,308 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
 #### P31 — DSE 5.1 compatibility: messaging, peers, guards and schema with DSE 5.1 nodes
 
 * Base: P30.
+* Status: opened (decision 3ei), draft PR #117 (`HCD-608: DSE 5.1 compatibility: messaging, peers, guards and schema
+  with DSE 5.1 nodes`, label `dse6-split`; the title without `[P31]`, section 8), branch
+  `dse51/p31-messaging-peers-schema` at `2ee596bb12` (one commit) on `dse51/p30-system-tables` at `2666543dd1`; eight
+  review rounds. Ported to the integration branch as `65841acc52` on `dse-to-cc5-split-fixes` and
+  `dse-to-cc5-integration`, built on the integration branch at `5cadcb78f9`, with two conflicts resolved against that
+  branch (the suffix of `BatchlogManager.repairWhen` kept, with the source of the mode; the integration branch's
+  sentence on read responses kept in the javadoc of `UnfilteredSerializer.checkPre40DeletionTime`) and one assertion of
+  `V11SerializationAuditTest` that names the release of the mode added there. 100 files, +4 502/−514; production and
+  configuration 69 files, +1 426/−440 (comments and javadocs included); tests 31 files, +3 076/−74. The entry describes
+  the patch as written; the points where it departs from the entry as planned are listed under "Deviations" below, and
+  five of them, with two other points of the PR body, wait on the owner's sign-off (9.7, items 24 to 30). Item 16 is
+  left out of the patch and stays open (below).
 * Production:
-  * `net/DseCompat.java`: `enabled()` true in `DSE_5_1` too, the sites of 9.2.1's rows "gossip and TLS" and "views and
-    access controls" pinned to DSE 6 with `isDse6()`; `isPre40Layout` unchanged in form; the texts of the pre-4.0
-    refusals that name DSE 6 compatibility mode (`UnfilteredSerializer.checkPre40DeletionTime`) name both sources (1.8);
-    `storedDecodingVersion` maps the stored versions 10 and 11 to `VERSION_40` in `NONE` and `DSE_5_1`, as it maps DSE
-    6.0's, since 5.1 stores batches and Paxos rows at 11 (or 10) with the 3.0 layout (Q64.31 item 1, Q64.61 item 2,
-    Q64.62 item 2), and after the flag drop `checkPre40Layout` would otherwise throw on them; in `DSE_6` they keep the
-    pre-4.0 layout they take today (3ee); a legacy `system.batchlog` row at 9 or below (Q64.61 item 2.5) is reported,
-    not decoded; a `system.paxos` row without a version keeps the default it is read with today, `VERSION_40` (5.1
-    always writes the version, Q64.62 item 1, and its layout is the same at 10, 11 and 12 for a partition update);
-    `batchlog/BatchlogManager.java` and `service/paxos/uncommitted/PaxosRows.java` take the mapping.
-  * `db/filter/DataLimits.java`: in `DSE_5_1` mode the pre-4.0 layout writes and reads Apache's ordinals, GROUP BY at 4
-    and 5; the kinds 2 and 3 arriving from a 5.1 coordinator (Thrift's `THRIFT_LIMIT` and `SUPER_COLUMN_COUNTING_LIMIT`)
-    are refused as Thrift traffic (fact 0.2, Q64.32 item 4). `DSE_6` keeps DSE's ordinals. Q66.10 confirms 4 and 5, and
-    that continuous paging sends ordinary `READ` and `RANGE_SLICE` pages with the kinds 0, 1, 4 and 5 only (the kinds of
-    later pages MEDIUM, read in the pager code): nothing on the wire is specific to it; cell 2's GROUP BY paging covers
-    it.
+  * `net/DseCompat.java`: `enabled()` true in `DSE_5_1` too; `source()` ("DSE 5.1" in `DSE_5_1`, "DSE 6" otherwise,
+    `NONE` included) and `textMode()` (`DSE_5_1` or `DSE_6` on the same rule, not the node's mode) for the texts;
+    `isPre40Layout` unchanged in form; the reasons `REFUSED_DSE51_THRIFT_READ` and `REFUSED_DSE51_REPAIR_MESSAGE`.
+    `storedDecodingVersion` maps the stored versions 10 and 11 to `VERSION_40` outside `DSE_6` (`NONE` and `DSE_5_1`),
+    as it maps DSE 6.0's, since 5.1 stores batches and Paxos rows at 11 (or 10) with the 3.0 layout of a partition
+    update, which is 4.0's (Q64.31 item 1, Q64.61 item 2, Q64.62 item 2); in `DSE_6` they keep the pre-4.0 layout they
+    take today (3ee). `batchlog/BatchlogManager.java` and `service/paxos/uncommitted/PaxosRows.java` take the mapping. A
+    batch stored at versions 1 to 9 (the legacy `system.batchlog` of 2.x, Q64.61 item 2.5) is kept and reported, with,
+    in `DSE_5_1`, a reason of its own (stored before Apache Cassandra 3.0); a DSE 5.1 batch of a table this software
+    does not have is dropped with a WARN naming DSE 5.1, the stored version and the tables. A `system.paxos` row without
+    a version keeps the default it is read with today, `VERSION_40`.
+  * `db/filter/DataLimits.java`: in `DSE_5_1` mode the pre-4.0 layout writes and reads Apache Cassandra 3.11's ordinals,
+    GROUP BY at 4 and 5; the kinds 2 and 3 arriving from a 5.1 coordinator (Thrift's `THRIFT_LIMIT` and
+    `SUPER_COLUMN_COUNTING_LIMIT`) are refused as Thrift traffic and counted (fact 0.2, Q64.32 item 4), an unknown
+    ordinal at a pre-4.0 version is an `IOException`. `DSE_6` keeps DSE's ordinals. Q66.10 confirms 4 and 5, and that
+    continuous paging sends ordinary `READ` and `RANGE_SLICE` pages with the kinds 0, 1, 4 and 5 only (the kinds of
+    later pages MEDIUM, read in the pager code); no capture holds a read with GROUP BY, so the ordinals rest on the
+    source reading and cell 2, not run, is their only live check (the unit tests check that they are written and read
+    back alike).
   * `net/Message.java`, `net/InboundMessageHandler.java`, `net/Verb.java`: an inbound `REPAIR_MESSAGE` (id 32), which a
     5.1 coordinator sends (Q64.33), no longer meets the `IllegalArgumentException` of `Verb.fromId` that closes the
-    whole inbound connection: its bytes are skipped and the connection stays open. A request that carries `CAL_BAC`,
-    which 5.1.51 sets on exactly three repair message types, `ANTICOMPACTION_REQUEST` (4), `PREPARE_MESSAGE` (5) and
-    `SNAPSHOT` (6), is answered with a failure response: an `INTERNAL_RESPONSE` with the request's id and the `FAIL`
-    parameter, no payload and no other parameter (`FAIL_REASON` optional; Q64.30 item 3, Q66.6 items 1 and 2.8). The
-    one-way types (0 to 3, and 7, which 5.1.51 never sends) get no reply, which 5.1 would drop anyway. P27's capture
-    confirms the three types and that the others carry no parameter, and shows that `nodetool repair` on 5.1.51 is a
-    full repair by default (`incremental: false`), where the plan had assumed incremental: a full repair sends
-    `PREPARE_MESSAGE` and `ANTICOMPACTION_REQUEST` too, so the default repair meets the failure response as the
-    incremental one does; `CLEANUP` (7) was never sent. On the failure response the coordinator stops at once ("Got
-    negative replies from endpoints", `nodetool repair` exits with status 2; Q66.6 item 2); with no reply it would wait
-    the one-hour request timeout (which of the reaper and the latch fires first is a race A66 did not trace, MEDIUM; no
-    cell, since the failure response keeps the race from running, and either way the repair fails after an hour). It
-    sends no cleanup, so the parent session stays on the 5.1 replicas that prepared until the coordinator or the replica
-    restarts (Q66.6 item 4; the runbook: restart the 5.1 node that started the repair, or wait for the replicas' own
-    restarts in the upgrade).
-  * `db/ReadCommand.java`: a command with the Thrift flag (0x02) or Thrift's `THRIFT_DYN_EXPR` row filter from a 5.1
-    coordinator is answered with a failure response, not a closed connection (Q64.32, Q64.34). Apache's refusal
-    ("Received a command with the thrift flag set") exists; the patch checks how it reaches the peer. F8 is answered
-    (Q66.7 item 6): such a command reaches an HCD replica from a Thrift client of a 5.1 coordinator, or from CFS
-    (Analytics nodes), the one DSE feature A66 found that reads through Thrift (MEDIUM: a negative search over the
-    source, which no lab cell settles); the preflight blocks Thrift on (P35) and P33 refuses CFS, so the refusal is a
-    safety net, kept.
+    whole inbound connection: it is skipped, in one frame or over the frames of a large message (refused on its first
+    frame, the bytes of the others consumed without holding capacity, `SkippedRepairMessage`), the connection stays open
+    and the next message is read (`Serializer.pre40RepairMessage`, `Pre40RepairMessage`). A request that carries
+    `CAL_BAC`, which 5.1.51 sets on exactly three repair message types, `ANTICOMPACTION_REQUEST` (4), `PREPARE_MESSAGE`
+    (5) and `SNAPSHOT` (6), is answered with a failure response (`pre40FailureResponse`): an `INTERNAL_RESPONSE` (verb
+    id 23 in 3.x) with the request's id, `FAIL` and `FAIL_REASON` `UNKNOWN`, and no payload (Q64.30 item 3, Q66.6 items
+    1 and 2.8); it expires after the repair timeout, `REPAIR_RSP`'s, since `FAILURE_RSP` has none of its own. The other
+    types (0 to 3, and 7, which 5.1.51 never sends) get no reply, which 5.1 would drop anyway. All are counted, with a
+    WARN at most once a minute. P27's capture confirms the three types and that the others carry no parameter, and shows
+    that `nodetool repair` on 5.1.51 is a full repair by default (`incremental: false`), where the plan had assumed
+    incremental: a full repair sends `PREPARE_MESSAGE` and `ANTICOMPACTION_REQUEST` too, so the default repair meets the
+    failure response as the incremental one does. On the failure response the coordinator stops at once ("Got negative
+    replies from endpoints", `nodetool repair` exits with status 2; Q66.6 item 2). It sends no cleanup, so the parent
+    session stays on the 5.1 replicas that prepared until the coordinator or the replica restarts (Q66.6 item 4; the
+    runbook: restart the 5.1 node that started the repair, or wait for the replicas' own restarts in the upgrade).
+  * `db/ReadCommand.java`, `db/filter/RowFilter.java` and the new `net/DseRefusedMessageException.java` (a message
+    refused on purpose by a DSE mode, a name kept for both sources): a command with the Thrift flag (0x02), gated on the
+    pre-4.0 layout, or a row filter with Thrift's dynamic column expression (kind 2), from a 5.1 coordinator at a
+    pre-4.0 version, throws the exception when it is read; `InboundMessageHandler` catches it in the small and large
+    message paths, answers with a failure response when the request asks for one, counts it and logs a WARN at most once
+    a minute; the connection stays open (Q64.32, Q64.34). Apache's refusal of the Thrift flag gains, in `DSE_5_1` only,
+    the remedy of stopping the Thrift clients. F8 is answered (Q66.7 item 6): such a command reaches an HCD replica from
+    a Thrift client of a 5.1 coordinator, or from CFS (Analytics nodes), the one DSE feature A66 found that reads
+    through Thrift (MEDIUM: a negative search over the source, which no lab cell settles); the preflight blocks Thrift
+    on (P35) and P33 refuses CFS, so the refusal is a safety net, kept.
   * `service/DseReadGuard.java`: the 5.1 rules: no ANN, no operator above 14, no multi-range read, no index hints sent
     to a 5.1 replica (Q64.34).
-  * `net/DseCompatRefusals.java`: the new refusals counted per reason; `nodetool compatstatus` prints them.
+  * `net/DseCompatRefusals.java`: the new refusals counted per reason; `nodetool compatstatus` prints them, and in the
+    mode the DSE 5.1 peers (release, `NET_VERSION`, DSE version) and a `DSE 5.1 peers on record` line
+    (`tools/nodetool/CompatStatus.java`; its help text, the same in every mode, unchanged; deviation 5).
   * The sites of 9.2.1's row "the codec, the connections, the guards and the schema" opened to `DSE_5_1`:
     `service/DseUpgradeGuards.java` (the guards and the schema freeze of `DSE_6`, the single-node cluster included,
-    since the rollback restores `system_schema`; 9.2.5), `repair/messages/PrepareMessage.java`,
-    `service/reads/repair/BlockingPartitionRepair.java`, `schema/DefaultSchemaUpdateHandler.java` (no schema exchange
-    with a 5.1 peer, as with DSE 6; the next item), `service/StorageService.java` (`setUpSystemKeyspace`),
-    `schema/DseSystemKeyspaces.java` (5.1's narrower `system_auth`, Q64.55: the definitions on disk are kept, as for DSE
-    6; P27's capture shows no `resource_role_permissons_index` on a fresh 5.1.51 install, while a cluster upgraded from
-    an earlier 5.x may still hold it, Q64.6), `batchlog/BatchlogManager.java` (the repair advice of a kept batch),
+    since the rollback restores `system_schema`, 9.2.5: P15's list refused, bootstrap, replace, decommission,
+    removenode, move, rebuild, repair, refresh, import, assassinate, upgradesstables, resetlocalschema and Paxos-variant
+    changes, as for `DSE_6`, and join and bootstrap resume, the freeze lifted by `allow_ddl`, a lost DSE 5.1 node
+    removable as a lost DSE 6 node is, its silence named for DSE 5.1; the periodic status line runs, the access-control
+    recheck does not), `repair/messages/PrepareMessage.java`, `service/reads/repair/BlockingPartitionRepair.java`,
+    `schema/DefaultSchemaUpdateHandler.java` (no schema exchange with a 5.1 peer, as with DSE 6; the next item),
+    `schema/PartitionDenylist.java`, `tracing/TraceKeyspace.java`, `service/StorageService.java`
+    (`setUpSystemKeyspace`), `schema/DseSystemKeyspaces.java` (5.1's narrower `system_auth`, Q64.55: the definitions on
+    disk are kept, as for DSE 6), `batchlog/BatchlogManager.java` (the repair advice of a kept batch),
     `net/DsePeers.java`, `service/DsePeersRecord.java` (with the record of DSE 5.1 peers, below),
     `service/StorageService.java` (the `NET_VERSION` handling, the record at restart) and
-    `net/MessagingServiceMBeanImpl.java` (`getDsePeers`): a 5.1 peer identified and recorded by 9.2.2's rule from gossip
-    and the handshake, so that the guards' per-peer checks (the record, the lost-node removal, the replace remedy) see
-    it; and the codec and connection classes.
-  * Schema exchange with 5.1 nodes (`schema/DefaultSchemaUpdateHandler.java`). A66 corrects A64 here (Q66.5, on Q64.35,
-    Q64.37, Q64.45, Q64.54 and Q64.57): 5.1.51 stores a peer's raw messaging version from three places, the gossiped
-    `NET_VERSION` (12 for HCD 2.0), the answer to its own first message and the peer's third message (11 for HCD 2.0),
-    so the value flip-flops between 12 and 11, and 5.1 pushes `DEFINITIONS_UPDATE` and sends `MIGRATION_REQUEST` to an
-    HCD 2.0 node whenever a handshake stored 11 last, until the next delivery of `NET_VERSION`. A66 assumes a later
-    gossip round delivers `NET_VERSION` again; by the plan's reading, with HCD's delta gossip (P32) a round carries
-    `NET_VERSION` only when the receiver lacks it, so the window may last long (cell 4 measures it): this patch assumes
-    5.1 pushes and pulls at any time. A push from a 5.1 node is never applied: it is ignored, counted as `schema push
-    (ignored)`, with the WARN at most once every ten minutes; a pull is answered with no schema, counted, with its INFO
-    line, as for DSE 6 (`DefaultSchemaUpdateHandler.ignoreSchemaPush`, `schemaMutationsForPull`), their texts naming DSE
-    5.1 too (1.8); 5.1 is expected to merge the empty answer as no change and to pull again at its next trigger (not
-    read by A66; the lab checks it, 9.5, cell 4). This node never pulls from or pushes to a 5.1 node
+    `net/MessagingServiceMBeanImpl.java` (`getDsePeers`); and the codec and connection classes (`MessagingService`,
+    `MessagingServiceMBean`, `OutboundConnection`, `InboundConnectionInitiator`, `DseDialectVersions`,
+    `HandshakeProtocol`, `FrameDecoder` and the others of the row), whose comments now say "a DSE compatibility mode" or
+    "DSE modes", those about DSE 6's own handshake bytes, seeding and TLS still naming DSE 6.
+  * The identification of DSE 5.1 peers (`net/DsePeers.java`), by 9.2.2's rule: a gossiped `NET_VERSION` of 10 or 11, or
+    a pre-4.0 handshake requesting or answering 10 or 11, logged at INFO with its evidence; an unparsable `NET_VERSION`
+    ignored with a WARN, as in `DSE_6`. The WARN once per peer of a 5.1 peer whose `RELEASE_VERSION` or `dse_version` is
+    not 5.1.51 (9.2.2), reading P28's `dse51Patch` (`warnIfNotDse5151`, `dse51ReleaseChanged`, `gossipedDseRelease`,
+    `gossipsDseVersion`), whether the release is known when the peer is identified or arrives later in gossip
+    (`RELEASE_VERSION` or `X_11_PADDING`); a peer forgotten and seen again is warned of again; the peer is not refused.
+    The startup WARN of the mode when no DSE peer is found: the mode can be dropped once every node runs this software.
+  * Schema exchange with 5.1 nodes (`schema/DefaultSchemaUpdateHandler.java`, `schema/MigrationCoordinator.java`). A66
+    corrects A64 here (Q66.5, on Q64.35, Q64.37, Q64.45, Q64.54 and Q64.57): 5.1.51 stores a peer's raw messaging
+    version from three places, the gossiped `NET_VERSION` (12 for HCD 2.0), the answer to its own first message and the
+    peer's third message (11 for HCD 2.0), so the value flip-flops between 12 and 11, and 5.1 pushes
+    `DEFINITIONS_UPDATE` and sends `MIGRATION_REQUEST` to an HCD 2.0 node whenever a handshake stored 11 last; the patch
+    assumes 5.1 pushes and pulls at any time. A66 assumes a later gossip round delivers `NET_VERSION` again; by the
+    plan's reading, with HCD's delta gossip (P32) a round carries `NET_VERSION` only when the receiver lacks it, so the
+    window may last long (cell 4 measures it; not run by P31). A push from a 5.1 node is never applied: it is ignored,
+    counted as `schema push (ignored)`, with the WARN at most once every ten minutes; a pull is answered with no schema,
+    counted, with its INFO line, as for DSE 6 (`ignoreSchemaPush`, `schemaMutationsForPull`), their texts naming the
+    release of the mode (deviation 10); 5.1 is expected to merge the empty answer as no change and to pull again at its
+    next trigger (not read by A66; cell 4 checks it, not run by P31). This node never pulls from or pushes to a 5.1 node
     (`MigrationCoordinator.exchangesSchemaWith`). The runbook's schema freeze cannot rest on 5.1's own version check
     (the runbook, 9.5; 9.7, item 15).
-  * Table compressors at DDL and schema-apply time (carried forward from P28, whose `schema/Dse51Compressors.java`
-    checks them only at start): in `DSE_5_1` mode a `CREATE TABLE`, `ALTER TABLE` or view statement whose compression is
-    not `LZ4Compressor`, `SnappyCompressor` or `DeflateCompressor`, or is encrypted, is refused when the statement is
-    validated, with `allow_ddl` too (`cql3/statements/schema/CreateTableStatement.java`, `AlterTableStatement.java`,
-    `CreateViewStatement.java`, `AlterViewStatement.java`, the refusal naming the table, its compressor and the ones DSE
-    5.1 reads), so that such a table no longer passes until the next restart refuses the start. A schema change carrying
-    one that reaches a node in the mode from another HCD node (which can only be a node not in the mode: a configuration
-    mistake, or the flag drop under way) is not applied (`schema/DefaultSchemaUpdateHandler.java`, the apply path): it
-    is dropped, counted in `nodetool compatstatus`, and logged at WARN at most once every ten minutes, as an ignored
-    schema push; the schema then disagrees with the sending node until the change is reverted there, which the WARN says
-    (the plan's choice: applying it would make the next start refuse; the review may revisit it). A schema mutation
-    carries the whole keyspace, so until then every later change from that node to the keyspace is held back too, not
-    only the offending table, and the disagreement of versions makes this node pull from the sender again and again,
-    each answer dropped and counted; the WARN's limit also bounds the log of those repeated pulls.
-    `schema/Dse51Compressors.java` gains the check of one table's parameters, which the start check, the statements and
-    the apply path share.
-  * The texts of the mode that P28 wrote and this patch makes false, per 1.8: the WARN of
-    `DatabaseDescriptor.announceDse51Mode` ("it does not connect to DSE 5.1 nodes"); "does not connect to DSE 5.1 nodes"
-    in the comment of `internode_compatibility_mode` (`conf/cassandra.yaml`, `conf/cassandra_latest.yaml`); "speaks no
-    pre-4.0 dialect, so it cannot connect to DSE 5.1 nodes" in the class javadoc of `InternodeCompatibilityMode`;
-    "speaks no pre-4.0 dialect" in the javadoc of `DatabaseDescriptor.applyInternodeCompatibilityMode`; since the node
-    connects to DSE 5.1 nodes from this patch on.
-  * The WARN once per peer of a 5.1 peer of another build or `dse_version` (9.2.2), in the identification of peers
-    above, reading P28's `dse51Patch`.
-  * The record of DSE 5.1 peers (carried forward from P29, which adds it as a file of its own,
-    `<metadata_directory>/dse51-peers-seen`, read only by the refusal of a `NONE` start): `service/DsePeersRecord.java`,
-    among the sites opened above, maintains it from this patch on, a 5.1 peer recorded by 9.2.2's rule, so the texts P29
-    wrote for it become reachable (the ERROR of an entry that is not an address with port, the INFO of the peers on
-    record, the ERROR of a failed write, the refusal of an unreadable record), and so does the WARN of hints a DSE 5.1
-    node did not acknowledge (`hints/HintsDispatcher.java`, `unacknowledgedHintsWarning`), since hints now reach DSE 5.1
-    nodes; each gets its test here. The remedy of the refusal of a `NONE` start on the 5.1 record may then say again, as
-    the DSE 6 one does, that the record empties itself (P29 left it out, since nothing maintained the 5.1 record).
-  * Recommended, open to the owner (9.7, item 16): a start in `DSE_6` refused while P29's 5.1 marker or record exists
-    (`service/StartupChecks.java`): a node of the 5.1 upgrade started in `DSE_6` by mistake speaks DSE 6's dialect to
-    its DSE 5.1 peers, which from this patch can connect (9.7, item 16, gives when such a start is refused already, by
-    the artefacts check, and when not); the refusal fires only when those files exist, so a `DSE_6` node that never ran
-    in `DSE_5_1` sees no change (9.1's 1.2).
-* Tests: `db/filter/DataLimitsTest` (both sources, every kind, every pre-4.0 version), new `net/Dse51RepairMessageTest`
-  (id 32 from P27's frames of types 0 to 6, those of the incremental repair, `repair-incremental.txt`, and of the full
-  sequential one, `repair-full-sequential.txt`, and type 7, which 5.1.51 never sends, synthesized: the three with
-  `CAL_BAC` answered with a failure response carrying the request's id and `FAIL`, the others not answered; the
-  connection open, the next message decoded), new `schema/Dse51SchemaExchangeTest` (a push and a pull from a peer stored
-  at 11, whether learnt from the handshake or from gossip: the push ignored and counted, the pull answered with no
-  schema), `net/DseCompatTest` (`storedDecodingVersion` 10 and 11 in `NONE`, `DSE_6` and `DSE_5_1`; the `DSE_6` results
-  unchanged), `batchlog/DseBatchlogReplayTest` and `service/paxos/uncommitted/DsePaxosRowsTest` (P27's 5.1.51 rows,
-  before and after the flag drop), `service/Dse6ReadGuardTest` (a `DSE_5_1` case), `db/ReadCommandTest` (the Thrift
-  flag), `net/V11SerializationAuditTest` (a `DSE_5_1` pass over the payloads at 11), `net/DseCompatRefusalsTest`,
-  `cql3/statements/schema/Dse6SchemaFreezeTest` (a `DSE_5_1` case), `schema/DseSystemKeyspacesTest`, in-JVM
-  `dsecompat/Dse6GuardsTest` (a `DSE_5_1` case: the freeze, the refusals and a lost 5.1 node),
-  `service/DsePeersRecordTest` (a 5.1 peer recorded; the `DSE_6` bytes unchanged), `schema/Dse51CompressorsTest` (a
-  `CREATE` and an `ALTER TABLE` with Zstd and with an encrypting compressor refused in `DSE_5_1` mode, accepted in
-  `NONE`, and in `DSE_6` with `allow_ddl`; a schema change carrying one not applied, counted and logged, and a later
-  unrelated change to the same keyspace from that node held back with it), in-JVM
-  `dsecompat/Dse51CompressorsStartupTest` (a `CREATE TABLE` with Zstd refused on a node in the mode, with `allow_ddl`),
-  `config/Dse51ModeConfigTest` (the WARN), and beside the tests of the identification of peers one of the WARN of a 5.1
-  peer of another build, once per peer; `service/DsePeersRecordTest` (the texts of the 5.1 record, P29's),
-  `hints/DseHintsAcknowledgementTest` (the WARN of unacknowledged hints logged on the dispatch to a DSE 5.1 node; P29
-  pins its text), and, if the owner takes item 16, `service/Dse51StartupChecksTest` (a `DSE_6` start refused with the
-  5.1 files present) with `service/Dse6StartupChecksTest` unchanged and green.
+  * Table compressors at DDL, schema-apply and JMX time (carried forward from P28, whose `schema/Dse51Compressors.java`
+    checks them only at start). In `DSE_5_1` mode a `CREATE TABLE`, `ALTER TABLE`, `CREATE MATERIALIZED VIEW` or `ALTER
+    MATERIALIZED VIEW` that would compress a table or a view with a compressor other than `LZ4Compressor`,
+    `SnappyCompressor` or `DeflateCompressor`, or encrypt it, is refused, with `allow_ddl` too, by a wrapper
+    transformation in `cql3/statements/schema/AlterSchemaStatement.java` that compares the compression of every table
+    and view before and after the statement (deviation 1); the schema announcement events take the wrapped statement
+    (`AlterSchemaStatement.statementOf`, `schema/SchemaAnnouncementEvent.java`); the refusal names every table, its
+    compressor and the ones DSE 5.1 reads; the schema freeze refuses first when `allow_ddl` is not set. So are such
+    parameters set by JMX (`db/ColumnFamilyStore.java`, `setCompressionParameters`, a local override the start check
+    does not see; deviation 2). An encrypted table is told by its class, resolved without initialising it, an
+    `Encryptor` subclass treated as encrypted, without loading its key provider. A schema change carrying such a table
+    that reaches a node in the mode, pushed or answering a pull (which can only come from a node not in the mode: a
+    configuration mistake, or the flag drop under way), is not applied: counted in `nodetool compatstatus`, logged at
+    WARN at most once every ten minutes, the stored maps parsed as stored schemas are. The schema then disagrees with
+    the sending node until the change is reverted there, which the WARN says. A later push from that node that does not
+    carry the offending table is applied; the pull of its whole schema, which does, is not, so the disagreement of
+    versions makes this node pull again and again, each answer dropped and counted (deviation 4; the WARN's limit bounds
+    the log). `schema/Dse51Compressors.java` gains the check of one table's parameters, which the start check, the
+    statements, the apply path and the JMX override share.
+  * `auth/CassandraAuthorizer.java`: `maintainsResourceIndex` opened to `DSE_5_1` (deviation 3): the reverse index
+    `resource_role_permissons_index` is maintained only when DSE's `system_auth` has it, which a fresh DSE 5.1.51
+    install does not (P27's capture), while a cluster upgraded from an earlier 5.x may (Q64.6); without it, GRANT would
+    write to a table DSE 5.1.51 does not have. The rest of the class stays `DSE_6` only until P33.
+  * The sites of 9.2.1's rows "gossip and TLS" and "views and access controls" pinned to `DSE_6` with `isDse6()`:
+    `DseGossipStates`, `EndpointState`, `VersionedValue.networkVersion`, the echo retries of `Gossiper`,
+    `StorageService.addDseState`, `DseTlsPorts`, `OutboundConnectionSettings`, `DseViewWireFormat`,
+    `Dse6AccessControlCheck`; and beyond the table (deviation 3; the table gains them): `GossipDigestAck.received` and
+    `GossipDigestAck2.received`, `DsePeers.presume` and `refutePresumption`, `MessagingService.seedDseDialectPeers`, and
+    the access-control recheck of `DseUpgradeGuards.schedulePeriodicTasks`, skipped in `DSE_5_1` (`!isDse51()`, since
+    `isDse6()` would break the unchanged DSE 6 test, which runs with `NONE`).
+  * The texts of the mode that P28 wrote and this patch makes false, per 1.8: the startup WARN of
+    `DatabaseDescriptor.announceDse51Mode` (now: it speaks the pre-4.0 dialect with DSE 5.1 nodes, with the schema
+    frozen unless `allow_ddl` is set, a compressor DSE 5.1 does not read refused even then, and repair and topology
+    changes refused), the comment of `internode_compatibility_mode` in `conf/cassandra.yaml` and
+    `conf/cassandra_latest.yaml`, the javadocs of `InternodeCompatibilityMode`, of
+    `DatabaseDescriptor.applyInternodeCompatibilityMode` and of `allow_ddl` (`config/Config.java`,
+    `config/CassandraRelevantProperties.java`) no longer say the mode does not connect to DSE 5.1 nodes.
+  * The record of DSE 5.1 peers (carried forward from P29, `<metadata_directory>/dse51-peers-seen`):
+    `service/DsePeersRecord.java` maintains it from this patch on, a 5.1 peer recorded by 9.2.2's rule, so the texts P29
+    wrote for it become reachable, and so does the WARN of hints a DSE 5.1 node did not acknowledge
+    (`hints/HintsDispatcher.java`, `unacknowledgedHintsWarning`), since hints now reach DSE 5.1 nodes; each is tested
+    here. The refusal of a `NONE` start on the 5.1 record says again, as the DSE 6 one does, that the record empties
+    itself.
+  * Not in the patch: item 16 of 9.7, a start in `DSE_6` refused while P29's 5.1 marker or record exists; left to the
+    owner, still open, with the PR body's sketch (9.7, item 16).
+* Texts, all new or reworded in `DSE_5_1` only, but for the refusal of a `NONE` start on the DSE 5.1 record ("Outside
+  `DSE_5_1`", below; the PR body gives each in full): the WARNs of a repair message answered with a failure or skipped
+  (`<TYPE>` "of unknown type" when the type was not read) and of a refused message, at most once a minute; the texts of
+  `DseRefusedMessageException` for the Thrift limits, the row filter of kind 2 and the Thrift flag (Apache's text with
+  the remedy `start_rpc: false` on the DSE 5.1 nodes; Apache's alone in `NONE` and `DSE_6`); the `IOException` of an
+  unknown `DataLimits` ordinal; the INFO lines of a peer identified as a DSE 5.1 node, or not, with the evidence; the
+  WARN once per peer of a DSE 5.1 node not of DSE 5.1.51; the startup WARN when no DSE peer is found; the compressor
+  refusals (the WARN of a schema change not applied, the `InvalidRequestException` of a statement, the
+  `IllegalArgumentException` of the JMX override); the WARN of a DSE 5.1 batch of an unknown table and the reason of a
+  kept batch stored at versions 1 to 9; the INFO of the period of the DSE 5.1 upgrade status; the end of the startup
+  WARN of the mode; `nodetool compatstatus`'s DSE 5.1 lines and reasons (`repair message from a DSE 5.1 peer`, `Thrift
+  read from a DSE 5.1 peer`, `schema change with a compressor DSE 5.1 does not read`). The texts of the guards and
+  refusals, the lost-node silence, the schema exchange, the read guard, the denylist, `setUpSystemKeyspace`, the
+  connections and the record take `DseCompat.source()` and `textMode()`: "DSE 5.1" and `DSE_5_1` in the mode, byte for
+  byte the DSE 6 texts in `NONE` and `DSE_6` (deviation 10).
+* Tests: new `net/Dse51RepairMessageTest` (8), `net/Dse51PeersTest` (9), `schema/Dse51SchemaExchangeTest` (4),
+  `service/Dse51UpgradeGuardsTest` (7, `aLostDse51NodeCanBeRemoved` among them; deviation 7) and
+  `gms/Dse51GossipDigestAckTest` (1), 1 485 of the test lines; `DSE_5_1` cases in `db/filter/DataLimitsTest` (both
+  sources, every kind, every pre-4.0 version, the round trips of the ordinals), `db/ReadCommandTest` (the Thrift flag
+  and the row filter of kind 2 refused in the mode, read as before in `NONE` and `DSE_6`),
+  `net/V11SerializationAuditTest` (a `DSE_5_1` pass over every audit), `net/DseCompatTest` (`storedDecodingVersion` 10
+  and 11 in every mode; the `DSE_6` results unchanged), `net/DseCompatRefusalsTest`, `batchlog/DseBatchlogReplayTest`
+  (versions 9 and 0 among the kept batches), `service/paxos/uncommitted/DsePaxosRowsTest`, `schema/Dse51CompressorsTest`
+  (the statements, the JMX override, the schema changes, the announcement events, the encrypted and unloadable classes),
+  `cql3/statements/schema/Dse6SchemaFreezeTest`, `schema/DseSystemKeyspacesTest`, `auth/CassandraAuthorizerDse6Test`
+  (the reverse index in `DSE_5_1`), `service/DsePeersRecordTest` (a 5.1 peer recorded, the texts of the 5.1 record,
+  P29's; the `DSE_6` bytes unchanged), `service/Dse51StartupChecksTest`, `service/Dse6StartupChecksTest` (its loop over
+  every mode expects "DSE 5.1" in `DSE_5_1`), `service/Dse6ReadGuardTest`, `service/PartitionDenylistTest`,
+  `service/StorageServiceDse6SystemKeyspacesTest`, `service/reads/range/Dse6EndpointGroupingTest`,
+  `service/reads/repair/BlockingReadRepairTest`, `tracing/TraceKeyspaceDse6Test`, `hints/DseHintsAcknowledgementTest`
+  (the WARN of unacknowledged hints on the dispatch to a DSE 5.1 node), `tools/nodetool/CompatStatusTest` and
+  `config/Dse51ModeConfigTest` (the WARN); in-JVM `dsecompat/Dse6GuardsTest` (the freeze and the refusals in `DSE_5_1`),
+  `dsecompat/Dse51CompressorsStartupTest` (a `CREATE TABLE` with Zstd refused with `allow_ddl`) and
+  `dsecompat/Dse51ModeSmokeTest` (messaging between HCD nodes in the mode: GROUP BY queries, batches, LWT; DDL refused,
+  `allow_ddl` lifting it). The `DSE_6` test classes are unchanged but for added `DSE_5_1` cases, with one exception
+  (9.7, item 29): `DsePaxosRowsTest.decodingVersions` changes its `NONE` expectation, 10 and 11 now decoded at 4.0.
+* Tests on P27's fixtures: `Dse51RepairMessageTest`'s incremental and full sequential repairs (`repair-incremental.txt`
+  and `repair-full-sequential.txt` in one frame, with the captured gossip ACK after them: the ids taken from the bytes,
+  the three `CAL_BAC` messages answered with their `FAIL` and `FAIL_REASON` bytes checked, the others not answered, the
+  ACK read and handed on) and `aThriftReadIsAnsweredWithAFailure` (`rlac-read.txt` with the Thrift flag set);
+  `Dse51GossipDigestAckTest` (`gossip-digest-ack.txt` decoded at 11: the three states with `3.11.3.5151`, `NET_VERSION`
+  11 and `dse_version` 5.1.51); `Dse51PeersTest` (node 1's gossip states);
+  `DseBatchlogReplayTest.replaysDse5151Batches*` and `DsePaxosRowsTest.loadsDse5151PaxosSSTable*` (the `system.batches`
+  and `system.paxos` sstables, in the mode and after the flag drop). Generated, where no capture holds the case (5.1.51
+  never sends some of them, the capture ran without Thrift, and there is no DSE 5.1 schema message): from the captured
+  repair messages a `CLEANUP` (type 7), a type 9, an empty payload and a message split over the frames of a large
+  message; the Thrift flag on the captured read and a row filter of kind 2; the `DataLimits` kinds 2 and 3 and the GROUP
+  BY kinds, from this software's serializer; a DSE 5.1 batch of a table this software does not have, a DSE 6 mutation
+  standing for it; the schema pushes and pulls of `Dse51SchemaExchangeTest`, from this software's schema serializer. The
+  Thrift refusals of the row filter and of the limits are tested at their deserializers (`ReadCommandTest`,
+  `DataLimitsTest`), not through the inbound handler, which catches their exception type: a handler-level case would
+  need a schema holding the captured read's table.
 * Implements: facts 0.2 and 0.4; analysis section 1, rows P05 (the record), P10 (a) to (d), P14, P15, P19; section 2,
   "Repair id 32", the codec half of "Thrift" and the use of "5.1 peer identity"; Q64.29 to Q64.35, Q64.45 item 2,
-  Q64.54, Q64.55, Q64.57, Q64.61, Q64.62; Q64.9 (the compressors at DDL and schema-apply time); Q66.2, Q66.5, Q66.6,
-  Q66.7, Q66.10.
-* Waits on: the owner, on 9.7's item 16 (the refusal of a `DSE_6` start on the 5.1 files) only. F5 is answered (Q66.6:
-  the failure response stops the coordinator at once), F8 (Q66.7: the refusal is kept as a safety net) and F11 (Q66.2:
-  the release a 5.1 peer is recorded with, `3.11.3.5151`; the identification itself rests on the messaging version).
-* Gate: the tests above; `net/MessagingServiceTest`, `batchlog/BatchlogManagerTest`, `service/paxos/PaxosStateTest`;
-  in-JVM `dsecompat/Dse51CompressorsStartupTest` (P28's, with the DDL case above); in-JVM `Dse51ModeSmokeTest` (its
-  messaging methods between HCD nodes in `DSE_5_1` mode: GROUP BY queries, batches, LWT; DDL refused, `allow_ddl` lifts
-  it); the `DSE_6` classes unchanged (unit `net/Dse6RefusedVerbTest`, `schema/Dse6SchemaExchangeTest`,
-  `service/Dse6UpgradeGuardsTest`; in-JVM `dsecompat/Dse6DialectSmokeTest`, `dsecompat/Dse6SystemKeyspacesTest`). Lab:
-  mixed reads and writes with GROUP BY and paging in both directions (9.5, cell 2); repair started on a 5.1 node,
-  failing at once, with 5.1.51's default, full, and with `-inc` (cell 5); LWT and logged batches across the families and
-  after the flag drop (cells 2 and 9); schema pull and push between a 5.1.51 node and HCD 2.0 (the analysis's C2,
-  Q66.5): DDL on a 5.1 node right after a handshake, ignored and counted by the HCD node, and how long the stored 11
-  lasts (cell 4).
-* Outside `DSE_5_1`: in `NONE`, `storedDecodingVersion` maps 10 and 11 (before, a row at those versions threw). Safe:
-  this software stores 12 and later, and only a row DSE 5.1 (or Apache 3.x) stored has 10 or 11. `DSE_6` unchanged,
-  unless the owner takes 9.7's item 16: then a `DSE_6` start is refused while P29's 5.1 files exist, which only a node
-  that ran in `DSE_5_1` has.
-* Size: M; ~950 production, ~2 000 test lines (what P29 carries forward fits within it; with the compressors at DDL and
-  schema-apply time carried forward from P28, ~50 and ~100; before, ~900 and ~1 900; with A66,
-  `Dse51SchemaExchangeTest`; ~1 800 test lines before A66).
+  Q64.54, Q64.55, Q64.57, Q64.61, Q64.62; Q64.9 (the compressors at DDL, schema-apply and JMX time); Q66.2, Q66.5,
+  Q66.6, Q66.7, Q66.10.
+* Waits on: the owner, on 9.7's items 24 to 30 (the deviations and points below) and on item 16, which is not in the
+  patch. F5 is answered (Q66.6: the failure response stops the coordinator at once), F8 (Q66.7: the refusal is kept as a
+  safety net) and F11 (Q66.2: the release a 5.1 peer is recorded with, `3.11.3.5151`; the identification itself rests on
+  the messaging version).
+* Gate as run on the patch branch (JDK 17): the full gate on the commit before the last review round's fixes, and the
+  classes those fixes touch again on the final commit, `2ee596bb12` (`Dse51CompressorsTest`, `Dse51SchemaExchangeTest`,
+  `DseSchemaLoadTest`, `DseDialectVersionsTest`, `Dse6UpgradeGuardsTest`, in-JVM `Dse51CompressorsStartupTest` and
+  `Dse51ModeSmokeTest`), green. The new classes (above); `DataLimitsTest` (6), `ReadCommandTest` (25),
+  `V11SerializationAuditTest` (19), `DseCompatTest` (15), `DseCompatRefusalsTest` (4), `DseBatchlogReplayTest` (28),
+  `BatchlogManagerTest` (9), `DsePaxosRowsTest` (19), `PaxosStateTest` (6), `Dse51CompressorsTest` (14),
+  `Dse6SchemaFreezeTest` (7), `DseSystemKeyspacesTest` (5), `Dse6SchemaExchangeTest` (7, unchanged),
+  `MigrationCoordinatorTest` (15), `ColumnFamilyStoreTest` (19), `CassandraAuthorizerDse6Test` (6), `DsePeersRecordTest`
+  (20), `Dse51StartupChecksTest` (16), `Dse6StartupChecksTest` (38), `StartupChecksTest` (15), `Dse6ReadGuardTest` (11),
+  `Dse6UpgradeGuardsTest` (27, unchanged), `Dse6EndpointGroupingTest` (2), `BlockingReadRepairTest` (14),
+  `PartitionDenylistTest` (26), `StorageServiceDse6SystemKeyspacesTest` (2), `TraceKeyspaceDse6Test` (3),
+  `DseHintsAcknowledgementTest` (10), `CompatStatusTest` (17), `Dse51ModeConfigTest` (12), `MessagingServiceTest` (23),
+  `Dse6RefusedVerbTest` (3, unchanged), `GossiperTest` (15); in all 81 unit classes, the above and the other DSE classes
+  of the touched packages (gossip, TLS, handshake, hints, views, nodes, preflight, auth), 1 275 tests, one error
+  (below); in-JVM `Dse51ModeSmokeTest` (3), `Dse51CompressorsStartupTest` (4), `Dse6GuardsTest` (9), and unchanged
+  `Dse6DialectSmokeTest` (4, one skipped as on the base), `Dse6SystemKeyspacesTest` (1) and `Dse6ModeSmokeTest` (2);
+  checkstyle and checkstyle-test. The error, `DseViewWireFormatTest.rowsOfTheDseFixtureGoBackToDseAsDseWroteThem`, fails
+  the same way on the base `2666543dd1`: it imports sstables in `DSE_6`, which P15's guards refuse; the integration
+  branch imports with the mode off. The plan tracks it already: the switch of the mode around the import of
+  `DseViewWireFormatTest`, restored by whichever of P15 and P20 merges second (1.8's sibling rule, decision 3dx; P20's
+  entry, the shared files of section 2 and section 5). Some classes failed in earlier runs to bind port 7012 while
+  another test run on the machine held it, and passed when run again; the final runs had none. On the integration
+  branch, at the port: the 81 unit classes of the gate, 1 277 tests, green (`V11SerializationAuditTest` run again after
+  the added assertion: 20), and the in-JVM classes above, green, with checkstyle and checkstyle-test. Not run: the lab
+  cells of the entry, 9.5 cells 2 (mixed reads and writes with GROUP BY and paging, the only live check of 5.1's `READ`
+  and GROUP BY bytes), 4 (schema push and pull, and how long the stored 11 lasts), 5 (repair from a DSE 5.1 node, full
+  and `-inc`) and 9 (the flag drop).
+* Outside `DSE_5_1`: in `NONE`, `storedDecodingVersion` maps 10 and 11 to `VERSION_40` (before, a row at those versions
+  threw), safe since this software stores 12 and later and only a row DSE 5.1 (or Apache 3.x) stored has 10 or 11; the
+  DSE 6 test `DsePaxosRowsTest.decodingVersions` expects it (9.7, item 29). `dsepreflight`'s Paxos rollback still stops
+  below `VERSION_40` and lists such a proposal as "neither DSE 6 nor HCD 2.0" (carried forward). The refusal of a `NONE`
+  start on the record of DSE 5.1 peers, which only a node that ran in the mode has, says again that the record empties
+  itself (9.1's 1.2 exception for those files). Nothing else: every new branch is gated, and the texts that take
+  `DseCompat.source()` and `textMode()` give the DSE 6 texts, so with `NONE` the guards name DSE 6 even when DSE 5.1
+  nodes are in gossip (9.7, item 30). `CassandraAuthorizer.maintainsResourceIndex` reads `system_auth` in `DSE_6` as
+  before. `DSE_6`: behaviour and texts unchanged byte for byte; stored 10 and 11 keep the pre-4.0 layout they take
+  today; the DSE 6 tests unchanged but for added `DSE_5_1` expectations.
+* Deviations from the entry as planned (each folded in above; the PR body's numbers): (1) the compressor check at DDL is
+  a wrapper transformation in `AlterSchemaStatement`, not a check in each of the four statements: `CREATE TABLE`, `ALTER
+  TABLE` and both view statements share it, and so will a statement this software adds later; the schema announcement
+  events take the wrapped statement (9.7, item 24); (2) the JMX compression override is checked too, where the entry
+  listed the statements and the schema changes only (9.7, item 25); (3) sites pinned to `DSE_6` beyond 9.2.1's table,
+  `GossipDigestAck.received`, `GossipDigestAck2.received`, `DsePeers.presume` and `refutePresumption`,
+  `MessagingService.seedDseDialectPeers`, and the access-control recheck of `DseUpgradeGuards.schedulePeriodicTasks`
+  skipped in `DSE_5_1`; and opened to `DSE_5_1` beyond it, `CassandraAuthorizer.maintainsResourceIndex`; the table gains
+  them (9.2.1; 9.7, item 26); (4) the entry's "held back" holds for pulls only: a later push from the sender that does
+  not carry the offending table is applied, the pull of its whole schema is not, and the WARN says so;
+  `Dse51CompressorsTest` checks both, an unrelated table of the keyspace held back with the pull and applied by such a
+  push (9.7, item 27); (5) `nodetool compatstatus` prints the DSE 5.1 peers and a `DSE 5.1 peers on record` line in the
+  mode, its help text, the same in every mode, still speaking of the DSE 6 peers on record, the class javadoc covering
+  DSE 5.1; (6) the DSE-flagged handshake in `DSE_5_1` (a peer sending DSE 6's version byte) is not refused here, since
+  P32 reworks the handshake; (7) the lost DSE 5.1 node is tested in the unit test
+  `Dse51UpgradeGuardsTest.aLostDse51NodeCanBeRemoved`, not in-JVM, which cannot simulate a peer gossiping 11;
+  `Dse6GuardsTest` covers the freeze and the refusals in `DSE_5_1`; (10) the texts name the release of the mode the node
+  runs in, through `DseCompat.source()`, not both sources as the entry, reading 9.1's 1.8, had it for
+  `UnfilteredSerializer.checkPre40DeletionTime` and the schema-exchange texts, which keeps the `DSE_6` and `NONE` texts
+  byte for byte (9.7, item 28). The PR body's 8 (the expiry of the failure response, the repair timeout), 9 (the generic
+  name `DseRefusedMessageException`) and 11 (the Thrift refusals of the row filter and the limits tested at their
+  deserializers) are under Production and Tests above. Files not in the entry: with code, `AlterSchemaStatement`,
+  `SchemaAnnouncementEvent`, `ColumnFamilyStore`, `CassandraAuthorizer`, `RowFilter`, `GossipDigestAck`,
+  `GossipDigestAck2`, `CompatStatus`, `Config`, `CassandraRelevantProperties`, `StartupChecks` (named by the entry only
+  for item 16: the remedy of the `NONE` refusal on the 5.1 record and the texts that take the source),
+  `DseDialectVersions` (its INFO and DEBUG lines take the source) and the new `DseRefusedMessageException`; with
+  comments only, the codec and messaging classes whose comments now say "a DSE compatibility mode" or "DSE modes"
+  (`ForwardingInfo`, `LegacyFlag`, `ParamType`, `RequestCallbacks`, `PagingState`, `SSTableImporter`, `ColumnFilter`,
+  among others).
+* Open to the owner (9.7): items 24 to 28, deviations 1 to 4 and 10; item 29, the `NONE` expectation of the DSE 6 test
+  `DsePaxosRowsTest.decodingVersions`, an exception to 9.1's 1.2 that the plan's mapping outside `DSE_6` implies; item
+  30, the guards' texts naming DSE 6 with `NONE` when DSE 5.1 nodes are in gossip; and item 16, not in the patch. The
+  patch is written as the recommendation of each of items 24 to 30.
+* Carried forward: to P32, the DSE-flagged handshake in `DSE_5_1` (deviation 6), and the sites of the gossip and
+  handshake pinned here (`GossipDigestAck` and `Ack2`, `DsePeers.presume` and `refutePresumption`,
+  `MessagingService.seedDseDialectPeers`) with the rest of 9.2.1's row "gossip and TLS"; to P33, the rest of
+  `CassandraAuthorizer` in `DSE_5_1` (the DSE 6 permission names stay gated to `DSE_6`) and the access-control recheck
+  with the row "views and access controls"; to P37, the decoding of DSE 5.1 rows stored at 10 and 11 by `dsepreflight`'s
+  Paxos rollback, which still stops below `VERSION_40` (P37's entry plans them through this patch's mapping; the PR body
+  leaves the question to P35, but the Paxos rollback is P37's); to the lab, cells 2, 4, 5 and 9, not run. Accepted cost
+  (PR body): every gossip change of an identified DSE 5.1 peer's `X_11_PADDING` (its `health` field changes often)
+  parses its release and `dse_version` again on the gossip stage, until the peer has been warned of, a short regex on a
+  short JSON value that logs nothing.
+* Size: L (M planned); ~950 production, ~2 000 test lines planned (what P29 carries forward fits within it; with the
+  compressors at DDL and schema-apply time carried forward from P28, ~50 and ~100; before, ~900 and ~1 900; with A66,
+  `Dse51SchemaExchangeTest`; ~1 800 test lines before A66); as opened 1 426 production and configuration lines and 3 076
+  test lines (9.3), grown with the repair messages over several frames, the Thrift refusals' exception, the
+  identification of DSE 5.1 peers and its WARN, the texts that name the release of the mode, the compressor checks at
+  JMX time and the wrapper, and their tests (1 485 test lines in the five new classes).
 
 #### P32 — DSE 5.1 compatibility: handshake, gossip and TLS ports with DSE 5.1 nodes
 
 * Base: P31.
+* Carried from P31 (its entry, 2026-11-07): the DSE-flagged handshake in `DSE_5_1` (a peer sending DSE 6's version
+  byte), which P31 does not refuse, since this patch reworks the handshake; and the gossip and handshake sites P31
+  pinned to `DSE_6` beyond 9.2.1's table (`GossipDigestAck.received` and `GossipDigestAck2.received`, `DsePeers.presume`
+  and `refutePresumption`, `MessagingService.seedDseDialectPeers`), opened here or kept with the rest of the row "gossip
+  and TLS".
 * Production:
   * `net/DseDialectVersions.java` (`seed`: a saved peer with a 5.1 release is assumed at 11, so it is not probed with
     the 4.0-style handshake that 5.1 answers and then closes, Q64.38), `net/InboundConnectionInitiator.java` (unchanged
@@ -5564,6 +5735,10 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
 #### P33 — DSE 5.1 compatibility: grants, access controls, non-core features and indexes
 
 * Base: P32.
+* Carried from P31 (its entry, 2026-11-07): the rest of `CassandraAuthorizer` in `DSE_5_1`, P31 having opened only
+  `maintainsResourceIndex` (the DSE 6 permission names stay gated to `DSE_6` until this patch); and the access-control
+  recheck of `DseUpgradeGuards.schedulePeriodicTasks`, which P31 skips in `DSE_5_1`, with the rest of the row "views and
+  access controls".
 * Production: `auth/CassandraAuthorizer.java` (DSE 5.1's permission and resource names: no `UPDATE` or `TRUNCATE`, so no
   lone-grant check; `PROXY.*`, `SEARCH.*`, `rows/`, `rpc/`, `authentication_schemes/` and work-pool resources read as no
   grant with the existing WARN; Q64.19, Q64.20; in `rows/<target>/data/<keyspace>/<table>` the second part is the row
@@ -5797,6 +5972,9 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
 #### P37 — DSE 5.1 compatibility: preflight tool, Paxos rollback and rollback inspection
 
 * Base: P36.
+* Carried from P31 (its entry, 2026-11-07): after P31 `dsepreflight`'s Paxos rollback still stops below `VERSION_40` and
+  lists a proposal stored at 10 or 11 as "neither DSE 6 nor HCD 2.0"; this patch makes it decode the DSE 5.1 rows with
+  P31's mapping (its production below; P31's PR body names P35, but the Paxos rollback is this patch's).
 * Production: `tools/dsepreflight/PaxosRollback.java` and `PaxosRollbackReport.java` (the data centers of a 5.1 node
   from the snapshot's `system.peers`, not `DseNodesFiles`; stored versions 10 and 11 through P31's mapping; the same
   open-round rule, Q64.62 notes), a new `tools/dsepreflight/Dse51RollbackInspection.java` (`--rollback-check`: on a
@@ -5891,11 +6069,12 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
     3eh takes up to 5 bytes per complex column where 12 takes 1; the client's write is validated at
     `storageMessagingVersion()`, 12), is not stored as a hint: counted in `net/DseCompatRefusals.java` (a new reason,
     printed by `nodetool compatstatus`), with a WARN at most once a minute naming the keyspace and the table and
-    advising a repair of the table. The refusal's text names both sources (P31, 1.8). A column of a type 5.1.51 does not
-    have (the vector type) cannot reach a hint: no table of a 5.1 cluster has one, and the schema freeze (P31) refuses
-    the DDL that would add one. Checked first because the codec's own refusal would come from inside
-    `HintsBuffer.Allocation.write`: the record would not be registered for any host, so nothing broken reaches a file,
-    but the exception would end the hint's task, uncounted, and leave an `ANY` write unanswered.
+    advising a repair of the table. The refusal's text names the release of the mode, DSE 5.1, as P31's texts do (P31's
+    deviation 10, 1.8; 9.7, item 28, open). A column of a type 5.1.51 does not have (the vector type) cannot reach a
+    hint: no table of a 5.1 cluster has one, and the schema freeze (P31) refuses the DDL that would add one. Checked
+    first because the codec's own refusal would come from inside `HintsBuffer.Allocation.write`: the record would not be
+    registered for any host, so nothing broken reaches a file, but the exception would end the hint's task, uncounted,
+    and leave an `ANY` write unanswered.
   * The callers of `HintsService.write`, which now tells whether the hint was stored: `service/StorageProxy.java`
     (`submitHint`) counts a created hint and, at consistency level `ANY`, takes the hint as the write only when it was
     stored (otherwise an `ANY` write with no replica alive times out, as no write took place);
@@ -6000,7 +6179,8 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
   2. three nodes, one data center: rolling upgrade under mixed reads and writes, GROUP BY with paging from both
      families, logged batches, LWT, hints both ways (P29 to P31); the first start of each HCD node after a drain, and
      once after a stop without a drain, its last segments holding writes of DSE's persister (P30; Q66.1 item 5, MEDIUM),
-     with the values of DSE 5.1's columns P30 logs and records at that start (not run by P30);
+     with the values of DSE 5.1's columns P30 logs and records at that start (not run by P30); GROUP BY with paging is
+     the only live check of the ordinals 4 and 5 P31 writes and reads (not run by P31);
   3. the same with internode TLS and `internode_compression: all` (P32; W2): the protocol and cipher suite a 5.1.51 node
      on Java 8 and an HCD 2.0 node on JDK 17 negotiate, internode and client, with the shipped settings and with the
      suites the shipped yaml lists in its comment (P32, P35; Q66.9);
@@ -6012,17 +6192,17 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
      nodes ignored: whether the HCD nodes then take the change through their own schema exchange (9.7, item 15); what
      5.1 logs about an HCD node's release and `INTERNAL_IP` (Q66.4, MEDIUM for `INTERNAL_IP`), and the HCD node shown
      with health 0 in `dsetool status` and `dsetool ring` (Q64.66 item 6), and the 5.1 nodes still sending it reads and
-     writes, its DSE state having no `health` (9.2.3);
+     writes, its DSE state having no `health` (9.2.3); the schema part not run by P31;
   5. repair started on a 5.1 node during the mixed phase (P31), with 5.1.51's default, a full repair, and with `-inc`:
      it fails at once with "Got negative replies from endpoints" and status 2 from `nodetool repair`, and the parent
-     session stays on the 5.1 replicas until the coordinator restarts (Q66.6);
+     session stays on the 5.1 replicas until the coordinator restarts (Q66.6); not run by P31;
   6. rollback of one HCD 2.0 node to 5.1.51 in the middle of the upgrade, keeping its data (P34, P37; its hints, cell
      12);
   7. a single-node cluster: upgrade, writes, rollback keeping the data; and, separately, the flag drop that ends its
      window (9.2.5);
   8. two data centers, one of them a single node at one replica (small clusters are supported);
-  9. the flag drop after the last node: batches and Paxos rows stored by 5.1 read after it (P31), new sstables at `nb`
-     (P34);
+  9. the flag drop after the last node: batches and Paxos rows stored by 5.1 read after it (P31; not run by P31), new
+     sstables at `nb` (P34);
   10. drivers during the mixed phase (Q66.10; runbook only): connected with `DSE_V1` to 5.1 nodes and V4 to HCD nodes,
       on the same native port everywhere, and a 5.1 cluster with two native ports (`native_transport_port_ssl` set),
       which HCD 2.0 deprecates (9.7, item 14); an HCD node announced to drivers on 5.1 nodes (`NEW_NODE` and `UP` events
@@ -6116,8 +6296,8 @@ Items 1 to 15 are decided: item 11 by decisions 3eg and 3ej (the IBM header on e
 fixture), the others by decision 3ei (2026-11-06; the owner: "keep dse6-split / implement the writer for the old hint
 format / the rest is good, let's go"). Each of them keeps its text, with the decision below it. Items 16 and 17, raised
 by P29 (2026-11-06), items 18 and 19, raised by P27's capture (2026-11-06), items 21 and 22, raised by P30 (2026-11-06),
-and item 23, raised by the restack of P28 to P30 on P27 (2026-11-06), are open to the owner; item 20, raised by the
-capture too, is decided (the owner, 2026-11-06).
+item 23, raised by the restack of P28 to P30 on P27 (2026-11-06), and items 24 to 30, raised by P31 (2026-11-07), are
+open to the owner; item 20, raised by the capture too, is decided (the owner, 2026-11-06).
 
 1. The source selector `internode_compatibility_mode: DSE_5_1` (9.2.1), and the storage mode of the same name, the two
    requiring each other (9.2.4). *Decided (3ei, the owner, 2026-11-06): as recommended.*
@@ -6219,7 +6399,13 @@ capture too, is decided (the owner, 2026-11-06).
     any big `nb` sstable the mode wrote (`DSE_6` accepts big up to `me`); from P34 on the node writes `me`, and nothing
     refuses it. **Recommendation:** refuse it in P31, with a refusal that fires only while those DSE 5.1 files exist, so
     that a `DSE_6` node that never ran in `DSE_5_1` sees no change; an exception to 9.1's 1.2 for `DSE_6`, which the
-    owner decides. *Open to the owner.*
+    owner decides. *Open to the owner.* *Update (2026-11-07, P31 opened): left out of P31 and still open. The PR body
+    sketches it: in `StartupChecks`, next to `checkDsePeersWithoutFlag`, a start in `DSE_6` is refused when
+    `DseUpgradeMarker.exists(DSE_5_1)` or the record of DSE 5.1 peers lists a peer, the refusal naming the files and the
+    remedy (start with `DSE_5_1`, or delete them once every node runs this software); a `DSE_6` node that never ran in
+    `DSE_5_1` sees no change; the tests, a `DSE_6` start refused with the DSE 5.1 files present in
+    `Dse51StartupChecksTest`, `Dse6StartupChecksTest` unchanged. The recommendation is unchanged; if the owner takes it,
+    it is added to P31's PR.*
 17. Both upgrades' files with the override (new with P29). With `NONE`,
     `-Dcassandra.internode_compatibility_mode.ignore_dse_peers=true` set and files of both upgrades present, the WARN
     names the DSE 6 files only: P29 checks the DSE 5.1 files only when no DSE 6 file is found. Listing both would change
@@ -6307,3 +6493,49 @@ capture too, is decided (the owner, 2026-11-06).
     **Recommendation:** (c), in P29, the patch that owns the loading of DSE 5.1's hints files, with a test in every
     mode, the exception to 1.2 recorded in P29's PR body when the fix is made, and a runbook note that the line is
     harmless (9.5); (b) if the owner keeps 1.2 strict. *Open to the owner.*
+24. The compressor check at DDL as a wrapper (new with P31, its deviation 1). The entry planned the check in the four
+    statements, `CreateTableStatement`, `AlterTableStatement`, `CreateViewStatement` and `AlterViewStatement`. P31
+    checks in `AlterSchemaStatement`: a wrapper transformation compares the compression of every table and view before
+    and after the statement, so the four statements share it, and so will a statement this software adds later; the
+    schema announcement events take the wrapped statement (`AlterSchemaStatement.statementOf`), so their listeners see
+    the statement as before. **Recommendation:** keep it, as P31 has it. *Open to the owner.*
+25. The JMX compression override checked (new with P31, its deviation 2). The entry listed the statements and the schema
+    changes only. P31 also refuses, in `DSE_5_1`, compression parameters set by JMX
+    (`ColumnFamilyStoreMBean.setCompressionParameters`) that DSE 5.1 does not read or that encrypt: a local override the
+    start check of P28 does not see, after which the node writes sstables a DSE 5.1 node cannot open.
+    **Recommendation:** keep it, as P31 has it. *Open to the owner.*
+26. Sites pinned to `DSE_6`, skipped or opened beyond 9.2.1's table (new with P31, its deviation 3). Pinned to `DSE_6`
+    with `isDse6()`: `GossipDigestAck.received` and `GossipDigestAck2.received` (the gossip a DSE 5.1 node sends read in
+    Apache's layout, with the gossip and TLS row), `DsePeers.presume` and `refutePresumption` and
+    `MessagingService.seedDseDialectPeers` (DSE 6's presumption and seeding, whose saved releases a DSE 5.1 cluster does
+    not have; P32 reworks the handshake). Skipped in `DSE_5_1`: the access-control recheck of
+    `DseUpgradeGuards.schedulePeriodicTasks`, since `Dse6AccessControlCheck` does nothing there until P33 (`!isDse51()`,
+    since `isDse6()` would break the unchanged DSE 6 test, which runs with `NONE`). Opened to `DSE_5_1`:
+    `CassandraAuthorizer.maintainsResourceIndex`, without which GRANT would write to a reverse index a fresh DSE 5.1.51
+    install does not have. The table needs them, and 9.2.1 lets a review add a site the table misses; the table has them
+    now. **Recommendation:** keep them, as P31 has them. *Open to the owner.*
+27. "Held back" for pulls only (new with P31, its deviation 4). The entry said that a schema change carrying a
+    compressor DSE 5.1 does not read holds back every later change from its sender to the keyspace. As written, a later
+    push from that node that does not carry the offending table is applied; only the pull of the sender's whole schema,
+    which carries it, is dropped, again at each pull while the versions disagree; the WARN says so, and
+    `Dse51CompressorsTest` checks both. **Recommendation:** keep it, as P31 has it: the check refuses what would give a
+    table the compressor, and such a push gives none. *Open to the owner.*
+28. Texts naming the release of the mode only (new with P31, its deviation 10). The entry, reading 9.1's 1.8, had the
+    pre-4.0 refusals (`UnfilteredSerializer.checkPre40DeletionTime`) and the schema-exchange texts name both sources.
+    P31 has them take `DseCompat.source()`: "DSE 5.1" in `DSE_5_1`, "DSE 6" otherwise, `NONE` included, so the `DSE_6`
+    and `NONE` texts stay byte for byte (9.1's 1.2) and the `DSE_5_1` ones name the one release the node can meet; P38's
+    refusal takes the same rule and follows the owner's answer. **Recommendation:** keep it, as P31 has it. *Open to the
+    owner.*
+29. A DSE 6 test changes its `NONE` expectation (new with P31). `DsePaxosRowsTest.decodingVersions`, a DSE 6 test that
+    runs with `NONE`, expected every messaging version of this software to be decoded as itself, 10 and 11 included (a
+    row at those versions then failed the check of the pre-4.0 layout); with P31's mapping outside `DSE_6`, as the entry
+    plans it, 10 and 11 are decoded at `VERSION_40`, and the test expects it (`DseCompatTest` checks every mode), beyond
+    the added DSE 5.1.51 cases of the class. 9.1's 1.2 makes any change to a `DSE_6` test beyond an added `DSE_5_1` case
+    a review blocker; this one is the exception the plan's mapping implies: the alternative, the mapping in `DSE_5_1`
+    only, would leave DSE 5.1's stored batches and Paxos rows unreadable after the flag drop. **Recommendation:** grant
+    the exception, as P31 has it. *Open to the owner.*
+30. With `NONE`, the guards name DSE 6 while DSE 5.1 nodes are in gossip (new with P31). The texts that take
+    `DseCompat.source()` give "DSE 6" with `NONE`, so a `NONE` node that sees DSE 5.1 nodes in gossip (the flag dropped
+    too early) refuses, for example, with "finish upgrading (or remove) the DSE 6 nodes first". That is the rule that
+    `NONE` does not change; naming DSE 5.1 there would mean reading the DSE 5.1 marker or record in `NONE` for a text
+    (9.1's 1.2). **Recommendation:** keep the DSE 6 texts with `NONE`, as P31 has them. *Open to the owner.*

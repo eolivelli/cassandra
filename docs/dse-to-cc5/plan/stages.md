@@ -4160,7 +4160,28 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    `DSE_5_1` only otherwise). A flaky test of P28's gate, untouched by the restack:
    `DsePaxosRowsTest.unknownDseVersionIsRefusedInNone` failed once in a batch run of the restack's gates with a
    `NoSuchElementException` and passed standalone three times. `plan/patches.md` updated (section 8, section 9's
-   introduction, 9.3, P27 to P30, 9.5, 9.7).*
+   introduction, 9.3, P27 to P30, 9.5, 9.7).* *Update (2026-11-07): P31 opened, draft PR #117 (branch
+   `dse51/p31-messaging-peers-schema` at `2ee596bb12`, one commit, on P30 at `2666543dd1`, eight review rounds), ported
+   as `65841acc52` on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`; its gate green on the patch branch with JDK
+   17 but for `DseViewWireFormatTest.rowsOfTheDseFixtureGoBackToDseAsDseWroteThem`, red there as on its base (it imports
+   sstables in `DSE_6`, which P15's guards refuse; tracked by the sibling rule of P15 and P20, 3dx), and the gate's 81
+   unit classes and in-JVM classes green on the integration branch. In `DSE_5_1` the node now connects to the DSE 5.1.51
+   nodes in their pre-4.0 dialect (messaging version 11) with Apache Cassandra 3.11's `DataLimits` ordinals, and applies
+   the guards and the schema freeze of `DSE_6`: repair messages and Thrift reads are answered with a failure response or
+   skipped, the connection open; DSE 5.1 peers are identified, recorded and warned of when not of DSE 5.1.51; no schema
+   is exchanged with them; a compressor DSE 5.1 does not read, or encryption, is refused at DDL, schema-apply and JMX
+   time; stored batches and Paxos rows at 10 and 11 are decoded at `VERSION_40` outside `DSE_6`, `NONE` included. Open
+   to the owner (`plan/patches.md` 9.7, items 24 to 30; each recommended as P31 has it): the compressor check as a
+   wrapper in `AlterSchemaStatement`; the JMX override checked too; the sites pinned to `DSE_6`, skipped or opened
+   beyond 9.2.1's table (`GossipDigestAck` and `Ack2`, `DsePeers.presume` and `refutePresumption`,
+   `MessagingService.seedDseDialectPeers`, the access-control recheck, `CassandraAuthorizer.maintainsResourceIndex`);
+   "held back" for pulls only; the texts naming the release of the mode only; the `NONE` expectation of the DSE 6 test
+   `DsePaxosRowsTest.decodingVersions` changed, an exception to 9.1's 1.2; and with `NONE` the guards' texts naming DSE
+   6 while DSE 5.1 nodes are in gossip. Item 16 is left out of P31 and stays open, with the PR body's sketch recorded
+   under it. The lab cells 2, 4, 5 and 9 were not run. Carried forward: P32 takes the DSE-flagged handshake in
+   `DSE_5_1`, P33 the rest of `CassandraAuthorizer`, and P37 the decoding of DSE 5.1 rows at 10 and 11 by
+   `dsepreflight`'s Paxos rollback, which its entry already plans (the PR body names P35). `plan/patches.md` updated
+   (section 8, section 9's introduction, 9.1, 9.2.1, 9.2.4, 9.3, P31 to P33, P37, P38, 9.5, 9.7).*
 3ej. (2026-11-06) **DSE 5.1: the IBM header on every file the series adds, fixtures aside.** The owner, on 3eg's two
    readings: "Use the new IBM apache license headers for all the files. This will look like new code". So every file the
    DSE 5.1 series adds to the tree other than a fixture carries the IBM header (`plan/patches.md` 1.3; the in-tree
