@@ -6603,8 +6603,8 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
   sstables after the flag drop before any incremental repair, and `stream_entire_sstables: false` on the nodes without
   the mode while some nodes are still in it; to the lab, cell 11, and P34's parts of cells 6 and 9, not run; to the
   owner, 9.7's items 45 to 54, item 54 with a follow-up commit on this patch if taken; to this patch's next round,
-  alongside P35, the follow-up commit on the three texts the review of the restack found (Status above). The restack of
-  3ek is done (Status above).
+  alongside the writing of P35, the follow-up commit on the three texts the review of the restack found (Status above).
+  The restack of 3ek is done (Status above).
 * Size: M planned; ~500–800 production, ~1 100–1 500 test lines (the study); as opened 1 595 production and
   configuration lines and 3 145 test lines (9.3; the PR body rounds them to about 1 590 and 3 130), about twice the
   estimate, grown with the column-type refusals at five points (the new `Dse51ColumnTypes`, 404 lines), the start check
