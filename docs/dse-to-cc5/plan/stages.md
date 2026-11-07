@@ -4237,7 +4237,35 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    ROWS` does not revoke and P33 refuses; to P37, the rollback's files (item 39); to the runbook, the notes of
    deviations 9 and 10 and the `REVOKE` of a table's `rows/` grants. `plan/patches.md` updated (1.6, section 8, section
    9's introduction, 9.1, 9.2.1, 9.3, P33, P36, 9.5, 9.7).* *Update (2026-11-07, decision 3ek): the items left open
-   above, 16 to 19 and 21 to 44, are decided by 3ek, each as the plan recommends.*
+   above, 16 to 19 and 21 to 44, are decided by 3ek, each as the plan recommends.* *Update (2026-11-07): P34 opened,
+   draft PR #120 (branch `dse51/p34-me-writer-storage-mode` at `fffafcfbe9`, one commit, on P33 at `d037a90a62`, twelve
+   review rounds), ported as `1284bd80f8` on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`, conflicts resolved
+   in `SerializationHeader`, `UnfilteredSerializer` and `SerializationHeaderTest`; its gate green on the patch branch
+   with JDK 17 (no run reported on the integration branch); both SHAs predate the restack of 3ek, in progress (P29, P31
+   and P33 changed, P30 to P34 rebased), which changes them. In `DSE_5_1` the node now writes big `me` sstables, the
+   version DSE 5.1.51 reads, through the new `storage_compatibility_mode: DSE_5_1`, the two settings requiring each
+   other: flush, compaction, scrub and `upgradesstables` write `me`, and so do the offline tools run with the node's
+   configuration and the clients in the mode (their version tested, no write through them); the components of `me` are
+   byte for byte DSE 5.1.51's on P27's sstables, but for the order of `TOC.txt`; the mode refuses column types DSE 5.1
+   cannot read, a checksum type other than CRC32, transient replication, incremental repair on a participant,
+   entire-sstable streams of other versions, a table's `min_compress_ratio` and sstables left on disk with a compressor
+   DSE 5.1 does not read; the advice of the compressor refusals keeps every sstable at `me` (one start with the new
+   property `ignore_dse51_compression`, `ALTER` with `allow_ddl`, `nodetool upgradesstables -a`, which the guards now
+   let run in the mode); a start in the mode refuses big sstables newer than `me`. Outside `DSE_5_1`: the rebuilt bloom
+   filter of a legacy big `m*` or trie `a*` sstable is saved in its old layout in every mode, and the refusal of a
+   sharded memtable names `DSE_5_1`. Open to the owner (`plan/patches.md` 9.7, items 45 to 54; the PR body's deviations
+   1 to 11 and three other points), each recommended as P34 has it but the last: the rewrites let run in the mode; the
+   index table's compression; the every-mode bloom filter and text, an exception to 9.1's 1.2; the two changes of
+   `Statistics.db`; the start check of the sstables on disk; the place of the `min_compress_ratio` refusal; the
+   column-type refusals; the import, repair and gate points covered otherwise and the refusal of an entire-sstable
+   stream; the size, 1 595 production and 3 145 test lines against ~500–800 and ~1 100–1 500, which brings the series'
+   production lines, summed from `plan/patches.md` 9.3's table, to about 10 150 (about 8 550 without the writer); and
+   the review finding P34 declined, `sstableupgrade` named as a remedy of P29's start refusal of `nb` and `oa`,
+   recommended as a follow-up commit on P34 with its test. The lab cell 11 was not run. Found outside P34:
+   `Row.toString` of a row with a non-frozen UDT ran out of memory in a test, a candidate issue. Carried forward: to the
+   runbook, the compressor remedy, the rewrite of the `me` sstables after the flag drop before any incremental repair,
+   and `stream_entire_sstables: false` on the nodes without the mode while some are in it. `plan/patches.md` updated
+   (1.6, section 2's summary, section 8, section 9's introduction, 9.1, 9.2.1, 9.2.4, 9.3, P34, 9.5 to 9.7).*
 3ej. (2026-11-06) **DSE 5.1: the IBM header on every file the series adds, fixtures aside.** The owner, on 3eg's two
    readings: "Use the new IBM apache license headers for all the files. This will look like new code". So every file the
    DSE 5.1 series adds to the tree other than a fixture carries the IBM header (`plan/patches.md` 1.3; the in-tree
