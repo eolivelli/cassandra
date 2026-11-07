@@ -4204,7 +4204,39 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    first time it is above the analysis's 5 000 to 8 000 plus the writer (9.3). The lab cells 3, 4 and 10 were not run;
    DSE 5.1's serial echo is read in its source only, to be confirmed in the lab (cell 4). Carried forward: P33 reads
    `Dse51GossipStates.gossipedWorkloads` next to `Dse51SystemTables.StoredColumns.nodeWorkloads()`. `plan/patches.md`
-   updated (1.6, section 8, section 9's introduction, 9.1, 9.2.1, 9.3, P31 to P33, 9.5, 9.7).*
+   updated (1.6, section 8, section 9's introduction, 9.1, 9.2.1, 9.3, P31 to P33, 9.5, 9.7).* *Update (2026-11-07): P33
+   opened, draft PR #119 (branch `dse51/p33-grants-access-controls-indexes` at `d037a90a62`, one commit, on P32 at
+   `16909884d3`, three review rounds), ported as `72d3029bf6` on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`,
+   its diff unchanged; its gate green on the patch branch with JDK 17 but for the known
+   `DseViewWireFormatTest.rowsOfTheDseFixtureGoBackToDseAsDseWroteThem` (no run reported on the integration branch). In
+   `DSE_5_1` the grant, access-control, non-core and index sites take DSE 5.1.51's rules: only DSE 5.1's permissions
+   written, `MODIFY` as one name; `rows/` grants and the `DSE_RLACA` key of a table or of a view refuse the start (a
+   view's key only on the node that ran `RESTRICT ROWS`), and the access controls are checked again every ten minutes;
+   the row a failed `UNRESTRICT ROWS` on a view leaves refused before the schema load, nothing repaired, as
+   `plan/patches.md` 9.7's item 18 recommends (the item stays open for the remedies); DSE 5.1's RLAC filter expression
+   refused, counted and answered with a failure; the non-core traces read before the schema load from the raw rows of
+   `system_schema` and from the workloads DSE 5.1 stored, and the workloads DSE 5.1 peers gossip read once gossip has
+   settled and periodically; DSE 5.1's Search index classes refused, SASI as a no-op index, no SAI index created,
+   `allow_ddl` or not. `NONE` and `DSE_6` unchanged. Open to the owner (`plan/patches.md` 9.7, items 38 to 43; the PR
+   body's deviations 1 to 11): the checks on raw rows before the schema load; the gossiped workloads after the join and
+   the rollback's deletion of the 5.1 marker and record; `DseViewWireFormat` and `writesDseModify` kept on `DSE_6` and
+   the recheck scheduled; no proxy check, with a warning of proxy grants for P36 if item 41 is taken; a test, two names
+   and two refusals beyond the entry, each recommended as P33 has it; and, in an item of its own (43), a `DSE_5_1` node
+   started while replicas of `system_auth` are down now waits up to 120 s in the cluster-wide pass and refuses to start
+   unless `dse_restrictions_local_check_only` is set, as in `DSE_6`, for which the plan recommends a change: in
+   `DSE_5_1` only, a cluster-wide read still failing at the end of the wait falls back to this node's replica, with a
+   WARN of its own, while that replica's `role_permissions` has neither `restricted` nor `grantables`, since DSE 5.1 has
+   no `RESTRICT` and no delegation and the keys that matter are in the schema the first pass reads, while the refusal
+   costs availability, in small clusters most. New, item 44: a table compacted by `DateTieredCompactionStrategy`, which
+   DSE 5.1.51 has and this software does not, fails the schema load with no remedy; recommended: refused with a remedy
+   by P33's check of the raw rows, which also reads the compaction of views, the runbook switching such tables to TWCS
+   on 5.1 before the first node. The production lines of the series, summed from `plan/patches.md` 9.3's table, are
+   about 9 050 to 9 350 (about 8 550 without the writer of `me`). The lab cells 13 and 14 (new: the access controls, the
+   non-core traces) were not run. Carried forward: to P33 itself, the changes items 43 and 44 recommend, if taken; to
+   P36, a blocking check of `rows/` grants and, if item 41 is taken, the warning of proxy grants, which `UNRESTRICT
+   ROWS` does not revoke and P33 refuses; to P37, the rollback's files (item 39); to the runbook, the notes of
+   deviations 9 and 10 and the `REVOKE` of a table's `rows/` grants. `plan/patches.md` updated (1.6, section 8, section
+   9's introduction, 9.1, 9.2.1, 9.3, P33, P36, 9.5, 9.7).*
 3ej. (2026-11-06) **DSE 5.1: the IBM header on every file the series adds, fixtures aside.** The owner, on 3eg's two
    readings: "Use the new IBM apache license headers for all the files. This will look like new code". So every file the
    DSE 5.1 series adds to the tree other than a fixture carries the IBM header (`plan/patches.md` 1.3; the in-tree
