@@ -4294,7 +4294,32 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    The lab cell 15, the tool on each node of the matrix, was not run. Carried forward: to P36, the aggregate of DSE 5.1
    reports; to the runbook, Thrift off, one native port, the remedy for a restricted view after its trial and
    `--jvm-options`; to the next questionnaire, the two source questions of item 58. `plan/patches.md` updated (1.6,
-   section 8, section 9's introduction, 9.3, P34 to P36, 9.5 to 9.7).*
+   section 8, section 9's introduction, 9.3, P34 to P36, 9.5 to 9.7).* *Update (2026-11-07): P36 opened, draft PR #122
+   (branch `dse51/p36-preflight-schema-inspection` at `c0b7521732`, one commit, on P35 at `7cb24f201a`, five review
+   rounds), ported as `9b85bf3f6d` on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`; its gate green on the patch
+   branch with JDK 17 and at the port. `dsepreflight` now checks the schema and the access controls of a DSE 5.1.51 node
+   too, read offline from the big sstables of `system_schema` and `system_auth.role_permissions` with the DSE 6
+   inspection's parsers, and aggregates the reports of DSE 5.1 nodes, which the aggregate refused until now; it blocks
+   SASI indexes, compact tables, tables restricted to rows and `rows/` grants, a view restricted to rows in a node's
+   schema and the row a failed `UNRESTRICT ROWS` on a view leaves, and warns of proxy grants; the aggregate names the
+   nodes that hold each restricted view and leftover row, and refuses other DSE 5.1 releases and DSE 6 reports beside
+   DSE 5.1 ones; the report keeps its format version; the server's behaviour unchanged. As 3ek decides
+   (`plan/patches.md` 9.7, item 18), the tool prints the remedy for a restricted view (the view dropped and created
+   again without the restriction) marked as not validated, and reports the leftover row only, with no repair; a local
+   trial on real DSE 5.1.51 nodes is now running to validate that remedy and choose the repair. Open to the owner (items
+   63 to 67), items 64 to 67 recommended as P36 has them and item 63 as a follow-up commit on P36: no replication check
+   for DSE 5.1, where the plan recommends a commit that checks `system_auth` and the other replicated system keyspaces
+   from `system_schema.keyspaces` and the data centers of `system.local` and `system.peers`, graded as for DSE 6 (DSE
+   5.1's default a warning), with the runbook's remedy, since client logins during the mixed phase depend on it; the
+   tool's and P33's texts on a restricted view, which differ until the trial and are aligned in one follow-up after it;
+   the checks and texts beyond the entry, kept; the size, 924 production and 940 test lines against ~650 and ~850, kept
+   as one patch, which brings the series' production lines, summed from `plan/patches.md` 9.3's table, to about 11 450
+   (about 9 850 without the writer); and two points the tests do not reach, kept and noted. The lab cell 16, the
+   aggregate of the matrix's nodes, was not run. Item 60's point 4 is resolved. Carried forward: to the runbook, the
+   schema changes on DSE 5.1 (`DROP COMPACT STORAGE`, the SASI drop, the `REVOKE` of `rows/` grants after `UNRESTRICT
+   ROWS`), the restricted-view remedy marked as not validated, the flush of `system_auth` before the tool and the
+   aggregate of every node's report to find the restricted views. `plan/patches.md` updated (section 8, section 9's
+   introduction, 9.3, P36, 9.5 to 9.7).*
 3ej. (2026-11-06) **DSE 5.1: the IBM header on every file the series adds, fixtures aside.** The owner, on 3eg's two
    readings: "Use the new IBM apache license headers for all the files. This will look like new code". So every file the
    DSE 5.1 series adds to the tree other than a fixture carries the IBM header (`plan/patches.md` 1.3; the in-tree
