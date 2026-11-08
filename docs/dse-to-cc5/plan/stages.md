@@ -4320,6 +4320,37 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    drop, the `REVOKE` of `rows/` grants after `UNRESTRICT ROWS`), the restricted-view remedy marked as not validated,
    the flush of `system_auth` before the tool and the aggregate of every node's report to find the restricted views.
    `plan/patches.md` updated (section 8, section 9's introduction, 9.3, P36, 9.5 to 9.7).*
+   *Update (2026-11-08): P37 opened, draft PR #123 (branch `dse51/p37-preflight-paxos-rollback` at `cd79abe8f2`, one
+   commit, on P36 at `c0b7521732`, seven review rounds), ported as `4bdfda255d` on `dse-to-cc5-split-fixes` and
+   `dse-to-cc5-integration`; its gate green on the patch branch with JDK 17 and at the port. `dsepreflight`'s Paxos
+   rollback now reads a node going back to DSE 5.1: its big sstables from scratch copies, its data centers from
+   `system.local` and `system.peers` of the snapshot taken before the upgrade, and the proposals DSE 5.1 stored at
+   messaging versions 10 and 11 decoded through P31's mapping. A new rollback check, `--rollback-check`, run on the
+   drained HCD 2.0 node before the restore, refuses while an sstable is not big `me` with a numeric generation, a
+   transaction log is left, a commit log segment holds an entry (a drain leaves none), a hints file is not of version 1
+   or its descriptor is empty or damaged, the snapshot of the system tables is missing, ambiguous or without sstables,
+   the metadata directory has no DSE 5.1 marker, or an input cannot be read; it accepts the hints files of version 1,
+   listed by target, warns about those for targets not shown running DSE 5.1 (the warning waits on A67) and about SAI
+   files, and lists what the rollback removes, may remove and keeps; the aggregate skips its reports; the server's
+   behaviour unchanged. Items 22 and 39 of 3ek applied: the rollback keeps the DSE 5.1 marker, as for DSE 6, and removes
+   P30's record and its `.tmp` file; P33's refusal of the workloads DSE 5.1 stored names the record only; P35's node
+   inspection blocks a node that kept both. Open to the owner (`plan/patches.md` 9.7, items 68 to 76), items 68 to 73,
+   and item 75's point 1, recommended as P37 has them, the others with a follow-up: the DSE 5.1 Paxos cases in a new
+   test class; the marker kept and the record removed, with the change to P35; the refusals, warnings and option beyond
+   the entry; a peer with no release recorded counted as HCD 2.0, and any entry of a segment taken as unflushed data;
+   the size, 1 497 production and 1 755 test lines against ~950 and ~1 400, kept as one patch, which brings the series'
+   production lines, summed from `plan/patches.md` 9.3's table, to about 12 000 (about 10 400 without the writer); the
+   texts the tool shows in every run, an exception to 9.1's 1.2; the points the tests do not reach (`INSPECTION_ERROR`,
+   which no input reaches, kept untested; a peer with no release recorded, the check's own `SSTABLE_WITHOUT_TOC` and the
+   text of `ROLLBACK_KEEPS`, recommended as tests); item 76, the saved caches directory, which no option sets,
+   recommended as a follow-up commit on P37 with `--saved-caches-dir`; and item 74, P35's `DSE6_UPGRADE_FILES` text in a
+   metadata directory that can be listed but not searched, recommended as a fix in the batch of P36's follow-ups.
+   Item 56 now has the case it names, which strengthens its recommendation. The lab cells 6 and 7, the two rollbacks
+   with the check, were not run. Carried forward: to P38, the warning about hints for HCD 2.0 targets and the hints
+   listed by target; to the runbook, the DSE 5.1 rollback steps (`--paxos-rollback` and `--rollback-check` before the
+   restore, the record and its `.tmp` deleted and the marker kept, the commit log and the saved caches removed, the SAI
+   files if the operator chooses). `plan/patches.md` updated (section 8, section 9's introduction, 9.2.6, 9.3, P37, P38,
+   9.5 to 9.7).*
 3ej. (2026-11-06) **DSE 5.1: the IBM header on every file the series adds, fixtures aside.** The owner, on 3eg's two
    readings: "Use the new IBM apache license headers for all the files. This will look like new code". So every file the
    DSE 5.1 series adds to the tree other than a fixture carries the IBM header (`plan/patches.md` 1.3; the in-tree
@@ -4404,6 +4435,9 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    marker of a remedy not validated removed, the repair of a running node given, the spread at restart stated) are
    proposed as follow-ups in `plan/patches.md` 9.7's item 64, open to the owner; no code changed. `plan/patches.md`
    updated (section 8, section 9's introduction, 9.3, P27, P33, P36, 9.5, 9.7).*
+   *Update (2026-11-08): items 22 and 39 applied in P37 (3ei's update note of P37): the rollback keeps the 5.1 marker
+   and removes P30's record and its `.tmp` file, P33's text names the record only, and P35's node inspection blocks a
+   node that kept both; open to the owner as `plan/patches.md` 9.7's item 69.*
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

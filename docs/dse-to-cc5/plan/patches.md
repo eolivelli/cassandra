@@ -4150,6 +4150,7 @@ Every PR in the table carries the label `dse6-split` (section 4); the owner foll
 | P34 | `dse51/p34-me-writer-storage-mode` | P33 | #120 (draft) | PR open (3ei) | at `7a8cae0db6` (two commits, on P33 at `31e51deb81`: the commit of the review, `8f2fd7ed36`, rebased at the restack of 3ek, conflicts in the yaml comment of the mode, the class javadoc of `InternodeCompatibilityMode` and the imports of `Dse51ModeSmokeTest` resolved with P31's and P33's 3ek texts merged in, `Dse51ModeSmokeTest` started without `dse_restrictions_local_check_only`; before it, `fffafcfbe9` on P33 at `d037a90a62`; and the follow-up commit `7a8cae0db6`); twelve review rounds, and a review of the restack, whose findings on texts that predate it (the guards sentence of `InternodeCompatibilityMode`, the remedies of the start refusals on the DSE 5.1 files naming `storage_compatibility_mode: DSE_5_1` and the big format, `nb` for `me` in `DseTransactionLogsTest`) the follow-up commit addresses; 63 files, +4 740/−472 as opened (production and configuration 36 files, +1 595/−228; tests 27 files, +3 145/−244), +4 735/−465 restacked (production +1 590/−221), 64 files, +4 775/−490 with the follow-up commit (production and configuration 36 files, +1 605/−228; tests 28 files, +3 170/−262); in `DSE_5_1` the node writes big `me` through the new `storage_compatibility_mode: DSE_5_1`, the two settings requiring each other: flush, compaction, scrub and `upgradesstables`, the offline tools run with its configuration and the clients in the mode too (their version tested, no write through them); the components of `me` byte for byte DSE 5.1.51's on P27's sstables but for the order of `TOC.txt`; refused in the mode: column types DSE 5.1 cannot read, another checksum type, transient replication, incremental repair, entire-sstable streams of other versions, a table's `min_compress_ratio`, sstables left on disk with a compressor DSE 5.1 does not read; the advice of the compressor refusals inside the mode (`ignore_dse51_compression`, `allow_ddl`, `upgradesstables -a`); big sstables newer than `me` refused at a start in the mode; outside `DSE_5_1`, the rebuilt bloom filter of a legacy sstable saved in its old layout and the memtable text naming `DSE_5_1`; beyond the entry as planned: the rewrites let run in the mode, the index table's compression, the two changes of `Statistics.db`, the every-mode bloom filter and text, the start check of the sstables on disk, the place of the `min_compress_ratio` refusal, the wider column-type refusals, the import, repair and gate points covered otherwise and the refusal of an entire-sstable stream, and the size, open to the owner (9.7, items 45 to 53), with the declined `sstableupgrade` remedy (item 54); the lab cell 11 not run; a side bug outside the series (`Row.toString` of a non-frozen UDT, 9.5); carries to the runbook the compressor remedy, the rewrite of the `me` sstables after the flag drop before any incremental repair and `stream_entire_sstables: false` on the nodes without the mode while some are in it; ported to the integration branch (`1284bd80f8`, on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`, built on `3be7e12672`, conflicts resolved in `SerializationHeader`, `UnfilteredSerializer` and `SerializationHeaderTest`; after the restack of 3ek, `b771bc4cd0`, the changes of P29, P31 and P33, makes the integration branch P34's tip at `8f2fd7ed36` for the 20 files it touches, but for the integration branch's memtable pin in the two yaml files; the follow-up commit, squashed with P35, as `9c4245cb00` on both, built on `33069ae4e5`) |
 | P35 | `dse51/p35-preflight-node-inspection` | P34 | #121 (draft) | PR open (3ei) | at `7cb24f201a` (one commit, on P34 at `7a8cae0db6`); eleven review rounds; 16 files, +3 968/−162 (production 10 files, +2 513/−160; tests 6 files, +1 455/−2); `dsepreflight` inspects a DSE 5.1.51 node as well as a DSE 6 one, read-only, the inspection chosen from the node's release (DSE 6's `nodes/local`, else `ds_version.txt`, else a `system.local` in big 3.x sstables): the new sibling `Dse51NodeInspector`, the checks both inspections make moved unchanged to package-private helpers of `NodeInspector`; the big sstables of `system.local`, `system.peers` and `system_schema` read from a scratch copy, the node's files unchanged; the report at `FORMAT_VERSION` 1 with a new `dse51` section; blocking: another release, sstables other than big `me`, Thrift on, the two refused JVM options, a second native port, P33's markers (`DateTieredCompactionStrategy` among them), `system_info_encryption`, encrypted or compressed hints and unknown header parameters, hints and commit log segments of other versions, DSE 6's files (fail-closed); reported: whether RLAC is enforced, the TLS settings, the tool's JDK, the snitch; the aggregate refuses DSE 5.1 reports until P36 (`DSE51_REPORT`); the new option `--jvm-options`; no change of behaviour in the server; open to the owner (9.7, items 57 to 62): the Thrift clients gauge named, not read, `jvm.options` read with Apache Cassandra 3.11's rule and `ds_version.txt` looked for in the installation directory only, TLS never blocking, the additions beyond the entry, the size, and the departures not among the PR body's deviations; DSE's Java 8 not checked (item 55); the lab cell 15 not run; carries to the runbook Thrift off, one native port, the remedy for a restricted view after its trial and `--jvm-options`; to P36 `DSE51_REPORT` and the `dse51` section; ported to the integration branch (`9c4245cb00`, squashed with P34's follow-up commit, on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`, built on `33069ae4e5`) |
 | P36 | `dse51/p36-preflight-schema-inspection` | P35 | #122 (draft) | PR open (3ei) | at `c0b7521732` (one commit, on P35 at `7cb24f201a`); five review rounds; 11 files, +1 864/−182, no new file (production 6 files, +924/−134; tests 5 files, +940/−48); `dsepreflight` checks the schema and the access controls of a DSE 5.1.51 node, read offline from the big `me` sstables of `system_schema` and `system_auth.role_permissions` (`SchemaInspector.forDse51`, DSE 6's parsers with what DSE 5.1 has and lacks), and aggregates DSE 5.1 reports (`DSE51_REPORT` lifted); blocking: SASI indexes, views restricted to rows in a node's schema (the remedy, the view dropped and created again, marked as not validated), the row a failed `UNRESTRICT ROWS` on a view leaves (no repair given), tables restricted to rows and `rows/` grants, COMPACT STORAGE with its DSE 5.1 remedy, and DSE 6's other schema checks, graded as for DSE 6; a warning: proxy grants; the aggregate names the nodes of each restricted view and leftover row, and refuses other DSE 5.1 releases and DSE 6 reports beside DSE 5.1 ones; the report at `FORMAT_VERSION` 1, its `dse51` section with the two view lists; no replication check for DSE 5.1; no change of behaviour in the server; open to the owner (9.7, items 63 to 67): the replication of `system_auth`, the tool's and P33's texts on restricted views, the additions beyond the entry, the size and the points the tests do not reach; the local trial of item 18 done (2026-11-07: the remedy for a restricted view validated, the repair of the leftover row chosen, the follow-ups of P33's and P36's texts proposed in item 64); the lab cell 16 not run; carries to the runbook the schema changes on DSE 5.1, the `REVOKE` after `UNRESTRICT ROWS`, the flush of `system_auth` and the aggregate of every node's report; ported to the integration branch (`9b85bf3f6d`, on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`, built on `3593a4c847`) |
+| P37 | `dse51/p37-preflight-paxos-rollback` | P36 | #123 (draft) | PR open (3ei) | at `cd79abe8f2` (one commit, on P36 at `c0b7521732`); seven review rounds; 18 files, +3 252/−118, four new (production 10 files, +1 497/−110; tests 8 files, +1 755/−8); `dsepreflight`'s Paxos rollback (`--paxos-rollback`) reads a node going back to DSE 5.1, told apart as the node inspection tells a DSE 5.1 node: its big sstables from scratch copies, its data centers from `system.local` and `system.peers` of the `pre-hcd-<timestamp>` snapshot, the proposals DSE 5.1 stored at 10 or 11 decoded through P31's mapping, the report with `rollback_to: DSE 5.1`; the new rollback check (`--rollback-check`, `Dse51RollbackInspection`), on a drained HCD 2.0 node before the restore, blocking: sstables other than big `me` with a numeric generation, a transaction log, a commit log segment that holds an entry, hints files of another version or with an empty or damaged descriptor, the snapshot of the system tables missing, ambiguous or without sstables, a metadata directory without the 5.1 marker, inputs that cannot be read; version-1 hints accepted and listed by target, warnings for targets `system.peers` does not show running DSE 5.1 (waiting on A67) or does not know, and for SAI files; what the rollback removes, may remove and keeps listed; the aggregate skips its reports; items 22 and 39 applied: the rollback keeps the 5.1 marker and removes P30's record and its `.tmp` (listed for removal), P35's node inspection blocks a record beside the marker, P33's workloads refusal names the record only; no change of behaviour in the server; open to the owner (9.7, items 68 to 76): the new Paxos test class, the marker kept with the change to P35, the refusals and additions beyond the entry, two readings of the entry, the size, the texts every run of the tool shows, P35's `DSE6_UPGRADE_FILES` text, the points the tests do not reach and the saved caches directory no option sets; the lab cells 6 and 7 not run; carries to P38 the warning of hints for HCD 2.0 targets and the hints by target, to the runbook the DSE 5.1 rollback steps; ported to the integration branch (`4bdfda255d`, on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`, built on `74ff5ab272`) |
 
 Status values: planned, in progress, blocked, PR open, merged.
 
@@ -4241,6 +4242,10 @@ and `dse-to-cc5-integration`; its four deviations and the points its tests do no
 ROWS` on a view leaves chosen, and a `RESTRICT ROWS` on a view found to spread to every node at the next restart of the
 node that ran it (9.7, item 18); the follow-ups of P33's and P36's texts proposed, open to the owner (9.7, item 64), no
 code changed; P37 and P38 planned (9.3).*
+*On 2026-11-08, P37 opened as #123 on P36; `4bdfda255d` for the integration branch, on `dse-to-cc5-split-fixes` and
+`dse-to-cc5-integration`; items 22 and 39 applied in it (the rollback keeps the 5.1 marker and removes P30's record);
+its seven deviations, the texts the tool shows in every run, a text of P35 left as it is, the points its tests do not
+reach and the saved caches directory open to the owner (9.7, items 68 to 76); P38 planned (9.3).*
 
 ## 9. The DSE 5.1 series (P27 onward, decision 3ee)
 
@@ -4289,21 +4294,22 @@ item 6, a writer of hints version 1, the new P38) and 3eg and 3ej (item 11), ite
 items 16 to 19 and 21 to 44, raised by P27's capture, P29 to P33 and the restack of P28 to P30 on P27, and 3ej's reading
 of item 11, by decision 3ek (2026-11-07), each as the plan recommends; items 45 to 54, raised by P34 (2026-11-07), 55
 and 56, raised by the commits of 3ek in P29 and P31 (2026-11-07), 57 to 62, raised by P35 (2026-11-07), and 63 to 67,
-raised by P36 (2026-11-07), are open, so P34 to P36 wait on the owner's sign-off of their deviations, and P29 and P31 on
-the owner's choice of items 55 and 56 (P35 too, for a check of DSE's Java 8, item 55). Five of 3ek's decisions change
-opened patches, P29 (items 19 and 23), P31 (item 16) and P33 (items 43 and 44), listed in 9.7's table with their tests,
-all applied (2026-11-07), item 19 with its condition reopened as item 55. The local trial of item 18, run on a local
-three-node DSE 5.1.51 cluster (9.5), is done (2026-11-07): it validated the remedy for a view restricted to rows, stated
-by P36 as not validated yet, and chose the repair of the row a failed `UNRESTRICT ROWS` on a view leaves, which P36
-reports only; P33's and P36's texts follow once the owner takes item 64. P38, and P37's warning about hints for HCD 2.0
-targets, wait on the questionnaire Q67 (`collect/round2/Q67-dse51-hints.md`, answer
-`collect/answers/A67-dse51-hints.md`, cited as `Q67.n`); P27's capture is done (9.5, cell 1). F2 to F11 no longer wait:
-F9 is answered by A65, the others by A66 (9.6). A66 read the source only: where this section relies on one of its MEDIUM
-points or on what it leaves to a later lab task, the point is marked MEDIUM where it is used and checked in a cell of
-the lab matrix (9.5), named in the gate of the patch it feeds, and the points P27's capture settles are no longer
-marked; the points no cell can settle (negative searches over the source) are marked as such, and so are those no cell
-needs, because the series keeps them from arising (each with the reason). Nothing waits on Q65 since A65, nor on Q66
-since A66 (9.6). A patch can be opened before its waits are answered only when its PR body lists them as open.
+raised by P36 (2026-11-07), and 68 to 76, raised by P37 (2026-11-08), are open, so P34 to P37 wait on the owner's
+sign-off of their deviations, and P29 and P31 on the owner's choice of items 55 and 56 (P35 too, for a check of DSE's
+Java 8, item 55). Five of 3ek's decisions change opened patches, P29 (items 19 and 23), P31 (item 16) and P33 (items 43
+and 44), listed in 9.7's table with their tests, all applied (2026-11-07), item 19 with its condition reopened as
+item 55. The local trial of item 18, run on a local three-node DSE 5.1.51 cluster (9.5), is done (2026-11-07): it
+validated the remedy for a view restricted to rows, stated by P36 as not validated yet, and chose the repair of the row
+a failed `UNRESTRICT ROWS` on a view leaves, which P36 reports only; P33's and P36's texts follow once the owner takes
+item 64. P38, and P37's warning about hints for HCD 2.0 targets, wait on the questionnaire Q67
+(`collect/round2/Q67-dse51-hints.md`, answer `collect/answers/A67-dse51-hints.md`, cited as `Q67.n`); P27's capture is
+done (9.5, cell 1). F2 to F11 no longer wait: F9 is answered by A65, the others by A66 (9.6). A66 read the source only:
+where this section relies on one of its MEDIUM points or on what it leaves to a later lab task, the point is marked
+MEDIUM where it is used and checked in a cell of the lab matrix (9.5), named in the gate of the patch it feeds, and the
+points P27's capture settles are no longer marked; the points no cell can settle (negative searches over the source) are
+marked as such, and so are those no cell needs, because the series keeps them from arising (each with the reason).
+Nothing waits on Q65 since A65, nor on Q66 since A66 (9.6). A patch can be opened before its waits are answered only
+when its PR body lists them as open.
 
 ### 9.1 Rules
 
@@ -4660,7 +4666,7 @@ What a DSE 5.1.51 node refuses at start, beyond the sstable versions, and how th
 | Blocker | DSE 5.1.51 | Handled by |
 |---|---|---|
 | sstable generations that are not integers | refused (Q64.7, Q64.8 item 1); `main-5.0` enables `uuid_sstable_identifiers_enabled` by default (`conf/cassandra.yaml`, `Config`) | P28: `DSE_5_1` forces it off, as `DSE_6` does (`DatabaseDescriptor.applyDse51SSTableOutput`, the WARN "internode_compatibility_mode DSE_5_1 forces uuid_sstable_identifiers_enabled off"); P37 refuses a rollback with a non-numeric generation |
-| commit log segments of a version other than 6 | start fails, except for the newest segment, which is skipped (Q64.13 item 3) | no writer of version 6: the runbook drains the node and removes its commit log before DSE 5.1 starts; P37 refuses a rollback while a segment holds unflushed data or the node was not drained |
+| commit log segments of a version other than 6 | start fails, except for the newest segment, which is skipped (Q64.13 item 3) | no writer of version 6: the runbook drains the node and removes its commit log before DSE 5.1 starts; P37 refuses a rollback while a segment holds any entry, which a drain does not leave (9.7, item 71) |
 | transaction logs | an unknown operation name fails the start; 20 names, no `restore` (Q64.10 items 3 and 4) | P29: in `DSE_5_1` mode the logs are named and typed for 5.1 (`DseTransactionLogs.DSE_51_OPERATION_TYPES` beside `DSE_OPERATION_TYPES`; the name starts with the version written, `nb` until P34 and `oa` for tools, which 5.1.51 does not read), and their records are written as 5.1.51 writes them: the path without the trailing component separator `-` (which corrects Q64.10 item 2), the update time of a remove record as the files give it, in milliseconds, since 5.1.51 compares it exactly with the files' times and P27's captured logs, written by 5.1.51 on Java 8 update 512, hold millisecond times (9.7, item 19, decided by 3ek and applied in P29's third commit; before it the time was cut to the second, P29 having taken the files' times as read on Java 8 at a second's resolution; a Java 8 build without the fix of JDK-8177809 reads whole seconds, 9.7, item 55); P37 refuses a rollback with any transaction log left |
 | SAI component files | 5.1 has no SAI (Q64.23); an unknown component file next to a `me` sstable is ignored at start, with no warning, carried as a custom component and removed with the sstable (A65 Q65.4; the removal MEDIUM, unverified beyond the transaction log record), and `TOC.txt` is not read at start; once no transaction log is left (P37), only the Data file's version refuses a start | P33 refuses `CREATE INDEX ... USING 'sai'` in `DSE_5_1` mode, `allow_ddl` or not: an SAI index created on an HCD node would split the schema between the two families (P31: an HCD node never sends its schema to a 5.1 node); P37 warns about any `SAI+` component file left, does not refuse, and lists the files, which the runbook may remove before DSE 5.1 starts (decision 3ei; 9.7, item 9) |
 | hints files of a version other than 1 | loaded, then never delivered (Q64.13 item 4, Q64.27 item 4) | P38 (decision 3ei; 9.7, item 6): in `DSE_5_1` mode every hints file is written at version 1, with its mutations at messaging version 11, as 5.1.51 writes its own (Q64.27), so that 5.1.51 delivers them after a rollback; P37 accepts version-1 files and refuses a rollback while a hints file of any other version is left; it warns about a version-1 file for a target that runs HCD 2.0, which 5.1.51 does not deliver while the schema versions differ (Q64.28 item 2.2; P38); the runbook waits for the delivery of the hints for HCD 2.0 targets before the drain (`nodetool listpendinghints`); with such a target down, the rollback goes on with P37's warning, and those hints wait for the target's rollback or this node's next upgrade, or are removed and the tables repaired |
@@ -4705,7 +4711,8 @@ planned.* *Later on 2026-11-07: the restack of 3ek done: P29, P31 and P33 gained
 on 2026-11-07: P34 gained a follow-up commit of three texts the review of its restack found, and P35 opened as draft PR
 #121 on it, one commit, its tests on P27's fixtures where the capture holds the case (their entries); P36 to P38
 planned.* *Later on 2026-11-07: P36 opened as draft PR #122 on P35, one commit, its tests on P27's fixtures where the
-capture holds the case (its entry); P37 and P38 planned.*
+capture holds the case (its entry); P37 and P38 planned.* *On 2026-11-08: P37 opened as draft PR #123 on P36, one
+commit, its tests on P27's fixtures where the capture holds the case (its entry); P38 planned.*
 
 | # | Title (PR title: `HCD-608: [Pnn] <title>`) | Base | After | Waits on | Prod | Tests |
 |---|---|---|---|---|---|---|
@@ -4719,92 +4726,100 @@ capture holds the case (its entry); P37 and P38 planned.*
 | P34 | DSE 5.1 compatibility: the writer of big `me` and its storage compatibility mode | P33 | – | the owner (9.7, items 45 to 54) | 1 605 (follow-up; 1 590 restacked; 1 595 opened; ~500–800 planned) | 3 170 (follow-up; 3 145 opened; ~1 100–1 500 planned) |
 | P35 | DSE 5.1 compatibility: preflight tool, node inspection | P34 | – | the owner (9.7, items 57 to 62; item 55 for a check of DSE's Java 8) | 2 513 (opened; ~1 700 planned) | 1 455 (opened; ~1 700 planned) |
 | P36 | DSE 5.1 compatibility: preflight tool, schema inspection and cluster aggregate | P35 | – | the owner (9.7, items 63 to 67; item 64 with the follow-up texts proposed after the local trial of item 18, 9.5) | 924 (opened; ~650 planned) | 940 (opened; ~850 planned) |
-| P37 | DSE 5.1 compatibility: preflight tool, Paxos rollback and rollback inspection | P36 | – | A67 (one warning) | ~950 | ~1 400 |
+| P37 | DSE 5.1 compatibility: preflight tool, Paxos rollback and rollback inspection | P36 | – | A67 (one warning); the owner (9.7, items 68 to 76) | 1 497 (opened; ~950 planned) | 1 755 (opened; ~1 400 planned) |
 | P38 | DSE 5.1 compatibility: the writer of hints version 1 | P37 | – | A67 | ~300 | ~900 |
 
-Sizes as section 2 counts them (added lines, comments included), estimates before any code, P27's to P36's as opened and
-restacked, P34's with its follow-up commit: production about 11 450 lines, P35 and P34 the largest shares, and tests
-about 21 700 (rounded to 50), summed from the rows of the table since P32 was opened (before, each opened patch's growth
+Sizes as section 2 counts them (added lines, comments included), estimates before any code, P27's to P37's as opened and
+restacked, P34's with its follow-up commit: production about 12 000 lines, P35 and P34 the largest shares, and tests
+about 22 050 (rounded to 50), summed from the rows of the table since P32 was opened (before, each opened patch's growth
 was added to the rounded total, which had drifted about 50 lines above the rows' sum), above the analysis's "5 000–8 000
-production lines plus the writer": without the writer the series is at about 9 850, above that range since P32 was
-opened (at about 8 100 then). P36, opened (decision 3ei), has 924 production lines and 940 test lines (~650 and ~850
-planned; the production grew with the leftover row checked over every keyspace, the keyspaces left out of the schema
-checks, the failure paths and the aggregate's DSE 5.1 texts: 507 lines in `SchemaInspector`, 177 in `ClusterAggregate`,
-169 in `Dse51NodeInspector`; 582 of the test lines are in `Dse51PreflightTest`, 261 in `ClusterAggregateTest`); what it
-carries forward goes to the runbook, the local trial of 9.7's item 18 and the owner (before P36 was opened, production
-about 11 150, 9 550 without the writer, and tests about 21 600). The commits of 3ek changed the production and test
-lines of P29 by −4 and +106, of P31 by +58 and +188 and of P33 by +144 and +375, and the restack P34's production by −5,
-in the merged texts (before: production about 10 150, 8 550 without the writer, and tests about 21 150). P34's follow-up
-commit grows P34's counted lines by 15 production and 25 test lines, and P35, opened (decision 3ei), has 2 513
-production lines and 1 455 test lines (~1 700 and ~1 700 planned; the production grew with the DSE 6 checks shared with
-DSE 5.1 and the helpers moved for them, the hints header kinds, the files of the metadata directory, DSE 6's files
-checked fail-closed and the scratch reader of big sstables, the new `Dse51NodeInspector` holding 1 751 lines; 1 075 of
-the test lines are in the new `Dse51PreflightTest`, 240 in its fixture `Dse51NodeFixture`); what P35 carries forward
-goes to P36 (the aggregate's `DSE51_REPORT` and the report's `dse51` section), the runbook and the next questionnaire
-(before P34's follow-up and P35, production about 10 350, 8 750 without the writer, and tests about 21 800). P34, opened
-(decision 3ei), has 1 595 production and configuration lines and 3 145 test lines (~500–800 and ~1 100–1 500 planned,
-the study; the PR body rounds them to about 1 590 and 3 130; the production grew with the column-type refusals at five
-points, 404 lines in the new `Dse51ColumnTypes`, the start check of the sstables on disk and the new advice of the
-compressor refusals in `Dse51Compressors`, the two changes of `Statistics.db`, the refusals of repair, streaming and the
-settings, and the yaml and javadoc texts, the tests with them: 597 of the test lines are in the new `BigMeWriterTest`,
-828 in the three other new test classes); what it carries forward goes to the runbook and the lab, and, if the owner
-takes 9.7's item 54, to a follow-up commit on P34 (before P34 was opened, production 9 050 to 9 350 and tests 19 100 to
-19 500). P33, opened (decision 3ei), has 915 production and configuration lines and 1 859 test lines (~450 and ~900
-planned; the production grew with the checks on the raw rows of `system_schema` before the schema load, the gossiped
-workloads and their periodic check, the refusal of the leftover row with its backstop in `SchemaKeyspace`, and the yaml
-and javadoc texts, the tests with them: 422 of the test lines are in the new `Dse51RlacExpressionTest`, 157 in the new
-helper `Dse51SchemaRows`); what it carries forward goes to the runbook, to P36 (the check of `rows/` grants, and the
-warning of 9.7's item 41) and to P37 (item 39), and, by 9.7's items 43 and 44, to P33 itself (3ek), the patch grown by
-144 production and 375 test lines with its second commit, which adds 171 and 385 (before P33 was opened, production
-8 600 to 8 900 and tests 18 150 to 18 550). P32, opened (decision 3ei), has 540 production and configuration lines and
-1 181 test lines (~350 and ~950 planned; the production grew with the refusals outbound of a DSE 5.1 node at 10 and of
-DSE 6's handshakes, the ordinal filter, the seeding from the stored `dse_version`, the TLS rules for a peer not known
-yet and the yaml comments, the tests with them: 151 of the production lines are in the new `Dse51GossipStates`, 57 of
-the test lines in the new helper `Dse51SystemTablesRecords`); what it carries forward fits within the estimate of P33
-(before P32 was opened, production 8 450 to 8 750 and tests 17 950 to 18 350, within that range with the writer counted,
-at its top). P31, opened (decision 3ei), has 1 426 production and configuration lines and 3 076 test lines (~950 and
-~2 000 planned; the production grew with the repair messages skipped over the frames of a large message, the exception
-of the Thrift refusals, the identification of DSE 5.1 peers and its WARN, the texts that name the release of the mode,
-and the compressor checks as a wrapper of the statements and at JMX time, the tests with them: 1 485 of the test lines
-are in the five new test classes); what it carries forward fits within the estimates of P32, P33 and P37 (before P31 was
-opened, production 7 950 to 8 250 and tests 16 850 to 17 250). The restack of P28 to P30 on P27 (2026-11-06) adds test
-lines only, counted on each patch's diff against its base, where a test commit replaces some lines of the commit below
-it: 142 to P28 (1 307 to 1 449), 440 to P29 (1 625 to 2 065) and 693 to P30 (1 738 to 2 431); the production lines are
-unchanged (before the restack, tests 15 550 to 15 950). P27, opened (decision 3ei), has one build line (2 planned), the
-RAT exclusion of the transaction logs, and 1 096 test lines (~900 planned: 490 in the new `Dse51Fixtures`, 9 in
-`DseFixtures`, 597 in `DseFixturesTest`, which checks each capture's framing, versions and checksums beyond the presence
-and the versions the entry named), with 311 fixture files and 305 lines of the fixtures' `README.md` (before P27 was
-opened, tests 14 400 to 14 800). P30, opened (decision 3ei), has 836 production lines and 1 738 test lines (~450 and
-~800 planned; the production grew with the dropped system columns and the durable record of the values with its failure
-handling, the tests with them: 1 216 of the test lines are in the new `Dse51SystemTablesTest`); what it carries forward
-fits within the estimates of P32, P33, P35 and P37 (before P30 was opened, production 7 550 to 7 850 and tests 14 600 to
-15 000). P29, opened (decision 3ei), has 650 production and configuration lines and 1 625 test lines (~500 and ~1 000
-planned; the production grew with the 5.1 marker and record as files of their own and the transaction log records as DSE
-5.1.51 writes them, the tests with `LogTransactionDse51Test`, which runs every test of `LogTransactionTest` in
-`DSE_5_1`, the builders of the generated DSE 5.1 artefacts and the `DSE_5_1` cases of five test classes the entry did
-not name; 691 of the test lines are in the three new test classes); what it carries forward fits within the estimates of
-P31, P34, P35 and P37 (before P29 was opened, production 7 400 to 7 700 and tests 13 800 to 14 200). P28, opened
-(decision 3ei), has 586 production and configuration lines and 1 307 test lines (~600 and ~900 planned; the tests grew
-with three test classes of the mode, one per initialisation path, and the tests of the compressors at start: 1 069 lines
-in the five new test classes), and carries ~50 production and ~100 test lines to P31, the compressors at DDL and
-schema-apply time, and ~20 and ~50 to P29, the advice of the compressor refusal (before P28 was opened, production 7 350
-to 7 650 and tests 13 300 to 13 700). Decision 3ei (2026-11-06) adds P38, ~300 production and ~900 test lines, and grows
-P37 by ~50 and ~100 (version-1 hints accepted and listed by target, the three warnings; before 3ei, production 7 000 to
-7 300 and tests 12 300 to 12 700); the owner's other answers of 3ei change no size. Six patches grew with A66
-(2026-11-04; before it, production 6 750 to 7 050 and tests 11 800 to 12 200): P30 by ~50 production and ~100 test
-lines, the replay of the commit log mutations of DSE's persister (Q66.1); P31 by ~100 test lines, the schema exchange
-with 5.1 nodes tested on its own (Q66.5); P32 by ~50 test lines, the delta gossip and the states drivers need (Q66.4,
-Q66.10); P33 by ~50 and ~100, the refusal of DSE's RLAC filter expression (Q66.8); P35 by ~100 and ~100, the reads of
-`start_rpc` and its property, of `dse.yaml` and of `statusthrift`, the native ports and the TLS report, less the check
-of the `DSE_RLACA` key (Q66.7 to Q66.10); P36 by ~50 and ~50, that check, moved from P35 since it reads `system_schema`
-(Q66.8). A66 makes the other patches' points precise without widening them. S/M/L as the analysis uses them: P27 M
-(data), P28 M, P29 M, P30 M, P31 L (M planned; opened at 1 426 production and 3 076 test lines), P32 M, P33 M (opened at
-915 production and 1 859 test lines), P34 L (M planned; opened at 1 595 production and 3 145 test lines), P35 L (opened
-at 2 513 production and 1 455 test lines), P36 M (opened at 924 production and 940 test lines), P37 M, P38 S. P34 is not
-split (the study: at its new size one patch is enough; as opened, at about twice the study's estimate, still one patch
-unless the owner decides otherwise, 9.7's item 53, open); P35, L at about one and a half times its estimate, is not
-split either unless the owner decides otherwise (9.7's item 61, open); nor is P36, M at about 1.4 times its production
-estimate (9.7's item 66, open).
+production lines plus the writer": without the writer the series is at about 10 400, above that range since P32 was
+opened (at about 8 100 then). P37, opened (decision 3ei), has 1 497 production lines and 1 755 test lines (~950 and
+~1 400 planned; the PR body gives about 1 470, below the count, and about 1 760; the production grew with the refusals
+and warnings beyond the entry, the snapshot and the metadata directory read fail-closed and the texts of every failure
+path: 931 lines in the new `Dse51RollbackInspection`, 231 in `PaxosRollback`, 107 in `DsePreflight`; 908 of the test
+lines are in the new `Dse51RollbackInspectionTest`, 579 in the new `Dse51PaxosRollbackTest`); what it carries forward
+goes to P38 (the warning of hints for HCD 2.0 targets, which waits on A67), the runbook and the owner (before P37 was
+opened, production about 11 450, 9 850 without the writer, and tests about 21 700). P36, opened (decision 3ei), has 924
+production lines and 940 test lines (~650 and ~850 planned; the production grew with the leftover row checked over every
+keyspace, the keyspaces left out of the schema checks, the failure paths and the aggregate's DSE 5.1 texts: 507 lines in
+`SchemaInspector`, 177 in `ClusterAggregate`, 169 in `Dse51NodeInspector`; 582 of the test lines are in
+`Dse51PreflightTest`, 261 in `ClusterAggregateTest`); what it carries forward goes to the runbook, the local trial of
+9.7's item 18 and the owner (before P36 was opened, production about 11 150, 9 550 without the writer, and tests about
+21 600). The commits of 3ek changed the production and test lines of P29 by −4 and +106, of P31 by +58 and +188 and of
+P33 by +144 and +375, and the restack P34's production by −5, in the merged texts (before: production about 10 150,
+8 550 without the writer, and tests about 21 150). P34's follow-up commit grows P34's counted lines by 15 production and
+25 test lines, and P35, opened (decision 3ei), has 2 513 production lines and 1 455 test lines (~1 700 and ~1 700
+planned; the production grew with the DSE 6 checks shared with DSE 5.1 and the helpers moved for them, the hints header
+kinds, the files of the metadata directory, DSE 6's files checked fail-closed and the scratch reader of big sstables,
+the new `Dse51NodeInspector` holding 1 751 lines; 1 075 of the test lines are in the new `Dse51PreflightTest`, 240 in
+its fixture `Dse51NodeFixture`); what P35 carries forward goes to P36 (the aggregate's `DSE51_REPORT` and the report's
+`dse51` section), the runbook and the next questionnaire (before P34's follow-up and P35, production about 10 350, 8 750
+without the writer, and tests about 21 800). P34, opened (decision 3ei), has 1 595 production and configuration lines
+and 3 145 test lines (~500–800 and ~1 100–1 500 planned, the study; the PR body rounds them to about 1 590 and 3 130;
+the production grew with the column-type refusals at five points, 404 lines in the new `Dse51ColumnTypes`, the start
+check of the sstables on disk and the new advice of the compressor refusals in `Dse51Compressors`, the two changes of
+`Statistics.db`, the refusals of repair, streaming and the settings, and the yaml and javadoc texts, the tests with
+them: 597 of the test lines are in the new `BigMeWriterTest`, 828 in the three other new test classes); what it carries
+forward goes to the runbook and the lab, and, if the owner takes 9.7's item 54, to a follow-up commit on P34 (before P34
+was opened, production 9 050 to 9 350 and tests 19 100 to 19 500). P33, opened (decision 3ei), has 915 production and
+configuration lines and 1 859 test lines (~450 and ~900 planned; the production grew with the checks on the raw rows of
+`system_schema` before the schema load, the gossiped workloads and their periodic check, the refusal of the leftover row
+with its backstop in `SchemaKeyspace`, and the yaml and javadoc texts, the tests with them: 422 of the test lines are in
+the new `Dse51RlacExpressionTest`, 157 in the new helper `Dse51SchemaRows`); what it carries forward goes to the
+runbook, to P36 (the check of `rows/` grants, and the warning of 9.7's item 41) and to P37 (item 39), and, by 9.7's
+items 43 and 44, to P33 itself (3ek), the patch grown by 144 production and 375 test lines with its second commit, which
+adds 171 and 385 (before P33 was opened, production 8 600 to 8 900 and tests 18 150 to 18 550). P32, opened (decision
+3ei), has 540 production and configuration lines and 1 181 test lines (~350 and ~950 planned; the production grew with
+the refusals outbound of a DSE 5.1 node at 10 and of DSE 6's handshakes, the ordinal filter, the seeding from the stored
+`dse_version`, the TLS rules for a peer not known yet and the yaml comments, the tests with them: 151 of the production
+lines are in the new `Dse51GossipStates`, 57 of the test lines in the new helper `Dse51SystemTablesRecords`); what it
+carries forward fits within the estimate of P33 (before P32 was opened, production 8 450 to 8 750 and tests
+17 950 to 18 350, within that range with the writer counted, at its top). P31, opened (decision 3ei), has 1 426
+production and configuration lines and 3 076 test lines (~950 and ~2 000 planned; the production grew with the repair
+messages skipped over the frames of a large message, the exception of the Thrift refusals, the identification of DSE 5.1
+peers and its WARN, the texts that name the release of the mode, and the compressor checks as a wrapper of the
+statements and at JMX time, the tests with them: 1 485 of the test lines are in the five new test classes); what it
+carries forward fits within the estimates of P32, P33 and P37 (before P31 was opened, production 7 950 to 8 250 and
+tests 16 850 to 17 250). The restack of P28 to P30 on P27 (2026-11-06) adds test lines only, counted on each patch's
+diff against its base, where a test commit replaces some lines of the commit below it: 142 to P28 (1 307 to 1 449), 440
+to P29 (1 625 to 2 065) and 693 to P30 (1 738 to 2 431); the production lines are unchanged (before the restack, tests
+15 550 to 15 950). P27, opened (decision 3ei), has one build line (2 planned), the RAT exclusion of the transaction
+logs, and 1 096 test lines (~900 planned: 490 in the new `Dse51Fixtures`, 9 in `DseFixtures`, 597 in `DseFixturesTest`,
+which checks each capture's framing, versions and checksums beyond the presence and the versions the entry named), with
+311 fixture files and 305 lines of the fixtures' `README.md` (before P27 was opened, tests 14 400 to 14 800). P30,
+opened (decision 3ei), has 836 production lines and 1 738 test lines (~450 and ~800 planned; the production grew with
+the dropped system columns and the durable record of the values with its failure handling, the tests with them: 1 216 of
+the test lines are in the new `Dse51SystemTablesTest`); what it carries forward fits within the estimates of P32, P33,
+P35 and P37 (before P30 was opened, production 7 550 to 7 850 and tests 14 600 to 15 000). P29, opened (decision 3ei),
+has 650 production and configuration lines and 1 625 test lines (~500 and ~1 000 planned; the production grew with the
+5.1 marker and record as files of their own and the transaction log records as DSE 5.1.51 writes them, the tests with
+`LogTransactionDse51Test`, which runs every test of `LogTransactionTest` in `DSE_5_1`, the builders of the generated DSE
+5.1 artefacts and the `DSE_5_1` cases of five test classes the entry did not name; 691 of the test lines are in the
+three new test classes); what it carries forward fits within the estimates of P31, P34, P35 and P37 (before P29 was
+opened, production 7 400 to 7 700 and tests 13 800 to 14 200). P28, opened (decision 3ei), has 586 production and
+configuration lines and 1 307 test lines (~600 and ~900 planned; the tests grew with three test classes of the mode, one
+per initialisation path, and the tests of the compressors at start: 1 069 lines in the five new test classes), and
+carries ~50 production and ~100 test lines to P31, the compressors at DDL and schema-apply time, and ~20 and ~50 to P29,
+the advice of the compressor refusal (before P28 was opened, production 7 350 to 7 650 and tests 13 300 to 13 700).
+Decision 3ei (2026-11-06) adds P38, ~300 production and ~900 test lines, and grows P37 by ~50 and ~100 (version-1 hints
+accepted and listed by target, the three warnings; before 3ei, production 7 000 to 7 300 and tests 12 300 to 12 700);
+the owner's other answers of 3ei change no size. Six patches grew with A66 (2026-11-04; before it, production
+6 750 to 7 050 and tests 11 800 to 12 200): P30 by ~50 production and ~100 test lines, the replay of the commit log
+mutations of DSE's persister (Q66.1); P31 by ~100 test lines, the schema exchange with 5.1 nodes tested on its own
+(Q66.5); P32 by ~50 test lines, the delta gossip and the states drivers need (Q66.4, Q66.10); P33 by ~50 and ~100, the
+refusal of DSE's RLAC filter expression (Q66.8); P35 by ~100 and ~100, the reads of `start_rpc` and its property, of
+`dse.yaml` and of `statusthrift`, the native ports and the TLS report, less the check of the `DSE_RLACA` key
+(Q66.7 to Q66.10); P36 by ~50 and ~50, that check, moved from P35 since it reads `system_schema` (Q66.8). A66 makes the
+other patches' points precise without widening them. S/M/L as the analysis uses them: P27 M (data), P28 M, P29 M, P30 M,
+P31 L (M planned; opened at 1 426 production and 3 076 test lines), P32 M, P33 M (opened at 915 production and 1 859
+test lines), P34 L (M planned; opened at 1 595 production and 3 145 test lines), P35 L (opened at 2 513 production and
+1 455 test lines), P36 M (opened at 924 production and 940 test lines), P37 L (M planned; opened at 1 497 production and
+1 755 test lines), P38 S. P34 is not split (the study: at its new size one patch is enough; as opened, at about twice
+the study's estimate, still one patch unless the owner decides otherwise, 9.7's item 53, open); P35, L at about one and
+a half times its estimate, is not split either unless the owner decides otherwise (9.7's item 61, open); nor is P36, M
+at about 1.4 times its production estimate (9.7's item 66, open), nor P37, L at about 1.6 times its production estimate
+(9.7's item 72, open).
 
 The rest of the series is outside the patches (9.5): the 5.1 lab matrix, which replaces the in-JVM harness of P13 and
 P21 for 5.1, and the 5.1 runbook.
@@ -7073,65 +7088,228 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
 
 #### P37 — DSE 5.1 compatibility: preflight tool, Paxos rollback and rollback inspection
 
-* Base: P36.
+* Base: P36, at `c0b7521732` (P36's entry).
+* Status: opened (decision 3ei), draft PR #123 (`HCD-608: [P37] DSE 5.1 compatibility: preflight tool, Paxos rollback
+  and rollback inspection`, label `dse6-split`), branch `dse51/p37-preflight-paxos-rollback` at `cd79abe8f2` (one
+  commit) on `dse51/p36-preflight-schema-inspection` at `c0b7521732`; seven review rounds. Ported to the integration
+  branch as `4bdfda255d`, on `74ff5ab272`, on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`. 18 files,
+  +3 252/−118, four of them new; production 10 files, +1 497/−110 (comments and javadocs included; the PR body gives
+  about +1 470/−110, below the count); tests 8 files, +1 755/−8. The entry describes the patch as written; the points
+  where it departs from the entry as planned are listed under "Deviations" below, and the seven deviations of the PR
+  body wait on the owner's sign-off (9.7, items 68 to 72), with the texts the tool shows in every run (item 73), a text
+  of P35 left as it is (item 74), the points the tests do not reach (item 75) and the saved caches directory, which no
+  option sets (item 76).
 * Carried from P31 (its entry, 2026-11-07): after P31 `dsepreflight`'s Paxos rollback still stops below `VERSION_40` and
   lists a proposal stored at 10 or 11 as "neither DSE 6 nor HCD 2.0"; this patch makes it decode the DSE 5.1 rows with
-  P31's mapping (its production below; P31's PR body names P35, but the Paxos rollback is this patch's).
-* Production: `tools/dsepreflight/PaxosRollback.java` and `PaxosRollbackReport.java` (the data centers of a 5.1 node
-  from the snapshot's `system.peers`, not `DseNodesFiles`; stored versions 10 and 11 through P31's mapping; the same
-  open-round rule, Q64.62 notes), a new `tools/dsepreflight/Dse51RollbackInspection.java` (`--rollback-check`: on a
-  drained HCD 2.0 node about to go back to DSE 5.1.51, it refuses while any sstable is not big `me` or has a non-numeric
-  generation, any transaction log is left, a commit log segment holds unflushed data, a hints file of a version other
-  than 1 is left (by its name and its descriptor), or the `pre-hcd-<timestamp>` snapshot of `system` and `system_schema`
-  is missing; it accepts hints files of version 1, which 5.1.51 reads and delivers (Q64.27; P38 makes them the only ones
-  a node in `DSE_5_1` mode writes), and lists them by target, with a warning for a target that the node's saved peers
-  show running HCD 2.0 (a release that is not `3.11.3.` and digits; 9.2.2): 5.1.51 dispatches a hints file only to a
-  peer that gossips its own schema version (Q64.28 item 2.2), which an HCD 2.0 node does not (P31), so such hints wait
-  for the target's own rollback or for this node's next upgrade (Q67 asks to confirm the rule); and a warning of its
-  own, the target named unknown, for a target with no saved peer row (a host that left, or one never saved): 5.1.51
-  deletes the files of a host removed from the ring and rewrites for the current replicas a file whose host id it cannot
-  map to an address (Q64.28 items 2.3 and 2.4), so those hints may reach other replicas or none; it warns about any
-  `SAI+` component file left and lists it, without refusing (decision 3ei; 9.7, item 9: 5.1.51 ignores such a file and
-  removes it with its sstable, A65 Q65.4); it reads P29's 5.1 marker and record by their names,
-  `dse51-upgrade-in-progress` and `dse51-peers-seen` (not DSE 6's), and reports them as files the rollback keeps, the
-  marker while any node runs HCD 2.0, as for DSE 6; it reads P30's record, `dse51-system-columns`, its `.tmp` file and
-  its `.unreadable-*` copies by their names, files of the upgrade deleted with the 5.1 marker at the flag drop; carried
-  forward from P30: a node that goes back to DSE 5.1 must not keep both the 5.1 marker and the record, or its next
-  upgrade keeps and loads the earlier record, so this patch settles which the rollback removes, against its rule of
-  keeping the marker through a rollback (the rollback removes the 5.1 marker, or keeps the marker and removes the
-  record); it lists what the runbook removes before DSE 5.1 starts: the commit log segments, HCD 2.0's saved caches,
-  which 5.1 ignores anyway, Q64.11 item 2, and the `SAI+` files if the operator chooses to; 9.2.6).
-* Tests: `tools/dsepreflight/PaxosRollbackTest` (5.1 snapshot, rows at 11), new
-  `tools/dsepreflight/Dse51RollbackInspectionTest` (each refusal; the three warnings, none of which refuses, each
-  asserted with its own text: an `SAI+` file, a version-1 hints file for an HCD 2.0 target, and one for a target with no
-  saved peer row; P27's 5.1.51 hints file accepted, which has no `.crc32` or statistics companion, since it was copied
-  while DSE had it open, so the acceptance needs neither; a node written by HCD 2.0 in `DSE_5_1` mode accepted; the 5.1
-  marker and record and P30's record reported by their names; a node rolled back with the 5.1 marker and P30's record
-  both kept, reported or refused as this patch settles), `tools/dsepreflight/DsePreflightTest` (options and usage).
+  P31's mapping (P31's PR body names P35, but the Paxos rollback is this patch's). *Resolved (P37 opened): a proposal
+  stored at 10 or 11 on a node going back to DSE 5.1 is DSE 5.1's, decoded through `DseCompat.storedDecodingVersion`
+  (below).*
+* Carried from P29 and P30 (their entries): the names of the 5.1 marker and record, `dse51-upgrade-in-progress` and
+  `dse51-peers-seen` (not DSE 6's); P30's record `dse51-system-columns`, its `.tmp` file and its `.unreadable-*` copies,
+  files of the upgrade deleted with the 5.1 marker at the flag drop; and P30's rule that a node gone back to DSE 5.1
+  must not keep both the 5.1 marker and the record, or its next upgrade keeps and loads the earlier record, this patch
+  settling which the rollback removes (9.7, item 22, 3ek). *Resolved (P37 opened): the rollback keeps the 5.1 marker, as
+  for DSE 6, and removes the record and its `.tmp` file; the check lists the record for removal, and P35's node
+  inspection blocks a node that kept both (below; 9.7, item 69).*
+* Carried from P33 (its entry): the sentence of the refusal of the workloads DSE 5.1 stored, which tells the rollback to
+  delete the 5.1 marker and P30's record, reworded to the record only if this patch keeps the marker (9.7, item 39,
+  3ek). *Resolved (P37 opened): reworded (below).*
+* Production:
+  * The rollback check (`tools/dsepreflight/Dse51RollbackInspection.java`, new, 931 lines; the option
+    `--rollback-check`): on a drained HCD 2.0 node in `DSE_5_1` mode about to go back to DSE 5.1.51, before the restore
+    of `system` and `system_schema` and before DSE 5.1 starts. It reads file names, the descriptors of the hints files,
+    the entries of the commit log segments (counted through a `CommitLogReader` subclass, never decoded) and the
+    sstables of `system.local` and `system.peers` of the data directories, from scratch copies
+    (`DseTableReader.readBig`), and never writes to the node's files; the directories come from DSE's `cassandra.yaml`,
+    or from `--commitlog-dir`, `--hints-dir` and `--metadata-dir` where HCD 2.0's `cassandra.yaml` sets others, the
+    saved caches directory from DSE's `cassandra.yaml` or DSE's default only, no option setting HCD 2.0's (9.7,
+    item 76); the snapshot is the one `--snapshot` names, whatever its tag, else the only complete `pre-hcd-*` one. Its
+    report (`kind` `dse51_rollback_check`, `FORMAT_VERSION` 1, written with `--json`) holds, beside the findings, the
+    version-1 hints files by the host their descriptor names (`hints_by_target`), what the rollback removes
+    (`to_remove`: the commit log segments, the saved caches, which DSE 5.1 ignores anyway, Q64.11 item 2,
+    `dse51-system-columns` and its `.tmp`), what it may remove (`may_remove`: the SAI component files) and what it keeps
+    (`kept`: `dse51-upgrade-in-progress`, `dse51-peers-seen`, the `.unreadable-*` copies of the record, the version-1
+    hints files with their `.crc32` and `-Statistics.hints` companions, the snapshot). Exit codes: 0 when the node can
+    go back to DSE 5.1 (warnings allowed), 1 on a blocking finding, 2 on a usage or inspection error. The printed report
+    states its precondition, not verified by the tool: HCD 2.0 stopped after a successful drain, `system` and
+    `system_schema` not restored yet, DSE 5.1 not started.
+  * The Paxos rollback (`tools/dsepreflight/PaxosRollback.java`, +231/−37; `PaxosRollbackReport.java`, +10/−1):
+    `--paxos-rollback` tells a node going back to DSE 5.1 as the node inspection tells a DSE 5.1 node
+    (`DsePreflight.isDse51Node`: DSE 6's `nodes/local` first, then `ds_version.txt`, then big `m*` sstables of
+    `system.local`); on such a node the big sstables, DSE 5.1's `me` and HCD 2.0's `me` in `DSE_5_1` mode, are read from
+    scratch copies (`DseTableReader.readBig` with a snapshot, and the new `readBigSSTable`); the data centers come from
+    `system.local` and `system.peers` of the `pre-hcd-<timestamp>` snapshot, DSE 5.1 having no nodes files, and the
+    texts that name "the nodes files" name those tables instead (`--dc` checked against `system.local`,
+    `EverywhereStrategy` counted from them); a proposal stored at 10 or 11 is DSE 5.1's (`written_by` `DSE 5.1`),
+    decoded through P31's `DseCompat.storedDecodingVersion` (the 3.0 layout read at `VERSION_40`), one at `VERSION_40`
+    HCD 2.0's, and one at a DSE 6 version or below 3.0 listed without being decoded, with a note; the open-round rule
+    unchanged (Q64.62 notes); the report gains `rollback_to: DSE 5.1`, absent for DSE 6, and its title names DSE 5.1.
+  * The command line (`tools/dsepreflight/DsePreflight.java`, +107/−10): the new mode `--rollback-check`, which takes
+    only its own options (`ROLLBACK_CHECK_OPTIONS`) and refuses a node inspected as a DSE 6 node; `--snapshot` taken by
+    both rollback modes; `--paxos-rollback --rollback-check` refused; the usage, the help and the descriptions of `--dc`
+    and `--snapshot` name the new mode and DSE 5.1's source in every run (9.7, item 73).
+  * The node inspection (`tools/dsepreflight/Dse51NodeInspector.java`, +75/−23): the files HCD 2.0 writes in the
+    metadata directory read by its listing first, then by name, a marker that cannot be seen counted as there, as the
+    start of HCD 2.0 counts it; P30's record beside the 5.1 marker now blocking (`DSE51_SYSTEM_COLUMNS`), the safety net
+    of a rollback made without the check, worded for a directory only partly readable ("or may hold it: its presence
+    cannot be checked", "not listed, but HCD 2.0's start cannot check it and counts it as there", "may have kept"), its
+    remedy the deletion of the record and its `.tmp`, the marker kept; the record without the marker, its `.tmp` and its
+    `.unreadable-*` copies still an info.
+  * Shared helpers (`tools/dsepreflight/NodeInspector.java`, +49/−9; `DseTableReader.java`, +58/−9):
+    `NodeInspector.hintsFileHeader` (version, host id, parameters; `hintsFileParameters` delegates to it),
+    `NodeInspector.RUN_AS_DSE_USER` and `POINT_AT_DATA_DIRECTORIES` (the same bytes as the literals they replace),
+    `PaxosRollback.notASnapshotTag`; `DseTableReader.readBig` with a snapshot, and `readBigSSTable`.
+  * The aggregate (`tools/dsepreflight/ClusterAggregate.java`, +20/−8): the reports of the check skipped
+    (`ROLLBACK_CHECK_REPORT_SKIPPED`, an info), as Paxos rollback reports are.
+  * The server, no change of behaviour in any mode: `service/Dse6NonCoreTraces.java` (+6/−5), in `DSE_5_1` only, the
+    sentence of the refusal of the workloads DSE 5.1 stored now "The rollback must delete <record>, which holds what
+    this node read of system.local and system.peers at its first start in DSE_5_1 mode, or the next start, with <marker>
+    kept as the rollback keeps it, reads the same workloads again" (before: "must delete <marker> and <record>");
+    `db/Dse51SystemTables.java` (+10/−8), a javadoc: the record deleted with the marker at the flag drop, and alone at a
+    rollback.
+* Checks of the rollback check (blocking unless said; the codes of the report):
+  * `SSTABLE_FORMAT`: an sstable that is not big `me` with a numeric generation (P35's `sstableProblem`);
+    `SSTABLE_WITHOUT_TOC`, a warning;
+  * `TRANSACTION_LOG`: any `*_txn_*.log` left;
+  * `COMMITLOG_UNFLUSHED`: a segment that holds an entry, since a drain leaves none (deviation 5), its remedy a start of
+    HCD 2.0 in `DSE_5_1` mode, a drain that exits 0 and logs `DRAINED`, a stop and the check again; a
+    `CommitLog-*.log.replayed` segment, which HCD 2.0 replayed and set aside, listed for removal and not read;
+    `COMMITLOG_UNREADABLE`: a segment that cannot be read to its end, or a directory that cannot be listed;
+    `COMMITLOG_DIRECTORY_MISSING`, a warning;
+  * `HINTS_VERSION`: a hints file of a version other than 1, by its name or by its descriptor;
+    `HINTS_DESCRIPTOR_UNREADABLE`: an empty or damaged descriptor; `HINTS_UNREADABLE`: a directory that cannot be
+    listed; `HINTS_DIRECTORY_MISSING`, a warning;
+  * `SNAPSHOT_MISSING` and `SNAPSHOT_AMBIGUOUS`: the snapshot of `system.local`, `system.peers` and DSE 5.1's ten
+    `system_schema` tables, with sstables of `system.local` and `system_schema.keyspaces`: none, or several complete
+    `pre-hcd-*` ones without `--snapshot`;
+  * `MARKER_NOT_FOUND` and `METADATA_UNREADABLE`: a metadata directory without `dse51-upgrade-in-progress`, which HCD
+    2.0 writes at its first start in `DSE_5_1` mode (the directory read is then not HCD 2.0's), or that cannot be
+    listed;
+  * `UNREADABLE_INPUT`: DSE's `cassandra.yaml` that cannot be read, a data or table directory that is missing or cannot
+    be listed; `INSPECTION_ERROR`: an unexpected error of a part of the check (9.7, item 75);
+  * warnings, none of which refuses: `HINTS_FOR_HCD`, a version-1 hints file for a target that `system.peers` does not
+    show running DSE 5.1 (HCD 2.0, or no release recorded, deviation 4): DSE 5.1.51 dispatches a hints file only to a
+    peer that gossips its own schema version (Q64.28 item 2.2), which an HCD 2.0 node does not (P31), so these hints
+    wait for the target's own rollback or for this node's next upgrade (A67, Q67.7); `HINTS_FOR_UNKNOWN_TARGET`, a
+    target in neither `system.local` nor `system.peers` (a host that left, or one never saved: DSE 5.1.51 deletes the
+    files of a host removed from the ring and rewrites for the current replicas a file whose host id it cannot map,
+    Q64.28 items 2.3 and 2.4); `HINTS_TARGETS_UNKNOWN`, the two tables unreadable, the targets not checked; `SAI_FILES`,
+    the `SAI+` component files left, listed (decision 3ei; 9.7, item 9: DSE 5.1.51 ignores them and removes them with
+    their sstable, A65 Q65.4); `SAVED_CACHES_UNREADABLE`;
+  * infos: `DSE51_SYSTEM_COLUMNS`, the record and its `.tmp` listed for removal (deviation 2);
+    `DSE51_SYSTEM_COLUMNS_COPIES`; `MIXED_PHASE_MARKER`; `HINTS`, the version-1 files kept by target; `SNAPSHOT`;
+    `DEFAULTS_ASSUMED`; `ROLLBACK_REMOVES` and `ROLLBACK_KEEPS`.
+* Texts, all new but for P35's `DSE51_SYSTEM_COLUMNS`, now blocking beside the marker, P33's reworded sentence, the
+  Paxos rollback's texts that name the source of the data centers, and the usage and help (the PR body quotes
+  `DSE51_SYSTEM_COLUMNS` of both, `COMMITLOG_UNFLUSHED`, `HINTS_FOR_HCD`, `HINTS_DESCRIPTOR_UNREADABLE`,
+  `MARKER_NOT_FOUND`, three of the Paxos rollback and the usage error); none names a plan id, which
+  `DsePreflightTest.noTextOfTheToolHoldsAPlanDecisionId` checks over every literal of the package. The DSE 6 runs of the
+  tool keep their findings, texts and order.
+* Tests: new `tools/dsepreflight/Dse51RollbackInspectionTest` (22: a node written by HCD 2.0 in `DSE_5_1` mode ready;
+  each refusal, the sstables, a transaction log, the commit log (a segment that holds mutations, one that cannot be
+  read, a directory that cannot be listed), hints files of another version or with a damaged descriptor, a hints
+  directory missing or that cannot be listed, the snapshot (missing, incomplete, several, copies without sstables,
+  several data directories), the metadata directory (the files of the upgrade by their names, read by the names listed,
+  one that cannot be listed, no marker), the inputs, a table directory that cannot be listed; the companions of the
+  hints files kept; the warnings, each with its own text: `SAI_FILES`, `HINTS_FOR_HCD`, `HINTS_FOR_UNKNOWN_TARGET`, an
+  unlistable saved caches directory; the aggregate skipping the report; a DSE 6 node refused), new
+  `tools/dsepreflight/Dse51PaxosRollbackTest` (5: the rows DSE 5.1 stored decoded and the snapshot's system tables read;
+  those tables unreadable; the data center from the options or `cassandra-rackdc.properties`; `EverywhereStrategy`
+  counted from the snapshot; a DSE 6 node kept on the DSE 6 path, `aDse6NodeKeepsTheDse6Path`), new
+  `tools/dsepreflight/Dse51RollbackCommitLogTest` (1, `aDrainLeavesNoMutationInTheCommitLog`: real segments written
+  through this software's commit log in a `CQLTester`, their entries counted, none left once every table is flushed, the
+  segments recycled and the commit log shut down, as `nodetool drain` does), `tools/dsepreflight/Dse51PreflightTest`
+  (43: one new case, `theRecordBesideTheMarkerBlocksInADirectoryOnlyPartlyReadable`, and
+  `theFilesOfAnEarlierRunOfHcdAreReportedByTheirNames` extended: the record beside the marker blocking, an info again
+  once the marker is gone), `tools/dsepreflight/DsePreflightTest` (150: one new case,
+  `theRollbackCheckTakesOnlyItsOptions`), `tools/dsepreflight/DsePreflightToolTest` (5: one new case,
+  `theRollbackCheckRunsAsAnOfflineClientThroughMain`), `service/Dse6NonCoreTracesTest` (25: the expected text of the
+  reworded sentence), and the fixture `Dse51NodeFixture` (`rollbackCheckArgs`). `PaxosRollbackTest` untouched (deviation
+  1); no DSE 6 test assertion changed. The permission cases run when the tests do not run as root, and are skipped as
+  root.
+* Tests on P27's fixtures: DSE 5.1.51's `system.paxos` sstable (`me-1-big`, two committed rounds at 11) in the snapshot,
+  and the update of its first commit (`select-paxos.txt`, at 11) as a DSE 5.1 proposal; node 1's `system.local`,
+  `system.peers` and `system_schema` (the data centers, the targets of the hints, the schema of `test_ks.lwt`), its
+  configuration, its hints file for node 3 (no `.crc32` or statistics companion, since it was copied while DSE had it
+  open, accepted as it is), its commit log segment (holding mutations, the refusal) and its transaction log of a
+  compaction (the refusal). Generated, where no capture holds the case, as big `me` by the test JVM, a client in the DSE
+  5.1 mode (P34), or by hand: open proposals at 11 and 10 (the capture holds committed rounds only), HCD 2.0's proposals
+  at `VERSION_40`, one at a DSE 6 version and one below 3.0, an empty DSE 5.1 proposal serialized at `VERSION_40`, whose
+  layout is the 3.0 one DSE 5.1 writes at 10 and 11; the `pre-hcd-*` snapshots (copies of the captured system tables),
+  the marker, `dse51-peers-seen`, the record, its `.tmp` and an `.unreadable-*` copy, an empty commit log segment of HCD
+  2.0's version (its header only), a saved cache; sstable names of other versions and with a UUID generation, hints
+  files of version 2, a `v`-named one and damaged descriptors, SAI component names, a keyspace on `EverywhereStrategy`,
+  `system.peers` rows with HCD 2.0's release, directories with partial permissions.
 * Implements: decision 3ed's "the writer is not the whole rollback", 3ef and 3ei (items 6 and 9); analysis section 1,
   P25 row; section 2, "Rollback for 5.1"; Q64.10, Q64.11, Q64.13, Q64.27, Q64.28, Q64.47, Q64.62; Q65.4.
-* Waits on: A67 (Q67.7), for the warning about hints for an HCD 2.0 target only. Q65.4 is answered (A65): DSE 5.1.51
-  ignores SAI component files next to a `me` sstable, with no warning, and removes them with the sstable (MEDIUM in A65,
-  unverified beyond the transaction log record), and does not read `TOC.txt` at start; so the check warns about an
-  `SAI+` component and does not refuse (decision 3ei; 9.7, item 9; with P33's refusal of SAI indexes such a file is not
-  expected at all). The warning about hints for an HCD 2.0 target rests on A64's reading of the dispatch rule (Q64.28
-  item 2.2, HIGH), which Q67 asks again with the rest of the hints path; if A67 differs, P38 changes the warning
-  (`Dse51RollbackInspection.java`).
-* Decided (3ek; 9.7, items 22 and 39), to apply when the patch is written: P30's record and P33's refusal of the stored
-  workloads stay as they are; this patch settles which of the 5.1 marker and P30's record the rollback removes, and, if
-  it keeps the marker, rewords P33's text, which tells the rollback to delete both, to remove the record only.
-* Gate: the tests above; `tools/dsepreflight/ClusterAggregateTest`, `DsePreflightToolTest`. Lab: rollback of one HCD
-  2.0 node to 5.1.51 in the middle of a rolling upgrade, and of a single-node cluster, each keeping what clients wrote
-  on HCD 2.0 (counted rows before and after); the check run before each.
-* Outside `DSE_5_1`: none.
-* Size: M; ~950 production, ~1 400 test lines (with 3ei, the version-1 hints and the three warnings; ~900 and ~1 300
-  before; the two file names carried from P29 and the record and the rollback rule carried from P30 fit within it).
+* Waits on: A67 (Q67.7), for `HINTS_FOR_HCD` only, which rests on A64's reading of the dispatch rule (Q64.28 item 2.2,
+  HIGH); if A67 differs, P38 changes the warning (`Dse51RollbackInspection.java`); the owner's sign-off of 9.7,
+  items 68 to 76 (the PR body's deviations 1 to 7, the texts in every run, P35's text left as it is, the points the
+  tests do not reach and the saved caches directory); the lab (below). Q65.4 is answered (A65): DSE 5.1.51 ignores SAI
+  component files next to a `me` sstable, with no warning, and removes them with the sstable (MEDIUM in A65, unverified
+  beyond the transaction log record), and does not read `TOC.txt` at start; so the check warns about an `SAI+` component
+  and does not refuse (decision 3ei; 9.7, item 9; with P33's refusal of SAI indexes such a file is not expected at all).
+  Items 45 to 67, open, change none of P37's code as written; items 57 to 62 concern P35's inspection, which P37 changes
+  only for the record beside the marker (item 69); item 56 now has the case it names (its update).
+* Decided (3ek; 9.7, items 22 and 39), applied as the patch is written: P30's record and P33's refusal of the stored
+  workloads stay as they are; the rollback keeps the 5.1 marker, as for DSE 6, and removes P30's record and its `.tmp`
+  file, so P33's text, which told the rollback to delete both, names the record only, the marker kept.
+* Gate as run on the patch branch (JDK 17) and at the port (`4bdfda255d`), green: `Dse51PaxosRollbackTest` (5),
+  `Dse51RollbackInspectionTest` (22), `Dse51RollbackCommitLogTest` (1), `DsePreflightTest` (150), `DsePreflightToolTest`
+  (5), `Dse51PreflightTest` (43), `ClusterAggregateTest` (43), `PaxosRollbackTest` (29), `Dse6NonCoreTracesTest` (25);
+  checkstyle and checkstyle-test. Not run: the lab (9.5, cells 6 and 7: the rollback of one HCD 2.0 node to 5.1.51 in
+  the middle of a rolling upgrade, and of a single-node cluster, each keeping what clients wrote on HCD 2.0, the rows
+  counted before and after, the check run before each).
+* Outside `DSE_5_1`: none in the server (the reworded sentence is built in `DSE_5_1` only; a javadoc). The tool is
+  offline and read-only, and its DSE 6 runs keep their findings, texts and order, but for the texts every run shows
+  (9.7, item 73): the usage and `--help` name `--rollback-check`, the description of `--dc` names DSE 5.1's source,
+  `--snapshot`'s description and its misuse text ("applies only to --paxos-rollback and --rollback-check") name both
+  rollback modes, and `--paxos-rollback --rollback-check` is refused; `--paxos-rollback` routes by `isDse51Node`, which
+  on a DSE 6 node returns false from its `nodes/local` or its `ds_version.txt`
+  (`Dse51PaxosRollbackTest.aDse6NodeKeepsTheDse6Path`); the aggregate's new skip changes nothing for DSE 6 reports.
+* Deviations from the entry as planned (each folded in above; the PR body's numbers): (1) the DSE 5.1 Paxos cases in a
+  new `Dse51PaxosRollbackTest`, not in `PaxosRollbackTest`, which initialises its JVM with DSE 6's trie version `bb` in
+  `NONE`, while the DSE 5.1 sstables are big `me`, which only a client in `DSE_5_1` mode writes (9.7, item 68); (2) the
+  record does not refuse the rollback check, listed for removal as an info, and the refusal of a node that kept both is
+  P35's node inspection at the next upgrade, a change to P35 (item 69); (3) refused beyond the entry: an empty or
+  damaged hints descriptor, a missing marker or a metadata directory that cannot be listed, several complete snapshots
+  without `--snapshot`, which the check takes too, and a snapshot copy of `system.local` or `system_schema.keyspaces`
+  without an sstable (item 70); (4) a peer with no release recorded counts as HCD 2.0 for `HINTS_FOR_HCD`, only
+  `3.11.3.<build>` being DSE 5.1 (9.2.2), and (5) "unflushed data" is any entry in a segment, since a drain leaves none
+  (item 71); (6) beyond the entry: the aggregate's `ROLLBACK_CHECK_REPORT_SKIPPED`, the warnings of a missing commit log
+  or hints directory and of a saved caches directory that cannot be listed, the hints grouped by the host id of their
+  descriptor, and `--snapshot` for the check (item 70); (7) the size (item 72). Not among the PR body's deviations: the
+  texts of the tool every run shows, which the PR body lists under its paths outside 5.1 (item 73); P35's
+  `DSE6_UPGRADE_FILES` text, left as P35 has it (item 74); the points the tests do not reach, `INSPECTION_ERROR` among
+  them (item 75); and the saved caches directory, which no option sets (item 76). Files not in the entry: with code,
+  `DsePreflight`, `Dse51NodeInspector`, `DseTableReader`, `NodeInspector`, `ClusterAggregate`, `Dse6NonCoreTraces` and
+  `Dse51SystemTables`; in tests, `Dse51PaxosRollbackTest`, `Dse51RollbackCommitLogTest`, `Dse51PreflightTest`,
+  `DsePreflightToolTest`, `Dse6NonCoreTracesTest` and `Dse51NodeFixture`.
+* Carried forward: to P38, the warning `HINTS_FOR_HCD`, which waits on A67 (Q67.7) and which P38 changes if A67 differs,
+  and the version-1 hints files listed by target (`hints_by_target`), the files P38 writes to be accepted by the check
+  (P38's entry); to the runbook (9.5), the DSE 5.1 rollback steps: `--paxos-rollback` and `--rollback-check` run before
+  the restore, the record and its `.tmp` deleted and the marker kept, the commit log and the saved caches removed, the
+  SAI files if the operator chooses; to the owner, 9.7's items 68 to 76, and item 56, which now has the case it names
+  (its update); to the lab, cells 6 and 7, not run.
+* Size: L (M planned); ~950 production, ~1 400 test lines planned (with 3ei, the version-1 hints and the three warnings;
+  ~900 and ~1 300 before; the two file names carried from P29 and the record and the rollback rule carried from P30 fit
+  within it); as opened 1 497 production lines and 1 755 test lines (9.3), the production about 1.6 times the estimate,
+  grown with the refusals and warnings beyond the entry, the snapshot and metadata directory read fail-closed and the
+  texts of every failure path (`Dse51RollbackInspection`, 931 lines; `PaxosRollback`, +231/−37; `DsePreflight`,
+  +107/−10), the tests about a quarter above theirs (`Dse51RollbackInspectionTest`, 908; `Dse51PaxosRollbackTest`, 579);
+  not split (9.7, item 72).
 
 #### P38 — DSE 5.1 compatibility: the writer of hints version 1
 
 * Base: P37. Decision 3ei (9.7, item 6): in place of "no writer of hints version 1", a node in `DSE_5_1` mode writes
   the hints files DSE 5.1.51 reads, so that a node rolled back to DSE 5.1.51 delivers the hints it stored while it ran
   HCD 2.0 (9.2.6).
+* Carried from P37 (its entry, 2026-11-08): the rollback check accepts any hints file of version 1, lists the files by
+  the host their descriptor names (`hints_by_target`) and keeps them with their `.crc32` and `-Statistics.hints`
+  companions; it refuses a hints file of another version, by its name or its descriptor, and one with an empty or
+  damaged descriptor; its warning `HINTS_FOR_HCD`, a version-1 file for a target that `system.peers` does not show
+  running DSE 5.1 (a peer with no release recorded counted with them, 9.7, item 71), waits on A67 (Q67.7), and this
+  patch changes it if A67 differs (`Dse51RollbackInspection.java`).
 * Placement: a patch of its own at the end of the chain, not part of P34 and not a renumbered patch beside it. Reasons:
   (1) it needs P31, which opens the pre-4.0 codec to `DSE_5_1` (`Mutation.serializedSize` at 10 or 11 throws while
   `DseCompat.enabled()` is false), and P34, whose storage compatibility mode `DSE_5_1` selects it, so it cannot come
@@ -7308,9 +7486,10 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
      it fails at once with "Got negative replies from endpoints" and status 2 from `nodetool repair`, and the parent
      session stays on the 5.1 replicas until the coordinator restarts (Q66.6); not run by P31;
   6. rollback of one HCD 2.0 node to 5.1.51 in the middle of the upgrade, keeping its data (P34, P37; its hints, cell
-     12); P34's part not run by P34;
+     12); P34's part not run by P34, P37's (the check and `--paxos-rollback` run before the restore, the rows counted
+     before and after) not run by P37;
   7. a single-node cluster: upgrade, writes, rollback keeping the data; and, separately, the flag drop that ends its
-     window (9.2.5);
+     window (9.2.5); the rollback, with P37's check run before it and the rows counted, not run by P37;
   8. two data centers, one of them a single node at one replica (small clusters are supported);
   9. the flag drop after the last node: batches and Paxos rows stored by 5.1 read after it (P31; not run by P31), new
      sstables at `nb` (P34); an incremental repair coordinated by a node past the flag drop, refused by a participant
@@ -7428,24 +7607,33 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
   run on HCD 2.0's JDK, does not see DSE's Java 8; item 55); port 8609 unused by HCD 2.0 (Q64.60); the rollback (before
   the drain, wait for the delivery of the hints for HCD 2.0 targets, `nodetool listpendinghints`, since DSE 5.1.51 does
   not deliver them, P38; with such a target down, go on with P37's warning: those hints wait for the target's rollback
-  or this node's next upgrade, or are removed and the tables repaired; drain, the check of P37, restore `system` and
-  `system_schema` from `pre-hcd-<timestamp>`, remove the commit log, whose intervals the `me` sstables carry, keep the
-  hints files, which DSE 5.1.51 delivers to its 5.1 targets, remove the `SAI+` component files P37 lists if any, or
-  leave them for DSE 5.1.51 to ignore, remove the 5.1 marker, or keep it and remove P30's record, as P37 settles, start
-  DSE 5.1.51; no `nodes/` directory to put back); before the flag drop, wait for the delivery of the node's hints (P38's
-  start check refuses a version-1 hints file after it); the flag drop, both settings in one restart on a drained node,
-  after a check that no `*_txn_*.log` file is left (9.2.5), as the end of the rollback window, the node stopped for it
-  with its 5.1 marker and record deleted, and with them P30's record `dse51-system-columns`, its `.tmp` file and its
-  `.unreadable-*` copies, as the DSE 6 files are deleted at the DSE 6 flag drop (no restart in `DSE_5_1` after their
-  deletion: it would write the marker again and record the values from sstables this software has compacted); a node
-  refused for the workloads DSE 5.1 stored goes back to DSE 5.1 by the rollback, which deletes the 5.1 marker and P30's
-  record too, or the next start reads the same workloads again (P33); an upgraded node started while replicas of
-  `system_auth` are down waits up to `dse_restrictions_check_wait_seconds` (120 s) and then, when the read still fails
-  on the request (replicas unavailable, a timeout, a read failure), starts on the check of its own replica, with a WARN,
-  when that replica holds DSE 5.1's table and nothing refused; a read aborted by the guardrails or failing otherwise
-  still refuses the start, which `dse_restrictions_local_check_only` covers, as it covers a start at once on that check
-  (P33; 9.7, item 43, 3ek, applied); with DSE 5.1's default of one replica of `system_auth`, the wait comes at every
-  start while any other node is down. Tables and views compacted by `DateTieredCompactionStrategy` are altered on 5.1 to
+  or this node's next upgrade, or are removed and the tables repaired; drain and stop HCD 2.0, then, before the restore,
+  run `dsepreflight --paxos-rollback` (the open Paxos rounds and their serial reads) and `dsepreflight --rollback-check`
+  (P37: it refuses while DSE 5.1.51 could not start on the files left or would lose what they hold, and lists what the
+  rollback removes and keeps; with `--snapshot <tag>` when the node has several complete `pre-hcd-*` snapshots, or the
+  snapshot taken before the upgrade has another tag, and `--commitlog-dir`, `--hints-dir` and `--metadata-dir` when HCD
+  2.0's `cassandra.yaml` sets other directories than DSE's), restore `system` and `system_schema` from
+  `pre-hcd-<timestamp>`, remove the commit log, whose intervals the `me` sstables carry, and HCD 2.0's saved caches (the
+  check lists DSE's saved caches directory; one HCD 2.0's `cassandra.yaml` sets elsewhere is emptied by hand, 9.7,
+  item 76), keep the hints files of version 1 with their companions, which DSE 5.1.51 delivers to its 5.1 targets,
+  remove the `SAI+` component files P37 lists if the operator chooses, or leave them for DSE 5.1.51 to ignore, delete
+  P30's record `dse51-system-columns` and its `.tmp` file, if there, and keep the 5.1 marker and `dse51-peers-seen`
+  (P37: with the record and the marker both kept, the next upgrade would load the record of the upgrade rolled back,
+  which P35 blocks), start DSE 5.1.51; no `nodes/` directory to put back); before the flag drop, wait for the delivery
+  of the node's hints (P38's start check refuses a version-1 hints file after it); the flag drop, both settings in one
+  restart on a drained node, after a check that no `*_txn_*.log` file is left (9.2.5), as the end of the rollback
+  window, the node stopped for it with its 5.1 marker and record deleted, and with them P30's record
+  `dse51-system-columns`, its `.tmp` file and its `.unreadable-*` copies, as the DSE 6 files are deleted at the DSE 6
+  flag drop (no restart in `DSE_5_1` after their deletion: it would write the marker again and record the values from
+  sstables this software has compacted); a node refused for the workloads DSE 5.1 stored goes back to DSE 5.1 by the
+  rollback, which deletes P30's record and keeps the 5.1 marker (P37), or the next start reads the same workloads again
+  (P33, its text reworded by P37); an upgraded node started while replicas of `system_auth` are down waits up to
+  `dse_restrictions_check_wait_seconds` (120 s) and then, when the read still fails on the request (replicas
+  unavailable, a timeout, a read failure), starts on the check of its own replica, with a WARN, when that replica holds
+  DSE 5.1's table and nothing refused; a read aborted by the guardrails or failing otherwise still refuses the start,
+  which `dse_restrictions_local_check_only` covers, as it covers a start at once on that check (P33; 9.7, item 43, 3ek,
+  applied); with DSE 5.1's default of one replica of `system_auth`, the wait comes at every start while any other node
+  is down. Tables and views compacted by `DateTieredCompactionStrategy` are altered on 5.1 to
   `TimeWindowCompactionStrategy` before the first node, since HCD 2.0 refuses the start on them (P33; 9.7, item 44, 3ek,
   applied); for a table restricted to rows, `UNRESTRICT ROWS` and then the `REVOKE` of its `rows/` grants, which
   `UNRESTRICT ROWS` leaves and HCD 2.0 refuses at start (P33, P36: the tool blocks on `rows/` grants whether or not a
@@ -7476,9 +7664,9 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
 A65 and A66 answered Q65 and Q66 (2026-11-04). Each row names the patches its answer now feeds; what an answer read in
 the source but could not observe goes to the lab cell named (9.5); P27's capture (cell 1, done) observed what the rows
 say, its confirmations and corrections in each row. Every owner's choice of 9.7 up to item 44 is decided (items 1 to 15
-by 3ei, 3eg and 3ej, item 20 by the owner, items 16 to 19 and 21 to 44 by 3ek), and items 45 to 67, raised by P34 (45 to
-54), the commits of 3ek in P29 and P31 (55 and 56), P35 (57 to 62) and P36 (63 to 67), are open; and Q67 (2026-11-06) is
-open, for P38 and for P37's warning about hints for HCD 2.0 targets.
+by 3ei, 3eg and 3ej, item 20 by the owner, items 16 to 19 and 21 to 44 by 3ek), and items 45 to 76, raised by P34
+(45 to 54), the commits of 3ek in P29 and P31 (55 and 56), P35 (57 to 62), P36 (63 to 67) and P37 (68 to 76), are open;
+and Q67 (2026-11-06) is open, for P38 and for P37's warning about hints for HCD 2.0 targets.
 
 | Answer | Question | Patches and items it feeds |
 |---|---|---|
@@ -7500,15 +7688,15 @@ open, for P38 and for P37's warning about hints for HCD 2.0 targets.
 ### 9.7 The owner's choices
 
 Every item up to 44 is decided; items 45 to 54, raised by P34 (2026-11-07), 55 and 56, raised by the commits of 3ek in
-P29 and P31 (2026-11-07), 57 to 62, raised by P35 (2026-11-07), and 63 to 67, raised by P36 (2026-11-07), are open, each
-with its recommendation. Items 1 to 15: item 11 by decisions 3eg and 3ej (the IBM header on every file the series adds
-other than a fixture), the others by decision 3ei (2026-11-06; the owner: "keep dse6-split / implement the writer for
-the old hint format / the rest is good, let's go"). Item 20, raised by P27's capture, by the owner (2026-11-06). Items
-16 to 19 and 21 to 44, raised by P29 (16 and 17), P27's capture (18 and 19), P30 (21 and 22), the restack of P28 to P30
-on P27 (23), P31 (24 to 30), P32 (31 to 37) and P33 (38 to 44), and 3ej's reading of item 11, by decision 3ek
-(2026-11-07; the owner: "Item 23: ok / Item 43: fall back / Section 9.7: yes to all"), each as the plan recommends: for
-item 23 the recommendation (c), for item 43 the change to P33 ("fall back"). Each item keeps its text, with the decision
-below it.
+P29 and P31 (2026-11-07), 57 to 62, raised by P35 (2026-11-07), 63 to 67, raised by P36 (2026-11-07), and 68 to 76,
+raised by P37 (2026-11-08), are open, each with its recommendation. Items 1 to 15: item 11 by decisions 3eg and 3ej (the
+IBM header on every file the series adds other than a fixture), the others by decision 3ei (2026-11-06; the owner: "keep
+dse6-split / implement the writer for the old hint format / the rest is good, let's go"). Item 20, raised by P27's
+capture, by the owner (2026-11-06). Items 16 to 19 and 21 to 44, raised by P29 (16 and 17), P27's capture (18 and 19),
+P30 (21 and 22), the restack of P28 to P30 on P27 (23), P31 (24 to 30), P32 (31 to 37) and P33 (38 to 44), and 3ej's
+reading of item 11, by decision 3ek (2026-11-07; the owner: "Item 23: ok / Item 43: fall back / Section 9.7: yes to
+all"), each as the plan recommends: for item 23 the recommendation (c), for item 43 the change to P33 ("fall back").
+Each item keeps its text, with the decision below it.
 
 **Decided by 3ek, applied (2026-11-07).** The decisions that change code in an opened patch; each change was added to
 the patch's pull request as a commit of its own (P29 at `c5decbcd2f`, P31 at `0d12f3403e`, P33 at `31e51deb81`), the
@@ -7537,8 +7725,10 @@ notes of items 23, 39, 43 and 44 (9.5). Pending beside them: the two questions i
 questionnaire (9.5). *Taken by P36 (2026-11-07): items 18, 41 and 44, as decided, the remedy for a restricted view
 stated marked as not validated, the repair of the leftover row still waiting on the trial (item 18's update).*
 *Validated by the local trial (2026-11-07): the remedy for a restricted view as P36 states it, and the repair of the
-leftover row chosen, both for the runbook; P36's and P33's texts follow as item 64 proposes, open to the owner (item
-18's validation note).*
+leftover row chosen, both for the runbook; P36's and P33's texts follow as item 64 proposes, open to the owner
+(item 18's validation note).* *Taken by P37 (2026-11-08): items 22 and 39, the rollback keeping the 5.1 marker and
+removing P30's record and its `.tmp` file, P33's text reworded to the record only, and P35's node inspection blocking a
+node that kept both (items 22's and 39's updates; item 69).*
 
 1. The source selector `internode_compatibility_mode: DSE_5_1` (9.2.1), and the storage mode of the same name, the two
    requiring each other (9.2.4). *Decided (3ei, the owner, 2026-11-06): as recommended.*
@@ -7797,7 +7987,9 @@ leftover row chosen, both for the runbook; P36's and P33's texts follow as item 
     and loads the earlier record: the rollback removes the marker, or keeps the marker and removes the record, which P37
     settles. Values only the commit log holds are not captured. **Recommendation:** keep it, as P30 has it. *Decided
     (3ek, the owner, 2026-11-07): as recommended: kept, as P30 has it; P37 settles which of the 5.1 marker and the
-    record the rollback removes.*
+    record the rollback removes.* *Applied (2026-11-08, P37 opened): the rollback keeps the 5.1 marker, as for DSE 6,
+    and removes the record and its `.tmp` file; P37's check lists the record for removal, and P35's node inspection,
+    changed by P37, blocks a node that kept both (item 69).*
 23. A hints file without its statistics companion (new with the restack of P28 to P30 on P27). A DSE 5.1 hints file left
     open when the node was killed has no `-Statistics.hints` companion, as P27's captured file, copied while open. At
     each load of such a file `HintsDescriptor.loadStatsComponent` logs "Cannot read stats component `<path>` for hints
@@ -7954,7 +8146,9 @@ leftover row chosen, both for the runbook; P36's and P33's texts follow as item 
     record, against P37's rule of keeping the marker through a rollback), with the record removed too.
     **Recommendation:** keep both, as P33 has them; if P37 settles on keeping the marker, P37 rewords this text to
     remove the record only (carried forward to P37). *Decided (3ek, the owner, 2026-11-07): as recommended: both kept,
-    as P33 has them; if P37 settles on keeping the marker, P37 rewords the text to remove the record only.*
+    as P33 has them; if P37 settles on keeping the marker, P37 rewords the text to remove the record only.* *Applied
+    (2026-11-08, P37 opened): P37 keeps the marker, so the sentence of P33's refusal now tells the rollback to delete
+    P30's record only, "with <marker> kept as the rollback keeps it" (`Dse6NonCoreTraces`, in `DSE_5_1` only; item 69).*
 40. Sites kept on `DSE_6`, and the recheck scheduled (new with P33, its deviations 4 to 6). `DseViewWireFormat` stays
     `DSE_6` only, with a javadoc saying why, where the entry opened it as a no-op: the behaviour is the same, DSE 5.1's
     views having no hidden column (Q64.24 item 2), and no gate is opened for nothing.
@@ -8206,7 +8400,10 @@ leftover row chosen, both for the runbook; P36's and P33's texts follow as item 
     place the operator of such a node reads, and its first remedy would send that node into a mode its peers do not
     speak. P29's `NONE` refusal, which shares the first remedy, is left as it is unless the owner extends (a) to it; the
     follow-up commit on P34's texts (`7a8cae0db6`, P34's entry) made the same remedy name `storage_compatibility_mode:
-    DSE_5_1` and the big format, and (a) is written to fit with it.
+    DSE_5_1` and the big format, and (a) is written to fit with it. *Update (2026-11-08, P37 opened): P37 keeps the 5.1
+    marker through a rollback (items 22 and 39, applied; item 69), so every rolled-back node of a cluster later upgraded
+    to DSE 6 still has it, the case this item names; this strengthens (a), whose rewording such a node needs. The
+    recommendation is unchanged.*
 57. The Thrift clients connected (new with P35, its deviation 2). The entry planned the `connectedThriftClients` gauge
     of `ClientMetrics` reported beside the Thrift check; reading it needs a JMX client, which the tool does not have
     (with `--nodetool` it runs read-only `nodetool` commands only), so `THRIFT` names the gauge
@@ -8346,3 +8543,93 @@ leftover row chosen, both for the runbook; P36's and P33's texts follow as item 
     DSE 5.1 node can hold the state the branch reports, and the branch is DSE 6's code on DSE 5.1's rows.
     **Recommendation:** keep both untested, as noted here: (1) guards against a reader failure no fixture provokes, and
     (2) reports a state DSE 5.1 does not write.
+68. The DSE 5.1 Paxos cases in a new test class (new with P37, its deviation 1). The entry named `PaxosRollbackTest` for
+    the cases of a DSE 5.1 snapshot and of rows at 11. That class initialises its JVM with DSE 6's trie version `bb` in
+    `NONE`, and the DSE 5.1 sstables are big `me`, which only a client in `DSE_5_1` mode writes; so P37 puts the five
+    cases in a new `Dse51PaxosRollbackTest`, one of them pinning that a DSE 6 node keeps the DSE 6 path, and leaves
+    `PaxosRollbackTest` untouched, green at 29. **Recommendation:** keep it: one JVM cannot hold both initialisations,
+    and the DSE 6 class stays as P25 has it, as 9.1's 1.2 asks of the `DSE_6` tests.
+69. The rollback keeps the 5.1 marker and removes P30's record (new with P37, items 22 and 39 applied, and its deviation
+    2, a change to P35). Items 22 and 39 left to P37 which of the two the rollback removes (3ek). P37 keeps the marker,
+    as for DSE 6, and removes the record and its `.tmp` file: with both kept, the next start of HCD 2.0 on the node, the
+    marker there, keeps and loads the record of the upgrade rolled back. Keeping the marker matches P35's
+    `MIXED_PHASE_MARKER` text ("a rollback leaves it") and the DSE 6 rule, and keeps a start in `NONE` or `DSE_6`
+    refused on a rolled-back node (P29, P31). So: (1) the rollback check lists the record for removal
+    (`DSE51_SYSTEM_COLUMNS`, an info), as it lists the commit log, and does not refuse on it, since every node of HCD
+    2.0 in the mode holds one; (2) P35's node inspection of a DSE 5.1 node blocks a record beside the marker
+    (`DSE51_SYSTEM_COLUMNS`, blocking), the safety net of a rollback made without the check, at the next upgrade, the
+    metadata directory read by its listing first and a marker it cannot see counted as there, as the start of HCD 2.0
+    counts it; (3) P33's refusal of the workloads DSE 5.1 stored tells the rollback to delete the record, the marker
+    kept (item 39's rewording). **Recommendation:** keep all three: the marker kept is the rule of the DSE 6 rollback
+    and of P35's texts, the record is the only file whose survival breaks the next upgrade, and the block in P35 catches
+    the node at the one tool every upgrade runs, before HCD 2.0 starts on it; item 56's rewording follows from it (its
+    update).
+70. Refusals, warnings and an option beyond the entry (new with P37, its deviations 3 and 6). (1) Refused: an empty or
+    damaged hints descriptor (`HINTS_DESCRIPTOR_UNREADABLE`), whose hints cannot be delivered (HCD 2.0 deletes an empty
+    one and sets a damaged one aside, or does not start on it, and what DSE 5.1.51 does with one is not known); a
+    metadata directory without the 5.1 marker (`MARKER_NOT_FOUND`) or that cannot be listed (`METADATA_UNREADABLE`), in
+    which the files of the upgrade listed may not be this node's; several complete `pre-hcd-*` snapshots without
+    `--snapshot` (`SNAPSHOT_AMBIGUOUS`); a snapshot copy of `system.local` or `system_schema.keyspaces` with no sstable,
+    as incomplete (`SNAPSHOT_MISSING`); (2) the new `--snapshot` of the check, which takes any tag, shared with the
+    Paxos rollback; (3) the aggregate's `ROLLBACK_CHECK_REPORT_SKIPPED`, an info, as for the Paxos rollback reports; (4)
+    warnings for a missing commit log or hints directory (it may not be HCD 2.0's) and for a saved caches directory that
+    cannot be listed; (5) the hints grouped by the host id of their descriptor, not of their name. **Recommendation:**
+    keep all five: (1) refuses what the check cannot vouch for, fail-closed, as P35 checks DSE 6's files (item 60, point
+    2); (2) and (3) let the check run on a node with several snapshots and next to the aggregate; (4) and (5) report
+    what the operator must look at without refusing what DSE 5.1 accepts, the descriptor naming the host DSE 5.1.51
+    dispatches to.
+71. Two readings of the entry's words (new with P37, its deviations 4 and 5). (1) The entry warned about a target "that
+    the node's saved peers show running HCD 2.0"; P37 warns (`HINTS_FOR_HCD`) about a target that `system.peers` does
+    not show running DSE 5.1, a peer with no release recorded counted with HCD 2.0, since only `3.11.3.` and digits is
+    DSE 5.1 (9.2.2) and DSE 5.1.51 delivers to a peer only once it gossips the same schema version; (2) the entry
+    refused "a commit log segment that holds unflushed data"; P37 refuses (`COMMITLOG_UNFLUSHED`) a segment that holds
+    any entry: a drain leaves none (tested on real segments, `Dse51RollbackCommitLogTest`), so an entry means the node
+    was not drained after it was written, whether or not the entry is already in an sstable; comparing with the
+    sstables' commit log intervals would need the schema of every table, and the rollback removes the commit log
+    whatever it holds. **Recommendation:** keep both: (1) warns when the dispatch cannot be known, a warning only, and
+    (2) refuses on the evidence a drain gives, with the remedy of a start, a drain and the check again.
+72. The size (new with P37, its deviation 7). As opened, 1 497 production lines and 1 755 test lines, against ~950 and
+    ~1 400 (the PR body gives about 1 470, below the count, and about 1 760); the production grew with the refusals and
+    warnings of item 70, the snapshot and the metadata directory read fail-closed, and the texts of every failure path,
+    931 lines in the new `Dse51RollbackInspection` (P37's entry). The series' production lines, summed from 9.3's table,
+    are about 12 000 since P37 opened (about 10 400 without the writer), the tests about 22 050. **Recommendation:**
+    keep P37 as one patch: one rollback check and the Paxos rollback it runs beside, and a split would add a patch,
+    renumber or rebase P38 and redo a finished review, for no review gain.
+73. The tool's texts in every run (new with P37, outside its PR body's deviations: its paths outside 5.1). In every run
+    of the tool, DSE 6 included: the usage and `--help` name `--rollback-check`, with its exit codes; the description of
+    `--dc` names DSE 5.1's source (`system.local` of the snapshot); the description of `--snapshot` and its misuse text
+    ("applies only to --paxos-rollback and --rollback-check") name both rollback modes; and `--paxos-rollback
+    --rollback-check` is refused. No DSE 6 finding, text or order of an inspection changes, and no DSE 6 assertion:
+    `DsePreflightTest` gains a case. So the DSE 6 runs of the tool show new texts, an exception to 9.1's 1.2 (`DSE_6`
+    unchanged) as P35's help is (item 62, point 4). **Recommendation:** keep them: a help that leaves out a mode, or an
+    option text that names one of the two modes that take it, would be wrong in every run, as P28's list of the mode's
+    values is (9.1's 1.2).
+74. P35's `DSE6_UPGRADE_FILES` in a metadata directory that can be listed but not searched (new with P37, a point its
+    review left to P35, the reviewer accepting). P35 looks for DSE 6's marker by its path only (`Files.exists`,
+    `Files.notExists`), so in a directory that can be listed but not searched it says "(or may hold it: its presence
+    cannot be checked)" even where the listing shows the file; P37's `DSE51_SYSTEM_COLUMNS` reads the same directory by
+    its listing first and says what the listing shows. The finding blocks either way, and only its words differ.
+    Options: (a) DSE 6's marker read from the listing first, as P37 reads the DSE 5.1 files, with a test in a directory
+    listed but not searched, as a change of P35's text in the follow-up commit on P36 that items 63 and 64 recommend;
+    (b) leave it as P35 has it. **Recommendation:** (a), in the batch of P36's follow-ups: one finding of the same
+    directory should not say "may" where another says what is there, and that commit already changes P35's texts, so the
+    fix adds no restack of its own.
+75. What the tests of P37 do not reach (new with P37; point 1 noted in its review's first round, points 2 to 4 found by
+    the review of the plan). (1) `INSPECTION_ERROR`, the blocking finding of an unexpected error in a part of the check:
+    every part catches its own errors and reports them under their own codes, so no input of the check reaches it, and
+    its test was not written; (2) a peer with no release recorded, counted with HCD 2.0 for `HINTS_FOR_HCD` (deviation
+    4, item 71): the only case of the warning has a peer with HCD 2.0's release; (3) the check's own
+    `SSTABLE_WITHOUT_TOC` warning, with its remedy worded for HCD 2.0, covered only through P35's tests of the shared
+    scan; (4) the text of `ROLLBACK_KEEPS`, never asserted (the `kept` list it prints is). **Recommendation:** keep (1)
+    untested, as noted here: it guards against a failure of the check's own code, as the node inspection's catch of an
+    unexpected error does; add (2) to (4) as tests in a follow-up commit on P37 (the one of item 76, if the owner takes
+    (a)): (2) pins a deviation the owner signs off, and (3) and (4) are texts the operator acts on.
+76. The saved caches directory (new with P37, found by the review of the plan). The check takes the saved caches
+    directory from DSE's `cassandra.yaml`, else DSE's default, and lists it in `to_remove`; unlike the commit log, hints
+    and metadata directories, no option sets it, so where HCD 2.0's `cassandra.yaml` sets another
+    `saved_caches_directory`, the check lists DSE's and not the one HCD 2.0 wrote. Harmless for the start of DSE 5.1,
+    which ignores HCD 2.0's saved caches (Q64.11 item 2), but the list of what the rollback removes is then wrong.
+    Options: (a) a follow-up commit on P37: `--saved-caches-dir`, taken as `--commitlog-dir` is, with a test, and the
+    tests of item 75's points 2 to 4; (b) the runbook only: a saved caches directory HCD 2.0's `cassandra.yaml` sets
+    elsewhere emptied by hand. **Recommendation:** (a): the check takes every other directory HCD 2.0 can move, and its
+    `to_remove` is what the runbook acts on; until it lands, the runbook says (b).
