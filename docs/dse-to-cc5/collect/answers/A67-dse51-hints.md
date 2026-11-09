@@ -8,7 +8,7 @@
 | Comparison baseline | Apache Cassandra 3.11.3 (tag `cassandra-3.11.3`) |
 | Collector | Bob |
 | Date | 2026-11-09 |
-| Completeness | 3 answered / 7 total, 0 UNANSWERED |
+| Completeness | 7 answered / 7 total, 0 UNANSWERED |
 
 Citation forms: DSE 5.1.51 is cited as `bdp@5.1.51:` followed by the path and the line range; Apache Cassandra 3.11.3 as
 `apache@3.11.3:` followed by the path and the line range. DSE paths of the main tree start with
@@ -353,3 +353,387 @@ follows from reading the cast, with no run).
 
 **Notes.**
 * The unit tests of Apache were not compared.
+
+---
+
+## B. Parameters, files and what DSE 5.1.51 cannot place (Q67.4–Q67.7)
+
+### Q67.4 — The parameters of the descriptor
+
+**Answer.**
+
+1. **Keys (item 1).**
+   * `HintsDescriptor.createCompressionConfig` reads only the key `compression` (DSE 125-137), and `createEncryption`
+     reads only the key `encryption` (150-188). Any other key is ignored, silently: nothing is logged and nothing is
+     refused. It stays in the parameter map, which is kept for equality, hash code and serialization.
+   * An empty map means no compression and no encryption: a plain file.
+   * The JSON of the map is decoded at 440-443 into an immutable map. Text that is not JSON gives a null from the parser
+     and then a NullPointerException; this is inferred and was not traced.
+   * A descriptor with both keys throws an IllegalStateException with the text "a hints file cannot be configured for
+     both compression and encryption" (105). `readFromFileQuietly` catches only IOException, so the exception leaves the
+     catalog load at start (inferred).
+2. **Compression (item 2).**
+   * **Keys of the map:** `class_name` and `parameters` (`ParameterizedClass` 29-30), as in Apache.
+   * **Resolution of a class name:** the hints path uses `CompressionParams.createCompressor` for a `ParameterizedClass`
+     (`CompressionParams` 268-271). It resolves the name through `parseCompressorClass` (190-204), the same way as for
+     `CompressionInfo.db` (A64 Q64.9): a null or empty name gives no compressor; a name without a dot gets the prefix
+     `org.apache.cassandra.io.compress.`; a lookup failure throws a ConfigurationException "Could not create Compression
+     for type `<x>`". The only difference from Apache is that DSE converts the parameter values to strings (a null stays
+     null), where Apache copies the map.
+   * **When the class is created:** lazily. `HintsReader.open` (87) and the `CompressedHintsWriter` constructor (43,
+     followed by an assertion that the compressor is not null) create it.
+   * **Classes that can be named:** `LZ4Compressor`, `SnappyCompressor` and `DeflateCompressor` (`dse-db`, equal to
+     Apache), and, from `dse-core`, `EncryptingLZ4Compressor`, `EncryptingSnappyCompressor`,
+     `EncryptingDeflateCompressor` and `Encryptor`. Any class with a static factory taking a map would resolve.
+     `ChainedCompressor` is abstract with no factory, so it gives "create method not found". Zstd is absent (A64 Q64.9).
+   * **Parameters and defaults:**
+
+     | Class | Parameter | Default and range | Source |
+     |---|---|---|---|
+     | `LZ4Compressor` | `lz4_compressor_type` | `fast`; also `high` | `LZ4Compressor` 55-72, 177-215 |
+     | `LZ4Compressor` | `lz4_high_compressor_level` | 9, range 1 to 17; ignored with a warning when the type is `fast` | same |
+     | `SnappyCompressor` | none (`supportedOptions` is empty) | creating it uses the native library; a missing library gives NoClassDefFoundError or UnsatisfiedLinkError | `SnappyCompressor` 72-75 |
+     | `DeflateCompressor` | none | | `DeflateCompressor` 53-57, 79-82 |
+     | `Encryptor` and the encrypting chains | `cipher_algorithm`, `secret_key_strength`, `iv_length`, `key_provider`, `secret_key_provider_factory_class`, plus the options of the key provider factory | `AES/CBC/PKCS5Padding` and 128 | `Encryptor` 156-165, `EncryptionConfig` 20-27 |
+
+   * **Texts:** "'`<x>`' parameter is ignored when '`<x>`' is '`<x>`'" for the level with the fast type; "Invalid compressor
+     type '`<x>`' specified for LZ4 parameter '`<x>`'. Valid options are `<x>`." and "Invalid value [`<x>`] for
+     parameter '`<x>`'. Value must be between 1 and 17.".
+   * **An option `crc_check_chance`** is removed with the warning "The option crc_check_chance was deprecated as a
+     compression option. You should specify it as a top-level table option instead" (`CompressionParams` 215-223).
+   * **Unknown options:** after creation every provided option is checked against `supportedOptions`. An unknown one
+     throws a ConfigurationException "Unknown compression options `<x>`" (230-232); with no class and options present:
+     "Unknown compression options (`<x>`) since no compression class found". So `chunk_length_in_kb` in a hints
+     compression is refused as unknown.
+   * **When the class cannot be loaded or a parameter is unknown, reading a file.** As numbered steps:
+     1. `HintsReader.open` (75-98) catches only IOException. The ConfigurationException is a RuntimeException
+        (`ConfigurationException`, `RequestValidationException`, `CassandraException`) and leaves `HintsDispatcher.create`.
+     2. `DispatchHintsTask.dispatch` (`HintsDispatchExecutor` 225-249) catches only FSReadError. The exception leaves the
+        task, and the `finally` removes the scheduled-dispatch entry.
+     3. The descriptor was taken from the queue and is not offered again; no failure is recorded and nothing is
+        blacklisted. **The file stays on disk but outside the dispatch queue until the next restart**, when the catalog
+        loads it again.
+     4. The executor's `afterExecute` finds the hidden throwable and passes it to the default uncaught exception handler,
+        which `CassandraDaemon` sets (226-252). It logs the error "Exception in thread `<x>`" with the stack and counts the
+        exception. For an error that is not a file-system error nothing more happens.
+     5. The pool thread survives. The next trigger (10 seconds) tries the other files of the same host, which are
+        unaffected unless they have the same parameters; files of other hosts are not affected.
+     The file is therefore kept, never skipped for good and never deleted.
+3. **Encryption (item 3).** A descriptor without the key `encryption` gives no cipher (`createEncryption` returns null,
+   `HintsDescriptor` 184-187), so the file is read as unencrypted whatever `system_info_encryption` or
+   `transparent_data_encryption_options` say. File and line: `HintsDescriptor` 150-188.
+
+   For the correction of A64: `DseDaemon.maybeEncryptHints` (`DseDaemon` 434-459, called at 706 after the commit-log
+   encryption) acts when `system_info_encryption` is enabled. It sets the hints compression to
+   `EncryptingLZ4Compressor` (`systemEncryptorClass`, 112) through `DatabaseDescriptor.setHintsCompression` (444), with
+   options from `getCompressionOpts` (313-338): the cipher algorithm, the secret key strength, the key provider, and the
+   KMIP host name or the key file in the system key directory under the key name. It then checks the class through
+   `HintsAccessor.getCompressorClass` (`HintsAccessor` 14-22). A mismatch throws "Couldn't set hints compressor class to
+   `<x>`"; other failures log the error "Error setting encryption on hints" and throw "Unable to set encryption
+   settings"; success logs "Hints encryption configured". The writer builds only a `compression` key
+   (`HintsService.createDescriptorParams`, 117-135), so a file written with `system_info_encryption` enabled carries
+   `compression` with `EncryptingLZ4Compressor`, a chain of `LZ4Compressor` then `Encryptor`
+   (`EncryptingLZ4Compressor` 12-25), and the key options are in the file's parameters. The key `encryption` stays
+   unused. `SystemTableEncryptionOptions` defaults (12-18): disabled, AES, 128, chunk 64 KB, key name
+   `system_table_keytab`.
+
+   **Correction of A64 Q64.27 item 3.3:** the sentence "no setting of 5.1.51 makes the writer produce an encrypted
+   hints file" is wrong. With `system_info_encryption` enabled, DSE 5.1.51 writes hints files whose `compression` class
+   is an encrypting chain. A node that reads such a file needs the same class and the same keys.
+
+**Evidence.**
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/hints/HintsDescriptor.java:105,125-188,440-443`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/hints/HintsReader.java:75-98`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/hints/CompressedHintsWriter.java:43`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/hints/HintsDispatchExecutor.java:225-249`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/hints/HintsService.java:117-135`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/config/ParameterizedClass.java:29-30`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/schema/CompressionParams.java:190-232,268-271`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/io/compress/LZ4Compressor.java:55-72,177-215`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/io/compress/SnappyCompressor.java:72-75`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/io/compress/DeflateCompressor.java:53-57,79-82`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/service/CassandraDaemon.java:226-252`
+* `bdp@5.1.51:dse-core/src/main/java/com/datastax/bdp/server/DseDaemon.java:112,313-338,434-459,706`
+* `bdp@5.1.51:dse-core/src/main/java/org/apache/cassandra/hints/HintsAccessor.java:14-22`
+* `bdp@5.1.51:dse-core/src/main/java/org/apache/cassandra/io/compress/EncryptingLZ4Compressor.java:12-25`
+* `bdp@5.1.51:dse-core/src/main/java/org/apache/cassandra/io/compress/Encryptor.java:156-165`
+* `bdp@5.1.51:dse-core/src/main/java/com/datastax/bdp/config/SystemTableEncryptionOptions.java:12-18`
+
+**Confidence.** HIGH for items 1 (keys) and 3 and for the resolution of the class name; MEDIUM for the effects of a
+bad descriptor (non-JSON text, both keys), which are inferred from the exception types.
+
+**Notes.**
+* The statement that the file is kept outside the queue "until the next restart" follows from the catalog being read
+  only at start and from the descriptor not being offered again.
+* The `Encryptor` options were read from its supported-options list; the key provider factory was not read further.
+
+---
+
+### Q67.5 — File names, checksums and companions
+
+**Answer.**
+
+1. **The name and the descriptor (item 1).**
+   * The name pattern is the host id as a UUID, a dash, a decimal timestamp, a dash, a decimal version and the suffix
+     `.hints` (`HintsDescriptor` 74-75; `isHintFileName` 250-253).
+   * `HintsCatalog.load` (58-75) lists the directory, keeps the names that match, reads each descriptor with
+     `readFromFileQuietly` and groups by the **descriptor's** host id (68). The version, the host id and the timestamp of
+     the name are **not** compared with the descriptor's.
+   * Later code rebuilds the file name from the descriptor (`fileName`, 214-217). A file whose name differs from its
+     descriptor is therefore looked up under a name that does not exist; `ChannelProxy.openChannel` wraps the missing
+     file in a RuntimeException (47-57). It then fails like the ConfigurationException of Q67.4 item 2 (inferred).
+   * **A file that does not match the name pattern**, including every `.crc32` and `-Statistics.hints` companion, is
+     silently left alone: not logged and not deleted.
+   * A descriptor that cannot be read for an IOException reason (a short file, EOF) logs the error "Failed to
+     deserialize hints descriptor `<x>`" and the file is ignored (left on disk).
+   * A descriptor CRC mismatch throws `ChecksumMismatchException`; `readFromFileQuietly` turns it into an FSReadError
+     (261-264). The catalog catches only IOException (71), so the error leaves the static initialisation of
+     `HintsService` (`HintsService` 68, then `StorageProxy` 131) and stops the start (inferred; the disk failure policy is
+     not applied at that point).
+2. **The `.crc32` companion (item 2).**
+   * **Form:** the CRC32 of everything written to the file as a Java hexadecimal string of the 32-bit value: lowercase,
+     no leading zeros, no sign (a value with the high bit set prints as 8 digits), UTF-8, no line end
+     (`HintsWriter.writeChecksum`, 125-136).
+   * The CRC covers the descriptor bytes (`create`, 87) and every buffer written (`writeBuffer`, 172-176). For a
+     compressed file those are the compressed bytes.
+   * **When written:** at close, after the fsync, the channel close and `writeStatistics`.
+   * **When read:** never. `checksumFileName` is used only by the writer and by `HintsStore.delete` (176), and a search for
+     `.crc32` found no reader.
+   * **A missing companion, or a value that does not match the file:** as numbered steps:
+     1. The catalog does not look for it at start.
+     2. The reader does not open it at dispatch.
+     3. Nothing is logged and the file is dispatched normally.
+     4. The companion, if present, is deleted together with the file.
+3. **The `-Statistics.hints` companion (item 3).**
+   * **When read:** by `HintsReader.open` (82) into the reader's own descriptor, at every dispatch of the file; and by
+     `readFromFile`, which only tests use.
+   * **What the count is for:** the metric `hintsOnDisk` (incremented at session close, decremented at delete,
+     `HintsStore` 167) and the JMX information from `getHintsInfo`. It is never compared with the hints in the file, so a
+     count that does not match changes only the metric and the JMX total.
+   * A missing file logs the warning at every open. Extra bytes after the long are ignored.
+4. **Padding and size (item 4).**
+   * The writer does not pad. `Session.close` (285-292) flushes the buffer, may fsync, and may drop the cached pages at
+     a multiple of 4096 bytes (`PAGE_SIZE`, 49; 312-320). A comment calls it "page aligning", but nothing is written to
+     align the file.
+   * **Zero bytes after the last entry are not accepted.** The reader reads a size of 0, whose CRC is 0x2144df1c, and
+     compares it with the next int, which is 0. The mismatch throws "Digest mismatch exception" and takes the
+     damaged-entry path of Q67.6 item 5.
+   * **A partial entry at the end** (EOF inside the size, the hint or a CRC) throws an EOFException. `computeNext` logs
+     the warning "Unexpected EOF replaying hints (`<x>`), likely due to unflushed hint file on shutdown; continuing"
+     and ends the file as read. The dispatch then completes and the file is deleted, so the tail is silently lost.
+   * **Largest file:** `max_hints_file_size_in_mb`, default 128 (`Config` 254). The writer checks after each append
+     (`HintsWriteExecutor` 214-234, 226) and then closes the file and opens a new one, so a file can exceed the limit by
+     one hint. The reader checks no file size.
+   * **Largest hint:** `HintsBuffer.allocate` (146-167) refuses a hint above half the buffer with an
+     IllegalArgumentException "Hint of `<x>` bytes is too large - the maximum size is `<x>`". The buffer is the larger of
+     twice `max_mutation_size_in_kb` and 32 MB (`HintsService` 102). `max_mutation_size_in_kb` defaults to half of the
+     commit log segment size (`DatabaseDescriptor` 689-690). The reader checks no hint size; the size CRC protects it.
+     Dispatch reads pages of at most 512 KB (`HintsReader` 57).
+5. **Order (item 5).**
+   * `HintsStore.create` (86-90) sorts the descriptors by the descriptor's timestamp, ascending. A new file is added at
+     the end when its writer closes (251). A file that failed is put back at the front.
+   * The timestamp in the name is not used. A timestamp in the future matters only for numbering: `openWriter` (231-244)
+     names a new file with the larger of the clock and the last used timestamp plus 1.
+   * No expiry is based on the file timestamp; the expiry of a hint uses its own creation time (Q67.3 item 4).
+
+**Evidence.**
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/hints/HintsDescriptor.java:74-75,214-217,250-264`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/hints/HintsCatalog.java:58-75`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/hints/HintsWriter.java:49,87,125-136,172-176,285-292,312-320`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/hints/HintsReader.java:57,82,200-219`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/hints/HintsStore.java:86-90,167,176,251`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/hints/HintsWriteExecutor.java:214-244`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/hints/HintsBuffer.java:146-167`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/hints/HintsService.java:68,102`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/io/util/ChannelProxy.java:47-57`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/config/Config.java:254`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/config/DatabaseDescriptor.java:689-690`
+* `apache@3.11.3:src/java/org/apache/cassandra/hints/HintsWriter.java`: equal by the nature of the question, since the
+  checksum writer is the same text in both trees (Q67.1 item 1).
+
+**Confidence.** HIGH for the form of the `.crc32` text, the absence of a reader, the order and the padding; MEDIUM for
+the effect of a name that differs from its descriptor and for the failure of the catalog on a descriptor CRC mismatch.
+
+**Notes.**
+* The `.crc32` text is written by the writer that is the same in Apache, so a file of HCD 2.0 has the same companion.
+* A64 left the page alignment `UNANSWERED` (Q64.27.1); the answer is that the writer does not align or pad.
+
+---
+
+### Q67.6 — Files and hints DSE 5.1.51 cannot place
+
+**Answer.**
+
+1. **The host id (item 1).**
+   * *A host id that never was a member.* As numbered steps:
+     1. At start the catalog makes a store for every host id found in a valid descriptor, with no membership check.
+     2. At each trigger, `isReadyToDispatchHints` needs the host id mapped to an address in the token metadata
+        (`StorageService.getEndpointForHostId`, 3074-3077), so the store is never ready.
+     3. The task, and so the conversion of A64 Q64.28.2.4, never runs. The file stays on disk until an operator deletes it,
+        or until a decommission transfer; the excise (2784-2795) runs only for a removed member.
+   * *The node's own host id.* As numbered steps:
+     1. No code in the hints package treats it specially (the only comparison is `HintVerbHandler` 79).
+     2. The failure detector says alive for the local address (`FailureDetector` 247), and the schema check compares the
+        node's schema with itself.
+     3. So the file is dispatched to the node itself over the messaging service (a trace line says the message to self
+        goes over `MessagingService`, 1014-1015), and `HintVerbHandler` applies it. Inferred from the code.
+   * **Refinement of A64 Q64.28 item 2.4:** a file whose host id is unmapped is converted only if the address vanishes
+     between the trigger check and the dispatch. The trigger requires a mapped address, so a file of a host id that has no
+     address is simply never scheduled. Apache's `isLive` has the same address check.
+2. **An unexpected version (item 2; closes the `UNANSWERED` of A64 Q64.27 item 4).** As numbered steps:
+   1. The catalog loads the file. It does not test the version (`HintsDescriptor.deserialize`, 410-437).
+   2. `HintsReader.open` does not test it either.
+   3. At the first page, `HintsDispatcher` 127 asks for the messaging version. Any hints version other than 1 throws an
+      AssertionError.
+   4. `deliver` catches it (`HintsDispatchExecutor` 298-302). `handleDispatchFailure` records the failure, which doubles
+      the back-off from the write RPC timeout up to 10 minutes, marks the dispatch offset, puts the descriptor back at
+      the front and logs the info "Finished hinted handoff of file `<x>` to endpoint `<x>`: `<x>`, partially". The
+      AssertionError is then rethrown.
+   5. `dispatch` catches only FSReadError, so the error leaves the task. The `finally` removes the scheduled-dispatch
+      entry.
+   6. The executor's `afterExecute` passes it to the default uncaught exception handler: the error "Exception in thread
+      `<x>`" with the stack (`DebuggableThreadPoolExecutor` 185-239). `JVMStabilityInspector.inspectThrowable` does not
+      stop the JVM for an AssertionError.
+   7. **The dispatch thread survives** (the task is a future that captured the throwable) and goes on serving other hosts.
+   8. **The other files of the same host are blocked:** the bad file is back at the front of its host's queue, so no later
+      file of that host is delivered. It is retried at each trigger after the back-off, and the error repeats every
+      back-off period, up to 10 minutes, for that host.
+   9. **Files of other hosts are not affected.**
+   * A file of an unknown version with no entries (EOF right after the descriptor) has no page, so the dispatch completes
+     and the file is deleted without error.
+3. **A hint of an unknown table, read from a file (item 3).** As numbered steps (`HintsReader.HintsIterator.readHint`,
+   224-258):
+   1. The deserializer throws `UnknownColumnFamilyException`: "Couldn't find table for cfId `<x>`. If a table was just
+      created, this is likely due to the schema not being fully propagated.  Please wait for schema agreement on table
+      creation.".
+   2. `readHint` logs the warning "Failed to read a hint for `<x>`: `<x>` - table with id `<x>` is unknown in file `<x>`".
+   3. It skips the rest of the hint's bytes and checks the hint CRC. If the CRC is good, the iterator returns nothing for
+      that hint and `computeNext` goes on to the next entry. **The file is not abandoned.** If the CRC is bad, a second
+      warning for the digest mismatch is logged.
+   4. A mutation that has several tables is skipped as a whole if any of its tables is unknown.
+   * **The stored-bytes path (A64 Q64.28.1.2).** The answer is different. `BuffersIterator` never decodes, so the sender
+     neither skips nor logs. The receiver (`HintMessage.Serializer.deserialize`, 115-130) catches the exception, skips
+     the bytes and builds a message that carries only the table id. `HintVerbHandler` (57-65) logs at trace "Failed to
+     decode and apply a hint for `<x>`: `<x>` - table with id `<x>` is unknown" and replies. The hint is acknowledged and
+     dropped, with no warning on either side.
+4. **A hint naming an unknown column (item 4).**
+   * *A column that is neither in the table nor among its dropped columns.* `Columns.Serializer.deserialize` (435-457,
+     the file equals Apache's) asks the table for the column and then for the dropped column (`CFMetaData` 822-847), and
+     throws a RuntimeException "Unknown column `<x>` during deserialization". The call comes from
+     `SerializationHeader.deserializeForMessaging` (384-404) when the selection is null, as it is for a mutation.
+   * *Reading from a file (the decode path).* `readHint` catches only the unknown-table exception, and `computeNext`
+     catches only EOF and IO errors, so the RuntimeException leaves the iterator and the task. The effects are those of
+     Q67.4 item 2 steps 1 to 5: the file stays on disk but leaves the queue until restart, an error is logged, no failure
+     is recorded.
+   * *Receiving.* `HintMessage.Serializer.deserialize` does not catch it, and `MessageIn.read` (149-160) lets
+     non-recoverable errors through. `IncomingTcpConnection.run` (100-104) logs at trace and closes the connection. There
+     is no reply, so the sender times out, treats the page as a failure and records a failure. The hint is retried after
+     the back-off with the same result, so the file is stuck, and each try drops the connection (other messages on it
+     are lost). Inferred from the code.
+   * *A column among the dropped columns.* The fake definition (the dropped type, or the bytes type if unknown) lets the
+     bytes be read. `SerializationHelper.isDropped` (126-138) then skips a cell whose timestamp is at or before the drop
+     time, and `isDroppedComplexDeletion` does the same for a complex deletion (`UnfilteredSerializer` 645, 663, 671). A
+     cell newer than the drop time is kept.
+5. **A damaged entry (item 5).** As numbered steps:
+   1. *Size CRC mismatch.* `computeNextInternal` throws an IOException "Digest mismatch exception". The size cannot be
+      trusted, so the rest of the file is unreadable. The iterator turns it into an FSReadError (`HintsReader` 200-203,
+      215-219; the buffers iterator the same at 297-300 and 307-319).
+   2. `DispatchHintsTask.dispatch` (241-247) logs the error "Failed to dispatch hints file `<x>`: file is corrupted
+      (`<x>`)", drops the dispatch position, **blacklists the descriptor** and rethrows. The file stays on disk, in the
+      blacklist, until an operator deletes hints. The later files of the same host are tried at the next trigger; no
+      failure is recorded, so there is no back-off.
+   3. The FSReadError reaches the default uncaught exception handler: the error "Exception in thread `<x>`", then
+      `JVMStabilityInspector.inspectThrowable`, then `FileUtils.handleFSError` and `DefaultFSErrorHandler.handleFSError`
+      (56-86). With `disk_failure_policy` `die` the JVM is killed. With `stop` or `stop_paranoid` the node stops its
+      transports. With `best_effort` the path is marked. With `ignore` nothing more happens. The default in the code is
+      `ignore` (`Config` 75), but the shipped `dse-db/conf/cassandra.yaml` sets `stop` (229). **With the shipped yaml, one
+      bad size CRC stops the node's transports.** This closes the "disk failure policy not traced" part of A64 Q64.27
+      item 4.
+   4. *Hint CRC mismatch.* `readHint` (248-257) logs the warning "Failed to read a hint for `<x>`: `<x>` - digest mismatch
+      for hint at position `<x>` in file `<x>`" and returns nothing, so the iterator goes on. The buffers iterator
+      (321-337) logs "Failed to read a hint for `<x>` - digest mismatch for hint at position `<x>` in file `<x>`" and also
+      skips.
+   5. In the decode path, a damaged hint body that reads past its limit makes the limit check throw "Digest mismatch
+      exception" (`ChecksummedDataInput` 153-157), which takes the route of step 1. An overread at EOF takes the EOF route
+      of Q67.5 item 4.
+   6. A skipped hint is dropped when the dispatch of the file completes and the file is deleted.
+
+**Evidence.**
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/hints/HintsCatalog.java:58-75`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/hints/HintsStore.java:121-129`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/hints/HintsDescriptor.java:410-437`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/hints/HintsDispatcher.java:127`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/hints/HintsDispatchExecutor.java:225-312`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/hints/HintsReader.java:200-258,297-337`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/hints/HintMessage.java:115-130`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/hints/HintVerbHandler.java:57-65,79`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/hints/ChecksummedDataInput.java:153-157`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/db/Columns.java:435-457`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/db/SerializationHeader.java:384-404`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/db/rows/SerializationHelper.java:126-138`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/db/rows/UnfilteredSerializer.java:645,663,671`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/config/CFMetaData.java:822-847`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/net/MessageIn.java:149-160`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/net/IncomingTcpConnection.java:100-104`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/net/MessagingService.java:1014-1015`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/service/StorageService.java:2784-2795,3074-3077`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/service/DefaultFSErrorHandler.java:56-86`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/concurrent/DebuggableThreadPoolExecutor.java:185-239`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/gms/FailureDetector.java:247`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/config/Config.java:75`
+* `bdp@5.1.51:dse-db/conf/cassandra.yaml:229`
+
+**Confidence.** HIGH for items 2, 3 (decode path) and 5; MEDIUM for the node's own host id, for the receiving side of
+an unknown column, and for the stuck-file consequences, all inferred from the code.
+
+**Notes.**
+* A damaged size CRC is the one case in this question that can stop a node under the shipped yaml.
+* A file of an unknown version blocks its host until an operator removes it.
+
+---
+
+### Q67.7 — The dispatch conditions
+
+**Answer.**
+
+1. **The schema check (item 1).** As numbered steps, at each run of `HintsDispatchTrigger` (59-70), for each store:
+   1. the store is not already scheduled,
+   2. `isReadyToDispatchHints` holds: the address is mapped, the failure detector says alive, and the last failure is
+      older than the back-off,
+   3. the store has a writer or files,
+   4. the schema check: the peer's gossiped `SCHEMA` application state is parsed as a UUID
+      (`EndpointState.getSchemaVersion`, 165-171; none if absent, `Gossiper.getSchemaVersion`, 2025-2029) and compared by
+      `Schema.isSameVersion` (574-578). It holds if the value is present and equals the local real version **or** the
+      local alternative version.
+   * The alternative version is a second digest that leaves out the `cdc` column (DB-1477, `Schema.updateVersion`,
+     595-601). `Schema.getVersion` (546-551) announces the alternative one while any node is on 3.0 (DSE 5.0). Apache's
+     `Schema.java` was not compared.
+   * **When:** once per trigger and store, not per page. A running dispatch aborts only on liveness or pause
+     (`HintsDispatchExecutor` 272).
+   * **Settings:** none turns it off. The hints package reads only the maximum number of hint buffers
+     (`HintsBufferPool` 38) among its system properties.
+   * **Log:** nothing is logged when a store is held back; the trigger has no logger.
+2. **Afterwards (item 2).** The next trigger offers the file again. `HintsService.startDispatch` (207-218) schedules the
+   trigger at a fixed delay of 10 seconds, with an initial delay of 10 seconds. No event (restart, gossip change) is
+   needed. The back-off also applies after any earlier failure.
+3. **Liveness (item 3).** From `FailureDetector.isAlive` only (245-257): true for the local address, otherwise
+   `EndpointState.isAlive`. The native transport, `STATUS`, `RPC_READY` and other states are not looked at. The same
+   check is the abort condition during a dispatch (`HintsService` 106, `HintsDispatchExecutor` 272). The address comes
+   from the token metadata, so a peer not yet mapped is not ready.
+
+**Evidence.**
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/hints/HintsDispatchTrigger.java:59-70`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/hints/HintsStore.java:121-129`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/hints/HintsService.java:106,207-218`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/hints/HintsDispatchExecutor.java:272`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/hints/HintsBufferPool.java:38`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/gms/EndpointState.java:165-171`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:2025-2029`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/gms/FailureDetector.java:245-257`
+* `bdp@5.1.51:dse-db/src/java/org/apache/cassandra/config/Schema.java:546-551,574-578,595-601`
+
+**Confidence.** HIGH.
+
+**Notes.**
+* After a rollback, hints for a target with another schema version wait without any log line until the versions match.
+* The DB-1477 alternative digest matters only while a node is on 3.0.
