@@ -33,7 +33,7 @@
 #     enrico.olivelli@ibm.com, without co-authors;
 #   - its peer PR on datastax/cassandra (open, merged or closed), matched by head branch, then by title, and the
 #     origin labels;
-#   - for a stacked PR (base dse6/... or the preview branch), the lower PR, on both repositories;
+#   - for a stacked PR (base dse6/..., dse51/... or the preview branch), the lower PR, on both repositories;
 #   - the dse6-ported-to-origin label of the eolivelli PR,
 # and prints the next step (NEXT): one or more actions joined by "+" (RETARGET, PORT, UPDATE, RESTACK, BASE,
 # ORIGIN_LABEL, LABEL), or one of DONE, WAIT, SKIP, OWNER, STOP (see SKILL.md).
@@ -66,8 +66,19 @@ PLAN_MAX_AGE=7200
 # The preview branch: main-5.0 plus merges of the tops of the server-side stacks, rebuilt often by the owner. Its
 # eolivelli PR (draft, never merged) keeps the origin branch in sync; other PRs (the preflight tool) are stacked on it.
 PREVIEW_BRANCH="dse-to-hcd-server-side-preview"
+# The prefixes of the branches of the stacked series: dse6/ (the DSE 6 PRs) and dse51/ (the DSE 5.1 PRs, a stack on
+# top of a dse6/ PR). Both follow the same rules; the dse51/ stack is not merged into the preview branch. The
+# prefixes go into a regular expression as they are: letters and digits only.
+STACK_PREFIXES=(dse6 dse51)
+STACK_ALT=$(IFS='|'; echo "${STACK_PREFIXES[*]}")
+STACK_RE="^($STACK_ALT)/[A-Za-z0-9._/-]+\$"
+# The prefixes for the messages: "dse6/..., dse51/..." and "dse6/* and dse51/*".
+STACK_TEXT="${STACK_PREFIXES[*]/%//...}"
+STACK_TEXT="${STACK_TEXT// /, }"
+STACK_GLOBS="${STACK_PREFIXES[*]/%//*}"
+STACK_GLOBS="${STACK_GLOBS// / and }"
 # The branches this skill pushes and accepts as bases (besides main-5.0).
-BRANCH_RE="^(dse6/[A-Za-z0-9._/-]+|$PREVIEW_BRANCH)\$"
+BRANCH_RE="^(($STACK_ALT)/[A-Za-z0-9._/-]+|$PREVIEW_BRANCH)\$"
 # The preview PR: a draft, with this title prefix.
 PREVIEW_TITLE="HCD-608: [PREVIEW]"
 # GitHub lists at most this many commits of a PR.
@@ -80,6 +91,11 @@ ORIGIN_SYNCS=" RETARGET PORT UPDATE RESTACK BASE "
 usage() {
   echo "Usage: bash .bob/skills/dse6-pr-sync/pr-sync-status.sh [--json | --check <eolivelli PR number> | --plan]" >&2
   exit 2
+}
+
+# is_stack <branch>: the branch is one of the stacked series (dse6/..., dse51/...).
+is_stack() {
+  [[ "$1" =~ $STACK_RE ]]
 }
 
 die() {
@@ -297,28 +313,32 @@ origin_pr_by_title() {
 # ── branches of both repositories (git) ──────────────────────────────────────────────────────────────────────────────
 
 declare -A EOL_SHA_OF=() ORIGIN_SHA_OF=()
-# read_heads <remote> <array name>: <array>[<branch>] = sha, for main-5.0, every dse6/* branch and the preview branch.
+# read_heads <remote> <array name>: <array>[<branch>] = sha, for main-5.0, every branch of the stacked series and the
+# preview branch.
 # shellcheck disable=SC2034  # arr is a name reference to the caller's array
 read_heads() {
-  local out sha ref
-  out=$(git -C "$REPO_DIR" ls-remote "$1" "refs/heads/$MAIN_BRANCH" 'refs/heads/dse6/*' "refs/heads/$PREVIEW_BRANCH" \
-    2>"$TMP/git.err") ||
+  local out sha ref b p
+  local -a patterns=("refs/heads/$MAIN_BRANCH" "refs/heads/$PREVIEW_BRANCH")
+  for p in "${STACK_PREFIXES[@]}"; do patterns+=("refs/heads/$p/*"); done
+  out=$(git -C "$REPO_DIR" ls-remote "$1" "${patterns[@]}" 2>"$TMP/git.err") ||
     die "git ls-remote $1 failed: $(tr '\n' ' ' <"$TMP/git.err")"
   local -n arr="$2"
   while read -r sha ref; do
-    if [[ -n "$sha" && ( "$ref" == "refs/heads/$MAIN_BRANCH" || "$ref" == refs/heads/dse6/* ||
-          "$ref" == "refs/heads/$PREVIEW_BRANCH" ) ]]; then
-      arr["${ref#refs/heads/}"]="$sha"
+    [[ -n "$sha" && "$ref" == refs/heads/* ]] || continue
+    b="${ref#refs/heads/}"
+    if [[ "$b" == "$MAIN_BRANCH" || "$b" == "$PREVIEW_BRANCH" ]] || is_stack "$b"; then
+      arr["$b"]="$sha"
     fi
   done <<<"$out"
 }
-log "Fetching $MAIN_BRANCH, the dse6/* branches and $PREVIEW_BRANCH of both repositories..."
+log "Fetching $MAIN_BRANCH, the $STACK_GLOBS branches and $PREVIEW_BRANCH of both repositories..."
 for remote in eolivelli origin; do
   # The preview branch is fetched with a pattern so that the fetch does not fail while it is missing on a remote
   # (branches whose name starts with it come too; they are ignored).
-  git -C "$REPO_DIR" fetch --quiet --no-write-fetch-head "$remote" "+refs/heads/$MAIN_BRANCH:refs/remotes/$remote/$MAIN_BRANCH" \
-    "+refs/heads/dse6/*:refs/remotes/$remote/dse6/*" \
-    "+refs/heads/$PREVIEW_BRANCH*:refs/remotes/$remote/$PREVIEW_BRANCH*" 2>"$TMP/git.err" ||
+  refspecs=("+refs/heads/$MAIN_BRANCH:refs/remotes/$remote/$MAIN_BRANCH"
+    "+refs/heads/$PREVIEW_BRANCH*:refs/remotes/$remote/$PREVIEW_BRANCH*")
+  for p in "${STACK_PREFIXES[@]}"; do refspecs+=("+refs/heads/$p/*:refs/remotes/$remote/$p/*"); done
+  git -C "$REPO_DIR" fetch --quiet --no-write-fetch-head "$remote" "${refspecs[@]}" 2>"$TMP/git.err" ||
     die "git fetch $remote failed: $(tr '\n' ' ' <"$TMP/git.err")"
 done
 read_heads eolivelli EOL_SHA_OF
@@ -506,8 +526,8 @@ evaluate() {
     [[ "$ANC" == "no" ]] || preview_inside=yes
   fi
 
-  # The lower PR's origin peer, for a stacked PR (base dse6/... or the preview branch).
-  if [[ "$base" == dse6/* || "$base" == "$PREVIEW_BRANCH" ]]; then
+  # The lower PR's origin peer, for a stacked PR (base dse6/..., dse51/... or the preview branch).
+  if is_stack "$base" || [[ "$base" == "$PREVIEW_BRANCH" ]]; then
     lower="$base"
     l_num="${BY_HEAD[$base]:-}"
     if [[ -n "$l_num" && -n "${P_ORIGIN[$l_num]+set}" ]]; then
@@ -538,15 +558,15 @@ evaluate() {
   if [[ -n "${CYCLIC[$num]:-}" ]]; then
     cls=STOP; text="its base $base is part of a cycle of bases among the dse6-split PRs; tell the user."
   elif ! [[ "$head" =~ $BRANCH_RE ]]; then
-    cls=STOP; text="branch $head is neither a dse6/... branch nor $PREVIEW_BRANCH: this skill syncs only those; tell the user."
+    cls=STOP; text="branch $head is neither a $STACK_TEXT branch nor $PREVIEW_BRANCH: this skill syncs only those; tell the user."
   elif [[ -n "$half_retarget" ]]; then
     cls=OWNER
     text="#$num already sits on the merged $MAIN_BRANCH (a sync plan rebased it), but its base on $EOLIVELLI_REPO is still $lower, whose origin PR #$lo_num is merged: only its base is left; tell the user."
     owner_cmd="gh pr edit $num --repo $EOLIVELLI_REPO --base $MAIN_BRANCH"
   elif [[ "${EOL_SHA_OF[$head]:-}" != "$sha" ]]; then
     cls=STOP; text="eolivelli $head is at ${EOL_SHA_OF[$head]:-nothing} on git, GitHub says ${sha:0:10}: it moved while reading; run again."
-  elif [[ "$base" != "$MAIN_BRANCH" && "$base" != dse6/* && "$base" != "$PREVIEW_BRANCH" ]]; then
-    cls=STOP; text="unexpected base '$base' on $EOLIVELLI_REPO (expected $MAIN_BRANCH, dse6/... or $PREVIEW_BRANCH); tell the user."
+  elif [[ "$base" != "$MAIN_BRANCH" && "$base" != "$PREVIEW_BRANCH" ]] && ! is_stack "$base"; then
+    cls=STOP; text="unexpected base '$base' on $EOLIVELLI_REPO (expected $MAIN_BRANCH, $STACK_TEXT or $PREVIEW_BRANCH); tell the user."
   elif [[ "$head" == "$PREVIEW_BRANCH" && "$base" != "$MAIN_BRANCH" ]]; then
     cls=STOP; text="the preview PR #$num has base $base on $EOLIVELLI_REPO: it must have base $MAIN_BRANCH; tell the user."
   elif [[ "$head" == "$PREVIEW_BRANCH" && $(jq -r '.isDraft' <<<"$pr") != "true" ]]; then
@@ -583,7 +603,8 @@ evaluate() {
     [[ "$labelled" == "true" ]] || tokens+=(LABEL)
     text="origin PR #$o_num is merged."
   else
-    # The lower PR: the eolivelli base when it is dse6/... or the preview branch (never merged, never a RETARGET).
+    # The lower PR: the eolivelli base when it is dse6/..., dse51/... or the preview branch (never merged, never a
+    # RETARGET).
     if [[ -n "$lower" ]]; then
       if [[ "$lo_state" == "merged" ]]; then
         if [[ "$lo_base" != "$MAIN_BRANCH" ]]; then
@@ -643,11 +664,11 @@ evaluate() {
           text="not on $ORIGIN_REPO yet: open a PR there with base $dbase."
         fi
       else
-        # The origin PR is open. Before pushing to its branch: a dse6/* (or the preview) branch on datastax/cassandra,
-        # known to git.
+        # The origin PR is open. Before pushing to its branch: a dse6/* or dse51/* (or the preview) branch on
+        # datastax/cassandra, known to git.
         if [[ "$o_sha" != "$sha" || -n "$group" ]]; then
           if ! [[ "$o_head" =~ $BRANCH_RE ]]; then
-            cls=STOP; text="the head branch $o_head of origin PR #$o_num is neither a dse6/... branch nor $PREVIEW_BRANCH: this skill pushes only to those; tell the user."
+            cls=STOP; text="the head branch $o_head of origin PR #$o_num is neither a $STACK_TEXT branch nor $PREVIEW_BRANCH: this skill pushes only to those; tell the user."
           elif [[ "$o_repo" != "$ORIGIN_REPO" ]]; then
             cls=STOP; text="the head of origin PR #$o_num is on ${o_repo:-a deleted repository}, not on $ORIGIN_REPO; tell the user."
           elif [[ "$o_branch_sha" != "$o_sha" ]]; then
@@ -682,7 +703,7 @@ evaluate() {
   # The commits to push must not hold the commits of an origin PR already merged (they are in main-5.0, squashed).
   # Not for the preview branch: it merges the stacks by design, and the owner rebuilds it after a merge.
   if [[ -z "$cls" && -z "$group" && "$head" != "$PREVIEW_BRANCH" ]] && [[ " ${tokens[*]} " == *" PORT "* || " ${tokens[*]} " == *" UPDATE "* || " ${tokens[*]} " == *" RESTACK "* || " ${tokens[*]} " == *" BASE "* ]]; then
-    if [[ "$o_state" == "open" && "$o_base" == dse6/* && "$o_base" != "$dbase" ]]; then
+    if [[ "$o_state" == "open" && "$o_base" != "$dbase" ]] && is_stack "$o_base"; then
       origin_pr_by_branch "$o_base"
     fi
     merged_pr=$(merged_head_in "$git_shas")

@@ -1053,10 +1053,208 @@ def t_preview_guards():
           and 'its base is the preview branch' in out and n.get('80') == 'STOP' and 'PLAN=EMPTY' in out, out + err)
 
 
+# The DSE 5.1 stack as on eolivelli: P27 on the top of the preflight stack (here P22, stacked on the preview), each
+# next one on the previous; PR numbers out of P order, so that only the bases order them.
+DSE51 = ['dse51/p27-fixtures', 'dse51/p28-mode', 'dse51/p29-startup']
+DSE51_PRS = ['114', '112', '113']
+# PRs that are never synced: a head with another prefix, a near miss of a prefix, a dse51 PR on an unknown base.
+STOPPED = {'130': 'branch foo/x is neither a dse6/..., dse51/... branch nor ' + PREVIEW,
+           '131': 'branch dse61/x is neither a dse6/..., dse51/... branch nor ' + PREVIEW,
+           '132': "unexpected base 'foo/x' on eolivelli/cassandra (expected main-5.0, dse6/..., dse51/... or "
+                  + PREVIEW}
+
+
+def dse51_series(e):
+    """preview_series() plus the DSE 5.1 stack on P22 (#96), and the PRs of STOPPED."""
+    preview_series(e)
+    lower = 'dse6/p22-preflight'
+    for n, b in zip(DSE51_PRS, DSE51):
+        e.branch(b, lower, ['f' + b[6:9]])
+        e.eolpr(int(n), b, lower, title='HCD-608: DSE 5.1 compatibility, split %s' % b[6:9].upper(),
+                body='DSE 5.1 series; see #96.')
+        lower = b
+    e.branch('foo/x', 'main-5.0', ['ffoo'])
+    e.eolpr(130, 'foo/x', 'main-5.0')
+    e.branch('dse61/x', 'main-5.0', ['fdse61'])
+    e.eolpr(131, 'dse61/x', 'main-5.0')
+    e.branch('dse51/p99-on-foo', 'foo/x', ['fp99'])
+    e.eolpr(132, 'dse51/p99-on-foo', 'foo/x')
+
+
+def rest_of(e, out, err, what):
+    """Checks that the PRs of STOPPED are STOP with their reason and pushed nowhere; returns nexts() without them."""
+    n = nexts(out)
+    got = {k: n.pop(k, None) for k in STOPPED}
+    check('%s: the PRs on foo/x, dse61/x and the dse51 PR on base foo/x STOP' % what,
+          all(got[k] == 'STOP' and txt in out for k, txt in STOPPED.items())
+          and not any(e.ref(e.ori, b) for b in ('foo/x', 'dse61/x', 'dse51/p99-on-foo')), str(got) + out + err)
+    return n
+
+
+def preview_refs(e):
+    return e.ref(e.eol, PREVIEW), e.ref(e.ori, PREVIEW)
+
+
+def restack_eol(e, branches, old, new):
+    """The owner restacks the branches on eolivelli, each onto the new head of the one below it."""
+    for b in branches:
+        prev = e.ref(e.eol, b)
+        e.g('checkout', '-q', '-B', 'y', 'eol/' + b)
+        e.g('rebase', '-q', '--onto', new, old)
+        e.g('push', '-q', '-f', 'eol', 'y:refs/heads/' + b)
+        old, new = prev, e.g('rev-parse', 'HEAD')
+
+
+def t_dse51():
+    print('the DSE 5.1 stack (dse51/*) on the preflight stack above the preview: port, update, restack, OWNER, BASE')
+    e = Env('dse51')
+    dse51_series(e)
+    rc, out, err = e.run('--plan')
+    n = rest_of(e, out, err, 'first plan')
+    check('dse51 PRs PORT+LABEL like the dse6 ones', set(n.values()) == {'PORT+LABEL', 'ORIGIN_LABEL'}
+          and all(n.get(k) == 'PORT+LABEL' for k in DSE51_PRS), out + err)
+    check('dse51 PRs: author OK (their commits fetched, no MISMATCH)',
+          len(re.findall(r'^#11[234] .*\n(?:    .*\n)*?    author  OK ', out, re.M)) == 3, out)
+    order = re.findall(r'^#(\d+) ', out, re.M)
+    check('order by base: preview, P22, then P27 (#114), P28 (#112), P29 (#113)',
+          order.index('97') < order.index('96') < order.index('114') < order.index('112') < order.index('113'),
+          str(order))
+    rc, log = e.run_plan(out)
+    check('plan ran', rc == 0 and 'PLAN_DONE' in log, log)
+    check('origin dse51 branches mirror eolivelli', mirrored(e, DSE51))
+    bases = [(e.opr(b) or {}).get('base') for b in DSE51]
+    check('origin bases: P27 on the dse6 PR, each next one on the previous dse51 branch',
+          bases == ['dse6/p22-preflight'] + DSE51[:2], str(bases))
+    p28 = e.opr('dse51/p28-mode')
+    check('origin PR like a dse6 one: same title, body references rewritten, label, draft',
+          p28['title'] == 'HCD-608: DSE 5.1 compatibility, split P28' and p28['labels'] == ['dse-to-hcd2']
+          and p28['draft'] and p28['body'].strip() == 'DSE 5.1 series; see eolivelli/cassandra#96.', str(p28))
+    rc, out, err = e.run()
+    n = rest_of(e, out, err, 'rerun')
+    check('rerun: all DONE', set(n.values()) == {'DONE'}, out + err)
+    pv = preview_refs(e)
+    # A fast-forward of the top of the stack.
+    e.checkout_remote('z', 'eol', 'dse51/p29-startup')
+    e.commit('fp29b', 'more\n', 'review fix p29')
+    e.g('push', '-q', 'eol', 'z:refs/heads/dse51/p29-startup')
+    rc, out, err = e.run('--plan')
+    n = rest_of(e, out, err, 'UPDATE')
+    check('P29 UPDATE, no force', n.get('113') == 'UPDATE' and 'no force-push' in out, out + err)
+    rc, log = e.run_plan(out)
+    check('UPDATE ran, the preview untouched', rc == 0 and mirrored(e, DSE51) and preview_refs(e) == pv, log)
+    # The dse6 base rewritten on eolivelli, the dse51 stack not restacked yet: OWNER, the PRs above it SKIP.
+    old22 = e.ref(e.eol, 'dse6/p22-preflight')
+    e.checkout_remote('x', 'eol', 'dse6/p22-preflight')
+    e.g('commit', '-q', '--amend', '-m', 'commit p22 reworded')
+    new22 = e.g('rev-parse', 'HEAD')
+    e.g('push', '-q', '-f', 'eol', 'x:refs/heads/dse6/p22-preflight')
+    rc, out, err = e.run()
+    n = rest_of(e, out, err, 'P22 rewritten')
+    check('P22 RESTACK, P27 OWNER (does not contain its base), P28 and P29 SKIP', n.get('96') == 'RESTACK'
+          and n.get('114') == 'OWNER' and 'does not contain the head %s of its base dse6/p22-preflight' % new22[:10]
+          in out and n.get('112') == 'SKIP' and n.get('113') == 'SKIP', out + err)
+    check('the owner steps of P27: rebase it onto eolivelli/dse6/p22-preflight',
+          'git rebase --onto eolivelli/dse6/p22-preflight <old tip of dse6/p22-preflight> dse51/p27-fixtures' in out,
+          out)
+    # The owner restacks the dse51 stack on eolivelli: all of it follows.
+    restack_eol(e, DSE51, old22, new22)
+    rc, out, err = e.run('--check', '112')
+    check('--check of P28 WAITs for P27', re.search(r'^NEXT=WAIT: its lower PR #114', out, re.M) is not None,
+          out + err)
+    rc, out, err = e.run('--plan')
+    n = rest_of(e, out, err, 'dse51 restacked')
+    check('after the restack: P22, P27, P28, P29 RESTACK, the preview DONE',
+          all(n.get(k) == 'RESTACK' for k in ['96'] + DSE51_PRS) and n.get('97') == 'DONE', out + err)
+    check('the consent lists the force-pushes of the dse51 branches',
+          all('origin ' + b in consent(out) for b in DSE51), consent(out))
+    rc, log = e.run_plan(out)
+    check('plan ran, all mirrored, the preview untouched',
+          rc == 0 and mirrored(e, ['dse6/p22-preflight'] + DSE51) and preview_refs(e) == pv, log)
+    # The owner moves the preview forward: P22 and the dse51 stack wait until they are restacked on it.
+    old_preview = e.ref(e.eol, PREVIEW)
+    e.checkout_remote('preview', 'eol', PREVIEW)
+    e.commit('fpreview', 'x\n', 'preview: one more change')
+    e.g('push', '-q', 'eol', 'preview:refs/heads/' + PREVIEW)
+    new_preview = e.ref(e.eol, PREVIEW)
+    rc, out, err = e.run()
+    n = rest_of(e, out, err, 'preview moved forward')
+    check('preview moved forward: preview UPDATE, P22 OWNER, the dse51 PRs SKIP', n.get('97') == 'UPDATE'
+          and n.get('96') == 'OWNER' and all(n.get(k) == 'SKIP' for k in DSE51_PRS), out + err)
+    restack_eol(e, ['dse6/p22-preflight'] + DSE51, old_preview, new_preview)
+    rc, out, err = e.run('--plan')
+    n = rest_of(e, out, err, 'restacked on the preview moved forward')
+    check('restacked on the preview moved forward: preview UPDATE, P22 and the dse51 PRs RESTACK',
+          n.get('97') == 'UPDATE' and all(n.get(k) == 'RESTACK' for k in ['96'] + DSE51_PRS), out + err)
+    rc, log = e.run_plan(out)
+    check('plan ran, all mirrored', rc == 0 and mirrored(e, [PREVIEW, 'dse6/p22-preflight'] + DSE51), log)
+    # The owner rebuilds the preview from main-5.0: P22 still holds the old preview's merges, a STOP until restacked.
+    old_preview = e.ref(e.eol, PREVIEW)
+    new_preview = build_preview(e, ['dse6/p06-auth-index', 'dse6/p04-nodes-import'])
+    rc, out, err = e.run()
+    n = rest_of(e, out, err, 'preview rebuilt')
+    check('preview rebuilt: preview RESTACK, P22 STOP (the old merges), the dse51 PRs SKIP', n.get('97') == 'RESTACK'
+          and n.get('96') == 'STOP' and '#96 has 2 merge commit(s) among its own commits' in out
+          and all(n.get(k) == 'SKIP' for k in DSE51_PRS), out + err)
+    restack_eol(e, ['dse6/p22-preflight'] + DSE51, old_preview, new_preview)
+    rc, out, err = e.run('--plan')
+    n = rest_of(e, out, err, 'restacked on the rebuilt preview')
+    check('restacked on the rebuilt preview: all RESTACK',
+          all(n.get(k) == 'RESTACK' for k in ['97', '96'] + DSE51_PRS), out + err)
+    rc, log = e.run_plan(out)
+    check('plan ran, all mirrored', rc == 0 and mirrored(e, [PREVIEW, 'dse6/p22-preflight'] + DSE51), log)
+    # The owner moves P29 from P28 to P27 on eolivelli: the skill mirrors the base change.
+    e.checkout_remote('y', 'eol', 'dse51/p29-startup')
+    e.g('rebase', '-q', '--onto', 'eol/dse51/p27-fixtures', 'eol/dse51/p28-mode')
+    e.g('push', '-q', '-f', 'eol', 'y:refs/heads/dse51/p29-startup')
+    e.load()
+    e.eol_pr(113)['base'] = 'dse51/p27-fixtures'
+    e.save()
+    rc, out, err = e.run('--plan')
+    n = rest_of(e, out, err, 'P29 moved')
+    check('P29 moved onto P27: RESTACK+BASE', n.get('113') == 'RESTACK+BASE', out + err)
+    rc, log = e.run_plan(out)
+    check('plan ran, origin P29 has base P27', rc == 0 and mirrored(e, ['dse51/p29-startup'])
+          and e.opr('dse51/p29-startup')['base'] == 'dse51/p27-fixtures', log)
+    # The bottom of the server-side chain merged on origin: the RETARGET does not go through the preview.
+    e.squash_merge(e.opr('dse6/p01-fixtures')['number'])
+    before = [(e.ref(e.eol, b), e.ref(e.ori, b), (e.opr(b) or {}).get('base')) for b in DSE51]
+    rc, out, err = e.run('--plan')
+    n = rest_of(e, out, err, 'P01 merged')
+    check('RETARGET of P02 and its stack; the dse51 PRs DONE', n.get('78') == 'RETARGET'
+          and all(n.get(k) == 'DONE' for k in DSE51_PRS), out + err)
+    rc, log = e.run_plan(out)
+    after = [(e.ref(e.eol, b), e.ref(e.ori, b), (e.opr(b) or {}).get('base')) for b in DSE51]
+    check('plan ran; the dse51 branches and bases untouched on both repositories', rc == 0 and before == after, log)
+    rc, out, err = e.run()
+    n = rest_of(e, out, err, 'last rerun')
+    check('rerun: all DONE', set(n.values()) == {'DONE'}, out + err)
+
+
+def t_dse51_merged_commits():
+    print('a dse51 PR moved to main-5.0 on eolivelli while it holds the commits of a merged dse51 origin PR: OWNER')
+    e = Env('dse51_merged_commits')
+    e.branch('dse51/p27-fixtures', 'main-5.0', ['f27'])
+    e.branch('dse51/p28-mode', 'dse51/p27-fixtures', ['f28'])
+    e.eolpr(114, 'dse51/p27-fixtures', 'main-5.0')
+    e.eolpr(112, 'dse51/p28-mode', 'dse51/p27-fixtures')
+    full_port(e)
+    e.squash_merge(e.opr('dse51/p27-fixtures')['number'])
+    # The owner closes the eolivelli PR of P27 and gives P28 base main-5.0 without rebasing it.
+    e.load()
+    e.eol_pr(114)['state'] = 'CLOSED'
+    e.eol_pr(112)['base'] = 'main-5.0'
+    e.save()
+    rc, out, err = e.run('--plan')
+    check('P28 OWNER: it still holds the commits of the merged origin PR of P27', nexts(out) == {'112': 'OWNER'}
+          and 'still holds the commits of the origin PR' in out and '(dse51/p27-fixtures)' in out
+          and 'PLAN=EMPTY' in out, out + err)
+
+
 TESTS = [t_full_port, t_check_single, t_restack, t_base_change, t_retarget, t_retarget_conflict, t_lease,
          t_bad_author, t_author_variants, t_saml, t_label_missing, t_eol_label_created, t_retarget_partial,
          t_fork_origin, t_closed_origin, t_create_fails, t_rerun_plan, t_half_retarget, t_two_stacks, t_cycle,
-         t_stop_in_stack, t_merged_commits, t_guards, t_preview, t_preview_guards]
+         t_stop_in_stack, t_merged_commits, t_guards, t_preview, t_preview_guards, t_dse51,
+         t_dse51_merged_commits]
 
 
 def main():
