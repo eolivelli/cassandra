@@ -4358,21 +4358,22 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    version 11 (a mutation has the same bytes at 10 and 11 in 5.1.51) and P37's warning about hints for HCD 2.0 targets:
    DSE 5.1.51 offers a hints file only to a target that gossips its own schema version, checked every 10 seconds, with
    no setting that turns the check off and no log while a file waits. It gives what the writer must produce, which HCD
-   2.0's writer already does but for one point: the file name rebuilt from the descriptor; only the `compression` and
-   `encryption` parameters read, a compressor's class and options resolved as for a table, an unknown one leaving the
-   file undelivered until the next restart (the point P38's start check gains); the entries back to back with no
-   padding, a zero after the last entry read as a damaged size, which stops the node's transports under the
-   `disk_failure_policy: stop` DSE 5.1.51 ships; the `.crc32` companion never read, and `-Statistics.hints` read for a
-   metric only. It corrects A64 in Q64.27 item 3.3 (with `system_info_encryption` on, DSE 5.1.51 writes its hints with
-   an encrypting compressor, which P35 already blocks) and Q64.28 item 2.4 (a file whose host id maps to no address is
-   never offered, so never converted: the reason P37's warning about unknown targets gives is wrong), and closes the
-   `UNANSWERED` parts of Q64.27 items 1 and 4. P38's entry is rewritten from it (`plan/patches.md` P38): ~450 production
-   and ~1 200 test lines with the read of each version-1 file in P37's check, M (S planned). Six new choices are
-   proposed to the owner (`plan/patches.md` 9.7, items 77 to 82: the options of `hints_compression` refused at start;
-   the text of P37's warning about unknown targets; the rollback check reading each version-1 file to its end; the hints
-   delivered past their `gc_grace_seconds`; the hints DSE 5.1 nodes keep for HCD 2.0 nodes during the upgrade; P35's
-   texts on `transparent_data_encryption_options`, which encrypts no hints file). `plan/patches.md` updated (section 8,
-   section 9's introduction, 9.2.6, 9.3, P35, P37, P38, 9.5 to 9.7).*
+   2.0's writer already does; the one point it lacks is a start check of the compressor's options. The facts: the file
+   name rebuilt from the descriptor; only the `compression` and `encryption` parameters read, a compressor's class and
+   options resolved as for a table, an unknown one leaving the file undelivered until the next restart; the entries back
+   to back with no padding, a zero after the last entry read as a damaged size, which stops the node's transports under
+   the `disk_failure_policy: stop` DSE 5.1.51 ships; the `.crc32` companion never read, and `-Statistics.hints` read for
+   a metric only. It corrects A64 in Q64.27 item 3.3 (with `system_info_encryption` on, DSE 5.1.51 writes its hints with
+   an encrypting compressor, which P35 already blocks) and refines Q64.28 item 2.4 (a file whose host id maps to no
+   address is never offered, so converted only in a race between the trigger's check and the dispatch: the reason
+   P37's warning about unknown targets gives is wrong), and closes the `UNANSWERED` parts of Q64.27 items 1 and 4. P38's
+   entry is rewritten from it (`plan/patches.md` P38): ~450 production and ~1 200 test lines with the read of each
+   version-1 file in P37's check, M (S planned). Six new choices are proposed to the owner (`plan/patches.md` 9.7, items
+   77 to 82: the options of `hints_compression` refused at start; the text of P37's warning about unknown targets; the
+   rollback check reading each version-1 file to its end; the hints delivered past their `gc_grace_seconds`; the hints
+   DSE 5.1 nodes keep for HCD 2.0 nodes during the upgrade; P35's texts on `transparent_data_encryption_options`, which
+   by the plan's inference encrypts no hints file). `plan/patches.md` updated (section 8, section 9's introduction,
+   9.2.6, 9.3, P35, P37, P38, 9.5 to 9.7).*
 3ej. (2026-11-06) **DSE 5.1: the IBM header on every file the series adds, fixtures aside.** The owner, on 3eg's two
    readings: "Use the new IBM apache license headers for all the files. This will look like new code". So every file the
    DSE 5.1 series adds to the tree other than a fixture carries the IBM header (`plan/patches.md` 1.3; the in-tree
