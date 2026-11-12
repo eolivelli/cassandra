@@ -887,6 +887,83 @@ public class BackgroundCompactionRunnerTest
         assertThat(runner.getMarkedCFSs()).isEmpty();
     }
 
+    // The failure flag is per CFS. Another task of the same CFS that completes successfully clears it, so that the
+    // follow-up compactions of the CFS do not wait for an external request.
+    @Test
+    public void successfulTaskOfSameCFSClearsBloomFilterTooLargeFlag() throws Exception
+    {
+        // a healthy task takes the first of the 2 slots
+        markCFSAndRunCheck();
+        verifyTaskScheduled(compactionExecutor);
+        verifyCFSWasMarkedForCompaction();
+        verifyState(1, 0);
+
+        // the doomed task takes the last slot
+        bloomFilterTooLargeTask();
+        capturedCheckRunnables.getValue().run();
+        verifyTaskScheduled(compactionExecutor);
+        verifyCFSWasMarkedForCompaction();
+        verifyState(2, 0);
+
+        // the doomed task fails: the CFS is flagged, and the check it requests skips the CFS
+        capturedCompactionRunnables.getAllValues().get(1).run();
+        verifyState(1, 0);
+        verifyTaskScheduled(checkExecutor);
+        clearInvocations(compactionStrategy);
+        capturedCheckRunnables.getValue().run();
+        verify(compactionStrategy, never()).getNextBackgroundTasks(anyLong());
+        assertThat(runner.getMarkedCFSs()).isEmpty();
+
+        // the healthy task completes: it re-requests the CFS and clears the flag
+        capturedCompactionRunnables.getAllValues().get(0).run();
+        verifyState(0, 0);
+        verifyCFSWasMarkedForCompaction();
+
+        // so this check is not skipped
+        capturedCheckRunnables.getValue().run();
+        verify(compactionStrategy).getNextBackgroundTasks(anyLong());
+    }
+
+    // A task that fails in another way does not clear the flag set by a BloomFilterTooLargeException.
+    @Test
+    public void failedTaskOfSameCFSKeepsBloomFilterTooLargeFlag() throws Exception
+    {
+        // a task that fails with an unrelated error takes the first of the 2 slots
+        AbstractCompactionTask failingTask = mock(AbstractCompactionTask.class);
+        doThrow(new RuntimeException("unrelated failure")).when(failingTask).execute(activeOperations);
+        compactionTasks.clear();
+        compactionTasks.add(failingTask);
+        runner.markForCompactionCheck(cfs);
+        verifyCFSWasMarkedForCompaction();
+        capturedCheckRunnables.getValue().run();
+        verifyTaskScheduled(compactionExecutor);
+        verifyCFSWasMarkedForCompaction();
+        verifyState(1, 0);
+
+        // the doomed task takes the last slot
+        bloomFilterTooLargeTask();
+        capturedCheckRunnables.getValue().run();
+        verifyTaskScheduled(compactionExecutor);
+        verifyCFSWasMarkedForCompaction();
+        verifyState(2, 0);
+
+        // the doomed task fails and flags the CFS
+        capturedCompactionRunnables.getAllValues().get(1).run();
+        verifyState(1, 0);
+        verifyTaskScheduled(checkExecutor);
+
+        // the other task fails too: it re-requests the CFS, but the flag stays
+        capturedCompactionRunnables.getAllValues().get(0).run();
+        verify(failingTask).execute(activeOperations);
+        verifyState(0, 0);
+        assertThat(runner.getMarkedCFSs()).contains(cfs);
+
+        clearInvocations(compactionStrategy);
+        capturedCheckRunnables.getValue().run();
+        verify(compactionStrategy, never()).getNextBackgroundTasks(anyLong());
+        assertThat(runner.getMarkedCFSs()).isEmpty();
+    }
+
     /** Makes the strategy return a task that fails with {@link BloomFilterTooLargeException}. */
     private AbstractCompactionTask bloomFilterTooLargeTask()
     {

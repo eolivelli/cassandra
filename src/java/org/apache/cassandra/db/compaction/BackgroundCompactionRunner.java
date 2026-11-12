@@ -96,8 +96,11 @@ public class BackgroundCompactionRunner implements Runnable
 
     /**
      * CFSs whose last background compaction failed in a way that is certain to repeat (see
-     * {@link #isDeterministicFailure}). {@link #run()} skips them until a request from outside the runner clears the
-     * flag. The runner's own requests do not, see {@link #markForCompactionCheckInternal}.
+     * {@link #isDeterministicFailure}). {@link #run()} skips them until the flag is cleared, either by a request from
+     * outside the runner or by another task of the same CFS that completes successfully. The runner's own requests
+     * do not clear it, see {@link #markForCompactionCheckInternal}.
+     * <p>
+     * The flag is per CFS, not per task, so while it is set the runner starts no compaction at all for the CFS.
      */
     private final Set<ColumnFamilyStore> deterministicFailures = ConcurrentHashMap.newKeySet();
 
@@ -445,9 +448,11 @@ public class BackgroundCompactionRunner implements Runnable
             return CompletableFuture.runAsync(
             () -> {
                 boolean deterministicFailure = false;
+                boolean succeeded = false;
                 try
                 {
                     task.execute(activeOperations);
+                    succeeded = true;
                 }
                 catch (Throwable t)
                 {
@@ -474,6 +479,14 @@ public class BackgroundCompactionRunner implements Runnable
                         // Request a new round of checking for compactions. We do this for two reasons:
                         //  - a task has completed and there may now be new compaction possibilities in this CFS,
                         //  - a thread has freed up, and a new compaction task (from any CFS) can be scheduled on it
+                        //
+                        // A task that succeeded has changed the sstables of the CFS, so an earlier deterministic
+                        // failure of another task of this CFS is no longer certain to repeat, and the other
+                        // compactions of the CFS must not wait for an external trigger. If the failing task is
+                        // selected again it fails once more and sets the flag again. This cannot loop: each such
+                        // retry needs another task of the CFS to complete successfully.
+                        if (succeeded)
+                            deterministicFailures.remove(cfs);
                         markForCompactionCheckInternal(cfs);
                     }
                 }
