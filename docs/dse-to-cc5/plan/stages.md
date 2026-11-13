@@ -4374,6 +4374,9 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    DSE 5.1 nodes keep for HCD 2.0 nodes during the upgrade; P35's texts on `transparent_data_encryption_options`, which
    by the plan's inference encrypts no hints file). `plan/patches.md` updated (section 8, section 9's introduction,
    9.2.6, 9.3, P35, P37, P38, 9.5 to 9.7).*
+   *Update (2026-11-13): items 77 to 82 decided as recommended by 3el, 77 and 79 applied in P38, opened as draft PR
+   #129, the last code patch of the series, with 990 production and 1 926 test lines; its departures open to the owner
+   as `plan/patches.md` 9.7's items 83 to 87 (3el's update).*
 3ej. (2026-11-06) **DSE 5.1: the IBM header on every file the series adds, fixtures aside.** The owner, on 3eg's two
    readings: "Use the new IBM apache license headers for all the files. This will look like new code". So every file the
    DSE 5.1 series adds to the tree other than a fixture carries the IBM header (`plan/patches.md` 1.3; the in-tree
@@ -4461,6 +4464,39 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    *Update (2026-11-08): items 22 and 39 applied in P37 (3ei's update note of P37): the rollback keeps the 5.1 marker
    and removes P30's record and its `.tmp` file, P33's text names the record only, and P35's node inspection blocks a
    node that kept both; open to the owner as `plan/patches.md` 9.7's item 69.*
+3el. (2026-11-13) **DSE 5.1: the owner's answers to the series plan's choices 45 to 82, and P38.** The owner, on the
+   open items of `plan/patches.md` 9.7: "go with P38", then "yes to all". So every item of 9.7 still open, 45 to 82, is
+   decided as the plan recommends, the exceptions to 9.1's 1.2 of items 47 and 73 granted. In P38: item 77, (a): in
+   `DSE_5_1` mode the start refuses a `hints_compression` whose class is named outside
+   `org.apache.cassandra.io.compress` (a name without a dot gets that prefix, as DSE 5.1.51 does), a class other than
+   `LZ4Compressor`, `SnappyCompressor` and `DeflateCompressor`, and any option the class does not support, values out of
+   range included (`LZ4Compressor`: `lz4_compressor_type` `fast` or `high`, `lz4_high_compressor_level` 1 to 17; the
+   other two none), `chunk_length_in_kb` and `crc_check_chance` among them; item 79, (a): P37's rollback check
+   (`Dse51RollbackInspection`) reads each version-1 hints file it accepts to its end as DSE 5.1.51 frames it (each size
+   and its checksum, each hint's checksum, through the decompressor of the descriptor, the mutations not decoded) and
+   checks its name against its descriptor and its compression, blocking (`HINTS_DAMAGED`) on a size whose checksum does
+   not match, zeros after the last entry, a name other than the descriptor's and a compression DSE 5.1.51 cannot build,
+   and warning (`HINTS_TRUNCATED`) on a partial last entry or a hint whose checksum does not match. The items that
+   change the opened patches or the runbook, or go to the next questionnaire and the lab, 54 (P34), 55 (the runbook, the
+   first Java 8 update of each vendor with the fix of JDK-8177809 to the next questionnaire, then P35), 56 (P31), 57, 58
+   and 81 (the runbook, the next questionnaire and the lab), 63, 64, 74 and 82 (P33, P35 and P36, with the javadoc of
+   `SchemaInspector.checkViewTableRows`, stale since the local trial of item 18), 75, 76, 78 and 80 (P37 and the
+   runbook), are to be applied in a follow-up batch, a worker of its own after P38, with a restack of P31 to P38
+   (`plan/patches.md` 9.7, the table of 3el). The batch also carries one change P38's review left to it, P37's remedies
+   naming the hints companions, not an owner's item. Item 59 waits on lab cell 3; the others (45 to 53, 60 to 62, 65 to
+   73) keep the patches as they are. `plan/patches.md` is updated (section 8, section 9's introduction, 9.1, 9.3, P29,
+   P31, P33 to P38, 9.5 to 9.7).
+   *Update (2026-11-13): P38 opened, draft PR #129 (branch `dse51/p38-hints-v1-writer` at `867b421787`, one commit, on
+   P37 at `cd79abe8f2`), six review rounds, 990 production and 1 926 test lines (~450 and ~1 200 planned), its tests on
+   P27's fixtures where the capture holds the case; ported to the integration branch as `ccf161f1ec`, on
+   `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`, three review rounds. Items 77 and 79 applied as decided. Its
+   departures are open to the owner in `plan/patches.md` 9.7: item 83, no start check of version-1 hints files with
+   `NONE`, the entry's premise that this software has no reader of version 1 without the mode not holding (it reads
+   them, and delivers them after the flag drop, which P38's tests pin; recommended: no check, as P38 has it); item 84,
+   the LIVE complex deletion at 11 on the series' branches, which predate P10's follow-up of 3eh (the integration branch
+   has it, and P38's port pins it; recommended: the follow-up cherry-picked under P27 at the restack of the follow-up
+   batch); items 85 to 87, the refusals and the API beyond the entry, the points the tests do not reach and the size
+   (recommended: kept).*
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
