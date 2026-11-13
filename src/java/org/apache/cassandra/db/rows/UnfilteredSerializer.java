@@ -304,17 +304,7 @@ public class UnfilteredSerializer
     {
         SerializationHeader header = helper.header;
         if (DseCompat.isPre40Layout(version) && !header.isForSSTable())
-        {
-            if (marker.isBoundary())
-            {
-                checkPre40DeletionTime(((RangeTombstoneBoundaryMarker) marker).endDeletionTime().localDeletionTime(), version);
-                checkPre40DeletionTime(((RangeTombstoneBoundaryMarker) marker).startDeletionTime().localDeletionTime(), version);
-            }
-            else
-            {
-                checkPre40DeletionTime(((RangeTombstoneBoundMarker) marker).deletionTime().localDeletionTime(), version);
-            }
-        }
+            checkPre40DeletionTimes(marker, version);
         out.writeByte((byte)IS_MARKER);
         ClusteringBoundOrBoundary.serializer.serialize(marker.clustering(), out, version, header.clusteringTypes());
 
@@ -349,9 +339,48 @@ public class UnfilteredSerializer
     public static void checkPre40DeletionTime(long localDeletionTime, int version)
     {
         if (localDeletionTime > CellData.MAX_DELETION_TIME_2038_LEGACY_CAP && localDeletionTime != Cell.NO_DELETION_TIME)
-            throw new IllegalStateException(DseCompat.source() + " compatibility mode: local deletion time " +
-                                            localDeletionTime + " is past 2038 and cannot be sent at messaging " +
-                                            "version " + version + ", whose deletion times are 32-bit");
+            throw new Pre40DeletionTimeException(localDeletionTime, version);
+    }
+
+    /** The refusal of {@link #checkPre40DeletionTime(long, int)}, with the time refused. */
+    public static final class Pre40DeletionTimeException extends IllegalStateException
+    {
+        /** the local deletion or expiration time past 2038 */
+        public final long localDeletionTime;
+
+        Pre40DeletionTimeException(long localDeletionTime, int version)
+        {
+            super(DseCompat.source() + " compatibility mode: local deletion time " + localDeletionTime + " is past " +
+                  "2038 and cannot be sent at messaging version " + version + ", whose deletion times are 32-bit");
+            this.localDeletionTime = localDeletionTime;
+        }
+    }
+
+    /**
+     * The checks of {@link #checkPre40DeletionTime(long, int)} the pre-4.0 codec makes while it writes
+     * {@code unfiltered} for messaging, made without writing it: those of a row (its liveness, its deletion, its cells
+     * and complex deletions) or of a range tombstone marker (its deletion times), for a caller that must know before
+     * it writes (the hints of the DSE 5.1 compatibility mode, {@code org.apache.cassandra.hints.Dse51Hints}).
+     *
+     * @throws IllegalStateException with the text of the codec, for a time past 2038
+     */
+    public static void checkPre40DeletionTimes(Unfiltered unfiltered, int version)
+    {
+        if (unfiltered.isRow())
+        {
+            checkPre40DeletionTimes((Row) unfiltered, version);
+        }
+        else if (((RangeTombstoneMarker) unfiltered).isBoundary())
+        {
+            RangeTombstoneBoundaryMarker marker = (RangeTombstoneBoundaryMarker) unfiltered;
+            checkPre40DeletionTime(marker.endDeletionTime().localDeletionTime(), version);
+            checkPre40DeletionTime(marker.startDeletionTime().localDeletionTime(), version);
+        }
+        else
+        {
+            RangeTombstoneBoundMarker marker = (RangeTombstoneBoundMarker) unfiltered;
+            checkPre40DeletionTime(marker.deletionTime().localDeletionTime(), version);
+        }
     }
 
     private static void checkPre40DeletionTimes(Row row, int version)
