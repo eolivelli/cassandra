@@ -4502,6 +4502,37 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    has it, and P38's port pins it; recommended: the follow-up cherry-picked under P27 at the restack of the follow-up
    batch); items 85 to 87, the refusals and the API beyond the entry, the points the tests do not reach and the size
    (recommended: kept).*
+   *Update (2026-11-14): the follow-up batch applied, with 3em's item 84 (3em below).*
+3em. (2026-11-14) **DSE 5.1: the owner's answers to P38's departures, and the follow-up batch.** The owner, on the open
+   items of `plan/patches.md` 9.7: "Go with 83-87". So items 83 to 87 are decided as the plan recommends. Item 83, (a):
+   no start check of version-1 hints files with `NONE`, the files the mode wrote delivered after the flag drop; the
+   texts that rested on the planned refusal follow (9.1's 1.2, the runbook's wait before the flag drop, now optional,
+   item 23's reasoning). Item 84, (a): P10's follow-up of decision 3eh (`b8e6d955d4`), as the integration branch ported
+   it (`08175bae45`, with the view cases of `DseViewWireFormatTest`), cherry-picked under P27, so that the series writes
+   a LIVE complex deletion at 11 as DSE 5.1 reads LIVE, P27 to P38 restacked on it, and the case of the LIVE delta and
+   its refusal that P38's port carried moved to P38. Items 85 to 87: P38 kept as it is. The follow-up batch of 3el and
+   3em is applied: a commit on each of P31 (`e0855c54bb`, item 56), P33 (`84bb7b2dd9`, item 64), P34 (`c99e24ccc1`, item
+   54), P36 (`f103d42b3e`, items 63, 64, 74 and 82, with P35's texts), P37 (`f16db0f663`, items 75, 76, 78 and 80 and
+   the remedies naming the companions) and P38 (`95fa080a14`, item 84), the cherry-pick under P27 (`28861db219`), the
+   chain restacked from P27 (P28, P29, P32 and P35 rebased unchanged; P30's conflict resolved with both sides' tests
+   kept; P31's merged (the javadoc of `UnfilteredSerializer.checkPre40DeletionTime`, and two lines of
+   `V11SerializationAuditTest`); P34's resolved as the integration branch has them; P33's two first commits and P36's
+   and P37's first commits rebased unchanged; P38's merged with P37's commit of 3el), and one port to the integration
+   branch, `b783ab0dad`. The runbook items of 54, 55, 57, 58, 63, 64, 76, 80, 81 and 83 are in `plan/patches.md` 9.5,
+   the DSE 5.1 runbook not written yet; item 55's check of DSE's Java in P35 waits on the next questionnaire, item 59 on
+   lab cell 3. Found on the way: a comment of P37 in `DsePreflight` named the procedure documents, which their citation
+   check reads as a citation, reworded in P37's commit. Raised by the review of the batch, open with a recommendation in
+   `plan/patches.md` 9.7: item 88, the sstables `sstableupgrade` does not rewrite at `me` (those of a secondary index,
+   and an `oa` sstable with a time after 2038, which the writer of `me` would write wrong without failing; recommended:
+   the writer refuses such a time, and a test of the index case), the refusal leaving both to the snapshot restore until
+   then; item 89, the other schema remedies of a DSE 5.1 node in the mixed phase, which still ask for a change on DSE
+   5.1 (recommended: the views' mixed-phase text for them too; until then unchanged); item 90, the order of the lists of
+   the cluster aggregate, which follows the directory and so the file system (the lists of P24 and P25, those of the DSE
+   5.1 series sorted by the batch; recommended: the aggregate sorts the listing; until then unchanged, two cases of
+   `ClusterAggregateTest` failing where the order differs). Departures the review found and recorded in 9.7's table: the
+   pointer of item 64 for a node already down names "the upgrade documentation", no tool text citing a document (C6);
+   the remedy of a restricted view in P33's refusal holds before any node runs HCD 2.0 only. `plan/patches.md` is
+   updated (section 8, section 9's introduction, 9.1, 9.3, P27 to P38, 9.5 to 9.7).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
