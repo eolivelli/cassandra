@@ -28,7 +28,7 @@
 #
 # eolivelli/cassandra is the source of truth and datastax/cassandra (git remote origin) mirrors it: for every open PR
 # of eolivelli/cassandra labelled dse6-split, the origin branch must hold the eolivelli head and the origin PR must
-# have the eolivelli PR's base (main-5.0, or the origin branch of the lower PR for a stacked PR). For each PR it reads:
+# have the eolivelli PR's base (main, or the origin branch of the lower PR for a stacked PR). For each PR it reads:
 #   - the PR's own commits, from GitHub and from git (eolivelli <base>..<head>), and their authors: all must be
 #     enrico.olivelli@ibm.com, without co-authors;
 #   - its peer PR on datastax/cassandra (open, merged or closed), matched by head branch, then by title, and the
@@ -55,7 +55,17 @@ set -euo pipefail
 EOLIVELLI_REPO="eolivelli/cassandra"
 ORIGIN_REPO="datastax/cassandra"
 ORIGIN_OWNER="datastax"
-MAIN_BRANCH="main-5.0"
+MAIN_BRANCH="main"
+# On 2026-11-14 both repositories renamed main-5.0 (HCD 2.0) to main and the former main (HCD 1.2, the 4.0 line) to
+# main-4.0. A branch named main-5.0 again, or an open PR with that base, is the old layout: STOP (see SKILL.md). A
+# PR merged into main-5.0 before the rename counts as merged into main.
+OLD_MAIN_BRANCH="main-5.0"
+# The HCD 1.2 line: never a base, never pushed.
+NEVER_BRANCH="main-4.0"
+RENAME_NOTE="$OLD_MAIN_BRANCH was renamed $MAIN_BRANCH on both repositories on 2026-11-14"
+RENAME_NOTE+=" (and the former $MAIN_BRANCH to $NEVER_BRANCH)"
+# The text of a STOP for a base main-5.0.
+OLD_BASE_TEXT="but $RENAME_NOTE: this is the old branch layout, so nothing is planned against it; tell the user."
 REQUIRED_AUTHOR="enrico.olivelli@ibm.com"
 REQUIRED_NAME="Enrico Olivelli"
 SOURCE_LABEL="dse6-split"
@@ -63,7 +73,7 @@ PORTED_LABEL="dse6-ported-to-origin"
 ORIGIN_LABEL="dse-to-hcd2"
 WORK_DIR="$HOME/.cache/dse6-pr-sync"
 PLAN_MAX_AGE=7200
-# The preview branch: main-5.0 plus merges of the tops of the server-side stacks, rebuilt often by the owner. Its
+# The preview branch: main plus merges of the tops of the server-side stacks, rebuilt often by the owner. Its
 # eolivelli PR (draft, never merged) keeps the origin branch in sync; other PRs (the preflight tool) are stacked on it.
 PREVIEW_BRANCH="dse-to-hcd-server-side-preview"
 # The prefixes of the branches of the stacked series: dse6/ (the DSE 6 PRs) and dse51/ (the DSE 5.1 PRs, a stack on
@@ -77,7 +87,7 @@ STACK_TEXT="${STACK_PREFIXES[*]/%//...}"
 STACK_TEXT="${STACK_TEXT// /, }"
 STACK_GLOBS="${STACK_PREFIXES[*]/%//*}"
 STACK_GLOBS="${STACK_GLOBS// / and }"
-# The branches this skill pushes and accepts as bases (besides main-5.0).
+# The branches this skill pushes and accepts as bases (besides main).
 BRANCH_RE="^(($STACK_ALT)/[A-Za-z0-9._/-]+|$PREVIEW_BRANCH)\$"
 # The preview PR: a draft, with this title prefix.
 PREVIEW_TITLE="HCD-608: [PREVIEW]"
@@ -313,12 +323,15 @@ origin_pr_by_title() {
 # ── branches of both repositories (git) ──────────────────────────────────────────────────────────────────────────────
 
 declare -A EOL_SHA_OF=() ORIGIN_SHA_OF=()
-# read_heads <remote> <array name>: <array>[<branch>] = sha, for main-5.0, every branch of the stacked series and the
-# preview branch.
+# OLD_SHA_OF[<remote>]: the SHA of a branch main-5.0 on that remote (the old layout), never fetched; kept out of the
+# arrays of read_heads, so that a base main-5.0 is never read as a branch.
+declare -A OLD_SHA_OF=()
+# read_heads <remote> <array name>: <array>[<branch>] = sha, for main, every branch of the stacked series and the
+# preview branch; and for main-5.0, only to tell that it exists (the old layout).
 # shellcheck disable=SC2034  # arr is a name reference to the caller's array
 read_heads() {
   local out sha ref b p
-  local -a patterns=("refs/heads/$MAIN_BRANCH" "refs/heads/$PREVIEW_BRANCH")
+  local -a patterns=("refs/heads/$MAIN_BRANCH" "refs/heads/$OLD_MAIN_BRANCH" "refs/heads/$PREVIEW_BRANCH")
   for p in "${STACK_PREFIXES[@]}"; do patterns+=("refs/heads/$p/*"); done
   out=$(git -C "$REPO_DIR" ls-remote "$1" "${patterns[@]}" 2>"$TMP/git.err") ||
     die "git ls-remote $1 failed: $(tr '\n' ' ' <"$TMP/git.err")"
@@ -326,12 +339,38 @@ read_heads() {
   while read -r sha ref; do
     [[ -n "$sha" && "$ref" == refs/heads/* ]] || continue
     b="${ref#refs/heads/}"
-    if [[ "$b" == "$MAIN_BRANCH" || "$b" == "$PREVIEW_BRANCH" ]] || is_stack "$b"; then
+    if [[ "$b" == "$OLD_MAIN_BRANCH" ]]; then
+      OLD_SHA_OF["$1"]="$sha"
+    elif [[ "$b" == "$MAIN_BRANCH" || "$b" == "$PREVIEW_BRANCH" ]] || is_stack "$b"; then
       arr["$b"]="$sha"
     fi
   done <<<"$out"
 }
+# The branches are listed first (git ls-remote), so that a missing main is reported before the fetch fails on it.
+read_heads eolivelli EOL_SHA_OF
+read_heads origin ORIGIN_SHA_OF
+EOL_MAIN_SHA="${EOL_SHA_OF[$MAIN_BRANCH]:-}"
+ORIGIN_MAIN_SHA="${ORIGIN_SHA_OF[$MAIN_BRANCH]:-}"
+# The old layout: a branch named main-5.0 on either repository (for example pushed back from a stale clone).
+OLD_ON=""
+if [[ -n "${OLD_SHA_OF[eolivelli]:-}" ]]; then
+  OLD_ON="$EOLIVELLI_REPO (at ${OLD_SHA_OF[eolivelli]:0:10})"
+fi
+if [[ -n "${OLD_SHA_OF[origin]:-}" ]]; then
+  OLD_ON="${OLD_ON:+$OLD_ON and }$ORIGIN_REPO (at ${OLD_SHA_OF[origin]:0:10})"
+fi
+OLD_LAYOUT_TEXT=""
+if [[ -n "$OLD_ON" ]]; then
+  OLD_LAYOUT_TEXT="the branch $OLD_MAIN_BRANCH exists on $OLD_ON, but $RENAME_NOTE: this is the old branch layout"
+  OLD_LAYOUT_TEXT+=" (pushed back from a stale clone?), so nothing is synced until the owner sorts it out;"
+  OLD_LAYOUT_TEXT+=" tell the user."
+fi
+[[ -n "$EOL_MAIN_SHA" ]] || die "eolivelli has no branch $MAIN_BRANCH.${OLD_LAYOUT_TEXT:+ Also: $OLD_LAYOUT_TEXT}"
+[[ -n "$ORIGIN_MAIN_SHA" ]] || die "origin has no branch $MAIN_BRANCH.${OLD_LAYOUT_TEXT:+ Also: $OLD_LAYOUT_TEXT}"
 log "Fetching $MAIN_BRANCH, the $STACK_GLOBS branches and $PREVIEW_BRANCH of both repositories..."
+# Only the branches named here are fetched, each forced into its own remote-tracking ref: in a clone made before the
+# rename, origin/main and eolivelli/main (the HCD 1.2 line there) are overwritten with the new main, and
+# origin/main-5.0, eolivelli/main-5.0 and the local main and main-5.0 are never read.
 for remote in eolivelli origin; do
   # The preview branch is fetched with a pattern so that the fetch does not fail while it is missing on a remote
   # (branches whose name starts with it come too; they are ignored).
@@ -341,12 +380,6 @@ for remote in eolivelli origin; do
   git -C "$REPO_DIR" fetch --quiet --no-write-fetch-head "$remote" "${refspecs[@]}" 2>"$TMP/git.err" ||
     die "git fetch $remote failed: $(tr '\n' ' ' <"$TMP/git.err")"
 done
-read_heads eolivelli EOL_SHA_OF
-read_heads origin ORIGIN_SHA_OF
-EOL_MAIN_SHA="${EOL_SHA_OF[$MAIN_BRANCH]:-}"
-ORIGIN_MAIN_SHA="${ORIGIN_SHA_OF[$MAIN_BRANCH]:-}"
-[[ -n "$EOL_MAIN_SHA" ]] || die "eolivelli has no branch $MAIN_BRANCH."
-[[ -n "$ORIGIN_MAIN_SHA" ]] || die "origin has no branch $MAIN_BRANCH."
 have_commit "$EOL_MAIN_SHA"
 have_commit "$ORIGIN_MAIN_SHA"
 
@@ -426,14 +459,29 @@ next_of() {
   fi
 }
 
+# merged_into_main <origin PR JSON>: true when the origin PR is merged into main, or into main-5.0 before the rename
+# (GitHub keeps that base on merged PRs): then its merge commit must be in the history of origin main.
+merged_into_main() {
+  local fields state base merge
+  # One jq for the three fields, separated by the unit separator (not whitespace, so an empty field stays a field).
+  fields=$(jq -r '[.state // "none", .base // "", .merge_commit // ""] | join("\u001f")' <<<"$1") ||
+    die "jq cannot read an origin PR: $1"
+  IFS=$'\x1f' read -r state base merge <<<"$fields"
+  [[ "$state" == "merged" ]] || return 1
+  [[ "$base" != "$MAIN_BRANCH" ]] || return 0
+  [[ "$base" == "$OLD_MAIN_BRANCH" && -n "$merge" ]] || return 1
+  git -C "$REPO_DIR" cat-file -e "$merge^{commit}" 2>/dev/null || return 1
+  is_ancestor "$merge" "$ORIGIN_MAIN_SHA"
+  [[ "$ANC" == "yes" ]]
+}
+
 # merged_head_in <sorted SHAs>: prints "#<m> (<branch>)" when one of the SHAs is the head of an origin PR merged into
-# main-5.0 that this run has read, else nothing.
+# main (merged_into_main) that this run has read, else nothing.
 merged_head_in() {
   local b j
   for b in "${!ORIGIN_BY_BRANCH[@]}"; do
     j="${ORIGIN_BY_BRANCH[$b]}"
-    if [[ "$j" != "null" ]] && jq -e --arg m "$MAIN_BRANCH" '.state == "merged" and .base == $m' <<<"$j" >/dev/null &&
-       grep -qxF -- "$(jq -r '.head_sha' <<<"$j")" <<<"$1"; then
+    if [[ "$j" != "null" ]] && merged_into_main "$j" && grep -qxF -- "$(jq -r '.head_sha' <<<"$j")" <<<"$1"; then
       echo "#$(jq -r .number <<<"$j") ($b)"
       return 0
     fi
@@ -446,7 +494,7 @@ merged_head_in() {
 evaluate() {
   local num="$1" pr title head base sha labelled commits n_commits bad gh_shas base_sha git_log git_shas git_bad
   local origin match o_num o_state o_base o_head o_sha o_author o_repo o_labelled o_branch_sha
-  local lower="" l_num="" lo="null" lo_state="none" lo_num="" lo_tip="" lo_base="" lo_merge=""
+  local lower="" l_num="" lo="null" lo_state="none" lo_num="" lo_tip="" lo_base="" lo_merge="" lo_main=""
   local dbase="" group="" old_parent="" new_parent="" cls="" text="" owner_cmd="" owner_steps="" t
   local author_check="OK" author_text="" push="" half_retarget merged_pr preview_inside own_merges o_merges
   local preview_conflict=""
@@ -541,11 +589,12 @@ evaluate() {
     lo_tip=$(jq -r '.head_sha // ""' <<<"$lo")
     lo_base=$(jq -r '.base // ""' <<<"$lo")
     lo_merge=$(jq -r '.merge_commit // ""' <<<"$lo")
+    if merged_into_main "$lo"; then lo_main=yes; fi
   fi
   # A RETARGET that stopped between the eolivelli push and the eolivelli base change: the PR already sits on the
-  # merged main-5.0 but still has the merged branch as base (its commit list then holds main-5.0's commits too).
+  # merged main but still has the merged branch as base (its commit list then holds main's commits too).
   half_retarget=""
-  if [[ "$lower" != "$PREVIEW_BRANCH" && "$lo_state" == "merged" && "$lo_base" == "$MAIN_BRANCH" && -n "$lo_merge" && "${EOL_SHA_OF[$head]:-}" == "$sha" ]] &&
+  if [[ "$lower" != "$PREVIEW_BRANCH" && -n "$lo_main" && -n "$lo_merge" && "${EOL_SHA_OF[$head]:-}" == "$sha" ]] &&
      git -C "$REPO_DIR" cat-file -e "$lo_merge^{commit}" 2>/dev/null; then
     ensure_commit origin "refs/pull/$lo_num/head" "$lo_tip"
     is_ancestor "$lo_tip" "$sha"
@@ -559,6 +608,11 @@ evaluate() {
     cls=STOP; text="its base $base is part of a cycle of bases among the dse6-split PRs; tell the user."
   elif ! [[ "$head" =~ $BRANCH_RE ]]; then
     cls=STOP; text="branch $head is neither a $STACK_TEXT branch nor $PREVIEW_BRANCH: this skill syncs only those; tell the user."
+  elif [[ "$base" == "$OLD_MAIN_BRANCH" ]]; then
+    cls=STOP; text="its base on $EOLIVELLI_REPO is $OLD_MAIN_BRANCH, $OLD_BASE_TEXT"
+  elif [[ "$base" == "$NEVER_BRANCH" ]]; then
+    cls=STOP
+    text="its base on $EOLIVELLI_REPO is $NEVER_BRANCH, the HCD 1.2 line: this skill never targets it; tell the user."
   elif [[ -n "$half_retarget" ]]; then
     cls=OWNER
     text="#$num already sits on the merged $MAIN_BRANCH (a sync plan rebased it), but its base on $EOLIVELLI_REPO is still $lower, whose origin PR #$lo_num is merged: only its base is left; tell the user."
@@ -588,6 +642,11 @@ evaluate() {
     cls=STOP; text="the author check failed ($author_text); do not port; tell the user."
   elif [[ "$o_state" == "closed" ]]; then
     cls=STOP; text="origin PR #$o_num is closed without merge; tell the user."
+  elif [[ "$o_state" == "open" && "$o_base" == "$OLD_MAIN_BRANCH" ]]; then
+    cls=STOP; text="origin PR #$o_num has base $OLD_MAIN_BRANCH on $ORIGIN_REPO, $OLD_BASE_TEXT"
+  elif [[ "$o_state" == "open" && "$o_base" == "$NEVER_BRANCH" ]]; then
+    cls=STOP; text="origin PR #$o_num has base $NEVER_BRANCH on $ORIGIN_REPO, the HCD 1.2 line: this skill never"
+    text+=" targets it, nor changes such a PR; tell the user."
   elif [[ "$head" == "$PREVIEW_BRANCH" && "$o_state" == "merged" ]]; then
     cls=STOP; text="origin PR #$o_num of the preview branch $PREVIEW_BRANCH shows merged into $o_base: the preview is never merged; tell the user."
   elif [[ "$lower" == "$PREVIEW_BRANCH" && "$lo_state" == "merged" ]]; then
@@ -607,7 +666,11 @@ evaluate() {
     # RETARGET).
     if [[ -n "$lower" ]]; then
       if [[ "$lo_state" == "merged" ]]; then
-        if [[ "$lo_base" != "$MAIN_BRANCH" ]]; then
+        if [[ -z "$lo_main" && "$lo_base" == "$OLD_MAIN_BRANCH" ]]; then
+          cls=STOP; text="the origin PR #$lo_num of $lower is merged into $OLD_MAIN_BRANCH, but its merge commit"
+          text+=" ${lo_merge:-(none)} is not in the history of origin $MAIN_BRANCH, and $RENAME_NOTE: was it merged"
+          text+=" into a $OLD_MAIN_BRANCH of the old layout? Tell the user."
+        elif [[ -z "$lo_main" ]]; then
           cls=STOP; text="the origin PR #$lo_num of $lower is merged into $lo_base, not $MAIN_BRANCH; tell the user."
         else
           ensure_commit origin "refs/pull/$lo_num/head" "$lo_tip"
@@ -700,7 +763,7 @@ evaluate() {
     fi
   fi
 
-  # The commits to push must not hold the commits of an origin PR already merged (they are in main-5.0, squashed).
+  # The commits to push must not hold the commits of an origin PR already merged (they are in main, squashed).
   # Not for the preview branch: it merges the stacks by design, and the owner rebuilds it after a merge.
   if [[ -z "$cls" && -z "$group" && "$head" != "$PREVIEW_BRANCH" ]] && [[ " ${tokens[*]} " == *" PORT "* || " ${tokens[*]} " == *" UPDATE "* || " ${tokens[*]} " == *" RESTACK "* || " ${tokens[*]} " == *" BASE "* ]]; then
     if [[ "$o_state" == "open" && "$o_base" != "$dbase" ]] && is_stack "$o_base"; then
@@ -804,18 +867,44 @@ evaluate() {
         {root: ($group | tonumber), old_parent: $oldp, new_parent: $newp} end)}')
 }
 
-# demote <n> <class> <text>: replaces the result of an evaluated PR (no actions any more).
+# demote <n> <class> <text>: replaces the result of an evaluated PR (no actions, no owner command any more).
 demote() {
   P_CLASS[$1]="$2"
   P_TOKENS[$1]=""
   P_TEXT[$1]="$3"
   P_GROUP[$1]=""
-  P_EVAL[$1]=$(jq -c --arg nx "$2" --arg t "$3" '.next = $nx | .next_text = $t | .retarget = null' <<<"${P_EVAL[$1]}")
+  P_OWNER_CMD[$1]=""
+  P_OWNER_STEPS[$1]=""
+  P_EVAL[$1]=$(jq -c --arg nx "$2" --arg t "$3" \
+    '.next = $nx | .next_text = $t | .retarget = null | .owner_command = null | .owner_steps = null' <<<"${P_EVAL[$1]}")
+}
+
+# old_layout_rules: with a branch main-5.0 on either repository (the old layout), every PR with an action or an owner
+# step is a STOP: in the old layout main is the HCD 1.2 line, so neither a plan nor an owner command may target it.
+old_layout_rules() {
+  local n l
+  [[ -n "$OLD_LAYOUT_TEXT" ]] || return 0
+  for n in "${TOPO[@]}"; do
+    [[ -n "${EVALUATED[$n]:-}" ]] || continue
+    if [[ "${P_CLASS[$n]}" == "ACT" || "${P_CLASS[$n]}" == "OWNER" ]]; then
+      demote "$n" STOP "$OLD_LAYOUT_TEXT"
+    elif [[ "${P_CLASS[$n]}" == "SKIP" ]]; then
+      # Its text names the class of its lower PR, which may have just become a STOP.
+      l=$(lower_of "$n")
+      demote "$n" SKIP "its lower PR #$l (${P_BASE[$n]}) is ${P_CLASS[$l]}: it waits until #$l is fixed."
+    fi
+  done
+}
+
+# old_layout_note [stderr]: prints the OLD_LAYOUT line when a branch main-5.0 exists (to stderr with "stderr").
+old_layout_note() {
+  [[ -n "$OLD_LAYOUT_TEXT" ]] || return 0
+  if [[ "${1:-}" == "stderr" ]]; then log "OLD_LAYOUT: $OLD_LAYOUT_TEXT"; else echo "OLD_LAYOUT: $OLD_LAYOUT_TEXT"; fi
 }
 
 # preview_rules: the rules of the preview branch that need every PR evaluated, then the SKIP of the PRs above a
 # PR they stopped.
-# - The origin preview PR shows merged: every server-side stack may be in main-5.0 now; nothing is synced.
+# - The origin preview PR shows merged: every server-side stack may be in main now; nothing is synced.
 # - A PR merged into the preview has the preview as base: pushing the preview would mark that PR as merged on
 #   GitHub, so the preview is not pushed.
 preview_rules() {
@@ -1315,6 +1404,7 @@ if [[ "$MODE" == "check" ]]; then
   fi
 
   preview_rules
+  old_layout_rules
   N="$CHECK_PR"
   L=$(lower_of "$N")
   if [[ "${P_CLASS[$N]}" == "ACT" && -n "${P_GROUP[$N]:-}" && "${P_GROUP[$N]}" != "$N" ]]; then
@@ -1369,6 +1459,7 @@ if [[ "$MODE" == "check" ]]; then
     echo "OWNER_STEPS=${P_OWNER_STEPS[$N]}"
     echo "  (for the owner only: tell them to the user; never do them in this skill)"
   fi
+  old_layout_note
   if [[ "$NEXT" != "STOP" && "${P_CLASS[$N]}" == "ACT" ]]; then
     print_plan "${INCLUDED[@]}"
   fi
@@ -1383,17 +1474,20 @@ for n in "${TOPO[@]}"; do
   evaluate "$n"
 done
 preview_rules
+old_layout_rules
 
 RESULTS=$(for n in "${TOPO[@]}"; do echo "${P_EVAL[$n]}"; done | jq -cs '.')
 
 if [[ "$MODE" == "json" ]]; then
   jq '.' <<<"$RESULTS"
+  old_layout_note stderr
   rate_note
   exit 0
 fi
 
 if [[ ${#TOPO[@]} -eq 0 ]]; then
   echo "No open PR of $EOLIVELLI_REPO carries the label $SOURCE_LABEL."
+  old_layout_note
   rate_note
   [[ "$MODE" != "plan" ]] || echo "PLAN=EMPTY: no PR has an action to run."
   exit 0
@@ -1418,6 +1512,7 @@ echo "==========================================================================
 jq -r '"Total \(length); ported (origin PR open or merged) \([.[] | select(.origin_pr.state == "open" or .origin_pr.state == "merged")] | length); author problems \([.[] | select(.author_ok | not)] | length)",
   (group_by(.next) | .[] | "NEXT \(.[0].next): \([.[] | "#\(.number)"] | join(" "))")' <<<"$RESULTS"
 [[ "$ORIGIN_LABEL_EXISTS" == "yes" ]] || echo "ORIGIN_LABEL_MISSING: the label $ORIGIN_LABEL does not exist on $ORIGIN_REPO; the owner creates it: $ORIGIN_LABEL_CMD"
+old_layout_note
 
 if [[ "$MODE" == "plan" ]]; then
   ACTS=()
