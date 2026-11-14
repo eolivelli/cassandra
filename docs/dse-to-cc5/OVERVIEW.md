@@ -6,9 +6,9 @@ This page explains the design in one read, for people who did not follow the pro
 
 ## 1. What it is
 
-A **single-hop, rolling, in-place upgrade** from DataStax Enterprise (DSE) 6.8 or 6.9 to HCD 2.0 (the `main-5.0`
-code line). Only DSE core, the Cassandra workload, is in scope. There is no intermediate version: no HCD 1.2 and
-nothing else based on Cassandra 4.x in the upgrade path.
+A **single-hop, rolling, in-place upgrade** from DataStax Enterprise (DSE) 6.8 or 6.9 to HCD 2.0 (the `main` code line).
+Only DSE core, the Cassandra workload, is in scope. There is no intermediate version: no HCD 1.2 and nothing else based
+on Cassandra 4.x in the upgrade path.
 
 One node at a time stops DSE and starts HCD 2.0 on the same data, commit log, hints and metadata directories. The
 other nodes keep serving clients. For a while the cluster runs both products: this is the *mixed phase*. When every
@@ -17,9 +17,9 @@ mode stay after it, and are changed later, one rolling restart each (see "The ph
 
 ## 2. Why it needs new code
 
-DSE 6 talks to non-DSE nodes only in the old Cassandra 3.0 internode protocol (the "pre-4.0 dialect"). The
-`main-5.0` code line removed that dialect (CASSANDRA-18314). So, out of the box, an HCD 2.0 node and a DSE node
-cannot talk, and a rolling upgrade is impossible.
+DSE 6 talks to non-DSE nodes only in the old Cassandra 3.0 internode protocol (the "pre-4.0 dialect"). The HCD 2.0 code
+line removed that dialect (CASSANDRA-18314). So, out of the box, an HCD 2.0 node and a DSE node cannot talk, and a
+rolling upgrade is impossible.
 
 The documented way around it is two hops: DSE to HCD 1.2, then HCD 1.2 to HCD 2.0. That means two full rolling
 upgrades. This project instead puts back, behind a configuration setting, what HCD 2.0 needs to live in a cluster
@@ -216,8 +216,8 @@ The full list is [section 0 of RUNBOOK.md](RUNBOOK.md#s0).
 - **Out of scope of this version:** TDE (and KMIP), upgrade tests with docker images of DSE and HCD 2.0, and
   validation at scale (tens to hundreds of nodes).
 - **The build.** The runbook requires the HCD 2.0 release that contains the whole DSE 6 compatibility work, including
-  its sync with the `main-5.0` code line. The validated results above were taken with development builds of this work;
-  no validation run has used that release yet.
+  its sync with the `main` code line. The validated results above were taken with development builds of this work; no
+  validation run has used that release yet.
 
 ## 7. Tools
 
@@ -233,17 +233,17 @@ The full list is [section 0 of RUNBOOK.md](RUNBOOK.md#s0).
 
 ## 8. Code areas and future pull requests
 
-The product code of this work is one large change on top of `main-5.0`. The groups below cut it into pull requests (or
+The product code of this work is one large change on top of `main`. The groups below cut it into pull requests (or
 groups of pull requests) that an HCD 2.0 code reviewer can take one at a time. They follow the natural seams of the
 code. The counts come from `git diff --numstat` between the integration branch of this work and its merge base with
-`main-5.0`, without the project documentation and tooling (`docs/`, `AGENTS.md` and `.bob/`), as of 2026-10-30, after
-the fourth merge of `main-5.0` into this work and the review fixes of the pull requests opened so far. The general
-documents are not counted either: `RUNBOOK.md` and `SECURITY.md` go with the integration pull request, and the code-only
-view of this work carries `RUNBOOK.md`, `SECURITY.md` and `OVERVIEW.md`, so that its readers have the context. Every
-changed file is counted once, in one group. "Main files" are everything outside `test/`; "test files" are everything
-under `test/`. Java classes are named by their path under `src/java/org/apache/cassandra/`, for example `net/Message`;
-other files by their path from the top of the repository. "Needs" lists the groups whose main code a group uses; the
-groups its tests also use are in parentheses. A later code round may still add a few files.
+`main`, without the project documentation and tooling (`docs/`, `AGENTS.md` and `.bob/`), as of 2026-10-30, after the
+fourth merge of `main` into this work and the review fixes of the pull requests opened so far. The general documents are
+not counted either: `RUNBOOK.md` and `SECURITY.md` go with the integration pull request, and the code-only view of this
+work carries `RUNBOOK.md`, `SECURITY.md` and `OVERVIEW.md`, so that its readers have the context. Every changed file is
+counted once, in one group. "Main files" are everything outside `test/`; "test files" are everything under `test/`. Java
+classes are named by their path under `src/java/org/apache/cassandra/`, for example `net/Message`; other files by their
+path from the top of the repository. "Needs" lists the groups whose main code a group uses; the groups its tests also
+use are in parentheses. A later code round may still add a few files.
 
 | # | Group | What it does | Main code | Main files | Test files | Needs | Risk for `NONE` mode |
 |---|---|---|---|---|---|---|---|
@@ -301,7 +301,7 @@ where a reviewer should look hardest.
 | Term | Meaning |
 |---|---|
 | DSE core | DSE's Cassandra workload, without Search, Graph, Analytics, DSEFS/CFS or Advanced Replication. |
-| HCD 2.0 | The product built from the `main-5.0` code line (Cassandra 5.0 based). |
+| HCD 2.0 | The product built from the `main` code line (Cassandra 5.0 based). |
 | Compatibility mode | `internode_compatibility_mode: DSE_6`: the setting that lets HCD 2.0 live with DSE nodes. |
 | Mixed phase | The time when the cluster runs both DSE and HCD 2.0 nodes. |
 | Pre-4.0 dialect | The Cassandra 3.0 internode protocol, messaging version 11, that DSE uses with non-DSE nodes. |

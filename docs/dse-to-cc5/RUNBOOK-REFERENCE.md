@@ -12,8 +12,8 @@
 | | |
 |---|---|
 | From | DataStax Enterprise 6.8 or 6.9 at the latest patch release at the time of the upgrade (as of this version DSE 6.8.66 or DSE 6.9.26; section 1, "Required DSE release"), DSE core only (the Cassandra workload), one DSE release on every node |
-| To | HCD 2.0 (the `main-5.0` code line) with the DSE 6 compatibility mode, `internode_compatibility_mode: DSE_6` |
-| Build required | The tarball of the HCD 2.0 release that contains the whole DSE 6 compatibility work, including its sync with the `main-5.0` code line, run on JDK 17 (section 1, "Build requirement"). No validation run has used that release yet: the validated runs below used development builds of this work. |
+| To | HCD 2.0 (the `main` code line) with the DSE 6 compatibility mode, `internode_compatibility_mode: DSE_6` |
+| Build required | The tarball of the HCD 2.0 release that contains the whole DSE 6 compatibility work, including its sync with the `main` code line, run on JDK 17 (section 1, "Build requirement"). No validation run has used that release yet: the validated runs below used development builds of this work. |
 | Scope | One or more data centers. Several data centers are validated on DSE 6.9.26 without internode TLS and with `internode_encryption: dc`, `rack` and `all`, the last two each through the upgrade of the data center upgraded second and the flag drop; on DSE 6.8 several data centers ran only in development runs on DSE 6.8.65 and are not validated (DSE 6.9 is the target release); the procedure is the same. Racks as tested: three racks of one node each (one data center); two data centers of three nodes, each with a rack of two nodes and a rack of one (with three replicas per data center, so the rack rule itself did not run); one data center of two or three nodes in one rack, and a single node, in test runs. Clusters without encrypted (TDE) tables, and without a KMIP key provider. |
 
 <a id="validated"></a>**Validated** (on test clusters of three nodes in three racks, or of two data centers of three
@@ -506,8 +506,8 @@ request, unlike a refused one, may have run, so retrying it is safe only for an 
   `TDE_COMMITLOG`). Check on a DSE node that no table and no materialized view uses the `Encryptor` compression class,
   or any class whose name contains `Encrypt` (`SELECT keyspace_name, table_name, compression FROM system_schema.tables;`
   and `SELECT keyspace_name, view_name, compression FROM system_schema.views;`). **In particular, a DSE cluster that
-  uses a KMIP key provider for TDE is out of scope of this version**: the `main-5.0` code this work was synced with has
-  no KMIP key provider. The checks above find every encrypted table, whatever its key provider.
+  uses a KMIP key provider for TDE is out of scope of this version**: the `main` code this work was synced with has no
+  KMIP key provider. The checks above find every encrypted table, whatever its key provider.
 
 * **Internode TLS and compression.** The validated runs used `internode_compression: dc` (the default of both
   products; HCD 2.0 compresses nothing inside one data center with it; DSE asks for LZ4 across data centers and for
@@ -698,8 +698,8 @@ their own, which unit tests only cover. The upgrade owner confirmed that it bloc
 headers.)* No tool checks the patch release: check `dse -v` on every node.
 
 <a id="s1-build"></a>**Build requirement.** Use the HCD 2.0 release that contains the whole DSE 6 compatibility work,
-including its sync with the `main-5.0` code line, run on JDK 17 (header, "Build required"; the required build below):
-every text, check, override and `nodetool compatstatus` line that this runbook quotes comes from it.
+including its sync with the `main` code line, run on JDK 17 (header, "Build required"; the required build below): every
+text, check, override and `nodetool compatstatus` line that this runbook quotes comes from it.
 
 A quick check of a tarball: in the output of `tools/bin/dsepreflight --help`, `--paxos-rollback` is listed and the
 description of `--paxos-dir` says that only the directory given is read, not its subdirectories. This shows only that
@@ -3297,8 +3297,8 @@ text written beyond the corrections of 2026-10-16 confirmed on 2026-10-19): 2026
 on the node before 3a, the way back after a failure between the drain and HCD 2.0's first start, internode TLS `all`
 validated across two data centers, the preflight aggregate's blocking `MIXED_STORAGE_PORTS`; 2026-10-19, the build
 requirement raised, the check by hand of appendix A.11 (DSE's JVM options and the port DSE listens on); 2026-10-20, the
-build requirement moved to the work after its sync with the `main-5.0` code line, with the two refusals of appendix A.1
-on the compression selector and `flush_compression`; section 6's cause of the rolled-back node seen `DN` with internode
+build requirement moved to the work after its sync with the `main` code line, with the two refusals of appendix A.1 on
+the compression selector and `flush_compression`; section 6's cause of the rolled-back node seen `DN` with internode
 TLS, T2's explanation and the time of its echo reset; appendix A.11's check (1) for `-Dcassandra.ssl_storage_port` too,
 and the preflight's remedy texts quoted in section 1 and appendices A.11 and B.
 
