@@ -89,6 +89,11 @@ Two read-only surveys of H and M (2026-09-25) settle the size of the wire work:
   run in parallel workers, each in its own worktree and on its own files; the rule of one task
   at a time (adopted after the review round of 2026-09-25/26) is suspended
   meanwhile. Every patch still has its picky review before it is pushed.
+* *Since 2026-11-14 (branch rename):* on both repositories, `datastax/cassandra` and `eolivelli/cassandra`, the branch
+  `main-5.0` (HCD 2.0) is named `main`, and the former `main` (HCD 1.2, the 4.0 line) is named `main-4.0`; GitHub
+  retargeted the open pull requests. Entries written before that date keep the names of their time: their `main-5.0`
+  (`origin/main-5.0`, `eolivelli/main-5.0`) is today's `main`, and their `main` is today's `main-4.0`. The PR sync
+  skill `.bob/skills/dse6-pr-sync` follows the new names, and stops if a branch `main-5.0` appears again.
 
 ## 2. The stages
 

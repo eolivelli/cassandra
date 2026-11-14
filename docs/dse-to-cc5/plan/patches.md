@@ -2917,6 +2917,11 @@ after P12, and the chain from P04 to P16 is fourteen deep (risk 7.3.5).*
 
 ## 4. Branches and pull requests
 
+* *Since 2026-11-14 (branch rename, `plan/stages.md` section 1):* on `datastax/cassandra` and on
+  `eolivelli/cassandra`, `main-5.0` is named `main`, and the former `main` (HCD 1.2) is named `main-4.0`; GitHub
+  retargeted the open pull requests, so the series' PRs that had base `main-5.0` now have base `main`. The text of this
+  plan written before that date keeps the names of its time: its `main-5.0` is today's `main`. The PR sync skill
+  follows the new names.
 * Before cutting: sync `eolivelli/main-5.0` with `origin/main-5.0`, merge `origin/main-5.0` into
   `dse-to-cc5-integration` (as in stage 15 (a)), refresh the code-only view on that base, and cut the patches from it.
   The patches then start from the same `main-5.0` as their PRs, and the one textual conflict (`BatchlogManager`,
