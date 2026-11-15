@@ -344,8 +344,8 @@ public class DseViewWireFormatTest extends CQLTester
         ByteBuffer answer = serialize(ReadResponse.serializer, response, VERSION_3014);
 
         // the DSE side reads back the row with its hidden cell, the deletion of l1 and the cell appended to l2 (the
-        // reader of this software takes l2's deletion for LIVE whatever its local deletion time: the encoding of LIVE
-        // for a 32-bit reader is checked by the bytes below)
+        // reader of this software takes l2's deletion for LIVE whatever its local deletion time; that a 32-bit reader
+        // reads it as LIVE is checked by V11SerializationAuditTest.liveComplexDeletionIsLiveForA32BitReader)
         List<Row> dseRows = asDse(() -> rows(deserialize(ReadResponse.serializer, answer, VERSION_3014)
                                                  .makeIterator(dseCommand)));
         assertThat(dseRows).hasSize(1);
@@ -356,7 +356,8 @@ public class DseViewWireFormatTest extends CQLTester
         assertThat(dseRow.getComplexColumnData(l2).complexDeletion().isLive()).isTrue();
         assertThat(dseRow.getComplexColumnData(l2).cellsCount()).isEqualTo(1);
 
-        // those rows serialized at 11 by the DSE side, with LIVE in the encoding of a 32-bit reader, are the data sent
+        // those rows serialized at 11 by the DSE side, by this software's own serializer at 11, are the data sent: the
+        // data was serialized again at 11, with the hidden cells
         ByteBuffer dseData = asDse(() -> dataAt11(deserialize(ReadResponse.serializer, answer, VERSION_3014),
                                                   dseCommand));
         try (DataOutputBuffer expected = new DataOutputBuffer())
