@@ -4564,6 +4564,33 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    phase; item 94, the remedies of the markers of non-core features, schema changes too, in the mixed phase; item 95,
    the schema remedies when `system.peers` cannot be read. `plan/patches.md` is updated (section 8, section 9's
    introduction, 9.3, P24, P25, P27 to P38, 9.5, 9.7).
+3eo. (2026-11-15) **DSE 6 split: P20's test fix, the preview rebuilt on `main`, the stacks on it restacked.** The owner:
+   "Go with P20". `DseViewWireFormatTest.rowsOfTheDseFixtureGoBackToDseAsDseWroteThem` failed on every split branch from
+   the preview up: it imports its fixture in `DSE_6`, which P15's guards refuse. P20 gains a third commit, `9335b3d40f`,
+   test-only: the integration branch's `importInto`, the import run with the mode `NONE` and the mode of the test
+   restored in a `finally`; an exception to the sibling rule of 3dx, which left that switch to whichever of P15 and P20
+   merges second (its comment holds once P15 is in the tree; on P20 alone the import runs as before). P26 rebased on it.
+   The preview branch rebuilt as `7927cd5d6e` on `main` at `5141da547d` with no-ff merges of the current tops of P17,
+   P18 and P26; the merge of P00 dropped, P00 being in `main` (`79e715ee29`). Its six conflicts with the commits of
+   `main` since `b8bdd16490` are resolved by keeping both sides, and the seventh, between the two stacks, the sibling
+   rule's sentence of `DseViewHiddenColumnCatalog`, in the integration branch's wording (`plan/patches.md` section 4).
+   P21 to P25 and P27 to P38 restacked on it, each PR with the same commits, but P27, whose first commit
+   (`plan/patches.md` 9.7, item 84) is dropped: P10 and P20 below hold P10's follow-up of 3eh, but for two comments of
+   `DseViewWireFormatTest` that the integration branch words less exactly, and the integration branch takes P20's
+   (`dd9a93d2ad`); and P38, whose first commit merges its imports of `HintsServiceTest` with those `main` gained. P00 to
+   P19 unchanged. Gate, green (JDK 17): `DseViewWireFormatTest` on P20 (15), the preview, P25 and P27 (17), P31 (17),
+   P33 (18) and P38 (18); `ant jar` and the tests built on the preview, P21, P25, P27, P31, P33, P34 and P38; on the
+   preview `ColumnFilterTest` (27), `BlockingReadRepairTest` (13), `V11SerializationAuditTest` (19),
+   `NodeToolServerExtensionsTest` (9), in-JVM `Dse6GuardsTest` (8) and `NodeToolExtensionDistributedTest` (2); on P38
+   `ColumnFilterTest` (27), `BlockingReadRepairTest` (14), `HintsServiceTest` (21), `ClusterAggregateTest` (44),
+   `SerializationHeaderTest` (11), `ReadResponseTest` (9), `V11SerializationAuditTest` (20), `Dse51HintsWriterTest`
+   (11), `Dse51HintVerbHandlerTest` (1), `HintsDescriptorTest` (12), `HintsBufferTest` (3), `HintsDispatcherTest` (4),
+   `DseHintsFileTest` (12), `HintSerializerGetKeyspaceFromBufferTest` (3), `BatchlogManagerTest` (10),
+   `Dse51ModeConfigTest` (18), `Dse51RollbackInspectionTest` (29), `DseGossipTest` (21); checkstyle and checkstyle-test
+   on the preview and P38. Raised by the review, open for the owner with a recommendation: `plan/patches.md` 7.2.27,
+   CNDB-19930 in the preview and not in the integration branch, and 7.2.28, the exit code of `tools/bin/dsepreflight`
+   when `cassandra.in.sh` refuses the JDK. `plan/patches.md` is updated (sections 1.8, 2, 4, 5 and 8, P20 to P38, 7.2,
+   7.3, 9.1, 9.3, 9.7).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
