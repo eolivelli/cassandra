@@ -4533,6 +4533,37 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    pointer of item 64 for a node already down names "the upgrade documentation", no tool text citing a document (C6);
    the remedy of a restricted view in P33's refusal holds before any node runs HCD 2.0 only. `plan/patches.md` is
    updated (section 8, section 9's introduction, 9.1, 9.3, P27 to P38, 9.5 to 9.7).
+   *Update (2026-11-15): items 88 to 90 decided by 3en and applied (3en below).*
+3en. (2026-11-15) **DSE 5.1: the owner's answers to the follow-up batch's items 88 to 90.** The owner, on the open items
+   of `plan/patches.md` 9.7: "ok" to items 88, 89 and 90, each as the plan recommends. Item 88, (a): a rewrite at `me`
+   of an `oa` sstable holding a deletion or expiration time after 2038 fails rather than writes a wrong time, and a test
+   of `sstableupgrade` on a table with a secondary index. Applied in P34 with one departure from the option's words,
+   found by its review: the refusal is in `Upgrader`, the rewrite of `sstableupgrade`, for an input of a version with
+   unsigned deletion times (`oa`) written at a version with the 3.x encoding (`me`), not in the writer of `me`, which
+   must keep writing back the overflowed expiration times of CASSANDRA-14092 that the 3.x sstables of DSE 5.1 can hold
+   (a refusal there would fail compaction, flush, scrub and streaming of such data in the mode); the refusal of P29's
+   start names it, the check by hand with `sstablemetadata` dropped; the test shows that `sstableupgrade` does not
+   rewrite the sstables of a legacy secondary index (its listing holds the table's own; the name of the index's table is
+   not one it looks up), so their remedy stays the snapshot restore. Item 89, (a): in the mixed phase the remedies of
+   every schema finding of a DSE 5.1 node the Schema step names, the Schema step itself, and, read as the
+   recommendation's "one text for every schema change of the mixed phase", the `ROW_LEVEL_ACCESS` of the tables
+   restricted to rows (its `UNRESTRICT ROWS` a schema change) and the Security step say that no schema change is made
+   then, the grants' `REVOKE` kept but for those of a table or view still restricted on any node, and the grants of a
+   restricted view kept (P36). Item 90, (a): the aggregate reads the directory in the order of the paths of its files
+   (P24, the `ClusterAggregateTest` cases that failed on tmpfs now green on tmpfs and ext4), P25 pinning its list, the
+   sorts the follow-up batch had added in P36 and P37 removed (one order). One commit on each of P24 (`5406f151a9`), P25
+   (`970a4f2350`), P34 (`afe19643f8`), P36 (`6bfd4df380`) and P37 (`bc2f743e15`); P38's first commit merged with P34's
+   check (one walk, one exception carrying the time); the chain restacked from P25 (P27 to P33 and P35 rebased
+   unchanged), and one port to the integration branch, `38da378bd8`. Raised by the batch's review, open with a
+   recommendation in `plan/patches.md` 9.7: item 91, the other ways an `oa` sstable reaches the writer of `me` in the
+   mode (the offline `sstablescrub` and `sstablesplit` run with the node's configuration, `sstableloader` streaming an
+   `oa` backup into a node in the mode), which write such a time wrong without the check; item 92, the remedy of the
+   sstables of a legacy secondary index in P29's refusal (their deletion and `nodetool rebuild_index` instead of the
+   snapshot restore, and the sentence on the data lost by a deletion, untrue for an index); item 93, the warning of the
+   settings on row-level access control, whose summary still names the `UNRESTRICT ROWS` of the tables in the mixed
+   phase; item 94, the remedies of the markers of non-core features, schema changes too, in the mixed phase; item 95,
+   the schema remedies when `system.peers` cannot be read. `plan/patches.md` is updated (section 8, section 9's
+   introduction, 9.3, P24, P25, P27 to P38, 9.5, 9.7).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
