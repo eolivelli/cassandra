@@ -86,6 +86,9 @@ import static org.apache.cassandra.tools.dsepreflight.NodeInspector.list;
  * {@code INTERNODE_TLS}, say. Every check is cluster-wide, whatever the number of data centers; the nodes are listed by
  * data center, with the rack of each (the JSON groups them by rack too).
  * <p>
+ * The files of the directory are read, and named in the texts, in the order of their paths, not in the order the file
+ * system lists the directory in, which differs from one file system to another: the same reports give the same texts.
+ * <p>
  * The reports of DSE 5.1 nodes ({@link NodeReport#dse51}) are aggregated by the same rules, their identity read from
  * {@code system.local} and {@code system.peers}, which the texts then name, and by three more: every DSE 5.1 node runs
  * DSE 5.1.51 ({@code DSE_RELEASE}); the views restricted to rows ({@code RESTRICTED_VIEW}) and the rows of
@@ -174,6 +177,20 @@ final class ClusterAggregate
     {
     }
 
+    /**
+     * The entries of a directory in the order of their paths, the order {@code aggregate} reads the reports in and so
+     * the order of every list of file names it prints (and which names a long list shows): the order in which a file
+     * system lists a directory differs from one file system to another, so that the same reports would otherwise give
+     * different texts on different machines.
+     */
+    static List<Path> inTheOrderOfTheirPaths(Iterable<Path> entries)
+    {
+        List<Path> sorted = new ArrayList<>();
+        entries.forEach(sorted::add);
+        Collections.sort(sorted);
+        return sorted;
+    }
+
     static AggregateReport aggregate(Path directory) throws IOException
     {
         return aggregate(directory, FBUtilities.getReleaseVersionString(), FBUtilities.now());
@@ -198,7 +215,7 @@ final class ClusterAggregate
         List<String> dse6Reports = new ArrayList<>();
         try (DirectoryStream<Path> files = Files.newDirectoryStream(directory, "*.json"))
         {
-            for (Path file : files)
+            for (Path file : inTheOrderOfTheirPaths(files))
             {
                 String name = file.getFileName().toString();
                 try
@@ -280,9 +297,6 @@ final class ClusterAggregate
             findings.add(blocking("UNREADABLE_REPORT", "reports that cannot be read: " + list(unreadable),
                                   "run the tool again on those nodes with --json, with the same release of HCD 2.0, and remove from the " +
                                   "directory any file that is not a node report of this tool"));
-        // in the order of their names, not the order of the directory, which differs from one file system to another
-        Collections.sort(dse51Reports);
-        Collections.sort(dse6Reports);
         if (!dse51Reports.isEmpty() && !dse6Reports.isEmpty())
             findings.add(blocking("MIXED_SOURCES",
                                   "reports of DSE 5.1 nodes and of DSE 6 nodes in one aggregate: DSE 5.1 " +
@@ -307,8 +321,6 @@ final class ClusterAggregate
             findings.add(info("AGGREGATE_REPORT_SKIPPED", "aggregate reports in the directory, skipped: " + list(skipped)));
         if (!skippedPaxos.isEmpty())
             findings.add(info("PAXOS_ROLLBACK_REPORT_SKIPPED", "Paxos rollback reports (--paxos-rollback) in the directory, skipped: " + list(skippedPaxos)));
-        // in the order of their names, not the order of the directory, which differs from one file system to another
-        Collections.sort(skippedRollbackChecks);
         if (!skippedRollbackChecks.isEmpty())
             findings.add(info("ROLLBACK_CHECK_REPORT_SKIPPED",
                               "reports of the rollback check (--rollback-check) in the directory, skipped: " +
@@ -485,7 +497,8 @@ final class ClusterAggregate
                                   "schema of the node that ran it " + SchemaInspector.RESTRICTION_SPREADS_AT_RESTART +
                                   ", and a node in DSE_5_1 mode refuses to start while its schema holds one",
                                   (mixedPhase
-                                   ? SchemaInspector.MIXED_PHASE_NO_VIEW_CHANGE_PREFIX
+                                   ? SchemaInspector.MIXED_PHASE_NO_VIEW_CHANGE_PREFIX +
+                                     SchemaInspector.KEEP_VIEW_GRANTS_IN_MIXED_PHASE
                                    : "on DSE 5.1, before the first node is upgraded: " +
                                      (viewTableRows.isEmpty()
                                       ? ""
