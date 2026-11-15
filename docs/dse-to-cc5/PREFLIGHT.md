@@ -331,10 +331,11 @@ Whether the nodes agree on `storage_port` and on their TLS settings is checked b
 
 ## 4. Aggregate mode
 
-The aggregate reads the regular files named `*.json` of one directory, not its subdirectories, and follows no link;
-it checks the cluster as a whole, whatever the number of data centers. It never reads a node's files and needs no
-running node. Its result is `READY` (exit 0) when it has no blocking finding, else `BLOCKED` (exit 1). It reads each
-report strictly and fails closed: every key the node inspection always writes must be there, with its type, once.
+The aggregate reads the regular files named `*.json` of one directory, not its subdirectories, and follows no link, in
+the order of their names, which every list of files in its findings follows, whatever the file system; it checks the
+cluster as a whole, whatever the number of data centers. It never reads a node's files and needs no running node. Its
+result is `READY` (exit 0) when it has no blocking finding, else `BLOCKED` (exit 1). It reads each report strictly and
+fails closed: every key the node inspection always writes must be there, with its type, once.
 
 `READY` needs all of these: every report is a complete node report of this tool, of its report format and of the
 release of the tool that aggregates, written at most 24 hours before the aggregate; no node report is blocked; every
