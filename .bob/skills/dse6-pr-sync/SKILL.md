@@ -38,9 +38,9 @@ The owner rewrites (force-pushes) and restacks the eolivelli branches; the skill
 them in that order, so a lower branch is always on origin, at the right SHA, before the PR above it is pushed or
 retargeted.
 
-**The two series: `dse6/*` and `dse51/*`.** The DSE 6 PRs have head branches `dse6/…` (P00 to P26, and P39). The DSE 5.1
-PRs (P27 to P38, #112 and up, not numbered in P order) have head branches `dse51/…` and the same label `dse6-split`. The
-DSE 5.1 PRs form one stack on top of the preflight stack: `dse51/p27-fixtures` has base the `dse6/p25-…` branch (P25
+**The two series: `dse6/*` and `dse51/*`.** The DSE 6 PRs have head branches `dse6/…` (P00 to P26, P39 and P40). The DSE
+5.1 PRs (P27 to P38, #112 and up, not numbered in P order) have head branches `dse51/…` and the same label `dse6-split`.
+The DSE 5.1 PRs form one stack on top of the preflight stack: `dse51/p27-fixtures` has base the `dse6/p25-…` branch (P25
 sits on P24, P23 and P22, and P22 on the preview branch below), and each next DSE 5.1 PR has the previous `dse51/…`
 branch as base. The skill treats both prefixes alike: the same author check, the same stacking rules (`WAIT`, `SKIP`,
 `OWNER`, `UPDATE`, `RESTACK`, `BASE`, and a `RETARGET` when a DSE 5.1 origin PR below is merged into `main`), and the
@@ -62,8 +62,8 @@ force-pushes it on eolivelli; the skill mirrors that with a `RESTACK`, and a `RE
 **The preview branch `dse-to-hcd-server-side-preview`.** It is `main` plus merges of the tops of the
 server-side stacks, rebuilt often by the owner on eolivelli. Its eolivelli PR (a draft with the `dse6-split` label,
 base `main`, title starting `HCD-608: [PREVIEW]`) is never merged: it only keeps the branch in sync on origin.
-Some PRs (the preflight tool, from P22) have it as base. The skill treats it like a `dse6/*` or `dse51/*` branch,
-with these rules:
+Some PRs (the test-only P21 and P40, and the preflight tool from P22) have it as base. The skill treats it like a
+`dse6/*` or `dse51/*` branch, with these rules:
 - after a rebuild its `NEXT` is `RESTACK` (a force-push with lease, in the plan like any other), and the PRs stacked
   on it follow once the owner has restacked them on eolivelli;
 - it is never rebased by a `RETARGET`, and never treated as a merged lower PR: when a real lower PR is merged on

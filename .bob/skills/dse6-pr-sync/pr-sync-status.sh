@@ -74,7 +74,8 @@ ORIGIN_LABEL="dse-to-hcd2"
 WORK_DIR="$HOME/.cache/dse6-pr-sync"
 PLAN_MAX_AGE=7200
 # The preview branch: main plus merges of the tops of the server-side stacks, rebuilt often by the owner. Its
-# eolivelli PR (draft, never merged) keeps the origin branch in sync; other PRs (the preflight tool) are stacked on it.
+# eolivelli PR (draft, never merged) keeps the origin branch in sync; other PRs (the test-only P21 and P40, the
+# preflight tool from P22) are stacked on it.
 PREVIEW_BRANCH="dse-to-hcd-server-side-preview"
 # The prefixes of the branches of the stacked series: dse6/ (the DSE 6 PRs) and dse51/ (the DSE 5.1 PRs, a stack on
 # top of a dse6/ PR). Both follow the same rules; the dse51/ stack is not merged into the preview branch. The
