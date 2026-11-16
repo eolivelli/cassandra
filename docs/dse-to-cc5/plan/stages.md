@@ -3751,7 +3751,7 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    that they awaited approval are gone. On the warning of a lone `UPDATE` (2026-10-28): "no need to change the docs to
    add that level of detail, INSERTs are not much different than UPDATE or DELETE" (7.1.18): the warning keeps "inserts,
    updates and deletes", and `SECURITY.md` says "writes". P06's PR got its second commit, `dd4e0e3e85` (the texts on how
-   DSE stores `MODIFY`, behaviour unchanged, five review rounds), ported as `13ff7f38fe` (also the javadoc and the two
+   DSE stores `MODIFY`, behaviour unchanged, four review rounds), ported as `13ff7f38fe` (also the javadoc and the two
    lone-grant warnings of `Dse6AccessControlCheck`), merged into the integration branch as `888ed3cdd3`. P07 is open:
    draft PR #83, two commits on `dse6/p02-flag`, `37ead6fb6f` (seven review rounds; `LIVENESS_WITHOUT_HIDDEN_CELL`,
    DSE's table id only, `FSError` and `AssertionError` at the catalog's load, no DSE path for static rows; new
@@ -4097,7 +4097,7 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    advice of the compressor refusal again; P35 and P37 read the two new names. P30 in progress on P29; P27's capture in
    progress, run locally on real DSE 5.1.51 nodes (3bz). `plan/patches.md` updated (section 8, section 9's introduction,
    9.1, 9.2.1, 9.2.4 to 9.2.6, 9.3, P27, P29 to P31, P34, P35, P37, 9.5 to 9.7).* *Update (2026-11-06): P27 opened,
-   draft PR #114 (branch `dse51/p27-fixtures` at `7cb5455bbd`, one commit, on P25 at `a79c1783f5`, five review rounds),
+   draft PR #114 (branch `dse51/p27-fixtures` at `7cb5455bbd`, one commit, on P25 at `a79c1783f5`, four review rounds),
    ported as `b5740e52b9` on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`; `DseFixturesTest` green on both with
    JDK 17, `ant rat-check` and `ant checkstyle-test` on the patch branch. Captured locally on real DSE 5.1.51 nodes on
    Java 8 (3bz): a three-node cluster with the Cassandra workload, a one-node cluster started with Search and Graph, a
@@ -4190,7 +4190,7 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    `dsepreflight`'s Paxos rollback, which its entry already plans (the PR body names P35). `plan/patches.md` updated
    (section 8, section 9's introduction, 9.1, 9.2.1, 9.2.4, 9.3, P31 to P33, P37, P38, 9.5, 9.7).* *Update (2026-11-07):
    P32 opened, draft PR #118 (branch `dse51/p32-handshake-gossip-tls` at `16909884d3`, one commit, on P31 at
-   `2ee596bb12`, five review rounds), ported as `637fe8c563` on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`
+   `2ee596bb12`, four review rounds), ported as `637fe8c563` on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`
    without conflict; its gate green on the patch branch and on the integration branch with JDK 17. In `DSE_5_1` the
    gossip, handshake and TLS sites gated on `DSE_6`, but for four that stay there, take DSE 5.1.51's rules: delta gossip
    to DSE 5.1 nodes, which fire their listeners for every state they receive; the DSE state in the form DSE 5.1.51
