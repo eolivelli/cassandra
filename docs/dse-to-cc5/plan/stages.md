@@ -3751,7 +3751,7 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    that they awaited approval are gone. On the warning of a lone `UPDATE` (2026-10-28): "no need to change the docs to
    add that level of detail, INSERTs are not much different than UPDATE or DELETE" (7.1.18): the warning keeps "inserts,
    updates and deletes", and `SECURITY.md` says "writes". P06's PR got its second commit, `dd4e0e3e85` (the texts on how
-   DSE stores `MODIFY`, behaviour unchanged, four review rounds), ported as `13ff7f38fe` (also the javadoc and the two
+   DSE stores `MODIFY`, behaviour unchanged, five review rounds), ported as `13ff7f38fe` (also the javadoc and the two
    lone-grant warnings of `Dse6AccessControlCheck`), merged into the integration branch as `888ed3cdd3`. P07 is open:
    draft PR #83, two commits on `dse6/p02-flag`, `37ead6fb6f` (seven review rounds; `LIVENESS_WITHOUT_HIDDEN_CELL`,
    DSE's table id only, `FSError` and `AssertionError` at the catalog's load, no DSE path for static rows; new
@@ -4097,7 +4097,7 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    advice of the compressor refusal again; P35 and P37 read the two new names. P30 in progress on P29; P27's capture in
    progress, run locally on real DSE 5.1.51 nodes (3bz). `plan/patches.md` updated (section 8, section 9's introduction,
    9.1, 9.2.1, 9.2.4 to 9.2.6, 9.3, P27, P29 to P31, P34, P35, P37, 9.5 to 9.7).* *Update (2026-11-06): P27 opened,
-   draft PR #114 (branch `dse51/p27-fixtures` at `7cb5455bbd`, one commit, on P25 at `a79c1783f5`, four review rounds),
+   draft PR #114 (branch `dse51/p27-fixtures` at `7cb5455bbd`, one commit, on P25 at `a79c1783f5`, five review rounds),
    ported as `b5740e52b9` on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`; `DseFixturesTest` green on both with
    JDK 17, `ant rat-check` and `ant checkstyle-test` on the patch branch. Captured locally on real DSE 5.1.51 nodes on
    Java 8 (3bz): a three-node cluster with the Cassandra workload, a one-node cluster started with Search and Graph, a
@@ -4190,7 +4190,7 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    `dsepreflight`'s Paxos rollback, which its entry already plans (the PR body names P35). `plan/patches.md` updated
    (section 8, section 9's introduction, 9.1, 9.2.1, 9.2.4, 9.3, P31 to P33, P37, P38, 9.5, 9.7).* *Update (2026-11-07):
    P32 opened, draft PR #118 (branch `dse51/p32-handshake-gossip-tls` at `16909884d3`, one commit, on P31 at
-   `2ee596bb12`, four review rounds), ported as `637fe8c563` on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`
+   `2ee596bb12`, five review rounds), ported as `637fe8c563` on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`
    without conflict; its gate green on the patch branch and on the integration branch with JDK 17. In `DSE_5_1` the
    gossip, handshake and TLS sites gated on `DSE_6`, but for four that stay there, take DSE 5.1.51's rules: delta gossip
    to DSE 5.1 nodes, which fire their listeners for every state they receive; the DSE state in the form DSE 5.1.51
@@ -4638,6 +4638,47 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    publication grep green. Pushed: `dse-to-cc5` and `dse6/p39-operator-docs`, opened as draft PR #130 (label
    `dse6-split`, base `main`); `dse-to-cc5` merged into `dse-to-cc5-integration` with the skill change of 3ep,
    `dse-to-cc5-split-fixes` fast-forwarded to it. `plan/patches.md` is updated (sections 8 and 10, 10.1 decided).
+3er. (2026-11-16) **P40: the SAI on-disk formats of DSE 6.8 and 6.9, tested in the tree.** The owner asked for in-tree
+   tests proving SAI on-disk compatibility between this software and DSE 6.8 and 6.9 under the pin of P09. Until then
+   the evidence was the lab: in the read direction, this software reading a DSE 6.9.26 sstable with its SAI index
+   (`plan/implementation-plan.md` §6.17, both sets; see also the fixtures' README); in the write direction, DSE reading
+   the pinned files after a rollback without rebuilding them (the stage 9 notes below, "Lab 6.8.65 2026-09-28", and, on
+   DSE 6.9.26, the collector round 3 notes below, M1 with A34, "rollback without SAI rebuild"); and the file names of
+   `Dse6SaiVersionPinTest`. P40, `dse6/p40-sai-format-tests`, test-only on the preview branch like P21:
+   `DseSaiFormatCompatibilityTest` on the `-t` fixtures of both releases. Reading: the fixture sstable placed in a table
+   directory and opened as a node start opens it (the startup scrub of the directory, the storage handler's initial load
+   before any index exists, the index registered as a new table registers it, its initialization task while the node is
+   `STARTING`, then its pre-join task): no index build submitted or logged, the files unchanged, the index view at DSE's
+   version, the queries through the index (equality on every value, `IN`, `OR`, with a filter, within a partition)
+   answering the rows of a full scan; the same with the pin off (`ec`), a flush then adding `ec` files; a corrupt
+   per-sstable component fails its checksum at start and that index is built again from the data at DSE's version (the
+   start checks the checksums of the per-sstable components, only the header and footer of the per-index ones); a
+   rebuild of DSE's sstable writes DSE's version again, pin or no pin, one posting per live row, its per-sstable map
+   holding one key more than DSE's flush (partition 1, which only its deletion holds: an index build passes every
+   partition's static row to the writer on a table with static columns, a flush skips an empty one). Writing, with the
+   pin: the rows of the fixture flushed, the index files decoded with this tree's readers and compared with DSE's:
+   versions, file names, `TOC.txt` entries, headers and footers, group metadata, primary keys, segment count and term
+   bounds equal (for `ca` also the row count, row id bounds and key bounds), the per-sstable components byte for byte
+   DSE's (but `aa`'s partition offsets, which point into the data file), the same answers from both files. Two
+   differences in the postings, found by the test and accepted by the owner ("accept and document"), asserted as such:
+   an `aa` flush writes one posting per partition, at its last row (`RowMapping` keyed by partition-only primary keys,
+   the last row id kept), so `numRows` (99 against DSE's 196), the row id bounds and the max key differ, and the values
+   of rows a range deletion removed keep a posting at the partition's surviving static row; DSE writes one per row, as
+   an index build of this tree does; queries are not affected, an `aa` posting leading to a partition that is read and
+   filtered. DSE's `ca` files keep a posting for a cell deleted after it was indexed, which this tree removes (in `aa`
+   both flushes keep it, at the partition); its postings are a subset of DSE's. SAI read compatibility with DSE 6.8 and
+   6.9 now has in-tree evidence; DSE reading this tree's files stays a lab check. Open: a lab check of DSE 6.8.65
+   reading `aa` files this tree flushed for a clustered table with range deletions, after a rollback (run by the lab,
+   not waited for); for the owner, whether the "Not validated" list of `RUNBOOK-REFERENCE.md` names it until it has run,
+   at the next refresh of P39 (`plan/patches.md` 10.2). The fixtures' README corrected: the 6.9.26 `-t` set holds other
+   values than its statements give (`v = 'val<2 * i + j>'` in partitions 4 to 100). Opened as draft PR #131 (label
+   `dse6-split`, base the preview branch); on the integration branch the same commit squashed (`6a928e2e9f`) and the
+   skill commit (`414d83b749`), then `dse-to-cc5` with this decision merged into it; `dse-to-cc5-split-fixes` and
+   `dse-to-cc5-integration` at that merge. The skill (`.bob/skills/dse6-pr-sync`) needs no change of its logic: it takes
+   P40 as it takes P21; its `SKILL.md` and a comment of its script name P40; mock suite unchanged, 374 checks in 32
+   scenarios passing. No reader document is inexact (they describe the pin and the rollbacks validated in the lab), so
+   P39 is not refreshed. `plan/patches.md` is updated (the introduction, sections 1, 2, 3 and 8).
+
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
