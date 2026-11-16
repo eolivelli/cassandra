@@ -91,9 +91,7 @@ flowchart LR
     HCD ==>|"flag drop, once no DSE node is left: point of no return"| N["Every node on HCD 2.0 in NONE mode"]
 ```
 
-Every DSE node talks to every upgraded node in the pre-4.0 dialect. The design of the setting is in
-[plan/compat-mode-design.md](plan/compat-mode-design.md), and that of the handshake in
-[plan/wp2-handshake-design.md](plan/wp2-handshake-design.md).
+Every DSE node talks to every upgraded node in the pre-4.0 dialect.
 
 ## 4. The phases
 
@@ -236,14 +234,14 @@ The full list is [section 0 of RUNBOOK.md](RUNBOOK.md#s0).
 The product code of this work is one large change on top of `main`. The groups below cut it into pull requests (or
 groups of pull requests) that an HCD 2.0 code reviewer can take one at a time. They follow the natural seams of the
 code. The counts come from `git diff --numstat` between the integration branch of this work and its merge base with
-`main`, without the project documentation and tooling (`docs/`, `AGENTS.md` and `.bob/`), as of 2026-10-30, after the
-fourth merge of `main` into this work and the review fixes of the pull requests opened so far. The general documents are
-not counted either: `RUNBOOK.md` and `SECURITY.md` go with the integration pull request, and the code-only view of this
-work carries `RUNBOOK.md`, `SECURITY.md` and `OVERVIEW.md`, so that its readers have the context. Every changed file is
-counted once, in one group. "Main files" are everything outside `test/`; "test files" are everything under `test/`. Java
-classes are named by their path under `src/java/org/apache/cassandra/`, for example `net/Message`; other files by their
-path from the top of the repository. "Needs" lists the groups whose main code a group uses; the groups its tests also
-use are in parentheses. A later code round may still add a few files.
+`main`, without the project documentation and tooling (`docs/` and the project's tooling files), as of 2026-10-30, after
+the fourth merge of `main` into this work and the review fixes of the pull requests opened so far. The general documents
+(this page, `RUNBOOK.md`, `RUNBOOK-REFERENCE.md`, `PREFLIGHT.md` and `SECURITY.md`) are not counted either: they go in a
+documentation pull request of their own. Every changed file is counted once, in one group. "Main files" are everything
+outside `test/`; "test files" are everything under `test/`. Java classes are named by their path under
+`src/java/org/apache/cassandra/`, for example `net/Message`; other files by their path from the top of the repository.
+"Needs" lists the groups whose main code a group uses; the groups its tests also use are in parentheses. A later code
+round may still add a few files.
 
 | # | Group | What it does | Main code | Main files | Test files | Needs | Risk for `NONE` mode |
 |---|---|---|---|---|---|---|---|
@@ -293,8 +291,8 @@ where a reviewer should look hardest.
 |---|---|
 | A manager | This page, then [section 0 of RUNBOOK.md](RUNBOOK.md#s0) (the limits). |
 | An operator | [SECURITY.md](SECURITY.md), then [RUNBOOK.md](RUNBOOK.md) from the top, with the "Details" links of each section to [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md); [PREFLIGHT.md](PREFLIGHT.md) for the checks of the preflight tool. |
-| An engineer | [plan/compat-mode-design.md](plan/compat-mode-design.md), [plan/stages.md](plan/stages.md) and [plan/removal-ticket.md](plan/removal-ticket.md) (the code to remove once DSE 6 support is dropped); section 8 above for the code areas; [PREFLIGHT.md](PREFLIGHT.md) for what the preflight tool checks. |
-| Curious about the history | [README.md](README.md) (status) and [plan/stages.md](plan/stages.md) (decisions). |
+| An engineer | Section 8 above for the code areas; [PREFLIGHT.md](PREFLIGHT.md) for what the preflight tool checks. |
+| Curious about the history | Section 6 above (status) and the [header history](RUNBOOK-REFERENCE.md#history) of the runbook. |
 
 ## 10. Glossary
 

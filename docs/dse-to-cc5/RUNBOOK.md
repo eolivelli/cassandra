@@ -966,9 +966,9 @@ node, `nodetool compatstatus` with the DSE peers at 11; no ERROR `Batch <id> of 
 `storage_port`), and with `rack` or `dc` and `require_client_auth: true` the upstream WARN
 `Setting require_client_auth is incompatible with 'rack' and 'dc' internode_encryption values. …`: keep the settings
 carried from DSE. With internode TLS, a few seconds of refused connections to a DSE 6.8 node whose version the node
-does not know yet are harmless (each attempt chooses the port again, until that node's gossip arrives). With an EC2 snitch, no WARN
-`DSE 6 compatibility mode: <Ec2Snitch or Ec2MultiRegionSnitch> names this node's data center …` may appear (appendix
-A.2). If the node refuses to start, look its text up in appendix A.
+does not know yet are harmless (each attempt chooses the port again, until that node's gossip arrives). With an EC2
+snitch, no WARN `DSE 6 compatibility mode: <Ec2Snitch or Ec2MultiRegionSnitch> names this node's data center …` may
+appear (appendix A.2). If the node refuses to start, look its text up in appendix A.
 
    Also expected, at this start or at every start, with nothing to do: the WARN
    `Timed out after <n> milliseconds, was waiting for remaining peers to connect: {<dc>=[<DSE nodes>]}` while two or

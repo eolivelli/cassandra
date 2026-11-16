@@ -3507,7 +3507,7 @@ Columns:
 - **In RUNBOOK.md**: the anchor of `RUNBOOK.md` that holds the step, or "reference only: <reason>", the reason being
   validation detail, rationale, or an edge case kept here (with the pointer `RUNBOOK.md` gives to it).
 
-`tools/check-runbook-split.sh` checks this table: every anchor of this file has a row, and every row names anchors of
+A check of these documents verifies this table: every anchor of this file has a row, and every row names anchors of
 `RUNBOOK.md` or a reason.
 
 ### Header
