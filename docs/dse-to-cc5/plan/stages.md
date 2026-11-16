@@ -4620,6 +4620,24 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    path, `OVERVIEW.md` section 8, the approval history, the facts read in DSE's code, two corrections of the review to
    approve. Until the owner decides, P39 is not pushed, and neither are this decision, the two source commits and the
    skill change. `plan/patches.md` is updated (its introduction, sections 5, 6, 8 and 10).
+3eq. (2026-11-16) **P39: the owner's answers to `plan/patches.md` 10.1.** 1, the licence header: the IBM Apache header
+   of `RandomPlus.java` in an HTML comment at the top of each of the five documents, at the source; `ant rat-check`
+   on the P39 tree reads them as Apache-licensed, 0 unknown licences (5 before, on `be64a56be0`). 2, the path
+   `docs/dse-to-cc5/` kept; the reference's history no longer says the snapshot tag had an internal codename. 3,
+   `OVERVIEW.md` section 8 reduced to the code areas (what each does, its main code, its risk in `NONE` mode), without
+   counts, dates, the pull-request plan, the integration branch or the lab submodule. 4, the approval history neutral:
+   `RUNBOOK.md`'s status block, `OVERVIEW.md` section 6, the reference's header history (what each version changed,
+   without dates, approvals, requests or choices), `SECURITY.md`'s notes and the confirmations of `PREFLIGHT.md` and
+   the reference; the upgrade owner of the procedure's steps stays. 5, the facts read in DSE's code kept as they are.
+   6, the two corrections of the review approved. The commit subject keeps "DSE compatibility", the owner's reason:
+   "we now cover also 5.1"; the documents name no DSE 5.1 release (they cover the upgrade from DSE 6.8 and 6.9 only),
+   so the title and the body say "from DSE 6.8 and 6.9". Applied at the source in `9229768dc7`, copied to P39,
+   `c60059a4f6`; reviewed (its round fixed the Appendix R row that still named the owner's confirmation, the scope
+   sentence of the restart after the last rollback, `RUNBOOK.md`'s "validation status", the history's wording and
+   `OVERVIEW.md`'s code areas, `.gitignore` among them); `check-runbook-split.sh` PASS against P38 and the integration branch, the link check and the
+   publication grep green. Pushed: `dse-to-cc5` and `dse6/p39-operator-docs`, opened as draft PR #130 (label
+   `dse6-split`, base `main`); `dse-to-cc5` merged into `dse-to-cc5-integration` with the skill change of 3ep,
+   `dse-to-cc5-split-fixes` fast-forwarded to it. `plan/patches.md` is updated (sections 8 and 10, 10.1 decided).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
