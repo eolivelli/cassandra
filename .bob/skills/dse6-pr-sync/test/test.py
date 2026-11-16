@@ -1256,6 +1256,110 @@ def t_dse51_merged_commits():
           and 'PLAN=EMPTY' in out, out + err)
 
 
+# The documentation patch: a root on main opened after the whole series, with the highest number, no lower PR and no
+# upper one; refreshed by a force-push of one rebuilt commit on main, and never rebased by the skill.
+DOCS = 'dse6/p39-operator-docs'
+DOCS_PR = '139'
+
+
+def t_docs_root():
+    print('a late root PR on main (the documentation patch): ported alone, refreshed by a force-push, never retargeted')
+    e = Env('docs_root')
+    dse51_series(e)
+    full_port(e)
+    rc, out, err = e.run()
+    n = rest_of(e, out, err, 'series synced')
+    check('the series synced: all DONE', set(n.values()) == {'DONE'}, out + err)
+    e.branch(DOCS, 'main', ['docs.md'])
+    e.eolpr(int(DOCS_PR), DOCS, 'main', title='HCD-608: [P39] DSE compatibility: operator documentation',
+            body='Documentation only; see #96 and #114.')
+    rc, out, err = e.run('--plan')
+    n = rest_of(e, out, err, 'documentation PR opened')
+    check('only the documentation PR has an action, PORT+LABEL; the others DONE', n.pop(DOCS_PR, None) == 'PORT+LABEL'
+          and set(n.values()) == {'DONE'}, out + err)
+    check('its row: base main, a draft, author OK with its one commit',
+          re.search(r'^#%s .*\n    branch  %s \(\w+\)  base main  draft\n    author  OK \(1 commit\(s\)\)'
+                    % (DOCS_PR, DOCS), out, re.M) is not None, out)
+    c = consent(out)
+    check('the consent: port 1 (#%s), no force-push' % DOCS_PR,
+          'port 1 ' in c and '#' + DOCS_PR in c and 'no force-push' in c, c)
+    rc, log = e.run_plan(out)
+    p = e.opr(DOCS) or {}
+    check('plan ran: the origin PR on main, a draft, labelled, same title, body references rewritten',
+          rc == 0 and mirrored(e, [DOCS]) and p.get('base') == 'main' and p.get('draft')
+          and p.get('labels') == ['dse-to-hcd2'] and p.get('title') == e.eol_pr(int(DOCS_PR))['title']
+          and 'eolivelli/cassandra#96 and eolivelli/cassandra#114' in p.get('body', ''), log + str(p))
+    check('the eolivelli PR labelled dse6-ported-to-origin',
+          'dse6-ported-to-origin' in e.eol_pr(int(DOCS_PR))['labels'])
+    rc, out, err = e.run('--check', DOCS_PR)
+    check('--check %s: DONE, base main, no lower PR' % DOCS_PR,
+          rc == 0 and 'NEXT=DONE' in out and 'ORIGIN_BASE=main' in out and 'LOWER=' not in out, out + err)
+    # The documents changed at their source: the one commit rebuilt on the same base and force-pushed on eolivelli.
+    old = e.ref(e.eol, DOCS)
+    others = origin_refs_but(e, DOCS)
+    e.checkout_remote('d', 'eol', DOCS)
+    write(os.path.join(e.w, 'docs.md'), 'docs refreshed\n')
+    e.g('add', 'docs.md')
+    e.g('commit', '-q', '--amend', '-m', 'commit %s docs.md, refreshed' % DOCS)
+    e.g('push', '-q', '-f', 'eol', 'd:refs/heads/' + DOCS)
+    rc, out, err = e.run('--plan')
+    n = rest_of(e, out, err, 'documentation refreshed')
+    check('refreshed: the documentation PR RESTACK, the others DONE', n.pop(DOCS_PR, None) == 'RESTACK'
+          and set(n.values()) == {'DONE'}, out + err)
+    check('the consent: one force-push, of origin %s' % DOCS,
+          '; 1 force-push(es) with lease: origin %s;' % DOCS in consent(out), consent(out))
+    rc, log = e.run_plan(out)
+    check('plan ran: origin follows the refreshed head, base main, no other origin ref moved',
+          rc == 0 and mirrored(e, [DOCS]) and e.ref(e.ori, DOCS) != old and e.opr(DOCS)['base'] == 'main'
+          and origin_refs_but(e, DOCS) == others, log)
+    # main moves on origin (P01 squash-merged): the RETARGET of the stack above P01 leaves the documentation PR alone.
+    e.squash_merge(e.opr('dse6/p01-fixtures')['number'])
+    before = (e.ref(e.eol, DOCS), e.ref(e.ori, DOCS), e.opr(DOCS)['base'], e.eol_pr(int(DOCS_PR))['base'])
+    rc, out, err = e.run('--plan')
+    n = rest_of(e, out, err, 'P01 merged')
+    check('P01 merged: P02 RETARGET, the documentation PR DONE', n.get('78') == 'RETARGET' and n.get(DOCS_PR) == 'DONE',
+          out + err)
+    rc, log = e.run_plan(out)
+    e.load()
+    after = (e.ref(e.eol, DOCS), e.ref(e.ori, DOCS), e.opr(DOCS)['base'], e.eol_pr(int(DOCS_PR))['base'])
+    check('plan ran; the documentation branch and bases untouched on both repositories', rc == 0 and before == after,
+          log + str(before) + str(after))
+    rc, out, err = e.run()
+    n = rest_of(e, out, err, 'after the RETARGET')
+    check('rerun: all DONE, the documentation PR on the older main included, author OK with its one commit',
+          set(n.values()) == {'DONE'} and re.search(r'^#%s .*\n    branch  .*\n    author  OK \(1 commit\(s\)\)'
+                                                    % DOCS_PR, out, re.M) is not None, out + err)
+    # The rare rebase: main gained a change to the documents' paths, so the commit is rebuilt on the newer main.
+    others = origin_refs_but(e, DOCS)
+    old_base = sh('git', '-C', e.eol, 'rev-parse', 'refs/heads/%s^' % DOCS)
+    new_main = e.ref(e.eol, 'main')
+    check('the RETARGET moved eolivelli main to origin main, past the documentation PR\'s base',
+          new_main == e.ref(e.ori, 'main') and new_main != old_base, '%s %s' % (new_main, old_base))
+    e.checkout_remote('d', 'eol', 'main')
+    e.commit('docs.md', 'docs rebuilt on the newer main\n', 'commit %s docs.md, on the newer main' % DOCS)
+    e.g('push', '-q', '-f', 'eol', 'd:refs/heads/' + DOCS)
+    check('the rebuilt commit sits on the newer main',
+          sh('git', '-C', e.eol, 'rev-parse', 'refs/heads/%s^' % DOCS) == new_main)
+    rc, out, err = e.run('--plan')
+    n = rest_of(e, out, err, 'documentation rebuilt on the newer main')
+    check('rebuilt on the newer main: the documentation PR RESTACK alone, author OK with its one commit',
+          n.pop(DOCS_PR, None) == 'RESTACK' and set(n.values()) == {'DONE'}
+          and re.search(r'^#%s .*\n    branch  .*  base main  draft\n    author  OK \(1 commit\(s\)\)' % DOCS_PR, out,
+                        re.M) is not None, out + err)
+    rc, log = e.run_plan(out)
+    check('plan ran: origin on the rebuilt head, base main, no other origin ref moved',
+          rc == 0 and mirrored(e, [DOCS]) and e.opr(DOCS)['base'] == 'main' and origin_refs_but(e, DOCS) == others, log)
+    rc, out, err = e.run()
+    n = rest_of(e, out, err, 'last rerun')
+    check('rerun: all DONE', set(n.values()) == {'DONE'}, out + err)
+
+
+def origin_refs_but(e, branch):
+    """The refs of the origin repository but the branch's own."""
+    return [x for x in sh('git', '-C', e.ori, 'for-each-ref', '--format=%(refname) %(objectname)').splitlines()
+            if x.split()[0] != 'refs/heads/' + branch]
+
+
 RENAMED = 'but main-5.0 was renamed main on both repositories on 2026-11-14 (and the former main to main-4.0)'
 
 
@@ -1473,7 +1577,7 @@ TESTS = [t_full_port, t_check_single, t_restack, t_base_change, t_retarget, t_re
          t_bad_author, t_author_variants, t_saml, t_label_missing, t_eol_label_created, t_retarget_partial,
          t_fork_origin, t_closed_origin, t_create_fails, t_rerun_plan, t_half_retarget, t_two_stacks, t_cycle,
          t_stop_in_stack, t_merged_commits, t_guards, t_preview, t_preview_guards, t_dse51,
-         t_dse51_merged_commits, t_old_layout, t_old_bases, t_merged_before_rename, t_stale_clone]
+         t_dse51_merged_commits, t_docs_root, t_old_layout, t_old_bases, t_merged_before_rename, t_stale_clone]
 
 
 def main():

@@ -38,21 +38,26 @@ The owner rewrites (force-pushes) and restacks the eolivelli branches; the skill
 them in that order, so a lower branch is always on origin, at the right SHA, before the PR above it is pushed or
 retargeted.
 
-**The two series: `dse6/*` and `dse51/*`.** The DSE 6 PRs have head branches `dse6/…` (P00 to P26). The DSE 5.1 PRs
-(from P27 on, #112 and up, not numbered in P order) have head branches `dse51/…` and the same label `dse6-split`.
-They form one stack on top of the preflight stack: `dse51/p27-fixtures` has base the `dse6/p25-…` branch (P25 sits
-on P24, P23 and P22, and P22 on the preview branch below), and each next DSE 5.1 PR has the previous `dse51/…`
+**The two series: `dse6/*` and `dse51/*`.** The DSE 6 PRs have head branches `dse6/…` (P00 to P26, and P39). The DSE 5.1
+PRs (P27 to P38, #112 and up, not numbered in P order) have head branches `dse51/…` and the same label `dse6-split`. The
+DSE 5.1 PRs form one stack on top of the preflight stack: `dse51/p27-fixtures` has base the `dse6/p25-…` branch (P25
+sits on P24, P23 and P22, and P22 on the preview branch below), and each next DSE 5.1 PR has the previous `dse51/…`
 branch as base. The skill treats both prefixes alike: the same author check, the same stacking rules (`WAIT`, `SKIP`,
-`OWNER`, `UPDATE`, `RESTACK`, `BASE`, and a `RETARGET` when a DSE 5.1 origin PR below is merged into `main`), and
-the same flow on origin: a `PORT` opens the DSE 5.1 origin PR exactly like a DSE 6 one (the eolivelli title, the body
-with its references rewritten, the label `dse-to-hcd2`, a draft for a draft), with base its lower branch. The
-`dse51/…` branches are not merged into the preview; they are stacked on it through P22 to P25, so they follow it like
-P22 does. When the owner rebuilds the preview from `main`, P22 is a `STOP` (its own commits, against the new
-preview, still hold the old preview's merge commits); when the owner only adds commits on top of it, P22 is an
-`OWNER`. Either way everything above P22, the DSE 5.1 PRs included, is a `SKIP` until the owner restacks P22 to P25
-and the `dse51/…` branches on eolivelli; then all of them are a `RESTACK`. A `RETARGET` after a DSE 6 merge below
-the preview never reaches them. A head other than `dse6/…`, `dse51/…` or the preview branch, or a base other than
-those or `main`, is a `STOP`.
+`OWNER`, `UPDATE`, `RESTACK`, `BASE`, and a `RETARGET` when a DSE 5.1 origin PR below is merged into `main`), and the
+same flow on origin: a `PORT` opens the DSE 5.1 origin PR exactly like a DSE 6 one (the eolivelli title, the body with
+its references rewritten, the label `dse-to-hcd2`, a draft for a draft), with base its lower branch. The `dse51/…`
+branches are not merged into the preview; they are stacked on it through P22 to P25, so they follow it like P22 does.
+When the owner rebuilds the preview from `main`, P22 is a `STOP` (its own commits, against the new preview, still hold
+the old preview's merge commits); when the owner only adds commits on top of it, P22 is an `OWNER`. Either way
+everything above P22, the DSE 5.1 PRs included, is a `SKIP` until the owner restacks P22 to P25 and the `dse51/…`
+branches on eolivelli; then all of them are a `RESTACK`. A `RETARGET` after a DSE 6 merge below the preview never
+reaches them. A head other than `dse6/…`, `dse51/…` or the preview branch, or a base other than those or `main`, is a
+`STOP`.
+
+**The documentation PR, P39** (`dse6/p39-operator-docs`). It holds the operator documents only: like P00 and P01 it
+has base `main` and no PR below it, and no PR has it as base. When the documents change, the owner rebuilds its one
+commit on the same commit of `main` (rebased onto a newer `main` only when `main` changes one of its files) and
+force-pushes it on eolivelli; the skill mirrors that with a `RESTACK`, and a `RETARGET` never touches it.
 
 **The preview branch `dse-to-hcd-server-side-preview`.** It is `main` plus merges of the tops of the
 server-side stacks, rebuilt often by the owner on eolivelli. Its eolivelli PR (a draft with the `dse6-split` label,
