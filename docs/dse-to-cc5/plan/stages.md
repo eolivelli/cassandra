@@ -4591,6 +4591,53 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    CNDB-19930 in the preview and not in the integration branch, and 7.2.28, the exit code of `tools/bin/dsepreflight`
    when `cassandra.in.sh` refuses the JDK. `plan/patches.md` is updated (sections 1.8, 2, 4, 5 and 8, P20 to P38, 7.2,
    7.3, 9.1, 9.3, 9.7).
+3ep. (2026-11-16) **The documentation patch, P39.** The owner: "I need another branch, with a PR, with all the docs
+   about the project, that is to be part of the series of PRs, and synced by Bob: OVERVIEW, SECURITY, RUNBOOKS...",
+   then: not stacked with anything, base `main`. P39, `dse6/p39-operator-docs` (title `HCD-608: [P39] DSE compatibility:
+   operator documentation of the upgrade from DSE 6.8 and 6.9`, to be opened as a draft PR with the label `dse6-split`):
+   one commit on `main` at `5141da547d`, `be64a56be0`, documentation only, independent of the other patches in git (no
+   patch below or above it, no conflict), but merged with or after them, since it describes what they deliver. Content
+   rule: the five reader documents (`OVERVIEW.md`, `RUNBOOK.md`, `RUNBOOK-REFERENCE.md`, `PREFLIGHT.md`, `SECURITY.md`),
+   at their paths under `docs/dse-to-cc5/`, linking only to each other; `README.md`, the design notes and the removal
+   ticket of `plan/`, `REPORT-DSE51-SUPPORT.md`, `tools/check-runbook-split.sh`, `background/`, `collect/` and the lab
+   stay out (`plan/patches.md` section 10 gives why). It overrides decision 3dm ("Only code changes") for those five
+   documents only (`plan/patches.md` sections 5 and 6). `dse-to-cc5` stays the source and P39 is a byte-for-byte copy of
+   the same paths: a change goes to `dse-to-cc5` first, and every change of a reader document is followed by a refresh
+   of P39, one commit rebuilt on the same base and force-pushed with a lease (the script in `plan/patches.md` section
+   10); no restack is ever needed, and a rebase on `main` only when `main` changes one of the five paths. To make the
+   documents stand alone, `6a94b7dae9` on `dse-to-cc5`: `OVERVIEW.md` no longer links to the design notes, the stage
+   log, the removal ticket and `README.md` (the engineer's row of section 9 points to section 8 and `PREFLIGHT.md`, the
+   history row to section 6 and the reference's header history), section 8 no longer names the tooling files and says
+   the general documents go in a pull request of their own; the reference no longer names the path of the check script;
+   one line of `RUNBOOK.md` wrapped at 120 columns. Then `2530145645`, the review's fixes of the text (section 10).
+   Checked: `check-runbook-split.sh` PASS with the documents against the code of P38 and of the integration branch; the
+   links; the publication greps (`plan/patches.md` section 10). The skill (`.bob/skills/dse6-pr-sync`) needs no change
+   of its script: it takes a `dse6/` head with base `main` like P00 and P01; its `SKILL.md` names P39 and its refresh,
+   and its mock suite gains the scenario `t_docs_root` (a late root PR on `main`: ported alone, a refresh mirrored as a
+   `RESTACK` with no other origin ref moved, a `RETARGET` of the series leaving it alone, a rebuild on a newer `main`
+   mirrored as a `RESTACK` too): 374 checks in 32 scenarios, all passing (340 in 31 before). Raised by the review and
+   open for the owner (`plan/patches.md` 10.1): the licence header RAT asks of the five documents, the codename in the
+   path, `OVERVIEW.md` section 8, the approval history, the facts read in DSE's code, two corrections of the review to
+   approve. Until the owner decides, P39 is not pushed, and neither are this decision, the two source commits and the
+   skill change. `plan/patches.md` is updated (its introduction, sections 5, 6, 8 and 10).
+3eq. (2026-11-16) **P39: the owner's answers to `plan/patches.md` 10.1.** 1, the licence header: the IBM Apache header
+   of `RandomPlus.java` in an HTML comment at the top of each of the five documents, at the source; `ant rat-check`
+   on the P39 tree reads them as Apache-licensed, 0 unknown licences (5 before, on `be64a56be0`). 2, the path
+   `docs/dse-to-cc5/` kept; the reference's history no longer says the snapshot tag had an internal codename. 3,
+   `OVERVIEW.md` section 8 reduced to the code areas (what each does, its main code, its risk in `NONE` mode), without
+   counts, dates, the pull-request plan, the integration branch or the lab submodule. 4, the approval history neutral:
+   `RUNBOOK.md`'s status block, `OVERVIEW.md` section 6, the reference's header history (what each version changed,
+   without dates, approvals, requests or choices), `SECURITY.md`'s notes and the confirmations of `PREFLIGHT.md` and
+   the reference; the upgrade owner of the procedure's steps stays. 5, the facts read in DSE's code kept as they are.
+   6, the two corrections of the review approved. The commit subject keeps "DSE compatibility", the owner's reason:
+   "we now cover also 5.1"; the documents name no DSE 5.1 release (they cover the upgrade from DSE 6.8 and 6.9 only),
+   so the title and the body say "from DSE 6.8 and 6.9". Applied at the source in `9229768dc7`, copied to P39,
+   `c60059a4f6`; reviewed (its round fixed the Appendix R row that still named the owner's confirmation, the scope
+   sentence of the restart after the last rollback, `RUNBOOK.md`'s "validation status", the history's wording and
+   `OVERVIEW.md`'s code areas, `.gitignore` among them); `check-runbook-split.sh` PASS against P38 and the integration branch, the link check and the
+   publication grep green. Pushed: `dse-to-cc5` and `dse6/p39-operator-docs`, opened as draft PR #130 (label
+   `dse6-split`, base `main`); `dse-to-cc5` merged into `dse-to-cc5-integration` with the skill change of 3ep,
+   `dse-to-cc5-split-fixes` fast-forwarded to it. `plan/patches.md` is updated (sections 8 and 10, 10.1 decided).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

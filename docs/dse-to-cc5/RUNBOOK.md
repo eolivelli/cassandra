@@ -1,50 +1,23 @@
+<!--
+Copyright IBM Corp.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
 # <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.2)
 
-> **Version 2.2: version 2.0, approved by the upgrade owner on 2026-10-20, with the corrections the upgrade owner
-> approved on 2026-10-21; version 2.2 names the HCD 2.0 release required, without a build date, and was approved by the
-> upgrade owner on 2026-10-21 and 2026-10-22, its corrections of 2026-10-22 included; its corrections of 2026-10-28
-> (appendix A.8; a start without the compatibility mode, section 3b step 3, section 4 step 5 and appendix A.2; the
-> import marker's file names, section 4) were approved the same day, and its copy of DSE's node metadata directory
-> (section 3b step 1, put back by section 4 step 5) was added that day at the upgrade owner's request; its check at
-> every rollback for files DSE cannot read (section 4 step 5) and the stop and report at every refusal of appendix A.2
-> for a node that already ran without the mode were approved the same day, as was the reference's correction of how DSE
-> stores `MODIFY` ("Security first", item 2); its correction of 2026-10-29, the lines HCD 2.0 now logs when it converts
-> DSE's hints files (section 3b step 4, appendix A.10) and a WARN quoted in the reference's appendix A.3, was approved
-> the same day, with a check of DSE's `hints_compression` added to section 1 at the upgrade owner's request (not
-> validated); its additions of 2026-10-30, the procedure for a DSE node lost for good during the upgrade (section 6),
-> which follows the code change the upgrade owner chose, with the texts of appendices A.3, A.4, A.7 and A.9 as HCD 2.0
-> now words them and the advice for a materialized view in section 6's entry on a batch that cannot be decoded, and its
-> corrections of the same day, the preflight tool's texts as it now words them (they cite no runbook section any more;
-> section 1, appendix A.11), its new checks (the hints files of section 1, the age of the reports the aggregate reads,
-> how long the reads of section 4 step 6 hold) and the snapshot tag `pre-hcd-<timestamp>` (section 3b step 1, section
-> 4), and its corrections of 2026-10-30, with the code changes the upgrade owner chose (section 6's procedure for a node
-> lost for good, now a DSE node or an HCD 2.0 node, with its silence threshold as a system property and the texts of
-> appendix A.7; the advice for a materialized view in section 6's entry on a batch that cannot be decoded; the view
-> updates DSE stored, which HCD 2.0 now replays, section 6 and appendix A.10; no plain-text retry of internode TLS
-> towards DSE nodes, section 1 and appendix A.9; `system_info_encryption` in `dse.yaml` as the setting with which DSE
-> encrypts its hints files, section 1 and appendix B; the preflight's findings on encryption, which name what
-> `system_info_encryption` encrypts and the order of the restart and of the rewrite, section 0, section 1 and appendix
-> B), and its corrections of 2026-10-30 from a test cluster on DSE 6.9.26 and test runs on DSE 6.8.65 and 6.9.26
-> (section 6's procedure for a DSE node lost for good; NodeSync left on as a cause of hints not acknowledged, section 1
-> item 3, section 3b and section 6; the whole `system_key_directory` kept while encrypted data is left, and the order of
-> the restart and of the rewrite, section 1 and appendix B; `system_auth` with one data center, section 1 item 7 and
-> section 3b; the replay of the view updates DSE stored, section 6), and its corrections of 2026-10-31, with the code
-> change the upgrade owner chose (the preflight's check of the replication of `system_auth`, section 1 items 0 and 7,
-> with item 7 now asking for replicas of `system_auth` in every data center and recommending three, or as many as the
-> nodes, so that single-node and small development clusters can be upgraded as they are, and the higher replication
-> factor of item 7 bounded by the nodes of the data center) and from a test run on DSE 6.9.26 (section 6's procedure for
-> an HCD 2.0 node lost for good, validated up to its assassination, and the system property of its silence threshold),
-> and its corrections of 2026-11-01, with the code change the upgrade owner chose (the preflight's check of the other
-> keyspaces of section 1 item 7 with several data centers, section 1 items 0 and 7, and section 3a P0) and from a test
-> run on DSE 6.9.26 (a single node and a data center of three nodes with one replica of `system_auth` upgraded as they
-> are, with the fix the upgrade owner asked for, a node with no `nodes/peers` read as having no peer and a `nodes/peers`
-> changed while read or left half written by DSE now blocking, a missing or empty `nodes/peers` while `nodetool status`
-> lists other nodes blocking when the preflight runs nodetool, the aggregate blocking on a node report that records no
-> peer beside the reports of other nodes, and the rollback mode leaving a `nodes/peers` it cannot trust (changed while
-> read, left half written, damaged, attributes unreadable) unused, section 1 item 0 and section 4; section 1 item 7,
-> section 3b with step 4, and section 5), await the upgrade owner's approval (what these corrections report as validated
-> is in the Validated list below; the rest is not validated); not for production.** The versions and what each changed
-> are in the reference's [Header history](RUNBOOK-REFERENCE.md#history).
+> **Version 2.2, not for production.** What was run is in the Validated list below; the rest is not validated.
+> The versions and what each changed are in the reference's [Header history](RUNBOOK-REFERENCE.md#history).
 > This is the operator's text: what to do, how to check it, and when to stop. Each section ends with a "Details" link
 > to [`RUNBOOK-REFERENCE.md`](RUNBOOK-REFERENCE.md), the reference: the rationale, the edge cases and the detail of
 > what was validated. Section, item, step and check numbers are the same in both files.
@@ -56,7 +29,7 @@
 | Build required | The tarball of the HCD 2.0 release that contains the whole DSE 6 compatibility work, including its sync with the `main` code line, run on JDK 17 (section 1, "Build requirement"). No validation run has used that release yet: the validated runs below used development builds of this work. |
 | Scope | One or more data centers (several validated on DSE 6.9.26 only); racks as tested (below). Clusters without encrypted (TDE) tables and without a KMIP key provider. |
 
-<a id="validated"></a>**Validated** (the header's Validated row, as a matrix; test clusters of three nodes in three
+<a id="validated"></a>**Validated** (the header's validation status, as a matrix; test clusters of three nodes in three
 racks, or two data centers of three nodes, each with a rack of two nodes and a rack of one, and, where said below, one
 data center of two or three nodes in one rack, or a single node; development builds of this work; details:
 [reference](RUNBOOK-REFERENCE.md#validated)):
@@ -227,8 +200,8 @@ Details: [reference, "How to use this runbook"](RUNBOOK-REFERENCE.md#use).
 
 ## <a id="security"></a>Security first: DSE access controls this software does not enforce, and internode TLS
 
-The same rules as `SECURITY.md`. Anything that restricts access in DSE and is ignored here would grant access after the
-upgrade, so the upgrade fails fast on them:
+The same rules as [SECURITY.md](SECURITY.md). Anything that restricts access in DSE and is ignored here would grant
+access after the upgrade, so the upgrade fails fast on them:
 
 1. **Refused (remove them on DSE before the first node):**
    * `RESTRICT` entries: run `UNRESTRICT` for each.
@@ -966,9 +939,9 @@ node, `nodetool compatstatus` with the DSE peers at 11; no ERROR `Batch <id> of 
 `storage_port`), and with `rack` or `dc` and `require_client_auth: true` the upstream WARN
 `Setting require_client_auth is incompatible with 'rack' and 'dc' internode_encryption values. …`: keep the settings
 carried from DSE. With internode TLS, a few seconds of refused connections to a DSE 6.8 node whose version the node
-does not know yet are harmless (each attempt chooses the port again, until that node's gossip arrives). With an EC2 snitch, no WARN
-`DSE 6 compatibility mode: <Ec2Snitch or Ec2MultiRegionSnitch> names this node's data center …` may appear (appendix
-A.2). If the node refuses to start, look its text up in appendix A.
+does not know yet are harmless (each attempt chooses the port again, until that node's gossip arrives). With an EC2
+snitch, no WARN `DSE 6 compatibility mode: <Ec2Snitch or Ec2MultiRegionSnitch> names this node's data center …` may
+appear (appendix A.2). If the node refuses to start, look its text up in appendix A.
 
    Also expected, at this start or at every start, with nothing to do: the WARN
    `Timed out after <n> milliseconds, was waiting for remaining peers to connect: {<dc>=[<DSE nodes>]}` while two or
