@@ -227,8 +227,8 @@ Details: [reference, "How to use this runbook"](RUNBOOK-REFERENCE.md#use).
 
 ## <a id="security"></a>Security first: DSE access controls this software does not enforce, and internode TLS
 
-The same rules as `SECURITY.md`. Anything that restricts access in DSE and is ignored here would grant access after the
-upgrade, so the upgrade fails fast on them:
+The same rules as [SECURITY.md](SECURITY.md). Anything that restricts access in DSE and is ignored here would grant
+access after the upgrade, so the upgrade fails fast on them:
 
 1. **Refused (remove them on DSE before the first node):**
    * `RESTRICT` entries: run `UNRESTRICT` for each.

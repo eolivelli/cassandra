@@ -178,17 +178,16 @@ The full list is [section 0 of RUNBOOK.md](RUNBOOK.md#s0).
   encrypts its hints files is named correctly, `system_info_encryption`; and the preflight's findings on encryption
   name what that setting encrypts and the order of the restart and of the rewrite (not validated). The corrections of
   the same day from a test cluster on DSE 6.9.26 and test runs on DSE 6.8.65 and 6.9.26 also await the upgrade owner's
-  approval: the procedure
-  for a DSE node lost for good, now validated up to its assassination; hints that a DSE node with NodeSync left on
-  applies but does not acknowledge; the whole key directory of DSE kept while encrypted data is left, the order of the
-  restart and of the rewrite confirmed but for the replay of encrypted commit log segments and the rewrite once every
-  node runs with the setting off; the replication of `system_auth` with one data center too (its three replicas a
-  recommendation since 2026-10-31); the replay of the view updates DSE stored, now validated. So do the corrections of
-  2026-10-31: the preflight now checks the replication of `system_auth`, the code change the upgrade owner chose, which
-  needs replicas in every data center and only recommends three, so that single-node and small development clusters can
-  be upgraded as they are, and with it the higher replication factor the runbook keeps is bounded by the nodes of the
-  data center (not validated); and, from a test run on DSE 6.9.26, the procedure for an HCD 2.0 node lost for good, with
-  the silence threshold an operator can set, validated up to its assassination.
+  approval: the procedure for a DSE node lost for good, now validated up to its assassination; hints that a DSE node
+  with NodeSync left on applies but does not acknowledge; the whole key directory of DSE kept while encrypted data is
+  left, the order of the restart and of the rewrite confirmed but for the replay of encrypted commit log segments and
+  the rewrite once every node runs with the setting off; the replication of `system_auth` with one data center too (its
+  three replicas a recommendation since 2026-10-31); the replay of the view updates DSE stored, now validated. So do the
+  corrections of 2026-10-31: the preflight now checks the replication of `system_auth`, the code change the upgrade
+  owner chose, which needs replicas in every data center and only recommends three, so that single-node and small
+  development clusters can be upgraded as they are, and with it the higher replication factor the runbook keeps is
+  bounded by the nodes of the data center (not validated); and, from a test run on DSE 6.9.26, the procedure for an
+  HCD 2.0 node lost for good, with the silence threshold an operator can set, validated up to its assassination.
   So do the corrections of 2026-11-01: with several data centers the preflight now also checks the replication of the
   other replicated system keyspaces, with a warning only, the code change the upgrade owner chose (not validated); and,
   from a test run on DSE 6.9.26, a single node and a data center of three nodes with one replica of `system_auth`,
@@ -207,8 +206,7 @@ The full list is [section 0 of RUNBOOK.md](RUNBOOK.md#s0).
 - **Validated on DSE 6.8.65**, in one data center: without internode TLS the full rolling upgrade, the flag drop and
   rollbacks; with `internode_encryption: all`, the mixed phase with one node upgraded; on a smaller test cluster, the
   replay of the view updates DSE stored and the order of the restart and of the rewrite with `system_info_encryption`
-  (as on DSE 6.9.26). In two data centers, development
-  runs only.
+  (as on DSE 6.9.26). In two data centers, development runs only.
 - **Not validated:** several data centers on DSE 6.8; some rollback cases with internode TLS. The runbook's header
   lists every item, under ["Not validated"](RUNBOOK.md#not-validated).
 - **Out of scope of this version:** TDE (and KMIP), upgrade tests with docker images of DSE and HCD 2.0, and
@@ -277,7 +275,7 @@ guards of group 10. That one line can land with group 10. In the tests, group 4'
 message helpers of groups 6 and 9.
 
 **How `NONE` mode stays unchanged.** `NONE` is the default, and every HCD 2.0 cluster that never ran DSE runs in it. The
-plan's rule is that every guarded entry point calls one static, `DatabaseDescriptor.isDse6CompatibilityMode()`. Each
+rule is that every guarded entry point calls one static, `DatabaseDescriptor.isDse6CompatibilityMode()`. Each
 pull request runs the existing unit tests of the packages it touches, with the default configuration, and must not
 change them. Those that touch `net/` also run the existing in-JVM tests of message forwarding, gossip and mixed native
 protocol versions. Some paths run in `NONE` too, by design: the guards and the startup checks while a DSE peer is known

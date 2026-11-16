@@ -381,7 +381,7 @@ and to whom deviations are reported.
 
 ## <a id="security"></a>Security first: DSE access controls this software does not enforce, and internode TLS
 
-This is the content of `SECURITY.md`, which holds the same rules with their sources and open items.
+This is the content of [SECURITY.md](SECURITY.md), which holds the same rules with their sources and open items.
 
 DataStax Enterprise stores access controls that HCD 2.0 does not understand. Anything that *restricts* access in DSE
 and is silently ignored here would **grant access after the upgrade**, so the upgrade fails fast on them:
@@ -790,7 +790,8 @@ and a node in `NONE` keep the upstream behaviour. What it asks of the cluster:
   the peer does not accept TLS on port <port>; check the peer's internode_encryption and ssl_storage_port, and the
   certificates and truststores of both nodes`, where `<reason>` is `its messaging version is not known yet (it may be
   a DSE 6 node)` or `it is at messaging version <n>, below 4.0 (DSE 6 nodes are at 11)` (appendix A.9).
-*(Not validated: unit tests with real sockets against a node that accepts only plain text, in both modes; no lab run.)*
+*(Not validated: unit tests with real sockets against a node that accepts only plain text, in both modes; no
+test-cluster run.)*
 
 <a id="s1-order"></a>**Order of work.** The items below keep their numbers, which are not the order in which they are
 done. Do them in this order:
@@ -2765,7 +2766,7 @@ Set ec2_naming_scheme=legacy in cassandra-rackdc.properties, with the dc_suffix 
 when it sets one`, followed by the upstream refusal of the changed data center or rack — set what it says (section 1
 item 0) and start again; do not use `ignore_dc` or `ignore_rack`.
 
-### <a id="a3"></a>A.3 DSE access controls (`SECURITY.md`), refused at startup
+### <a id="a3"></a>A.3 DSE access controls ([SECURITY.md](SECURITY.md)), refused at startup
 
 * `internode_compatibility_mode DSE_6 refused: DSE access controls that this software does not enforce would grant
   access if ignored (found by <source>): <what>. Roll this node back to DSE, remove them there (<remedies>) and upgrade
@@ -3316,10 +3317,10 @@ sstable tools with the `DSE_6` configuration (section 3b); the upgrade marker at
 the last rollback; the restore of section 4 table by table, with its commands, `nodetool rebuild_view`, the transaction
 logs DSE completes and the check for those it would ignore; section 6's transaction log refused at a start; F2's WARN on
 a legacy log record; the INFO line of the extra TLS listener quoted with its full ending (section 3b step 4, appendix
-A.9). With version 2.1 the two files name no question, answer, decision or test of the project and credit no run.
-Corrected, and approved by the upgrade owner, later the same day: the restore of section 4 as one block for the node,
-with its undo; `TOC.txt` in section 1 item 0 (DSE 6.8 and 6.9 alike leave it out after zero-copy streaming and do not
-add it at their start), with the `Writing entire component DATA` line accepted beside the partial one.
+A.9). With version 2.1 the two files carry no internal references. Corrected, and approved by the upgrade owner, later
+the same day: the restore of section 4 as one block for the node, with its undo; `TOC.txt` in section 1 item 0 (DSE 6.8
+and 6.9 alike leave it out after zero-copy streaming and do not add it at their start), with the
+`Writing entire component DATA` line accepted beside the partial one.
 
 **Version 2.2** (2026-10-21): the build requirement names the HCD 2.0 release that contains the whole DSE 6
 compatibility work, without a build date, and the notes on what earlier builds of this work did are removed, in both
@@ -3507,8 +3508,7 @@ Columns:
 - **In RUNBOOK.md**: the anchor of `RUNBOOK.md` that holds the step, or "reference only: <reason>", the reason being
   validation detail, rationale, or an edge case kept here (with the pointer `RUNBOOK.md` gives to it).
 
-A check of these documents verifies this table: every anchor of this file has a row, and every row names anchors of
-`RUNBOOK.md` or a reason.
+The table is kept complete: each anchor of this file has a row, each row names anchors of `RUNBOOK.md` or a reason.
 
 ### Header
 

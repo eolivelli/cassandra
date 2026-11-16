@@ -2,17 +2,16 @@
 
 **Read this before upgrading a DSE 6 cluster.** The runbook (`RUNBOOK.md`, version 2.2, with its reference
 `RUNBOOK-REFERENCE.md`) reproduces these rules in its section "Security first"; the preflight tool
-(`dsepreflight`, runbook section 1 item 0) blocks on every control of section 1 below and warns on those of section 2
-(except LDAP, Kerberos and LDAP role management, which block, `AUTH_SCHEME`), and an upgraded node refuses to start on
-the controls it can see (section 1).
+(`dsepreflight`, runbook section 1 item 0) blocks on every control of section 1 below and warns on the controls of
+section 2 that carry a code in brackets (except LDAP, Kerberos and LDAP role management, which block, `AUTH_SCHEME`),
+and an upgraded node refuses to start on the controls it can see (section 1).
 
 Sections 1 to 3 are about DSE's access controls; section 4 is about internode encryption during the upgrade.
 
-DataStax Enterprise stores access controls that this software does not understand. Anything that
-*restricts* access in DSE and is silently ignored here would **grant access after the upgrade**. The
-project therefore **fails fast**: a node refuses to start in `internode_compatibility_mode: DSE_6`
-while such controls exist, the same rule as for the reads only DSE can serve. The operator removes or
-replaces them on DSE before upgrading the first node.
+DataStax Enterprise stores access controls that this software does not understand. Anything that *restricts* access in
+DSE and is silently ignored here would **grant access after the upgrade**. The project therefore **fails fast**: a node
+refuses to start in `internode_compatibility_mode: DSE_6` while such controls exist, the same rule as for the reads only
+DSE can serve. The operator removes or replaces them on DSE before upgrading the first node.
 
 ## 1. Controls that would open access if ignored: the upgrade is refused
 
@@ -38,15 +37,15 @@ replica`), then, once the node has joined the ring, on a read of the whole table
 reachable (runbook section 3, "Starting an upgraded node while other replicas are down"). The same list appears in
 `nodetool compatstatus` (`DSE access controls ignored`) and, from the check repeated every 10 minutes, at ERROR. The
 override is logged at `WARN` at every start, and again for what it drops (at startup, then for each control the
-periodic check finds added). **Limitation:** the
-tables come from each upgraded node's own schema, which DSE DDL does not reach during the upgrade: a `RESTRICT ROWS`
-run on DSE after a node was upgraded is not detected, so `GRANT`, `REVOKE`, `RESTRICT`, `UNRESTRICT`, `RESTRICT ROWS`
-and `UNRESTRICT ROWS` must not be run on DSE nodes during the upgrade.
+periodic check finds added). **Limitation:** the tables come from each upgraded node's own schema, which DSE DDL does
+not reach during the upgrade: a `RESTRICT ROWS` run on DSE after a node was upgraded is not detected, so `GRANT`,
+`REVOKE`, `RESTRICT`, `UNRESTRICT`, `RESTRICT ROWS` and `UNRESTRICT ROWS` must not be run on DSE nodes during the
+upgrade.
 
 ## 2. Controls that are dropped and remove access (fail closed)
 
 These do not open access, but users can lose access they had. The node starts and logs a warning; the preflight
-warns with the code in brackets (it blocks on LDAP and Kerberos, `AUTH_SCHEME`, last row).
+warns with the code in brackets (it blocks on LDAP, Kerberos and LDAP role management, `AUTH_SCHEME`, last row).
 
 | DSE control | Effect after the upgrade | What to do |
 |---|---|---|
@@ -56,7 +55,7 @@ warns with the code in brackets (it blocks on LDAP and Kerberos, `AUTH_SCHEME`, 
 | `GRANT ALL` on a keyspace or table in `DSE_6` mode (and the creator grant with `allow_ddl`) | `UNMASK` and `SELECT_MASKED` are not written, because DSE, which reads the same table, does not have them; the client is warned. An explicit `GRANT UNMASK`/`SELECT_MASKED` is refused (runbook appendix A). | Grant them once every node runs `internode_compatibility_mode: NONE`. |
 | Other DSE-only permissions (for example `PROXY.LOGIN`, `PROXY.EXECUTE`, the `SEARCH` permissions) [`PROXY_GRANT`, `DSE_ONLY_PERMISSION`] | Ignored, with one WARN per permission name (`Ignoring the unknown permission '<name>' granted to role …`): the role loses what they gave. DSE grants the proxy permissions to the creator of every role, so most clusters have them (hence a warning). This software has no proxy login or proxy execution. | Make every application that uses proxy login or execution log in as the role it needs before the upgrade; grant the nearest equivalent of the others. |
 | DSE-only resources (for example `search/…`, `rpc/…`, `authentication_schemes/…`) [`DSE_ONLY_RESOURCE`] | Ignored, with one WARN per resource type (`Ignoring the grants to role '<role>' on resource '<resource>' found in system_auth.role_permissions: resources of type …`). | Check that no application relies on them. |
-| DSE authentication and role management: `DseAuthenticator`, `DseRoleManager`, `DseAuthorizer` [`AUTH_CONFIG_CHANGE`, `AUTH_SCHEME`] | Not in this software. With the internal scheme only, the roles and grants in `system_auth` are kept and the classes change: `PasswordAuthenticator`, `CassandraRoleManager`, `CassandraAuthorizer` (the preflight's "Settings to carry"). LDAP or Kerberos schemes, or `role_management_options.mode: ldap`, block the upgrade. `authentication_options.transitional_mode` other than `disabled` warns (`TRANSITIONAL_MODE`): HCD 2.0 lets no client in without a valid login. | Move every role to internal authentication on DSE before the upgrade; set the classes of the preflight report in HCD 2.0's `cassandra.yaml`. |
+| DSE authentication and role management: `DseAuthenticator`, `DseRoleManager`, `DseAuthorizer` [`AUTH_CONFIG_CHANGE`, `AUTH_SCHEME`, `TRANSITIONAL_MODE`] | Not in this software. With the internal scheme only, the roles and grants in `system_auth` are kept and the classes change: `PasswordAuthenticator`, `CassandraRoleManager`, `CassandraAuthorizer` (the preflight's "Settings to carry"). LDAP or Kerberos schemes, or `role_management_options.mode: ldap`, block the upgrade. `authentication_options.transitional_mode` other than `disabled` warns (`TRANSITIONAL_MODE`): HCD 2.0 lets no client in without a valid login. | Move every role to internal authentication on DSE before the upgrade; set the classes of the preflight report in HCD 2.0's `cassandra.yaml`. |
 
 The rule: the `UPDATE` + `TRUNCATE` pair becomes `MODIFY`; a single one is never widened to `MODIFY`
 (security first: no access is granted that DSE did not grant).
