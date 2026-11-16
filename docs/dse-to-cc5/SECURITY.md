@@ -1,3 +1,19 @@
+<!--
+Copyright IBM Corp.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
 # Security: DSE access controls this software does not enforce, and internode encryption
 
 **Read this before upgrading a DSE 6 cluster.** The runbook (`RUNBOOK.md`, version 2.2, with its reference
@@ -50,7 +66,7 @@ warns with the code in brackets (it blocks on LDAP, Kerberos and LDAP role manag
 | DSE control | Effect after the upgrade | What to do |
 |---|---|---|
 | `AUTHORIZE FOR` delegations (`system_auth.role_permissions.grantables`) [`DELEGATION`] | The delegate can no longer grant the permission (WARN `DSE AUTHORIZE FOR delegation in system_auth.role_permissions is not enforced by this software and is dropped …`). | Re-grant `AUTHORIZE` where needed, once the upgrade is complete. |
-| The pair `UPDATE` + `TRUNCATE` on one **data** resource (table, keyspace, all keyspaces): how DSE 6.8 and 6.9 store the permissions of a table's creator and a `GRANT ALL` on a table (tested on DSE 6.8.65 and 6.9.26; DSE 6.8.65 also stores the creator's permissions on a keyspace as the pair), and what a `GRANT UPDATE` followed by a `GRANT TRUNCATE` leaves. DSE's `GRANT MODIFY` stores `MODIFY` itself (with a deprecation warning), read as is. *(Corrected on 2026-10-28, from a test on DSE 6.8.65 and 6.9.26, and approved by the upgrade owner the same day.)* | Read as this software's `MODIFY`, which covers exactly inserts, updates, deletes and truncate: no access change (INFO, once). In `DSE_6`, `GRANT MODIFY` through an upgraded node writes the pair, no literal `MODIFY`, so DSE nodes and a rolled-back node honour it. An upgraded node's `REVOKE MODIFY` removes `MODIFY` and the pair; DSE's `REVOKE MODIFY` removes only a literal `MODIFY` and leaves the pair, so after it the role can still write and truncate. On non-data resources (e.g. MBeans) the two names stay unknown. | Nothing during the upgrade, when no `GRANT` or `REVOKE` is run (runbook, "Security first", item 4). If a `GRANT MODIFY` was run on an upgraded node all the same, it is stored as the pair: once the upgrade is complete, `REVOKE MODIFY` removes it; after a rollback to DSE, `REVOKE UPDATE` and `REVOKE TRUNCATE` do (and `REVOKE MODIFY` if the role also held a `MODIFY` granted on DSE), since DSE's `REVOKE MODIFY` leaves the pair. Before the upgrade, on DSE, `REVOKE UPDATE` or `REVOKE TRUNCATE` does not touch a literal `MODIFY`: to narrow it, `REVOKE MODIFY`, then grant the one to keep (this software then drops it, next row). |
+| The pair `UPDATE` + `TRUNCATE` on one **data** resource (table, keyspace, all keyspaces): how DSE 6.8 and 6.9 store the permissions of a table's creator and a `GRANT ALL` on a table (tested on DSE 6.8.65 and 6.9.26; DSE 6.8.65 also stores the creator's permissions on a keyspace as the pair), and what a `GRANT UPDATE` followed by a `GRANT TRUNCATE` leaves. DSE's `GRANT MODIFY` stores `MODIFY` itself (with a deprecation warning), read as is. *(From a test on DSE 6.8.65 and 6.9.26.)* | Read as this software's `MODIFY`, which covers exactly inserts, updates, deletes and truncate: no access change (INFO, once). In `DSE_6`, `GRANT MODIFY` through an upgraded node writes the pair, no literal `MODIFY`, so DSE nodes and a rolled-back node honour it. An upgraded node's `REVOKE MODIFY` removes `MODIFY` and the pair; DSE's `REVOKE MODIFY` removes only a literal `MODIFY` and leaves the pair, so after it the role can still write and truncate. On non-data resources (e.g. MBeans) the two names stay unknown. | Nothing during the upgrade, when no `GRANT` or `REVOKE` is run (runbook, "Security first", item 4). If a `GRANT MODIFY` was run on an upgraded node all the same, it is stored as the pair: once the upgrade is complete, `REVOKE MODIFY` removes it; after a rollback to DSE, `REVOKE UPDATE` and `REVOKE TRUNCATE` do (and `REVOKE MODIFY` if the role also held a `MODIFY` granted on DSE), since DSE's `REVOKE MODIFY` leaves the pair. Before the upgrade, on DSE, `REVOKE UPDATE` or `REVOKE TRUNCATE` does not touch a literal `MODIFY`: to narrow it, `REVOKE MODIFY`, then grant the one to keep (this software then drops it, next row). |
 | `UPDATE` alone, or `TRUNCATE` alone, on a data resource [`LONE_WRITE_GRANT`] | Dropped: mapping either to `MODIFY` would also grant the other and widen access. The role loses what it gave (writes, or truncate). One warning per role and resource; in `DSE_6` the access-control check lists them (one warning from its second startup pass, new ones from the periodic check); `nodetool compatstatus` shows them in the line `DSE UPDATE/TRUNCATE alone`, in every mode. | Before upgrading, `GRANT MODIFY` on DSE where both are wanted, or accept the loss. |
 | `GRANT ALL` on a keyspace or table in `DSE_6` mode (and the creator grant with `allow_ddl`) | `UNMASK` and `SELECT_MASKED` are not written, because DSE, which reads the same table, does not have them; the client is warned. An explicit `GRANT UNMASK`/`SELECT_MASKED` is refused (runbook appendix A). | Grant them once every node runs `internode_compatibility_mode: NONE`. |
 | Other DSE-only permissions (for example `PROXY.LOGIN`, `PROXY.EXECUTE`, the `SEARCH` permissions) [`PROXY_GRANT`, `DSE_ONLY_PERMISSION`] | Ignored, with one WARN per permission name (`Ignoring the unknown permission '<name>' granted to role …`): the role loses what they gave. DSE grants the proxy permissions to the creator of every role, so most clusters have them (hence a warning). This software has no proxy login or proxy execution. | Make every application that uses proxy login or execution log in as the role it needs before the upgrade; grant the nearest equivalent of the others. |
@@ -100,12 +116,11 @@ and a node in `NONE` keep the upstream behaviour.
 - Known: `RESTRICT` lives only in `role_permissions.restricted`; RLAC is the `DSE_RLACA` table extension plus
   `rows/…` grants. Still open, without effect on the refusal: how DSE treats a role with table-level `SELECT` on a
   table restricted to rows while RLAC is on.
-- Known (corrected on 2026-10-28, and approved by the upgrade owner the same day): DSE 6.8.65 and 6.9.26 store
-  `GRANT MODIFY` as `MODIFY`, with a deprecation warning naming `UPDATE` and `TRUNCATE`; they store the permissions of a
-  table's creator and a `GRANT ALL` on a table as the pair `UPDATE` + `TRUNCATE`; `GRANT UPDATE` and `GRANT TRUNCATE`
-  exist on both and store the name alone (a lone `UPDATE` allows writes, that is inserts, updates and deletes, but not
-  truncation; a lone `TRUNCATE` truncation but not writes); DSE's `REVOKE MODIFY` removes only a literal `MODIFY`, and
-  its `REVOKE UPDATE` and `REVOKE TRUNCATE` never touch one.
+- Known: DSE 6.8.65 and 6.9.26 store `GRANT MODIFY` as `MODIFY`, with a deprecation warning naming `UPDATE` and
+  `TRUNCATE`; they store the permissions of a table's creator and a `GRANT ALL` on a table as the pair `UPDATE` +
+  `TRUNCATE`; `GRANT UPDATE` and `GRANT TRUNCATE` exist on both and store the name alone (a lone `UPDATE` allows writes,
+  that is inserts, updates and deletes, but not truncation; a lone `TRUNCATE` truncation but not writes); DSE's
+  `REVOKE MODIFY` removes only a literal `MODIFY`, and its `REVOKE UPDATE` and `REVOKE TRUNCATE` never touch one.
 - Override `ignore_dse_peer_workloads`: skips only DSE's `nodes/peers` workload records (stale entries
   or an unreadable file); it opens no access and cannot hide a search index, a non-core keyspace, `solr.data` or this
   node's own workload.
