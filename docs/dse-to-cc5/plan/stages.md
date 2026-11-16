@@ -4591,6 +4591,28 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    CNDB-19930 in the preview and not in the integration branch, and 7.2.28, the exit code of `tools/bin/dsepreflight`
    when `cassandra.in.sh` refuses the JDK. `plan/patches.md` is updated (sections 1.8, 2, 4, 5 and 8, P20 to P38, 7.2,
    7.3, 9.1, 9.3, 9.7).
+3ep. (2026-11-16) **The documentation patch, P39.** The owner: "I need another branch, with a PR, with all the docs
+   about the project, that is to be part of the series of PRs, and synced by Bob: OVERVIEW, SECURITY, RUNBOOKS...",
+   then: not stacked with anything, base `main`. P39, `dse6/p39-operator-docs`, draft PR #P39PR (label `dse6-split`,
+   title `HCD-608: [P39] DSE compatibility: operator documentation of the upgrade from DSE 6.8 and 6.9`): one commit on
+   `main` at `5141da547d`, `9190af6815`, documentation only, independent of the other patches for merging. Content rule:
+   the five reader documents (`OVERVIEW.md`, `RUNBOOK.md`, `RUNBOOK-REFERENCE.md`, `PREFLIGHT.md`, `SECURITY.md`), at
+   their paths under `docs/dse-to-cc5/`, linking only to each other; `README.md`, the design notes and the removal
+   ticket under `plan/`, `REPORT-DSE51-SUPPORT.md`, `tools/check-runbook-split.sh`, `background/`, `collect/` and the
+   lab stay out (`plan/patches.md` section 10 gives why). `dse-to-cc5` stays the source and P39 is a byte-for-byte copy
+   of the same paths: a change goes to `dse-to-cc5` first, and every change of a reader document is followed by a
+   refresh of P39, one commit rebuilt on the same base and force-pushed with a lease (the commands in
+   `plan/patches.md` section 10); no restack is ever needed, and a rebase on `main` only when `main` changes one of the
+   five paths. To make the documents stand alone, `6a94b7dae9` on `dse-to-cc5`: `OVERVIEW.md` no longer links to the
+   design notes, the stage log, the removal ticket and `README.md` (the engineer's row of section 9 points to section
+   8 and `PREFLIGHT.md`, the history row to section 6 and the reference's header history), section 8 no longer names
+   the tooling files and says the general documents go in a pull request of their own; the reference no longer names
+   the path of the check script; one line of `RUNBOOK.md` wrapped at 120 columns. Checked: `check-runbook-split.sh`
+   PASS with the documents against the code of P38 and of the integration branch; the links; the publication greps
+   (`plan/patches.md` section 10). The skill (`.bob/skills/dse6-pr-sync`) needs no change of its script: it takes a
+   `dse6/` head with base `main` like P00 and P01; its `SKILL.md` names P39 and its refresh, and its mock suite gains
+   the scenario `t_docs_root` (a late root PR on `main`: ported alone, a refresh mirrored as a `RESTACK`, a `RETARGET`
+   of the series leaving it alone), SUITECOUNTS. `plan/patches.md` is updated (section 8, section 10).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
