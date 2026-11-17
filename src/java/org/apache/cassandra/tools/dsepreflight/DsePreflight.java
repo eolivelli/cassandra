@@ -61,13 +61,20 @@ import org.apache.cassandra.utils.logging.LoggingSupportFactory;
  * rollback check tells whether a node of HCD 2.0 can go back to DSE 5.1 ({@link Dse51RollbackInspection}).
  * <p>
  * Exit codes: {@value #EXIT_READY} ready (warnings allowed), {@value #EXIT_BLOCKED} blocking findings (or, in the
- * aggregate mode, a cluster that is not ready), {@value #EXIT_ERROR} wrong usage or an error that stopped the inspection.
+ * aggregate mode, a cluster that is not ready), {@value #EXIT_ERROR} wrong usage or an error that stopped the
+ * inspection, {@value #EXIT_INCOMPLETE} no blocking finding but the live state asked for with {@code --nodetool} not
+ * read completely (result {@link NodeReport#INCOMPLETE}).
  */
 public final class DsePreflight
 {
     public static final int EXIT_READY = 0;
     public static final int EXIT_BLOCKED = 1;
     public static final int EXIT_ERROR = 2;
+    /**
+     * No blocking finding, but the live state asked for was not read completely: a code of its own, so that a script
+     * never reads it as ready, nor as blocking findings or an error.
+     */
+    public static final int EXIT_INCOMPLETE = 3;
 
     static final long DEFAULT_NODETOOL_TIMEOUT_SECONDS = 120;
     static final String USAGE = "dsepreflight [options]                                 " +
@@ -81,8 +88,9 @@ public final class DsePreflight
     static final List<String> PAXOS_ROLLBACK_ONLY = List.of("snapshot", "paxos-dir", "not-restored", "dc", "serial-consistency", "cql");
     /** The options the Paxos rollback mode does not take. */
     static final List<String> PAXOS_ROLLBACK_EXCLUDED = List.of("aggregate", "nodetool", "nodetool-arg",
-                                                                "nodetool-timeout", "commitlog-dir", "hints-dir",
-                                                                "jvm-options", "rollback-check", "saved-caches-dir");
+                                                                "nodetool-timeout", "nodetool-java-home",
+                                                                "commitlog-dir", "hints-dir", "jvm-options",
+                                                                "rollback-check", "saved-caches-dir");
     /** The options the aggregate mode takes; it refuses every other, so that none is silently ignored. */
     static final Set<String> AGGREGATE_OPTIONS = Set.of("aggregate", "json", "help");
     /** The options the rollback check takes; it refuses every other, so that none is silently ignored. */
@@ -245,9 +253,20 @@ public final class DsePreflight
                     return EXIT_ERROR;
                 }
             }
+            String javaHome = cmd.getOptionValue("nodetool-java-home");
+            if (javaHome != null)
+            {
+                Path java = Path.of(javaHome, "bin", "java");
+                if (!Files.isRegularFile(java) || !Files.isExecutable(java))
+                {
+                    err.println("--nodetool-java-home must be a Java installation, with bin/java: " + javaHome);
+                    return EXIT_ERROR;
+                }
+                javaHome = Path.of(javaHome).toAbsolutePath().toString();
+            }
             String[] extra = cmd.getOptionValues("nodetool-arg");
             live = LiveState.collect(cmd.getOptionValue("nodetool"), extra == null ? List.of() : List.of(extra),
-                                     timeout, dse51 ? LiveState.DSE51_COMMANDS : LiveState.COMMANDS);
+                                     timeout, javaHome, dse51 ? LiveState.DSE51_COMMANDS : LiveState.COMMANDS);
         }
 
         NodeReport report = dse51 ? new Dse51NodeInspector(layout, live).inspect(hostname())
@@ -256,7 +275,29 @@ public final class DsePreflight
         printNodeReport(report, out);
         if (cmd.hasOption("json"))
             writeAtomically(Path.of(cmd.getOptionValue("json")), JsonUtils.JSON_OBJECT_PRETTY_WRITER.writeValueAsBytes(report));
-        return report.blocked() ? EXIT_BLOCKED : EXIT_READY;
+        return exitCode(report);
+    }
+
+    /**
+     * The exit code of a node report: {@link #EXIT_READY}, {@link #EXIT_INCOMPLETE}, else {@link #EXIT_BLOCKED}, so
+     * that no other result exits as ready.
+     */
+    static int exitCode(NodeReport report)
+    {
+        if (NodeReport.READY.equals(report.result))
+            return EXIT_READY;
+        return NodeReport.INCOMPLETE.equals(report.result) ? EXIT_INCOMPLETE : EXIT_BLOCKED;
+    }
+
+    /**
+     * What the result line adds to an {@link NodeReport#INCOMPLETE} result, which the counts alone do not explain;
+     * nothing to the others.
+     */
+    static String resultNote(NodeReport report)
+    {
+        return NodeReport.INCOMPLETE.equals(report.result)
+               ? "; the live state was not checked completely, see " + NodeReport.LIVE_UNAVAILABLE
+               : "";
     }
 
     /**
@@ -558,7 +599,7 @@ public final class DsePreflight
         out.println("Peers in nodes/peers: " + peersSummary(report));
         out.println();
         out.println("Result: " + report.result + " (" + report.count(Finding.Severity.BLOCKING) + " blocking, " + report.count(Finding.Severity.WARNING) +
-                    " warnings, " + report.count(Finding.Severity.INFO) + " notes)");
+                    " warnings, " + report.count(Finding.Severity.INFO) + " notes" + resultNote(report) + ')');
         printFindings(report.findings, out);
         out.println();
         out.println("Upgrade path:");
@@ -591,7 +632,7 @@ public final class DsePreflight
         out.println();
         out.println("Result: " + report.result + " (" + report.count(Finding.Severity.BLOCKING) + " blocking, " +
                     report.count(Finding.Severity.WARNING) + " warnings, " + report.count(Finding.Severity.INFO) +
-                    " notes)");
+                    " notes" + resultNote(report) + ')');
         printFindings(report.findings, out);
         out.println();
         out.println("Upgrade path:");
@@ -766,6 +807,11 @@ public final class DsePreflight
                                 .desc("an argument passed to every nodetool command before it, written --nodetool-arg=<arg> when it starts with a dash, " +
                                       "such as --nodetool-arg=-h --nodetool-arg=10.0.0.1 (repeat for each); give a password with -pwf <file>, never " +
                                       "with -pw, which the process list shows").build());
+        options.addOption(Option.builder().longOpt("nodetool-java-home").hasArg().argName("dir")
+                                .desc("the Java installation DSE's nodetool runs on (its JAVA_HOME, first in its " +
+                                      "PATH); default the Java of this tool (its JAVA_HOME, else java on PATH); " +
+                                      "the nodetool of DSE 5.1 runs on Java 8 only")
+                                .build());
         options.addOption(Option.builder().longOpt("nodetool-timeout").hasArg().argName("seconds")
                                 .desc("the time limit of each nodetool command; default " + DEFAULT_NODETOOL_TIMEOUT_SECONDS).build());
         options.addOption(Option.builder().longOpt("json").hasArg().argName("file").desc("also write the report as JSON to this file").build());
@@ -821,7 +867,10 @@ public final class DsePreflight
                                       "DSE and writes their serial reads. " +
                                       "With --rollback-check, checks a node of HCD 2.0 to roll back to DSE 5.1.\n\n",
                                       options, 2, 2,
-                                      "\nExit codes: 0 ready (warnings allowed), 1 blocking findings or cluster not ready, 2 usage or inspection error. " +
+                                      "\nExit codes: 0 ready (warnings allowed), " +
+                                      "1 blocking findings or cluster not ready, " +
+                                      "2 usage or inspection error, 3 incomplete (no blocking finding, " +
+                                      "the live state of --nodetool not read completely). " +
                                       "With --paxos-rollback: 0 no open round, or every one covered by the reads listed (or needing none), 1 open rounds that " +
                                       "cannot be protected or need a decision, or problems (see the report), 2 usage " +
                                       "or inspection error. " +
