@@ -137,8 +137,8 @@ Schema of summary.json ("lab-demo-summary/1")
                 it has no end or a finished playbook's data from the captures is missing (preflight, gates, the final
                 canary report); the step's status is that of its last attempt. Only the records validate accepts
                 are used (the others are counted in problems)
-  checkpoints   {"<step>": {state, nodes {"<n>": {state ("dse", "cc5/DSE_6", "cc5/NONE", …), product?, un?, dn?,
-                main_class?, internode?, storage?, oom_kills?}}}} for each step with views or compat records
+  checkpoints   {"<step>": {state, nodes {"<n>": {state ("dse", "cc5/DSE_6", "cc5/DSE_5_1", "cc5/NONE", …), product?,
+                un?, dn?, main_class?, internode?, storage?, oom_kills?}}}} for each step with views or compat records
   counts        {"steps": {"<step>": [{table, rows, consistency?, through?}]}, unchanged (bool or null)}
   preflight     {nodes, aggregate, ok} of the last preflight record, or null
   canary        {final {…canary fields}?, reports [{step, name, report?, result?, since?, totals, problems, marks}]}
@@ -177,6 +177,9 @@ PLAYBOOKS = {
     "upgrade": "upgrade-cluster.yml", "upgrade-rerun": "upgrade-cluster.yml", "drop": "drop-compat.yml",
     "drop-rerun": "drop-compat.yml", "canary-stop": "canary-stop.yml", "canary-mark": "canary-report.yml",
     "canary": "canary-report.yml", "canary-rerun": "canary-report.yml",
+    # DSE 5.1 (steps 6 and 7)
+    "prepare51": "dse51-prepare.yml", "m2": "m2-checks.yml", "m3": "m3-checks.yml", "refusals": "dse51-refusals.yml",
+    "rollback": "rollback-node-dse51.yml",
 }
 
 
@@ -908,6 +911,13 @@ def outputs_records(cdir, capdir):
                 continue
             pb = "canary-report.yml" if re.search(r"^PLAY \[Canary report\]", text, re.M) else playbook_of_name(name)
             args = {"capture_tag": g + "-preflight"} if pb == "dse-preflight.yml" else {}
+            # the capture tag an upgrade names in its last line (DSE 5.1: <tag>-first for the first node alone)
+            tm = re.search(r"Reports in captures/(" + re.escape(g) + r"[a-z-]*)/", text) \
+                if pb == "upgrade-cluster.yml" else None
+            if tm:
+                args["capture_tag"] = tm.group(1)
+            elif pb == "upgrade-cluster.yml" and name.startswith("07a-"):
+                args["capture_tag"] = g + "-first"
             for kind, fields in play_records(ctx, name, path, pb, None, args, kept=kept_n is not None):
                 add(t, step, kind, fields)
     end = read_or_none(os.path.join(cdir, "99-end.txt"))
@@ -926,7 +936,7 @@ def run_start_guess(cdir, g):
     topo = f"{m.group(2)}-dc" if m else None
     release = None
     tb = read_or_none(os.path.join(cdir, "03-tarballs.txt")) or ""
-    r = re.search(r"dse-(6\.[89]\.\d+)", tb)
+    r = re.search(r"dse-(6\.[89]\.\d+|5\.1\.\d+)", tb)
     if r:
         release = r.group(1)
     subnet = None
@@ -1228,7 +1238,12 @@ def summarize(records, run_dir, captures):
     gates = {}
     for r in recs:
         if r["kind"] == "gates":
-            gates[r["phase"]] = r["gates"]
+            # a later record of the same capture directory holds every gate file of the earlier one (a rerun): it
+            # replaces them; one of another directory (DSE 5.1: the first node's upgrade, captures <tag>-first) adds
+            # its gates before them; a record without gates replaces them, as before
+            here = {os.path.dirname(g.get("file") or "") for g in r["gates"]}
+            kept = [g for g in gates.get(r["phase"], []) if os.path.dirname(g.get("file") or "") not in here]
+            gates[r["phase"]] = kept + r["gates"] if r["gates"] else r["gates"]
             if r.get("upgraded"):
                 gates["upgraded"] = r["upgraded"]
 
@@ -1261,6 +1276,14 @@ def summarize(records, run_dir, captures):
             cr_["repair_dir"] = run + "-repair"
         if not cr_["preflight_json"]:
             files["missing"].append(rel(os.path.join(pd, "preflight-*.json"), captures))
+        # DSE 5.1 runs: the captures of the first node's upgrade, the mixed checks and the rollback (step 7)
+        if str(settings.get("release") or "").startswith("5.1."):
+            for suffix in ("-first", "-mixed", "-rollback"):
+                if os.path.isdir(os.path.join(captures, run + suffix)):
+                    cr_[suffix[1:] + "_dir"] = run + suffix
+                else:
+                    files["missing"].append(run + suffix + "/")
+            cr_["gates"] = [rel(p, captures) for p in gate_files(captures, run + "-first", "upgrade")] + cr_["gates"]
     else:
         files["missing"].append(f"the lab's captures directory ({captures or 'not known'})")
     problems.extend(f"missing: {m}" for m in files["missing"])

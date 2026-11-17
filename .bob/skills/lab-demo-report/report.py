@@ -116,10 +116,66 @@ STEP_SHORT = {3: "The two tarballs", 4: "Destroy, host checks", 5: "The DSE clus
 EXPECTED_STATE = {"5": "dse", "8": "cc5/DSE_6", "9": "cc5/NONE"}
 CHECKPOINT_LABELS = {"5": ("After step 5", "DSE"), "8": ("After step 8", "HCD 2.0, DSE_6"),
                      "9": ("After step 9", "HCD 2.0, NONE")}
+# a run from DSE 5.1 (its release 5.1.<n>): the steps whose text differs, and the mode of step 8
+STEP_TEXT_DSE51 = {
+    6: "The runbook's preparation for DSE 5.1: Thrift off and every sstable at big me, node by node, then the "
+       "preflight inspection on every DSE node and its aggregate, the quick check of the build and the DSE schema "
+       "version, then the full repair, node by node.",
+    7: "Starts the canary, which writes and reads through every node all the time, then upgrades the first node in "
+       "place to HCD 2.0 with internode_compatibility_mode and storage_compatibility_mode DSE_5_1, checks the mixed "
+       "cluster (reads and writes through both products, conditional updates, counters, batches, the refusals of the "
+       "mode), rolls that node back to DSE 5.1, then upgrades every node, one at a time, each followed by a gate (the "
+       "ring, the counts at ALL and the canary).",
+    8: "Checks the cluster on HCD 2.0: every node runs it and sees every node UN, its main class, its compatibility "
+       "modes DSE_5_1, the row counts as in step 5, the canary since the upgrade began, and OOM kills.",
+    9: "Restarts every node with internode_compatibility_mode: NONE and storage_compatibility_mode: HCD_1, one at a "
+       "time, each gated, then a full repair and the rebuild of the permissions index: there is no way back to DSE "
+       "after it. The final checks stop the canary and count the rows again.",
+}
 
 
-def skill_blocks():
-    """{step: [shell blocks]} as the skill of this checkout writes them (its ``` blocks under '## Step <n>')"""
+EXPECTED_STORAGE_DSE51 = {"8": "DSE_5_1", "9": "HCD_1"}
+
+
+def source_mode(run):
+    """The compatibility mode of the run's DSE release: DSE_5_1 for DSE 5.1 (its release 5.1.<n>, or, when the
+    release was not recorded, its tag demo-51<n>-…), DSE_6 otherwise"""
+    release = str((getattr(run, "settings", None) or {}).get("release") or "")
+    if release:
+        return "DSE_5_1" if release.startswith("5.1.") else "DSE_6"
+    return "DSE_5_1" if str(getattr(run, "tag", "") or "").startswith("demo-51") else "DSE_6"
+
+
+def step_text(run, s):
+    return STEP_TEXT_DSE51.get(s, STEP_TEXT[s]) if source_mode(run) == "DSE_5_1" else STEP_TEXT[s]
+
+
+def expected_state(run):
+    return dict(EXPECTED_STATE, **{"8": f"cc5/{source_mode(run)}"})
+
+
+def checkpoint_labels(run):
+    return dict(CHECKPOINT_LABELS, **{"8": ("After step 8", f"HCD 2.0, {source_mode(run)}")})
+
+
+DSE51_PART = re.compile(r"^\*\*With DSE 5\.1\*\*", re.M)
+
+
+def split_dse51(step_text):
+    """The text of a step of SKILL.md without and with its DSE 5.1 part (from the paragraph that starts with
+    '**With DSE 5.1**' to the end of the step; '' when it has none)"""
+    m = DSE51_PART.search(step_text)
+    return (step_text, "") if not m else (step_text[:m.start()], step_text[m.start():])
+
+
+# the blocks of DSE 6's part of a step that a DSE 5.1 run runs too (the canary's start, the rerun of the upgrade)
+SHARED_BLOCKS = re.compile(r"\blong (07-canary|07-upgrade-rerun)\b")
+
+
+def skill_blocks(mode="DSE_6"):
+    """{step: [shell blocks]} as the skill of this checkout writes them (its ``` blocks under '## Step <n>'): for a run
+    of mode DSE_6 the blocks before a step's DSE 5.1 part; for DSE_5_1, where the step has one, the blocks of that
+    part, after those of the other part it runs too (SHARED_BLOCKS)"""
     try:
         with open(os.path.join(MAIN_SKILL, "SKILL.md"), encoding="utf-8") as f:
             text = f.read()
@@ -127,7 +183,11 @@ def skill_blocks():
         return {}
     out = {}
     for m in re.finditer(r"^## Step (\d+) [^\n]*\n(.*?)(?=^## |\Z)", text, re.M | re.S):
-        out[int(m.group(1))] = re.findall(r"^```\n(.*?)^```", m.group(2), re.M | re.S)
+        common, dse51 = split_dse51(m.group(2))
+        blocks = re.findall(r"^```\n(.*?)^```", common, re.M | re.S)
+        if mode == "DSE_5_1" and dse51:
+            blocks = [b for b in blocks if SHARED_BLOCKS.search(b)] + re.findall(r"^```\n(.*?)^```", dse51, re.M | re.S)
+        out[int(m.group(1))] = blocks
     return out
 
 
@@ -401,7 +461,10 @@ class Run:
                     self.status_json = json.load(f)
             except (OSError, ValueError):
                 self.status_json = None
-        for f in sorted(glob.glob(os.path.join(glob.escape(self.cap_run), "canary-*.txt"))):
+        # DSE 5.1 runs: the gates of the first node's upgrade are in <tag>-first
+        first = self.cap_run + "-first"
+        for f in sorted(glob.glob(os.path.join(glob.escape(self.cap_run), "canary-*.txt"))) + \
+                sorted(glob.glob(os.path.join(glob.escape(first), "canary-*.txt"))):
             text = rd.read_or_none(f) or ""
             t = rd.parse_canary_times(text)
             t.update({"file": os.path.relpath(f, self.captures), "report": rd.parse_canary_report(text)})
@@ -1121,7 +1184,7 @@ def step_cards(run):
 def node_kind(state):
     if state == "dse":
         return "k-dse"
-    if state == "cc5/DSE_6":
+    if state in ("cc5/DSE_6", "cc5/DSE_5_1"):
         return "k-d6"
     if state == "cc5/NONE":
         return "k-none"
@@ -1148,7 +1211,7 @@ def node_matrix(run):
     total = len(nodes)
     head = [("Node", "")]
     for c in cols:
-        lab, exp = CHECKPOINT_LABELS.get(c, (f"After step {c}", ""))
+        lab, exp = checkpoint_labels(run).get(c, (f"After step {c}", ""))
         head.append((f"{lab} (expected: {exp})" if exp else lab, ""))
     rows = []
     for n in nodes:
@@ -1158,9 +1221,12 @@ def node_matrix(run):
             if not x:
                 row.append(f'<div class="cell">{chip("not recorded")}</div>')
                 continue
-            want = EXPECTED_STATE.get(c)
+            want = expected_state(run).get(c)
+            # DSE 5.1 runs: the storage mode too (DSE_5_1 after step 8, HCD_1 after step 9)
+            want_storage = EXPECTED_STORAGE_DSE51.get(c) if source_mode(run) == "DSE_5_1" else None
             bad = (want is not None and x.get("state") != want) or x.get("un") != total or bool(x.get("dn")) \
-                or x.get("oom_kills") not in (0, None)
+                or x.get("oom_kills") not in (0, None) \
+                or (want_storage is not None and x.get("storage") != want_storage)
             lines = [f'<b>{esc(product_name(x.get("product")))}</b>'
                      + (f' · internode <b>{esc(x.get("internode"))}</b>' if x.get("internode") else "")]
             if x.get("storage"):
@@ -1172,6 +1238,9 @@ def node_matrix(run):
             if x.get("main_class"):
                 lines.append(f'<span class="sub mono">{esc(str(x["main_class"]).rsplit(".", 1)[-1])}</span>')
             lines.append(f'<span class="sub">OOM kills {esc(val(x.get("oom_kills")))}</span>')
+            if want_storage is not None and x.get("storage") != want_storage:
+                lines.append(f'<span class="chg">storage {esc(val(x.get("storage")))}, '
+                             f'expected {esc(want_storage)}</span>')
             if want is not None and x.get("state") != want:
                 lines.append(f'<span class="chg">{esc(state_name(x.get("state")))}, expected '
                              f'{esc(state_name(want))}</span>')
@@ -1180,7 +1249,7 @@ def node_matrix(run):
             row.append(f'<div class="cell {node_kind(x.get("state"))}">' + "<br>".join(lines) + "</div>")
         rows.append(row)
     legend = ('<div class="legend"><span><i class="sw" style="background:var(--dse)"></i>DSE</span>'
-              '<span><i class="sw" style="background:var(--d6)"></i>HCD 2.0 with DSE_6</span>'
+              f'<span><i class="sw" style="background:var(--d6)"></i>HCD 2.0 with {source_mode(run)}</span>'
               '<span><i class="sw" style="background:var(--nonem)"></i>HCD 2.0 with NONE</span>'
               f'<span>ok: the expected product and mode, {total} UN, no DN, no OOM kill</span></div>')
     return table(head, rows, "matrix") + legend
@@ -1360,8 +1429,9 @@ def index_page(run):
                  'keep them): the timeline shows the order of the steps only. The canary\'s own times, below, are '
                  'kept.</div>' + order_only(run))
     b += ['<h2 id="nodes">Node states</h2>',
-          '<p class="lede">Each node at the three checkpoints: the product it runs, its internode compatibility '
-          'mode, how many nodes it sees UN, its main class and its OOM kills.</p>', node_matrix(run),
+          '<p class="lede">Each node at the checkpoints (after steps 5, 8 and 9, and after any other step that read '
+          'the ring or the modes): the product it runs, its internode compatibility mode, how many nodes it sees UN, '
+          'its main class and its OOM kills.</p>', node_matrix(run),
           '<h2 id="counts">Row counts</h2>', counts_table(run),
           '<h2 id="canary">Canary</h2>',
           '<p class="lede">The canary writes and reads through every node all the time from step 7 on, conditional '
@@ -1376,7 +1446,7 @@ def index_page(run):
 # step pages
 
 CAPTURE_RULES = [  # (step, regex on the path relative to the captures directory, after the run's tag)
-    (6, r"^-preflight/"), (6, r"^-repair/"),
+    (6, r"^-preflight/"), (6, r"^-repair/"), (7, r"^-first/"), (7, r"^-mixed/"), (7, r"^-rollback/"),
     (7, r"^/canary-preflight\.txt$"), (7, r"^/canary-after-(?!none-)"), (7, r"^/upgrade-"), (7, r"^/hints-"),
     (7, r"^/logs-after-(?!none-)"), (7, r"^/verify-after-(?!none-)"),
     (9, r"^/canary-dc-preflight\.txt$"), (9, r"^/canary-after-none-"), (9, r"^/canary-final\.txt$"),
@@ -1395,7 +1465,8 @@ def capture_files(run):
     for r in run.recs:
         if r.get("kind") == "cr" and r.get("report"):
             cr_steps[r["report"]] = r.get("step")
-    for suffix in ("", "-preflight", "-repair"):
+    # DSE 5.1 runs: the first node's upgrade, the mixed checks and the rollback of step 7 have tags of their own
+    for suffix in ("", "-preflight", "-repair", "-first", "-mixed", "-rollback"):
         d = os.path.join(run.captures, run.tag + suffix)
         if not os.path.isdir(d):
             continue
@@ -1453,7 +1524,7 @@ def step_page(run, s, caps, blocks_of_skill):
          f'<p>{chip(status, big=True)} <span class="muted">&nbsp;'
          f'{esc(dur(st.get("duration_s")) if st.get("duration_s") is not None else "duration not recorded")}'
          f' · {len(st.get("attempts") or [])} attempt(s) · {len(recs)} record(s)</span></p>',
-         f'<p class="lede">{esc(STEP_TEXT[s])}</p>']
+         f'<p class="lede">{esc(step_text(run, s))}</p>']
     if not recs:
         why = "the run data of a run rebuilt from its files has no step 10 record" if s == 10 and \
             run.source != "live" else "no record of this step"
@@ -1721,7 +1792,7 @@ def cmd_build(a):
         rd = load_run_data()
         run = Run(rd, cdir, a.captures)
         caps, other = capture_files(run)
-        sk = skill_blocks()
+        sk = skill_blocks(source_mode(run))
         os.makedirs(tmp)
         pages = {"index.html": index_page(run), "about.html": about_page(run, other)}
         for s in STEPS:
@@ -1917,7 +1988,40 @@ def cmd_selftest(_):
         found = page_problems("case", pp)
         if (want is None) != (not found) or (want and not any(want in x for x in found)):
             bad.append(f"check of {page!r}: {found}")
-    n = len(MASK_CASES) + len(epochs) + len(vms) + len(pages)
+    class FakeRun:
+        def __init__(self, release, tag):
+            self.settings, self.tag = {"release": release} if release else {}, tag
+    modes = [(("5.1.51", "demo-5151-one-dc-20261117T064526Z"), "DSE_5_1"),
+             (("6.9.26", "demo-6926-one-dc-20261025T093526Z"), "DSE_6"),
+             ((None, "demo-5151-one-dc-20261117T064526Z"), "DSE_5_1"),
+             ((None, "demo-6865-two-dc-20261015T080000Z"), "DSE_6")]
+    for (release, tag), want in modes:
+        fr = FakeRun(release, tag)
+        got = (source_mode(fr), expected_state(fr)["8"], checkpoint_labels(fr)["8"][1],
+               step_text(fr, 7) != STEP_TEXT[7])
+        exp = (want, f"cc5/{want}", f"HCD 2.0, {want}", want == "DSE_5_1")
+        if got != exp:
+            bad.append(f"mode of {release!r} {tag!r}: {got}, not {exp}")
+    splits = [("a\n```\nx\n```\n**With DSE 5.1** b\n```\ny\n```\n", (["x\n"], ["y\n"])),
+              ("a\n```\nx\n```\n", (["x\n"], []))]
+    for text, want in splits:
+        common, dse51 = split_dse51(text)
+        got = tuple(re.findall(r"^```\n(.*?)^```", part, re.M | re.S) for part in (common, dse51))
+        if got != want:
+            bad.append(f"split_dse51 {text!r}: {got}, not {want}")
+    real = []
+    b6, b51 = skill_blocks("DSE_6"), skill_blocks("DSE_5_1")
+    if not (b6 and b51):
+        bad.append(f"skill blocks: {os.path.join(MAIN_SKILL, 'SKILL.md')} not read")
+    else:
+        real = [("DSE_5_1 step 7 has the canary's start", any("long 07-canary" in b for b in b51.get(7, []))),
+                ("DSE_5_1 step 7 has the first node alone", any("long 07a-upgrade" in b for b in b51.get(7, []))),
+                ("DSE_5_1 step 6 has no m1-prepare.yml", not any("m1-prepare.yml" in b for b in b51.get(6, []))),
+                ("DSE_6 step 6 has m1-prepare.yml", any("m1-prepare.yml" in b for b in b6.get(6, []))),
+                ("DSE_6 step 7 has no DSE 5.1 block", not any("07a-" in b or "07b-" in b for b in b6.get(7, []))),
+                ("DSE_5_1 step 5 is DSE 6's", b51.get(5) == b6.get(5))]
+        bad.extend(f"skill blocks: not true that {what}" for what, ok in real if not ok)
+    n = len(MASK_CASES) + len(epochs) + len(vms) + len(pages) + len(modes) + len(splits) + len(real)
     for x in bad:
         print(x)
     print(f"report self-test: {len(bad)} problem(s) in {n} cases: stop" if bad else f"report self-test: ok ({n} cases)")

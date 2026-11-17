@@ -8159,6 +8159,21 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
   16. the aggregate (P36): the reports of every 5.1.51 node of the matrix aggregated, among them a cluster with a view
       restricted to rows on one node and the row a failed `UNRESTRICT ROWS` on a view leaves, each named for the node
       that holds it, and a cluster with one node at another 5.1 release, refused; not run by P36.
+
+  *Update (2026-11-17, decision 3eu): the lab runs DSE 5.1.51 (its `DSE_5_1` support), and the lab demo skill
+  `.bob/skills/lab-dse-hcd-upgrade` runs it end to end from a DSE 5.1 tarball: three nodes, one data center, small
+  VMs. Its local proof (decision 3eu) covers, as the skill runs them, part of cell 2 (the rolling upgrade under the
+  canary's reads, writes and conditional updates at `QUORUM`/`SERIAL`, `m2-checks.yml` through both families at `ONE`,
+  `QUORUM` and `ALL` with GROUP BY and paging across coordinators, `m3-checks.yml`'s LWT, counters and logged batches;
+  not the hints both ways, not the start after a stop without a drain), part of cell 6 (one HCD 2.0 node rolled back
+  to 5.1.51 in the middle of the upgrade: `dsepreflight --paxos-rollback` and its serial reads, then
+  `--rollback-check`, run before the restore, the data set's rows counted at `ALL` before and after, the canary's
+  rows, written through both products during the node's HCD 2.0 phase, read back at `QUORUM`; not its hints, cell 12),
+  part of cell 9 (the flag drop after the last node; the sstable version written after it and an incremental repair
+  not checked), part of cell 15 (the tool on each 5.1.51 node of a tarball install, `DSE_HOME` unset, every report
+  `READY`, its live state read through DSE 5.1's `nodetool` on Java 8, `--nodetool-java-home`) and part of cell 16
+  (the aggregate of three `READY` reports); and the refusals of DDL and of an SAI index through an upgraded node
+  during the mixed phase. The other cells are not run.*
 * **Collection.** Q66 (F2 to F8, F10, F11, and C1 to C3), answered by A66 (2026-11-04, from the source; what it leaves
   to observation is in cells 1 to 5 and 10); A65, answered (2026-11-04; F9 included; with the study, 9.2.4); cell 1 done
   by P27's capture, run locally (decision 3bz). The local trial of 9.7's item 18 (3ek): done (2026-11-07), run (decision

@@ -1,11 +1,11 @@
 ---
 name: lab-dse-hcd-upgrade
-description: Use when the user asks to run the end-to-end lab demo of the DSE 6 to HCD 2.0 upgrade, or to set up the lab, install a DSE cluster, upgrade it to HCD 2.0 and finalize the upgrade. Takes a DSE tarball and an HCD 2.0 tarball (it builds nothing), creates a DSE 6.8 or 6.9 cluster on lab VMs (default 3 nodes, 1 data center), verifies it, upgrades every node in place as the runbook says, verifies again, then drops the compatibility mode.
+description: Use when the user asks to run the end-to-end lab demo of the DSE 6 or DSE 5.1 to HCD 2.0 upgrade, or to set up the lab, install a DSE cluster, upgrade it to HCD 2.0 and finalize the upgrade. Takes a DSE tarball and an HCD 2.0 tarball (it builds nothing), creates a DSE 6.8, 6.9 or 5.1 cluster on lab VMs (default 3 nodes, 1 data center), verifies it, upgrades every node in place as the runbook says, verifies again, then drops the compatibility mode.
 metadata:
   argument-hint: "[DSE tarball] [HCD 2.0 tarball]"
 ---
 
-# Lab demo: DSE 6 → HCD 2.0, end to end
+# Lab demo: DSE 6 or DSE 5.1 → HCD 2.0, end to end
 
 This skill runs the whole in-place upgrade in the lab (`docs/dse-to-cc5/lab`, Vagrant VMs driven by Ansible). It
 builds nothing: it takes a DSE tarball and an HCD 2.0 tarball, and does only the deployment and the runbook.
@@ -16,9 +16,15 @@ builds nothing: it takes a DSE tarball and an HCD 2.0 tarball, and does only the
 4. Upgrade every node under the canary (section 3), then verify the cluster again.
 5. Finalize: drop the compatibility mode (section 5).
 
-With 3 nodes the steps ran for 34 to 41 minutes in the test runs, with the large VMs (the last section has each
-step's time); count more with 6. With the default VM size, small, the host needs 9216 MB of available memory before the
-VMs start with 3 nodes, 15360 MB with 6 (step 0).
+The DSE release comes from the name of the DSE tarball: DSE 6.8 or 6.9 runs the upgrade in
+`internode_compatibility_mode: DSE_6`, DSE 5.1 (5.1.51, `one-dc` only) in `DSE_5_1`. With DSE 5.1, steps 6 and 7 run
+blocks of their own, marked **DSE 5.1** in those steps: the preparation of DSE 5.1 before the preflight, and in step 7
+the first node alone, the checks of the mixed cluster, the rollback of that node to DSE 5.1, then every node. Run only
+the blocks of the DSE release of the settings line (step 2); the other steps are the same for both.
+
+With 3 nodes the steps ran for 34 to 41 minutes in the test runs, with the large VMs (the last section has each step's
+time); count more with 6; DSE 5.1 with the small VMs: 46 minutes. With the default VM size, small, the host needs
+9216 MB of available memory before the VMs start with 3 nodes, 15360 MB with 6 (step 0).
 
 The standing rules of `AGENTS.md` apply, especially "The lab submodule" and "The lab host". On top of them:
 
@@ -73,16 +79,16 @@ The standing rules of `AGENTS.md` apply, especially "The lab submodule" and "The
     host"). When that `mem` opens its block, nothing after it ran: rerun the same block. When it closes its block (the
     last `mem` of steps 4 and 5), rerun only that check, under the same name with `b` added:
     `need && mem 04b $HOST_MIN_MB`, `need && mem 05b 2048`; never the destroy or the cluster again;
-  * after a lab network problem, except in the blocks `07-upgrade`, `07-upgrade-rerun`, `09-drop` and `09-drop-rerun`
-    (there a failure follows the step's own `failed` path: stop and report). A lab network problem is a download that
-    failed: a `dnf` package (a curl error or a timeout on the AlmaLinux mirrors, `Failed to download`, `Cannot download
-    repomd.xml`; the lab's `dnf` tasks retry five times first), the Vagrant box or the Ansible collections of `e2e.sh`;
-    or a `NETWORK DOWN` line from `net`. It is a problem of the host, not a result of the step (a preflight `BLOCKED` is
-    a result). Run `need && net`. When a line is not `200`, check the host: its VPNs with `need && vpn` (connecting or
-    disconnecting one can break the NAT of the VMs; here its `VPN ON` line is a finding to report, not a stop of its
-    own), `sysctl net.ipv4.ip_forward` (must be `1`) and its default route (`ip route`); tell the user what you found
-    and let them fix it. Once `net` prints `200` on every line, rerun the failed block (step 5 has a block of its own
-    for it).
+  * after a lab network problem, except in the blocks `07-upgrade`, `07-upgrade-rerun`, `09-drop` and `09-drop-rerun`,
+    and with DSE 5.1 `07a-upgrade`, `07a-mixed` and `07b-rollback` (there a failure follows the step's own `failed`
+    path: stop and report). A lab network problem is a download that failed: a `dnf` package (a curl error or a timeout
+    on the AlmaLinux mirrors, `Failed to download`, `Cannot download repomd.xml`; the lab's `dnf` tasks retry five times
+    first), the Vagrant box or the Ansible collections of `e2e.sh`; or a `NETWORK DOWN` line from `net`. It is a problem
+    of the host, not a result of the step (a preflight `BLOCKED` is a result). Run `need && net`. When a line is not
+    `200`, check the host: its VPNs with `need && vpn` (connecting or disconnecting one can break the NAT of the VMs;
+    here its `VPN ON` line is a finding to report, not a stop of its own), `sysctl net.ipv4.ip_forward` (must be `1`)
+    and its default route (`ip route`); tell the user what you found and let them fix it. Once `net` prints `200` on
+    every line, rerun the failed block (step 5 has a block of its own for it).
 
   A second `stop` or failure of the same block: stop.
 
@@ -92,9 +98,9 @@ Take the answers from the user's prompt. Ask the user for each one missing (the 
 
 | Input | Default | Notes |
 |---|---|---|
-| DSE tarball | none, required | absolute path of `dse-6.8.<n>…-bin.tar.gz` or `dse-6.9.<n>…-bin.tar.gz`; the release comes from the name |
-| HCD 2.0 tarball | none, required | absolute path of a `.tar.gz` of HCD 2.0 with the DSE 6 compatibility code: the HCD product tarball (`hcd-<version>/bin/hcd`, Cassandra under `resources/cassandra`) or a Cassandra tarball of the Apache layout (`bin/cassandra` at its top); it must have `tools/bin/dsepreflight` in its Cassandra tree, which the HCD packaging does not ship yet: ask the user for a tarball that carries it |
-| Topology | `one-dc` | `one-dc`: 3 nodes in `dc1`; `two-dc`: 6 nodes, `dc1` and `dc2` (upgraded `dc2` first, the seed last in each) |
+| DSE tarball | none, required | absolute path of `dse-6.8.<n>…-bin.tar.gz`, `dse-6.9.<n>…-bin.tar.gz` or `dse-5.1.<n>…-bin.tar.gz` (DSE 5.1.51); the release comes from the name |
+| HCD 2.0 tarball | none, required | absolute path of a `.tar.gz` of HCD 2.0 with the DSE compatibility code (DSE 6, and for a DSE 5.1 tarball DSE 5.1 too): the HCD product tarball (`hcd-<version>/bin/hcd`, Cassandra under `resources/cassandra`) or a Cassandra tarball of the Apache layout (`bin/cassandra` at its top); it must have `tools/bin/dsepreflight` in its Cassandra tree, which the HCD packaging does not ship yet: ask the user for a tarball that carries it |
+| Topology | `one-dc` | `one-dc`: 3 nodes in `dc1`; `two-dc`: 6 nodes, `dc1` and `dc2` (upgraded `dc2` first, the seed last in each); DSE 5.1: `one-dc` only |
 | VM size | `small` | `small`: node VMs of 2048 MB (heaps of 531 MB) and a tools VM of 1024 MB; the host needs 9216 MB available before the VMs start with `one-dc`, 15360 MB with `two-dc`. `large`: node VMs of 4096 MB and a tools VM of 2048 MB, `one-dc` only, the host needs 16384 MB. Only these two words; `two-dc` takes only `small` |
 | VM prefix and subnet | `dselab_`, `192.168.57` | others only to run beside another lab on the same host (the lab's README), for example `dselab2_` and `192.168.59`; the subnet must not be used by another lab or interface (step 4 checks it) |
 | Destroy the current lab? | none, required | yes is required to go on: step 4 destroys every VM of this checkout's lab |
@@ -123,15 +129,17 @@ LAB_PREFIX=<prefix> LAB_SUBNET=<subnet>; ` for others. Run it once (the rules); 
 cd docs/dse-to-cc5/lab/ansible && source ../../../../.bob/skills/lab-dse-hcd-upgrade/lab-env.sh <topology> <vm size> <dse tarball> <hcd tarball>
 ```
 
-Expected: one line `settings: DSE <release>, HCD 2.0 <tarball name> (<hcd or apache> layout), topology <topology>
-(<3 or 6> nodes), VM size <vm size> (VMs <MB> MB + tools <MB> MB, host memory check <MB> MB), …, VM prefix <prefix>,
-subnet <subnet>, run demo-<release digits>-<topology>-<UTC time>, outputs in …; lab <commit>`, with the VM size, the VM
-prefix and the subnet of step 0. The host memory check is the memory steps 4 and 5 ask for before the VMs start
-(`HOST_MIN_MB` in their blocks): 9216 with `one-dc small`, 16384 with `one-dc large`, 15360 with `two-dc small`. A line
-ending in `stop`, or another VM size, prefix or subnet, means stop (`two-dc` with `large` is refused: `the VM size large
-is for one-dc only … stop`; a line without the VM size: `the second argument must be the VM size … stop`). This source
-starts the run, with its own tag and output directory; `$HOME/lab-demo/current-<prefix>` names it, and loads it again in
-a shell without the settings (the rules).
+Expected: one line `settings: DSE <release>, HCD 2.0 <tarball name> (<hcd or apache> layout), topology <topology> (<3 or
+6> nodes), VM size <vm size> (VMs <MB> MB + tools <MB> MB, host memory check <MB> MB), …, VM prefix <prefix>, subnet
+<subnet>, run demo-<release digits>-<topology>-<UTC time>, outputs in …; lab <commit>`, with the VM size, the VM prefix
+and the subnet of step 0, and `DSE <release>` the release of the DSE tarball (`DSE 5.1.51` for a DSE 5.1 tarball: run
+the blocks marked **DSE 5.1** in steps 6 and 7). The host memory check is the memory steps 4 and 5 ask for before the
+VMs start (`HOST_MIN_MB` in their blocks): 9216 with `one-dc small`, 16384 with `one-dc large`, 15360 with `two-dc
+small`. A line ending in `stop`, or another VM size, prefix or subnet, means stop (`two-dc` with `large` is refused:
+`the VM size large is for one-dc only … stop`; `two-dc` with DSE 5.1 too: `DSE 5.1.<n> runs with the topology one-dc
+only … stop`, and a DSE 5.1 release other than 5.1.51: `… only 5.1.51 is upgraded to HCD 2.0: stop`; a line without the
+VM size: `the second argument must be the VM size … stop`). This source starts the run, with its own tag and output
+directory; `$HOME/lab-demo/current-<prefix>` names it, and loads it again in a shell without the settings (the rules).
 
 `the run <tag> is not finished: … stop`: an earlier run of this lab did not reach its end. Ask the user whether to
 start a new run anyway; only on a yes, run the line again with `--new ` before `<topology>`; on a no, stop.
@@ -174,7 +182,7 @@ step 3 ran already in this run: stop and report.
 A `MISSING` line: the HCD 2.0 tarball lacks what the lab installs (`bin/cassandra`, `bin/nodetool`, `conf/…` of its
 Cassandra tree; with the HCD layout also `bin/hcd`, `resources/hcd/conf/hcd.yaml` and exactly one `hcd-core` jar,
 without which `bin/hcd` does not start) or what the runbook runs (`tools/bin/dsepreflight`, the preflight tool of the
-DSE 6 compatibility code). Stop.
+DSE compatibility code). Stop.
 ```
 need && { [ -z "$(ls -A "$C")" ] || { echo "$C is not empty: stop"; false; }; } && date -u '+%F %T' | tee $C/00-start.txt && step 3 && tarball 03-tarballs
 ```
@@ -247,7 +255,7 @@ Then `need && wt 05-data`, again while it prints `running`.
 ## Step 6 — Before the first node (runbook section 1)
 
 The runbook's order: the preflight inspection first, then NodeSync off, then the full repair right before the first
-node. About 2 minutes.
+node. About 2 minutes. **DSE 5.1**: skip to "With DSE 5.1" at the end of this step.
 
 First the memory and the network, then `dsepreflight` on every DSE node and its aggregate. **Long**, about
 1 minute. Expected:
@@ -284,6 +292,58 @@ BLOCK
 ```
 Then `need && wt 06-repair`, again while it prints `running`.
 
+**With DSE 5.1** (the settings line says `DSE 5.1.51`; a load line names the run `demo-5151-…`), in place of the three
+blocks above, in the order of section 1
+of the runbook for DSE 5.1 (`docs/dse-to-cc5/RUNBOOK-DSE51.md`). DSE 5.1 has no NodeSync, and its installed
+`cassandra.yaml` turns Thrift on, which the preflight tool blocks: the preparation comes first. About 6 minutes.
+
+First the preparation, one node at a time: `nodetool upgradesstables` and the live sstables by version, the refusal of
+a second native port, then Thrift off (`start_rpc: false`) and the internode compression, and a restart of the node.
+**Long**, about 4 minutes. Expected:
+* `MEMORY OK: … at least 2048 MB needed` and `containers: 0`;
+* `failed=0`;
+* one line per node, `dse-node-<n>.lab: start_rpc false, internode_compression dc (restarted), Thrift not running,
+  sstables ['<count> me-big']` (`me-big` alone: every live sstable at the version DSE 5.1.51 writes).
+
+```
+need && step 6 && long 06-prepare51 <<'BLOCK'
+mem 06 2048 && { play 06-prepare51 dse51-prepare.yml; grep -o '"dse-node-[0-9].lab: start_rpc false[^"]*"' $C/06-prepare51.txt; }
+BLOCK
+```
+Then `need && wt 06-prepare51`, again while it prints `running`.
+
+Then `dsepreflight` on every DSE node (DSE 5.1 is recognised by the tool from the installation) and its aggregate; the
+lab keeps DSE 5.1's Java 8 as the node's default `java` after it installs the JDK 17 of the tool. **Long**, about 1
+minute (its memory check is named `06p`, the preparation's `06`). Expected as for DSE 6: the memory and network lines,
+`failed=0`, per node a `Result: READY …` line and `exit=0`, and from the aggregate `Reports read: <N>`, `Result: READY`
+and `exit=0`. `BLOCKED`, `NOT READY`, `INCOMPLETE` (exit 3: the live checks through DSE's `nodetool` did not run; the
+lab gives the tool DSE 5.1's Java 8 for it with `--nodetool-java-home`) or an exit other than 0: stop. A failed install
+of the JDK with a download error is a lab network problem: the rerun rule.
+```
+need && long 06-preflight <<'BLOCK'
+mem 06p 2048 && net && { play 06-preflight dse-preflight.yml -e capture_tag=$G-preflight; grep -HE '^(Result|exit=)' ../captures/$G-preflight/preflight-*.txt; grep -E '^(Reports read|Result|exit=)' ../captures/$G-preflight/aggregate.txt; }
+BLOCK
+```
+Then `need && wt 06-preflight`, again while it prints `running`.
+
+Then the quick check of the build (the runbook for DSE 5.1, section 1, "Build requirement": the preflight tool lists
+`--rollback-check` and `--jvm-options`, the options of the DSE 5.1 path, and every node report has the `DSE_RELEASE`
+note) and the DSE schema version, to write down before the first node. Short. Expected: `help: 1 --rollback-check
+line, 1 --jvm-options line; DSE_RELEASE note in <N> of <N> reports`, then `Schema versions:` and one version line with
+the addresses of the N nodes.
+```
+need && { on 1 "sudo env JAVA_HOME=/usr/lib/jvm/jre-17-openjdk MAX_HEAP_SIZE=256M /tmp/hcd/${T}tools/bin/dsepreflight --help" > $C/06-help.txt 2>&1; echo "help: $(grep -cE '^ +--rollback-check ' $C/06-help.txt) --rollback-check line, $(grep -cE '^ +--jvm-options ' $C/06-help.txt) --jvm-options line; DSE_RELEASE note in $(grep -l '^  \[DSE_RELEASE\]' ../captures/$G-preflight/preflight-*.txt | wc -l) of $N reports"; nt 1 dse describecluster > $C/06-schema.txt 2>&1; grep -A1 'Schema versions' $C/06-schema.txt; }
+```
+
+Then the full repair, node by node. **Long**, under 1 minute. Expected: `failed=0`, then one line per node
+`dse-node-<n>.lab (dc<n>): [<two times>] (repair, system_distributed)`.
+```
+need && long 06-repair <<'BLOCK'
+play 06-repair dse-repair.yml -e dse_repair_runbook=true -e capture_tag=$G-repair; grep -o '"dse-node-[0-9].lab (dc[12]): [^"]*"' $C/06-repair.txt
+BLOCK
+```
+Then `need && wt 06-repair`, again while it prints `running`.
+
 ## Step 7 — The upgrade (runbook section 3), under the canary
 
 The canary writes and reads through every node all the time, conditional updates included (`LAB_CANARY_LWT_KEYS`).
@@ -293,7 +353,9 @@ under a label; a report given `canary_since=<label>`, or a playbook given `lab_c
 * `demo-upgrade`, made by this block: the start of the upgrade, which step 7's first gate and step 8's report count
   from;
 * `demo-drop`, made by step 8's report: the start of the flag drop, which step 9's first gate counts from;
-* `demo-upgrade-rerun` and `demo-drop-rerun`, made only by the rerun blocks of steps 7 and 9.
+* `demo-upgrade-rerun` and `demo-drop-rerun`, made only by the rerun blocks of steps 7 and 9;
+* **DSE 5.1**: `demo-upgrade-2`, made by the block of the rollback below: the start of the upgrade of every node, which
+  the upgrade block of DSE 5.1 counts from.
 
 **Long**, about 3 minutes. Expected:
 * `MEMORY OK: … at least 2048 MB needed` and `containers: 0`;
@@ -305,6 +367,8 @@ mem 07 2048 && { play 07-canary-start canary-start.yml -e canary_reset=true -e c
 BLOCK
 ```
 Then `need && wt 07-canary`, again while it prints `running`. `died`: stop and report (not rerun after `died`).
+
+**DSE 5.1**: skip to "With DSE 5.1" at the end of this step.
 
 Then every node, one at a time: hints check, drain, HCD 2.0 install with `internode_compatibility_mode: DSE_6`,
 start, then a gate. The gate checks the ring, the counts at `ALL` and the canary. **Long**, about 9 minutes
@@ -339,6 +403,82 @@ BLOCK
 ```
 Then `need && wt 07-upgrade-rerun`, again while it prints `running`.
 
+**With DSE 5.1**, after the canary block above (`07-canary`), in place of the upgrade block of DSE 6: four blocks, in
+this order. A block that prints `died` here: for the last one, `07-upgrade`, the path of DSE 6 above; for the first
+three, run `need && pb <name>` for each playbook output of the block (`07a-upgrade`; `07a-m2`, `07a-m3` and
+`07a-refusals`; `07b-rollback`, `07b-verify` and `07b-canary`), then stop and report what `pb` says.
+
+First the first node alone (`dse-node-1.lab`): hints check, drain, HCD 2.0 install with `internode_compatibility_mode`
+and `storage_compatibility_mode` `DSE_5_1`, start, then a gate. **Long**, about 4 minutes. Expected:
+* `failed=0`;
+* `Upgraded 1 node(s): ['dse-node-1.lab']`;
+* `RESULT: GREEN` for the preflight gate and for the gate after the node.
+```
+need && long 07a-upgrade <<'BLOCK'
+play 07a-upgrade upgrade-cluster.yml -e lab_upgrade_limit=1 -e lab_canary_since=demo-upgrade -e capture_tag=$G-first; grep -o '"Upgraded[^"]*' $C/07a-upgrade.txt; grep -H '^RESULT' ../captures/$G-first/canary-preflight.txt ../captures/$G-first/canary-after-*.txt
+BLOCK
+```
+Then `need && wt 07a-upgrade`, again while it prints `running`.
+
+Then the checks of the mixed cluster: the modes of node 1, reads and writes through both products at `ONE`, `QUORUM`
+and `ALL` with paging and GROUP BY across coordinators (`m2-checks.yml`), conditional updates, counters and batches
+through every coordinator (`m3-checks.yml`), and the refusals of the mode through node 1 (`dse51-refusals.yml`: a
+`CREATE TABLE` and an SAI index). **Long**, about 2 minutes. Expected:
+* `Internode compatibility mode : DSE_5_1` and `Storage compatibility mode   : DSE_5_1` (node 1's `nodetool
+  compatstatus`);
+* `failed=0` three times;
+* `RESULT: <n> passed, 0 failure(s), <k> known issue(s)` for `m2-checks.txt` and for `m3-checks.txt`;
+* `schema freeze refused through dse-node-1.lab: schema changes are frozen during the DSE 5.1 upgrade` and `SAI index
+  refused through dse-node-1.lab: no Storage Attached Index (SAI) is created`.
+
+A failure count above 0, or a statement not refused: stop and report (the files in `../captures/$G-mixed/`).
+```
+need && long 07a-mixed <<'BLOCK'
+nt 1 cc5 compatstatus > $C/07a-compatstatus.txt 2>&1; grep -E '^(Internode|Storage) compatibility mode' $C/07a-compatstatus.txt; play 07a-m2 m2-checks.yml -e capture_tag=$G-mixed; play 07a-m3 m3-checks.yml -e capture_tag=$G-mixed; play 07a-refusals dse51-refusals.yml -e capture_tag=$G-mixed; grep -H '^RESULT: [0-9]' ../captures/$G-mixed/m2-checks.txt ../captures/$G-mixed/m3-checks.txt; grep -o '"[a-zA-Z ]* refused through [^"]*"' $C/07a-refusals.txt
+BLOCK
+```
+Then `need && wt 07a-mixed`, again while it prints `running`.
+
+Then the rollback of node 1 to DSE 5.1, after section 4 of the runbook for DSE 5.1 (`rollback-node-dse51.yml`: the
+hints for HCD 2.0 nodes, the drain, `dsepreflight --paxos-rollback` and its serial reads, `dsepreflight
+--rollback-check`, the files removed and kept, the restore of `system` and `system_schema`, DSE 5.1 started), the ring,
+the counts at `ALL` and one schema version (`verify.yml`, P1 and P2 of the runbook), and the canary since
+`demo-upgrade`, which marks `demo-upgrade-2`. Where the playbook differs from the runbook: the serial reads run right
+after `--paxos-rollback`, before `--rollback-check` (the runbook runs both modes, then the reads); the files are removed
+before the restore (the runbook restores first); step 0 (`system.batches`) and the drop-in `rolled-back.conf` of step
+6 are not done (the node is upgraded again below). **Long**, about 3 minutes. Expected:
+* `failed=0`;
+* `dse-node-1.lab rolled back to DSE 5.1: hints […]; paxos-rollback exit 0, <n> serial read(s); rollback-check exit 0
+  […]; removed <n>: …; kept: …; restored <n> table directories from pre-hcd-<timestamp>; …; ERROR lines since the start
+  of DSE 5.1: <n> …; reports in …` (the ERROR lines are reported, not judged: copy their number and lines into the
+  report);
+* every node `(dse)` with `<N> UN; DN: `;
+* `failed=0` and the same row counts as step 5;
+* `canary: … RESULT: GREEN (report …)`, or `RED` only with `coordinator dse-node-1.lab was unavailable` (its upgrade
+  and its rollback); no canary line when the rollback failed (the mark `demo-upgrade-2` is made only after a rollback
+  without a failed host).
+
+A rollback that stops prints what is left to do: copy the message, stop and report.
+```
+need && long 07b-rollback <<'BLOCK'
+play 07b-rollback rollback-node-dse51.yml -e target=dse-node-1.lab -e capture_tag=$G-rollback; grep -o '"dse-node-1.lab rolled back to DSE 5.1[^"]*"' $C/07b-rollback.txt; views 07b-views; play 07b-verify verify.yml -e lab_count_consistency=ALL; grep -o '"lab\.[a-z_]*: [0-9]* rows[^"]*"' $C/07b-verify.txt; grep -qE '^dse-node-1\.lab +: .* failed=0 ' $C/07b-rollback.txt && cr 07b-canary -e canary_since=demo-upgrade -e canary_mark=demo-upgrade-2
+BLOCK
+```
+Then `need && wt 07b-rollback`, again while it prints `running`.
+
+Then every node, one at a time, node 1 again included, as for DSE 6 but in the DSE 5.1 modes, the first gate counting
+from `demo-upgrade-2`. **Long**, about 10 minutes. Expected:
+* `failed=0`;
+* `Upgraded 3 node(s): […]`;
+* `RESULT: GREEN` for the preflight gate and for the gate after each node.
+```
+need && long 07-upgrade <<'BLOCK'
+play 07-upgrade upgrade-cluster.yml -e lab_canary_since=demo-upgrade-2 -e capture_tag=$G; grep -o '"Upgraded[^"]*' $C/07-upgrade.txt; grep -H '^RESULT' ../captures/$G/canary-preflight.txt ../captures/$G/canary-after-*.txt
+BLOCK
+```
+Then `need && wt 07-upgrade`, again while it prints `running`. `died`: the path of DSE 6 above, its rerun block as it
+is.
+
 ## Step 8 — HCD 2.0 verified
 
 Its canary report counts from `demo-upgrade` and marks `demo-drop`, from which step 9's first gate counts (step 7).
@@ -347,10 +487,11 @@ Its canary report counts from `demo-upgrade` and marks `demo-drop`, from which s
 * every node `(cc5)` with `<N> UN; DN: `;
 * each node `main class com.datastax.hcd.server.HcdDaemon` with the `hcd` layout (the HCD jars are loaded), or
   `org.apache.cassandra.service.CassandraDaemon` with the `apache` layout;
-* each node `Internode compatibility mode : DSE_6`;
+* each node `Internode compatibility mode : DSE_6` (**DSE 5.1**: `Internode compatibility mode : DSE_5_1;Storage
+  compatibility mode : DSE_5_1`);
 * `failed=0` and the same row counts as step 5;
 * then `canary: … RESULT: GREEN (report …)`, or `RED` only with `coordinator … was unavailable` for upgraded nodes
-  (each was restarted once);
+  (each was restarted once; **DSE 5.1**: node 1 also at its first upgrade and its rollback);
 * the `oom` lines all `0`.
 ```
 need && step 8 && long 08-checks <<'BLOCK'
@@ -363,7 +504,9 @@ Then `need && wt 08-checks`, again while it prints `running`.
 
 There is no way back to DSE after this step. Every node restarts with `internode_compatibility_mode: NONE`, one at a
 time, each one gated. Then comes a full repair node by node, then the rebuild of the permissions index. **Long**, about
-5 minutes.
+5 minutes. **DSE 5.1** (section 5 of its runbook): the same blocks; each node restarts with
+`internode_compatibility_mode: NONE` and `storage_compatibility_mode: HCD_1`, after a check of its transaction logs on
+the drained node; about 6 minutes.
 
 Expected:
 * `MEMORY OK: … at least 2048 MB needed` and `containers: 0`;
@@ -396,12 +539,13 @@ Then `need && wt 09-drop-rerun`, again while it prints `running`.
 
 Then the final checks. The canary stops and prints its totals since its start. **Long**, under 1 minute.
 Expected:
-* each node `Internode compatibility mode : NONE`;
+* each node `Internode compatibility mode : NONE` (**DSE 5.1**: `Internode compatibility mode : NONE;Storage
+  compatibility mode : HCD_1`);
 * every node `(cc5)` with `<N> UN; DN: `;
 * `failed=0` twice, and the same row counts as step 5;
-* the canary's `totals` with `wrong_reads=0`, then `RESULT: GREEN`, or `RED` only with `coordinator … was
-  unavailable` (every node was restarted twice in this run); any failure count above 0: say so in the report, with
-  the report file;
+* the canary's `totals` with `wrong_reads=0`, then `RESULT: GREEN`, or `RED` only with `coordinator … was unavailable`
+  (every node was restarted twice in this run; **DSE 5.1**: node 1 four times); any failure count above 0: say so in the
+  report, with the report file;
 * the `oom` lines all `0`.
 ```
 need && long 09-final <<'BLOCK'
@@ -437,6 +581,9 @@ Then give the user a short report:
 * one line per step: as expected, or what differed; with each rerun (its block, why, and the `*.failed-<n>.*` files
   it kept). A `b` file (`04b-host-free.txt`, `05b-host-free.txt`) is the rerun of a check and is the one that counts;
 * the DSE schema version of step 6;
+* **DSE 5.1**: the lines of step 7's blocks `07a-upgrade`, `07a-mixed` and `07b-rollback` (the two `RESULT` lines of
+  the mixed checks, the two refusals, the rollback's line with its ERROR lines), and where their outputs are
+  (`../captures/$G-first`, `$G-mixed` and `$G-rollback`);
 * the row counts before and after;
 * the canary's final totals;
 * where the outputs are (`$C` and `../captures/$G*`), and the `run data` line with `$C/run.jsonl` and
@@ -492,3 +639,21 @@ On 2026-10-26, the same test twice with the run data: every step as expected, no
 helpers, the second gave `run data: ok (72 records)` in step 10 (the first ran an earlier version). Steps 3 to 9 took
 41 and 40 minutes, the upgrade of 3 nodes 13 of them. The second run also went through step 7's path for a block that
 died while its upgrade went on and finished (`pb` said `finished`).
+
+On 2026-11-17, `one-dc`, DSE 5.1.51 and an HCD 2.0 product tarball (`hcd` layout) with the DSE 5.1 compatibility
+code, small VMs, every block of this skill's DSE 5.1 path run as written, each in a new shell with the settings file
+loaded, no rerun: every step as expected. Steps 3 to 9 took 46 minutes. The first node's mixed checks gave `RESULT: 275
+passed, 0 failure(s), 0 known issue(s)` (`m2-checks.txt`) and `RESULT: 31 passed, 0 failure(s), 0 known issue(s)`
+(`m3-checks.txt`) and both refusals; its rollback ran 2 serial reads, its rollback check was `READY`, and DSE 5.1 logged
+no ERROR line after its start; the canary's final report was `RED` only for unavailable coordinators (node 1 four
+times, the others twice), with `wrong_reads=0` and no failure; `run data: ok (91 records)`, report `run green`. The
+times of the blocks:
+
+| Step | Time |
+|---|---|
+| 3: the two tarballs; 4: destroy, host checks | a few seconds; under 1 minute |
+| 5: DSE cluster (`e2e.sh`), **long**; data set and counts, **long** | 9 minutes; 1 minute |
+| 6: preparation, **long**; preflight and aggregate, **long**; build check; repair, **long** | 4 minutes; 1 minute; seconds; under 1 minute |
+| 7: canary start; first node; mixed checks; rollback; every node (**long** each) | 3; 4; 2; 3; 10 minutes |
+| 8: checks on HCD 2.0, **long** | 1 minute |
+| 9: flag drop, **long**; final checks, **long** | 6 minutes; 1 minute |
