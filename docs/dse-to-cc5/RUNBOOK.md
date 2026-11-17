@@ -21,6 +21,9 @@ limitations under the License.
 > This is the operator's text: what to do, how to check it, and when to stop. Each section ends with a "Details" link
 > to [`RUNBOOK-REFERENCE.md`](RUNBOOK-REFERENCE.md), the reference: the rationale, the edge cases and the detail of
 > what was validated. Section, item, step and check numbers are the same in both files.
+>
+> **Upgrading from DSE 5.1?** This runbook covers the upgrade from DSE 6.8 and 6.9 only. The upgrade from DSE 5.1.51
+> has its own procedure, [`RUNBOOK-DSE51.md`](RUNBOOK-DSE51.md), with other settings, checks and rollback steps.
 
 | | |
 |---|---|
@@ -53,7 +56,9 @@ one above it taken and logged), the assassination of the live DSE node refused a
 while that DSE node was alive (section 6). On DSE 6.8.65 and 6.9.26, one data center of two or three nodes in one rack:
 the replay of the view updates DSE stored in its batchlog, hints and commit log (section 6), and the order of the
 restart and of the rewrite with `system_info_encryption`, except the replay of encrypted commit log segments and the
-rewrite once every node runs with the setting off (section 1). On DSE 6.9.26 with authentication, `system_auth` at DSE's
+rewrite once every node runs with the setting off (section 1). On DSE 6.8.65, a single node with the SAI pin `aa`:
+the rollback after writes, deletions, flushes and a compaction on HCD 2.0, DSE answering its index queries from HCD
+2.0's index files with no index build (section 2). On DSE 6.9.26 with authentication, `system_auth` at DSE's
 default (one replica): a single node on DSE's shipped configuration upgraded as it is, flag drop included; one data
 center of three nodes in one rack upgraded as it is, one node at a time with the others up, the preflight's
 `SYSTEM_AUTH_REPLICATION` warning and its mixed-phase remedy as written, and an upgraded node refused at its start while
@@ -339,7 +344,9 @@ the schema still records those four tables encrypted (DSE not restarted since th
 `hints_compression` is set or a DSE hints file on the node is compressed or encrypted, as its header records (naming the
 files) *(`hints_compression`: not validated, unit tests only; the encrypted files: run, with the remedies' earlier
 texts, without the key directory, whose present texts unit tests only cover)*. No tool checks the patch release: check
-`dse -v` on every node.
+`dse -v` on every node. The preflight accepts every DSE 6.8 and 6.9 release with the note `DSE_RELEASE` (for example
+`DSE 6.8 (6.8.65) is accepted; the upgrade requires the latest DSE 6.8 or 6.9 patch release, which this tool does not
+check; DSE 6.9 is preferred`): that note is no check of this requirement, which stands.
 
 <a id="s1-build"></a>**Build requirement.** Use the HCD 2.0 release of the header's "Build required" (the required build
 below): every text, check, override and `nodetool compatstatus` line quoted here comes from it. A quick check of a
@@ -671,7 +678,7 @@ to pin"; check on a DSE node with `ls <data_dir>/<keyspace>/<table>-*/ | grep SA
 On each node, before its first start on HCD 2.0:
 1. Add `-Dcassandra.sai.latest.version=aa` (`ca` for DSE 6.9) to `conf/jvm-server.options` of HCD 2.0 (or to
    `JVM_EXTRA_OPTS` if the installation passes JVM flags that way).
-2. After the start: `ps -ef | grep -o 'cassandra.sai.latest.version=[a-z]*'` prints the pinned value, and
+2. After the start: `ps -ef | grep -o '[c]assandra.sai.latest.version=[a-z]*'` prints the pinned value, and
    `nodetool compatstatus` shows `SAI version pinned           : aa, derived from DSE 6.8 (...)` (or `ca`).
 3. After the first flush of an SAI-indexed table on the node (`nodetool flush <keyspace> <table>`), the new sstable's
    index files have DSE's name pattern above, not `SAI+ec+`.
@@ -1122,9 +1129,12 @@ build in its rollback mode:
    ```
 It finds DSE's files as in section 1 item 0, or pass `--conf-dir`, `--cassandra-yaml`, `--dse-home`, `--dse-yaml`,
 `--rackdc`, `--data-dir` or `--metadata-dir`. With several `pre-hcd-<timestamp>` snapshots (always after an earlier
-rollback and re-upgrade), pass `--snapshot pre-hcd-<timestamp>`, the newest, which the restore uses. Exit 2: fix and run
-again. Exit 0: go to step 6. Exit 1: read the report and run again with the options it names, until only entries that
-need a decision are left (each run rewrites both files):
+rollback and re-upgrade), pass `--snapshot pre-hcd-<timestamp>`, the newest, which the restore uses. On a node where HCD
+2.0 wrote no `system.paxos` sstable (no lightweight transaction touched its replicas and no compaction of `system.paxos`
+ran), the first run is expected to exit 1 with the `PROBLEM` `… system looks already restored, so the system.paxos
+sstables HCD 2.0 wrote would not be read …`: the restore below has not run, so run the tool again with `--not-restored`
+added (the entry of the list below). Exit 2: fix and run again. Exit 0: go to step 6. Exit 1: read the report and run
+again with the options it names, until only entries that need a decision are left (each run rewrites both files):
    * a keyspace with replicas outside this node's data center: pass `--serial-consistency <keyspace>=SERIAL` or
      `=LOCAL_SERIAL` (`*=<level>` for the others), the level the application uses, never the other;
    * an unknown data center: pass `--dc <name>`; a keyspace with no replica here although the node holds its Paxos

@@ -14,17 +14,20 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# Overview: the in-place upgrade from DSE 6.8/6.9 to HCD 2.0
+# Overview: the in-place upgrade from DSE 5.1, 6.8 and 6.9 to HCD 2.0
 
-This page explains the design in one read, for people who did not follow the project. The operator procedure is
-[RUNBOOK.md](RUNBOOK.md), with its reference, the rationale, the edge cases and what was validated, in
-[RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md); the security rules are [SECURITY.md](SECURITY.md).
+This page explains the design in one read, for people who did not follow the project. There are two upgrade paths,
+one per source release, each with its own procedure: from DSE 6.8 or 6.9, [RUNBOOK.md](RUNBOOK.md), with its
+reference, the rationale, the edge cases and what was validated, in [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md); from
+DSE 5.1.51, [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md) (section 5 below says what differs). The security rules of both are
+[SECURITY.md](SECURITY.md), and the checks of the preflight tool [PREFLIGHT.md](PREFLIGHT.md).
 
 ## 1. What it is
 
-A **single-hop, rolling, in-place upgrade** from DataStax Enterprise (DSE) 6.8 or 6.9 to HCD 2.0 (the `main` code line).
-Only DSE core, the Cassandra workload, is in scope. There is no intermediate version: no HCD 1.2 and nothing else based
-on Cassandra 4.x in the upgrade path.
+A **single-hop, rolling, in-place upgrade** from DataStax Enterprise (DSE) 6.8 or 6.9, or from DSE 5.1.51, to HCD 2.0
+(the `main` code line). Only DSE core, the Cassandra workload, is in scope. There is no intermediate version: no DSE 6,
+no HCD 1.2 and nothing else based on Cassandra 4.x in the upgrade path. Sections 2 to 4 describe the upgrade from DSE
+6.8 and 6.9; section 5 what differs for DSE 5.1.
 
 One node at a time stops DSE and starts HCD 2.0 on the same data, commit log, hints and metadata directories. The
 other nodes keep serving clients. For a while the cluster runs both products: this is the *mixed phase*. When every
@@ -146,14 +149,50 @@ flowchart LR
    settings of the mode stay after the flag drop: `storage_compatibility_mode: HCD_1`, `paxos_variant: v1` and the `bb`
    sstable version among them. Each is changed later, with its own rolling restart, outside this procedure.
 
-## 5. Limits
+## 5. The upgrade from DSE 5.1
 
-The full list is [section 0 of RUNBOOK.md](RUNBOOK.md#s0).
+The same design, for DSE 5.1.51 (the Cassandra 3.11 based release), with its own procedure,
+[RUNBOOK-DSE51.md](RUNBOOK-DSE51.md). What differs:
+
+- **Two settings, set and dropped together.** Every upgraded node runs with `internode_compatibility_mode: DSE_5_1` and
+  `storage_compatibility_mode: DSE_5_1`; neither is accepted without the other. DSE 5.1.51 is the only DSE 5.1 release:
+  the preflight blocks on any other, and a cluster never holds DSE 5.1 and DSE 6 nodes at once.
+- **Its language.** With DSE 5.1 nodes an upgraded node speaks the pre-4.0 dialect at messaging version 11, as with
+  DSE 6, with DSE 5.1's own gossip states; it gossips the DSE version 5.1.51, the release the other nodes run.
+- **What it writes for DSE 5.1.** Big sstables of version `me` (the newest DSE 5.1 reads, with numeric generations),
+  hints files of version 1, and the transaction logs and sstable statistics DSE 5.1 reads; Paxos v1 only. So the cluster
+  starts with every sstable at `me` (`nodetool upgradesstables` on DSE 5.1 first). A hint those files cannot hold (a
+  time after 2038, or one larger than the hints buffer) is not stored, and its table is repaired after the flag drop. No
+  SAI: DSE 5.1 has none, and an upgraded node refuses to create an SAI index until the flag drop, even with `allow_ddl`.
+  A node that is refused on a compressor DSE 5.1 does not read can rewrite its sstables in the mode
+  (`nodetool upgradesstables`), which the mode allows.
+- **What it reads of DSE 5.1.** DSE 5.1's sstables, `system.local` and `system.peers` (DSE 5.1 has no node metadata
+  files), commit log and hints files, at the first start.
+- **More to remove first, on DSE 5.1.** Beyond what section 4 lists in its step 1: row-level access control on tables
+  and on materialized views (never `UNRESTRICT ROWS` on a view), SASI indexes, `COMPACT STORAGE`,
+  `DateTieredCompactionStrategy`, compressors other than LZ4, Snappy and Deflate, Thrift (`start_rpc`, on as installed),
+  a second native port, and incremental repair, which the `me` sstables cannot take until they are rewritten after the
+  flag drop.
+- **The way back.** Any upgraded node goes back to DSE 5.1, a single-node cluster included, keeping its data. Before it,
+  the preflight tool checks the node's files (`dsepreflight --rollback-check`) beside its open Paxos rounds. The hints
+  an upgraded node holds for other upgraded nodes are delivered before it goes back where their targets are up: DSE 5.1
+  sends hints only to a node with its own schema version, so those it keeps wait for their target's rollback or this
+  node's next upgrade. The flag drop sets both settings back (`NONE` and `HCD_1`) in one restart and is the
+  point of no return; from then on the nodes write big `nb`.
+- **Validation.** The procedure has not been run end to end: no HCD 2.0 node has run yet in a cluster with DSE 5.1
+  nodes. It rests on files and bytes captured on real DSE 5.1.51 nodes, which the tests read, a trial on DSE 5.1.51 of
+  the remedies for views restricted to rows, and the tests of HCD 2.0 in the mode (section 7).
+
+## 6. Limits
+
+The full list is [section 0 of RUNBOOK.md](RUNBOOK.md#s0); for DSE 5.1, [section 0 of
+RUNBOOK-DSE51.md](RUNBOOK-DSE51.md#s0), with the differences of section 5 above.
 
 - **Not for production.** The runbook is for review by the team of the upgrade owner, the person who decides
   for the upgrade.
 - **DSE core only.** DSE Search, Graph, Analytics, DSEFS/CFS and Advanced Replication are not supported.
-- **The latest DSE 6.8 or 6.9 patch release only.** Older releases must first be upgraded with DSE's own procedure.
+- **The latest DSE 6.8 or 6.9 patch release, or DSE 5.1.51, only.** Other releases must first be upgraded with DSE's
+  own procedure.
 - **No encrypted (TDE) tables, and no KMIP key provider.** Out of scope of this version. The preflight tool
   blocks on TDE.
 - **No schema, role, grant or topology change** from the preflight to the flag drop, and no repair except the full
@@ -166,8 +205,9 @@ The full list is [section 0 of RUNBOOK.md](RUNBOOK.md#s0).
   other the same way.
 - **Not validated at scale.** The test clusters have three and six nodes; clusters of tens to hundreds of nodes are
   out of scope of this version.
+- **DSE 5.1: not run end to end**, and no SAI during its mixed phase (section 5).
 
-## 6. Status
+## 7. Status
 
 - **Runbook version 2.2**, **not for production**: [RUNBOOK.md](RUNBOOK.md), the short operator runbook, and
   [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md), its reference with the same section numbers: the full procedure, the
@@ -185,23 +225,31 @@ The full list is [section 0 of RUNBOOK.md](RUNBOOK.md#s0).
   lists every item, under ["Not validated"](RUNBOOK.md#not-validated).
 - **Out of scope of this version:** TDE (and KMIP), upgrade tests with docker images of DSE and HCD 2.0, and
   validation at scale (tens to hundreds of nodes).
+- **DSE 5.1.51**: [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md), version 1.0, **not for production**, not run end to end
+  against a DSE 5.1 cluster. What it rests on: the files and bytes DSE 5.1.51 writes, captured on real DSE 5.1.51 nodes
+  and read by the tests of HCD 2.0 (sstables, system tables, schema and grants, commit log, hints, transaction logs,
+  batches, Paxos rows, gossip and handshake bytes, DSE's configuration); a trial on a three-node DSE 5.1.51 cluster of
+  the remedies for views restricted to rows and of the leftover row of a failed `UNRESTRICT ROWS`; and the unit and
+  in-JVM tests of HCD 2.0 in `DSE_5_1` mode and of the preflight tool's DSE 5.1 checks. Not validated: everything that
+  needs DSE 5.1 and HCD 2.0 nodes together, the mixed phase, the rollback and the flag drop among them.
 - **The build.** The runbook requires the HCD 2.0 release that contains the whole DSE 6 compatibility work, including
   its sync with the `main` code line. The validated results above were taken with development builds of this work; no
   validation run has used that release yet.
 
-## 7. Tools
+## 8. Tools
 
 - **`dsepreflight`** runs on a DSE node from the unpacked HCD 2.0 tarball, with JDK 17. It reads the node's files and
   asks its `nodetool`, and never changes either. It reports `READY` (exit 0) or blocking findings (exit 1), each with a
   remedy; exit 2 means it could not inspect the node. `dsepreflight --aggregate` checks the reports of every node
   together, each written at most 24 hours before it. `dsepreflight --paxos-rollback` lists the open Paxos rounds of a
-  node being rolled back. [PREFLIGHT.md](PREFLIGHT.md) describes every check it makes, and what it leaves to the
-  operator.
+  node being rolled back. On a DSE 5.1.51 node it takes a DSE 5.1 inspection of its own, and `dsepreflight
+  --rollback-check` checks the files of a node going back to DSE 5.1. [PREFLIGHT.md](PREFLIGHT.md) describes every
+  check it makes, and what it leaves to the operator.
 - **`nodetool compatstatus`** runs against an HCD 2.0 node. It prints the compatibility modes, the sstable format
   written, each peer's messaging version, the DSE peers seen, the SAI version pinned, the DSE access controls not
   enforced and the requests refused during the upgrade, among others.
 
-## 8. Code areas
+## 9. Code areas
 
 The code of this work, by area. Java classes are named by their path under `src/java/org/apache/cassandra/`, for
 example `net/Message`; other files by their path from the top of the repository. The "shared path" entries are where a
@@ -222,6 +270,7 @@ reviewer should look hardest.
 | Startup checks | Refuses `DSE_6` on a node that already ran without it, without the SAI pin, or with a DSE version to gossip that it may not use; warns about EC2 names that differ from DSE's; refuses `NONE` while a DSE peer or the upgrade marker remains. | `service/StartupChecks`, `service/Dse6SaiVersionPin`, `service/DseUpgradeMarker`, `service/CassandraDaemon`, `locator/Ec2Snitch` | Runs in `NONE` too. Inert on a node that never saw DSE. |
 | The preflight tool | `dsepreflight`: the offline check of a DSE node, the cluster aggregate and the Paxos rollback listing. | the `tools/dsepreflight/*` classes, the `tools/bin/dsepreflight` script | None: a new offline tool. |
 | `nodetool compatstatus` | The operator's view of the mode, the peers and the refusals, and the JMX attributes behind it. | `tools/nodetool/CompatStatus`, `tools/NodeProbe`, `net/MessagingServiceMBeanImpl` | None: a new command and new read-only attributes. |
+| The DSE 5.1 mode | `internode_compatibility_mode: DSE_5_1` with `storage_compatibility_mode: DSE_5_1`: the DSE 5.1 peers, their gossip and the TLS ports they use, `system.local` and `system.peers` as DSE 5.1 writes them, the writers of big `me` sstables and of hints version 1, the compressors and column types DSE 5.1 reads, and the preflight tool's DSE 5.1 inspection and rollback check. The DSE 6 areas above gain their `DSE_5_1` cases in the same classes. | `config/InternodeCompatibilityMode`, `utils/StorageCompatibilityMode`, `gms/Dse51GossipStates`, `db/Dse51SystemTables`, `schema/Dse51Compressors`, `schema/Dse51ColumnTypes`, `hints/Dse51Hints`, `hints/Dse51HintsCompression`, `io/sstable/format/big/BigFormat`, `db/compaction/Upgrader`, the `tools/dsepreflight/Dse51*` classes | Shared paths: the big sstable writer and reader, hints, the system tables. Outside `DSE_5_1`, by design: DSE 5.1's five columns of `system.local` and `system.peers` are dropped columns in every mode, Paxos rows stored at messaging version 10 or 11 are decoded, the rebuilt bloom filter of a legacy big or trie sstable is saved in the layout its version reads, a hints file without its statistics companion logs a WARN, and a start with `NONE` or `DSE_6` is refused while the files of the upgrade from DSE 5.1 are on the node. |
 | In-JVM tests and build | Mixed-cluster tests with HCD 1.2 nodes standing in for DSE, their harness, and the build and CI targets that run them. | `test/distributed/…/dsecompat/`, `build.xml`, `.build/run-tests.sh`, `.build/build-rat.xml`, `test/bin/build-hcd12-dtest-jar.sh`, `.gitignore` (`build-hcd12/`) | Every in-JVM test node now runs two DSE startup checks and waits for its queued sstable deletions at stop (`Instance`), and the existing `jvm-dtest` split leaves out the new tests that start HCD 1.2 nodes, which get their own target. |
 
 **How `NONE` mode stays unchanged.** `NONE` is the default, and every HCD 2.0 cluster that never ran DSE runs in it. The
@@ -233,27 +282,29 @@ Some paths run in `NONE` too, by design: the guards and the startup checks while
 new keyspace list, the reading of DSE's hidden view columns and of DSE's grants, and the bookkeeping of the DSE peer
 list in gossip. Without DSE data or DSE peers they change nothing.
 
-## 9. Where to read next
+## 10. Where to read next
 
 | You are | Read |
 |---|---|
 | A manager | This page, then [section 0 of RUNBOOK.md](RUNBOOK.md#s0) (the limits). |
-| An operator | [SECURITY.md](SECURITY.md), then [RUNBOOK.md](RUNBOOK.md) from the top, with the "Details" links of each section to [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md); [PREFLIGHT.md](PREFLIGHT.md) for the checks of the preflight tool. |
-| An engineer | Section 8 above for the code areas; [PREFLIGHT.md](PREFLIGHT.md) for what the preflight tool checks. |
-| Curious about the history | Section 6 above (status) and the [header history](RUNBOOK-REFERENCE.md#history) of the runbook. |
+| An operator upgrading from DSE 5.1 | [SECURITY.md](SECURITY.md) (section 5 for DSE 5.1), then [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md) from the top; [PREFLIGHT.md](PREFLIGHT.md) section 7 for the checks of the preflight tool. |
+| An operator upgrading from DSE 6.8 or 6.9 | [SECURITY.md](SECURITY.md), then [RUNBOOK.md](RUNBOOK.md) from the top, with the "Details" links of each section to [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md); [PREFLIGHT.md](PREFLIGHT.md) for the checks of the preflight tool. |
+| An engineer | Section 9 above for the code areas; [PREFLIGHT.md](PREFLIGHT.md) for what the preflight tool checks. |
+| Curious about the history | Section 7 above (status) and the [header history](RUNBOOK-REFERENCE.md#history) of the runbook. |
 
-## 10. Glossary
+## 11. Glossary
 
 | Term | Meaning |
 |---|---|
 | DSE core | DSE's Cassandra workload, without Search, Graph, Analytics, DSEFS/CFS or Advanced Replication. |
 | HCD 2.0 | The product built from the `main` code line (Cassandra 5.0 based). |
-| Compatibility mode | `internode_compatibility_mode: DSE_6`: the setting that lets HCD 2.0 live with DSE nodes. |
+| Compatibility mode | `internode_compatibility_mode: DSE_6` (or `DSE_5_1` with DSE 5.1): the setting that lets HCD 2.0 live with DSE nodes. |
+| `me` | The newest version of the big sstable format DSE 5.1 reads and writes; HCD 2.0 writes it in `DSE_5_1` mode. |
 | Mixed phase | The time when the cluster runs both DSE and HCD 2.0 nodes. |
-| Pre-4.0 dialect | The Cassandra 3.0 internode protocol, messaging version 11, that DSE uses with non-DSE nodes. |
+| Pre-4.0 dialect | The Cassandra 3.0 internode protocol, messaging version 11, that DSE 6 uses with non-DSE nodes, and DSE 5.1 with every node. |
 | Flag drop | The last rolling restart, with the mode set to `NONE`. The point of no return. |
 | Rollback | Taking one upgraded node back to DSE, on the same data. |
-| Upgrade marker | The file `dse-upgrade-in-progress` in an upgraded node's metadata directory; the flag drop deletes it. |
+| Upgrade marker | The file `dse-upgrade-in-progress` (`dse51-upgrade-in-progress` from DSE 5.1) in an upgraded node's metadata directory; the flag drop deletes it. |
 | Preflight | The `dsepreflight` check of a DSE node before the upgrade. |
 | `bti` / `bb` | The trie-based sstable format, and the version of it that DSE reads and writes. |
 | SAI | Storage-attached indexing, the secondary indexes stored next to each sstable. |

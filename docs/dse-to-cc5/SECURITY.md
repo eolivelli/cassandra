@@ -16,13 +16,15 @@ limitations under the License.
 
 # Security: DSE access controls this software does not enforce, and internode encryption
 
-**Read this before upgrading a DSE 6 cluster.** The runbook (`RUNBOOK.md`, version 2.2, with its reference
-`RUNBOOK-REFERENCE.md`) reproduces these rules in its section "Security first"; the preflight tool
-(`dsepreflight`, runbook section 1 item 0) blocks on every control of section 1 below and warns on the controls of
-section 2 that carry a code in brackets (except LDAP, Kerberos and LDAP role management, which block, `AUTH_SCHEME`),
-and an upgraded node refuses to start on the controls it can see (section 1).
+**Read this before upgrading a DSE cluster.** Sections 1 to 4 are written for the upgrade from DSE 6.8 and 6.9; section
+5 says what differs for the upgrade from DSE 5.1.51, whose procedure is `RUNBOOK-DSE51.md`. The runbook (`RUNBOOK.md`,
+version 2.2, with its reference `RUNBOOK-REFERENCE.md`) reproduces these rules in its section "Security first"; the
+preflight tool (`dsepreflight`, runbook section 1 item 0) blocks on every control of section 1 below and warns on the
+controls of section 2 that carry a code in brackets (except LDAP, Kerberos and LDAP role management, which block,
+`AUTH_SCHEME`), and an upgraded node refuses to start on the controls it can see (section 1).
 
-Sections 1 to 3 are about DSE's access controls; section 4 is about internode encryption during the upgrade.
+Sections 1 to 3 are about DSE's access controls; section 4 is about internode encryption during the upgrade; section 5
+is the upgrade from DSE 5.1.
 
 DataStax Enterprise stores access controls that this software does not understand. Anything that *restricts* access in
 DSE and is silently ignored here would **grant access after the upgrade**. The project therefore **fails fast**: a node
@@ -110,6 +112,48 @@ and a node in `NONE` keep the upstream behaviour.
   of both nodes`.
 
 *(Not validated: unit tests only.)*
+
+## 5. The upgrade from DSE 5.1
+
+In `internode_compatibility_mode: DSE_5_1` the same rule holds: a node refuses to start while DSE 5.1 access controls
+it does not enforce exist, and drops, with a warning, those whose loss only removes access. What differs from DSE 6:
+
+| DSE 5.1 control | What this software does | Remedy on DSE 5.1, before the first node |
+|---|---|---|
+| Row-level access control on a **table** (`RESTRICT ROWS`: the `DSE_RLACA` extension) and `rows/<target>/data/<ks>/<table>` grants | Refused at start, whether or not `allow_row_level_security` is on in `dse.yaml`, and the `rows/` grants whether or not their table is still restricted; the preflight blocks (`ROW_LEVEL_ACCESS`) | `UNRESTRICT ROWS ON <ks>.<table>`, then `REVOKE` each `rows/` grant, which `UNRESTRICT ROWS` leaves; then `allow_row_level_security: false` |
+| Row-level access control on a **materialized view** | Refused at start, from the schema of the node (`RESTRICTED_VIEW` in the preflight, its aggregate naming the nodes whose schema holds it: DSE 5.1 keeps a view's `RESTRICT ROWS` in the schema of the node that ran it only, until that node restarts, then every node takes it) | `REVOKE` the view's `rows/` grants, drop the view and create it again without the restriction (validated on DSE 5.1.51). Never `UNRESTRICT ROWS` on a view: on DSE 5.1.51 it fails and leaves on that node a row of `system_schema.tables` named after the view, with which neither DSE 5.1.51 nor HCD 2.0 starts the node (`RUNBOOK-DSE51.md` section 6 repairs it) |
+| A read coordinated by a DSE 5.1 node that carries DSE's row-level access control expression | Refused on an upgraded replica, and counted in `nodetool compatstatus` | None: the controls are removed before the first node |
+| Proxy login and proxy execution (`PROXY.LOGIN`, `PROXY.EXECUTE`) | Read as no grant, with the WARN `Ignoring the unknown permission '<name>' granted to role …` (removes access) | Applications log in as the role they need (`PROXY_GRANT`) |
+| `MODIFY` | DSE 5.1 stores `MODIFY` as one name (it has no `UPDATE` or `TRUNCATE` permission), read as is; in the mode a `GRANT MODIFY` writes `MODIFY`, as DSE 5.1 does | Nothing |
+| `GRANT ALL`, `UNMASK`, `SELECT_MASKED` | As section 2 says for DSE 6: not written by `GRANT ALL`, an explicit grant refused, until the flag drop | Grant them after the flag drop |
+| `RESTRICT`, `AUTHORIZE FOR` | DSE 5.1 has neither | Nothing |
+| Scheme permissions, LDAP, Kerberos, LDAP role management, the DSE security classes | As sections 1 and 2 say (`SCHEME_PERMISSIONS`, `AUTH_SCHEME`, `AUTH_CONFIG_CHANGE`, `TRANSITIONAL_MODE`) | As sections 1 and 2 say |
+
+**The check at startup.** In `DSE_5_1` the check reads the raw rows of `system_schema` before the schema is loaded, then
+`system_auth.role_permissions` and the schema at startup, and again every 10 minutes. When the read of the whole table
+at `auth_read_consistency_level` still fails after `dse_restrictions_check_wait_seconds` (120 s) on the request
+(replicas unavailable, a timeout, a read failure), a node in `DSE_5_1` starts on the check of its own replica, with a
+WARN, when that replica holds DSE 5.1's table and nothing it finds is refused: DSE 5.1 has no `RESTRICT` and no
+delegation, and the restrictions it applies on the node are in the schema the node checked. With DSE 5.1's default of
+one replica of `system_auth` that wait comes at every start while another node is down. The override
+`-Dcassandra.internode_compatibility_mode.ignore_dse_restrictions=true` drops the controls knowingly, as for DSE 6.
+
+**Settings that need tables DSE 5.1 lacks** are refused at start in the mode: `network_authorizer`
+`CassandraNetworkAuthorizer` (use `AllowAllNetworkAuthorizer` until the mode is dropped), `cidr_authorizer`
+`CassandraCIDRAuthorizer` and the mutual TLS authenticators (this software creates their tables only with
+`storage_compatibility_mode` `UPGRADING` or `NONE`, after the upgrade). The reverse index of the permissions
+(`system_auth.resource_role_permissons_index`), which a DSE 5.1.51 install does not have, is not maintained in the mode
+while DSE's `system_auth` lacks it; the first start in `NONE` adds it, empty, and the flag drop rebuilds it before any
+`DROP` (`RUNBOOK-DSE51.md` section 5, F4).
+
+**Internode encryption.** Section 4 holds in `DSE_5_1`: an upgraded node never retries in plain text a connection it
+encrypts to a DSE 5.1 node, or to a node whose version it does not know yet (the WARN starts `DSE 5.1 compatibility
+mode: refusing the unencrypted fallback …`). It dials every DSE 5.1 node it encrypts to on `ssl_storage_port`, the only
+port on which DSE 5.1 accepts TLS, once it knows that node speaks the pre-4.0 dialect, and listens there for the DSE 5.1
+nodes too; keep `legacy_ssl_storage_port_enabled: false`. DSE 5.1 runs on Java 8, HCD 2.0 on JDK 17, which no longer
+enables some older protocols and cipher suites: the preflight reports the TLS settings (`TLS`, a note) and never blocks
+on them; check that the two negotiate before the first node. *(Not validated: unit tests only; no TLS connection between
+DSE 5.1 and HCD 2.0 has run.)*
 
 ## Open items
 

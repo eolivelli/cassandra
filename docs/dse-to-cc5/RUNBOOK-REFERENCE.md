@@ -24,6 +24,10 @@ limitations under the License.
 > "Where each step went", gives for every item, step, check and paragraph its place in `RUNBOOK.md`, or the reason it
 > stays here only. A reference in the text below to a section, item, step or check, or to "this runbook", is to this
 > file. New results are added here first, and to `RUNBOOK.md` only when a step changes.
+>
+> **Upgrading from DSE 5.1?** This file and `RUNBOOK.md` cover the upgrade from DSE 6.8 and 6.9 only. The upgrade
+> from DSE 5.1.51 has its own procedure, [`RUNBOOK-DSE51.md`](RUNBOOK-DSE51.md), with other settings, checks and
+> rollback steps; it cites the sections of `RUNBOOK.md` where a step is the same.
 
 | | |
 |---|---|
@@ -48,7 +52,9 @@ In detail:
   (writers and readers at `ONE`/`ALL`, `QUORUM`/`QUORUM` and `ALL`/`ONE`, with paging); LWTs, counters, hints, batches
   and views; the full rolling upgrade and the flag drop; a rollback with `dsepreflight --paxos-rollback`. Internode TLS
   with `all` and both settings of `legacy_ssl_storage_port_enabled`, one node upgraded: the upgraded node connected to
-  the DSE nodes' `ssl_storage_port`, and they to its own.
+  the DSE nodes' `ssl_storage_port`, and they to its own. On a single node with the SAI pin `aa`: SAI-indexed tables
+  written, deleted from, flushed and compacted on HCD 2.0, then the rollback, DSE answering from HCD 2.0's index files
+  with no index build (section 2, "Validated").
 - **DSE 6.9.26, one data center:** the mixed phase; reads and writes through every coordinator at the same levels,
   LWTs, counters, hints, batches and views; a rollback; the full rolling upgrade and the flag drop, F3 and F4; replica
   placement identical through DSE and HCD 2.0 for keyspaces with replication factor 1 and 2; the NodeSync procedure of
@@ -644,22 +650,25 @@ request, unlike a refused one, may have run, so retrying it is safe only for an 
 <a id="s1-release"></a>**Required DSE release.** Every node must run the latest DSE 6.8 or 6.9 patch release at the time
 of the upgrade: as of this version of the runbook, **DSE 6.8.66 or DSE 6.9.26** (the newest 6.8 and 6.9 releases as of
 this version; check DataStax's release notes for a newer patch release). The procedure is validated on DSE 6.8.65 and
-6.9.26 (header). If the cluster runs an older release, first upgrade DSE to that release with DSE's own procedure, and
-finish it (every node on the same release, `dse -v`) before anything below. These releases have DSE's persistent hint
-window, which section 3b ("Expected load") and section 4 ("Time limit") rely on; leave `hint_window_persistent_enabled`
-unset or `true` in DSE's `cassandra.yaml` (if it is set to `false`, remove the line with the changes of step 2b of the
-order of work). Leave `hints_compression` unset in DSE's `cassandra.yaml` too. When it names a compressor, DSE writes
-its hints files compressed, and HCD 2.0 does not convert a compressed DSE hints file: it leaves the file in place with
-the WARN of appendix A.10 that says its content cannot be converted, the same way at every start, and P7 fails while the
-file is there. Check on every node that `grep -nE '^\s*hints_compression:' /etc/dse/cassandra/cassandra.yaml` prints
-nothing. If it prints a line, remove the key and the indented lines below it (the compressor's `class_name` and
-`parameters`) with the changes of step 2b, and on that node, as root, run `touch /root/hints-uncompressed-since` between
-DSE's stop and its start of step 2b. A hints file records its compression in its own header and keeps it: DSE writes the
-files it opens after that restart uncompressed, and reads and delivers those written before as usual. Those older files
-must all be delivered before the first upgrade: they are for DSE nodes then, but a file still there when its target node
-is upgraded becomes a file for an upgraded node, which the DSE node holding it keeps until that node is itself upgraded
-(section 3b, "Expected load"), and section 3b step 0 leaves it for HCD 2.0, which cannot convert it. So before item 0,
-on each node where the key was removed, with every node up, wait until
+6.9.26 (header). The preflight does not check the patch release: it accepts every DSE 6.8 and 6.9 release with the note
+`DSE_RELEASE` (`DSE 6.8 (<release>) is accepted; the upgrade requires the latest DSE 6.8 or 6.9 patch release, which
+this tool does not check …`), which is no check of this requirement. If the cluster runs an older release, first upgrade
+DSE to that release with DSE's own procedure, and finish it (every node on the same release, `dse -v`) before anything
+below. These releases have DSE's persistent hint window, which section 3b ("Expected load") and section 4 ("Time limit")
+rely on; leave `hint_window_persistent_enabled` unset or `true` in DSE's `cassandra.yaml` (if it is set to `false`,
+remove the line with the changes of step 2b of the order of work). Leave `hints_compression` unset in DSE's
+`cassandra.yaml` too. When it names a compressor, DSE writes its hints files compressed, and HCD 2.0 does not convert a
+compressed DSE hints file: it leaves the file in place with the WARN of appendix A.10 that says its content cannot be
+converted, the same way at every start, and P7 fails while the file is there. Check on every node that
+`grep -nE '^\s*hints_compression:' /etc/dse/cassandra/cassandra.yaml` prints nothing. If it prints a line, remove the
+key and the indented lines below it (the compressor's `class_name` and `parameters`) with the changes of step 2b, and on
+that node, as root, run `touch /root/hints-uncompressed-since` between DSE's stop and its start of step 2b. A hints file
+records its compression in its own header and keeps it: DSE writes the files it opens after that restart uncompressed,
+and reads and delivers those written before as usual. Those older files must all be delivered before the first upgrade:
+they are for DSE nodes then, but a file still there when its target node is upgraded becomes a file for an upgraded
+node, which the DSE node holding it keeps until that node is itself upgraded (section 3b, "Expected load"), and section
+3b step 0 leaves it for HCD 2.0, which cannot convert it. So before item 0, on each node where the key was removed, with
+every node up, wait until
 `find <hints_dir> -name '*-v*.hints' ! -name '*-Statistics.hints' ! -newer /root/hints-uncompressed-since` prints
 nothing (no DSE hints file older than the restart is left), then remove the marker
 (`rm /root/hints-uncompressed-since`); a file that stays, with every node up, is reported to the upgrade owner. Every
@@ -1239,7 +1248,7 @@ upgrade. The preflight report gives the value ("SAI on-disk version to pin").
    -Dcassandra.sai.latest.version=aa
    ```
    (`ca` for DSE 6.9). If the installation passes JVM flags through `JVM_EXTRA_OPTS` instead, add it there.
-2. After the start, check the JVM runs with it: `ps -ef | grep -o 'cassandra.sai.latest.version=[a-z]*'` prints
+2. After the start, check the JVM runs with it: `ps -ef | grep -o '[c]assandra.sai.latest.version=[a-z]*'` prints
    the pinned value.
 3. After the first flush of an SAI-indexed table on that node (`nodetool flush <keyspace> <table>` is fine), the new
    sstable's index files have the DSE name pattern of the table above, not `SAI+ec+`.
@@ -1269,10 +1278,18 @@ N parallel initial index builds`); SAI queries on that node are incomplete until
 stays on HCD 2.0, add the pin and restart it; files already written in `ec` remain readable by HCD 2.0.
 
 **Validated.** On DSE 6.8.65, with the pin: rows written through the upgraded node and flushed there, then the node
-rolled back: DSE left the index files untouched, and index queries at CONSISTENCY ALL returned the rows. Without the
-pin (`ec`): DSE ignored the `SAI+ec+` files, logged `Submitting 1 parallel initial index builds over 1 total sstables`,
-wrote its own `aa` files next to them and kept both sets in `TOC.txt`. On DSE 6.9.26 a rollback with the pin `ca`
-needed no SAI rebuild either.
+rolled back: DSE left the index files untouched, and index queries at CONSISTENCY ALL returned the rows. Without the pin
+(`ec`): DSE ignored the `SAI+ec+` files, logged `Submitting 1 parallel initial index builds over 1 total sstables`,
+wrote its own `aa` files next to them and kept both sets in `TOC.txt`. On DSE 6.9.26 a rollback with the pin `ca` needed
+no SAI rebuild either. On DSE 6.8.65, a single node, with the pin `aa`: upgraded as this runbook says, more writes and
+deletions of ranges, rows, cells and partitions through HCD 2.0, flushes of two indexed tables and a compaction of one
+of them there, then the rollback of section 4. DSE started on the index files HCD 2.0 had written by the flushes and by
+the compaction with no index build (no build line in its logs; the checksums of all 60 sstable and index files of the
+keyspace the same before and after DSE's start), and answered 1759 of the 1760 index queries of each table exactly as a
+full scan; the one other, `v IN (...)`, DSE 6.8 refuses as an operator its index does not support, before the upgrade as
+after. HCD 2.0 and DSE gave the same answers to the 3502 queries compared (the 16 with a `LIMIT` and the 2 DSE refuses
+left out). HCD 2.0's flush wrote one entry per partition into the text index, where DSE writes one per row; DSE's
+answers from those files were right.
 
 ## <a id="s3"></a>3. Per node
 
@@ -1970,7 +1987,9 @@ drained.
    * `cassandra.yaml` cannot be read, so DSE's default directories were assumed, or a data directory holds no
      `system.paxos` (`system/paxos-<id>`), whose Paxos state was then not read: pass `--conf-dir` or `--cassandra-yaml`,
      or `--data-dir` and `--metadata-dir`, until the report lists every data directory of the node;
-   * `system` looks restored: if the restore below already ran (out of order), pass
+   * `system` looks restored: expected at the first run on a node where HCD 2.0 wrote no `system.paxos` sstable (no
+     lightweight transaction touched its replicas and no compaction of `system.paxos` ran; then the restore has not run,
+     and the next run passes `--not-restored`, below). If the restore below already ran (out of order), pass
      `--paxos-dir <quarantine>/<snapshot>/<n>/system/paxos-<id>` (`<snapshot>` being the snapshot's name,
      `pre-hcd-<timestamp>`; `<quarantine>/<snapshot>/<n>` is the quarantine the restore of this rollback used for data
      directory `<n>`; pass the table directory itself, holding HCD 2.0's `*-Data.db` files, never
@@ -3487,6 +3506,14 @@ the rollback mode leaves a `nodes/peers` it cannot trust unused, an exit-1 entry
 and DSE not started before every read has succeeded; that the screen report's header says
 `none (no nodes/peers file, see NO_PEERS_FILE)` or `not used (see UNREADABLE_INPUT)` for the peers; item 0 and the
 reference's item 7 say "or `nodes/peers` is being rewritten by DSE" *(not validated: these points, unit tests only)*.
+Then: both files point readers upgrading from DSE 5.1.51 to its own procedure, `RUNBOOK-DSE51.md`; section 2 of
+both files checks the pin with `ps -ef | grep -o '[c]assandra.sai.latest.version=[a-z]*'`, which no longer prints the
+empty match of the `grep` itself; section 1, "Required DSE release", says that the preflight's `DSE_RELEASE` note
+accepts every DSE 6.8 and 6.9 release and is no check of the patch release; section 4 step 5 says that on a node where
+HCD 2.0 wrote no `system.paxos` sstable the first run of `--paxos-rollback` is expected to exit 1 with `system looks
+already restored`, and the next to pass `--not-restored`; and, from a test run on DSE 6.8.65, a single node with the
+SAI pin `aa` rolled back after writes, deletions, flushes and a compaction on HCD 2.0, DSE answering its index queries
+from HCD 2.0's index files with no index build, is in the Validated list and section 2.
 
 ## <a id="r"></a>Appendix R. Where each step went
 
