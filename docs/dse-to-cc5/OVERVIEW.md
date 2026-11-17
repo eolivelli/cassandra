@@ -144,10 +144,12 @@ flowchart LR
    2.0's start, DSE is started again (section 3b). If anything else goes wrong, stop and report; a node can be rolled
    back ([section 4](RUNBOOK.md#s4)).
 4. **Drop the flag** ([section 5](RUNBOOK.md#s5)). Once every node runs HCD 2.0 and the checks pass, restart each node
-   with `internode_compatibility_mode: NONE`. Then run a full repair and rebuild the reverse index of the permissions (a
-   copy made with CQL, before any `DROP`). HCD 2.0 has no NodeSync, so schedule regular repairs from then on. Some
-   settings of the mode stay after the flag drop: `storage_compatibility_mode: HCD_1`, `paxos_variant: v1` and the `bb`
-   sstable version among them. Each is changed later, with its own rolling restart, outside this procedure.
+   with `internode_compatibility_mode: NONE`. The mode is read only when a node starts, so this is a rolling restart: it
+   cannot be changed on a running node, and the files of the upgrade that keep a node from starting with `NONE` are
+   deleted while the node is stopped. Then run a full repair and rebuild the reverse index of the permissions (a copy
+   made with CQL, before any `DROP`). HCD 2.0 has no NodeSync, so schedule regular repairs from then on. Some settings
+   of the mode stay after the flag drop: `storage_compatibility_mode: HCD_1`, `paxos_variant: v1` and the `bb` sstable
+   version among them. Each is changed later, with its own rolling restart, outside this procedure.
 
 ## 5. The upgrade from DSE 5.1
 
@@ -170,18 +172,18 @@ The same design, for DSE 5.1.51 (the Cassandra 3.11 based release), with its own
   files), commit log and hints files, at the first start.
 - **More to remove first, on DSE 5.1.** Beyond what section 4 lists in its step 1: row-level access control on tables
   and on materialized views (never `UNRESTRICT ROWS` on a view), SASI indexes, `COMPACT STORAGE`,
-  `DateTieredCompactionStrategy`, compressors other than LZ4, Snappy and Deflate, Thrift (`start_rpc`, on as installed),
-  a second native port, and incremental repair, which the `me` sstables cannot take until they are rewritten after the
-  flag drop.
+  `DateTieredCompactionStrategy`, compressors other than LZ4, Snappy and Deflate, columns of a type the mode does not
+  write for DSE 5.1 (a custom type), Thrift (`start_rpc`, on as installed), a second native port, and incremental
+  repair, which the `me` sstables cannot take until they are rewritten after the flag drop.
 - **The way back.** Any upgraded node goes back to DSE 5.1, a single-node cluster included, keeping its data. Before it,
   the preflight tool checks the node's files (`dsepreflight --rollback-check`) beside its open Paxos rounds. The hints
   an upgraded node holds for other upgraded nodes are delivered before it goes back where their targets are up: DSE 5.1
   sends hints only to a node with its own schema version, so those it keeps wait for their target's rollback or this
   node's next upgrade. The flag drop sets both settings back (`NONE` and `HCD_1`) in one restart and is the
   point of no return; from then on the nodes write big `nb`.
-- **Validation.** The procedure has not been run end to end: no HCD 2.0 node has run yet in a cluster with DSE 5.1
-  nodes. It rests on files and bytes captured on real DSE 5.1.51 nodes, which the tests read, a trial on DSE 5.1.51 of
-  the remedies for views restricted to rows, and the tests of HCD 2.0 in the mode (section 7).
+- **Validation.** The procedure has not been run end to end. It rests on files and bytes captured on real DSE 5.1.51
+  nodes, which the tests read, a trial on DSE 5.1.51 of the remedies for views restricted to rows, and the tests of HCD
+  2.0 in the mode (section 7).
 
 ## 6. Limits
 
@@ -205,6 +207,9 @@ RUNBOOK-DSE51.md](RUNBOOK-DSE51.md#s0), with the differences of section 5 above.
   other the same way.
 - **Not validated at scale.** The test clusters have three and six nodes; clusters of tens to hundreds of nodes are
   out of scope of this version.
+- **No performance claim.** This work does not measure or claim performance parity between HCD 2.0 and DSE 6.8, 6.9 or
+  5.1: throughput and latency may differ, in either direction, with the workload. Benchmark the workload on HCD 2.0,
+  with the settings that stay after the flag drop (phase 4), before the upgrade, and size the cluster from that.
 - **DSE 5.1: not run end to end**, and no SAI during its mixed phase (section 5).
 
 ## 7. Status
@@ -240,11 +245,11 @@ RUNBOOK-DSE51.md](RUNBOOK-DSE51.md#s0), with the differences of section 5 above.
 
 - **`dsepreflight`** runs on a DSE node from the unpacked HCD 2.0 tarball, with JDK 17. It reads the node's files and
   asks its `nodetool`, and never changes either. It reports `READY` (exit 0) or blocking findings (exit 1), each with a
-  remedy; exit 2 means it could not inspect the node. `dsepreflight --aggregate` checks the reports of every node
-  together, each written at most 24 hours before it. `dsepreflight --paxos-rollback` lists the open Paxos rounds of a
-  node being rolled back. On a DSE 5.1.51 node it takes a DSE 5.1 inspection of its own, and `dsepreflight
-  --rollback-check` checks the files of a node going back to DSE 5.1. [PREFLIGHT.md](PREFLIGHT.md) describes every
-  check it makes, and what it leaves to the operator.
+  remedy, or `INCOMPLETE` (exit 3) when the live state could not be read completely; exit 2 means it could not inspect
+  the node. `dsepreflight --aggregate` checks the reports of every node together, each written at most 24 hours before
+  it. `dsepreflight --paxos-rollback` lists the open Paxos rounds of a node being rolled back. On a DSE 5.1.51 node it
+  takes a DSE 5.1 inspection of its own, and `dsepreflight --rollback-check` checks the files of a node going back to
+  DSE 5.1. [PREFLIGHT.md](PREFLIGHT.md) describes every check it makes, and what it leaves to the operator.
 - **`nodetool compatstatus`** runs against an HCD 2.0 node. It prints the compatibility modes, the sstable format
   written, each peer's messaging version, the DSE peers seen, the SAI version pinned, the DSE access controls not
   enforced and the requests refused during the upgrade, among others.
