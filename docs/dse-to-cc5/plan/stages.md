@@ -4745,6 +4745,58 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    naming the six files of P39 (mock suite unchanged, 374 checks in 32 scenarios passing); `dse-to-cc5-split-fixes`
    fast-forwarded to that merge. `plan/patches.md` is updated (section 8's P39 row, P40, 9.5, section 10 and 10.2).
 
+3et. (2026-11-17) **The preflight: a node whose live state was not read is not `READY`, and DSE's `nodetool` runs
+   without the tool's environment.** Found in a local run on a single DSE 6.8.65 tarball node: `dsepreflight --nodetool
+   <dse home>/bin/nodetool` reported every `nodetool` command as failed (`LIVE_UNAVAILABLE`, a warning) and still ended
+   `READY`, exit 0. DSE's `nodetool` had not started (`dse.in.sh: line 479: <hcd>/tools/bin/../../conf/jvm-dependent.sh:
+   No such file or directory`): the caller had `CASSANDRA_CONF` exported, so the value `tools/bin/dsepreflight` gives
+   it, the configuration directory of the HCD 2.0 installation, reached DSE's scripts, which take a `CASSANDRA_CONF`
+   that has a `cassandra.yaml` and a `CASSANDRA_HOME` that has a `tools/lib`. The owner approved both fixes ("the
+   preflight should say 'not checked' instead of READY"). (1) New node result `INCOMPLETE`, exit 3
+   (`DsePreflight.EXIT_INCOMPLETE`): no blocking finding, but a `LIVE_UNAVAILABLE` finding, a command of `--nodetool`
+   that failed, timed out or could not run, `gossipinfo` and `tpstats` included (kept strict: the owner may narrow it to
+   the commands that feed checks). `BLOCKED` (exit 1) still wins; exits 1 and 2 keep their meaning; an unknown result
+   exits 1; the result line adds `; the live state was not checked completely, see LIVE_UNAVAILABLE`. A command is
+   skipped as one the release lacks (`LIVE_COMMAND_UNKNOWN`) only when it is `listpendinghints`, which DSE 6.8.65 and
+   6.9.26 lack, rejected by its own words: before, any "Found unexpected parameters" counted, which `nodetool` also
+   prints for an argument it does not take, so one bad `--nodetool-arg` made every command "unknown" and the node
+   `READY`. Without `--nodetool` nothing changes: the files alone give the result, as the reader documents already say
+   (the live state is optional), and the rollback checks of the runbook run without it on purpose. The same rule in DSE
+   5.1 mode (P35's follow-up). The aggregate blocks with `NODE_INCOMPLETE` on an `INCOMPLETE` report and on a `READY`
+   one with `LIVE_UNAVAILABLE`, as an earlier build of the same release wrote it; its own result stays `READY` or
+   `BLOCKED`, exit 0 or 1. The report format stays 1. Exit 3 is new in the node mode only; 7.2.28 (exit 1 when
+   `cassandra.in.sh` refuses the JDK, 2 recommended) is untouched and does not collide with it. (2) `LiveState` runs
+   DSE's `nodetool` without `LiveState.TOOL_ENVIRONMENT`: every variable the two scripts set but `MAX_HEAP_SIZE` (set
+   only when empty), that is `CASSANDRA_HOME`, `CASSANDRA_CONF`, `CLASSPATH`, `JVM_OPTS`, `JAVA_AGENT`, `JAVA`,
+   `JVM_VERSION`, `JAVA_VERSION`, `JVM_VENDOR`, `JVM_ARCH`, `JVM_OPTS_FILE`, `JVM_DEP_OPTS_FILE`, `USING_JDK`,
+   `cassandra_storagedir` and the scripts' loop and scratch variables (`jars_cnt`, `dir`, `dse_db_bin`, `jar`, `java`,
+   `java_ver_output`, `jvmver`, `short`, `jvm`, `opt`), plus `CASSANDRA_INCLUDE` and `JAVA_OPTS`, which the owner named
+   (in the run the caller's environment was set up for HCD 2.0, so giving the caller's values back would bring the bug
+   back); a test reads both scripts and fails when they set a variable the list lacks. `PATH`, `JAVA_HOME` (neither
+   script sets them) and the caller's other variables (`DSE_HOME`, `DSE_CONF`) stay. DSE 6.8.65's and 6.9.26's
+   `nodetool` run on JDK 17, the tool's; DSE 5.1.51's refuses it, so the new option `--nodetool-java-home <dir>` gives
+   DSE's `nodetool` its own Java (`JAVA_HOME`, first in its `PATH`); the Paxos rollback mode refuses it, as the other
+   `nodetool` options; like them, it is ignored without `--nodetool` (for the owner: refuse the three without it?).
+   Checked by hand with the built tool, the nodes stopped: the `nodetool` of DSE 6.8.65 and 6.9.26 starts and fails to
+   connect, `INCOMPLETE`, exit 3; DSE 5.1.51's refuses JDK 17 and starts with a Java 8 given by `--nodetool-java-home`;
+   DSE 6.8.65's, given the tool's `CASSANDRA_CONF`, fails in `dse.in.sh` as in the run. Follow-up commits: P22
+   `b0da324fec`, P24 `2ee86749b2`, P25 `61c93da2d7`, P35 `a710cc2618` (its subject with ", decision 3et"); P23 to P25
+   and P27 to P38 restacked (`plan/patches.md` section 2 and 9.4, each entry); for the integration branch one squashed
+   commit, `984c795366`, on `67ba227b16`. Gate, green (JDK 17): at P22 `DsePreflightTest` (75) and
+   `DsePreflightToolTest` (2); at P24 `ClusterAggregateTest` (38), `DsePreflightTest` (156) and `DsePreflightToolTest`
+   (3); at P25 the same and `PaxosRollbackTest` (29); at P35 `Dse51PreflightTest` (33), `DsePreflightTest` (157),
+   `DsePreflightToolTest` (4) and `ClusterAggregateTest` (38); at P36's first commit `Dse51PreflightTest` (43),
+   `ClusterAggregateTest` (46), `DsePreflightTest` (157), `DsePreflightToolTest` (4), `PaxosRollbackTest` (29) and
+   `Dse6NonCoreTracesTest` (25); at P38 and on the integration branch `DsePreflightTest` (158), `DsePreflightToolTest`
+   (5), `ClusterAggregateTest` (46), `Dse51PreflightTest` (47), `Dse51RollbackInspectionTest` (29), `PaxosRollbackTest`
+   (29) and `Dse51PaxosRollbackTest` (5); `ant jar` and the tests built at P23, P27 and P37
+   (`Dse51RollbackInspectionTest`, 24); checkstyle and checkstyle-test at P22, P24, P25, P35, P36's first commit, P38
+   and the integration branch. Three review rounds; every finding fixed but the ignored `--nodetool-java-home` without
+   `--nodetool` (above) and the test counts of the restacked commits' messages (left as written, but P36's, which this
+   round changed). The reader documents (`PREFLIGHT.md`, `RUNBOOK.md`, `RUNBOOK-REFERENCE.md`) are to describe the
+   result `INCOMPLETE`, exit 3, `NODE_INCOMPLETE` and `--nodetool-java-home`; their texts go to the reader documents'
+   round and to P39 at its next refresh. `plan/patches.md` is updated (sections 2, 4 and 9.4).
+
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
