@@ -4678,6 +4678,72 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    P40 as it takes P21; its `SKILL.md` and a comment of its script name P40; mock suite unchanged, 374 checks in 32
    scenarios passing. No reader document is inexact (they describe the pin and the rollbacks validated in the lab), so
    P39 is not refreshed. `plan/patches.md` is updated (the introduction, sections 1, 2, 3 and 8).
+3es. (2026-11-17) **The operator documents of the upgrade from DSE 5.1, in P39; the local SAI `aa` rollback check and
+   three runbook fixes.** The owner: "in the latest PR with the docs only I don't see the upgrade from DSE 5.1 to HCD
+   2.0, please check and fix". The five reader documents described the upgrade from DSE 6.8 and 6.9 only; the DSE 5.1
+   series (P27 to P38) had no operator text (`plan/patches.md` 9.5, "The 5.1 runbook", planned it). Layout: a procedure
+   of its own, `RUNBOOK-DSE51.md` (version 1.0, not for production), self-contained for the operator where the steps
+   differ and citing `RUNBOOK.md` by anchor where a step is the same (the restore block, the service units, the lost
+   node, the Paxos reads), with no reference companion (its rationale is short enough to stay inline); the four common
+   documents extended: `OVERVIEW.md` a new section 5 ("The upgrade from DSE 5.1", its later sections renumbered 6 to
+   11), a row of the code areas, the status and the glossary; `PREFLIGHT.md` a new section 7 (the DSE 5.1 inspection,
+   its report, every code of the node mode, the aggregate, the Paxos rollback and the rollback check, what the tool does
+   not check), its usage and options updated to the code; `SECURITY.md` a new section 5; `RUNBOOK.md` and
+   `RUNBOOK-REFERENCE.md` a pointer for DSE 5.1 readers at the top only (no section renumbered). The texts are read from
+   the code at the integration head (`8450fcb4c0`), the preflight's codes and texts extracted from `tools/dsepreflight/`
+   and checked. The code cites no section of a DSE 5.1 runbook; its texts name "the procedures the upgrade documentation
+   gives for a node already down" (`SchemaKeyspace`, `SchemaInspector`, `ClusterAggregate`), which `RUNBOOK-DSE51.md`
+   section 6 holds under that name (anchor `s6-node-down`). Validation status, written neutrally: not run end to end
+   against a DSE 5.1 cluster (no HCD 2.0 node has run with DSE 5.1 nodes; the lab cells of 9.5 were not run); what it
+   rests on: P27's capture on real DSE 5.1.51 nodes, the local trial of 9.7's item 18, the unit and in-JVM tests of the
+   series. Open items 91 to 95 of 9.7 and 7.2's items 27 and 28 are not decided: the documents describe today's
+   behaviour (only `sstableupgrade` refuses an `oa` time past 2038, the others written as "do not run `sstablescrub`,
+   `sstablesplit` or `sstableloader` on `oa` data in the mode"; the snapshot restore for the sstables of a legacy index;
+   the tool's texts as they are; a JDK the launcher refuses exits 1). `tools/check-runbook-split.sh` extended: (c)
+   checks the links of `RUNBOOK-DSE51.md` to `RUNBOOK.md`, to the reference and to its own anchors, the links of the
+   other files to it, and its anchors unique; (g) checks it for ids; (a) leaves out `PREFLIGHT.md` section 7, which
+   cites the sections of `RUNBOOK-DSE51.md`, and the name `RUNBOOK-DSE51.md` in prose; PASS against the integration
+   branch and against P38. The refresh of `plan/patches.md` section 10 takes the sixth file, and its publication grep
+   clears the JDK bug id `JDK-8177809`. Also in this round, approved by the owner: (A) the local check of 2026-11-16,
+   DSE 6.8.65, a single node upgraded as `RUNBOOK.md` says with the pin `aa`, writes and range, row, cell and partition
+   deletions, flushes and a compaction on HCD 2.0, then the rollback of section 4: DSE started on HCD 2.0's `aa` files
+   with no index build (no build line in its logs; the SHA-256 of the 60 sstable and index files of the keyspace
+   unchanged across DSE's start) and answered 1759 of the 1760 index queries of each of the two tables as a full scan
+   (the other, `v IN (...)`, refused by DSE 6.8 as an unsupported operator, before the upgrade as after); HCD 2.0 and
+   DSE answered the same to the 3502 queries compared (the 16 with a `LIMIT` and the 2 DSE refuses left out); the
+   flush's one posting per partition on the text index (P40's accepted difference) did not change DSE's answers. It
+   answers 10.2's item 1: the reference's Validated list and its section 2 say it (no "Not validated" entry); (B)
+   `RUNBOOK.md` and the reference: section 1, "Required DSE release", says that the preflight's `DSE_RELEASE` note
+   accepts every DSE 6.8 and 6.9 release (the code's intent: the runbook requires the latest patch release, 6.8.66 as of
+   this version, decision 3w, and the tool does not check it, 3z kept the validation on 6.8.65), no code change; section
+   4 step 5 presents the first exit 1 of `--paxos-rollback` with `system looks already restored` on a node where HCD 2.0
+   wrote no `system.paxos` sstable as the expected path, the next run with `--not-restored` (`RUNBOOK-DSE51.md` and
+   `PREFLIGHT.md` section 7.3 say the same for DSE 5.1); section 2 checks the pin with
+   `ps -ef | grep -o '[c]assandra.sai.latest.version=[a-z]*'` (the earlier pattern also printed the empty match of the
+   `grep` process itself; no other `ps | grep` in the documents); the reference's header history gains the entry. The
+   P22 fix of `LIVE_UNAVAILABLE` (a separate worker) leaves `PREFLIGHT.md`'s text of it unchanged here. P39 refreshed
+   with the six files (`158ff29966`, on `main` at `5141da547d`; the documents at the source in `0dbaac4515`), its commit
+   subject and PR #130's title and body naming DSE 5.1, 6.8 and 6.9; `ant rat-check` 0 unknown licences. Three review
+   rounds (accuracy against the code of the integration head, and the publication audit), every finding fixed: among
+   them the hints DSE 5.1 keeps for upgraded nodes (9.7's item 81: reads at `ONE` stale, the hints of tables with a
+   short `gc_grace_seconds` expiring before the deadline), the rollback's drop-in moved after the checks (a remedy
+   restarts HCD 2.0), new paths for a node refused at its start and for a failure after the drain before HCD 2.0's first
+   start, `MARKER_NOT_FOUND` allowed to remain only when HCD 2.0's logs show it never wrote the marker, the table
+   compression the preflight does not check (`min_compress_ratio`, a compressor HCD 2.0 loads) checked by hand in
+   section 1 item 2, the single-node Paxos warning in full, and the script's citation check of `PREFLIGHT.md` section 7
+   and patch ids. Declined, with the reason: the report-only check (e) of the script extended to `RUNBOOK-DSE51.md`
+   (noisy, never a gate; its texts checked by hand and by the review); the wording "its sync with the `main` code line"
+   and an example timestamp of the reference, already published and approved, left as they are; the patch-id pattern
+   `P[0-9]{2}` kept although it would flag a latency percentile "P99" (none in the documents). Found in the code, for
+   the owner, not changed (documentation only): the aggregate's header says "DSE 6 preflight inspection" for DSE 5.1
+   reports; the WARN `No DSE peers found, the mode can be dropped` in `DSE_5_1` names
+   `internode_compatibility_mode NONE` only, while the flag drop also sets `storage_compatibility_mode: HCD_1` (the
+   refusal of a start without it names both); the rollback check's remedy of `MARKER_NOT_FOUND` says the rest of the
+   rollback applies without the check, with no condition, where the runbook now asks for HCD 2.0's logs; the read
+   refusal of a DSE 5.1 node's row-level access control expression advises `UNRESTRICT ROWS` on the DSE 5.1 nodes, a
+   schema change the mixed phase forbids. `dse-to-cc5` merged into `dse-to-cc5-integration` with the skill's `SKILL.md`
+   naming the six files of P39 (mock suite unchanged, 374 checks in 32 scenarios passing); `dse-to-cc5-split-fixes`
+   fast-forwarded to that merge. `plan/patches.md` is updated (section 8's P39 row, P40, 9.5, section 10 and 10.2).
 
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
