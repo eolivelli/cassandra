@@ -443,21 +443,22 @@ tool only if the node has none. On a running node first run `nodetool flush syst
    ```
 Add `--nodetool-arg=-u --nodetool-arg=<user> --nodetool-arg=-pwf --nodetool-arg=<password file>` if JMX needs
 credentials (never `-pw`, which the process list shows); pass `--conf-dir`, `--dse-yaml`, `--dse-home` or the directory
-options if the tool does not find DSE's files. Exit 1 is a blocking finding, 0 ready (warnings included), 2 not
-inspected. Collect every node's report into one directory and run `dsepreflight --aggregate <directory>` with the same
-release of the tool, within 24 hours of the reports: it exits 1 unless every report is ready, with one DSE release, one
-schema version, one release of the tool, no report older than 24 hours, and a report for every DSE node of every
-`nodes/peers`. Write down that schema version (each JSON report's `node.schema_version`, or the single version
-`nodetool describecluster` shows; P9 compares against it). Do not start the upgrade while any node or the aggregate
-reports a blocking finding: resolve each with the "What to do" line it prints. Read every warning (lone UPDATE/TRUNCATE
-grants, proxy grants, pending hints, the snitch and security classes to carry); a table whose sstables lack a `TOC.txt`
-file is a warning only (`SSTABLE_WITHOUT_TOC`): find out why before upgrading that node. After a repair or another
-streaming operation the usual cause is DSE's zero-copy streaming, which writes sstables without `TOC.txt` (DSE 6.8 and
-6.9 alike, DSE 6.9 from DSE's code, not run; DSE does not add the file at its start): accept the warning when DSE's
-`system.log` or its archives have
-`ZeroCopySSTableWriter … Writing partial component DATA to <that sstable's Data.db file>` (or, for an sstable streamed
-whole, `… Writing entire component DATA to <that sstable's Data.db file>`) for every sstable of that table without
-`TOC.txt` (the finding names the first 20;
+options if the tool does not find DSE's files; if DSE's `nodetool` does not run on the tool's JDK 17, add
+`--nodetool-java-home <its Java>`. Exit 1 is a blocking finding, 0 ready (warnings included), 2 not inspected, 3
+incomplete (a `nodetool` command failed, `LIVE_UNAVAILABLE`): fix it and run the tool again; it is never ready. Collect
+every node's report into one directory and run `dsepreflight --aggregate <directory>` with the same release of the tool,
+within 24 hours of the reports: it exits 1 unless every report is ready, with one DSE release, one schema version, one
+release of the tool, no report older than 24 hours, and a report for every DSE node of every `nodes/peers`. Write down
+that schema version (each JSON report's `node.schema_version`, or the single version `nodetool describecluster` shows;
+P9 compares against it). Do not start the upgrade while any node or the aggregate reports a blocking finding: resolve
+each with the "What to do" line it prints. Read every warning (lone UPDATE/TRUNCATE grants, proxy grants, pending hints,
+the snitch and security classes to carry); a table whose sstables lack a `TOC.txt` file is a warning only
+(`SSTABLE_WITHOUT_TOC`): find out why before upgrading that node. After a repair or another streaming operation the
+usual cause is DSE's zero-copy streaming, which writes sstables without `TOC.txt` (DSE 6.8 and 6.9 alike, DSE 6.9 from
+DSE's code, not run; DSE does not add the file at its start): accept the warning when DSE's `system.log` or its archives
+have `ZeroCopySSTableWriter … Writing partial component DATA to <that sstable's Data.db file>` (or, for an sstable
+streamed whole, `… Writing entire component DATA to <that sstable's Data.db file>`) for every sstable of that table
+without `TOC.txt` (the finding names the first 20;
 `for f in <table directory>/*-Data.db; do [ -e "${f%Data.db}TOC.txt" ] || echo "$f"; done` lists them all) (the full
 repair of item 6 comes after this item, so expect it again at P0 of the first node); otherwise do what its remedy says.
 Keep each report: its "Settings to carry" and "SAI on-disk version to pin" feed section 2 and section 3b step 3. The
@@ -722,7 +723,8 @@ Details: [reference, section 3](RUNBOOK-REFERENCE.md#s3).
 
 ### <a id="s3a"></a>3a. Preflight, before every node (stop on any deviation)
 
-- <a id="s3a-p0"></a>P0. Run `dsepreflight` on the next node, as in section 1 item 0. No blocking finding; an
+- <a id="s3a-p0"></a>P0. Run `dsepreflight` on the next node, as in section 1 item 0. `READY` (exit 0) only: a blocking
+  finding stops, and an `INCOMPLETE` report (exit 3) is fixed and the tool run again, never accepted; an
   `SSTABLE_WITHOUT_TOC` warning is handled as section 1 item 0 says (after the full repair of item 6, expect it for the
   sstables DSE's zero-copy streaming wrote); in the mixed phase the `LIVE_SCHEMA` warning (two schema versions), a
   `PENDING_HINTS` warning for DSE's hints files held for upgraded nodes (3b step 0 leaves them for HCD 2.0 to convert)
@@ -1364,6 +1366,10 @@ Details: [reference, section 4](RUNBOOK-REFERENCE.md#s4).
 
 ## <a id="s5"></a>5. After the last node: the flag drop
 
+The compatibility mode is read only when a node starts: it cannot be changed on a running node, so the flag drop is a
+rolling restart. The files of the upgrade that keep a node from starting with `NONE`, the marker and the record of DSE
+peers, are deleted by hand while the node is stopped (F2).
+
 - <a id="s5-f1"></a>F1. Refuse unless all of these hold: `systemctl is-active dse` is inactive on every node; P1 on
   every node of every data center and one schema version; on every node `compatstatus` shows no `(pre-4.0 dialect)`
   line, no `known from gossip only` line and `DSE 6 peers on record        : 0`;
@@ -1713,8 +1719,9 @@ same remedy.
 
 ### <a id="a11"></a>A.11 The preflight tool (`dsepreflight`)
 
-Node mode (section 1 item 0, P0): exit 0 ready (warnings included), 1 a blocking finding, 2 not inspected. Every finding
-has a stable code, a message and a remedy ("What to do"): do what it says; appendix B lists the blocking codes.
+Node mode (section 1 item 0, P0): exit 0 ready (warnings included), 1 a blocking finding, 2 not inspected, 3 incomplete
+(no blocking finding, but the live state of `--nodetool` not read completely: `LIVE_UNAVAILABLE`; never ready). Every
+finding has a stable code, a message and a remedy ("What to do"): do what it says; appendix B lists the blocking codes.
 `EC2_NAMING` (a warning) asks for `ec2_naming_scheme=legacy` and DSE's `dc_suffix` in HCD 2.0 (section 1 item 0).
 `INTERNODE_TLS` (DSE encrypts internode traffic) asks to carry the keys of `server_encryption_options` HCD 2.0 accepts
 and `ssl_storage_port`, keeping `legacy_ssl_storage_port_enabled: false` (section 3b step 3); on DSE 6.9.7 and later it
@@ -1726,24 +1733,25 @@ node report lists the upgrade steps that apply to the node (`upgrade_steps`, "Up
 labelled (`Preflight`, `Security`, `Snapshot`, …) and citing no runbook section. `HINTS_COMPRESSION` (blocking:
 `hints_compression` set, or compressed or encrypted DSE hints files left; section 1, "Required DSE release") *(on
 `hints_compression`: not validated, unit tests only; on encrypted files, run on DSE 6.8.65 and 6.9.26)*;
-`HINTS_UNREADABLE` (a warning: a DSE hints file whose header cannot be read) *(not validated, unit tests only)*: run
-the tool again.
+`HINTS_UNREADABLE` (a warning: a DSE hints file whose header cannot be read) *(not validated, unit tests only)*: run the
+tool again.
 
-Aggregate mode (`--aggregate <directory>`): exit 1 unless every report is ready (`NODE_BLOCKED`), with one DSE release
-(`MIXED_RELEASES`), one schema version (`SCHEMA_DISAGREEMENT`), one release of the tool (`MIXED_TOOL_BUILDS`), a report
-for every DSE node of every `nodes/peers` (`MISSING_REPORT`), one report per node (`DUPLICATE_REPORT`), readable reports
-(`UNREADABLE_REPORT`: every key of a node report there, each once and of its type) and none written more than 24 hours
-before the aggregate or more than 10 minutes after it (`STALE_REPORT`: run the tool again on those nodes, then aggregate
-at once) *(not validated, unit tests only)*; it reads only the regular files named `*.json` of the directory, and with
-`--aggregate` takes no option but `--json` and `--help`; `UPGRADED_PEERS` notes the nodes already on HCD 2.0. It lists
-the nodes by data center and rack, and warns `TOPOLOGY_MISMATCH` when a node is recorded with more than one data center
-or rack: check that node's snitch settings and `nodetool status` on the nodes that record it otherwise, then run the
-tool again on them. It warns `INTERNODE_TLS` when the DSE nodes differ in `internode_encryption` or, with encryption, in
-`ssl_storage_port` (remedy starting `give every DSE node the same internode_encryption and ssl_storage_port before the
-upgrade`): make them equal on DSE. It blocks `MIXED_STORAGE_PORTS` (`the DSE nodes differ in their storage_port: …`)
-*(not validated, unit tests only)*: make the `cassandra.yaml` of every DSE node set the `storage_port` DSE runs with,
-the same on every node, check DSE's JVM options as below, run the tool again on those nodes, and carry that
-`storage_port` into HCD 2.0 unchanged.
+Aggregate mode (`--aggregate <directory>`): exit 1 unless every report is ready (`NODE_BLOCKED`; `NODE_INCOMPLETE` for a
+report whose live state was not read completely), with one DSE release (`MIXED_RELEASES`), one schema version
+(`SCHEMA_DISAGREEMENT`), one release of the tool (`MIXED_TOOL_BUILDS`), a report for every DSE node of every
+`nodes/peers` (`MISSING_REPORT`), one report per node (`DUPLICATE_REPORT`), readable reports (`UNREADABLE_REPORT`: every
+key of a node report there, each once and of its type) and none written more than 24 hours before the aggregate or more
+than 10 minutes after it (`STALE_REPORT`: run the tool again on those nodes, then aggregate at once) *(not validated,
+unit tests only)*; it reads only the regular files named `*.json` of the directory, and with `--aggregate` takes no
+option but `--json` and `--help`; `UPGRADED_PEERS` notes the nodes already on HCD 2.0. It lists the nodes by data center
+and rack, and warns `TOPOLOGY_MISMATCH` when a node is recorded with more than one data center or rack: check that
+node's snitch settings and `nodetool status` on the nodes that record it otherwise, then run the tool again on them. It
+warns `INTERNODE_TLS` when the DSE nodes differ in `internode_encryption` or, with encryption, in `ssl_storage_port`
+(remedy starting `give every DSE node the same internode_encryption and ssl_storage_port before the upgrade`): make them
+equal on DSE. It blocks `MIXED_STORAGE_PORTS` (`the DSE nodes differ in their storage_port: …`) *(not validated, unit
+tests only)*: make the `cassandra.yaml` of every DSE node set the `storage_port` DSE runs with, the same on every node,
+check DSE's JVM options as below, run the tool again on those nodes, and carry that `storage_port` into HCD 2.0
+unchanged.
 
 The tool reads `cassandra.yaml` only. So, before the first upgrade, on every DSE node while DSE runs, check by hand: (1)
 DSE's command line: as root, take the pid listening on DSE's client port

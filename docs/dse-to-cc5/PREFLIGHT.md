@@ -30,7 +30,8 @@ has one more mode, the rollback check, both in section 7 below, whose procedure 
 Before a DSE 6.8 or 6.9 node (or a DSE 5.1.51 node, section 7 below) is upgraded to HCD 2.0, the tool inspects it and
 says whether it can be upgraded, and how. Each thing it reports is a **finding**: a stable code, a severity and a
 message. Blocking findings and warnings also carry a "What to do" line (the remedy); notes do not. A node with no
-blocking finding is `READY`.
+blocking finding is `READY`, unless the live state asked for with `--nodetool` could not be read completely
+(`LIVE_UNAVAILABLE`): it is then `INCOMPLETE`, never `READY`.
 
 **Where it runs.** On the DSE node itself, from the unpacked HCD 2.0 tarball (`<hcd>/tools/bin/dsepreflight`), with
 JDK 17 (`JAVA_HOME=<jdk17>`; the tarball does not need to be installed). DSE can be running or stopped. Run it as
@@ -95,6 +96,7 @@ The rollback check (`--rollback-check`) and the option `--jvm-options` apply to 
 | `--commitlog-dir <dir>`, `--hints-dir <dir>` | node | Instead of `commitlog_directory` and `hints_directory` of `cassandra.yaml` |
 | `--nodetool <path>` | node | DSE's `nodetool`, to read the live state of the running node |
 | `--nodetool-arg=<arg>` (repeatable) | node | An argument put before every `nodetool` command; write it `--nodetool-arg=<arg>` when it starts with a dash. For example `--nodetool-arg=-u --nodetool-arg=<user> --nodetool-arg=-pwf --nodetool-arg=<password file>`: give the password in a file with `-pwf`, never with `-pw`, which the process list shows |
+| `--nodetool-java-home <dir>` | node | The Java installation DSE's `nodetool` runs on (its `JAVA_HOME`, first in its `PATH`); default the Java of the tool. The `nodetool` of DSE 6.8.65 and 6.9.26 runs on the tool's JDK 17; DSE 5.1's needs a Java 8. With `--nodetool`, a directory without a runnable `bin/java` is a usage error (exit 2); without it, the option is ignored |
 | `--nodetool-timeout <seconds>` | node | The time limit of each `nodetool` command; default 120 |
 | `--json <file>` | all | Also write the report as JSON. In the aggregate mode it refuses to replace an existing file that is not an aggregate report of the tool (exit 2), so that a node report named by mistake is not lost |
 | `-h`, `--help` | all | Print the help |
@@ -107,15 +109,15 @@ a usage error too.
 
 **Exit codes.**
 
-| Mode | 0 | 1 | 2 |
-|---|---|---|---|
-| Node | `READY`: no blocking finding (warnings allowed) | `BLOCKED`: at least one blocking finding | Wrong usage, or an error that stopped the inspection |
-| Aggregate | `READY` | The cluster is not ready (any blocking finding of the aggregate, `NODE_BLOCKED` included) | Wrong usage, the directory is not a directory, or an error |
-| Rollback | `NOTHING_TO_READ`, `READS_LISTED` or `NO_READ_NEEDED` | `NEEDS_ATTENTION` | Wrong usage (the error says which; a `--snapshot` that is a path rather than a tag), no `pre-hcd-<timestamp>` snapshot (or several without `--snapshot`, or none of the tag given; the error adds the problems found before it), no readable schema, or an error |
+| Mode | 0 | 1 | 2 | 3 |
+|---|---|---|---|---|
+| Node | `READY`: no blocking finding (warnings allowed) | `BLOCKED`: at least one blocking finding | Wrong usage, or an error that stopped the inspection | `INCOMPLETE`: no blocking finding, but the live state asked for with `--nodetool` not read completely (`LIVE_UNAVAILABLE`) |
+| Aggregate | `READY` | The cluster is not ready (any blocking finding of the aggregate, `NODE_BLOCKED` and `NODE_INCOMPLETE` included) | Wrong usage, the directory is not a directory, or an error | – |
+| Rollback | `NOTHING_TO_READ`, `READS_LISTED` or `NO_READ_NEEDED` | `NEEDS_ATTENTION` | Wrong usage (the error says which; a `--snapshot` that is a path rather than a tag), no `pre-hcd-<timestamp>` snapshot (or several without `--snapshot`, or none of the tag given; the error adds the problems found before it), no readable schema, or an error | – |
 
 **The JSON report.** Each report is one JSON object with `tool` (`dsepreflight`), `format_version` (1), `kind`
 (`node`, `aggregate` or `paxos_rollback`), `software_version` (the HCD 2.0 release of the tool), `generated_at` and
-`result`.
+`result` (for a node report `READY`, `BLOCKED` or `INCOMPLETE`).
 
 - A node report adds `hostname`; `node` (host id, addresses, cluster name, data center, rack, releases and schema
   version from `nodes/local`, and `installed_dse_version` from `ds_version.txt`); `peers` (from `nodes/peers`);
@@ -129,12 +131,13 @@ a usage error too.
   directories and sstables read, the `partitions` with their reads, the `problems`, and the cqlsh files written
   (section 5 below).
 
-The screen report of a node prints a header (node, DSE release, number of peers: `none (no nodes/peers file, see
-NO_PEERS_FILE)` when `NO_PEERS_FILE` is reported, `not used (see UNREADABLE_INPUT)` when `nodes/peers` cannot be read or
-trusted), the result with its counts (`Result: READY (0 blocking, 2 warnings, 5 notes)`, for example), the findings by
-severity (`[<code>] <message>`, then `What to do:` and the remedy), the upgrade path with its "Upgrade steps for this
-node", and the exit code of each `nodetool` command. The peers, the inputs, the access controls and the `nodetool`
-outputs are in the JSON only.
+The screen report of a node prints a header (node, DSE release, number of peers:
+`none (no nodes/peers file, see NO_PEERS_FILE)` when `NO_PEERS_FILE` is reported, `not used (see UNREADABLE_INPUT)` when
+`nodes/peers` cannot be read or trusted), the result with its counts (`Result: READY (0 blocking, 2 warnings, 5 notes)`,
+for example, or `Result: INCOMPLETE (0 blocking, 3 warnings, 3 notes; the live state was not checked completely, see
+LIVE_UNAVAILABLE)`), the findings by severity (`[<code>] <message>`, then `What to do:` and the remedy), the upgrade
+path with its "Upgrade steps for this node", and the exit code of each `nodetool` command. The peers, the inputs, the
+access controls and the `nodetool` outputs are in the JSON only.
 
 **The upgrade path.** Every node report also gives, under `upgrade_path`:
 
@@ -170,6 +173,8 @@ outputs are in the JSON only.
 ## 3. Node mode: every finding
 
 **Blocking** findings make the node `BLOCKED` (exit 1): resolve them (most on DSE), then run the tool again.
+Without one, a node whose live state could not be read completely (`LIVE_UNAVAILABLE`) is `INCOMPLETE` (exit 3): make
+`nodetool` reach DSE and run the tool again.
 **Warnings** allow the upgrade but ask for an action or a decision: read each one. **Info** findings are notes. A code
 can have more than one severity; the table says when. Sections cited are those of [RUNBOOK.md](RUNBOOK.md) (the same
 numbers in [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md), which keeps the full text).
@@ -331,7 +336,7 @@ Whether the nodes agree on `storage_port` and on their TLS settings is checked b
 
 | Code | Severity | What it checks | What the operator does |
 |---|---|---|---|
-| `LIVE_UNAVAILABLE` | warning | A `nodetool` command failed, timed out or could not run | Check that DSE runs and that `nodetool` reaches it (host, port, user and password file: `--nodetool-arg`, with `-pwf <file>` rather than `-pw <password>`, which the process list shows) |
+| `LIVE_UNAVAILABLE` | warning | A `nodetool` command failed, timed out or could not run (any of them, `gossipinfo` and `tpstats` included, and a command failing on an argument `nodetool` rejects): the node is `INCOMPLETE` (exit 3) unless a finding blocks. Only `listpendinghints`, which DSE 6.8 and 6.9 lack, is skipped when `nodetool` rejects it as an unknown command (`LIVE_COMMAND_UNKNOWN`) | Check that DSE runs and that `nodetool` reaches it (host, JMX port, user and password file: `--nodetool-arg`, with `-pwf <file>` rather than `-pw <password>`, which the process list shows). DSE's `nodetool` runs without the `CASSANDRA_HOME`, `CASSANDRA_CONF`, `CASSANDRA_INCLUDE`, `JAVA_OPTS` and other variables of the tool's launch, taking its configuration from its own installation, and on the tool's Java unless `--nodetool-java-home <dir>` names another (DSE 5.1's needs Java 8). Then run the tool again |
 | `LIVE_COMMAND_UNKNOWN` | info | A command this DSE release does not have (the `nodetool` of DSE 6.8.65 and of DSE 6.9.26 has no `listpendinghints`); the hints directory is still checked on disk | Nothing |
 | `LIVE_STATUS` | warning | Nodes not `UN` in `nodetool status` | Every node must be `UN` before a node is upgraded (section 3a, P1) |
 | `LIVE_SCHEMA` | warning | More than one schema version in `nodetool describecluster` | One version before the first upgrade; exactly two in the mixed phase, which is expected (section 3a, P2) |
@@ -360,15 +365,16 @@ cluster as a whole, whatever the number of data centers. It never reads a node's
 result is `READY` (exit 0) when it has no blocking finding, else `BLOCKED` (exit 1). It reads each report strictly and
 fails closed: every key the node inspection always writes must be there, with its type, once.
 
-`READY` needs all of these: every report is a complete node report of this tool, of its report format and of the
-release of the tool that aggregates, written at most 24 hours before the aggregate; no node report is blocked; every
-node runs the same DSE release, with one schema version and one cluster name; no node is reported twice; every DSE peer
-a report lists has a report of its own (a peer already on HCD 2.0 needs none); no ready node records no peer while
+`READY` needs all of these: every report is a complete node report of this tool, of its report format and of the release
+of the tool that aggregates, written at most 24 hours before the aggregate; no node report is blocked or incomplete;
+every node runs the same DSE release, with one schema version and one cluster name; no node is reported twice; every DSE
+peer a report lists has a report of its own (a peer already on HCD 2.0 needs none); no ready node records no peer while
 another node has a report; every DSE node has the same `storage_port`.
 
 | Code | Severity | What it checks | What the operator does |
 |---|---|---|---|
 | `NODE_BLOCKED` | blocking | Node reports not ready: each listed with its blocking codes, or as `BLOCKED` without a blocking finding | Resolve them, then run the tool on those nodes again |
+| `NODE_INCOMPLETE` | blocking | Node reports whose live state was not checked completely: `INCOMPLETE`, or `READY` with a `LIVE_UNAVAILABLE` finding (a blocked one is left to `NODE_BLOCKED`) | On each node, make `nodetool` reach DSE (see `LIVE_UNAVAILABLE` in its report), run the tool again with `--nodetool`, then aggregate again |
 | `MISSING_REPORT` | blocking | A DSE node listed in some report's `peers` has no report of its own (a peer already on HCD 2.0 needs none) | Run the tool on it and add its report; a stale entry of a node that left is refreshed by a restart of DSE on the nodes listing it |
 | `NO_PEERS_RECORDED` | blocking | A ready node report records no peer (its `nodes/peers` missing, said by `NO_PEERS_FILE` when that node was counted, or empty) while the reports are of more than one node: its `nodes/peers` is lost or stale, and its report counted the node alone, or could not count it *(unit tests only)* | On each node named, restart DSE and wait until `nodetool status` shows its peers (DSE then writes `nodes/peers` anew), run the tool on it again and aggregate again; apply no remedy of `SYSTEM_AUTH_REPLICATION` or `KEYSPACE_REPLICATION` from the reports it replaces; if `nodes/peers` still records no peer, report to the upgrade owner |
 | `DUPLICATE_REPORT` | blocking | More than one report for one node: the same host id, or the same broadcast address | Keep the latest report of each node |
@@ -377,7 +383,7 @@ another node has a report; every DSE node has the same `storage_port`.
 | `CLUSTER_NAMES` | blocking | The reports come from more than one cluster | Aggregate one cluster at a time |
 | `MIXED_TOOL_BUILDS` | blocking | The reports come from different releases of the tool, or from another release than the one aggregating | Run the tool of the HCD 2.0 release to be installed on every node, and aggregate with that release |
 | `MIXED_STORAGE_PORTS` | blocking | The DSE nodes differ in `storage_port`. A report without one counts as 7000, the default of both products; `07000` reads as octal and `0x1B62` as hexadecimal, as a YAML loader reads them. Why it matters: DSE's pre-4.0 messages give addresses without a port, and HCD 2.0 completes them with its own `storage_port` | Make every DSE node's `cassandra.yaml` set the `storage_port` DSE runs with, the same everywhere. Check by hand DSE's JVM options for `-Dcassandra.storage_port` (and, with internode encryption, `-Dcassandra.ssl_storage_port`): each must be absent or give the file's port (appendix A.11). Run the tool again. Carry that port into HCD 2.0 unchanged (section 3b step 3) |
-| `UNREADABLE_REPORT` | blocking | A file that is not JSON or not a JSON object, is over 16 MiB, writes a key twice, or is not a node report of this tool and of its report format (another tool, another `kind`, no or another `format_version`); a node report without a key the node inspection always writes (`software_version`, `generated_at`, `result`, `node`, `peers`, `findings`, `upgrade_path` with its `settings`, `access_controls`), with a value of the wrong type, a `result` other than `READY` or `BLOCKED`, a `generated_at` that is no time, an empty entry in its peers, findings or settings, or a finding without a code or severity; a `READY` report whose node section lacks the host id, the addresses, the cluster name, the release or the schema version | Run the tool again on those nodes with `--json`, with the same release, and remove from the directory any file that is not a node report of this tool |
+| `UNREADABLE_REPORT` | blocking | A file that is not JSON or not a JSON object, is over 16 MiB, writes a key twice, or is not a node report of this tool and of its report format (another tool, another `kind`, no or another `format_version`); a node report without a key the node inspection always writes (`software_version`, `generated_at`, `result`, `node`, `peers`, `findings`, `upgrade_path` with its `settings`, `access_controls`), with a value of the wrong type, a `result` other than `READY`, `BLOCKED` or `INCOMPLETE`, an `INCOMPLETE` report without a `LIVE_UNAVAILABLE` finding, a `generated_at` that is no time, an empty entry in its peers, findings or settings, or a finding without a code or severity; a `READY` or `INCOMPLETE` report whose node section lacks the host id, the addresses, the cluster name, the release or the schema version | Run the tool again on those nodes with `--json`, with the same release, and remove from the directory any file that is not a node report of this tool |
 | `STALE_REPORT` | blocking | Reports written more than 24 hours before the aggregate, or more than 10 minutes after its time (the message gives the time of each and of the aggregate). | Run the tool again on those nodes, then aggregate the new reports at once; check the clocks of the nodes if a report was written after the aggregate |
 | `NO_REPORT` | blocking | No readable node report in the directory | Collect the `--json` report of every DSE node into one directory |
 | `INTERNODE_TLS` | warning | The DSE nodes differ in `internode_encryption`, or, with encryption, in `ssl_storage_port` | Give every DSE node the same settings before the upgrade; the remedy explains which port each product dials, and asks for the JVM option check by hand (appendix A.11) |
@@ -455,8 +461,8 @@ prints both. Run the `SERIAL` file through another node, and the `LOCAL_SERIAL` 
 data center, with `cqlsh <node> -f <file>`: through a DSE node while one exists, as a role with `SELECT` on these
 tables, with the other replicas of these partitions up. Run each file again until no statement fails; do not start DSE
 before every read has succeeded (step 6). When the result is `NEEDS_ATTENTION`, each file starts with `-- INCOMPLETE:`
-(what it leaves out) or `-- NOTE:` (it leaves nothing out; the other consistency needs attention). A read to check is
-preceded by `-- CHECK by hand`.
+(what it leaves out; a mark of the rollback mode's files, not the node result `INCOMPLETE` of section 3) or `-- NOTE:`
+(it leaves nothing out; the other consistency needs attention). A read to check is preceded by `-- CHECK by hand`.
 
 ## 6. What the tool does not check
 
@@ -499,8 +505,10 @@ lines that start with `-`); the data, commit log and hints directories; and the 
 node (DSE 5.1 has none: by default `/var/lib/cassandra/metadata`, or `metadata_directory` of DSE's `cassandra.yaml`, or
 `--metadata-dir`; `METADATA_DIRECTORY_ASSUMED` names it). With `--nodetool`, the read-only commands `version`, `status`,
 `describecluster`, `statusthrift`, `compactionstats`, `netstats`, `listendpointspendinghints`, `gossipinfo` and
-`tpstats`. **Flush first:** `nodetool flush system`, `nodetool flush system_schema` and `nodetool flush system_auth`,
-one keyspace per command (`SSTABLES_ONLY` names the three).
+`tpstats`, run on Java 8: DSE 5.1's `nodetool` runs on Java 8 only, so pass `--nodetool-java-home <DSE's Java 8>`
+(otherwise they run on the tool's JDK 17, which DSE 5.1's `nodetool` does not take: `LIVE_UNAVAILABLE`, the node
+`INCOMPLETE` unless a finding blocks). **Flush first:** `nodetool flush system`, `nodetool flush system_schema` and
+`nodetool flush system_auth`, one keyspace per command (`SSTABLES_ONLY` names the three).
 
 **The report.** The header names the source (`DSE 5.1 preflight inspection for the upgrade to HCD 2.0`), the release
 (`DSE release: DSE 5.1.51 (release 3.11.3.5151, …)`) and the peers of `system.peers`; there is no SAI version to pin.
@@ -562,6 +570,7 @@ checks are not made.
 | `NON_CORE_WORKLOAD`, `SEARCH_INDEX`, `GRAPH_KEYSPACE`, `NON_CORE_KEYSPACE`, `ADVANCED_REPLICATION`, `TIERED_STORAGE`, `REMOVED_COMPACTION`, `SOLR_DATA` | blocking | The traces an upgraded node refuses at start: workloads of `system.local` and `system.peers`, search indexes, graph, Analytics, DSEFS and CFS keyspaces, `dse_advrep`, tiered storage and in-memory compaction, `DateTieredCompactionStrategy`, `solr.data` (also from `-Ddse.solr.data.dir`) | Section 1 item 1b |
 | `COMPACT_STORAGE`, `SASI_INDEX` | blocking | `COMPACT STORAGE` tables; SASI indexes | `DROP COMPACT STORAGE` after `upgradesstables`; `DROP INDEX` (section 1 item 2) |
 | `UNLOADABLE_KEYSPACE`, `UNLOADABLE_TYPE`, `UNLOADABLE_TABLE`, `UNLOADABLE_CLASS`, `TDE_TABLE` (schema), `LEGACY_AUTH_TABLES`, `JAVASCRIPT_UDF`, `UDF_LANGUAGE`, `TRIGGER` | blocking (`TRIGGER` a warning) | As in section 3 above, on DSE 5.1's schema | As in section 3 above, on DSE 5.1 |
+| `COLUMN_TYPE` | blocking | A column of a table or a view of a type HCD 2.0 loads but does not write for DSE 5.1: a type outside those of Cassandra 3.11 and DSE's geometric and date range types, such as a custom type (a type HCD 2.0 cannot load, or a view whose base table it cannot load, is `UNLOADABLE_TABLE`); an upgraded node refuses to start on it | Drop the column on DSE 5.1, once its secondary indexes and the views that select it are dropped (the views created again without it), or its table for a column of the primary key (section 1 item 2) |
 | `ROW_LEVEL_ACCESS` (schema and grants) | blocking | Tables restricted to rows (`DSE_RLACA`), and `rows/` grants, whether or not a table is still restricted | `UNRESTRICT ROWS` on each table, then `REVOKE` each grant (section 1 item 1) |
 | `RESTRICTED_VIEW` | blocking | Views restricted to rows in this node's schema (another node's reports may not show them: the aggregate names every node) | `REVOKE` the view's `rows/` grants, drop it and create it again; never `UNRESTRICT ROWS` on a view (section 1 item 1) |
 | `VIEW_TABLE_ROW` | blocking | A row of `system_schema.tables` named after a view, or with its id: the row a failed `UNRESTRICT ROWS` on a view leaves | Repair it on the node while DSE 5.1 runs there (section 6); a node already down: section 6, "A node already down" |
@@ -575,9 +584,10 @@ checks are not made.
 
 ### 7.2 Aggregate of DSE 5.1 reports
 
-The aggregate works as section 4 above says (its header names DSE 6 whatever the release of the reports), with these
-differences. A report with a `dse51` section is a DSE 5.1 report; a ready one without its lists of restricted views and
-leftover rows is `UNREADABLE_REPORT`.
+The aggregate works as section 4 above says, with these differences. Its header names the release of the nodes:
+`DSE 5.1 preflight inspection, cluster aggregate`, or `DSE 5.1 and DSE 6 …` beside `MIXED_SOURCES`. A report with a
+`dse51` section is a DSE 5.1 report; a ready one without its lists of restricted views and leftover rows is
+`UNREADABLE_REPORT`.
 
 | Code | Severity | What it checks | What the operator does |
 |---|---|---|---|
@@ -638,7 +648,7 @@ copies of the record); its JSON report has `kind` `dse51_rollback_check`, with `
 | `HINTS` | info | The version-1 files kept, by target | Nothing |
 | `SNAPSHOT_MISSING`, `SNAPSHOT_AMBIGUOUS` | blocking | No complete `pre-hcd-*` snapshot (`system.local`, `system.peers` and DSE 5.1's ten `system_schema` tables, with sstables of `system.local` and `system_schema.keyspaces`), or none of the tag given; several without `--snapshot` | Find the snapshot taken before the upgrade, or pass `--snapshot <tag>` |
 | `SNAPSHOT` | info | The snapshot the restore takes | Nothing |
-| `MARKER_NOT_FOUND`, `METADATA_UNREADABLE` | blocking | The metadata directory read holds no `dse51-upgrade-in-progress`, is missing, or cannot be listed: not HCD 2.0's metadata directory, or HCD 2.0 never completed a start in the mode | Pass `--metadata-dir` with HCD 2.0's `metadata_directory`; it may remain alone, only on the conditions of runbook section 4 step 4 (HCD 2.0's logs since the drain show neither that it wrote the marker nor that it could not) |
+| `MARKER_NOT_FOUND`, `METADATA_UNREADABLE` | blocking | The metadata directory read holds no `dse51-upgrade-in-progress`, is missing, or cannot be listed: not HCD 2.0's metadata directory, or HCD 2.0 never got past its startup checks in the mode, a post-action of which writes the marker; the message adds when the files show such a start (a segment of DSE 5.1 it replayed, the record `dse51-system-columns`, which every rollback removes), for a missing directory when the commit log shows that HCD 2.0 started (a segment it wrote or replayed), which makes that directory not HCD 2.0's, and when the commit log was not read | Pass `--metadata-dir` with HCD 2.0's `metadata_directory` (the directory a line `Wrote the DSE 5.1 upgrade marker <path>` of its logs names). For that directory: when the files show such a start, or HCD 2.0's logs say it could not write the marker or that a post-action of its startup checks failed, create the marker by hand and check again; otherwise it may remain alone only on the conditions of runbook section 4 step 4 (HCD 2.0's logs since the drain show its start refused, with none of those lines before it); else stop and report to the upgrade owner |
 | `MIXED_PHASE_MARKER`, `DSE51_SYSTEM_COLUMNS`, `DSE51_SYSTEM_COLUMNS_COPIES` | info | The marker, kept; the record, which the rollback deletes; its unreadable copies, kept | As the report lists |
 | `SAI_FILES` | warning | `SAI+` component files left (DSE 5.1.51 ignores them and removes them with their sstable) | Remove them or leave them; the rollback goes on |
 | `UNREADABLE_INPUT`, `INSPECTION_ERROR`, `DEFAULTS_ASSUMED` | blocking; blocking; info | DSE's `cassandra.yaml`, a data or table directory that cannot be read; a part of the check that failed; the defaults taken | Run as HCD 2.0's user or root, pass the files or directories; report an `INSPECTION_ERROR` |

@@ -4722,7 +4722,7 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    `ps -ef | grep -o '[c]assandra.sai.latest.version=[a-z]*'` (the earlier pattern also printed the empty match of the
    `grep` process itself; no other `ps | grep` in the documents); the reference's header history gains the entry. The
    P22 fix of `LIVE_UNAVAILABLE` (a separate worker) leaves `PREFLIGHT.md`'s text of it unchanged here. P39 refreshed
-   with the six files (`158ff29966`, on `main` at `5141da547d`; the documents at the source in `0dbaac4515`), its commit
+   with the six files (`158ff29964`, on `main` at `5141da547d`; the documents at the source in `0dbaac4515`), its commit
    subject and PR #130's title and body naming DSE 5.1, 6.8 and 6.9; `ant rat-check` 0 unknown licences. Three review
    rounds (accuracy against the code of the integration head, and the publication audit), every finding fixed: among
    them the hints DSE 5.1 keeps for upgraded nodes (9.7's item 81: reads at `ONE` stale, the hints of tables with a
@@ -4741,9 +4741,11 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    refusal of a start without it names both); the rollback check's remedy of `MARKER_NOT_FOUND` says the rest of the
    rollback applies without the check, with no condition, where the runbook now asks for HCD 2.0's logs; the read
    refusal of a DSE 5.1 node's row-level access control expression advises `UNRESTRICT ROWS` on the DSE 5.1 nodes, a
-   schema change the mixed phase forbids. `dse-to-cc5` merged into `dse-to-cc5-integration` with the skill's `SKILL.md`
-   naming the six files of P39 (mock suite unchanged, 374 checks in 32 scenarios passing); `dse-to-cc5-split-fixes`
-   fast-forwarded to that merge. `plan/patches.md` is updated (section 8's P39 row, P40, 9.5, section 10 and 10.2).
+   schema change the mixed phase forbids. *Fixed (3ev), with the start refusal of a column type the mode does not write;
+   the Java 8 build of the DSE 5.1 nodes stays a check by hand.* `dse-to-cc5` merged into `dse-to-cc5-integration` with
+   the skill's `SKILL.md` naming the six files of P39 (mock suite unchanged, 374 checks in 32 scenarios passing);
+   `dse-to-cc5-split-fixes` fast-forwarded to that merge. `plan/patches.md` is updated (section 8's P39 row, P40, 9.5,
+   section 10 and 10.2).
 
 3et. (2026-11-17) **The preflight: a node whose live state was not read is not `READY`, and DSE's `nodetool` runs
    without the tool's environment.** Found in a local run on a single DSE 6.8.65 tarball node: `dsepreflight --nodetool
@@ -4843,6 +4845,128 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    F2: no stream runs during the flag drop); its F2 says both "If the start fails: restore `cassandra.yaml`, and report"
    and "Never start the node in `DSE_5_1` again" (the lab keeps the second). Open for the coordinator and the owner (not
    in 9.7, whose items 91 to 95 this decision leaves alone). `plan/patches.md` 9.5 records the cells the proof covers.
+
+3ev. (2026-11-17) **The DSE 5.1 code's texts found while writing `RUNBOOK-DSE51.md` (3es), fixed; the reader
+   documents brought to the preflight's `INCOMPLETE` (3et) and to the lab run of 3eu; the owner's answers to the two
+   points 3et left open.** The owner, on the points 3es recorded: "fix 1 to 5; the JDK is fine as a manual check".
+   Each fix is a follow-up commit, subject ", decision 3ev", on the patch that owns the code, the patches above it
+   restacked:
+   1. (P36) the printed cluster aggregate was headed `DSE 6 preflight inspection, cluster aggregate` whatever the
+      release of its reports: it now names it, `DSE 5.1 …` when every report is of a DSE 5.1 node, `DSE 5.1 and DSE 6
+      …` beside `MIXED_SOURCES`, `DSE 6 …` otherwise and without a report (not written to JSON: a reader tells a DSE
+      5.1 node by its report's `dse51` section; the JSON of a DSE 6 aggregate unchanged). The other texts of the
+      aggregate already named DSE 5.1's tables and remedies; checked against 3et's `NODE_INCOMPLETE`, which uses no
+      header.
+   2. (P31; P29 and P35 for texts of the same kind) in `DSE_5_1` the WARN `No DSE peers found, the mode can be dropped`
+      named `internode_compatibility_mode NONE` only: it now says to stop the node, delete the marker and the two
+      records (each with its `.tmp` file, the record of DSE 5.1's columns with its `.unreadable-<time>` copies) and
+      start it set to `internode_compatibility_mode NONE with storage_compatibility_mode HCD_1`; the content of a new
+      DSE 5.1 marker, two notes of the DSE 5.1 inspection (`MIXED_PHASE_MARKER`, `DSE51_SYSTEM_COLUMNS`) and, from the
+      reviews, the refusal of an SAI index in `DSE_5_1` (P33: "once the upgrade is complete
+      (internode_compatibility_mode NONE with storage_compatibility_mode HCD_1 on every node)") say the same. DSE 6's
+      texts unchanged, among them the two texts of the grants that `DSE_5_1` shares with `DSE_6` and that name the end
+      state only.
+   3. (P37) the rollback check's `MARKER_NOT_FOUND` remedy let the rest of the rollback go on without the check,
+      unconditionally. It now carries the runbook's condition, made positive: HCD 2.0's logs since DSE 5.1's drain
+      show its start refused with no line `Wrote the DSE 5.1 upgrade marker`, `Unable to write the DSE 5.1 upgrade
+      marker` or `Failed to run startup check post-action on` before it; after the second or third, the marker is
+      created by hand; otherwise DSE 5.1 is never started and the upgrade owner is told. The tool does not read the
+      logs (their directory is HCD 2.0's), but checks what its files tell: a replayed DSE 5.1 segment, or the record
+      `dse51-system-columns`, which HCD 2.0 writes after its startup checks (a post-action of which writes the marker)
+      and every rollback removes, show a start past them (not `dse51-peers-seen`, which a rollback keeps), and
+      the remedy then leaves the logs out (the marker by hand); a segment HCD 2.0 wrote or replayed shows that it
+      started, and since its commit log creates every directory first, a missing metadata directory is then not HCD
+      2.0's; a commit log not read is said. The quoted words come from `DseUpgradeMarker.writtenText` and
+      `notWrittenText` and `StartupChecks.POST_ACTION_FAILED`, which the start now logs with (output unchanged, DSE 6
+      included).
+   4. (P33) the refusal of a read carrying DSE 5.1's row-level access control expression (kind 4) advised `UNRESTRICT
+      ROWS` on the DSE 5.1 nodes, a schema change the mixed phase forbids: it now says to upgrade no further node and
+      report, the restriction removed on DSE 5.1 only once every upgraded node is rolled back (as before the upgrade:
+      for a table `UNRESTRICT ROWS` then the `REVOKE`s, for a view the grants revoked and the view created again,
+      never `UNRESTRICT ROWS` on it). The reviews found the same unconditional advice in the other `DSE_5_1` remedies
+      that roll a node back, now conditioned the same way ("if no other node runs this software, …; otherwise, in the
+      mixed phase, which makes no schema or grant change …, upgrade no further node and report to the upgrade owner"):
+      the access control check's refusal and periodic ERROR (which also asked for a `REVOKE` it then forbade), the
+      refusal of a DSE Search index, and the refusal of the features outside DSE core when its remedies include a
+      schema change (restarting peers as plain Cassandra nodes and deleting `solr.data` stay unconditional). DSE 6's
+      texts unchanged. `MIXED_PHASE_MARKER` names `dse51-peers-seen` among the files to delete too.
+   5. (P34 for the text, P36 for a new preflight check) the start refused for a column of a type the mode does not
+      write named the flag drop as its only remedy and said the rollback was no longer possible. Where such a column
+      can come from (the analysis): a statement in the mode refuses it; a node in the mode applies no schema change
+      that carries one, pushed or pulled; a node that ran outside the mode is refused first by the check of the files
+      it wrote; the refusal comes after the schema load and before the commit log replay. So the column came with DSE
+      5.1's schema (a type of a class both products load, such as a custom type: DSE 5.1 reads it, so the texts now say
+      "a type this software does not write for DSE 5.1" rather than "DSE 5.1 cannot read"), the last node of the
+      upgrade included, or from a run of this node outside the mode (its flag drop undone). The refusal gives a remedy
+      for each: keep the mode, roll back, drop the column on DSE 5.1 before the first node (in the mixed phase, report);
+      or, once no node runs DSE 5.1, the flag drop again. The smallest fix that leaves a safe path: the text, and the
+      preflight check that keeps the first case from reaching a node, `COLUMN_TYPE` (blocking, the rule of the start
+      check on the tables and views the DSE 5.1 inspection builds; a type HCD 2.0 cannot load, and a view whose base
+      table it cannot load, stay `UNLOADABLE_TABLE`'s), named by the Schema step. Not checked, for the owner: the
+      refusal comes after the start's first write of the local node's metadata, so the rollback check may see that
+      write in the commit log (`COMMITLOG_UNFLUSHED`), in which case the runbook stops and reports; moving the check
+      before that write would need the column types read from the rows of `system_schema`.
+   6. The Java 8 build of the DSE 5.1 nodes stays a check by hand (the owner).
+   Not changed, with the reason: the order "UNRESTRICT ROWS, then REVOKE" of the kind-4 text, the procedure's order,
+   where the start refusal lists the remedies as a set; the key of the count of the refused statements in `nodetool
+   compatstatus` (`schema change with a column type DSE 5.1 does not read`), kept as a key.
+   The commits, each on its owning patch, the patches above restacked (heads before → after, pushed with
+   `--force-with-lease` on the heads of the push of 3et): P29 `88a0e31bea` → `2994918c1b`, P30 `531dd5dda4` →
+   `a6fa731c82`, P31 `545a144c2c` → `c4b89f98af`, P32 `adccd44342` → `35f977bf9b`, P33 `4ca723f2ec` → `b39acdb618`, P34
+   `d522c677e2` → `b5d69c7676`, P35 `a710cc2618` → `7371bcc97a`, P36 `483c09b065` → `7288d70512`, P37 `ad08121ce4` →
+   `3e14c94334`, P38 `678dfd9484` → `cc078f9964`; the follow-up is the head of its owning branch, but on P36, whose two
+   follow-ups are `e3f28aef33` (item 1) and its head (item 5); each branch keeps its commit count plus its follow-ups,
+   every PR open, draft, on its base. The restack's conflicts, resolved by hand: P33's tests (the lines of the offline
+   markers exist only from P35), P34 (`PREFLIGHT_CODE` and its words are P36's), P35's base commit (the suffix of the
+   non-core texts in `Dse6NonCoreTracesTest`) and its follow-up, P36's second follow-up (`Dse51ColumnTypes` and its
+   test, taken from the squashed result), P37's base commit (`Dse51NodeInspector`'s `MIXED_PHASE_MARKER` and
+   `Dse51PreflightTest`); the range-diffs show only the follow-ups and context lines, and P38's diff from its old head
+   equals the integration port's. The integration branch: one commit, `e067c0cd46` on `24778aa3a2`, the sum of the
+   follow-ups, then `dse-to-cc5` with these records merged into it, `dse-to-cc5-integration` and
+   `dse-to-cc5-split-fixes` both at that merge. Gate, JDK 17: `ant jar` at P25 and P27 and at every rebuilt branch; at
+   P29 `Dse51StartupChecksTest` (14) and `Dse6StartupChecksTest` (38); at P31 `Dse51PeersTest` (9); at P33
+   `Dse51RlacExpressionTest` (6), `Dse6AccessControlCheckTest` (41), `Dse6NonCoreTracesTest` (25),
+   `Dse6IndexClassesTest` (8), `Dse6SchemaFreezeTest` (8); at P34 `Dse51ColumnTypesTest` (11), `SerializationHeaderTest`
+   (11), `Dse51ModeConfigTest` (16) and the in-JVM `Dse51CompressorsStartupTest` (5); at P35 `Dse51PreflightTest` (33);
+   at P36 `ClusterAggregateTest` (47), `Dse51PreflightTest` (47), `DsePreflightTest` (158), `Dse51ColumnTypesTest` (11)
+   and the in-JVM test; at P37 `Dse51RollbackInspectionTest` (24), `Dse51StartupChecksTest` (24),
+   `Dse6StartupChecksTest` (38); at P38 and on the integration commit every class above (`Dse6NonCoreTracesTest` 26,
+   `Dse51PreflightTest` 48, `DsePreflightTest` 159, `Dse51RollbackInspectionTest` 29, `Dse51ModeConfigTest` 18) and the
+   in-JVM test, with checkstyle and checkstyle-test, all green; `Dse6SchemaFreezeTest` failed once in that run at P33,
+   P38 and the integration commit ("Unable to gossip with any peers" in its class setup, before any test) and passed
+   when rerun alone at the three heads; after the last review's javadoc change of P33's test, `Dse6NonCoreTracesTest`
+   (25, 26, 26), checkstyle and checkstyle-test again green at the three heads. Ten review rounds (seven of the code and
+   the restack, three of the documents); every finding fixed but four, answered: the integration merge and the heads
+   above, recorded as pushed, pushed in the same push as these records; the kind-4 order (above); the periodic ERROR
+   that names the rollback for its grants and again for its tables (one sentence per kind, kept); the
+   `MIXED_PHASE_MARKER` note that names the two records but not their `.tmp` and `.unreadable` copies, which the
+   neighbouring `DSE51_SYSTEM_COLUMNS` note lists (the split kept). The reader documents: `RUNBOOK-DSE51.md` (appendix
+   A's texts as the code now writes them, `COLUMN_TYPE` in section 1 item 2 and in the table of section 7),
+   `PREFLIGHT.md` (section 7: `COLUMN_TYPE`, `MARKER_NOT_FOUND`, the aggregate's header), and the texts of 3et
+   (`INCOMPLETE`, exit 3, `NODE_INCOMPLETE`, `--nodetool-java-home`, the P22 to P24 texts) in `PREFLIGHT.md`,
+   `RUNBOOK.md` and `RUNBOOK-REFERENCE.md`, with their DSE 5.1 counterparts, each checked against the code of the new
+   heads; P39 refreshed with them (section 10).
+   Two additions the coordinator asked for, in the reader documents: the flag drop is a rolling restart, the mode being
+   read only at a node's start (`OVERVIEW.md` phase 4, `RUNBOOK.md`, `RUNBOOK-REFERENCE.md` and `RUNBOOK-DSE51.md`
+   section 5); no performance claim (`OVERVIEW.md`'s limits: no parity measured or claimed with DSE 6.8, 6.9 or 5.1, the
+   workload to benchmark on HCD 2.0, with the settings that stay after the flag drop, before the upgrade). From the
+   review of the documents: 3a P0 passes on `READY` only (an `INCOMPLETE` report is fixed and the tool run again), in
+   the three runbooks. Left as it was: the documents' "not run end to end" for the upgrade from DSE 5.1; the lab run of
+   3eu, which left that status open for the coordinator and the owner, is not taken as that validation here; only the
+   clause that no HCD 2.0 node had run in a cluster with DSE 5.1 nodes, which that run made untrue, is dropped
+   (`OVERVIEW.md`, `RUNBOOK-DSE51.md`). `RUNBOOK-REFERENCE.md`'s header history records the changes of `RUNBOOK.md`. The
+   "Not validated" list of `RUNBOOK-DSE51.md` is kept as it is, for the same reason, although the runbook's fixes from
+   that run name the preflight and the flag drop it ran.
+   The findings of the lab run of 3eu, fixed in `RUNBOOK-DSE51.md`: (1) the preflight of section 1 item 0 and of 3a P0
+   needs `--nodetool-java-home <DSE's Java 8>` (without it, `INCOMPLETE`, exit 3); (2) the `stream_entire_sstables:
+   false` of 3b dropped: nodes in the mode and without it meet only during the flag drop, which streams nothing between
+   them, the setting kept for an `sstableloader` into a node still in the mode; (3) F2's start that fails: leave the
+   node stopped with `NONE` and `HCD_1`, never back to `DSE_5_1` (the deletions are done), and report; (4) the staging:
+   JDK 17 as a tarball or as a package, as long as DSE 5.1, its tools and its `nodetool` keep DSE's Java 8 as their
+   `java`.
+   The answers of the owner to the two points 3et left open: `--nodetool-java-home`, `--nodetool-arg` and
+   `--nodetool-timeout` without `--nodetool` stay silently ignored; `INCOMPLETE` stays strict (a failure of any live
+   command, `gossipinfo` and `tpstats` included). No code change for either.
 
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.

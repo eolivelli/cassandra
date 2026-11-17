@@ -16,10 +16,10 @@ limitations under the License.
 
 # <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.0)
 
-> **Version 1.0, not for production.** This procedure has not been run end to end against a DSE 5.1 cluster: no node of
-> HCD 2.0 has run yet in a cluster with DSE 5.1 nodes. What it rests on is in the Validated list below. It is the
-> operator's text for the upgrade from DSE 5.1.51; the upgrade from DSE 6.8 or 6.9 is [RUNBOOK.md](RUNBOOK.md), which
-> this file follows in its structure and cites where a step is the same.
+> **Version 1.0, not for production.** This procedure has not been run end to end against a DSE 5.1 cluster. What it
+> rests on is in the Validated list below. It is the operator's text for the upgrade from DSE 5.1.51; the upgrade from
+> DSE 6.8 or 6.9 is [RUNBOOK.md](RUNBOOK.md), which this file follows in its structure and cites where a step is the
+> same.
 
 | | |
 |---|---|
@@ -240,25 +240,28 @@ tool only, never in place of DSE's Java 8. The tool reads `system.local`, `syste
 `system_auth` from their sstables, so on the running node first flush them, one keyspace per command:
    ```
    nodetool flush system && nodetool flush system_schema && nodetool flush system_auth
-   JAVA_HOME=<jdk17> /tmp/hcd/tools/bin/dsepreflight --nodetool <dse home>/bin/nodetool --json /tmp/preflight-$(hostname).json
+   JAVA_HOME=<jdk17> /tmp/hcd/tools/bin/dsepreflight --nodetool <dse home>/bin/nodetool \
+       --nodetool-java-home <DSE's Java 8> --json /tmp/preflight-$(hostname).json
    ```
 Run it as root or as DSE's OS user. Add `--nodetool-arg=-u --nodetool-arg=<user> --nodetool-arg=-pwf
 --nodetool-arg=<password file>` if JMX needs credentials (never `-pw`); pass `--conf-dir`, `--dse-yaml`, `--dse-home`,
 `--jvm-options` (when `jvm.options` is not next to `cassandra.yaml`) or the directory options if the tool does not find
-DSE's files. Exit 1 is a blocking finding, 0 ready (warnings included), 2 not inspected; run the tool with JDK 17 (a
-JDK the launcher refuses, Java 8 included, also ends it with exit 1, before any report). The tool reads
-`cassandra.yaml` and `jvm.options` only: check by hand on the command line of the running DSE process (as root,
+DSE's files. DSE 5.1's `nodetool` runs on Java 8 only: `--nodetool-java-home` names the Java 8 DSE runs with (its
+installation directory, with `bin/java`). Exit 1 is a blocking finding, 0 ready (warnings included), 2 not inspected, 3
+incomplete (a `nodetool` command failed, `LIVE_UNAVAILABLE`: fix it and run the tool again; it is never ready); run the
+tool with JDK 17 (a JDK the launcher refuses, Java 8 included, also ends it with exit 1, before any report). The tool
+reads `cassandra.yaml` and `jvm.options` only: check by hand on the command line of the running DSE process (as root,
 `tr '\0' ' ' < /proc/<pid>/cmdline`, the pid listening on DSE's client port) the JVM options set elsewhere
 (`cassandra-env.sh`, `JVM_OPTS`, `JVM_EXTRA_OPTS`, `/etc/default/dse`): no `-Dcassandra.start_rpc=true`, no
-`-Dcassandra.force_3_0_protocol_version=true`, no `-Denable-old-dse-state=true`, and each
-`-Dcassandra.storage_port=` or `-Dcassandra.ssl_storage_port=` equal to the file's value. Collect every node's report
-into one directory and run `dsepreflight --aggregate <directory>` with the same release of the tool, within 24 hours of
-the reports: it exits 1 unless every report is ready, with one release (5.1.51), one schema version, one release of
-the tool, and a report for every node of `system.peers`; it also names, per node, the views restricted to rows and the
-leftover view rows, which only the reports of every node together find (a view's `RESTRICT ROWS` is in the schema of the
-node that ran it only, until that node restarts). Write down that schema version. Do not start the upgrade while any
-node or the aggregate reports a blocking finding: resolve each with the "What to do" line it prints. Keep each report:
-its settings to carry feed section 3b step 3. [PREFLIGHT.md](PREFLIGHT.md) section 7 lists the checks.
+`-Dcassandra.force_3_0_protocol_version=true`, no `-Denable-old-dse-state=true`, and each `-Dcassandra.storage_port=` or
+`-Dcassandra.ssl_storage_port=` equal to the file's value. Collect every node's report into one directory and run
+`dsepreflight --aggregate <directory>` with the same release of the tool, within 24 hours of the reports: it exits 1
+unless every report is ready, with one release (5.1.51), one schema version, one release of the tool, and a report for
+every node of `system.peers`; it also names, per node, the views restricted to rows and the leftover view rows, which
+only the reports of every node together find (a view's `RESTRICT ROWS` is in the schema of the node that ran it only,
+until that node restarts). Write down that schema version. Do not start the upgrade while any node or the aggregate
+reports a blocking finding: resolve each with the "What to do" line it prints. Keep each report: its settings to carry
+feed section 3b step 3. [PREFLIGHT.md](PREFLIGHT.md) section 7 lists the checks.
 
 <a id="s1-item1"></a>**1. Row-level access control, on DSE 5.1.** An upgraded node refuses to start while a table or a
 materialized view is restricted to rows (`DSE_RLACA` in its `extensions`) or a `rows/…` grant exists, whether row-level
@@ -318,7 +321,11 @@ nothing; the preflight blocks on any other version (`SSTABLE_FORMAT`). Then, on 
      (by its short name or under `org.apache.cassandra.io.compress`), or that compression is off, and that no map has a
      `min_compress_ratio` above 0;
    * column types, keyspaces, tables, user types and functions the preflight cannot load in HCD 2.0 (`UNLOADABLE_*`,
-     `JAVASCRIPT_UDF`, `UDF_LANGUAGE`): change them as the finding says.
+     `JAVASCRIPT_UDF`, `UDF_LANGUAGE`): change them as the finding says;
+   * every column of a type HCD 2.0 loads but does not write for DSE 5.1, a type outside those of Cassandra 3.11 and
+     DSE's geometric and date range types, such as a custom type (`COLUMN_TYPE`): drop it as the finding says (its
+     secondary indexes and the views that select it first), or its table for a column of the primary key; an upgraded
+     node refuses to start on it (appendix A.3).
 
 <a id="s1-item3"></a>**3. Thrift off.** HCD 2.0 has no Thrift. DSE 5.1.51's installed `cassandra.yaml` has
 `start_rpc: true`, so nearly every node needs `start_rpc: false` (and no `-Dcassandra.start_rpc=true` among its JVM
@@ -374,15 +381,19 @@ center at a time, one node at a time, the seeds of each data center last; a data
 before any other node is upgraded; no step while a data center is down.
 
 <a id="s3-staging"></a>**Staging, before 3a.** As [RUNBOOK.md, "Staging, before 3a"](RUNBOOK.md#s3-staging): JDK 17 as
-an unpacked tarball (for example `/opt/jdk17`), never as a package that could take over the `java` DSE 5.1 runs with
-(DSE 5.1 starts on Java 8 only); write down the Java DSE runs with and check it again after the staging. Unpack HCD 2.0
-(for example into `/opt/hcd`), owned by the OS user DSE runs as (`cassandra` for a package install). Keep the tarball
-file on the node until the node is upgraded.
+an unpacked tarball (for example `/opt/jdk17`) or as a package, as long as DSE 5.1, its tools and its `nodetool` keep
+running on DSE's Java 8 (DSE 5.1 starts on Java 8 only, and its `nodetool` refuses JDK 17): a package must not take over
+the `java` DSE 5.1 runs with, or, if it does, the default `java` is set back to Java 8 and HCD 2.0 gets JDK 17 through
+its `JAVA_HOME`; write down the Java DSE runs with and check it again after the staging. Unpack HCD 2.0 (for example
+into `/opt/hcd`), owned by the OS user DSE runs as (`cassandra` for a package install). Keep the tarball file on the
+node until the node is upgraded.
 
 ### <a id="s3a"></a>3a. Checks before every node (stop on any deviation)
 
-- <a id="s3a-p0"></a>P0. Run `dsepreflight` on the next node, as in section 1 item 0 (the three flushes first). No
-  blocking finding. In the mixed phase the `UPGRADED_PEERS` note and a `PENDING_HINTS` warning for the hints the DSE 5.1
+- <a id="s3a-p0"></a>P0. Run `dsepreflight` on the next node, as in section 1 item 0 (the three flushes first, and
+  `--nodetool-java-home <DSE's Java 8>`: without it the report is `INCOMPLETE`, exit 3, unless a finding blocks).
+  `READY` (exit 0) only: a blocking finding stops, and an `INCOMPLETE` report (exit 3) is fixed and the tool run again,
+  never accepted. In the mixed phase the `UPGRADED_PEERS` note and a `PENDING_HINTS` warning for the hints the DSE 5.1
   nodes keep for upgraded nodes (3b step 0) are expected.
 - <a id="s3a-p1"></a>P1. `nodetool status` on every node: every node `UN` in every node's view.
 - <a id="s3a-p2"></a>P2. `nodetool describecluster` on every node: one schema version before the first upgrade; in the
@@ -509,12 +520,15 @@ node writes are files of version 1, which DSE 5.1 reads; a hint they cannot hold
 most once a minute for each reason: `DSE 5.1 compatibility mode: a hint for <nodes> of <table> was not stored: <reason>;
 the write reaches those nodes only by a repair: repair <table> once the cluster runs one release`: F3 covers it.
 
-<a id="s3b-tools"></a>**Offline sstable tools** on an upgraded node (`sstableupgrade`, `sstabledump`,
-`sstablemetadata`, …): run them with HCD 2.0's `conf/cassandra.yaml` of the `DSE_5_1` mode, so that what they write is
-`me` with DSE 5.1's transaction logs. Do not run `sstablescrub`, `sstablesplit` or `sstableloader` on `oa` data (big
-sstables of a node run outside the mode) in the mode: they would write a deletion or expiration time after 2038 wrong,
-without a failure. While some nodes are in the mode, the nodes without it set `stream_entire_sstables: false`: a node in
-the mode refuses an entire-sstable stream of a version DSE 5.1 does not read.
+<a id="s3b-tools"></a>**Offline sstable tools** on an upgraded node (`sstableupgrade`, `sstabledump`, `sstablemetadata`,
+…): run them with HCD 2.0's `conf/cassandra.yaml` of the `DSE_5_1` mode, so that what they write is `me` with DSE 5.1's
+transaction logs. Do not run `sstablescrub`, `sstablesplit` or `sstableloader` on `oa` data (big sstables of a node run
+outside the mode) in the mode: they would write a deletion or expiration time after 2038 wrong, without a failure. A
+node in the mode refuses an entire-sstable stream of a version DSE 5.1 does not read (appendix A.5). Nodes in the mode
+and nodes without it run together only during the flag drop, which streams nothing between them (no repair and no
+topology change until every node runs `NONE`, F3), so the procedure needs no setting for it. Should data be streamed
+into a node still in the mode by a sender not in it (`sstableloader` included), set `stream_entire_sstables: false` in
+the `cassandra.yaml` that sender runs with (for `sstableloader`, the one it is given).
 
 ## <a id="s4"></a>4. Rolling a node back to DSE 5.1
 
@@ -565,11 +579,17 @@ and DSE 5.1 not started, run the two rollback modes of the tool, from `<hcd>`, a
      `COMMITLOG_UNFLUSHED` (the node was not drained cleanly: `systemctl start hcd`, then repeat from step 1);
      `HINTS_VERSION`, `HINTS_DAMAGED` and `HINTS_UNVERIFIED` block, `HINTS_TRUNCATED`, `HINTS_FOR_HCD` and
      `HINTS_FOR_UNKNOWN_TARGET` warn; `SNAPSHOT_MISSING` or `SNAPSHOT_AMBIGUOUS` (`--snapshot`); `SAI_FILES` warns;
-     `MARKER_NOT_FOUND`: pass `--metadata-dir` with the `metadata_directory` of HCD 2.0's `cassandra.yaml`; it may
-     remain, alone among the blocking findings, only when the report's metadata directory is that one and HCD 2.0's
-     logs since the drain of section 3b step 2 have no line `Wrote the DSE 5.1 upgrade marker` and no line
-     `Unable to write the DSE 5.1 upgrade marker` (a node refused at its start before it wrote the marker, below); after
-     the second, create the marker by hand (an empty file, owned by HCD 2.0's user) and check again.
+     `MARKER_NOT_FOUND`: pass `--metadata-dir` with the `metadata_directory` of HCD 2.0's `cassandra.yaml` (the
+     directory of the path a line `Wrote the DSE 5.1 upgrade marker <path>` of HCD 2.0's logs since the drain of section
+     3b step 2 names). As its "What to do" line says, it may remain, alone among the blocking findings, only when the
+     report's metadata directory is that one, its message does not say that HCD 2.0 went past its startup checks (a
+     segment of DSE 5.1's commit log it replayed, the record `dse51-system-columns`), and those logs show the start of
+     HCD 2.0 refused (the ERROR that ended it, a node refused at its start, below) with no line
+     `Wrote the DSE 5.1 upgrade marker`, `Unable to write the DSE 5.1 upgrade marker` or
+     `Failed to run startup check post-action on` before it. After the second or third line, or when the message says
+     HCD 2.0 went past its startup checks, create the marker by hand (an empty file, owned by HCD 2.0's user) and check
+     again; when it says that the directory read is not HCD 2.0's (HCD 2.0 started on the node), find the right one;
+     otherwise stop and report.
 
 <a id="s4-step5"></a>**5.** Run the reads of step 4 through another node, as [RUNBOOK.md section 4 step
 6](RUNBOOK.md#s4-step6) says, until every read has succeeded; do not start DSE 5.1 before.
@@ -629,24 +649,29 @@ upgrade owner, saying if the node was down longer than the time limit of this se
 
 ## <a id="s5"></a>5. After the last node: the flag drop
 
+The two modes are read only when a node starts: neither can be changed on a running node, so the flag drop is a rolling
+restart that sets `internode_compatibility_mode: NONE` and `storage_compatibility_mode: HCD_1` together. The files of
+the upgrade (the marker, which keeps a node from starting with `NONE`, and the records) are deleted by hand while the
+node is stopped (F2).
+
 - <a id="s5-f1"></a>F1. Refuse unless all of these hold: `systemctl is-active dse` is inactive on every node; P1 on
   every node and one schema version; on every node `nodetool compatstatus` shows no `(pre-4.0 dialect)` line and
   `DSE 5.1 peers on record      : 0`; `grep -v '^#' <metadata_directory>/dse51-peers-seen` prints nothing (or the file
   is absent); `find <data_dir> -name '*_txn_*.log'` prints nothing on every node; monitoring green. An upgraded node
   with no DSE 5.1 node left logs the WARN `No DSE peers found, the mode can be dropped (internode_compatibility_mode
-  DSE_5_1: …)`, the cue for this section (it names `internode_compatibility_mode NONE`; the flag drop also sets
-  `storage_compatibility_mode: HCD_1`, as F2 says), as is the form of the 10-minute status WARN of appendix A.5 that
-  says `… no peer speaks the pre-4.0 dialect any more and none is on record …`.
+  DSE_5_1: …)`, the cue for this section (it names both settings of F2), as is the form of the 10-minute status WARN of
+  appendix A.5 that says `… no peer speaks the pre-4.0 dialect any more and none is on record …`.
 - <a id="s5-f2"></a>F2. One node at a time (with several data centers, one data center after the other): in
   `conf/cassandra.yaml` set `internode_compatibility_mode: NONE` and `storage_compatibility_mode: HCD_1` (both in this
-  one restart: neither `DSE_5_1` value is accepted without the other); `nodetool disablebinary`, wait 15 s; `nodetool
-  drain`, check it (exit 0 and `DRAINED`); `systemctl stop hcd`; delete in `<metadata_directory>`
+  one restart: neither `DSE_5_1` value is accepted without the other); `nodetool disablebinary`, wait 15 s;
+  `nodetool drain`, check it (exit 0 and `DRAINED`); `systemctl stop hcd`; delete in `<metadata_directory>`
   `dse51-upgrade-in-progress`, `dse51-peers-seen`, `dse51-peers-seen.tmp`, `dse51-system-columns`, its `.tmp` file and
   its `.unreadable-*` copies, and `<commitlog_directory>/*.log.replayed`; `systemctl start hcd`. Never start the node in
   `DSE_5_1` again after these deletions: it would write the marker again and record values from sstables HCD 2.0 has
   compacted. `nodetool compatstatus` must say `NONE` and `HCD_1`, every node `UN`, counts right at `ALL`, monitoring
-  green. From now on the node writes big `nb` sstables and no rollback is possible. If the start fails: restore
-  `cassandra.yaml`, and report (appendix A).
+  green. From now on the node writes big `nb` sstables and no rollback is possible. If the start fails: leave the node
+  stopped with `NONE` and `HCD_1`, do not set the `DSE_5_1` values back (the deletions above are done), and report
+  (appendix A).
 - <a id="s5-f3"></a>F3. Every node on `NONE`: `nodetool repair -full -pr`, on each node in turn (with several data
   centers, one data center after the other). Mandatory, within the deadline of section 1 item 6. Until the `me`
   sstables of a node are rewritten (`nodetool upgradesstables`), they cannot be marked pending repair: run full repairs
@@ -781,27 +806,36 @@ user.
 * `internode_compatibility_mode DSE_5_1 refused: <n> sstables on disk are compressed with a compressor DSE 5.1 does not
   read, or encrypted, although the schema of their tables is not…`: one more start with the property above, then
   `nodetool upgradesstables -a <keyspace> <table>` (allowed in the mode), then a restart without it; no schema change.
-* `internode_compatibility_mode DSE_5_1 refused: <columns> are of a type DSE 5.1 cannot read…`: such a column comes only
-  from a node of this software run outside the mode; the text names the flag drop of this node as the only remedy, which
-  leaves it unable to reach the DSE 5.1 nodes: stop and report.
+* `internode_compatibility_mode DSE_5_1 refused: <columns> are of a type this software does not write for DSE 5.1…`: the
+  column came with DSE 5.1's schema (a custom type, which the preflight blocks on: `COLUMN_TYPE`, section 1 item 2), the
+  last node of the upgrade included, or from a run of this node outside the mode. From DSE 5.1's schema: do not drop the
+  flag on this node; roll it back ("A node refused at its start", section 4), then, before the first node is upgraded,
+  drop the column on DSE 5.1 and upgrade the node again, or, in the mixed phase (a schema change made on a DSE 5.1 node,
+  section 0), upgrade no further node and report; if the rollback check reports `COMMITLOG_UNFLUSHED` (the start wrote
+  the local node's metadata before this refusal), stop and report, as "A node refused at its start" says. From a run of
+  this node outside the mode (its flag drop undone): once no node runs DSE 5.1, drop the flag on this node again, as the
+  text says (section 5, F2); otherwise stop and report.
 * `internode_compatibility_mode DSE_5_1 refused: system_schema.tables holds rows of materialized views…`: section 6.
-* At DDL time, with `allow_ddl`: `internode_compatibility_mode DSE_5_1 refuses the statement: …` (a compressor or a
-  column type DSE 5.1 does not read).
+* At DDL time, with `allow_ddl`: `internode_compatibility_mode DSE_5_1 refuses the statement: …` (a compressor DSE 5.1
+  does not read, or a column, or a field of a user type, of a type this software does not write for DSE 5.1).
 
 ### <a id="a4"></a>A.4 Access controls and DSE features, refused at startup
 
 * `internode_compatibility_mode DSE_5_1 refused: DSE access controls that this software does not enforce would grant
   access if ignored…` (`rows/` grants, tables or views restricted to rows): roll the node back (section 4), remove them
-  on DSE 5.1 (section 1 item 1), then section 3 again. For a view, the text gives the remedy of section 1 item 1, only
-  while no other node runs HCD 2.0; in the mixed phase, upgrade no further node and report.
+  on DSE 5.1 (section 1 item 1), then section 3 again. As the text says, the removal on DSE 5.1 is made only while no
+  other node runs HCD 2.0; in the mixed phase, upgrade no further node and report.
 * `internode_compatibility_mode DSE_5_1 refused: unable to read system_auth.role_permissions at <level>…`: section 3b,
   "Starting an upgraded node while other replicas are down".
 * `internode_compatibility_mode DSE_5_1 refused: found traces of DSE features that this software does not support…` or
   `… found tables or materialized views on DateTieredCompactionStrategy…`: roll the node back, remove or alter them on
-  DSE 5.1 (section 1 item 1b) and upgrade it again. The text says the rollback must delete the record
-  `dse51-system-columns` when the workloads came from `system.local` or `system.peers`, as section 4 does. If every
-  entry listed from `system.peers` is stale (a node since restarted as a Cassandra-only node, or gone), start with
-  `-Dcassandra.internode_compatibility_mode.ignore_dse_peer_workloads=true` instead and keep it until the flag drop.
+  DSE 5.1 (section 1 item 1b) and upgrade it again; as the text says, the schema changes among them are made only while
+  no other node runs HCD 2.0 (in the mixed phase, upgrade no further node and report). Restarting nodes as plain
+  Cassandra nodes is no schema change: the mixed phase allows it ("A node refused at its start", section 4). The text
+  also says the rollback must delete the record `dse51-system-columns` when the workloads came from `system.local` or
+  `system.peers`, as section 4 does. If every entry listed from `system.peers` is stale (a node since restarted as a
+  Cassandra-only node, or gone), start with `-Dcassandra.internode_compatibility_mode.ignore_dse_peer_workloads=true`
+  instead and keep it until the flag drop.
 * Logged at ERROR every 10 minutes: `The periodic check found DSE 5.1 peers gossiping DSE workloads other than
   Cassandra…` (this node refuses its next start while they run them) and the periodic check of the access controls:
   report it.
@@ -839,9 +873,12 @@ user.
 * `Received a row filter with the Thrift dynamic column expression (kind 2) at messaging version <n>: a DSE 5.1 node
   forwards a query of a Thrift client, …` and `Received a row filter with a user expression (kind 4) at messaging
   version <n> on <table>: the expression a DSE 5.1 node sends for a read of a table restricted to rows …`, each counted
-  in `nodetool compatstatus`: Thrift clients or row-level access control are left on a DSE 5.1
-  node (section 1 items 1 and 3): report it; do not follow the text's advice to run `UNRESTRICT ROWS` on the DSE 5.1
-  nodes without the upgrade owner's decision (a schema change in the mixed phase).
+  in `nodetool compatstatus`: Thrift clients are left on a DSE 5.1 node (section 1 item 3), or a restriction to rows is
+  there (for example a `RESTRICT ROWS` run during the upgrade, or one an upgraded node dropped knowingly with
+  `-Dcassandra.internode_compatibility_mode.ignore_dse_restrictions=true`, [SECURITY.md](SECURITY.md) section 5): report
+  it. For the second, as its text says, upgrade no further node: `UNRESTRICT ROWS` is a schema change, which the mixed
+  phase forbids; the restriction is removed on DSE 5.1 only once every upgraded node is rolled back (section 4), as
+  section 1 item 1 says, never with `UNRESTRICT ROWS` on a view.
 * WARN `DSE 5.1 compatibility mode: refusing the unencrypted fallback of the internode connections to <peer>: …`: TLS to
   that node fails; fix its `internode_encryption`, `ssl_storage_port`, certificates or truststores.
 
@@ -861,6 +898,7 @@ brackets); "refuses" means an upgraded node also refuses to start.
 | DSE Search, Graph, Analytics, DSEFS, CFS, Advanced Replication, workloads other than Cassandra | section 1 item 1b | blocks [`NON_CORE_WORKLOAD`, `SEARCH_INDEX`, `SOLR_DATA`, `GRAPH_KEYSPACE`, `NON_CORE_KEYSPACE`, `ADVANCED_REPLICATION`, `DSEFS`], refuses |
 | Tiered storage, in-memory compaction | `ALTER TABLE … WITH compaction` to a strategy of Apache Cassandra | blocks [`TIERED_STORAGE`], refuses |
 | `DateTieredCompactionStrategy` | `ALTER TABLE` or `ALTER MATERIALIZED VIEW … WITH compaction = {'class': 'TimeWindowCompactionStrategy', …}` | blocks [`REMOVED_COMPACTION`], refuses |
+| Columns of a type HCD 2.0 loads but does not write for DSE 5.1 (a custom type) | drop them, or their tables (section 1 item 2) | blocks [`COLUMN_TYPE`], refuses |
 | Compressors other than LZ4, Snappy, Deflate; `min_compress_ratio` | section 1 item 2 | refuses; the preflight blocks on encryption [`TDE_TABLE`] and on a class HCD 2.0 cannot (`UNLOADABLE_TABLE` for a view) load [`UNLOADABLE_CLASS`], not on the rest: the check by hand of section 1 item 2 |
 | Thrift (`start_rpc`) | section 1 item 3 | blocks [`THRIFT`] |
 | A second native port (`native_transport_port_ssl`) | section 1 item 4 | blocks [`NATIVE_PORTS`] |
