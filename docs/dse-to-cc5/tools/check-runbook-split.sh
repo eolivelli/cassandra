@@ -20,13 +20,20 @@
 # nothing.
 #   (a) every runbook citation in src/java and test (and in SECURITY.md and PREFLIGHT.md) maps, through CITATIONS
 #       below, to anchors that exist in RUNBOOK.md with the same label, in the same section (ANCHORS below); a citation
-#       that neither the table nor the numbering rule (section N item X -> sN-itemX, ...) maps fails;
+#       that neither the table nor the numbering rule (section N item X -> sN-itemX, ...) maps fails; PREFLIGHT.md's
+#       section 7 (DSE 5.1 nodes), which cites RUNBOOK-DSE51.md, is left out here and checked by (c);
 #   (b) no SHA (a word of 7 to 40 lowercase hex digits with a letter and a digit, outside a UUID; 0x1B62 is no word of
 #       its own) and no PR number (#N, PR N, PR#N, pull/N) in either file;
-#   (c) the links: every RUNBOOK-REFERENCE.md#<id> of RUNBOOK.md, every RUNBOOK.md#<id> and every (#<id>) of either file,
-#       and every RUNBOOK.md#<id> and RUNBOOK-REFERENCE.md#<id> of OVERVIEW.md and PREFLIGHT.md, resolves to an explicit
-#       anchor; every anchor of RUNBOOK.md is in the reference; in both files every anchor is
-#       unique, in the scheme, at its label, in its section, and after a heading's marks, not before them;
+#   (c) the links: every RUNBOOK-REFERENCE.md#<id> of RUNBOOK.md, every RUNBOOK.md#<id> and every (#<id>) of either
+#       file, and every RUNBOOK.md#<id> and RUNBOOK-REFERENCE.md#<id> of OVERVIEW.md and PREFLIGHT.md, resolves to an
+#       explicit anchor; where the docs ref has RUNBOOK-DSE51.md (the procedure of the upgrade from DSE 5.1), its links
+#       to RUNBOOK.md, to the reference and to its own anchors, and every RUNBOOK-DSE51.md#<id> of the other files,
+#       resolve too, and its anchors are unique, and the runbook citations of PREFLIGHT.md's section 7 ("section N",
+#       "section N item X", "section N step X", "section N above" being one of PREFLIGHT.md's own) name anchors of
+#       RUNBOOK-DSE51.md by the numbering rule (a named part such as "section 1, "Required DSE release"" is checked as
+#       its section only, and "steps X and Y" as its section only); every anchor of RUNBOOK.md is in the reference; in
+#       both files every anchor is unique, in the scheme, at its label, in its section, and after a heading's marks, not
+#       before them;
 #   (d) every anchor of the reference is a row of its Appendix R, and each row names existing RUNBOOK.md anchors or
 #       starts its last cell with "reference only: <reason>";
 #   (e) every backticked text of 25 characters or more in RUNBOOK.md that is not a command, a setting or a path, split
@@ -34,11 +41,12 @@
 #       code fills in with {} what the runbook writes out, and pads column output);
 #   (f) the length of each section of RUNBOOK.md against the plan's targets (a report);
 #   (g) no id of the project in the five user-facing files, RUNBOOK.md, RUNBOOK-REFERENCE.md, SECURITY.md, OVERVIEW.md
-#       and PREFLIGHT.md (ID_PATTERNS below): no question (Q48, Q59.2), answer (A58, A06.01), decision ("decision 3i",
-#       "(3ak)", ", 3al"), local run (L04, L10), milestone (M1, M5b), stage ("stage 14", "stages 1"), test class (a name
-#       ending in Test), runbook change (R-a, R11) or lab round ("the collector", "lab round"), and, as (b) checks for
-#       the two runbook files, no SHA and no PR number in the other three; the sections 3a and 3b are no decision ids,
-#       nor a value after a colon such as `max_hint_window: 3h`. (Until 2026-10-21 (g) compared the reference with the
+#       and PREFLIGHT.md, and in RUNBOOK-DSE51.md where the docs ref has it (ID_PATTERNS below): no question (Q48,
+#       Q59.2), answer (A58, A06.01), decision ("decision 3i", "(3ak)", ", 3al"), local run (L04, L10), milestone (M1,
+#       M5b), stage ("stage 14", "stages 1"), test class (a name ending in Test), runbook change (R-a, R11), lab round
+#       ("the collector", "lab round") or patch (P00 to P99), and, as (b) checks for the two runbook files, no SHA and
+#       no PR number in the other files; the sections 3a and 3b are no decision ids, nor a value after a colon such as
+#       `max_hint_window: 3h`. (Until 2026-10-21 (g) compared the reference with the
 #       runbook of version 1.2 word for word; the reference has carried the approved corrections since, and no ids.)
 # It exits 1 when (a), (b), (c), (d) or (g) fails, 2 on a usage or git error (a ref or file missing, no code to scan),
 # 0 otherwise.
@@ -99,6 +107,8 @@ gshow "$DOCS" "$D/RUNBOOK.md" "$T/short.md"
 gshow "$DOCS" "$D/SECURITY.md" "$T/security.md"
 gshow "$DOCS" "$D/PREFLIGHT.md" "$T/preflight.md"
 gshow "$DOCS" "$D/OVERVIEW.md" "$T/overview.md"
+# the procedure of the upgrade from DSE 5.1, checked by (c) and (g) where the docs ref has it
+if G cat-file -e "$DOCS:$D/RUNBOOK-DSE51.md" 2>/dev/null; then gshow "$DOCS" "$D/RUNBOOK-DSE51.md" "$T/d51.md"; fi
 if [ "$PRE" = 0 ]; then
   gshow "$DOCS" "$D/RUNBOOK-REFERENCE.md" "$T/ref.md"
 elif G cat-file -e "$DOCS:$INVENTORY" 2>/dev/null; then
@@ -246,7 +256,8 @@ EOF
 #     DsePreflightTest's javadocs about the tool's texts ("cite the runbook", "a proposed runbook change"), which cite
 #     no part of it, and a third one since 2026-10-30, on the document references no text of the tool may hold ("the
 #     upgrade runbook, its sections and appendices");
-#   in PREFLIGHT.md, which cites only the runbook's sections (its "Sections cited are those of RUNBOOK.md"), every
+#   in PREFLIGHT.md, which cites only the runbook's sections (its "Sections cited are those of RUNBOOK.md") but in its
+#     section 7, on DSE 5.1 nodes, which cites those of RUNBOOK-DSE51.md and is left out, every
 #     "section N[, item X | step(s) X [and Y] | PX [to PY] [and PZ] | TX | FX | "<heading>" | order of work step X]" and
 #     appendix, with or without "runbook" before it, and the named headings above, but "section N below" or "above",
 #     which is one of its own sections; its prose about the runbook is not checked.
@@ -399,13 +410,14 @@ END {
     else { scan(i, lt, lim, sep, P1, 1); scan(i, t, lim, sep, P2, 2); scan(i, lt, lim, sep, P3, 3); scan(i, lt, lim, sep, P5, 5) }
     for (j = 1; j <= n; j++) scan(i, lt, lim, sep, NAMED[j], 4)
     if (doc) continue
-    # a "runbook" of prose (not inside an identifier such as runbookSteps or runbook_steps, nor RUNBOOK-REFERENCE.md)
-    # outside every span
+    # a "runbook" of prose (not inside an identifier such as runbookSteps or runbook_steps, nor RUNBOOK-REFERENCE.md,
+    # nor RUNBOOK-DSE51.md, the procedure of the upgrade from DSE 5.1) outside every span
     ls = tolower(S[i]); q = 1
     while ((p = index(substr(ls, q), "runbook")) > 0) {
       pos = q + p - 1; q = pos + 7
       b = pos > 1 ? substr(ls, pos - 1, 1) : " "; a = substr(ls, pos + 7, 1)
-            if (b ~ /[a-z0-9_]/ || a ~ /[a-z0-9_]/ || substr(ls, pos, 17) == "runbook-reference") continue
+            if (b ~ /[a-z0-9_]/ || a ~ /[a-z0-9_]/ || substr(ls, pos, 17) == "runbook-reference" ||
+                substr(ls, pos, 13) == "runbook-dse51") continue
       inside = (pos + 6 <= COVER[i])
       for (k = 1; k <= NS && !inside; k++) if (pos >= SPS[k] && pos + 6 <= SPE[k]) inside = 1
       if (!inside) { print file ":" i "\t?\t" S[i]; break }
@@ -486,7 +498,14 @@ while read -r f; do
   G show "$CODE:$f" | awk -v file="$f" -f "$T/extract.awk" >> "$T/cites" || exit 2
 done < "$T/files"
 awk -v file="$D/SECURITY.md" -f "$T/extract.awk" "$T/security.md" >> "$T/cites"
-awk -v file="$D/PREFLIGHT.md" -v doc=1 -f "$T/extract.awk" "$T/preflight.md" >> "$T/cites"
+# PREFLIGHT.md's section 7 (DSE 5.1 nodes) cites the sections of RUNBOOK-DSE51.md, not those of RUNBOOK.md: left out
+# here, up to the next section, and checked against the anchors of RUNBOOK-DSE51.md by (c)
+awk '/^## 7\. DSE 5\.1 nodes/ { s = 1; next } s && /^## / { s = 0 } !s' "$T/preflight.md" > "$T/preflight-dse6.md"
+awk '/^## 7\. DSE 5\.1 nodes/ { s = 1; next } s && /^## / { s = 0 } s' "$T/preflight.md" > "$T/preflight-dse51.md"
+if grep -q 'RUNBOOK-DSE51\.md' "$T/preflight.md" && [ ! -s "$T/preflight-dse51.md" ]; then
+  fail "PREFLIGHT.md links RUNBOOK-DSE51.md but has no section \"## 7. DSE 5.1 nodes\" to leave out of (a)"
+fi
+awk -v file="$D/PREFLIGHT.md" -v doc=1 -f "$T/extract.awk" "$T/preflight-dse6.md" >> "$T/cites"
 for s in $SKIP; do grep -v -F "$s"$'\t' "$T/cites" > "$T/cites.k"; mv "$T/cites.k" "$T/cites"; done
 awk -F'\t' '$2 == "?"' "$T/cites" > "$T/prose"
 awk -F'\t' '$2 != "?"' "$T/cites" > "$T/keyed"
@@ -587,6 +606,40 @@ EOF
   while IFS=$'\t' read -r a r; do [ "$r" = ok ] || fail "RUNBOOK-REFERENCE.md: anchor $a $r"; done < "$T/ref.loc"
   while IFS=$'\t' read -r a r; do [ "$r" = ok ] || grep -qx -e "$a" "$T/used" || fail "RUNBOOK.md: anchor $a $r"; done < "$T/short.loc"
   echo "  $(wc -l < "$T/short.ids") anchors in RUNBOOK.md, $(wc -l < "$T/ref.ids") in the reference, each checked"
+  if [ -f "$T/d51.md" ]; then
+    anchors_of "$T/d51.md" > "$T/d51.ids"
+    grep -o '<a id="[^"]*"></a>' "$T/d51.md" | sort | uniq -d > "$T/d51.dup"
+    while read -r a; do fail "RUNBOOK-DSE51.md: anchor $a is not unique"; done < "$T/d51.dup"
+    while read -r name f pat ids shown; do
+      [ -f "$T/$f" ] || continue
+      links_of "$T/$f" "$pat" > "$T/l"
+      while read -r a; do
+        grep -qx -e "$a" "$T/$ids" || fail "$name links $shown#$a, which is no anchor of $shown"
+      done < "$T/l"
+    done <<'EOF2'
+RUNBOOK-DSE51.md d51.md (^|[^-A-Za-z])RUNBOOK\.md short.ids RUNBOOK.md
+RUNBOOK-DSE51.md d51.md RUNBOOK-REFERENCE\.md ref.ids RUNBOOK-REFERENCE.md
+RUNBOOK-DSE51.md d51.md \]\( d51.ids RUNBOOK-DSE51.md
+RUNBOOK.md short.md RUNBOOK-DSE51\.md d51.ids RUNBOOK-DSE51.md
+RUNBOOK-REFERENCE.md ref.md RUNBOOK-DSE51\.md d51.ids RUNBOOK-DSE51.md
+OVERVIEW.md overview.md RUNBOOK-DSE51\.md d51.ids RUNBOOK-DSE51.md
+PREFLIGHT.md preflight.md RUNBOOK-DSE51\.md d51.ids RUNBOOK-DSE51.md
+SECURITY.md security.md RUNBOOK-DSE51\.md d51.ids RUNBOOK-DSE51.md
+EOF2
+    # the runbook citations of PREFLIGHT.md's section 7, by the numbering rule, against the anchors of RUNBOOK-DSE51.md
+    # ("section N above" is one of PREFLIGHT.md's own sections)
+    grep -o -i -E '(runbook )?section [0-9][ab]?( item [0-9]+b?| step [0-9]+b?)?( above)?' "$T/preflight-dse51.md" |
+      tr 'A-Z' 'a-z' | grep -v ' above$' | sed 's/^runbook //' | sort -u > "$T/d51.cites"
+    n51=0
+    while read -r c; do
+      a=$(echo "$c" | sed -E 's/^section ([0-9][ab]?)( item ([0-9]+b?))?( step ([0-9]+b?))?$/s\1\2\4/' |
+          sed 's/ item /-item/; s/ step /-step/')
+      n51=$((n51 + 1))
+      grep -qx -e "$a" "$T/d51.ids" || fail "PREFLIGHT.md section 7 cites \"$c\", no anchor $a in RUNBOOK-DSE51.md"
+    done < "$T/d51.cites"
+    echo "  $(wc -l < "$T/d51.ids") anchors in RUNBOOK-DSE51.md, each link to them checked;" \
+         "$n51 citations of PREFLIGHT.md section 7 checked"
+  fi
 fi
 
 # (d) the step inventory: Appendix R of the reference, or the draft before the split. A row: | `anchor` | ... | target |;
@@ -693,12 +746,14 @@ stage@\b[Ss]tages? [0-9]+[a-z]?\b
 test class@\b[A-Z][A-Za-z0-9]*Test\b
 runbook change@\bR-[a-e]\b|\bR[0-9]{1,2}\b
 lab round@\b(collector|lab rounds?|our lab|the lab's)\b
+patch@\bP[0-9]{2}\b
 EOF
 if [ "$PRE" = 1 ]; then echo "== (g) skipped with --pre-split: the documents before the split held ids"; else
 echo "== (g) no project ids, PR numbers or SHAs in the user-facing files"
-for f in short.md ref.md security.md overview.md preflight.md; do
+for f in short.md ref.md security.md overview.md preflight.md d51.md; do
+  [ -f "$T/$f" ] || continue
   case "$f" in short.md) name=RUNBOOK.md ;; ref.md) name=RUNBOOK-REFERENCE.md ;; security.md) name=SECURITY.md ;;
-    overview.md) name=OVERVIEW.md ;; *) name=PREFLIGHT.md ;; esac
+    overview.md) name=OVERVIEW.md ;; d51.md) name=RUNBOOK-DSE51.md ;; *) name=PREFLIGHT.md ;; esac
   : > "$T/g.out"
   while IFS='@' read -r kind re; do
     # a decision id is reported as its id alone, so that "decision 3m" is one finding for both decision patterns

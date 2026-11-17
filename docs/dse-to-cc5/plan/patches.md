@@ -13,9 +13,9 @@ equal to `eolivelli/main-5.0` then; now `b8bdd16490`, section 4):
 | `27b9fe840d` | reader documents and design notes | 11 | +12 753 |
 
 The code patches carry code only: production code, tests, test data, build files, configuration and tool scripts; P39
-carries the five reader documents alone (decision 3ep, section 10). The third commit is in no patch (section 6), but
-for those five documents. All line counts below are added lines as `git diff --numstat` gives them, comments included:
-the code is heavily commented, so the real code is about half of each count.
+carries the reader documents alone (decision 3ep, section 10; five, six since decision 3es). The third commit is in no
+patch (section 6), but for those documents. All line counts below are added lines as `git diff --numstat` gives them,
+comments included: the code is heavily commented, so the real code is about half of each count.
 
 P27 onward is the DSE 5.1 series of decision 3ee (`plan/stages.md`), stacked above P00 to P26 and planned in section 9;
 P00 to P26 do not change for it. Sections 1 to 7 are about P00 to P26 and P40, and section 8 gives the status of every
@@ -2848,9 +2848,18 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
 * Not proven: DSE reading the files this software writes, which needs a DSE binary: a lab check (the rollbacks recorded
   in the stage 9 notes and, on DSE 6.9.26, the collector round 3 notes of `plan/stages.md`); one of DSE 6.8.65 reading
   `aa` files this software flushed for a clustered table with range deletions, after a rollback, is pending (decision
-  3er); whether `RUNBOOK-REFERENCE.md` names it among what is not validated is open for the owner (10.2). The test does
-  not run the node in DSE 6 compatibility mode (the trie version `bb` set as the mode sets it, the pin as P09 derives
-  it); no SAI code reads the mode.
+  3er); whether `RUNBOOK-REFERENCE.md` names it among what is not validated is open for the owner (10.2). *Run
+  (2026-11-16, locally, decision 3es): DSE 6.8.65, a single node upgraded as `RUNBOOK.md` says to HCD 2.0 of the
+  integration branch with `-Dcassandra.sai.latest.version=aa`, more writes and range, row, cell and partition deletions
+  on HCD 2.0, flushes of the two indexed tables and a compaction of one of them, then the rollback of section 4. DSE
+  used HCD 2.0's `aa` files with no index build (no build line in its logs; the SHA-256 of the 60 sstable and SAI files
+  of the keyspace unchanged across DSE's start) and answered 1759 of the 1760 SAI queries of each table exactly as a
+  full scan, from the files the flush wrote and from those the compaction wrote; the other query, `v IN (...)`, DSE 6.8
+  refuses as an operator its index does not support, before the upgrade as after. HCD 2.0 and DSE gave the same answers
+  to the 3502 queries compared (the 16 with a `LIMIT` and the 2 DSE refuses left out). The flush's one entry per
+  partition on the text index, the accepted difference above, left DSE's answers right. 10.2's item 1 is answered: the
+  reference's Validated list and section 2 say it.* The test does not run the node in DSE 6 compatibility mode (the trie
+  version `bb` set as the mode sets it, the pin as P09 derives it); no SAI code reads the mode.
 * Behaviour outside `DSE_6`: none (1.2's row): test-only.
 * Gate as run, green (JDK 17): `DseSaiFormatCompatibilityTest` (8), `Dse6SaiVersionPinTest` (20), `DseFixturesTest`
   (23), `VersionTest` (8); checkstyle, checkstyle-test and `ant rat-check`; the same on the integration branch (8, 21,
@@ -4296,7 +4305,7 @@ Every PR in the table carries the label `dse6-split` (section 4); the owner foll
 | P36 | `dse51/p36-preflight-schema-inspection` | P35 | #122 (draft) | PR open (3ei) | at `4c4e0d64f3` (decision 3eo, 2026-11-15: on P35 at `53462a75b6`, rebased without conflicts and unchanged); before it, at `6bfd4df380` (decision 3en, 2026-11-15: three commits, on P35 at `5845483fb5`, the third `6bfd4df380`, items 89 and 90: no schema change in the mixed phase, the sort of `MIXED_SOURCES` removed; 12 files, +2 956/−273, no new file (production and configuration 6 files, +1 352/−216; tests 6 files, +1 604/−57); ported with the batch, `38da378bd8`); before it, at `f103d42b3e` (the follow-up batch of 3el and 3em, 2026-11-14: two commits, on P35 at `3a4c7df1ba`: the commit of the review rebased unchanged, `d7d1e84b9a`, and the commit of 3el, items 63, 64, 74 and 82, with P35's texts; 12 files, +2 537/−258, no new file (production and configuration 6 files, +1 244/−201; tests 6 files, +1 293/−57); ported to the integration branch with the batch, `b783ab0dad`); before it, at `c0b7521732` (one commit, on P35 at `7cb24f201a`); five review rounds; 11 files, +1 864/−182, no new file (production 6 files, +924/−134; tests 5 files, +940/−48); `dsepreflight` checks the schema and the access controls of a DSE 5.1.51 node, read offline from the big `me` sstables of `system_schema` and `system_auth.role_permissions` (`SchemaInspector.forDse51`, DSE 6's parsers with what DSE 5.1 has and lacks), and aggregates DSE 5.1 reports (`DSE51_REPORT` lifted); blocking: SASI indexes, views restricted to rows in a node's schema (the remedy, the view dropped and created again, marked as not validated), the row a failed `UNRESTRICT ROWS` on a view leaves (no repair given), tables restricted to rows and `rows/` grants, COMPACT STORAGE with its DSE 5.1 remedy, and DSE 6's other schema checks, graded as for DSE 6; a warning: proxy grants; the aggregate names the nodes of each restricted view and leftover row, and refuses other DSE 5.1 releases and DSE 6 reports beside DSE 5.1 ones; the report at `FORMAT_VERSION` 1, its `dse51` section with the two view lists; no replication check for DSE 5.1; no change of behaviour in the server; decided by 3el (9.7, items 63 to 67; 63 and 64 applied in the follow-up batch, the commit carrying P35's texts of items 64, 74 and 82): the replication of `system_auth`, the tool's and P33's texts on restricted views, the additions beyond the entry, the size and the points the tests do not reach; the local trial of item 18 done (2026-11-07: the remedy for a restricted view validated, the repair of the leftover row chosen, the follow-ups of P33's and P36's texts proposed in item 64); the lab cell 16 not run; carries to the runbook the schema changes on DSE 5.1, the `REVOKE` after `UNRESTRICT ROWS`, the flush of `system_auth` and the aggregate of every node's report; ported to the integration branch (`9b85bf3f6d`, on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`, built on `3593a4c847`) |
 | P37 | `dse51/p37-preflight-paxos-rollback` | P36 | #123 (draft) | PR open (3ei) | at `93f400f1c6` (decision 3eo, 2026-11-15: on P36 at `4c4e0d64f3`, rebased without conflicts and unchanged); before it, at `bc2f743e15` (decision 3en, 2026-11-15: three commits, on P36 at `6bfd4df380`, the third `bc2f743e15`, item 90: the sort of `ROLLBACK_CHECK_REPORT_SKIPPED` removed; 19 files, +3 393/−118, four new (production and configuration 11 files, +1 529/−110; tests 8 files, +1 864/−8); ported with the batch, `38da378bd8`); before it, at `f16db0f663` (the follow-up batch of 3el and 3em, 2026-11-14: two commits, on P36 at `f103d42b3e`: the commit of the review rebased unchanged, `891204394f`, and the commit of 3el, items 75, 76, 78 and 80, the remedies naming the companions, and a comment naming the procedure documents reworded; 19 files, +3 393/−118, four new (production and configuration 11 files, +1 531/−110; tests 8 files, +1 862/−8); ported to the integration branch with the batch, `b783ab0dad`); before it, at `cd79abe8f2` (one commit, on P36 at `c0b7521732`); seven review rounds; 18 files, +3 252/−118, four new (production 10 files, +1 497/−110; tests 8 files, +1 755/−8); `dsepreflight`'s Paxos rollback (`--paxos-rollback`) reads a node going back to DSE 5.1, told apart as the node inspection tells a DSE 5.1 node: its big sstables from scratch copies, its data centers from `system.local` and `system.peers` of the `pre-hcd-<timestamp>` snapshot, the proposals DSE 5.1 stored at 10 or 11 decoded through P31's mapping, the report with `rollback_to: DSE 5.1`; the new rollback check (`--rollback-check`, `Dse51RollbackInspection`), on a drained HCD 2.0 node before the restore, blocking: sstables other than big `me` with a numeric generation, a transaction log, a commit log segment that holds an entry, hints files of another version or with an empty or damaged descriptor, the snapshot of the system tables missing, ambiguous or without sstables, a metadata directory without the 5.1 marker, inputs that cannot be read; version-1 hints accepted and listed by target, warnings for targets `system.peers` does not show running DSE 5.1 (confirmed by A67) or does not know (its reason refined by A67, 9.7, item 78), and for SAI files; what the rollback removes, may remove and keeps listed; the aggregate skips its reports; items 22 and 39 applied: the rollback keeps the 5.1 marker and removes P30's record and its `.tmp` (listed for removal), P35's node inspection blocks a record beside the marker, P33's workloads refusal names the record only; no change of behaviour in the server; decided by 3el (9.7, items 68 to 76, and items 78 and 80, raised by A67; 75, 76, 78 and 80 applied in the follow-up batch, with the remedies of `HINTS_DESCRIPTOR_UNREADABLE` and `HINTS_VERSION` naming the companions, left by P38's review; 74 a change to P35): the new Paxos test class, the marker kept with the change to P35, the refusals and additions beyond the entry, two readings of the entry, the size, the texts every run of the tool shows, P35's `DSE6_UPGRADE_FILES` text, the points the tests do not reach and the saved caches directory no option sets; the lab cells 6 and 7 not run; carries to P38 the hints by target (the warning of hints for HCD 2.0 targets stays in P37, unchanged), to the runbook the DSE 5.1 rollback steps; ported to the integration branch (`4bdfda255d`, on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`, built on `74ff5ab272`) |
 | P38 | `dse51/p38-hints-v1-writer` | P37 | #129 (draft) | PR open (3ei) | at `871dce8710` (decision 3eo, 2026-11-15: two commits, on P37 at `93f400f1c6`, the first with one conflict, the imports of `HintsServiceTest`, whose imports of HCD-473 in `main` are kept with P38's, the second rebased unchanged); before it, at `1d0ef5db63` (decision 3en, 2026-11-15: two commits, on P37 at `bc2f743e15`, the first merged with P34's check of 3en in `UnfilteredSerializer` (one walk, one `Pre40DeletionTimeException` carrying the time), the second rebased unchanged; 31 files, +3 094/−109, five new (production and configuration 18 files, +1 029/−71; tests 13 files, +2 065/−38); ported with the batch, `38da378bd8`); before it, at `95fa080a14` (the follow-up batch of 3el and 3em, 2026-11-14: two commits, on P37 at `f16db0f663`: the commit of the review rebased as `bf87b74585`, one conflict in `Dse51RollbackInspection` merged with P37's commit of 3el, and the commit of 3em, item 84 (the case of the LIVE delta and the refusal its port carried, moved here); 31 files, +3 100/−106, five new (production and configuration 18 files, +1 035/−68; tests 13 files, +2 065/−38); ported to the integration branch with the batch, `b783ab0dad`); before it, at `867b421787` (one commit, on P37 at `cd79abe8f2`); six review rounds; 28 files, +2 916/−58, five new (production and configuration 16 files, +990/−46; tests 12 files, +1 926/−12); in the storage mode `DSE_5_1` every hints file at hints version 1, its mutations at messaging version 11, as DSE 5.1.51 reads them; hints with a time past 2038, or larger at 11 than the buffer takes, refused before the buffer, counted and logged; `HintsService.tryWrite` for `StorageProxy` at `ANY`; in `DSE_5_1` mode a `hints_compression` DSE 5.1.51 cannot build refused at start (item 77); P37's rollback check reads each version-1 file to its end (`HINTS_DAMAGED`, `HINTS_UNVERIFIED`, `HINTS_TRUNCATED`; item 79); no change of behaviour or bytes in the other modes; then open to the owner (9.7, items 83 to 87, decided by 3em): no start check with `NONE`, which delivers version-1 files, the LIVE complex deletion at 11 on the series' branches, the refusals and the API beyond the entry, the points the tests do not reach and the size; the lab cell 12 not run; carries to the runbook the `hints_compression` the mode accepts, the remedies of `HINTS_DAMAGED`, `HINTS_UNVERIFIED` and `HINTS_TRUNCATED` and the delivery of the version-1 files after the flag drop, to the follow-up batch, with item 84, P10's follow-up under the series' base and the two cases of the port, and P37's remedies naming the hints companions, to the lab cell 12; ported to the integration branch (`ccf161f1ec`, on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`, built on `bc8167b185`; 29 files, +3 050/−65, the split commit with a test the split branch cannot hold, the LIVE complex deletion read by a 32-bit reader and a hint fitting at 12 and not at 11, a refusal counted if the codec refuses a header minimum past 2038 while it sizes a LIVE delta, and `SerializationHeader`'s javadocs naming both DSE modes and the hints files) |
-| P39 | `dse6/p39-operator-docs` | main | #130 (draft) | PR open (3eq) | at `c60059a4f6` (decision 3eq, 2026-11-16: the owner's answers to 10.1 applied at the source, `9229768dc7`, and copied: the licence header, section 8 of `OVERVIEW.md` as code areas, the approval history neutral; 5 files, +6 532/−0; `ant rat-check` 0 unknown licences); before it, at `be64a56be0`, local (decision 3ep, 2026-11-16: one commit on `main` at `5141da547d`, not stacked on any patch; documentation only, the five reader documents `OVERVIEW.md`, `RUNBOOK.md`, `RUNBOOK-REFERENCE.md`, `PREFLIGHT.md` and `SECURITY.md` of `docs/dse-to-cc5/`, copied byte for byte from `dse-to-cc5`, which stays their source; 5 files, +6 585/−0; no code, test or build change; the content rule, what is left out and the refresh procedure in section 10; the documents made to stand alone first at the source, `6a94b7dae9` and, after the review, `2530145645`; the skill mirrors it as a root PR on `main`, and a refresh as a `RESTACK`) |
+| P39 | `dse6/p39-operator-docs` | main | #130 (draft) | PR open (3es) | at `158ff29966` (decision 3es, 2026-11-17: the upgrade from DSE 5.1 added at the source, `0dbaac4515`, and copied: the new `RUNBOOK-DSE51.md`, `OVERVIEW.md` section 5, `PREFLIGHT.md` section 7, `SECURITY.md` section 5, the pointers of `RUNBOOK.md` and the reference, the local SAI `aa` rollback check and three runbook fixes; 6 files, +7 734/−0; title and body naming DSE 5.1, 6.8 and 6.9; `ant rat-check` 0 unknown licences, 6 014 files Apache-licensed, the six included); before it, at `c60059a4f6` (decision 3eq, 2026-11-16: the owner's answers to 10.1 applied at the source, `9229768dc7`, and copied: the licence header, section 8 of `OVERVIEW.md` as code areas, the approval history neutral; 5 files, +6 532/−0; `ant rat-check` 0 unknown licences); before it, at `be64a56be0`, local (decision 3ep, 2026-11-16: one commit on `main` at `5141da547d`, not stacked on any patch; documentation only, the five reader documents `OVERVIEW.md`, `RUNBOOK.md`, `RUNBOOK-REFERENCE.md`, `PREFLIGHT.md` and `SECURITY.md` of `docs/dse-to-cc5/`, copied byte for byte from `dse-to-cc5`, which stays their source; 5 files, +6 585/−0; no code, test or build change; the content rule, what is left out and the refresh procedure in section 10; the documents made to stand alone first at the source, `6a94b7dae9` and, after the review, `2530145645`; the skill mirrors it as a root PR on `main`, and a refresh as a `RESTACK`) |
 | P40 | `dse6/p40-sai-format-tests` | preview | #131 (draft) | PR open (3er) | at `5bb1bfa1dd` (decision 3er, 2026-11-16: one commit on the preview branch at `7927cd5d6e`, test-only, like P21: `DseSaiFormatCompatibilityTest`, the SAI files of DSE 6.8 and 6.9 read without a build, with and without the pin, and written with the pin; two differences in the postings accepted by the owner and asserted, the one posting per partition of an `aa` flush and the stale posting of DSE's `ca` files; the fixtures' README corrected for the 6.9.26 values; 3 files, +1 333/−6; four review rounds; ported to the integration branch, `6a928e2e9f`) |
 
 Status values: planned, in progress, blocked, PR open, merged.
@@ -4431,6 +4440,9 @@ given 3ep's documents and skill change.*
 as #131 (draft, label `dse6-split`): the SAI on-disk formats of DSE 6.8 and 6.9 read and written, with in-tree
 evidence for reading; two differences of the postings accepted by the owner; DSE reading this software's files stays a
 lab check, one on DSE 6.8.65 pending; ported to the integration branch; the skill's `SKILL.md` names P40.*
+*On 2026-11-17, decision 3es: P39 refreshed with the upgrade from DSE 5.1 (the new `RUNBOOK-DSE51.md`, six files now),
+the local check on DSE 6.8.65 of P40's pending lab check (run, 10.2's item 1 answered) and three runbook fixes; its
+title and body name DSE 5.1, 6.8 and 6.9.*
 
 ## 9. The DSE 5.1 series (P27 onward, decision 3ee)
 
@@ -8211,6 +8223,9 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
   heading that names that case: the texts of the tool and of the start refusal point to them as the procedures of the
   upgrade documentation for a node already down (9.7, item 64). The runbook rules hold: no plan, question, decision or
   test ids, no SHAs or PR numbers.
+  *Written (decision 3es, 2026-11-17): a sibling, `RUNBOOK-DSE51.md`, with the DSE 5.1 sections of `OVERVIEW.md`,
+  `PREFLIGHT.md` (section 7: P35 to P37) and `SECURITY.md`, in P39; the content above in its sections 1 to 6 and
+  appendices, read against the code of the integration branch; the open items 91 to 95 described as the code behaves.*
 * **Found outside the series.** `Row.toString` of a row with a non-frozen UDT ran out of memory in a test of P34, whose
   tests compare `Unfiltered` objects instead (P34's entry): a candidate issue on github.com/eolivelli/cassandra, not
   filed, outside the series' scope.
@@ -9575,27 +9590,31 @@ note. Each row says how it was applied ("Applied …"):
 ## 10. The documentation patch (P39, decision 3ep)
 
 P39, `dse6/p39-operator-docs` (title
-`HCD-608: [P39] DSE compatibility: operator documentation of the upgrade from DSE 6.8 and 6.9`, opened as draft PR
-#130 with the label `dse6-split`), holds the reader documents of the project and nothing else. It is part of the
+`HCD-608: [P39] DSE compatibility: operator documentation of the upgrade from DSE 5.1, 6.8 and 6.9` since decision 3es,
+`… from DSE 6.8 and 6.9` before; opened as draft PR #130 with the label `dse6-split`), holds the reader documents of the
+project and nothing else. It is part of the
 series and synced to `datastax/cassandra` by the skill like the other patches, but it is not stacked: one commit on
 `main`, independent of the others in git (no patch below or above it, no conflict), but merged with or after them, since
 it describes the behaviour they deliver (the mode, `dsepreflight`, `nodetool compatstatus` and their texts are not in
-`main` without them). The prefix is `dse6/` because the documents cover the upgrade from DSE 6.8 and 6.9 only (nothing
-of the DSE 5.1 series is in them) and because the skill takes only `dse6/` and `dse51/` heads. **Status:** open as
-#130 (draft, label `dse6-split`), at `c60059a4f6` on `main` at `5141da547d`, after the owner's answers to 10.1
-(decision 3eq). The documents name no DSE 5.1 release: the title says "from DSE 6.8 and 6.9" for that reason, though the
-owner keeps "DSE compatibility" in it, the series now covering DSE 5.1 too.
+`main` without them). The prefix is `dse6/` because the documents first covered the upgrade from DSE 6.8 and 6.9 only
+and because the skill takes only `dse6/` and `dse51/` heads; since decision 3es they cover the upgrade from DSE 5.1.51
+too (`RUNBOOK-DSE51.md` and the DSE 5.1 sections of the four common documents), the prefix kept. **Status:** open as
+#130 (draft, label `dse6-split`), at `158ff29966` on `main` at `5141da547d`, after decision 3es (the upgrade from DSE
+5.1 added; before it `c60059a4f6`, after the owner's answers to 10.1, decision 3eq). Until 3es the documents named no
+DSE 5.1 release, and the title said "from DSE 6.8 and 6.9" for that reason; it now says "from DSE 5.1, 6.8 and 6.9", the
+owner's "DSE compatibility" kept.
 
 **Source and copy.** `dse-to-cc5` stays the source of the documents; P39 is a copy, byte for byte, of the same paths.
 A change goes to `dse-to-cc5` first, then P39 is regenerated from it, never edited on its own.
 
-**Content rule.** The five reader documents, at their paths: `docs/dse-to-cc5/OVERVIEW.md`, `RUNBOOK.md`,
-`RUNBOOK-REFERENCE.md`, `PREFLIGHT.md` and `SECURITY.md`. They link only to each other; a relative link from one of
+**Content rule.** The reader documents, at their paths: `docs/dse-to-cc5/OVERVIEW.md`, `RUNBOOK.md`,
+`RUNBOOK-REFERENCE.md`, `PREFLIGHT.md` and `SECURITY.md`, and since decision 3es `RUNBOOK-DSE51.md`, the procedure of
+the upgrade from DSE 5.1.51 (six files). They link only to each other; a relative link from one of
 them to any other file (of `docs/dse-to-cc5/` or of the tree) is reworded at the source first, as 3ep did. Names of
 classes, settings, scripts and commands of the code patches stay plain text: they arrive with the other patches (115
 backticked repository paths in the five documents at 3ep, 76 of them in `main` already). Left out, and why:
 - `README.md`: the project's working index (decisions, runs, branches, the lab): internal. `OVERVIEW.md` is the entry
-  point; its first paragraph and its sections 7 and 9 name the other four documents.
+  point; its first paragraph and its sections 8 and 10 (7 and 9 before decision 3es) name the other documents.
 - `plan/compat-mode-design.md`, `plan/wp2-handshake-design.md`, `plan/removal-ticket.md`: working notes full of
   question, answer, decision and stage ids, SHAs, fork branch names and paths of `collect/` (the handshake note also
   quotes captured bytes with a lab address); more than light edits. `OVERVIEW.md` no longer links to them (3ep).
@@ -9682,13 +9701,13 @@ refresh script below needs the branch on eolivelli, so it serves only from the s
 
 ```bash
 set -euo pipefail
-D=docs/dse-to-cc5; F="$D/OVERVIEW.md $D/RUNBOOK.md $D/RUNBOOK-REFERENCE.md $D/PREFLIGHT.md $D/SECURITY.md"
+D=docs/dse-to-cc5; F="$D/OVERVIEW.md $D/RUNBOOK.md $D/RUNBOOK-REFERENCE.md $D/PREFLIGHT.md $D/SECURITY.md $D/RUNBOOK-DSE51.md"
 B=dse6/p39-operator-docs
 git push eolivelli <source commit>:refs/heads/dse-to-cc5                 # a fast-forward of the source
 git fetch eolivelli dse-to-cc5
 git diff --quiet "$B" eolivelli/dse-to-cc5 -- $F                          # the copy holds the pushed documents
 git push --force-with-lease="refs/heads/$B:" eolivelli "$B:refs/heads/$B"  # the empty lease: the branch is new
-gh api repos/eolivelli/cassandra/pulls -f title='HCD-608: [P39] DSE compatibility: operator documentation of the upgrade from DSE 6.8 and 6.9' \
+gh api repos/eolivelli/cassandra/pulls -f title='HCD-608: [P39] DSE compatibility: operator documentation of the upgrade from DSE 5.1, 6.8 and 6.9' \
     -f head="$B" -f base=main -F draft=true -f body="$(cat <the PR body file>)" --jq .number
 gh api repos/eolivelli/cassandra/issues/<n>/labels -f 'labels[]=dse6-split'
 ```
@@ -9702,25 +9721,26 @@ first test skips a refresh with nothing to copy:
 
 ```bash
 set -euo pipefail
-D=docs/dse-to-cc5; F="$D/OVERVIEW.md $D/RUNBOOK.md $D/RUNBOOK-REFERENCE.md $D/PREFLIGHT.md $D/SECURITY.md"
+D=docs/dse-to-cc5; F="$D/OVERVIEW.md $D/RUNBOOK.md $D/RUNBOOK-REFERENCE.md $D/PREFLIGHT.md $D/SECURITY.md $D/RUNBOOK-DSE51.md"
 B=dse6/p39-operator-docs; W=/tmp/p39; R=$PWD
 trap 'cd "$R"; git worktree remove -f -f "$W" 2> /dev/null || true' EXIT
 git fetch eolivelli main dse-to-cc5 dse-to-cc5-integration "$B"
 if git diff --quiet "eolivelli/$B" eolivelli/dse-to-cc5 -- $F; then echo "P39 is up to date"; exit 0; fi
 git show "eolivelli/dse-to-cc5:$D/tools/check-runbook-split.sh" |
     bash -s -- --docs eolivelli/dse-to-cc5 --code eolivelli/dse-to-cc5-integration
-# links only between the five (inline Markdown links by their file; the documents have no HTML or reference-style
-# links, and their anchors are checked by check (c) of the script above for RUNBOOK.md and RUNBOOK-REFERENCE.md only)
+# links only between the six (inline Markdown links by their file; the documents have no HTML or reference-style
+# links, and their anchors are checked by check (c) of the script above for RUNBOOK.md, RUNBOOK-REFERENCE.md and
+# RUNBOOK-DSE51.md only)
 if git grep -h -o -E '\]\([^)#:]+' eolivelli/dse-to-cc5 -- $F |
-        grep -v -x -E '\]\((OVERVIEW|RUNBOOK|RUNBOOK-REFERENCE|PREFLIGHT|SECURITY)\.md'; then
-    echo "a link to a file outside the five: reword it at the source first"; exit 1
+        grep -v -x -E '\]\((OVERVIEW|RUNBOOK|RUNBOOK-REFERENCE|RUNBOOK-DSE51|PREFLIGHT|SECURITY)\.md'; then
+    echo "a link to a file outside the six: reword it at the source first"; exit 1
 fi
-# publication grep, a gate: any line but the known ones (the hint window's 10800000) stops the refresh; read it, fix
-# it at the source, or add it here once cleared
+# publication grep, a gate: any line but the known ones (the hint window's 10800000, the JDK bug id JDK-8177809)
+# stops the refresh; read it, fix it at the source, or add it here once cleared
 H=$( { git grep -n -I -i -E 'eolivelli|\bbob\b|alice|claude|anthropic|agents\.md|\.bob/|memtable|dse-to-cc5-|main-5\.0|main-4\.0|/home/|~/|downloads|collect/|plan/|readme|codename|customer|tar\.gz|sha256' \
         eolivelli/dse-to-cc5 -- $F || true
       git grep -n -I -E '\b[0-9a-f]{7,40}\b|#[0-9]+|\b[AQL][0-9]{2}\b|\b[Dd]ecision [0-9]|\b[Ss]tage [0-9]|\b[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\b' \
-        eolivelli/dse-to-cc5 -- $F || true; } | grep -v -E '10800000' || true)
+        eolivelli/dse-to-cc5 -- $F || true; } | grep -v -E '10800000|JDK-8177809' || true)
 if [ -n "$H" ]; then printf '%s\n' "$H"; echo "publication grep: the lines above need a look"; exit 1; fi
 git worktree remove -f -f "$W" 2> /dev/null || true
 git worktree add --detach "$W" "eolivelli/$B^"      # the same base: no rebase (eolivelli/main to rebase, below)
@@ -9739,12 +9759,24 @@ cd "$R" && git fetch eolivelli "$B"      # the trap removes the worktree
 Then the PR body's file list and sizes, if they changed (`gh api -X PATCH repos/eolivelli/cassandra/pulls/<n>`), and
 the next sync of the skill, which mirrors the force-push with a `RESTACK` (the mock scenario `t_docs_root`). The base
 stays the commit of `main` P39 was built on: no restack is ever needed, since no patch is below or above it; rebase it
-on `main` only when `main` gains a change to one of the five paths (then `eolivelli/main` in the `worktree add` line).
+on `main` only when `main` gains a change to one of the six paths (then `eolivelli/main` in the `worktree add` line).
 A new reader document joins the content rule here and the list `F` above, in the same commit of `dse-to-cc5`.
 
-### 10.2 Open for the owner (decision 3er)
+**Refresh of 3es (2026-11-17).** The sixth file, `RUNBOOK-DSE51.md`, joined the content rule and `F` in the records
+commit of 3es. The refresh was run with the steps of the script above on local refs, `dse-to-cc5` at the documents'
+commit `0dbaac4515`, the push of the four branches coming last: `check-runbook-split.sh` PASS against the integration
+branch and P38 (112 citations, 104 anchors in `RUNBOOK.md`, 106 in the reference, 76 in `RUNBOOK-DSE51.md`, 16
+citations of `PREFLIGHT.md` section 7); every relative link of the six resolves (408); the publication grep empty but
+for `JDK-8177809` (two lines, a public JDK bug id, now in the filter); P39 rebuilt on `5141da547d` as `158ff29966`, one
+commit, the six files byte for byte those of the source, author and committer `Enrico Olivelli
+<enrico.olivelli@ibm.com>`, a new message (`--edit`'s case) naming DSE 5.1, 6.8 and 6.9; `ant rat-check` on its tree, 0
+unknown licences; then the title and the body of #130 updated.
+
+### 10.2 Open for the owner (decision 3er), answered (decision 3es)
 
 1. **The pending lab check of P40.** A lab check of DSE 6.8.65 reading the `aa` files this software flushes for a
    clustered table with range deletions, after a rollback, is pending (the flush writes one posting per partition, P40's
    entry). `RUNBOOK-REFERENCE.md` lists what is not validated; whether it names this check until it has run, at the next
    refresh of P39, is the owner's call. Until then the five documents do not change.
+   *Answered (3es, 2026-11-17): the check ran locally on 2026-11-16 (P40's entry, "Not proven"), its result is in the
+   reference's Validated list and its section 2, approved by the owner; no "Not validated" entry is needed.*
