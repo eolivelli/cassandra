@@ -54,8 +54,9 @@ branches on eolivelli; then all of them are a `RESTACK`. A `RETARGET` after a DS
 reaches them. A head other than `dse6/…`, `dse51/…` or the preview branch, or a base other than those or `main`, is a
 `STOP`.
 
-**The documentation PR, P39** (`dse6/p39-operator-docs`). It holds the operator documents only: like P00 and P01 it
-has base `main` and no PR below it, and no PR has it as base. When the documents change, the owner rebuilds its one
+**The documentation PR, P39** (`dse6/p39-operator-docs`). It holds the operator documents only, of the upgrade from
+DSE 5.1, 6.8 and 6.9 (six files, `RUNBOOK-DSE51.md` among them, although its head is a `dse6/` branch): like P00 and
+P01 it has base `main` and no PR below it, and no PR has it as base. When the documents change, the owner rebuilds its one
 commit on the same commit of `main` (rebased onto a newer `main` only when `main` changes one of its files) and
 force-pushes it on eolivelli; the skill mirrors that with a `RESTACK`, and a `RETARGET` never touches it.
 
