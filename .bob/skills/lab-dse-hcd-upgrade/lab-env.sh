@@ -21,7 +21,9 @@
 #
 # <topology> is one-dc (three nodes in dc1) or two-dc (six nodes, dc1 and dc2); <VM size> is small (node VMs of 2048 MB,
 # heaps of 531 MB, tools VM of 1024 MB) or large (node VMs of 4096 MB, tools VM of 2048 MB; one-dc only); the two
-# tarballs are absolute paths. HOST_MIN_MB, the host memory the checks of steps 4 and 5 ask for before the VMs start,
+# tarballs are absolute paths. The DSE tarball is of DSE 6.8, 6.9 or 5.1 (the release comes from its name; the lab's
+# group variables derive the source family, dse_major, and the compatibility mode, DSE_6 or DSE_5_1, from it); DSE 5.1
+# runs one-dc only. HOST_MIN_MB, the host memory the checks of steps 4 and 5 ask for before the VMs start,
 # is the memory of the VMs plus 2048 MB: 9216 (one-dc small), 16384 (one-dc large) or 15360 (two-dc small).
 # This first source starts a run: its tag G (demo-<DSE release digits>-<topology>-<UTC time>), its output directory
 # $HOME/lab-demo/<G>, and the file $HOME/lab-demo/current-<VM prefix> (one per lab: LAB_PREFIX, dselab_ by default),
@@ -82,14 +84,21 @@ esac
 # node VMs and the tools VM, plus 2048 MB for the host
 HOST_MIN_MB=$((N * LAB_MEM + TOOLS_MEM + 2048))
 case "$3" in
-  /*/dse-6.[89].*-bin.tar.gz) ;;
-  *) echo "the third argument must be the absolute path of dse-6.8.<n>…-bin.tar.gz or dse-6.9.<n>…-bin.tar.gz" \
-       "(got '$3'): stop"; return 1 ;;
+  /*/dse-6.[89].*-bin.tar.gz|/*/dse-5.1.*-bin.tar.gz) ;;
+  *) echo "the third argument must be the absolute path of dse-6.8.<n>…-bin.tar.gz, dse-6.9.<n>…-bin.tar.gz or" \
+       "dse-5.1.<n>…-bin.tar.gz (got '$3'): stop"; return 1 ;;
 esac
 [ -f "$3" ] || { echo "the DSE tarball $3 is not a file: stop"; return 1; }
 # the release, without a build suffix (dse-6.9.26-<build>-bin.tar.gz gives 6.9.26)
 DSE_VERSION=$(basename "$3" | sed -E 's/^dse-([0-9]+\.[0-9]+\.[0-9]+).*-bin\.tar\.gz$/\1/')
-[[ $DSE_VERSION =~ ^6\.[89]\.[0-9]+$ ]] || { echo "no DSE 6.8 or 6.9 release in the name $(basename "$3"): stop"; return 1; }
+[[ $DSE_VERSION =~ ^(6\.[89]|5\.1)\.[0-9]+$ ]] ||
+  { echo "no DSE 6.8, 6.9 or 5.1 release in the name $(basename "$3"): stop"; return 1; }
+# DSE 5.1 (internode_compatibility_mode DSE_5_1): 5.1.51 only, the one release the upgrade takes (the preflight refuses
+# any other), and one data center only, the topology its lab runs were made with
+[[ $DSE_VERSION == 5.1.* && $DSE_VERSION != 5.1.51 ]] &&
+  { echo "DSE $DSE_VERSION: of DSE 5.1, only 5.1.51 is upgraded to HCD 2.0: stop"; return 1; }
+[[ $DSE_VERSION == 5.1.* && $TOPO != one-dc ]] &&
+  { echo "DSE $DSE_VERSION runs with the topology one-dc only (got $TOPO): stop"; return 1; }
 case "$4" in
   /*.tar.gz) ;;
   *) echo "the fourth argument must be the absolute path of the HCD 2.0 tarball, a .tar.gz (got '$4'): stop"

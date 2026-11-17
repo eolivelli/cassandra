@@ -4796,6 +4796,53 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    round changed). The reader documents (`PREFLIGHT.md`, `RUNBOOK.md`, `RUNBOOK-REFERENCE.md`) are to describe the
    result `INCOMPLETE`, exit 3, `NODE_INCOMPLETE` and `--nodetool-java-home`; their texts go to the reader documents'
    round and to P39 at its next refresh. `plan/patches.md` is updated (sections 2, 4 and 9.4).
+3eu. (2026-11-17) **The lab and the lab demo skill run DSE 5.1.51.** The owner asked to test the upgrade from DSE 5.1 in
+   the lab, on the collector's machine: the lab and the skill made ready for it, proved locally first. The lab
+   (github.com/eolivelli/dse-to-cc5-lab, `77bb4fa1e7` on its `master`, pinned here) takes a DSE 5.1 tarball beside the
+   6.8 and 6.9 ones and follows `RUNBOOK-DSE51.md` (3es), with no change to a DSE 6 run: the group variables `dse_major`
+   (`5.1` or `6`, from the DSE release) and `lab_dse_compat_mode` (`DSE_5_1` or `DSE_6`); the dse role's Java 8 and
+   5.1's address keys, TLS refused with DSE 5.1 (not run); a secondary index in the data set in place of the SAI one;
+   the tools box's cqlshrc at protocol V4 (appendix C); the canary and the check scripts on the DSE driver DSE 5.1
+   bundles; `dse51-prepare.yml` (section 1 steps 1 and 4: `nodetool upgradesstables` and every live sstable at big `me`,
+   a second native port refused, Thrift off and the compression, a restart) before the preflight, which flushes `system`
+   too; `upgrade-cluster.yml` and `upgrade-node.yml` in `DSE_5_1` (the release family of each DSE node, Thrift off and
+   `me` in the preflight, both modes, the big format, no trie version, no SAI pin, `jvm.options` kept aside, no `nodes/`
+   copied, the hints files of version 1 listed, not converted); `dse51-refusals.yml` (DDL and an SAI index refused
+   through an upgraded node, counted by `compatstatus`); `rollback-node-dse51.yml` (section 4: the hints for HCD 2.0
+   nodes, the drain, `dsepreflight --paxos-rollback`, again with `--not-restored` when it says so, its serial reads
+   through a DSE 5.1 node once every other replica is up, `dsepreflight --rollback-check`, the files it lists removed
+   and kept, the restore, DSE 5.1 started and its ERROR lines reported; a node refused at its start accepted, the check
+   deciding); `drop-compat.yml` in `DSE_5_1` (section 5: its record, the transaction logs on the drained node, both
+   modes in one restart, the DSE 5.1 marker and records deleted). Where the lab differs from the runbook: JDK 17 is the
+   package (the runbook stages an unpacked tarball, so that DSE 5.1's `java` stays the default), and the lab sets the
+   node's default `java` back to the product's (Java 8 after the preflight's install, JDK 17 at the upgrade, Java 8 at a
+   rollback); the per-node preflight (3a P0), the batches checks (3b, section 4 step 0) and the drop-in
+   `rolled-back.conf` are not automated, as for DSE 6; the rollback runs the serial reads between its two tool runs and
+   removes the files before the restore. The skill takes a `dse-5.1.51…-bin.tar.gz` (`one-dc` only) and runs blocks of
+   its own in steps 6 and 7 (the preparation before the preflight and the build check of the runbook; then the first
+   node alone, the checks of the mixed cluster, the rollback of that node, every node); `run-data.py` knows their plays,
+   the 5.1 release and the gates of the first node's upgrade, and `lab-demo-report` labels a 5.1 run with `DSE_5_1` and
+   shows the blocks a run of its source runs, and its storage modes. The HCD 2.0 tarball of the proof: the recipe of 3df
+   (the HCD 2.0.9-SNAPSHOT packaging with the integration branch's db jar and `tools/bin/dsepreflight` overlaid), from
+   `dse-to-cc5-integration` at `fc1d75e14d` (with 3et's preflight; the earlier runs, at `8450fcb4c0`, showed what 3et
+   fixed: every DSE 5.1 report `LIVE_UNAVAILABLE`, yet `READY`, DSE 5.1's `nodetool` refusing the tool's JDK 17);
+   `dse-preflight.yml` passes `--nodetool-java-home` with DSE 5.1's Java 8. The local proof (three DSE 5.1.51 VMs and a
+   tools VM, small, one data center, beside other VMs of the host under their own prefix and subnet): two earlier runs
+   found and fixed the lab's own faults (a fail message templated eagerly, DSE 5.1's tools refusing the JDK 17 package
+   as the default `java`, a registered result overwritten by a skipped task, an unparsable task file), the second ending
+   green after a rollback rerun by hand; then one run of the skill's DSE 5.1 path as written, with this lab commit (but
+   for the comments, the README and two small changes the commit names) and the tarball at `fc1d75e14d`, no rerun, every
+   step as expected in 46 minutes (steps 3 to 9): every preflight `READY` with its live checks run, the aggregate
+   `READY`; the first node's `m2-checks.yml` 275 checks and `m3-checks.yml` 31 passed, both refusals counted; its
+   rollback with 2 serial reads, the rollback check `READY`, no ERROR in DSE 5.1's log after its start, the counts at
+   `ALL` unchanged; every node upgraded and gated; the flag drop and its repair; the canary 23 978 writes and reads,
+   `wrong_reads=0`, no failure, `RED` only for the restarts; `run data: ok (91 records)`, the report green. Found for
+   the runbook, not changed here: the command line of `RUNBOOK-DSE51.md` section 1 item 0 (and 3a P0) needs
+   `--nodetool-java-home <DSE's Java 8>` since 3et; its F2 sets no `stream_entire_sstables: false` on the nodes already
+   on `NONE`, which its section 3b ("Offline sstable tools") asks for while some nodes are in the mode (the lab follows
+   F2: no stream runs during the flag drop); its F2 says both "If the start fails: restore `cassandra.yaml`, and report"
+   and "Never start the node in `DSE_5_1` again" (the lab keeps the second). Open for the coordinator and the owner (not
+   in 9.7, whose items 91 to 95 this decision leaves alone). `plan/patches.md` 9.5 records the cells the proof covers.
 
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
