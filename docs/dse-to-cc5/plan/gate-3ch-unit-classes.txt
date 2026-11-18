@@ -3,7 +3,8 @@
 # origin/main-5.0 (de679319333, CNDB-18499; tests changed only by the merge of origin/main-5.0 are not part of
 # the gate), those whose name contains Dse (case-sensitive), those of io.sstable.metadata and tools.dsepreflight,
 # ConnectionTest and ProxyHandlerConnectionsTest: 76 classes (the list of 2026-10-21, fork PR #64, had 152, the 76
-# more being test classes changed only upstream, the SAI vector tests among them).
+# more being test classes changed only upstream, the SAI vector tests among them). Since decision 3ex 75 classes:
+# DefaultMemtableConfigurationTest, which guarded the default-memtable pin, was removed with the pin.
 # Run with: ant testclasslist -Dtest.classlistfile=<absolute path of this file> (paths relative to test/unit;
 # these comment lines match no class).
 org/apache/cassandra/auth/AuthConfigDse6Test.java
@@ -60,7 +61,6 @@ org/apache/cassandra/net/V11SerializationAuditTest.java
 org/apache/cassandra/nodes/CC4NodesFileReaderDseTest.java
 org/apache/cassandra/nodes/CC4UpgradeNodesPersistenceTest.java
 org/apache/cassandra/nodes/DseNodesFilesTest.java
-org/apache/cassandra/schema/DefaultMemtableConfigurationTest.java
 org/apache/cassandra/schema/Dse6SchemaExchangeTest.java
 org/apache/cassandra/schema/DseSchemaLoadTest.java
 org/apache/cassandra/schema/MigrationCoordinatorTest.java

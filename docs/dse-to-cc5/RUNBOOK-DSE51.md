@@ -16,19 +16,29 @@ limitations under the License.
 
 # <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.0)
 
-> **Version 1.0, not for production.** This procedure has not been run end to end against a DSE 5.1 cluster. What it
-> rests on is in the Validated list below. It is the operator's text for the upgrade from DSE 5.1.51; the upgrade from
-> DSE 6.8 or 6.9 is [RUNBOOK.md](RUNBOOK.md), which this file follows in its structure and cites where a step is the
-> same.
+> **Version 1.0, not for production.** What was run is in the Validated list below; the rest is not validated. It is
+> the operator's text for the upgrade from DSE 5.1.51; the upgrade from DSE 6.8 or 6.9 is [RUNBOOK.md](RUNBOOK.md),
+> which this file follows in its structure and cites where a step is the same.
 
 | | |
 |---|---|
 | From | DataStax Enterprise 5.1.51, DSE core only (the Cassandra workload), the same release on every node, every sstable at the newest format DSE 5.1 writes (`me`) |
 | To | HCD 2.0 (the `main` code line) with the DSE 5.1 compatibility mode, `internode_compatibility_mode: DSE_5_1` with `storage_compatibility_mode: DSE_5_1` |
-| Build required | The tarball of the HCD 2.0 release that contains the whole DSE compatibility work, its DSE 5.1 part included, run on JDK 17 (section 1, "Build requirement") |
-| Scope | One or more data centers, single-node clusters and data centers of one node included. Clusters without encrypted (TDE) tables and without a KMIP key provider. |
+| Build required | The tarball of the HCD 2.0 release that contains the whole DSE compatibility work, its DSE 5.1 part included, run on JDK 17 (section 1, "Build requirement"). No validation run has used that release yet: the validated runs below used development builds of this work. |
+| Scope | One or more data centers (one validated), single-node clusters and data centers of one node included. Clusters without encrypted (TDE) tables and without a KMIP key provider. |
 
-<a id="validated"></a>**Validated** (what this version rests on; no run of the whole procedure):
+<a id="validated"></a>**Validated** (development builds of this work):
+- The whole procedure, run end to end twice, each time on a test cluster of three DSE 5.1.51 nodes in one data center,
+  without internode TLS, on a small data set: the preflight `READY` on every node and in the aggregate; the first node
+  upgraded, and the mixed phase checked through both products (writes and reads at `ONE`, `QUORUM` and `ALL` through
+  every pair of coordinators, static columns, `GROUP BY`, paging across coordinators of the two products, LWTs, counters
+  and batches; a schema change and an SAI index refused through the upgraded node and counted by `nodetool
+  compatstatus`); that node rolled back to DSE 5.1 while no other node ran HCD 2.0 (section 4: the drain, the Paxos
+  rollback with its serial reads, the rollback check, the restore; step 2 had no hints for HCD 2.0 nodes to wait for),
+  DSE 5.1 starting on its files with no ERROR in its log and the table counts at `ALL` unchanged; then every node
+  upgraded, the flag drop and its full repair. Clients writing and reading through every node during each run had no
+  failed or wrong read or write, other than requests to a coordinator while it restarted, and the data was unchanged.
+  Not a test of performance or of scale.
 - The files and bytes that DSE 5.1.51 writes, captured on real DSE 5.1.51 nodes on Java 8 and used by the tests of
   HCD 2.0: sstables (a table with collections, a view, a SASI index, compact tables), `system.local` and `system.peers`
   as flushed and as compacted, the schema and the grants (row-level access control on a table and on a view), commit log
@@ -42,13 +52,14 @@ limitations under the License.
 - HCD 2.0 alone, in `DSE_5_1` mode: unit tests and in-JVM tests of the mode, of its refusals at startup, of the writers
   of `me` sstables and of hints version 1, of the preflight tool's checks on DSE 5.1 files, and of the rollback checks.
 
-<a id="not-validated"></a>**Not validated**, everything that needs DSE 5.1 and HCD 2.0 nodes together: the mixed
-phase (messaging, gossip, schema, hints both ways, reads and writes through both products, LWTs, batches, `GROUP BY`
-with paging), internode TLS and compression between the two products, a DSE 5.1 node reading the `me` sstables and the
-hints files HCD 2.0 wrote, the rollback of a node, of a single-node cluster, the flag drop, the preflight tool run on a
-real DSE 5.1 node and its aggregate, the access controls and DSE features refused at the start of an upgraded node,
-drivers and `cqlsh` during the mixed phase, several data centers. Each step below is the procedure as the code
-requires it.
+<a id="not-validated"></a>**Not validated**: several data centers; more than three nodes, and data sets larger than the
+test cluster's; internode TLS and internode compression between the two products; the hints HCD 2.0 writes for DSE 5.1
+nodes, delivered while the cluster is mixed or after a rollback; the rollback of a node while other nodes run HCD 2.0
+(with the hints of section 4 step 2 for them, and the rollback check's `HINTS_FOR_HCD`), of a single-node cluster, of a
+node refused at its start, and the way back after a failed step of section 3b (the cases of section 4 are marked there);
+the check of `system.batches` of section 4 step 0, and the serial reads of step 6 after DSE 5.1's start; the access
+controls and DSE features refused at the start of an upgraded node; drivers other than the DSE Python driver of the test
+clients, and `cqlsh`, during the mixed phase. Each step below is the procedure as the code requires it.
 
 ## <a id="brief"></a>The procedure in brief
 
@@ -161,8 +172,9 @@ As [RUNBOOK.md, "Stopping a node"](RUNBOOK.md#stop): `nodetool disablebinary`, w
 
 ## <a id="s0"></a>0. Known limitations
 
-* **Not for production; not run end to end.** For review only; never on a production cluster. The header says what this
-  version rests on.
+* **Not for production; one data center validated.** For review only; never on a production cluster. What was
+  validated is the header's "Validated" list (one data center of three nodes, without internode TLS); what was not, its
+  "Not validated" list.
 * **Only DSE 5.1.51.** Another DSE 5.1 release is upgraded to 5.1.51 with DSE's own procedure first; the preflight
   blocks on any other release, and an upgraded node logs a WARN for a DSE 5.1 peer of another release, without refusing
   it. DSE 5.0 and earlier, and clusters that hold DSE 5.1 and DSE 6 nodes at once, are out of scope.
@@ -184,9 +196,10 @@ As [RUNBOOK.md, "Stopping a node"](RUNBOOK.md#stop): `nodetool disablebinary`, w
 * **Serial reads under contention** coordinated by an upgraded node can fail with a `WriteTimeout` (write type `CAS`),
   as [RUNBOOK.md section 0](RUNBOOK.md#s0) says for DSE 6: applications handle it as a `ReadTimeout` of a serial read;
   it stays after the flag drop while `paxos_variant` is `v1`.
-* **Some reads are refused** while DSE 5.1 replicas remain (the features of [RUNBOOK.md appendix A.8](RUNBOOK.md#a8)):
-  change the query or wait for the flag drop. **A read at `ONE` answered by an upgraded replica can be stale**: DSE 5.1
-  does not deliver hints to upgraded nodes during the upgrade (section 3b, "Hints during the mixed phase").
+* **Some reads are refused** while DSE 5.1 replicas remain (the features of [RUNBOOK.md appendix A.8](RUNBOOK.md#a8),
+  whose text starts `DSE 5.1 compatibility mode:` and names DSE 5.1 where A.8 names DSE 6): change the query or wait for
+  the flag drop. **A read at `ONE` answered by an upgraded replica can be stale**: DSE 5.1 does not deliver hints to
+  upgraded nodes during the upgrade (section 3b, "Hints during the mixed phase").
 * **Not validated at scale**, nor with several data centers: clusters of tens to hundreds of nodes are out of scope of
   this version.
 * **Docker images**: no upgrade test with docker images of DSE 5.1 or HCD 2.0 is part of this version.
@@ -471,17 +484,17 @@ no SAI pin (section 2). Do not change the seed list.
 its first start and delivers the hints.
 
 <a id="s3b-step4"></a>**4.** Start it and enable it at boot (`systemctl enable --now hcd`). Expected at this first start
-(from the code; not validated): the WARN `Running in internode_compatibility_mode DSE_5_1: the node writes big me
-sstables, which DSE 5.1 reads, …`; the INFO `Wrote the DSE 5.1 upgrade marker
-<metadata_directory>/dse51-upgrade-in-progress`; per DSE 5.1 commit log segment, the WARN `Commit log segment <file> was
-written by DataStax Enterprise 5.1 and read at the start …`, the segment renamed with the suffix `.replayed`; the INFO
-line of the values of DSE 5.1's columns of `system.local` and `system.peers` it recorded (`DSE 5.1 compatibility mode:
-recorded the values of DSE 5.1's columns …`); `DSE 5.1 compatibility mode: <peers> stored with a DSE 5.1 release
-(3.11.3.<build>) or dse_version (5.1.<patch>); connecting to them with the pre-4.0 handshake at version 11` and
-`Identified /<ip>:<port> as a DSE 5.1 node (…)` per DSE 5.1 peer; the INFO of the non-core check of section 1 item 1b;
-`nodetool status` all `UN` here and on a DSE 5.1 node, `nodetool compatstatus` as P6. A hints file DSE 5.1 left open
-when it was killed has no `-Statistics.hints` companion: HCD 2.0 logs a WARN at each load of it, harmless. If the node
-refuses to start, look its text up in appendix A.
+(from the code; on the test cluster every node started in the mode and joined, its lines not checked one by one): the
+WARN `Running in internode_compatibility_mode DSE_5_1: the node writes big me sstables, which DSE 5.1 reads, …`; the
+INFO `Wrote the DSE 5.1 upgrade marker <metadata_directory>/dse51-upgrade-in-progress`; per DSE 5.1 commit log segment,
+the WARN `Commit log segment <file> was written by DataStax Enterprise 5.1 and read at the start …`, the segment renamed
+with the suffix `.replayed`; the INFO line of the values of DSE 5.1's columns of `system.local` and `system.peers` it
+recorded (`DSE 5.1 compatibility mode: recorded the values of DSE 5.1's columns …`); `DSE 5.1 compatibility mode:
+<peers> stored with a DSE 5.1 release (3.11.3.<build>) or dse_version (5.1.<patch>); connecting to them with the pre-4.0
+handshake at version 11` and `Identified /<ip>:<port> as a DSE 5.1 node (…)` per DSE 5.1 peer; the INFO of the non-core
+check of section 1 item 1b; `nodetool status` all `UN` here and on a DSE 5.1 node, `nodetool compatstatus` as P6. A
+hints file DSE 5.1 left open when it was killed has no `-Statistics.hints` companion: HCD 2.0 logs a WARN at each load
+of it, harmless. If the node refuses to start, look its text up in appendix A.
 
 <a id="s3b-step5"></a>**5.** On a DSE 5.1 node: `nodetool gossipinfo` shows the upgraded node with a DSE state
 (`X_11_PADDING`, the name DSE 5.1's nodetool gives it) holding `"dse_version":"5.1.51"`, and
@@ -534,9 +547,9 @@ the `cassandra.yaml` that sender runs with (for `sstableloader`, the one it is g
 
 <a id="s4-time"></a>**Time limit.** The node is down from its drain (step 3) until DSE 5.1 starts: keep that under the
 hint window of the other nodes (3 hours by default). A single-node cluster rolls back the same way, keeping its data
-(its open Paxos rounds cannot be protected: step 4). Prepare the steps (the tool, the files, another node for the
-Paxos reads) before step 1. A node refused at its start (appendix A) does not run: see "A node refused at its start"
-below.
+*(single-node cluster: not validated)* (its open Paxos rounds cannot be protected: step 4). Prepare the steps (the tool,
+the files, another node for the Paxos reads) before step 1. A node refused at its start (appendix A) does not run: see
+"A node refused at its start" below.
 
 <a id="s4-step0"></a>**0.** Before closing the client port, with cqlsh on this node:
 `SELECT id, toTimestamp(id), version FROM system.batches;` shows no row older than about two minutes (else
@@ -617,8 +630,11 @@ again on this node), `systemctl daemon-reload`; `systemctl show -p RefuseManualS
 runs with its Java 8, and start DSE 5.1. With several data centers, finish this node's data center before any other
 (section 3). Then check P1 and P2, table counts at `ALL`, serial reads of a few LWT partitions through every node, and
 no ERROR in its `system.log` (a DSE 6 node rolled back logs at most one handshake ERROR per upgraded node, [RUNBOOK.md
-section 4](RUNBOOK.md#s4-logs); what DSE 5.1 logs there is not known: report every ERROR). The node can be upgraded
-again later with section 3 (a new snapshot). *(Not validated.)*
+section 4](RUNBOOK.md#s4-logs); on the test cluster, where no other node ran HCD 2.0, DSE 5.1 logged no ERROR after
+its start: report every ERROR). The node can be upgraded again later with section 3 (a new snapshot). *(Validated on
+the test cluster of the header for the first node upgraded, while no other node ran HCD 2.0, but for the drop-in
+`rolled-back.conf` and the serial reads after DSE 5.1's start; with several data centers, or with other nodes on HCD
+2.0: not validated.)*
 
 <a id="s4-refused"></a>**A node refused at its start.** HCD 2.0 exits at a refusal of appendix A, so steps 0 to 3 do
 not apply: the last drain is DSE 5.1's of section 3b step 2. Fix the cause where appendix A says it can be fixed with

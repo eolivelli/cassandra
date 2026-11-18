@@ -181,9 +181,13 @@ The same design, for DSE 5.1.51 (the Cassandra 3.11 based release), with its own
   sends hints only to a node with its own schema version, so those it keeps wait for their target's rollback or this
   node's next upgrade. The flag drop sets both settings back (`NONE` and `HCD_1`) in one restart and is the
   point of no return; from then on the nodes write big `nb`.
-- **Validation.** The procedure has not been run end to end. It rests on files and bytes captured on real DSE 5.1.51
-  nodes, which the tests read, a trial on DSE 5.1.51 of the remedies for views restricted to rows, and the tests of HCD
-  2.0 in the mode (section 7).
+- **Validation.** The procedure was run end to end twice, each time on a test cluster of three DSE 5.1.51 nodes in one
+  data center: the upgrade, the checks of the mixed phase, the rollback of one node to DSE 5.1, the full upgrade, the
+  flag drop and the repairs, with the data unchanged and no failed or wrong read or write, other than requests to a
+  coordinator while it restarted. It was not run with several data centers, with internode TLS or compression between
+  the two products, or with a rollback while other nodes ran HCD 2.0; its data set was small, and it was not a test of
+  performance or of scale. It also rests on files and bytes captured on real DSE 5.1.51 nodes, which the tests read, a
+  trial on DSE 5.1.51 of the remedies for views restricted to rows, and the tests of HCD 2.0 in the mode (section 7).
 
 ## 6. Limits
 
@@ -210,7 +214,7 @@ RUNBOOK-DSE51.md](RUNBOOK-DSE51.md#s0), with the differences of section 5 above.
 - **No performance claim.** This work does not measure or claim performance parity between HCD 2.0 and DSE 6.8, 6.9 or
   5.1: throughput and latency may differ, in either direction, with the workload. Benchmark the workload on HCD 2.0,
   with the settings that stay after the flag drop (phase 4), before the upgrade, and size the cluster from that.
-- **DSE 5.1: not run end to end**, and no SAI during its mixed phase (section 5).
+- **DSE 5.1: one data center validated, without internode TLS**, and no SAI during its mixed phase (section 5).
 
 ## 7. Status
 
@@ -230,16 +234,20 @@ RUNBOOK-DSE51.md](RUNBOOK-DSE51.md#s0), with the differences of section 5 above.
   lists every item, under ["Not validated"](RUNBOOK.md#not-validated).
 - **Out of scope of this version:** TDE (and KMIP), upgrade tests with docker images of DSE and HCD 2.0, and
   validation at scale (tens to hundreds of nodes).
-- **DSE 5.1.51**: [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md), version 1.0, **not for production**, not run end to end
-  against a DSE 5.1 cluster. What it rests on: the files and bytes DSE 5.1.51 writes, captured on real DSE 5.1.51 nodes
-  and read by the tests of HCD 2.0 (sstables, system tables, schema and grants, commit log, hints, transaction logs,
-  batches, Paxos rows, gossip and handshake bytes, DSE's configuration); a trial on a three-node DSE 5.1.51 cluster of
-  the remedies for views restricted to rows and of the leftover row of a failed `UNRESTRICT ROWS`; and the unit and
-  in-JVM tests of HCD 2.0 in `DSE_5_1` mode and of the preflight tool's DSE 5.1 checks. Not validated: everything that
-  needs DSE 5.1 and HCD 2.0 nodes together, the mixed phase, the rollback and the flag drop among them.
-- **The build.** The runbook requires the HCD 2.0 release that contains the whole DSE 6 compatibility work, including
-  its sync with the `main` code line. The validated results above were taken with development builds of this work; no
-  validation run has used that release yet.
+- **DSE 5.1.51**: [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md), version 1.0, **not for production**. **Validated** twice, each
+  time on one data center of three DSE 5.1.51 nodes, without internode TLS, on a small data set: the full rolling
+  upgrade, the checks of the mixed phase, the rollback of one node and the flag drop all ran, with the data unchanged
+  and no failed or wrong read or write, other than requests to a coordinator while it restarted. It also rests on the
+  files and bytes DSE 5.1.51 writes, captured on real DSE 5.1.51 nodes and read by the tests of HCD 2.0 (sstables,
+  system tables, schema and grants, commit log, hints, transaction logs, batches, Paxos rows, gossip and handshake
+  bytes, DSE's configuration); a trial on a three-node DSE 5.1.51 cluster of the remedies for views restricted to rows
+  and of the leftover row of a failed `UNRESTRICT ROWS`; and the unit and in-JVM tests of HCD 2.0 in `DSE_5_1` mode and
+  of the preflight tool's DSE 5.1 checks. Not validated: several data centers, internode TLS and compression between the
+  products, some rollback cases, larger clusters and data sets, and performance; the runbook's header lists every item,
+  under ["Not validated"](RUNBOOK-DSE51.md#not-validated).
+- **The build.** The runbooks require the HCD 2.0 release that contains the whole DSE compatibility work, its DSE 5.1
+  part and its sync with the `main` code line included. The validated results above were taken with development builds
+  of this work; no validation run has used that release yet.
 
 ## 8. Tools
 

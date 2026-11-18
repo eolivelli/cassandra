@@ -1658,9 +1658,9 @@ internode_compatibility_mode DSE_6…` (an explicit `GRANT UNMASK` or `SELECT_MA
 ### <a id="a8"></a>A.8 Reads
 
 `DSE 6 compatibility mode: <feature> is not available while the upgrade from DSE 6 is in progress…` (an index hint, an
-SAI optimizer option (`WITH optimizer_options` on a `SELECT` that filters rows), `OR`, a row-filter expression, a map
-entry compared with an operator, some operators, `GROUP BY` with a selector function) — change the query or wait for the
-flag drop. For an SAI optimizer option the client may get
+SAI optimizer option (`WITH optimizer_options` on a `SELECT` that filters rows), `OR`, a nested group of conditions, a
+row-filter expression, a map entry compared with an operator, some operators, `GROUP BY` with a selector function) —
+change the query or wait for the flag drop. For an SAI optimizer option the client may get
 `SAI optimizer options are not supported in clusters below DS 20.` instead (not counted in `nodetool compatstatus`):
 same remedy.
 
