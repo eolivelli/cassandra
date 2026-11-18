@@ -68,12 +68,14 @@ locally, the collector answers source questions, and the collector's lab keeps o
 and captures; 3ca keeps the two settings of `plan/compat-mode-design.md`; 3cb sets the default memtable to `trie_stage2`
 at stage 15's merge. The owner approved that merge, which went ahead of stage 14b, and it is done (stage 15 (a), fork PR
 #60): `origin/main` was merged into the code line up to CNDB-18499 (since 3de, up to CNDB-19778), `conf/cassandra.yaml`
-selects `trie_stage2`, and `DSE_6` refuses a custom compression selector and `flush_compression` `adaptive` or `none`;
+selected `trie_stage2` (until 3ex removed the pin; the lab sets it in its own node configuration), and `DSE_6` refuses
+a custom compression selector and `flush_compression` `adaptive` or `none`;
 the M1 re-run with the synced build (since done, L04) and the other items listed in stage 15 (a) were left of it then.
 On 2026-10-20 the owner answered "Yes" to the six questions put after stage 15 (a): the two refusals stay (decision
 3cc); the runbook's build requirement now names the synced build (3cd), and appendix A.1 quotes the two refusals, with
 section 3b's note that `flush_compression` must stay unset, `fast` or `table` (3ce); `conf/cassandra_latest.yaml` is to
-be pinned to `trie_stage2` too (3cf) and an upstream Cassandra 4.1 dtest jar built locally for the four in-JVM upgrade
+be pinned to `trie_stage2` too (3cf; removed with the other pin by 3ex) and an upstream Cassandra 4.1 dtest jar built
+locally for the four in-JVM upgrade
 tests (3cg, withdrawn the same day by 3co: upstream Cassandra 4.0 and 4.1 are out of scope), in the next code round;
 every merge into `dse-to-cc5-integration` runs all the DSE unit and in-JVM test classes, and is pushed only when they
 are green, or when every failure is explained and recorded (3ch). The same day the owner approved the runbook changes
@@ -131,7 +133,8 @@ refreshed `OVERVIEW.md` (its code counts as of 2026-10-21). On 2026-10-22 the ow
 path, merged without conflicts, the new merge base `890bab186fb`; the 174-column javadoc line of `withoutTocRemedy`
 rewrapped), its gate green on the integration merge, no M1 re-run on DSE 6.8.65 owed for it (the owner: "skip"); the
 memtable pin is out of the user-facing documents, `OVERVIEW.md` §8 included (the owner: not relevant to this work, "a
-temporary hack for performance", 3de (4)), its reason kept in `plan/stages.md` (3cb); the code-only view (fork PR #45)
+temporary hack for performance", 3de (4)), its reason kept in `plan/stages.md` (3cb); the code-only view (fork PR
+#45, closed by the rename of 3ew and replaced by #132)
 was refreshed on 2026-10-22 onto the merge base of the second sync (`890bab186fb`), with 3de's documents. The owner then
 asked for a third sync with `main` (3dg, the owner: "Please merge latest commits so that the diffs are better."): fork
 PR #74 (CNDB-19877, the OpOrder unlinking and the memtable recycling state, merged without conflicts, the new merge base
@@ -281,7 +284,7 @@ team (DSE 6.8.65 too, and anything else that does not need DSE's code: decision 
 | `RUNBOOK.md` | The operator runbook, version 2.2 (version 2.0, approved by the owner, with the changes approved on 2026-10-21; version 2.2 names the HCD 2.0 release required, without a build date; one or more data centers; not for production): only what the operator does, with a "Details" link per section to the reference. Security, preflight, per-node procedure, rollback, flag drop, troubleshooting, error texts, DSE features to remove, drivers. | operators, everyone |
 | `RUNBOOK-REFERENCE.md` | The reference of the runbook: the full procedure (version 1.2's text with every approved correction since), the rationale, the edge cases, what was and was not validated, the version history, and Appendix R, where each step went. Same section numbers and anchors as `RUNBOOK.md`; no ids of the project (decision 3cv). | reviewers, engineers |
 | `PREFLIGHT.md` | Every check of the preflight tool `dsepreflight`: its modes, options, exit codes and report, every finding code with its severity, condition, remedy and runbook section, and what it does not check. | operators, engineers |
-| `RUNBOOK-DSE51.md` | The operator procedure of the upgrade from DSE 5.1.51 (version 1.0, not run end to end): the `DSE_5_1` modes, what to remove on DSE 5.1, the node-by-node upgrade, the rollback with `dsepreflight --rollback-check`, the flag drop, the texts of the mode (decision 3es). | operators |
+| `RUNBOOK-DSE51.md` | The operator procedure of the upgrade from DSE 5.1.51 (version 1.0, run end to end twice, each time on one data center of three nodes, decision 3ex): the `DSE_5_1` modes, what to remove on DSE 5.1, the node-by-node upgrade, the rollback with `dsepreflight --rollback-check`, the flag drop, the texts of the mode (decision 3es). | operators |
 | `background/feasibility-report-2026-09-22.md` | The original study: gates, evidence index, two-hop path. Read first. | everyone |
 | `background/dse69-vs-cassandra311.md` | Earlier fact sheet produced from the DSE 6.9 source (formats, protocols, gossip). | everyone |
 | `background/what-we-already-know.md` | DSE-compatibility code that already exists in `main` and in `origin/hcd-1.2.3`, so nobody re-collects it. | everyone |

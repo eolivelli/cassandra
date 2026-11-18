@@ -2994,10 +2994,10 @@ To the client: `DSE 6 compatibility mode: <feature> is not available while the u
 the query once internode_compatibility_mode is NONE on every node`, where `<feature>` is `an index hint`, `an SAI
 optimizer option` (the `WITH optimizer_options = {…}` clause of a `SELECT` that filters rows, on an index or with
 `ALLOW FILTERING`; this check lets a read by key alone through, since the options have no effect on it), `a
-disjunction (OR) in the WHERE clause`, `a row-filter expression of kind <n>`, `a user-defined row-filter expression`,
-`a map entry compared with <operator>`, `the <operator> operator` or `GROUP BY with a selector function`; counted as
-`read with <feature>` (for example `read with an SAI optimizer option`). These features did not exist on DSE: change
-the query or wait for the flag drop.
+disjunction (OR) in the WHERE clause`, `a nested group of conditions in the WHERE clause`, `a row-filter expression of
+kind <n>`, `a user-defined row-filter expression`, `a map entry compared with <operator>`, `the <operator> operator` or
+`GROUP BY with a selector function`; counted as `read with <feature>` (for example `read with an SAI optimizer option`).
+These features did not exist on DSE: change the query or wait for the flag drop.
 
 An SAI optimizer option has a check of its own, which runs before this one: while the coordinator has a connection (open
 or not) to a node of the keyspace's ring at an older messaging version (a DSE 6 node), the client gets `SAI optimizer
@@ -3531,6 +3531,8 @@ Then: the preflight's result `INCOMPLETE` (exit 3) when the live state of `--nod
 launch; section 3a P0 passes on `READY` only, an `INCOMPLETE` report fixed and the tool run again; section 5 says that
 the mode is read only when a node starts, so the flag drop is a rolling restart *(the result `INCOMPLETE` and
 `--nodetool-java-home`: unit tests and a local run on a DSE 6.8.65 node; the rest, text only)*.
+Then: appendix A.8 of both files names the refused read with `a nested group of conditions in the WHERE clause`, which
+their lists of features lacked *(text only; the refusal, unit tests)*.
 
 ## <a id="r"></a>Appendix R. Where each step went
 

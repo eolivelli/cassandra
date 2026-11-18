@@ -101,6 +101,10 @@ Two read-only surveys of H and M (2026-09-25) settle the size of the wire work:
   #75, merged on `datastax/cassandra` and left open on the fork). The branches of this project (`dse-to-cc5`,
   `dse-to-cc5-integration`, `dse-to-cc5-split-fixes`, every `dse-to-cc5*`) stay on `eolivelli/cassandra` only. Entries
   written before that date say `main` for the base of the series.
+* *Since 2026-11-18 (decision 3ex):* the default-memtable pin (`trie_stage2`, decision 3cb) is removed from the code;
+  `conf/cassandra.yaml` and `conf/cassandra_latest.yaml` have `main`'s default memtable again. The lab sets
+  `TrieMemtableStage2` for its HCD 2.0 nodes in its own node configuration (the cc5 role's `cc5_memtable_default`), so
+  lab runs should behave as before (rendered and checked locally; not run on the lab's VMs yet). Entries written before that date describe the pin as it was.
 
 ## 2. The stages
 
@@ -5014,6 +5018,88 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    the dse6-pr-sync Bob skill the HCD-608 branch layout" (`plan/patches.md` section 4 has what it does); its mock suite
    513 checks in 43 scenarios, all passing (374 in 32 before). `plan/patches.md` is updated (its introduction, sections
    1.7, 4, 5, 6, 7.2's question 5, 8 and 10).
+3ex. (2026-11-18) **The series restacked on `main` 26b505b7b1, the integration branch synced with it, the memtable pin
+   moved to the lab, the upgrade from DSE 5.1 run end to end.**
+   1. The restack (made before this batch): restacked on `main` at 26b505b7b1 (the owner asked for it). The feature
+      branch `HCD-608-dse-to-hcd2-feat` is at that commit and is the base of P01 (#77), the preview (#94) and P39
+      (#130). P01 to P26 moved from `b8bdd16490` (35 commits of `main`), and P39 and the preview from `5141da547d`. The
+      preview was rebuilt as `3b6e9a1d4d`: merges of P17, P18 and P26 with the same messages. P21 to P25, P40 and the
+      DSE 5.1 series were rebased on it. Every PR keeps its own commits. The conflicts of 3eo now fall in the patches
+      and were resolved as there: P10's first commit (imports of `BlockingPartitionRepair`; `ColumnFilterTest`), P16
+      (`CassandraDaemon`, `Instance` imports), P17 (`Instance` imports), P20's first commit (imports of `ColumnFilter`
+      and `RowFilter`), and the merge of P26 into the preview (`DseViewHiddenColumnCatalog` javadoc). P10 gained a third
+      commit, test-only: since CNDB-19679 a read whose restrictions no row satisfies is answered at the coordinator
+      before the read guard, neither refused nor counted, while an OR that keeps a satisfiable condition beside the
+      empty branches is still refused; `Dse6ReadGuardTest` pins it. Tips: P38 `b6de168e02`, P21 `bc5f938dd7`, P40
+      `d0decd13d6`, P39 `c8a38d6e7c` (before its refresh below), the preview `3b6e9a1d4d`, P10 `b476814347`
+      (`plan/patches.md` section 4).
+   2. The memtable pin out of the code (the owner: "we can remove the memtable pin entirely from the code, it's
+      important only for when we run tests in the lab"): on the integration branch `ab842381e1` takes
+      `conf/cassandra.yaml`, `conf/cassandra_latest.yaml`, `test/conf/latest_diff.yaml` and `MixedModeReadWriteTest`
+      (without `readsAndWritesAcrossVersionsWithTrieMemtableStage2`) from the series, byte for byte, and deletes
+      `DefaultMemtableConfigurationTest`; `plan/gate-3ch-unit-classes.txt` drops that class (75 classes). The lab
+      (`eolivelli/dse-to-cc5-lab`, branch `dse51`, from `77bb4fa`) keeps the memtable it ran: `19ba595` writes
+      `memtable.configurations.default.inherits: trie_stage2`, with the `trie_stage2` configuration, into every
+      `cassandra.yaml` its cc5 role renders (a standalone cluster, the upgrade of a DSE 6 or DSE 5.1 node; the flag
+      drop, `cc5-build-update.yml` and `internode-tls-apply.yml` keep the file), asserted after rendering (the value
+      must name a configuration other than `default`), its README saying so (the HCD 2.0 product tarball already runs
+      `TrieMemtableStage2` under the name `trie`, to which the role adds `trie_stage2`); `aec3483` makes the DSE 5.1
+      rollback's report print `hints pending for HCD 2.0 nodes that are up: <addresses>; down: <addresses>`, an empty
+      list as `none`, in place of the two raw summary lines (`unknown` without them, each value read from its own line).
+      Checked with `ansible-playbook --syntax-check` and local renders (the merge on the `cassandra.yaml` of an apache
+      and of an HCD 2.0 tarball, the assertion, the report's message in five cases); not run on the lab's VMs, so lab
+      runs should behave as before but have not shown it yet. The submodule is at `aec3483`. No lab skill or lab
+      document stated the pin.
+   3. The sync of the integration branch with `main` 26b505b7b1, merged into it directly (the earlier syncs' line,
+      `dse-to-cc5-s14-multidc`, ended with the split), with the identity of the earlier syncs' merges: `651282a1e5` (35
+      commits, among them CNDB-19930, CNDB-19931, CNDB-19679 and HCD-638). Its seven conflicts fall where the restack
+      resolved the same places (P10, P16, P17, P20, and P38's first commit for the imports of `HintsServiceTest`), each
+      resolved with the series' content: the imports of `BlockingPartitionRepair`, `ColumnFilter`, `RowFilter`,
+      `Instance` and `HintsServiceTest`; `ColumnFilterTest` keeping CNDB-19930's tests before the pre-4.0 layout tests;
+      `CassandraDaemon.setup` (and `Instance`) running the DSE access-control check before
+      `NodeToolServerExtensions.setupAll`. Then `5c8338e1bc`, the port of P10's third commit. Acceptance: the union of
+      the series (P38's tip merged with P21, P40 and P39, never pushed) against the integration tree, the private paths
+      left out, differs only in the six files of the guard wording (`plan/patches.md` 7.2.29, for the owner) and the
+      `bdp/` lines of `.gitignore`. Open, raised by the review: CNDB-19930 makes a coordinator send, while any peer
+      gossips a release below 5.0 (every DSE peer does), the column filter that fetches every static column, the form
+      Cassandra 3.0 sends and DSE reads; no test with a gossiped DSE peer pins those bytes at version 11 (a test would
+      go into P10 or P20 first, then here; not written). And two of `Dse6ReadGuardTest`'s new reads (`v > 5 AND v < 3`,
+      `v >= 4 AND v <= 4 AND v != 4`) would not be refused by the guard anyway, so only the map entry and the OR of
+      empty branches discriminate (a comment or their removal goes into P10 first; not done here, the file equal to
+      P10's).
+   4. The upgrade from DSE 5.1 has run end to end twice, on two machines, on a three-node, single-data-center lab
+      cluster with DSE 5.1.51 (3eu's local proof and the collector's run): upgrade, the checks of the mixed phase, the
+      rollback of the first node to DSE 5.1 (while no other node ran HCD 2.0), the full upgrade, the flag drop and the
+      repairs; data unchanged, no failed or wrong read or write. The collector's green run on 2026-11-18: three nodes,
+      one data center, lab at `77bb4fa`, 49 minutes, canary writes=21744 reads=21744 with 0 failures and 0 wrong reads,
+      only coordinator-unavailable counts from the restarts; the rollback clean, 0 ERROR lines; two earlier attempts
+      failed on host networking. The reader documents (`dse-to-cc5` `79fd025217`) now say so, worded as the DSE 6
+      status: `RUNBOOK-DSE51.md`'s header (what was run is in the Validated list; the build row's development builds;
+      one data center validated), its Validated list (the whole procedure, run end to end twice, each time on a test
+      cluster of three DSE 5.1.51 nodes in one data center, without internode TLS, on a small data set, with what the
+      checks covered), its Not validated list (several data centers, more than three nodes and larger data, internode
+      TLS and compression between the products, the hints HCD 2.0 writes for DSE 5.1 nodes, the rollback while other
+      nodes run HCD 2.0 and the other rollback cases, section 4 step 0 and step 6's serial reads, the refusals at the
+      start, other drivers and `cqlsh`), section 0, section 3b step 4, and section 4 (the single-node rollback not
+      validated; step 6 validated for the first node upgraded, but for the drop-in `rolled-back.conf` and the serial
+      reads after DSE 5.1's start); `OVERVIEW.md`'s section 5, limits and status. Also: the read guard's `a nested group
+      of conditions in the WHERE clause` in A.8 of `RUNBOOK-REFERENCE.md` and `RUNBOOK.md` (the list otherwise complete
+      against `DseReadGuard`), with a line of the reference's header history; `RUNBOOK-DSE51.md` says the refusal text
+      starts `DSE 5.1 compatibility mode:`. `check-runbook-split.sh` PASS against the integration branch and P38; the
+      links and the publication grep clean. P39 refreshed, `2e79f0eeba` on 26b505b7b1, its message's RUNBOOK-DSE51.md
+      bullet now "run end to end on a test cluster of one data center"; `ant rat-check` 0 unknown licences.
+   5. `HCD-608-integration` rebuilt on 26b505b7b1 (the merge base of the synced integration branch with `main`):
+      `2a20e23d62`, `2cb890df8c`, `80a08408a9`; its tree against the union of the series with the new P39 differs only
+      in the six files of the guard wording; draft PR #132's body updated.
+   Gate (JDK 17) on the integration head: `ant realclean`, `ant jar`, checkstyle and checkstyle-test; `ColumnFilterTest`
+   (27), `RowFilterTest` (4), `Dse6ReadGuardTest` (12), `DseViewWireFormatTest` (18), `Dse6AccessControlCheckTest` (41),
+   `BlockingReadRepairTest` (14), `HintsServiceTest` (21); in-JVM `MixedModeReadWriteTest` (1),
+   `Dse6AccessControlMixedTest` (1), `Dse6ModeSmokeTest` (2), `NodeToolExtensionDistributedTest` (2); all green, the
+   tests now on the product's default memtable, none failing because of it. Reviews of the integration changes, the
+   documents and the lab, two rounds each for the documents and the lab: every finding fixed but those recorded as open
+   above and in `plan/patches.md`, and the short lines of `README.md`'s long paragraph, kept to avoid reflowing it.
+   `plan/patches.md` is updated (sections 1.7, 4, 5, 7.2, 8 and 10); `README.md` notes the pin's removal, fork PR #45
+   closed by the rename and replaced by #132, and `RUNBOOK-DSE51.md`'s status.
 
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
