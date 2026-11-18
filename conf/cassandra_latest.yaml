@@ -795,14 +795,10 @@ memtable:
   configurations:
     skiplist:
       class_name: SkipListMemtable
-    trie_stage2:
-      class_name: TrieMemtableStage2
     trie:
       class_name: TrieMemtable
-    # The default memtable is pinned to TrieMemtableStage2, as HCD 2.0's
-    # packages are (its docker images and tarball).
     default:
-      inherits: trie_stage2
+      inherits: trie
 
 # Total permitted memory to use for memtables. Cassandra will stop
 # accepting writes when the limit is exceeded until a flush completes,

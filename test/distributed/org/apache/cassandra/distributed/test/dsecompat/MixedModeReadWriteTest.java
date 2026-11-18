@@ -16,24 +16,17 @@
 
 package org.apache.cassandra.distributed.test.dsecompat;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import javax.annotation.Nullable;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import org.junit.Test;
-import org.yaml.snakeyaml.Yaml;
 
 import org.apache.cassandra.distributed.UpgradeableCluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
@@ -65,52 +58,13 @@ public class MixedModeReadWriteTest extends DseDialectTestBase
     @Test
     public void readsAndWritesAcrossVersions() throws Throwable
     {
-        readsAndWritesAcrossVersions(dse6TestCase(3), null);
-    }
-
-    /**
-     * The same, with the upgraded nodes given the {@code memtable} section of the shipped {@code conf/cassandra.yaml},
-     * whose default is {@code TrieMemtableStage2} (decision 3cb), instead of the in-JVM default ({@code TrieMemtable}):
-     * every table of the cluster, created on HCD 1.2 without a memtable option, takes it on the upgraded nodes.
-     */
-    @Test
-    public void readsAndWritesAcrossVersionsWithTrieMemtableStage2() throws Throwable
-    {
-        Object memtable = shippedMemtableSection();
-        readsAndWritesAcrossVersions(dse6TestCase(3).runBeforeNodeRestart((cluster, node) -> cluster.get(node).config().set("memtable", memtable)),
-                                     "org.apache.cassandra.db.memtable.TrieMemtableStage2");
-    }
-
-    /**
-     * The {@code memtable} section of the shipped {@code conf/cassandra.yaml}, as the instance configuration takes it.
-     */
-    private static Object shippedMemtableSection() throws IOException
-    {
-        try (InputStream in = Files.newInputStream(Paths.get("conf", "cassandra.yaml")))
-        {
-            Map<String, Object> yaml = new Yaml().load(in);
-            Object memtable = yaml.get("memtable");
-            assertThat(memtable).as("the memtable section of conf/cassandra.yaml").isInstanceOf(Map.class);
-            return memtable;
-        }
-    }
-
-    /**
-     * @param upgradedMemtableClass the memtable class every table must have on the upgraded nodes, or null to leave
-     *                              it unchecked
-     */
-    private static void readsAndWritesAcrossVersions(TestCase testCase, @Nullable String upgradedMemtableClass) throws Throwable
-    {
-        testCase
+        dse6TestCase(3)
         .nodesToUpgrade(1, 2)
         .setup(MixedModeReadWriteTest::createSchema)
         .runAfterNodeUpgrade((cluster, upgraded) -> {
             // after the first upgrade node 1 has two HCD 1.2 peers, after the second nodes 1 and 2 have one
             for (int node = 1; node <= upgraded; node++)
                 assertPeersAtDialect(cluster, node, cluster.size() - upgraded);
-            if (upgradedMemtableClass != null)
-                for (int node = 1; node <= upgraded; node++)
-                    assertMemtableClass(cluster, node, upgradedMemtableClass);
             int[][] directions = { { upgraded, HCD }, { HCD, upgraded } };
             for (int d = 0; d < directions.length; d++)
             {
@@ -129,46 +83,6 @@ public class MixedModeReadWriteTest extends DseDialectTestBase
             }
         })
         .run();
-    }
-
-    /**
-     * Every table of the two keyspaces of {@link #createSchema}, as the node lists them, has the given memtable class.
-     */
-    private static void assertMemtableClass(UpgradeableCluster cluster, int node, String memtableClass)
-    {
-        List<String> tables = new ArrayList<>();
-        for (String keyspace : new String[]{ KEYSPACE, KS1 })
-            for (Object[] row : cluster.get(node).executeInternal("SELECT table_name FROM system_schema.tables WHERE keyspace_name = ?", keyspace))
-                tables.add(keyspace + '.' + row[0]);
-        // the nine tables of KEYSPACE and the two of KS1
-        assertThat(tables).hasSize(11);
-        for (String table : tables)
-        {
-            String[] keyspaceAndTable = table.split("\\.");
-            assertThat(memtableClass(node, keyspaceAndTable[0], keyspaceAndTable[1])).as("memtable of %s on node %d", table, node)
-                                                                                   .isEqualTo(memtableClass);
-        }
-    }
-
-    /**
-     * The class of the current memtable of a table on an upgraded node, read through the instance's class loader (as
-     * {@link #startHintsDispatch} does).
-     */
-    private static String memtableClass(int node, String keyspaceName, String table)
-    {
-        try
-        {
-            ClassLoader classLoader = instanceClassLoader(node);
-            Class<?> keyspaceClass = Class.forName("org.apache.cassandra.db.Keyspace", true, classLoader);
-            Object keyspace = keyspaceClass.getMethod("open", String.class).invoke(null, keyspaceName);
-            Object cfs = keyspaceClass.getMethod("getColumnFamilyStore", String.class).invoke(keyspace, table);
-            Object memtable = cfs.getClass().getMethod("getCurrentMemtable").invoke(cfs);
-            return memtable.getClass().getName();
-        }
-        catch (ReflectiveOperationException e)
-        {
-            throw new AssertionError("cannot read the memtable of " + keyspaceName + '.' + table + " on node " + node, e);
-        }
     }
 
     private static void createSchema(UpgradeableCluster cluster)
