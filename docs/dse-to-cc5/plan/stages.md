@@ -94,6 +94,13 @@ Two read-only surveys of H and M (2026-09-25) settle the size of the wire work:
   retargeted the open pull requests. Entries written before that date keep the names of their time: their `main-5.0`
   (`origin/main-5.0`, `eolivelli/main-5.0`) is today's `main`, and their `main` is today's `main-4.0`. The PR sync
   skill `.bob/skills/dse6-pr-sync` follows the new names, and stops if a branch `main-5.0` appears again.
+* *Since 2026-11-18 (decision 3ew, the branch layout of the series):* the patches target the feature branch
+  `HCD-608-dse-to-hcd2-feat`, cut from `main`, into which the reviewed patches are merged on `datastax/cassandra` and
+  which is merged into `main` at the very end; `HCD-608-integration` (the former code-only view) holds every patch for
+  end-to-end tests and is never merged; only those two branches have pull requests against `main` (but P00's fork PR
+  #75, merged on `datastax/cassandra` and left open on the fork). The branches of this project (`dse-to-cc5`,
+  `dse-to-cc5-integration`, `dse-to-cc5-split-fixes`, every `dse-to-cc5*`) stay on `eolivelli/cassandra` only. Entries
+  written before that date say `main` for the base of the series.
 
 ## 2. The stages
 
@@ -4967,6 +4974,46 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    The answers of the owner to the two points 3et left open: `--nodetool-java-home`, `--nodetool-arg` and
    `--nodetool-timeout` without `--nodetool` stay silently ignored; `INCOMPLETE` stays strict (a failure of any live
    command, `gossipinfo` and `tpstats` included). No code change for either.
+3ew. (2026-11-18) **The branch layout of the series: a feature branch, an integration branch, the project's branches
+   kept private.** The owner decided a new layout of the branches of HCD-608, in six points:
+   1. `HCD-608-integration` on `eolivelli/cassandra`, the former code-only view (`dse-to-cc5-code-only`, renamed; its
+      fork PR #45 closed by the rename), rebuilt with every patch, reviewed or not, for end-to-end tests: three commits
+      on `b8bdd16490` (production code, tests, the operator documents; head `24c7612508`), draft fork PR #132 against
+      `main` with the label `dse6-split`. A generated branch, force-pushed at each refresh and never merged; the skill
+      mirrors it to `datastax/cassandra` with the same name and a draft PR against `main`.
+   2. `HCD-608-dse-to-hcd2-feat` on `eolivelli/cassandra`, created at `origin/main` `26b505b7b1`: the feature branch.
+      Every reviewed patch is merged into it; it grows until it has the same tree as the integration branch. A PR from
+      it against `main` is kept open and synced by the skill on both repositories. GitHub refuses a PR with no
+      commits, so that PR can be opened only once the first patch is merged: until then the skill reports it as not
+      yet possible (the branch level with `main`), and opens both PRs (drafts, title `HCD-608: DSE 6.8/6.9 and DSE
+      5.1 to HCD 2.0 in-place upgrade`, a short public body) in the first plan after the first merge.
+   3. Every PR of the series whose base was `main` now has base the feature branch: on the fork #77 (P01), #94 (the
+      preview) and #130 (P39), retargeted by the owner the same day; the PRs above them stay stacked on their parent
+      branches. On `datastax/cassandra` the teammates review a PR, iterate on it, and merge it into the feature
+      branch; in the very end the feature branch is merged into `main`. The origin PRs still on `main` (P01's #2736,
+      the preview's #2754, P39's #2807, and any other the skill's status finds) are moved to the feature branch by the
+      skill's plan, a base change through the API after the consent, no close and reopen, the review comments kept.
+   4. Both `HCD-608-*` branches are rebased onto `origin/main` now and then, on demand: the integration branch at a
+      refresh, the feature branch only on the owner's explicit request; so both can be force-pushed.
+   5. The branches this project's runs and skills use (`dse-to-cc5`, `dse-to-cc5-integration`,
+      `dse-to-cc5-split-fixes`, any `dse-to-cc5*`) stay on `eolivelli/cassandra` only: the skill never pushes them to
+      `datastax/cassandra`, says so in its "never does" section, and refuses any head or base matching `dse-to-cc5*`.
+   6. `HISTORY.md` stays deleted (3ea) and is never tracked again; its last copy outside the project's own branches, on
+      the old code-only branch, went with the rebuild of point 1 (older stage branches of the project may still hold
+      it). `AGENTS.md` still names it among the files not to edit; it stays as it is (decision 3r).
+   The direction rule of the feature branch, which the skill enforces: the skill creates it on `datastax/cassandra`
+   once, at the commit the fork has, and only when that commit is in `origin/main` (nothing new is published); from then
+   on the merges happen on `datastax/cassandra`, so origin leads and the fork follows by fast-forward only; the fork may
+   lead only while its branch holds nothing but commits of `origin/main` (a move onto a newer `main` before any merge, a
+   fast-forward too). A rebase onto `main` (point 4) is made by the owner on one side, and the two branches then differ:
+   the skill stops until the owner says which side leads (`--feat-leader eolivelli` or `origin`), then checks that the
+   leader contains the current `origin/main` and holds the same commits on top of it as the other side (by author and
+   subject, in order; a merge made meanwhile on one side stops it), and force-pushes it to the other side with a lease;
+   anything else is a stop. A PR on the feature branch that still holds a commit of the old one after such a rebase is
+   for the owner to restack. The skill change, on `dse-to-cc5-integration` where the skill lives: `ef85f8c0e7`, "Teach
+   the dse6-pr-sync Bob skill the HCD-608 branch layout" (`plan/patches.md` section 4 has what it does); its mock suite
+   513 checks in 43 scenarios, all passing (374 in 32 before). `plan/patches.md` is updated (its introduction, sections
+   1.7, 4, 5, 6, 7.2's question 5, 8 and 10).
 
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
