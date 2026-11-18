@@ -33,6 +33,7 @@ import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.metrics.TableMetrics;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.DefaultCompressionSelector;
+import org.apache.cassandra.sensors.NoOpCostCalculator;
 import org.apache.cassandra.sensors.SensorsFactory;
 import org.apache.cassandra.service.FileSystemOwnershipCheck;
 import org.apache.cassandra.service.context.OperationContext;
@@ -239,7 +240,7 @@ public enum CassandraRelevantProperties
 
     /**
      * Cache size for compression chunk offsets if BLOCK_CACHE is configured. By default, it uses 15% of max direct
-     * memory.
+     * memory. Note that the cache is allocated in native memory and doesn't count towards {@code -XX:MaxDirectMemorySize}.
      *
      * Alternatively, an absolute cache size can be configured, e.g. "10GiB".
      */
@@ -358,6 +359,17 @@ public enum CassandraRelevantProperties
      * custom native library for os access
      */
     CUSTOM_NATIVE_LIBRARY("cassandra.custom_native_library"),
+    /**
+     * Comma-separated list of {@link org.apache.cassandra.tools.NodeToolExtension} implementations that add their
+     * own commands to nodetool. Read by the nodetool JVM.
+     */
+    CUSTOM_NODETOOL_EXTENSION_CLASSES("cassandra.custom_nodetool_extension_classes"),
+    /**
+     * Comma-separated list of {@link org.apache.cassandra.service.NodeToolServerExtension} implementations that the
+     * node sets up at startup: the server-side half of the nodetool extensions, typically registering the MBeans
+     * their commands talk to. Read by the server JVM.
+     */
+    CUSTOM_NODETOOL_SERVER_EXTENSION_CLASSES("cassandra.custom_nodetool_server_extension_classes"),
     CUSTOM_QUERY_HANDLER_CLASS("cassandra.custom_query_handler_class"),
     CUSTOM_READ_OBSERVER_FACTORY("cassandra.custom_read_observer_factory_class"),
     CUSTOM_REPLAY_FILTER_CLASS("cassandra.custom_replay_filter_class"),
@@ -1103,6 +1115,13 @@ public enum CassandraRelevantProperties
      * The default used in SimpleSeedProvider is 20.
      */
     SEED_COUNT_WARN_THRESHOLD("cassandra.seed_count_warn_threshold"),
+    /**
+     * Allows plugging a custom {@link org.apache.cassandra.sensors.CostCalculator} implementation
+     * without having to subclass {@link SensorsFactory}.
+     * When set, the named class is instantiated directly via {@link org.apache.cassandra.utils.FBUtilities#construct}.
+     * When absent, {@link NoOpCostCalculator} is used.
+     */
+    SENSORS_COST_CALCULATOR("cassandra.cost_calculator_class"),
     /**
      * Allows custom implementation of {@link SensorsFactory} to optionally create
      * and configure {@link org.apache.cassandra.sensors.RequestSensors} instances.

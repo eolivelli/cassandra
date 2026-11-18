@@ -325,7 +325,7 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
         SinglePartitionReadCommand partition = SinglePartitionReadCommand.create(cfs.metadata(),
                                                                                  command.nowInSec(),
                                                                                  command.columnFilter(),
-                                                                                 RowFilter.NONE,
+                                                                                 RowFilter.REJECT_NONE,
                                                                                  DataLimits.NONE,
                                                                                  keys.get(0).partitionKey(),
                                                                                  makeFilter(keys));
@@ -1066,6 +1066,8 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
             case NOT_CONTAINS_KEY:
             case NOT_CONTAINS_VALUE:
             case RANGE:
+            case PREFIX:
+            case AUTOMATON:
                 return (indexFeatureSet.hasTermsHistogram() && optimizerOptions.useTermStatistics())
                        ? estimateMatchingRowCountUsingHistograms(predicate)
                        : estimateMatchingRowCountUsingIndex(predicate);

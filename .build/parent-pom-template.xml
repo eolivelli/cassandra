@@ -38,7 +38,7 @@
   <properties>
     <bytebuddy.version>1.14.17</bytebuddy.version>
     <byteman.version>4.0.23</byteman.version>
-    <netty.version>4.1.138.Final</netty.version>
+    <netty.version>4.1.139.Final</netty.version>
     <ohc.version>0.5.1</ohc.version>
 
     <!-- These are referenced in build.xml, so need to be propagated from there -->
@@ -291,7 +291,7 @@
       <dependency>
         <groupId>org.xerial.snappy</groupId>
         <artifactId>snappy-java</artifactId>
-        <version>1.1.10.7</version>
+        <version>1.1.10.12</version>
       </dependency>
       <dependency>
         <groupId>at.yawk.lz4</groupId>
@@ -828,7 +828,7 @@
       <dependency>
         <groupId>io.netty</groupId>
         <artifactId>netty-tcnative-boringssl-static</artifactId>
-        <version>2.0.74.Final</version>
+        <version>2.0.84.Final</version>
       </dependency>
       <dependency>
         <groupId>org.bouncycastle</groupId>
@@ -1293,12 +1293,7 @@
       <dependency>
         <groupId>io.micrometer</groupId>
         <artifactId>micrometer-core</artifactId>
-        <version>1.5.5</version>
-      </dependency>
-      <dependency>
-        <groupId>org.latencyutils</groupId>
-        <artifactId>LatencyUtils</artifactId>
-        <version>2.0.3</version>
+        <version>1.17.2</version>
       </dependency>
       <dependency>
         <groupId>de.huxhorn.sulky</groupId>

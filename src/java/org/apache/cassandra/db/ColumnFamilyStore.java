@@ -1825,11 +1825,7 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
             {
                 RequestSensors sensors = requestTracker.get();
                 if (sensors != null)
-                {
-                    Context puContext = Context.from(this.metadata.get());
-                    sensors.registerSensor(puContext, Type.WRITE_BYTES);
-                    sensors.incrementSensor(puContext, Type.WRITE_BYTES, dataSize);
-                }
+                    sensors.incrementSensor(Context.from(this.metadata.get()), Type.WRITE_BYTES, dataSize);
             }
         }
         catch (RuntimeException e)
@@ -2029,6 +2025,22 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
     public CompactionManager.AllSSTableOpStatus scrub(boolean disableSnapshot, IScrubber.Options options, int jobs) throws ExecutionException, InterruptedException
     {
         return scrub(disableSnapshot, false, options, jobs);
+    }
+
+    public CompactionManager.AllSSTableOpStatus scrub(boolean disableSnapshot, boolean skipCorrupted, IScrubber.OverwriteTTLMode overwriteTTLMode, boolean checkData, int jobs) throws ExecutionException, InterruptedException
+    {
+        return scrub(disableSnapshot, skipCorrupted, overwriteTTLMode, false, checkData, jobs);
+    }
+
+    @VisibleForTesting
+    public CompactionManager.AllSSTableOpStatus scrub(boolean disableSnapshot, boolean skipCorrupted, IScrubber.OverwriteTTLMode overwriteTTLMode, boolean alwaysFail, boolean checkData, int jobs) throws ExecutionException, InterruptedException
+    {
+        IScrubber.Options options = IScrubber.options()
+                                             .skipCorrupted(skipCorrupted)
+                                             .checkData(checkData)
+                                             .overwriteTTLMode(overwriteTTLMode)
+                                             .build();
+        return scrub(disableSnapshot, alwaysFail, options, jobs);
     }
 
     @VisibleForTesting
