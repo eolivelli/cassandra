@@ -29,9 +29,11 @@
 #
 # State file keys: login; saml (gh cannot reach datastax/cassandra), saml_no_url (the SAML error has no SSO URL),
 # auth_fail (gh auth status fails), rate_exhausted (the unauthenticated REST budget is used up); eol.prs, eol.labels;
-# origin.prs, origin.labels. An eolivelli PR: number, head, base, title, body, draft, labels, comments, and
-# gh_drop_commit (GitHub lists one commit less than git). An origin PR: number, head, base, state (open, merged,
-# closed), title, body, draft, labels, author, head_repo, head_sha, merged_at, merge_commit.
+# origin.prs, origin.labels. An eolivelli PR: number, head, base, state (OPEN, CLOSED), title, body, draft, labels,
+# comments, and gh_drop_commit (GitHub lists one commit less than git). An origin PR: number, head, base, state (open,
+# merged, closed), title, body, draft, labels, author, head_repo, head_sha, merged_at, merge_commit.
+#
+# Like GitHub, gh pr create refuses a PR whose head has no commit that its base lacks ("No commits between").
 
 import json
 import os
@@ -318,8 +320,11 @@ def gh(args):
                    for x in s['origin']['prs'] if x['head'] == o['--head']]
             res = [pick_fields(r, o['--json'], ORIGIN_LIST_FIELDS) for r in res]
         else:
+            if o.get('--state') != 'open':
+                die('fake gh: pr list on %s is only expected with --state open' % EOL_REPO)
             res = [pick_fields(eol_obj(x), o['--json'], EOL_FIELDS) for x in s['eol']['prs']
-                   if x.get('state', 'OPEN') == 'OPEN' and o['--label'] in x.get('labels', [])]
+                   if x.get('state', 'OPEN') == 'OPEN' and ('--label' not in o or o['--label'] in x.get('labels', []))
+                   and ('--head' not in o or o['--head'] == x['head'])]
         jqout(res, o.get('--jq'))
         return
     if sub == 'view':
@@ -333,29 +338,40 @@ def gh(args):
         jqout(obj, o.get('--jq'))
         return
     if sub == 'create':
-        if not ori:
-            die('fake gh: pr create is only expected on %s' % ORIGIN_REPO)
         head = o['--head']
+        bare = ORI if ori else EOL
+        key = 'origin' if ori else 'eol'
         if os.environ.get('MOCK_FAIL_CREATE') == head:
             die('pull request create failed: GraphQL: something went wrong (mock)')
-        if any(x['head'] == head and x['state'] == 'open' for x in s['origin']['prs']):
+        if any(x['head'] == head and x.get('state', 'OPEN').lower() == 'open' for x in s[key]['prs']):
             die('a pull request for branch "%s" into branch "%s" already exists' % (head, o['--base']))
-        if not branch_sha(ORI, head):
+        if not branch_sha(bare, head):
             die("pull request create failed: GraphQL: Head sha can't be blank, Head ref must be a branch")
-        if not branch_sha(ORI, o['--base']):
+        if not branch_sha(bare, o['--base']):
             die('pull request create failed: GraphQL: Base ref must be a branch')
+        if not git(bare, 'rev-list', '-n', '1', 'refs/heads/%s..refs/heads/%s' % (o['--base'], head)):
+            die('pull request create failed: GraphQL: No commits between %s and %s (createPullRequest)'
+                % (o['--base'], head))
         lab = o.get('--label')
-        if lab and lab not in s['origin']['labels']:
+        if lab and lab not in s[key]['labels']:
             die("could not add label: '%s' not found" % lab)
-        n = max([9000] + [x['number'] for x in s['origin']['prs']]) + 1
         with open(o['--body-file']) as f:
             body = f.read()
-        s['origin']['prs'].append({'number': n, 'title': o['--title'], 'head': head, 'base': o['--base'],
-                                   'state': 'open', 'draft': bool(o.get('--draft')), 'labels': [lab] if lab else [],
-                                   'body': body, 'author': s['login']})
+        if ori:
+            n = max([9000] + [x['number'] for x in s['origin']['prs']]) + 1
+            s['origin']['prs'].append({'number': n, 'title': o['--title'], 'head': head, 'base': o['--base'],
+                                       'state': 'open', 'draft': bool(o.get('--draft')),
+                                       'labels': [lab] if lab else [], 'body': body, 'author': s['login']})
+        else:
+            n = max([500] + [x['number'] for x in s['eol']['prs']]) + 1
+            s['eol']['prs'].append({'number': n, 'title': o['--title'], 'head': head, 'base': o['--base'],
+                                    'state': 'OPEN', 'draft': bool(o.get('--draft')), 'labels': [lab] if lab else [],
+                                    'body': body})
         save(s)
-        subprocess.run(['git', '-C', ORI, 'update-ref', 'refs/pull/%d/head' % n, branch_sha(ORI, head)], check=True)
-        print('https://github.com/%s/pull/%d' % (ORIGIN_REPO, n))
+        if ori:
+            subprocess.run(['git', '-C', ORI, 'update-ref', 'refs/pull/%d/head' % n, branch_sha(ORI, head)],
+                           check=True)
+        print('https://github.com/%s/pull/%d' % (repo, n))
         return
     if sub == 'edit':
         x = find(s['origin']['prs'] if ori else s['eol']['prs'], pos[0])

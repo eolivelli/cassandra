@@ -50,6 +50,9 @@ TOOLS = ['bash', 'sh', 'git', 'jq', 'awk', 'basename', 'cat', 'chmod', 'cp', 'cu
 REQUIRED_TOOLS = ['bash', 'sh', 'git', 'jq', 'awk', 'cat', 'cut', 'date', 'dirname', 'find', 'grep', 'head', 'mkdir',
                   'mktemp', 'paste', 'rm', 'sed', 'sort', 'tail', 'tr', 'wc']
 WRITE_CALLS = (['gh', 'pr', 'create'], ['gh', 'pr', 'edit'], ['gh', 'pr', 'comment'], ['gh', 'label', 'create'])
+# The branch layout of 2026-11-18: the series targets the feature branch; the integration branch has a PR on main.
+FEAT = 'HCD-608-dse-to-hcd2-feat'
+INTEG = 'HCD-608-integration'
 
 FAILS = []
 CRASHES = []
@@ -137,6 +140,8 @@ class Env:
         self.line40 = self.g('commit-tree', EMPTY_TREE, '-m', 'the HCD 1.2 line')
         self.g('push', '-q', 'eol', '%s:refs/heads/main-4.0' % self.line40)
         self.g('push', '-q', 'ori', '%s:refs/heads/main-4.0' % self.line40)
+        # The feature branch, created on eolivelli at main (the skill creates it on datastax at the same commit).
+        self.g('push', '-q', 'eol', 'main:refs/heads/' + FEAT)
         sh('git', 'init', '-q', '-b', 'work-checkout', self.repo)
         for k, v in (('eolivelli', self.eol), ('origin', self.ori)):
             sh('git', '-C', self.repo, 'remote', 'add', k, v)
@@ -261,16 +266,16 @@ class Env:
                 return x
         return None
 
-    def squash_merge(self, n, delete_branch=False):
-        """Squash-merges origin PR n into origin main."""
+    def squash_merge(self, n, delete_branch=False, into=FEAT):
+        """Squash-merges origin PR n into the origin branch <into> (the feature branch, as the teammates do)."""
         self.load()
         x = [p for p in self.st['origin']['prs'] if p['number'] == n][0]
         sha = self.ref(self.ori, x['head'])
-        self.checkout_remote('tmpmerge', 'ori', 'main')
+        self.checkout_remote('tmpmerge', 'ori', into)
         self.g('merge', '-q', '--squash', sha)
         self.g('commit', '-q', '-m', 'squash of #%d' % n)
         mc = self.g('rev-parse', 'HEAD')
-        self.g('push', '-q', 'ori', 'tmpmerge:refs/heads/main')
+        self.g('push', '-q', 'ori', 'tmpmerge:refs/heads/' + into)
         sh('git', '-C', self.ori, 'update-ref', 'refs/pull/%d/head' % n, sha)
         self.load()
         x = [p for p in self.st['origin']['prs'] if p['number'] == n][0]
@@ -306,15 +311,15 @@ def series(e, with_p05=False):
     e.branch('dse6/p02-flag', 'dse6/p01-fixtures', ['f02'])
     e.branch('dse6/p04-nodes-import', 'dse6/p02-flag', ['f04'])
     e.branch('dse6/p06-auth-index', 'dse6/p02-flag', ['f06'])
-    e.eolpr(75, 'dse6/p00-dtest-instance-stop', 'main', ('dse6-split', 'dse6-ported-to-origin'))
-    e.eolpr(77, 'dse6/p01-fixtures', 'main', body='Part of the series; see #75 and #78.')
+    e.eolpr(75, 'dse6/p00-dtest-instance-stop', FEAT, ('dse6-split', 'dse6-ported-to-origin'))
+    e.eolpr(77, 'dse6/p01-fixtures', FEAT, body='Part of the series; see #75 and #78.')
     e.eolpr(78, 'dse6/p02-flag', 'dse6/p01-fixtures')
     e.eolpr(80, 'dse6/p04-nodes-import', 'dse6/p02-flag')
     e.eolpr(82, 'dse6/p06-auth-index', 'dse6/p02-flag', draft=False)
     if with_p05:
         e.branch('dse6/p05-startup-checks', 'dse6/p02-flag', ['f05'])
         e.eolpr(81, 'dse6/p05-startup-checks', 'dse6/p02-flag')
-    e.oripr(2733, 'dse6/p00-dtest-instance-stop', 'main', title='title of dse6/p00-dtest-instance-stop')
+    e.oripr(2733, 'dse6/p00-dtest-instance-stop', FEAT, title='title of dse6/p00-dtest-instance-stop')
 
 
 def mirrored(e, branches):
@@ -364,7 +369,7 @@ def t_full_port():
     check('origin branches equal eolivelli', mirrored(e, br))
     bases = {b: (e.opr(b) or {}).get('base') for b in br}
     check('origin bases mirror the stack', bases == {
-        'dse6/p01-fixtures': 'main', 'dse6/p02-flag': 'dse6/p01-fixtures',
+        'dse6/p01-fixtures': FEAT, 'dse6/p02-flag': 'dse6/p01-fixtures',
         'dse6/p04-nodes-import': 'dse6/p02-flag', 'dse6/p06-auth-index': 'dse6/p02-flag'}, str(bases))
     check('drafts give drafts, the ready #82 a ready PR',
           [e.opr(b)['draft'] for b in br] == [True, True, True, False], str([e.opr(b)['draft'] for b in br]))
@@ -386,8 +391,10 @@ def t_full_port():
     check('rerun: PLAN=EMPTY', rc == 0 and 'PLAN=EMPTY' in out, out)
     rc, out, err = e.run('--json')
     j = json.loads(out)
-    check('--json: topological order and fields', [x['number'] for x in j] == [75, 77, 78, 80, 82]
-          and all(x['next'] == 'DONE' and x['origin_pr']['labelled'] for x in j), out[:1500])
+    check('--json: the feature branch first, then the PRs in topological order with their fields',
+          j[0]['kind'] == 'feature' and j[0]['next'] == 'DONE' and j[0]['branch'] == FEAT
+          and [x['number'] for x in j[1:]] == [75, 77, 78, 80, 82]
+          and all(x['kind'] == 'pr' and x['next'] == 'DONE' and x['origin_pr']['labelled'] for x in j[1:]), out[:1500])
 
 
 def t_check_single():
@@ -476,7 +483,7 @@ def t_retarget():
     e.branch('dse6/p07-view-sstables', 'dse6/p02-flag', ['f07'])
     e.eolpr(83, 'dse6/p07-view-sstables', 'dse6/p02-flag')
     mc = e.squash_merge(e.opr('dse6/p01-fixtures')['number'])
-    eol_main_before = e.ref(e.eol, 'main')
+    eol_feat_before = e.ref(e.eol, FEAT)
     rc, out, err = e.run()
     check('status: 77 DONE, 78/80/82 RETARGET, 83 RETARGET+PORT+LABEL', nexts(out) == {
         '75': 'DONE', '77': 'DONE', '78': 'RETARGET', '80': 'RETARGET', '82': 'RETARGET',
@@ -485,15 +492,16 @@ def t_retarget():
     check('--check 80 WAITs for the first PR #78', 'NEXT=WAIT: it moves with the RETARGET of #78' in out, out + err)
     rc, out, err = e.run('--plan')
     c = consent(out)
-    check('consent: retarget 1 stack, force-pushes on both repositories, fast-forward of main',
-          'retarget 1 stack(s) onto main (4 PR(s)' in c and 'eolivelli dse6/p02-flag' in c
-          and 'origin dse6/p06-auth-index' in c and 'fast-forward eolivelli main to origin main (no force)' in c, c)
+    check('consent: retarget 1 stack, force-pushes on both repositories, fast-forward of the feature branch',
+          'retarget 1 stack(s) onto %s (4 PR(s)' % FEAT in c and 'eolivelli dse6/p02-flag' in c
+          and 'origin dse6/p06-auth-index' in c and "fast-forward eolivelli %s to origin's" % FEAT in c
+          and 'fast-forward eolivelli main' not in c, c)
     rc, log = e.run_plan(out)
     check('plan ran', rc == 0 and 'PLAN_DONE' in log, log)
     br = ['dse6/p02-flag', 'dse6/p04-nodes-import', 'dse6/p06-auth-index', 'dse6/p07-view-sstables']
     check('origin and eolivelli equal for the whole stack', mirrored(e, br))
-    check('eolivelli main fast-forwarded to origin main', e.ref(e.eol, 'main') == e.ref(e.ori, 'main')
-          and e.ref(e.eol, 'main') != eol_main_before)
+    check('eolivelli feature branch fast-forwarded to origin\'s', e.ref(e.eol, FEAT) == e.ref(e.ori, FEAT)
+          and e.ref(e.eol, FEAT) != eol_feat_before and e.ref(e.eol, 'main') == e.ref(e.ori, 'main'))
     p02 = e.ref(e.ori, 'dse6/p02-flag')
     check('P02 sits on the squash commit with only its own commit',
           sh('git', '-C', e.ori, 'rev-parse', p02 + '~1') == mc
@@ -501,8 +509,8 @@ def t_retarget():
     check('P04 has its own commit on the rebased P02',
           sh('git', '-C', e.ori, 'rev-parse', e.ref(e.ori, 'dse6/p04-nodes-import') + '~1') == p02)
     st = e.load()
-    check('P02 has base main on both repositories',
-          e.opr('dse6/p02-flag')['base'] == 'main' and e.eol_pr(78)['base'] == 'main')
+    check('P02 has base the feature branch on both repositories',
+          e.opr('dse6/p02-flag')['base'] == FEAT and e.eol_pr(78)['base'] == FEAT)
     p07 = e.opr('dse6/p07-view-sstables')
     check('P07 ported with base P02 and the label', p07['base'] == 'dse6/p02-flag' and p07['labels'] == ['dse-to-hcd2'],
           str(p07) + str(st['eol']['prs'][-1]))
@@ -516,10 +524,10 @@ def t_retarget_conflict():
     series(e)
     full_port(e)
     e.squash_merge(e.opr('dse6/p01-fixtures')['number'])
-    e.checkout_remote('c', 'ori', 'main')
+    e.checkout_remote('c', 'ori', FEAT)
     e.commit('f04', 'conflicting\n', 'someone else touches f04')
-    e.g('push', '-q', 'ori', 'c:refs/heads/main')
-    branches = ('main', 'dse6/p02-flag', 'dse6/p04-nodes-import', 'dse6/p06-auth-index')
+    e.g('push', '-q', 'ori', 'c:refs/heads/' + FEAT)
+    branches = ('main', FEAT, 'dse6/p02-flag', 'dse6/p04-nodes-import', 'dse6/p06-auth-index')
     before = {(r, b): e.ref(r, b) for r in (e.eol, e.ori) for b in branches}
     st_before = json.dumps(e.load())
     rc, out, err = e.run('--plan')
@@ -577,8 +585,8 @@ def t_bad_author():
     e.branch('dse6/p02-flag', 'dse6/p01-fixtures', ['f02'], author=OTHER)
     e.branch('dse6/p04-nodes-import', 'dse6/p02-flag', ['f04'])
     e.branch('dse6/p06-auth-index', 'dse6/p02-flag', ['f06'])
-    e.eolpr(75, 'dse6/p00-dtest-instance-stop', 'main')
-    e.eolpr(77, 'dse6/p01-fixtures', 'main')
+    e.eolpr(75, 'dse6/p00-dtest-instance-stop', FEAT)
+    e.eolpr(77, 'dse6/p01-fixtures', FEAT)
     e.eolpr(78, 'dse6/p02-flag', 'dse6/p01-fixtures')
     e.eolpr(80, 'dse6/p04-nodes-import', 'dse6/p02-flag')
     e.eolpr(82, 'dse6/p06-auth-index', 'dse6/p02-flag')
@@ -600,8 +608,8 @@ def t_author_variants():
     e = Env('author_variants')
     e.branch('dse6/p01-fixtures', 'main', ['f01'], trailer='\n\nCo-authored-by: Someone <%s>' % OTHER)
     e.branch('dse6/p02-flag', 'main', ['f02a', 'f02b'])
-    e.eolpr(77, 'dse6/p01-fixtures', 'main')
-    e.eolpr(78, 'dse6/p02-flag', 'main')
+    e.eolpr(77, 'dse6/p01-fixtures', FEAT)
+    e.eolpr(78, 'dse6/p02-flag', FEAT)
     e.load()
     e.eol_pr(78)['gh_drop_commit'] = True
     e.save()
@@ -621,6 +629,8 @@ def t_saml():
     check('status through curl', rc == 0 and 'origin read via: curl' in out and 'WARNING: ORIGIN_API=curl' in err,
           out + err)
     check('the PORT texts say BLOCKED now', 'BLOCKED now' in out, out)
+    check('the feature branch row: FEAT_CREATE, BLOCKED now', feat_next(out) == 'FEAT_CREATE'
+          and re.search(r'^    NEXT    FEAT_CREATE: .*BLOCKED now', out, re.M) is not None, out)
     rc, out, err = e.run('--plan')
     check('plan BLOCKED, exit 1, no RUN, the SSO URL given', rc == 1 and 'PLAN=BLOCKED' in out and 'RUN=' not in out
           and 'https://github.com/orgs/datastax/sso?authorization_request=MOCK' in out, out + err)
@@ -663,9 +673,10 @@ def t_label_missing():
     e.save()
     rc, out, err = e.run('--plan')
     n = nexts(out)
-    check('ORIGIN_LABEL_MISSING, PORT and ORIGIN_LABEL PRs STOP, the others SKIP', 'ORIGIN_LABEL_MISSING' in out
-          and n == {'75': 'STOP', '77': 'STOP', '78': 'SKIP', '80': 'SKIP', '82': 'SKIP'} and 'PLAN=EMPTY' in out,
-          out + err)
+    steps = re.findall(r'^  \d+\. (\S+ \S+)', out, re.M)
+    check('ORIGIN_LABEL_MISSING, PORT and ORIGIN_LABEL PRs STOP, the others SKIP; only the feature branch is created',
+          'ORIGIN_LABEL_MISSING' in out and n == {'75': 'STOP', '77': 'STOP', '78': 'SKIP', '80': 'SKIP', '82': 'SKIP'}
+          and steps == [FEAT + ' FEAT_CREATE:'], out + err)
     calls = read(e.calls) if os.path.exists(e.calls) else ''
     check('the label was not created', e.load()['origin']['labels'] == [] and '"label", "create"' not in calls)
 
@@ -688,7 +699,7 @@ def t_eol_label_created():
 
 
 def t_retarget_partial():
-    print('RETARGET when GitHub already gave the origin PR base main (origin lower branch deleted)')
+    print('RETARGET when GitHub already gave the origin PR base the feature branch (origin lower branch deleted)')
     e = Env('retarget_partial')
     series(e)
     full_port(e)
@@ -696,7 +707,7 @@ def t_retarget_partial():
     e.load()
     for p in e.st['origin']['prs']:
         if p['head'] == 'dse6/p02-flag':
-            p['base'] = 'main'
+            p['base'] = FEAT
     e.save()
     rc, out, err = e.run('--plan')
     check('78 RETARGET, no origin base step', nexts(out).get('78') == 'RETARGET' and 'give origin PR' not in out,
@@ -725,7 +736,7 @@ def t_closed_origin():
     print('an origin PR closed without merge: STOP')
     e = Env('closed_origin')
     series(e)
-    e.oripr(9500, 'dse6/p01-fixtures', 'main', state='closed')
+    e.oripr(9500, 'dse6/p01-fixtures', FEAT, state='closed')
     rc, out, err = e.run()
     n = nexts(out)
     check('77 STOP, 78 STOP (its lower origin PR is closed), the PRs above SKIP', n.get('77') == 'STOP'
@@ -800,9 +811,9 @@ def t_half_retarget():
     rc, out, err = e.run()
     n = nexts(out)
     check('status: 78 OWNER with the gh pr edit command, 80/82 SKIP', n.get('78') == 'OWNER'
-          and 'gh pr edit 78 --repo eolivelli/cassandra --base main\n' in out and n.get('80') == 'SKIP', out + err)
+          and 'gh pr edit 78 --repo eolivelli/cassandra --base %s\n' % FEAT in out and n.get('80') == 'SKIP', out + err)
     e.load()
-    e.eol_pr(78)['base'] = 'main'
+    e.eol_pr(78)['base'] = FEAT
     e.save()
     rc, out, err = e.run('--plan')
     n = nexts(out)
@@ -811,7 +822,7 @@ def t_half_retarget():
     rc, log = e.run_plan(out)
     check('plan ran, mirrored',
           rc == 0 and mirrored(e, ['dse6/p02-flag', 'dse6/p04-nodes-import', 'dse6/p06-auth-index']), log)
-    who = sh('git', '-C', e.ori, 'log', '--format=%ae %ce', 'main..dse6/p04-nodes-import')
+    who = sh('git', '-C', e.ori, 'log', '--format=%ae %ce', FEAT + '..dse6/p04-nodes-import')
     check('rebased commits: the required author and committer, whatever the checkout configures',
           set(who.split('\n')) == {AUTH + ' ' + AUTH}, who)
 
@@ -822,7 +833,7 @@ def t_two_stacks():
     series(e)
     e.branch('dse6/p03-dse-local-keyspaces', 'main', ['f03'])
     e.branch('dse6/p05-startup-checks', 'dse6/p03-dse-local-keyspaces', ['f05'])
-    e.eolpr(79, 'dse6/p03-dse-local-keyspaces', 'main')
+    e.eolpr(79, 'dse6/p03-dse-local-keyspaces', FEAT)
     e.eolpr(81, 'dse6/p05-startup-checks', 'dse6/p03-dse-local-keyspaces')
     full_port(e)
     e.squash_merge(e.opr('dse6/p01-fixtures')['number'])
@@ -835,9 +846,9 @@ def t_two_stacks():
     check('both rebases come before any push', [x[1] for x in steps[:2]] == ['#78 RETARGET:', '#81 RETARGET:'],
           str(steps))
     rc, log = e.run_plan(out)
-    check('plan ran, both stacks mirrored on main',
+    check('plan ran, both stacks mirrored on the feature branch',
           rc == 0 and mirrored(e, ['dse6/p02-flag', 'dse6/p04-nodes-import', 'dse6/p05-startup-checks'])
-          and e.opr('dse6/p05-startup-checks')['base'] == 'main', log)
+          and e.opr('dse6/p05-startup-checks')['base'] == FEAT, log)
     rc, out, err = e.run()
     check('rerun: all DONE', set(nexts(out).values()) == {'DONE'}, out)
 
@@ -850,7 +861,7 @@ def t_cycle():
     e.eolpr(90, 'dse6/a', 'dse6/b')
     e.eolpr(91, 'dse6/b', 'dse6/a')
     e.branch('dse6/c', 'main', ['fc'])
-    e.eolpr(92, 'dse6/c', 'main')
+    e.eolpr(92, 'dse6/c', FEAT)
     rc, out, err = e.run('--plan')
     check('90/91 STOP, 92 PORT', nexts(out) == {'90': 'STOP', '91': 'STOP', '92': 'PORT+LABEL'} and 'cycle' in out,
           out + err)
@@ -879,7 +890,7 @@ def t_merged_commits():
     full_port(e)
     e.squash_merge(e.opr('dse6/p01-fixtures')['number'])
     e.load()
-    e.eol_pr(78)['base'] = 'main'
+    e.eol_pr(78)['base'] = FEAT
     e.save()
     rc, out, err = e.run('--plan')
     check('78 OWNER (merged commits), the PRs above it SKIP', nexts(out).get('78') == 'OWNER'
@@ -921,7 +932,7 @@ def preview_series(e, with_p05=False):
     preview, so that only the bases put it after the preview."""
     series(e, with_p05=with_p05)
     build_preview(e, ['dse6/p04-nodes-import', 'dse6/p06-auth-index'])
-    e.eolpr(PREVIEW_PR, PREVIEW, 'main', title='HCD-608: [PREVIEW] the server-side stacks merged')
+    e.eolpr(PREVIEW_PR, PREVIEW, FEAT, title='HCD-608: [PREVIEW] the server-side stacks merged')
     e.branch('dse6/p22-preflight', 'preview', ['f22'])
     e.eolpr(P22_PR, 'dse6/p22-preflight', PREVIEW)
 
@@ -947,7 +958,7 @@ def t_preview():
     rc, log = e.run_plan(out)
     check('plan ran', rc == 0 and 'PLAN_DONE' in log, log)
     check('origin preview and P22 mirror eolivelli', mirrored(e, [PREVIEW, 'dse6/p22-preflight']))
-    check('origin bases: preview on main, P22 on the preview', e.opr(PREVIEW)['base'] == 'main'
+    check('origin bases: preview on the feature branch, P22 on the preview', e.opr(PREVIEW)['base'] == FEAT
           and e.opr('dse6/p22-preflight')['base'] == PREVIEW)
     # The owner rewrites P02, restacks P04 and P06, rebuilds the preview and restacks P22 on eolivelli.
     old02 = e.ref(e.eol, 'dse6/p02-flag')
@@ -986,20 +997,20 @@ def t_preview():
         e.ref(e.eol, PREVIEW), e.ref(e.ori, PREVIEW), e.ref(e.ori, 'dse6/p22-preflight')), log)
     # The owner changes the base of P22 on eolivelli without rebasing it: its commits hold the preview's merges.
     e.load()
-    e.eol_pr(P22_PR)['base'] = 'main'
+    e.eol_pr(P22_PR)['base'] = FEAT
     e.save()
     rc, out, err = e.run()
     check('P22 off the preview without a rebase: STOP (merge commits)', nexts(out).get('96') == 'STOP'
           and 'merge commit(s) among its own commits' in out, out + err)
     # Then the owner rebases it: the skill mirrors the base change.
     e.checkout_remote('p22', 'eol', 'dse6/p22-preflight')
-    e.g('rebase', '-q', '--onto', 'eol/main', 'eol/' + PREVIEW)
+    e.g('rebase', '-q', '--onto', 'eol/' + FEAT, 'eol/' + PREVIEW)
     e.g('push', '-q', '-f', 'eol', 'p22:refs/heads/dse6/p22-preflight')
     rc, out, err = e.run('--plan')
     check('P22 off the preview: RESTACK+BASE', nexts(out).get('96') == 'RESTACK+BASE', out + err)
     rc, log = e.run_plan(out)
-    check('plan ran, origin P22 has base main', rc == 0 and mirrored(e, ['dse6/p22-preflight'])
-          and e.opr('dse6/p22-preflight')['base'] == 'main', log)
+    check('plan ran, origin P22 has base the feature branch', rc == 0 and mirrored(e, ['dse6/p22-preflight'])
+          and e.opr('dse6/p22-preflight')['base'] == FEAT, log)
 
 
 def t_preview_guards():
@@ -1029,9 +1040,9 @@ def t_preview_guards():
     check('81 STOP: someone else retargeted it onto the preview', nexts(out).get('81') == 'STOP'
           and 'never held the preview' in out, out + err)
     set_origin(e, 'dse6/p05-startup-checks', base='dse6/p02-flag')
-    # The preview PR must be a draft, with the title prefix, on main.
+    # The preview PR must be a draft, with the title prefix, on the feature branch.
     for field, value, text in (('draft', False, 'must be a draft'), ('title', 'title of the preview', 'title'),
-                               ('base', 'dse6/p01-fixtures', 'must have base main;')):
+                               ('base', 'dse6/p01-fixtures', 'must have base %s;' % FEAT)):
         e.load()
         saved = e.eol_pr(PREVIEW_PR)[field]
         e.eol_pr(PREVIEW_PR)[field] = value
@@ -1066,8 +1077,8 @@ DSE51_PRS = ['114', '112', '113']
 # PRs that are never synced: a head with another prefix, a near miss of a prefix, a dse51 PR on an unknown base.
 STOPPED = {'130': 'branch foo/x is neither a dse6/..., dse51/... branch nor ' + PREVIEW,
            '131': 'branch dse61/x is neither a dse6/..., dse51/... branch nor ' + PREVIEW,
-           '132': "unexpected base 'foo/x' on eolivelli/cassandra (expected main, dse6/..., dse51/... or "
-                  + PREVIEW}
+           '132': "unexpected base 'foo/x' on eolivelli/cassandra (expected %s, dse6/..., dse51/... or %s; main for the"
+                  " integration PR)" % (FEAT, PREVIEW)}
 
 
 def dse51_series(e):
@@ -1080,9 +1091,9 @@ def dse51_series(e):
                 body='DSE 5.1 series; see #96.')
         lower = b
     e.branch('foo/x', 'main', ['ffoo'])
-    e.eolpr(130, 'foo/x', 'main')
+    e.eolpr(130, 'foo/x', FEAT)
     e.branch('dse61/x', 'main', ['fdse61'])
-    e.eolpr(131, 'dse61/x', 'main')
+    e.eolpr(131, 'dse61/x', FEAT)
     e.branch('dse51/p99-on-foo', 'foo/x', ['fp99'])
     e.eolpr(132, 'dse51/p99-on-foo', 'foo/x')
 
@@ -1237,33 +1248,35 @@ def t_dse51():
 
 
 def t_dse51_merged_commits():
-    print('a dse51 PR moved to main on eolivelli while it holds the commits of a merged dse51 origin PR: OWNER')
+    print('a dse51 PR moved to the feature branch on eolivelli while it holds the commits of a merged dse51 origin PR:'
+          ' OWNER')
     e = Env('dse51_merged_commits')
     e.branch('dse51/p27-fixtures', 'main', ['f27'])
     e.branch('dse51/p28-mode', 'dse51/p27-fixtures', ['f28'])
-    e.eolpr(114, 'dse51/p27-fixtures', 'main')
+    e.eolpr(114, 'dse51/p27-fixtures', FEAT)
     e.eolpr(112, 'dse51/p28-mode', 'dse51/p27-fixtures')
     full_port(e)
     e.squash_merge(e.opr('dse51/p27-fixtures')['number'])
-    # The owner closes the eolivelli PR of P27 and gives P28 base main without rebasing it.
+    # The owner closes the eolivelli PR of P27 and gives P28 base the feature branch without rebasing it.
     e.load()
     e.eol_pr(114)['state'] = 'CLOSED'
-    e.eol_pr(112)['base'] = 'main'
+    e.eol_pr(112)['base'] = FEAT
     e.save()
     rc, out, err = e.run('--plan')
     check('P28 OWNER: it still holds the commits of the merged origin PR of P27', nexts(out) == {'112': 'OWNER'}
           and 'still holds the commits of the origin PR' in out and '(dse51/p27-fixtures)' in out
-          and 'PLAN=EMPTY' in out, out + err)
+          and not re.search(r'^  \d+\. #', out, re.M), out + err)
 
 
-# The documentation patch: a root on main opened after the whole series, with the highest number, no lower PR and no
-# upper one; refreshed by a force-push of one rebuilt commit on main, and never rebased by the skill.
+# The documentation patch: a root on the feature branch opened after the whole series, with the highest number, no
+# lower PR and no upper one; refreshed by a force-push of one rebuilt commit, and never rebased by the skill.
 DOCS = 'dse6/p39-operator-docs'
 DOCS_PR = '139'
 
 
 def t_docs_root():
-    print('a late root PR on main (the documentation patch): ported alone, refreshed by a force-push, never retargeted')
+    print('a late root PR on the feature branch (the documentation patch): ported alone, refreshed by a force-push,'
+          ' never retargeted')
     e = Env('docs_root')
     dse51_series(e)
     full_port(e)
@@ -1271,29 +1284,29 @@ def t_docs_root():
     n = rest_of(e, out, err, 'series synced')
     check('the series synced: all DONE', set(n.values()) == {'DONE'}, out + err)
     e.branch(DOCS, 'main', ['docs.md'])
-    e.eolpr(int(DOCS_PR), DOCS, 'main', title='HCD-608: [P39] DSE compatibility: operator documentation',
+    e.eolpr(int(DOCS_PR), DOCS, FEAT, title='HCD-608: [P39] DSE compatibility: operator documentation',
             body='Documentation only; see #96 and #114.')
     rc, out, err = e.run('--plan')
     n = rest_of(e, out, err, 'documentation PR opened')
     check('only the documentation PR has an action, PORT+LABEL; the others DONE', n.pop(DOCS_PR, None) == 'PORT+LABEL'
           and set(n.values()) == {'DONE'}, out + err)
-    check('its row: base main, a draft, author OK with its one commit',
-          re.search(r'^#%s .*\n    branch  %s \(\w+\)  base main  draft\n    author  OK \(1 commit\(s\)\)'
-                    % (DOCS_PR, DOCS), out, re.M) is not None, out)
+    check('its row: base the feature branch, a draft, author OK with its one commit',
+          re.search(r'^#%s .*\n    branch  %s \(\w+\)  base %s  draft\n    author  OK \(1 commit\(s\)\)'
+                    % (DOCS_PR, DOCS, FEAT), out, re.M) is not None, out)
     c = consent(out)
     check('the consent: port 1 (#%s), no force-push' % DOCS_PR,
           'port 1 ' in c and '#' + DOCS_PR in c and 'no force-push' in c, c)
     rc, log = e.run_plan(out)
     p = e.opr(DOCS) or {}
-    check('plan ran: the origin PR on main, a draft, labelled, same title, body references rewritten',
-          rc == 0 and mirrored(e, [DOCS]) and p.get('base') == 'main' and p.get('draft')
+    check('plan ran: the origin PR on the feature branch, a draft, labelled, same title, body references rewritten',
+          rc == 0 and mirrored(e, [DOCS]) and p.get('base') == FEAT and p.get('draft')
           and p.get('labels') == ['dse-to-hcd2'] and p.get('title') == e.eol_pr(int(DOCS_PR))['title']
           and 'eolivelli/cassandra#96 and eolivelli/cassandra#114' in p.get('body', ''), log + str(p))
     check('the eolivelli PR labelled dse6-ported-to-origin',
           'dse6-ported-to-origin' in e.eol_pr(int(DOCS_PR))['labels'])
     rc, out, err = e.run('--check', DOCS_PR)
-    check('--check %s: DONE, base main, no lower PR' % DOCS_PR,
-          rc == 0 and 'NEXT=DONE' in out and 'ORIGIN_BASE=main' in out and 'LOWER=' not in out, out + err)
+    check('--check %s: DONE, base the feature branch, no lower PR' % DOCS_PR,
+          rc == 0 and 'NEXT=DONE' in out and 'ORIGIN_BASE=' + FEAT in out and 'LOWER=' not in out, out + err)
     # The documents changed at their source: the one commit rebuilt on the same base and force-pushed on eolivelli.
     old = e.ref(e.eol, DOCS)
     others = origin_refs_but(e, DOCS)
@@ -1309,10 +1322,11 @@ def t_docs_root():
     check('the consent: one force-push, of origin %s' % DOCS,
           '; 1 force-push(es) with lease: origin %s;' % DOCS in consent(out), consent(out))
     rc, log = e.run_plan(out)
-    check('plan ran: origin follows the refreshed head, base main, no other origin ref moved',
-          rc == 0 and mirrored(e, [DOCS]) and e.ref(e.ori, DOCS) != old and e.opr(DOCS)['base'] == 'main'
+    check('plan ran: origin follows the refreshed head, base the feature branch, no other origin ref moved',
+          rc == 0 and mirrored(e, [DOCS]) and e.ref(e.ori, DOCS) != old and e.opr(DOCS)['base'] == FEAT
           and origin_refs_but(e, DOCS) == others, log)
-    # main moves on origin (P01 squash-merged): the RETARGET of the stack above P01 leaves the documentation PR alone.
+    # The feature branch moves on origin (P01 squash-merged): the RETARGET of the stack above P01 leaves the
+    # documentation PR alone.
     e.squash_merge(e.opr('dse6/p01-fixtures')['number'])
     before = (e.ref(e.eol, DOCS), e.ref(e.ori, DOCS), e.opr(DOCS)['base'], e.eol_pr(int(DOCS_PR))['base'])
     rc, out, err = e.run('--plan')
@@ -1326,29 +1340,29 @@ def t_docs_root():
           log + str(before) + str(after))
     rc, out, err = e.run()
     n = rest_of(e, out, err, 'after the RETARGET')
-    check('rerun: all DONE, the documentation PR on the older main included, author OK with its one commit',
+    check('rerun: all DONE, the documentation PR on the older feature branch included, author OK with its one commit',
           set(n.values()) == {'DONE'} and re.search(r'^#%s .*\n    branch  .*\n    author  OK \(1 commit\(s\)\)'
                                                     % DOCS_PR, out, re.M) is not None, out + err)
-    # The rare rebase: main gained a change to the documents' paths, so the commit is rebuilt on the newer main.
+    # The rare rebase: the feature branch gained a change to the documents' paths, so the commit is rebuilt on it.
     others = origin_refs_but(e, DOCS)
     old_base = sh('git', '-C', e.eol, 'rev-parse', 'refs/heads/%s^' % DOCS)
-    new_main = e.ref(e.eol, 'main')
-    check('the RETARGET moved eolivelli main to origin main, past the documentation PR\'s base',
-          new_main == e.ref(e.ori, 'main') and new_main != old_base, '%s %s' % (new_main, old_base))
-    e.checkout_remote('d', 'eol', 'main')
-    e.commit('docs.md', 'docs rebuilt on the newer main\n', 'commit %s docs.md, on the newer main' % DOCS)
+    new_feat = e.ref(e.eol, FEAT)
+    check('the RETARGET moved eolivelli\'s feature branch to origin\'s, past the documentation PR\'s base',
+          new_feat == e.ref(e.ori, FEAT) and new_feat != old_base, '%s %s' % (new_feat, old_base))
+    e.checkout_remote('d', 'eol', FEAT)
+    e.commit('docs.md', 'docs rebuilt on the newer feature branch\n', 'commit %s docs.md, rebuilt' % DOCS)
     e.g('push', '-q', '-f', 'eol', 'd:refs/heads/' + DOCS)
-    check('the rebuilt commit sits on the newer main',
-          sh('git', '-C', e.eol, 'rev-parse', 'refs/heads/%s^' % DOCS) == new_main)
+    check('the rebuilt commit sits on the newer feature branch',
+          sh('git', '-C', e.eol, 'rev-parse', 'refs/heads/%s^' % DOCS) == new_feat)
     rc, out, err = e.run('--plan')
-    n = rest_of(e, out, err, 'documentation rebuilt on the newer main')
-    check('rebuilt on the newer main: the documentation PR RESTACK alone, author OK with its one commit',
+    n = rest_of(e, out, err, 'documentation rebuilt on the newer feature branch')
+    check('rebuilt on the newer feature branch: the documentation PR RESTACK alone, author OK with its one commit',
           n.pop(DOCS_PR, None) == 'RESTACK' and set(n.values()) == {'DONE'}
-          and re.search(r'^#%s .*\n    branch  .*  base main  draft\n    author  OK \(1 commit\(s\)\)' % DOCS_PR, out,
-                        re.M) is not None, out + err)
+          and re.search(r'^#%s .*\n    branch  .*  base %s  draft\n    author  OK \(1 commit\(s\)\)' % (DOCS_PR, FEAT),
+                        out, re.M) is not None, out + err)
     rc, log = e.run_plan(out)
-    check('plan ran: origin on the rebuilt head, base main, no other origin ref moved',
-          rc == 0 and mirrored(e, [DOCS]) and e.opr(DOCS)['base'] == 'main' and origin_refs_but(e, DOCS) == others, log)
+    check('plan ran: origin on the rebuilt head, base the feature branch, no other origin ref moved',
+          rc == 0 and mirrored(e, [DOCS]) and e.opr(DOCS)['base'] == FEAT and origin_refs_but(e, DOCS) == others, log)
     rc, out, err = e.run()
     n = rest_of(e, out, err, 'last rerun')
     check('rerun: all DONE', set(n.values()) == {'DONE'}, out + err)
@@ -1430,7 +1444,7 @@ def t_old_layout():
           and 'NEXT    STOP: its base on eolivelli/cassandra is main-5.0, ' + RENAMED in out
           and 'OLD_LAYOUT: ' + old_layout_text('eolivelli/cassandra (at %s)' % own[:10]) in out, out + err)
     e.load()
-    e.eol_pr(77)['base'] = 'main'
+    e.eol_pr(77)['base'] = FEAT
     e.save()
     sh('git', '-C', e.eol, 'update-ref', '-d', 'refs/heads/main-5.0')
     tracking = sh('git', '-C', e.repo, 'for-each-ref', '--format=%(refname)', 'refs/remotes/')
@@ -1443,6 +1457,20 @@ def t_old_layout():
     rc, out, err = e.run()
     check('main-5.0 and no main on eolivelli: exit 3, the old layout named',
           rc == 3 and 'ERROR: eolivelli has no branch main. Also: ' + old_layout_text(eol_at) in err, out + err)
+    # The feature branch's row a STOP for its PRs (its origin PR by someone else) after a merge: with main-5.0 back,
+    # its branch steps do not run either.
+    e2 = Env('old_layout_feat')
+    series(e2)
+    full_port(e2)
+    e2.squash_merge(e2.opr('dse6/p01-fixtures')['number'])
+    e2.load()
+    e2.st['origin']['prs'].append({'number': 9900, 'head': FEAT, 'base': 'main', 'state': 'open', 'title': 'theirs',
+                                   'labels': [], 'author': 'someoneelse', 'head_sha': e2.ref(e2.ori, FEAT)})
+    e2.save()
+    e2.g('push', '-q', 'eol', 'main:refs/heads/main-5.0')
+    rc, out, err = e2.run('--plan')
+    check('main-5.0 with the feature row a STOP for its PRs: PLAN=EMPTY, no FEAT_FF', rc == 0 and 'PLAN=EMPTY' in out
+          and feat_next(out) == 'STOP' and 'OLD_LAYOUT: ' in out, out + err)
 
 
 def t_old_bases():
@@ -1464,7 +1492,7 @@ def t_old_bases():
         steps = re.findall(r'^  \d+\. (#\d+) ', out, re.M)
         check('eolivelli #77 on %s: the plan holds only #75' % base, set(steps) == {'#75'}, str(steps))
     e.load()
-    e.eol_pr(77)['base'] = 'main'
+    e.eol_pr(77)['base'] = FEAT
     e.save()
     full_port(e)
     for base, txt in (('main-5.0', 'has base main-5.0 on datastax/cassandra, ' + RENAMED
@@ -1483,12 +1511,13 @@ def t_old_bases():
 
 
 def t_merged_before_rename():
-    print('a lower origin PR merged into main-5.0 before the rename (GitHub keeps that base): merged into main')
+    print('a lower origin PR merged into main-5.0 before the rename (GitHub keeps that base): merged into main, then'
+          ' onto the feature branch')
     e = Env('merged_before_rename')
     series(e)
     full_port(e)
     num = e.opr('dse6/p01-fixtures')['number']
-    mc = e.squash_merge(num)
+    mc = e.squash_merge(num, into='main')
     # Its merge commit not in the history of origin main (a local commit, so that the ancestry test runs).
     side = e.ref(e.ori, 'dse6/p06-auth-index')
     set_origin(e, 'dse6/p01-fixtures', base='main-5.0', merge_commit=side)
@@ -1505,24 +1534,38 @@ def t_merged_before_rename():
               and nexts(out).get('80') == 'SKIP' and 'is merged into main-5.0, but its merge commit %s is not in the'
               ' history of origin main' % shown in out and 'PLAN=EMPTY' in out, out + err)
     set_origin(e, 'dse6/p01-fixtures', merge_commit=mc)
-    # The merged-commits guard sees it: #78 given base main on eolivelli while it holds P01's commits.
+    # Merged into main, which the feature branch (cut before) lacks: the owner rebases the feature branch first.
+    rc, out, err = e.run('--plan')
+    check('merged into main, not in the feature branch: 78 STOP, 80/82 SKIP', nexts(out) == {
+        '75': 'DONE', '77': 'DONE', '78': 'STOP', '80': 'SKIP', '82': 'SKIP'}
+        and 'is not in the history of %s: the owner rebases the feature branch onto main first' % FEAT in out
+        and 'PLAN=EMPTY' in out, out + err)
+    # The merged-commits guard sees it: #78 given base the feature branch on eolivelli while it holds P01's commits.
     e.load()
-    e.eol_pr(78)['base'] = 'main'
+    e.eol_pr(78)['base'] = FEAT
     e.save()
     rc, out, err = e.run('--plan')
-    check('78 on main with the commits of the merged P01: OWNER', nexts(out).get('78') == 'OWNER'
-          and 'already merged into main' in out and nexts(out).get('80') == 'SKIP', out + err)
+    check('78 on the feature branch with the commits of the merged P01: OWNER', nexts(out).get('78') == 'OWNER'
+          and 'already merged' in out and nexts(out).get('80') == 'SKIP', out + err)
     e.load()
     e.eol_pr(78)['base'] = 'dse6/p01-fixtures'
     e.save()
+    # The owner moves the eolivelli feature branch onto the newer main (no merge in it yet): the skill pushes it to
+    # origin (a fast-forward to a commit of main) and rebases the stack onto it.
+    e.g('fetch', '-q', 'ori')
+    e.g('push', '-q', 'eol', 'ori/main:refs/heads/' + FEAT)
     rc, out, err = e.run('--plan')
-    check('merged into main-5.0 before the rename: RETARGET of 78/80/82 onto main', nexts(out) == {
-        '75': 'DONE', '77': 'DONE', '78': 'RETARGET', '80': 'RETARGET', '82': 'RETARGET'}
-        and 'retarget 1 stack(s) onto main (3 PR(s)' in consent(out), out + err)
+    c = consent(out)
+    check('merged into main-5.0 before the rename, feature branch moved onto main: FEAT_PUSH and RETARGET of 78/80/82',
+          nexts(out) == {'75': 'DONE', '77': 'DONE', '78': 'RETARGET', '80': 'RETARGET', '82': 'RETARGET'}
+          and re.search(r'^FEATURE %s .*\n(    .*\n)*?    NEXT    FEAT_PUSH:' % FEAT, out, re.M) is not None
+          and 'retarget 1 stack(s) onto %s (3 PR(s)' % FEAT in c
+          and "fast-forward origin %s to eolivelli's" % FEAT in c, out + err)
     rc, log = e.run_plan(out)
-    check('plan ran, mirrored, P02 on main on both repositories', rc == 0 and 'PLAN_DONE' in log
-          and mirrored(e, ['dse6/p02-flag', 'dse6/p04-nodes-import', 'dse6/p06-auth-index'])
-          and e.opr('dse6/p02-flag')['base'] == 'main' and e.eol_pr(78)['base'] == 'main'
+    check('plan ran, mirrored, P02 on the feature branch on both repositories, on the merge', rc == 0
+          and 'PLAN_DONE' in log and mirrored(e, ['dse6/p02-flag', 'dse6/p04-nodes-import', 'dse6/p06-auth-index'])
+          and e.opr('dse6/p02-flag')['base'] == FEAT and e.eol_pr(78)['base'] == FEAT
+          and e.ref(e.ori, FEAT) == e.ref(e.ori, 'main') == mc
           and sh('git', '-C', e.ori, 'rev-parse', e.ref(e.ori, 'dse6/p02-flag') + '~1') == mc, log)
     rc, out, err = e.run()
     check('rerun: all DONE', set(nexts(out).values()) == {'DONE'}, out + err)
@@ -1561,23 +1604,553 @@ def t_stale_clone():
     full_port(e)
     e.squash_merge(e.opr('dse6/p01-fixtures')['number'])
     rc, out, err = e.run('--plan')
-    check('stale clone: RETARGET onto the new main', nexts(out).get('78') == 'RETARGET'
-          and 'retarget 1 stack(s) onto main (3 PR(s)' in consent(out), out + err)
+    check('stale clone: RETARGET onto the feature branch', nexts(out).get('78') == 'RETARGET'
+          and 'retarget 1 stack(s) onto %s (3 PR(s)' % FEAT in consent(out), out + err)
     rc, log = e.run_plan(out)
-    check('stale clone: plan ran, mirrored, eolivelli main fast-forwarded', rc == 0 and 'PLAN_DONE' in log
-          and mirrored(e, ['dse6/p02-flag', 'dse6/p04-nodes-import', 'dse6/p06-auth-index'])
-          and e.ref(e.eol, 'main') == e.ref(e.ori, 'main') and e.ref(e.eol, 'main-4.0') == e.line40, log)
+    check('stale clone: plan ran, mirrored, the eolivelli feature branch fast-forwarded', rc == 0
+          and 'PLAN_DONE' in log and mirrored(e, ['dse6/p02-flag', 'dse6/p04-nodes-import', 'dse6/p06-auth-index'])
+          and e.ref(e.eol, FEAT) == e.ref(e.ori, FEAT) and e.ref(e.eol, 'main-4.0') == e.line40, log)
     rc, out, err = e.run()
     check('stale clone: rerun all DONE', set(nexts(out).values()) == {'DONE'}, out + err)
     check('stale clone: the stale refs and local branches untouched, the checkout still on its branch',
           stale() == before and git_repo('symbolic-ref', '--short', 'HEAD') == 'work-checkout', stale())
+
+def feat_next(out):
+    """The NEXT of the feature branch's row of the status table, or None."""
+    m = re.search(r'^FEATURE %s .*\n(?:    .*\n)*?    NEXT    (\S+?):' % FEAT, out, re.M)
+    return m.group(1) if m else None
+
+
+def step_no(out, text):
+    """The number of the first plan step whose line contains text, or None."""
+    for no, line in re.findall(r'^  (\d+)\. (.*)$', out, re.M):
+        if text in line:
+            return int(no)
+    return None
+
+
+def t_layout_bases():
+    print('the layout of 2026-11-18: origin PRs on main moved to the feature branch by a base change, no close')
+    e = Env('layout_bases')
+    series(e)
+    build_preview(e, ['dse6/p04-nodes-import', 'dse6/p06-auth-index'])
+    e.eolpr(PREVIEW_PR, PREVIEW, FEAT, title='HCD-608: [PREVIEW] the server-side stacks merged')
+    e.branch(DOCS, 'main', ['docs.md'])
+    e.eolpr(int(DOCS_PR), DOCS, FEAT, title='HCD-608: [P39] DSE compatibility: operator documentation')
+    # Ported before the layout: P01, the preview and P39 on main on origin (their eolivelli PRs already moved).
+    for n, head in ((9101, 'dse6/p01-fixtures'), (9102, PREVIEW), (9103, DOCS)):
+        e.oripr(n, head, 'main', labels=('dse-to-hcd2',))
+    e.load()
+    for n in (77, PREVIEW_PR, int(DOCS_PR)):
+        e.eol_pr(n)['labels'].append('dse6-ported-to-origin')
+    e.save()
+    rc, out, err = e.run('--plan')
+    n = nexts(out)
+    check('the three origin PRs on main: BASE; the others PORT', n.get('77') == 'BASE'
+          and n.get(str(PREVIEW_PR)) == 'BASE' and n.get(DOCS_PR) == 'BASE' and n.get('78') == 'PORT+LABEL'
+          and feat_next(out) == 'FEAT_CREATE', out + err)
+    c = consent(out)
+    check('the consent: the branch created, 3 origin PRs moved from main by a base change',
+          'create the branch %s on datastax/cassandra' % FEAT in c
+          and 'move 3 origin PR(s) from main to %s (a base change, no close)' % FEAT in c and 'no force-push' in c, c)
+    check('the feature branch is created before the first base change',
+          step_no(out, 'FEAT_CREATE') is not None
+          and step_no(out, 'FEAT_CREATE') < step_no(out, 'BASE: change the base'), out)
+    rc, log = e.run_plan(out)
+    check('plan ran', rc == 0 and 'PLAN_DONE' in log, log)
+    st = e.load()
+    got = {x['number']: (x['state'], x['base']) for x in st['origin']['prs'] if x['number'] in (9101, 9102, 9103)}
+    heads = [x['head'] for x in st['origin']['prs']]
+    check('the same origin PRs, open, now on the feature branch; no PR closed or opened again for them',
+          got == {9101: ('open', FEAT), 9102: ('open', FEAT), 9103: ('open', FEAT)}
+          and all(heads.count(h) == 1 for h in ('dse6/p01-fixtures', PREVIEW, DOCS)), str(got))
+    check('the origin feature branch at the commit eolivelli has, a commit of main',
+          e.ref(e.ori, FEAT) == e.ref(e.eol, FEAT) == e.ref(e.ori, 'main'))
+    rc, out, err = e.run()
+    check('rerun: all DONE, the feature branch too', set(nexts(out).values()) == {'DONE'} and feat_next(out) == 'DONE',
+          out + err)
+    # A PR of the series still on main on eolivelli: the owner retargets it there first.
+    e.load()
+    e.eol_pr(int(DOCS_PR))['base'] = 'main'
+    e.save()
+    rc, out, err = e.run('--plan')
+    check('a series PR on main on eolivelli: OWNER with the retarget command, nothing planned for it',
+          nexts(out).get(DOCS_PR) == 'OWNER'
+          and 'gh pr edit %s --repo eolivelli/cassandra --base %s\n' % (DOCS_PR, FEAT) in out
+          and 'PLAN=EMPTY' in out, out + err)
+    e.load()
+    e.eol_pr(int(DOCS_PR))['base'] = FEAT
+    e.save()
+    # A PR with base the integration branch: STOP.
+    e.branch(INTEG, 'main', ['fint'])
+    e.branch('dse6/p50-on-integration', INTEG, ['f50'])
+    e.eolpr(150, 'dse6/p50-on-integration', INTEG)
+    rc, out, err = e.run('--plan')
+    check('a PR with base the integration branch: STOP, never pushed', nexts(out).get('150') == 'STOP'
+          and "unexpected base '%s'" % INTEG in out and not e.ref(e.ori, 'dse6/p50-on-integration'), out + err)
+
+
+def t_feat_direction():
+    print('the feature branch: created from eolivelli, then origin leads; the refusals; a rebase with --feat-leader')
+    e = Env('feat_direction')
+    series(e)
+    full_port(e)
+    check('created on origin at the commit eolivelli has', e.ref(e.ori, FEAT) == e.ref(e.eol, FEAT))
+    # A new PR on the feature branch, not ported yet: it needs the origin feature branch.
+    e.branch('dse6/p03-dse-local-keyspaces', 'main', ['f03'])
+    e.eolpr(79, 'dse6/p03-dse-local-keyspaces', FEAT)
+    # Eolivelli gets a commit of its own on the feature branch: never pushed from there.
+    base_feat = e.ref(e.eol, FEAT)
+    e.checkout_remote('f', 'eol', FEAT)
+    e.commit('fown', 'own\n', 'a commit made on eolivelli')
+    e.g('push', '-q', 'eol', 'f:refs/heads/' + FEAT)
+    rc, out, err = e.run('--plan')
+    check('eolivelli ahead with its own commit: the feature branch STOP, the new PR on it SKIP, nothing planned',
+          feat_next(out) == 'STOP' and 'this skill never pushes them from eolivelli/cassandra' in out
+          and nexts(out).get('79') == 'SKIP' and 'it waits: the feature branch %s is STOP' % FEAT in out
+          and 'PLAN=EMPTY' in out, out + err)
+    # The owner moves the eolivelli feature branch onto a newer main instead (no merge yet): eolivelli may lead.
+    e.checkout_remote('m', 'ori', 'main')
+    e.commit('fmain1', 'main moves\n', 'a commit of main', author=OTHER)
+    e.g('push', '-q', 'ori', 'm:refs/heads/main')
+    e.g('push', '-q', 'eol', 'm:refs/heads/main')
+    e.g('push', '-q', '-f', 'eol', 'm:refs/heads/' + FEAT)
+    rc, out, err = e.run('--plan')
+    check('eolivelli moved onto a newer main: FEAT_PUSH (no force), the new PR ported onto it in the same plan',
+          feat_next(out) == 'FEAT_PUSH' and nexts(out).get('79') == 'PORT+LABEL'
+          and "fast-forward origin %s to eolivelli's" % FEAT in consent(out) and 'no force-push' in consent(out),
+          out + err)
+    rc, log = e.run_plan(out)
+    check('plan ran: origin fast-forwarded, P03 on it', rc == 0 and e.ref(e.ori, FEAT) == e.ref(e.ori, 'main')
+          and (e.opr('dse6/p03-dse-local-keyspaces') or {}).get('base') == FEAT, log)
+    # --feat-leader without a divergence: refused.
+    rc, out, err = e.run('--plan', '--feat-leader', 'eolivelli')
+    check('--feat-leader with nothing diverged: the feature branch STOP', feat_next(out) == 'STOP'
+          and 'has not diverged' in out, out + err)
+    rc, out, err = e.run('--check', '79', '--feat-leader', 'origin')
+    check('--feat-leader with --check: usage error', rc == 2 and 'Usage:' in err, out + err)
+    # A merge on origin (P00), and the owner rebases eolivelli's feature branch onto a newer main without it.
+    mc = e.squash_merge(2733)
+    e.checkout_remote('m', 'ori', 'main')
+    e.commit('fmain2', 'main moves again\n', 'another commit of main', author=OTHER)
+    e.g('push', '-q', 'ori', 'm:refs/heads/main')
+    e.g('push', '-q', 'eol', 'm:refs/heads/main')
+    e.g('push', '-q', '-f', 'eol', 'm:refs/heads/' + FEAT)
+    origin_feat = e.ref(e.ori, FEAT)
+    rc, out, err = e.run('--plan')
+    check('diverged without --feat-leader: STOP naming the option', feat_next(out) == 'STOP'
+          and '--feat-leader eolivelli or origin' in out and e.ref(e.ori, FEAT) == origin_feat, out + err)
+    rc, out, err = e.run('--plan', '--feat-leader', 'eolivelli')
+    check('--feat-leader eolivelli, but the merge is missing there: STOP', feat_next(out) == 'STOP'
+          and 'a merge on one side is missing on the other' in out, out + err)
+    # Done right: the merge replayed onto the newer main on eolivelli.
+    e.g('cherry-pick', mc)
+    e.g('push', '-q', '-f', 'eol', 'm:refs/heads/' + FEAT)
+    rebased = e.ref(e.eol, FEAT)
+    e.branch('dse6/p08-new', 'main', ['f08n'])
+    e.eolpr(84, 'dse6/p08-new', FEAT)
+    rc, out, err = e.run('--plan', '--feat-leader', 'eolivelli')
+    c = consent(out)
+    check('--feat-leader eolivelli on a real rebase: FEAT_FORCE_ORIGIN with lease; a PR needing it waits',
+          (feat_next(out) or '').startswith('FEAT_FORCE_ORIGIN')
+          and '1 force-push(es) with lease: origin %s (rebased, eolivelli leads)' % FEAT in c
+          and nexts(out).get('84') == 'SKIP' and 'this plan force-pushes the rebased' in out, out + err)
+    rc, log = e.run_plan(out)
+    check('plan ran: origin feature branch on the rebased commit', rc == 0 and e.ref(e.ori, FEAT) == rebased, log)
+    rc, out, err = e.run('--plan')
+    check('then, without the option: the feature branch DONE, the waiting PR ported',
+          feat_next(out) == 'DONE' and nexts(out).get('84') == 'PORT+LABEL', out + err)
+    full_port(e)
+    # The other way: the owner rebases the feature branch on origin, onto a newer main, and says origin leads.
+    e.checkout_remote('m', 'ori', 'main')
+    e.commit('fmain3', 'main moves a third time\n', 'a third commit of main', author=OTHER)
+    e.g('push', '-q', 'ori', 'm:refs/heads/main')
+    e.g('cherry-pick', mc)
+    e.g('push', '-q', '-f', 'ori', 'm:refs/heads/' + FEAT)
+    rebased = e.ref(e.ori, FEAT)
+    rc, out, err = e.run('--plan', '--feat-leader', 'origin')
+    check('--feat-leader origin: FEAT_FORCE_EOL with lease', feat_next(out) == 'FEAT_FORCE_EOL'
+          and 'eolivelli %s (rebased, origin leads)' % FEAT in consent(out), out + err)
+    rc, log = e.run_plan(out)
+    check('plan ran: eolivelli feature branch on origin\'s rebased commit', rc == 0 and e.ref(e.eol, FEAT) == rebased,
+          log)
+    # A merge on origin after that: eolivelli follows by fast-forward.
+    e.squash_merge(e.opr('dse6/p08-new')['number'])
+    rc, out, err = e.run('--plan')
+    check('a merge on origin: FEAT_FF of eolivelli', (feat_next(out) or '').startswith('FEAT_FF'), out + err)
+    rc, log = e.run_plan(out)
+    check('plan ran: eolivelli equals origin', rc == 0 and e.ref(e.eol, FEAT) == e.ref(e.ori, FEAT), log)
+
+
+def t_feat_create_guards():
+    print('the feature branch: missing on eolivelli, or not a commit of origin main: STOP, nothing created')
+    e = Env('feat_create_guards')
+    series(e)
+    e.g('push', '-q', 'eol', ':refs/heads/' + FEAT)
+    rc, out, err = e.run('--plan')
+    check('missing on eolivelli: STOP; the PRs on it STOP (no base) or SKIP; nothing created',
+          feat_next(out) == 'STOP' and 'does not exist on eolivelli/cassandra' in out
+          and nexts(out).get('77') == 'STOP' and not e.ref(e.ori, FEAT), out + err)
+    e.checkout_remote('f', 'eol', 'main')
+    e.commit('fown', 'own\n', 'not on main')
+    e.g('push', '-q', 'eol', 'f:refs/heads/' + FEAT)
+    rc, out, err = e.run('--plan')
+    check('not a commit of origin main: STOP, the PRs on it SKIP, never created on origin',
+          feat_next(out) == 'STOP' and 'would publish new commits' in out and nexts(out).get('77') == 'SKIP'
+          and 'PLAN=EMPTY' not in out and not re.search(r'^  \d+\. .*(FEAT_CREATE|#77 PORT)', out, re.M), out + err)
+    rc, log = e.run_plan(out)
+    check('the plan of the other PRs ran; no feature branch on origin', rc == 0 and not e.ref(e.ori, FEAT), log)
+
+
+def t_feat_pr():
+    print('the feature branch\'s PR against main: not possible while level with main, opened after the first merge')
+    e = Env('feat_pr')
+    series(e)
+    full_port(e)
+    rc, out, err = e.run()
+    check('level with main: DONE, not yet possible, no PR', feat_next(out) == 'DONE'
+          and 'not yet possible, level with main' in out, out + err)
+    st = e.load()
+    check('no PR of the feature branch on either repository', not [x for x in st['eol']['prs'] if x['head'] == FEAT]
+          and not [x for x in st['origin']['prs'] if x['head'] == FEAT])
+    # main moves on origin (eolivelli main left behind), then the first merge into the feature branch.
+    e.checkout_remote('m', 'ori', 'main')
+    e.commit('fmain', 'main moves\n', 'a commit of main', author=OTHER)
+    e.g('push', '-q', 'ori', 'm:refs/heads/main')
+    e.squash_merge(e.opr('dse6/p01-fixtures')['number'])
+    rc, out, err = e.run('--plan')
+    c = consent(out)
+    check('after the first merge: FEAT_FF, both PRs opened, eolivelli main fast-forwarded, labels',
+          feat_next(out) == 'FEAT_FF+FEAT_ORIGIN_PR+MAIN_FF+FEAT_PR+LABEL' and nexts(out).get('78') == 'RETARGET'
+          and 'open the PR of %s against main on datastax/cassandra (draft, label dse-to-hcd2)' % FEAT in c
+          and 'open the PR of %s against main on eolivelli/cassandra (draft, label dse6-split)' % FEAT in c
+          and 'fast-forward eolivelli main to origin main (no force)' in c, out + err)
+    check('the feature branch steps before the RETARGET pushes, its PRs after the PRs',
+          step_no(out, 'FEAT_FF') < step_no(out, 'RETARGET: push the rebased branches to eolivelli')
+          and step_no(out, 'FEAT_ORIGIN_PR') > step_no(out, '#82'), out)
+    rc, log = e.run_plan(out)
+    check('plan ran', rc == 0 and 'PLAN_DONE' in log and 'EOLIVELLI_PR_CREATED %s #' % FEAT in log, log)
+    st = e.load()
+    ep = [x for x in st['eol']['prs'] if x['head'] == FEAT]
+    op = [x for x in st['origin']['prs'] if x['head'] == FEAT]
+    title = 'HCD-608: DSE 6.8/6.9 and DSE 5.1 to HCD 2.0 in-place upgrade'
+    check('eolivelli PR: one, draft, base main, the title, labels dse6-split and dse6-ported-to-origin, link comment',
+          len(ep) == 1 and ep[0]['draft'] and ep[0]['base'] == 'main' and ep[0]['title'] == title
+          and set(ep[0]['labels']) == {'dse6-split', 'dse6-ported-to-origin'} and op
+          and ep[0].get('comments') == ['Ported to datastax/cassandra: https://github.com/datastax/cassandra/pull/%d'
+                                        % op[0]['number']], str(ep))
+    body = op[0]['body'] if op else ''
+    check('origin PR: one, draft, base main, the title, label dse-to-hcd2, a public body',
+          len(op) == 1 and op[0]['draft'] and op[0]['base'] == 'main' and op[0]['title'] == title
+          and op[0]['labels'] == ['dse-to-hcd2'] and 'HCD-608' in body
+          and not re.search(r'eolivelli|dse-to-cc5|#\d|\blab\b|\bBob\b', body), str(op))
+    check('eolivelli main and feature branch equal origin\'s', e.ref(e.eol, 'main') == e.ref(e.ori, 'main')
+          and e.ref(e.eol, FEAT) == e.ref(e.ori, FEAT))
+    rc, out, err = e.run()
+    check('rerun: all DONE, the feature row shows both PRs', set(nexts(out).values()) == {'DONE'}
+          and feat_next(out) == 'DONE' and 'ahead of main' in out
+          and 'PR      eolivelli #%d base main draft; origin #%d open, base main' % (ep[0]['number'], op[0]['number'])
+          in out, out + err)
+
+
+def t_integration():
+    print('the integration branch: mirrored with a draft PR on main, force-pushed when regenerated, never retargeted')
+    e = Env('integration')
+    # A source tree in main, which the integration branch changes (its top-level entries are what it may change).
+    os.makedirs(os.path.join(e.w, 'src'))
+    e.commit('src/keep', 'source\n', 'a source tree')
+    for remote, branch in (('eol', 'main'), ('ori', 'main'), ('eol', FEAT)):
+        e.g('push', '-q', '-f', remote, 'main:refs/heads/' + branch)
+    series(e)
+    full_port(e)
+    e.branch(INTEG, 'main', ['src/i1', 'src/i2'])
+    e.eolpr(140, INTEG, 'main', title='HCD-608: [INTEGRATION] every patch of the series', body='All of it; see #77.')
+    rc, out, err = e.run('--plan')
+    check('the integration PR: PORT+LABEL with base main', nexts(out).get('140') == 'PORT+LABEL'
+          and 'open a draft PR with base main and label dse-to-hcd2' in out, out + err)
+    rc, log = e.run_plan(out)
+    p = e.opr(INTEG) or {}
+    check('plan ran: origin PR on main, draft, label, same title, body references rewritten', rc == 0
+          and mirrored(e, [INTEG]) and p.get('base') == 'main' and p.get('draft') and p.get('labels') == ['dse-to-hcd2']
+          and p.get('title') == 'HCD-608: [INTEGRATION] every patch of the series'
+          and 'eolivelli/cassandra#77' in p.get('body', ''), log + str(p))
+    # Regenerated: a new history, force-pushed on eolivelli.
+    e.branch(INTEG, 'main', ['src/i1', 'src/i3'])
+    rc, out, err = e.run('--plan')
+    check('regenerated: RESTACK with a lease', nexts(out).get('140') == 'RESTACK'
+          and '1 force-push(es) with lease: origin %s' % INTEG in consent(out), out + err)
+    rc, log = e.run_plan(out)
+    check('plan ran, mirrored', rc == 0 and mirrored(e, [INTEG]), log)
+    # A lower PR of the series merged: the RETARGET leaves the integration branch alone.
+    e.squash_merge(e.opr('dse6/p01-fixtures')['number'])
+    before = (e.ref(e.eol, INTEG), e.ref(e.ori, INTEG), e.opr(INTEG)['base'])
+    rc, out, err = e.run('--plan')
+    check('P01 merged: P02 RETARGET, the integration PR DONE', nexts(out).get('78') == 'RETARGET'
+          and nexts(out).get('140') == 'DONE', out + err)
+    rc, log = e.run_plan(out)
+    check('plan ran, the integration branch and its base untouched', rc == 0
+          and before == (e.ref(e.eol, INTEG), e.ref(e.ori, INTEG), e.opr(INTEG)['base']), log)
+    # Its guards: never retargeted, a draft, never merged, none of the project's own files.
+    for what, change, text in (
+            ('origin base changed', lambda: set_origin(e, INTEG, base=FEAT), 'it is never retargeted'),
+            ('not a draft', lambda: e.load() and (e.eol_pr(140).update(draft=False), e.save()), 'must be a draft'),
+            ('origin PR merged', lambda: set_origin(e, INTEG, state='merged', merged_at='2026-11-18T10:00:00Z',
+                                                    head_sha=e.ref(e.ori, INTEG)), 'it is never merged')):
+        st = e.load()
+        change()
+        rc, out, err = e.run('--plan')
+        check('integration PR, %s: STOP' % what, nexts(out).get('140') == 'STOP' and text in out, out + err)
+        e.st = st
+        e.save()
+    e.checkout_remote('i', 'eol', INTEG)
+    os.makedirs(os.path.join(e.w, '.bob/skills/x'))
+    e.commit('.bob/skills/x/SKILL.md', 'private\n', 'a private file')
+    e.g('push', '-q', 'eol', 'i:refs/heads/' + INTEG)
+    pushed = e.ref(e.ori, INTEG)
+    rc, out, err = e.run('--plan')
+    check('a project file in the integration branch: STOP, not pushed', nexts(out).get('140') == 'STOP'
+          and 'the integration branch changes .bob/skills/x/SKILL.md' in out, out + err)
+    if 'RUN=' in out:
+        e.run_plan(out)
+    check('origin integration branch unchanged', e.ref(e.ori, INTEG) == pushed)
+    clean = sh('git', '-C', e.eol, 'rev-parse', 'refs/heads/%s~1' % INTEG)
+    for what, path in (('a file at the top level not in main', 'AGENTS.md'),
+                       ('a plan note of the project', 'docs/dse-to-cc5/plan/notes.md'),
+                       ('the lab submodule', 'docs/dse-to-cc5/lab')):
+        e.g('fetch', '-q', 'eol')
+        e.g('checkout', '-q', '-B', 'i', clean)
+        if path.endswith('lab'):
+            e.g('update-index', '--add', '--cacheinfo', '160000,%s,%s' % (clean, path))
+            e.g('commit', '-q', '-m', 'a submodule')
+        else:
+            os.makedirs(os.path.dirname(os.path.join(e.w, path)), exist_ok=True)
+            e.commit(path, 'private\n', 'a private file')
+        e.g('push', '-q', '-f', 'eol', 'i:refs/heads/' + INTEG)
+        rc, out, err = e.run('--plan')
+        check('%s in the integration branch: STOP' % what, nexts(out).get('140') == 'STOP'
+              and 'the integration branch changes %s' % path in out, out + err)
+    # A reader document is fine.
+    e.g('checkout', '-q', '-B', 'i', clean)
+    os.makedirs(os.path.join(e.w, 'docs/dse-to-cc5'), exist_ok=True)
+    e.commit('docs/dse-to-cc5/RUNBOOK.md', 'the runbook\n', 'the runbook')
+    e.g('push', '-q', '-f', 'eol', 'i:refs/heads/' + INTEG)
+    rc, out, err = e.run('--plan')
+    check('a reader document in the integration branch: UPDATE', nexts(out).get('140') == 'UPDATE', out + err)
+
+
+def t_private_guard():
+    print('the dse-to-cc5* branches never go to datastax/cassandra: STOP, and the plan script refuses them')
+    e = Env('private_guard')
+    series(e)
+    e.branch('dse-to-cc5-integration', 'main', ['p1'])
+    e.eolpr(160, 'dse-to-cc5-integration', FEAT)
+    e.branch('dse6/p60-on-private', 'dse-to-cc5-integration', ['p60'])
+    e.eolpr(161, 'dse6/p60-on-private', 'dse-to-cc5-integration')
+    e.branch('dse6/p62-body', 'main', ['f62'])
+    e.eolpr(162, 'dse6/p62-body', FEAT, body='Tested on `dse-to-cc5-integration` first.')
+    rc, out, err = e.run('--plan')
+    n = nexts(out)
+    check('a PR with head or base dse-to-cc5*, or a body naming one: STOP, said so; the others planned',
+          n.get('160') == 'STOP' and n.get('161') == 'STOP' and n.get('162') == 'STOP'
+          and "head dse-to-cc5-integration is one of the project's own branches" in out
+          and "base dse-to-cc5-integration is one of the project's own branches" in out
+          and "its title or body names one of the project's own branches" in out
+          and n.get('77') == 'PORT+LABEL', out + err)
+    rc, log = e.run_plan(out)
+    private = [x for x in sh('git', '-C', e.ori, 'for-each-ref', '--format=%(refname)').splitlines()
+               if 'dse-to-cc5' in x]
+    check('plan ran; no dse-to-cc5* ref on origin, no origin PR on one', rc == 0 and not private
+          and not [x for x in e.load()['origin']['prs'] if 'dse-to-cc5' in x['head'] + x['base']], log)
+    # The plan script's own guard: a push and a PR naming such a branch fail before anything is written.
+    e.branch('dse6/p07-view-sstables', 'dse6/p02-flag', ['f07'])
+    for body in ('Built on `eolivelli/dse-to-cc5-integration`.', 'See origin/dse-to-cc5-split-fixes',
+                 'https://github.com/eolivelli/cassandra/tree/dse-to-cc5-integration', 'From the branch dse-to-cc5.'):
+        e.load()
+        e.eol_pr(162)['body'] = body
+        e.save()
+        rc, out, err = e.run('--plan')
+        check('a body naming a project branch as %r: STOP' % body, nexts(out).get('162') == 'STOP', out + err)
+    # A long body with the name in its first line (no early exit of a pipe may hide it).
+    e.load()
+    e.eol_pr(162)['body'] = 'Tested on dse-to-cc5-integration.\n' + 'x' * 300000
+    e.save()
+    rc, out, err = e.run('--plan')
+    check('a long body naming a project branch in its first line: STOP', nexts(out).get('162') == 'STOP', out + err)
+    # A commit message that names one.
+    e.branch('dse6/p63-message', 'main', ['f63'], trailer='\n\nTested on dse-to-cc5-integration first.')
+    e.eolpr(163, 'dse6/p63-message', FEAT)
+    rc, out, err = e.run('--plan')
+    check('a commit message naming a project branch: STOP', nexts(out).get('163') == 'STOP'
+          and 'a commit message of #163 names one of the project\'s own branches' in out, out + err)
+    e.eolpr(83, 'dse6/p07-view-sstables', 'dse6/p02-flag', body='The documents are under docs/dse-to-cc5/ already.')
+    rc, out, err = e.run('--plan')
+    check('a body naming the documents\' path only: PORT', nexts(out).get('83') == 'PORT+LABEL', out + err)
+    # The body changed after the plan was made: the plan script checks it again before the PR is opened.
+    e.load()
+    e.eol_pr(83)['body'] = 'Now built from dse-to-cc5-integration.'
+    e.save()
+    prs = len(e.load()['origin']['prs'])
+    rc, log = e.run_plan(out)
+    check('the plan script refuses a body changed to name a project branch', rc == 1
+          and re.search(r'STEP_FAIL \d+\. #83 PORT: .*PRIVATE: the title or the body', log) is not None
+          and len(e.load()['origin']['prs']) == prs, log)
+    e.load()
+    e.eol_pr(83)['body'] = 'The documents are under docs/dse-to-cc5/ already.'
+    e.save()
+    # The branch was pushed before the check: drop it, as if the plan had not run.
+    e.g('push', '-q', 'ori', ':refs/heads/dse6/p07-view-sstables')
+    for what, old, new in (('push', ':refs/heads/dse6/p07-view-sstables', ':refs/heads/dse-to-cc5-x'),
+                           ('PR base', '--base dse6/p02-flag ', '--base dse-to-cc5 ')):
+        rc, out, err = e.run('--plan')
+        edit_plan(e.plan_path(out), old, new)
+        prs = len(e.load()['origin']['prs'])
+        rc, log = e.run_plan(out)
+        private = [x for x in sh('git', '-C', e.ori, 'for-each-ref', '--format=%(refname)').splitlines()
+                   if 'dse-to-cc5' in x]
+        check('the plan script refuses a %s to a dse-to-cc5* branch' % what, rc == 1
+              and re.search(r'STEP_FAIL \d+\. #83 PORT: ', log) is not None
+              and re.search(r'^(STEP_FAIL .*: )?PRIVATE: dse-to-cc5', log, re.M) is not None and not private
+              and len(e.load()['origin']['prs']) == prs, log)
+
+
+def t_feat_pr_stop():
+    print('the feature branch\'s PR on datastax by someone else: its row STOP, the branch still followed by the plan')
+    e = Env('feat_pr_stop')
+    series(e)
+    full_port(e)
+    e.squash_merge(e.opr('dse6/p01-fixtures')['number'])
+    e.load()
+    e.st['origin']['prs'].append({'number': 9900, 'head': FEAT, 'base': 'main', 'state': 'open', 'title': 'theirs',
+                                  'labels': [], 'author': 'someoneelse', 'head_sha': e.ref(e.ori, FEAT)})
+    e.save()
+    rc, out, err = e.run('--plan')
+    c = consent(out)
+    check('row STOP for its PR, the stack RETARGET, the fast-forward of the branch in the plan',
+          feat_next(out) == 'STOP' and 'is by someoneelse' in out and nexts(out).get('78') == 'RETARGET'
+          and "fast-forward eolivelli %s to origin's" % FEAT in c
+          and 'not touched: the PRs of %s against main STOP' % FEAT in c and 'FEAT_PR' not in out.split('PLAN=')[1],
+          out + err)
+    rc, log = e.run_plan(out)
+    check('plan ran: eolivelli follows origin, the stack on the feature branch (its PR by someone else)', rc == 0
+          and e.ref(e.eol, FEAT) == e.ref(e.ori, FEAT) and e.load() and e.eol_pr(78)['base'] == FEAT, log)
+
+
+def t_feat_main_ahead():
+    print('eolivelli main with a commit of its own: the feature branch\'s eolivelli PR cannot be opened, the rest'
+          ' goes on')
+    e = Env('feat_main_ahead')
+    series(e)
+    full_port(e)
+    e.checkout_remote('m', 'eol', 'main')
+    e.commit('fmine', 'mine\n', 'a commit on eolivelli main only')
+    e.g('push', '-q', 'eol', 'm:refs/heads/main')
+    e.squash_merge(e.opr('dse6/p01-fixtures')['number'])
+    rc, out, err = e.run('--plan')
+    plan = out.split('PLAN=')[1] if 'PLAN=' in out else ''
+    check('row STOP for its eolivelli PR, FEAT_FF kept, the stack RETARGET, no PR step of the row',
+          feat_next(out) == 'STOP' and 'cannot be opened: eolivelli main has commits that origin main lacks' in out
+          and 'still run in a sync all' in out and nexts(out).get('78') == 'RETARGET' and 'FEAT_FF' in plan
+          and 'FEAT_PR' not in plan and 'FEAT_ORIGIN_PR' not in plan, out + err)
+    rc, log = e.run_plan(out)
+    e.load()
+    check('plan ran to the end: the stack on the feature branch on both repositories', rc == 0 and 'PLAN_DONE' in log
+          and e.ref(e.eol, FEAT) == e.ref(e.ori, FEAT) and e.eol_pr(78)['base'] == FEAT
+          and e.opr('dse6/p02-flag')['base'] == FEAT, log)
+
+
+def t_feat_rebase_stale():
+    print('after a rebase of the feature branch, a PR on it still holding the old squash: OWNER; a force-only consent')
+    e = Env('feat_rebase_stale')
+    series(e)
+    full_port(e)
+    mc = e.squash_merge(e.opr('dse6/p01-fixtures')['number'])
+    full_port(e)
+    check('P02 on the feature branch, on the squash', e.load() and e.eol_pr(78)['base'] == FEAT
+          and sh('git', '-C', e.ori, 'rev-parse', e.ref(e.ori, 'dse6/p02-flag') + '~1') == mc)
+    # main moves; the owner rebases the feature branch onto it on eolivelli (the squash replayed) and says so.
+    e.checkout_remote('m', 'ori', 'main')
+    e.commit('fmain', 'main moves\n', 'a commit of main', author=OTHER)
+    e.g('push', '-q', 'ori', 'm:refs/heads/main')
+    e.g('push', '-q', 'eol', 'm:refs/heads/main')
+    e.g('cherry-pick', mc)
+    e.g('push', '-q', '-f', 'eol', 'm:refs/heads/' + FEAT)
+    rc, out, err = e.run('--plan', '--feat-leader', 'eolivelli')
+    c = consent(out)
+    check('the force alone, its consent whole; P02 OWNER (it holds the old squash)',
+          feat_next(out) == 'FEAT_FORCE_ORIGIN' and nexts(out).get('78') == 'OWNER'
+          and 'is already in %s under another SHA' % FEAT in out
+          and re.match(r'Run sync plan \S+ on no PR and the feature branch %s: force-push eolivelli\'s rebased %s '
+                       r'\w+ to datastax/cassandra \(eolivelli leads\); 1 force-push\(es\) with lease: origin %s '
+                       r'\(rebased, eolivelli leads\); not touched: #78 OWNER' % (FEAT, FEAT, FEAT), c) is not None, c)
+    rc, log = e.run_plan(out)
+    rc2, out, err = e.run()
+    check('plan ran; P02 still OWNER until the owner restacks it, with the owner steps', rc == 0
+          and e.ref(e.ori, FEAT) == e.ref(e.eol, FEAT) and nexts(out).get('78') == 'OWNER'
+          and 'git rebase --onto eolivelli/%s' % FEAT in out, log + out)
+
+
+def t_integration_main():
+    print('the integration branch built on a newer origin main than eolivelli\'s: STOP, then MAIN_FF, then PORT')
+    e = Env('integration_main')
+    series(e)
+    full_port(e)
+    # main moves twice on origin only; the integration branch is built on the first of the two commits.
+    e.checkout_remote('m', 'ori', 'main')
+    c1 = e.commit('fmain1', 'one\n', 'a commit of main', author=OTHER)
+    e.commit('fmain2', 'two\n', 'another commit of main', author=OTHER)
+    e.g('push', '-q', 'ori', 'm:refs/heads/main')
+    e.g('checkout', '-q', '-B', 'i', c1)
+    e.commit('base.txt', 'integration\n', 'every patch')
+    e.g('push', '-q', '-f', 'eol', 'i:refs/heads/' + INTEG)
+    e.eolpr(140, INTEG, 'main', title='HCD-608: [INTEGRATION] every patch of the series')
+    # The feature branch's origin PR by someone else: its row stops for its PRs, the main step must still run.
+    e.load()
+    e.st['origin']['prs'].append({'number': 9900, 'head': FEAT, 'base': 'main', 'state': 'open', 'title': 'theirs',
+                                  'labels': [], 'author': 'someoneelse', 'head_sha': e.ref(e.ori, FEAT)})
+    e.save()
+    rc, out, err = e.run('--plan')
+    check('built on a newer main (not the newest): the integration PR STOP saying so, MAIN_FF in the plan',
+          nexts(out).get('140') == 'STOP' and 'eolivelli main is behind origin main, on which the integration branch'
+          in out and feat_next(out) == 'STOP' and step_no(out, 'MAIN_FF') is not None
+          and 'fast-forward eolivelli main to origin main (no force)' in consent(out), out + err)
+    rc, log = e.run_plan(out)
+    check('plan ran: eolivelli main equals origin main', rc == 0 and e.ref(e.eol, 'main') == e.ref(e.ori, 'main'), log)
+    rc, out, err = e.run('--plan')
+    check('then the integration PR is ported, author OK with its one commit', nexts(out).get('140') == 'PORT+LABEL'
+          and re.search(r'^#140 .*\n    branch  .*\n    author  OK \(1 commit\(s\)\)', out, re.M) is not None,
+          out + err)
+
+
+def t_preview_after_merge():
+    print('a single-commit PR merged into the preview squash-merged into the feature branch: the preview stays synced')
+    e = Env('preview_after_merge')
+    series(e)
+    build_preview(e, ['dse6/p00-dtest-instance-stop', 'dse6/p04-nodes-import', 'dse6/p06-auth-index'])
+    e.eolpr(PREVIEW_PR, PREVIEW, FEAT, title='HCD-608: [PREVIEW] the server-side stacks merged')
+    e.branch('dse6/p22-preflight', 'preview', ['f22'])
+    e.eolpr(P22_PR, 'dse6/p22-preflight', PREVIEW)
+    full_port(e)
+    e.squash_merge(2733)
+    rc, out, err = e.run('--plan')
+    n = nexts(out)
+    check('the preview and P22 not stopped by the squash of P00 (the preview is rebuilt, not rebased)',
+          n.get(str(PREVIEW_PR)) not in ('OWNER', 'STOP', 'SKIP')
+          and n.get(str(P22_PR)) not in ('OWNER', 'STOP', 'SKIP'),
+          out + err)
+    rc, log = e.run_plan(out)
+    rc2, out, err = e.run()
+    n = nexts(out)
+    check('after the plan: the preview and P22 DONE', rc == 0 and n.get(str(PREVIEW_PR)) == 'DONE'
+          and n.get(str(P22_PR)) == 'DONE', log + out)
 
 
 TESTS = [t_full_port, t_check_single, t_restack, t_base_change, t_retarget, t_retarget_conflict, t_lease,
          t_bad_author, t_author_variants, t_saml, t_label_missing, t_eol_label_created, t_retarget_partial,
          t_fork_origin, t_closed_origin, t_create_fails, t_rerun_plan, t_half_retarget, t_two_stacks, t_cycle,
          t_stop_in_stack, t_merged_commits, t_guards, t_preview, t_preview_guards, t_dse51,
-         t_dse51_merged_commits, t_docs_root, t_old_layout, t_old_bases, t_merged_before_rename, t_stale_clone]
+         t_dse51_merged_commits, t_docs_root, t_old_layout, t_old_bases, t_merged_before_rename, t_stale_clone,
+         t_layout_bases, t_feat_direction, t_feat_create_guards, t_feat_pr, t_feat_pr_stop, t_feat_main_ahead,
+         t_feat_rebase_stale, t_integration, t_integration_main, t_preview_after_merge, t_private_guard]
 
 
 def main():

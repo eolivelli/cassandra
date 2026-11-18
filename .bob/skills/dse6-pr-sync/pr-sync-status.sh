@@ -25,10 +25,18 @@
 #                                                                consent question and the plan script to run)
 #   bash .bob/skills/dse6-pr-sync/pr-sync-status.sh --plan       the plan of the whole series: every step of every
 #                                                                PR, one consent question, one plan script to run
+#   ... [--json | --plan] --feat-leader <eolivelli|origin>        only when the owner said which side of a rebased
+#                                                                feature branch leads (see SKILL.md)
 #
-# eolivelli/cassandra is the source of truth and datastax/cassandra (git remote origin) mirrors it: for every open PR
-# of eolivelli/cassandra labelled dse6-split, the origin branch must hold the eolivelli head and the origin PR must
-# have the eolivelli PR's base (main, or the origin branch of the lower PR for a stacked PR). For each PR it reads:
+# The branch layout of 2026-11-18: the series targets the feature branch HCD-608-dse-to-hcd2-feat (its reviewed patches
+# are merged into it on datastax/cassandra; it is merged into main at the end), and HCD-608-integration holds every
+# patch for end-to-end tests (a generated branch, never merged). Only those two have PRs against main.
+#
+# eolivelli/cassandra is the source of truth of the PR branches and datastax/cassandra (git remote origin) mirrors it:
+# for every open PR of eolivelli/cassandra labelled dse6-split, the origin branch must hold the eolivelli head and the
+# origin PR must have the eolivelli PR's base (the feature branch, or the origin branch of the lower PR for a stacked
+# PR; main for the integration PR). The feature branch itself goes the other way once created: datastax/cassandra
+# leads, eolivelli/cassandra follows by fast-forward. For each PR it reads:
 #   - the PR's own commits, from GitHub and from git (eolivelli <base>..<head>), and their authors: all must be
 #     enrico.olivelli@ibm.com, without co-authors;
 #   - its peer PR on datastax/cassandra (open, merged or closed), matched by head branch, then by title, and the
@@ -36,7 +44,12 @@
 #   - for a stacked PR (base dse6/..., dse51/... or the preview branch), the lower PR, on both repositories;
 #   - the dse6-ported-to-origin label of the eolivelli PR,
 # and prints the next step (NEXT): one or more actions joined by "+" (RETARGET, PORT, UPDATE, RESTACK, BASE,
-# ORIGIN_LABEL, LABEL), or one of DONE, WAIT, SKIP, OWNER, STOP (see SKILL.md).
+# ORIGIN_LABEL, LABEL), or one of DONE, WAIT, SKIP, OWNER, STOP (see SKILL.md). The feature branch has a row of its
+# own, with its actions (FEAT_CREATE, FEAT_FF, FEAT_PUSH, FEAT_FORCE_ORIGIN, FEAT_FORCE_EOL, MAIN_FF, FEAT_PR,
+# FEAT_ORIGIN_PR, ORIGIN_LABEL, LABEL).
+#
+# The branches dse-to-cc5* (the project's own branches, with its notes and skills) live on eolivelli/cassandra only:
+# a PR with such a head or base is a STOP, and the plan script refuses any push or PR on datastax/cassandra naming one.
 #
 # Read-only on GitHub: it never pushes, never edits a PR, never adds a label or a comment. It runs `git fetch`
 # (remote-tracking refs and objects only; the working tree and the local branches are not touched). --plan and
@@ -77,6 +90,23 @@ PLAN_MAX_AGE=7200
 # eolivelli PR (draft, never merged) keeps the origin branch in sync; other PRs (the test-only P21 and P40, the
 # preflight tool from P22) are stacked on it.
 PREVIEW_BRANCH="dse-to-hcd-server-side-preview"
+# The feature branch (decision 3ew, 2026-11-18): the target of the series. Created on datastax/cassandra at the commit
+# eolivelli has (a commit of main); then its PRs are merged into it there, and eolivelli fast-forwards to it. Its PR
+# against main is opened once it is ahead of main (GitHub refuses a PR without commits) and merged at the very end.
+FEAT_BRANCH="HCD-608-dse-to-hcd2-feat"
+FEAT_TITLE="HCD-608: DSE 6.8/6.9 and DSE 5.1 to HCD 2.0 in-place upgrade"
+FEAT_BODY="The in-place upgrade from DSE 6.8, DSE 6.9 and DSE 5.1 to HCD 2.0 (HCD-608). This branch collects the"
+FEAT_BODY+=" reviewed patches of the series, each one merged here through its own pull request after its review."
+FEAT_BODY+=$'\n\n'"It is merged into main once the series is complete: do not merge it before."
+# The integration branch: every patch, reviewed or not, for end-to-end tests; generated, force-pushed at each refresh,
+# never merged, never retargeted. Its PR (a draft against main) only keeps the branch in sync on datastax/cassandra.
+INTEG_BRANCH="HCD-608-integration"
+# The project's own branches (its notes, its skills, the branches the test runs use): never on datastax/cassandra.
+PRIVATE_GLOB="dse-to-cc5*"
+# The directory of the reader documents, whose name a text may give (docs/dse-to-cc5/RUNBOOK.md): not a branch.
+DOCS_DIR="docs/dse-to-cc5"
+# The reader documents, the only files of that directory the integration branch may carry to datastax/cassandra.
+READER_DOCS=(OVERVIEW.md RUNBOOK.md RUNBOOK-REFERENCE.md RUNBOOK-DSE51.md PREFLIGHT.md SECURITY.md)
 # The prefixes of the branches of the stacked series: dse6/ (the DSE 6 PRs) and dse51/ (the DSE 5.1 PRs, a stack on
 # top of a dse6/ PR). Both follow the same rules; the dse51/ stack is not merged into the preview branch. The
 # prefixes go into a regular expression as they are: letters and digits only.
@@ -88,25 +118,42 @@ STACK_TEXT="${STACK_PREFIXES[*]/%//...}"
 STACK_TEXT="${STACK_TEXT// /, }"
 STACK_GLOBS="${STACK_PREFIXES[*]/%//*}"
 STACK_GLOBS="${STACK_GLOBS// / and }"
-# The branches this skill pushes and accepts as bases (besides main).
-BRANCH_RE="^(($STACK_ALT)/[A-Za-z0-9._/-]+|$PREVIEW_BRANCH)\$"
+# The heads of the PRs this skill pushes: the stacked series, the preview branch and the integration branch. Their
+# bases: the feature branch, a branch of the series or the preview branch (main for the integration PR only).
+BRANCH_RE="^(($STACK_ALT)/[A-Za-z0-9._/-]+|$PREVIEW_BRANCH|$INTEG_BRANCH)\$"
 # The preview PR: a draft, with this title prefix.
 PREVIEW_TITLE="HCD-608: [PREVIEW]"
 # GitHub lists at most this many commits of a PR.
 GH_COMMITS_MAX=250
 # Actions that write to datastax/cassandra (blocked when gh cannot reach it).
-ORIGIN_WRITES=" RETARGET PORT UPDATE RESTACK BASE ORIGIN_LABEL "
+ORIGIN_WRITES=" RETARGET PORT UPDATE RESTACK BASE ORIGIN_LABEL FEAT_CREATE FEAT_PUSH FEAT_FORCE_ORIGIN FEAT_ORIGIN_PR "
 # Actions that change an origin branch or base (a PR stacked on it waits for them in --check).
 ORIGIN_SYNCS=" RETARGET PORT UPDATE RESTACK BASE "
 
 usage() {
   echo "Usage: bash .bob/skills/dse6-pr-sync/pr-sync-status.sh [--json | --check <eolivelli PR number> | --plan]" >&2
+  echo "       [--feat-leader eolivelli|origin] (with the status, --json or --plan, only on the owner's word)" >&2
   exit 2
 }
 
 # is_stack <branch>: the branch is one of the stacked series (dse6/..., dse51/...).
 is_stack() {
   [[ "$1" =~ $STACK_RE ]]
+}
+
+# names_private <text>: the text names one of the project's own branches (anything "dse-to-cc5" but the directory
+# docs/dse-to-cc5 of the reader documents), so it must not be written to datastax/cassandra.
+# (No pipe into grep -q: under pipefail its early exit would make sed fail with SIGPIPE on a long text.)
+names_private() {
+  local t
+  t=$(sed -E "s#$DOCS_DIR(/|[^-A-Za-z0-9_]|\$)#\1#g" <<<"$1")
+  [[ "$t" == *dse-to-cc5* ]]
+}
+
+# is_private <branch>: one of the project's own branches (dse-to-cc5*), which never go to datastax/cassandra.
+is_private() {
+  # shellcheck disable=SC2053  # the right side is a glob on purpose
+  [[ "$1" == $PRIVATE_GLOB ]]
 }
 
 die() {
@@ -120,6 +167,21 @@ log() {
 
 MODE=table
 CHECK_PR=""
+# The side that leads after the owner rebased the feature branch onto main on one repository only (the two then
+# differ): given only on the owner's word, never guessed.
+FEAT_LEADER=""
+if [[ "${1:-}" == "--feat-leader" || "${2:-}" == "--feat-leader" ]]; then
+  if [[ "${1:-}" == "--feat-leader" ]]; then
+    [[ $# -eq 2 ]] || usage
+    FEAT_LEADER="$2"
+    set --
+  else
+    [[ $# -eq 3 && ( "$1" == "--json" || "$1" == "--plan" ) ]] || usage
+    FEAT_LEADER="$3"
+    set -- "$1"
+  fi
+  [[ "$FEAT_LEADER" == "eolivelli" || "$FEAT_LEADER" == "origin" ]] || usage
+fi
 case "${1:-}" in
   "") [[ $# -eq 0 ]] || usage ;;
   --json) [[ $# -eq 1 ]] || usage; MODE=json ;;
@@ -205,6 +267,12 @@ log "Reading the open $SOURCE_LABEL PRs of $EOLIVELLI_REPO..."
 SOURCE_PRS=$(gh pr list --repo "$EOLIVELLI_REPO" --label "$SOURCE_LABEL" --state open --limit 500 \
   --json "$EOL_FIELDS" 2>"$TMP/gh.err") || die "cannot read $EOLIVELLI_REPO: $(tr '\n' ' ' <"$TMP/gh.err")"
 SOURCE_PRS=$(jq -c 'sort_by(.number)' <<<"$SOURCE_PRS")
+# The feature branch's PR is not a PR of the series (its row is separate); it is looked up by its head, whatever its
+# labels.
+FEAT_EOL_PRS=$(gh pr list --repo "$EOLIVELLI_REPO" --head "$FEAT_BRANCH" --state open --limit 10 \
+  --json "number,title,url,isDraft,baseRefName,labels" 2>"$TMP/gh.err") ||
+  die "cannot read the PRs of $FEAT_BRANCH on $EOLIVELLI_REPO: $(tr '\n' ' ' <"$TMP/gh.err")"
+SOURCE_PRS=$(jq -c --arg f "$FEAT_BRANCH" 'map(select(.headRefName != $f))' <<<"$SOURCE_PRS")
 
 # pr_commits <n>: the PR's own commits as GitHub lists them, [{sha, emails: [author and co-authors]}].
 pr_commits() {
@@ -327,12 +395,14 @@ declare -A EOL_SHA_OF=() ORIGIN_SHA_OF=()
 # OLD_SHA_OF[<remote>]: the SHA of a branch main-5.0 on that remote (the old layout), never fetched; kept out of the
 # arrays of read_heads, so that a base main-5.0 is never read as a branch.
 declare -A OLD_SHA_OF=()
-# read_heads <remote> <array name>: <array>[<branch>] = sha, for main, every branch of the stacked series and the
-# preview branch; and for main-5.0, only to tell that it exists (the old layout).
+# read_heads <remote> <array name>: <array>[<branch>] = sha, for main, every branch of the stacked series, the preview
+# branch, the feature branch and the integration branch; and for main-5.0, only to tell that it exists (the old
+# layout).
 # shellcheck disable=SC2034  # arr is a name reference to the caller's array
 read_heads() {
   local out sha ref b p
-  local -a patterns=("refs/heads/$MAIN_BRANCH" "refs/heads/$OLD_MAIN_BRANCH" "refs/heads/$PREVIEW_BRANCH")
+  local -a patterns=("refs/heads/$MAIN_BRANCH" "refs/heads/$OLD_MAIN_BRANCH" "refs/heads/$PREVIEW_BRANCH"
+    "refs/heads/$FEAT_BRANCH" "refs/heads/$INTEG_BRANCH")
   for p in "${STACK_PREFIXES[@]}"; do patterns+=("refs/heads/$p/*"); done
   out=$(git -C "$REPO_DIR" ls-remote "$1" "${patterns[@]}" 2>"$TMP/git.err") ||
     die "git ls-remote $1 failed: $(tr '\n' ' ' <"$TMP/git.err")"
@@ -342,7 +412,8 @@ read_heads() {
     b="${ref#refs/heads/}"
     if [[ "$b" == "$OLD_MAIN_BRANCH" ]]; then
       OLD_SHA_OF["$1"]="$sha"
-    elif [[ "$b" == "$MAIN_BRANCH" || "$b" == "$PREVIEW_BRANCH" ]] || is_stack "$b"; then
+    elif [[ "$b" == "$MAIN_BRANCH" || "$b" == "$PREVIEW_BRANCH" || "$b" == "$FEAT_BRANCH" || "$b" == "$INTEG_BRANCH" ]] ||
+         is_stack "$b"; then
       arr["$b"]="$sha"
     fi
   done <<<"$out"
@@ -368,15 +439,17 @@ if [[ -n "$OLD_ON" ]]; then
 fi
 [[ -n "$EOL_MAIN_SHA" ]] || die "eolivelli has no branch $MAIN_BRANCH.${OLD_LAYOUT_TEXT:+ Also: $OLD_LAYOUT_TEXT}"
 [[ -n "$ORIGIN_MAIN_SHA" ]] || die "origin has no branch $MAIN_BRANCH.${OLD_LAYOUT_TEXT:+ Also: $OLD_LAYOUT_TEXT}"
-log "Fetching $MAIN_BRANCH, the $STACK_GLOBS branches and $PREVIEW_BRANCH of both repositories..."
+log "Fetching $MAIN_BRANCH, the $STACK_GLOBS branches, $PREVIEW_BRANCH, $FEAT_BRANCH and $INTEG_BRANCH of both repositories..."
 # Only the branches named here are fetched, each forced into its own remote-tracking ref: in a clone made before the
 # rename, origin/main and eolivelli/main (the HCD 1.2 line there) are overwritten with the new main, and
-# origin/main-5.0, eolivelli/main-5.0 and the local main and main-5.0 are never read.
+# origin/main-5.0, eolivelli/main-5.0 and the local main and main-5.0 are never read. No dse-to-cc5* branch is read.
 for remote in eolivelli origin; do
-  # The preview branch is fetched with a pattern so that the fetch does not fail while it is missing on a remote
-  # (branches whose name starts with it come too; they are ignored).
+  # The preview, feature and integration branches are fetched with a pattern so that the fetch does not fail while
+  # one is missing on a remote (branches whose name starts with it come too; they are ignored).
   refspecs=("+refs/heads/$MAIN_BRANCH:refs/remotes/$remote/$MAIN_BRANCH"
-    "+refs/heads/$PREVIEW_BRANCH*:refs/remotes/$remote/$PREVIEW_BRANCH*")
+    "+refs/heads/$PREVIEW_BRANCH*:refs/remotes/$remote/$PREVIEW_BRANCH*"
+    "+refs/heads/$FEAT_BRANCH*:refs/remotes/$remote/$FEAT_BRANCH*"
+    "+refs/heads/$INTEG_BRANCH*:refs/remotes/$remote/$INTEG_BRANCH*")
   for p in "${STACK_PREFIXES[@]}"; do refspecs+=("+refs/heads/$p/*:refs/remotes/$remote/$p/*"); done
   git -C "$REPO_DIR" fetch --quiet --no-write-fetch-head "$remote" "${refspecs[@]}" 2>"$TMP/git.err" ||
     die "git fetch $remote failed: $(tr '\n' ' ' <"$TMP/git.err")"
@@ -430,6 +503,266 @@ while [[ ${#TOPO[@]} -lt ${#ALL_NUMS[@]} ]]; do
   IN_TOPO[$picked]=1
 done
 
+# ── the feature branch ───────────────────────────────────────────────────────────────────────────────────────────────
+
+# The direction rule. The skill creates the origin feature branch at the commit eolivelli has, a commit of origin main
+# (nothing new is published). From then on the PRs are merged into it on datastax/cassandra, so origin leads and
+# eolivelli follows by fast-forward only (FEAT_FF). Eolivelli may lead only while its branch holds nothing but
+# commits of origin main (a move onto a newer main before any merge: FEAT_PUSH, a fast-forward too). A feature branch
+# that differs on the two repositories in any other way was rebased on one side: the owner says which side leads
+# (--feat-leader), the plan checks that the leader is the other side's commits replayed onto the current origin main,
+# and force-pushes it to the other side with a lease. Anything else is a STOP.
+EOL_FEAT_SHA="${EOL_SHA_OF[$FEAT_BRANCH]:-}"
+ORIGIN_FEAT_SHA="${ORIGIN_SHA_OF[$FEAT_BRANCH]:-}"
+# The feature branch as the plan leaves it on both repositories ("" when its row is a STOP): the base of the RETARGET
+# rebases and of the PRs' commit checks.
+TARGET_SHA=""
+F_CLASS=""
+F_TOKENS=""
+F_TEXT=""
+# yes when the branch part of the row has no problem: the PRs that need the origin feature branch may go on.
+F_BRANCH_OK=""
+F_EOL_PR="null"
+F_ORIGIN="null"
+F_AHEAD=""
+# yes when the integration branch needs eolivelli main fast-forwarded (MAIN_FF, a step of the row's own).
+F_INTEG_MAIN_FF=""
+
+# own_subjects <base> <head>: the author and subject of each commit of base..head, oldest first, merges left out.
+own_subjects() {
+  git -C "$REPO_DIR" log --reverse --no-merges --format='%ae %s' "$1..$2"
+}
+
+# leader_check <leader sha> <other sha>: sets LEAD_PROBLEM to "" when the leader is a rebase of the other side onto
+# the current origin main (it contains origin main, and holds the same commits, by author and subject, as the other
+# side holds on top of main: so it publishes no commit of a new author or subject), else to what is wrong.
+leader_check() {
+  local mb
+  LEAD_PROBLEM=""
+  is_ancestor "$ORIGIN_MAIN_SHA" "$1"
+  if [[ "$ANC" == "no" ]]; then
+    LEAD_PROBLEM="it does not contain origin $MAIN_BRANCH ${ORIGIN_MAIN_SHA:0:10}, so it is not a rebase onto $MAIN_BRANCH"
+    return 0
+  fi
+  mb=$(git -C "$REPO_DIR" merge-base "$2" "$ORIGIN_MAIN_SHA") || die "git merge-base $2 $ORIGIN_MAIN_SHA failed"
+  if [[ "$(own_subjects "$ORIGIN_MAIN_SHA" "$1")" != "$(own_subjects "$mb" "$2")" ]]; then
+    LEAD_PROBLEM="its commits on top of $MAIN_BRANCH are not those of the other side (by author and subject, in"
+    LEAD_PROBLEM+=" order): a merge on one side is missing on the other"
+  fi
+}
+
+# evaluate_feat: sets the F_* results and TARGET_SHA. Run before the PRs (their RETARGET and commit checks use it).
+evaluate_feat() {
+  local e="$EOL_FEAT_SHA" o="$ORIGIN_FEAT_SHA" m="$ORIGIN_MAIN_SHA" em="$EOL_MAIN_SHA" after=""
+  local cls="" btext="" ptext="" pstop="" n_eol o_state o_base o_author o_repo o_labelled e_labelled e_base t
+  local -a tokens=() btok=()
+  log "Checking $FEAT_BRANCH..."
+  origin_pr_by_branch "$FEAT_BRANCH"
+  F_ORIGIN="$R"
+  n_eol=$(jq 'length' <<<"$FEAT_EOL_PRS")
+  F_EOL_PR=$(jq -c '.[0] // null' <<<"$FEAT_EOL_PRS")
+
+  # The branch.
+  if [[ -z "$e" ]]; then
+    cls=STOP
+    btext="$FEAT_BRANCH does not exist on $EOLIVELLI_REPO${o:+ (it does on $ORIGIN_REPO, at ${o:0:10})}: the owner creates it there"
+    btext+=" at a commit of origin $MAIN_BRANCH; tell the user."
+  elif [[ -n "$FEAT_LEADER" && -n "$o" && "$e" != "$o" ]] && { is_ancestor "$e" "$o"; [[ "$ANC" == "no" ]]; } &&
+       { is_ancestor "$o" "$e"; [[ "$ANC" == "no" ]]; }; then
+    # Diverged, and the owner said which side leads.
+    if [[ "$FEAT_LEADER" == "eolivelli" ]]; then
+      leader_check "$e" "$o"
+      if [[ -n "$LEAD_PROBLEM" ]]; then
+        cls=STOP; btext="--feat-leader eolivelli, but eolivelli $FEAT_BRANCH ${e:0:10}: $LEAD_PROBLEM; tell the user."
+      else
+        tokens+=(FEAT_FORCE_ORIGIN); after="$e"
+        btext="Rebased onto $MAIN_BRANCH on $EOLIVELLI_REPO (the owner: eolivelli leads): force-push ${e:0:10} to origin"
+        btext+=" $FEAT_BRANCH (with lease, origin read at ${o:0:10})."
+      fi
+    else
+      leader_check "$o" "$e"
+      if [[ -n "$LEAD_PROBLEM" ]]; then
+        cls=STOP; btext="--feat-leader origin, but origin $FEAT_BRANCH ${o:0:10}: $LEAD_PROBLEM; tell the user."
+      else
+        tokens+=(FEAT_FORCE_EOL); after="$o"
+        btext="Rebased onto $MAIN_BRANCH on $ORIGIN_REPO (the owner: origin leads): force-push ${o:0:10} to eolivelli"
+        btext+=" $FEAT_BRANCH (with lease, eolivelli read at ${e:0:10})."
+      fi
+    fi
+  elif [[ -n "$FEAT_LEADER" ]]; then
+    cls=STOP
+    btext="--feat-leader $FEAT_LEADER was given, but $FEAT_BRANCH has not diverged between the two repositories"
+    btext+=" (eolivelli ${e:0:10}, origin ${o:-none}): nothing to lead; run again without it and tell the user."
+  elif [[ -z "$o" ]]; then
+    is_ancestor "$e" "$m"
+    if [[ "$ANC" == "no" ]]; then
+      cls=STOP
+      btext="Not on $ORIGIN_REPO yet, and eolivelli $FEAT_BRANCH ${e:0:10} is not a commit of origin $MAIN_BRANCH:"
+      btext+=" creating it there would publish new commits; tell the user."
+    else
+      tokens+=(FEAT_CREATE); after="$e"
+      btext="Not on $ORIGIN_REPO yet: create it there at ${e:0:10}, the commit eolivelli has (a commit of origin"
+      btext+=" $MAIN_BRANCH: nothing new is published)."
+    fi
+  elif [[ "$e" == "$o" ]]; then
+    after="$e"; btext="The same commit ${e:0:10} on both repositories."
+  else
+    is_ancestor "$e" "$o"
+    if [[ "$ANC" == "yes" ]]; then
+      tokens+=(FEAT_FF); after="$o"
+      btext="Origin has new commits (PRs merged there): fast-forward eolivelli $FEAT_BRANCH ${e:0:10} to ${o:0:10}"
+      btext+=" (no force)."
+    else
+      is_ancestor "$o" "$e"
+      if [[ "$ANC" == "yes" ]]; then
+        is_ancestor "$e" "$m"
+        if [[ "$ANC" == "yes" ]]; then
+          tokens+=(FEAT_PUSH); after="$e"
+          btext="Eolivelli moved it onto a newer $MAIN_BRANCH before any merge: fast-forward origin $FEAT_BRANCH"
+          btext+=" ${o:0:10} to ${e:0:10}, a commit of origin $MAIN_BRANCH (no force, nothing new is published)."
+        else
+          cls=STOP
+          btext="eolivelli $FEAT_BRANCH ${e:0:10} has commits that origin ${o:0:10} lacks, not from origin $MAIN_BRANCH:"
+          btext+=" the PRs are merged on $ORIGIN_REPO, so this skill never pushes them from $EOLIVELLI_REPO; tell the user."
+        fi
+      else
+        cls=STOP
+        btext="It differs on the two repositories (eolivelli ${e:0:10}, origin ${o:0:10}): after a rebase onto"
+        btext+=" $MAIN_BRANCH the owner says which side leads (--feat-leader eolivelli or origin); tell the user."
+      fi
+    fi
+  fi
+  if [[ "$n_eol" -gt 1 ]]; then
+    cls=STOP; btext="$btext $EOLIVELLI_REPO has $n_eol open PRs with head $FEAT_BRANCH; tell the user."
+  fi
+  if [[ -z "$cls" ]]; then
+    F_BRANCH_OK=yes
+    TARGET_SHA="$after"
+  fi
+  # The integration branch built on a newer main than eolivelli's: eolivelli main follows origin's (no force). A step
+  # of its own, kept when the row stops for its PRs or its branch.
+  if integ_on_newer_main; then
+    F_INTEG_MAIN_FF=yes
+    tokens+=(MAIN_FF)
+    btext="$btext The integration branch is built on origin $MAIN_BRANCH, ahead of eolivelli's: fast-forward eolivelli"
+    btext+=" $MAIN_BRANCH (no force)."
+  fi
+
+  btok=(${tokens[@]+"${tokens[@]}"})
+
+  # Its PR against main, on both repositories: possible only once the branch is ahead of main (GitHub refuses a PR
+  # without commits).
+  if [[ -n "$F_BRANCH_OK" ]]; then
+    is_ancestor "$after" "$m"
+    if [[ "$ANC" == "no" ]]; then F_AHEAD=yes; fi
+    o_state=$(jq -r '.state // "none"' <<<"$F_ORIGIN")
+    o_base=$(jq -r '.base // ""' <<<"$F_ORIGIN")
+    o_author=$(jq -r '.author // ""' <<<"$F_ORIGIN")
+    o_repo=$(jq -r '.head_repo // ""' <<<"$F_ORIGIN")
+    o_labelled=$(jq --arg l "$ORIGIN_LABEL" 'if . == null then false else any(.labels[]; . == $l) end' <<<"$F_ORIGIN")
+    e_base=$(jq -r '.baseRefName // ""' <<<"$F_EOL_PR")
+    e_labelled=$(jq --arg l "$PORTED_LABEL" 'if . == null then false else any(.labels[]; .name == $l) end' <<<"$F_EOL_PR")
+    if [[ "$F_EOL_PR" != "null" && "$e_base" != "$MAIN_BRANCH" ]]; then
+      pstop=yes; ptext="Its PR #$(jq -r .number <<<"$F_EOL_PR") on $EOLIVELLI_REPO has base $e_base, not $MAIN_BRANCH; tell the user."
+    elif [[ "$o_state" == "closed" ]]; then
+      pstop=yes; ptext="Its origin PR #$(jq -r .number <<<"$F_ORIGIN") is closed without merge; tell the user."
+    elif [[ "$o_state" == "open" && "$o_base" != "$MAIN_BRANCH" ]]; then
+      pstop=yes; ptext="Its origin PR #$(jq -r .number <<<"$F_ORIGIN") has base $o_base, not $MAIN_BRANCH; tell the user."
+    elif [[ "$o_state" != "none" && ( "$o_author" != "$GH_LOGIN" || "$o_repo" != "$ORIGIN_REPO" ) ]]; then
+      pstop=yes
+      ptext="Its origin PR #$(jq -r .number <<<"$F_ORIGIN") is by ${o_author:-unknown} with its head on ${o_repo:-a deleted repository}:"
+      ptext+=" this skill changes only the gh user's own PRs with their head on $ORIGIN_REPO; tell the user."
+    else
+      if [[ "$o_state" == "merged" ]]; then
+        ptext="Merged into $MAIN_BRANCH on $ORIGIN_REPO as #$(jq -r .number <<<"$F_ORIGIN"): the series is in $MAIN_BRANCH."
+      elif [[ "$o_state" == "open" ]]; then
+        ptext="Its origin PR #$(jq -r .number <<<"$F_ORIGIN") is open."
+      elif [[ -n "$F_AHEAD" ]]; then
+        if [[ "$ORIGIN_LABEL_EXISTS" == "no" ]]; then
+          pstop=yes; ptext="The label $ORIGIN_LABEL does not exist on $ORIGIN_REPO: the owner creates it first ($ORIGIN_LABEL_CMD); tell the user."
+        else
+          tokens+=(FEAT_ORIGIN_PR); ptext="Ahead of $MAIN_BRANCH: open its PR against $MAIN_BRANCH on $ORIGIN_REPO (draft)."
+        fi
+      else
+        ptext="No PR yet: not yet possible, level with $MAIN_BRANCH (GitHub refuses a PR without commits); it is opened"
+        ptext+=" once the first patch is merged into it."
+      fi
+      if [[ -z "$pstop" && "$o_state" != "none" && "$o_labelled" != "true" ]]; then
+        if [[ "$ORIGIN_LABEL_EXISTS" == "no" ]]; then
+          pstop=yes; ptext="The label $ORIGIN_LABEL does not exist on $ORIGIN_REPO: the owner creates it first ($ORIGIN_LABEL_CMD); tell the user."
+        else
+          tokens+=(ORIGIN_LABEL)
+        fi
+      fi
+      if [[ -z "$pstop" && "$F_EOL_PR" == "null" && -n "$F_AHEAD" ]]; then
+        if [[ "$em" != "$m" && " ${tokens[*]} " != *" MAIN_FF "* ]]; then
+          is_ancestor "$em" "$m"
+          if [[ "$ANC" == "no" ]]; then
+            pstop=yes; ptext="Its PR on $EOLIVELLI_REPO cannot be opened: eolivelli $MAIN_BRANCH has commits that origin $MAIN_BRANCH lacks; tell the user."
+          else
+            tokens+=(MAIN_FF)
+          fi
+        fi
+        if [[ -z "$pstop" ]]; then
+          tokens+=(FEAT_PR); ptext="$ptext Open its PR against $MAIN_BRANCH on $EOLIVELLI_REPO (draft)."
+        fi
+      fi
+      if [[ -z "$pstop" && "$e_labelled" != "true" ]] && [[ "$o_state" != "none" || " ${tokens[*]} " == *" FEAT_ORIGIN_PR "* ]] &&
+         [[ "$F_EOL_PR" != "null" || " ${tokens[*]} " == *" FEAT_PR "* ]]; then
+        tokens+=(LABEL)
+      fi
+    fi
+    if [[ -n "$pstop" ]]; then
+      # A STOP of its PRs only: the steps of the branch itself stay (the PRs of the series need them), the PR
+      # steps go.
+      cls=STOP
+      tokens=(${btok[@]+"${btok[@]}"})
+      if [[ ${#tokens[@]} -gt 0 ]]; then ptext="$ptext (The steps of the branch itself still run in a sync all.)"; fi
+    fi
+  fi
+
+  if [[ -z "$cls" ]]; then
+    if [[ ${#tokens[@]} -eq 0 ]]; then cls=DONE; else cls=ACT; fi
+  fi
+  F_CLASS="$cls"
+  F_TOKENS="${tokens[*]:-}"
+  F_TEXT="${btext}${ptext:+ $ptext}"
+  if [[ "$cls" == "ACT" && "$ORIGIN_API" == "curl" ]]; then
+    for t in "${tokens[@]}"; do
+      if [[ "$ORIGIN_WRITES" == *" $t "* ]]; then
+        F_TEXT="$F_TEXT BLOCKED now: gh cannot write to $ORIGIN_REPO (see the WARNING at the end)."
+        break
+      fi
+    done
+  fi
+}
+
+# feat_has <token>: the feature branch's row has that action.
+feat_has() { [[ " $F_TOKENS " == *" $1 "* ]]; }
+# feat_branch_tokens: the actions of the row that move the branch itself (the rest is about its PRs).
+feat_branch_tokens() {
+  local t out=""
+  for t in $F_TOKENS; do
+    case "$t" in
+      FEAT_CREATE|FEAT_FF|FEAT_PUSH|FEAT_FORCE_ORIGIN|FEAT_FORCE_EOL) [[ -z "$F_BRANCH_OK" ]] || out="$out $t" ;;
+      MAIN_FF) [[ -z "$F_INTEG_MAIN_FF" ]] || out="$out $t" ;;
+    esac
+  done
+  echo "${out# }"
+}
+
+# feat_json: the row of the feature branch for --json and the table.
+feat_json() {
+  jq -cn --arg branch "$FEAT_BRANCH" --arg e "$EOL_FEAT_SHA" --arg o "$ORIGIN_FEAT_SHA" --arg m "$ORIGIN_MAIN_SHA" \
+    --arg ahead "${F_BRANCH_OK:+${F_AHEAD:-no}}" --argjson eol_pr "$F_EOL_PR" --argjson origin "$F_ORIGIN" --arg leader "$FEAT_LEADER" \
+    --arg next "$(if [[ "$F_CLASS" == "ACT" ]]; then tr ' ' '+' <<<"$F_TOKENS"; else echo "$F_CLASS"; fi)" \
+    --arg text "$F_TEXT" \
+    '{kind: "feature", number: (if $eol_pr == null then null else $eol_pr.number end), branch: $branch,
+      eolivelli_sha: (if $e == "" then null else $e end), origin_sha: (if $o == "" then null else $o end),
+      origin_main_sha: $m, ahead_of_main: (if $ahead == "" then null else $ahead == "yes" end), eolivelli_pr: $eol_pr, origin_pr: $origin,
+      leader: (if $leader == "" then null else $leader end), next: $next, next_text: $text}'
+}
+
 # ── one PR: collect the facts and decide the next step ───────────────────────────────────────────────────────────────
 
 # Results per PR number.
@@ -460,33 +793,100 @@ next_of() {
   fi
 }
 
-# merged_into_main <origin PR JSON>: true when the origin PR is merged into main, or into main-5.0 before the rename
-# (GitHub keeps that base on merged PRs): then its merge commit must be in the history of origin main.
-merged_into_main() {
+# merged_into <origin PR JSON>: sets MERGED_INTO to "target" when the origin PR is merged into the feature branch,
+# "main" when it is merged into main, or into main-5.0 before the rename (GitHub keeps that base on merged PRs; its
+# merge commit must then be in the history of origin main), else "" (not merged, or merged elsewhere).
+merged_into() {
   local fields state base merge
+  MERGED_INTO=""
   # One jq for the three fields, separated by the unit separator (not whitespace, so an empty field stays a field).
   fields=$(jq -r '[.state // "none", .base // "", .merge_commit // ""] | join("\u001f")' <<<"$1") ||
     die "jq cannot read an origin PR: $1"
   IFS=$'\x1f' read -r state base merge <<<"$fields"
-  [[ "$state" == "merged" ]] || return 1
-  [[ "$base" != "$MAIN_BRANCH" ]] || return 0
-  [[ "$base" == "$OLD_MAIN_BRANCH" && -n "$merge" ]] || return 1
-  git -C "$REPO_DIR" cat-file -e "$merge^{commit}" 2>/dev/null || return 1
+  [[ "$state" == "merged" ]] || return 0
+  if [[ "$base" == "$FEAT_BRANCH" ]]; then MERGED_INTO=target; return 0; fi
+  if [[ "$base" == "$MAIN_BRANCH" ]]; then MERGED_INTO=main; return 0; fi
+  [[ "$base" == "$OLD_MAIN_BRANCH" && -n "$merge" ]] || return 0
+  git -C "$REPO_DIR" cat-file -e "$merge^{commit}" 2>/dev/null || return 0
   is_ancestor "$merge" "$ORIGIN_MAIN_SHA"
-  [[ "$ANC" == "yes" ]]
+  if [[ "$ANC" == "yes" ]]; then MERGED_INTO=main; fi
 }
 
 # merged_head_in <sorted SHAs>: prints "#<m> (<branch>)" when one of the SHAs is the head of an origin PR merged into
-# main (merged_into_main) that this run has read, else nothing.
+# the feature branch or into main (merged_into) that this run has read, else nothing.
 merged_head_in() {
   local b j
   for b in "${!ORIGIN_BY_BRANCH[@]}"; do
     j="${ORIGIN_BY_BRANCH[$b]}"
-    if [[ "$j" != "null" ]] && merged_into_main "$j" && grep -qxF -- "$(jq -r '.head_sha' <<<"$j")" <<<"$1"; then
+    [[ "$j" != "null" ]] || continue
+    merged_into "$j"
+    if [[ -n "$MERGED_INTO" ]] && grep -qxF -- "$(jq -r '.head_sha' <<<"$j")" <<<"$1"; then
       echo "#$(jq -r .number <<<"$j") ($b)"
       return 0
     fi
   done
+}
+
+# integ_on_newer_main: true when eolivelli main is behind origin main (a fast-forward) and the eolivelli integration
+# branch is built on a commit of origin main newer than eolivelli main: its eolivelli PR then lists main's newer
+# commits too, until eolivelli main follows.
+integ_on_newer_main() {
+  local i="${EOL_SHA_OF[$INTEG_BRANCH]:-}" mb
+  # Only for an open integration PR of the series.
+  [[ -n "${BY_HEAD[$INTEG_BRANCH]:-}" && -n "$i" && "$EOL_MAIN_SHA" != "$ORIGIN_MAIN_SHA" ]] || return 1
+  is_ancestor "$EOL_MAIN_SHA" "$ORIGIN_MAIN_SHA"
+  [[ "$ANC" == "yes" ]] || return 1
+  # Built on origin main or on a commit of it newer than eolivelli main.
+  have_commit "$i"
+  mb=$(git -C "$REPO_DIR" merge-base "$i" "$ORIGIN_MAIN_SHA") || return 1
+  [[ "$mb" != "$EOL_MAIN_SHA" ]] || return 1
+  is_ancestor "$EOL_MAIN_SHA" "$mb"
+  [[ "$ANC" == "yes" ]]
+}
+
+FEAT_PATCH_IDS=""
+# in_feature <base> <head>: prints "<k> commit(s) (<sha>, ...)" for the commits of base..head whose change (git
+# patch-id) is one of the commits of the feature branch (origin main..TARGET_SHA), else nothing.
+in_feature() {
+  local own found
+  if [[ -z "$FEAT_PATCH_IDS" ]]; then
+    FEAT_PATCH_IDS=$(git -C "$REPO_DIR" log --no-merges -p --format='commit %H' "$ORIGIN_MAIN_SHA..$TARGET_SHA" |
+      git -C "$REPO_DIR" patch-id --stable | awk '{ print $1 }' | sort -u)
+    FEAT_PATCH_IDS="${FEAT_PATCH_IDS:-none}"
+  fi
+  own=$(git -C "$REPO_DIR" log --no-merges -p --format='commit %H' "$1..$2" | git -C "$REPO_DIR" patch-id --stable)
+  found=$(awk 'NR == FNR { f[$1] = 1; next } ($1 in f) { print substr($2, 1, 10) }' <(echo "$FEAT_PATCH_IDS") \
+    <(echo "$own") | paste -sd, -)
+  [[ -z "$found" ]] || echo "$(tr ',' '\n' <<<"$found" | wc -l) commit(s) ($found)"
+}
+
+# integ_outside <base> <head>: prints (comma-separated, at most 5) the paths changed by base...head that the
+# integration branch may not carry to datastax/cassandra; nothing when there is none.
+integ_outside() {
+  local top changed allowed
+  top=$(git -C "$REPO_DIR" ls-tree --name-only "$ORIGIN_MAIN_SHA") || die "git ls-tree $ORIGIN_MAIN_SHA failed"
+  changed=$(git -C "$REPO_DIR" diff --name-only "$1...$2") || die "git diff $1...$2 failed"
+  allowed=$(printf "$DOCS_DIR/%s\n" "${READER_DOCS[@]}")
+  awk -v top="$top" -v allowed="$allowed" -v docs="$DOCS_DIR/" '
+    BEGIN { n = split(top, t, "\n"); for (i = 1; i <= n; i++) ok[t[i]] = 1
+            n = split(allowed, a, "\n"); for (i = 1; i <= n; i++) doc[a[i]] = 1 }
+    $0 == "" { next }
+    index($0, docs) == 1 { if (!($0 in doc)) bad[++k] = $0; next }
+    { split($0, p, "/"); if (!(p[1] in ok)) bad[++k] = $0 }
+    END { for (i = 1; i <= k && i <= 5; i++) printf "%s%s", (i > 1 ? "," : ""), bad[i] }' <<<"$changed"
+}
+
+# on_origin_base <base> <head sha> <sorted own commits>: true when the commits of origin <base>..<head> are the PR's own
+# commits (eolivelli <base>..<head>), so that the eolivelli and origin bases do not differ under the PR. The origin
+# feature branch is taken as the plan leaves it (TARGET_SHA); a stacked base is checked by its own rules.
+on_origin_base() {
+  local b_sha
+  case "$1" in
+    "$MAIN_BRANCH") b_sha="$ORIGIN_MAIN_SHA" ;;
+    "$FEAT_BRANCH") b_sha="${TARGET_SHA:-${EOL_SHA_OF[$FEAT_BRANCH]:-}}" ;;
+    *) return 0 ;;
+  esac
+  [[ -n "$b_sha" && "$(rev_set "$b_sha..$2")" == "$3" ]]
 }
 
 # evaluate <n>: sets the P_* results of #n. Its lower PR must be evaluated first (topological order). Not called in
@@ -495,10 +895,11 @@ merged_head_in() {
 evaluate() {
   local num="$1" pr title head base sha labelled commits n_commits bad gh_shas base_sha git_log git_shas git_bad
   local origin match o_num o_state o_base o_head o_sha o_author o_repo o_labelled o_branch_sha
-  local lower="" l_num="" lo="null" lo_state="none" lo_num="" lo_tip="" lo_base="" lo_merge="" lo_main=""
+  local lower="" l_num="" lo="null" lo_state="none" lo_num="" lo_tip="" lo_base="" lo_merge="" lo_main="" lo_into=""
+  local target_sha="${TARGET_SHA:-${EOL_SHA_OF[$FEAT_BRANCH]:-}}"
   local dbase="" group="" old_parent="" new_parent="" cls="" text="" owner_cmd="" owner_steps="" t
   local author_check="OK" author_text="" push="" half_retarget merged_pr preview_inside own_merges o_merges
-  local preview_conflict=""
+  local preview_conflict="" integ_private="" body stale stale_top=""
   local -a tokens=()
   pr="${P_JSON[$num]}"
   title=$(jq -r '.title' <<<"$pr")
@@ -565,7 +966,7 @@ evaluate() {
   o_merges=""
   if [[ "$o_state" == "open" && "$o_base" == "$PREVIEW_BRANCH" && "$base" != "$PREVIEW_BRANCH" && -n "$o_sha" ]]; then
     ensure_commit origin "refs/pull/$o_num/head" "$o_sha"
-    o_merges=$(git -C "$REPO_DIR" rev-list --merges --count "$ORIGIN_MAIN_SHA..$o_sha")
+    o_merges=$(git -C "$REPO_DIR" rev-list --merges --count "${target_sha:-$ORIGIN_MAIN_SHA}..$o_sha")
   fi
   # A PR merged into the preview branch (a server-side stack) can never have the preview as base.
   preview_inside=""
@@ -573,6 +974,13 @@ evaluate() {
     have_commit "${EOL_SHA_OF[$PREVIEW_BRANCH]}"
     is_ancestor "$sha" "${EOL_SHA_OF[$PREVIEW_BRANCH]}"
     [[ "$ANC" == "no" ]] || preview_inside=yes
+  fi
+
+  # The integration branch is generated from the project's branches: it may change only what is under a top-level
+  # entry of origin main's tree, and of the reader documents' directory only the reader documents. The project's own
+  # files (its notes, skills, tooling and local configuration, the lab submodule) never come with it.
+  if [[ "$head" == "$INTEG_BRANCH" && -n "$git_log" ]]; then
+    integ_private=$(integ_outside "$base_sha" "$sha")
   fi
 
   # The lower PR's origin peer, for a stacked PR (base dse6/..., dse51/... or the preview branch).
@@ -590,10 +998,21 @@ evaluate() {
     lo_tip=$(jq -r '.head_sha // ""' <<<"$lo")
     lo_base=$(jq -r '.base // ""' <<<"$lo")
     lo_merge=$(jq -r '.merge_commit // ""' <<<"$lo")
-    if merged_into_main "$lo"; then lo_main=yes; fi
+    merged_into "$lo"
+    lo_into="$MERGED_INTO"
+    # Merged into the feature branch, or into main before the feature branch was cut (P00): the stack above it goes
+    # onto the feature branch. Merged into main later: the feature branch lacks it until the owner rebases it.
+    if [[ "$lo_into" == "target" ]]; then
+      lo_main=yes
+    elif [[ "$lo_into" == "main" && -n "$TARGET_SHA" && -n "$lo_merge" ]] &&
+         git -C "$REPO_DIR" cat-file -e "$lo_merge^{commit}" 2>/dev/null; then
+      is_ancestor "$lo_merge" "$TARGET_SHA"
+      [[ "$ANC" == "no" ]] || lo_main=yes
+    fi
   fi
   # A RETARGET that stopped between the eolivelli push and the eolivelli base change: the PR already sits on the
-  # merged main but still has the merged branch as base (its commit list then holds main's commits too).
+  # feature branch with the merge but still has the merged branch as base (its commit list then holds the feature
+  # branch's commits too).
   half_retarget=""
   if [[ "$lower" != "$PREVIEW_BRANCH" && -n "$lo_main" && -n "$lo_merge" && "${EOL_SHA_OF[$head]:-}" == "$sha" ]] &&
      git -C "$REPO_DIR" cat-file -e "$lo_merge^{commit}" 2>/dev/null; then
@@ -605,10 +1024,14 @@ evaluate() {
     fi
   fi
 
-  if [[ -n "${CYCLIC[$num]:-}" ]]; then
+  if is_private "$head" || is_private "$base"; then
+    cls=STOP; text="its $(if is_private "$head"; then echo "head $head"; else echo "base $base"; fi) is one of the"
+    text+=" project's own branches ($PRIVATE_GLOB), which stay on $EOLIVELLI_REPO only: this skill never pushes them to"
+    text+=" $ORIGIN_REPO nor uses them as a base there; tell the user."
+  elif [[ -n "${CYCLIC[$num]:-}" ]]; then
     cls=STOP; text="its base $base is part of a cycle of bases among the dse6-split PRs; tell the user."
   elif ! [[ "$head" =~ $BRANCH_RE ]]; then
-    cls=STOP; text="branch $head is neither a $STACK_TEXT branch nor $PREVIEW_BRANCH: this skill syncs only those; tell the user."
+    cls=STOP; text="branch $head is neither a $STACK_TEXT branch nor $PREVIEW_BRANCH nor $INTEG_BRANCH: this skill syncs only those; tell the user."
   elif [[ "$base" == "$OLD_MAIN_BRANCH" ]]; then
     cls=STOP; text="its base on $EOLIVELLI_REPO is $OLD_MAIN_BRANCH, $OLD_BASE_TEXT"
   elif [[ "$base" == "$NEVER_BRANCH" ]]; then
@@ -616,14 +1039,22 @@ evaluate() {
     text="its base on $EOLIVELLI_REPO is $NEVER_BRANCH, the HCD 1.2 line: this skill never targets it; tell the user."
   elif [[ -n "$half_retarget" ]]; then
     cls=OWNER
-    text="#$num already sits on the merged $MAIN_BRANCH (a sync plan rebased it), but its base on $EOLIVELLI_REPO is still $lower, whose origin PR #$lo_num is merged: only its base is left; tell the user."
-    owner_cmd="gh pr edit $num --repo $EOLIVELLI_REPO --base $MAIN_BRANCH"
+    text="#$num already sits on $FEAT_BRANCH with the merge (a sync plan rebased it), but its base on $EOLIVELLI_REPO is still $lower, whose origin PR #$lo_num is merged: only its base is left; tell the user."
+    owner_cmd="gh pr edit $num --repo $EOLIVELLI_REPO --base $FEAT_BRANCH"
   elif [[ "${EOL_SHA_OF[$head]:-}" != "$sha" ]]; then
     cls=STOP; text="eolivelli $head is at ${EOL_SHA_OF[$head]:-nothing} on git, GitHub says ${sha:0:10}: it moved while reading; run again."
-  elif [[ "$base" != "$MAIN_BRANCH" && "$base" != "$PREVIEW_BRANCH" ]] && ! is_stack "$base"; then
-    cls=STOP; text="unexpected base '$base' on $EOLIVELLI_REPO (expected $MAIN_BRANCH, $STACK_TEXT or $PREVIEW_BRANCH); tell the user."
-  elif [[ "$head" == "$PREVIEW_BRANCH" && "$base" != "$MAIN_BRANCH" ]]; then
-    cls=STOP; text="the preview PR #$num has base $base on $EOLIVELLI_REPO: it must have base $MAIN_BRANCH; tell the user."
+  elif [[ "$base" != "$FEAT_BRANCH" && "$base" != "$MAIN_BRANCH" && "$base" != "$PREVIEW_BRANCH" ]] && ! is_stack "$base"; then
+    cls=STOP; text="unexpected base '$base' on $EOLIVELLI_REPO (expected $FEAT_BRANCH, $STACK_TEXT or $PREVIEW_BRANCH; $MAIN_BRANCH for the integration PR); tell the user."
+  elif [[ "$head" == "$INTEG_BRANCH" && "$base" != "$MAIN_BRANCH" ]]; then
+    cls=STOP; text="the integration PR #$num has base $base on $EOLIVELLI_REPO: it must have base $MAIN_BRANCH; tell the user."
+  elif [[ "$head" == "$INTEG_BRANCH" && $(jq -r '.isDraft' <<<"$pr") != "true" ]]; then
+    cls=STOP; text="the integration PR #$num is not a draft on $EOLIVELLI_REPO: it is never to be merged, so it must be a draft; tell the user."
+  elif [[ "$head" == "$INTEG_BRANCH" ]] && integ_on_newer_main; then
+    cls=STOP; text="eolivelli $MAIN_BRANCH is behind origin $MAIN_BRANCH, on which the integration branch is built, so"
+    text+=" its eolivelli PR lists $MAIN_BRANCH's newer commits too: the feature branch's row fast-forwards eolivelli"
+    text+=" $MAIN_BRANCH (MAIN_FF); run the sync again after that plan."
+  elif [[ "$head" == "$PREVIEW_BRANCH" && "$base" != "$FEAT_BRANCH" ]]; then
+    cls=STOP; text="the preview PR #$num has base $base on $EOLIVELLI_REPO: it must have base $FEAT_BRANCH; tell the user."
   elif [[ "$head" == "$PREVIEW_BRANCH" && $(jq -r '.isDraft' <<<"$pr") != "true" ]]; then
     cls=STOP; text="the preview PR #$num is not a draft on $EOLIVELLI_REPO: it is never to be merged, so it must be a draft; tell the user."
   elif [[ "$head" == "$PREVIEW_BRANCH" && "$title" != "$PREVIEW_TITLE"* ]]; then
@@ -633,8 +1064,8 @@ evaluate() {
     text="#$num is merged into the preview branch $PREVIEW_BRANCH, so it cannot have it as base on $EOLIVELLI_REPO; tell the user."
   elif [[ "$n_commits" -ge "$GH_COMMITS_MAX" ]]; then
     cls=STOP; text="GitHub lists at most $GH_COMMITS_MAX commits of a PR and #$num has $n_commits or more, so its author check cannot be done; tell the user."
-  elif [[ "$head" != "$PREVIEW_BRANCH" && "$own_merges" -gt 0 ]]; then
-    cls=STOP; text="#$num has $own_merges merge commit(s) among its own commits (did it keep the preview's commits when its base changed?): only the preview PR may have them; tell the user."
+  elif [[ "$head" != "$PREVIEW_BRANCH" && "$head" != "$INTEG_BRANCH" && "$own_merges" -gt 0 ]]; then
+    cls=STOP; text="#$num has $own_merges merge commit(s) among its own commits (did it keep the preview's commits when its base changed?): only the preview and integration PRs may have them; tell the user."
   elif [[ -z "$base_sha" ]]; then
     cls=STOP; text="the base branch $base does not exist on $EOLIVELLI_REPO; tell the user."
   elif [[ "$n_commits" -eq 0 ]]; then
@@ -648,6 +1079,16 @@ evaluate() {
   elif [[ "$o_state" == "open" && "$o_base" == "$NEVER_BRANCH" ]]; then
     cls=STOP; text="origin PR #$o_num has base $NEVER_BRANCH on $ORIGIN_REPO, the HCD 1.2 line: this skill never"
     text+=" targets it, nor changes such a PR; tell the user."
+  elif [[ -n "$o_head" ]] && is_private "$o_head"; then
+    cls=STOP; text="origin PR #$o_num has the head $o_head, one of the project's own branches ($PRIVATE_GLOB), which must"
+    text+=" never be on $ORIGIN_REPO; tell the user."
+  elif [[ "$head" == "$INTEG_BRANCH" && -n "$integ_private" ]]; then
+    cls=STOP; text="the integration branch changes $integ_private, outside what it may carry to $ORIGIN_REPO (the"
+    text+=" top-level entries of $MAIN_BRANCH, and of $DOCS_DIR the reader documents only); tell the user."
+  elif [[ "$head" == "$INTEG_BRANCH" && "$o_state" == "merged" ]]; then
+    cls=STOP; text="origin PR #$o_num of the integration branch $INTEG_BRANCH shows merged into $o_base: it is never merged; tell the user."
+  elif [[ "$head" == "$INTEG_BRANCH" && "$o_state" == "open" && "$o_base" != "$MAIN_BRANCH" ]]; then
+    cls=STOP; text="origin PR #$o_num of the integration branch has base $o_base on $ORIGIN_REPO: it is never retargeted, its base is $MAIN_BRANCH; tell the user."
   elif [[ "$head" == "$PREVIEW_BRANCH" && "$o_state" == "merged" ]]; then
     cls=STOP; text="origin PR #$o_num of the preview branch $PREVIEW_BRANCH shows merged into $o_base: the preview is never merged; tell the user."
   elif [[ "$lower" == "$PREVIEW_BRANCH" && "$lo_state" == "merged" ]]; then
@@ -667,28 +1108,30 @@ evaluate() {
     # RETARGET).
     if [[ -n "$lower" ]]; then
       if [[ "$lo_state" == "merged" ]]; then
-        if [[ -z "$lo_main" && "$lo_base" == "$OLD_MAIN_BRANCH" ]]; then
+        if [[ -z "$lo_into" && "$lo_base" == "$OLD_MAIN_BRANCH" ]]; then
           cls=STOP; text="the origin PR #$lo_num of $lower is merged into $OLD_MAIN_BRANCH, but its merge commit"
           text+=" ${lo_merge:-(none)} is not in the history of origin $MAIN_BRANCH, and $RENAME_NOTE: was it merged"
           text+=" into a $OLD_MAIN_BRANCH of the old layout? Tell the user."
+        elif [[ -z "$lo_into" ]]; then
+          cls=STOP; text="the origin PR #$lo_num of $lower is merged into $lo_base, not $FEAT_BRANCH; tell the user."
+        elif [[ -z "$TARGET_SHA" ]]; then
+          cls=STOP; text="the origin PR #$lo_num of $lower is merged, but the feature branch $FEAT_BRANCH is not in a state this skill can rebase onto (see its row); tell the user."
         elif [[ -z "$lo_main" ]]; then
-          cls=STOP; text="the origin PR #$lo_num of $lower is merged into $lo_base, not $MAIN_BRANCH; tell the user."
+          cls=STOP; text="the origin PR #$lo_num of $lower is merged into $MAIN_BRANCH, and its merge commit"
+          text+=" ${lo_merge:-(none)} is not in the history of $FEAT_BRANCH: the owner rebases the feature branch onto"
+          text+=" $MAIN_BRANCH first; tell the user."
         else
           ensure_commit origin "refs/pull/$lo_num/head" "$lo_tip"
           is_ancestor "$lo_tip" "$sha"
           if [[ "$ANC" == "no" ]]; then
             cls=OWNER
-            text="the origin PR #$lo_num of $lower is merged into $MAIN_BRANCH, but #$num does not contain its head ${lo_tip:0:10}, so this skill cannot tell its own commits; tell the user."
-            owner_steps="on $EOLIVELLI_REPO, rebase only the commits of #$num onto $MAIN_BRANCH (synced with origin $MAIN_BRANCH), push $head with --force-with-lease and retarget #$num to $MAIN_BRANCH"
+            text="the origin PR #$lo_num of $lower is merged into $lo_base, but #$num does not contain its head ${lo_tip:0:10}, so this skill cannot tell its own commits; tell the user."
+            owner_steps="on $EOLIVELLI_REPO, rebase only the commits of #$num onto $FEAT_BRANCH (synced with origin $FEAT_BRANCH), push $head with --force-with-lease and retarget #$num to $FEAT_BRANCH"
           elif [[ "$(rev_set "$lo_tip..$sha")" != "$git_shas" ]]; then
             cls=STOP; text="the commits between the head ${lo_tip:0:10} of the merged origin PR #$lo_num and the head of #$num are not the PR's commits (eolivelli $lower moved after the merge); tell the user."
           else
-            is_ancestor "$EOL_MAIN_SHA" "$ORIGIN_MAIN_SHA"
-            if [[ "$ANC" == "no" ]]; then
-              cls=STOP; text="eolivelli $MAIN_BRANCH has commits that origin $MAIN_BRANCH lacks, so it cannot be fast-forwarded before #$num gets base $MAIN_BRANCH; tell the user."
-            else
-              group="$num"; old_parent="$lo_tip"; new_parent="$ORIGIN_MAIN_SHA"; dbase="$MAIN_BRANCH"
-            fi
+            # The rebase goes onto the feature branch as the plan leaves it (its row: created or fast-forwarded first).
+            group="$num"; old_parent="$lo_tip"; new_parent="$TARGET_SHA"; dbase="$FEAT_BRANCH"
           fi
         fi
       elif [[ "$lo_state" == "closed" ]]; then
@@ -710,8 +1153,15 @@ evaluate() {
           fi
         fi
       fi
+    elif [[ "$base" == "$MAIN_BRANCH" && "$head" != "$INTEG_BRANCH" ]]; then
+      cls=OWNER
+      text="its base on $EOLIVELLI_REPO is $MAIN_BRANCH, but since 2026-11-18 the series targets $FEAT_BRANCH (only the"
+      text+=" feature and integration branches have PRs against $MAIN_BRANCH): the owner retargets it on"
+      text+=" $EOLIVELLI_REPO first; tell the user."
+      owner_cmd="gh pr edit $num --repo $EOLIVELLI_REPO --base $FEAT_BRANCH"
     else
-      dbase="$MAIN_BRANCH"
+      # The feature branch for the series, main for the integration PR.
+      dbase="$base"
     fi
 
     if [[ -z "$cls" ]]; then
@@ -721,8 +1171,8 @@ evaluate() {
           cls=STOP; text="labelled $PORTED_LABEL but no PR on $ORIGIN_REPO matches its branch or title; tell the user."
         elif [[ -n "$o_branch_sha" && ( -n "$group" || "$o_branch_sha" != "$sha" ) ]]; then
           cls=STOP; text="branch $head exists on $ORIGIN_REPO at ${o_branch_sha:0:10} without a PR, and differs from the head to push; tell the user."
-        elif [[ -z "$group" && "$base" == "$MAIN_BRANCH" && "$(rev_set "$ORIGIN_MAIN_SHA..$sha")" != "$git_shas" ]]; then
-          cls=STOP; text="origin/$MAIN_BRANCH..$head is not the PR's commits: eolivelli $MAIN_BRANCH and origin $MAIN_BRANCH differ under it; tell the user."
+        elif [[ -z "$group" ]] && ! on_origin_base "$base" "$sha" "$git_shas"; then
+          cls=STOP; text="origin/$base..$head is not the PR's commits: eolivelli $base and origin $base differ under it; tell the user."
         else
           tokens+=(PORT LABEL)
           text="not on $ORIGIN_REPO yet: open a PR there with base $dbase."
@@ -732,7 +1182,7 @@ evaluate() {
         # datastax/cassandra, known to git.
         if [[ "$o_sha" != "$sha" || -n "$group" ]]; then
           if ! [[ "$o_head" =~ $BRANCH_RE ]]; then
-            cls=STOP; text="the head branch $o_head of origin PR #$o_num is neither a $STACK_TEXT branch nor $PREVIEW_BRANCH: this skill pushes only to those; tell the user."
+            cls=STOP; text="the head branch $o_head of origin PR #$o_num is neither a $STACK_TEXT branch nor $PREVIEW_BRANCH nor $INTEG_BRANCH: this skill pushes only to those; tell the user."
           elif [[ "$o_repo" != "$ORIGIN_REPO" ]]; then
             cls=STOP; text="the head of origin PR #$o_num is on ${o_repo:-a deleted repository}, not on $ORIGIN_REPO; tell the user."
           elif [[ "$o_branch_sha" != "$o_sha" ]]; then
@@ -757,24 +1207,44 @@ evaluate() {
         [[ "$o_labelled" == "true" ]] || tokens+=(ORIGIN_LABEL)
         [[ "$labelled" == "true" ]] || tokens+=(LABEL)
         [[ -n "$cls" ]] || text="origin PR #$o_num is open."
-        if [[ -z "$cls" && -z "$group" && -n "$push" && "$base" == "$MAIN_BRANCH" && "$(rev_set "$ORIGIN_MAIN_SHA..$sha")" != "$git_shas" ]]; then
-          cls=STOP; text="origin/$MAIN_BRANCH..$head is not the PR's commits: eolivelli $MAIN_BRANCH and origin $MAIN_BRANCH differ under it; tell the user."
+        if [[ -z "$cls" && -z "$group" && -n "$push" ]] && ! on_origin_base "$base" "$sha" "$git_shas"; then
+          cls=STOP; text="origin/$base..$head is not the PR's commits: eolivelli $base and origin $base differ under it; tell the user."
         fi
       fi
     fi
   fi
 
-  # The commits to push must not hold the commits of an origin PR already merged (they are in main, squashed).
-  # Not for the preview branch: it merges the stacks by design, and the owner rebuilds it after a merge.
-  if [[ -z "$cls" && -z "$group" && "$head" != "$PREVIEW_BRANCH" ]] && [[ " ${tokens[*]} " == *" PORT "* || " ${tokens[*]} " == *" UPDATE "* || " ${tokens[*]} " == *" RESTACK "* || " ${tokens[*]} " == *" BASE "* ]]; then
+  # The commits to push must not hold the commits of an origin PR already merged (they are in the feature branch or in
+  # main, squashed). Not for the preview branch: it merges the stacks by design, and the owner rebuilds it after a
+  # merge; nor for the generated integration branch.
+  if [[ -z "$cls" && -z "$group" && "$head" != "$PREVIEW_BRANCH" && "$head" != "$INTEG_BRANCH" ]] && [[ " ${tokens[*]} " == *" PORT "* || " ${tokens[*]} " == *" UPDATE "* || " ${tokens[*]} " == *" RESTACK "* || " ${tokens[*]} " == *" BASE "* ]]; then
     if [[ "$o_state" == "open" && "$o_base" != "$dbase" ]] && is_stack "$o_base"; then
       origin_pr_by_branch "$o_base"
     fi
     merged_pr=$(merged_head_in "$git_shas")
     if [[ -n "$merged_pr" ]]; then
       cls=OWNER
-      text="#$num still holds the commits of the origin PR $merged_pr, already merged into $MAIN_BRANCH: pushing them would bring them back; tell the user."
-      owner_steps="on $EOLIVELLI_REPO, either give #$num back the merged branch as base (this skill then rebases it, RETARGET), or rebase only its own commits onto $MAIN_BRANCH and push $head with --force-with-lease"
+      text="#$num still holds the commits of the origin PR $merged_pr, already merged: pushing them would bring them back; tell the user."
+      owner_steps="on $EOLIVELLI_REPO, either give #$num back the merged branch as base (this skill then rebases it, RETARGET), or rebase only its own commits onto $FEAT_BRANCH and push $head with --force-with-lease"
+    fi
+  fi
+
+  # A PR on the feature branch may still hold commits whose change is already in it under another SHA (after a rebase
+  # of the feature branch, the squash of a PR merged before): they are not its own, and pushing them would bring them
+  # back.
+  # Not for the preview: made of merges, it is rebuilt by the owner after a merge, never rebased.
+  if [[ -z "$cls" && -z "$group" && "$o_state" != "merged" && "$base" == "$FEAT_BRANCH" && -n "$TARGET_SHA" &&
+     -n "$git_log" && "$head" != "$PREVIEW_BRANCH" ]]; then
+    stale=$(in_feature "$base_sha" "$sha")
+    if [[ -n "$stale" ]]; then
+      # The newest of them (git log lists the newest first): the upstream of the owner's rebase.
+      stale_top=$(sed -E 's/^.*\(([0-9a-f]+).*$/\1/' <<<"$stale")
+      cls=OWNER; tokens=()
+      text="#$num holds $stale whose change is already in $FEAT_BRANCH under another SHA (the feature branch was"
+      text+=" rebased?): the owner restacks it on $EOLIVELLI_REPO first; tell the user."
+      owner_steps="on $EOLIVELLI_REPO, rebase only the commits of #$num onto $FEAT_BRANCH (git rebase --onto"
+      owner_steps+=" eolivelli/$FEAT_BRANCH ${stale_top:-<its last commit that is not its own>} $head, when the commits"
+      owner_steps+=" above it are its own), then push $head with --force-with-lease"
     fi
   fi
 
@@ -790,6 +1260,22 @@ evaluate() {
         break
       fi
     done
+  fi
+  # A PORT copies the title and the body to datastax/cassandra: neither may name the project's own branches.
+  if [[ -z "$cls" && " ${tokens[*]} " == *" PORT "* ]]; then
+    body=$(gh pr view "$num" --repo "$EOLIVELLI_REPO" --json body --jq '.body' 2>"$TMP/gh.err") ||
+      die "cannot read the body of $EOLIVELLI_REPO#$num: $(tr '\n' ' ' <"$TMP/gh.err")"
+    if names_private "$title"$'\n'"$body"; then
+      cls=STOP; text="its title or body names one of the project's own branches ($PRIVATE_GLOB), which the PORT would"
+      text+=" copy to $ORIGIN_REPO: the owner rewords it on $EOLIVELLI_REPO first; tell the user."
+    fi
+  fi
+  # The commits pushed to datastax/cassandra carry their messages: none may name the project's own branches.
+  if [[ -z "$cls" && -n "$git_log" ]] && [[ " ${tokens[*]} " == *" PORT "* || " ${tokens[*]} " == *" UPDATE "* ||
+       " ${tokens[*]} " == *" RESTACK "* || " ${tokens[*]} " == *" RETARGET "* ]] &&
+     names_private "$(git -C "$REPO_DIR" log --format=%B "$base_sha..$sha")"; then
+    cls=STOP; text="a commit message of #$num names one of the project's own branches ($PRIVATE_GLOB), which the push"
+    text+=" would publish on $ORIGIN_REPO: the owner rewords it on $EOLIVELLI_REPO first; tell the user."
   fi
   if [[ -z "$cls" && "$ORIGIN_LABEL_EXISTS" == "no" ]] && [[ " ${tokens[*]} " == *" PORT "* || " ${tokens[*]} " == *" ORIGIN_LABEL "* ]]; then
     cls=STOP; text="the label $ORIGIN_LABEL does not exist on $ORIGIN_REPO: the owner creates it first ($ORIGIN_LABEL_CMD); this skill never creates it; tell the user."
@@ -809,7 +1295,7 @@ evaluate() {
         case "$t" in
           RETARGET)
             if [[ "$group" == "$num" ]]; then
-              text="$text RETARGET: the origin PR #$lo_num of $lower is merged into $MAIN_BRANCH: rebase $head onto $MAIN_BRANCH, push it to both repositories (force-with-lease) and give the PR base $MAIN_BRANCH on both."
+              text="$text RETARGET: the origin PR #$lo_num of $lower is merged into $lo_base: rebase $head onto $FEAT_BRANCH, push it to both repositories (force-with-lease) and give the PR base $FEAT_BRANCH on both."
             else
               text="$text RETARGET: moves with the rebase of #$group: rebase $head onto the rebased $lower and push it to both repositories (force-with-lease)."
             fi ;;
@@ -844,13 +1330,13 @@ evaluate() {
   fi
   EVALUATED[$num]=1
 
-  P_EVAL[$num]=$(jq -cn --argjson pr "$pr" --argjson commits "$commits" --arg bad "$bad" --argjson labelled "$labelled" \
+  P_EVAL[$num]=$(jq -cn --arg kind "$(if [[ "$head" == "$INTEG_BRANCH" ]]; then echo integration; else echo pr; fi)" --argjson pr "$pr" --argjson commits "$commits" --arg bad "$bad" --argjson labelled "$labelled" \
     --argjson origin "$origin" --arg match "$match" --arg obsha "$o_branch_sha" --argjson olab "$o_labelled" \
     --arg lower "$lower" --arg lower_pr "$l_num" --argjson lower_origin "$lo" --arg dbase "$dbase" \
     --arg next "$(next_of "$num")" --arg text "$text" --arg owner_cmd "$owner_cmd" --arg owner_steps "$owner_steps" \
     --arg group "${P_GROUP[$num]:-}" --arg oldp "${P_OLDP[$num]:-}" --arg newp "${P_NEWP[$num]:-}" \
     --arg author "$author_check" --arg author_text "$author_text" \
-    '{number: $pr.number, title: $pr.title, url: $pr.url, draft: $pr.isDraft,
+    '{kind: $kind, number: $pr.number, title: $pr.title, url: $pr.url, draft: $pr.isDraft,
       branch: $pr.headRefName, base: $pr.baseRefName, head_sha: $pr.headRefOid,
       commits: $commits, author_ok: ($author == "OK"),
       author_problem: (if $author_text == "" then null else $author_text end),
@@ -885,6 +1371,9 @@ demote() {
 old_layout_rules() {
   local n l
   [[ -n "$OLD_LAYOUT_TEXT" ]] || return 0
+  # Whatever its class: a STOP of its PRs alone would still move the branch (and eolivelli main).
+  if [[ "$F_CLASS" != "DONE" ]]; then F_CLASS=STOP; F_TEXT="$OLD_LAYOUT_TEXT"; fi
+  F_TOKENS=""; F_BRANCH_OK=""; F_INTEG_MAIN_FF=""; TARGET_SHA=""
   for n in "${TOPO[@]}"; do
     [[ -n "${EVALUATED[$n]:-}" ]] || continue
     if [[ "${P_CLASS[$n]}" == "ACT" || "${P_CLASS[$n]}" == "OWNER" ]]; then
@@ -903,18 +1392,18 @@ old_layout_note() {
   if [[ "${1:-}" == "stderr" ]]; then log "OLD_LAYOUT: $OLD_LAYOUT_TEXT"; else echo "OLD_LAYOUT: $OLD_LAYOUT_TEXT"; fi
 }
 
-# preview_rules: the rules of the preview branch that need every PR evaluated, then the SKIP of the PRs above a
-# PR they stopped.
-# - The origin preview PR shows merged: every server-side stack may be in main now; nothing is synced.
+# preview_rules: the rules of the preview branch that need every PR evaluated (skip_above then gives the SKIP of the PRs
+# above a PR they stopped).
+# - The origin preview PR shows merged: every server-side stack may be in the feature branch now; nothing is synced.
 # - A PR merged into the preview has the preview as base: pushing the preview would mark that PR as merged on
 #   GitHub, so the preview is not pushed.
 preview_rules() {
-  local pv="${BY_HEAD[$PREVIEW_BRANCH]:-}" n l why=""
+  local pv="${BY_HEAD[$PREVIEW_BRANCH]:-}" n why=""
   [[ -n "$pv" && -n "${EVALUATED[$pv]:-}" ]] || return 0
   if [[ $(jq -r '.state // "none"' <<<"${P_ORIGIN[$pv]}") == "merged" ]]; then
     for n in "${TOPO[@]}"; do
       if [[ -n "${EVALUATED[$n]:-}" && "$n" != "$pv" && "${P_CLASS[$n]}" == "ACT" ]]; then
-        demote "$n" STOP "the preview PR #$pv shows merged on $ORIGIN_REPO: the server-side stacks may be in $MAIN_BRANCH now, so nothing is synced until the owner sorts it out; tell the user."
+        demote "$n" STOP "the preview PR #$pv shows merged on $ORIGIN_REPO: the server-side stacks may be in $FEAT_BRANCH now, so nothing is synced until the owner sorts it out; tell the user."
       fi
     done
     return 0
@@ -925,6 +1414,34 @@ preview_rules() {
   if [[ -n "$why" && "${P_CLASS[$pv]}" == "ACT" ]]; then
     demote "$pv" STOP "PR(s)$why, merged into the preview, have it as base: pushing the preview would mark them as merged on GitHub; fix their base first; tell the user."
   fi
+}
+
+# feat_rules: a PR whose actions need the origin feature branch (a PORT or a BASE onto it, a RETARGET onto it) waits
+# while the branch's row is a STOP, or while the plan force-pushes it (a rebase of the feature branch: the PRs follow
+# in the next plan).
+feat_rules() {
+  local n why=""
+  if [[ -z "$F_BRANCH_OK" ]]; then
+    why="the feature branch $FEAT_BRANCH is $F_CLASS (its row)"
+  elif feat_has FEAT_FORCE_ORIGIN || feat_has FEAT_FORCE_EOL; then
+    why="this plan force-pushes the rebased feature branch $FEAT_BRANCH: run the sync again after it"
+  fi
+  [[ -n "$why" ]] || return 0
+  for n in "${TOPO[@]}"; do
+    if [[ -n "${EVALUATED[$n]:-}" && "${P_CLASS[$n]}" == "ACT" ]] && needs_feat "$n"; then
+      demote "$n" SKIP "it waits: $why."
+    fi
+  done
+}
+
+# needs_feat <n>: #n's actions need the origin feature branch (it becomes or is checked as its base).
+needs_feat() {
+  [[ "${P_DBASE[$1]:-}" == "$FEAT_BRANCH" ]] && { has_token "$1" PORT || has_token "$1" BASE || has_token "$1" RETARGET; }
+}
+
+# skip_above: a PR with an action above a STOP, OWNER or SKIP PR is a SKIP too.
+skip_above() {
+  local n l
   for n in "${TOPO[@]}"; do
     l=$(lower_of "$n")
     if [[ -n "$l" && -n "${EVALUATED[$n]:-}" && "${P_CLASS[$n]}" == "ACT" ]] &&
@@ -932,6 +1449,14 @@ preview_rules() {
       demote "$n" SKIP "its lower PR #$l (${P_BASE[$n]}) is ${P_CLASS[$l]}: it waits until #$l is fixed."
     fi
   done
+}
+
+# post_rules: the rules that need every evaluated PR, in this order.
+post_rules() {
+  preview_rules
+  feat_rules
+  skip_above
+  old_layout_rules
 }
 
 rate_note() {
@@ -970,18 +1495,44 @@ ofield() { jq -r "$2" <<<"${P_ORIGIN[$1]}"; }
 emit_lower_check() {
   local l
   l=$(lower_of "$1")
-  if [[ "${P_DBASE[$1]}" != "$MAIN_BRANCH" && -n "$l" ]]; then
+  if [[ "${P_DBASE[$1]}" == "$FEAT_BRANCH" ]]; then
+    emit "ref_at origin $FEAT_BRANCH"
+    emit "[[ \"\$REF\" == $TARGET_SHA ]] || fail \"origin $FEAT_BRANCH is at \$REF, not at ${TARGET_SHA:0:10}: its step did not run\""
+  elif [[ "${P_DBASE[$1]}" != "$MAIN_BRANCH" && -n "$l" ]]; then
     emit "ref_at origin ${P_DBASE[$1]}"
     emit "[[ \"\$REF\" == $(src_of "$l") ]] || fail \"origin ${P_DBASE[$1]} is at \$REF, not at the head of #$l: its step did not run\""
   fi
 }
 
-# gen_plan <PR numbers, topological order>: writes the plan script and sets PLAN_FILE, CONSENT, PLAN_N_STEPS.
+# ported_label_step: the first time a plan labels an eolivelli PR, a step that creates the label when it is missing
+# (it uses the label_create of gen_plan).
+ported_label_step() {
+  [[ -z "$label_create" ]] || return 0
+  label_create=no
+  if ! gh api "repos/$EOLIVELLI_REPO/labels/$PORTED_LABEL" >/dev/null 2>"$TMP/gh.err"; then
+    grep -q 'HTTP 404' "$TMP/gh.err" || die "cannot read the labels of $EOLIVELLI_REPO: $(tr '\n' ' ' <"$TMP/gh.err")"
+    label_create=yes
+    new_step "create the label $PORTED_LABEL on $EOLIVELLI_REPO"
+    emit "gh label create $PORTED_LABEL --repo $EOLIVELLI_REPO --color 0075ca --description \"This PR has been ported to datastax/cassandra\""
+    end_step
+  fi
+}
+
+# gen_plan <feature steps: all, branch or none> <PR numbers, topological order>: writes the plan script and sets
+# PLAN_FILE, CONSENT, PLAN_N_STEPS. "branch" takes only the steps that move the feature branch itself (what the PRs
+# need), "all" its PR steps too.
 gen_plan() {
-  local nums=("$@") n m b ob members root c comments label_line url_ref body_refs body l
-  local -a force_list=() leases_eol=() leases_origin=() expect_prs=() ported=() skipped=() roots=()
-  local n_port=0 n_update=0 n_restack=0 n_base=0 n_olabel=0 n_label=0 n_groups=0 n_group_prs=0 main_sync="" label_create=""
-  local plan_id created hops
+  local fmode="$1"
+  shift
+  local nums=("$@") n m b ob members root c comments label_line url_ref body_refs body l t
+  local -a force_list=() leases_eol=() leases_origin=() expect_prs=() ported=() skipped=() roots=() feat_parts=()
+  local n_port=0 n_update=0 n_restack=0 n_base=0 n_move=0 n_olabel=0 n_label=0 n_groups=0 n_group_prs=0 label_create=""
+  local plan_id created hops ftoks="" feat_n="" feat_url=""
+  if [[ "$fmode" == "all" ]]; then
+    ftoks="$F_TOKENS"
+  elif [[ "$fmode" == "branch" ]]; then
+    ftoks="$(feat_branch_tokens)"
+  fi
   plan_id="$(date +%Y%m%d-%H%M%S)-$$"
   created=$(date +%s)
   PLAN_FILE="$WORK_DIR/plan-$plan_id.sh"
@@ -1007,7 +1558,16 @@ gen_plan() {
       expect_prs+=("$EOLIVELLI_REPO $n OPEN ${P_BASE[$n]}")
     fi
   done
-  if [[ ${#roots[@]} -gt 0 && "$EOL_MAIN_SHA" != "$ORIGIN_MAIN_SHA" ]]; then
+  # The feature branch, read on both repositories, whenever the plan moves it or a PR goes onto it.
+  local feat_used="$ftoks"
+  for n in "${nums[@]}"; do
+    if needs_feat "$n"; then feat_used=yes; fi
+  done
+  if [[ -n "$feat_used" ]]; then
+    leases_eol+=("$FEAT_BRANCH ${EOL_FEAT_SHA:-none}")
+    leases_origin+=("$FEAT_BRANCH ${ORIGIN_FEAT_SHA:-none}")
+  fi
+  if [[ " $ftoks " == *" MAIN_FF "* ]]; then
     leases_eol+=("$MAIN_BRANCH $EOL_MAIN_SHA")
   fi
 
@@ -1073,6 +1633,53 @@ gen_plan() {
   emit "  got=\$(gh pr list --repo $ORIGIN_REPO --head \"\$1\" --state all --json number,headRepositoryOwner --jq '[.[] | select(.headRepositoryOwner.login == \"$ORIGIN_OWNER\")] | length') || fail \"cannot list the PRs of $ORIGIN_REPO\""
   emit "  [[ \"\$got\" == 0 ]] || fail \"LEASE: $ORIGIN_REPO already has a PR with head \$1: it changed since the plan was made.\""
   emit '}'
+  emit '# public_only <branch>...: the project'"'"'s own branches never go to datastax/cassandra (checked before every write).'
+  emit 'public_only() {'
+  emit '  local b msg'
+  emit '  for b in "$@"; do'
+  emit "    [[ \"\$b\" == $PRIVATE_GLOB ]] || continue"
+  emit "    msg=\"PRIVATE: \$b is one of the project's own branches ($PRIVATE_GLOB): never written to $ORIGIN_REPO\""
+  emit '    # Inside $(...) the STEP_FAIL line is captured: say it on stderr too.'
+  emit '    [[ $BASHPID == "$$" ]] || echo "$msg" >&2'
+  emit '    fail "$msg"'
+  emit '  done'
+  emit '}'
+  emit '# opush <git push arguments>: a push to datastax/cassandra; the destination of every refspec, and every lease,'
+  emit '# must pass public_only.'
+  emit 'opush() {'
+  emit '  local a r'
+  emit '  for a in "$@"; do'
+  emit '    case "$a" in'
+  emit '      --force-with-lease=*) r="${a#--force-with-lease=}"; r="${r%%:*}" ;;'
+  emit '      -*) continue ;;'
+  emit '      *:*) r="${a##*:}" ;;'
+  emit '      *) continue ;;'
+  emit '    esac'
+  emit '    public_only "${r#refs/heads/}"'
+  emit '  done'
+  emit '  git -C "$REPO" push "$@"'
+  emit '}'
+  emit '# ogh <gh arguments>: a gh pr create or edit on datastax/cassandra; its head and base must pass public_only.'
+  emit 'ogh() {'
+  emit '  local a prev=""'
+  emit '  for a in "$@"; do'
+  emit '    case "$a" in --head=*|--base=*) public_only "${a#*=}" ;; esac'
+  emit '    if [[ "$prev" == "--head" || "$prev" == "--base" ]]; then public_only "$a"; fi'
+  emit '    prev="$a"'
+  emit '  done'
+  emit '  gh "$@"'
+  emit '}'
+  emit "PRIVATE_NAME=$(qv "${PRIVATE_GLOB%\*}")"
+  emit "DOCS_DIR=$(qv "$DOCS_DIR")"
+  emit '# no_private_text <file> <title>: the title and the body copied to datastax/cassandra name no branch of the'
+  emit '# project (the directory of the reader documents aside).'
+  emit 'no_private_text() {'
+  emit '  local t'
+  emit '  t=$({ echo "$2"; cat "$1"; } | sed -E "s#$DOCS_DIR(/|[^-A-Za-z0-9_]|\$)#\1#g")'
+  emit '  if [[ "$t" == *"$PRIVATE_NAME"* ]]; then'
+  emit '    fail "PRIVATE: the title or the body names one of the project'"'"'s own branches; it changed since the plan was made"'
+  emit '  fi'
+  emit '}'
   emit '# comment_once <n> <text>: posts the comment on the eolivelli PR unless it is already there.'
   emit 'comment_once() {'
   emit '  local got'
@@ -1126,8 +1733,8 @@ gen_plan() {
     done
     members="${members# }"
     n_groups=$((n_groups + 1))
-    new_step "#$root RETARGET: rebase #${members// / #} onto origin $MAIN_BRANCH ${ORIGIN_MAIN_SHA:0:10} (temporary worktree, nothing pushed yet)"
-    emit "have $ORIGIN_MAIN_SHA"
+    new_step "#$root RETARGET: rebase #${members// / #} onto $FEAT_BRANCH ${TARGET_SHA:0:10} (temporary worktree, nothing pushed yet)"
+    emit "have $TARGET_SHA"
     emit "have ${P_OLDP[$root]}"
     emit 'cleanup'
     emit "mkdir -p $(qv "$WORK_DIR")"
@@ -1145,6 +1752,41 @@ gen_plan() {
     end_step
   done
 
+  # The feature branch itself, before any PR goes onto it.
+  for t in $ftoks; do
+    case "$t" in
+      FEAT_CREATE)
+        feat_parts+=("create the branch $FEAT_BRANCH on $ORIGIN_REPO at ${EOL_FEAT_SHA:0:10} (a commit of $MAIN_BRANCH, no force)")
+        new_step "$FEAT_BRANCH FEAT_CREATE: create it on origin at ${EOL_FEAT_SHA:0:10}, the commit eolivelli has (a commit of origin $MAIN_BRANCH)"
+        emit "have $EOL_FEAT_SHA"
+        emit "opush origin $EOL_FEAT_SHA:refs/heads/$FEAT_BRANCH" ;;
+      FEAT_PUSH)
+        feat_parts+=("fast-forward origin $FEAT_BRANCH to eolivelli's ${EOL_FEAT_SHA:0:10}, a commit of $MAIN_BRANCH (no force)")
+        new_step "$FEAT_BRANCH FEAT_PUSH: fast-forward origin ${ORIGIN_FEAT_SHA:0:10} to ${EOL_FEAT_SHA:0:10}, a commit of origin $MAIN_BRANCH (no force)"
+        emit "have $EOL_FEAT_SHA"
+        emit "opush origin $EOL_FEAT_SHA:refs/heads/$FEAT_BRANCH" ;;
+      FEAT_FF)
+        feat_parts+=("fast-forward eolivelli $FEAT_BRANCH to origin's ${ORIGIN_FEAT_SHA:0:10} (no force)")
+        new_step "$FEAT_BRANCH FEAT_FF: fast-forward eolivelli ${EOL_FEAT_SHA:0:10} to origin's ${ORIGIN_FEAT_SHA:0:10} (no force)"
+        emit "have $ORIGIN_FEAT_SHA"
+        emit "git -C \"\$REPO\" push eolivelli $ORIGIN_FEAT_SHA:refs/heads/$FEAT_BRANCH" ;;
+      FEAT_FORCE_ORIGIN)
+        force_list+=("origin $FEAT_BRANCH (rebased, eolivelli leads)")
+        feat_parts+=("force-push eolivelli's rebased $FEAT_BRANCH ${EOL_FEAT_SHA:0:10} to $ORIGIN_REPO (eolivelli leads)")
+        new_step "$FEAT_BRANCH FEAT_FORCE_ORIGIN: force-push eolivelli's rebased ${EOL_FEAT_SHA:0:10} to origin (force-with-lease, origin read at ${ORIGIN_FEAT_SHA:0:10})"
+        emit "have $EOL_FEAT_SHA"
+        emit "opush --force-with-lease=refs/heads/$FEAT_BRANCH:$ORIGIN_FEAT_SHA origin $EOL_FEAT_SHA:refs/heads/$FEAT_BRANCH" ;;
+      FEAT_FORCE_EOL)
+        force_list+=("eolivelli $FEAT_BRANCH (rebased, origin leads)")
+        feat_parts+=("force-push origin's rebased $FEAT_BRANCH ${ORIGIN_FEAT_SHA:0:10} to $EOLIVELLI_REPO (origin leads)")
+        new_step "$FEAT_BRANCH FEAT_FORCE_EOL: force-push origin's rebased ${ORIGIN_FEAT_SHA:0:10} to eolivelli (force-with-lease, eolivelli read at ${EOL_FEAT_SHA:0:10})"
+        emit "have $ORIGIN_FEAT_SHA"
+        emit "git -C \"\$REPO\" push --force-with-lease=refs/heads/$FEAT_BRANCH:$EOL_FEAT_SHA eolivelli $ORIGIN_FEAT_SHA:refs/heads/$FEAT_BRANCH" ;;
+      *) continue ;;
+    esac
+    end_step
+  done
+
   for n in "${nums[@]}"; do
     b="${P_BRANCH[$n]}"
     ob="${P_OBRANCH[$n]}"
@@ -1157,13 +1799,6 @@ gen_plan() {
       for c in "${nums[@]}"; do
         if [[ "${P_GROUP[$c]:-}" == "$root" ]]; then members="$members $c"; fi
       done
-      if [[ "$EOL_MAIN_SHA" != "$ORIGIN_MAIN_SHA" && -z "$main_sync" ]]; then
-        main_sync=yes
-        new_step "#$root RETARGET: fast-forward eolivelli $MAIN_BRANCH to origin $MAIN_BRANCH ${ORIGIN_MAIN_SHA:0:10} (no force)"
-        emit "expect_ref eolivelli $MAIN_BRANCH $EOL_MAIN_SHA"
-        emit "git -C \"\$REPO\" push eolivelli $ORIGIN_MAIN_SHA:refs/heads/$MAIN_BRANCH"
-        end_step
-      fi
       local lease_args="" ref_args="" o_lease_args="" o_ref_args="" o_list=""
       for c in $members; do
         lease_args="$lease_args --force-with-lease=refs/heads/${P_BRANCH[$c]}:${P_SHA[$c]}"
@@ -1179,19 +1814,22 @@ gen_plan() {
       new_step "#$root RETARGET: push the rebased branches to eolivelli in one atomic push (force-with-lease):$(for c in $members; do printf ' %s' "${P_BRANCH[$c]}"; done)"
       emit "git -C \"\$REPO\" push --atomic$lease_args eolivelli$ref_args"
       end_step
-      new_step "#$root RETARGET: give eolivelli PR #$root base $MAIN_BRANCH"
+      new_step "#$root RETARGET: give eolivelli PR #$root base $FEAT_BRANCH"
+      emit "ref_at eolivelli $FEAT_BRANCH"
+      emit "[[ \"\$REF\" == $TARGET_SHA ]] || fail \"eolivelli $FEAT_BRANCH is at \$REF, not at ${TARGET_SHA:0:10}: its step did not run\""
       emit "expect_pr $EOLIVELLI_REPO $root OPEN ${P_BASE[$root]}"
-      emit "gh pr edit $root --repo $EOLIVELLI_REPO --base $MAIN_BRANCH"
+      emit "gh pr edit $root --repo $EOLIVELLI_REPO --base $FEAT_BRANCH"
       end_step
       if [[ -n "$o_list" ]]; then
         new_step "#$root RETARGET: push the rebased branches to origin in one atomic push (force-with-lease):$o_list"
-        emit "git -C \"\$REPO\" push --atomic$o_lease_args origin$o_ref_args"
+        emit "opush --atomic$o_lease_args origin$o_ref_args"
         end_step
       fi
-      if [[ -n "$m" && "$(ofield "$root" .base)" != "$MAIN_BRANCH" ]]; then
-        new_step "#$root RETARGET: give origin PR #$m base $MAIN_BRANCH"
+      if [[ -n "$m" && "$(ofield "$root" .base)" != "$FEAT_BRANCH" ]]; then
+        new_step "#$root RETARGET: give origin PR #$m base $FEAT_BRANCH"
+        emit_lower_check "$root"
         emit "expect_pr $ORIGIN_REPO $m OPEN $(qv "$(ofield "$root" .base)")"
-        emit "gh pr edit $m --repo $ORIGIN_REPO --base $MAIN_BRANCH"
+        emit "ogh pr edit $m --repo $ORIGIN_REPO --base $FEAT_BRANCH"
         end_step
       fi
     fi
@@ -1213,11 +1851,12 @@ gen_plan() {
       emit "expect_ref origin $b ${P_OLEASE[$n]}"
       emit "no_origin_pr $b"
       emit_lower_check "$n"
-      emit "git -C \"\$REPO\" push origin $(src_of "$n"):refs/heads/$b"
+      emit "opush origin $(src_of "$n"):refs/heads/$b"
       emit "BODY_FILE=$(qv "$WORK_DIR/body-$plan_id-$n.md")"
       emit "gh pr view $n --repo $EOLIVELLI_REPO --json body --jq '.body | gsub(\"(?<p>^|[^A-Za-z0-9_/])#(?<n>[0-9]+)\"; \"\\(.p)eolivelli/cassandra#\\(.n)\")' >\"\$BODY_FILE\""
       emit "TITLE=\$(gh pr view $n --repo $EOLIVELLI_REPO --json title --jq .title)"
-      emit "OUT=\$(gh pr create --repo $ORIGIN_REPO --head $b --base $(qv "${P_DBASE[$n]}")$draft_flag --label $ORIGIN_LABEL --title \"\$TITLE\" --body-file \"\$BODY_FILE\")"
+      emit 'no_private_text "$BODY_FILE" "$TITLE"'
+      emit "OUT=\$(ogh pr create --repo $ORIGIN_REPO --head $b --base $(qv "${P_DBASE[$n]}")$draft_flag --label $ORIGIN_LABEL --title \"\$TITLE\" --body-file \"\$BODY_FILE\")"
       emit "URL_$n=\$(grep -oE '^https://github\\.com/datastax/cassandra/pull/[0-9]+\$' <<<\"\$OUT\" | tail -n 1 || true)"
       emit "[[ -n \"\$URL_$n\" ]] || fail \"gh pr create printed no PR URL: \$OUT\""
       emit 'rm -f "$BODY_FILE"; BODY_FILE=""'
@@ -1231,7 +1870,7 @@ gen_plan() {
       emit "expect_ref eolivelli $b ${P_SHA[$n]}"
       emit "expect_ref origin $ob ${P_OLEASE[$n]}"
       emit "expect_pr $ORIGIN_REPO $m OPEN $(qv "$(ofield "$n" .base)")"
-      emit "git -C \"\$REPO\" push origin ${P_SHA[$n]}:refs/heads/$ob"
+      emit "opush origin ${P_SHA[$n]}:refs/heads/$ob"
       end_step
     fi
     if has_token "$n" RESTACK; then
@@ -1240,36 +1879,31 @@ gen_plan() {
       new_step "#$n RESTACK: force-push the eolivelli head ${P_SHA[$n]:0:10} of $b to origin $ob (force-with-lease, origin read at ${P_OLEASE[$n]:0:10}; origin PR #$m)"
       emit "expect_ref eolivelli $b ${P_SHA[$n]}"
       emit "expect_pr $ORIGIN_REPO $m OPEN $(qv "$(ofield "$n" .base)")"
-      emit "git -C \"\$REPO\" push --force-with-lease=refs/heads/$ob:${P_OLEASE[$n]} origin ${P_SHA[$n]}:refs/heads/$ob"
+      emit "opush --force-with-lease=refs/heads/$ob:${P_OLEASE[$n]} origin ${P_SHA[$n]}:refs/heads/$ob"
       end_step
     fi
     if has_token "$n" BASE; then
-      n_base=$((n_base + 1))
+      if [[ "$(ofield "$n" .base)" == "$MAIN_BRANCH" && "${P_DBASE[$n]}" == "$FEAT_BRANCH" ]]; then
+        n_move=$((n_move + 1))
+      else
+        n_base=$((n_base + 1))
+      fi
       new_step "#$n BASE: change the base of origin PR #$m from $(ofield "$n" .base) to ${P_DBASE[$n]}"
       emit_lower_check "$n"
       emit "expect_pr $ORIGIN_REPO $m OPEN $(qv "$(ofield "$n" .base)")"
-      emit "gh pr edit $m --repo $ORIGIN_REPO --base $(qv "${P_DBASE[$n]}")"
+      emit "ogh pr edit $m --repo $ORIGIN_REPO --base $(qv "${P_DBASE[$n]}")"
       end_step
     fi
     if has_token "$n" ORIGIN_LABEL; then
       n_olabel=$((n_olabel + 1))
       new_step "#$n ORIGIN_LABEL: add the label $ORIGIN_LABEL to origin PR #$m ($(ofield "$n" .state))"
       emit "expect_pr $ORIGIN_REPO $m $(ostate_of "$n") $(qv "$(ofield "$n" .base)")"
-      emit "gh pr edit $m --repo $ORIGIN_REPO --add-label $ORIGIN_LABEL"
+      emit "ogh pr edit $m --repo $ORIGIN_REPO --add-label $ORIGIN_LABEL"
       end_step
     fi
     if has_token "$n" LABEL; then
       n_label=$((n_label + 1))
-      if [[ -z "$label_create" ]]; then
-        label_create=no
-        if ! gh api "repos/$EOLIVELLI_REPO/labels/$PORTED_LABEL" >/dev/null 2>"$TMP/gh.err"; then
-          grep -q 'HTTP 404' "$TMP/gh.err" || die "cannot read the labels of $EOLIVELLI_REPO: $(tr '\n' ' ' <"$TMP/gh.err")"
-          label_create=yes
-          new_step "create the label $PORTED_LABEL on $EOLIVELLI_REPO"
-          emit "gh label create $PORTED_LABEL --repo $EOLIVELLI_REPO --color 0075ca --description \"This PR has been ported to datastax/cassandra\""
-          end_step
-        fi
-      fi
+      ported_label_step
       label_line="Ported to datastax/cassandra: $url_ref"
       comments=""
       if [[ "$url_ref" != \$* ]]; then
@@ -1286,6 +1920,62 @@ gen_plan() {
       end_step
     fi
   done
+
+  # The feature branch's PRs against main, once it is ahead of main: after the PRs, which do not need them.
+  feat_n=$(jq -r '.number // ""' <<<"$F_EOL_PR")
+  feat_url=$(jq -r '.url // ""' <<<"$F_ORIGIN")
+  for t in $ftoks; do
+    case "$t" in
+      MAIN_FF)
+        feat_parts+=("fast-forward eolivelli $MAIN_BRANCH to origin $MAIN_BRANCH (no force)")
+        new_step "$FEAT_BRANCH MAIN_FF: fast-forward eolivelli $MAIN_BRANCH ${EOL_MAIN_SHA:0:10} to origin $MAIN_BRANCH ${ORIGIN_MAIN_SHA:0:10} (no force), so that its PR there lists only its own commits"
+        emit "have $ORIGIN_MAIN_SHA"
+        emit "git -C \"\$REPO\" push eolivelli $ORIGIN_MAIN_SHA:refs/heads/$MAIN_BRANCH" ;;
+      FEAT_PR)
+        feat_parts+=("open the PR of $FEAT_BRANCH against $MAIN_BRANCH on $EOLIVELLI_REPO (draft, label $SOURCE_LABEL)")
+        new_step "$FEAT_BRANCH FEAT_PR: open its draft PR against $MAIN_BRANCH on $EOLIVELLI_REPO (label $SOURCE_LABEL)"
+        emit "ref_at eolivelli $FEAT_BRANCH"
+        emit "[[ \"\$REF\" == $TARGET_SHA ]] || fail \"eolivelli $FEAT_BRANCH is at \$REF, not at ${TARGET_SHA:0:10}: its step did not run\""
+        emit "GOT=\$(gh pr list --repo $EOLIVELLI_REPO --head $FEAT_BRANCH --state open --json number --jq length)"
+        emit "[[ \"\$GOT\" == 0 ]] || fail \"LEASE: $EOLIVELLI_REPO already has an open PR with head $FEAT_BRANCH: it changed since the plan was made.\""
+        emit "BODY_FILE=$(qv "$WORK_DIR/body-$plan_id-feat.md")"
+        emit "printf '%s\\n' $(qs "$FEAT_BODY") >\"\$BODY_FILE\""
+        emit "OUT=\$(gh pr create --repo $EOLIVELLI_REPO --head $FEAT_BRANCH --base $MAIN_BRANCH --draft --label $SOURCE_LABEL --title $(qs "$FEAT_TITLE") --body-file \"\$BODY_FILE\")"
+        emit "FEAT_N=\$(grep -oE '^https://github\\.com/eolivelli/cassandra/pull/[0-9]+\$' <<<\"\$OUT\" | tail -n 1 | grep -oE '[0-9]+\$' || true)"
+        emit "[[ -n \"\$FEAT_N\" ]] || fail \"gh pr create printed no PR URL: \$OUT\""
+        emit 'rm -f "$BODY_FILE"; BODY_FILE=""'
+        emit "echo \"EOLIVELLI_PR_CREATED $FEAT_BRANCH #\$FEAT_N\""
+        feat_n="\$FEAT_N" ;;
+      FEAT_ORIGIN_PR)
+        feat_parts+=("open the PR of $FEAT_BRANCH against $MAIN_BRANCH on $ORIGIN_REPO (draft, label $ORIGIN_LABEL)")
+        new_step "$FEAT_BRANCH FEAT_ORIGIN_PR: open its draft PR against $MAIN_BRANCH on $ORIGIN_REPO (label $ORIGIN_LABEL)"
+        emit "ref_at origin $FEAT_BRANCH"
+        emit "[[ \"\$REF\" == $TARGET_SHA ]] || fail \"origin $FEAT_BRANCH is at \$REF, not at ${TARGET_SHA:0:10}: its step did not run\""
+        emit "no_origin_pr $FEAT_BRANCH"
+        emit "BODY_FILE=$(qv "$WORK_DIR/body-$plan_id-feat.md")"
+        emit "printf '%s\\n' $(qs "$FEAT_BODY") >\"\$BODY_FILE\""
+        emit "OUT=\$(ogh pr create --repo $ORIGIN_REPO --head $FEAT_BRANCH --base $MAIN_BRANCH --draft --label $ORIGIN_LABEL --title $(qs "$FEAT_TITLE") --body-file \"\$BODY_FILE\")"
+        emit "URL_FEAT=\$(grep -oE '^https://github\\.com/datastax/cassandra/pull/[0-9]+\$' <<<\"\$OUT\" | tail -n 1 || true)"
+        emit "[[ -n \"\$URL_FEAT\" ]] || fail \"gh pr create printed no PR URL: \$OUT\""
+        emit 'rm -f "$BODY_FILE"; BODY_FILE=""'
+        emit "echo \"ORIGIN_PR_CREATED $FEAT_BRANCH \$URL_FEAT\""
+        feat_url="\$URL_FEAT" ;;
+      ORIGIN_LABEL)
+        m=$(jq -r .number <<<"$F_ORIGIN")
+        feat_parts+=("add label $ORIGIN_LABEL to the PR of $FEAT_BRANCH on $ORIGIN_REPO")
+        new_step "$FEAT_BRANCH ORIGIN_LABEL: add the label $ORIGIN_LABEL to its origin PR #$m"
+        emit "expect_pr $ORIGIN_REPO $m $(jq -r '.state | ascii_upcase' <<<"$F_ORIGIN") $MAIN_BRANCH"
+        emit "ogh pr edit $m --repo $ORIGIN_REPO --add-label $ORIGIN_LABEL" ;;
+      LABEL)
+        feat_parts+=("label the PR of $FEAT_BRANCH on $EOLIVELLI_REPO $PORTED_LABEL")
+        ported_label_step
+        new_step "$FEAT_BRANCH LABEL: comment \"Ported to datastax/cassandra: <origin PR URL>\" on its eolivelli PR and add the label $PORTED_LABEL"
+        emit "comment_once \"$feat_n\" \"Ported to datastax/cassandra: $feat_url\""
+        emit "gh pr edit \"$feat_n\" --repo $EOLIVELLI_REPO --add-label $PORTED_LABEL" ;;
+      *) continue ;;
+    esac
+    end_step
+  done
   emit ''
   emit 'echo "PLAN_DONE $PLAN_ID"'
   PLAN_N_STEPS=$STEP_NO
@@ -1295,24 +1985,30 @@ gen_plan() {
   find "$WORK_DIR" -maxdepth 1 -type f \( -name 'plan-*' -o -name 'body-*' \) -mmin +$((PLAN_MAX_AGE / 60)) -delete 2>/dev/null || true
   printf '%s\n' "${PLAN_LINES[@]}" >"$PLAN_FILE"
 
-  local parts=() s
+  local parts=(${feat_parts[@]+"${feat_parts[@]}"}) s
   [[ $n_port -eq 0 ]] || parts+=("port $n_port (new PR(s) on $ORIGIN_REPO with label $ORIGIN_LABEL, drafts as drafts: ${ported[*]})")
   [[ $n_update -eq 0 ]] || parts+=("update $n_update (fast-forward)")
   [[ $n_restack -eq 0 ]] || parts+=("restack $n_restack")
   [[ $n_base -eq 0 ]] || parts+=("change the base of $n_base")
-  [[ $n_groups -eq 0 ]] || parts+=("retarget $n_groups stack(s) onto $MAIN_BRANCH ($n_group_prs PR(s), on both repositories)")
+  [[ $n_move -eq 0 ]] || parts+=("move $n_move origin PR(s) from $MAIN_BRANCH to $FEAT_BRANCH (a base change, no close)")
+  [[ $n_groups -eq 0 ]] || parts+=("retarget $n_groups stack(s) onto $FEAT_BRANCH ($n_group_prs PR(s), on both repositories)")
   [[ $n_olabel -eq 0 ]] || parts+=("add label $ORIGIN_LABEL to $n_olabel existing origin PR(s)")
   [[ "$label_create" != "yes" ]] || parts+=("create the label $PORTED_LABEL on $EOLIVELLI_REPO")
   [[ $n_label -eq 0 ]] || parts+=("label $n_label eolivelli PR(s) $PORTED_LABEL")
   s=$(printf '%s; ' "${parts[@]}")
   s="${s%; }"
-  CONSENT="Run sync plan $plan_id on ${#nums[@]} PR(s) ($(printf '#%s ' "${nums[@]}" | sed 's/ $//')): $s"
+  if [[ ${#nums[@]} -gt 0 ]]; then
+    CONSENT="Run sync plan $plan_id on ${#nums[@]} PR(s) ($(printf '#%s ' "${nums[@]}" | sed 's/ $//'))"
+  else
+    CONSENT="Run sync plan $plan_id on no PR"
+  fi
+  if [[ -n "$ftoks" ]]; then CONSENT="$CONSENT and the feature branch $FEAT_BRANCH"; fi
+  CONSENT="$CONSENT: $s"
   if [[ ${#force_list[@]} -gt 0 ]]; then
     CONSENT="$CONSENT; ${#force_list[@]} force-push(es) with lease: $(printf '%s, ' "${force_list[@]}" | sed 's/, $//')"
   else
     CONSENT="$CONSENT; no force-push"
   fi
-  [[ -z "$main_sync" ]] || CONSENT="$CONSENT; fast-forward eolivelli $MAIN_BRANCH to origin $MAIN_BRANCH (no force)"
   for n in "${TOPO[@]}"; do
     [[ -n "${EVALUATED[$n]:-}" ]] || continue
     case "${P_CLASS[$n]}" in
@@ -1331,19 +2027,33 @@ gen_plan() {
         fi ;;
     esac
   done
+  if [[ "$F_CLASS" == "STOP" && -n "$F_BRANCH_OK" ]]; then
+    skipped+=("the PRs of $FEAT_BRANCH against $MAIN_BRANCH STOP")
+  elif [[ "$F_CLASS" == "STOP" || "$F_CLASS" == "OWNER" ]]; then
+    skipped+=("$FEAT_BRANCH $F_CLASS")
+  fi
   [[ ${#skipped[@]} -eq 0 ]] || CONSENT="$CONSENT; not touched: $(printf '%s, ' "${skipped[@]}" | sed 's/, $//')"
   CONSENT="$CONSENT. Proceed? (yes / no)"
 }
 
-# print_plan <PR numbers>: generates and prints the plan (PLAN=, the steps, CONSENT=, RUN=), sets PLAN_STATE.
+# print_plan <feature steps: all, branch or none> <PR numbers>: generates and prints the plan (PLAN=, the steps,
+# CONSENT=, RUN=), sets PLAN_STATE.
 print_plan() {
-  local n blocked=()
+  local fmode="$1" n t ftoks="" blocked=()
+  shift
+  if [[ "$fmode" == "all" ]]; then ftoks="$F_TOKENS"; elif [[ "$fmode" == "branch" ]]; then ftoks="$(feat_branch_tokens)"; fi
   for n in "$@"; do
     if [[ "$ORIGIN_API" == "curl" ]] && origin_writes "$n"; then
       blocked+=("#$n")
     fi
   done
-  if [[ $# -eq 0 ]]; then
+  for t in $ftoks; do
+    if [[ "$ORIGIN_API" == "curl" && "$ORIGIN_WRITES" == *" $t "* ]]; then
+      blocked+=("$FEAT_BRANCH")
+      break
+    fi
+  done
+  if [[ $# -eq 0 && -z "$ftoks" ]]; then
     PLAN_STATE=EMPTY
     echo "PLAN=EMPTY: no PR has an action to run."
     return 0
@@ -1353,7 +2063,7 @@ print_plan() {
     echo "PLAN=BLOCKED: ${blocked[*]} must write to $ORIGIN_REPO, and gh cannot (SAML). The user must authorize the gh token for the $ORIGIN_OWNER organization first: ${SSO_URL:-see gh auth status}. Then make the plan again."
     return 0
   fi
-  gen_plan "$@"
+  gen_plan "$fmode" "$@"
   PLAN_STATE=READY
   echo "PLAN=READY ($PLAN_N_STEPS step(s), in this order; step 0 re-checks every SHA, base and state read here):"
   printf '%s\n' "${PLAN_STEPS[@]}"
@@ -1362,6 +2072,8 @@ print_plan() {
 }
 
 # ── --check <n> ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+evaluate_feat
 
 if [[ "$MODE" == "check" ]]; then
   if [[ -z "${P_JSON[$CHECK_PR]+set}" ]]; then
@@ -1404,8 +2116,7 @@ if [[ "$MODE" == "check" ]]; then
     done
   fi
 
-  preview_rules
-  old_layout_rules
+  post_rules
   N="$CHECK_PR"
   L=$(lower_of "$N")
   if [[ "${P_CLASS[$N]}" == "ACT" && -n "${P_GROUP[$N]:-}" && "${P_GROUP[$N]}" != "$N" ]]; then
@@ -1440,6 +2151,7 @@ if [[ "$MODE" == "check" ]]; then
     echo "LOWER=$(jq -r '.lower | "\(.branch) eolivelli PR \(.eolivelli_pr // "none") origin PR \(if .origin_pr == null then "none" else "#\(.origin_pr.number) \(.origin_pr.state) base \(.origin_pr.base) head \(.origin_pr.head_sha[0:10])" end)"' <<<"${P_EVAL[$N]}")"
   fi
   echo "ORIGIN_BASE=${P_DBASE[$N]:-none}"
+  echo "FEATURE=$FEAT_BRANCH $(jq -r .next <<<"$(feat_json)"): $F_TEXT"
 
   NEXT=$(next_of "$N")
   if [[ "${P_CLASS[$N]}" == "ACT" && "$ORIGIN_API" == "curl" ]]; then
@@ -1462,7 +2174,12 @@ if [[ "$MODE" == "check" ]]; then
   fi
   old_layout_note
   if [[ "$NEXT" != "STOP" && "${P_CLASS[$N]}" == "ACT" ]]; then
-    print_plan "${INCLUDED[@]}"
+    # The steps of the feature branch itself go with the PRs that need it on origin; its own PRs only with sync all.
+    FMODE=none
+    for n in "${INCLUDED[@]}"; do
+      if needs_feat "$n" && [[ -n "$F_BRANCH_OK" && -n "$(feat_branch_tokens)" ]]; then FMODE=branch; fi
+    done
+    print_plan "$FMODE" "${INCLUDED[@]}"
   fi
   rate_note
   [[ "$NEXT" != "STOP" ]] || exit 1
@@ -1474,10 +2191,11 @@ fi
 for n in "${TOPO[@]}"; do
   evaluate "$n"
 done
-preview_rules
-old_layout_rules
+post_rules
 
-RESULTS=$(for n in "${TOPO[@]}"; do echo "${P_EVAL[$n]}"; done | jq -cs '.')
+# The feature branch's row first, then the PRs, base before upper.
+RESULTS=$({ feat_json; for n in "${TOPO[@]}"; do echo "${P_EVAL[$n]}"; done; } | jq -cs '.')
+PR_RESULTS=$(jq -c 'map(select(.kind != "feature"))' <<<"$RESULTS")
 
 if [[ "$MODE" == "json" ]]; then
   jq '.' <<<"$RESULTS"
@@ -1486,17 +2204,18 @@ if [[ "$MODE" == "json" ]]; then
   exit 0
 fi
 
-if [[ ${#TOPO[@]} -eq 0 ]]; then
-  echo "No open PR of $EOLIVELLI_REPO carries the label $SOURCE_LABEL."
-  old_layout_note
-  rate_note
-  [[ "$MODE" != "plan" ]] || echo "PLAN=EMPTY: no PR has an action to run."
-  exit 0
-fi
-
 echo ""
 echo "dse6-split PRs of $EOLIVELLI_REPO and their peers on $ORIGIN_REPO (origin read via: $ORIGIN_API; base before upper)"
 echo "================================================================================================================"
+jq -r '.[] | select(.kind == "feature") |
+  "FEATURE \(.branch)  the target of the series: its PRs are merged into it on \($o); merged into main at the end",
+  "    branch  eolivelli \(.eolivelli_sha // "none" | .[0:10]), origin \(.origin_sha // "none" | .[0:10]), origin main \(.origin_main_sha[0:10]), \(if .ahead_of_main == null then "unknown against main" elif .ahead_of_main then "ahead of main" else "level with main" end)",
+  "    PR      eolivelli \(if .eolivelli_pr == null then "none" else "#\(.eolivelli_pr.number) base \(.eolivelli_pr.baseRefName)\(if .eolivelli_pr.isDraft then " draft" else "" end)" end); origin \(if .origin_pr == null then "none" else "#\(.origin_pr.number) \(.origin_pr.state), base \(.origin_pr.base), \(.origin_pr.url)" end)",
+  "    NEXT    \(.next): \(.next_text)",
+  ""' --arg o "$ORIGIN_REPO" <<<"$RESULTS"
+if [[ ${#TOPO[@]} -eq 0 ]]; then
+  echo "No open PR of $EOLIVELLI_REPO carries the label $SOURCE_LABEL."
+fi
 jq -r '.[] |
   "#\(.number)  \(.title)",
   "    branch  \(.branch) (\(.head_sha[0:10]))  base \(.base)\(if .draft then "  draft" else "" end)",
@@ -1508,10 +2227,11 @@ jq -r '.[] |
   "    NEXT    \(.next): \(.next_text)",
   (if .owner_command then "    owner   (for the owner only, never run by this skill) \(.owner_command)" else empty end),
   (if .owner_steps then "    owner   (steps for the owner only, never done by this skill) \(.owner_steps)" else empty end),
-  ""' <<<"$RESULTS"
+  ""' <<<"$PR_RESULTS"
 echo "================================================================================================================"
 jq -r '"Total \(length); ported (origin PR open or merged) \([.[] | select(.origin_pr.state == "open" or .origin_pr.state == "merged")] | length); author problems \([.[] | select(.author_ok | not)] | length)",
-  (group_by(.next) | .[] | "NEXT \(.[0].next): \([.[] | "#\(.number)"] | join(" "))")' <<<"$RESULTS"
+  (group_by(.next) | .[] | "NEXT \(.[0].next): \([.[] | "#\(.number)"] | join(" "))")' <<<"$PR_RESULTS"
+echo "FEATURE $FEAT_BRANCH: $(jq -r '.[0].next' <<<"$RESULTS")"
 [[ "$ORIGIN_LABEL_EXISTS" == "yes" ]] || echo "ORIGIN_LABEL_MISSING: the label $ORIGIN_LABEL does not exist on $ORIGIN_REPO; the owner creates it: $ORIGIN_LABEL_CMD"
 old_layout_note
 
@@ -1521,7 +2241,14 @@ if [[ "$MODE" == "plan" ]]; then
     if [[ "${P_CLASS[$n]}" == "ACT" ]]; then ACTS+=("$n"); fi
   done
   echo ""
-  print_plan "${ACTS[@]}"
+  # A row that is a STOP for its PRs only (its branch part fine) still moves the branch: the PRs above need it.
+  FMODE=none
+  if [[ "$F_CLASS" == "ACT" ]]; then
+    FMODE=all
+  elif [[ -n "$(feat_branch_tokens)" ]]; then
+    FMODE=branch
+  fi
+  print_plan "$FMODE" ${ACTS[@]+"${ACTS[@]}"}
   rate_note
   [[ "$PLAN_STATE" != "BLOCKED" ]] || exit 1
   exit 0
