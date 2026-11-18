@@ -17,6 +17,11 @@ carries the reader documents alone (decision 3ep, section 10; five, six since de
 patch (section 6), but for those documents. All line counts below are added lines as `git diff --numstat` gives them,
 comments included: the code is heavily commented, so the real code is about half of each count.
 
+*Since 2026-11-18 (decision 3ew, `plan/stages.md`; section 4):* the series targets the feature branch
+`HCD-608-dse-to-hcd2-feat`, not `main`: a base `main-5.0` or `main` of an open patch of the series below reads that
+branch. The code-only view's branch is renamed `HCD-608-integration` and rebuilt with every patch (fork PR #132; its PR
+#45 closed by the rename).
+
 P27 onward is the DSE 5.1 series of decision 3ee (`plan/stages.md`), stacked above P00 to P26 and planned in section 9;
 P00 to P26 do not change for it. Sections 1 to 7 are about P00 to P26 and P40, and section 8 gives the status of every
 opened patch, those of the series included; section 9 says which rules of sections 1 to 8 apply to the series.
@@ -252,9 +257,9 @@ Not in any patch:
   `shippedMemtableSection`, `assertMemtableClass` and `memtableClass` (P13 keeps `readsAndWritesAcrossVersions`; the
   memtable-class parameter of its helper goes if nothing else uses it);
 * the third commit of the code-only view (reader documents, design notes), everything under `docs/dse-to-cc5/` (plan,
-  collection, history, lab submodule), `.bob/`, and three files the integration branch changes beyond the code-only
-  view: `AGENTS.md`, `.gitmodules` (the lab submodule) and the `bdp/` entry of `.gitignore` (a collector working
-  directory).
+  collection, lab submodule; the history file too, until decision 3ea deleted it), `.bob/`, and three files the
+  integration branch changes beyond the code-only view: `AGENTS.md`, `.gitmodules` (the lab submodule) and the `bdp/`
+  entry of `.gitignore` (a collector working directory).
 
 ### 1.8 Texts accurate per patch
 
@@ -3063,6 +3068,35 @@ after P12, and the chain from P04 to P16 is fourteen deep (risk 7.3.5).*
   retargeted the open pull requests, so the series' PRs that had base `main-5.0` now have base `main`. The text of this
   plan written before that date keeps the names of its time: its `main-5.0` is today's `main`. The PR sync skill
   follows the new names.
+* *Since 2026-11-18 (decision 3ew, `plan/stages.md`): the branch layout.* Three kinds of branch, and only two pull
+  requests against `main`:
+  * `HCD-608-dse-to-hcd2-feat`, the feature branch, created on the fork at `origin/main` `26b505b7b1`: the target of
+    the series. On `datastax/cassandra` the teammates review a PR, iterate on it, and merge it (squash, as P00 was into
+    `main`) into the feature branch, which grows until it has the same tree as the integration branch and is merged
+    into `main` at the very end. Its PR against `main`, on both repositories, is kept open and synced by the skill;
+    GitHub refuses a PR without commits, so it exists only once the first patch is merged (until then the skill
+    reports it as not yet possible, the branch level with `main`).
+  * `HCD-608-integration`, the integration branch: the former code-only view `dse-to-cc5-code-only`, renamed (its
+    fork PR #45 closed by the rename) and rebuilt with every patch, reviewed or not, for end-to-end tests (three
+    commits on `b8bdd16490`: production code, tests, the operator documents; head `24c7612508`). Draft fork PR #132
+    against `main`, label `dse6-split`; the skill mirrors it to `datastax/cassandra` under the same name, a draft
+    against `main`. Generated and force-pushed at each refresh, never merged, never retargeted.
+  * The patches, `dse6/…` and `dse51/…`, and the preview branch: every PR that had base `main` has base the feature
+    branch (on the fork #77 P01, #94 the preview and #130 P39, retargeted on 2026-11-18); the PRs above them stay
+    stacked on their parent branches. Their origin PRs still on `main` (P01's `datastax/cassandra#2736`, the
+    preview's #2754, P39's #2807) are moved to the feature branch by the skill's plan, a base change through the API
+    after the consent, no close and reopen, so the review comments stay.
+  Both `HCD-608-*` branches are rebased onto `origin/main` on demand: the integration branch at a refresh, the
+  feature branch only on the owner's explicit request. The project's own branches (`dse-to-cc5`,
+  `dse-to-cc5-integration`, `dse-to-cc5-split-fixes`, any `dse-to-cc5*`) stay on the fork only: the skill never pushes
+  them to `datastax/cassandra`. `HISTORY.md` stays deleted (3ea) and is never tracked again.
+  The direction of the feature branch: the skill creates it on `datastax/cassandra` once, at the fork's commit (a
+  commit of `origin/main`, so nothing new is published); then origin leads, the merges being made there, and the fork
+  follows by fast-forward only. The fork may lead only while its branch holds nothing but commits of `origin/main` (a
+  move onto a newer `main` before any merge). After a rebase onto `main`, made by the owner on one side, the skill
+  stops until the owner says which side leads (`--feat-leader eolivelli` or `origin`), checks that the leader is the
+  other side's commits replayed onto the current `origin/main`, and force-pushes it with a lease. Anything ambiguous is
+  a stop.
 * Before cutting: sync `eolivelli/main-5.0` with `origin/main-5.0`, merge `origin/main-5.0` into
   `dse-to-cc5-integration` (as in stage 15 (a)), refresh the code-only view on that base, and cut the patches from it.
   The patches then start from the same `main-5.0` as their PRs, and the one textual conflict (`BatchlogManager`,
@@ -3074,10 +3108,10 @@ after P12, and the chain from P04 to P16 is fourteen deep (risk 7.3.5).*
   `Instance`, which there also carries the DSE 6 startup calls of later patches).
 * Branches: `dse6/pNN-<topic>` on github.com/eolivelli/cassandra, for example `dse6/p01-fixtures`, `dse6/p02-flag`,
   `dse6/p11-handshake`, `dse6/p22-preflight-node`. Each is cut in its own worktree from its base.
-* One PR per patch, base `main-5.0` or the branch of the patch it stacks on (section 2). Several commits inside a PR are
-  allowed (for example the patch, then the review fixes); the PR title is `HCD-608: ` followed by the patch title (the
-  next item). Commit messages and PR bodies follow the project's rules; each PR body lists its behaviour outside
-  `DSE_6` (1.2), its gate, its cleanups and its joins.
+* One PR per patch, base `main-5.0` (*the feature branch since decision 3ew*) or the branch of the patch it stacks on
+  (section 2). Several commits inside a PR are allowed (for example the patch, then the review fixes); the PR title is
+  `HCD-608: ` followed by the patch title (the next item). Commit messages and PR bodies follow the project's rules;
+  each PR body lists its behaviour outside `DSE_6` (1.2), its gate, its cleanups and its joins.
 * `HCD-608: ` starts the title of every PR of the series and the subject of every commit of those PRs (decision 3dt; the
   owner, on 2026-10-28: "All the PR titles and commit messages should start with HCD-608, because that's the umbrella
   ticket for the initiative, when you have time please fix all the current dse6-split patches and follow this pattern
@@ -3222,6 +3256,28 @@ after P12, and the chain from P04 to P16 is fourteen deep (risk 7.3.5).*
   a draft, lacks the title prefix or is not on `main-5.0`, when a PR merged into the preview has it as base, when an
   origin PR was retargeted onto it by someone else, or when a PR has more commits than GitHub lists; nothing is synced
   when the origin preview PR shows merged.
+* The skill and the branch layout (decision 3ew): `ef85f8c0e7` on `dse-to-cc5-integration`, "Teach the dse6-pr-sync Bob
+  skill the HCD-608 branch layout" (author `enrico.olivelli@ibm.com`; the mock suite now 513 checks in 43 scenarios).
+  The series' target is the feature branch: an eolivelli base `HCD-608-dse-to-hcd2-feat` maps to the same origin base, a
+  stacked base to its branch as before, and `main` is the base of the two `HCD-608-*` PRs only (a PR of the series still
+  on `main` on the fork is an `OWNER`, with the owner's retarget command); an origin PR on `main` whose fork PR is on
+  the feature branch is a `BASE`, counted in the consent as moved from `main`. The feature branch has a row of its own:
+  `FEAT_CREATE` (on `datastax/cassandra`, at the fork's commit, only when that commit is in `origin/main`), `FEAT_FF`
+  (the fork follows origin), `FEAT_PUSH` (the fork ahead with commits of `origin/main` only), `FEAT_FORCE_ORIGIN` and
+  `FEAT_FORCE_EOL` (only with `--feat-leader`, after the checks above), and its PRs against `main` (`FEAT_ORIGIN_PR`,
+  `FEAT_PR`, with `MAIN_FF` before the fork's when the fork's `main` is behind, and the labels), opened only once the
+  branch is ahead of `main`; a `STOP` of the row makes the PRs that need the branch on origin wait. `RETARGET` rebases
+  onto the origin feature branch and fast-forwards the fork's (no longer the fork's `main`). The integration branch is
+  mirrored like a PR (`PORT` as a draft against `main`, `RESTACK` with a lease when regenerated), never retargeted,
+  never a lower PR, and a `STOP` when it changes a path outside what it may carry: one whose top-level entry is not in
+  `main`'s tree (the project's skills, notes, tooling, local configuration and lab submodule), or a file of
+  `docs/dse-to-cc5/` other than the six reader documents. A head or base `dse-to-cc5*` is a `STOP`, and so is a title, a
+  body or a commit message that names such a branch (the directory `docs/dse-to-cc5/` aside); the plan script refuses
+  any push or PR on `datastax/cassandra` that names one. After a rebase of the feature branch, a PR on it that still
+  holds a commit of the old one (by `git patch-id`) is an `OWNER`. The leader of a rebased feature branch must hold the
+  other side's commits by author and subject. A `STOP` of the feature branch's row for its PRs only keeps the steps of
+  the branch itself in a sync all, and the integration branch built on a newer `main` than the fork's gets the fork's
+  `main` fast-forwarded (`MAIN_FF`).
 * The restack (decision 3dx, 2026-10-29; the owner: "move them into the chain", 7.1.25): P03 (`2ada826a20`), P06
   (`a5800076ca`, two commits), P07 (`071c060034`, three commits) and P13 (`fa38d73192`) rebased into the chain, and P14
   (`ded2a3386f`) and P19 (`dc096521d7`) on the new P13; the fork PRs' bases changed (#79 to `dse6/p12-gossip`, #82 to
@@ -3267,9 +3323,14 @@ after P12, and the chain from P04 to P16 is fourteen deep (risk 7.3.5).*
   the rebase) in the PR conversation or a local note; never merge a lower branch into an upper one.
 * A lower patch is merged into `main-5.0`: retarget the upper PR to `main-5.0`, then `git rebase --onto origin/main-5.0
   <tip of the merged branch> dse6/p11-handshake` (with a squash merge the merged branch's commits are not in `main-5.0`,
-  so the `--onto` form is required). Join patches are rebased the same way once their joins are merged.
+  so the `--onto` form is required). Join patches are rebased the same way once their joins are merged. *Since
+  decision 3ew the patch is merged into the feature branch on `datastax/cassandra`, and the skill's plan does all of
+  this on both repositories (its `RETARGET`): the stack above rebased onto the origin feature branch, the fork's
+  feature branch fast-forwarded to it, the first PR above given base `HCD-608-dse-to-hcd2-feat` on both.*
 * `main-5.0` moves during the review: rebase the bottom of each stack, then the rest as above. Merge `origin/main-5.0`
-  into the integration branch at the same time (section 6).
+  into the integration branch at the same time (section 6). *Since decision 3ew the bottoms sit on the feature branch,
+  which moves only with the merges of the series (the skill follows it) and with a rebase onto `main` that the owner
+  asks for; after such a rebase the bottoms that still hold commits of the old feature branch are restacked on it.*
 
 ## 5. Completeness check
 
@@ -3336,7 +3397,9 @@ cd - && git worktree remove --force $S/split-check
   sibling rule of P15 and P19 and of P15 and P20, but for the switch of the mode around the import of
   `DseViewWireFormatTest`, now P20's own; no split error.*
 * `patch-tops.txt` lists the open branches that no other branch stacks on, plus nothing for merged patches (they are in
-  `origin/main-5.0` already). The integration branch must contain the same `origin/main-5.0` (section 4, first item).
+  `origin/main-5.0` already; *since decision 3ew in the feature branch: in the script, `origin/HCD-608-dse-to-hcd2-feat`
+  takes the place of `origin/main-5.0` in the `worktree add` line*). The integration branch must contain the same
+  `origin/main-5.0` (section 4, first item).
 * Expected `--stat`: only `conf/cassandra.yaml`, `conf/cassandra_latest.yaml`, `test/conf/latest_diff.yaml`,
   `test/unit/org/apache/cassandra/schema/DefaultMemtableConfigurationTest.java`,
   `test/distributed/…/dsecompat/MixedModeReadWriteTest.java` and `.gitignore` (the `bdp/` entry), with the hunks of 1.7
@@ -3350,7 +3413,9 @@ cd - && git worktree remove --force $S/split-check
   (`DseSaiFormatCompatibilityTest`, the fixtures' README and `DseFixtures`) are in a comparison against P38's tree only
   when `patch-tops.txt` lists its head, as they are on the integration branch; else they are its expected difference.
 * When every patch is merged: `git diff origin/main-5.0 eolivelli/dse-to-cc5-integration -- $PATHS` shows the
-  exclusions only.
+  exclusions only. *Since decision 3ew: `git diff origin/HCD-608-dse-to-hcd2-feat eolivelli/HCD-608-integration`, the
+  goal of the layout (the feature branch with the integration branch's tree), before the feature branch is merged
+  into `main`.*
 * Before P21–P25 merge, and once at the end: the full `NONE` invariance suite (`plan/gate-3ch-unit-classes.txt` and the
   in-JVM classes of `plan/stages.md` section 4) on the top of the stacks.
 
@@ -3370,7 +3435,9 @@ cd - && git worktree remove --force $S/split-check
     review round;
   * `origin/main-5.0` is merged into the integration branch whenever the patches are rebased on a newer `main-5.0`, and
     as patches merge (their content is then identical on both sides, so the merge is clean);
-  * the code-only view is refreshed only when the owner asks.
+  * the code-only view is refreshed only when the owner asks. *Since decision 3ew it is the integration branch
+    `HCD-608-integration` (fork PR #132, draft against `main`, synced to `datastax/cassandra` by the skill), rebuilt
+    with every patch at each refresh and force-pushed; its old PR #45 was closed by the rename.*
 * On `dse-to-cc5-split-fixes` so far (2026-10-28): `357e1c5f0c` (P00: its review fixes) and `14868e32a0` (P01: its
   cleanups and review fixes), merged into `dse-to-cc5-integration` as `cacea6614f`. The branch started from
   `dse-to-cc5-s14-multidc` at `7821686b8e` (the fourth sync) and was merged into the integration branch directly, not
@@ -3896,8 +3963,8 @@ blocks (7.2.20); both confirmed by the owner the same day (7.1.40).
    the first DSE 6.8.65 lab cluster came from the creator's permissions, `GRANT ALL` or two separate grants. The owner
    then chose to keep writing the pair in `DSE_6` ("Keep the pair", 7.1.16). The user-facing texts are corrected in this
    round and await the upgrade owner's approval (7.2.6); the earlier records (`plan/stages.md` decision 3f and the lab
-   M1 notes of stage 9, `HISTORY.md` of 2026-09-26, `collect/REVIEW-ROUND3.md`) stay as written. Nothing else is open
-   in this question.*
+   M1 notes of stage 9, `HISTORY.md` of 2026-09-26, deleted since by decision 3ea and read from the git history,
+   `collect/REVIEW-ROUND3.md`) stay as written. Nothing else is open in this question.*
 6. **The corrected texts on how DSE stores `MODIFY`, and how to revoke one granted in `DSE_6`** (decision 3dt, after
    7.2.5). Written in this round, marked as awaiting the upgrade owner's approval: `SECURITY.md`, section 2's table (the
    row of the pair, whose former text also said that a revoke on either product revokes everywhere: DSE's
@@ -4306,7 +4373,7 @@ Every PR in the table carries the label `dse6-split` (section 4); the owner foll
 | # | Branch | Base | PR | Status | Moved methods, cleanups, notes |
 |---|---|---|---|---|---|
 | P00 | `dse6/p00-dtest-instance-stop` | main-5.0 | #75 (draft; still open on the fork, its state left to the sync of P00 to P26) | merged: ported to origin (`datastax/cassandra#2733`; label `dse6-ported-to-origin`, 3dt; label `dse-to-hcd2` on the origin PR, 3dv) and merged there into `main-5.0` on 2026-11-09 (`79e715ee29`) | at `86c8705c39` (rewritten with the author of section 4, 3ds, then with the subject `HCD-608: …` and without trailing blank lines, 3dt; the same tree); new tests `InstanceStopDeletesObsoleteSSTablesTest`, `WithPropertiesTest`; review fixes ported to the integration branch (`357e1c5f0c`); P13 to P17, P19 and P20 merge after it (3dx), no longer waiting on it since its merge |
-| P01 | `dse6/p01-fixtures` | main-5.0 | #77 (draft) | PR open; ported to origin (`datastax/cassandra#2736`, draft, label `dse-to-hcd2`, 3dv) | at `db3552a989` (rewritten with the author of section 4, 3ds, 3dr having recorded it as a re-push; then with the subject `HCD-608: …` and without trailing blank lines, 3dt; the same tree); C1; RAT also excludes `test/**/*.tsv`; cleanups and review fixes ported to the integration branch (`14868e32a0`) |
+| P01 | `dse6/p01-fixtures` | `HCD-608-dse-to-hcd2-feat` (3ew; main-5.0 before) | #77 (draft) | PR open; ported to origin (`datastax/cassandra#2736`, draft, label `dse-to-hcd2`, 3dv) | at `db3552a989` (rewritten with the author of section 4, 3ds, 3dr having recorded it as a re-push; then with the subject `HCD-608: …` and without trailing blank lines, 3dt; the same tree); C1; RAT also excludes `test/**/*.tsv`; cleanups and review fixes ported to the integration branch (`14868e32a0`) |
 | P02 | `dse6/p02-flag` | P01 | #78 (draft) | PR open; ported to origin (`datastax/cassandra#2737`, draft, label `dse-to-hcd2`, 3dv) | at `3f8cc78756` (one commit, the text fixes squashed in; `ddc2303024` rewritten with the author of section 4, 3ds, then with the subject `HCD-608: …` and without trailing blank lines, 3dt; the same tree); C1, C3, C5; new test `DseCompatTest` (the release-version test moved from `DseDialectVersionsTest`); `CompatStatusTest` trimmed (`printsTheDialectPeersAndTheRefusalsInDse6Mode`, taken over by the integration branch; the `DSE_6` methods of P05, P09, P16 and P17 added by them; new `aServerWithoutTheAttributesHasNoCompatibilityStatus`; `requireAuthentication()` back in P06); `CompatStatus` with P02's lines only, P05, P06, P09, P11, P12, P16 and P17 restore the rest; texts per 1.8, what P09, P10, P11, P12 and P15 restore listed under P02; cleanups and review fixes ported to the integration branch (`32dad18ee3`, then the split of `CompatStatusTest`, `f7ea1c46e7`) |
 | P03 | `dse6/p03-dse-local-keyspaces` | P12 | #79 (draft) | PR open; ported to origin (`datastax/cassandra#2738`, draft, label `dse-to-hcd2`, 3dv) | at `9a32947627` (restacked on P10's follow-up of 3eh at the sync of P00 to P26, 2026-11-09, recorded by decision 3eo); before it, at `4fc67b4a22` (restacked on P11's follow-up, the same patch, 2026-10-30; before: `2ada826a20`, restacked on P12, the same content, 3dx; before: `ee9089be56`, one commit; `ef9ab28d88` rewritten with the author of section 4, 3ds, then with the subject `HCD-608: …` and without trailing blank lines, 3dt; the same tree); new test `DseLocalKeyspacesTest`; new code: `StorageService.getEffectiveOwnership(null)` on the keyspaces that own token ranges (a 13th call site, 1.2); two javadocs and a comment reworded; nothing to restore (1.8); ported to the integration branch (`031262ddbe`); merges after P12; the origin port restacked (3dz) |
 | P04 | `dse6/p04-nodes-import` | P02 | #80 (draft) | PR open; ported to origin (`datastax/cassandra#2739`, draft, label `dse-to-hcd2`, 3dv) | at `244879399b` (one commit; first pushed as `7b3f0f804b`, rewritten with the author of section 4, 3ds, then with the subject `HCD-608: …` and without trailing blank lines, 3dt; the same tree); C1, C7 (the import marker names `.imported-by-hcd-<host id>`, `.hcd-import-marker.tmp`); new method `dse6ModeImportsTheMixedPhaseFilesOfOneDataCenter`, `readsPeersOfBothVersions` split in two; two methods of `CC4NodesFileReaderDseTest` and its network imports join P11; review fixes of the nodes import; behaviour outside `DSE_6` (1.2), kept as it is by the owner ("Leave as is", 7.1.8); texts P17 restores listed under P04; ported to the integration branch (`d5d5c0e7c3`) |
@@ -4344,7 +4411,7 @@ Every PR in the table carries the label `dse6-split` (section 4); the owner foll
 | P36 | `dse51/p36-preflight-schema-inspection` | P35 | #122 (draft) | PR open (3ei) | at `7288d70512` (decision 3ev, 2026-11-17: on P35 at `7371bcc97a`, its two follow-ups of 3ev); before it, at `483c09b065` (decision 3et, 2026-11-17: on P35 at `a710cc2618`, the first commit with the conflict of the dse51 views of an incomplete report, a new test); before it, at `4c4e0d64f3` (decision 3eo, 2026-11-15: on P35 at `53462a75b6`, rebased without conflicts and unchanged); before it, at `6bfd4df380` (decision 3en, 2026-11-15: three commits, on P35 at `5845483fb5`, the third `6bfd4df380`, items 89 and 90: no schema change in the mixed phase, the sort of `MIXED_SOURCES` removed; 12 files, +2 956/−273, no new file (production and configuration 6 files, +1 352/−216; tests 6 files, +1 604/−57); ported with the batch, `38da378bd8`); before it, at `f103d42b3e` (the follow-up batch of 3el and 3em, 2026-11-14: two commits, on P35 at `3a4c7df1ba`: the commit of the review rebased unchanged, `d7d1e84b9a`, and the commit of 3el, items 63, 64, 74 and 82, with P35's texts; 12 files, +2 537/−258, no new file (production and configuration 6 files, +1 244/−201; tests 6 files, +1 293/−57); ported to the integration branch with the batch, `b783ab0dad`); before it, at `c0b7521732` (one commit, on P35 at `7cb24f201a`); five review rounds; 11 files, +1 864/−182, no new file (production 6 files, +924/−134; tests 5 files, +940/−48); `dsepreflight` checks the schema and the access controls of a DSE 5.1.51 node, read offline from the big `me` sstables of `system_schema` and `system_auth.role_permissions` (`SchemaInspector.forDse51`, DSE 6's parsers with what DSE 5.1 has and lacks), and aggregates DSE 5.1 reports (`DSE51_REPORT` lifted); blocking: SASI indexes, views restricted to rows in a node's schema (the remedy, the view dropped and created again, marked as not validated), the row a failed `UNRESTRICT ROWS` on a view leaves (no repair given), tables restricted to rows and `rows/` grants, COMPACT STORAGE with its DSE 5.1 remedy, and DSE 6's other schema checks, graded as for DSE 6; a warning: proxy grants; the aggregate names the nodes of each restricted view and leftover row, and refuses other DSE 5.1 releases and DSE 6 reports beside DSE 5.1 ones; the report at `FORMAT_VERSION` 1, its `dse51` section with the two view lists; no replication check for DSE 5.1; no change of behaviour in the server; decided by 3el (9.7, items 63 to 67; 63 and 64 applied in the follow-up batch, the commit carrying P35's texts of items 64, 74 and 82): the replication of `system_auth`, the tool's and P33's texts on restricted views, the additions beyond the entry, the size and the points the tests do not reach; the local trial of item 18 done (2026-11-07: the remedy for a restricted view validated, the repair of the leftover row chosen, the follow-ups of P33's and P36's texts proposed in item 64); the lab cell 16 not run; carries to the runbook the schema changes on DSE 5.1, the `REVOKE` after `UNRESTRICT ROWS`, the flush of `system_auth` and the aggregate of every node's report; ported to the integration branch (`9b85bf3f6d`, on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`, built on `3593a4c847`) |
 | P37 | `dse51/p37-preflight-paxos-rollback` | P36 | #123 (draft) | PR open (3ei) | at `3e14c94334` (decision 3ev, 2026-11-17: on P36 at `7288d70512`, its follow-up of 3ev); before it, at `ad08121ce4` (decision 3et, 2026-11-17: on P36 at `483c09b065`, the first two commits with the conflicts of PAXOS_ROLLBACK_EXCLUDED); before it, at `93f400f1c6` (decision 3eo, 2026-11-15: on P36 at `4c4e0d64f3`, rebased without conflicts and unchanged); before it, at `bc2f743e15` (decision 3en, 2026-11-15: three commits, on P36 at `6bfd4df380`, the third `bc2f743e15`, item 90: the sort of `ROLLBACK_CHECK_REPORT_SKIPPED` removed; 19 files, +3 393/−118, four new (production and configuration 11 files, +1 529/−110; tests 8 files, +1 864/−8); ported with the batch, `38da378bd8`); before it, at `f16db0f663` (the follow-up batch of 3el and 3em, 2026-11-14: two commits, on P36 at `f103d42b3e`: the commit of the review rebased unchanged, `891204394f`, and the commit of 3el, items 75, 76, 78 and 80, the remedies naming the companions, and a comment naming the procedure documents reworded; 19 files, +3 393/−118, four new (production and configuration 11 files, +1 531/−110; tests 8 files, +1 862/−8); ported to the integration branch with the batch, `b783ab0dad`); before it, at `cd79abe8f2` (one commit, on P36 at `c0b7521732`); seven review rounds; 18 files, +3 252/−118, four new (production 10 files, +1 497/−110; tests 8 files, +1 755/−8); `dsepreflight`'s Paxos rollback (`--paxos-rollback`) reads a node going back to DSE 5.1, told apart as the node inspection tells a DSE 5.1 node: its big sstables from scratch copies, its data centers from `system.local` and `system.peers` of the `pre-hcd-<timestamp>` snapshot, the proposals DSE 5.1 stored at 10 or 11 decoded through P31's mapping, the report with `rollback_to: DSE 5.1`; the new rollback check (`--rollback-check`, `Dse51RollbackInspection`), on a drained HCD 2.0 node before the restore, blocking: sstables other than big `me` with a numeric generation, a transaction log, a commit log segment that holds an entry, hints files of another version or with an empty or damaged descriptor, the snapshot of the system tables missing, ambiguous or without sstables, a metadata directory without the 5.1 marker, inputs that cannot be read; version-1 hints accepted and listed by target, warnings for targets `system.peers` does not show running DSE 5.1 (confirmed by A67) or does not know (its reason refined by A67, 9.7, item 78), and for SAI files; what the rollback removes, may remove and keeps listed; the aggregate skips its reports; items 22 and 39 applied: the rollback keeps the 5.1 marker and removes P30's record and its `.tmp` (listed for removal), P35's node inspection blocks a record beside the marker, P33's workloads refusal names the record only; no change of behaviour in the server; decided by 3el (9.7, items 68 to 76, and items 78 and 80, raised by A67; 75, 76, 78 and 80 applied in the follow-up batch, with the remedies of `HINTS_DESCRIPTOR_UNREADABLE` and `HINTS_VERSION` naming the companions, left by P38's review; 74 a change to P35): the new Paxos test class, the marker kept with the change to P35, the refusals and additions beyond the entry, two readings of the entry, the size, the texts every run of the tool shows, P35's `DSE6_UPGRADE_FILES` text, the points the tests do not reach and the saved caches directory no option sets; the lab cells 6 and 7 not run; carries to P38 the hints by target (the warning of hints for HCD 2.0 targets stays in P37, unchanged), to the runbook the DSE 5.1 rollback steps; ported to the integration branch (`4bdfda255d`, on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`, built on `74ff5ab272`) |
 | P38 | `dse51/p38-hints-v1-writer` | P37 | #129 (draft) | PR open (3ei) | at `cc078f9964` (decision 3ev, 2026-11-17: on P37 at `3e14c94334`, rebased without conflicts and unchanged); before it, at `678dfd9484` (decision 3et, 2026-11-17: on P37 at `ad08121ce4`, rebased without conflicts and unchanged); before it, at `871dce8710` (decision 3eo, 2026-11-15: two commits, on P37 at `93f400f1c6`, the first with one conflict, the imports of `HintsServiceTest`, whose imports of HCD-473 in `main` are kept with P38's, the second rebased unchanged); before it, at `1d0ef5db63` (decision 3en, 2026-11-15: two commits, on P37 at `bc2f743e15`, the first merged with P34's check of 3en in `UnfilteredSerializer` (one walk, one `Pre40DeletionTimeException` carrying the time), the second rebased unchanged; 31 files, +3 094/−109, five new (production and configuration 18 files, +1 029/−71; tests 13 files, +2 065/−38); ported with the batch, `38da378bd8`); before it, at `95fa080a14` (the follow-up batch of 3el and 3em, 2026-11-14: two commits, on P37 at `f16db0f663`: the commit of the review rebased as `bf87b74585`, one conflict in `Dse51RollbackInspection` merged with P37's commit of 3el, and the commit of 3em, item 84 (the case of the LIVE delta and the refusal its port carried, moved here); 31 files, +3 100/−106, five new (production and configuration 18 files, +1 035/−68; tests 13 files, +2 065/−38); ported to the integration branch with the batch, `b783ab0dad`); before it, at `867b421787` (one commit, on P37 at `cd79abe8f2`); six review rounds; 28 files, +2 916/−58, five new (production and configuration 16 files, +990/−46; tests 12 files, +1 926/−12); in the storage mode `DSE_5_1` every hints file at hints version 1, its mutations at messaging version 11, as DSE 5.1.51 reads them; hints with a time past 2038, or larger at 11 than the buffer takes, refused before the buffer, counted and logged; `HintsService.tryWrite` for `StorageProxy` at `ANY`; in `DSE_5_1` mode a `hints_compression` DSE 5.1.51 cannot build refused at start (item 77); P37's rollback check reads each version-1 file to its end (`HINTS_DAMAGED`, `HINTS_UNVERIFIED`, `HINTS_TRUNCATED`; item 79); no change of behaviour or bytes in the other modes; then open to the owner (9.7, items 83 to 87, decided by 3em): no start check with `NONE`, which delivers version-1 files, the LIVE complex deletion at 11 on the series' branches, the refusals and the API beyond the entry, the points the tests do not reach and the size; the lab cell 12 not run; carries to the runbook the `hints_compression` the mode accepts, the remedies of `HINTS_DAMAGED`, `HINTS_UNVERIFIED` and `HINTS_TRUNCATED` and the delivery of the version-1 files after the flag drop, to the follow-up batch, with item 84, P10's follow-up under the series' base and the two cases of the port, and P37's remedies naming the hints companions, to the lab cell 12; ported to the integration branch (`ccf161f1ec`, on `dse-to-cc5-split-fixes` and `dse-to-cc5-integration`, built on `bc8167b185`; 29 files, +3 050/−65, the split commit with a test the split branch cannot hold, the LIVE complex deletion read by a 32-bit reader and a hint fitting at 12 and not at 11, a refusal counted if the codec refuses a header minimum past 2038 while it sizes a LIVE delta, and `SerializationHeader`'s javadocs naming both DSE modes and the hints files) |
-| P39 | `dse6/p39-operator-docs` | main | #130 (draft) | PR open (3es) | at `cad23b11a5` (decision 3ev, 2026-11-17: the texts of 3ev, the preflight's `INCOMPLETE` and the lab run's findings, at the source `f662db230f`, copied); before it, at `158ff29964` (decision 3es, 2026-11-17: the upgrade from DSE 5.1 added at the source, `0dbaac4515`, and copied: the new `RUNBOOK-DSE51.md`, `OVERVIEW.md` section 5, `PREFLIGHT.md` section 7, `SECURITY.md` section 5, the pointers of `RUNBOOK.md` and the reference, the local SAI `aa` rollback check and three runbook fixes; 6 files, +7 734/−0; title and body naming DSE 5.1, 6.8 and 6.9; `ant rat-check` 0 unknown licences, 6 014 files Apache-licensed, the six included); before it, at `c60059a4f6` (decision 3eq, 2026-11-16: the owner's answers to 10.1 applied at the source, `9229768dc7`, and copied: the licence header, section 8 of `OVERVIEW.md` as code areas, the approval history neutral; 5 files, +6 532/−0; `ant rat-check` 0 unknown licences); before it, at `be64a56be0`, local (decision 3ep, 2026-11-16: one commit on `main` at `5141da547d`, not stacked on any patch; documentation only, the five reader documents `OVERVIEW.md`, `RUNBOOK.md`, `RUNBOOK-REFERENCE.md`, `PREFLIGHT.md` and `SECURITY.md` of `docs/dse-to-cc5/`, copied byte for byte from `dse-to-cc5`, which stays their source; 5 files, +6 585/−0; no code, test or build change; the content rule, what is left out and the refresh procedure in section 10; the documents made to stand alone first at the source, `6a94b7dae9` and, after the review, `2530145645`; the skill mirrors it as a root PR on `main`, and a refresh as a `RESTACK`) |
+| P39 | `dse6/p39-operator-docs` | `HCD-608-dse-to-hcd2-feat` (3ew; main before) | #130 (draft) | PR open (3es) | at `cad23b11a5` (decision 3ev, 2026-11-17: the texts of 3ev, the preflight's `INCOMPLETE` and the lab run's findings, at the source `f662db230f`, copied); before it, at `158ff29964` (decision 3es, 2026-11-17: the upgrade from DSE 5.1 added at the source, `0dbaac4515`, and copied: the new `RUNBOOK-DSE51.md`, `OVERVIEW.md` section 5, `PREFLIGHT.md` section 7, `SECURITY.md` section 5, the pointers of `RUNBOOK.md` and the reference, the local SAI `aa` rollback check and three runbook fixes; 6 files, +7 734/−0; title and body naming DSE 5.1, 6.8 and 6.9; `ant rat-check` 0 unknown licences, 6 014 files Apache-licensed, the six included); before it, at `c60059a4f6` (decision 3eq, 2026-11-16: the owner's answers to 10.1 applied at the source, `9229768dc7`, and copied: the licence header, section 8 of `OVERVIEW.md` as code areas, the approval history neutral; 5 files, +6 532/−0; `ant rat-check` 0 unknown licences); before it, at `be64a56be0`, local (decision 3ep, 2026-11-16: one commit on `main` at `5141da547d`, not stacked on any patch; documentation only, the five reader documents `OVERVIEW.md`, `RUNBOOK.md`, `RUNBOOK-REFERENCE.md`, `PREFLIGHT.md` and `SECURITY.md` of `docs/dse-to-cc5/`, copied byte for byte from `dse-to-cc5`, which stays their source; 5 files, +6 585/−0; no code, test or build change; the content rule, what is left out and the refresh procedure in section 10; the documents made to stand alone first at the source, `6a94b7dae9` and, after the review, `2530145645`; the skill mirrors it as a root PR on `main`, and a refresh as a `RESTACK`) |
 | P40 | `dse6/p40-sai-format-tests` | preview | #131 (draft) | PR open (3er) | at `5bb1bfa1dd` (decision 3er, 2026-11-16: one commit on the preview branch at `7927cd5d6e`, test-only, like P21: `DseSaiFormatCompatibilityTest`, the SAI files of DSE 6.8 and 6.9 read without a build, with and without the pin, and written with the pin; two differences in the postings accepted by the owner and asserted, the one posting per partition of an `aa` flush and the stale posting of DSE's `ca` files; the fixtures' README corrected for the 6.9.26 values; 3 files, +1 333/−6; four review rounds; ported to the integration branch, `6a928e2e9f`) |
 
 Status values: planned, in progress, blocked, PR open, merged.
@@ -4356,7 +4423,9 @@ plan). With P17 in it, P22 to P25 (and P21, if the owner agrees, 7.2.17; the own
 *Opened (decision 3dy): P22 (#99) and P21 (#103) on it, P23 to P25 stacked on P22; the branch was not rebuilt.*
 *Decision 3dz: on `datastax/cassandra` as the mock PR's port, #2754 (label `dse-to-hcd2`, still at `f228cb324a`
 there). Rebuilt as `a7b7c2fcf5`: merges of P00, P17 (the chain P01 to P17), P18 and P26 (P19, P20 and P26); P21 to P25
-rebased on it (section 4).*
+rebased on it (section 4).* *Decision 3ew (2026-11-18): the mock PR #94 has base `HCD-608-dse-to-hcd2-feat` (the
+branch still `main` plus the merges, built on `main` at `5141da547d`, `7927cd5d6e` since 3eo); it is closed once the
+server-side PRs are in the feature branch and the preflight PRs are retargeted there.*
 
 All 26 patches, P00 to P25, are open (decision 3dy), as draft PRs with the label `dse6-split`, and P26 is planned
 (7.2.14); follow-up commits on P15, P18 and P20 are in progress (7.2.11, 7.2.13, 7.2.16, 7.2.18); P00 to P12 and P18 are
@@ -4482,6 +4551,13 @@ lab check, one on DSE 6.8.65 pending; ported to the integration branch; the skil
 *On 2026-11-17, decision 3es: P39 refreshed with the upgrade from DSE 5.1 (the new `RUNBOOK-DSE51.md`, six files now),
 the local check on DSE 6.8.65 of P40's pending lab check (run, 10.2's item 1 answered) and three runbook fixes; its
 title and body name DSE 5.1, 6.8 and 6.9.*
+*On 2026-11-18, decision 3ew: the branch layout of section 4. The feature branch `HCD-608-dse-to-hcd2-feat` created on
+the fork at `origin/main` `26b505b7b1`, not on `datastax/cassandra` yet (the skill's next plan creates it there); the
+fork PRs #77 (P01), #94 (the preview) and #130 (P39) retargeted to it, the others unchanged on their parent branches;
+their origin PRs still on `main` (#2736, #2754, #2807) for the skill to move. The code-only view renamed
+`HCD-608-integration`, rebuilt with every patch (`24c7612508`, three commits on `b8bdd16490`) and opened as draft fork
+PR #132 against `main`, label `dse6-split`; its old PR #45 closed by the rename. The skill taught the layout
+(`ef85f8c0e7`, section 4); the origin side follows at its next sync.*
 
 ## 9. The DSE 5.1 series (P27 onward, decision 3ee)
 
@@ -9743,8 +9819,9 @@ P39, `dse6/p39-operator-docs` (title
 `… from DSE 6.8 and 6.9` before; opened as draft PR #130 with the label `dse6-split`), holds the reader documents of the
 project and nothing else. It is part of the
 series and synced to `datastax/cassandra` by the skill like the other patches, but it is not stacked: one commit on
-`main`, independent of the others in git (no patch below or above it, no conflict), but merged with or after them, since
-it describes the behaviour they deliver (the mode, `dsepreflight`, `nodetool compatstatus` and their texts are not in
+`main` (its PR's base the feature branch `HCD-608-dse-to-hcd2-feat` since decision 3ew, `main` before), independent of
+the others in git (no patch below or above it, no conflict), but merged with or after them, since it describes the
+behaviour they deliver (the mode, `dsepreflight`, `nodetool compatstatus` and their texts are not in
 `main` without them). The prefix is `dse6/` because the documents first covered the upgrade from DSE 6.8 and 6.9 only
 and because the skill takes only `dse6/` and `dse51/` heads; since decision 3es they cover the upgrade from DSE 5.1.51
 too (`RUNBOOK-DSE51.md` and the DSE 5.1 sections of the four common documents), the prefix kept. **Status:** open as
@@ -9893,7 +9970,7 @@ H=$( { git grep -n -I -i -E 'eolivelli|\bbob\b|alice|claude|anthropic|agents\.md
         eolivelli/dse-to-cc5 -- $F || true; } | grep -v -E '10800000|JDK-8177809' || true)
 if [ -n "$H" ]; then printf '%s\n' "$H"; echo "publication grep: the lines above need a look"; exit 1; fi
 git worktree remove -f -f "$W" 2> /dev/null || true
-git worktree add --detach "$W" "eolivelli/$B^"      # the same base: no rebase (eolivelli/main to rebase, below)
+git worktree add --detach "$W" "eolivelli/$B^"      # the same base: no rebase (the feature branch to rebase, below)
 cd "$W"
 git checkout eolivelli/dse-to-cc5 -- $F
 # -C keeps the message and the author; add --edit when the sections the message lists changed
@@ -9910,6 +9987,9 @@ Then the PR body's file list and sizes, if they changed (`gh api -X PATCH repos/
 the next sync of the skill, which mirrors the force-push with a `RESTACK` (the mock scenario `t_docs_root`). The base
 stays the commit of `main` P39 was built on: no restack is ever needed, since no patch is below or above it; rebase it
 on `main` only when `main` gains a change to one of the six paths (then `eolivelli/main` in the `worktree add` line).
+*Since decision 3ew its PR's base is the feature branch: the commit stays on its commit of `main` (an ancestor of the
+feature branch, so the PR still lists its one commit), and it is rebased onto `eolivelli/HCD-608-dse-to-hcd2-feat`
+in the `worktree add` line only when the feature branch gains a change to one of the six paths.*
 A new reader document joins the content rule here and the list `F` above, in the same commit of `dse-to-cc5`.
 
 **Refresh of 3es (2026-11-17).** The sixth file, `RUNBOOK-DSE51.md`, joined the content rule and `F` in the records
