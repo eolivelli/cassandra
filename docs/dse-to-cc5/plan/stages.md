@@ -5100,6 +5100,48 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    above and in `plan/patches.md`, and the short lines of `README.md`'s long paragraph, kept to avoid reflowing it.
    `plan/patches.md` is updated (sections 1.7, 4, 5, 7.2, 8 and 10); `README.md` notes the pin's removal, fork PR #45
    closed by the rename and replaced by #132, and `RUNBOOK-DSE51.md`'s status.
+3ey. (2026-11-19) **P02's review answered: the trie index format version that DSE_6 sets is logged, `DseCompat` cites
+   the fixtures that exist; the series restacked on it.** The reviewer of the public PRs approved P01 without comments
+   and P02 with two, both taken:
+   1. "nit: would be nice to have a log here", on the silent `setString` of `cassandra.trie_index_format_version` in
+      `DatabaseDescriptor.applyDse6SSTableOutput` (reached from `applyInternodeCompatibilityMode`). The mode now logs
+      `internode_compatibility_mode DSE_6 sets cassandra.trie_index_format_version=bb, which was not set: DSE 6 cannot
+      read newer trie indexes` (the key from `getKey()`), at INFO on every path, the node included: it is the expected
+      case and asks nothing of the operator, and on the node the mode itself is announced with a WARN once the
+      version is verified (`verifyDse6SSTableFormat`). The tools print WARN and above only (`conf/logback-tools.xml`),
+      so the output of the sstable tools, `nodetool` and `dsepreflight` does not change. The three
+      `InternodeCompatibilityMode*Test` classes, which already capture the log, assert the line, and
+      `InternodeCompatibilityModeTest` its absence when the property is already set. The DSE_5_1 mode (P28) sets no trie version (it writes big) and logs what it forces, so
+      no follow-up in the DSE 5.1 series.
+   2. The javadoc of `DseCompat.isDse6ReleaseVersion` cited `system-local.json`, `nodes-local.json` and
+      `nodetool-gossipinfo.txt` under `test/data/dse-compat`, which never existed; it now cites DSE's node metadata
+      files `nodes/dse-6.8.65/local` and `nodes/dse-6.9.26/local`, and `gossip/dse-6.9.26/gossipinfo.txt`, which hold
+      `4.0.0.6865` and `4.0.0.6926`. A sweep of every fixture path cited in `src/`, `test/unit`, `test/distributed`
+      and the fixtures' README at the tips of P38, P21 and P40 found no other dangling fixture reference; the README
+      (P01, approved, unchanged) cites for provenance the capture files of `docs/dse-to-cc5/collect/`, which are
+      outside the series' tree by design.
+   One follow-up commit on P02, `4963686d29` (IBM identity); every branch above it restacked bottom-up without a
+   conflict, `git range-diff` "=" for every commit but P02's new one; the preview rebuilt as `7f241c6b4a` (merges of
+   P17, P18 and P26, the same messages; the merge of P26 conflicts as before on the javadoc of
+   `DseViewHiddenColumnCatalog`, resolved with the preview's content), its tree the old one plus P02's change; P21 to
+   P25, P40 and the DSE 5.1 series rebased on it. P01, P39 and P00 do not move. New tips: P38 `1ce2f00ae1`, P21
+   `cba6e65aa9`, P40 `796f5b3ae8` (every head in `plan/patches.md` section 4). The port: `2e5e5b6655` on the
+   integration branch, the five files equal to P38's. Acceptance: the union of the series (P38's tip merged with P21,
+   P40 and P39) against the integration tree, the private paths left out, differs only in the six files of the guard
+   wording (`plan/patches.md` 7.2.29) and the `bdp/` lines of `.gitignore`. `HCD-608-integration` rebuilt on
+   26b505b7b1: `23e981e03f`, `e9f3beb270`, `855e8bf6a6`, the old view plus the change. Gate (JDK 17): at P02's tip
+   `ant jar`, checkstyle and checkstyle-test, `InternodeCompatibilityModeTest` (21),
+   `InternodeCompatibilityModeToolTest` (1), `InternodeCompatibilityModeClientTest` (1),
+   `Dse6TrieVersionInitialisedEarlyTest` (1), `DatabaseDescriptorRefTest` (1), `DseCompatTest` (7), in-JVM
+   `Dse6ModeSmokeTest` (2, its node logging the line); the same at P38's tip (`ant jar`, checkstyle; `DseCompatTest`
+   17 there) and on the integration branch (`ant jar`), the tests run before the last review round, which changed a
+   code comment and the messages only, then `ant jar` (and checkstyle at P02 and P38) again on the final heads; the
+   view's commit 1 builds the production jars alone. Two review rounds of the follow-up and the port, six findings
+   each: the wording of the line, the commit messages (the tools' WARN, the tests' claims, the gating statements),
+   the code comment, a test comment and the tests the port names fixed; the reader documents' list of the lines a
+   DSE_6 start logs (A.1 of `RUNBOOK-REFERENCE.md`) not extended, since it lists WARN lines and the reader documents
+   are not changed by this batch: open for the owner, an INFO line not listed there.
+   `plan/patches.md` is updated (sections 4 and 8).
 
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
