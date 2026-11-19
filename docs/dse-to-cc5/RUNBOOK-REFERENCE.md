@@ -266,17 +266,17 @@ without internode TLS and with `internode_encryption: dc`, `rack` and `all`) and
 1. **Prepare the cluster, on DSE** (section 1, with "Security first", appendix B and appendix C). First bring every node
    to the latest DSE 6.8 or 6.9 patch release, with DSE's own procedure (section 1, "Required DSE release"; as of this
    version 6.8.66 or 6.9.26). Then remove what HCD 2.0 does not support (DSE features outside DSE core, `RESTRICT`,
-   row-level access controls and scheme permissions, materialized views with unsupported hidden columns), pin the
-   drivers to native protocol V4, turn off the NodeSync flag of every replicated table (user tables and DSE's own: HCD
-   2.0 has no NodeSync and ignores the flag), and decide the SAI on-disk version to pin (section 2). If these changes
-   touched `dse.yaml` or `cassandra.yaml`, restart every DSE node once, one at a time, so that they take effect
-   (section 1, "Order of work", step 2b; with no such change, no restart is needed). With internode TLS on DSE 6.9, turn
-   on DSE's legacy TLS port in that restart (required: without it, a node rolled back to DSE can stay unreachable for
-   the other DSE nodes until one of them is restarted; the preflight blocks without it; section 1, "Internode TLS on
-   DSE 6.9"). Give `system_auth` replicas in every data center (three, or as many as the data center has nodes,
-   recommended; single-node and small development clusters can stay as they are), with several data centers on
-   `NetworkTopologyStrategy` with `system_distributed`, `system_traces` and DSE's replicated keyspaces, with replicas in
-   every data center, and repair what changed (section 1 item 7).
+   row-level access controls and scheme permissions, materialized views with unsupported hidden columns, the `VECTOR`
+   columns of DSE 6.9), pin the drivers to native protocol V4, turn off the NodeSync flag of every replicated table
+   (user tables and DSE's own: HCD 2.0 has no NodeSync and ignores the flag), and decide the SAI on-disk version to pin
+   (section 2). If these changes touched `dse.yaml` or `cassandra.yaml`, restart every DSE node once, one at a time, so
+   that they take effect (section 1, "Order of work", step 2b; with no such change, no restart is needed). With
+   internode TLS on DSE 6.9, turn on DSE's legacy TLS port in that restart (required: without it, a node rolled back to
+   DSE can stay unreachable for the other DSE nodes until one of them is restarted; the preflight blocks without it;
+   section 1, "Internode TLS on DSE 6.9"). Give `system_auth` replicas in every data center (three, or as many as the
+   data center has nodes, recommended; single-node and small development clusters can stay as they are), with several
+   data centers on `NetworkTopologyStrategy` with `system_distributed`, `system_traces` and DSE's replicated keyspaces,
+   with replicas in every data center, and repair what changed (section 1 item 7).
 2. **Run the preflight tool on every DSE node** (section 1, item 0). `dsepreflight` only reads the node's files and
    reports `READY` (exit 0), blocking findings (exit 1), each with what to do, or `INCOMPLETE` (exit 3) when the live
    state of `--nodetool` could not be read completely; exit 2 means it could not inspect the node. Fix the findings and
@@ -513,6 +513,14 @@ request, unlike a refused one, may have run, so retrying it is safe only for an 
 
 * **Only DSE core.** DSE Search, Graph, Analytics, DSEFS/CFS and Advanced Replication are not supported by HCD 2.0 and
   never will be: appendix B lists what must be removed or disabled on DSE before the upgrade.
+
+* **No vector search.** ANN workloads and tables with `VECTOR` columns, which only DSE 6.9 has among the supported
+  releases, are not supported by the in-place upgrade from DSE 6.9 to HCD 2.0: no step of this procedure upgrades them.
+  Before section 1 item 0, remove those columns or tables, or move that data by other means (appendix B). The preflight
+  tool blocks on every table with a vector column, at any depth of its type (a collection, a tuple, a field of a user
+  type), and names the indexes on those columns and the materialized views that select them (`VECTOR_COLUMN` in
+  [PREFLIGHT.md](PREFLIGHT.md)). Until the flag drop an upgraded node refuses every ANN query, whichever replicas it
+  would read (`the ANN operator`, appendix A.8), and no schema change is made (section 1 item 5).
 
 * **Only the latest DSE 6.8 or 6.9 patch release.** The cluster must run the latest DSE 6.8 or 6.9 patch release at
   the time of the upgrade: as of this version DSE 6.8.66 or DSE 6.9.26 (section 1, "Required DSE release"). The
@@ -2992,12 +3000,13 @@ internode_compatibility_mode NONE` — available after the flag drop.
 
 To the client: `DSE 6 compatibility mode: <feature> is not available while the upgrade from DSE 6 is in progress; run
 the query once internode_compatibility_mode is NONE on every node`, where `<feature>` is `an index hint`, `an SAI
-optimizer option` (the `WITH optimizer_options = {…}` clause of a `SELECT` that filters rows, on an index or with
-`ALLOW FILTERING`; this check lets a read by key alone through, since the options have no effect on it), `a
-disjunction (OR) in the WHERE clause`, `a nested group of conditions in the WHERE clause`, `a row-filter expression of
-kind <n>`, `a user-defined row-filter expression`, `a map entry compared with <operator>`, `the <operator> operator` or
-`GROUP BY with a selector function`; counted as `read with <feature>` (for example `read with an SAI optimizer option`).
-These features did not exist on DSE: change the query or wait for the flag drop.
+optimizer option` (the `WITH optimizer_options = {…}` clause of a `SELECT` that filters rows, on an index or with `ALLOW
+FILTERING`; this check lets a read by key alone through, since the options have no effect on it), `a disjunction (OR) in
+the WHERE clause`, `a nested group of conditions in the WHERE clause`, `a row-filter expression of kind <n>`, `a
+user-defined row-filter expression`, `a map entry compared with <operator>`, `the <operator> operator` or `GROUP BY with
+a selector function`; counted as `read with <feature>` (for example `read with an SAI optimizer option`). These features
+did not exist on DSE, but for the `ANN` operator of DSE 6.9, whose workloads this upgrade does not support (section 0):
+change the query or wait for the flag drop.
 
 An SAI optimizer option has a check of its own, which runs before this one: while the coordinator has a connection (open
 or not) to a node of the keyspace's ring at an older messaging version (a DSE 6 node), the client gets `SAI optimizer
@@ -3259,6 +3268,7 @@ start.
 | Encrypted tables, transparent data encryption | decrypt the tables (`ALTER TABLE … WITH compression = {'class': 'LZ4Compressor'}`, then `nodetool upgradesstables -a` on every node); `transparent_data_encryption_options.enabled: false` and a restart of every node with the keystore it names still in place (section 0); `system_info_encryption` off in `dse.yaml` (`enabled: false`), a restart of DSE on every node with its whole `system_key_directory` still in place, `system/system_table_keytab` included (without the directory's original keytab DSE makes a new one with no warning and stops serving on the older encrypted hints files: seen on DSE 6.8.65, not tried on DSE 6.9.26), then, once DSE runs with it off on every node, `nodetool upgradesstables -a system batches paxos` and `nodetool upgradesstables -a system_backups` on every node, and, with that directory still in place, the wait until the hints files written before are delivered (`HINTS_COMPRESSION`); the four system tables are not altered by hand: DSE sets their compression back at the restart (section 1, "Required DSE release"; the order confirmed by a test run of DSE 6.8.65 and 6.9.26, but for the replay of encrypted commit log segments and the rewrite once every node runs with the setting off, which did not run) | blocks [`TDE_TABLE`, `TDE_COMMITLOG`] |
 | Tiered storage, DSE-only compaction or compression classes | `ALTER TABLE … WITH compaction = {'class': 'SizeTieredCompactionStrategy'}` (or `LeveledCompactionStrategy`; both products have both, and the preflight's remedies name them); remove `tiered_storage_options` | blocks [`TIERED_STORAGE`, `UNLOADABLE_CLASS`] |
 | Indexes of classes HCD 2.0 does not have (other than Search) | `DROP INDEX`; recreate as SAI after the flag drop if needed | blocks [`UNLOADABLE_CLASS`] |
+| `VECTOR` columns and ANN workloads (DSE 6.9) | not supported by this upgrade: remove the columns (after dropping the indexes, vector SAI indexes among them, and the materialized views on them; a column of the primary key goes only with its table) or their tables, or move that data by other means; after dropping a column, `nodetool upgradesstables -a <keyspace> <table>` on every node, so that no sstable keeps its data; the finding names each table with its vector columns and declared types | blocks [`VECTOR_COLUMN`]; warns on a table whose only vector columns are dropped ones (the same rewrite) *(unit tests only)* |
 | Materialized views with hidden columns other than `.v` | drop them; recreate after the flag drop (section 1 item 2) | blocks [`VIEW_HIDDEN_COLUMNS`] |
 | JavaScript or other non-Java user-defined functions | rewrite in Java or drop them (and the aggregates using them) | blocks [`JAVASCRIPT_UDF`, `UDF_LANGUAGE`] |
 | `COMPACT STORAGE` tables | `ALTER TABLE … DROP COMPACT STORAGE` | blocks [`COMPACT_STORAGE`] |
@@ -3533,6 +3543,9 @@ the mode is read only when a node starts, so the flag drop is a rolling restart 
 `--nodetool-java-home`: unit tests and a local run on a DSE 6.8.65 node; the rest, text only)*.
 Then: appendix A.8 of both files names the refused read with `a nested group of conditions in the WHERE clause`, which
 their lists of features lacked *(text only; the refusal, unit tests)*.
+Then: section 0, step 1 of the procedure in brief and appendix B of both files say that ANN workloads and tables with
+`VECTOR` columns are not supported by the upgrade from DSE 6.9, and the preflight blocks on them (`VECTOR_COLUMN`)
+*(unit tests only)*.
 
 ## <a id="r"></a>Appendix R. Where each step went
 

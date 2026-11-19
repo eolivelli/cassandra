@@ -124,17 +124,17 @@ flowchart LR
 
 1. **Prepare the cluster, on DSE** ([RUNBOOK.md](RUNBOOK.md) sections [1](RUNBOOK.md#s1) and [2](RUNBOOK.md#s2)). Bring
    every node to the latest DSE 6.8 or 6.9 patch release. Remove what HCD 2.0 does not support: DSE features outside DSE
-   core, and the access controls listed in [SECURITY.md](SECURITY.md). Configure every client driver to use native
-   protocol version 4, which both products accept. Turn off the NodeSync flag of every replicated table (the NodeSync
-   service itself goes off after the preflight). Choose the SAI version to pin. Give `system_auth` replicas in every
-   data center; three (or as many as the nodes) are recommended, so that with three nodes or more an upgraded node can
-   start while one node is down (the preflight blocks where an upgraded node could not start at all, a data center with
-   no replica for example, and warns below the recommendation in a data center of three nodes or more; single-node and
-   small development clusters can be upgraded as they are). With several data centers put the replicated system
-   keyspaces in every data center (for those other than `system_auth`, the preflight warns where a data center lacks
-   replicas, or, with three nodes or more, has fewer than recommended). Then restart every DSE node once, so the changes
-   take effect; with internode TLS on DSE 6.9, turn on DSE's legacy TLS port in that restart (required: the preflight
-   blocks without it).
+   core, the access controls listed in [SECURITY.md](SECURITY.md), and the `VECTOR` columns of DSE 6.9. Configure every
+   client driver to use native protocol version 4, which both products accept. Turn off the NodeSync flag of every
+   replicated table (the NodeSync service itself goes off after the preflight). Choose the SAI version to pin. Give
+   `system_auth` replicas in every data center; three (or as many as the nodes) are recommended, so that with three
+   nodes or more an upgraded node can start while one node is down (the preflight blocks where an upgraded node could
+   not start at all, a data center with no replica for example, and warns below the recommendation in a data center of
+   three nodes or more; single-node and small development clusters can be upgraded as they are). With several data
+   centers put the replicated system keyspaces in every data center (for those other than `system_auth`, the preflight
+   warns where a data center lacks replicas, or, with three nodes or more, has fewer than recommended). Then restart
+   every DSE node once, so the changes take effect; with internode TLS on DSE 6.9, turn on DSE's legacy TLS port in that
+   restart (required: the preflight blocks without it).
 2. **Run the preflight tool on every DSE node** ([section 1, item 0](RUNBOOK.md#s1-item0)). Fix every blocking finding
    and run it again, until every node and the whole cluster report `READY`. Then run a full repair.
 3. **Upgrade the nodes one at a time** ([section 3](RUNBOOK.md#s3)). With several data centers, finish one data center
@@ -197,6 +197,9 @@ RUNBOOK-DSE51.md](RUNBOOK-DSE51.md#s0), with the differences of section 5 above.
 - **Not for production.** The runbook is for review by the team of the upgrade owner, the person who decides
   for the upgrade.
 - **DSE core only.** DSE Search, Graph, Analytics, DSEFS/CFS and Advanced Replication are not supported.
+- **No vector search.** ANN workloads and tables with `VECTOR` columns, which only DSE 6.9 has, are not supported by
+  the in-place upgrade from DSE 6.9 to HCD 2.0: remove those columns or tables, or move that data by other means, before
+  the upgrade. The preflight tool blocks on them.
 - **The latest DSE 6.8 or 6.9 patch release, or DSE 5.1.51, only.** Other releases must first be upgraded with DSE's
   own procedure.
 - **No encrypted (TDE) tables, and no KMIP key provider.** Out of scope of this version. The preflight tool

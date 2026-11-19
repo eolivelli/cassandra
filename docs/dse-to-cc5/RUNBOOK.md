@@ -131,12 +131,12 @@ rolling restart sets the mode to `NONE`, the *flag drop* (section 5): the point 
 
 1. **Prepare the cluster, on DSE** (section 1, "Security first", appendices B and C): the latest DSE 6.8 or 6.9 patch
    release on every node; remove what HCD 2.0 does not support (DSE features outside DSE core, `RESTRICT`, row-level
-   access control, scheme permissions, views with unsupported hidden columns); pin the drivers to native protocol V4;
-   turn off the NodeSync flag of every replicated table; decide the SAI pin (section 2); restart every DSE node once if
-   these changes touched `dse.yaml` or `cassandra.yaml` (step 2b of the order of work), with DSE's legacy TLS port
-   turned on if internode TLS runs on DSE 6.9; `system_auth` with replicas in every data center (three, or as many as
-   the nodes, recommended), with several data centers on `NetworkTopologyStrategy` with the other replicated system
-   keyspaces too, and repaired once changed (item 7).
+   access control, scheme permissions, views with unsupported hidden columns, the `VECTOR` columns of DSE 6.9); pin the
+   drivers to native protocol V4; turn off the NodeSync flag of every replicated table; decide the SAI pin (section 2);
+   restart every DSE node once if these changes touched `dse.yaml` or `cassandra.yaml` (step 2b of the order of work),
+   with DSE's legacy TLS port turned on if internode TLS runs on DSE 6.9; `system_auth` with replicas in every data
+   center (three, or as many as the nodes, recommended), with several data centers on `NetworkTopologyStrategy` with the
+   other replicated system keyspaces too, and repaired once changed (item 7).
 2. **Run the preflight on every DSE node** until every node and the aggregate are `READY`; record the schema version;
    turn the NodeSync service off; run the full repair right before the first node (section 1, items 0, 3 and 6).
 3. **Upgrade the nodes one at a time** (section 3), one data center at a time, the seeds last in each: stage JDK 17 and
@@ -267,6 +267,9 @@ Details: [reference, "Stopping a node"](RUNBOOK-REFERENCE.md#stop).
   centers and were not validated are marked *(several data centers: not validated)*.
 * **Only DSE core.** No DSE Search, Graph, Analytics, DSEFS/CFS or Advanced Replication: remove them on DSE (appendix
   B).
+* **No vector search.** ANN workloads and tables with `VECTOR` columns (DSE 6.9) are not supported by this upgrade:
+  remove those columns or tables, or move that data by other means, before section 1 item 0 (appendix B). The preflight
+  blocks on them (`VECTOR_COLUMN`).
 * **Only the latest DSE 6.8 or 6.9 patch release** (section 1, "Required DSE release"; `dse -v`). Older releases are out
   of scope: before DSE 6.8.65 and 6.9.23 DSE has no persistent hint window and its hints for upgraded nodes grow for the
   whole mixed phase. The preflight does not check the patch release.
@@ -1795,6 +1798,7 @@ Everything below is done on DSE, before section 1 item 0. "Blocks" means the pre
 | Encrypted tables, transparent data encryption | decrypt (`ALTER TABLE … WITH compression = {'class': 'LZ4Compressor'}`, then `nodetool upgradesstables -a` on every node); `transparent_data_encryption_options.enabled: false` and a restart of every node with the keystore it names still in place; `system_info_encryption` off in `dse.yaml` (`enabled: false`), a restart of DSE on every node with its whole `system_key_directory` still in place, `system/system_table_keytab` included, then, once DSE runs with it off on every node, `nodetool upgradesstables -a system batches paxos` and `nodetool upgradesstables -a system_backups` on every node, and, with that directory still in place, the wait until the hints files written before are delivered (`HINTS_COMPRESSION`); the four system tables are not altered (section 1, "Required DSE release": what happens without the directory's original keytab, seen on DSE 6.8.65; the order confirmed by a test run, but for the replay of encrypted commit log segments and the rewrite once every node runs with the setting off) | blocks [`TDE_TABLE`, `TDE_COMMITLOG`] |
 | Tiered storage, DSE-only compaction or compression classes | `ALTER TABLE … WITH compaction = {'class': 'SizeTieredCompactionStrategy'}` (or `LeveledCompactionStrategy`); remove `tiered_storage_options` | blocks [`TIERED_STORAGE`, `UNLOADABLE_CLASS`] |
 | Indexes of classes HCD 2.0 does not have (other than Search) | `DROP INDEX`; recreate as SAI after the flag drop if needed | blocks [`UNLOADABLE_CLASS`] |
+| `VECTOR` columns and ANN workloads (DSE 6.9) | not supported by this upgrade: remove the columns (after dropping the indexes and the materialized views on them; a column of the primary key with its table) or their tables, or move that data by other means; after dropping a column, `nodetool upgradesstables -a <keyspace> <table>` on every node | blocks [`VECTOR_COLUMN`]; warns on dropped vector columns *(unit tests only)* |
 | Materialized views with hidden columns other than `.v` | drop them; recreate after the flag drop (section 1 item 2) | blocks [`VIEW_HIDDEN_COLUMNS`] |
 | JavaScript or other non-Java user-defined functions | rewrite in Java or drop them (and their aggregates) | blocks [`JAVASCRIPT_UDF`, `UDF_LANGUAGE`] |
 | `COMPACT STORAGE` tables | `ALTER TABLE … DROP COMPACT STORAGE` | blocks [`COMPACT_STORAGE`] |
