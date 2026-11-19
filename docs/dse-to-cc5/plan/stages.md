@@ -5435,6 +5435,55 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    tables; singular and plural; the type form marked as read in DSE's code, the capture left to the owner (item 7).
    `plan/patches.md` is updated (sections 2, 4, 5, 7.1, 7.2 and 8).
 
+3fe. (2026-11-19) **The restart of every DSE node after the last rollback, with or without internode TLS.**
+   1. A report from another test effort, relayed by the owner: on DSE 6.9.27, three nodes in one data center, no
+      internode TLS, NodeSync off, after the rollback of the only upgraded node by section 4, one DSE node kept the
+      messaging version of the mixed phase for the rolled-back node: `Cannot write message READS.MULTI_RANGE_READ … to
+      legacy node` for more than six minutes, `IllegalArgumentException: serializedSize() called with non-matching
+      version OSS_30` in its dispatch of hints at the rolled-back node's start, its mutations to that node timing out
+      and its hints for it written again every 10 s, reads at `ALL` (SAI counts included, which use multi-range reads)
+      timing out; gossip looked normal, the other DSE node was fine (the asymmetry of the TLS run of the reference); not
+      on every run. The restart of every DSE node behind the restart gate, the rolled-back node last, ended it: no
+      refusal line afterwards, reads at `ALL` and `nodetool repair -full -pr` passed. Until now the documents made that
+      restart only with internode TLS on DSE 6.9.
+   2. The cause is on the DSE side: the version a DSE node stores for a peer, kept across the peer's restart as DSE (the
+      reference already said the refusals depend on it, the port being their visible sign with TLS). Checked against the
+      code: no HCD 2.0 code runs on that path (the rolled-back node runs DSE, and the stale entry is in another DSE
+      node's messaging state); what an upgraded node does at its drain (the gossip shutdown of the series, the echo
+      retries) only marks it down on its peers, and in Cassandra 3.0 a node down keeps its stored version, which only
+      the removal of the endpoint (`removenode`, `assassinate`, out of the question here) or a restart of the DSE node
+      clears. No cheap product-side fix was found; none is implemented.
+   3. The documents (`6611f50bc4`): RUNBOOK.md and RUNBOOK-REFERENCE.md make the restart after the last rollback
+      (section 4, `s4-last`, its heading without the TLS condition, the anchor kept) for DSE 6.9 with or without
+      internode TLS, and for DSE 6.8 as a precaution, saying that the state was never looked for there; every place that
+      carried the condition follows (section 0's internode TLS item and the way back after a schema change, section 1
+      item 6, section 4's time limit in both files and the order of the restore, the reference's procedure in brief and
+      its section 0 note, the remedy of section 6 for a rolled-back node shown `DN`, the troubleshooting rows, the
+      anchors table). The signs name `READS.MULTI_RANGE_READ` beside `READS.NODESYNC`, the hint-dispatch line, writes to
+      the rolled-back node and reads at `ALL` timing out; what is reported is the state after the restarts; the count of
+      the refusal lines counts the hint-dispatch line too. The run is in the Validated lists, with its release (the
+      documents name exact releases for observations), said to be a patch release newer than the one the documents name,
+      and with its shortened ring delay, without naming the test effort; the mechanism (a DSE node keeping the version
+      of the mixed phase for a rolled-back peer) is marked inferred, as the report itself calls it a hypothesis; the Not
+      validated lists keep DSE 6.8, several data centers and NodeSync after the last rollback; the reference's header
+      history records it. T0 to T3 with internode TLS are unchanged. OVERVIEW.md does not state the condition. The
+      reference's required release says that one test of section 4 ran on DSE 6.9.27. P39 refreshed on its base with the
+      documents of 3fd and 3fe as `8365b5172c` (section 10's steps on local refs: `check-runbook-split.sh` PASS against
+      the integration branch's new head and P38's; no link outside the six; the publication grep empty; `ant rat-check`
+      green), its message kept; it stays on its commit of the feature branch (`e41946311c`), so the skill's `--merge`
+      (3ff) refuses it until it is rebased onto the feature head.
+   4. Not changed: the preflight's printed steps (`upgrade_steps`) do not carry the condition (they name no restart
+      after a rollback); the lab and its Bob skills have no restart after the last rollback at all (the lab's rollback
+      playbook ends with the node's own checks): nothing to fix there, and the lab does not exercise this restart
+      (recommended: a lab step after the last rollback, the restart behind the restart gate and the count of the refusal
+      lines). RUNBOOK-DSE51.md has no such restart and is unchanged: DSE 5.1 nodes speak messaging version 11 among
+      themselves (A64), the version an HCD 2.0 node uses in `DSE_5_1`, so a DSE 5.1 node has no other version to keep
+      for a rolled-back peer; the risk is not plausible there. Recommended: no change without evidence; a repair on DSE
+      5.1 after the last rollback in the next lab run of that path would confirm it.
+   Review: three review rounds with the rest of the batch (3fd), every finding fixed (the reference's time limit and
+   section 6's remedy, which still carried the condition; the newer release and the ring delay named; the mechanism
+   marked inferred; short lines rewrapped). `plan/patches.md` is updated (sections 4 and 7.1).
+
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

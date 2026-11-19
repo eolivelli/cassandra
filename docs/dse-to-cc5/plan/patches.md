@@ -3255,6 +3255,9 @@ after P12, and the chain from P04 to P16 is fourteen deep (risk 7.3.5).*
   paths, differs only in the `bdp/` lines of `.gitignore`. `HCD-608-integration` is not rebuilt (7.1.51): behind by 3fc
   and 3fd. Not synced to origin by this batch: the skill's next plan restacks the origin PRs of P23 to P25, of the DSE
   5.1 series and of P39.
+* *Decision 3fe (2026-11-19): the restart of every DSE node after the last rollback, with or without internode TLS.*
+  Documents only (`plan/stages.md`, 3fe): RUNBOOK.md and RUNBOOK-REFERENCE.md, `6611f50bc4`; no code patch changes. P39
+  refreshed on its base with the documents of 3fd and 3fe as `8365b5172c`.
 * Before cutting: sync `eolivelli/main-5.0` with `origin/main-5.0`, merge `origin/main-5.0` into
   `dse-to-cc5-integration` (as in stage 15 (a)), refresh the code-only view on that base, and cut the patches from it.
   The patches then start from the same `main-5.0` as their PRs, and the one textual conflict (`BatchlogManager`,
@@ -4089,6 +4092,11 @@ The owner, on this plan's open questions:
     the owner, who can overrule them: the tables of the system keyspaces and of DSE core's own keyspaces are left out;
     the DSE 5.1 inspection does not run the check; the remedy's additions (the primary key, the rewrite after a drop)
     and its mixed-phase form; the warning on dropped vector columns.
+53. The restart of every DSE node after the last rollback is unconditional (decision 3fe, 2026-11-19; the owner, on a
+    report of another test effort: the state it ends was seen on DSE 6.9 without internode TLS). Made on DSE 6.9 with
+    or without internode TLS, and on DSE 6.8 as a precaution; T0 to T3 stay for internode TLS on DSE 6.9. No product
+    change: the stale version is kept by a DSE node for a peer that runs DSE again, out of an upgraded node's reach.
+    DSE 5.1's procedure unchanged (no plausible cause there, `plan/stages.md` 3fe item 4).
 
 Also decided: the generic in-JVM dtest fix (`Instance`, `WithProperties`) is its own PR off `main-5.0`, P00, merged
 before P13; `DseCompat` lands whole in P02 (its texts per 1.8: P11 and P12 extend them). The six restored legacy framing
