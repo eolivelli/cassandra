@@ -37,6 +37,7 @@ import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.PaxosRow;
 import org.apache.cassandra.dsecompat.DseFixtures.Statement;
+import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.service.paxos.Ballot;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
@@ -250,14 +251,20 @@ public class DsePaxosStateTest extends TestBaseImpl
         {
             if (dse6)
             {
+                long[] refusedBefore = refusedRepairs(cluster);
                 for (NodeToolResult refused : new NodeToolResult[]{ cluster.get(1).nodetoolResult("repair", "--paxos-only", keyspace),
                                                                     cluster.get(2).nodetoolResult("repair", "-full", keyspace),
                                                                     cluster.get(3).nodetoolResult("repair", keyspace) })
                 {
                     refused.asserts().failure();
                     assertThat(refused.getStderr()).contains("repair is refused while the DSE 6 upgrade is in progress " +
-                                                             "(internode_compatibility_mode: DSE_6");
+                                                             "(internode_compatibility_mode: DSE_6")
+                                                   .contains("finish the upgrade of every node and drop the mode first");
                 }
+                // each node refused and counted its own repair
+                long[] refusedAfter = refusedRepairs(cluster);
+                for (int i = 0; i < refusedAfter.length; i++)
+                    assertThat(refusedAfter[i]).describedAs("node " + (i + 1)).isEqualTo(refusedBefore[i] + 1);
                 continue;
             }
             cluster.get(1).nodetoolResult("repair", "--paxos-only", keyspace).asserts().success();
@@ -266,5 +273,14 @@ public class DsePaxosStateTest extends TestBaseImpl
         }
         for (IInvokableInstance node : cluster)
             assertThat(node.logs().grep(DECODING_ERRORS).getResult()).describedAs("node " + node.config().num()).isEmpty();
+    }
+
+    /** The repairs each node refused, as counted for {@code nodetool compatstatus}, in node order. */
+    private static long[] refusedRepairs(Cluster cluster)
+    {
+        long[] refused = new long[cluster.size()];
+        for (int i = 0; i < refused.length; i++)
+            refused[i] = cluster.get(i + 1).callOnInstance(() -> DseCompatRefusals.count("repair"));
+        return refused;
     }
 }
