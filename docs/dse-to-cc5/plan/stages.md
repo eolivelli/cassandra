@@ -55,9 +55,10 @@ Two read-only surveys of H and M (2026-09-25) settle the size of the wire work:
   `dse-to-cc5-integration` against its merge base with `origin/main-5.0`, those whose name contains `Dse`, those of
   `io.sstable.metadata` and `tools.dsepreflight`, `ConnectionTest` and `ProxyHandlerConnectionsTest` (76 classes on
   2026-10-21). Test classes changed only upstream, by a merge of `origin/main-5.0`, are not part of the gate; DSE has
-  no vector support, so the SAI vector tests are not run for this work. The recall failures of `VectorSiftSmallTest`
-  and `VectorSiftSmallLegacyTest` in stage 15 (a)'s next code round are outside this work, with no further runs (the
-  owner: running vector tests "seems a waste of time and resources").
+  no vector support, so the SAI vector tests are not run for this work (*decision 3fd: DSE 6.9 has vector columns and
+  indexes, but ANN workloads are out of scope of the upgrade, so these tests stay out of the gate*). The recall
+  failures of `VectorSiftSmallTest` and `VectorSiftSmallLegacyTest` in stage 15 (a)'s next code round are outside this
+  work, with no further runs (the owner: running vector tests "seems a waste of time and resources").
 * *Since 2026-10-21 (decisions 3cu and 3cv):* the five user-facing documents, `RUNBOOK.md`, `RUNBOOK-REFERENCE.md`,
   `SECURITY.md`, `OVERVIEW.md` and `PREFLIGHT.md`, name no question, answer, decision, local run, lab round or
   milestone, stage, test class, runbook change, pull request or commit of this work, and credit no run; they state
@@ -2432,6 +2433,10 @@ not; until stage 15, encrypted (TDE) tables are not.
    unreadable file) only, warns at every start; `compatstatus` line `Non-core DSE traces`. Lab 6.8.65: `none`, node
    started. *Confirmed by the owner (2026-09-28):* `solr_admin` and DSE's placeholder workload `Unknown`
    are not traces, and the only override covers stale `nodes/peers` entries.
+   *Update (2026-11-19, decision 3fd):* ANN workloads and tables with vector columns, which DSE 6.9 alone has, are out
+   of scope of the upgrade too (the owner: "we decided to NOT support ANN workloads for upgrades from DSE 6.9 (the only
+   version that has the vector indexes) to HCD 2.0"); the preflight blocks on them (`VECTOR_COLUMN`), with no refusal
+   at a node's start.
 3k. (2026-10-03) **SAI queries coordinated by DSE must work during the mixed phase**, and **DSE 6.9 is the target
    release** (6.8 is not of interest; no DSE 6.9 tarball for our lab: our 6.8.65 cluster is the development lab, and
    every milestone is validated on 6.9.26 by the collector on their lab with our build and playbooks). Per A38, DSE falls back to the plain range read when a live node gossips no DSE version; the
@@ -3362,7 +3367,8 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    them), plus the classes whose name contains `Dse`, those of `io.sstable.metadata` and `tools.dsepreflight`,
    `ConnectionTest` and `ProxyHandlerConnectionsTest`: 76 classes, where the list of stage 15 (a)'s next code round
    had 152. DSE has no vector support; the `VectorSiftSmallTest` and `VectorSiftSmallLegacyTest` recall failures of that
-   round are outside this work, with no further runs (§1).
+   round are outside this work, with no further runs (§1). *Corrected by decision 3fd: DSE 6.9 has vector columns and
+   indexes; ANN workloads are out of scope of the upgrade, so the conclusion stands.*
 3cy. (2026-10-21) **The transaction log change is confirmed** (owner, verbatim: "86abd26f366 confirmed"): HCD 2.0 in
    `DSE_6`, the node and the offline tools, names its transaction logs as DSE 6 reads them and writes their remove
    records with the update time DSE checks (stage 15 (a)'s code round, fork PR #62, `86abd26f366`), beyond the two
@@ -5340,6 +5346,215 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    last nit (the test of a directory that cannot be listed skipped where POSIX permissions do not exist) changed that
    test only, at every head: `Dse6UpgradeNodesPersistenceTest` and checkstyle-test again at P04, the test again at P38,
    green. `plan/patches.md` is updated (sections 2, 4, 5, 7.1 and 8).
+
+3fd. (2026-11-19) **No ANN workloads in the upgrade from DSE 6.9: nothing of the series to drop, the preflight blocks on
+   VECTOR columns (`VECTOR_COLUMN`).**
+   1. The owner, verbatim: "we decided to NOT support ANN workloads for upgrades from DSE 6.9 (the only version that has
+      the vector indexes) to HCD 2.0. if we have code that tests the upgrade or that makes something special we can drop
+      it. but we also have to add a new check to the preflight tool that looks for VECTOR columns in schemas and marks
+      this as a problem". A scope decision, beside 3i (TDE) and 3j (DSE core only): ANN workloads and tables with vector
+      columns are out of scope of the in-place upgrade from DSE 6.9 to HCD 2.0. No server-side refusal was added (the
+      owner asked for the preflight check only).
+   2. The inventory (the integration branch at `fff9e31928` against its merge base with `main`, the lab at `70d9717f93`,
+      the reader, plan and collection documents, the fork PR bodies) found nothing that exists only to make ANN, vector
+      indexes or vector columns work or be tested across the upgrade, so nothing is dropped and no PR is emptied. What
+      the series has is refusals, kept: the read guard refuses the ANN operator (code 15, above Cassandra 3.0.14's 14)
+      in `DSE_6` and `DSE_5_1`, counted (P10, P31; `Dse6ReadGuardTest`), and `DSE_5_1` refuses a vector column at DDL,
+      in received schema rows, at start and in the writer of big `me` (P34's `Dse51ColumnTypes`, `Dse51ColumnTypesTest`,
+      `SerializationHeaderTest`, the in-JVM `Dse51CompressorsStartupTest`). The SAI pin (P09) and the SAI format tests
+      (P40) hold nothing vector-specific and serve every SAI index of DSE 6.8 and 6.9. The fixtures under
+      `test/data/dse-compat` hold no vector column, index or read (no merged fixture becomes unused); the lab neither;
+      the reader documents named neither vectors nor ANN, so no procedure text described their upgrade. Two plan notes
+      said "DSE has no vector support" (section 1 and 3cx), wrong for DSE 6.9: corrected.
+   3. P23's sixth commit `4375bcc131`: the new blocking finding `VECTOR_COLUMN` of `SchemaInspector`, one per table
+      outside the system keyspaces and DSE core's own keyspaces with a column of the vector type at any depth of its
+      declared type (a collection, frozen or not, a map key or value, a tuple, a field of a user type the column uses;
+      partition key, clustering, static or regular). The types are those the inspection already builds with
+      `CQLTypeParser`: DSE 6.9 writes a vector column's type to `system_schema.columns` in its CQL form, `vector<float,
+      3>` (its `CQL3Type.Vector`, read in the DSE 6.9.26 jar, not captured from a node; the class name
+      `org.apache.cassandra.db.marshal.VectorType(...)` of A03 and A13 is the form of sstable headers, which the tool
+      does not parse for user tables), read as a `VectorType`; DSE 6.8 and DSE 5.1 have no vector type. The message:
+      "ANN workloads and tables with VECTOR columns are not supported by the in-place upgrade from DSE 6.9 to HCD 2.0:
+      the table <keyspace>.<table> has the vector column(s) <column> (<declared type>), …", then "; the indexes on
+      it/them: <keyspace>.<table>.<index> (<class_name> or kind <kind>[, similarity_function <function>])" (found by the
+      index target, parsed by `TargetParser`), "; the materialized views that select it/them: <keyspace>.<view>
+      (<columns>)", "; its dropped vector column(s): <column> (<type>)" and "; its indexes whose target does not parse:
+      <keyspace>.<table>.<index> (target <t>)" (such an index may be on a vector column, and an upgraded node would fail
+      to create it too). A table whose only vector columns are dropped ones (`system_schema.dropped_columns`) gets a
+      warning with the same code: the sstables written before the drop may still hold their data (remedy: `nodetool
+      upgradesstables -a <keyspace> <table>` on every DSE node unless done since the drop; in the mixed phase, no
+      rewrite, report). The blocking remedy, the coordinator's wording for the owner to confirm, then this batch's
+      addition from the review: "remove these columns or tables, or move that data by other means, before the upgrade; a
+      vector in the primary key goes only with its table, and once a column is dropped (ALTER TABLE ... DROP, after the
+      indexes and views on it), nodetool upgradesstables -a <keyspace> <table> on every DSE node rewrites the sstables
+      without its data"; in the mixed phase (`UPGRADED_PEERS`), this batch's choice for the owner to confirm: "the
+      upgrade has started (UPGRADED_PEERS), so these columns and tables stay as they are (no schema change in the mixed
+      phase): upgrade no further node and report to the upgrade owner". Blocking, so the node is `BLOCKED` (exit 1), its
+      JSON entry `{"severity": "BLOCKING", "code": "VECTOR_COLUMN", "message": …, "remedy": …}` as every finding's.
+      Seven new `DsePreflightTest` cases: a plain vector column (one finding per table, a system keyspace and a DSE
+      keyspace left out, nothing else blocking); vectors nested in every kind of column; a vector SAI index with its
+      `similarity_function`, one with the short class name, an SAI index on another column left out, a view selecting
+      the column; a quoted case-sensitive column with its quoted target, a `values(m)` target without a class name, an
+      unparsed target, a table HCD 2.0 cannot load (`UNLOADABLE_TABLE` only); dropped vector columns, named beside
+      current ones and a warning alone; the mixed-phase remedy; no finding on the fixtures' DSE 6.8 schema nor on a
+      schema of floats, tuples, a user type and an SAI index. The rows of these tests are shaped from DSE 6.9's code
+      (the type text of its `CQL3Type.Vector`, the index options as `CREATE CUSTOM INDEX` stores them), not captured
+      from a DSE 6.9 node: the check reads only the parsed types and the target, so it holds for either form, but the
+      texts the tests expect are not grounded in a capture. The DSE 5.1 inspection does not run the check (P36, `if
+      (!dse51)`): DSE 5.1 has no vector type, and a type it cannot read is `COLUMN_TYPE`'s (a new `Dse51PreflightTest`
+      case, in P36's last commit, pins it).
+   4. Restacked above P23 with `git rebase --onto`: P24, P25 and the DSE 5.1 series, every commit "=" in `git
+      range-diff` but three of P36's: its first commit and its 3ev commit conflict in `SchemaInspector` (the imports;
+      the new section beside `checkViewTableRows`; the call beside `if (dse51) checkColumnTypes()`), resolved by keeping
+      both sides in the integration branch's order, the call gated with `if (!dse51)` from the first on; its 3el commit
+      changed by context only. The preview, P03 to P22, P26, P21 and P40 are unchanged. The heads: P23 `4375bcc131`; P24
+      `2dd79a628d`; P25 `20a41bb5a4`; P27 `d3854fe6bc`; P28 `85a5a91e1f`; P29 `663756e83b`; P30 `21972109e6`; P31
+      `9132e16531`; P32 `f1c413250a`; P33 `65ddcc2b68`; P34 `89e2ebe139`; P35 `f35659d884`; P36 `4559087831`; P37
+      `2dee069630`; P38 `5b7efb48d6`.
+   5. Documents (`208909ccb6`): the limit in `OVERVIEW.md` section 6 and phase 1, in section 0, step 1 of the procedure
+      in brief and appendix B of `RUNBOOK.md` and `RUNBOOK-REFERENCE.md` (the reference also says that the ANN operator
+      is refused until the flag drop, and records the change in its header history), and the `VECTOR_COLUMN` row of
+      `PREFLIGHT.md`'s "Schema and tables". P39 is refreshed once, with the documents of 3fe (3fe). The lab is unchanged
+      (its pin stays `70d9717f93`), and so are its Bob skills.
+   6. The integration branch: the port `077eb0091e` ("DSE 6 compatibility, split P23: …"; the three files equal P38's),
+      then `dse-to-cc5` merged (with 3fe's documents); `dse-to-cc5-split-fixes` set equal to it at the push. Acceptance:
+      the union of the series (P38's tip merged with P21, P40 and P39) against the integration tree, outside the private
+      paths, differs only in the `bdp/` lines of `.gitignore`. `HCD-608-integration` (#132) is not rebuilt (7.1.51):
+      behind by 3fc and 3fd.
+   7. For the owner (`plan/patches.md` 7.2.31): the remedy wording, its additions and its mixed-phase form (above);
+      recommended, not done: a WARN (or a refusal) at the start of a node in `DSE_6` whose schema holds a vector column,
+      for a cluster upgraded without the preflight (the ANN read is refused only at an upgraded coordinator: a DSE 6.9
+      coordinator can still send an ANN read or a vector write to an upgraded replica in the mixed phase, a path nothing
+      handles or tests); a capture of DSE 6.9's `system_schema` rows of a vector table and its index.
+   Gate (JDK 17), run on the commits as pushed: `ant jar` at P23, P36, P38 and on the integration branch; checkstyle and
+   checkstyle-test at P23 and P36; `DsePreflightTest` (163) and `DsePreflightToolTest` (2) at P23; `DsePreflightTest`
+   (166), `Dse51PreflightTest` (49) and `DsePreflightToolTest` (5) at P38 and on the integration branch; all green.
+   Three review rounds (with 3fe and 3ff), every finding fixed: the PR body of P36 cleaned of branch names and ids;
+   indexes whose target does not parse listed apart; the dropped vector columns; the remedy's primary key and rewrite,
+   with its two mixed-phase forms; the DSE 5.1 gate and its test; the tests of quoted names, map targets and unloadable
+   tables; singular and plural; the type form marked as read in DSE's code, the capture left to the owner (item 7).
+   `plan/patches.md` is updated (sections 2, 4, 5, 7.1, 7.2 and 8).
+
+3fe. (2026-11-19) **The restart of every DSE node after the last rollback, with or without internode TLS.**
+   1. A report from another test effort, relayed by the owner: on DSE 6.9.27, three nodes in one data center, no
+      internode TLS, NodeSync off, after the rollback of the only upgraded node by section 4, one DSE node kept the
+      messaging version of the mixed phase for the rolled-back node: `Cannot write message READS.MULTI_RANGE_READ … to
+      legacy node` for more than six minutes, `IllegalArgumentException: serializedSize() called with non-matching
+      version OSS_30` in its dispatch of hints at the rolled-back node's start, its mutations to that node timing out
+      and its hints for it written again every 10 s, reads at `ALL` (SAI counts included, which use multi-range reads)
+      timing out; gossip looked normal, the other DSE node was fine (the asymmetry of the TLS run of the reference); not
+      on every run. The restart of every DSE node behind the restart gate, the rolled-back node last, ended it: no
+      refusal line afterwards, reads at `ALL` and `nodetool repair -full -pr` passed. Until now the documents made that
+      restart only with internode TLS on DSE 6.9.
+   2. The cause is on the DSE side: the version a DSE node stores for a peer, kept across the peer's restart as DSE (the
+      reference already said the refusals depend on it, the port being their visible sign with TLS). Checked against the
+      code: no HCD 2.0 code runs on that path (the rolled-back node runs DSE, and the stale entry is in another DSE
+      node's messaging state); what an upgraded node does at its drain (the gossip shutdown of the series, the echo
+      retries) only marks it down on its peers, and in Cassandra 3.0 a node down keeps its stored version, which only
+      the removal of the endpoint (`removenode`, `assassinate`, out of the question here) or a restart of the DSE node
+      clears. No cheap product-side fix was found; none is implemented.
+   3. The documents (`6611f50bc4`): RUNBOOK.md and RUNBOOK-REFERENCE.md make the restart after the last rollback
+      (section 4, `s4-last`, its heading without the TLS condition, the anchor kept) for DSE 6.9 with or without
+      internode TLS, and for DSE 6.8 as a precaution, saying that the state was never looked for there; every place that
+      carried the condition follows (section 0's internode TLS item and the way back after a schema change, section 1
+      item 6, section 4's time limit in both files and the order of the restore, the reference's procedure in brief and
+      its section 0 note, the remedy of section 6 for a rolled-back node shown `DN`, the troubleshooting rows, the
+      anchors table). The signs name `READS.MULTI_RANGE_READ` beside `READS.NODESYNC`, the hint-dispatch line, writes to
+      the rolled-back node and reads at `ALL` timing out; what is reported is the state after the restarts; the count of
+      the refusal lines counts the hint-dispatch line too. The run is in the Validated lists, with its release (the
+      documents name exact releases for observations), said to be a patch release newer than the one the documents name,
+      and with its shortened ring delay, without naming the test effort; the mechanism (a DSE node keeping the version
+      of the mixed phase for a rolled-back peer) is marked inferred, as the report itself calls it a hypothesis; the Not
+      validated lists keep DSE 6.8, several data centers and NodeSync after the last rollback; the reference's header
+      history records it. T0 to T3 with internode TLS are unchanged. OVERVIEW.md does not state the condition. The
+      reference's required release says that one test of section 4 ran on DSE 6.9.27. P39 refreshed on its base with the
+      documents of 3fd and 3fe as `8365b5172c` (section 10's steps on local refs: `check-runbook-split.sh` PASS against
+      the integration branch's new head and P38's; no link outside the six; the publication grep empty; `ant rat-check`
+      green), its message kept; it stays on its commit of the feature branch (`e41946311c`), so the skill's `--merge`
+      (3ff) refuses it until it is rebased onto the feature head.
+   4. Not changed: the preflight's printed steps (`upgrade_steps`) do not carry the condition (they name no restart
+      after a rollback); the lab and its Bob skills have no restart after the last rollback at all (the lab's rollback
+      playbook ends with the node's own checks): nothing to fix there, and the lab does not exercise this restart
+      (recommended: a lab step after the last rollback, the restart behind the restart gate and the count of the refusal
+      lines). RUNBOOK-DSE51.md has no such restart and is unchanged: DSE 5.1 nodes speak messaging version 11 among
+      themselves (A64), the version an HCD 2.0 node uses in `DSE_5_1`, so a DSE 5.1 node has no other version to keep
+      for a rolled-back peer; the risk is not plausible there. Recommended: no change without evidence; a repair on DSE
+      5.1 after the last rollback in the next lab run of that path would confirm it.
+   Review: three review rounds with the rest of the batch (3fd), every finding fixed (the reference's time limit and
+   section 6's remedy, which still carried the condition; the newer release and the ring delay named; the mechanism
+   marked inferred; short lines rewrapped). `plan/patches.md` is updated (sections 4 and 7.1).
+
+3ff. (2026-11-19) **P03 re-landed under a new branch after its origin PR was merged into its parent branch; the sync
+   skill refuses to drop such a merge and merges one PR into the feature branch after the owner's consent.**
+   1. Found at the start of the batch: the owner merged P03's origin PR (`datastax/cassandra#2738`, approved at
+      `abccdbf67c`, an earlier push of the same patch, the same diff) while its base was the stack parent
+      `dse6/p12-gossip`, so its squash (`c23ce8756b`, the tree of P03's head `ef14020d1b`) landed on origin's
+      `dse6/p12-gossip`, not on `HCD-608-dse-to-hcd2-feat` (still `8ad20c53ac`), and GitHub deleted origin's
+      `dse6/p03-dse-local-keyspaces`. The colleague's sync then restacked origin `dse6/p12-gossip` back to the fork's
+      `b49a57d6de` with a lease (`RESTACK`), which dropped the squash from every origin branch, and stopped on #82 (P06,
+      "the origin PR #2738 of dse6/p03-dse-local-keyspaces is merged into dse6/p12-gossip, not
+      HCD-608-dse-to-hcd2-feat"), skipping the PRs above it. P03's content was then in no origin branch, #2738 shows
+      merged, fork #79 was open at `ef14020d1b`.
+   2. The re-land, as 7.1.49 prescribes for a merged patch: `dse6/p03b-dse-local-keyspaces` at the same commit
+      `ef14020d1b` (P12 is unchanged, so the commit stays the child of P12), a new draft fork PR, #137 (base
+      `dse6/p12-gossip`, label `dse6-split`, title "HCD-608: [P03] DSE 6 compatibility: DSE's local keyspaces in the
+      distributed schema (re-opened)", P03's body with a first paragraph on the re-opening and its "Depends on" for the
+      current layout); #82 (P06) retargeted to it and the chain lines of the PR bodies that named #79 moved to the new
+      PR; #79 closed as #77, #78 and #136 were, its branch kept. The order on the fork, with no run of the skill in
+      between: the new branch, its PR, the retarget, the close.
+   3. The skill (`.bob/skills/dse6-pr-sync`, on `dse-to-cc5-integration`): `caea5c1281`, `67d39088ba` and, after the
+      review, `e7c1e71e4e` (author `enrico.olivelli@ibm.com`): before any force-push over an origin branch whose head is
+      not in the eolivelli head (`RESTACK`), and for every member of a `RETARGET` (whose rebased head would drop it
+      too), when the origin head holds a commit made by GitHub that eolivelli lacks (a squash), the script reads the
+      origin PRs merged into that branch (by their base, once per branch, one request of the REST budget, so a PR whose
+      fork PR is closed counts too) and stops (`STOP`, naming the merged origin PR) when one's merge commit is in the
+      origin head but not in the eolivelli head; the parent of today's merge would have been a `STOP`, not a `RESTACK`.
+      A fork PR whose origin PR is merged into another branch than the feature branch or `main` is a `STOP` that says
+      how to re-land it (it was `DONE`; a merge into the old `main-5.0` keeps its handling). The title fallback no
+      longer takes a merged or closed origin PR of another branch for a fork PR, so a re-landed patch may keep its
+      title. SKILL.md has the rule (§ 5; item 5 here) and what the status shows after such a merge and after the
+      re-land; its example stack is brought up to date (a finding of 3fb's review). Mock suite: `t_merged_into_parent`
+      (the parent `STOP`, nothing pushed, `PLAN=EMPTY`; the re-land with the old title while origin still holds the
+      merge: the parent stays `STOP`; once the owner drops it from origin: the old fork PR absent, the parent `DONE`,
+      the new PR `PORT+LABEL`, the PR above `BASE`, the plan, a rerun all `DONE`) and `t_merged_into_parent_retarget`.
+      For the real state, where origin `dse6/p12-gossip` no longer holds the merge, the next status shows #79 absent
+      (closed), #89 `DONE`, the new PR `PORT+LABEL` and #82 `BASE`.
+   4. The merge action, at the owner's request ("Please also add to the skill the ability to merge safely the PRs, after
+      my consent"): `8229a153af` (author `enrico.olivelli@ibm.com`), `--merge <fork PR>` (with `--merge-message <file>`
+      to give the squash subject and body), never part of a sync plan, one PR per consent. The check run is read-only
+      and refuses, merging nothing, a PR whose origin base is not `HCD-608-dse-to-hcd2-feat` ("merge its parent first"),
+      the integration, feature and preview PRs, a PR whose status row is not `DONE` (origin head equal to the fork head,
+      labels set), feature branches that differ between the two repositories, a head that does not contain the feature
+      head, no approval at all, conflicts (mergeable state other than clean, unstable, has_hooks or draft), and gh
+      without access to datastax/cassandra. An approval only at an older commit, changes requested, unresolved review
+      threads, and failing or pending checks are not refused: the `CONSENT=` line then starts `DESPITE …` and says each.
+      The consent line names the fork and origin PR, title, base, head SHA, approvals, checks, the merge method (squash)
+      and the squash subject (the PR title and "(#<origin PR>)", as GitHub writes it); the body (the summary section of
+      the PR description, not the commit messages) is printed before; `Co-authored-by`, `Signed-off-by` and other
+      attribution trailers are removed. The plan, after "yes": re-checks everything the consent rests on (any change
+      stops it); marks a draft ready for review; squash-merges pinned to the agreed head SHA (a push meanwhile makes
+      GitHub refuse); verifies that the squash's only parent is the old feature head, its tree the PR head's, its
+      subject the agreed one, with no trailer (`MERGE_VERIFY` stops it otherwise, with nothing else done); fast-forwards
+      the fork's feature branch (no force); reports whether GitHub deleted the merged branch and each stacked origin
+      PR's base; and prints `RESTACK_NEEDED`: it never rebases the fork series, and the next status shows the stack
+      above as `RETARGET` (§ 5's sync plan rebases it). Only squash; never into `main`; the existing guards stay.
+      SKILL.md § 9 documents it, with an owner-facing how-to; § 8 says the skill merges only this way. Mock suite:
+      `t_merge_happy`, `t_merge_refusals`, `t_merge_old_approval`, `t_merge_checks`, `t_merge_head_moved`,
+      `t_merge_verify_mismatch`, `t_merge_children`. Decided while the batch was prepared, for the owner to confirm
+      (7.1.55): only each reviewer's last review counts and never the gh user's own; any change between the consent and
+      the run needs a new consent, a pending check turning green included; a draft marked ready stays ready if the merge
+      then fails; the squash's author is printed, not checked; no checks at all is said, not a caution.
+   5. The rule, in the skill and in `plan/patches.md` (7.1.54): on `datastax/cassandra` only a PR whose base is
+      `HCD-608-dse-to-hcd2-feat` may be merged; a PR higher in a stack is merged after its parent, once GitHub (or the
+      skill's `RETARGET`) has given it that base.
+   6. The integration branch: the skill commits on the port of 3fd, then `dse-to-cc5` merged; `dse-to-cc5-split-fixes`
+      set equal to it. No code patch changes; the union of the series is as for 3fd.
+   Review: three review rounds with the rest of the batch; every finding fixed but two, answered: the squash's author is
+   printed, not checked, since GitHub sets it from the gh user's account email (7.1.55, for the owner); the mock suite
+   does not cover every negative case the review listed (it covers a stacked base, the integration PR, no approval,
+   conflicts, still computing, behind, blocked, an origin PR on main, not synced, feature branches that differ, SAML,
+   usage errors). The mock suite: 631 checks in 52 scenarios, all green, on `e7c1e71e4e`. `plan/patches.md` is updated
+   (sections 4, 5, 7.1 and 8).
 
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.

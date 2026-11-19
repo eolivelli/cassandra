@@ -244,7 +244,8 @@ centers of DSE 6.9.26 without internode TLS and with `internode_encryption: dc`;
 is deferred (decision 3ak). *Since 2026-10-15 (A57):* also with `rack`, through the second data center's upgrade and the
 flag drop (the runbook credits no run since version 2.1, decision 3cu). *Since 2026-10-21 (the owner's scope, decision
 3dd):* TDE (with KMIP), the docker-based upgrade tests (stage 13) and the validation at scale are out of scope of the
-first version.
+first version. *Since 2026-11-19 (the owner, decision 3fd):* ANN workloads and tables with vector columns (DSE 6.9)
+are not supported by the upgrade; the preflight blocks on them (`VECTOR_COLUMN`).
 
 ## Scope in one sentence
 
