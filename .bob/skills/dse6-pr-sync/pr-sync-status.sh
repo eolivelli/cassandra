@@ -860,8 +860,10 @@ merged_into_branch() {
   MERGED_CHILD=""
   if [[ -z "${MERGED_INTO_BY_BRANCH[$1]+set}" ]]; then
     q=$(jq -rn --arg b "$1" '$b | @uri')
-    MERGED_INTO_BY_BRANCH[$1]=$(origin_get "repos/$ORIGIN_REPO/pulls?base=$q&state=closed&per_page=100" |
-      jq -c "[.[] | $NORM | select(.state == \"merged\")]") || die "jq cannot read the merged PRs of origin $1"
+    # The 100 most recently updated closed PRs with that base: a branch of the series has far fewer.
+    j=$(origin_get "repos/$ORIGIN_REPO/pulls?base=$q&state=closed&per_page=100")
+    MERGED_INTO_BY_BRANCH[$1]=$(jq -c "[.[] | $NORM | select(.state == \"merged\")]" <<<"$j") ||
+      die "jq cannot read the merged PRs of origin $1"
   fi
   while IFS= read -r j; do
     [[ -n "$j" ]] || continue
@@ -1256,7 +1258,10 @@ evaluate() {
         if [[ -z "$cls" && -n "$o_sha" && "$o_sha" != "$sha" ]]; then
           have_commit "$o_sha"
           is_ancestor "$o_sha" "$sha"
-          if [[ "$ANC" == "no" || -n "$group" ]]; then
+          # Only when the origin head holds a commit GitHub made that eolivelli lacks (a squash is committed by GitHub):
+          # the read of the merged PRs costs a request of the REST budget.
+          if [[ ( "$ANC" == "no" || -n "$group" ) ]] &&
+             git -C "$REPO_DIR" log --format=%ce "$sha..$o_sha" | grep -qxF "noreply@github.com"; then
             merged_into_branch "$o_head" "$o_sha" "$sha"
             if [[ -n "$MERGED_CHILD" ]]; then
               cls=STOP
@@ -2221,7 +2226,7 @@ EOF
 eval "$MF_FN"
 # The lines of a message that credit someone (or something) else: never in a squash message of this skill.
 TRAILER_RE='^[[:space:]]*(co-authored-by|signed-off-by|co-developed-by|assisted-by|generated-by|helped-by)[[:space:]]*:'
-TRAILER_RE+='|^[^[:alnum:]]*generated (with|by)[[:space:]]'
+TRAILER_RE+='|^[^[:alnum:]]*generated (with|by) \[[^]]*\]\(https?://'
 # The merge states of GitHub under which a merge may go on (the checks are shown in the consent).
 MERGEABLE_OK=" clean unstable has_hooks "
 
@@ -2523,9 +2528,11 @@ merge_mode() {
   fi
   new_step "squash-merge origin PR #$m into $FEAT_BRANCH (merge method squash, pinned to the head ${sha:0:10}, the agreed subject and body)"
   emit 'merge_ready'
-  emit 'if ! OUT=$(gh api --method PUT "repos/$ORIGIN/pulls/$M/merge" --raw-field merge_method=squash --raw-field sha="$HEAD_SHA" --raw-field commit_title="$MSG_TITLE" --raw-field commit_message="$MSG_BODY" 2>&1); then'
-  emit '  fail "MERGE_REFUSED: GitHub did not merge $ORIGIN#$M: $(tr "\n" " " <<<"$OUT")(the merge is pinned to the head ${HEAD_SHA:0:10}: a push to $HEAD_BRANCH after the consent makes GitHub refuse it). Nothing was merged."'
+  emit 'MERGE_ERR=$(mktemp)'
+  emit 'if ! OUT=$(gh api --method PUT "repos/$ORIGIN/pulls/$M/merge" --raw-field merge_method=squash --raw-field sha="$HEAD_SHA" --raw-field commit_title="$MSG_TITLE" --raw-field commit_message="$MSG_BODY" 2>"$MERGE_ERR"); then'
+  emit '  fail "MERGE_REFUSED: GitHub did not merge $ORIGIN#$M: $(tr "\n" " " <"$MERGE_ERR") $(tr "\n" " " <<<"$OUT")(the merge is pinned to the head ${HEAD_SHA:0:10}: a push to $HEAD_BRANCH after the consent makes GitHub refuse it). Nothing was merged."'
   emit 'fi'
+  emit 'rm -f "$MERGE_ERR"'
   emit 'SQUASH=$(jq -r "if .merged == true then .sha else empty end" <<<"$OUT" 2>/dev/null || true)'
   emit '[[ "$SQUASH" =~ ^[0-9a-f]{40}$ ]] || fail "MERGE_UNKNOWN: GitHub answered: $(tr "\n" " " <<<"$OUT"); check $ORIGIN#$M by hand and tell the owner."'
   emit 'echo "MERGED $ORIGIN#$M squash $SQUASH"'

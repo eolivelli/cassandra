@@ -275,7 +275,9 @@ class Env:
         sha = self.ref(self.ori, x['head'])
         self.checkout_remote('tmpmerge', 'ori', into)
         self.g('merge', '-q', '--squash', sha)
-        self.g('commit', '-q', '-m', 'squash of #%d' % n)
+        # committed by GitHub, as a squash merge on GitHub is
+        sh('git', '-C', self.w, 'commit', '-q', '-m', 'squash of #%d' % n,
+           env=dict(BASE_ENV, GIT_COMMITTER_NAME='GitHub', GIT_COMMITTER_EMAIL='noreply@github.com'))
         mc = self.g('rev-parse', 'HEAD')
         self.g('push', '-q', 'ori', 'tmpmerge:refs/heads/' + into)
         sh('git', '-C', self.ori, 'update-ref', 'refs/pull/%d/head' % n, sha)
@@ -2363,6 +2365,16 @@ def t_merge_refusals():
     set_origin(e, 'dse6/p01-fixtures', mergeable=None)
     refused(('--merge', '77'), 'GitHub has not computed yet')
     set_origin(e, 'dse6/p01-fixtures', mergeable=True)
+    set_origin(e, 'dse6/p01-fixtures', draft=False)
+    for state, text in (('behind', 'is behind %s (GitHub: behind)' % FEAT), ('blocked', 'mergeable state blocked')):
+        set_origin(e, 'dse6/p01-fixtures', mergeable_state=state)
+        refused(('--merge', '77'), text)
+    set_origin(e, 'dse6/p01-fixtures', mergeable_state='clean', draft=True)
+    # The origin PR on main: never merged into main.
+    set_origin(e, 'dse6/p01-fixtures', base='main')
+    refused(('--merge', '77'), 'origin PR #%d has base main: this skill never merges into main'
+            % e.opr('dse6/p01-fixtures')['number'])
+    set_origin(e, 'dse6/p01-fixtures', base=FEAT)
     # Not synced: a new commit on eolivelli.
     old = e.ref(e.eol, 'dse6/p01-fixtures')
     e.checkout_remote('x', 'eol', 'dse6/p01-fixtures')

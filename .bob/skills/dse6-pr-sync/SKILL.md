@@ -356,6 +356,8 @@ ends with two `WARNING: ORIGIN_API=curl` lines, the second one with the SSO URL 
   organization (the SSO URL of the `WARNING` line) and stop.
 
 The unauthenticated REST budget is 60 requests per hour, per IP address, shared with every other session on the machine.
+Besides the counts below, a force-push over an origin branch (`RESTACK`, a `RETARGET` member) whose origin head holds a
+commit made by GitHub that eolivelli lacks (a squash) reads, once per branch, the PRs merged into it (1 request).
 A status (or `--plan`) run takes 3 requests (one for the feature branch's PR), plus 1 per PR, plus 1 or 2 for the title
 search when a PR is not found by branch, plus 1 per PR found by title: about 15 for 11 PRs, about 30 for 26, about 45
 for the 40 or so PRs of the series today. A `--check` takes about 4, plus 1 per PR below the checked one, plus 1 per PR
@@ -451,7 +453,7 @@ says no, stop.
 Run the `RUN=` line exactly as printed (one command), for example:
 
 ```bash
-bash /home/<user>/.cache/dse6-pr-sync/plan-20261029-101500.sh
+bash ~/.cache/dse6-pr-sync/plan-20261029-101500.sh
 ```
 
 Then read its output as described in § 4, and run § 1 again.
@@ -629,7 +631,7 @@ Ask the user the text of the `CONSENT=` line, word for word. It has this form:
 Run the `RUN=` line exactly as printed (one command):
 
 ```bash
-bash /home/<user>/.cache/dse6-pr-sync/plan-<id>.sh
+bash ~/.cache/dse6-pr-sync/plan-<id>.sh
 ```
 
 It takes from a few seconds to a few minutes. Read its output as in § 4. Expected: `STEP_OK` for every step, and
@@ -730,7 +732,7 @@ fast-forwarded to the squash. Never part of a sync plan (§ 3, § 6), and a sync
 **The rule: only a PR whose base is the feature branch may be merged** (§ 5). A PR stacked on another PR's branch is
 merged after its parent, once a sync has moved it onto the feature branch (`RETARGET`).
 
-**Owner's how-to.** "Merge #77" → Bob runs the check below, shows its lines, asks the `CONSENT=` line word for word,
+**Owner's how-to.** "Merge #80" → Bob runs the check below, shows its lines, asks the `CONSENT=` line word for word,
 and runs the plan only after `yes`. To give the squash commit your own message, write it to a file (first line the
 subject, then a blank line and the body) and say so: Bob adds `--merge-message <file>`. Afterwards say "sync all"
 (§ 6) to rebase the PRs that were stacked on the merged one.
@@ -745,7 +747,8 @@ bash .bob/skills/dse6-pr-sync/pr-sync-status.sh --merge <n>
 Like a status run, it reads both repositories and writes nothing on GitHub. Every precondition below is checked; the
 first that fails gives `MERGE=REFUSED: <the reason>` (exit code 1) and no plan:
 
-1. gh can read and write datastax/cassandra (not the read-only REST mode of SAML), and the old layout is not there.
+1. gh can read datastax/cassandra (not the read-only REST mode of SAML: GitHub itself refuses the merge if the gh user
+   cannot write there), and the old layout is not there.
 2. `#<n>` is an open `dse6-split` PR of the series (head `dse6/…` or `dse51/…`): not the integration PR, not the
    preview PR, not the feature branch's PR against `main` (never merged by this skill).
 3. Its origin PR is open, by the gh user, with its head on datastax/cassandra, and its base is exactly
@@ -754,7 +757,7 @@ first that fails gives `MERGE=REFUSED: <the reason>` (exit code 1) and no plan:
 4. The PR's row is `DONE` (the origin branch holds the eolivelli head, same base, both labels): else sync it first.
    The feature branch is at the same commit on both repositories, and the PR's head contains it (so the squash has
    exactly the tree of the PR head).
-5. GitHub says it can be merged: no conflicts (`mergeable`, state `clean`, `unstable` or, for a draft, `draft`);
+5. GitHub says it can be merged: no conflicts (`mergeable`, state `clean`, `unstable`, `has_hooks` or, for a draft, `draft`);
    still computing: run the check again in a minute.
 6. At least one approving review by someone else than the gh user (of each reviewer, the last review that approves,
    requests changes or is dismissed counts). None at all: refused.
@@ -762,19 +765,19 @@ first that fails gives `MERGE=REFUSED: <the reason>` (exit code 1) and no plan:
 The output, when nothing is refused:
 
 ```
-MERGE_PR=#77 https://github.com/eolivelli/cassandra/pull/77
-ORIGIN_PR=#2736 https://github.com/datastax/cassandra/pull/2736
+MERGE_PR=#80 https://github.com/eolivelli/cassandra/pull/80
+ORIGIN_PR=#2739 https://github.com/datastax/cassandra/pull/2739
 TITLE=…
 DRAFT=yes (on origin: the plan marks it ready for review first)
 BASE=HCD-608-dse-to-hcd2-feat
-HEAD_BRANCH=dse6/p01-fixtures
+HEAD_BRANCH=dse6/p04-nodes-import
 HEAD_SHA=<sha>
 FEATURE_HEAD=<sha> (the same on both repositories, contained in the head)
 APPROVALS=at the head: <users>; at an older commit only: <user at sha>|none; changes requested: <users>|none
 REVIEW_THREADS=<k> unresolved of <t>
 CHECKS=<green|failing|pending|none> (<k>): failing …; pending …
 MERGEABLE=yes (<state>)
-CHILDREN=origin PR(s) with base dse6/p01-fixtures: #…|none; eolivelli PR(s) stacked on it: #…|none
+CHILDREN=origin PR(s) with base dse6/p04-nodes-import: #…|none; eolivelli PR(s) stacked on it: #…|none
 SQUASH_SUBJECT=<subject>
 SQUASH_BODY_BEGIN
 <body>
@@ -782,7 +785,7 @@ SQUASH_BODY_END
 MERGE=READY (<k> step(s), in this order; step 0 re-checks every SHA, base, review, review thread and check read here):
   1. …
 CONSENT=Merge plan <id>: …
-RUN=bash /home/<user>/.cache/dse6-pr-sync/plan-<id>.sh
+RUN=bash ~/.cache/dse6-pr-sync/plan-<id>.sh
 ```
 
 The squash message: by default the subject is the origin PR title with ` (#<origin PR number>)`, as GitHub writes
