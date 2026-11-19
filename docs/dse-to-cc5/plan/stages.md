@@ -55,9 +55,10 @@ Two read-only surveys of H and M (2026-09-25) settle the size of the wire work:
   `dse-to-cc5-integration` against its merge base with `origin/main-5.0`, those whose name contains `Dse`, those of
   `io.sstable.metadata` and `tools.dsepreflight`, `ConnectionTest` and `ProxyHandlerConnectionsTest` (76 classes on
   2026-10-21). Test classes changed only upstream, by a merge of `origin/main-5.0`, are not part of the gate; DSE has
-  no vector support, so the SAI vector tests are not run for this work. The recall failures of `VectorSiftSmallTest`
-  and `VectorSiftSmallLegacyTest` in stage 15 (a)'s next code round are outside this work, with no further runs (the
-  owner: running vector tests "seems a waste of time and resources").
+  no vector support, so the SAI vector tests are not run for this work (*decision 3fd: DSE 6.9 has vector columns and
+  indexes, but ANN workloads are out of scope of the upgrade, so these tests stay out of the gate*). The recall
+  failures of `VectorSiftSmallTest` and `VectorSiftSmallLegacyTest` in stage 15 (a)'s next code round are outside this
+  work, with no further runs (the owner: running vector tests "seems a waste of time and resources").
 * *Since 2026-10-21 (decisions 3cu and 3cv):* the five user-facing documents, `RUNBOOK.md`, `RUNBOOK-REFERENCE.md`,
   `SECURITY.md`, `OVERVIEW.md` and `PREFLIGHT.md`, name no question, answer, decision, local run, lab round or
   milestone, stage, test class, runbook change, pull request or commit of this work, and credit no run; they state
@@ -2432,6 +2433,10 @@ not; until stage 15, encrypted (TDE) tables are not.
    unreadable file) only, warns at every start; `compatstatus` line `Non-core DSE traces`. Lab 6.8.65: `none`, node
    started. *Confirmed by the owner (2026-09-28):* `solr_admin` and DSE's placeholder workload `Unknown`
    are not traces, and the only override covers stale `nodes/peers` entries.
+   *Update (2026-11-19, decision 3fd):* ANN workloads and tables with vector columns, which DSE 6.9 alone has, are out
+   of scope of the upgrade too (the owner: "we decided to NOT support ANN workloads for upgrades from DSE 6.9 (the only
+   version that has the vector indexes) to HCD 2.0"); the preflight blocks on them (`VECTOR_COLUMN`), with no refusal
+   at a node's start.
 3k. (2026-10-03) **SAI queries coordinated by DSE must work during the mixed phase**, and **DSE 6.9 is the target
    release** (6.8 is not of interest; no DSE 6.9 tarball for our lab: our 6.8.65 cluster is the development lab, and
    every milestone is validated on 6.9.26 by the collector on their lab with our build and playbooks). Per A38, DSE falls back to the plain range read when a live node gossips no DSE version; the
@@ -3362,7 +3367,8 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    them), plus the classes whose name contains `Dse`, those of `io.sstable.metadata` and `tools.dsepreflight`,
    `ConnectionTest` and `ProxyHandlerConnectionsTest`: 76 classes, where the list of stage 15 (a)'s next code round
    had 152. DSE has no vector support; the `VectorSiftSmallTest` and `VectorSiftSmallLegacyTest` recall failures of that
-   round are outside this work, with no further runs (§1).
+   round are outside this work, with no further runs (§1). *Corrected by decision 3fd: DSE 6.9 has vector columns and
+   indexes; ANN workloads are out of scope of the upgrade, so the conclusion stands.*
 3cy. (2026-10-21) **The transaction log change is confirmed** (owner, verbatim: "86abd26f366 confirmed"): HCD 2.0 in
    `DSE_6`, the node and the offline tools, names its transaction logs as DSE 6 reads them and writes their remove
    records with the update time DSE checks (stage 15 (a)'s code round, fork PR #62, `86abd26f366`), beyond the two
@@ -5340,6 +5346,94 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    last nit (the test of a directory that cannot be listed skipped where POSIX permissions do not exist) changed that
    test only, at every head: `Dse6UpgradeNodesPersistenceTest` and checkstyle-test again at P04, the test again at P38,
    green. `plan/patches.md` is updated (sections 2, 4, 5, 7.1 and 8).
+
+3fd. (2026-11-19) **No ANN workloads in the upgrade from DSE 6.9: nothing of the series to drop, the preflight blocks on
+   VECTOR columns (`VECTOR_COLUMN`).**
+   1. The owner, verbatim: "we decided to NOT support ANN workloads for upgrades from DSE 6.9 (the only version that has
+      the vector indexes) to HCD 2.0. if we have code that tests the upgrade or that makes something special we can drop
+      it. but we also have to add a new check to the preflight tool that looks for VECTOR columns in schemas and marks
+      this as a problem". A scope decision, beside 3i (TDE) and 3j (DSE core only): ANN workloads and tables with vector
+      columns are out of scope of the in-place upgrade from DSE 6.9 to HCD 2.0. No server-side refusal was added (the
+      owner asked for the preflight check only).
+   2. The inventory (the integration branch at `fff9e31928` against its merge base with `main`, the lab at `70d9717f93`,
+      the reader, plan and collection documents, the fork PR bodies) found nothing that exists only to make ANN, vector
+      indexes or vector columns work or be tested across the upgrade, so nothing is dropped and no PR is emptied. What
+      the series has is refusals, kept: the read guard refuses the ANN operator (code 15, above Cassandra 3.0.14's 14)
+      in `DSE_6` and `DSE_5_1`, counted (P10, P31; `Dse6ReadGuardTest`), and `DSE_5_1` refuses a vector column at DDL,
+      in received schema rows, at start and in the writer of big `me` (P34's `Dse51ColumnTypes`, `Dse51ColumnTypesTest`,
+      `SerializationHeaderTest`, the in-JVM `Dse51CompressorsStartupTest`). The SAI pin (P09) and the SAI format tests
+      (P40) hold nothing vector-specific and serve every SAI index of DSE 6.8 and 6.9. The fixtures under
+      `test/data/dse-compat` hold no vector column, index or read (no merged fixture becomes unused); the lab neither;
+      the reader documents named neither vectors nor ANN, so no procedure text described their upgrade. Two plan notes
+      said "DSE has no vector support" (section 1 and 3cx), wrong for DSE 6.9: corrected.
+   3. P23's sixth commit `4375bcc131`: the new blocking finding `VECTOR_COLUMN` of `SchemaInspector`, one per table
+      outside the system keyspaces and DSE core's own keyspaces with a column of the vector type at any depth of its
+      declared type (a collection, frozen or not, a map key or value, a tuple, a field of a user type the column uses;
+      partition key, clustering, static or regular). The types are those the inspection already builds with
+      `CQLTypeParser`: DSE 6.9 writes a vector column's type to `system_schema.columns` in its CQL form, `vector<float,
+      3>` (its `CQL3Type.Vector`, read in the DSE 6.9.26 jar, not captured from a node; the class name
+      `org.apache.cassandra.db.marshal.VectorType(...)` of A03 and A13 is the form of sstable headers, which the tool
+      does not parse for user tables), read as a `VectorType`; DSE 6.8 and DSE 5.1 have no vector type. The message:
+      "ANN workloads and tables with VECTOR columns are not supported by the in-place upgrade from DSE 6.9 to HCD 2.0:
+      the table <keyspace>.<table> has the vector column(s) <column> (<declared type>), …", then "; the indexes on
+      it/them: <keyspace>.<table>.<index> (<class_name> or kind <kind>[, similarity_function <function>])" (found by the
+      index target, parsed by `TargetParser`), "; the materialized views that select it/them: <keyspace>.<view>
+      (<columns>)", "; its dropped vector column(s): <column> (<type>)" and "; its indexes whose target does not parse:
+      <keyspace>.<table>.<index> (target <t>)" (such an index may be on a vector column, and an upgraded node would fail
+      to create it too). A table whose only vector columns are dropped ones (`system_schema.dropped_columns`) gets a
+      warning with the same code: the sstables written before the drop may still hold their data (remedy: `nodetool
+      upgradesstables -a <keyspace> <table>` on every DSE node unless done since the drop; in the mixed phase, no
+      rewrite, report). The blocking remedy, the coordinator's wording for the owner to confirm, then this batch's
+      addition from the review: "remove these columns or tables, or move that data by other means, before the upgrade; a
+      vector in the primary key goes only with its table, and once a column is dropped (ALTER TABLE ... DROP, after the
+      indexes and views on it), nodetool upgradesstables -a <keyspace> <table> on every DSE node rewrites the sstables
+      without its data"; in the mixed phase (`UPGRADED_PEERS`), this batch's choice for the owner to confirm: "the
+      upgrade has started (UPGRADED_PEERS), so these columns and tables stay as they are (no schema change in the mixed
+      phase): upgrade no further node and report to the upgrade owner". Blocking, so the node is `BLOCKED` (exit 1), its
+      JSON entry `{"severity": "BLOCKING", "code": "VECTOR_COLUMN", "message": …, "remedy": …}` as every finding's.
+      Seven new `DsePreflightTest` cases: a plain vector column (one finding per table, a system keyspace and a DSE
+      keyspace left out, nothing else blocking); vectors nested in every kind of column; a vector SAI index with its
+      `similarity_function`, one with the short class name, an SAI index on another column left out, a view selecting
+      the column; a quoted case-sensitive column with its quoted target, a `values(m)` target without a class name, an
+      unparsed target, a table HCD 2.0 cannot load (`UNLOADABLE_TABLE` only); dropped vector columns, named beside
+      current ones and a warning alone; the mixed-phase remedy; no finding on the fixtures' DSE 6.8 schema nor on a
+      schema of floats, tuples, a user type and an SAI index. The rows of these tests are shaped from DSE 6.9's code
+      (the type text of its `CQL3Type.Vector`, the index options as `CREATE CUSTOM INDEX` stores them), not captured
+      from a DSE 6.9 node: the check reads only the parsed types and the target, so it holds for either form, but the
+      texts the tests expect are not grounded in a capture. The DSE 5.1 inspection does not run the check (P36, `if
+      (!dse51)`): DSE 5.1 has no vector type, and a type it cannot read is `COLUMN_TYPE`'s (a new `Dse51PreflightTest`
+      case, in P36's last commit, pins it).
+   4. Restacked above P23 with `git rebase --onto`: P24, P25 and the DSE 5.1 series, every commit "=" in `git
+      range-diff` but three of P36's: its first commit and its 3ev commit conflict in `SchemaInspector` (the imports;
+      the new section beside `checkViewTableRows`; the call beside `if (dse51) checkColumnTypes()`), resolved by keeping
+      both sides in the integration branch's order, the call gated with `if (!dse51)` from the first on; its 3el commit
+      changed by context only. The preview, P03 to P22, P26, P21 and P40 are unchanged. The heads: P23 `4375bcc131`; P24
+      `2dd79a628d`; P25 `20a41bb5a4`; P27 `d3854fe6bc`; P28 `85a5a91e1f`; P29 `663756e83b`; P30 `21972109e6`; P31
+      `9132e16531`; P32 `f1c413250a`; P33 `65ddcc2b68`; P34 `89e2ebe139`; P35 `f35659d884`; P36 `4559087831`; P37
+      `2dee069630`; P38 `5b7efb48d6`.
+   5. Documents (`208909ccb6`): the limit in `OVERVIEW.md` section 6 and phase 1, in section 0, step 1 of the procedure
+      in brief and appendix B of `RUNBOOK.md` and `RUNBOOK-REFERENCE.md` (the reference also says that the ANN operator
+      is refused until the flag drop, and records the change in its header history), and the `VECTOR_COLUMN` row of
+      `PREFLIGHT.md`'s "Schema and tables". P39 is refreshed once, with the documents of 3fe (3fe). The lab is unchanged
+      (its pin stays `70d9717f93`), and so are its Bob skills.
+   6. The integration branch: the port `077eb0091e` ("DSE 6 compatibility, split P23: …"; the three files equal P38's),
+      then `dse-to-cc5` merged (with 3fe's documents); `dse-to-cc5-split-fixes` set equal to it at the push. Acceptance:
+      the union of the series (P38's tip merged with P21, P40 and P39) against the integration tree, outside the private
+      paths, differs only in the `bdp/` lines of `.gitignore`. `HCD-608-integration` (#132) is not rebuilt (7.1.51):
+      behind by 3fc and 3fd.
+   7. For the owner (`plan/patches.md` 7.2.31): the remedy wording, its additions and its mixed-phase form (above);
+      recommended, not done: a WARN (or a refusal) at the start of a node in `DSE_6` whose schema holds a vector column,
+      for a cluster upgraded without the preflight (the ANN read is refused only at an upgraded coordinator: a DSE 6.9
+      coordinator can still send an ANN read or a vector write to an upgraded replica in the mixed phase, a path nothing
+      handles or tests); a capture of DSE 6.9's `system_schema` rows of a vector table and its index.
+   Gate (JDK 17), run on the commits as pushed: `ant jar` at P23, P36, P38 and on the integration branch; checkstyle and
+   checkstyle-test at P23 and P36; `DsePreflightTest` (163) and `DsePreflightToolTest` (2) at P23; `DsePreflightTest`
+   (166), `Dse51PreflightTest` (49) and `DsePreflightToolTest` (5) at P38 and on the integration branch; all green.
+   Three review rounds (with 3fe and 3ff), every finding fixed: the PR body of P36 cleaned of branch names and ids;
+   indexes whose target does not parse listed apart; the dropped vector columns; the remedy's primary key and rewrite,
+   with its two mixed-phase forms; the DSE 5.1 gate and its test; the tests of quoted names, map targets and unloadable
+   tables; singular and plural; the type form marked as read in DSE's code, the capture left to the owner (item 7).
+   `plan/patches.md` is updated (sections 2, 4, 5, 7.1, 7.2 and 8).
 
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
