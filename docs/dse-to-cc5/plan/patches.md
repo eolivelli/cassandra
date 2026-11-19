@@ -58,7 +58,7 @@ Some code runs in every mode on purpose: it reads what DSE left on disk, and tha
 |---|---|---|
 | P00 | test infrastructure: `Instance` (in-JVM dtests) waits for the queued sstable deletions before `SSTableReader.shutdownBlocking` at stop, and fails the stop if they have not run within 60 s; `WithProperties` restores an absent property as absent | applies to every in-JVM dtest; its own PR off `main-5.0` |
 | P03 | `Schema` accepts `LocalStrategy` for `dse_system_local` and `dse_insights_local` in the distributed schema; `Schema.getNonLocalStrategyKeyspaces()` replaces `distributedKeyspaces()` at 12 ring call sites (9 in `StorageService`, `BootStrapper`, `PendingRangeCalculatorService`, `SchemaArgsParser`), and drain flushes `Keyspace.distributed()`; a 13th call site (decision 3dq): `StorageService.getEffectiveOwnership(null)`, the effective ownership of `nodetool status` without a keyspace, compares the replication settings of `getNonLocalStrategyKeyspaces()` minus `REPLICATED_SYSTEM_KEYSPACE_NAMES` instead of `getUserKeyspaces()`, so a DSE local keyspace alone no longer makes that ownership "meaningless" | without those keyspaces the filtered list is the same object as `distributedKeyspaces()`, and the keyspaces whose settings the effective ownership compares are those of `getUserKeyspaces()` |
-| P04 | `CC4NodesFileReader` reads DSE's address keys and DSE 6.9's empty peers map (before, all but the peer and preferred addresses were dropped, and the empty map failed the start), with an INFO line for that map, and reads a msgpack string address only as an IP literal (before: an import failure, or its bytes read as a raw address when 4 or 16 long); every load of a CC4 nodes directory lists it for import markers (a listing failure fails the start; with the flag dropped, a valid marker is archived with the directory to `nodes.migrated`, a stale one imports again, then archives). A DSE node started without the mode imports DSE's files and archives the directory, where a rollback to DSE does not find them: kept as it is (the owner, "Leave as is", decision 3dr) | a file written by CC4 carries none of DSE's keys and its peers file is an array, so it reads as before; markers exist only on a node that ran `DSE_6`, and without one the import, the archive and the absence of any flush are unchanged |
+| P04 | `CC4NodesFileReader` reads DSE's address keys and DSE 6.9's empty peers map (before, all but the peer and preferred addresses were dropped, and the empty map failed the start), with an INFO line for that map, and reads a msgpack string address only as an IP literal (before: an import failure, or its bytes read as a raw address when 4 or 16 long); every load of a CC4 nodes directory lists it for import markers (a listing failure fails the start; with the flag dropped, a valid marker is archived with the directory to `nodes.migrated`, a stale one imports again, then archives). *Since its review follow-up (decision 3fc) that listing is `Nodes`' choice of the import: `Dse6UpgradeNodesPersistence` in `DSE_6` or with a marker, else `CC4UpgradeNodesPersistence`, unchanged.* A DSE node started without the mode imports DSE's files and archives the directory, where a rollback to DSE does not find them: kept as it is (the owner, "Leave as is", decision 3dr) | a file written by CC4 carries none of DSE's keys and its peers file is an array, so it reads as before; markers exist only on a node that ran `DSE_6`, and without one the import, the archive and the absence of any flush are unchanged |
 | P05 | `checkSSTablesFormat` rewritten on the new `walkSSTableFiles` (shared with the DSE_6 artefact check); `checkDsePeersWithoutFlag` refuses a `NONE` start while the upgrade marker or a record of DSE peers exists, and fails closed (a marker whose presence cannot be checked, an unreadable metadata directory for example, or a record that cannot be read also refuses the start, naming the file and the override); `nodetool compatstatus` prints one more line, `DSE 6 peers on record        : not maintained (internode_compatibility_mode NONE)`, and the MessagingService MBean has the attribute `DsePeersOnRecord`, empty (decision 3dt) | same visits and the same refusals for the existing check (a new test pins it); the marker and the record exist only on a node that ran `DSE_6`; outside `DSE_6` nothing is recorded, loaded or written, and `EndpointMessagingVersions` takes the same path as before |
 | P06 | `CassandraAuthorizer` reads unknown permission names and unparseable or unknown resources as no grant, with a WARN once (before: exception); DSE's `UPDATE`+`TRUNCATE` read as `MODIFY` (INFO once); `Resources.tryFromName`. As opened (decision 3dt): `REVOKE MODIFY` on a data resource also removes `UPDATE` and `TRUNCATE` when the row holds them (a client warning and an INFO line when the role did not hold `MODIFY`); `GRANT` and `REVOKE` on a row with a null permissions set no longer throw a `NullPointerException`; DSE's `RESTRICT` (the `restricted` column) is not read, so a DSE restriction is not enforced (documented in `CassandraAuthorizer`); `nodetool compatstatus` prints one more line (the lone `UPDATE`/`TRUNCATE` grants dropped, in every mode) | this software never writes such rows: rows without DSE's names are read and written exactly as before |
 | P06 | `SecondaryIndexManager.dseOnlyIndexRefusal`: a `com.datastax.bdp.*` index class refuses the start with a DSE-specific message. As opened (decision 3dt): DSE 6.8's SAI class name `com.datastax.bdp.index.StorageAttachedIndex` is an alias of `StorageAttachedIndex` in every mode; `IndexMetadata.validate` accepts an unknown custom index class when `cassandra.index.unknown_custom_class.ignore` is set (the manager already loaded it as a `NoopIndex`) | before, the same start failed on an unknown class; no schema of this software names a `com.datastax.bdp` class; the property only lets `validate` agree with the manager |
@@ -161,8 +161,8 @@ sees becomes `hcd`; internal class and variable names may stay (for example `CC4
 
 | Name | Where | Patch |
 |---|---|---|
-| `nodes/.imported-by-cc5-<host id>` → `.imported-by-hcd-<host id>` | `CC4UpgradeNodesPersistence.IMPORT_MARKER_PREFIX`, class comment; `CC4NodesFileReaderDseTest`, `Dse6RollbackArtefactsTest` | P04 (P13 for the dtest) |
-| `nodes/.cc5-import-marker.tmp` → `.hcd-import-marker.tmp` | `CC4UpgradeNodesPersistence.MARKER_TEMP_NAME`; `CC4NodesFileReaderDseTest`, the `Dse6RollbackArtefactsTest` javadoc | P04 (P13 for the dtest) |
+| `nodes/.imported-by-cc5-<host id>` → `.imported-by-hcd-<host id>` | `CC4UpgradeNodesPersistence.IMPORT_MARKER_PREFIX` (`Dse6UpgradeNodesPersistence` since 3fc), class comment; `CC4NodesFileReaderDseTest`, `Dse6RollbackArtefactsTest` | P04 (P13 for the dtest) |
+| `nodes/.cc5-import-marker.tmp` → `.hcd-import-marker.tmp` | `CC4UpgradeNodesPersistence.MARKER_TEMP_NAME` (`Dse6UpgradeNodesPersistence` since 3fc); `CC4NodesFileReaderDseTest`, the `Dse6RollbackArtefactsTest` javadoc | P04 (P13 for the dtest) |
 | snapshot tag `pre-cc5-<timestamp>` → `pre-hcd-<timestamp>` | `PaxosRollback.SNAPSHOT_PREFIX` and comments, `PaxosRollbackReport`, `DsePreflight` option help (`--paxos-rollback`, the snapshot option), `NodeInspector` (disk-space finding, snapshot step); `PaxosRollbackTest` (`TAG`, comments) | P22, P25 |
 | `cc5-written-quarantine` (a directory name; in the code only in a test, also in one fixture dump, left unchanged) → `hcd-written-quarantine` | `PaxosRollbackTest` | P25 |
 
@@ -208,7 +208,8 @@ test change state, to keep in mind in review:
   `DseTlsPorts.resetPlainFallbackRefusalLog` (P18's follow-up, decision 3dz),
   `Dse6SaiVersionPin.resetStatus`, `Dse6NonCoreTraces.resetStatus`, `Dse6AccessControlCheck.resetLastCheck`,
   `CassandraAuthorizer.resetLoneDseWriteGrants`,
-  `CC4UpgradeNodesPersistence.resetPendingCompletion`/`awaitPendingCompletion`.
+  `Dse6UpgradeNodesPersistence.resetPendingCompletion`/`awaitPendingCompletion` (in `CC4UpgradeNodesPersistence`
+  until 3fc).
 * `BatchlogManager.undecodableBatchIds`/`expireUndecodableBatchesWarnInterval`, `StartupChecks.getPreFlightChecks`,
   `Message.Serializer.skippedPayloadsPre40`.
 
@@ -623,10 +624,13 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
 * Purpose: in `DSE_6`, read DSE's `nodes/local` and `nodes/peers` (DSE address keys, empty peers map), keep them in
   place, the import marker, and the readers of the release and workloads that P09 and P17 use.
 * Production: `nodes/CC4NodesFileReader.java`, `nodes/CC4UpgradeNodesPersistence.java`, new
-  `nodes/DseNodeWorkloads.java`.
+  `nodes/DseNodeWorkloads.java`. *Since its review follow-up (decision 3fc): new
+  `nodes/Dse6UpgradeNodesPersistence.java` and `nodes/Nodes.java` in place of `CC4UpgradeNodesPersistence.java`, which
+  the PR no longer changes.*
 * Tests: `nodes/CC4NodesFileReaderDseTest` (without the two methods that call `DseDialectVersions.seed`, the
   `DsePeers.reset()` line of `tearDown` and the `DsePeers`/`DseDialectVersions` imports, which join P11),
-  `nodes/CC4UpgradeNodesPersistenceTest`, `nodes/DeferredSyncPersistence` (helper).
+  `nodes/CC4UpgradeNodesPersistenceTest`, `nodes/DeferredSyncPersistence` (helper). *Since 3fc: new
+  `nodes/Dse6UpgradeNodesPersistenceTest` in place of `CC4UpgradeNodesPersistenceTest`, which the PR no longer changes.*
 * Depends on: P02. Parallel with P05–P08.
 * Gate: the tests above.
 * Cleanup: C7 (the marker names), C1.
@@ -676,11 +680,30 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   `Dse6NonCoreTracesTest` (17), `Dse6SaiVersionPinTest` (19), `StartupChecksTest` (15), `DseFixturesTest` (23),
   `DsePreflightTest` (85), in-JVM `Dse6RollbackArtefactsTest` (1); checkstyle. It does not carry P02's word for
   `DseCompatRefusals` (section 6, open item).
+* Review follow-up (decision 3fc, 2026-11-19), from the review of the origin PR (jasonstack: "is there a reason to reuse
+  `CC4UpgradeNodesPersistence` instead of adding a new `Dse6UpgradeNodesPersistence`? new logics are only applicable for
+  dse6, not cc4"; the owner: "apply his suggestions"): a second commit moves everything P04 added for DSE into the new
+  `nodes/Dse6UpgradeNodesPersistence` (IBM header), as it was, plus `handlesNodesDirectory()` (`DSE_6`, or a regular
+  file with a marker's name in the nodes directory); `Nodes.nodesDirectoryImport()` takes it when that holds, else
+  `CC4UpgradeNodesPersistence`. `CC4UpgradeNodesPersistence` and `CC4UpgradeNodesPersistenceTest` are back to the
+  feature branch's content (the PR's diff of both is empty). It extends `NodesPersistence`, not
+  `CC4UpgradeNodesPersistence`: its loads need the system tables' loads as `super` and differ from the CC4 import at
+  every step but the reads of the files, so subclassing would need a hook in the CC4 class; the reads stay calls of
+  `CC4NodesFileReader`, and two `Migrating … CC4 file-based store` INFO lines and the `No CC4 …` fallbacks are shared
+  texts (unchanged, operator-visible). The name stays `Dse6…` for the DSE 5.1 series: DSE 5.1 keeps its node metadata in
+  `system.local` and `system.peers` (P30), never in `nodes/`, and no DSE 5.1 patch changes the class. Behaviour: `NONE`
+  without a marker is the feature branch's CC4 import (P04's reader changes in `CC4NodesFileReader` aside); `DSE_6` and
+  `NONE` with a marker as P04's first commit. Tests: the DSE additions of `CC4UpgradeNodesPersistenceTest` moved to the
+  new `Dse6UpgradeNodesPersistenceTest` (the CC4 import's archive in its load asserted through `Nodes`' choice; the
+  loads with the flag dropped now from a stale marker), plus the choice of `Nodes`, a nodes directory that cannot be
+  listed failing it; `CC4NodesFileReaderDseTest` keeps its name (the reader against DSE's files); its imports in `NONE`
+  and those of its shared helpers take the class the node takes. Later commits that name the class reworked in place by
+  the restack (section 4, 3fc): P09, P11, P12, P17, P22's first and P33's.
 * Texts restored by later patches (1.8): P17 restores, in the class javadoc of `DseNodeWorkloads`, "a node in
   `internode_compatibility_mode: DSE_6` only checks them (`Dse6NonCoreTraces`)" (P04 says that
-  `CC4UpgradeNodesPersistence` reads them from the files DSE wrote), and in the two field comments of
-  `CC4NodesFileReader` "the DSE 6 mode only checks them (readLocalWorkloads)" and "(readPeerWorkloads)" (P04: "…
-  reads them on their own").
+  `Dse6UpgradeNodesPersistence`, `CC4UpgradeNodesPersistence` before 3fc, reads them from the files DSE wrote), and in
+  the two field comments of `CC4NodesFileReader` "the DSE 6 mode only checks them (readLocalWorkloads)" and
+  "(readPeerWorkloads)" (P04: "… reads them on their own").
 
 ### P05 — DSE 6 compatibility: startup checks, upgrade marker and record of DSE peers
 
@@ -1110,8 +1133,9 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   compatstatus "SAI version pinned".
 * Tests: `service/Dse6SaiVersionPinTest`, the SAI lines of `Dse6ModeSmokeTest` (the helper `assertSaiVersionPinned`,
   its call and the SAI property), `CompatStatusTest` SAI methods.
-* Depends on: P04 (`CC4UpgradeNodesPersistence.localReleaseVersionInNodesDirectory`), P05 (`StartupChecks`), P02 (C5).
-  Since P05's restack on P04 (decision 3du), P09's base P05 holds both; P09 is no longer a join on P04.
+* Depends on: P04 (`Dse6UpgradeNodesPersistence.localReleaseVersionInNodesDirectory`, in `CC4UpgradeNodesPersistence`
+  until 3fc), P05 (`StartupChecks`), P02 (C5). Since P05's restack on P04 (decision 3du), P09's base P05 holds both; P09
+  is no longer a join on P04.
 * Gate: the tests above; `StartupChecksTest`.
 * Cleanup: C6, C8.
 * Does not restore the SAI property of P07's `Dse6ViewStartupTest`, which is not on its branch: P07 sets it itself
@@ -2279,10 +2303,11 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
 * Tests: `nodes/DseNodesFilesTest`, `tools/dsepreflight/DseNodeFixture`, `DsePreflightTest` (node methods),
   `DsePreflightToolTest`.
 * Depends on: in code `InternodeCompatibilityMode`, `DseCompat` (P02), `DsePeersRecord`, `DseUpgradeMarker` (P05),
-  `Dse6SaiVersionPin` (P09), `Dse6NonCoreTraces` (P17), `CC4UpgradeNodesPersistence` (P04). Base `main-5.0` once the
-  server patches are merged. *Until then, base the preview branch `dse-to-hcd-server-side-preview` (decision 3dx; the
-  owner: "we need some dse-to-hcd-server-side-preview branch so that you can send the preflight tool PR against it",
-  7.1.26), on both repositories, now that P17 is in it; P23 to P25 stack on P22 as planned (section 4).*
+  `Dse6SaiVersionPin` (P09), `Dse6NonCoreTraces` (P17), `Dse6UpgradeNodesPersistence` (P04; `CC4UpgradeNodesPersistence`
+  until 3fc). Base `main-5.0` once the server patches are merged. *Until then, base the preview branch
+  `dse-to-hcd-server-side-preview` (decision 3dx; the owner: "we need some dse-to-hcd-server-side-preview branch so that
+  you can send the preflight tool PR against it", 7.1.26), on both repositories, now that P17 is in it; P23 to P25 stack
+  on P22 as planned (section 4).*
 * Gate: the tests above; `DsePreflightTest.noTextOfTheToolHoldsAPlanDecisionId`.
 * Cleanup: C4, C6 (the upgrade steps, `upgrade_steps`), C7 (`pre-hcd-` in the disk-space finding and the snapshot step).
 * Restores what P06 left out for it (1.8, decision 3dt): "for the DSE 6 preflight inspection" in three javadocs of
@@ -2942,7 +2967,8 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
 | `net/EndpointMessagingVersions.java` | P02 (`snapshot`), P05 (the rest but `assume`), P11 (`assume`) |
 | `net/MessagingService.java` | P05 (`EndpointMessagingVersions(!testOnly)`), P10 (refusal), P11 (seed, the accessor `inboundSockets()`), P15 (`isInstantiated`) |
 | `net/MessagingServiceMBean*.java`, `tools/NodeProbe.java`, `tools/nodetool/CompatStatus.java` | P02, P05, P06, P09, P11, P16, P17 (one section each; each also extends the `compatstatus` description, a shared text of 1.8; since the restack of decision 3dx all on one chain, so they no longer conflict); in `CompatStatus` also P12 (a comment, a javadoc and the note of a DSE node known from gossip only, listed under P02, and the "gossip ordinals: …" wording of the DSE peers, listed under P11), in the MBean and its implementation also P12 (the javadoc and the gossip ordinals of `getDsePeers`, listed under P11) |
-| `nodes/CC4UpgradeNodesPersistence.java` | P04 (all) |
+| `nodes/CC4UpgradeNodesPersistence.java` | none since 3fc (P04's first commit changes it, its review follow-up restores it) |
+| `nodes/Dse6UpgradeNodesPersistence.java`, `nodes/Nodes.java` | P04 (all; its review follow-up, decision 3fc) |
 | `nodes/CC4NodesFileReader.java`, `nodes/DseNodeWorkloads.java` | P04 (all the code), P17 (two field comments of `CC4NodesFileReader` and the class javadoc of `DseNodeWorkloads`, listed under P04) |
 | `batchlog/BatchlogManager.java` | P19 (all but the advice for a view), P20 (`describeRepair`: the advice of the ERROR for a batch that writes to a view, decision 3dx; the repair of the view first, its follow-up, decision 3dz); P15's clause on the repair refusal in the ending of `DSE_6`, by the sibling rule of 1.8 |
 | `batchlog/DseBatchlogReplayTest` | P19 (the tests), P20 (the methods of the view advice), P26 (the methods of a DSE batch of a view, decision 3dz); the text P15's clause changes, by the sibling rule |
@@ -3084,7 +3110,9 @@ after P12, and the chain from P04 to P16 is fourteen deep (risk 7.3.5).*
     commits on `b8bdd16490`: production code, tests, the operator documents; head `24c7612508`; *rebuilt by decision
     3ex on `26b505b7b1`: `2a20e23d62`, `2cb890df8c`, `80a08408a9`*). Draft fork PR #132
     against `main`, label `dse6-split`; the skill mirrors it to `datastax/cassandra` under the same name, a draft
-    against `main`. Generated and force-pushed at each refresh, never merged, never retargeted.
+    against `main`. Generated and force-pushed at each refresh, never merged, never retargeted. *Since decision 3fc
+    (the owner) it is refreshed only on the owner's explicit request, not by the batch that changes the series; it is
+    behind the series from 3fc on (it does not have P04's review follow-up).*
   * The patches, `dse6/…` and `dse51/…`, and the preview branch: every PR that had base `main` has base the feature
     branch (on the fork #77 P01, #94 the preview and #130 P39, retargeted on 2026-11-18); the PRs above them stay
     stacked on their parent branches. Their origin PRs still on `main` (P01's `datastax/cassandra#2736`, the
@@ -3179,6 +3207,32 @@ after P12, and the chain from P04 to P16 is fourteen deep (risk 7.3.5).*
   merged, and `dse-to-cc5-split-fixes` was set equal to it. The union of the series against the integration tree differs
   only in the `bdp/` lines of `.gitignore`. `HCD-608-integration` is unchanged, its tree still equal to that union. Not
   synced to origin by this batch: the skill's next plan ports the follow-up and restacks every origin PR above it.
+* *Decision 3fc (2026-11-19): P04's review answered with a class of its own, the series restacked on the merged
+  follow-up of P02.* Found at the start: P02's follow-up (#136) was squash-merged on `datastax/cassandra` (#2836) as
+  `8ad20c53ac` on `HCD-608-dse-to-hcd2-feat`, its tree equal to `dse6/p02b-flag-followup`; the colleague's sync had
+  already fast-forwarded the fork's feature branch, rebased P04 to P20 and P26 onto it (fork #80 on the feature branch,
+  P04 at `69be5c60cf`, every commit "="), and left the preview, P21 to P25, P40, the DSE 5.1 series and P39 as 3fb had
+  them; fork and origin heads were equal. #136 is closed on the fork as #77 and #78 were, its branch kept. The review
+  comment on #2739 (jasonstack: a new `Dse6UpgradeNodesPersistence` rather than DSE logic in
+  `CC4UpgradeNodesPersistence`; the owner: "apply his suggestions") is answered by P04's second commit (P04's entry,
+  section 2). Every commit above P04 was rewritten with the new class (its tree: the commit's own changes since P04
+  merged onto the new P04, and the class's references renamed); `git range-diff` "=" for all but six, each changed by
+  the rename alone: P09 (`9ca45941da`), P11's first (`a7e292875b`), P12 (`b49a57d6de`), P17 (`a96c4df528`, its change of
+  the javadoc of `DseNodeWorkloads` kept), P22's first (`6a20a22b01`) and P33's (`dfc842c39f`). The preview rebuilt on
+  `8ad20c53ac` (the merges of P17, P18 and P26, the same messages, the IBM identity, P26's conflict resolved as before);
+  P39 refreshed on its base with the documents of 3fc (`OVERVIEW.md` names the new class and `nodes/Nodes`).
+  `CC4UpgradeNodesPersistence` and its test equal the feature branch's at every head. The heads: P03 `ef14020d1b`; P04
+  `7a1e40a506`; P05 `f8ed47ce2a`; P06 `d79badd0aa`; P07 `b3dc11516a`; P08 `2da6106bda`; P09 `9ca45941da`; P10
+  `3937773234`; P11 `15cfcf0e65`; P12 `b49a57d6de`; P13 `333d38a62e`; P14 `a36c96ad3a`; P15 `17661f9625`; P16
+  `ebd847157e`; P17 `a96c4df528`; P18 `7bbea9ea4f`; P19 `d97985c15a`; P20 `266359303a`; P21 `728cd86f90`; P22
+  `8ad536a7a6`; P23 `59c23d8756`; P24 `db60c07f35`; P25 `83fab02813`; P26 `9003543fd5`; P40 `8656467841`; P27
+  `049ea78948`; P28 `29d5bf0952`; P29 `dd449a62eb`; P30 `646b91e990`; P31 `1b5f14885b`; P32 `95e9a8a43b`; P33
+  `c6a7e0f49f`; P34 `e214e77ebb`; P35 `b5a8b1c47a`; P36 `27954daf0a`; P37 `a31de82838`; P38 `1381a685a3`; P39
+  `f9391ed432`; the preview `140d3e20fc`. The integration branch: the port `e93d90b765`, then `dse-to-cc5` merged;
+  `dse-to-cc5-split-fixes` set equal to it. The union of the series against the integration tree, outside the private
+  paths, differs only in the `bdp/` lines of `.gitignore`. `HCD-608-integration` is not rebuilt: since 3fc the owner
+  refreshes it on request only, and it is behind by this batch. Not synced to origin by this batch: the skill's next
+  plan restacks every origin PR from P04 up and the preview.
 * Before cutting: sync `eolivelli/main-5.0` with `origin/main-5.0`, merge `origin/main-5.0` into
   `dse-to-cc5-integration` (as in stage 15 (a)), refresh the code-only view on that base, and cut the patches from it.
   The patches then start from the same `main-5.0` as their PRs, and the one textual conflict (`BatchlogManager`,
@@ -3489,7 +3543,7 @@ cd - && git worktree remove --force $S/split-check
   while their follow-up commits are not made, the six files of the sibling rule named above (decision 3dy). *Since
   decision 3ex the pin is gone from the integration branch: expected, the `bdp/` entry of `.gitignore` and the six
   files of the sibling rule only (7.2.29).* *Since decision 3ez: the `bdp/` entry of `.gitignore` only.* *Unchanged by
-  decision 3fb.*
+  decision 3fb.* *Unchanged by decision 3fc.*
 * Per patch: `git diff --name-only <base>...dse6/pNN-<topic>` against the file list of section 2, and a check that no
   file outside `PATHS` changes. P39 is the exception (decision 3ep): it changes the five reader documents of
   `docs/dse-to-cc5/` and no file inside `PATHS`, so the union of the patches within `PATHS` is the same with it, and
@@ -3988,6 +4042,19 @@ The owner, on this plan's open questions:
     below it, is otherwise an `OWNER` with the wrong base). And before replying "done" to a review comment on
     `datastax/cassandra`, check that the fix is on the origin branch (the skill's sync); P02's replies announced a
     commit the squash did not take.
+50. The shape of P04's DSE import (decision 3fc, 2026-11-19; the owner, on the review of #2739: "apply his suggestions";
+    the shape decided while the batch was prepared, not by the owner, who can overrule it). A new
+    `Dse6UpgradeNodesPersistence` extends `NodesPersistence`, not `CC4UpgradeNodesPersistence`: its loads need the
+    system tables' loads as `super` and differ from the CC4 import at every step but the reads of the files, so a
+    subclass would need a hook in the CC4 class, which stays untouched. `Nodes` chooses: the new class in `DSE_6`, or
+    with an import marker in the nodes directory (the flag dropped after an import in `DSE_6`, which must not import
+    DSE's files again over what the node learnt); else `CC4UpgradeNodesPersistence`, the feature branch's behaviour. The
+    name keeps `Dse6`: DSE 5.1 has no `nodes/` directory (P30 reads `system.local` and `system.peers`), and no DSE 5.1
+    patch touches the class. `CC4NodesFileReaderDseTest` keeps its name.
+51. `HCD-608-integration` on demand only (decision 3fc, 2026-11-19; the owner, through the coordinator: do not rebuild
+    the public view in this batch, it is refreshed only on the owner's explicit request from now on). A batch that
+    changes the series leaves the view and its PR #132 as they are and says how far behind it is; the `dse-code-extract`
+    refresh runs when the owner asks. Behind since 3fc (it lacks P04's review follow-up).
 
 Also decided: the generic in-JVM dtest fix (`Instance`, `WithProperties`) is its own PR off `main-5.0`, P00, merged
 before P13; `DseCompat` lands whole in P02 (its texts per 1.8: P11 and P12 extend them). The six restored legacy framing
@@ -4504,9 +4571,9 @@ Every PR in the table carries the label `dse6-split` (section 4); the owner foll
 |---|---|---|---|---|---|
 | P00 | `dse6/p00-dtest-instance-stop` | main-5.0 | #75 (draft; still open on the fork, its state left to the sync of P00 to P26) | merged: ported to origin (`datastax/cassandra#2733`; label `dse6-ported-to-origin`, 3dt; label `dse-to-hcd2` on the origin PR, 3dv) and merged there into `main-5.0` on 2026-11-09 (`79e715ee29`) | at `86c8705c39` (rewritten with the author of section 4, 3ds, then with the subject `HCD-608: …` and without trailing blank lines, 3dt; the same tree); new tests `InstanceStopDeletesObsoleteSSTablesTest`, `WithPropertiesTest`; review fixes ported to the integration branch (`357e1c5f0c`); P13 to P17, P19 and P20 merge after it (3dx), no longer waiting on it since its merge |
 | P01 | `dse6/p01-fixtures` | `HCD-608-dse-to-hcd2-feat` (3ew; main-5.0 before) | #77 (closed on the fork, 3ez; branch kept) | merged: ported to origin (`datastax/cassandra#2736`, draft, label `dse-to-hcd2`, 3dv) and squash-merged there into `HCD-608-dse-to-hcd2-feat` on 2026-11-19 (`f35b4ce568`, decision 3ez) | at `db3552a989` (rewritten with the author of section 4, 3ds, 3dr having recorded it as a re-push; then with the subject `HCD-608: …` and without trailing blank lines, 3dt; the same tree); C1; RAT also excludes `test/**/*.tsv`; cleanups and review fixes ported to the integration branch (`14868e32a0`) |
-| P02 | `dse6/p02-flag` (merged); its follow-up `dse6/p02b-flag-followup` (3fb) | `HCD-608-dse-to-hcd2-feat` (3ez; P01 before; the follow-up's too) | #78 (closed on the fork, 3fb; branch kept at `53d12e0e64`); its review follow-up #136 (draft, branch `dse6/p02b-flag-followup`, base the feature branch, 3fb) | merged: ported to origin (`datastax/cassandra#2737`, draft, label `dse-to-hcd2`, 3dv) and squash-merged there into `HCD-608-dse-to-hcd2-feat` on 2026-11-19 (`e41946311c`, decision 3fb) without its second commit; that commit is the follow-up PR, open, not ported yet | the follow-up at `f8498cc3af` (decision 3fb, 2026-11-19: P02's second commit on the feature branch at `e41946311c`, the same tree as P02's tip before the merge); before it, at `53d12e0e64` (decision 3ez, 2026-11-19: rebased onto the feature branch at `f35b4ce568` without P01's commit, P01 being merged; the same two commits; base the feature branch on the fork); before it, at `4963686d29` (decision 3ey, 2026-11-19: a second commit, from its review: the INFO line of the trie index format version that DSE_6 sets, and the fixtures `DseCompat.isDse6ReleaseVersion` cites; on the first commit as restacked by 3ex, `ea707926b2`; ported to the integration branch, `2e5e5b6655`; every branch above restacked on it); before it, at `3f8cc78756` (one commit, the text fixes squashed in; `ddc2303024` rewritten with the author of section 4, 3ds, then with the subject `HCD-608: …` and without trailing blank lines, 3dt; the same tree); C1, C3, C5; new test `DseCompatTest` (the release-version test moved from `DseDialectVersionsTest`); `CompatStatusTest` trimmed (`printsTheDialectPeersAndTheRefusalsInDse6Mode`, taken over by the integration branch; the `DSE_6` methods of P05, P09, P16 and P17 added by them; new `aServerWithoutTheAttributesHasNoCompatibilityStatus`; `requireAuthentication()` back in P06); `CompatStatus` with P02's lines only, P05, P06, P09, P11, P12, P16 and P17 restore the rest; texts per 1.8, what P09, P10, P11, P12 and P15 restore listed under P02; cleanups and review fixes ported to the integration branch (`32dad18ee3`, then the split of `CompatStatusTest`, `f7ea1c46e7`) |
+| P02 | `dse6/p02-flag` (merged); its follow-up `dse6/p02b-flag-followup` (3fb) | `HCD-608-dse-to-hcd2-feat` (3ez; P01 before; the follow-up's too) | #78 (closed on the fork, 3fb; branch kept at `53d12e0e64`); its review follow-up #136 (closed on the fork, 3fc; branch kept at `f8498cc3af`) | merged: ported to origin (`datastax/cassandra#2737`, draft, label `dse-to-hcd2`, 3dv) and squash-merged there into `HCD-608-dse-to-hcd2-feat` on 2026-11-19 (`e41946311c`, decision 3fb) without its second commit; that commit, the follow-up PR, ported (`datastax/cassandra#2836`) and squash-merged on 2026-11-19 (`8ad20c53ac`, decision 3fc) | the follow-up at `f8498cc3af` (decision 3fb, 2026-11-19: P02's second commit on the feature branch at `e41946311c`, the same tree as P02's tip before the merge); before it, at `53d12e0e64` (decision 3ez, 2026-11-19: rebased onto the feature branch at `f35b4ce568` without P01's commit, P01 being merged; the same two commits; base the feature branch on the fork); before it, at `4963686d29` (decision 3ey, 2026-11-19: a second commit, from its review: the INFO line of the trie index format version that DSE_6 sets, and the fixtures `DseCompat.isDse6ReleaseVersion` cites; on the first commit as restacked by 3ex, `ea707926b2`; ported to the integration branch, `2e5e5b6655`; every branch above restacked on it); before it, at `3f8cc78756` (one commit, the text fixes squashed in; `ddc2303024` rewritten with the author of section 4, 3ds, then with the subject `HCD-608: …` and without trailing blank lines, 3dt; the same tree); C1, C3, C5; new test `DseCompatTest` (the release-version test moved from `DseDialectVersionsTest`); `CompatStatusTest` trimmed (`printsTheDialectPeersAndTheRefusalsInDse6Mode`, taken over by the integration branch; the `DSE_6` methods of P05, P09, P16 and P17 added by them; new `aServerWithoutTheAttributesHasNoCompatibilityStatus`; `requireAuthentication()` back in P06); `CompatStatus` with P02's lines only, P05, P06, P09, P11, P12, P16 and P17 restore the rest; texts per 1.8, what P09, P10, P11, P12 and P15 restore listed under P02; cleanups and review fixes ported to the integration branch (`32dad18ee3`, then the split of `CompatStatusTest`, `f7ea1c46e7`) |
 | P03 | `dse6/p03-dse-local-keyspaces` | P12 | #79 (draft) | PR open; ported to origin (`datastax/cassandra#2738`, draft, label `dse-to-hcd2`, 3dv) | at `9a32947627` (restacked on P10's follow-up of 3eh at the sync of P00 to P26, 2026-11-09, recorded by decision 3eo); before it, at `4fc67b4a22` (restacked on P11's follow-up, the same patch, 2026-10-30; before: `2ada826a20`, restacked on P12, the same content, 3dx; before: `ee9089be56`, one commit; `ef9ab28d88` rewritten with the author of section 4, 3ds, then with the subject `HCD-608: …` and without trailing blank lines, 3dt; the same tree); new test `DseLocalKeyspacesTest`; new code: `StorageService.getEffectiveOwnership(null)` on the keyspaces that own token ranges (a 13th call site, 1.2); two javadocs and a comment reworded; nothing to restore (1.8); ported to the integration branch (`031262ddbe`); merges after P12; the origin port restacked (3dz) |
-| P04 | `dse6/p04-nodes-import` | P02's follow-up (`dse6/p02b-flag-followup`, 3fb; P02 before) | #80 (draft) | PR open; ported to origin (`datastax/cassandra#2739`, draft, label `dse-to-hcd2`, 3dv) | at `244879399b` (one commit; first pushed as `7b3f0f804b`, rewritten with the author of section 4, 3ds, then with the subject `HCD-608: …` and without trailing blank lines, 3dt; the same tree); C1, C7 (the import marker names `.imported-by-hcd-<host id>`, `.hcd-import-marker.tmp`); new method `dse6ModeImportsTheMixedPhaseFilesOfOneDataCenter`, `readsPeersOfBothVersions` split in two; two methods of `CC4NodesFileReaderDseTest` and its network imports join P11; review fixes of the nodes import; behaviour outside `DSE_6` (1.2), kept as it is by the owner ("Leave as is", 7.1.8); texts P17 restores listed under P04; ported to the integration branch (`d5d5c0e7c3`) |
+| P04 | `dse6/p04-nodes-import` | `HCD-608-dse-to-hcd2-feat` (3fc, once P02's follow-up was merged; P02's follow-up before, 3fb; P02 before) | #80 (draft) | PR open; ported to origin (`datastax/cassandra#2739`, draft, label `dse-to-hcd2`, 3dv) | at `7a1e40a506` (decision 3fc, 2026-11-19: a second commit, the review follow-up of #2739: everything P04 added for DSE moved to the new `Dse6UpgradeNodesPersistence`, chosen by `Nodes.nodesDirectoryImport()`, `CC4UpgradeNodesPersistence` and its test back to the feature branch's content; on the first commit `69be5c60cf`, as the sync's restack left it on `8ad20c53ac`; ported to the integration branch, `e93d90b765`); before it, at `244879399b` (one commit; first pushed as `7b3f0f804b`, rewritten with the author of section 4, 3ds, then with the subject `HCD-608: …` and without trailing blank lines, 3dt; the same tree); C1, C7 (the import marker names `.imported-by-hcd-<host id>`, `.hcd-import-marker.tmp`); new method `dse6ModeImportsTheMixedPhaseFilesOfOneDataCenter`, `readsPeersOfBothVersions` split in two; two methods of `CC4NodesFileReaderDseTest` and its network imports join P11; review fixes of the nodes import; behaviour outside `DSE_6` (1.2), kept as it is by the owner ("Leave as is", 7.1.8); texts P17 restores listed under P04; ported to the integration branch (`d5d5c0e7c3`) |
 | P05 | `dse6/p05-startup-checks` | P04 | #81 (draft) | PR open; ported to origin (`datastax/cassandra#2740`, draft, label `dse-to-hcd2`, 3dv) | at `6e0f8fc39e` (one commit; first pushed as `ca39c518a0`, then rewritten with the subject `HCD-608: …` and without trailing blank lines as `e24b7f7efd`, the same tree, 3dt; restacked on P04 on 2026-10-29, the same content, 3du); C1, C6; `EndpointMessagingVersions.assume` joins P11; `DsePeersRecordTest`'s one `DsePeers` method joins P12, none P11; review-added code (`DsePeersRecord.parseEntry`, `unparsedEntries`, `persistOn`, `StartupChecks.writeUpgradeMarker`); texts P11 and P12 restore listed under P05; the WARN with no DSE peer known goes to P12, the final write at drain to P15; open item: the `checkDse6Artefacts` javadoc and message (a follow-up commit on the PR); ported to the integration branch (`fcbe601220`, which also ports P02's "chosen by the callers") |
 | P06 | `dse6/p06-auth-index` | P03 | #82 (draft) | PR open; ported to origin (`datastax/cassandra#2741`, draft, label `dse-to-hcd2`, 3dv) | at `e089624043` (restacked on P10's follow-up of 3eh at the sync of P00 to P26, 2026-11-09, recorded by decision 3eo); before it, at `65a18e1191` (restacked on P11's follow-up, the same patch, 2026-10-30; before: `a5800076ca`, restacked on P03, 3dx: `63d9ae43cb` and `a5800076ca`, the one conflict of the restack resolved in the first, against the `compatstatus` sections of P05, P09, P11 and P12; before: `dd4e0e3e85`, two commits: `2ab06cc0f8`, opened as `47c1dab625` with the subject `HCD-608: …` and rebased on P02's rewritten head, the same tree, 3dt; then the texts on how DSE stores `MODIFY`, 3du); C1, C2, C6; `ResourcesTest` touched (`unknownResourceTypesAreNullNotErrors`); `Dse6IndexClassesTest`'s search method joins P17; the branches of `loneDseWriteGrantsSource` join P16; review-added code (a literal `MODIFY` revoked in `DSE_6`, the statement read, multi-part `NoopIndex` targets, foreign resource names fail closed) and five tests; texts P14, P15, P16, P17 and P22 restore listed under P06; the two assertions of `printsDseLoneWriteGrants` dropped on the integration branch too (3dp); 7.2.5 answered, the pair kept (7.1.16); the follow-up commit on P06's code texts and PR body done, and the corrected `SECURITY.md` and reference texts approved (7.1.17; 3du); the warning of a lone `UPDATE` keeps "inserts, updates and deletes" (7.1.18); ported to the integration branch (`3a0f434853`, merged as `ff43ae87d1`; the second commit as `13ff7f38fe`, merged as `888ed3cdd3`; the restack's reflow of a javadoc as `1cb0c68c4b`); P14 and P15 restore its texts, P16 its branches of `loneDseWriteGrantsSource` (done, 3dx); P14 needs it below (data safety, 3dx); merges after P12; the origin port restacked (3dz) |
 | P07 | `dse6/p07-view-sstables` | P06 | #83 (draft) | PR open; ported to origin (`datastax/cassandra#2742`, draft, label `dse-to-hcd2`, 3dv) | at `18f6c66d35` (restacked on P10's follow-up of 3eh at the sync of P00 to P26, 2026-11-09, recorded by decision 3eo); before it, at `bedd4b2797` (restacked on P11's follow-up, the same patch, 2026-10-30; before: `071c060034`, restacked on P06, 3dx: `64ae90683d`, `8d77a951ef`, `071c060034`; before: `33233102af`, three commits: the patch, `37ead6fb6f`, and a DSE-written view fixture, `3265fd93e0`, 3du; the SAI property of `Dse6ViewStartupTest`, 3dv); C1, C8; new tests `DseViewHiddenColumnCatalogTest`, in-JVM `Dse6ViewStartupTest`, `DseViewUpdatesFixtureTest`; the fixtures of DSE 6.8.65 and 6.9.26 in P07, not P01 (no restack); review-added code (`LIVENESS_WITHOUT_HIDDEN_CELL`, DSE's table id only, `FSError` and `AssertionError` at the catalog's load, no DSE path for static rows); the four facts checked: (c) false in the safe direction, no code change; texts P15, P20, P22 and P23 restore listed under P07; the SAI property of `Dse6ViewStartupTest` set by P07 itself, nothing restored in P22 (7.2.8, decided: (c), 3dv); the `NullPointerException` of `restoreDdlFreeze` (3dv) closed by P20's null check (3dx); P15 and P20 restore its texts (done, 3dx); ported to the integration branch (`f0b3a45ce2`, `4afe9872c5`; the comment of the third commit, `e7cffb093c`); merges after P12; the origin port restacked (3dz) |
