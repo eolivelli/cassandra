@@ -112,6 +112,10 @@ the gate files to the lab's captures directory. "?" marks a value that can be nu
                [address]}, file}? ok(bool)
   gates        name phase ("upgrade", "drop") gates [{gate, file, result?, problems [str], totals {…}}]
                upgraded [str]? ok(bool)
+  statics      name checks [{phase, file, mix?, result? (its STATICS RESULT line, null: none), verdicts
+               {"<partition>/<shape>": verdict}}] ok(bool: every check has its STATICS RESULT line and no
+               WRONG_RESULT or ERROR verdict; a DIGEST_MISMATCH is reported, not judged)   (upgrade-cluster.yml with
+               lab_static_digest_check=true: the static column digest checks, plan item 7.2.30)
   repair       name file nodes {"<n>": {dc?, commands(int)?, seconds [num]}}
   kernel-log   name file lines(int) oom_lines(int) saved(bool)   (kl: saved after a failure or a stall)
   rerun        (none)                     `rerun`: the block's earlier outputs are kept
@@ -534,6 +538,26 @@ def parse_gates(capdir, tag, phase):
     return {"phase": phase, "gates": gates, "ok": bool(gates) and all(g["result"] == "GREEN" for g in gates)}
 
 
+def parse_statics(capdir, tag):
+    """The static column digest checks of an upgrade (static-digest-<phase>.txt, by time), or None when it ran none"""
+    d = os.path.join(capdir, tag)
+    files = [f for f in glob.glob(os.path.join(d, "static-digest-*.txt"))
+             if not os.path.basename(f).startswith("static-digest-counters-")]
+    if not files:
+        return None
+    files.sort(key=lambda f: (os.stat(f).st_mtime, f))
+    checks = []
+    for f in files:
+        text = read(f)
+        res = re.search(r"^STATICS RESULT: (\S+) \(([^)]*)\): (.*)$", text, re.M)
+        verdicts = {m[0]: m[1] for m in re.findall(r"^VERDICT \S+ (\S+) \([^)]*\): ([A-Z_]+);", text, re.M)}
+        checks.append({"phase": os.path.basename(f)[len("static-digest-"):-len(".txt")], "file": rel(f, capdir),
+                       "mix": res.group(2) if res else None, "result": res.group(3) if res else None,
+                       "verdicts": verdicts})
+    ok = all(c["result"] is not None and not {"WRONG_RESULT", "ERROR"} & set(c["verdicts"].values()) for c in checks)
+    return {"checks": checks, "ok": ok}
+
+
 def parse_canary_times(text):
     """The times in a canary report, which the records do not keep (the report of the skill lab-demo-report charts
     them): the canary's start, its last status, the time of the mark counted since (null: the start), and each mark
@@ -617,6 +641,9 @@ def play_records(ctx, name, path, playbook, started, args, kept=False):
         if phase == "upgrade":
             r["upgraded"] = parse_upgraded(text)
         recs.append(("gates", r))
+        st = parse_statics(cap, tag) if phase == "upgrade" else None
+        if st is not None:
+            recs.append(("statics", dict({"name": name}, **st)))
         if phase == "drop":
             recs.append(("repair", dict({"name": name, "file": rel(path, ctx["dir"])}, **parse_repair(text))))
     elif playbook == "canary-stop.yml":
@@ -1028,6 +1055,13 @@ def problem_of(r):
         return f"{who}: " + ", ".join(f"{g['gate']} {g['result']}" for g in r["gates"] if g["result"] != "GREEN")
     if k == "preflight":
         return f"{who}: not READY everywhere"
+    if k == "statics":
+        bad = [f"{c['phase']}: " + (", ".join(f"{s} {v}" for s, v in c["verdicts"].items()
+                                              if v in ("WRONG_RESULT", "ERROR"))
+                                    if c.get("result") is not None else "no STATICS RESULT line")
+               for c in r.get("checks") or []
+               if c.get("result") is None or {"WRONG_RESULT", "ERROR"} & set(c["verdicts"].values())]
+        return f"{who}: " + "; ".join(bad)
     if k == "kernel-log":
         if not r.get("saved"):
             return f"kernel log {n} NOT SAVED, after a failed request or a stall in this step"
@@ -1368,11 +1402,13 @@ KINDS = {
     "counts": {"name": S, "file": S, "tables": L},
     "preflight": {"name": S, "dir": S, "nodes": D, "aggregate": (D, None), "ok": B},
     "gates": {"name": S, "phase": S, "gates": L, "ok": B},
+    "statics": {"name": S, "checks": L, "ok": B},
     "repair": {"name": S, "file": S, "nodes": D},
     "kernel-log": {"name": S, "file": S, "lines": I, "oom_lines": I, "saved": B},
     "kept": {"file": S, "kept_as": S},
 }
 EVENTS = ("started", "finished", "died", "unfinished")
+STATIC_VERDICTS = ("MATCH", "DIGEST_MISMATCH", "WRONG_RESULT", "ERROR", "NO_TRACE")
 SUMMARY = {"schema": S, "generated": S, "run": S, "source": S, "status": S, "settings": D, "start": (S, None),
            "end": (S, None), "duration_s": (I, None), "steps": D, "checkpoints": D, "counts": D,
            "preflight": (D, None), "canary": D, "gates": D, "reruns": L, "files": D, "problems": L}
@@ -1466,6 +1502,13 @@ def validate_record(r, i, run, problems):
                     and type_ok(g.get("result"), (S, None)) and isinstance(g.get("problems"), list)
                     and isinstance(g.get("totals"), dict)):
                 problems.append(f"{where}: gate entry {json.dumps(g)[:60]}")
+    elif k == "statics":
+        for c in r.get("checks") or []:
+            if not (isinstance(c, dict) and isinstance(c.get("phase"), str) and isinstance(c.get("file"), str)
+                    and type_ok(c.get("mix"), (S, None)) and type_ok(c.get("result"), (S, None))
+                    and isinstance(c.get("verdicts"), dict)
+                    and all(v in STATIC_VERDICTS for v in c["verdicts"].values())):
+                problems.append(f"{where}: check entry {json.dumps(c)[:60]}")
     elif k == "run-start":
         # vm_size is checked here, not in KINDS, whose fields every record must have: the records of earlier runs
         # have no vm_size
