@@ -1,8 +1,8 @@
 ---
 name: dse6-pr-sync
-description: Use when the user wants to sync, port, or mirror PRs from eolivelli/cassandra that carry the dse6-split label (the DSE 6 PRs on dse6/* branches, the DSE 5.1 PRs on dse51/* branches, and the integration branch HCD-608-integration) to datastax/cassandra, one PR or the whole series at once (sync all); or when the user wants to list the current PR status and mapping between the two repos; or when eolivelli branches were rewritten or restacked and the datastax/cassandra branches must follow; or when the user wants to add the dse6-ported-to-origin label and link comment after a PR lands in datastax/cassandra, or the dse-to-hcd2 label on the datastax/cassandra PRs; or when the preview branch dse-to-hcd-server-side-preview or the integration branch was rebuilt and must follow on datastax/cassandra; or when the feature branch HCD-608-dse-to-hcd2-feat (the target of the series) must be created on datastax/cassandra, followed on eolivelli/cassandra after a merge there, or get its PR against main; or when a lower PR of the series was merged into the feature branch on datastax/cassandra and the PRs above it must be rebased and retargeted to the feature branch; or when origin PRs still on main must move to the feature branch.
+description: Use when the user wants to sync, port, or mirror PRs from eolivelli/cassandra that carry the dse6-split label (the DSE 6 PRs on dse6/* branches, the DSE 5.1 PRs on dse51/* branches, and the integration branch HCD-608-integration) to datastax/cassandra, one PR or the whole series at once (sync all); or when the user wants to list the current PR status and mapping between the two repos; or when eolivelli branches were rewritten or restacked and the datastax/cassandra branches must follow; or when the user wants to add the dse6-ported-to-origin label and link comment after a PR lands in datastax/cassandra, or the dse-to-hcd2 label on the datastax/cassandra PRs; or when the preview branch dse-to-hcd-server-side-preview or the integration branch was rebuilt and must follow on datastax/cassandra; or when the feature branch HCD-608-dse-to-hcd2-feat (the target of the series) must be created on datastax/cassandra, followed on eolivelli/cassandra after a merge there, or get its PR against main; or when a lower PR of the series was merged into the feature branch on datastax/cassandra and the PRs above it must be rebased and retargeted to the feature branch; or when origin PRs still on main must move to the feature branch; or when the owner asks to merge one PR of the series into the feature branch on datastax/cassandra (one PR per consent, squash merge, after the owner's yes).
 metadata:
-  argument-hint: "[list | status | sync-all | sync <n> | retarget]"
+  argument-hint: "[list | status | sync-all | sync <n> | retarget | merge <n>]"
 ---
 
 # dse6-pr-sync — Keep eolivelli/cassandra PRs in sync with datastax/cassandra
@@ -200,7 +200,8 @@ layout `main` was the HCD 1.2 line, so nothing may be planned then:
 it, and the PRs above it are skipped (`SKIP`).
 
 **Never write to GitHub without explicit user consent.** Every write is done by a plan script that the status
-script generates; the user answers one consent question for the whole plan (§ 3, § 6).
+script generates; the user answers one consent question for the whole plan (§ 3, § 6). A merge has a plan and a
+consent of its own, one PR at a time, only when the owner asks for it (§ 9).
 
 **Rules for Bob**
 
@@ -218,6 +219,8 @@ script generates; the user answers one consent question for the whole plan (§ 3
   consent.
 * **One plan at a time.** Run a plan script only once, right after the user's yes. After it ends (done or stopped),
   run § 1 again before anything else.
+* **Merging is the owner's call.** Run `--merge` (§ 9) only when the user asks to merge a PR, naming it; never as part
+  of a sync, never on your own initiative, never for more than one PR per consent.
 
 ---
 
@@ -493,6 +496,11 @@ The reasons you may see:
 | `PRIVATE: …` | A push to datastax/cassandra, or a PR head or base there, named a `dse-to-cc5*` branch; refused before it ran. Never expected: tell the user. |
 | `the command above failed (exit …)` | A git or gh command failed; its error is printed just above (for example a push `rejected` or `stale info`, which is a lease failure too). |
 | `interrupted` | The plan was stopped (Ctrl-C or killed). |
+| `LEASE: the state, reviews, review threads or checks of datastax/cassandra#… changed since the consent …` | A merge plan (§ 9): a review, a thread, a check or the PR changed after the consent; nothing was merged. Make a new merge check and ask again, only if the user asks. |
+| `NOT_MERGEABLE: …` | A merge plan: right before the merge GitHub said the PR cannot be merged (conflicts, a rule of the branch); nothing was merged. |
+| `MERGE_REFUSED: GitHub did not merge …` | A merge plan: GitHub refused the merge (for example `Head branch was modified`: someone pushed after the consent, and the merge is pinned to the head SHA of the consent); nothing was merged. |
+| `MERGE_UNKNOWN: …` | A merge plan: GitHub's answer to the merge is not what was expected. Tell the user: the owner looks at the PR by hand. |
+| `MERGE_VERIFY: …` | A merge plan: the PR **is merged** on datastax/cassandra, but the squash on the feature branch is not what was agreed (another parent, another tree, another subject, an attribution line); nothing after it was done (eolivelli's feature branch not fast-forwarded). Tell the user the line word for word: the owner sorts it out by hand. |
 
 Two lines come instead of `STEP 0`'s checks, with exit code 1, when the plan does not start at all (nothing is
 written; there is no `STEP_FAIL` line then):
@@ -536,19 +544,22 @@ merged lower branch (or delete its branch) only after the stack above it shows n
 the merged origin PR's head must be in the history of the PR above it (else `OWNER`), the commits between them must be
 the PR's own commits (else `STOP`), and the feature branch's row must not be a `STOP` (else the stack is a `SKIP`).
 
-**Only a PR whose base is the feature branch may be merged on datastax/cassandra.** A PR higher in a stack is merged
-after its parent, once GitHub (or this section's plan) has given it base `HCD-608-dse-to-hcd2-feat`. A PR merged while
-its base was its parent's branch lands its squash on that branch, not in the feature branch. Then: its fork PR is a
-`STOP` ("merged into `<branch>`, not `HCD-608-dse-to-hcd2-feat`: its squash is in no feature branch"); the PRs above it
-are a `STOP` too ("is merged into `<branch>`, not `HCD-608-dse-to-hcd2-feat`"); and the script refuses any force-push
-over that origin branch (`RESTACK`, or the rebased head of a `RETARGET`) while its head holds the merge: a `STOP` that
-names the merged origin PR, which it finds on origin by its base, whether its fork PR is open or closed. Tell the user:
-the owner re-lands the merged PR on eolivelli under a new branch (`<prefix>/pNNb-…`, the same commits; its fork PR may
-keep the old title: a merged or closed origin PR of another branch is never taken for it), opens its fork PR on the
-parent branch, retargets the PRs above it there, closes the old fork PR (its branch kept), and decides whether the merge
-may be dropped from the origin branch (by hand: this skill never does it). Once the origin branch no longer holds the
-merge, the next status shows the old fork PR absent, the parent as usual, the new PR `PORT+LABEL` and the PRs above it
-`BASE`.
+The merge itself is done by a teammate on datastax/cassandra, or by this skill when the owner asks (§ 9); either
+way the PRs above the merged one are a `RETARGET` in the next status, and a sync plan rebases them (this section).
+
+**Only a PR whose base is the feature branch may be merged on datastax/cassandra.** § 9 refuses any other. A PR higher
+in a stack is merged after its parent, once GitHub (or this section's plan) has given it base
+`HCD-608-dse-to-hcd2-feat`. A PR merged while its base was its parent's branch lands its squash on that branch, not in
+the feature branch. Then: its fork PR is a `STOP` ("merged into `<branch>`, not `HCD-608-dse-to-hcd2-feat`: its squash
+is in no feature branch"); the PRs above it are a `STOP` too ("is merged into `<branch>`, not
+`HCD-608-dse-to-hcd2-feat`"); and the script refuses any force-push over that origin branch (`RESTACK`, or the rebased
+head of a `RETARGET`) while its head holds the merge: a `STOP` that names the merged origin PR, which it finds on origin
+by its base, whether its fork PR is open or closed. Tell the user: the owner re-lands the merged PR on eolivelli under a
+new branch (`<prefix>/pNNb-…`, the same commits; its fork PR may keep the old title: a merged or closed origin PR of
+another branch is never taken for it), opens its fork PR on the parent branch, retargets the PRs above it there, closes
+the old fork PR (its branch kept), and decides whether the merge may be dropped from the origin branch (by hand: this
+skill never does it). Once the origin branch no longer holds the merge, the next status shows the old fork PR absent,
+the parent as usual, the new PR `PORT+LABEL` and the PRs above it `BASE`.
 
 A PR of the stack that is `STOP` (for example its origin PR is by someone else) is not rebased: the `CONSENT=` line
 names it as `(above the rebased #<n>: the owner restacks it after this plan)`. Tell the user.
@@ -652,6 +663,8 @@ If the plan stopped (§ 4), report as § 4 says, then, only if the user asks, ma
 | The plan script prints `STEP_FAIL …` | § 4: do not rerun it or any of its commands; report the line and the steps done; run § 1. |
 | `PLAN_EXPIRED …` | Make a new plan (§ 6a) and ask the consent again. |
 | `PLAN_ALREADY_RUN …` | The plan ran already. Run § 1 and report. Do not make a new plan unless the user asks. |
+| `MERGE=REFUSED: …` (`--merge`, exit code 1) | Tell the user the line word for word; nothing was planned. Never work around it. |
+| A merge plan prints `STEP_FAIL … MERGE_VERIFY: …` | The PR is merged, but not as agreed: tell the user the line; the owner sorts it out. Do not sync until the owner says so. |
 | `pr-sync-status.sh` exits non-zero otherwise | Report the exit code and last lines of stderr. |
 
 ---
@@ -680,9 +693,14 @@ If the plan stopped (§ 4), report as § 4 says, then, only if the user asks, ma
   with `--feat-leader eolivelli` on the owner's word, to force it after the owner's rebase (`FEAT_FORCE_ORIGIN`, (c)):
   once it holds merges, datastax/cassandra leads and eolivelli only follows. The only push to `main` is the fast-forward
   of eolivelli `main` to origin `main` (`MAIN_FF`, a normal push, refused by git if it is not a fast-forward); never to
-  datastax/cassandra's `main`. Never pushes to `main-4.0` or to a branch `main-5.0`, and never deletes a branch.
-- Never merges a PR: the PRs of the series are merged into the feature branch by the teammates on
-  datastax/cassandra, and the feature branch into `main` at the end; the preview and integration PRs never.
+  datastax/cassandra's `main`. Never pushes to `main-4.0` or to a branch `main-5.0`, and never deletes a branch
+  (after a merge of § 9, GitHub deletes the merged head branch itself when the repository is set up so).
+- Never merges a PR, but one way: `--merge <n>` (§ 9), on the owner's request, one PR per consent, with a squash
+  merge into `HCD-608-dse-to-hcd2-feat` on datastax/cassandra of an origin PR whose base is exactly that branch, pinned
+  to the head SHA the owner agreed to. Never a merge commit or a rebase merge, never into `main` (the feature branch's
+  PR against `main` is merged by hand at the very end), never a PR stacked on another PR's branch, never the preview or
+  the integration PR, never a PR on eolivelli/cassandra, never more than one PR per plan. Otherwise the PRs of the
+  series are merged by the teammates on datastax/cassandra.
 - Never opens a PR without commits: the feature branch's PRs wait until it is ahead of `main`.
 - Never writes to GitHub outside a plan script the user said yes to.
 - Never edits, creates or closes an origin PR authored by someone else, and never pushes to an origin branch whose
@@ -697,5 +715,132 @@ If the plan stopped (§ 4), report as § 4 says, then, only if the user asks, ma
   PR.
 - Never acts on PRs that do **not** carry the `dse6-split` label.
 - Never creates the label `dse-to-hcd2` on datastax/cassandra (the owner does).
-- Never turns a draft into a ready PR: a draft eolivelli PR gives a draft origin PR.
+- Never turns a draft into a ready PR (a draft eolivelli PR gives a draft origin PR), but the origin PR of a merge
+  plan the owner said yes to, right before its merge (§ 9).
 - Never runs `test/`: the mock tests of `pr-sync-status.sh` are for its maintainers only (`test/README.md`).
+
+---
+
+## § 9 — Merge one PR into the feature branch (`--merge <n>`, after the owner's consent)
+
+Only when the user (the owner) asks to merge a PR, naming it. One PR per consent: the origin peer of the eolivelli PR
+`#<n>` is squash-merged into `HCD-608-dse-to-hcd2-feat` on datastax/cassandra, then eolivelli's feature branch is
+fast-forwarded to the squash. Never part of a sync plan (§ 3, § 6), and a sync plan never merges.
+
+**The rule: only a PR whose base is the feature branch may be merged** (§ 5). A PR stacked on another PR's branch is
+merged after its parent, once a sync has moved it onto the feature branch (`RETARGET`).
+
+**Owner's how-to.** "Merge #77" → Bob runs the check below, shows its lines, asks the `CONSENT=` line word for word,
+and runs the plan only after `yes`. To give the squash commit your own message, write it to a file (first line the
+subject, then a blank line and the body) and say so: Bob adds `--merge-message <file>`. Afterwards say "sync all"
+(§ 6) to rebase the PRs that were stacked on the merged one.
+
+### 9a. Check
+
+```bash
+# Replace <n> with the eolivelli PR number; add --merge-message <file> only when the owner gave a message file
+bash .bob/skills/dse6-pr-sync/pr-sync-status.sh --merge <n>
+```
+
+Like a status run, it reads both repositories and writes nothing on GitHub. Every precondition below is checked; the
+first that fails gives `MERGE=REFUSED: <the reason>` (exit code 1) and no plan:
+
+1. gh can read and write datastax/cassandra (not the read-only REST mode of SAML), and the old layout is not there.
+2. `#<n>` is an open `dse6-split` PR of the series (head `dse6/…` or `dse51/…`): not the integration PR, not the
+   preview PR, not the feature branch's PR against `main` (never merged by this skill).
+3. Its origin PR is open, by the gh user, with its head on datastax/cassandra, and its base is exactly
+   `HCD-608-dse-to-hcd2-feat`. Base a branch of the series: `merge its parent first`. Base `main`: refused, the skill
+   never merges into `main`.
+4. The PR's row is `DONE` (the origin branch holds the eolivelli head, same base, both labels): else sync it first.
+   The feature branch is at the same commit on both repositories, and the PR's head contains it (so the squash has
+   exactly the tree of the PR head).
+5. GitHub says it can be merged: no conflicts (`mergeable`, state `clean`, `unstable` or, for a draft, `draft`);
+   still computing: run the check again in a minute.
+6. At least one approving review by someone else than the gh user (of each reviewer, the last review that approves,
+   requests changes or is dismissed counts). None at all: refused.
+
+The output, when nothing is refused:
+
+```
+MERGE_PR=#77 https://github.com/eolivelli/cassandra/pull/77
+ORIGIN_PR=#2736 https://github.com/datastax/cassandra/pull/2736
+TITLE=…
+DRAFT=yes (on origin: the plan marks it ready for review first)
+BASE=HCD-608-dse-to-hcd2-feat
+HEAD_BRANCH=dse6/p01-fixtures
+HEAD_SHA=<sha>
+FEATURE_HEAD=<sha> (the same on both repositories, contained in the head)
+APPROVALS=at the head: <users>; at an older commit only: <user at sha>|none; changes requested: <users>|none
+REVIEW_THREADS=<k> unresolved of <t>
+CHECKS=<green|failing|pending|none> (<k>): failing …; pending …
+MERGEABLE=yes (<state>)
+CHILDREN=origin PR(s) with base dse6/p01-fixtures: #…|none; eolivelli PR(s) stacked on it: #…|none
+SQUASH_SUBJECT=<subject>
+SQUASH_BODY_BEGIN
+<body>
+SQUASH_BODY_END
+MERGE=READY (<k> step(s), in this order; step 0 re-checks every SHA, base, review, review thread and check read here):
+  1. …
+CONSENT=Merge plan <id>: …
+RUN=bash /home/<user>/.cache/dse6-pr-sync/plan-<id>.sh
+```
+
+The squash message: by default the subject is the origin PR title with ` (#<origin PR number>)`, as GitHub writes
+it, and the body the summary of the PR description (its first section when it starts with a heading, else its first
+paragraph), not the list of commit messages. With `--merge-message <file>`: the file's first line, and the rest. Lines
+such as `Co-authored-by:`, `Signed-off-by:` or `Generated with …` are always left out. The squash's author is the gh
+user (GitHub sets it); the skill never changes it.
+
+### 9b. Show the user, and ask
+
+Report the lines from `TITLE=` to `SQUASH_BODY_END` (the body word for word) and the numbered steps, then ask the
+`CONSENT=` line word for word. Only `yes` is consent. Its variants:
+
+- everything in order:
+  > Merge plan <id>: squash-merge origin PR #<m> (eolivelli #<n>, "<title>") into HCD-608-dse-to-hcd2-feat on
+  > datastax/cassandra, pinned to the head <sha> of <branch>; approved at the head commit by <users>; no changes
+  > requested, no unresolved review thread; checks green (<k>); no conflicts; [mark it ready for review first (it is
+  > a draft); ]squash commit subject "<subject>", with the body printed above (merge method squash, by the gh user
+  > <login>); then verify the squash and fast-forward eolivelli HCD-608-dse-to-hcd2-feat to it (no force); <the PRs
+  > stacked on <branch> (#…) are not rebased by this plan: the next sync rebases them onto the new
+  > HCD-608-dse-to-hcd2-feat (RETARGET) | no PR is stacked on <branch>>; no other PR is merged, no force-push.
+  > Proceed? (yes / no)
+- with a reason for caution, the line starts `Merge plan <id> DESPITE <reasons>:` (`the approval is only at an older
+  commit`, `changes requested`, `<k> unresolved review thread(s)`, `failing checks`, `pending checks`) and says it in
+  place: `NOT approved at the head commit: approved only at an older commit (<user> at <sha>)`, `changes requested by
+  <users>, not dismissed`, `<k> unresolved review thread(s)`, `checks FAILING (<names>)`, `checks PENDING (<names>)`;
+- no check at all on the head: `no checks reported on the head` (not a reason for caution by itself).
+
+Never answer for the owner, and never make the plan again to get another wording.
+
+### 9c. Run the plan (only after yes)
+
+Run the `RUN=` line exactly as printed. Its steps (§ 4 for the output format and the failures):
+
+0. preflight: the plan's age and single run, both feature branches, both head branches, both PRs (open, base the
+   feature branch), and the facts of the consent again (state, title, head, reviews, review threads, checks, and the
+   origin PRs with base the merged branch): any change is a `LEASE` and nothing is done;
+1. for a draft origin PR: mark it ready for review (it stays so if a later step fails);
+2. the merge: GitHub must say again that the PR can be merged at the same head and base, then
+   `PUT repos/datastax/cassandra/pulls/<m>/merge` with `merge_method=squash`, `sha=<the head of the consent>` and the
+   agreed subject and body: a push after the consent makes GitHub refuse it (`MERGE_REFUSED`, nothing merged). Prints
+   `MERGED datastax/cassandra#<m> squash <sha>`;
+3. the verification: origin's feature branch is the squash, its only parent the previous feature head, its tree the
+   PR head's tree, its subject the agreed one, no attribution line (`SQUASH_OK …`). On a mismatch: `MERGE_VERIFY`, and
+   nothing after it is done;
+4. fast-forward eolivelli's feature branch to the squash (a normal push, never forced; `FEAT_FF_OK …`);
+5. the report: whether GitHub deleted the merged head branch (`HEAD_BRANCH_DELETED` or `HEAD_BRANCH_KEPT`), and the
+   base of every origin PR that had it as base (`CHILD #<m> base HCD-608-dse-to-hcd2-feat: retargeted by GitHub`, or
+   `CHILD #<m> OPEN <branch>: not retargeted (yet)`; the skill never changes them here).
+
+Then `MERGE_DONE …`, and when PRs were stacked on the merged one `RESTACK_NEEDED: …`, and `PLAN_DONE <id>`.
+
+### 9d. Tell the owner, then § 1
+
+Report the `MERGED`, `SQUASH_OK`, `CHILD` and `RESTACK_NEEDED` lines, then run § 1. Expected: the merged PR `DONE`
+(`origin PR #… is merged`); every PR stacked on it, and the PRs above them, `RETARGET` (§ 5: not a `STOP`); the
+feature branch's row `DONE`, or with its PRs against `main` to open after the first merge (`FEAT_ORIGIN_PR`,
+`FEAT_PR`, `LABEL`). The skill does not rebase the series in the merge plan: tell the owner that the fork's PRs above
+the merged one must be restacked onto the new feature branch head before anything else, which the next sync plan does
+with `RETARGET` on both repositories (§ 6, after the owner's yes). The eolivelli PR of the merged branch stays open
+until the stack above it shows no `RETARGET` (§ 5); the owner closes it.

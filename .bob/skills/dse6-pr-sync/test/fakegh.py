@@ -21,7 +21,9 @@
 # Usage: fakegh.py gh <gh arguments> | fakegh.py curl <curl arguments>
 # Environment: MOCK_STATE (the state file), MOCK_EOL and MOCK_ORIGIN (the bare repositories), MOCK_LOG (optional:
 # every call is appended to it, one JSON array per line), MOCK_FAIL_CREATE=<branch> (gh pr create fails for that
-# head), MOCK_FAIL_EDIT_BASE=<repo>:<n> (gh pr edit --base fails for that PR).
+# head), MOCK_FAIL_EDIT_BASE=<repo>:<n> (gh pr edit --base fails for that PR), MOCK_PUSH_BEFORE_MERGE=1 (a merge
+# through the API first sees a commit pushed meanwhile to the PR's head branch, as when someone pushes after the
+# consent).
 #
 # It accepts only the subcommands, flags and --json fields the skill uses, and fails like gh on anything else, so a
 # typo in the script does not pass unnoticed. Its --jq filters run with the system jq, while gh runs its own jq
@@ -31,9 +33,16 @@
 # auth_fail (gh auth status fails), rate_exhausted (the unauthenticated REST budget is used up); eol.prs, eol.labels;
 # origin.prs, origin.labels. An eolivelli PR: number, head, base, state (OPEN, CLOSED), title, body, draft, labels,
 # comments, and gh_drop_commit (GitHub lists one commit less than git). An origin PR: number, head, base, state (open,
-# merged, closed), title, body, draft, labels, author, head_repo, head_sha, merged_at, merge_commit.
+# merged, closed), title, body, draft, labels, author, head_repo, head_sha, merged_at, merge_commit; for a merge:
+# reviews ([{user, state, commit_id}], oldest first), threads ([{isResolved}]), mergeable (true, false or null) and
+# mergeable_state (default clean, draft for a draft). Also origin.checks and origin.statuses ({sha: [{name, status,
+# conclusion}]}, {sha: [{context, state}]}), origin.delete_branch_on_merge (default true: like a repository with that
+# setting, a merge deletes the head branch and GitHub gives the open PRs on it the merged PR's base),
+# origin.merge_tamper ("tree": the squash gets a file the PR head lacks), origin.merges (every merge done, for the
+# checks of the tests), user_name and user_email (the gh user's identity, the author of a squash).
 #
-# Like GitHub, gh pr create refuses a PR whose head has no commit that its base lacks ("No commits between").
+# Like GitHub, gh pr create refuses a PR whose head has no commit that its base lacks ("No commits between"), and the
+# merge API refuses a draft, a PR that cannot be merged and a head that is not the sha given (HTTP 409).
 
 import json
 import os
@@ -50,7 +59,7 @@ EOL_REPO = 'eolivelli/cassandra'
 
 # The flags each gh subcommand accepts (True: a flag without value), and the --json fields of each kind of PR.
 FLAGS = {
-    ('api',): {'--jq': False, '--paginate': True},
+    ('api',): {'--jq': False, '--paginate': True, '--method': False, '--raw-field': False, '--field': False},
     ('auth', 'status'): {'--hostname': False},
     ('label', 'create'): {'--repo': False, '--color': False, '--description': False},
     ('pr', 'list'): {'--repo': False, '--label': False, '--state': False, '--limit': False, '--json': False,
@@ -60,7 +69,13 @@ FLAGS = {
                        '--body-file': False, '--label': False},
     ('pr', 'edit'): {'--repo': False, '--base': False, '--add-label': False},
     ('pr', 'comment'): {'--repo': False, '--body': False},
+    ('pr', 'ready'): {'--repo': False},
 }
+# The flags that may be given more than once (their values are kept as a list).
+MULTI = {'--raw-field', '--field'}
+# The only GraphQL query the skill sends: the review threads of a PR.
+THREADS_QUERY = ('query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) {'
+                 ' pullRequest(number: $n) { reviewThreads(first: 100) { totalCount nodes { isResolved } } } } }')
 EOL_FIELDS = {'number', 'title', 'url', 'state', 'isDraft', 'headRefName', 'baseRefName', 'headRefOid', 'labels',
               'body', 'commits'}
 ORIGIN_VIEW_FIELDS = {'number', 'state', 'baseRefName'}
@@ -148,7 +163,10 @@ def ori_rest(p):
     sha = p.get('head_sha')
     if p['state'] == 'open':
         sha = branch_sha(ORI, p['head']) or sha
-    return {'number': p['number'], 'title': p['title'],
+    mstate = 'draft' if p.get('draft') else p.get('mergeable_state', 'clean')
+    return {'number': p['number'], 'title': p['title'], 'body': p.get('body', ''), 'draft': bool(p.get('draft')),
+            'mergeable': p.get('mergeable', True) if p['state'] == 'open' else None,
+            'mergeable_state': mstate if p['state'] == 'open' else 'unknown',
             'html_url': 'https://github.com/%s/pull/%d' % (ORIGIN_REPO, p['number']),
             'state': 'open' if p['state'] == 'open' else 'closed', 'merged_at': p.get('merged_at'),
             'base': {'ref': p['base']},
@@ -182,6 +200,23 @@ def rest(path):
                 continue
             res.append(ori_rest(x))
         return 200, res
+    m = re.match(r'repos/%s/pulls/(\d+)/reviews$' % ORIGIN_REPO, p)
+    if m:
+        for x in s['origin']['prs']:
+            if x['number'] == int(m.group(1)):
+                return 200, [{'user': {'login': r['user']}, 'state': r['state'], 'commit_id': r['commit_id']}
+                             for r in x.get('reviews', [])]
+        return 404, {'message': 'Not Found'}
+    m = re.match(r'repos/%s/commits/([0-9a-f]{40})/(check-runs|status)$' % ORIGIN_REPO, p)
+    if m:
+        if m.group(2) == 'check-runs':
+            runs = s['origin'].get('checks', {}).get(m.group(1), [])
+            return 200, {'total_count': len(runs), 'check_runs': runs}
+        sts = s['origin'].get('statuses', {}).get(m.group(1), [])
+        states = [x['state'] for x in sts]
+        comb = ('failure' if any(x in ('failure', 'error') for x in states) else
+                'pending' if not states or 'pending' in states else 'success')
+        return 200, {'state': comb, 'total_count': len(sts), 'statuses': sts}
     m = re.match(r'repos/%s/pulls/(\d+)$' % ORIGIN_REPO, p)
     if m:
         for x in s['origin']['prs']:
@@ -208,6 +243,85 @@ def log(argv):
     if os.environ.get('MOCK_LOG'):
         with open(os.environ['MOCK_LOG'], 'a') as f:
             f.write(json.dumps(argv) + '\n')
+
+
+def graphql(s, fields):
+    """(HTTP status, body) of the GraphQL query of the review threads; anything else fails."""
+    if fields.get('query') != THREADS_QUERY or set(fields) != {'query', 'owner', 'name', 'n'}:
+        die('fake gh: unexpected GraphQL call: %s' % json.dumps(fields))
+    if fields['owner'] + '/' + fields['name'] != ORIGIN_REPO:
+        die('fake gh: GraphQL on an unexpected repository')
+    for x in s['origin']['prs']:
+        if x['number'] == int(fields['n']):
+            th = x.get('threads', [])
+            return 200, {'data': {'repository': {'pullRequest': {'reviewThreads': {
+                'totalCount': len(th), 'nodes': [{'isResolved': bool(t['isResolved'])} for t in th]}}}}}
+    die('GraphQL: Could not resolve to a PullRequest with the number of %s. (repository.pullRequest)' % fields['n'])
+
+
+def api_merge(s, path, fields):
+    """(HTTP status, body) of PUT repos/datastax/cassandra/pulls/<n>/merge, as GitHub does it for a squash."""
+    m = re.match(r'repos/%s/pulls/(\d+)/merge$' % ORIGIN_REPO, path)
+    if not m:
+        die('fake gh: unexpected PUT %s' % path)
+    if set(fields) - {'merge_method', 'sha', 'commit_title', 'commit_message'}:
+        die('fake gh: unexpected fields of a merge: %s' % sorted(fields))
+    if fields.get('merge_method') != 'squash':
+        die('fake gh: a merge method other than squash is not expected: %s' % fields.get('merge_method'))
+    x = [p for p in s['origin']['prs'] if p['number'] == int(m.group(1))]
+    if not x:
+        return 404, {'message': 'Not Found'}
+    x = x[0]
+    if x['state'] != 'open':
+        return 405, {'message': 'Pull Request is not mergeable'}
+    if x.get('draft'):
+        return 405, {'message': 'Pull Request is still a draft'}
+    head = branch_sha(ORI, x['head'])
+    if os.environ.get('MOCK_PUSH_BEFORE_MERGE'):
+        who = dict(os.environ, GIT_AUTHOR_NAME='Someone', GIT_AUTHOR_EMAIL='someone@example.com',
+                   GIT_COMMITTER_NAME='Someone', GIT_COMMITTER_EMAIL='someone@example.com')
+        moved = subprocess.run(['git', '-C', ORI, 'commit-tree', head + '^{tree}', '-p', head, '-m',
+                                'pushed after the consent'], env=who, capture_output=True, text=True,
+                               check=True).stdout.strip()
+        subprocess.run(['git', '-C', ORI, 'update-ref', 'refs/heads/' + x['head'], moved, head], check=True)
+        head = moved
+    if fields.get('sha') != head:
+        return 409, {'message': 'Head branch was modified. Review and try the merge again.'}
+    if x.get('mergeable', True) is not True or x.get('mergeable_state', 'clean') == 'dirty':
+        return 405, {'message': 'Pull Request is not mergeable'}
+    base = branch_sha(ORI, x['base'])
+    if git(ORI, 'merge-base', '--is-ancestor', base, head) is None:
+        die('fake gh: the fake merges only a head that contains its base')
+    tree = git(ORI, 'rev-parse', head + '^{tree}')
+    if s['origin'].get('merge_tamper') == 'tree':
+        idx = os.path.join(os.path.dirname(STATE), 'tamper.index')
+        env = dict(os.environ, GIT_INDEX_FILE=idx)
+        run = lambda *a, **kw: subprocess.run(['git', '-C', ORI] + list(a), env=env, capture_output=True, text=True,
+                                              check=True, **kw).stdout.strip()
+        run('read-tree', tree)
+        blob = run('hash-object', '-w', '--stdin', input='not in the PR\n')
+        run('update-index', '--add', '--cacheinfo', '100644,%s,tampered.txt' % blob)
+        tree = run('write-tree')
+        os.remove(idx)
+    msg = fields.get('commit_title', x['title'] + ' (#%d)' % x['number'])
+    if fields.get('commit_message'):
+        msg += '\n\n' + fields['commit_message']
+    env = dict(os.environ, GIT_AUTHOR_NAME=s.get('user_name', 'Enrico Olivelli'),
+               GIT_AUTHOR_EMAIL=s.get('user_email', 'enrico.olivelli@ibm.com'), GIT_COMMITTER_NAME='GitHub',
+               GIT_COMMITTER_EMAIL='noreply@github.com')
+    squash = subprocess.run(['git', '-C', ORI, 'commit-tree', tree, '-p', base], input=msg, env=env,
+                            capture_output=True, text=True, check=True).stdout.strip()
+    subprocess.run(['git', '-C', ORI, 'update-ref', 'refs/heads/' + x['base'], squash, base], check=True)
+    subprocess.run(['git', '-C', ORI, 'update-ref', 'refs/pull/%d/head' % x['number'], head], check=True)
+    x.update(state='merged', merged_at='2026-11-19T10:00:00Z', head_sha=head, merge_commit=squash)
+    s['origin'].setdefault('merges', []).append({'number': x['number'], 'sha': squash, 'message': msg})
+    if s['origin'].get('delete_branch_on_merge', True):
+        subprocess.run(['git', '-C', ORI, 'update-ref', '-d', 'refs/heads/' + x['head']], check=True)
+        for c in s['origin']['prs']:
+            if c['state'] == 'open' and c['base'] == x['head']:
+                c['base'] = x['base']
+    save(s)
+    return 200, {'sha': squash, 'merged': True, 'message': 'Pull Request successfully merged'}
 
 
 # ── curl (unauthenticated REST) ──────────────────────────────────────────────
@@ -264,7 +378,10 @@ def opts(cmd, args):
             else:
                 if i + 1 >= len(args):
                     die('flag needs an argument: %s' % a)
-                o[a] = args[i + 1]
+                if a in MULTI:
+                    o.setdefault(a, []).append(args[i + 1])
+                else:
+                    o[a] = args[i + 1]
                 i += 2
         else:
             pos.append(a)
@@ -290,11 +407,26 @@ def gh(args):
         o, pos = opts(('api',), args[1:])
         if len(pos) != 1:
             die('accepts 1 arg(s), received %d' % len(pos))
-        if 'datastax' in pos[0] and s.get('saml'):
+        fields = {}
+        for f in o.get('--raw-field', []) + o.get('--field', []):
+            k, eq, v = f.partition('=')
+            if not eq:
+                die('field "%s" requires a value separated by an \'=\' sign' % f)
+            fields[k] = v
+        if pos[0] == 'graphql':
+            if fields.get('owner') == 'datastax' and s.get('saml'):
+                saml_error(s)
+            code, obj = graphql(s, fields)
+        elif 'datastax' in pos[0] and s.get('saml'):
             saml_error(s)
-        code, obj = rest(pos[0])
+        elif o.get('--method', 'GET') == 'PUT':
+            code, obj = api_merge(s, pos[0], fields)
+        elif o.get('--method', 'GET') != 'GET' or fields:
+            die('fake gh: unexpected api call: gh %s' % ' '.join(args))
+        else:
+            code, obj = rest(pos[0])
         if code != 200:
-            die('gh: Not Found (HTTP 404)')
+            die('gh: %s (HTTP %d)' % (obj.get('message', 'error'), code))
         jqout(obj, o.get('--jq'))
         return
     if args[:2] == ['label', 'create']:
@@ -393,6 +525,17 @@ def gh(args):
                 x['labels'].append(o['--add-label'])
         save(s)
         print('https://github.com/%s/pull/%s' % (repo, pos[0]))
+        return
+    if sub == 'ready':
+        if not ori:
+            die('fake gh: pr ready is only expected on %s' % ORIGIN_REPO)
+        x = find(s['origin']['prs'], pos[0])
+        if x['state'] != 'open':
+            die('Pull request %s#%s is closed. Only draft pull requests can be marked as "ready for review"'
+                % (repo, pos[0]))
+        x['draft'] = False
+        save(s)
+        print('Pull request %s#%s is marked as "ready for review"' % (repo, pos[0]))
         return
     if sub == 'comment':
         if ori:

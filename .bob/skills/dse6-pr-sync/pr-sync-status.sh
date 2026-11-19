@@ -27,6 +27,11 @@
 #                                                                PR, one consent question, one plan script to run
 #   ... [--json | --plan] --feat-leader <eolivelli|origin>        only when the owner said which side of a rebased
 #                                                                feature branch leads (see SKILL.md)
+#   bash .bob/skills/dse6-pr-sync/pr-sync-status.sh --merge <n> [--merge-message <file>]
+#                                                                only when the owner asks: the checks and the plan of
+#                                                                the squash merge of that one PR into the feature
+#                                                                branch on datastax/cassandra (its own consent question,
+#                                                                its own plan script; see SKILL.md)
 #
 # The branch layout of 2026-11-18: the series targets the feature branch HCD-608-dse-to-hcd2-feat (its reviewed patches
 # are merged into it on datastax/cassandra; it is merged into main at the end), and HCD-608-integration holds every
@@ -52,11 +57,12 @@
 # a PR with such a head or base is a STOP, and the plan script refuses any push or PR on datastax/cassandra naming one.
 #
 # Read-only on GitHub: it never pushes, never edits a PR, never adds a label or a comment. It runs `git fetch`
-# (remote-tracking refs and objects only; the working tree and the local branches are not touched). --plan and
-# --check write the plan script under ~/.cache/dse6-pr-sync/; the plan script does the writes, and only when run.
+# (remote-tracking refs and objects only; the working tree and the local branches are not touched). --plan,
+# --check and --merge write the plan script under ~/.cache/dse6-pr-sync/; the plan script does the writes, and only
+# when run.
 #
-# Exit codes: 0 done (--check: NEXT is not STOP; --plan: PLAN=READY or PLAN=EMPTY),
-#             1 --check: NEXT is STOP (author check BAD among others); --plan: PLAN=BLOCKED,
+# Exit codes: 0 done (--check: NEXT is not STOP; --plan: PLAN=READY or PLAN=EMPTY; --merge: MERGE=READY),
+#             1 --check: NEXT is STOP (author check BAD among others); --plan: PLAN=BLOCKED; --merge: MERGE=REFUSED,
 #             2 usage error, 3 a repository could not be read (nothing about it is reported then).
 #
 # Requires: gh (authenticated for github.com), jq, git, curl.
@@ -133,6 +139,7 @@ ORIGIN_SYNCS=" RETARGET PORT UPDATE RESTACK BASE "
 usage() {
   echo "Usage: bash .bob/skills/dse6-pr-sync/pr-sync-status.sh [--json | --check <eolivelli PR number> | --plan]" >&2
   echo "       [--feat-leader eolivelli|origin] (with the status, --json or --plan, only on the owner's word)" >&2
+  echo "       | --merge <eolivelli PR number> [--merge-message <file>] (one PR, only when the owner asks)" >&2
   exit 2
 }
 
@@ -187,8 +194,17 @@ case "${1:-}" in
   --json) [[ $# -eq 1 ]] || usage; MODE=json ;;
   --plan) [[ $# -eq 1 ]] || usage; MODE=plan ;;
   --check) [[ $# -eq 2 && "$2" =~ ^[0-9]+$ ]] || usage; MODE=check; CHECK_PR="$2" ;;
+  --merge)
+    [[ ( $# -eq 2 || ( $# -eq 4 && "$3" == "--merge-message" ) ) && "$2" =~ ^[0-9]+$ ]] || usage
+    MODE=merge; CHECK_PR="$2"; MERGE_MSG_FILE="${4:-}" ;;
   *) usage ;;
 esac
+# The owner's squash message (--merge-message): read before anything else, so that a wrong path fails at once.
+MERGE_MSG_TEXT=""
+if [[ -n "${MERGE_MSG_FILE:-}" ]]; then
+  [[ -f "$MERGE_MSG_FILE" && -r "$MERGE_MSG_FILE" ]] || { echo "ERROR: cannot read the message file $MERGE_MSG_FILE" >&2; exit 2; }
+  MERGE_MSG_TEXT=$(tr -d '\r' <"$MERGE_MSG_FILE")
+fi
 
 for cmd in gh jq git curl; do
   command -v "$cmd" >/dev/null 2>&1 || die "'$cmd' is required but not found in PATH."
@@ -332,6 +348,12 @@ else
   log "NOTE: reading $ORIGIN_REPO with unauthenticated REST instead (read only, 60 requests per hour)."
   probe=$(origin_get "repos/$ORIGIN_REPO")
   [[ -n "$probe" ]] || die "cannot read $ORIGIN_REPO with unauthenticated REST (empty answer)."
+fi
+# A merge needs gh on datastax/cassandra (its reviews, its review threads, the merge itself): refused at once, before
+# the reads of the series spend the unauthenticated budget.
+if [[ "$MODE" == "merge" && "$ORIGIN_API" == "curl" ]]; then
+  echo "MERGE=REFUSED: gh cannot read or write $ORIGIN_REPO (SAML), so nothing can be merged there. The user must authorize the gh token for the $ORIGIN_OWNER organization first: ${SSO_URL:-see gh auth status}. Then run the merge check again."
+  exit 1
 fi
 
 # The label every origin PR of the series carries. The owner creates it; this skill never does.
@@ -1576,59 +1598,9 @@ ported_label_step() {
   fi
 }
 
-# gen_plan <feature steps: all, branch or none> <PR numbers, topological order>: writes the plan script and sets
-# PLAN_FILE, CONSENT, PLAN_N_STEPS. "branch" takes only the steps that move the feature branch itself (what the PRs
-# need), "all" its PR steps too.
-gen_plan() {
-  local fmode="$1"
-  shift
-  local nums=("$@") n m b ob members root c comments label_line url_ref body_refs body l t
-  local -a force_list=() leases_eol=() leases_origin=() expect_prs=() ported=() skipped=() roots=() feat_parts=()
-  local n_port=0 n_update=0 n_restack=0 n_base=0 n_move=0 n_olabel=0 n_label=0 n_groups=0 n_group_prs=0 label_create=""
-  local plan_id created hops ftoks="" feat_n="" feat_url=""
-  if [[ "$fmode" == "all" ]]; then
-    ftoks="$F_TOKENS"
-  elif [[ "$fmode" == "branch" ]]; then
-    ftoks="$(feat_branch_tokens)"
-  fi
-  plan_id="$(date +%Y%m%d-%H%M%S)-$$"
-  created=$(date +%s)
-  PLAN_FILE="$WORK_DIR/plan-$plan_id.sh"
-  PLAN_LINES=(); PLAN_STEPS=(); STEP_NO=0
-  for n in "${nums[@]}"; do
-    if [[ "${P_GROUP[$n]:-}" == "$n" ]]; then roots+=("$n"); fi
-  done
-
-  # Preflight facts: every SHA, base and state the plan relies on.
-  for n in "${nums[@]}"; do
-    leases_eol+=("${P_BRANCH[$n]} ${P_SHA[$n]}")
-    if [[ "$(ofield "$n" '.state // "none"')" == "none" ]]; then
-      leases_origin+=("${P_BRANCH[$n]} ${P_OLEASE[$n]}")
-    else
-      if origin_writes "$n"; then
-        expect_prs+=("$ORIGIN_REPO $(ofield "$n" .number) $(ostate_of "$n") $(qv "$(ofield "$n" .base)")")
-      fi
-      if has_token "$n" UPDATE || has_token "$n" RESTACK || has_token "$n" RETARGET; then
-        leases_origin+=("${P_OBRANCH[$n]} ${P_OLEASE[$n]}")
-      fi
-    fi
-    if [[ "${P_GROUP[$n]:-}" == "$n" ]]; then
-      expect_prs+=("$EOLIVELLI_REPO $n OPEN ${P_BASE[$n]}")
-    fi
-  done
-  # The feature branch, read on both repositories, whenever the plan moves it or a PR goes onto it.
-  local feat_used="$ftoks"
-  for n in "${nums[@]}"; do
-    if needs_feat "$n"; then feat_used=yes; fi
-  done
-  if [[ -n "$feat_used" ]]; then
-    leases_eol+=("$FEAT_BRANCH ${EOL_FEAT_SHA:-none}")
-    leases_origin+=("$FEAT_BRANCH ${ORIGIN_FEAT_SHA:-none}")
-  fi
-  if [[ " $ftoks " == *" MAIN_FF "* ]]; then
-    leases_eol+=("$MAIN_BRANCH $EOL_MAIN_SHA")
-  fi
-
+# emit_plan_header: the start of every plan script (its variables, its helpers, the expiry and run-once checks)
+# for plan $plan_id made at $created (locals of the caller), written to $PLAN_FILE.
+emit_plan_header() {
   emit '#!/usr/bin/env bash'
   emit "# Plan $plan_id of the dse6-pr-sync skill, written by pr-sync-status.sh on $(date '+%Y-%m-%d %H:%M')."
   emit '# Run it only once, only after the user answered yes to the CONSENT line printed with it.'
@@ -1769,6 +1741,70 @@ gen_plan() {
   emit "(( \$(date +%s) - CREATED <= $PLAN_MAX_AGE )) || { echo \"PLAN_EXPIRED \$PLAN_ID: the plan is older than $((PLAN_MAX_AGE / 3600)) hours; nothing was done. Make a new one.\"; exit 1; }"
   emit "[[ ! -e \"\$MARK\" ]] || { echo \"PLAN_ALREADY_RUN \$PLAN_ID: this plan was already run once; nothing was done. Make a new one.\"; exit 1; }"
   emit ': >"$MARK"'
+}
+
+# write_plan_file: writes the emitted lines to $PLAN_FILE (and removes the expired plans).
+write_plan_file() {
+  mkdir -p "$WORK_DIR"
+  # Old plans (and their marks and body files) are of no use once expired.
+  find "$WORK_DIR" -maxdepth 1 -type f \( -name 'plan-*' -o -name 'body-*' \) -mmin +$((PLAN_MAX_AGE / 60)) -delete 2>/dev/null || true
+  printf '%s\n' "${PLAN_LINES[@]}" >"$PLAN_FILE"
+}
+
+# gen_plan <feature steps: all, branch or none> <PR numbers, topological order>: writes the plan script and sets
+# PLAN_FILE, CONSENT, PLAN_N_STEPS. "branch" takes only the steps that move the feature branch itself (what the PRs
+# need), "all" its PR steps too.
+gen_plan() {
+  local fmode="$1"
+  shift
+  local nums=("$@") n m b ob members root c comments label_line url_ref body_refs body l t
+  local -a force_list=() leases_eol=() leases_origin=() expect_prs=() ported=() skipped=() roots=() feat_parts=()
+  local n_port=0 n_update=0 n_restack=0 n_base=0 n_move=0 n_olabel=0 n_label=0 n_groups=0 n_group_prs=0 label_create=""
+  local plan_id created hops ftoks="" feat_n="" feat_url=""
+  if [[ "$fmode" == "all" ]]; then
+    ftoks="$F_TOKENS"
+  elif [[ "$fmode" == "branch" ]]; then
+    ftoks="$(feat_branch_tokens)"
+  fi
+  plan_id="$(date +%Y%m%d-%H%M%S)-$$"
+  created=$(date +%s)
+  PLAN_FILE="$WORK_DIR/plan-$plan_id.sh"
+  PLAN_LINES=(); PLAN_STEPS=(); STEP_NO=0
+  for n in "${nums[@]}"; do
+    if [[ "${P_GROUP[$n]:-}" == "$n" ]]; then roots+=("$n"); fi
+  done
+
+  # Preflight facts: every SHA, base and state the plan relies on.
+  for n in "${nums[@]}"; do
+    leases_eol+=("${P_BRANCH[$n]} ${P_SHA[$n]}")
+    if [[ "$(ofield "$n" '.state // "none"')" == "none" ]]; then
+      leases_origin+=("${P_BRANCH[$n]} ${P_OLEASE[$n]}")
+    else
+      if origin_writes "$n"; then
+        expect_prs+=("$ORIGIN_REPO $(ofield "$n" .number) $(ostate_of "$n") $(qv "$(ofield "$n" .base)")")
+      fi
+      if has_token "$n" UPDATE || has_token "$n" RESTACK || has_token "$n" RETARGET; then
+        leases_origin+=("${P_OBRANCH[$n]} ${P_OLEASE[$n]}")
+      fi
+    fi
+    if [[ "${P_GROUP[$n]:-}" == "$n" ]]; then
+      expect_prs+=("$EOLIVELLI_REPO $n OPEN ${P_BASE[$n]}")
+    fi
+  done
+  # The feature branch, read on both repositories, whenever the plan moves it or a PR goes onto it.
+  local feat_used="$ftoks"
+  for n in "${nums[@]}"; do
+    if needs_feat "$n"; then feat_used=yes; fi
+  done
+  if [[ -n "$feat_used" ]]; then
+    leases_eol+=("$FEAT_BRANCH ${EOL_FEAT_SHA:-none}")
+    leases_origin+=("$FEAT_BRANCH ${ORIGIN_FEAT_SHA:-none}")
+  fi
+  if [[ " $ftoks " == *" MAIN_FF "* ]]; then
+    leases_eol+=("$MAIN_BRANCH $EOL_MAIN_SHA")
+  fi
+
+  emit_plan_header
   for c in "${leases_eol[@]}"; do
     emit "expect_ref eolivelli ${c%% *} ${c##* }"
   done
@@ -2037,11 +2073,7 @@ gen_plan() {
   emit ''
   emit 'echo "PLAN_DONE $PLAN_ID"'
   PLAN_N_STEPS=$STEP_NO
-
-  mkdir -p "$WORK_DIR"
-  # Old plans (and their marks and body files) are of no use once expired.
-  find "$WORK_DIR" -maxdepth 1 -type f \( -name 'plan-*' -o -name 'body-*' \) -mmin +$((PLAN_MAX_AGE / 60)) -delete 2>/dev/null || true
-  printf '%s\n' "${PLAN_LINES[@]}" >"$PLAN_FILE"
+  write_plan_file
 
   local parts=(${feat_parts[@]+"${feat_parts[@]}"}) s
   [[ $n_port -eq 0 ]] || parts+=("port $n_port (new PR(s) on $ORIGIN_REPO with label $ORIGIN_LABEL, drafts as drafts: ${ported[*]})")
@@ -2129,9 +2161,431 @@ print_plan() {
   echo "RUN=bash $PLAN_FILE"
 }
 
+# ── --merge <n>: the squash merge of one PR into the feature branch ──────────────────────────────────────────────────
+
+# Only on the owner's request, one PR per consent: the PR's origin peer is squash-merged into the feature branch on
+# datastax/cassandra, then eolivelli's feature branch is fast-forwarded to the squash. Never part of a sync plan.
+
+# The review threads of a PR (GraphQL: the REST API does not tell whether a thread is resolved).
+MF_QUERY='query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) {'
+MF_QUERY+=' pullRequest(number: $n) { reviewThreads(first: 100) { totalCount nodes { isResolved } } } } }'
+# The facts of a PR the merge relies on, from the PR ($pr), its reviews ($rv), its review threads ($th), the check runs
+# ($cr) and the commit statuses ($st) of its head; $me is the gh user, whose own reviews do not count. Of each reviewer
+# only the last review that approves, requests changes or is dismissed counts, as on GitHub.
+MF_JQ='$pr.head.sha as $h
+  | ($rv | to_entries | map(.value + {i: .key})
+     | map(select(.user != $me and (.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")))
+     | group_by(.user) | map(max_by(.i))) as $last
+  | (($cr | map({name, s: (if .status != "completed" then "pending"
+        elif (.conclusion == "success" or .conclusion == "neutral" or .conclusion == "skipped") then "green"
+        else "failing" end)}))
+     + ($st | map({name, s: (if .state == "success" then "green" elif .state == "pending" then "pending"
+        else "failing" end)}))) as $ck
+  | {number: $pr.number, title: $pr.title, body: ($pr.body // ""),
+     state: (if $pr.merged_at then "merged" else $pr.state end), draft: ($pr.draft // false),
+     base: $pr.base.ref, head: $pr.head.ref, head_sha: $h, author: ($pr.user.login // null),
+     head_repo: ($pr.head.repo.full_name // null), mergeable: $pr.mergeable,
+     mergeable_state: ($pr.mergeable_state // "unknown"),
+     approved: [$last[] | select(.state == "APPROVED" and .commit_id == $h) | .user],
+     approved_old: [$last[] | select(.state == "APPROVED" and .commit_id != $h)
+       | "\(.user) at \((.commit_id // "")[0:10])"],
+     changes: [$last[] | select(.state == "CHANGES_REQUESTED") | .user],
+     threads: {total: ($th.totalCount // 0), unresolved: ([($th.nodes // [])[] | select(.isResolved | not)] | length)},
+     checks: {state: (if any($ck[]; .s == "failing") then "failing" elif any($ck[]; .s == "pending") then "pending"
+                      elif ($ck | length) > 0 then "green" else "none" end),
+              count: ($ck | length), failing: ([$ck[] | select(.s == "failing") | .name] | unique),
+              pending: ([$ck[] | select(.s == "pending") | .name] | unique)}}'
+# What must not change between the consent and the merge: the lease of the merge plan.
+MF_LEASE_JQ='{head_sha, base, state, title, approved, approved_old, changes, threads, checks}'
+# merge_facts, defined here and copied as it is into the merge plan, so that both read the facts the same way.
+MF_FN=$(cat <<'EOF'
+# merge_facts <repo> <PR number> <gh user>: prints the facts of the PR (MF_JQ) as one JSON line; 1 when a read fails.
+merge_facts() {
+  local pr rv th cr st h
+  pr=$(gh api "repos/$1/pulls/$2") || return 1
+  h=$(jq -r '.head.sha' <<<"$pr") || return 1
+  rv=$(gh api --paginate "repos/$1/pulls/$2/reviews?per_page=100" --jq '.[] | {user: .user.login, state, commit_id}') ||
+    return 1
+  th=$(gh api graphql --raw-field query="$MF_QUERY" --raw-field owner="${1%%/*}" --raw-field name="${1#*/}" \
+    --field n="$2" --jq '.data.repository.pullRequest.reviewThreads') || return 1
+  cr=$(gh api --paginate "repos/$1/commits/$h/check-runs?per_page=100" --jq '.check_runs[] | {name, status, conclusion}') ||
+    return 1
+  st=$(gh api --paginate "repos/$1/commits/$h/status?per_page=100" --jq '.statuses[] | {name: .context, state}') ||
+    return 1
+  rv=$(jq -cs . <<<"$rv") && cr=$(jq -cs . <<<"$cr") && st=$(jq -cs . <<<"$st") || return 1
+  jq -cn --argjson pr "$pr" --argjson rv "$rv" --argjson th "$th" --argjson cr "$cr" --argjson st "$st" --arg me "$3" \
+    "$MF_JQ"
+}
+EOF
+)
+eval "$MF_FN"
+# The lines of a message that credit someone (or something) else: never in a squash message of this skill.
+TRAILER_RE='^[[:space:]]*(co-authored-by|signed-off-by|co-developed-by|assisted-by|generated-by|helped-by)[[:space:]]*:'
+TRAILER_RE+='|^[^[:alnum:]]*generated (with|by)[[:space:]]'
+# The merge states of GitHub under which a merge may go on (the checks are shown in the consent).
+MERGEABLE_OK=" clean unstable has_hooks "
+
+# strip_trailers: the text on stdin without its attribution lines (TRAILER_RE).
+strip_trailers() { grep -viE "$TRAILER_RE" || true; }
+
+# summary_of: the summary of the PR description on stdin: its first section (the text under its first heading, up to
+# the next heading) when it starts with a heading, else its first paragraph. Trailing blanks dropped.
+summary_of() {
+  awk '
+    !started && /^[[:space:]]*$/ { next }
+    !started { started = 1; if ($0 ~ /^#+[[:space:]]/) { section = 1; next } }
+    section && /^#+[[:space:]]/ { exit }
+    !section && /^[[:space:]]*$/ { exit }
+    section && !any && /^[[:space:]]*$/ { next }
+    { print; any = 1 }' | sed -E 's/[[:space:]]+$//'
+}
+
+# merge_refuse <reason>: the merge is refused; nothing is planned.
+merge_refuse() {
+  echo "MERGE=REFUSED: $*"
+  rate_note
+  exit 1
+}
+
+# list_or_none <words>: "a, b" or "none".
+list_or_none() { if [[ -n "$*" ]]; then echo "${*// /, }"; else echo none; fi; }
+
+# merge_mode: --merge <n>. Every precondition is checked here and again by the plan script right before the merge.
+merge_mode() {
+  local n="$CHECK_PR" head base sha title o ostate m ohead obase oauthor orepo feat mf x parent
+  local mg ms approved approved_old changes t_total t_unres ck_state ck_count ck_fail ck_pend subject body
+  local children children_list eol_children="" q atext ctext draft_text="" children_text lease plan_id created c
+  local -a warn=()
+  [[ -z "$OLD_LAYOUT_TEXT" ]] || { old_layout_note; merge_refuse "$OLD_LAYOUT_TEXT"; }
+  if [[ -z "${P_JSON[$n]+set}" ]]; then
+    if [[ "$(jq -r '.number // ""' <<<"$F_EOL_PR")" == "$n" ]]; then
+      merge_refuse "#$n is the PR of the feature branch $FEAT_BRANCH against $MAIN_BRANCH: this skill never merges it" \
+        "(it is merged into $MAIN_BRANCH at the very end, by hand, once the series is complete)."
+    fi
+    merge_refuse "#$n is not an open $SOURCE_LABEL PR of $EOLIVELLI_REPO: this skill merges only a PR of the series."
+  fi
+  head="${P_BRANCH[$n]}"
+  base="${P_BASE[$n]}"
+  sha="${P_SHA[$n]}"
+  title=$(jq -r '.title' <<<"${P_JSON[$n]}")
+  echo "MERGE_PR=#$n $(jq -r .url <<<"${P_JSON[$n]}")"
+  if [[ "$head" == "$INTEG_BRANCH" ]]; then
+    merge_refuse "#$n is the integration PR ($INTEG_BRANCH): it is never merged."
+  elif [[ "$head" == "$PREVIEW_BRANCH" ]]; then
+    merge_refuse "#$n is the preview PR ($PREVIEW_BRANCH): it is never merged."
+  elif is_private "$head" || is_private "$base"; then
+    merge_refuse "#$n has a head or base among the project's own branches ($PRIVATE_GLOB): never on $ORIGIN_REPO."
+  elif ! is_stack "$head"; then
+    merge_refuse "#$n has the head $head, not a $STACK_TEXT branch: this skill merges only the PRs of the series."
+  fi
+
+  # Every PR, as for the status: the PR's own row must be DONE (fully synced).
+  for x in "${TOPO[@]}"; do evaluate "$x"; done
+  post_rules
+  o="${P_ORIGIN[$n]}"
+  ostate=$(jq -r '.state // "none"' <<<"$o")
+  m=$(jq -r '.number // ""' <<<"$o")
+  ohead="${P_OBRANCH[$n]}"
+  obase=$(jq -r '.base // ""' <<<"$o")
+  oauthor=$(jq -r '.author // ""' <<<"$o")
+  orepo=$(jq -r '.head_repo // ""' <<<"$o")
+  [[ "$ostate" != "none" ]] || merge_refuse "#$n has no PR on $ORIGIN_REPO yet: it is synced first (section 3 or 6)."
+  echo "ORIGIN_PR=#$m $(jq -r .url <<<"$o")"
+  [[ "$ostate" != "merged" ]] || merge_refuse "origin PR #$m of #$n is already merged (into $obase)."
+  [[ "$ostate" == "open" ]] || merge_refuse "origin PR #$m of #$n is $ostate."
+  if [[ "$oauthor" != "$GH_LOGIN" || "$orepo" != "$ORIGIN_REPO" ]]; then
+    merge_refuse "origin PR #$m is by ${oauthor:-unknown} with its head on ${orepo:-a deleted repository}: this skill" \
+      "merges only the gh user's own PRs with their head on $ORIGIN_REPO."
+  fi
+  if [[ "$obase" != "$FEAT_BRANCH" ]]; then
+    if is_stack "$obase" || [[ "$obase" == "$PREVIEW_BRANCH" ]]; then
+      parent="${BY_HEAD[$obase]:-}"
+      merge_refuse "origin PR #$m has base $obase, its parent's branch, not $FEAT_BRANCH: merge its parent first" \
+        "(${parent:+#$parent, }$obase); only a PR whose base is $FEAT_BRANCH may be merged: once the parent is merged" \
+        "and the sync has moved #$n onto $FEAT_BRANCH, check the merge of #$n again."
+    elif [[ "$obase" == "$MAIN_BRANCH" ]]; then
+      merge_refuse "origin PR #$m has base $MAIN_BRANCH: this skill never merges into $MAIN_BRANCH, only into" \
+        "$FEAT_BRANCH; the sync moves it there first (BASE)."
+    fi
+    merge_refuse "origin PR #$m has base $obase, not $FEAT_BRANCH: only a PR whose base is $FEAT_BRANCH may be merged."
+  fi
+  [[ "$base" == "$FEAT_BRANCH" ]] ||
+    merge_refuse "#$n has base $base on $EOLIVELLI_REPO, not $FEAT_BRANCH: the two PRs differ; sync it first."
+  if [[ "${P_CLASS[$n]}" != "DONE" ]]; then
+    merge_refuse "#$n is not fully synced (NEXT $(next_of "$n"): ${P_TEXT[$n]}): only a PR whose origin branch holds" \
+      "the eolivelli head, with both labels, is merged; sync it first (section 3 or 6), then check the merge again."
+  fi
+  feat="$ORIGIN_FEAT_SHA"
+  if [[ -z "$F_BRANCH_OK" || -z "$feat" || "$EOL_FEAT_SHA" != "$feat" ]]; then
+    merge_refuse "$FEAT_BRANCH differs on the two repositories (eolivelli ${EOL_FEAT_SHA:-none}, origin" \
+      "${feat:-none}; its row: $F_CLASS): the sync brings them level first (section 6), then check the merge again."
+  fi
+  have_commit "$feat"
+  is_ancestor "$feat" "$sha"
+  [[ "$ANC" == "yes" ]] ||
+    merge_refuse "#$n does not contain the head ${feat:0:10} of $FEAT_BRANCH: its squash would not be its head's tree;" \
+      "the owner rebases $head onto $FEAT_BRANCH on $EOLIVELLI_REPO first, then the sync (RESTACK), then check again."
+  [[ "${ORIGIN_SHA_OF[$ohead]:-}" == "$sha" ]] ||
+    merge_refuse "origin $ohead is at ${ORIGIN_SHA_OF[$ohead]:-nothing}, not at the eolivelli head ${sha:0:10}; sync first."
+
+  # The PR on GitHub: its state, its reviews, its review threads, its checks, whether it can be merged.
+  mf=$(merge_facts "$ORIGIN_REPO" "$m" "$GH_LOGIN") || die "cannot read $ORIGIN_REPO#$m (its reviews, review threads and checks)."
+  [[ "$(jq -r .head_sha <<<"$mf")" == "$sha" ]] ||
+    merge_refuse "GitHub says the head of origin PR #$m is $(jq -r '.head_sha[0:10]' <<<"$mf"), not ${sha:0:10}: GitHub has" \
+      "not caught up (normal for a minute after a push); check the merge again in a minute."
+  [[ "$(jq -r '.state + " " + .base' <<<"$mf")" == "open $FEAT_BRANCH" ]] ||
+    merge_refuse "origin PR #$m is now $(jq -r '.state + ", base " + .base' <<<"$mf"): it changed while reading; run again."
+  mg=$(jq -r '.mergeable' <<<"$mf")
+  ms=$(jq -r '.mergeable_state' <<<"$mf")
+  if [[ "$mg" == "false" || "$ms" == "dirty" ]]; then
+    merge_refuse "origin PR #$m has conflicts with $FEAT_BRANCH (GitHub: not mergeable, $ms): the owner resolves them first."
+  elif [[ "$mg" != "true" || "$ms" == "unknown" ]]; then
+    merge_refuse "GitHub has not computed yet whether origin PR #$m can be merged (mergeable $mg, $ms): check the merge" \
+      "again in a minute."
+  elif [[ "$ms" == "behind" ]]; then
+    merge_refuse "origin PR #$m is behind $FEAT_BRANCH (GitHub: behind): the owner rebases it first."
+  elif [[ "$ms" == "blocked" ]]; then
+    merge_refuse "GitHub blocks the merge of origin PR #$m (mergeable state blocked: a rule of the branch); tell the user."
+  elif [[ "$MERGEABLE_OK" != *" $ms "* && "$ms" != "draft" ]]; then
+    merge_refuse "origin PR #$m has the mergeable state $ms, which this skill does not merge; tell the user."
+  fi
+  approved=$(jq -r '.approved | join(" ")' <<<"$mf")
+  approved_old=$(jq -r '.approved_old | join(", ")' <<<"$mf")
+  changes=$(jq -r '.changes | join(" ")' <<<"$mf")
+  t_total=$(jq -r '.threads.total' <<<"$mf")
+  t_unres=$(jq -r '.threads.unresolved' <<<"$mf")
+  ck_state=$(jq -r '.checks.state' <<<"$mf")
+  ck_count=$(jq -r '.checks.count' <<<"$mf")
+  ck_fail=$(jq -r '.checks.failing | join(", ")' <<<"$mf")
+  ck_pend=$(jq -r '.checks.pending | join(", ")' <<<"$mf")
+  [[ "$t_total" -le 100 ]] ||
+    merge_refuse "origin PR #$m has $t_total review threads, more than this skill reads (100): the owner checks it by hand."
+  [[ -n "$approved" || -n "$approved_old" ]] ||
+    merge_refuse "origin PR #$m has no approving review (by someone else than $GH_LOGIN): nothing is merged without one."
+
+  # The squash message: the owner's file, else the PR title with " (#<m>)" (as GitHub does) and the summary of its
+  # description. No attribution trailers.
+  if [[ -n "$MERGE_MSG_TEXT" ]]; then
+    subject=$(head -n 1 <<<"$MERGE_MSG_TEXT" | strip_trailers | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+    body=$(tail -n +2 <<<"$MERGE_MSG_TEXT" | strip_trailers | sed -E 's/[[:space:]]+$//' | sed -e '/./,$!d')
+  else
+    subject="$(jq -r .title <<<"$mf") (#$m)"
+    body=$(jq -r .body <<<"$mf" | tr -d '\r' | strip_trailers | summary_of)
+  fi
+  [[ -n "$subject" ]] || merge_refuse "the message file $MERGE_MSG_FILE has no subject (its first line)."
+  [[ -n "$body" ]] || body="Pull request #$m."
+  if names_private "$subject"$'\n'"$body"; then
+    merge_refuse "the squash message names one of the project's own branches ($PRIVATE_GLOB): the owner rewords it" \
+      "(the PR description, or a message file with --merge-message)."
+  fi
+
+  # The origin PRs stacked on the branch (GitHub gives them base the feature branch when it deletes the branch), and
+  # the eolivelli PRs stacked on it (the next sync rebases them: RETARGET).
+  q=$(jq -rn --arg b "$ohead" '$b | @uri')
+  x=$(origin_get "repos/$ORIGIN_REPO/pulls?base=$q&state=open&per_page=100")
+  children=$(jq -r '.[].number' <<<"$x" | sort -n | paste -sd' ' -)
+  children_list=none
+  if [[ -n "$children" ]]; then children_list="#${children// / #}"; fi
+  for x in "${TOPO[@]}"; do
+    if [[ "${P_BASE[$x]}" == "$head" ]]; then eol_children="$eol_children #$x"; fi
+  done
+  eol_children="${eol_children# }"
+
+  # The consent: every fact, and every reason for caution said in words.
+  if [[ -n "$approved" ]]; then
+    atext="approved at the head commit by $(list_or_none "$approved")"
+    [[ -z "$approved_old" ]] || atext="$atext (and at an older commit only by $approved_old)"
+  else
+    atext="NOT approved at the head commit: approved only at an older commit ($approved_old)"
+    warn+=("the approval is only at an older commit")
+  fi
+  if [[ -n "$changes" ]]; then
+    atext="$atext; changes requested by $(list_or_none "$changes"), not dismissed"
+    warn+=("changes requested")
+  fi
+  if [[ "$t_unres" -gt 0 ]]; then
+    atext="$atext; $t_unres unresolved review thread(s)"
+    warn+=("$t_unres unresolved review thread(s)")
+  fi
+  if [[ -z "$changes" && "$t_unres" -eq 0 ]]; then atext="$atext; no changes requested, no unresolved review thread"; fi
+  case "$ck_state" in
+    green) ctext="checks green ($ck_count)" ;;
+    failing) ctext="checks FAILING ($ck_fail)"; warn+=("failing checks") ;;
+    pending) ctext="checks PENDING ($ck_pend)"; warn+=("pending checks") ;;
+    *) ctext="no checks reported on the head" ;;
+  esac
+  if [[ "$(jq -r .draft <<<"$mf")" == "true" ]]; then draft_text="mark it ready for review first (it is a draft); "; fi
+  if [[ -n "$eol_children" ]]; then
+    children_text="the PRs stacked on $ohead ($eol_children) are not rebased by this plan: the next sync rebases them"
+    children_text+=" onto the new $FEAT_BRANCH (RETARGET)"
+  else
+    children_text="no PR is stacked on $ohead"
+  fi
+  lease=$(jq -c "$MF_LEASE_JQ" <<<"$mf")
+
+  echo "TITLE=$title"
+  echo "DRAFT=$(jq -r 'if .draft then "yes (on origin: the plan marks it ready for review first)" else "no" end' <<<"$mf")"
+  echo "BASE=$FEAT_BRANCH"
+  echo "HEAD_BRANCH=$ohead"
+  echo "HEAD_SHA=$sha"
+  echo "FEATURE_HEAD=$feat (the same on both repositories, contained in the head)"
+  echo "APPROVALS=at the head: $(list_or_none "$approved"); at an older commit only: ${approved_old:-none};" \
+    "changes requested: $(list_or_none "$changes")"
+  echo "REVIEW_THREADS=$t_unres unresolved of $t_total"
+  echo "CHECKS=$ck_state ($ck_count): failing ${ck_fail:-none}; pending ${ck_pend:-none}"
+  echo "MERGEABLE=yes ($ms)"
+  echo "CHILDREN=origin PR(s) with base $ohead: $children_list; eolivelli PR(s) stacked on it: ${eol_children:-none}"
+  echo "SQUASH_SUBJECT=$subject"
+  echo "SQUASH_BODY_BEGIN"
+  printf '%s\n' "$body"
+  echo "SQUASH_BODY_END"
+
+  # The plan script.
+  plan_id="$(date +%Y%m%d-%H%M%S)-$$"
+  created=$(date +%s)
+  PLAN_FILE="$WORK_DIR/plan-$plan_id.sh"
+  PLAN_LINES=(); PLAN_STEPS=(); STEP_NO=0
+  emit_plan_header
+  emit "ORIGIN=$ORIGIN_REPO"
+  emit "M=$m"
+  emit "N=$n"
+  emit "ME=$(qv "$GH_LOGIN")"
+  emit "HEAD_SHA=$sha"
+  emit "HEAD_BRANCH=$(qv "$ohead")"
+  emit "HEAD_Q=$(qv "$q")"
+  emit "FEAT=$FEAT_BRANCH"
+  emit "FEAT_SHA=$feat"
+  emit "MSG_TITLE=$(qs "$subject")"
+  emit "MSG_BODY=$(qs "$body")"
+  emit "MF_QUERY=$(qs "$MF_QUERY")"
+  emit "MF_JQ=$(qs "$MF_JQ")"
+  emit "MF_LEASE_JQ=$(qs "$MF_LEASE_JQ")"
+  emit "MF_LEASE=$(qs "$lease")"
+  emit "CHILDREN=$(qs "$children")"
+  emit "TRAILER_RE=$(qs "$TRAILER_RE")"
+  emit "SQUASH=''"
+  emit "$MF_FN"
+  emit '# origin_children: the open origin PRs with base the head branch, by number.'
+  emit 'origin_children() {'
+  emit '  gh api --paginate "repos/$ORIGIN/pulls?base=$HEAD_Q&state=open&per_page=100" --jq '"'"'.[].number'"'"' | sort -n | paste -sd" " -'
+  emit '}'
+  emit '# merge_lease: the PR, its reviews, review threads and checks, and the PRs stacked on it, as the consent said.'
+  emit 'merge_lease() {'
+  emit '  local mf got ch'
+  emit '  mf=$(merge_facts "$ORIGIN" "$M" "$ME") || fail "cannot read $ORIGIN#$M (its reviews, review threads and checks)"'
+  emit '  got=$(jq -c "$MF_LEASE_JQ" <<<"$mf") || fail "jq cannot read the facts of $ORIGIN#$M"'
+  emit '  [[ "$got" == "$MF_LEASE" ]] || fail "LEASE: the state, reviews, review threads or checks of $ORIGIN#$M changed since the consent (now $got; at the consent $MF_LEASE): make a new merge plan and ask the consent again."'
+  emit '  ch=$(origin_children) || fail "cannot list the PRs of $ORIGIN with base $HEAD_BRANCH"'
+  emit '  [[ "$ch" == "$CHILDREN" ]] || fail "LEASE: the open PRs of $ORIGIN with base $HEAD_BRANCH are now ${ch:-none}, at the consent ${CHILDREN:-none}: make a new merge plan."'
+  emit '}'
+  emit '# merge_ready: right before the merge, GitHub must say the PR can be merged, at the agreed head and base.'
+  emit 'merge_ready() {'
+  emit '  local i got mg ms hs st bs'
+  emit '  for i in 1 2 3 4 5 6 7 8 9 10; do'
+  emit '    got=$(gh api "repos/$ORIGIN/pulls/$M" --jq '"'"'"\(.mergeable) \(.mergeable_state) \(.head.sha) \(.state) \(.base.ref)"'"'"') || fail "cannot read $ORIGIN#$M"'
+  emit '    [[ ( "$got" == "null "* || "$got" == *" unknown "* ) && $i -lt 10 ]] || break'
+  emit '    sleep 3'
+  emit '  done'
+  emit '  read -r mg ms hs st bs <<<"$got"'
+  emit '  [[ "$st" == open && "$bs" == "$FEAT" ]] || fail "LEASE: $ORIGIN#$M is now $st with base $bs: it changed since the consent; nothing was merged."'
+  emit '  [[ "$hs" == "$HEAD_SHA" ]] || fail "LEASE: the head of $ORIGIN#$M is now ${hs:0:10}, not ${HEAD_SHA:0:10}: someone pushed after the consent; nothing was merged."'
+  emit '  [[ "$mg" == true ]] || fail "NOT_MERGEABLE: GitHub says $ORIGIN#$M cannot be merged now (mergeable $mg, $ms); nothing was merged."'
+  emit "  [[ $(qv "$MERGEABLE_OK") == *\" \$ms \"* ]] || fail \"NOT_MERGEABLE: GitHub says \$ORIGIN#\$M is \$ms now; nothing was merged.\""
+  emit '}'
+  emit '# verify_fail <reason>: the squash is not what was agreed: stop, nothing else is done.'
+  emit 'verify_fail() {'
+  emit '  fail "MERGE_VERIFY: $*. The PR is merged on $ORIGIN (squash $SQUASH), but nothing else was done: eolivelli $FEAT was not fast-forwarded; tell the owner."'
+  emit '}'
+  emit '# child_report <origin PR>: its base after the merge.'
+  emit 'child_report() {'
+  emit '  local got'
+  emit '  got=$(gh pr view "$1" --repo "$ORIGIN" --json state,baseRefName --jq '"'"'.state + " " + .baseRefName'"'"') || fail "cannot read $ORIGIN#$1"'
+  emit '  if [[ "$got" == "OPEN $FEAT" ]]; then'
+  emit '    echo "CHILD #$1 base $FEAT: retargeted by GitHub"'
+  emit '  else'
+  emit '    echo "CHILD #$1 $got: not retargeted (yet); the RETARGET of the next sync gives it base $FEAT"'
+  emit '  fi'
+  emit '}'
+  emit "expect_ref eolivelli $FEAT_BRANCH $feat"
+  emit "expect_ref origin $FEAT_BRANCH $feat"
+  emit "expect_ref eolivelli $head $sha"
+  emit "expect_ref origin $ohead $sha"
+  emit "expect_pr $EOLIVELLI_REPO $n OPEN $FEAT_BRANCH"
+  emit "expect_pr $ORIGIN_REPO $m OPEN $FEAT_BRANCH"
+  emit "have $sha"
+  emit "have $feat"
+  emit 'merge_lease'
+  emit 'echo "STEP_OK $STEP"'
+  if [[ -n "$draft_text" ]]; then
+    new_step "origin PR #$m is a draft: mark it ready for review"
+    emit 'gh pr ready "$M" --repo "$ORIGIN"'
+    end_step
+  fi
+  new_step "squash-merge origin PR #$m into $FEAT_BRANCH (merge method squash, pinned to the head ${sha:0:10}, the agreed subject and body)"
+  emit 'merge_ready'
+  emit 'if ! OUT=$(gh api --method PUT "repos/$ORIGIN/pulls/$M/merge" --raw-field merge_method=squash --raw-field sha="$HEAD_SHA" --raw-field commit_title="$MSG_TITLE" --raw-field commit_message="$MSG_BODY" 2>&1); then'
+  emit '  fail "MERGE_REFUSED: GitHub did not merge $ORIGIN#$M: $(tr "\n" " " <<<"$OUT")(the merge is pinned to the head ${HEAD_SHA:0:10}: a push to $HEAD_BRANCH after the consent makes GitHub refuse it). Nothing was merged."'
+  emit 'fi'
+  emit 'SQUASH=$(jq -r "if .merged == true then .sha else empty end" <<<"$OUT" 2>/dev/null || true)'
+  emit '[[ "$SQUASH" =~ ^[0-9a-f]{40}$ ]] || fail "MERGE_UNKNOWN: GitHub answered: $(tr "\n" " " <<<"$OUT"); check $ORIGIN#$M by hand and tell the owner."'
+  emit 'echo "MERGED $ORIGIN#$M squash $SQUASH"'
+  end_step
+  new_step "verify the squash: origin $FEAT_BRANCH is a new commit on ${feat:0:10} (its only parent) with the tree of ${sha:0:10}, the agreed subject and no attribution trailer"
+  emit 'git -C "$REPO" fetch --quiet --no-write-fetch-head origin "+refs/heads/$FEAT:refs/remotes/origin/$FEAT" || verify_fail "git fetch of origin $FEAT failed"'
+  emit 'ref_at origin "$FEAT"'
+  emit '[[ "$REF" == "$SQUASH" ]] || verify_fail "origin $FEAT is at $REF, not at the squash GitHub reported"'
+  emit 'git -C "$REPO" cat-file -e "$SQUASH^{commit}" || verify_fail "the squash is not in the local repository after the fetch"'
+  emit 'GOT=$(git -C "$REPO" rev-list --parents -n 1 "$SQUASH")'
+  emit '[[ "$GOT" == "$SQUASH $FEAT_SHA" ]] || verify_fail "the squash does not have the previous head ${FEAT_SHA:0:10} of $FEAT as its only parent (parents: ${GOT#* })"'
+  emit '[[ "$(git -C "$REPO" rev-parse "$SQUASH^{tree}")" == "$(git -C "$REPO" rev-parse "$HEAD_SHA^{tree}")" ]] || verify_fail "the tree of the squash differs from the tree of the PR head ${HEAD_SHA:0:10}"'
+  emit '[[ "$(git -C "$REPO" log -1 --format=%s "$SQUASH")" == "$MSG_TITLE" ]] || verify_fail "the subject of the squash is not the agreed one"'
+  emit 'GOT=$(git -C "$REPO" log -1 --format=%B "$SQUASH" | grep -ciE "$TRAILER_RE" || true)'
+  emit '[[ "$GOT" == 0 ]] || verify_fail "the squash message has $GOT attribution line(s)"'
+  emit 'echo "SQUASH_OK $SQUASH: parent ${FEAT_SHA:0:10}, the tree of ${HEAD_SHA:0:10}, author $(git -C "$REPO" log -1 --format="%an <%ae>" "$SQUASH")"'
+  end_step
+  new_step "fast-forward eolivelli $FEAT_BRANCH ${feat:0:10} to the squash (no force)"
+  emit 'expect_ref eolivelli "$FEAT" "$FEAT_SHA"'
+  emit 'git -C "$REPO" push eolivelli "$SQUASH:refs/heads/$FEAT"'
+  emit 'echo "FEAT_FF_OK eolivelli $FEAT ${SQUASH:0:10}"'
+  end_step
+  new_step "report the branch $ohead on origin and the origin PRs that had it as base ($children_list)"
+  emit 'ref_at origin "$HEAD_BRANCH"'
+  emit 'if [[ "$REF" == none ]]; then echo "HEAD_BRANCH_DELETED $HEAD_BRANCH (by GitHub)"; else echo "HEAD_BRANCH_KEPT $HEAD_BRANCH at ${REF:0:10}"; fi'
+  for c in $children; do emit "child_report $c"; done
+  end_step
+  emit ''
+  emit "echo \"MERGE_DONE #$n: $ORIGIN_REPO#$m squash-merged into $FEAT_BRANCH as \$SQUASH; eolivelli $FEAT_BRANCH fast-forwarded to it\""
+  if [[ -n "$eol_children" ]]; then
+    emit "echo $(qs "RESTACK_NEEDED: the PRs stacked on $head ($eol_children) still hold its original commits: the series is restacked onto the new $FEAT_BRANCH before anything else; the next status shows them RETARGET, and a sync plan (section 6, after the owner's yes) rebases them on both repositories.")"
+  fi
+  emit 'echo "PLAN_DONE $PLAN_ID"'
+  PLAN_N_STEPS=$STEP_NO
+  write_plan_file
+
+  CONSENT="Merge plan $plan_id"
+  if [[ ${#warn[@]} -gt 0 ]]; then
+    CONSENT="$CONSENT DESPITE $(printf '%s, ' "${warn[@]}" | sed 's/, $//')"
+  fi
+  CONSENT="$CONSENT: squash-merge origin PR #$m (eolivelli #$n, \"$title\") into $FEAT_BRANCH on $ORIGIN_REPO, pinned to"
+  CONSENT="$CONSENT the head ${sha:0:10} of $ohead; $atext; $ctext; no conflicts; ${draft_text}squash commit subject"
+  CONSENT="$CONSENT \"$subject\", with the body printed above (merge method squash, by the gh user $GH_LOGIN); then"
+  CONSENT="$CONSENT verify the squash and fast-forward eolivelli $FEAT_BRANCH to it (no force); $children_text; no other"
+  CONSENT="$CONSENT PR is merged, no force-push. Proceed? (yes / no)"
+  echo "MERGE=READY ($PLAN_N_STEPS step(s), in this order; step 0 re-checks every SHA, base, review, review thread and check read here):"
+  printf '%s\n' "${PLAN_STEPS[@]}"
+  echo "CONSENT=$CONSENT"
+  echo "RUN=bash $PLAN_FILE"
+  rate_note
+  exit 0
+}
+
 # ── --check <n> ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 evaluate_feat
+
+if [[ "$MODE" == "merge" ]]; then
+  merge_mode
+fi
 
 if [[ "$MODE" == "check" ]]; then
   if [[ -z "${P_JSON[$CHECK_PR]+set}" ]]; then

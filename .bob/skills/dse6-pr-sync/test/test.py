@@ -49,7 +49,8 @@ TOOLS = ['bash', 'sh', 'git', 'jq', 'awk', 'basename', 'cat', 'chmod', 'cp', 'cu
          'sort', 'tail', 'tee', 'touch', 'tr', 'true', 'false', 'uname', 'uniq', 'wc', 'xargs']
 REQUIRED_TOOLS = ['bash', 'sh', 'git', 'jq', 'awk', 'cat', 'cut', 'date', 'dirname', 'find', 'grep', 'head', 'mkdir',
                   'mktemp', 'paste', 'rm', 'sed', 'sort', 'tail', 'tr', 'wc']
-WRITE_CALLS = (['gh', 'pr', 'create'], ['gh', 'pr', 'edit'], ['gh', 'pr', 'comment'], ['gh', 'label', 'create'])
+WRITE_CALLS = (['gh', 'pr', 'create'], ['gh', 'pr', 'edit'], ['gh', 'pr', 'comment'], ['gh', 'label', 'create'],
+               ['gh', 'pr', 'ready'])
 # The branch layout of 2026-11-18: the series targets the feature branch; the integration branch has a PR on main.
 FEAT = 'HCD-608-dse-to-hcd2-feat'
 INTEG = 'HCD-608-integration'
@@ -237,7 +238,8 @@ class Env:
                            text=True, env=self.env(), timeout=300)
         refs2, _, state2 = self.snapshot()
         new = [json.loads(x) for x in (read(self.calls).splitlines()[n:] if os.path.exists(self.calls) else [])]
-        writes = [c for c in new if any(c[:len(w)] == w for w in WRITE_CALLS)]
+        writes = [c for c in new if any(c[:len(w)] == w for w in WRITE_CALLS)
+                  or (c[:2] == ['gh', 'api'] and '--method' in c) or 'mutation' in ' '.join(c)]
         # The fake curl counts its calls in the state: that is the only change allowed.
         st1, st2 = json.loads(state), json.loads(state2)
         st1.pop('curl_calls', None)
@@ -2222,6 +2224,332 @@ def t_merged_into_parent_retarget():
     check('origin dse6/p02-flag still holds the merge', e.ref(e.ori, 'dse6/p02-flag') == mc)
 
 
+def approve(e, head, user='teammate', state='APPROVED', sha=None):
+    """Adds a review to the open origin PR of head (by default an approval at its current head)."""
+    e.load()
+    x = [p for p in e.st['origin']['prs'] if p['head'] == head and p['state'] == 'open'][0]
+    x.setdefault('reviews', []).append({'user': user, 'state': state, 'commit_id': sha or e.ref(e.ori, head)})
+    e.save()
+
+
+def set_checks(e, sha, runs=(), statuses=()):
+    """The check runs ((name, status, conclusion)) and commit statuses ((context, state)) of a commit on origin."""
+    e.load()
+    e.st['origin'].setdefault('checks', {})[sha] = [{'name': n, 'status': s, 'conclusion': c} for n, s, c in runs]
+    e.st['origin'].setdefault('statuses', {})[sha] = [{'context': n, 'state': s} for n, s in statuses]
+    e.save()
+
+
+GREEN = ([('ci/build', 'completed', 'success')], [('ci/sonar', 'success')])
+
+
+def merge_setup(e, extra=None):
+    """The series ported; P01 (#77, a draft) approved at its head with green checks."""
+    series(e)
+    if extra:
+        extra(e)
+    full_port(e)
+    approve(e, 'dse6/p01-fixtures')
+    set_checks(e, e.ref(e.ori, 'dse6/p01-fixtures'), *GREEN)
+
+
+def squash_body(out):
+    m = re.search(r'^SQUASH_BODY_BEGIN\n(.*?)\n?SQUASH_BODY_END$', out, re.M | re.S)
+    return m.group(1) if m else None
+
+
+def merges(e):
+    return e.load()['origin'].get('merges', [])
+
+
+def opr_n(e, n):
+    e.load()
+    return [p for p in e.st['origin']['prs'] if p['number'] == n][0]
+
+
+def t_merge_happy():
+    print('--merge: a draft origin PR marked ready, squash-merged with the agreed message; the fork follows')
+    e = Env('merge_happy')
+    merge_setup(e)
+    head = 'dse6/p01-fixtures'
+    m = e.opr(head)['number']
+    m78 = e.opr('dse6/p02-flag')['number']
+    set_origin(e, head, body='## Summary\r\n\r\nThe test fixtures of the series.\r\n'
+               'Signed-off-by: X <x@example.com>\r\n\r\nCo-authored-by: Someone <someone@example.com>\r\n\r\n'
+               '## Details\r\n\r\nNot in the squash.\r\n')
+    feat0 = e.ref(e.ori, FEAT)
+    sha = e.ref(e.ori, head)
+    subject = 'title of %s (#%d)' % (head, m)
+    rc, out, err = e.run('--merge', '77')
+    c = consent(out)
+    check('--merge 77: READY, a plan, the consent with every fact', rc == 0 and 'MERGE=READY' in out
+          and re.search(r'^RUN=bash ', out, re.M) is not None
+          and c.startswith('Merge plan ') and 'DESPITE' not in c
+          and 'squash-merge origin PR #%d (eolivelli #77, "title of %s") into %s on datastax/cassandra'
+          % (m, head, FEAT) in c and 'pinned to the head %s of %s' % (sha[:10], head) in c
+          and 'approved at the head commit by teammate; no changes requested, no unresolved review thread' in c
+          and 'checks green (2)' in c and 'mark it ready for review first (it is a draft)' in c
+          and 'squash commit subject "%s"' % subject in c
+          and 'the PRs stacked on %s (#78) are not rebased by this plan' % head in c and c.endswith('(yes / no)'),
+          out + err)
+    check('the squash body is the summary section of the description, without trailers',
+          squash_body(out) == 'The test fixtures of the series.', repr(squash_body(out)))
+    check('the plan marks the draft ready before the merge', step_no(out, 'is a draft: mark it ready') is not None
+          and step_no(out, 'is a draft: mark it ready') < step_no(out, 'squash-merge origin PR'), out)
+    rc, log = e.run_plan(out)
+    check('the merge plan ran', rc == 0 and 'PLAN_DONE' in log and 'SQUASH_OK' in log and 'FEAT_FF_OK' in log, log)
+    mg = merges(e)
+    check('one squash, with the agreed subject and body, no trailer',
+          len(mg) == 1 and mg[0]['message'] == subject + '\n\nThe test fixtures of the series.', str(mg))
+    squash = e.ref(e.ori, FEAT)
+    check('origin feature branch: the squash, on the previous head, with the tree of the PR head',
+          squash == mg[0]['sha'] and sh('git', '-C', e.ori, 'rev-parse', squash + '^') == feat0
+          and sh('git', '-C', e.ori, 'rev-parse', squash + '^{tree}') == sh('git', '-C', e.ori, 'rev-parse',
+                                                                             sha + '^{tree}'))
+    check('the fork feature branch fast-forwarded to the squash', e.ref(e.eol, FEAT) == squash)
+    p = opr_n(e, m)
+    check('origin PR merged, no longer a draft', p['state'] == 'merged' and p['draft'] is False, str(p))
+    calls = [json.loads(x) for x in read(e.calls).splitlines()]
+    puts = [x for x in calls if x[:2] == ['gh', 'api'] and '--method' in x]
+    check('one PUT merge: squash, pinned to the head', len(puts) == 1 and 'merge_method=squash' in puts[0]
+          and 'sha=' + sha in puts[0] and 'repos/datastax/cassandra/pulls/%d/merge' % m in puts[0], str(puts))
+    check('the child reported, retargeted by GitHub; the restack said',
+          'HEAD_BRANCH_DELETED %s' % head in log and 'CHILD #%d base %s: retargeted by GitHub' % (m78, FEAT) in log
+          and 'RESTACK_NEEDED: the PRs stacked on %s (#78)' % head in log
+          and opr_n(e, m78)['base'] == FEAT, log)
+    rc, out, err = e.run()
+    n = nexts(out)
+    check('next status: the merged PR DONE, the stack above RETARGET, no STOP',
+          n == {'75': 'DONE', '77': 'DONE', '78': 'RETARGET', '80': 'RETARGET', '82': 'RETARGET'}
+          and feat_next(out) not in (None, 'STOP'), out + err)
+    full_port(e)
+    rc, out, err = e.run()
+    check('after the sync plan: all DONE', set(nexts(out).values()) == {'DONE'} and feat_next(out) == 'DONE',
+          out + err)
+    feat_pr = [x for x in e.load()['eol']['prs'] if x['head'] == FEAT][0]['number']
+    rc, out, err = e.run('--merge', str(feat_pr))
+    check('--merge of the feature branch PR: refused', rc == 1 and 'MERGE=REFUSED: #%d is the PR of the feature branch'
+          % feat_pr in out and 'RUN=' not in out, out + err)
+    rc, out, err = e.run('--merge', '77')
+    check('--merge of the merged PR: refused', rc == 1 and 'is already merged' in out, out + err)
+
+
+def t_merge_refusals():
+    print('--merge refusals: a stacked PR, the integration PR, no approval, conflicts, not synced, SAML, usage')
+    e = Env('merge_refusals')
+
+    def integ(e):
+        e.branch(INTEG, 'main', ['fint'])
+        e.eolpr(140, INTEG, 'main', title='HCD-608: integration')
+    merge_setup(e, integ)
+    approve(e, 'dse6/p02-flag')
+
+    def refused(args, text, rc_expected=1):
+        rc, out, err = e.run(*args)
+        check('--merge %s refused: %s' % (' '.join(args[1:]), text), rc == rc_expected and text in out + err
+              and 'RUN=' not in out and 'CONSENT=' not in out, out + err)
+    refused(('--merge', '78'), 'has base dse6/p01-fixtures, its parent\'s branch, not %s: merge its parent first (#77'
+            % FEAT)
+    refused(('--merge', '140'), 'is the integration PR (%s): it is never merged' % INTEG)
+    refused(('--merge', '999'), 'is not an open dse6-split PR')
+    refused(('--merge', 'x'), 'Usage:', 2)
+    refused(('--merge', '77', '--feat-leader', 'origin'), 'Usage:', 2)
+    refused(('--merge', '77', '--merge-message', os.path.join(e.t, 'missing.txt')), 'cannot read the message file', 2)
+    refused(('--merge', '75'), 'has no approving review')
+    approve(e, 'dse6/p00-dtest-instance-stop', user='eolivelli')
+    refused(('--merge', '75'), 'has no approving review')
+    set_origin(e, 'dse6/p01-fixtures', mergeable=False)
+    refused(('--merge', '77'), 'has conflicts with %s' % FEAT)
+    set_origin(e, 'dse6/p01-fixtures', mergeable=None)
+    refused(('--merge', '77'), 'GitHub has not computed yet')
+    set_origin(e, 'dse6/p01-fixtures', mergeable=True)
+    # Not synced: a new commit on eolivelli.
+    old = e.ref(e.eol, 'dse6/p01-fixtures')
+    e.checkout_remote('x', 'eol', 'dse6/p01-fixtures')
+    e.commit('f01c', 'more\n', 'review fix p01')
+    e.g('push', '-q', 'eol', 'x:refs/heads/dse6/p01-fixtures')
+    refused(('--merge', '77'), '#77 is not fully synced (NEXT UPDATE')
+    e.g('push', '-q', '-f', 'eol', '%s:refs/heads/dse6/p01-fixtures' % old)
+    # The feature branches differ: a merge on origin the fork does not have yet.
+    e.checkout_remote('f', 'ori', FEAT)
+    e.commit('other', 'x\n', 'squash of another PR')
+    e.g('push', '-q', 'ori', 'f:refs/heads/' + FEAT)
+    refused(('--merge', '77'), '%s differs on the two repositories' % FEAT)
+    e.load()
+    e.st['saml'] = True
+    e.save()
+    refused(('--merge', '77'), 'MERGE=REFUSED: gh cannot read or write datastax/cassandra (SAML)')
+    check('nothing was merged', merges(e) == [] and all(p['state'] == 'open' for p in e.load()['origin']['prs']))
+
+
+def t_merge_old_approval():
+    print('--merge: an approval at an older commit, changes requested, an open thread; the owner\'s message file')
+    e = Env('merge_old_approval')
+    series(e)
+    full_port(e)
+    head = 'dse6/p00-dtest-instance-stop'
+    old = e.ref(e.ori, head)
+    approve(e, head, user='alice', sha=old)
+    e.checkout_remote('x', 'eol', head)
+    e.commit('f00b', 'more\n', 'review fix p00')
+    e.g('push', '-q', 'eol', 'x:refs/heads/' + head)
+    full_port(e)
+    approve(e, head, user='bob', state='CHANGES_REQUESTED')
+    set_origin(e, head, threads=[{'isResolved': True}, {'isResolved': False}])
+    msg = os.path.join(e.t, 'msg.txt')
+    write(msg, 'HCD-608: stop the DSE dtest instances cleanly\n\nWhy: the dtests leave nodes behind.\n\n'
+          'Co-authored-by: X <x@example.com>\nSigned-off-by: Y <y@example.com>\n')
+    rc, out, err = e.run('--merge', '75', '--merge-message', msg)
+    c = consent(out)
+    check('the consent says every reason for caution', rc == 0 and c.startswith('Merge plan ') and
+          ' DESPITE the approval is only at an older commit, changes requested, 1 unresolved review thread(s): ' in c
+          and 'NOT approved at the head commit: approved only at an older commit (alice at %s)' % old[:10] in c
+          and 'changes requested by bob, not dismissed; 1 unresolved review thread(s)' in c
+          and 'no checks reported on the head' in c and 'mark it ready' not in c
+          and 'squash commit subject "HCD-608: stop the DSE dtest instances cleanly"' in c
+          and 'no PR is stacked on %s' % head in c, out + err)
+    check('the body from the file, without trailers', squash_body(out) == 'Why: the dtests leave nodes behind.',
+          repr(squash_body(out)))
+    check('no ready step for a ready PR', step_no(out, 'mark it ready') is None, out)
+    rc, log = e.run_plan(out)
+    mg = merges(e)
+    check('after the yes: merged with the message of the file', rc == 0 and 'PLAN_DONE' in log and len(mg) == 1
+          and mg[0]['message'] == 'HCD-608: stop the DSE dtest instances cleanly\n\nWhy: the dtests leave nodes behind.'
+          and e.ref(e.eol, FEAT) == e.ref(e.ori, FEAT) == mg[0]['sha'] and 'RESTACK_NEEDED' not in log, log)
+    calls = read(e.calls)
+    check('no gh pr ready call', '"pr", "ready"' not in calls)
+
+
+def t_merge_checks():
+    print('--merge: failing, pending and missing checks in the consent; a merge after the yes despite failing checks')
+    e = Env('merge_checks')
+    merge_setup(e)
+    head = 'dse6/p01-fixtures'
+    sha = e.ref(e.ori, head)
+    set_checks(e, sha, [('ci/build', 'completed', 'success'), ('ci/unit', 'completed', 'failure')],
+               [('ci/sonar', 'pending')])
+    rc, out, err = e.run('--merge', '77')
+    c = consent(out)
+    check('failing checks: said in the consent', rc == 0 and ' DESPITE failing checks: ' in c
+          and 'checks FAILING (ci/unit)' in c, out + err)
+    failing_out = out
+    set_checks(e, sha, [('ci/unit', 'in_progress', None)], [('ci/sonar', 'pending')])
+    rc, out, err = e.run('--merge', '77')
+    c = consent(out)
+    check('pending checks: said in the consent', rc == 0 and ' DESPITE pending checks: ' in c
+          and 'checks PENDING (ci/sonar, ci/unit)' in c, out + err)
+    set_checks(e, sha)
+    rc, out, err = e.run('--merge', '77')
+    c = consent(out)
+    check('no checks: said in the consent', rc == 0 and 'DESPITE' not in c and 'no checks reported on the head' in c,
+          out + err)
+    set_checks(e, sha, [('ci/build', 'completed', 'success'), ('ci/unit', 'completed', 'failure')],
+               [('ci/sonar', 'pending')])
+    rc, out, err = e.run('--merge', '77')
+    rc, log = e.run_plan(out)
+    check('the plan of the failing checks merges after the yes', rc == 0 and 'PLAN_DONE' in log and len(merges(e)) == 1,
+          log)
+    rc, log = e.run_plan(failing_out)
+    check('an older merge plan of the same PR does not run again',
+          rc == 1 and 'LEASE' in log and len(merges(e)) == 1, log)
+
+
+def t_merge_head_moved():
+    print('--merge: a review, a push before the plan runs (lease), a push right before the merge (pinned merge fails)')
+    e = Env('merge_head_moved')
+    merge_setup(e)
+    head = 'dse6/p01-fixtures'
+    m = e.opr(head)['number']
+    sha = e.ref(e.ori, head)
+    feat0 = e.ref(e.ori, FEAT)
+
+    def unchanged(what, log):
+        p = opr_n(e, m)
+        check('%s: nothing merged, both feature branches unchanged' % what, merges(e) == [] and p['state'] == 'open'
+              and e.ref(e.ori, FEAT) == feat0 and e.ref(e.eol, FEAT) == feat0, log)
+    rc, out, err = e.run('--merge', '77')
+    approve(e, head, user='carol', state='CHANGES_REQUESTED')
+    rc, log = e.run_plan(out)
+    check('a review after the consent: the preflight stops (LEASE)', rc == 1
+          and 'STEP_FAIL 0. preflight: LEASE: the state, reviews, review threads or checks of datastax/cassandra#%d' % m
+          in log, log)
+    unchanged('review', log)
+    check('still a draft', opr_n(e, m)['draft'] is True)
+    e.load()
+    [p for p in e.st['origin']['prs'] if p['number'] == m][0]['reviews'].pop()
+    e.save()
+    rc, out, err = e.run('--merge', '77')
+    e.checkout_remote('mv', 'ori', head)
+    e.commit('zz', 'z\n', 'pushed on origin')
+    e.g('push', '-q', 'ori', 'mv:refs/heads/' + head)
+    rc, log = e.run_plan(out)
+    check('a push after the consent: the preflight stops (LEASE)', rc == 1
+          and 'STEP_FAIL 0. preflight: LEASE: origin %s is at' % head in log, log)
+    unchanged('push', log)
+    e.g('push', '-q', '-f', 'ori', '%s:refs/heads/%s' % (sha, head))
+    rc, out, err = e.run('--merge', '77')
+    check('the merge plan again', rc == 0 and 'MERGE=READY' in out, out + err)
+    rc, log = e.run_plan(out, MOCK_PUSH_BEFORE_MERGE='1')
+    check('a push right before the merge: the merge pinned to the head is refused, clearly',
+          rc == 1 and re.search(r'^STEP_FAIL \d+\. squash-merge origin PR #%d .*: MERGE_REFUSED: GitHub did not '
+                                r'merge datastax/cassandra#%d: gh: Head branch was modified\..*Nothing was merged\.$'
+                                % (m, m), log, re.M) is not None
+          and 'PLAN_STOPPED' in log and 'SQUASH_OK' not in log, log)
+    unchanged('race', log)
+
+
+def t_merge_verify_mismatch():
+    print('--merge: the squash is not what was agreed: STOP, no fast-forward of the fork')
+    e = Env('merge_verify_mismatch')
+    merge_setup(e)
+    feat0 = e.ref(e.ori, FEAT)
+    e.load()
+    e.st['origin']['merge_tamper'] = 'tree'
+    e.save()
+    rc, out, err = e.run('--merge', '77')
+    rc, log = e.run_plan(out)
+    check('the verification stops the plan and says what to tell the owner', rc == 1
+          and re.search(r'^STEP_FAIL \d+\. verify the squash: .*MERGE_VERIFY: the tree of the squash differs from the '
+                        r'tree of the PR head .*eolivelli %s was not fast-forwarded; tell the owner\.$' % FEAT,
+                        log, re.M) is not None and 'PLAN_STOPPED' in log, log)
+    check('the fork feature branch not moved, no step after the verification',
+          e.ref(e.eol, FEAT) == feat0 and e.ref(e.ori, FEAT) != feat0 and 'FEAT_FF_OK' not in log
+          and 'CHILD' not in log and 'MERGE_DONE' not in log, log)
+
+
+def t_merge_children():
+    print('--merge: the head branch kept (no auto-delete): the children keep their base, the next sync retargets them')
+    e = Env('merge_children')
+
+    def p03(e):
+        e.branch('dse6/p03-other', 'dse6/p01-fixtures', ['f03'])
+        e.eolpr(79, 'dse6/p03-other', 'dse6/p01-fixtures')
+    merge_setup(e, p03)
+    e.load()
+    e.st['origin']['delete_branch_on_merge'] = False
+    e.save()
+    head = 'dse6/p01-fixtures'
+    kids = [e.opr(b)['number'] for b in ('dse6/p02-flag', 'dse6/p03-other')]
+    rc, out, err = e.run('--merge', '77')
+    check('the children in the check and in the consent', rc == 0 and 'CHILDREN=origin PR(s) with base %s: #%d #%d;'
+          ' eolivelli PR(s) stacked on it: #78 #79' % (head, kids[0], kids[1]) in out
+          and 'the PRs stacked on %s (#78 #79)' % head in consent(out), out + err)
+    rc, log = e.run_plan(out)
+    check('merged; the branch kept; each child reported with its base unchanged', rc == 0 and 'PLAN_DONE' in log
+          and 'HEAD_BRANCH_KEPT %s' % head in log
+          and all('CHILD #%d OPEN %s: not retargeted (yet)' % (k, head) in log for k in kids)
+          and 'RESTACK_NEEDED: the PRs stacked on %s (#78 #79)' % head in log, log)
+    rc, out, err = e.run()
+    n = nexts(out)
+    check('next status: the stacks above RETARGET, no STOP', n == {
+        '75': 'DONE', '77': 'DONE', '78': 'RETARGET', '79': 'RETARGET', '80': 'RETARGET', '82': 'RETARGET'}, out + err)
+    full_port(e)
+    check('after the sync plan: the children on the feature branch on origin',
+          all(opr_n(e, k)['base'] == FEAT for k in kids))
+    rc, out, err = e.run()
+    check('rerun: all DONE', set(nexts(out).values()) == {'DONE'}, out + err)
+
+
 TESTS = [t_full_port, t_check_single, t_restack, t_base_change, t_retarget, t_retarget_conflict, t_lease,
          t_bad_author, t_author_variants, t_saml, t_label_missing, t_eol_label_created, t_retarget_partial,
          t_fork_origin, t_closed_origin, t_create_fails, t_rerun_plan, t_half_retarget, t_two_stacks, t_cycle,
@@ -2229,7 +2557,8 @@ TESTS = [t_full_port, t_check_single, t_restack, t_base_change, t_retarget, t_re
          t_dse51_merged_commits, t_docs_root, t_old_layout, t_old_bases, t_merged_before_rename, t_stale_clone,
          t_layout_bases, t_feat_direction, t_feat_create_guards, t_feat_pr, t_feat_pr_stop, t_feat_main_ahead,
          t_feat_rebase_stale, t_integration, t_integration_main, t_preview_after_merge, t_private_guard,
-         t_merged_into_parent, t_merged_into_parent_retarget]
+         t_merged_into_parent, t_merged_into_parent_retarget, t_merge_happy, t_merge_refusals, t_merge_old_approval,
+         t_merge_checks, t_merge_head_moved, t_merge_verify_mismatch, t_merge_children]
 
 
 def main():

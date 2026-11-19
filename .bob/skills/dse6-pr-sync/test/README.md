@@ -18,8 +18,8 @@ limitations under the License.
 
 For maintainers of `pr-sync-status.sh`. This suite is not part of the skill: the skill never runs it.
 
-It runs `pr-sync-status.sh` (status, `--plan`, `--check`, `--json`) and the plan scripts it writes, and checks
-the resulting branches, PRs, labels and comments. **It never contacts GitHub.** Instead:
+It runs `pr-sync-status.sh` (status, `--plan`, `--check`, `--json`, `--merge`) and the plan scripts it writes, and
+checks the resulting branches, PRs, labels, comments and merges. **It never contacts GitHub.** Instead:
 
 - two local bare repositories stand in for `eolivelli/cassandra` and `datastax/cassandra`, with the branch layout
   since the rename of 2026-11-14: `main` (the former `main-5.0`) and `main-4.0` (the HCD 1.2 line, here a history
@@ -29,16 +29,19 @@ the resulting branches, PRs, labels and comments. **It never contacts GitHub.** 
   has them as its `eolivelli` and `origin` remotes, and runs a copy of the script with the check of the remote
   URLs left out (one scenario runs the unmodified script and expects that check to refuse the local remotes);
 - `fakegh.py` stands in for `gh` and `curl`, backed by a JSON state file per scenario: the PRs of both
-  repositories, their labels and comments, SAML blocking, a used-up REST budget. It accepts only the subcommands,
-  flags and `--json` fields the skill uses and fails like gh on anything else, and refuses, like GitHub, a PR without
-  commits;
+  repositories, their labels and comments, SAML blocking, a used-up REST budget; for the merges, the reviews of an
+  origin PR, its review threads (the one GraphQL query the skill sends), the check runs and commit statuses of a
+  commit, whether a PR can be merged, `gh pr ready`, and the squash merge through the API (pinned to a head SHA,
+  refused with HTTP 409 when the head moved, the head branch deleted and the PRs on it given the merged PR's base, as
+  a repository set up so does). It accepts only the subcommands, flags, API paths and `--json` fields the skill uses
+  and fails like gh on anything else, and refuses, like GitHub, a PR without commits;
 - every command gets an environment built from a whitelist: a `PATH` with only the fake `gh` and `curl` and links
   to the local tools the script needs (no real `gh` or `curl` can be reached), its own `HOME`, no user or system git
   configuration (`GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`), the C locale. All of it lives in a temporary
   directory removed at the end.
 
-Every run of the status script is also checked to be read-only: no write call of gh, no ref moved in either bare
-repository, no change of the fake GitHub state.
+Every run of the status script (`--merge` included) is also checked to be read-only: no write call of gh (no
+`gh api --method`, no GraphQL mutation), no ref moved in either bare repository, no change of the fake GitHub state.
 
 ## Running
 
@@ -65,6 +68,9 @@ and findutils (`date -d`, `find -delete`), as the skill itself does.
 - GitHub updates a PR's head a few seconds after a push; the fakes update it at once, so that delay (which the
   script reports as `GitHub has not caught up`) is not tested.
 - The SAML error text is modelled on what gh prints (first sentence, then the SSO URL); its exact layout may differ.
+- GitHub computes `mergeable` in the background and may say `null` for a while; the fake answers at once (the value
+  is set by the scenario). The fake merges only a head that contains its base (the skill refuses any other), and
+  computes no conflicts: a scenario sets `mergeable` to false instead.
 
 ## Scenarios
 
@@ -115,3 +121,10 @@ and findutils (`date -d`, `find -delete`), as the skill itself does.
 | `t_stale_clone` | A checkout cloned before the rename: `eolivelli/main` and `origin/main` on the HCD 1.2 line, `eolivelli/main-5.0` and `origin/main-5.0`, local branches `main` and `main-5.0` tracking them: the same status as a fresh checkout, no `OLD_LAYOUT`, the remote-tracking `main` refs moved to the new `main`, a port and a `RETARGET` run, and the stale refs, the local branches and the checked-out branch are left as they were |
 | `t_merged_into_parent` | An origin PR squash-merged into its parent's branch, not the feature branch: the parent is a `STOP` (no `RESTACK` that would drop the squash), the merged PR's fork PR and the PR above it `STOP`, `PLAN=EMPTY`; after the re-land on eolivelli (the merged PR under a new branch with a new fork PR keeping the old title, the PR above retargeted to it, the old fork PR closed) the parent stays `STOP` while origin still holds the squash (found on origin by its base); once the owner drops it there, the old PR is absent, the parent `DONE`, the new PR `PORT+LABEL`, the PR above `BASE`; the plan ports it and a rerun is all `DONE` |
 | `t_merged_into_parent_retarget` | The same merge into a parent branch, then the bottom PR merged into the feature branch: the parent is a `STOP` instead of a `RETARGET` (the rebased head would drop the squash), nothing pushed to it |
+| `t_merge_happy` | `--merge` of a draft PR with a stacked child: the check and consent with every fact, the squash body from the summary section of the description without its trailers, the draft marked ready before the merge, one PUT merge (squash, pinned to the head SHA), the squash on the previous feature head with the PR head's tree, the fork's feature branch fast-forwarded, the head branch deleted and the child retargeted by GitHub and reported, `RESTACK_NEEDED`; the next status shows the merged PR `DONE` and the stack above `RETARGET` (no `STOP`), a sync plan makes all `DONE`; then `--merge` of the feature branch's PR and of the merged PR refused |
+| `t_merge_refusals` | `--merge` refused, nothing planned: a PR whose base is its parent's branch (`merge its parent first`), the integration PR, a PR not of the series, usage errors (no number, with `--feat-leader`, a missing message file), no approval (also with only the author's own), conflicts, mergeability not computed yet, the PR not synced (`UPDATE`), the feature branches differing, gh blocked by SAML |
+| `t_merge_old_approval` | The approval only at an older commit, a request for changes and an unresolved thread on a ready PR: the consent starts `DESPITE …` and says each in words; the owner's message file (subject and body, trailers dropped); no ready step; merged after the yes |
+| `t_merge_checks` | Failing, pending and missing checks: the consent says `checks FAILING (…)`, `checks PENDING (…)` or `no checks reported on the head`; merged after the yes despite failing checks; an older merge plan of the same PR then stops on its lease |
+| `t_merge_head_moved` | A review added after the consent, and a push to the origin head branch after the consent: the preflight stops (`LEASE`); a push right before the merge: the merge pinned to the head is refused (`MERGE_REFUSED … Head branch was modified … Nothing was merged.`); nothing merged, neither feature branch moved |
+| `t_merge_verify_mismatch` | A squash whose tree is not the PR head's: `MERGE_VERIFY`, the plan stops, the fork's feature branch is not fast-forwarded and nothing after it runs |
+| `t_merge_children` | A repository that keeps merged branches: two children keep their base and are reported so, `RESTACK_NEEDED` names them; the next status shows both stacks `RETARGET`, and the sync plan gives the children base the feature branch on origin; then all `DONE` |
