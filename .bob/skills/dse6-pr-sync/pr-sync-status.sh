@@ -827,29 +827,31 @@ merged_head_in() {
   done
 }
 
-# merged_into_branch <eolivelli branch> <origin branch> <origin head> <eolivelli head>: sets MERGED_CHILD to
-# "#<m> (<branch>)" when
-# a PR of the series stacked on the eolivelli branch (an open source PR whose base it is) has an origin PR merged into
-# the origin branch whose merge commit is in the history of the origin head but not of the eolivelli head: a RESTACK
-# (a force-push of the eolivelli head) would then drop that merge from every origin branch. Else to "".
+declare -A MERGED_INTO_BY_BRANCH=()
+# merged_into_branch <origin branch> <origin head> <eolivelli head>: sets MERGED_CHILD to "#<m> (<head branch>)" when an
+# origin PR merged into the origin branch (its base) has its merge commit in the history of the origin head but not of
+# the eolivelli head: a force-push of what eolivelli has there (RESTACK, or the rebased head of a RETARGET) would drop
+# that merge from every origin branch. Else to "". The merged PRs are read on origin by their base (once per branch),
+# so a PR whose fork PR is closed, or was never ported from the fork, counts too.
 merged_into_branch() {
-  local n j m
+  local j m q
   MERGED_CHILD=""
-  for n in "${!P_BASE[@]}"; do
-    [[ "${P_BASE[$n]}" == "$1" ]] || continue
-    origin_pr_by_branch "${P_BRANCH[$n]}"
-    j="$R"
-    [[ "$j" != "null" ]] || continue
-    [[ "$(jq -r '.state' <<<"$j")" == "merged" && "$(jq -r '.base' <<<"$j")" == "$2" ]] || continue
+  if [[ -z "${MERGED_INTO_BY_BRANCH[$1]+set}" ]]; then
+    q=$(jq -rn --arg b "$1" '$b | @uri')
+    MERGED_INTO_BY_BRANCH[$1]=$(origin_get "repos/$ORIGIN_REPO/pulls?base=$q&state=closed&per_page=100" |
+      jq -c "[.[] | $NORM | select(.state == \"merged\")]") || die "jq cannot read the merged PRs of origin $1"
+  fi
+  while IFS= read -r j; do
+    [[ -n "$j" ]] || continue
     m=$(jq -r '.merge_commit // ""' <<<"$j")
     [[ -n "$m" ]] && git -C "$REPO_DIR" cat-file -e "$m^{commit}" 2>/dev/null || continue
-    is_ancestor "$m" "$3"
+    is_ancestor "$m" "$2"
     [[ "$ANC" == "yes" ]] || continue
-    is_ancestor "$m" "$4"
+    is_ancestor "$m" "$3"
     [[ "$ANC" == "no" ]] || continue
-    MERGED_CHILD="#$(jq -r .number <<<"$j") (${P_BRANCH[$n]})"
+    MERGED_CHILD="#$(jq -r .number <<<"$j") ($(jq -r .head <<<"$j"))"
     return 0
-  done
+  done < <(jq -c '.[]' <<<"${MERGED_INTO_BY_BRANCH[$1]}")
 }
 
 # integ_on_newer_main: true when eolivelli main is behind origin main (a fast-forward) and the eolivelli integration
@@ -965,6 +967,12 @@ evaluate() {
     origin_pr_by_title "$title"
     origin="$R"
     match="title"
+    # A merged or closed origin PR of another branch with the same title (a patch re-landed under a new branch keeps
+    # its title) is not this PR's: the new branch is ported as a new PR.
+    if [[ "$origin" != "null" && "$(jq -r '.state' <<<"$origin")" != "open" &&
+          "$(jq -r '.head' <<<"$origin")" != "$head" ]]; then
+      origin="null"
+    fi
   fi
   if [[ "$origin" == "null" ]]; then match=""; fi
   o_num=$(jq -r '.number // ""' <<<"$origin")
@@ -1124,6 +1132,13 @@ evaluate() {
   elif [[ "$o_merges" == "0" ]]; then
     cls=STOP
     text="origin PR #$o_num has base $PREVIEW_BRANCH on $ORIGIN_REPO but #$num has $base on $EOLIVELLI_REPO, and the origin branch never held the preview: someone else retargeted it there; tell the user."
+  elif [[ "$o_state" == "merged" && "$o_base" != "$OLD_MAIN_BRANCH" ]] && { merged_into "$origin"; [[ -z "$MERGED_INTO" ]]; }; then
+    # (merged into the old main-5.0: the PRs above it say what is wrong, as before the rename)
+    cls=STOP
+    text="origin PR #$o_num is merged into $o_base, not $FEAT_BRANCH: its squash is in no feature branch. On"
+    text+=" $ORIGIN_REPO only a PR whose base is $FEAT_BRANCH may be merged; the owner re-lands it under a new branch"
+    text+=" on $EOLIVELLI_REPO (the same commits, a new fork PR on the same base, the PRs above it retargeted there)"
+    text+=" and closes this fork PR; tell the user."
   elif [[ "$o_state" == "merged" ]]; then
     [[ "$o_labelled" == "true" ]] || tokens+=(ORIGIN_LABEL)
     [[ "$labelled" == "true" ]] || tokens+=(LABEL)
@@ -1214,6 +1229,24 @@ evaluate() {
             cls=STOP; text="origin branch $o_head is at ${o_branch_sha:-nothing}, its PR #$o_num says ${o_sha:0:10}: GitHub has not caught up (normal for a minute after a push); run again in a minute."
           fi
         fi
+        # A force-push over the origin branch (RESTACK, or the rebased head of a RETARGET) must not drop the merge of
+        # an origin PR merged into that branch.
+        if [[ -z "$cls" && -n "$o_sha" && "$o_sha" != "$sha" ]]; then
+          have_commit "$o_sha"
+          is_ancestor "$o_sha" "$sha"
+          if [[ "$ANC" == "no" || -n "$group" ]]; then
+            merged_into_branch "$o_head" "$o_sha" "$sha"
+            if [[ -n "$MERGED_CHILD" ]]; then
+              cls=STOP
+              text="the origin PR $MERGED_CHILD is merged into origin $o_head, not $FEAT_BRANCH, and its merge is in"
+              text+=" origin $o_head (${o_sha:0:10}) but not in the eolivelli head ${sha:0:10}: a force-push would drop"
+              text+=" it from every origin branch, so nothing is pushed to $o_head. On $ORIGIN_REPO only a PR whose"
+              text+=" base is $FEAT_BRANCH may be merged; the owner re-lands that PR under a new branch on"
+              text+=" $EOLIVELLI_REPO, closes its old fork PR, and decides whether the merge may be dropped from origin"
+              text+=" $o_head; tell the user."
+            fi
+          fi
+        fi
         if [[ -n "$cls" ]]; then
           :
         elif [[ -z "$group" ]]; then
@@ -1223,18 +1256,7 @@ evaluate() {
             have_commit "$o_sha"
             is_ancestor "$o_sha" "$sha"
             if [[ "$ANC" == "yes" ]]; then push=UPDATE; else push=RESTACK; fi
-            if [[ "$push" == "RESTACK" ]]; then
-              merged_into_branch "$head" "$o_head" "$o_sha" "$sha"
-              if [[ -n "$MERGED_CHILD" ]]; then
-                cls=STOP
-                text="the origin PR $MERGED_CHILD of a PR stacked on $head is merged into origin $o_head, not"
-                text+=" $FEAT_BRANCH, and its merge is in origin $o_head (${o_sha:0:10}) but not in the eolivelli head"
-                text+=" ${sha:0:10}: a RESTACK would drop it from every origin branch, so nothing is pushed to"
-                text+=" $o_head. On $ORIGIN_REPO only a PR whose base is $FEAT_BRANCH may be merged; the owner re-lands"
-                text+=" that PR under a new branch on $EOLIVELLI_REPO and closes its old fork PR; tell the user."
-              fi
-            fi
-            [[ -n "$cls" ]] || tokens+=("$push")
+            tokens+=("$push")
           fi
           [[ "$o_base" == "$dbase" ]] || tokens+=(BASE)
         elif [[ "$group" != "$num" && "$o_base" != "$dbase" ]]; then

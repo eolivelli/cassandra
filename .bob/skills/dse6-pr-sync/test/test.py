@@ -2159,30 +2159,34 @@ def t_merged_into_parent():
     set_origin(e, 'dse6/p07-view-sstables', base='dse6/p02-flag')
     rc, out, err = e.run('--plan')
     n = nexts(out)
-    check('78 STOP: its origin branch holds the merge of a PR stacked on it, so no RESTACK', n.get('78') == 'STOP'
-          and 'a RESTACK would drop it' in out and '#%d (dse6/p04-nodes-import)' % n04 in out, out + err)
-    check('the merged PR DONE, the PR above it STOP (merged into a branch other than the feature branch), 82 SKIP',
-          n.get('80') == 'DONE' and n.get('83') == 'STOP' and n.get('77') == 'DONE' and n.get('82') == 'SKIP'
-          and 'is merged into dse6/p02-flag, not %s' % FEAT in out, out + err)
-    check('no push of dse6/p02-flag is planned', 'origin dse6/p02-flag' not in consent(out), consent(out))
-    if re.search(r'^RUN=bash ', out, re.M):
-        rc, log = e.run_plan(out)
-        check('the plan ran', rc == 0 and 'PLAN_DONE' in log, log)
+    check('78 STOP: its origin branch holds the merge of a PR merged into it, so no RESTACK', n.get('78') == 'STOP'
+          and 'a force-push would drop' in out and '#%d (dse6/p04-nodes-import)' % n04 in out, out + err)
+    check('80 STOP (merged into its parent branch, its squash in no feature branch), 83 STOP, 82 SKIP, 77 DONE',
+          n.get('80') == 'STOP' and 'is merged into dse6/p02-flag, not %s: its squash is in no feature branch' % FEAT
+          in out and n.get('83') == 'STOP' and n.get('77') == 'DONE' and n.get('82') == 'SKIP', out + err)
+    check('nothing to run: PLAN=EMPTY', 'PLAN=EMPTY' in out and not re.search(r'^RUN=bash ', out, re.M), out + err)
     check('origin dse6/p02-flag still holds the merge', e.ref(e.ori, 'dse6/p02-flag') == mc)
 
-    # The re-land: origin dse6/p02-flag back at the eolivelli head (the merge no longer on any origin branch), P04 under
-    # a new branch with a new fork PR, the PR above retargeted to it, the old fork PR closed (its branch kept).
+    # The re-land on eolivelli: P04 under a new branch with a new fork PR, which keeps the old title, the PR above
+    # retargeted to it, the old fork PR closed (its branch kept). Origin dse6/p02-flag still holds the merge.
     e.g('fetch', '-q', 'eol')
-    e.g('push', '-q', '-f', 'ori', '%s:refs/heads/dse6/p02-flag' % p02)
     e.g('push', '-q', 'eol', '%s:refs/heads/dse6/p04b-nodes-import' % p04)
-    e.eolpr(90, 'dse6/p04b-nodes-import', 'dse6/p02-flag')
+    e.eolpr(90, 'dse6/p04b-nodes-import', 'dse6/p02-flag', title='title of dse6/p04-nodes-import')
     e.load()
     e.eol_pr(80)['state'] = 'CLOSED'
     e.eol_pr(83)['base'] = 'dse6/p04b-nodes-import'
     e.save()
     rc, out, err = e.run('--plan')
     n = nexts(out)
-    check('after the re-land: the closed fork PR absent, the parent DONE, the new PR PORT+LABEL, the PR above BASE',
+    check('re-landed, the merge still on origin: 78 STOP (found on origin, the fork PR closed), 90 and 83 SKIP',
+          '80' not in n and n.get('78') == 'STOP' and 'a force-push would drop' in out and n.get('90') == 'SKIP'
+          and n.get('83') == 'SKIP' and 'PLAN=EMPTY' in out, out + err)
+
+    # The owner drops the merge from origin dse6/p02-flag (back at the eolivelli head).
+    e.g('push', '-q', '-f', 'ori', '%s:refs/heads/dse6/p02-flag' % p02)
+    rc, out, err = e.run('--plan')
+    n = nexts(out)
+    check('then: the closed fork PR absent, the parent DONE, the new PR (old title) PORT+LABEL, the PR above BASE',
           '80' not in n and n.get('78') == 'DONE' and n.get('90') == 'PORT+LABEL' and n.get('83') == 'BASE'
           and n.get('82') == 'DONE' and 'STOP' not in n.values(), out + err)
     rc, log = e.run_plan(out)
@@ -2195,6 +2199,29 @@ def t_merged_into_parent():
     rc, out, err = e.run()
     check('rerun: all DONE', set(nexts(out).values()) == {'DONE'} and '80' not in nexts(out), out + err)
 
+
+def t_merged_into_parent_retarget():
+    print('a RETARGET of a stack whose parent branch holds the merge of a PR merged into it: STOP, nothing pushed')
+    e = Env('merged_into_parent_retarget')
+    series(e)
+    full_port(e)
+    n04 = e.opr('dse6/p04-nodes-import')['number']
+    mc = e.squash_merge(n04, delete_branch=True, into='dse6/p02-flag')
+    e.load()
+    e.eol_pr(80)['state'] = 'CLOSED'
+    e.save()
+    e.squash_merge(e.opr('dse6/p01-fixtures')['number'])
+    rc, out, err = e.run('--plan')
+    n = nexts(out)
+    check('78 STOP instead of RETARGET (the merge of P04 in origin dse6/p02-flag), 82 SKIP', n.get('78') == 'STOP'
+          and 'a force-push would drop' in out and '#%d (dse6/p04-nodes-import)' % n04 in out
+          and n.get('82') == 'SKIP' and 'RETARGET' not in n.values(), out + err)
+    if re.search(r'^RUN=bash ', out, re.M):
+        rc, log = e.run_plan(out)
+        check('the plan of the rest ran', rc == 0 and 'PLAN_DONE' in log, log)
+    check('origin dse6/p02-flag still holds the merge', e.ref(e.ori, 'dse6/p02-flag') == mc)
+
+
 TESTS = [t_full_port, t_check_single, t_restack, t_base_change, t_retarget, t_retarget_conflict, t_lease,
          t_bad_author, t_author_variants, t_saml, t_label_missing, t_eol_label_created, t_retarget_partial,
          t_fork_origin, t_closed_origin, t_create_fails, t_rerun_plan, t_half_retarget, t_two_stacks, t_cycle,
@@ -2202,7 +2229,7 @@ TESTS = [t_full_port, t_check_single, t_restack, t_base_change, t_retarget, t_re
          t_dse51_merged_commits, t_docs_root, t_old_layout, t_old_bases, t_merged_before_rename, t_stale_clone,
          t_layout_bases, t_feat_direction, t_feat_create_guards, t_feat_pr, t_feat_pr_stop, t_feat_main_ahead,
          t_feat_rebase_stale, t_integration, t_integration_main, t_preview_after_merge, t_private_guard,
-         t_merged_into_parent]
+         t_merged_into_parent, t_merged_into_parent_retarget]
 
 
 def main():

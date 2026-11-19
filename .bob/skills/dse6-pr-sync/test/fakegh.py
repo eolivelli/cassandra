@@ -168,11 +168,15 @@ def rest(path):
     if p == 'repos/' + ORIGIN_REPO:
         return 200, {'full_name': ORIGIN_REPO}
     if p == 'repos/%s/pulls' % ORIGIN_REPO:
+        if 'head' not in q and 'base' not in q:
+            die('fake gh: pulls of %s are only listed by head or by base' % ORIGIN_REPO)
         owner, _, head = q.get('head', [':'])[0].partition(':')
         state = q.get('state', ['open'])[0]
         res = []
         for x in s['origin']['prs']:
-            if x['head'] != head or x.get('head_repo', ORIGIN_REPO).split('/')[0] != owner:
+            if 'head' in q and (x['head'] != head or x.get('head_repo', ORIGIN_REPO).split('/')[0] != owner):
+                continue
+            if 'base' in q and x['base'] != q['base'][0]:
                 continue
             if state != 'all' and (x['state'] == 'open') != (state == 'open'):
                 continue

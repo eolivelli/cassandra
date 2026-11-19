@@ -60,8 +60,9 @@ datastax/cassandra, stays `DONE` (or `ORIGIN_LABEL`, `LABEL`) like any merged PR
 **Stacked PRs.** Some PRs have as base another PR's branch, not the feature branch, and the stacks form a tree. Example
 (the stack as of 2026-11-19): #80 (`dse6/p04-nodes-import`, base `HCD-608-dse-to-hcd2-feat`) ← #81
 (`dse6/p05-startup-checks`) ← #85 (`dse6/p09-sai-pin`) ← #84 (`dse6/p08-commitlog-hints`) ← …, with #90
-(`dse6/p18-tls-ports`) beside #89 on #88 (`dse6/p11-handshake`). The script orders the PRs base before upper (ties: lower PR number first) and syncs them in
-that order, so a lower branch is always on origin, at the right SHA, before the PR above it is pushed or retargeted.
+(`dse6/p18-tls-ports`) beside #89 on #88 (`dse6/p11-handshake`). The script orders the PRs base before upper (ties:
+lower PR number first) and syncs them in that order, so a lower branch is always on origin, at the right SHA, before the
+PR above it is pushed or retargeted.
 
 **The two series: `dse6/*` and `dse51/*`.** The DSE 6 PRs have head branches `dse6/…` (P00 to P26, P39 and P40). The DSE
 5.1 PRs (P27 to P38, #112 and up, not numbered in P order) have head branches `dse51/…` and the same label `dse6-split`.
@@ -537,13 +538,17 @@ the PR's own commits (else `STOP`), and the feature branch's row must not be a `
 
 **Only a PR whose base is the feature branch may be merged on datastax/cassandra.** A PR higher in a stack is merged
 after its parent, once GitHub (or this section's plan) has given it base `HCD-608-dse-to-hcd2-feat`. A PR merged while
-its base was its parent's branch lands its squash on that branch, not in the feature branch: the script then refuses to
-`RESTACK` that parent branch (a force-push of the eolivelli head would drop the squash from every origin branch) with
-a `STOP` that names the merged origin PR, and the PRs above the merged one are a `STOP` too ("is merged into
-`<branch>`, not `HCD-608-dse-to-hcd2-feat`"). Tell the user: the owner re-lands the merged PR on eolivelli under a new
-branch (`<prefix>/pNNb-…`, the same commits), opens its fork PR on the parent branch, retargets the PRs above it there,
-and closes the old fork PR (its branch kept); the next status then shows the old fork PR absent, the parent as usual,
-the new PR `PORT+LABEL` and the PRs above it `BASE`.
+its base was its parent's branch lands its squash on that branch, not in the feature branch. Then: its fork PR is a
+`STOP` ("merged into `<branch>`, not `HCD-608-dse-to-hcd2-feat`: its squash is in no feature branch"); the PRs above it
+are a `STOP` too ("is merged into `<branch>`, not `HCD-608-dse-to-hcd2-feat`"); and the script refuses any force-push
+over that origin branch (`RESTACK`, or the rebased head of a `RETARGET`) while its head holds the merge: a `STOP` that
+names the merged origin PR, which it finds on origin by its base, whether its fork PR is open or closed. Tell the user:
+the owner re-lands the merged PR on eolivelli under a new branch (`<prefix>/pNNb-…`, the same commits; its fork PR may
+keep the old title: a merged or closed origin PR of another branch is never taken for it), opens its fork PR on the
+parent branch, retargets the PRs above it there, closes the old fork PR (its branch kept), and decides whether the merge
+may be dropped from the origin branch (by hand: this skill never does it). Once the origin branch no longer holds the
+merge, the next status shows the old fork PR absent, the parent as usual, the new PR `PORT+LABEL` and the PRs above it
+`BASE`.
 
 A PR of the stack that is `STOP` (for example its origin PR is by someone else) is not rebased: the `CONSENT=` line
 names it as `(above the rebased #<n>: the owner restacks it after this plan)`. Tell the user.
