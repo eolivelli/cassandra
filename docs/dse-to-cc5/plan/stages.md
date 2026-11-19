@@ -5200,6 +5200,52 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    first commit message says `DseViewWireFormatTest.rowsOfTheDseFixtureGoBackToDseAsDseWroteThem` fails on its base,
    no longer true since 3eo; the commit's message records its time and #117's body has the update).
    `plan/patches.md` is updated (sections 1.8, 4, 5, 7.1, 7.2 and 8).
+3fb. (2026-11-19) **P02 merged into the feature branch without its review follow-up; the follow-up on a PR of its own;
+   the series restacked on it.**
+   1. P02 was squash-merged on `datastax/cassandra` (#2737) as `e41946311c` on `HCD-608-dse-to-hcd2-feat`. Its tree
+      equals P02's first commit only (`bfe3c8ad1f`): the origin branch was still at the first commit as restacked by 3ex
+      (`ea707926b2`) when it was merged, so P02's second commit (3ey: the INFO line of the trie index format version
+      that DSE_6 sets, and the fixtures `DseCompat.isDse6ReleaseVersion` cites; the answer to the two review comments on
+      #2737) is not in the feature branch. The replies on #2737 announced those two changes; once the follow-up is
+      ported, the two threads need a reply that names its origin PR. The fork's feature branch was fast-forwarded to
+      `e41946311c` (no force).
+   2. The follow-up is a PR of its own: branch `dse6/p02b-flag-followup`, the feature branch plus that commit
+      (`git rebase --onto e41946311c bfe3c8ad1f`), `f8498cc3af`, the tree of P02's tip before the merge; fork PR #136
+      (draft, base the feature branch, label `dse6-split`), titled "HCD-608: [P02] DSE 6 compatibility: log the trie
+      index format version DSE_6 sets, cite the fixtures that exist (review follow-up)". Fork PR #78 is closed, as #77
+      was after P01's merge, its branch `dse6/p02-flag` kept at `53d12e0e64`. #78 was not kept open for the follow-up,
+      because of how the sync skill reads it: the skill matches a fork PR to its origin PR by head branch first and
+      counts a merged origin PR as ported, so #78 would show `DONE` and the follow-up would never reach
+      `datastax/cassandra` (`plan/patches.md` 7.1.49).
+   3. P04 was rebased onto the follow-up (fork PR #80's base is now `dse6/p02b-flag-followup`), then every branch above
+      it bottom-up. The preview was rebuilt on the feature branch as `36d49c020d`: the merges of P17, P18 and P26, the
+      same messages, the IBM identity, and P26's merge conflicting as before on the javadoc of
+      `DseViewHiddenColumnCatalog`, resolved with the preview's content. P21 to P25, P40 and the DSE 5.1 series were
+      rebased on it, and P39 onto `e41946311c`. `git range-diff` shows "=" for all 94 commits. Every tree is unchanged
+      except P39's, which changed by exactly P02's diff.
+   4. The review comment on P03's origin PR (#2738) about the javadoc of `Keyspace.distributed()` is answered with a
+      reply on the PR, and P03 is unchanged (the owner's choice for this batch). The facts were checked.
+      `dse_system_local` and `dse_insights_local` are ordinary rows of `system_schema` with `LocalStrategy` (A21). Both
+      DSE 6 (A05, Q05.03) and this software (`SchemaKeyspace.calculateSchemaDigest`) leave out of the schema digest only
+      the local system keyspaces, `system` and `system_schema` (here also the virtual ones:
+      `SchemaConstants.LOCAL_SYSTEM_KEYSPACE_NAMES`, `SchemaKeyspace.isSystemKeyspaceSchemaPartition`; A05's list of
+      examples also names `system_auth`, which DSE 6.9.26's set does not hold), so the two keyspaces count in the schema
+      version on both. Their definitions are distributed schema, so they are in `distributedKeyspaces()`; their data is
+      node-local (`LocalStrategy`), so they are out of `getNonLocalStrategyKeyspaces()`. The node loads every keyspace
+      defined in `system_schema` as distributed schema, and once the DSE nodes are upgraded the two keyspaces count in
+      the schema version every node computes. The schema version is not what makes them needed in the mixed phase: an
+      upgraded node and its DSE 6 peers gossip different schema versions during the whole mixed phase anyway (DSE-only
+      columns of `system_schema`, A05 Q05.03; the runbook expects two schema versions), and in `DSE_6` no schema is
+      exchanged with DSE peers (P14). The reply posted on #2738 says otherwise ("or it would never agree on the schema
+      version with its DSE peers") and needs a correcting reply.
+   5. The integration branch has no code change: `dse-to-cc5` was merged into it. Acceptance: the union of the series
+      (P38's tip merged with P21, P40 and P39) against the integration tree, outside the private paths, differs only in
+      the `bdp/` lines of `.gitignore`. `HCD-608-integration` is not rebuilt, since its tree still equals that union on
+      every path (`f5b27baa51`, `a745e93883`, `ce317eec48` on 26b505b7b1).
+   Gate (JDK 17): `ant jar` at the follow-up, P03, the preview and P38; checkstyle and checkstyle-test at P03; at the
+   follow-up `InternodeCompatibilityModeTest` (21), `InternodeCompatibilityModeToolTest` (1) and
+   `InternodeCompatibilityModeClientTest` (1); at P03 `DseLocalKeyspacesTest` (3); all green. `plan/patches.md` is
+   updated (sections 4, 5, 7.1 and 8).
 
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
