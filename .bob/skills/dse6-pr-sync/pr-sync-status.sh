@@ -827,6 +827,31 @@ merged_head_in() {
   done
 }
 
+# merged_into_branch <eolivelli branch> <origin branch> <origin head> <eolivelli head>: sets MERGED_CHILD to
+# "#<m> (<branch>)" when
+# a PR of the series stacked on the eolivelli branch (an open source PR whose base it is) has an origin PR merged into
+# the origin branch whose merge commit is in the history of the origin head but not of the eolivelli head: a RESTACK
+# (a force-push of the eolivelli head) would then drop that merge from every origin branch. Else to "".
+merged_into_branch() {
+  local n j m
+  MERGED_CHILD=""
+  for n in "${!P_BASE[@]}"; do
+    [[ "${P_BASE[$n]}" == "$1" ]] || continue
+    origin_pr_by_branch "${P_BRANCH[$n]}"
+    j="$R"
+    [[ "$j" != "null" ]] || continue
+    [[ "$(jq -r '.state' <<<"$j")" == "merged" && "$(jq -r '.base' <<<"$j")" == "$2" ]] || continue
+    m=$(jq -r '.merge_commit // ""' <<<"$j")
+    [[ -n "$m" ]] && git -C "$REPO_DIR" cat-file -e "$m^{commit}" 2>/dev/null || continue
+    is_ancestor "$m" "$3"
+    [[ "$ANC" == "yes" ]] || continue
+    is_ancestor "$m" "$4"
+    [[ "$ANC" == "no" ]] || continue
+    MERGED_CHILD="#$(jq -r .number <<<"$j") (${P_BRANCH[$n]})"
+    return 0
+  done
+}
+
 # integ_on_newer_main: true when eolivelli main is behind origin main (a fast-forward) and the eolivelli integration
 # branch is built on a commit of origin main newer than eolivelli main: its eolivelli PR then lists main's newer
 # commits too, until eolivelli main follows.
@@ -1198,7 +1223,18 @@ evaluate() {
             have_commit "$o_sha"
             is_ancestor "$o_sha" "$sha"
             if [[ "$ANC" == "yes" ]]; then push=UPDATE; else push=RESTACK; fi
-            tokens+=("$push")
+            if [[ "$push" == "RESTACK" ]]; then
+              merged_into_branch "$head" "$o_head" "$o_sha" "$sha"
+              if [[ -n "$MERGED_CHILD" ]]; then
+                cls=STOP
+                text="the origin PR $MERGED_CHILD of a PR stacked on $head is merged into origin $o_head, not"
+                text+=" $FEAT_BRANCH, and its merge is in origin $o_head (${o_sha:0:10}) but not in the eolivelli head"
+                text+=" ${sha:0:10}: a RESTACK would drop it from every origin branch, so nothing is pushed to"
+                text+=" $o_head. On $ORIGIN_REPO only a PR whose base is $FEAT_BRANCH may be merged; the owner re-lands"
+                text+=" that PR under a new branch on $EOLIVELLI_REPO and closes its old fork PR; tell the user."
+              fi
+            fi
+            [[ -n "$cls" ]] || tokens+=("$push")
           fi
           [[ "$o_base" == "$dbase" ]] || tokens+=(BASE)
         elif [[ "$group" != "$num" && "$o_base" != "$dbase" ]]; then

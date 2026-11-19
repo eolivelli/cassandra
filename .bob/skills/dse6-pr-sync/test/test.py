@@ -2144,13 +2144,65 @@ def t_preview_after_merge():
           and n.get(str(P22_PR)) == 'DONE', log + out)
 
 
+def t_merged_into_parent():
+    print('an origin PR merged into its parent branch, not the feature branch: no RESTACK of the parent; the re-land')
+    e = Env('merged_into_parent')
+    series(e)
+    e.branch('dse6/p07-view-sstables', 'dse6/p04-nodes-import', ['f07'])
+    e.eolpr(83, 'dse6/p07-view-sstables', 'dse6/p04-nodes-import')
+    full_port(e)
+    p02 = e.ref(e.eol, 'dse6/p02-flag')
+    p04 = e.ref(e.eol, 'dse6/p04-nodes-import')
+    n04 = e.opr('dse6/p04-nodes-import')['number']
+    # P04's origin PR merged while its base was its parent's branch, the branch deleted; GitHub retargets the PR above
+    mc = e.squash_merge(n04, delete_branch=True, into='dse6/p02-flag')
+    set_origin(e, 'dse6/p07-view-sstables', base='dse6/p02-flag')
+    rc, out, err = e.run('--plan')
+    n = nexts(out)
+    check('78 STOP: its origin branch holds the merge of a PR stacked on it, so no RESTACK', n.get('78') == 'STOP'
+          and 'a RESTACK would drop it' in out and '#%d (dse6/p04-nodes-import)' % n04 in out, out + err)
+    check('the merged PR DONE, the PR above it STOP (merged into a branch other than the feature branch), 82 SKIP',
+          n.get('80') == 'DONE' and n.get('83') == 'STOP' and n.get('77') == 'DONE' and n.get('82') == 'SKIP'
+          and 'is merged into dse6/p02-flag, not %s' % FEAT in out, out + err)
+    check('no push of dse6/p02-flag is planned', 'origin dse6/p02-flag' not in consent(out), consent(out))
+    if re.search(r'^RUN=bash ', out, re.M):
+        rc, log = e.run_plan(out)
+        check('the plan ran', rc == 0 and 'PLAN_DONE' in log, log)
+    check('origin dse6/p02-flag still holds the merge', e.ref(e.ori, 'dse6/p02-flag') == mc)
+
+    # The re-land: origin dse6/p02-flag back at the eolivelli head (the merge no longer on any origin branch), P04 under
+    # a new branch with a new fork PR, the PR above retargeted to it, the old fork PR closed (its branch kept).
+    e.g('fetch', '-q', 'eol')
+    e.g('push', '-q', '-f', 'ori', '%s:refs/heads/dse6/p02-flag' % p02)
+    e.g('push', '-q', 'eol', '%s:refs/heads/dse6/p04b-nodes-import' % p04)
+    e.eolpr(90, 'dse6/p04b-nodes-import', 'dse6/p02-flag')
+    e.load()
+    e.eol_pr(80)['state'] = 'CLOSED'
+    e.eol_pr(83)['base'] = 'dse6/p04b-nodes-import'
+    e.save()
+    rc, out, err = e.run('--plan')
+    n = nexts(out)
+    check('after the re-land: the closed fork PR absent, the parent DONE, the new PR PORT+LABEL, the PR above BASE',
+          '80' not in n and n.get('78') == 'DONE' and n.get('90') == 'PORT+LABEL' and n.get('83') == 'BASE'
+          and n.get('82') == 'DONE' and 'STOP' not in n.values(), out + err)
+    rc, log = e.run_plan(out)
+    check('the plan ran', rc == 0 and 'PLAN_DONE' in log, log)
+    o90 = e.opr('dse6/p04b-nodes-import')
+    check('P04 re-landed on origin with base P02 and the label, the PR above on it',
+          o90 is not None and o90['base'] == 'dse6/p02-flag' and o90['labels'] == ['dse-to-hcd2']
+          and e.opr('dse6/p07-view-sstables')['base'] == 'dse6/p04b-nodes-import'
+          and e.ref(e.ori, 'dse6/p04b-nodes-import') == p04, str(o90))
+    rc, out, err = e.run()
+    check('rerun: all DONE', set(nexts(out).values()) == {'DONE'} and '80' not in nexts(out), out + err)
+
 TESTS = [t_full_port, t_check_single, t_restack, t_base_change, t_retarget, t_retarget_conflict, t_lease,
          t_bad_author, t_author_variants, t_saml, t_label_missing, t_eol_label_created, t_retarget_partial,
          t_fork_origin, t_closed_origin, t_create_fails, t_rerun_plan, t_half_retarget, t_two_stacks, t_cycle,
          t_stop_in_stack, t_merged_commits, t_guards, t_preview, t_preview_guards, t_dse51,
          t_dse51_merged_commits, t_docs_root, t_old_layout, t_old_bases, t_merged_before_rename, t_stale_clone,
          t_layout_bases, t_feat_direction, t_feat_create_guards, t_feat_pr, t_feat_pr_stop, t_feat_main_ahead,
-         t_feat_rebase_stale, t_integration, t_integration_main, t_preview_after_merge, t_private_guard]
+         t_feat_rebase_stale, t_integration, t_integration_main, t_preview_after_merge, t_private_guard,
+         t_merged_into_parent]
 
 
 def main():
