@@ -1374,6 +1374,26 @@ public class Dse51PreflightTest
     }
 
     /**
+     * A vector column, which DSE 5.1 cannot have, added here to the captured table test_ks.t: COLUMN_TYPE's, never the
+     * VECTOR_COLUMN of DSE 6.9's tables, which the inspection of a DSE 5.1 node does not run.
+     */
+    @Test
+    public void aVectorColumnIsColumnTypeNotVectorColumn() throws IOException
+    {
+        Dse51NodeFixture node = thriftOff();
+        node.writeRows(SchemaInspector.SCHEMA, "columns", KEYSPACES_KEY, List.of("table_name", "column_name"),
+                       row("test_ks", "t", "v").with("clustering_order", "none")
+                                               .with("column_name_bytes", ByteBufferUtil.bytes("v"))
+                                               .with("kind", "regular")
+                                               .with("position", -1)
+                                               .with("type", "vector<float, 2>"));
+        DsePreflightTest.Run run = assertBlocked(run(node), Dse51ColumnTypes.PREFLIGHT_CODE);
+        assertThat(run.codes(Finding.Severity.BLOCKING)).containsExactly("COLUMN_TYPE");
+        assertThat(run.messages("COLUMN_TYPE")).contains("test_ks.t.v (");
+        assertThat(run.findings(SchemaInspector.VECTOR_COLUMN)).isEmpty();
+    }
+
+    /**
      * A column of a type HCD 2.0 loads but does not write for DSE 5.1 (a class outside the types of Cassandra 3.11
      * and DSE's own, as a custom type of DSE 5.1 is), added here to the captured table test_ks.t, blocks before the
      * first node: an upgraded node would refuse to start on it, by the same rule. Such a column of the base table of a
