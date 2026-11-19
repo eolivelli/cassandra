@@ -5142,6 +5142,64 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    DSE_6 start logs (A.1 of `RUNBOOK-REFERENCE.md`) not extended, since it lists WARN lines and the reader documents
    are not changed by this batch: open for the owner, an INFO line not listed there.
    `plan/patches.md` is updated (sections 4 and 8).
+3ez. (2026-11-19) **P01 merged into the feature branch; the series restacked on it; the six files of the guard wording
+   and the two P10 test follow-ups brought into the series.**
+   1. P01 was merged on `datastax/cassandra` (#2736, squash `f35b4ce568` on `HCD-608-dse-to-hcd2-feat`, `main`
+      26b505b7b1 plus that commit; its tree equals P01's `541ed87259`). The fork's feature branch was fast-forwarded to
+      it (no force). P02 was rebased onto it without P01's commit (`git rebase --onto f35b4ce568 541ed87259`), every
+      branch above it bottom-up, the preview rebuilt on it with the merges of P17, P18 and P26 (the same messages, the
+      IBM identity, the conflict of P26's merge on the javadoc of `DseViewHiddenColumnCatalog` resolved with the
+      preview's content), P21 to P25, P40 and the DSE 5.1 series on it, P39 onto `f35b4ce568` too; `git range-diff`
+      "=" for every commit but the new ones and P31's (below). Fork PR #78 has base the feature branch since; #77 is
+      closed on the fork (its origin PR merged, labelled on both sides), its branch `dse6/p01-fixtures` kept. The
+      origin side is the sync skill's: its next plan restacks every origin PR above P01 and opens the feature branch's
+      PRs against `main` on both repositories (with the fast-forward of the fork's `main`).
+   2. The six files of the guard wording (`plan/patches.md` 7.2.29; the owner: "do it"): every hunk needs P15's guards
+      (the repair refusal, the schema freeze, the refusal of import and of a fresh start in the mode), and P15 is a
+      sibling of P19 and P20, which own the files. The first patch with both under it, below the DSE 5.1 patches that
+      extend the same ERROR, is P22: a follow-up commit there, `c28a5b8d3e`, takes the integration branch's wording of
+      `BatchlogManager` (the ERROR about a kept batch ends, in `DSE_6`, "(once the DSE 6 upgrade is finished: repair
+      is refused while it is in progress)"), `DseBatchlogReplayTest`, `DsePaxosStateTest` (in `DSE_6` each repair form,
+      `--paxos-only`, `-full`, incremental, asserted refused with "repair is refused while the DSE 6 upgrade is in
+      progress (internode_compatibility_mode: DSE_6", the remedy, and counted on its node; the remedy and the count
+      added by the review, and ported), `DseBatchlogStateTest`, `DseViewWireFormatTest` and `DsePaxosRowsTest`. P31's
+      first commit conflicts with it on `repairWhen` and was resolved to the integration branch's line
+      (`DseCompat.source()`, the repair refused in `DSE_5_1` too). The review found the DSE 5.1 ending of that ERROR
+      asserted nowhere: P31's follow-up `56e3822fc0` (`DseBatchlogReplayTest.repairWhen()` knows `DSE_5_1`, and
+      `aBatchStoredBeforeCassandra30IsKeptNotDecoded` asserts the end of the ERROR in every mode). The fork PR bodies
+      of P19 (#93) and P15 (#95) now name P22 (#99) as the patch that restores the texts, and #99's body has a section
+      for its fifth commit.
+   3. The two P10 test follow-ups (3ex, open; the owner: "do it"), one commit on P10, `3e0a6f190c`:
+      `ColumnFilterTest.pre40LayoutOfAStaticSelectionWithDse6Peers` pins, with the minimum version 4.0.0.6865 in
+      `DSE_6`, the bytes at version 11 of the filter CNDB-19930 sends for a selection of a static column (`*/[s1]`):
+      `03 02 027331 027332 03 0c45736361706564204e616d65 027631 027632 01 027331 00`, from the Cassandra 3.0.14 layout
+      (header `FETCH_ALL_REGULARS | HAS_QUERIED`, no `FETCH_ALL_STATICS` below 4.0; the fetched columns, every column
+      of the table, then the queried ones; statics then regulars; vint counts and vint-length names; simple columns
+      before complex ones, then by name); read back at 11 they give the same filter; with the mode off 11 keeps the
+      4.0 layout (`0x0b`). No fixture under `test/data/dse-compat` holds such a filter (the only captured read
+      messages, DSE 5.1's `messages/dse-5.1.51/rlac-read.txt`, carry a wildcard filter, header `01` and the fetched
+      columns, the same layout). Found by the review and left open: a DSE 6 replica, unlike Cassandra 3.0.14 and HCD
+      1.2, takes every static column as queried for that header (A33, item 3), so its answer to such a selection holds
+      the other static columns too; whether that makes digests differ between a DSE replica and an HCD 2.0 replica
+      (extra data reads, read repair, no wrong result) is for a lab check (7.2.30). `Dse6ReadGuardTest`: the two empty
+      reads that carried nothing the guard refuses (`v > 5 AND v < 3`, `v >= 4 AND v <= 4 AND v != 4`) now carry GROUP
+      BY with a selector function, each followed by a satisfiable control that is refused and counted; the map entry
+      and the OR of empty branches got the same control.
+   4. The integration branch: `8a842c583e` ports the three follow-ups' test changes (P10's two files, P22's review
+      addition to `DsePaxosStateTest`, P31's `DseBatchlogReplayTest`); the six files needed no port. Acceptance: the
+      union of the series (P38's tip `5967c603da` merged with P21, P40 and P39) against the integration tree, outside
+      the private paths, differs only in the `bdp/` lines of `.gitignore`: 7.2.29 is closed. `HCD-608-integration`
+      rebuilt on 26b505b7b1 (below in `plan/patches.md` section 4).
+   Gate (JDK 17): `ant jar` at P02, P10, P22, P21, P40, the preview and P38; checkstyle and checkstyle-test at P10, P22
+   and P38; `ant rat-check` at P39; at P10 `ColumnFilterTest` (27) and `Dse6ReadGuardTest` (10); at P22
+   `DseBatchlogReplayTest` (24), `DseViewWireFormatTest` (17), `DsePaxosRowsTest` (17), in-JVM `DseBatchlogStateTest`
+   (2) and `DsePaxosStateTest` (3); at P31 `DseBatchlogReplayTest` (28); at P38's tip and on the integration branch
+   `ColumnFilterTest` (28), `Dse6ReadGuardTest` (12), `DseBatchlogReplayTest` (28), `DseViewWireFormatTest` (18),
+   `DsePaxosRowsTest` (19), in-JVM `DseBatchlogStateTest` (2), `DsePaxosStateTest` (3); all green. Two review
+   rounds each of P10's follow-up and of P22's, P31's and the port: every finding fixed, but one left as it is (P31's
+   first commit message says `DseViewWireFormatTest.rowsOfTheDseFixtureGoBackToDseAsDseWroteThem` fails on its base,
+   no longer true since 3eo; the commit's message records its time and #117's body has the update).
+   `plan/patches.md` is updated (sections 1.8, 4, 5, 7.1, 7.2 and 8).
 
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
