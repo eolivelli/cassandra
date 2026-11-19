@@ -5296,6 +5296,51 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    `InternodeCompatibilityModeClientTest` (1); at P03 `DseLocalKeyspacesTest` (3); all green. `plan/patches.md` is
    updated (sections 4, 5, 7.1 and 8).
 
+3fc. (2026-11-19) **P04's review answered: DSE's import in `Dse6UpgradeNodesPersistence`, `CC4UpgradeNodesPersistence`
+   unchanged; the series restacked on the merged follow-up of P02.**
+   1. State at the start. P02's follow-up (#136, origin #2836) was squash-merged as `8ad20c53ac` on
+      `HCD-608-dse-to-hcd2-feat`, its tree equal to `dse6/p02b-flag-followup`. The colleague's sync had fast-forwarded
+      the fork's feature branch and rebased P04 to P20 and P26 onto it (P04 `69be5c60cf`, fork #80 on the feature
+      branch, every commit "="); the preview, P21 to P25, P40, the DSE 5.1 series and P39 were still as 3fb left them;
+      every fork head equalled its origin head. #136 is closed on the fork, as #77 and #78 were, its branch kept.
+   2. The review comment on origin #2739, from jasonstack on the class javadoc of `CC4UpgradeNodesPersistence`: "is
+      there a reason to reuse `CC4UpgradeNodesPersistence` instead of adding a new `Dse6UpgradeNodesPersistence`? new
+      logics are only applicable for dse6, not cc4." The owner: "apply his suggestions". P04's second commit
+      `7a1e40a506` moves everything P04 added for DSE into the new `nodes/Dse6UpgradeNodesPersistence` (IBM header), as
+      it was, with `handlesNodesDirectory()`; `Nodes.nodesDirectoryImport()` takes it in `DSE_6` or when the nodes
+      directory holds a regular file named like an import marker, else `CC4UpgradeNodesPersistence`. `git diff
+      8ad20c53ac 7a1e40a506 -- CC4UpgradeNodesPersistence.java CC4UpgradeNodesPersistenceTest.java` is empty. `NONE`
+      without a marker is the feature branch's CC4 import (P04's reader changes in `CC4NodesFileReader` aside); `DSE_6`
+      and `NONE` with a marker behave as P04's first commit. The new class extends `NodesPersistence` (`plan/patches.md`
+      7.1.50): no hook was left in the CC4 class. Its name stays for DSE 5.1, which has no `nodes/` directory (P30) and
+      whose patches do not touch it. Tests: `Dse6UpgradeNodesPersistenceTest` (new, 4: the choice of `Nodes`, a
+      directory that cannot be listed, the CC4 import archiving in its load, the loads with the flag dropped from a
+      stale marker flushing nothing), every assertion P04 had kept; `CC4NodesFileReaderDseTest` keeps its name.
+   3. Every commit above P04 was rewritten with the new class: its tree is its own changes since P04 merged onto the new
+      P04, the class's other references renamed (three conflicts, on import lines, the `tearDown` of
+      `CC4NodesFileReaderDseTest` and P17's javadoc of `DseNodeWorkloads`, resolved with the commit's side). `git
+      range-diff` "=" for all but six, changed by the rename alone: P09, P11's first commit, P12, P17, P22's first and
+      P33's. The preview rebuilt on `8ad20c53ac` as `140d3e20fc` (the merges of P17, P18 and P26, the same messages, the
+      IBM identity, P26's conflict resolved as before); P21 to P25, P40 and the DSE 5.1 series on it.
+      `CC4UpgradeNodesPersistence` and its test equal the feature branch's at every head. The heads are in
+      `plan/patches.md` section 4 (3fc).
+   4. Documents: `OVERVIEW.md` names `nodes/Nodes` and `nodes/Dse6UpgradeNodesPersistence` in its code areas
+      (`558a0d0de8`, with the removal ticket, the runbook sources and the class list of the `NONE` invariance suite);
+      P39 refreshed on its base as `f9391ed432`. The PR bodies of #80, #85 and #99 name the new class.
+   5. The integration branch: the port `e93d90b765` ("DSE 6 compatibility, split P04: …"), then `dse-to-cc5` merged;
+      `dse-to-cc5-split-fixes` set equal to it. Acceptance: the union of the series (P38's tip merged with P21, P40 and
+      P39) against the integration tree, outside the private paths, differs only in the `bdp/` lines of `.gitignore`.
+      `HCD-608-integration` (#132) is not rebuilt: at the owner's request it is refreshed on demand only from now on
+      (`plan/patches.md` 7.1.51), and it is behind by this batch.
+   Gate (JDK 17): at P04 `ant jar`, checkstyle, checkstyle-test and rat-check, `CC4NodesFileReaderDseTest` (44),
+   `Dse6UpgradeNodesPersistenceTest` (4), `CC4UpgradeNodesPersistenceTest` (4), `CC4NodesFileReaderTest` (13),
+   `NodesPersistenceTest` (3), `NodesTest` (17); the same classes with `Dse6SaiVersionPinTest`, `Dse6NonCoreTracesTest`
+   and `DsePreflightTest` where present, and `ant jar`, at P09, P11, P12, P17, the preview, P22, P33 and P38, checkstyle
+   and checkstyle-test at the six reworked heads; in-JVM `Dse6RollbackArtefactsTest` (1) at P38; all green. The review's
+   last nit (the test of a directory that cannot be listed skipped where POSIX permissions do not exist) changed that
+   test only, at every head: `Dse6UpgradeNodesPersistenceTest` and checkstyle-test again at P04, the test again at P38,
+   green. `plan/patches.md` is updated (sections 2, 4, 5, 7.1 and 8).
+
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

@@ -722,7 +722,7 @@ In the order of the reference; anchors without ids are not listed.
 - 3ds (2026-10-28, the owner's "yes" to `plan/patches.md` 7.2.3): the copy of `<metadata_directory>/nodes` with
   `cp -a` to `<copies>/pre-cc5-<timestamp>/nodes`, under the snapshot's name, and its check. The snapshot holds no
   `nodes/` (`nodetool snapshot` snapshots tables). The files a copy may hold: `local` and `peers`, and `local.old`,
-  `peers.old`, `local.txn` or `peers.txn` after an interrupted DSE write (`CC4UpgradeNodesPersistence.RECOVERY_FILES`,
+  `peers.old`, `local.txn` or `peers.txn` after an interrupted DSE write (`Dse6UpgradeNodesPersistence.RECOVERY_FILES`,
   `CC4NodesFileReader`'s `maybeRecoverTransaction`; DSE and HCD 2.0 recover them at their next read). The check's
   listing leaves out the size of directories (it depends on the file system: ext4 4096, tmpfs 80, so a copy on another
   file system would always differ). `<copies>` apart from `<quarantine>`: the restore block of section 4 stops on an
@@ -951,8 +951,8 @@ In the order of the reference; anchors without ids are not listed.
   than the required one": "Version 2.2: the build dates removed", above.
 - 3dr (2026-10-28, approved by 3ds): the import marker and its temporary file under HCD 2.0's
   names, `.imported-by-hcd-*` and `.hcd-import-marker.tmp` (cleanup C7 of `plan/patches.md`, P04, `d5d5c0e7c3` on
-  the integration branch: `CC4UpgradeNodesPersistence.IMPORT_MARKER_PREFIX` and `MARKER_TEMP_NAME`); no node in
-  production carries the old names.
+  the integration branch: `CC4UpgradeNodesPersistence.IMPORT_MARKER_PREFIX` and `MARKER_TEMP_NAME`, in
+  `Dse6UpgradeNodesPersistence` since 3fc); no node in production carries the old names.
 
 ### `s4-logs`
 

@@ -20,7 +20,7 @@ drop; it can go only when that data is gone too:
 | `DseSystemKeyspaces` (keeps DSE's definitions of the replicated system keyspaces) | `DSE_6` | DSE's definitions of `system_auth`, `system_distributed`, `system_traces` | with the mode: the first `NONE` start adds the deferred tables with the standard code |
 | `DseUpgradeGuards` (operations refused while a peer is at the pre-4.0 dialect), the `NONE` branch of `StorageProxy.setPaxosVariant` | `DSE_6`, and `NONE` while DSE nodes are in gossip | gossiped DSE `NET_VERSION`s | every cluster has dropped the flag |
 | `DseUpgradeGuards.refuseJoinWithDsePeersInGossip` (new or replacing node) | every mode | the shadow round's gossip states | every cluster has dropped the flag |
-| `CC4UpgradeNodesPersistence`, `CC4NodesFileReader` (DSE's import marker checked, DSE's `nodes/` archived into `nodes.migrated` at the first `NONE` start) | `DSE_6` and the first `NONE` start | DSE's `nodes/local` and `nodes/peers` | every cluster has started once in `NONE` (the CC4 reader predates the mode and stays) |
+| `Dse6UpgradeNodesPersistence` (`CC4UpgradeNodesPersistence` before decision 3fc), `CC4NodesFileReader` (DSE's import marker checked, DSE's `nodes/` archived into `nodes.migrated` at the first `NONE` start) | `DSE_6` and the first `NONE` start | DSE's `nodes/local` and `nodes/peers` | every cluster has started once in `NONE` (the CC4 reader predates the mode and stays) |
 | `tools/dsepreflight` (node and aggregate modes on DSE nodes; `--paxos-rollback` on an upgraded node being rolled back during the mixed phase) | before and during the upgrade | DSE's files, `system.paxos` | DSE 6 support is dropped |
 
 ## How this list was made
@@ -46,7 +46,9 @@ Under `src/java/org/apache/cassandra/`:
 * `gms/DseEchoRetries.java`, `gms/DseGossipStates.java`
 * `db/view/DseViewHiddenColumnCatalog.java`, `db/view/DseViewHiddenColumns.java`, `db/view/DseViewWireFormat.java`
 * `hints/DseHintsConverter.java`
-* `nodes/DseNodeRecord.java`, `nodes/DseNodeWorkloads.java`, `nodes/DseNodesFiles.java`
+* `nodes/DseNodeRecord.java`, `nodes/DseNodeWorkloads.java`, `nodes/DseNodesFiles.java`,
+  `nodes/Dse6UpgradeNodesPersistence.java` (since decision 3fc; then `Nodes.nodesDirectoryImport()` takes
+  `CC4UpgradeNodesPersistence` again, below)
 * `schema/DseSystemKeyspaces.java` (see "When")
 * `service/Dse6AccessControlCheck.java`, `service/Dse6NonCoreTraces.java`, `service/Dse6SaiVersionPin.java`,
   `service/DsePeersRecord.java`, `service/DseReadGuard.java`, `service/DseUpgradeGuards.java`,
@@ -168,7 +170,8 @@ Configuration: `conf/cassandra.yaml` 2352-2375 and `conf/cassandra_latest.yaml` 
 | `service/paxos/uncommitted/PaxosRows.java` | 154, 161, 162, 202, 205 | DSE's Paxos rows |
 | `db/commitlog/CommitLog.java` | 325, 327 | replayed DSE segments moved aside |
 | `nodes/CC4NodesFileReader.java` | 311 | DSE's node files left in place |
-| `nodes/CC4UpgradeNodesPersistence.java` | 134, 164, 174, 183, 200, 207 | import of DSE's node metadata in the mode |
+| `nodes/CC4UpgradeNodesPersistence.java` | 134, 164, 174, 183, 200, 207 | import of DSE's node metadata in the mode (since decision 3fc in `nodes/Dse6UpgradeNodesPersistence.java`, a file to delete above, and this file is unchanged) |
+| `nodes/Nodes.java` | `nodesDirectoryImport()` (decision 3fc, after the numbers above) | the choice of the import: back to `new CC4UpgradeNodesPersistence()` |
 
 ### nodetool and JMX
 
