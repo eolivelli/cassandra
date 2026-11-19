@@ -370,17 +370,27 @@ Then `need && wt 07-canary`, again while it prints `running`. `died`: stop and r
 
 **DSE 5.1**: skip to "With DSE 5.1" at the end of this step.
 
-Then every node, one at a time: hints check, drain, HCD 2.0 install with `internode_compatibility_mode: DSE_6`,
-start, then a gate. The gate checks the ring, the counts at `ALL` and the canary. **Long**, about 9 minutes
-(about 3 minutes per node).
+Then every node, one at a time: hints check, drain, HCD 2.0 install with `internode_compatibility_mode: DSE_6`, start,
+then a gate. The gate checks the ring, the counts at `ALL` and the canary. Before the first node and in each gate,
+before its canary, the static column check (`lab_static_digest_check=true`, plan item 7.2.30): reads that select some of
+a table's static columns, and two controls that select all of them, through every node at `QUORUM` and `ALL`, traced,
+with the read-repair counters of every node. It answers whether a DSE 6 replica and an HCD 2.0 replica give different
+digests for such a read: it reports a digest mismatch and fails only on a wrong result or a failed read. **Long**, about
+15 minutes (about 3 minutes per node, and about 1 to 2 minutes per static column check: not timed yet).
 
 Expected:
 * `failed=0`;
 * `Upgraded <N> node(s): […]`;
-* `RESULT: GREEN` for the preflight gate and for the gate after each node.
+* `RESULT: GREEN` for the preflight gate and for the gate after each node;
+* one `STATICS RESULT: <phase> (<cluster>): 0 WRONG_RESULT, 0 ERROR, <n> DIGEST_MISMATCH, <n> NO_TRACE, <n> MATCH`
+  line per check (N + 1 lines; in the order of their names, not of their times): `after-<node>` for each node, its
+  cluster `mixed` and, after the last one, `all HCD 2.0`, and `before-<first node>` with `all DSE`;
+* then the `VERDICT` lines that are not `MATCH`, or `no VERDICT line other than MATCH`. A `DIGEST_MISMATCH` or a
+  `NO_TRACE` (too few traces to judge) is a result to report, not a stop. A `WRONG_RESULT` or an `ERROR` fails the
+  playbook (a `failed=` above 0): stop and report, as for any failure.
 ```
 need && long 07-upgrade <<'BLOCK'
-play 07-upgrade upgrade-cluster.yml -e lab_canary_since=demo-upgrade -e capture_tag=$G; grep -o '"Upgraded[^"]*' $C/07-upgrade.txt; grep -H '^RESULT' ../captures/$G/canary-preflight.txt ../captures/$G/canary-after-*.txt
+play 07-upgrade upgrade-cluster.yml -e lab_canary_since=demo-upgrade -e lab_static_digest_check=true -e capture_tag=$G; grep -o '"Upgraded[^"]*' $C/07-upgrade.txt; grep -H '^RESULT' ../captures/$G/canary-preflight.txt ../captures/$G/canary-after-*.txt; grep -h '^STATICS RESULT' ../captures/$G/static-digest-*.txt; { grep -h '^VERDICT' ../captures/$G/static-digest-*.txt | grep -v ': MATCH;' || echo 'no VERDICT line other than MATCH'; }
 BLOCK
 ```
 Then `need && wt 07-upgrade`, again while it prints `running`.
@@ -388,7 +398,7 @@ Then `need && wt 07-upgrade`, again while it prints `running`.
 *If `wt` prints `died`*, run `need && pb 07-upgrade`:
 * `running: …`: the playbook still runs without its block. Stop and report; never start a second one.
 * `finished`: print the block's lines with this short block, then go on as if `wt` had printed them:
-  `need && { grep -o '"Upgraded[^"]*' $C/07-upgrade.txt; grep -H '^RESULT' ../captures/$G/canary-preflight.txt ../captures/$G/canary-after-*.txt; }`
+  `need && { grep -o '"Upgraded[^"]*' $C/07-upgrade.txt; grep -H '^RESULT' ../captures/$G/canary-preflight.txt ../captures/$G/canary-after-*.txt; grep -h '^STATICS RESULT' ../captures/$G/static-digest-*.txt 2>/dev/null; { grep -h '^VERDICT' ../captures/$G/static-digest-*.txt 2>/dev/null | grep -v ': MATCH;' || echo 'no VERDICT line other than MATCH'; }; }`
 * `failed`: stop and report.
 * `not run`: the block did not start the playbook. Stop and report.
 * `interrupted`: the playbook was killed. Mark the canary again, then rerun the playbook, once (a new block, no
@@ -398,10 +408,12 @@ Then `need && wt 07-upgrade`, again while it prints `running`.
 
 ```
 need && long 07-upgrade-rerun <<'BLOCK'
-cr 07-canary-rerun -e canary_mark=demo-upgrade-rerun && play 07-upgrade-rerun upgrade-cluster.yml -e lab_canary_since=demo-upgrade-rerun -e capture_tag=$G; grep -o '"Upgraded[^"]*' $C/07-upgrade-rerun.txt
+cr 07-canary-rerun -e canary_mark=demo-upgrade-rerun && play 07-upgrade-rerun upgrade-cluster.yml -e lab_canary_since=demo-upgrade-rerun -e lab_static_digest_check=true -e capture_tag=$G; grep -o '"Upgraded[^"]*' $C/07-upgrade-rerun.txt; grep -h '^STATICS RESULT' ../captures/$G/static-digest-*.txt 2>/dev/null; { grep -h '^VERDICT' ../captures/$G/static-digest-*.txt 2>/dev/null | grep -v ': MATCH;' || echo 'no VERDICT line other than MATCH'; }
 BLOCK
 ```
-Then `need && wt 07-upgrade-rerun`, again while it prints `running`.
+Then `need && wt 07-upgrade-rerun`, again while it prints `running`. Its static column check starts again before the
+first node left (`before-<node>`, a `mixed` cluster) and goes on in each gate; it prints the same static column
+lines as the block above.
 
 **With DSE 5.1**, after the canary block above (`07-canary`), in place of the upgrade block of DSE 6: four blocks, in
 this order. A block that prints `died` here: for the last one, `07-upgrade`, the path of DSE 6 above; for the first
@@ -477,7 +489,8 @@ play 07-upgrade upgrade-cluster.yml -e lab_canary_since=demo-upgrade-2 -e captur
 BLOCK
 ```
 Then `need && wt 07-upgrade`, again while it prints `running`. `died`: the path of DSE 6 above, its rerun block as it
-is.
+is (the static column check is for DSE 6: the lab skips it with DSE 5.1, and those blocks print no static column
+line but `no VERDICT line other than MATCH`).
 
 ## Step 8 — HCD 2.0 verified
 
@@ -584,6 +597,9 @@ Then give the user a short report:
 * **DSE 5.1**: the lines of step 7's blocks `07a-upgrade`, `07a-mixed` and `07b-rollback` (the two `RESULT` lines of
   the mixed checks, the two refusals, the rollback's line with its ERROR lines), and where their outputs are
   (`../captures/$G-first`, `$G-mixed` and `$G-rollback`);
+* **DSE 6**: step 7's static column check: its `STATICS RESULT` lines; every `VERDICT` line that is not `MATCH`, with
+  the `TRACE` lines under it; the `COUNTERS` lines (`../captures/$G/static-digest-counters-*.txt`); and where its
+  files are (`../captures/$G/static-digest-*.txt` and `.log`);
 * the row counts before and after;
 * the canary's final totals;
 * where the outputs are (`$C` and `../captures/$G*`), and the `run data` line with `$C/run.jsonl` and

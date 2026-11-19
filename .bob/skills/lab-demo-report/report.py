@@ -102,7 +102,9 @@ STEP_TEXT = {
        "the build and the DSE schema version, then NodeSync off and the full repair, node by node.",
     7: "Starts the canary, which writes and reads through every node all the time, then upgrades every node in place "
        "to HCD 2.0 with internode_compatibility_mode: DSE_6, one at a time, each followed by a gate (the ring, the "
-       "counts at ALL and the canary).",
+       "counts at ALL and the canary). Since the static column digest check exists, a run also reads, before the "
+       "first node and in each gate, selections of some static columns through both products (a digest mismatch is "
+       "reported, not judged).",
     8: "Checks the cluster on HCD 2.0: every node runs it and sees every node UN, its main class, its compatibility "
        "mode DSE_6, the row counts as in step 5, the canary since the upgrade began, and OOM kills.",
     9: "Restarts every node with internode_compatibility_mode: NONE, one at a time, each gated, then a full repair and "
@@ -777,6 +779,15 @@ def describe(r):
             f"{val(v.get('result'))}, exit {val(v.get('exit'))}"))
                 + f"; aggregate {val(ag.get('result'))}, exit {val(ag.get('exit'))}, "
                   f"{val(ag.get('reports_read'))} report(s) read", verdict)
+    if k == "statics":
+        out = []
+        for c in r.get("checks") or []:
+            vs = list((c.get("verdicts") or {}).values())
+            counts = ", ".join(f"{vs.count(v)} {v}" for v in ("WRONG_RESULT", "ERROR", "DIGEST_MISMATCH", "NO_TRACE",
+                                                               "MATCH") if vs.count(v))
+            out.append(f"{val(c.get('phase'))} ({val(c.get('mix'))}): "
+                       + (counts if c.get("result") is not None else "no STATICS RESULT line"))
+        return f"static column digests {name}", "; ".join(out) or "no check file", verdict
     if k == "gates":
         gs = r.get("gates") or []
         res = ", ".join(f"{g.get('gate')} {val(g.get('result'), 'no result')}" for g in gs)
@@ -1448,7 +1459,7 @@ def index_page(run):
 CAPTURE_RULES = [  # (step, regex on the path relative to the captures directory, after the run's tag)
     (6, r"^-preflight/"), (6, r"^-repair/"), (7, r"^-first/"), (7, r"^-mixed/"), (7, r"^-rollback/"),
     (7, r"^/canary-preflight\.txt$"), (7, r"^/canary-after-(?!none-)"), (7, r"^/upgrade-"), (7, r"^/hints-"),
-    (7, r"^/logs-after-(?!none-)"), (7, r"^/verify-after-(?!none-)"),
+    (7, r"^/logs-after-(?!none-)"), (7, r"^/verify-after-(?!none-)"), (7, r"^/static-digest-"),
     (9, r"^/canary-dc-preflight\.txt$"), (9, r"^/canary-after-none-"), (9, r"^/canary-final\.txt$"),
     (9, r"^/canary-report-final\.txt$"), (9, r"^/refusals\.txt$"), (9, r"^/repair-"), (9, r"^/resource-role-"),
     (9, r"^/verify-after-none-"), (9, r"^/logs-after-none-"), (9, r"^/canary-events\.jsonl$"),

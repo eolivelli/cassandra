@@ -5200,6 +5200,55 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    first commit message says `DseViewWireFormatTest.rowsOfTheDseFixtureGoBackToDseAsDseWroteThem` fails on its base,
    no longer true since 3eo; the commit's message records its time and #117's body has the update).
    `plan/patches.md` is updated (sections 1.8, 4, 5, 7.1, 7.2 and 8).
+
+3fa. (2026-11-19) **A lab check of the static column digests between DSE 6 and HCD 2.0 replicas (7.2.30), added, not
+   run yet.** The owner: "let's do the lab check". The lab (`70d9717f93` on its branch `dse51`, pinned here) has
+   `static-digest-check.yml` and its script `files/static_digest.py`, on the mechanism of the M2/M3 checks
+   (`tasks/mixed-check.yml`, the canary's coordinators and credentials, the output in `captures/<tag>/`):
+   1. The table `lab.statics` (`id int` partition key, `ck text` clustering, `s1 int` and `s2 int` static, `v text`)
+      in the data set, created before the first node like `lab.scratch` (DDL is frozen in the mixed phase), not
+      counted by `verify.yml`. Each run writes three partitions at `ALL`, each with two clustering rows: `s1` and `s2`
+      set, `s2` never written, `s2` deleted (a cell tombstone); they are deleted at the end.
+   2. Five read shapes per partition, through every node at `QUORUM` and `ALL`, each read traced and repeated
+      (`static_digest_reps`, default 2): three that select some of the statics, with the header `0x03` and some
+      statics queried (`*/[s1]`, the shape of `ColumnFilterTest.pre40LayoutOfAStaticSelectionWithDse6Peers`, for
+      `SELECT s1` and `SELECT DISTINCT id, s1`; `*/[s1 v]` for the regular-row read `SELECT ck, v, s1`), and two
+      controls that select every static column (`SELECT *`, `SELECT s1, s2`), where DSE's substitution (A33, item 3)
+      changes nothing.
+   3. The evidence: each read's rows against the expected ones; its trace, a mismatch being an event that names one
+      (`Digest mismatch: Mismatch for key …`, `Sending read-repair-mutation to …` and `Enqueuing <type> data read to …`
+      in this tree's `AbstractReadExecutor`, `BlockingPartitionRepair` and `AbstractReadRepair`; DSE's trace texts are
+      not known, so a DSE-coordinated read counts as a mismatch only when its trace names one), and the nodes the trace
+      names (both products or one); and each node's read-repair counters from `nodetool netstats`, "Read Repair
+      Statistics", as the lab's canary report reads them on both products, before and after the reads (in this tree
+      `Mismatch (Blocking)` counts the digest mismatches that started a read repair on that coordinator,
+      `ReadRepairMetrics.repairedBlocking`, `read_repair` being `BLOCKING` by default; `Attempted` is never marked; the
+      counters are global, the canary counted too).
+   4. One `VERDICT` line per partition and shape: `WRONG_RESULT`, `ERROR` (a read failed twice: a failed read is tried
+      once more), `DIGEST_MISMATCH`, `MATCH` (only when the traces cover each level through each coordinator product
+      and, in a mixed cluster, at least one traced read through an HCD 2.0 node involved both products) or `NO_TRACE`
+      (too few traces to judge; a coordinator whose trace could not be read twice in a row is read untraced for the rest
+      of that partition and shape), with the reads per level and coordinator product, `TRACE` excerpts of the first
+      mismatching read through each product, then `STATICS RESULT: <phase> (<all DSE|mixed|all HCD 2.0>): …`; `COUNTERS`
+      lines per node in `static-digest-counters-<phase>.txt`. Only `WRONG_RESULT` and `ERROR` fail. The owner asked for
+      only a wrong result to fail: `ERROR` failing too (a read at `QUORUM` or `ALL` failing twice with every node up,
+      after the ring gate) is this batch's choice, for the owner to confirm.
+   5. `upgrade-cluster.yml -e lab_static_digest_check=true` runs it, DSE 6 only (skipped with DSE 5.1), before the first
+      node of its plan (on a new cluster every node on DSE: the control before the upgrade) and in the gate of each
+      node, before its canary gate, so that the canary's window covers it (mixed, then every node on HCD 2.0 after the
+      last one: the control after it). The lab demo skill's DSE 6 path passes it in step 7 (`07-upgrade`, its rerun
+      block too) and prints the `STATICS RESULT` lines and the `VERDICT` lines that are not `MATCH`; its report lists
+      the `VERDICT`, `TRACE` and `COUNTERS` lines. `run-data.py` records the checks (kind `statics`: per phase its
+      cluster, its result line and its verdicts; not ok only on `WRONG_RESULT`, `ERROR` or a missing result line), and
+      `lab-demo-report` shows them in step 7 with their files.
+   Validated statically only: `ansible-playbook --syntax-check` of both playbooks, the counters' template and the report
+   play run on a local inventory with sample `netstats` output, the script against a stand-in driver (a mismatch, a
+   wrong result, no trace, no trace through HCD 2.0 only), `run-data.py` and the report rebuilt from a copy of an
+   earlier run with sample check files, the report's self-test. No VM, no DSE node: the reads, the trace texts and the
+   counters on DSE are unverified until the collector's run. Two review rounds, every finding fixed but the `ERROR`
+   verdict of item 4, for the owner to confirm. 7.2.30 stays open (`plan/patches.md`): the lab check is added, awaiting
+   its run.
+
 3fb. (2026-11-19) **P02 merged into the feature branch without its review follow-up; the follow-up on a PR of its own;
    the series restacked on it.**
    1. P02 was squash-merged on `datastax/cassandra` (#2737) as `e41946311c` on `HCD-608-dse-to-hcd2-feat`. Its tree

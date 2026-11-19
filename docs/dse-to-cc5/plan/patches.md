@@ -4434,7 +4434,14 @@ blocks (7.2.20); both confirmed by the owner the same day (7.1.40).
     replica's answer to such a selection holds the other static columns too. Whether the digests of a DSE 6 replica
     and an HCD 2.0 replica then differ for such a read (extra data reads and read repair, no wrong result) is not
     known. Recommended: a lab check (a `SELECT s1` at QUORUM on a table with two static columns, coordinated by each
-    product, with the read-repair and digest-mismatch counters). No code until answered.
+    product, with the read-repair and digest-mismatch counters). No code until answered. *Status (2026-11-19, decision
+    3fa): lab check added, awaiting run. The owner: "let's do the lab check". The lab's `static-digest-check.yml`, run
+    by `upgrade-cluster.yml -e lab_static_digest_check=true` (DSE 6 only) before the first node and in each node's gate,
+    and by the lab demo skill's DSE 6 path: `SELECT s1`, `SELECT DISTINCT id, s1` and `SELECT ck, v, s1`, with `SELECT
+    *` and `SELECT s1, s2` as controls, on a table with two static columns (`s2` set, never written, deleted), through
+    every node at `QUORUM` and `ALL`, traced, with every node's read-repair counters; one verdict per partition and
+    shape (`MATCH`, `DIGEST_MISMATCH`, `WRONG_RESULT`, `ERROR`, `NO_TRACE`), only a wrong result or a read failing twice
+    failing (the latter for the owner to confirm, 3fa item 4). Open until the collector's run answers it.*
 
 New ones are added here; answered ones are recorded in 7.1 and keep their number here.
 
