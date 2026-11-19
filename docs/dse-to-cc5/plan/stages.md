@@ -5484,6 +5484,78 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    section 6's remedy, which still carried the condition; the newer release and the ring delay named; the mechanism
    marked inferred; short lines rewrapped). `plan/patches.md` is updated (sections 4 and 7.1).
 
+3ff. (2026-11-19) **P03 re-landed under a new branch after its origin PR was merged into its parent branch; the sync
+   skill refuses to drop such a merge and merges one PR into the feature branch after the owner's consent.**
+   1. Found at the start of the batch: the owner merged P03's origin PR (`datastax/cassandra#2738`, approved at
+      `abccdbf67c`, an earlier push of the same patch, the same diff) while its base was the stack parent
+      `dse6/p12-gossip`, so its squash (`c23ce8756b`, the tree of P03's head `ef14020d1b`) landed on origin's
+      `dse6/p12-gossip`, not on `HCD-608-dse-to-hcd2-feat` (still `8ad20c53ac`), and GitHub deleted origin's
+      `dse6/p03-dse-local-keyspaces`. The colleague's sync then restacked origin `dse6/p12-gossip` back to the fork's
+      `b49a57d6de` with a lease (`RESTACK`), which dropped the squash from every origin branch, and stopped on #82 (P06,
+      "the origin PR #2738 of dse6/p03-dse-local-keyspaces is merged into dse6/p12-gossip, not
+      HCD-608-dse-to-hcd2-feat"), skipping the PRs above it. P03's content was then in no origin branch, #2738 shows
+      merged, fork #79 was open at `ef14020d1b`.
+   2. The re-land, as 7.1.49 prescribes for a merged patch: `dse6/p03b-dse-local-keyspaces` at the same commit
+      `ef14020d1b` (P12 is unchanged, so the commit stays the child of P12), a new draft fork PR, #137 (base
+      `dse6/p12-gossip`, label `dse6-split`, title "HCD-608: [P03] DSE 6 compatibility: DSE's local keyspaces in the
+      distributed schema (re-opened)", P03's body with a first paragraph on the re-opening and its "Depends on" for the
+      current layout); #82 (P06) retargeted to it and the chain lines of the PR bodies that named #79 moved to the new
+      PR; #79 closed as #77, #78 and #136 were, its branch kept. The order on the fork, with no run of the skill in
+      between: the new branch, its PR, the retarget, the close.
+   3. The skill (`.bob/skills/dse6-pr-sync`, on `dse-to-cc5-integration`): `caea5c1281`, `67d39088ba` and, after the
+      review, `e7c1e71e4e` (author `enrico.olivelli@ibm.com`): before any force-push over an origin branch whose head is
+      not in the eolivelli head (`RESTACK`), and for every member of a `RETARGET` (whose rebased head would drop it
+      too), when the origin head holds a commit made by GitHub that eolivelli lacks (a squash), the script reads the
+      origin PRs merged into that branch (by their base, once per branch, one request of the REST budget, so a PR whose
+      fork PR is closed counts too) and stops (`STOP`, naming the merged origin PR) when one's merge commit is in the
+      origin head but not in the eolivelli head; the parent of today's merge would have been a `STOP`, not a `RESTACK`.
+      A fork PR whose origin PR is merged into another branch than the feature branch or `main` is a `STOP` that says
+      how to re-land it (it was `DONE`; a merge into the old `main-5.0` keeps its handling). The title fallback no
+      longer takes a merged or closed origin PR of another branch for a fork PR, so a re-landed patch may keep its
+      title. SKILL.md has the rule (§ 5; item 5 here) and what the status shows after such a merge and after the
+      re-land; its example stack is brought up to date (a finding of 3fb's review). Mock suite: `t_merged_into_parent`
+      (the parent `STOP`, nothing pushed, `PLAN=EMPTY`; the re-land with the old title while origin still holds the
+      merge: the parent stays `STOP`; once the owner drops it from origin: the old fork PR absent, the parent `DONE`,
+      the new PR `PORT+LABEL`, the PR above `BASE`, the plan, a rerun all `DONE`) and `t_merged_into_parent_retarget`.
+      For the real state, where origin `dse6/p12-gossip` no longer holds the merge, the next status shows #79 absent
+      (closed), #89 `DONE`, the new PR `PORT+LABEL` and #82 `BASE`.
+   4. The merge action, at the owner's request ("Please also add to the skill the ability to merge safely the PRs, after
+      my consent"): `8229a153af` (author `enrico.olivelli@ibm.com`), `--merge <fork PR>` (with `--merge-message <file>`
+      to give the squash subject and body), never part of a sync plan, one PR per consent. The check run is read-only
+      and refuses, merging nothing, a PR whose origin base is not `HCD-608-dse-to-hcd2-feat` ("merge its parent first"),
+      the integration, feature and preview PRs, a PR whose status row is not `DONE` (origin head equal to the fork head,
+      labels set), feature branches that differ between the two repositories, a head that does not contain the feature
+      head, no approval at all, conflicts (mergeable state other than clean, unstable, has_hooks or draft), and gh
+      without access to datastax/cassandra. An approval only at an older commit, changes requested, unresolved review
+      threads, and failing or pending checks are not refused: the `CONSENT=` line then starts `DESPITE …` and says each.
+      The consent line names the fork and origin PR, title, base, head SHA, approvals, checks, the merge method (squash)
+      and the squash subject (the PR title and "(#<origin PR>)", as GitHub writes it); the body (the summary section of
+      the PR description, not the commit messages) is printed before; `Co-authored-by`, `Signed-off-by` and other
+      attribution trailers are removed. The plan, after "yes": re-checks everything the consent rests on (any change
+      stops it); marks a draft ready for review; squash-merges pinned to the agreed head SHA (a push meanwhile makes
+      GitHub refuse); verifies that the squash's only parent is the old feature head, its tree the PR head's, its
+      subject the agreed one, with no trailer (`MERGE_VERIFY` stops it otherwise, with nothing else done); fast-forwards
+      the fork's feature branch (no force); reports whether GitHub deleted the merged branch and each stacked origin
+      PR's base; and prints `RESTACK_NEEDED`: it never rebases the fork series, and the next status shows the stack
+      above as `RETARGET` (§ 5's sync plan rebases it). Only squash; never into `main`; the existing guards stay.
+      SKILL.md § 9 documents it, with an owner-facing how-to; § 8 says the skill merges only this way. Mock suite:
+      `t_merge_happy`, `t_merge_refusals`, `t_merge_old_approval`, `t_merge_checks`, `t_merge_head_moved`,
+      `t_merge_verify_mismatch`, `t_merge_children`. Decided while the batch was prepared, for the owner to confirm
+      (7.1.55): only each reviewer's last review counts and never the gh user's own; any change between the consent and
+      the run needs a new consent, a pending check turning green included; a draft marked ready stays ready if the merge
+      then fails; the squash's author is printed, not checked; no checks at all is said, not a caution.
+   5. The rule, in the skill and in `plan/patches.md` (7.1.54): on `datastax/cassandra` only a PR whose base is
+      `HCD-608-dse-to-hcd2-feat` may be merged; a PR higher in a stack is merged after its parent, once GitHub (or the
+      skill's `RETARGET`) has given it that base.
+   6. The integration branch: the skill commits on the port of 3fd, then `dse-to-cc5` merged; `dse-to-cc5-split-fixes`
+      set equal to it. No code patch changes; the union of the series is as for 3fd.
+   Review: three review rounds with the rest of the batch; every finding fixed but two, answered: the squash's author is
+   printed, not checked, since GitHub sets it from the gh user's account email (7.1.55, for the owner); the mock suite
+   does not cover every negative case the review listed (it covers a stacked base, the integration PR, no approval,
+   conflicts, still computing, behind, blocked, an origin PR on main, not synced, feature branches that differ, SAML,
+   usage errors). The mock suite: 631 checks in 52 scenarios, all green, on `e7c1e71e4e`. `plan/patches.md` is updated
+   (sections 4, 5, 7.1 and 8).
+
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
