@@ -60,6 +60,7 @@ org/apache/cassandra/net/ProxyHandlerConnectionsTest.java
 org/apache/cassandra/net/V11SerializationAuditTest.java
 org/apache/cassandra/nodes/CC4NodesFileReaderDseTest.java
 org/apache/cassandra/nodes/CC4UpgradeNodesPersistenceTest.java
+org/apache/cassandra/nodes/Dse6UpgradeNodesPersistenceTest.java
 org/apache/cassandra/nodes/DseNodesFilesTest.java
 org/apache/cassandra/schema/Dse6SchemaExchangeTest.java
 org/apache/cassandra/schema/DseSchemaLoadTest.java
