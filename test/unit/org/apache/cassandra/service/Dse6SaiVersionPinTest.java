@@ -46,7 +46,7 @@ import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.MessagingService;
-import org.apache.cassandra.nodes.CC4UpgradeNodesPersistence;
+import org.apache.cassandra.nodes.Dse6UpgradeNodesPersistence;
 import org.apache.cassandra.nodes.Nodes;
 import org.apache.cassandra.nodes.PeerInfo;
 import org.apache.cassandra.service.Dse6SaiVersionPin.Settings;
@@ -512,13 +512,13 @@ public class Dse6SaiVersionPinTest
     @Test
     public void releaseOfTheDseNodesFiles() throws Exception
     {
-        assertThat(CC4UpgradeNodesPersistence.localReleaseVersionInNodesDirectory()).isNull();
+        assertThat(Dse6UpgradeNodesPersistence.localReleaseVersionInNodesDirectory()).isNull();
         Path metadata = DatabaseDescriptor.getMetadataDirectory().toPath();
         DseFixtures.installNodesDirectory(metadata, DseVersion.DSE_6_8_65, false);
-        assertThat(CC4UpgradeNodesPersistence.localReleaseVersionInNodesDirectory()).isEqualTo(new CassandraVersion(DSE_68));
+        assertThat(Dse6UpgradeNodesPersistence.localReleaseVersionInNodesDirectory()).isEqualTo(new CassandraVersion(DSE_68));
         new File(metadata.resolve("nodes")).deleteRecursive();
         DseFixtures.installNodesDirectory(metadata, DseVersion.DSE_6_9_26, true);
-        assertThat(CC4UpgradeNodesPersistence.localReleaseVersionInNodesDirectory()).isEqualTo(new CassandraVersion(DSE_69));
+        assertThat(Dse6UpgradeNodesPersistence.localReleaseVersionInNodesDirectory()).isEqualTo(new CassandraVersion(DSE_69));
     }
 
     /** The whole check in DSE_6 mode: the release of DSE's nodes/local and of the saved peers, from the node metadata. */

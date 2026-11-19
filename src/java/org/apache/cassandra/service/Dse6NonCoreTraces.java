@@ -48,7 +48,7 @@ import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.LocalStrategy;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.DsePeers;
-import org.apache.cassandra.nodes.CC4UpgradeNodesPersistence;
+import org.apache.cassandra.nodes.Dse6UpgradeNodesPersistence;
 import org.apache.cassandra.nodes.DseNodeWorkloads;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
@@ -775,7 +775,7 @@ public final class Dse6NonCoreTraces
         DseNodeWorkloads local = null;
         try
         {
-            local = CC4UpgradeNodesPersistence.localWorkloadsInNodesDirectory();
+            local = Dse6UpgradeNodesPersistence.localWorkloadsInNodesDirectory();
         }
         catch (RuntimeException e)
         {
@@ -784,7 +784,7 @@ public final class Dse6NonCoreTraces
         List<DseNodeWorkloads> peers = List.of();
         try
         {
-            peers = CC4UpgradeNodesPersistence.peerWorkloadsInNodesDirectory();
+            peers = Dse6UpgradeNodesPersistence.peerWorkloadsInNodesDirectory();
         }
         catch (RuntimeException e)
         {

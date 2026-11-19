@@ -32,7 +32,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DseCompat;
-import org.apache.cassandra.nodes.CC4UpgradeNodesPersistence;
+import org.apache.cassandra.nodes.Dse6UpgradeNodesPersistence;
 import org.apache.cassandra.nodes.IPeerInfo;
 import org.apache.cassandra.nodes.Nodes;
 import org.apache.cassandra.utils.CassandraVersion;
@@ -229,7 +229,7 @@ public final class Dse6SaiVersionPin
         List<StoredRelease> releases;
         try
         {
-            releases = storedReleases(CC4UpgradeNodesPersistence.localReleaseVersionInNodesDirectory(),
+            releases = storedReleases(Dse6UpgradeNodesPersistence.localReleaseVersionInNodesDirectory(),
                                       Nodes.local().get().getReleaseVersion(),
                                       Nodes.peers().get().collect(Collectors.toList()));
         }

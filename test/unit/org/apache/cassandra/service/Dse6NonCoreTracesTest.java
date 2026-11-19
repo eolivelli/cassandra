@@ -63,7 +63,7 @@ import org.apache.cassandra.locator.LocalStrategy;
 import org.apache.cassandra.locator.NetworkTopologyStrategy;
 import org.apache.cassandra.locator.SimpleStrategy;
 import org.apache.cassandra.net.MessagingService;
-import org.apache.cassandra.nodes.CC4UpgradeNodesPersistence;
+import org.apache.cassandra.nodes.Dse6UpgradeNodesPersistence;
 import org.apache.cassandra.nodes.DseNodeWorkloads;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.Indexes;
@@ -355,12 +355,12 @@ public class Dse6NonCoreTracesTest extends CQLTester
         for (DseVersion version : DseVersion.values())
         {
             DseFixtures.installNodesDirectory(DatabaseDescriptor.getMetadataDirectory().toPath(), version, false);
-            DseNodeWorkloads local = CC4UpgradeNodesPersistence.localWorkloadsInNodesDirectory();
+            DseNodeWorkloads local = Dse6UpgradeNodesPersistence.localWorkloadsInNodesDirectory();
             assertThat(local.workloads).as(version.dir).containsExactly("Cassandra");
             assertThat(local.graph).as(version.dir).isFalse();
             assertThat(local.workload).as(version.dir).isEqualTo("Cassandra");
             assertThat(Dse6NonCoreTraces.nonCore(local)).as(version.dir).isEmpty();
-            List<DseNodeWorkloads> peers = CC4UpgradeNodesPersistence.peerWorkloadsInNodesDirectory();
+            List<DseNodeWorkloads> peers = Dse6UpgradeNodesPersistence.peerWorkloadsInNodesDirectory();
             assertThat(peers).as(version.dir).isNotEmpty();
             assertThat(peers).as(version.dir).allMatch(p -> p.peer != null && p.workloads.equals(List.of("Cassandra")) && Dse6NonCoreTraces.nonCore(p).isEmpty());
             Traces traces = new Traces();
@@ -369,11 +369,11 @@ public class Dse6NonCoreTracesTest extends CQLTester
         }
         // a 6.9 node without peers writes an empty map
         DseFixtures.installNodesDirectory(DatabaseDescriptor.getMetadataDirectory().toPath(), DseVersion.DSE_6_9_26, true);
-        assertThat(CC4UpgradeNodesPersistence.peerWorkloadsInNodesDirectory()).isEmpty();
+        assertThat(Dse6UpgradeNodesPersistence.peerWorkloadsInNodesDirectory()).isEmpty();
         // and a node that never ran DSE has no nodes directory
         new File(DatabaseDescriptor.getMetadataDirectory().toPath().resolve("nodes")).deleteRecursive();
-        assertThat(CC4UpgradeNodesPersistence.localWorkloadsInNodesDirectory()).isNull();
-        assertThat(CC4UpgradeNodesPersistence.peerWorkloadsInNodesDirectory()).isEmpty();
+        assertThat(Dse6UpgradeNodesPersistence.localWorkloadsInNodesDirectory()).isNull();
+        assertThat(Dse6UpgradeNodesPersistence.peerWorkloadsInNodesDirectory()).isEmpty();
     }
 
     @Test
@@ -401,7 +401,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
         assertThat(all).containsExactly("WORKLOADS this node (nodes/local): workloads [Graph, Cassandra], graph true, workload Graph");
 
         Traces traces = new Traces();
-        Dse6NonCoreTraces.addWorkloadTraces(traces, CC4UpgradeNodesPersistence.localWorkloadsInNodesDirectory(), List.of());
+        Dse6NonCoreTraces.addWorkloadTraces(traces, Dse6UpgradeNodesPersistence.localWorkloadsInNodesDirectory(), List.of());
         // the override covers the entries of nodes/peers only
         assertThat(refusal(traces, true))
         .isEqualTo(FOUND + "DSE workloads other than Cassandra: this node (nodes/local): workloads [Graph, Cassandra], graph true, workload Graph" +
@@ -412,8 +412,8 @@ public class Dse6NonCoreTracesTest extends CQLTester
     private static List<String> localTraces()
     {
         Traces traces = new Traces();
-        Dse6NonCoreTraces.addWorkloadTraces(traces, CC4UpgradeNodesPersistence.localWorkloadsInNodesDirectory(),
-                                            CC4UpgradeNodesPersistence.peerWorkloadsInNodesDirectory());
+        Dse6NonCoreTraces.addWorkloadTraces(traces, Dse6UpgradeNodesPersistence.localWorkloadsInNodesDirectory(),
+                                            Dse6UpgradeNodesPersistence.peerWorkloadsInNodesDirectory());
         return descriptions(traces);
     }
 
@@ -425,8 +425,8 @@ public class Dse6NonCoreTracesTest extends CQLTester
             peer.put("workload", "Search");
         });
         Traces traces = new Traces();
-        Dse6NonCoreTraces.addWorkloadTraces(traces, CC4UpgradeNodesPersistence.localWorkloadsInNodesDirectory(),
-                                            CC4UpgradeNodesPersistence.peerWorkloadsInNodesDirectory());
+        Dse6NonCoreTraces.addWorkloadTraces(traces, Dse6UpgradeNodesPersistence.localWorkloadsInNodesDirectory(),
+                                            Dse6UpgradeNodesPersistence.peerWorkloadsInNodesDirectory());
         String entry = "peer 127.0.0.2 (nodes/peers): workloads [Search, Cassandra], workload Search";
         assertThat(descriptions(traces)).containsExactly("WORKLOADS " + entry);
         assertThat(refusal(traces, false))

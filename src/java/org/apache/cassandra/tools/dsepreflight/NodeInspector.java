@@ -71,7 +71,7 @@ import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.net.DseCompat;
-import org.apache.cassandra.nodes.CC4UpgradeNodesPersistence;
+import org.apache.cassandra.nodes.Dse6UpgradeNodesPersistence;
 import org.apache.cassandra.nodes.DseNodeRecord;
 import org.apache.cassandra.nodes.DseNodesFiles;
 import org.apache.cassandra.service.Dse6NonCoreTraces;
@@ -2190,7 +2190,7 @@ final class NodeInspector
         File nodes = new File(directory, "nodes");
         boolean ranHcd = new File(directory, DsePeersRecord.FILE_NAME).exists();
         if (nodes.isDirectory())
-            ranHcd |= nodes.listUnchecked(f -> f.name().startsWith(CC4UpgradeNodesPersistence.IMPORT_MARKER_PREFIX)).length > 0;
+            ranHcd |= nodes.listUnchecked(f -> f.name().startsWith(Dse6UpgradeNodesPersistence.IMPORT_MARKER_PREFIX)).length > 0;
         if (ranHcd)
             findings.add(info("NODE_RAN_HCD", "the metadata directory holds files of an earlier run of HCD 2.0 on this node (it was rolled back to DSE)"));
     }
