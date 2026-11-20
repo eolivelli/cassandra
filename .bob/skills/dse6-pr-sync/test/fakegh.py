@@ -39,7 +39,8 @@
 # conclusion}]}, {sha: [{context, state}]}), origin.delete_branch_on_merge (default true: like a repository with that
 # setting, a merge deletes the head branch and GitHub gives the open PRs on it the merged PR's base),
 # origin.merge_tamper ("tree": the squash gets a file the PR head lacks), origin.merges (every merge done, for the
-# checks of the tests), user_name and user_email (the gh user's identity, the author of a squash).
+# checks of the tests), origin.text_edits (the number of every origin PR whose title or body gh pr edit set, in order),
+# user_name and user_email (the gh user's identity, the author of a squash).
 #
 # Like GitHub, gh pr create refuses a PR whose head has no commit that its base lacks ("No commits between"), and the
 # merge API refuses a draft, a PR that cannot be merged and a head that is not the sha given (HTTP 409).
@@ -67,7 +68,7 @@ FLAGS = {
     ('pr', 'view'): {'--repo': False, '--json': False, '--jq': False},
     ('pr', 'create'): {'--repo': False, '--head': False, '--base': False, '--draft': True, '--title': False,
                        '--body-file': False, '--label': False},
-    ('pr', 'edit'): {'--repo': False, '--base': False, '--add-label': False},
+    ('pr', 'edit'): {'--repo': False, '--base': False, '--add-label': False, '--title': False, '--body-file': False},
     ('pr', 'comment'): {'--repo': False, '--body': False},
     ('pr', 'ready'): {'--repo': False},
 }
@@ -517,6 +518,17 @@ def gh(args):
             if not branch_sha(ORI if ori else EOL, o['--base']):
                 die('GraphQL: Proposed base branch does not exist (updatePullRequest)')
             x['base'] = o['--base']
+        if '--title' in o or '--body-file' in o:
+            if not ori:
+                die('fake gh: a title or body edit is only expected on %s' % ORIGIN_REPO)
+            if x['state'] != 'open':
+                die('fake gh: the skill never edits the text of a %s PR' % x['state'])
+            if '--title' in o:
+                x['title'] = o['--title']
+            if '--body-file' in o:
+                with open(o['--body-file']) as f:
+                    x['body'] = f.read()
+            s['origin'].setdefault('text_edits', []).append(x['number'])
         if '--add-label' in o:
             labels = s['origin']['labels'] if ori else s['eol']['labels']
             if o['--add-label'] not in labels:

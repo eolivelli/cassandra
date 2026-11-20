@@ -25,7 +25,12 @@
 #                                                                consent question and the plan script to run)
 #   bash .bob/skills/dse6-pr-sync/pr-sync-status.sh --plan       the plan of the whole series: every step of every
 #                                                                PR, one consent question, one plan script to run
-#   ... [--json | --plan] --feat-leader <eolivelli|origin>        only when the owner said which side of a rebased
+#   bash .bob/skills/dse6-pr-sync/pr-sync-status.sh --body-diff  for every PR whose title or description on
+#                                                                datastax/cassandra the plan would rewrite (BODY), the
+#                                                                unified diff of the current text against the new one;
+#                                                                and the PRs whose text is refused (writes nothing)
+#   ... [--json | --plan | --body-diff] --feat-leader <eolivelli|origin>
+#                                                                only when the owner said which side of a rebased
 #                                                                feature branch leads (see SKILL.md)
 #   bash .bob/skills/dse6-pr-sync/pr-sync-status.sh --merge <n> [--merge-message <file>]
 #                                                                only when the owner asks: the checks and the plan of
@@ -47,14 +52,18 @@
 #   - its peer PR on datastax/cassandra (open, merged or closed), matched by head branch, then by title, and the
 #     origin labels;
 #   - for a stacked PR (base dse6/..., dse51/... or the preview branch), the lower PR, on both repositories;
-#   - the dse6-ported-to-origin label of the eolivelli PR,
+#   - the dse6-ported-to-origin label of the eolivelli PR;
+#   - the title and description of both PRs: the eolivelli ones, translated for datastax/cassandra (the references to
+#     the PRs of the fork become their origin PRs), must equal the origin ones,
 # and prints the next step (NEXT): one or more actions joined by "+" (RETARGET, PORT, UPDATE, RESTACK, BASE,
-# ORIGIN_LABEL, LABEL), or one of DONE, WAIT, SKIP, OWNER, STOP (see SKILL.md). The feature branch has a row of its
-# own, with its actions (FEAT_CREATE, FEAT_FF, FEAT_PUSH, FEAT_FORCE_ORIGIN, FEAT_FORCE_EOL, MAIN_FF, FEAT_PR,
+# ORIGIN_LABEL, LABEL, BODY), or one of DONE, WAIT, SKIP, OWNER, STOP (see SKILL.md). The feature branch has a row of
+# its own, with its actions (FEAT_CREATE, FEAT_FF, FEAT_PUSH, FEAT_FORCE_ORIGIN, FEAT_FORCE_EOL, MAIN_FF, FEAT_PR,
 # FEAT_ORIGIN_PR, ORIGIN_LABEL, LABEL).
 #
 # The branches dse-to-cc5* (the project's own branches, with its notes and skills) live on eolivelli/cassandra only:
 # a PR with such a head or base is a STOP, and the plan script refuses any push or PR on datastax/cassandra naming one.
+# No text this skill writes on datastax/cassandra (a title, a description, a squash message, the messages of the
+# commits it pushes) may name them, or hold a word of PUBLIC_DENY_RE: such a PR is a STOP, such a merge refused.
 #
 # Read-only on GitHub: it never pushes, never edits a PR, never adds a label or a comment. It runs `git fetch`
 # (remote-tracking refs and objects only; the working tree and the local branches are not touched). --plan,
@@ -113,6 +122,14 @@ PRIVATE_GLOB="dse-to-cc5*"
 DOCS_DIR="docs/dse-to-cc5"
 # The reader documents, the only files of that directory the integration branch may carry to datastax/cassandra.
 READER_DOCS=(OVERVIEW.md RUNBOOK.md RUNBOOK-REFERENCE.md RUNBOOK-DSE51.md PREFLIGHT.md SECURITY.md)
+# The words that never appear in a text this skill writes on datastax/cassandra (grep -E, case-insensitive), besides
+# the names of the project's own branches.
+PUBLIC_DENY_RE='eolivelli|claude|anthropic|co-authored-by|generated with|ai assistant|(^|[^[:alnum:]_])llms?([^[:alnum:]_]|$)'
+# What a reference to a PR of the series that has no origin PR yet becomes in a translated text (see translate_text).
+LATER_TEXT="a later PR"
+# The mark, in a translated text of a plan, of the number of the origin PR a PORT of the same plan opens for the fork PR
+# <n>: @@ORIGIN_PR_OF_<n>@@, filled in by the plan script once that PR exists.
+MARK_PREFIX="@@ORIGIN_PR_OF_"
 # The prefixes of the branches of the stacked series: dse6/ (the DSE 6 PRs) and dse51/ (the DSE 5.1 PRs, a stack on
 # top of a dse6/ PR). Both follow the same rules; the dse51/ stack is not merged into the preview branch. The
 # prefixes go into a regular expression as they are: letters and digits only.
@@ -132,13 +149,14 @@ PREVIEW_TITLE="HCD-608: [PREVIEW]"
 # GitHub lists at most this many commits of a PR.
 GH_COMMITS_MAX=250
 # Actions that write to datastax/cassandra (blocked when gh cannot reach it).
-ORIGIN_WRITES=" RETARGET PORT UPDATE RESTACK BASE ORIGIN_LABEL FEAT_CREATE FEAT_PUSH FEAT_FORCE_ORIGIN FEAT_ORIGIN_PR "
+ORIGIN_WRITES=" RETARGET PORT UPDATE RESTACK BASE ORIGIN_LABEL BODY FEAT_CREATE FEAT_PUSH FEAT_FORCE_ORIGIN FEAT_ORIGIN_PR "
 # Actions that change an origin branch or base (a PR stacked on it waits for them in --check).
 ORIGIN_SYNCS=" RETARGET PORT UPDATE RESTACK BASE "
 
 usage() {
-  echo "Usage: bash .bob/skills/dse6-pr-sync/pr-sync-status.sh [--json | --check <eolivelli PR number> | --plan]" >&2
-  echo "       [--feat-leader eolivelli|origin] (with the status, --json or --plan, only on the owner's word)" >&2
+  echo "Usage: bash .bob/skills/dse6-pr-sync/pr-sync-status.sh [--json | --check <eolivelli PR number> | --plan" >&2
+  echo "       | --body-diff] [--feat-leader eolivelli|origin] (with the status, --json, --plan or --body-diff, only on" >&2
+  echo "       the owner's word)" >&2
   echo "       | --merge <eolivelli PR number> [--merge-message <file>] (one PR, only when the owner asks)" >&2
   exit 2
 }
@@ -148,13 +166,29 @@ is_stack() {
   [[ "$1" =~ $STACK_RE ]]
 }
 
-# names_private <text>: the text names one of the project's own branches (anything "dse-to-cc5" but the directory
-# docs/dse-to-cc5 of the reader documents), so it must not be written to datastax/cassandra.
+# public_problem <text>: sets PUB_LINE to the first line of the text that must not be written to datastax/cassandra,
+# and PUB_WHY to the reason ("names one of the project's own branches (dse-to-cc5*)": anything "dse-to-cc5" but the
+# directory docs/dse-to-cc5 of the reader documents; or 'holds "<word>"', a word of PUBLIC_DENY_RE); both "" when the
+# text may be written. Returns 0 when there is a problem.
 # (No pipe into grep -q: under pipefail its early exit would make sed fail with SIGPIPE on a long text.)
-names_private() {
-  local t
+public_problem() {
+  local t i w
+  PUB_LINE=""
+  PUB_WHY=""
   t=$(sed -E "s#$DOCS_DIR(/|[^-A-Za-z0-9_]|\$)#\1#g" <<<"$1")
-  [[ "$t" == *dse-to-cc5* ]]
+  i=$(grep -n -i -m 1 -E -e "${PRIVATE_GLOB%\*}" <<<"$t" | cut -d: -f1 || true)
+  if [[ -n "$i" ]]; then
+    PUB_WHY="names one of the project's own branches ($PRIVATE_GLOB)"
+  else
+    i=$(grep -n -i -m 1 -E -e "$PUBLIC_DENY_RE" <<<"$t" | cut -d: -f1 || true)
+    [[ -n "$i" ]] || return 1
+    w=$(sed -n "${i}p" <<<"$t" | grep -o -i -m 1 -E -e "$PUBLIC_DENY_RE" | head -n 1 |
+      sed -E 's/^[^[:alnum:]]+//; s/[^[:alnum:]]+$//' || true)
+    PUB_WHY="holds \"$w\", never written to $ORIGIN_REPO"
+  fi
+  PUB_LINE=$(sed -n "${i}p" <<<"$1")
+  if [[ ${#PUB_LINE} -gt 160 ]]; then PUB_LINE="${PUB_LINE:0:160}..."; fi
+  return 0
 }
 
 # is_private <branch>: one of the project's own branches (dse-to-cc5*), which never go to datastax/cassandra.
@@ -183,7 +217,7 @@ if [[ "${1:-}" == "--feat-leader" || "${2:-}" == "--feat-leader" ]]; then
     FEAT_LEADER="$2"
     set --
   else
-    [[ $# -eq 3 && ( "$1" == "--json" || "$1" == "--plan" ) ]] || usage
+    [[ $# -eq 3 && ( "$1" == "--json" || "$1" == "--plan" || "$1" == "--body-diff" ) ]] || usage
     FEAT_LEADER="$3"
     set -- "$1"
   fi
@@ -193,6 +227,7 @@ case "${1:-}" in
   "") [[ $# -eq 0 ]] || usage ;;
   --json) [[ $# -eq 1 ]] || usage; MODE=json ;;
   --plan) [[ $# -eq 1 ]] || usage; MODE=plan ;;
+  --body-diff) [[ $# -eq 1 ]] || usage; MODE=bodydiff ;;
   --check) [[ $# -eq 2 && "$2" =~ ^[0-9]+$ ]] || usage; MODE=check; CHECK_PR="$2" ;;
   --merge)
     [[ ( $# -eq 2 || ( $# -eq 4 && "$3" == "--merge-message" ) ) && "$2" =~ ^[0-9]+$ ]] || usage
@@ -277,7 +312,8 @@ bad_in_log() {
 
 # ── eolivelli/cassandra (gh, authenticated) ──────────────────────────────────────────────────────────────────────────
 
-EOL_FIELDS="number,title,url,state,isDraft,headRefName,baseRefName,headRefOid,labels"
+# The body too: the title and the body are translated for datastax/cassandra (PORT, BODY).
+EOL_FIELDS="number,title,url,state,isDraft,headRefName,baseRefName,headRefOid,labels,body"
 
 log "Reading the open $SOURCE_LABEL PRs of $EOLIVELLI_REPO..."
 SOURCE_PRS=$(gh pr list --repo "$EOLIVELLI_REPO" --label "$SOURCE_LABEL" --state open --limit 500 \
@@ -363,11 +399,12 @@ if [[ "$OCODE" == "200" ]]; then ORIGIN_LABEL_EXISTS=yes; fi
 ORIGIN_LABEL_CMD="gh label create $ORIGIN_LABEL --repo $ORIGIN_REPO --description \"DSE 6 to HCD 2.0 compatibility\""
 
 # A REST pull request as {number, title, url, state: open|merged|closed, base, head, head_sha, author, head_repo,
-# merge_commit, labels}.
+# merge_commit, labels, body}. The body is left out of what --json prints (NO_BODY).
 NORM='{number, title, url: .html_url, state: (if .merged_at then "merged" else .state end),
        base: .base.ref, head: .head.ref, head_sha: .head.sha, author: (.user.login // null),
        head_repo: (.head.repo.full_name // null), merge_commit: (.merge_commit_sha // null),
-       labels: [(.labels // [])[] | .name]}'
+       labels: [(.labels // [])[] | .name], body: (.body // "")}'
+NO_BODY='if . == null then null else del(.body) end'
 # From several PRs, the open one first, else the last merged, else the last closed; null when none.
 PICK='(map(select(.state == "open")) | sort_by(-.number)) + (map(select(.state == "merged")) | sort_by(-.number))
       + (map(select(.state == "closed")) | sort_by(-.number)) | .[0] // null'
@@ -406,7 +443,8 @@ origin_pr_by_title() {
   all="[]"
   for n in $numbers; do
     json=$(origin_get "repos/$ORIGIN_REPO/pulls/$n")
-    all=$(jq -c --argjson p "$(jq -c "$NORM" <<<"$json")" '. + [$p]' <<<"$all")
+    # (Through stdin: with its body, a PR may be longer than an argument may be.)
+    all=$({ echo "$all"; jq -c "$NORM" <<<"$json"; } | jq -cs '.[0] + [.[1]]')
   done
   R=$(jq -c "$PICK" <<<"$all")
 }
@@ -776,12 +814,14 @@ feat_branch_tokens() {
 # feat_json: the row of the feature branch for --json and the table.
 feat_json() {
   jq -cn --arg branch "$FEAT_BRANCH" --arg e "$EOL_FEAT_SHA" --arg o "$ORIGIN_FEAT_SHA" --arg m "$ORIGIN_MAIN_SHA" \
-    --arg ahead "${F_BRANCH_OK:+${F_AHEAD:-no}}" --argjson eol_pr "$F_EOL_PR" --argjson origin "$F_ORIGIN" --arg leader "$FEAT_LEADER" \
+    --arg ahead "${F_BRANCH_OK:+${F_AHEAD:-no}}" --argjson eol_pr "$F_EOL_PR" --argjson origin "$(jq -c "$NO_BODY" <<<"$F_ORIGIN")" \
+    --arg leader "$FEAT_LEADER" \
     --arg next "$(if [[ "$F_CLASS" == "ACT" ]]; then tr ' ' '+' <<<"$F_TOKENS"; else echo "$F_CLASS"; fi)" \
     --arg text "$F_TEXT" \
     '{kind: "feature", number: (if $eol_pr == null then null else $eol_pr.number end), branch: $branch,
       eolivelli_sha: (if $e == "" then null else $e end), origin_sha: (if $o == "" then null else $o end),
-      origin_main_sha: $m, ahead_of_main: (if $ahead == "" then null else $ahead == "yes" end), eolivelli_pr: $eol_pr, origin_pr: $origin,
+      origin_main_sha: $m, ahead_of_main: (if $ahead == "" then null else $ahead == "yes" end), eolivelli_pr: $eol_pr,
+      origin_pr: $origin,
       leader: (if $leader == "" then null else $leader end), next: $next, next_text: $text}'
 }
 
@@ -950,7 +990,7 @@ evaluate() {
   local target_sha="${TARGET_SHA:-${EOL_SHA_OF[$FEAT_BRANCH]:-}}"
   local dbase="" group="" old_parent="" new_parent="" cls="" text="" owner_cmd="" owner_steps="" t
   local author_check="OK" author_text="" push="" half_retarget merged_pr preview_inside own_merges o_merges
-  local preview_conflict="" integ_private="" body stale stale_top=""
+  local preview_conflict="" integ_private="" stale stale_top=""
   local -a tokens=()
   pr="${P_JSON[$num]}"
   title=$(jq -r '.title' <<<"$pr")
@@ -1346,21 +1386,13 @@ evaluate() {
       fi
     done
   fi
-  # A PORT copies the title and the body to datastax/cassandra: neither may name the project's own branches.
-  if [[ -z "$cls" && " ${tokens[*]} " == *" PORT "* ]]; then
-    body=$(gh pr view "$num" --repo "$EOLIVELLI_REPO" --json body --jq '.body' 2>"$TMP/gh.err") ||
-      die "cannot read the body of $EOLIVELLI_REPO#$num: $(tr '\n' ' ' <"$TMP/gh.err")"
-    if names_private "$title"$'\n'"$body"; then
-      cls=STOP; text="its title or body names one of the project's own branches ($PRIVATE_GLOB), which the PORT would"
-      text+=" copy to $ORIGIN_REPO: the owner rewords it on $EOLIVELLI_REPO first; tell the user."
-    fi
-  fi
-  # The commits pushed to datastax/cassandra carry their messages: none may name the project's own branches.
+  # The title and the body that a PORT copies to datastax/cassandra are checked with the others (body_guard).
+  # The commits pushed to datastax/cassandra carry their messages: the same guard as for a title or a body.
   if [[ -z "$cls" && -n "$git_log" ]] && [[ " ${tokens[*]} " == *" PORT "* || " ${tokens[*]} " == *" UPDATE "* ||
        " ${tokens[*]} " == *" RESTACK "* || " ${tokens[*]} " == *" RETARGET "* ]] &&
-     names_private "$(git -C "$REPO_DIR" log --format=%B "$base_sha..$sha")"; then
-    cls=STOP; text="a commit message of #$num names one of the project's own branches ($PRIVATE_GLOB), which the push"
-    text+=" would publish on $ORIGIN_REPO: the owner rewords it on $EOLIVELLI_REPO first; tell the user."
+     public_problem "$(git -C "$REPO_DIR" log --format=%B "$base_sha..$sha")"; then
+    cls=STOP; text="a commit message of #$num $PUB_WHY, which the push would publish on $ORIGIN_REPO (in the line"
+    text+=" \"$PUB_LINE\"): the owner rewords it on $EOLIVELLI_REPO first; tell the user."
   fi
   if [[ -z "$cls" && "$ORIGIN_LABEL_EXISTS" == "no" ]] && [[ " ${tokens[*]} " == *" PORT "* || " ${tokens[*]} " == *" ORIGIN_LABEL "* ]]; then
     cls=STOP; text="the label $ORIGIN_LABEL does not exist on $ORIGIN_REPO: the owner creates it first ($ORIGIN_LABEL_CMD); this skill never creates it; tell the user."
@@ -1415,9 +1447,11 @@ evaluate() {
   fi
   EVALUATED[$num]=1
 
-  P_EVAL[$num]=$(jq -cn --arg kind "$(if [[ "$head" == "$INTEG_BRANCH" ]]; then echo integration; else echo pr; fi)" --argjson pr "$pr" --argjson commits "$commits" --arg bad "$bad" --argjson labelled "$labelled" \
-    --argjson origin "$origin" --arg match "$match" --arg obsha "$o_branch_sha" --argjson olab "$o_labelled" \
-    --arg lower "$lower" --arg lower_pr "$l_num" --argjson lower_origin "$lo" --arg dbase "$dbase" \
+  # (The bodies are left out: they are not printed, and an argument has a limit of length.)
+  P_EVAL[$num]=$(jq -cn --arg kind "$(if [[ "$head" == "$INTEG_BRANCH" ]]; then echo integration; else echo pr; fi)" \
+    --argjson pr "$(jq -c 'del(.body)' <<<"$pr")" --argjson commits "$commits" --arg bad "$bad" --argjson labelled "$labelled" \
+    --argjson origin "$(jq -c "$NO_BODY" <<<"$origin")" --arg match "$match" --arg obsha "$o_branch_sha" --argjson olab "$o_labelled" \
+    --arg lower "$lower" --arg lower_pr "$l_num" --argjson lower_origin "$(jq -c "$NO_BODY" <<<"$lo")" --arg dbase "$dbase" \
     --arg next "$(next_of "$num")" --arg text "$text" --arg owner_cmd "$owner_cmd" --arg owner_steps "$owner_steps" \
     --arg group "${P_GROUP[$num]:-}" --arg oldp "${P_OLDP[$num]:-}" --arg newp "${P_NEWP[$num]:-}" \
     --arg author "$author_check" --arg author_text "$author_text" \
@@ -1536,10 +1570,293 @@ skip_above() {
   done
 }
 
-# post_rules: the rules that need every evaluated PR, in this order.
+# ── titles and descriptions on datastax/cassandra ────────────────────────────────────────────────────────────────────
+
+# The title and the description of an eolivelli PR are written on datastax/cassandra (by a PORT, and by a BODY when
+# they changed on eolivelli afterwards) translated, the same way for both (TEXT_JQ_DEFS, TRANSLATE_JQ):
+# - carriage returns are dropped; the phrases ", ported from <ref>", " (ported from <ref>)" and "fork PR " before a
+#   <ref> are removed, <ref> being a reference to a PR of the fork (#80, eolivelli/cassandra#80 or its URL);
+# - #80 and eolivelli/cassandra#80 become #<m>, the origin PR of fork PR #80 (open or merged: for a fork PR closed
+#   after its origin PR was merged, that merged PR), or the words of LATER_TEXT for an open PR of the series that has
+#   no origin PR yet (in a plan that ports it, the mark of MARK_PREFIX, filled in once it is opened);
+#   https://github.com/eolivelli/cassandra/pull/80 (also /files, /commits) becomes the URL of that origin PR;
+# - a URL of a branch, a file at a branch or a comparison (tree, blob, commits, compare) of
+#   github.com/eolivelli/cassandra becomes the same URL on github.com/datastax/cassandra when its branches are there,
+#   else it is removed (in a Markdown link, the link text stays); one that names a dse-to-cc5* branch stays, so that
+#   the guard refuses it.
+# A line is refused, and so is the whole text, when it names a fork PR that is not one of the series, one closed
+# without an origin PR merged, or whose origin PR was closed without merge; links to a fork PR with no origin PR yet;
+# or still holds "ported from <ref>" or "fork PR". After the translation the guard (public_problem) refuses any line
+# that names a dse-to-cc5* branch or holds a word of PUBLIC_DENY_RE: then nothing at all is written for that PR (STOP).
+# Nothing else of the text is changed. The comparison with the origin text ignores carriage returns, blanks at the ends
+# of lines and blank lines at the end (GitHub keeps what an edit in its web page sends).
+TEXT_JQ_DEFS='
+def fork_ref: "(?:https://github\\.com/eolivelli/cassandra/pull/|eolivelli/cassandra#|#)[0-9]+(?![A-Za-z0-9_])";
+def hash_re: "(?<p>^|[^A-Za-z0-9_/&#])(?<q>(?:eolivelli/cassandra)?)#(?<n>[0-9]+)(?![A-Za-z0-9_])";
+def url_re: "(?<p>^|[^A-Za-z0-9_/])https://github\\.com/eolivelli/cassandra/pull/(?<n>[0-9]+)(?<s>/files|/commits)?(?![A-Za-z0-9_/#?=&%-]|[.][A-Za-z0-9])";
+def unphrase: gsub("\r"; "") | gsub(", ported from " + fork_ref; ""; "i") | gsub(" \\(ported from " + fork_ref + "\\)"; ""; "i")
+  | gsub("\\bfork PR (?=" + fork_ref + ")"; ""; "i");
+def numbers: [(match(hash_re; "g"), match(url_re; "g")) | .captures[] | select(.name == "n") | .string] | unique;
+'
+# The translation of the text $t, with $map ({"<fork PR number>": {num: "<origin PR number>"} | {mark: "<mark>"} |
+# {later: true} | {refuse: "<why>"}}) and $branches (the branches on datastax/cassandra): {text, refused: [{line,
+# text, why}]}.
+TRANSLATE_JQ='
+def entry($n): $map[$n] // {refuse: "#\($n) is not known"};
+def hash_of($n): entry($n) | if .num then "#" + .num elif .mark then "#" + .mark elif .later then $later else null end;
+def on_origin($r): any($branches[]; . as $b | $r == $b or ($r | startswith($b + "/")));
+def burl($u): ($u | capture("^https://github\\.com/eolivelli/cassandra/(?<k>tree|blob|commits|compare)/(?<r>.+)$")) as $c
+  | if $c.k == "compare" then ($c.r | split("...")) as $ab
+      | if ($ab | length) == 2 and all($ab[]; . as $x | any($branches[]; . == $x)) then
+          "https://github.com/datastax/cassandra/compare/" + $c.r else null end
+    elif on_origin($c.r) then "https://github.com/datastax/cassandra/" + $c.k + "/" + $c.r
+    else null end;
+($t | unphrase) as $t1
+| {refused: [$t1 | split("\n") | to_entries[] | (.key + 1) as $i | .value as $l
+    | ([$l | match(hash_re; "g") | .captures[] | select(.name == "n") | .string | select(entry(.) | .refuse)]
+       | if length > 0 then {line: $i, text: $l, why: (map(entry(.) | .refuse) | unique | join("; "))} else empty end),
+      ([$l | match(url_re; "g") | .captures[] | select(.name == "n") | .string | select(entry(.) | .num | not)]
+       | if length > 0 then {line: $i, text: $l, why: (map(. as $n | entry($n) | .refuse // "a link to #\($n), which has no PR on datastax/cassandra yet") | unique | join("; "))}
+         else empty end),
+      (if ($l | test("ported from " + fork_ref; "i")) then {line: $i, text: $l, why: "\"ported from\" a fork PR"}
+       else empty end),
+      (if ($l | test("\\bfork PR"; "i")) then {line: $i, text: $l, why: "the words \"fork PR\""} else empty end),
+      (if ($l | contains($markprefix)) then {line: $i, text: $l, why: "the mark \($markprefix)"} else empty end)],
+   text: ($t1
+    | gsub("\\[(?<x>[^\\]\n]*)\\]\\((?<u>https://github\\.com/eolivelli/cassandra/(?:tree|blob|commits|compare)/[^)\\s]+)\\)";
+        burl(.u) as $v | if $v then "[" + .x + "](" + $v + ")" elif (.u | test("dse-to-cc5"; "i")) then "[" + .x + "](" + .u + ")"
+        else .x end)
+    | gsub("(?<p>^|[^A-Za-z0-9_/(\\[])(?<u>https://github\\.com/eolivelli/cassandra/(?:tree|blob|commits|compare)/[^)\\s<>\"`]*[^)\\s<>\"`.,;:!?])";
+        burl(.u) as $v | if $v then .p + $v elif (.u | test("dse-to-cc5"; "i")) then .p + .u else .p end)
+    | gsub(url_re; entry(.n) as $e | if $e.num then .p + "https://github.com/datastax/cassandra/pull/" + $e.num + (.s // "")
+        else .p + "https://github.com/eolivelli/cassandra/pull/" + .n + (.s // "") end)
+    | gsub(hash_re; hash_of(.n) as $v | if $v then .p + $v else .p + .q + "#" + .n end))}
+'
+# The comparison form of a description (norm_body) and of a title (norm_title).
+NORM_JQ='def norm_body: gsub("\r"; "") | split("\n") | map(sub("[ \t]+$"; "")) | join("\n") | sub("\n+$"; "");
+def norm_title: gsub("\r"; "") | sub("^\\s+"; "") | sub("\\s+$"; "");'
+
+declare -A REF_ENTRY=() P_TR_TITLE=() P_TR_BODY=() P_TR_MARKS=() P_BODY_WHAT=() P_BODY_REFUSED=()
+ORIGIN_BRANCHES_JSON=""
+
+# ref_entry <n>: sets REF_ENTRY[<n>] to what fork PR #<n>, named in a title or a description, becomes on
+# datastax/cassandra (the JSON of TRANSLATE_JQ's $map, without the mark of a PORT: see translate_pr). An open PR of the
+# series: its origin PR (as evaluate matched it, or by its branch); the feature branch's PR: its origin PR; any other
+# number is read on eolivelli/cassandra: a PR of the series closed there counts with its origin PR (by its branch) only
+# when that one is merged.
+ref_entry() {
+  local n="$1" o j st head why=""
+  [[ -z "${REF_ENTRY[$n]+set}" ]] || return 0
+  if [[ -n "${P_JSON[$n]+set}" ]]; then
+    if [[ -n "${EVALUATED[$n]:-}" ]]; then o="${P_ORIGIN[$n]}"; else origin_pr_by_branch "${P_BRANCH[$n]}"; o="$R"; fi
+  elif [[ "$(jq -r '.number // ""' <<<"$F_EOL_PR")" == "$n" ]]; then
+    o="$F_ORIGIN"
+  else
+    if ! j=$(gh pr view "$n" --repo "$EOLIVELLI_REPO" --json number,state,headRefName,labels 2>"$TMP/gh.err"); then
+      grep -q 'Could not resolve to a PullRequest' "$TMP/gh.err" ||
+        die "cannot read $EOLIVELLI_REPO#$n: $(tr '\n' ' ' <"$TMP/gh.err")"
+      why="#$n is not a pull request of $EOLIVELLI_REPO"
+    elif ! jq -e --arg l "$SOURCE_LABEL" 'any(.labels[]; .name == $l)' <<<"$j" >/dev/null; then
+      why="#$n is not a PR of the series (no label $SOURCE_LABEL)"
+    elif [[ "$(jq -r .state <<<"$j")" == "OPEN" ]]; then
+      o="null"
+    else
+      head=$(jq -r .headRefName <<<"$j")
+      origin_pr_by_branch "$head"
+      o="$R"
+      st=$(jq -r '.state // "none"' <<<"$o")
+      [[ "$st" == "merged" ]] || why="#$n is closed on $EOLIVELLI_REPO, and its origin PR is $st, not merged"
+    fi
+    if [[ -n "$why" ]]; then
+      REF_ENTRY[$n]=$(jq -cn --arg w "$why" '{refuse: $w}')
+      return 0
+    fi
+  fi
+  st=$(jq -r '.state // "none"' <<<"$o")
+  case "$st" in
+    open|merged) REF_ENTRY[$n]=$(jq -c '{num: (.number | tostring)}' <<<"$o") ;;
+    none) REF_ENTRY[$n]='{"later":true}' ;;
+    *) REF_ENTRY[$n]=$(jq -cn --arg w "the origin PR #$(jq -r .number <<<"$o") of #$n is closed without merge" '{refuse: $w}') ;;
+  esac
+}
+
+# translate_text <text> <map>: sets TR_TEXT and TR_REFUSED (the JSON array of the refused lines) to the translation of
+# the text (TRANSLATE_JQ). The text goes through a file: a description may be longer than an argument may be.
+translate_text() {
+  local out
+  printf '%s' "$1" >"$TMP/tr.in"
+  out=$(jq -cn --rawfile t "$TMP/tr.in" --argjson map "$2" --argjson branches "$ORIGIN_BRANCHES_JSON" \
+    --arg later "$LATER_TEXT" --arg markprefix "$MARK_PREFIX" "$TEXT_JQ_DEFS$TRANSLATE_JQ") ||
+    die "jq cannot translate a text (TRANSLATE_JQ)"
+  TR_TEXT=$(jq -r '.text' <<<"$out")
+  TR_REFUSED=$(jq -c '.refused' <<<"$out")
+}
+
+# translate_pr <n> <marks: yes or no>: sets P_TR_TITLE, P_TR_BODY and P_TR_MARKS (the fork PRs whose mark it holds) of
+# #<n>, and TR_WHY to "" or to what refuses them (then nothing may be written for #<n>). With marks=yes, a fork PR that
+# this plan ports gets the mark of its origin PR number instead of LATER_TEXT.
+translate_pr() {
+  local n="$1" title body r map="{}" marks="" e
+  title=$(jq -r '.title' <<<"${P_JSON[$n]}")
+  body=$(jq -r '.body // ""' <<<"${P_JSON[$n]}")
+  if [[ -z "$ORIGIN_BRANCHES_JSON" ]]; then
+    ORIGIN_BRANCHES_JSON=$(printf '%s\n' "${!ORIGIN_SHA_OF[@]}" | jq -Rcs 'split("\n") | map(select(. != ""))')
+  fi
+  printf '%s\n%s' "$title" "$body" >"$TMP/tr.in"
+  for r in $(jq -rn --rawfile t "$TMP/tr.in" "$TEXT_JQ_DEFS"'$t | unphrase | numbers | .[]'); do
+    ref_entry "$r"
+    e="${REF_ENTRY[$r]}"
+    if [[ "$2" == "yes" && "$e" == '{"later":true}' && -n "${P_JSON[$r]+set}" && "${P_CLASS[$r]:-}" == "ACT" ]] &&
+       has_token "$r" PORT; then
+      e=$(jq -cn --arg m "$MARK_PREFIX$r@@" '{mark: $m}')
+      marks="$marks $r"
+    fi
+    map=$(jq -c --arg k "$r" --argjson v "$e" '. + {($k): $v}' <<<"$map")
+  done
+  TR_WHY=""
+  translate_text "$title" "$map"
+  P_TR_TITLE[$n]="$TR_TEXT"
+  if [[ "$TR_REFUSED" != "[]" ]]; then
+    TR_WHY=$(jq -r '.[0] | "its title: \(.why) (\"\(.text)\")"' <<<"$TR_REFUSED")
+  fi
+  translate_text "$body" "$map"
+  P_TR_BODY[$n]="$TR_TEXT"
+  if [[ -z "$TR_WHY" && "$TR_REFUSED" != "[]" ]]; then
+    TR_WHY=$(jq -r '.[0] | "line \(.line) of its description: \(.why) (\"\(.text | if length > 160 then .[0:160] + "..." else . end)\")"' <<<"$TR_REFUSED")
+  fi
+  if [[ -z "$TR_WHY" ]] && public_problem "${P_TR_TITLE[$n]}"$'\n'"${P_TR_BODY[$n]}"; then
+    TR_WHY="its title or body $PUB_WHY, in the line \"$PUB_LINE\""
+  fi
+  P_TR_MARKS[$n]="${marks# }"
+}
+
+# origin_open <n>: the origin PR of #<n> is open.
+origin_open() { [[ "$(jq -r '.state // "none"' <<<"${P_ORIGIN[$1]:-null}")" == "open" ]]; }
+
+# body_guard: every PR whose title and description go to datastax/cassandra (a PORT, or an open origin PR, while the PR
+# is an ACT or DONE) is a STOP when the translation refuses them.
+body_guard() {
+  local n
+  for n in "${TOPO[@]}"; do
+    [[ -n "${EVALUATED[$n]:-}" ]] && [[ "${P_CLASS[$n]}" == "ACT" || "${P_CLASS[$n]}" == "DONE" ]] || continue
+    origin_open "$n" || has_token "$n" PORT || continue
+    translate_pr "$n" no
+    if [[ -n "$TR_WHY" ]]; then
+      P_BODY_REFUSED[$n]="$TR_WHY"
+      demote "$n" STOP "$TR_WHY: nothing is written for #$n on $ORIGIN_REPO until the owner rewords the PR on $EOLIVELLI_REPO; tell the user."
+    fi
+  done
+}
+
+# body_tokens: an open origin PR whose title or description differs from those of its eolivelli PR translated gets the
+# action BODY (a rewrite of both from the eolivelli PR). Run after body_guard and skip_above, when the PORTs of the plan
+# are known: their numbers are marks in the texts, filled in by the plan script (a PORT whose own text holds a mark gets
+# a last step that fills it in).
+body_tokens() {
+  local n o what="" t
+  for n in "${TOPO[@]}"; do
+    [[ -n "${EVALUATED[$n]:-}" ]] && [[ "${P_CLASS[$n]}" == "ACT" || "${P_CLASS[$n]}" == "DONE" ]] || continue
+    origin_open "$n" || has_token "$n" PORT || continue
+    translate_pr "$n" yes
+    if [[ -n "$TR_WHY" ]]; then
+      P_BODY_REFUSED[$n]="$TR_WHY"
+      demote "$n" STOP "$TR_WHY: nothing is written for #$n on $ORIGIN_REPO until the owner rewords the PR on $EOLIVELLI_REPO; tell the user."
+      continue
+    fi
+    has_token "$n" PORT && continue
+    o="${P_ORIGIN[$n]}"
+    what=""
+    # (A mark always differs: the origin PR it stands for does not exist yet.)
+    if [[ "${P_TR_TITLE[$n]}" == *"$MARK_PREFIX"* ]] ||
+       ! jq -ne --arg a "${P_TR_TITLE[$n]}" --arg b "$(jq -r .title <<<"$o")" "$NORM_JQ"'($a | norm_title) == ($b | norm_title)' >/dev/null; then
+      what="the title"
+    fi
+    printf '%s' "${P_TR_BODY[$n]}" >"$TMP/tr.a"
+    jq -r '.body // ""' <<<"$o" >"$TMP/tr.b"
+    if [[ "${P_TR_BODY[$n]}" == *"$MARK_PREFIX"* ]] ||
+       ! jq -ne --rawfile a "$TMP/tr.a" --rawfile b "$TMP/tr.b" "$NORM_JQ"'($a | norm_body) == ($b | norm_body)' >/dev/null; then
+      what="${what:+$what and }the description"
+    fi
+    [[ -n "$what" ]] || continue
+    if [[ "$(jq -r '.author // ""' <<<"$o")" != "$GH_LOGIN" || "$(jq -r '.head_repo // ""' <<<"$o")" != "$ORIGIN_REPO" ]]; then
+      demote "$n" STOP "the title or the description of origin PR #$(jq -r .number <<<"$o") differs from #$n's, but it is by $(jq -r '.author // "unknown"' <<<"$o") with its head on $(jq -r '.head_repo // "a deleted repository"' <<<"$o"): this skill changes only its own PRs; tell the user."
+      continue
+    fi
+    P_BODY_WHAT[$n]="$what"
+    t="${P_TEXT[$n]% BLOCKED now: *}"
+    if [[ "${P_CLASS[$n]}" == "DONE" ]]; then t="origin PR #$(jq -r .number <<<"$o") is open, same head and base, both labels there."; fi
+    if [[ "$what" == *" and "* ]]; then
+      t="$t BODY: $what of origin PR #$(jq -r .number <<<"$o") differ from those of #$n translated for $ORIGIN_REPO"
+    else
+      t="$t BODY: $what of origin PR #$(jq -r .number <<<"$o") differs from that of #$n translated for $ORIGIN_REPO"
+    fi
+    t+=" (--body-diff shows how): rewrite the title and the description from #$n."
+    if [[ "$ORIGIN_API" == "curl" ]]; then t="$t BLOCKED now: gh cannot write to $ORIGIN_REPO (see the WARNING at the end)."; fi
+    P_CLASS[$n]=ACT
+    P_TOKENS[$n]="${P_TOKENS[$n]:+${P_TOKENS[$n]} }BODY"
+    P_TEXT[$n]="$t"
+    P_EVAL[$n]=$(jq -c --arg nx "$(next_of "$n")" --arg t "$t" '.next = $nx | .next_text = $t' <<<"${P_EVAL[$n]}")
+  done
+}
+
+# body_diff: --body-diff, read-only. For every PR with the action BODY, its origin title and description against those
+# the plan would write (both in the comparison form: no carriage returns, no blanks at the ends of lines), as a unified
+# diff; the number of a PR the same plan opens is shown as "#<origin PR of #<n>, opened by the plan>". Then every PR
+# whose text is refused, and a summary line.
+body_diff() {
+  local n m k t b ot dir rc what
+  local -a rewrite=() refused=() ports=()
+  dir="$TMP/body-diff"
+  mkdir -p "$dir"
+  for n in "${TOPO[@]}"; do
+    [[ -n "${EVALUATED[$n]:-}" ]] || continue
+    if [[ -n "${P_BODY_REFUSED[$n]:-}" ]]; then
+      refused+=("#$n")
+      echo "BODY_REFUSED #$n: ${P_BODY_REFUSED[$n]}"
+      continue
+    fi
+    if has_token "$n" PORT; then ports+=("#$n"); fi
+    has_token "$n" BODY || continue
+    m=$(jq -r .number <<<"${P_ORIGIN[$n]}")
+    rewrite+=("#$m")
+    t="${P_TR_TITLE[$n]}"
+    b="${P_TR_BODY[$n]}"
+    for k in ${P_TR_MARKS[$n]}; do
+      t="${t//"$MARK_PREFIX$k@@"/<origin PR of #$k, opened by the plan>}"
+      b="${b//"$MARK_PREFIX$k@@"/<origin PR of #$k, opened by the plan>}"
+    done
+    what="${P_BODY_WHAT[$n]}"
+    echo "BODY_DIFF #$n -> $ORIGIN_REPO#$m ($what)"
+    ot=$(jq -r .title <<<"${P_ORIGIN[$n]}")
+    if [[ "$what" == *title* ]]; then
+      echo "  TITLE now: $ot"
+      echo "  TITLE new: $t"
+    fi
+    if [[ "$what" == *description* ]]; then
+      jq -r '.body // ""' <<<"${P_ORIGIN[$n]}" >"$dir/in"
+      jq -rn --rawfile t "$dir/in" "$NORM_JQ"'$t | norm_body' >"$dir/origin-$m.md"
+      printf '%s' "$b" >"$dir/in"
+      jq -rn --rawfile t "$dir/in" "$NORM_JQ"'$t | norm_body' >"$dir/translated-$m.md"
+      rc=0
+      git -C "$dir" diff --no-index --no-color -- "origin-$m.md" "translated-$m.md" || rc=$?
+      [[ $rc -le 1 ]] || die "git diff --no-index failed on the description of $ORIGIN_REPO#$m"
+    fi
+    echo "BODY_DIFF_END #$n"
+  done
+  echo "BODY_DIFF_SUMMARY: ${#rewrite[@]} origin PR(s) to rewrite (${rewrite[*]:-none}); ${#refused[@]} refused" \
+    "(${refused[*]:-none}); ${#ports[@]} PR(s) to port, their text translated the same way (${ports[*]:-none})."
+}
+
+# post_rules: the rules that need every evaluated PR, in this order. The preview's rules and skip_above run again after
+# body_tokens, which may stop a PR or give one an action.
 post_rules() {
   preview_rules
   feat_rules
+  skip_above
+  body_guard
+  skip_above
+  body_tokens
+  preview_rules
   skip_above
   old_layout_rules
 }
@@ -1618,6 +1935,9 @@ emit_plan_header() {
   emit "MARK=$(qv "$PLAN_FILE.started")"
   emit "CREATED=$created"
   emit 'BODY_FILE=""'
+  emit "TEXTS=$(qv "$WORK_DIR/body-$plan_id-")"
+  emit '# remove_texts: the files of the titles and descriptions this plan writes (made with it), once it ends.'
+  emit 'remove_texts() { rm -f "$TEXTS"*; }'
   emit '# The rebases of a RETARGET: the required identity, no hooks, no signing, no update of local branches.'
   emit "GITX=(-c core.hooksPath=/dev/null -c commit.gpgSign=false -c rebase.updateRefs=false -c rebase.autoSquash=false -c $(qv "user.name=$REQUIRED_NAME") -c $(qv "user.email=$REQUIRED_AUTHOR"))"
   emit 'STEP="0. preflight"'
@@ -1633,6 +1953,7 @@ emit_plan_header() {
   emit '  echo "STEP_FAIL $STEP: $*"'
   emit '  echo "PLAN_STOPPED $PLAN_ID: the steps after this one did not run."'
   emit '  cleanup'
+  emit '  remove_texts'
   emit '  exit 1'
   emit '}'
   emit 'fail() { stopped "$@"; }'
@@ -1706,14 +2027,40 @@ emit_plan_header() {
   emit '}'
   emit "PRIVATE_NAME=$(qv "${PRIVATE_GLOB%\*}")"
   emit "DOCS_DIR=$(qv "$DOCS_DIR")"
-  emit '# no_private_text <file> <title>: the title and the body copied to datastax/cassandra name no branch of the'
-  emit '# project (the directory of the reader documents aside).'
-  emit 'no_private_text() {'
-  emit '  local t'
+  emit "PUBLIC_DENY_RE=$(qs "$PUBLIC_DENY_RE")"
+  emit "MARK_PREFIX=$(qv "$MARK_PREFIX")"
+  emit '# public_text <file> <title>: the title and the body written to datastax/cassandra name no branch of the'
+  emit '# project (the directory of the reader documents aside), hold no word of PUBLIC_DENY_RE and no mark left'
+  emit '# unfilled.'
+  emit 'public_text() {'
+  emit '  local t bad'
   emit '  t=$({ echo "$2"; cat "$1"; } | sed -E "s#$DOCS_DIR(/|[^-A-Za-z0-9_]|\$)#\1#g")'
-  emit '  if [[ "$t" == *"$PRIVATE_NAME"* ]]; then'
-  emit '    fail "PRIVATE: the title or the body names one of the project'"'"'s own branches; it changed since the plan was made"'
+  emit '  if [[ "${t,,}" == *"$PRIVATE_NAME"* ]]; then'
+  emit '    fail "PRIVATE: the title or the body names one of the project'"'"'s own branches; nothing was written"'
   emit '  fi'
+  emit '  bad=$(grep -i -m 1 -E -e "$PUBLIC_DENY_RE" <<<"$t" || true)'
+  emit '  [[ -z "$bad" ]] || fail "PUBLIC: the title or the body holds a text never written to datastax/cassandra (${bad:0:160}); nothing was written"'
+  emit '  [[ "$t" != *"$MARK_PREFIX"* ]] || fail "the title or the body still holds a mark $MARK_PREFIX...; nothing was written"'
+  emit '}'
+  emit '# fork_lease <n> <fingerprint>: the title and the description of eolivelli PR #<n> are those the plan'
+  emit '# translated.'
+  emit 'fork_lease() {'
+  emit '  local got'
+  emit "  got=\$(gh pr view \"\$1\" --repo $EOLIVELLI_REPO --json title,body --jq '.title + \"\\n\" + (.body // \"\")' | git -C \"\$REPO\" hash-object --stdin) || fail \"cannot read $EOLIVELLI_REPO#\$1\""
+  emit "  [[ \"\$got\" == \"\$2\" ]] || fail \"LEASE: the title or the description of $EOLIVELLI_REPO#\$1 changed since the plan was made: make a new plan.\""
+  emit '}'
+  emit '# origin_lease <m> <fingerprint>: origin PR #<m> is open, with the title and the description the plan read.'
+  emit 'origin_lease() {'
+  emit '  local got'
+  emit "  got=\$(gh api \"repos/$ORIGIN_REPO/pulls/\$1\" --jq '.state + \"\\n\" + .title + \"\\n\" + (.body // \"\")' | git -C \"\$REPO\" hash-object --stdin) || fail \"cannot read $ORIGIN_REPO#\$1\""
+  emit "  [[ \"\$got\" == \"\$2\" ]] || fail \"LEASE: the state, title or description of $ORIGIN_REPO#\$1 changed since the plan was made: make a new plan.\""
+  emit '}'
+  emit '# fill_mark <n> <URL of the origin PR of #<n>>: its number in place of the mark, in BODY_FILE and TITLE.'
+  emit 'fill_mark() {'
+  emit '  local m="${2##*/}"'
+  emit '  [[ "$m" =~ ^[0-9]+$ ]] || fail "no origin PR number for #$1 (URL: $2)"'
+  emit '  sed -i "s/$MARK_PREFIX$1@@/$m/g" "$BODY_FILE"'
+  emit '  TITLE="${TITLE//"$MARK_PREFIX$1@@"/$m}"'
   emit '}'
   emit '# comment_once <n> <text>: posts the comment on the eolivelli PR unless it is already there.'
   emit 'comment_once() {'
@@ -1756,14 +2103,47 @@ write_plan_file() {
   printf '%s\n' "${PLAN_LINES[@]}" >"$PLAN_FILE"
 }
 
+# fork_fp <n>: the fingerprint of the title and the description of eolivelli PR #<n> as this run read them (fork_lease).
+fork_fp() {
+  jq -r '.title + "\n" + (.body // "")' <<<"${P_JSON[$1]}" | git -C "$REPO_DIR" hash-object --stdin
+}
+# origin_fp <n>: the fingerprint of the state, title and description of the origin PR of #<n> (origin_lease).
+origin_fp() {
+  jq -r '.state + "\n" + .title + "\n" + (.body // "")' <<<"${P_ORIGIN[$1]}" | git -C "$REPO_DIR" hash-object --stdin
+}
+
+# write_texts <n> <port or final>: writes the translated description of #<n> (translate_pr) to a file of the plan; sets
+# TEXT_FILE, TEXT_TITLE and TEXT_MARKS (the fork PRs ported by this plan whose numbers the final text gets). The text of
+# a PORT has LATER_TEXT in place of every mark; the final text keeps the marks of the PRs this plan ports. Uses the nums
+# of gen_plan.
+write_texts() {
+  local n="$1" k title body
+  title="${P_TR_TITLE[$n]}"
+  body="${P_TR_BODY[$n]}"
+  TEXT_MARKS=""
+  for k in ${P_TR_MARKS[$n]}; do
+    if [[ "$2" == "port" || " ${nums[*]} " != *" $k "* ]] || ! has_token "$k" PORT; then
+      title="${title//"#$MARK_PREFIX$k@@"/$LATER_TEXT}"
+      body="${body//"#$MARK_PREFIX$k@@"/$LATER_TEXT}"
+    fi
+    if [[ " ${nums[*]} " == *" $k "* ]] && has_token "$k" PORT; then TEXT_MARKS="$TEXT_MARKS $k"; fi
+  done
+  TEXT_MARKS="${TEXT_MARKS# }"
+  mkdir -p "$WORK_DIR"
+  TEXT_FILE="$WORK_DIR/body-$plan_id-$n-$2.md"
+  printf '%s\n' "$body" >"$TEXT_FILE"
+  TEXT_TITLE="$title"
+}
+
 # gen_plan <feature steps: all, branch or none> <PR numbers, topological order>: writes the plan script and sets
 # PLAN_FILE, CONSENT, PLAN_N_STEPS. "branch" takes only the steps that move the feature branch itself (what the PRs
 # need), "all" its PR steps too.
 gen_plan() {
   local fmode="$1"
   shift
-  local nums=("$@") n m b ob members root c comments label_line url_ref body_refs body l t
+  local nums=("$@") n m b ob members root c comments label_line url_ref l t k
   local -a force_list=() leases_eol=() leases_origin=() expect_prs=() ported=() skipped=() roots=() feat_parts=()
+  local -a fills=() rewrites=() rewrite_list=() fill_list=()
   local n_port=0 n_update=0 n_restack=0 n_base=0 n_move=0 n_olabel=0 n_label=0 n_groups=0 n_group_prs=0 label_create=""
   local plan_id created hops ftoks="" feat_n="" feat_url=""
   if [[ "$fmode" == "all" ]]; then
@@ -1939,22 +2319,23 @@ gen_plan() {
       ported+=("#$n")
       local draft_flag="" kind="PR"
       if [[ $(jq -r '.isDraft' <<<"${P_JSON[$n]}") == "true" ]]; then draft_flag=" --draft"; kind="draft PR"; fi
-      body=$(gh pr view "$n" --repo "$EOLIVELLI_REPO" --json body --jq '.body' 2>"$TMP/gh.err") ||
-        die "cannot read the body of $EOLIVELLI_REPO#$n: $(tr '\n' ' ' <"$TMP/gh.err")"
-      body_refs=$(grep -oE '(^|[^A-Za-z0-9_/])#[0-9]+' <<<"$body" | grep -oE '#[0-9]+' | sort -u | paste -sd' ' - || true)
       local what="head ${P_SHA[$n]:0:10}" refs_note=""
       if [[ -n "${P_GROUP[$n]:-}" ]]; then what="as rebased in the RETARGET step"; fi
-      if [[ -n "$body_refs" ]]; then refs_note="; the body references $body_refs become $EOLIVELLI_REPO#<n>"; fi
-      new_step "#$n PORT: push $b ($(cut -f1 <<<"${P_GITLOG[$n]}" | sed '/^$/d' | wc -l) commit(s), $what) to origin and open a $kind with base ${P_DBASE[$n]} and label $ORIGIN_LABEL$refs_note"
+      write_texts "$n" port
+      if [[ -n "$TEXT_MARKS" ]]; then
+        refs_note="; the numbers of the origin PRs of #${TEXT_MARKS// /, #} are filled in at the end of the plan"
+        fills+=("$n")
+      fi
+      new_step "#$n PORT: push $b ($(cut -f1 <<<"${P_GITLOG[$n]}" | sed '/^$/d' | wc -l) commit(s), $what) to origin and open a $kind with base ${P_DBASE[$n]} and label $ORIGIN_LABEL, its title and description translated for $ORIGIN_REPO$refs_note"
       [[ -n "${P_GROUP[$n]:-}" ]] || emit "expect_ref eolivelli $b ${P_SHA[$n]}"
       emit "expect_ref origin $b ${P_OLEASE[$n]}"
       emit "no_origin_pr $b"
       emit_lower_check "$n"
+      emit "fork_lease $n $(fork_fp "$n")"
+      emit "BODY_FILE=$(qv "$TEXT_FILE")"
+      emit "TITLE=$(qs "$TEXT_TITLE")"
+      emit 'public_text "$BODY_FILE" "$TITLE"'
       emit "opush origin $(src_of "$n"):refs/heads/$b"
-      emit "BODY_FILE=$(qv "$WORK_DIR/body-$plan_id-$n.md")"
-      emit "gh pr view $n --repo $EOLIVELLI_REPO --json body --jq '.body | gsub(\"(?<p>^|[^A-Za-z0-9_/])#(?<n>[0-9]+)\"; \"\\(.p)eolivelli/cassandra#\\(.n)\")' >\"\$BODY_FILE\""
-      emit "TITLE=\$(gh pr view $n --repo $EOLIVELLI_REPO --json title --jq .title)"
-      emit 'no_private_text "$BODY_FILE" "$TITLE"'
       emit "OUT=\$(ogh pr create --repo $ORIGIN_REPO --head $b --base $(qv "${P_DBASE[$n]}")$draft_flag --label $ORIGIN_LABEL --title \"\$TITLE\" --body-file \"\$BODY_FILE\")"
       emit "URL_$n=\$(grep -oE '^https://github\\.com/datastax/cassandra/pull/[0-9]+\$' <<<\"\$OUT\" | tail -n 1 || true)"
       emit "[[ -n \"\$URL_$n\" ]] || fail \"gh pr create printed no PR URL: \$OUT\""
@@ -2000,6 +2381,8 @@ gen_plan() {
       emit "ogh pr edit $m --repo $ORIGIN_REPO --add-label $ORIGIN_LABEL"
       end_step
     fi
+    # BODY: at the end of the plan, after every push and base change.
+    if has_token "$n" BODY; then rewrites+=("$n"); fi
     if has_token "$n" LABEL; then
       n_label=$((n_label + 1))
       ported_label_step
@@ -2053,6 +2436,8 @@ gen_plan() {
         emit "no_origin_pr $FEAT_BRANCH"
         emit "BODY_FILE=$(qv "$WORK_DIR/body-$plan_id-feat.md")"
         emit "printf '%s\\n' $(qs "$FEAT_BODY") >\"\$BODY_FILE\""
+        if public_problem "$FEAT_TITLE"$'\n'"$FEAT_BODY"; then die "the text of the feature branch's PR $PUB_WHY: $PUB_LINE"; fi
+        emit "public_text \"\$BODY_FILE\" $(qs "$FEAT_TITLE")"
         emit "OUT=\$(ogh pr create --repo $ORIGIN_REPO --head $FEAT_BRANCH --base $MAIN_BRANCH --draft --label $ORIGIN_LABEL --title $(qs "$FEAT_TITLE") --body-file \"\$BODY_FILE\")"
         emit "URL_FEAT=\$(grep -oE '^https://github\\.com/datastax/cassandra/pull/[0-9]+\$' <<<\"\$OUT\" | tail -n 1 || true)"
         emit "[[ -n \"\$URL_FEAT\" ]] || fail \"gh pr create printed no PR URL: \$OUT\""
@@ -2075,7 +2460,41 @@ gen_plan() {
     esac
     end_step
   done
+
+  # The titles and descriptions: of the open origin PRs that differ (BODY), then the numbers of the PRs opened by this
+  # plan in the descriptions of those it opened (made with LATER_TEXT in their place).
+  for n in ${rewrites[@]+"${rewrites[@]}"}; do
+    m=$(ofield "$n" .number)
+    write_texts "$n" final
+    rewrite_list+=("#$m${TEXT_MARKS:+ (with the number(s) of the origin PR(s) of #${TEXT_MARKS// /, #})}")
+    new_step "#$n BODY: rewrite ${P_BODY_WHAT[$n]} of origin PR #$m from eolivelli PR #$n, translated for $ORIGIN_REPO"
+    emit "fork_lease $n $(fork_fp "$n")"
+    emit "origin_lease $m $(origin_fp "$n")"
+    emit "BODY_FILE=$(qv "$TEXT_FILE")"
+    emit "TITLE=$(qs "$TEXT_TITLE")"
+    for k in $TEXT_MARKS; do emit "fill_mark $k \"\$URL_$k\""; done
+    emit 'public_text "$BODY_FILE" "$TITLE"'
+    emit "ogh pr edit $m --repo $ORIGIN_REPO --title \"\$TITLE\" --body-file \"\$BODY_FILE\""
+    emit 'rm -f "$BODY_FILE"; BODY_FILE=""'
+    end_step
+  done
+  for n in ${fills[@]+"${fills[@]}"}; do
+    write_texts "$n" final
+    fill_list+=("#$n")
+    new_step "#$n PORT (end): write the number(s) of the origin PR(s) of #${TEXT_MARKS// /, #}, opened by this plan, into the description of the origin PR of #$n"
+    emit "fork_lease $n $(fork_fp "$n")"
+    emit "M=\${URL_$n##*/}"
+    emit "expect_pr $ORIGIN_REPO \"\$M\" OPEN $(qv "${P_DBASE[$n]}")"
+    emit "BODY_FILE=$(qv "$TEXT_FILE")"
+    emit "TITLE=$(qs "$TEXT_TITLE")"
+    for k in $TEXT_MARKS; do emit "fill_mark $k \"\$URL_$k\""; done
+    emit 'public_text "$BODY_FILE" "$TITLE"'
+    emit "ogh pr edit \"\$M\" --repo $ORIGIN_REPO --title \"\$TITLE\" --body-file \"\$BODY_FILE\""
+    emit 'rm -f "$BODY_FILE"; BODY_FILE=""'
+    end_step
+  done
   emit ''
+  emit 'remove_texts'
   emit 'echo "PLAN_DONE $PLAN_ID"'
   PLAN_N_STEPS=$STEP_NO
   write_plan_file
@@ -2090,6 +2509,12 @@ gen_plan() {
   [[ $n_olabel -eq 0 ]] || parts+=("add label $ORIGIN_LABEL to $n_olabel existing origin PR(s)")
   [[ "$label_create" != "yes" ]] || parts+=("create the label $PORTED_LABEL on $EOLIVELLI_REPO")
   [[ $n_label -eq 0 ]] || parts+=("label $n_label eolivelli PR(s) $PORTED_LABEL")
+  if [[ ${#rewrite_list[@]} -gt 0 ]]; then
+    parts+=("then rewrite the description and the title of ${#rewrite_list[@]} existing origin PR(s) from their eolivelli PR(s), translated for $ORIGIN_REPO: $(printf '%s, ' "${rewrite_list[@]}" | sed 's/, $//')")
+  fi
+  if [[ ${#fill_list[@]} -gt 0 ]]; then
+    parts+=("then write the numbers of the origin PRs this plan opens into the description(s) of ${#fill_list[@]} of them (those of ${fill_list[*]})")
+  fi
   s=$(printf '%s; ' "${parts[@]}")
   s="${s%; }"
   if [[ ${#nums[@]} -gt 0 ]]; then
@@ -2379,9 +2804,10 @@ merge_mode() {
   fi
   [[ -n "$subject" ]] || merge_refuse "the message file $MERGE_MSG_FILE has no subject (its first line)."
   [[ -n "$body" ]] || body="Pull request #$m."
-  if names_private "$subject"$'\n'"$body"; then
-    merge_refuse "the squash message names one of the project's own branches ($PRIVATE_GLOB): the owner rewords it" \
-      "(the PR description, or a message file with --merge-message)."
+  # The same guard as for a title or a description written on datastax/cassandra.
+  if public_problem "$subject"$'\n'"$body"; then
+    merge_refuse "the squash message $PUB_WHY (in the line \"$PUB_LINE\"): the owner rewords it (the PR title or" \
+      "description on $EOLIVELLI_REPO, which the sync then copies, or a message file with --merge-message)."
   fi
 
   # The origin PRs stacked on the branch (GitHub gives them base the feature branch when it deletes the branch), and
@@ -2715,6 +3141,12 @@ post_rules
 # The feature branch's row first, then the PRs, base before upper.
 RESULTS=$({ feat_json; for n in "${TOPO[@]}"; do echo "${P_EVAL[$n]}"; done; } | jq -cs '.')
 PR_RESULTS=$(jq -c 'map(select(.kind != "feature"))' <<<"$RESULTS")
+
+if [[ "$MODE" == "bodydiff" ]]; then
+  body_diff
+  rate_note
+  exit 0
+fi
 
 if [[ "$MODE" == "json" ]]; then
   jq '.' <<<"$RESULTS"
