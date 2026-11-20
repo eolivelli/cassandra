@@ -2513,7 +2513,8 @@ emit_plan_header() {
   emit ''
   emit "echo \"PLAN \$PLAN_ID\""
   emit '# This file by its full path (git -C "$REPO" would read a relative one against the checkout).'
-  emit 'SELF=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/$(basename "${BASH_SOURCE[0]}") || SELF=""'
+  emit 'SELF=$(CDPATH="" cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) &&'
+  emit '  SELF+="/$(basename -- "${BASH_SOURCE[0]}")" || SELF=""'
   emit 'GOT=$(git -C "$REPO" hash-object --no-filters -- "$SELF" 2>/dev/null || true)'
   emit 'if [[ ! "$GOT" =~ ^[0-9a-f]{40,64}$ ]]; then'
   emit '  echo "PLAN_CHANGED $PLAN_ID: git cannot hash this file, so it cannot be checked against the" \'
@@ -3634,7 +3635,8 @@ if [[ "$MODE" == "check" ]]; then
     P_TEXT[$N]+=" it), or sync all."
   elif [[ "${P_CLASS[$N]}" == "ACT" && -n "$L" && -z "${P_GROUP[$N]:-}" ]] && origin_syncs "$L"; then
     P_CLASS[$N]=WAIT
-    P_TEXT[$N]="its lower PR #$L must be synced first (NEXT $(next_of "$L")): run the check of #$L first, or sync all."
+    P_TEXT[$N]="its lower PR #$L must be synced first (NEXT $(next_of "$L")): run the check of #$L first, or sync"
+    P_TEXT[$N]+=" all."
   fi
   [[ ${#INCLUDED[@]} -gt 0 ]] || INCLUDED=("$N")
 

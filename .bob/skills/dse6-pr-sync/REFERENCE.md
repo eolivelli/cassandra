@@ -347,8 +347,10 @@ Every mode but `--json` writes its full detail to a run directory, `~/.cache/dse
 day, and prints a short summary on stdout. Add `--verbose` (anywhere among the arguments) for the full output on stdout,
 as before 2026-11-20: only when the owner asks for it. It differs from the earlier output only in the consent
 (`CONSENT_DETAIL=`, the long text, before the short `CONSENT=`), the plan id of the `RUN=` line, the sections named by
-`ERROR`, `MERGE=REFUSED` and `PLAN_EXPIRED` lines, and a refusal inside a command substitution of the plan script, which
-its `STEP_FAIL` now names (`PRIVATE: …`) instead of `the command above failed`.
+`ERROR`, `MERGE=REFUSED`, `PLAN_CHANGED`, `PLAN_EXPIRED` and `PLAN_ALREADY_RUN` lines, the references to SKILL.md's
+sections that the `MERGE=REFUSED` reasons and the `WAIT` texts of `--check` no longer make (`(section 3 or 6)`,
+`(section 6)`), and a refusal inside a command substitution of the plan script, which its `STEP_FAIL` now names
+(`PRIVATE: …`) instead of `the command above failed`.
 
 | File | What it holds |
 |------|---------------|
