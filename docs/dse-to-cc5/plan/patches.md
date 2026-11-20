@@ -4218,6 +4218,19 @@ The owner, on this plan's open questions:
     by the restack. The replies, the squash message and the prompt of the next sync and `--merge 80` are for the owner
     (the batch writes nothing on datastax/cassandra).
 
+59. The sync skill's output and consent (decision 3fj, 2026-11-20; the owner: "The bob skill to sync PR uses too many
+    tokens, we have to simplify it", and, through the coordinator, the brief of the batch: the full table, every step,
+    every body diff and PORT text written to files, "never print full diffs or full description texts on stdout unless
+    a `--verbose` flag is given", the consent short and bound to the plan). `.bob/skills/dse6-pr-sync`: SKILL.md of
+    about 130 lines, the rest in `REFERENCE.md`, which the output names section by section; a sync is one command,
+    `--plan`, whose summary groups the PRs and lists what needs attention, the detail in a run directory; the consent
+    `yes, run sync plan <id>: <counts of the writes on each repository>`, `<id>` the start of the plan file's hash,
+    which the plan script checks before it runs (`PLAN_CHANGED`); for a merge `yes, merge #<n> at <sha> into
+    HCD-608-dse-to-hcd2-feat as plan <id>…`. Every rule of the skill is unchanged; `--verbose` gives the earlier output.
+    Decided while the batch was prepared, not by the owner, who can overrule it: the changed lines of the descriptions
+    shown on stdout when they are 40 or fewer in all (else the owner reads `texts.txt`); the new PR texts shown by size
+    only.
+
 Also decided: the generic in-JVM dtest fix (`Instance`, `WithProperties`) is its own PR off `main-5.0`, P00, merged
 before P13; `DseCompat` lands whole in P02 (its texts per 1.8: P11 and P12 extend them). The six restored legacy framing
 files keep their ASF header (decision of 2026-09-25, section 1.3). On 7.2.2, decided on 2026-10-28 while the patches
