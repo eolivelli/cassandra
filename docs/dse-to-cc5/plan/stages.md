@@ -5605,6 +5605,95 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    preview and P38; all green. Review: one round, every finding fixed (the bodies, the wording of the rule, the
    scenario, the gate, the plan's tables and notes). `plan/patches.md` is updated (sections 2, 3, 4, 5, 7.1 and 8).
 
+3fh. (2026-11-20) **The sync skill keeps the titles and descriptions of the origin PRs equal to the fork's, translated,
+   and writes nothing on datastax/cassandra that names the fork.**
+   1. The request. The owner, on the skill writing an origin PR's description only when it ports the PR: "I can have
+      the skill learn to refresh upstream descriptions from the fork", then "yes, please, ensure that it removes any
+      reference to "eolivelli"". The origin texts had gone stale since their ports (3fg item 4): #2839's first
+      sentence had been cut by hand on datastax/cassandra (its reference to the fork removed, the words around it
+      left), and it still said it waits for the PRs below it; the chain lines of #2739, #2741, #2742, #2751, #2752 and
+      #2753 were the old ones; #2789, #2790, #2791 and #2806 named the project's own branches; and a `PORT` wrote every
+      reference to a fork PR as `eolivelli/cassandra#<n>`.
+   2. The translation (`.bob/skills/dse6-pr-sync/pr-sync-status.sh`, one code path for a `PORT` and for the refresh):
+      `#80` and `eolivelli/cassandra#80` of a PR of the series become `#<m>`, its origin PR, open or merged (a fork PR
+      closed after its origin PR was merged, as P00 to P02 and the first P03, counts with that merged PR); a PR URL of
+      the fork becomes the origin PR's URL; an open PR of the series not on origin yet becomes "a later PR" ("PR #80",
+      "the PR #80" too), and in a plan that ports it its number is filled in at the end of the plan; ", ported from
+      #79", " (ported from #79)" and "fork PR " before a reference are removed; a branch, file or comparison URL of the
+      fork becomes the same URL on datastax/cassandra when its branches are there, else, in an inline Markdown link, the
+      link becomes its text. Nothing else of the text changes. Refused, the PR then a `STOP` naming the line and nothing
+      written for it: a reference the translation cannot map (no PR of the series, a closed fork PR whose origin PR is
+      not merged, a PR whose origin PR was closed without merge), a line saying that a closed fork PR is closed (its
+      number is a merged PR on datastax/cassandra), a PR number glued to a word or to another number (`PR#80`,
+      `#80#81`), a link to a PR not on origin yet (`#80` is the form to use), a fork URL with a fragment, a plain,
+      angle-bracket or reference-style link to a branch not on origin, "ported from" or "fork PR" left over, a title or
+      description longer than GitHub keeps, and, after the translation, the guard: a `dse-to-cc5*` branch (the path
+      `docs/dse-to-cc5/` aside), or a word of the guard list of the script (the fork owner's name and a list of tool and
+      vendor names and attribution phrases), in any case. Decided while the batch was prepared, not by the owner, who
+      can overrule it (7.1.57): the words "a later PR", and what is refused rather than dropped.
+   3. The action `BODY`: an open origin PR of the gh user whose title or description differs from the eolivelli PR's,
+      translated, gets both rewritten (`gh pr edit --title --body-file`), at the end of the plan after every push and
+      base change; the comparison ignores carriage returns, blanks at the ends of lines and blank lines at the end.
+      The plan reads both texts again before it writes (`LEASE`), and checks the text against the guard once more.
+      Never on a merged or closed origin PR, the feature branch's PR against `main`, or outside the series; an origin
+      PR of someone else whose text no longer matches is a `STOP`; the integration PR has it too. The consent says how
+      many descriptions are rewritten ("then rewrite the description and the title of <k> existing origin PR(s) from
+      their eolivelli PR(s), translated for datastax/cassandra: #…", after the force-pushes). `--body-diff`
+      (read-only) prints, for each `BODY`, the title now and new and the unified diff of the description, for each
+      `PORT` the text it writes, then the refused PRs and a summary line, for the owner to see before the consent. The
+      same guard covers the messages of the commits the skill pushes for a PR (it named only the project's branches
+      before) and the squash message of `--merge`, the `--merge-message` file included (`MERGE=REFUSED`); the labels
+      and the feature branch's PR text are fixed, the feature branch is pushed there only with commits already on
+      datastax/cassandra, and the skill comments only on the fork.
+   4. Commits on `dse-to-cc5-integration` (author and committer `enrico.olivelli@ibm.com`): `be2b3fd8b7` (the
+      translation, `BODY`, `--body-diff`, the guard, SKILL.md, the mock scenarios), `9a1de0c9b0`, `8a607219df` and
+      `d49037b8e9` (the review's findings). Mock suite: `t_body_refresh`, `t_body_guard`, `t_body_foreign`,
+      `t_body_with_restack`, `t_merge_message_guard`, and the scenarios that checked the old `eolivelli/cassandra#<n>`
+      form now check the translation; 836 checks in 58 scenarios, all green. SKILL.md: **Titles and descriptions** (the
+      rules, the guard, `--body-diff`, a note for the owner), `BODY` in the tables, § 3b and § 6b run `--body-diff`
+      before the consent, § 1's REST budget, § 4, § 7, § 8 and § 9.
+   5. The real data, read-only (the fork PRs with `gh`, the origin PRs once each with unauthenticated REST, the
+      translation run offline with the skill's own programs): the origin PRs of 39 of the 40 open fork PRs of the series
+      (the integration and preview PRs included) differ from the translation, all but #2817 (P40); #2807 (P39) also in
+      its title (the fork's names DSE 5.1 too). Every closed fork PR the descriptions name (#75, #77, #78, #79) has its
+      origin PR merged (#2733, #2736, #2737, #2738), and no other number is named. Two fork descriptions were reworded,
+      their meaning unchanged: #94 (the preview's mock PR), whose first line named the fork's owner ("keeps the branch
+      `dse-to-hcd-server-side-preview` in sync between eolivelli/cassandra and datastax/cassandra" became "… in sync
+      between the repository where it is built and datastax/cassandra"), and #137 (P03), whose first paragraph said "#79
+      is closed.", which on datastax/cassandra would have read "#2738 is closed." for a merged PR (now "The earlier PR
+      of this patch on the repository where it is built is closed."). None is refused now. Each of those 39 gets a
+      `BODY` at the next sync when its row is an action or `DONE`, the PR below it is neither a `SKIP`, `OWNER` nor
+      `STOP`, and its origin PR is the gh user's own (they all are); the others wait until that is fixed.
+   6. Out of the skill's reach, for the owner: the merged origin PRs #2733, #2736, #2737, #2738 and #2836 keep their
+      descriptions as merged, with `eolivelli/cassandra#<n>` references (the skill never writes a merged PR; they can
+      be edited by hand on datastax/cassandra); and two squash commits on the origin feature branch name the fork in
+      their messages, `e41946311c` (P02, #2737) and `8ad20c53ac` (P02's follow-up, #2836), which only a rewrite of the
+      feature branch would change. Recommended: edit the five descriptions by hand; leave the commits.
+   7. The integration branch: the skill commits, then `dse-to-cc5` merged; `dse-to-cc5-split-fixes` set equal to it.
+      No code patch changes; `HCD-608-integration` (#132) not rebuilt (7.1.51), the lab pin not moved.
+   Review: three rounds. The first found 31 points (4 major), all fixed but two, answered: the commits the feature
+   branch pushes to datastax/cassandra are not checked, being already there (item 3); jq 1.6 was checked on the real
+   texts with its own `sub` and `gsub` (byte for byte the same), not with a jq 1.6 binary. Fixed: a plain link to a
+   branch not on origin, a closed fork PR said to be closed, "PR #80", leading zeros, long numbers and texts, close
+   spellings of the list now refused or translated rather than dropped; the marks chosen once every `STOP` is settled;
+   the other author's PR a `STOP` of its own; `--check`'s references and REST cost; the `PORT` texts in `--body-diff`;
+   the consent's order; the merge check's PR through stdin; the owner's note; the test inputs built from the script's
+   list; new negative cases (`t_body_foreign`, the leases, the plan's own text check, a title-only `--check`); #137
+   reworded (item 5) and the merged leftovers recorded (item 6). The second found two regressions of the first round's
+   fixes and was fixed in `8a607219df`: a `BODY` could be planned for another user's PR when its text named a PR the
+   same plan ports (now never; the plan's lease also covers the author), and for a PR above a `STOP` (now none, as for
+   the other actions); also "the PR #80", a number glued to a word (refused), a closed fork PR said closed before the
+   reference or through its URL, a phrase of the list split by a line break, more test cases. One point answered, not
+   changed: the guard list in the tracked script names the tool and vendor words; the owner's brief allows that list in
+   the script, phrased without explanation. The third found no blocker; fixed in `d49037b8e9`: the lengths measured with
+   a PR not on origin yet written as a nine-digit number with "the PR" kept (a text at the limit could have grown past
+   it once the number was filled in), `#80#81` refused, a phrase split by a line break checked by the plan too (tested)
+   and its line shown, "The #80" giving "A later PR", the lease message naming the head repository; accepted: a line
+   with the word "closed" near a closed fork PR is refused even when it says something else (SKILL.md says so). Its
+   re-check of those fixes found two nits, fixed in the same commit (only the first glued number looked for, its
+   leading punctuation dropped), and a broader rule, kept and documented: any word without "/" glued to a number is
+   refused (`file.md#12` too). `plan/patches.md` is updated (sections 7.1 and 8).
+
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
