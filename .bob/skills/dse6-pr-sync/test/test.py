@@ -2226,6 +2226,106 @@ def t_merged_into_parent_retarget():
     check('origin dse6/p02-flag still holds the merge', e.ref(e.ori, 'dse6/p02-flag') == mc)
 
 
+def watch_heads_in_bases(e):
+    """A hook of the origin repository: after every push, an open origin PR whose head is in its base (which GitHub
+    would mark merged, or show without commits) is written to the returned file. Run by hand, it checks the state after
+    the last base change too."""
+    found = os.path.join(e.t, 'heads-in-bases.txt')
+    hook = os.path.join(e.ori, 'hooks', 'post-receive')
+    write(hook, '#!%s -I\n' % sys.executable + '''import json, subprocess
+with open(%r, 'a') as f:
+    f.write('push\\n')
+st = json.load(open(%r))
+def sha(b):
+    r = subprocess.run(['git', 'rev-parse', '--verify', '-q', 'refs/heads/' + b], capture_output=True, text=True)
+    return r.stdout.strip()
+for p in st['origin']['prs']:
+    h, b = sha(p['head']), sha(p['base'])
+    if p['state'] == 'open' and h and b and not subprocess.run(['git', 'merge-base', '--is-ancestor', h, b]).returncode:
+        with open(%r, 'a') as f:
+            f.write('#%%d %%s in %%s\\n' %% (p['number'], p['head'], p['base']))
+''' % (found + '.pushes', e.state, found))
+    os.chmod(hook, 0o755)
+    return found
+
+
+def t_move_to_bottom():
+    print('a PR moved from the middle of a stack to its bottom: the bases change before a push puts a head in a base')
+    e = Env('move_to_bottom')
+    # the preview, a lower PR number on the feature branch, merges the top: it holds the moved PR and is synced first
+    p04 = e.branch('dse6/p04-nodes-import', 'main', ['f04a', 'f04b'])
+    p05 = e.branch('dse6/p05-startup-checks', 'dse6/p04-nodes-import', ['f05'])
+    p03 = e.branch('dse6/p03b-dse-local-keyspaces', 'dse6/p05-startup-checks', ['f03'])
+    e.branch('dse6/p06-auth-index', 'dse6/p03b-dse-local-keyspaces', ['f06'])
+    e.eolpr(80, 'dse6/p04-nodes-import', FEAT)
+    e.eolpr(81, 'dse6/p05-startup-checks', 'dse6/p04-nodes-import')
+    e.eolpr(137, 'dse6/p03b-dse-local-keyspaces', 'dse6/p05-startup-checks')
+    e.eolpr(82, 'dse6/p06-auth-index', 'dse6/p03b-dse-local-keyspaces')
+    build_preview(e, ['dse6/p06-auth-index'])
+    e.eolpr(PREVIEW_PR, PREVIEW, FEAT, title='HCD-608: [PREVIEW] the server-side stacks merged')
+    full_port(e)
+    # The owner moves P03 to the bottom on eolivelli: FEAT <- P03 <- P04 <- P05 <- P06, then the three bases.
+    feat = e.ref(e.eol, FEAT)
+    restack_eol(e, ['dse6/p03b-dse-local-keyspaces'], p05, feat)
+    restack_eol(e, ['dse6/p04-nodes-import', 'dse6/p05-startup-checks'], feat,
+                e.ref(e.eol, 'dse6/p03b-dse-local-keyspaces'))
+    restack_eol(e, ['dse6/p06-auth-index'], p03, e.ref(e.eol, 'dse6/p05-startup-checks'))
+    e.load()
+    e.eol_pr(137)['base'] = FEAT
+    e.eol_pr(80)['base'] = 'dse6/p03b-dse-local-keyspaces'
+    e.eol_pr(82)['base'] = 'dse6/p05-startup-checks'
+    e.save()
+    build_preview(e, ['dse6/p06-auth-index'])
+    in_p04 = subprocess.run(['git', '-C', e.eol, 'merge-base', '--is-ancestor', 'dse6/p03b-dse-local-keyspaces',
+                             'dse6/p04-nodes-import'], env=BASE_ENV).returncode == 0
+    check('the move is ready on eolivelli: P03 on the feature branch, under the new P04',
+          e.ref(e.eol, 'dse6/p04-nodes-import') != p04 and in_p04
+          and sh('git', '-C', e.eol, 'rev-parse', 'dse6/p03b-dse-local-keyspaces~1') == feat)
+    rc, out, err = e.run('--plan')
+    n = nexts(out)
+    check('status: 137, 80 and 82 RESTACK+BASE, 81 and the preview RESTACK, no STOP', n == {
+        '137': 'RESTACK+BASE', '80': 'RESTACK+BASE', '81': 'RESTACK', '82': 'RESTACK+BASE',
+        str(PREVIEW_PR): 'RESTACK'}, out + err)
+    s137r, s137b = step_no(out, '#137 RESTACK'), step_no(out, '#137 BASE')
+    s80r, s80b = step_no(out, '#80 RESTACK'), step_no(out, '#80 BASE')
+    s81, s82r, s82b = step_no(out, '#81 RESTACK'), step_no(out, '#82 RESTACK'), step_no(out, '#82 BASE')
+    spv = step_no(out, '#%d RESTACK' % PREVIEW_PR)
+    check('the plan order: P03 pushed and given the feature branch before its old base P05, which holds it, is pushed'
+          ' (the preview, which holds it too but is no PR\'s base, first)',
+          None not in (spv, s137r, s137b, s80r, s80b, s81, s82r, s82b)
+          and spv < s137r < s137b < s80r < s80b < s81 < s82r < s82b, out)
+    c = consent(out)
+    check('the consent: restack 5, change the base of 3, 5 force-pushes',
+          'restack 5' in c and 'change the base of 3' in c and '5 force-push(es) with lease' in c, c)
+    found = watch_heads_in_bases(e)
+    rc, log = e.run_plan(out)
+    check('plan ran', rc == 0 and 'PLAN_DONE' in log, log)
+    sh(os.path.join(e.ori, 'hooks', 'post-receive'), cwd=e.ori)
+    pushes = len(read(found + '.pushes').splitlines()) if os.path.exists(found + '.pushes') else 0
+    check('no origin PR had its head in its base after any of the 5 pushes, nor after the last base change',
+          pushes == 6 and not os.path.exists(found),
+          '%d run(s); %s' % (pushes, read(found) if os.path.exists(found) else ''))
+    branches = ['dse6/p03b-dse-local-keyspaces', 'dse6/p04-nodes-import', 'dse6/p05-startup-checks',
+                'dse6/p06-auth-index']
+    check('origin mirrors eolivelli, with the new bases', mirrored(e, branches + [PREVIEW])
+          and [e.opr(b)['base'] for b in branches] == [FEAT, 'dse6/p03b-dse-local-keyspaces',
+                                                         'dse6/p04-nodes-import', 'dse6/p05-startup-checks'],
+          str([e.opr(b) for b in branches]))
+    rc, out, err = e.run()
+    check('rerun: all DONE', set(nexts(out).values()) == {'DONE'}, out + err)
+    # The watch itself: the push the plan avoids (P05, which holds P03, while P03's PR is still on P05) is caught.
+    set_origin(e, 'dse6/p03b-dse-local-keyspaces', base='dse6/p05-startup-checks')
+    e.checkout_remote('z', 'ori', 'dse6/p05-startup-checks')
+    e.commit('f05b', 'more\n', 'more of p05')
+    e.g('push', '-q', 'ori', 'z:refs/heads/dse6/p05-startup-checks')
+    check('the watch catches a head pushed into its base', os.path.exists(found)
+          and '#%d dse6/p03b-dse-local-keyspaces in dse6/p05-startup-checks' % opr_n_of(e, branches[0]) in read(found))
+
+
+def opr_n_of(e, head):
+    return [p for p in e.load()['origin']['prs'] if p['head'] == head][0]['number']
+
+
 def approve(e, head, user='teammate', state='APPROVED', sha=None):
     """Adds a review to the open origin PR of head (by default an approval at its current head)."""
     e.load()
@@ -2569,8 +2669,8 @@ TESTS = [t_full_port, t_check_single, t_restack, t_base_change, t_retarget, t_re
          t_dse51_merged_commits, t_docs_root, t_old_layout, t_old_bases, t_merged_before_rename, t_stale_clone,
          t_layout_bases, t_feat_direction, t_feat_create_guards, t_feat_pr, t_feat_pr_stop, t_feat_main_ahead,
          t_feat_rebase_stale, t_integration, t_integration_main, t_preview_after_merge, t_private_guard,
-         t_merged_into_parent, t_merged_into_parent_retarget, t_merge_happy, t_merge_refusals, t_merge_old_approval,
-         t_merge_checks, t_merge_head_moved, t_merge_verify_mismatch, t_merge_children]
+         t_merged_into_parent, t_merged_into_parent_retarget, t_move_to_bottom, t_merge_happy, t_merge_refusals,
+         t_merge_old_approval, t_merge_checks, t_merge_head_moved, t_merge_verify_mismatch, t_merge_children]
 
 
 def main():

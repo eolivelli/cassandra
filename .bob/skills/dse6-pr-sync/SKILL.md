@@ -58,11 +58,20 @@ on `main` is a `STOP` instead (its own rules, below), and P00's #75, still open 
 datastax/cassandra, stays `DONE` (or `ORIGIN_LABEL`, `LABEL`) like any merged PR.
 
 **Stacked PRs.** Some PRs have as base another PR's branch, not the feature branch, and the stacks form a tree. Example
-(the stack as of 2026-11-19): #80 (`dse6/p04-nodes-import`, base `HCD-608-dse-to-hcd2-feat`) ← #81
-(`dse6/p05-startup-checks`) ← #85 (`dse6/p09-sai-pin`) ← #84 (`dse6/p08-commitlog-hints`) ← …, with #90
-(`dse6/p18-tls-ports`) beside #89 on #88 (`dse6/p11-handshake`). The script orders the PRs base before upper (ties:
-lower PR number first) and syncs them in that order, so a lower branch is always on origin, at the right SHA, before the
-PR above it is pushed or retargeted.
+(the stack as of 2026-11-20): #137 (`dse6/p03b-dse-local-keyspaces`, base `HCD-608-dse-to-hcd2-feat`) ← #80
+(`dse6/p04-nodes-import`) ← #81 (`dse6/p05-startup-checks`) ← #85 (`dse6/p09-sai-pin`) ← #84
+(`dse6/p08-commitlog-hints`) ← …, with #90 (`dse6/p18-tls-ports`) beside #89 on #88 (`dse6/p11-handshake`). The script
+orders the PRs base before upper (ties: lower PR number first) and syncs them in that order, so a lower branch is always
+on origin, at the right SHA, before the PR above it is pushed or retargeted.
+
+**A PR moved down a stack.** When the owner moves a PR lower in its stack on eolivelli (P03, from above #89 to the
+bottom, on 2026-11-20: the branches restacked and the eolivelli bases of the moved PR, of the PR it now sits under and
+of the PR that was above it changed), those three PRs are a `RESTACK+BASE` and every other PR whose branch moved a
+`RESTACK`; no `STOP`. The order above is what makes it safe: the moved PR is pushed and given its new base before its
+old base branch, which now holds it, is pushed, so no origin PR ever has its head in its base (GitHub would mark such a
+PR merged). Other branches that hold it (the preview, a lower PR number on the feature branch) may be pushed before it:
+the moved PR never has them as base. For the same reason, on eolivelli the moved PR's branch is pushed and its base changed before
+its old base branch is pushed.
 
 **The two series: `dse6/*` and `dse51/*`.** The DSE 6 PRs have head branches `dse6/…` (P00 to P26, P39 and P40). The DSE
 5.1 PRs (P27 to P38, #112 and up, not numbered in P order) have head branches `dse51/…` and the same label `dse6-split`.
