@@ -5780,6 +5780,75 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    `aNodesDirectoryTheToolMayNotReadIsUnreadableNotAbsent`), the fourth (the cause in the exception text, a javadoc
    line). `plan/patches.md` is updated (sections 2, 4, 5, 6, 7.1, 8 and 10).
 
+3fj. (2026-11-20) **The sync skill made cheap to run: a short SKILL.md, one command, a compact summary with the detail
+   in files, a short consent bound to the plan file.**
+   1. The request. The owner: "The bob skill to sync PR uses too many tokens, we have to simplify it". Measured at the
+      start (`.bob/skills/dse6-pr-sync` at `e2660840e8`): SKILL.md 77 441 bytes, 969 lines, read in full at every use;
+      a sync took the status, `--body-diff` and `--plan`, each printing several lines per PR of the 40 of the series,
+      and SKILL.md had Bob repeat the steps, the consent, the diffs and the final table word for word.
+   2. SKILL.md (134 lines, 8 146 bytes) keeps what Bob needs to act: the prerequisites in one command, the sync in
+      one command (`--plan`), the fixed shape of the reply (the summary lines as printed, every line that needs
+      attention, the path of the files, the `CONSENT=` text word for word, the only text quoted), the run of the plan,
+      the other commands, `--merge`, when to report and stop, the never list in three bullets. It says never to read
+      `pr-sync-status.sh` or `test/`. Everything else moved to the new `REFERENCE.md` (about 91 KB, read one section at
+      a time with the `sed` command SKILL.md gives): the layout, the stacks, the feature, preview, integration and
+      project branches, the old layout, the titles and descriptions, the output and its files, the values of `NEXT`,
+      one section per kind of `OWNER`, `SKIP`, `WAIT` and `STOP`, SAML, the errors, `--check`, the sync, the consent,
+      the plan script and each kind of `STEP_FAIL`, the retarget, the merge, the prerequisites in detail, the full never
+      list. Every `STOP`, `OWNER`, `SKIP`, `STEP_FAIL`, `PLAN_CHANGED`, `PLAN_EXPIRED`, `MERGE=REFUSED` and `ERROR` line
+      names its section (`see REFERENCE.md#<id>`).
+   3. The output (`pr-sync-status.sh`; the decisions unchanged, only the presentation). Every mode but `--json` writes
+      `status.txt` (the full table), `texts.txt` (every body diff and every text a `PORT` writes) and `plan.txt` (every
+      step and the long consent, `CONSENT_DETAIL=`) to a run directory `~/.cache/dse6-pr-sync/run-<time>-<pid>/`, kept a
+      day, and prints a summary bounded in lines: the feature branch's row, the counts, then what needs attention (the
+      SAML read-only line, `OLD_LAYOUT`, `ORIGIN_LABEL_MISSING`, every `STOP` and `OWNER` row with the owner's command,
+      the `SKIP` PRs grouped by the PR they wait for), then the PRs grouped by `NEXT` on one line each, `DONE` as a
+      count, one short line per text written on datastax/cassandra (`+<added>/-<removed>`) and, when they are 40 lines
+      or fewer, the changed lines themselves. `--plan` alone is a sync; the status and `--body-diff` stay, optional.
+      `--verbose` gives the old output (with the long consent as `CONSENT_DETAIL=`). The plan script, without
+      `--verbose`, writes its steps to `plan-run.log` and prints its failure, the merge's lines and one end line naming
+      the new PRs. Not done (optional in the brief): a cache of the REST reads between runs.
+   4. The consent: `CONSENT=yes, run sync plan <id>: <k> force-push(es), <k> base change(s), <k> description
+      rewrite(s), <k> new PR(s)[, <k> description fill(s)][, <k> push(es) without force][, <k> label(s)] on
+      datastax/cassandra[; … on eolivelli/cassandra][; <s> not touched (STOP, OWNER or SKIP)[, <a> of them left on old
+      commits above a rebased stack]]`, and for a merge `yes, merge #<n> at <sha> into HCD-608-dse-to-hcd2-feat as plan
+      <id>[ DESPITE <reasons>][; marking it ready for review first]; then fast-forward eolivelli
+      HCD-608-dse-to-hcd2-feat to the squash`. `<id>` is the first 8 hex digits of the plan file's git blob hash; the
+      `RUN=` line passes it (`bash <plan file> <id>`) and the plan script refuses to run when its own hash differs
+      (`PLAN_CHANGED`, before the run mark, the expiry and every lease). What the owner sees of the texts before the
+      consent is the owner's rule of the brief ("never print full diffs or full description texts on stdout unless a
+      `--verbose` flag is given"): the counts and the changed lines when few, the files otherwise.
+   5. Commits on `dse-to-cc5-integration` (author and committer `enrico.olivelli@ibm.com`): `341caa4892` (the change),
+      `c44bf59f21`, `7c334ae702` and `e792cf442a` (the review's findings). Mock suite: the scenarios run with `--verbose`; every short
+      consent the suite sees is checked against the writes counted from its own plan file; new scenarios
+      `t_compact_series` (40 PRs ported, then restacked with 40 descriptions changed: the summary within 12 lines, the
+      files, the plan's two lines), `t_plan_id` (a plan file changed after the consent, a wrong or no id, the compact
+      failure lines, a `STOP` with its section and the PRs above on one `SKIP` line) and `t_skill_files` (SKILL.md
+      within 200 lines and 8 192 bytes, the section each kind of `STOP` text names, every section named exists);
+      compact checks in nine other scenarios; 1061 checks in 61 scenarios, all green.
+   6. The real data, read-only (the fork PRs with `gh`, the 46 origin PRs once each with unauthenticated REST, the
+      branches fetched into scratch mirrors, the script run against them through the suite's fake `gh`, nothing written
+      anywhere): P04 merged as #2739, the series not restacked on it, so 17 PRs `RETARGET` (#81 and the stack above it)
+      and 22 `DONE`. Before and after, stdout of each mode: status 21 510 bytes / 325 lines and 430 / 5; `--plan` 24 246
+      / 333 and 1 145 / 8; `--check 81` 4 126 / 23 and 2 109 / 19; the plan run 7 316 / 66 and 275 / 2; the status after
+      it 19 498 / 324 and 346 / 4; stderr 1 999 bytes per run before, none after. With every fork description changed
+      (38 `BODY`): `--plan` 35 658 / 372 and 2 573 / 12, `--body-diff` 35 086 / 533 and 1 912 / 5. The paths in these
+      runs are about 130 characters longer than on Bob's machine. A typical sync (SKILL.md, the plan, its run, the
+      status after, Bob's reply), at four bytes a token: about 39 000 tokens before, 3 000 after; with 38 descriptions
+      changed, about 64 000 before, 3 600 after.
+   7. The integration branch: the skill commits, then `dse-to-cc5` merged; `dse-to-cc5-split-fixes` set equal to it.
+      No code patch changes; `HCD-608-integration` (#132) not rebuilt (7.1.51); nothing written on datastax/cassandra.
+   Review: three rounds of the picky reviewer. The first (4 major, 9 minor, 13 nits): the reply template dropped rows
+   that need attention, the consent no longer showed the texts (answered: the owner's rule of the brief, recorded; the
+   changed lines added when few), the short consent left out the description fills, the label creation, the PRs above
+   a rebased stack and the merge's draft and fast-forward, the tests checked only the long consent (now every short
+   consent against its plan file); `row_anchor` misrouted some texts, fd 3 opened late, a subshell refusal reported
+   twice, the `SKIP` walk named a `DONE` PR, stale and duplicated passages of REFERENCE.md, long lines. The second
+   (1 major answered as above, 3 minor, 7 nits): wordings, the merge consent's separators, the hash of a relative path,
+   the verbose differences documented. The third found no blocker, three nits (a long line, the full list of the
+   verbose differences, the resolution of the plan's own path), fixed. The owner's rule on the texts comes from the
+   batch's brief, given through the coordinator. `plan/patches.md` is updated (7.1).
+
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
