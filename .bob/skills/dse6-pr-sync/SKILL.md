@@ -216,16 +216,18 @@ label, no text; the PRs above it are a `SKIP` as usual) when a line:
   `#1`, a datastax/cassandra number written bare), a closed fork PR whose origin PR is not merged, a PR whose origin PR
   was closed without merge;
 - says that a closed fork PR is closed (the word `closed` in the same sentence, up to 60 characters after the reference
-  or 30 before it: `#79 is closed`, `Closed: #79`): on datastax/cassandra its number is a merged PR;
-- glues a PR number to a word (`PR#80`), which the translation would not see;
+  or 30 before it: `#79 is closed`, `Closed: #79`; the word anywhere there counts, so a line such as `I closed nothing;
+  #79 is P03` is refused too): on datastax/cassandra its number is a merged PR;
+- glues a PR number to a word or to another number (`PR#80`, `#80#81`, also `file.md#12`), which the translation would
+  not see (`datastax/cassandra#2738` and a URL's fragment are fine);
 - links to a PR with no origin PR yet (write `#80` instead, which becomes `a later PR`), or to a branch of the fork that
   is not on datastax/cassandra outside an inline Markdown link (a plain, angle-bracket or reference-style URL, a link to
   a commit);
 - still says `ported from` before a fork PR, or `fork PR`;
 - or, after the translation, names a `dse-to-cc5*` branch (the path `docs/dse-to-cc5/` is fine) or holds a word of the
   guard list (`PUBLIC_DENY_RE` in the script: the fork owner's name and a list of tool and vendor names and attribution
-  phrases, in any case, also a phrase split by a line break); or when the title is longer than 256 characters, or the
-  description than 65536 (GitHub's limits).
+  phrases, in any case, also a phrase split by a line break); or when the title could be longer than 256 characters,
+  or the description than 65536 (GitHub's limits; measured with a PR not on origin yet written as a nine-digit number).
 
 The same guard applies to everything else the skill writes on datastax/cassandra: the messages of the commits it pushes
 for a PR (a `STOP` too) and the squash message of § 9 (`MERGE=REFUSED`); the labels it adds there and the feature
@@ -590,7 +592,7 @@ The reasons you may see:
 | `PRIVATE: …` | A push to datastax/cassandra, or a PR head or base, title or description there, named a `dse-to-cc5*` branch; refused before it ran. Never expected: tell the user. |
 | `PUBLIC: …` | A title or description to write on datastax/cassandra holds a word of the guard (**Titles and descriptions**); refused before it was written. Never expected: tell the user. |
 | `LEASE: the title or the description of eolivelli/cassandra#… changed since the plan was made` | The owner edited the eolivelli PR after the plan (a `PORT` or `BODY` writes the text the consent covered); nothing of that step was written. |
-| `LEASE: the state, author, title or description of datastax/cassandra#… changed since the plan was made` | Someone edited the origin PR (or closed or merged it) after the plan; its text was not overwritten. |
+| `LEASE: the state, author, head repository, title or description of datastax/cassandra#… changed since the plan was made` | Someone edited the origin PR (or closed or merged it) after the plan; its text was not overwritten. |
 | `the command above failed (exit …)` | A git or gh command failed; its error is printed just above (for example a push `rejected` or `stale info`, which is a lease failure too). |
 | `interrupted` | The plan was stopped (Ctrl-C or killed). |
 | `LEASE: the state, reviews, review threads or checks of datastax/cassandra#… changed since the consent …` | A merge plan (§ 9): a review, a thread, a check or the PR changed after the consent; nothing was merged. Make a new merge check and ask again, only if the user asks. |

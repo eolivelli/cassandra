@@ -188,7 +188,11 @@ public_problem() {
       [[ -n "$w" ]] || return 1
       PUB_WHY="holds \"$(tr -s ' ' <<<"$w" | sed -E 's/^[^[:alnum:]]+//; s/[^[:alnum:]]+$//')\" across a line break, never"
       PUB_WHY+=" written to $ORIGIN_REPO"
-      PUB_LINE="(two lines joined)"
+      # The first line that, joined with the next one, holds it.
+      PUB_LINE=$(awk -v re="$PUBLIC_DENY_RE" 'NR > 1 && tolower(prev " " $0) ~ re { print prev " / " $0; exit } { prev = $0 }' \
+        <<<"$t")
+      PUB_LINE="${PUB_LINE:-(two lines joined)}"
+      if [[ ${#PUB_LINE} -gt 160 ]]; then PUB_LINE="${PUB_LINE:0:160}..."; fi
       return 0
     fi
     w=$(sed -n "${i}p" <<<"$t" | grep -o -i -m 1 -E -e "$PUBLIC_DENY_RE" | head -n 1 |
@@ -1603,7 +1607,12 @@ skip_above() {
 TEXT_JQ_DEFS='
 def fork_ref: "(?:https://github\\.com/eolivelli/cassandra/pull/|eolivelli/cassandra#|#)[0-9]+(?![A-Za-z0-9_])";
 def hash_re: "(?<p>^|[^A-Za-z0-9_/&#])(?<w>(?:[Tt]he )?(?:PR )?)(?<q>(?:eolivelli/cassandra)?)#(?<n>[0-9]+)(?![A-Za-z0-9_])";
-def glued_re: "(?:^|[^A-Za-z0-9_/.-])[A-Za-z0-9_]*[A-Za-z_][A-Za-z0-9_]*#[0-9]+(?![A-Za-z0-9_])";
+def glued_re: "(?<=[A-Za-z0-9_])#[0-9]+(?![A-Za-z0-9_])";
+# The first number glued to a word or a number (PR#80, #80#81) on the line, with the word (its leading punctuation
+# dropped): not one of <owner>/<repo>#<n>, nor of a URL (a "/" in the word). The word by string operations, not by a
+# regular expression, which would backtrack on a long line.
+def glued($l): [first($l | match(glued_re; "g") | . as $m | ($l[0:$m.offset] | split(" ") | last // "") as $w
+  | select($w | contains("/") | not) | ($w | sub("^[^A-Za-z0-9_#]+"; "")) + $m.string)];
 def url_re: "(?<p>^|[^A-Za-z0-9_/])https://github\\.com/eolivelli/cassandra/pull/(?<n>[0-9]+)(?<s>/files|/commits)?(?![A-Za-z0-9_/#?=&%-]|[.][A-Za-z0-9])";
 def branch_url: "https://github\\.com/eolivelli/cassandra/(?:tree|blob|commits|compare)/";
 def num: sub("^0+(?=[0-9])"; "");
@@ -1643,7 +1652,8 @@ def bare_url: "(?<p>^|[^A-Za-z0-9_/(\\[])(?<u>" + branch_url + "[^)\\s<>\"`]*[^)
       (if ($l | test("ported from " + fork_ref; "i")) then {line: $i, text: $l, why: "\"ported from\" a fork PR"}
        else empty end),
       (if ($l | test("\\bfork PR"; "i")) then {line: $i, text: $l, why: "the words \"fork PR\""} else empty end),
-      (if ($l | test(glued_re)) then {line: $i, text: $l, why: "a PR number glued to a word (\($l | [match(glued_re) | .string][0] | ltrimstr(" ")))"} else empty end),
+      (glued($l) | if length > 0 then {line: $i, text: $l, why: "a PR number glued to a word or a number (\(.[0]))"}
+       else empty end),
       (if ($l | contains($markprefix)) then {line: $i, text: $l, why: "the mark \($markprefix)"} else empty end)],
    text: ($t1
     | gsub("\\[(?<x>[^\\]\n]*)\\]\\((?<u>" + branch_url + "[^)\\s]+)\\)";
@@ -1652,7 +1662,8 @@ def bare_url: "(?<p>^|[^A-Za-z0-9_/(\\[])(?<u>" + branch_url + "[^)\\s<>\"`]*[^)
     | gsub(bare_url; burl(.u) as $v | if $v then .p + $v else .p + .u end)
     | gsub(url_re; entry(.n) as $e | if $e.num then .p + "https://github.com/datastax/cassandra/pull/" + $e.num + (.s // "")
         else .p + "https://github.com/eolivelli/cassandra/pull/" + .n + (.s // "") end)
-    | gsub(hash_re; hash_of(.n) as $v | if $v == null then .p + .w + .q + "#" + .n elif $v == $later then .p + $v
+    | gsub(hash_re; hash_of(.n) as $v | if $v == null then .p + .w + .q + "#" + .n
+        elif $v == $later then .p + (if (.w | startswith("The ")) then ($v[0:1] | ascii_upcase) + $v[1:] else $v end)
         else .p + .w + $v end))}
 '
 # The comparison form of a description (norm_body) and of a title (norm_title).
@@ -1750,7 +1761,7 @@ ports_in() {
 # written for #<n>). With marks=yes, a fork PR that this run ports gets the mark of its origin PR number instead of
 # LATER_TEXT.
 translate_pr() {
-  local n="$1" title body r map="{}" marks="" refs="" e
+  local n="$1" title body r map="{}" marks="" refs="" e worst tlen blen
   title=$(jq -r '.title' <<<"${P_JSON[$n]}")
   body=$(jq -r '.body // ""' <<<"${P_JSON[$n]}")
   if [[ -z "$ORIGIN_BRANCHES_JSON" ]]; then
@@ -1768,20 +1779,27 @@ translate_pr() {
     fi
     map=$(jq -c --arg k "$r" --argjson v "$e" '. + {($k): $v}' <<<"$map")
   done
+  # The lengths are measured with every PR not on origin yet written as a number of nine digits (with "the", "PR"
+  # kept): the longest a mark filled in by the plan can make the text; LATER_TEXT is no longer than that.
+  worst=$(jq -c 'map_values(if .later or .mark then {num: "999999999"} else . end)' <<<"$map")
   TR_WHY=""
+  translate_text "$title" "$worst"
+  tlen="$TR_LEN"
+  translate_text "$body" "$worst"
+  blen="$TR_LEN"
   translate_text "$title" "$map"
   P_TR_TITLE[$n]="$TR_TEXT"
   if [[ "$TR_REFUSED" != "[]" ]]; then
     TR_WHY=$(jq -r '.[0] | "its title: \(.why) (\"\(.text)\")"' <<<"$TR_REFUSED")
-  elif [[ "$TR_LEN" -gt "$TITLE_MAX" ]]; then
-    TR_WHY="its title, translated, has $TR_LEN characters, more than GitHub keeps ($TITLE_MAX)"
+  elif [[ "$tlen" -gt "$TITLE_MAX" ]]; then
+    TR_WHY="its title, translated, may have up to $tlen characters, more than GitHub keeps ($TITLE_MAX)"
   fi
   translate_text "$body" "$map"
   P_TR_BODY[$n]="$TR_TEXT"
   if [[ -z "$TR_WHY" && "$TR_REFUSED" != "[]" ]]; then
     TR_WHY=$(jq -r '.[0] | "line \(.line) of its description: \(.why) (\"\(.text | if length > 160 then .[0:160] + "..." else . end)\")"' <<<"$TR_REFUSED")
-  elif [[ -z "$TR_WHY" && "$TR_LEN" -gt "$BODY_MAX" ]]; then
-    TR_WHY="its description, translated, has $TR_LEN characters, more than GitHub keeps ($BODY_MAX)"
+  elif [[ -z "$TR_WHY" && "$blen" -gt "$BODY_MAX" ]]; then
+    TR_WHY="its description, translated, may have up to $blen characters, more than GitHub keeps ($BODY_MAX)"
   fi
   if [[ -z "$TR_WHY" ]] && public_problem "${P_TR_TITLE[$n]}"$'\n'"${P_TR_BODY[$n]}"; then
     TR_WHY="its title or body $PUB_WHY, in the line \"$PUB_LINE\""
@@ -1863,8 +1881,8 @@ body_tokens() {
   for n in "${TOPO[@]}"; do
     text_candidate "$n" || continue
     # The translation of body_guard stands, unless a PR it names is ported by this run (then with its mark). Its
-    # TR_WHY is not read again: the guard passed the same text with LATER_TEXT, and the number that replaces the mark
-    # in the plan ("#" and at most nine digits) is no longer than LATER_TEXT.
+    # TR_WHY is not read again: the guard passed the same text, its lengths measured with the longest number a mark
+    # can become (translate_pr).
     if ports_in "$n"; then translate_pr "$n" yes; fi
     has_token "$n" PORT && continue
     o="${P_ORIGIN[$n]}"
@@ -2153,11 +2171,12 @@ emit_plan_header() {
   emit "  got=\$(gh pr view \"\$1\" --repo $EOLIVELLI_REPO --json title,body --jq '.title + \"\\n\" + (.body // \"\")' | git -C \"\$REPO\" hash-object --stdin) || fail \"cannot read $EOLIVELLI_REPO#\$1\""
   emit "  [[ \"\$got\" == \"\$2\" ]] || fail \"LEASE: the title or the description of $EOLIVELLI_REPO#\$1 changed since the plan was made: make a new plan.\""
   emit '}'
-  emit '# origin_lease <m> <fingerprint>: origin PR #<m> is open, with the title and the description the plan read.'
+  emit '# origin_lease <m> <fingerprint>: origin PR #<m> has the state, author, head repository, title and description'
+  emit '# the plan read.'
   emit 'origin_lease() {'
   emit '  local got'
   emit "  got=\$(gh api \"repos/$ORIGIN_REPO/pulls/\$1\" --jq '.state + \"\\n\" + .user.login + \"\\n\" + (.head.repo.full_name // \"\") + \"\\n\" + .title + \"\\n\" + (.body // \"\")' | git -C \"\$REPO\" hash-object --stdin) || fail \"cannot read $ORIGIN_REPO#\$1\""
-  emit "  [[ \"\$got\" == \"\$2\" ]] || fail \"LEASE: the state, author, title or description of $ORIGIN_REPO#\$1 changed since the plan was made: make a new plan.\""
+  emit "  [[ \"\$got\" == \"\$2\" ]] || fail \"LEASE: the state, author, head repository, title or description of $ORIGIN_REPO#\$1 changed since the plan was made: make a new plan.\""
   emit '}'
   emit '# fill_mark <n> <URL of the origin PR of #<n>>: its number in place of the mark, in BODY_FILE and TITLE.'
   emit 'fill_mark() {'
@@ -2223,7 +2242,8 @@ origin_fp() {
 unmark() {
   printf '%s' "$1" >"$TMP/unmark.in"
   jq -rn --rawfile t "$TMP/unmark.in" --arg m "#$MARK_PREFIX$2@@" --arg later "$LATER_TEXT" \
-    '$t | gsub("(?<p>^|[^A-Za-z0-9_/&#])(?:[Tt]he )?(?:PR )?" + $m; .p + $later)' ||
+    '$t | gsub("(?<p>^|[^A-Za-z0-9_/&#])The (?:PR )?" + $m; .p + ($later[0:1] | ascii_upcase) + $later[1:])
+      | gsub("(?<p>^|[^A-Za-z0-9_/&#])(?:the )?(?:PR )?" + $m; .p + $later)' ||
     die "jq cannot write LATER_TEXT in place of a mark"
 }
 

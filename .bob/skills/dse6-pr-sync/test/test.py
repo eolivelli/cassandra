@@ -2836,12 +2836,13 @@ def t_body_refresh():
     rc, out, err = e.run()
     check('CRLF and trailing blanks: no BODY', nexts(out).get('80') == 'DONE', out + err)
     # The plan reads both texts again before it writes (its leases), and checks the file it writes.
-    for what in ('origin', 'fork', 'public', 'private'):
+    for what in ('origin', 'fork', 'public', 'private', 'split'):
         set_fork(e, 80, body='Changed again (%s).' % what)
         rc, out, err = e.run('--plan')
         if what == 'origin':
             set_origin(e, 'dse6/p04-nodes-import', body='Edited on GitHub meanwhile.')
-            want = r'LEASE: the state, author, title or description of datastax/cassandra#%d changed' % m[80]
+            want = (r'LEASE: the state, author, head repository, title or description of datastax/cassandra#%d '
+                    r'changed' % m[80])
         elif what == 'fork':
             set_fork(e, 80, body='Edited on the fork meanwhile.')
             want = r'LEASE: the title or the description of eolivelli/cassandra#80 changed'
@@ -2849,8 +2850,9 @@ def t_body_refresh():
             text = [f for f in os.listdir(os.path.join(e.home, '.cache/dse6-pr-sync')) if f.endswith('-80-final.md')]
             need(len(text) == 1, 'no text file of #80: %s' % text)
             with open(os.path.join(e.home, '.cache/dse6-pr-sync', text[0]), 'a') as f:
-                f.write('From eolivelli/main.\n' if what == 'public' else 'From dse-to-cc5-integration.\n')
-            want = r'PUBLIC: the title or the body holds' if what == 'public' else r'PRIVATE: the title or the body'
+                f.write({'public': 'From eolivelli/main.\n', 'private': 'From dse-to-cc5-integration.\n',
+                         'split': 'x generated\nwith y\n'}[what])
+            want = r'PRIVATE: the title or the body' if what == 'private' else r'PUBLIC: the title or the body holds'
         before = e.opr('dse6/p04-nodes-import')['body']
         rc, log = e.run_plan(out)
         check('the plan stops before it writes the text (%s)' % what, rc == 1
@@ -2912,7 +2914,8 @@ def t_body_guard():
          ' is a merged PR'),
         ('Closed: #79.', 'it says that the fork PR #79 is closed'),
         ('https://github.com/eolivelli/cassandra/pull/79 is closed.', 'it says that the fork PR #79 is closed'),
-        ('Same as PR#77.', 'a PR number glued to a word (PR#77)'),
+        ('Same as PR#77.', 'a PR number glued to a word or a number (PR#77)'),
+        ('See #80#77.', 'a PR number glued to a word or a number (#80#77)'),
         ('See <https://github.com/eolivelli/cassandra/tree/dse6/p99-gone> for it.',
          'a link to the fork that cannot be moved to datastax/cassandra'),
         ('[gone]: https://github.com/eolivelli/cassandra/tree/dse6/p99-gone',
@@ -2935,11 +2938,18 @@ def t_body_guard():
     set_fork(e, 78, title='x' * 257, body='')
     rc, out, err = e.run()
     check('a title longer than GitHub keeps: STOP', nexts(out).get('78') == 'STOP'
-          and 'its title, translated, has 257 characters, more than GitHub keeps (256)' in out, out + err)
+          and 'its title, translated, may have up to 257 characters, more than GitHub keeps (256)' in out, out + err)
     set_fork(e, 78, title='title of dse6/p02-flag', body='x' * 65537)
     rc, out, err = e.run()
     check('a description longer than GitHub keeps: STOP', nexts(out).get('78') == 'STOP'
-          and 'its description, translated, has 65537 characters, more than GitHub keeps (65536)' in out, out + err)
+          and 'its description, translated, may have up to 65537 characters, more than GitHub keeps (65536)' in out,
+          out + err)
+    # Measured with the longest number "the PR #81" can become once #81 is on origin, not with "a later PR".
+    set_fork(e, 78, body='x' * (65536 - len('See a later PR.')) + 'See the PR #81.')
+    rc, out, err = e.run()
+    check('a description that a filled-in number would make too long: STOP', nexts(out).get('78') == 'STOP'
+          and 'may have up to %d characters' % (65536 - len('See a later PR.') + len('See the PR #999999999.')) in out,
+          out + err)
     # Words that merely contain one of the list are fine; so is the path of the reader documents.
     set_fork(e, 78, body='The dllm file and docs/dse-to-cc5/RUNBOOK.md, a smaller fork. Once #80 is closed, more.')
     rc, out, err = e.run()
