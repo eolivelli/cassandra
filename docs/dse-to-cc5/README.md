@@ -155,87 +155,88 @@ every pull request of the series carries the GitHub label `dse6-split`, which th
 computed on the keyspaces that own token ranges; the word "callers" of the class javadoc of `DseCompatRefusals` is kept
 on both sides, decided while the patches were being prepared, not by the owner, who can overrule it (`plan/patches.md`
 7.2.2, 3dq). P04 is open (fork PR #80, draft), the import of DSE's node metadata with the import marker renamed
-(`.imported-by-hcd-<host id>`) in the code, the runbook and the lab; a DSE node started without the mode, which moves
-DSE's `nodes/` aside, is left as it is (the owner: "Leave as is"), and the runbook says that the rollback of such a node
-stops and is reported; whether to copy DSE's `nodes/` aside before the upgrade is put to the owner (`plan/patches.md`
-7.2.3); P05 is in progress (3dr). The owner approved those runbook corrections, and answered "yes" to the copy: section
-3b step 1 copies DSE's `nodes/` aside under the snapshot's name, and a rollback that finds `nodes/local` missing puts it
-back, in the runbook and the lab (not validated); a check at every rollback for files DSE cannot read, and the stop and
-report at every refusal of appendix A.2 for a node that already ran without the mode, were added beyond the answer and
-await the owner's approval (`plan/patches.md` 7.2.4; the lab runs the check as a report only); P00 to P04 were rewritten
-with the author `enrico.olivelli@ibm.com` at the owner's request, every PR commit has that author, and the PRs are
-ported to `datastax/cassandra` with the owner's Bob skill `dse6-pr-sync`, whose fix is in progress (3ds). The owner
-approved the check at every rollback and the stop and report at every refusal of appendix A.2 ("Approve both"); every PR
-title and PR commit subject of the series now starts with `HCD-608: `, the umbrella ticket of the initiative, at the
-owner's request (P00 to P05 rewritten with the same trees, P06 opened so, then every message cleaned of trailing blank
-lines); the skill's fix is pushed to the integration branch, with the owner's three choices confirmed (a draft PR is
-ported as a draft, new commits are pushed to an open origin PR as a fast-forward, the restack of origin PRs is left to
-the owner), and P00 is the first PR ported (`datastax/cassandra#2733`); the WARN of a `DSE_6` start with no DSE peer
-known goes to P12, and a final write of the record of DSE peers at drain to a later patch, P15. P05 (fork PR #81, draft:
-the startup checks, the upgrade marker and the record of DSE peers) and P06 (fork PR #82, draft: DSE's grants in
-`system_auth` and DSE's index classes) are open, their fixes on the integration branch; a DSE experiment showed that
-DSE's `REVOKE MODIFY` leaves the pair `UPDATE` + `TRUNCATE`, and that DSE stores `GRANT MODIFY` as `MODIFY` (the owner:
-"Keep the pair", so P06 still writes the pair in `DSE_6`; `SECURITY.md`, the runbook reference's "Security first" and
-`plan/runbook-sources.md` are corrected, awaiting the owner's approval, `plan/patches.md` 7.2.6); P07 is in progress
-(3dt). The owner approved those corrections ("Approve"), and kept the lone-grant warning's "inserts, updates and
-deletes" ("INSERTs are not much different than UPDATE or DELETE"); P06's PR has its second commit, the corrected texts
-on how DSE stores `MODIFY`. P07 (fork PR #83, draft: the sstables of DSE materialized views) is open, with a DSE-written
-view fixture of DSE 6.8.65 and 6.9.26 that checked the four facts about DSE the code assumed (one was false, in the safe
-direction: no code change), at the owner's request ("Yes, local DSE fixture"); P08 (fork PR #84, draft: DSE's commit log
-segments and hints files at the first start) is open, a DSE hints file cut short kept all or nothing (the owner: "Keep
-all-or-nothing"), hints for a column HCD 2.0 does not know now dropped and counted; the fixes of both are on the
-integration branch, and the lab reads both forms of the hints conversion summary. P05 is restacked on P04, so that P09
-has one base; P09 (fork PR #85, draft: the SAI on-disk version pinned to the DSE release) is open, its fixes on the
-integration branch; every PR title now carries the patch number, `HCD-608: [Pnn] …`, at the owner's request; the
-runbook's hints lines and where the SAI property of a view test is restored were put to the owner (`plan/patches.md`
-7.2.7 and 7.2.8; 3du). The owner approved the hints lines and asked for a check that DSE does not compress its hints
-files ("Approve + add the check"): section 1 has it; the view test sets the SAI property in P07 itself, a follow-up
-commit decided while the patches were being prepared, so nothing is restored later. P08 is restacked on P09, so that P10
-has one base; P10 (fork PR #86, draft: the pre-4.0 message codec, payload serializers and the read guard) is open, its
-fixes on the integration branch. The owner ported P01 to P10 to `datastax/cassandra`, and asked for the skill
-`dse6-pr-sync` to port every PR of the series, handle the stacking and label the `datastax/cassandra` PRs `dse-to-hcd2`
-(in progress; the origin PRs carry the label already). P11 is next (3dv). The skill is pushed to the integration branch,
-at the owner's word ("You can push the skill, I will test it from Bob"), with its mock test suite, which the owner asked
-to commit (the owner's other three answers keep its design as it is); the owner tests it from Bob. P11 (fork PR #88,
-draft: the pre-4.0 handshake and legacy framing), P12 (fork PR #89, draft: gossip with DSE 6 peers, with the WARN of a
-node in the mode that knows no DSE peer, shown to the owner with the PR), P18 (fork PR #90, draft: the internode TLS
-ports of DSE 6 peers) and P13 (fork PR #91, draft: the in-JVM mixed-cluster harness on HCD 1.2 nodes, whose first run of
-P10 to P12 found no failure) are open, their fixes on the integration branch; the owner ported P11, P12 and P18 to
-`datastax/cassandra`. P14 and P19 are in progress; P20 is blocked, since its base does not hold the code of P07 it
-needs, and the same holds for P16 and P17 with P06 (and P03), and for restores of texts of P06 and P07 planned in P14
-and P15: to ask the owner, with a proposal, as is an existing fallback to a plain connection with optional internode
-encryption that P18's review found (`plan/patches.md` 7.2.9 to 7.2.12; 3dw). The owner chose to move P03, P06 and P07
-into the chain below P13 ("move them into the chain"), done the same day; asked for a preview branch,
-`dse-to-hcd-server-side-preview` (`main` plus merges of the stack tops, kept in sync on `datastax/cassandra` by the
-skill through a mock draft PR, fork PR #94), the base of the preflight tool PRs; and answered the expanded questions:
-P20 rewords the advice of a kept batch that writes to a view, P12's startup WARN stays with P15's status line, the
-preflight finding of `hints_compression` is approved, and, for the SSL fallback with optional internode encryption, an
-explicit `optional: false` in the runbook, which the code turned out to ignore with `dc` and `rack`, so it was not
-written and the question is put to the owner again. A DSE node lost for good during the upgrade can now be removed, at
-the owner's choice ("Fix in DSE_6 too"), with a runbook procedure not validated until a lab check the owner has to run.
-P14 (fork PR #92), P19 (#93), P15 (#95), P20 (#96), P16 (#97) and P17 (#98) are open, their fixes on the integration
-branch; P21 needed a base holding both branches of P13 (proposed: the preview branch, where it is now open, below), and
-P22 to P25 go on the preview branch now that P17 is in it (`plan/patches.md` 7.1.25 to 7.1.32, 7.2.11 and 7.2.13 to
-7.2.18; 3dx). P22 to P25, the preflight tool (fork PRs #99 to #102, P22 on the preview branch, each next one on the one
-before), and P21, the two-DC tests (#103, on the preview branch, as recommended and then chosen by the owner), are open,
-their fixes on the integration branch: all 26 patches are open, and the completeness check finds no split error. New in
-the tool: the blocking `HINTS_COMPRESSION` (with a check of the hints files' headers beyond the owner's approval) and
-`STALE_REPORT`, both confirmed by the owner; the documents and the lab follow the tool and its `pre-hcd-` snapshot tag.
-The owner answered the open questions the same day: the plain fallback of optional internode encryption refused in
-`DSE_6` (P18), a lost HCD 2.0 node removable (P15), "or repair the view" (P20), the lost-node silence threshold a
-property (P15), each a follow-up in progress, and a new patch, P26, for the view updates DSE stored on its own disk
-(`plan/patches.md` 7.1.33 to 7.1.40; 3dy). The follow-ups of P15, P18 and P20 are done and P26 is open (#104, on P20),
-all on the integration branch; P18's refusal also covers streams, beyond the owner's decision, kept by the owner
-(7.1.41); every PR of the series is ported to `datastax/cassandra`; the preview branch is rebuilt, with P21 to P25
-rebased on it, and P22's remedy names the setting that encrypts DSE's hints files, `system_info_encryption` in
-`dse.yaml` (not transparent data encryption, as the documents said), corrected in the documents too (7.2.19); the tool's
-TDE texts are fixed as the owner decided, P22's follow-up with P23 to P25 rebased on it, and the documents follow
-(7.1.42; 3dz). Next: at the release cut, the release's version number in the runbook's header and section 1. Stage 15's
-TDE work is parked (3ck) and out of scope of the first version, as are stage 13 and the validation at scale (3dd). This
-branch holds the documents, questionnaires, answers and lab automation; `plan/stages.md` and `plan/patches.md` record
-the decisions and the steps. The chronological log `HISTORY.md` was removed on 2026-10-30 at the owner's request: the
-mentions of it in the plan and the collection files refer to its copy in the git history, found with
-`git log --diff-filter=D -- docs/dse-to-cc5/HISTORY.md`, then read with `git show <commit>^:docs/dse-to-cc5/HISTORY.md`.
+(`.imported-by-hcd-<host id>`; one file, `.imported-by-hcd`, since 3fi) in the code, the runbook and the lab; a DSE node
+started without the mode, which moves DSE's `nodes/` aside, is left as it is (the owner: "Leave as is"), and the runbook
+says that the rollback of such a node stops and is reported; whether to copy DSE's `nodes/` aside before the upgrade is
+put to the owner (`plan/patches.md` 7.2.3); P05 is in progress (3dr). The owner approved those runbook corrections, and
+answered "yes" to the copy: section 3b step 1 copies DSE's `nodes/` aside under the snapshot's name, and a rollback that
+finds `nodes/local` missing puts it back, in the runbook and the lab (not validated); a check at every rollback for
+files DSE cannot read, and the stop and report at every refusal of appendix A.2 for a node that already ran without the
+mode, were added beyond the answer and await the owner's approval (`plan/patches.md` 7.2.4; the lab runs the check as a
+report only); P00 to P04 were rewritten with the author `enrico.olivelli@ibm.com` at the owner's request, every PR
+commit has that author, and the PRs are ported to `datastax/cassandra` with the owner's Bob skill `dse6-pr-sync`, whose
+fix is in progress (3ds). The owner approved the check at every rollback and the stop and report at every refusal of
+appendix A.2 ("Approve both"); every PR title and PR commit subject of the series now starts with `HCD-608: `, the
+umbrella ticket of the initiative, at the owner's request (P00 to P05 rewritten with the same trees, P06 opened so, then
+every message cleaned of trailing blank lines); the skill's fix is pushed to the integration branch, with the owner's
+three choices confirmed (a draft PR is ported as a draft, new commits are pushed to an open origin PR as a fast-forward,
+the restack of origin PRs is left to the owner), and P00 is the first PR ported (`datastax/cassandra#2733`); the WARN of
+a `DSE_6` start with no DSE peer known goes to P12, and a final write of the record of DSE peers at drain to a later
+patch, P15. P05 (fork PR #81, draft: the startup checks, the upgrade marker and the record of DSE peers) and P06 (fork
+PR #82, draft: DSE's grants in `system_auth` and DSE's index classes) are open, their fixes on the integration branch; a
+DSE experiment showed that DSE's `REVOKE MODIFY` leaves the pair `UPDATE` + `TRUNCATE`, and that DSE stores `GRANT
+MODIFY` as `MODIFY` (the owner: "Keep the pair", so P06 still writes the pair in `DSE_6`; `SECURITY.md`, the runbook
+reference's "Security first" and `plan/runbook-sources.md` are corrected, awaiting the owner's approval,
+`plan/patches.md` 7.2.6); P07 is in progress (3dt). The owner approved those corrections ("Approve"), and kept the
+lone-grant warning's "inserts, updates and deletes" ("INSERTs are not much different than UPDATE or DELETE"); P06's PR
+has its second commit, the corrected texts on how DSE stores `MODIFY`. P07 (fork PR #83, draft: the sstables of DSE
+materialized views) is open, with a DSE-written view fixture of DSE 6.8.65 and 6.9.26 that checked the four facts about
+DSE the code assumed (one was false, in the safe direction: no code change), at the owner's request ("Yes, local DSE
+fixture"); P08 (fork PR #84, draft: DSE's commit log segments and hints files at the first start) is open, a DSE hints
+file cut short kept all or nothing (the owner: "Keep all-or-nothing"), hints for a column HCD 2.0 does not know now
+dropped and counted; the fixes of both are on the integration branch, and the lab reads both forms of the hints
+conversion summary. P05 is restacked on P04, so that P09 has one base; P09 (fork PR #85, draft: the SAI on-disk version
+pinned to the DSE release) is open, its fixes on the integration branch; every PR title now carries the patch number,
+`HCD-608: [Pnn] …`, at the owner's request; the runbook's hints lines and where the SAI property of a view test is
+restored were put to the owner (`plan/patches.md` 7.2.7 and 7.2.8; 3du). The owner approved the hints lines and asked
+for a check that DSE does not compress its hints files ("Approve + add the check"): section 1 has it; the view test sets
+the SAI property in P07 itself, a follow-up commit decided while the patches were being prepared, so nothing is restored
+later. P08 is restacked on P09, so that P10 has one base; P10 (fork PR #86, draft: the pre-4.0 message codec, payload
+serializers and the read guard) is open, its fixes on the integration branch. The owner ported P01 to P10 to
+`datastax/cassandra`, and asked for the skill `dse6-pr-sync` to port every PR of the series, handle the stacking and
+label the `datastax/cassandra` PRs `dse-to-hcd2` (in progress; the origin PRs carry the label already). P11 is next
+(3dv). The skill is pushed to the integration branch, at the owner's word ("You can push the skill, I will test it from
+Bob"), with its mock test suite, which the owner asked to commit (the owner's other three answers keep its design as it
+is); the owner tests it from Bob. P11 (fork PR #88, draft: the pre-4.0 handshake and legacy framing), P12 (fork PR #89,
+draft: gossip with DSE 6 peers, with the WARN of a node in the mode that knows no DSE peer, shown to the owner with the
+PR), P18 (fork PR #90, draft: the internode TLS ports of DSE 6 peers) and P13 (fork PR #91, draft: the in-JVM
+mixed-cluster harness on HCD 1.2 nodes, whose first run of P10 to P12 found no failure) are open, their fixes on the
+integration branch; the owner ported P11, P12 and P18 to `datastax/cassandra`. P14 and P19 are in progress; P20 is
+blocked, since its base does not hold the code of P07 it needs, and the same holds for P16 and P17 with P06 (and P03),
+and for restores of texts of P06 and P07 planned in P14 and P15: to ask the owner, with a proposal, as is an existing
+fallback to a plain connection with optional internode encryption that P18's review found (`plan/patches.md` 7.2.9 to
+7.2.12; 3dw). The owner chose to move P03, P06 and P07 into the chain below P13 ("move them into the chain"), done the
+same day; asked for a preview branch, `dse-to-hcd-server-side-preview` (`main` plus merges of the stack tops, kept in
+sync on `datastax/cassandra` by the skill through a mock draft PR, fork PR #94), the base of the preflight tool PRs; and
+answered the expanded questions: P20 rewords the advice of a kept batch that writes to a view, P12's startup WARN stays
+with P15's status line, the preflight finding of `hints_compression` is approved, and, for the SSL fallback with
+optional internode encryption, an explicit `optional: false` in the runbook, which the code turned out to ignore with
+`dc` and `rack`, so it was not written and the question is put to the owner again. A DSE node lost for good during the
+upgrade can now be removed, at the owner's choice ("Fix in DSE_6 too"), with a runbook procedure not validated until a
+lab check the owner has to run. P14 (fork PR #92), P19 (#93), P15 (#95), P20 (#96), P16 (#97) and P17 (#98) are open,
+their fixes on the integration branch; P21 needed a base holding both branches of P13 (proposed: the preview branch,
+where it is now open, below), and P22 to P25 go on the preview branch now that P17 is in it (`plan/patches.md` 7.1.25 to
+7.1.32, 7.2.11 and 7.2.13 to 7.2.18; 3dx). P22 to P25, the preflight tool (fork PRs #99 to #102, P22 on the preview
+branch, each next one on the one before), and P21, the two-DC tests (#103, on the preview branch, as recommended and
+then chosen by the owner), are open, their fixes on the integration branch: all 26 patches are open, and the
+completeness check finds no split error. New in the tool: the blocking `HINTS_COMPRESSION` (with a check of the hints
+files' headers beyond the owner's approval) and `STALE_REPORT`, both confirmed by the owner; the documents and the lab
+follow the tool and its `pre-hcd-` snapshot tag. The owner answered the open questions the same day: the plain fallback
+of optional internode encryption refused in `DSE_6` (P18), a lost HCD 2.0 node removable (P15), "or repair the view"
+(P20), the lost-node silence threshold a property (P15), each a follow-up in progress, and a new patch, P26, for the
+view updates DSE stored on its own disk (`plan/patches.md` 7.1.33 to 7.1.40; 3dy). The follow-ups of P15, P18 and P20
+are done and P26 is open (#104, on P20), all on the integration branch; P18's refusal also covers streams, beyond the
+owner's decision, kept by the owner (7.1.41); every PR of the series is ported to `datastax/cassandra`; the preview
+branch is rebuilt, with P21 to P25 rebased on it, and P22's remedy names the setting that encrypts DSE's hints files,
+`system_info_encryption` in `dse.yaml` (not transparent data encryption, as the documents said), corrected in the
+documents too (7.2.19); the tool's TDE texts are fixed as the owner decided, P22's follow-up with P23 to P25 rebased on
+it, and the documents follow (7.1.42; 3dz). Next: at the release cut, the release's version number in the runbook's
+header and section 1. Stage 15's TDE work is parked (3ck) and out of scope of the first version, as are stage 13 and the
+validation at scale (3dd). This branch holds the documents, questionnaires, answers and lab automation; `plan/stages.md`
+and `plan/patches.md` record the decisions and the steps. The chronological log `HISTORY.md` was removed on 2026-10-30
+at the owner's request: the mentions of it in the plan and the collection files refer to its copy in the git history,
+found with `git log --diff-filter=D -- docs/dse-to-cc5/HISTORY.md`, then read with `git show
+<commit>^:docs/dse-to-cc5/HISTORY.md`.
 
 **Scope of the first version** (decision 3q): one data center (the labs have three racks, one node each), for the
 owner's team to review, not for production. Several data centers and large clusters are stage 14 of

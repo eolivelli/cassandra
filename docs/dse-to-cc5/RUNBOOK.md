@@ -1269,7 +1269,7 @@ file that is also in the snapshot; the block copies it back when it runs again.)
 relative to DSE's base data directory, `/var/lib/cassandra` for a package install): `commitlog/CommitLog-7-*.log`,
 `commitlog/*.log.replayed`, its hints `hints/*-2.hints`, `hints/*-2.crc32`, `hints/*-2-Statistics.hints`,
 `saved_caches/*`, `<first data directory>/system/_paxos_repair_state/` (the block has moved its files into the
-quarantine), `metadata/nodes/.imported-by-hcd-*`, `metadata/nodes/.hcd-import-marker.tmp`, `metadata/dse-peers-seen`,
+quarantine), `metadata/nodes/.imported-by-hcd`, `metadata/nodes/.hcd-import-marker.tmp`, `metadata/dse-peers-seen`,
 `metadata/dse-peers-seen.tmp`; keep the `bb` sstables, DSE's own hints, `metadata/nodes/local` and
 `metadata/nodes/peers`, and the transaction logs `bb_txn_<type>_<id>.log` that a drain or a crash left in the table
 directories of the other keyspaces (DSE completes them at its start; such a log: not validated). Then `find <DSE's data
