@@ -20,6 +20,7 @@ package org.apache.cassandra.index.sai.disk.v1;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
@@ -28,7 +29,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.LongAdder;
-import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import javax.annotation.concurrent.NotThreadSafe;
 
@@ -217,11 +217,14 @@ public abstract class SegmentBuilder
         @Override
         protected long addInternal(List<ByteBuffer> terms, int segmentRowId)
         {
-            var bytesRefs = terms.stream()
-                                 .map(term -> components.onDiskFormat().encodeForTrie(term, termComparator))
-                                 .map(encodedTerm -> ByteSourceInverse.readBytes(encodedTerm.asComparableBytes(byteComparableVersion)))
-                                 .map(BytesRef::new)
-                                 .collect(Collectors.toList());
+            // use a plain loop instead of a Stream pipeline to avoid excessive allocation during compaction
+            List<BytesRef> bytesRefs = new ArrayList<>(terms.size());
+            for (ByteBuffer term : terms)
+            {
+                ByteComparable encodedTerm = components.onDiskFormat().encodeForTrie(term, termComparator);
+                byte[] bytes = ByteSourceInverse.readBytes(encodedTerm.asComparableBytes(byteComparableVersion));
+                bytesRefs.add(new BytesRef(bytes));
+            }
             // ramIndexer is responsible for merging duplicate (term, row) pairs
             return ramIndexer.addAll(bytesRefs, segmentRowId);
         }
