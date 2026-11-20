@@ -4155,6 +4155,23 @@ The owner, on this plan's open questions:
     plan does it in that order (it syncs the PRs base before upper; mock scenario `t_move_to_bottom`, a hook checking
     every push); on the fork it is done by hand in the same order. Whether another PR that needs nothing below it is
     moved the same way is the owner's call, case by case.
+57. The origin PRs' titles and descriptions follow the fork's (decision 3fh, 2026-11-20; the owner: "I can have the
+    skill learn to refresh upstream descriptions from the fork", then "yes, please, ensure that it removes any
+    reference to "eolivelli""; the rules decided while the batch was prepared, not by the owner, who can overrule
+    them). The sync skill translates the eolivelli title and description (fork PR references to their origin PRs, the
+    closed ones to their merged origin PRs; an open PR not on origin yet as "a later PR", filled in at the end of a plan
+    that ports it; "ported from" and "fork PR" removed; fork URLs moved to datastax/cassandra, or an inline link to a
+    branch not there reduced to its text) for a `PORT` and for the new action `BODY`, which rewrites both on an open
+    origin PR when they differ. What it cannot translate without changing the meaning is refused, not dropped: a
+    closed fork PR never merged on origin, a line saying a closed fork PR is closed, a PR number glued to a word or to
+    another number, a link to a PR not on origin yet, a plain, angle-bracket or reference-style link to a branch not
+    there, a fork URL with a fragment. Nothing is written for a PR whose text, after the
+    translation, names a `dse-to-cc5*` branch or holds a word of the script's guard list (a `STOP` naming the line);
+    the same guard covers the pushed commit messages and the squash message of `--merge`. Edits made on
+    datastax/cassandra to a description are overwritten by the next `BODY` (the consent counts them): the eolivelli
+    PR is where a description is changed. Left to the owner (3fh item 6): the descriptions of the merged origin PRs
+    #2733, #2736, #2737, #2738 and #2836, and the messages of the squashes `e41946311c` and `8ad20c53ac`, which name
+    the fork.
 
 Also decided: the generic in-JVM dtest fix (`Instance`, `WithProperties`) is its own PR off `main-5.0`, P00, merged
 before P13; `DseCompat` lands whole in P02 (its texts per 1.8: P11 and P12 extend them). The six restored legacy framing
@@ -4681,7 +4698,9 @@ New ones are added here; answered ones are recorded in 7.1 and keep their number
 
 Every PR in the table carries the label `dse6-split` (section 4); the owner follows the port to `origin` with
 `gh pr list -R eolivelli/cassandra --label dse6-split --state all`. Every PR title is `HCD-608: [Pnn] <patch title>`
-(section 4, decision 3du).
+(section 4, decision 3du). *Decision 3fh (2026-11-20): the title and description of each origin PR are the fork PR's,
+translated by the sync skill (7.1.57); of the 40 open origin PRs, all but #2817 (39) differ, and each gets a `BODY` at
+the next sync once its row is an action or `DONE`.*
 
 | # | Branch | Base | PR | Status | Moved methods, cleanups, notes |
 |---|---|---|---|---|---|
@@ -4744,7 +4763,9 @@ the DSE 5.1 series rebased on it.* *Decision 3ey (2026-11-19): rebuilt the same 
 `7f241c6b4a`; the same branches rebased on it.* *Decision 3ez (2026-11-19): rebuilt the same way on the feature
 branch with P01 merged (`f35b4ce568`) and P10's follow-up as `eaa4bfb595`; the same branches rebased on it.* *Decision
 3fb (2026-11-19): rebuilt the same way on the feature branch with P02 merged (`e41946311c`) and P02's follow-up as
-`36d49c020d`, the same tree; the same branches rebased on it.*
+`36d49c020d`, the same tree; the same branches rebased on it.* *Decision 3fh (2026-11-20): the description of the mock
+PR #94 says "in sync between the repository where it is built and datastax/cassandra", no longer naming the fork's
+owner, which the sync skill's guard refuses (7.1.57).*
 
 All 26 patches, P00 to P25, are open (decision 3dy), as draft PRs with the label `dse6-split`, and P26 is planned
 (7.2.14); follow-up commits on P15, P18 and P20 are in progress (7.2.11, 7.2.13, 7.2.16, 7.2.18); P00 to P12 and P18 are
