@@ -322,14 +322,14 @@ first patch with both under it (7.1.48, 7.2.29), not by whichever merges second.
 ## 2. The patches
 
 Order of the list = the patch numbers; the order of the merges is section 3's (since the restack of decision 3dx, P03,
-P06 and P07 merge after P12). "Base" is the branch the PR targets while the lower patch is open; once the lower patch is
-merged, the PR is retargeted to `main-5.0` (section 4). "preview" is the branch `dse-to-hcd-server-side-preview`
-(section 4), the base of the PRs of the preflight tool. "After" names patches that must be merged first although they
-are not the base (a join). Paths are relative to `src/java/org/apache/cassandra/` (production) and
-`test/unit/org/apache/cassandra/` (tests) unless they start with `test/`, `conf/`, `tools/bin/`, `build.xml`, `ide/`,
-`.gitignore` or `.build/`. `dsecompat/` names the in-JVM tests under
-`test/distributed/org/apache/cassandra/distributed/test/dsecompat/`, except `dsecompat/DseFixtures`, `DseFixturesTest`
-and `DseCommitLogReplayTest`, which are unit tests under `test/unit/org/apache/cassandra/dsecompat/`.
+P06 and P07 merge after P12; since decision 3fg P03 merges first, on the feature branch). "Base" is the branch the PR
+targets while the lower patch is open; once the lower patch is merged, the PR is retargeted to `main-5.0` (section
+4). "preview" is the branch `dse-to-hcd-server-side-preview` (section 4), the base of the PRs of the preflight tool.
+"After" names patches that must be merged first although they are not the base (a join). Paths are relative to
+`src/java/org/apache/cassandra/` (production) and `test/unit/org/apache/cassandra/` (tests) unless they start with
+`test/`, `conf/`, `tools/bin/`, `build.xml`, `ide/`, `.gitignore` or `.build/`. `dsecompat/` names the in-JVM tests
+under `test/distributed/org/apache/cassandra/distributed/test/dsecompat/`, except `dsecompat/DseFixtures`,
+`DseFixturesTest` and `DseCommitLogReplayTest`, which are unit tests under `test/unit/org/apache/cassandra/dsecompat/`.
 
 ### Summary
 
@@ -348,10 +348,10 @@ title also the sequence number of the patch (P01, P02...), not in the commit mes
 | P00 | In-JVM dtests: wait for the queued sstable deletions at instance stop; WithProperties restores absent properties | main-5.0 | – | 0 | ~220 |
 | P01 | DSE 6 compatibility: test fixtures written by DSE 6.8 and 6.9 | main-5.0 | – | 2 | ~1 900 + 365 data files |
 | P02 | DSE 6 compatibility: the `internode_compatibility_mode` flag and the on-disk output DSE reads | P01 | – | ~1 150 | ~1 300 |
-| P03 | DSE 6 compatibility: DSE's local keyspaces in the distributed schema | P12 | – | ~110 | ~45 |
-| P04 | DSE 6 compatibility: import of DSE's node metadata files | P02 | – | ~780 | ~1 000 |
+| P03 | DSE 6 compatibility: DSE's local keyspaces in the distributed schema | the feature branch (3fg; P12 before) | – | ~110 | ~45 |
+| P04 | DSE 6 compatibility: import of DSE's node metadata files | P03 (3fg; P02 before) | – | ~780 | ~1 000 |
 | P05 | DSE 6 compatibility: startup checks, upgrade marker and record of DSE peers | P04 | – | ~830 | ~1 000 |
-| P06 | DSE 6 compatibility: DSE grants in system_auth and DSE index classes | P03 | – | ~780 | ~1 600 |
+| P06 | DSE 6 compatibility: DSE grants in system_auth and DSE index classes | P12 (3fg; P03 before) | – | ~780 | ~1 600 |
 | P07 | DSE 6 compatibility: sstables of DSE materialized views | P06 | – | ~930 | ~560 |
 | P08 | DSE 6 compatibility: DSE's commit log segments and hints files at the first start | P09 | – | ~860 | ~2 570 |
 | P09 | DSE 6 compatibility: SAI on-disk version pinned to the DSE release | P05 | – | ~490 | ~600 |
@@ -618,6 +618,12 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   base is now `dse6/p12-gossip`, its head `2ada826a20`, the same P03 content (one commit), so that P13 and every patch
   above it hold P03 (P17's `DseSchemaLoadTest`). P03 can now merge only after P12. Its origin port,
   `datastax/cassandra#2738`, still has its earlier head and base `main-5.0`: the owner's skill restacks it (section 4).
+* Moved to the bottom of the chain (decision 3fg, 2026-11-20; the owner: "the target branch of #2839 is still wrong"):
+  the same commit on the feature branch at `8ad20c53ac`, below P04, as `e04913493c` (`git range-diff` "=";
+  `StorageService`, the one file it shares with P04 to P12, merged with other line numbers only); fork PR #137 has base
+  `HCD-608-dse-to-hcd2-feat`, so that its origin PR `datastax/cassandra#2839` can be merged now. P03 needs nothing of
+  P04 to P12: at its new head `ant jar`, checkstyle, checkstyle-test, `DseLocalKeyspacesTest` (3),
+  `PendingRangeCalculatorServiceTest` (2) and `StorageServiceDrainTest` (1) are green.
 
 ### P04 — DSE 6 compatibility: import of DSE's node metadata files
 
@@ -3028,15 +3034,15 @@ flowchart TB
     M --> P00[P00 dtest stop fix]
     M --> P01[P01 fixtures]
     P01 --> P02[P02 flag, on-disk output, compatstatus]
-    P02 --> P04[P04 nodes files import]
+    P02 --> P03[P03 DSE local keyspaces]
+    P03 --> P04[P04 nodes files import]
     P04 --> P05[P05 startup checks, marker, record]
     P05 --> P09[P09 SAI pin]
     P09 --> P08[P08 commit log and hints of DSE]
     P08 --> P10[P10 codec, serializers, read guard]
     P10 --> P11[P11 handshake, framing]
     P11 --> P12[P12 gossip]
-    P12 --> P03[P03 DSE local keyspaces]
-    P03 --> P06[P06 DSE grants, index classes]
+    P12 --> P06[P06 DSE grants, index classes]
     P06 --> P07[P07 view sstables]
     P07 --> P13[P13 mixed-cluster harness]
     P00 -.-> P13
@@ -3077,9 +3083,9 @@ on P22; its arrows from the stack tops are merges into it, not drawn. In
 merge waves:
 
 1. P00 and P01 (on `main-5.0`), then P02 (on P01).
-2. P04, then P05, P09 and P08, in that order, each on the one before.
+2. P03 (on the feature branch since decision 3fg), then P04, P05, P09 and P08, in that order, each on the one before.
 3. The chain P10 → P11 → P12, and P18 (side, on P11).
-4. P03 → P06 → P07 (on P12), then P13 (after P00).
+4. P06 → P07 (on P12), then P13 (after P00).
 5. On P13, two branches in parallel: P14 → P15 → P16 → P17, and P19 → P20; the sibling rule of 1.8 between P15 or P16
    and P19 or P20. P26 on P20 (decision 3dy), after it.
 6. P21 and P40; then P22 → P23 → P24 → P25, retargeted from the preview branch to `main` once every server patch is
@@ -3097,7 +3103,10 @@ restores of P06's and P07's texts planned for P14 and P15 (7.2.9, 7.2.10). *Solv
 P06 and P07 are below P13, so P14 to P17 and P20 hold their code and their texts. The restack (three review rounds)
 rebased PR #79 on P12, #82 on P03, #83 on P06 and #91 on P07, and P14 and P19 on the new P13; its one conflict was P06's
 first commit against the `compatstatus` sections of P05, P09, P11 and P12 (1.8). The cost: P03, P06 and P07 merge only
-after P12, and the chain from P04 to P16 is fourteen deep (risk 7.3.5).*
+after P12, and the chain from P04 to P16 is fourteen deep (risk 7.3.5).* *Decision 3fg (2026-11-20): P03, which uses
+nothing of P04 to P12, is at the bottom of the chain, on the feature branch: P03 → P04 → P05 → P09 → P08 → P10 → P11
+→ P12 → P06 → P07 → P13; the branches from P12 up hold the same trees as before, those of P04 to P11 and P18 also
+P03's diff.*
 
 ## 4. Branches and pull requests
 
@@ -3264,6 +3273,26 @@ after P12, and the chain from P04 to P16 is fourteen deep (risk 7.3.5).*
   P03 is re-landed as `dse6/p03b-dse-local-keyspaces` at the same commit `ef14020d1b`, fork PR #137 (draft, base
   `dse6/p12-gossip`, label `dse6-split`); #82 (P06) has base the new branch; #79 is closed, its branch kept (7.1.49's
   order). The skill commits are on the integration branch (`plan/stages.md` 3ff). No code patch changes.
+* *Decision 3fg (2026-11-20): P03 moved to the bottom of its stack, so that it can be merged now.* The owner: "the
+  target branch of #2839 is still wrong". P03 (`dse6/p03b-dse-local-keyspaces`) is the feature branch at `8ad20c53ac`
+  plus its one commit, fork PR #137 with base `HCD-608-dse-to-hcd2-feat`; P04 (#80) is on it, P06 (#82) on P12. Every
+  branch above was restacked bottom-up with `git rebase --onto`, without a conflict (`StorageService`, the one file P03
+  shares with P04 to P12, merged with other line numbers only); the preview rebuilt on `8ad20c53ac` (the merges of
+  P17, P18 and P26, the same messages, the IBM identity, P26's conflict resolved as before), each merge's tree equal to
+  the old one; P21 to P25, P40 and the DSE 5.1 series on it; P39 rebased onto `8ad20c53ac` (it was on `e41946311c`),
+  its tree changed by P02's follow-up only. `git range-diff` "=" for all 95 commits. The trees from P12 up, the
+  preview's and those above it are unchanged; those of P04 to P11 and P18 are the old ones plus P03's diff. The heads:
+  P03 `e04913493c`; P04 `f5f72801c9`; P05 `1440179cce`; P09 `74c33425f4`; P08 `03a8fa0724`; P10 `0a6e664433`; P11
+  `f0f315813a`; P12 `75b1b74ef5`; P18 `f4b8f9fe16`; P06 `492deb8fec`; P07 `55e4aa62b8`; P13 `84f99b87f9`; P14
+  `03cd3015de`; P19 `779a660fc4`; P15 `997b1028de`; P20 `f1ab93ebbb`; P16 `a553ca591c`; P26 `9acfdd68ca`; P17
+  `f0b089e017`; the preview `65dc61076e`; P21 `d35c6d884d`; P22 `30e1c4d67e`; P40 `40a66724ef`; P23 `407f5f76c7`; P24
+  `10d79ba9ed`; P25 `f82bf25c30`; P27 `466072e157`; P28 `4b3a0900ce`; P29 `2c0e176c42`; P30 `6239cd4495`; P31
+  `3e4221ad76`; P32 `3530eb7377`; P33 `127efd9808`; P34 `7838751589`; P35 `62187ec089`; P36 `8555c11e7f`; P37
+  `c97a1e2e33`; P38 `13f91671b0`; P39 `6363728199`. The integration branch has no code change, only `dse-to-cc5`
+  merged, after the skill's mock scenario of the move (`9bb3f5af63`); `dse-to-cc5-split-fixes` set equal to it. The
+  union of the series against the integration tree, outside the private paths, differs only in the `bdp/` lines of
+  `.gitignore`. `HCD-608-integration` is not rebuilt (7.1.51). Not synced to origin by this batch: the skill's next
+  plan changes three bases and restacks every origin PR of the series (7.1.56).
 * Before cutting: sync `eolivelli/main-5.0` with `origin/main-5.0`, merge `origin/main-5.0` into
   `dse-to-cc5-integration` (as in stage 15 (a)), refresh the code-only view on that base, and cut the patches from it.
   The patches then start from the same `main-5.0` as their PRs, and the one textual conflict (`BatchlogManager`,
@@ -3575,6 +3604,7 @@ cd - && git worktree remove --force $S/split-check
   decision 3ex the pin is gone from the integration branch: expected, the `bdp/` entry of `.gitignore` and the six
   files of the sibling rule only (7.2.29).* *Since decision 3ez: the `bdp/` entry of `.gitignore` only.* *Unchanged by
   decision 3fb.* *Unchanged by decision 3fc.* *Unchanged by decision 3fd.* *Unchanged by decisions 3fe and 3ff.*
+  *Unchanged by decision 3fg.*
 * Per patch: `git diff --name-only <base>...dse6/pNN-<topic>` against the file list of section 2, and a check that no
   file outside `PATHS` changes. P39 is the exception (decision 3ep): it changes the five reader documents of
   `docs/dse-to-cc5/` and no file inside `PATHS`, so the union of the patches within `PATHS` is the same with it, and
@@ -4116,6 +4146,15 @@ The owner, on this plan's open questions:
     caution; any change between the consent and the run needs a new consent; a draft marked ready stays ready if the
     merge then fails; the squash's author is printed, not checked; the squash body is the summary section of the PR
     description.
+56. P03 at the bottom of its stack (decision 3fg, 2026-11-20; the owner, on P03's origin PR: "the target branch of
+    #2839 is still wrong"; how and in which order it is moved decided while the batch was prepared, not by the owner,
+    who can overrule it). P03 was in the middle of the chain only so that the patches above it hold it; moved below
+    P04, it can be merged first, and they still hold it. The move keeps every commit and the trees from P12 up. On a
+    repository, the moved PR's branch is pushed and its base changed before its old base branch, which now holds it, is
+    pushed: else the PR would have its head in its base for a moment, and GitHub marks such a PR merged. The skill's
+    plan does it in that order (it syncs the PRs base before upper; mock scenario `t_move_to_bottom`, a hook checking
+    every push); on the fork it is done by hand in the same order. Whether another PR that needs nothing below it is
+    moved the same way is the owner's call, case by case.
 
 Also decided: the generic in-JVM dtest fix (`Instance`, `WithProperties`) is its own PR off `main-5.0`, P00, merged
 before P13; `DseCompat` lands whole in P02 (its texts per 1.8: P11 and P12 extend them). The six restored legacy framing
@@ -4615,7 +4654,9 @@ New ones are added here; answered ones are recorded in 7.1 and keep their number
    patch above, a change in P10 five rebases. Keep the reviews of the chain short and land them in order. *Since the
    restack of decision 3dx (P03, P06 and P07 below P13) the chain from P04 to P16 is fourteen deep, P17 making fifteen,
    with P19 and P20 on P13 and P18 on P11; P03, P06 and P07, mergeable on their own before, now wait for P12, and a
-   change in any of them rebases P13 and every patch above it (P14 to P17, P19, P20) on both repositories.*
+   change in any of them rebases P13 and every patch above it (P14 to P17, P19, P20) on both repositories.* *Since
+   decision 3fg P03 is at the bottom of the chain, on the feature branch, and merges first; P06 and P07 still wait for
+   P12.*
 6. **P22 size**: about 3 600 production lines, `NodeInspector` alone 2 000, in one class. Splitting it further means
    refactoring the tool; propose it to the reviewers first. *As opened (decision 3dy): 3 539 production lines,
    `NodeInspector` 2 029; its schema inspection is P23's, so the reviewers of P22 can leave the schema aside.*
@@ -4647,10 +4688,10 @@ Every PR in the table carries the label `dse6-split` (section 4); the owner foll
 | P00 | `dse6/p00-dtest-instance-stop` | main-5.0 | #75 (draft; still open on the fork, its state left to the sync of P00 to P26) | merged: ported to origin (`datastax/cassandra#2733`; label `dse6-ported-to-origin`, 3dt; label `dse-to-hcd2` on the origin PR, 3dv) and merged there into `main-5.0` on 2026-11-09 (`79e715ee29`) | at `86c8705c39` (rewritten with the author of section 4, 3ds, then with the subject `HCD-608: …` and without trailing blank lines, 3dt; the same tree); new tests `InstanceStopDeletesObsoleteSSTablesTest`, `WithPropertiesTest`; review fixes ported to the integration branch (`357e1c5f0c`); P13 to P17, P19 and P20 merge after it (3dx), no longer waiting on it since its merge |
 | P01 | `dse6/p01-fixtures` | `HCD-608-dse-to-hcd2-feat` (3ew; main-5.0 before) | #77 (closed on the fork, 3ez; branch kept) | merged: ported to origin (`datastax/cassandra#2736`, draft, label `dse-to-hcd2`, 3dv) and squash-merged there into `HCD-608-dse-to-hcd2-feat` on 2026-11-19 (`f35b4ce568`, decision 3ez) | at `db3552a989` (rewritten with the author of section 4, 3ds, 3dr having recorded it as a re-push; then with the subject `HCD-608: …` and without trailing blank lines, 3dt; the same tree); C1; RAT also excludes `test/**/*.tsv`; cleanups and review fixes ported to the integration branch (`14868e32a0`) |
 | P02 | `dse6/p02-flag` (merged); its follow-up `dse6/p02b-flag-followup` (3fb) | `HCD-608-dse-to-hcd2-feat` (3ez; P01 before; the follow-up's too) | #78 (closed on the fork, 3fb; branch kept at `53d12e0e64`); its review follow-up #136 (closed on the fork, 3fc; branch kept at `f8498cc3af`) | merged: ported to origin (`datastax/cassandra#2737`, draft, label `dse-to-hcd2`, 3dv) and squash-merged there into `HCD-608-dse-to-hcd2-feat` on 2026-11-19 (`e41946311c`, decision 3fb) without its second commit; that commit, the follow-up PR, ported (`datastax/cassandra#2836`) and squash-merged on 2026-11-19 (`8ad20c53ac`, decision 3fc) | the follow-up at `f8498cc3af` (decision 3fb, 2026-11-19: P02's second commit on the feature branch at `e41946311c`, the same tree as P02's tip before the merge); before it, at `53d12e0e64` (decision 3ez, 2026-11-19: rebased onto the feature branch at `f35b4ce568` without P01's commit, P01 being merged; the same two commits; base the feature branch on the fork); before it, at `4963686d29` (decision 3ey, 2026-11-19: a second commit, from its review: the INFO line of the trie index format version that DSE_6 sets, and the fixtures `DseCompat.isDse6ReleaseVersion` cites; on the first commit as restacked by 3ex, `ea707926b2`; ported to the integration branch, `2e5e5b6655`; every branch above restacked on it); before it, at `3f8cc78756` (one commit, the text fixes squashed in; `ddc2303024` rewritten with the author of section 4, 3ds, then with the subject `HCD-608: …` and without trailing blank lines, 3dt; the same tree); C1, C3, C5; new test `DseCompatTest` (the release-version test moved from `DseDialectVersionsTest`); `CompatStatusTest` trimmed (`printsTheDialectPeersAndTheRefusalsInDse6Mode`, taken over by the integration branch; the `DSE_6` methods of P05, P09, P16 and P17 added by them; new `aServerWithoutTheAttributesHasNoCompatibilityStatus`; `requireAuthentication()` back in P06); `CompatStatus` with P02's lines only, P05, P06, P09, P11, P12, P16 and P17 restore the rest; texts per 1.8, what P09, P10, P11, P12 and P15 restore listed under P02; cleanups and review fixes ported to the integration branch (`32dad18ee3`, then the split of `CompatStatusTest`, `f7ea1c46e7`) |
-| P03 | `dse6/p03-dse-local-keyspaces`; re-landed as `dse6/p03b-dse-local-keyspaces` (3ff) | P12 | #79 (closed on the fork, 3ff; branch kept); the re-land #137 (draft) | merged on origin into its parent branch, not the feature branch, the merge then dropped (3ff); the re-land PR open, not ported yet; before: PR open; ported to origin (`datastax/cassandra#2738`, draft, label `dse-to-hcd2`, 3dv) | at `ef14020d1b` (the head as of 3fc, re-landed by 3ff); before it, at `9a32947627` (restacked on P10's follow-up of 3eh at the sync of P00 to P26, 2026-11-09, recorded by decision 3eo); before it, at `4fc67b4a22` (restacked on P11's follow-up, the same patch, 2026-10-30; before: `2ada826a20`, restacked on P12, the same content, 3dx; before: `ee9089be56`, one commit; `ef9ab28d88` rewritten with the author of section 4, 3ds, then with the subject `HCD-608: …` and without trailing blank lines, 3dt; the same tree); new test `DseLocalKeyspacesTest`; new code: `StorageService.getEffectiveOwnership(null)` on the keyspaces that own token ranges (a 13th call site, 1.2); two javadocs and a comment reworded; nothing to restore (1.8); ported to the integration branch (`031262ddbe`); merges after P12; the origin port restacked (3dz) |
-| P04 | `dse6/p04-nodes-import` | `HCD-608-dse-to-hcd2-feat` (3fc, once P02's follow-up was merged; P02's follow-up before, 3fb; P02 before) | #80 (draft) | PR open; ported to origin (`datastax/cassandra#2739`, draft, label `dse-to-hcd2`, 3dv) | at `7a1e40a506` (decision 3fc, 2026-11-19: a second commit, the review follow-up of #2739: everything P04 added for DSE moved to the new `Dse6UpgradeNodesPersistence`, chosen by `Nodes.nodesDirectoryImport()`, `CC4UpgradeNodesPersistence` and its test back to the feature branch's content; on the first commit `69be5c60cf`, as the sync's restack left it on `8ad20c53ac`; ported to the integration branch, `e93d90b765`); before it, at `244879399b` (one commit; first pushed as `7b3f0f804b`, rewritten with the author of section 4, 3ds, then with the subject `HCD-608: …` and without trailing blank lines, 3dt; the same tree); C1, C7 (the import marker names `.imported-by-hcd-<host id>`, `.hcd-import-marker.tmp`); new method `dse6ModeImportsTheMixedPhaseFilesOfOneDataCenter`, `readsPeersOfBothVersions` split in two; two methods of `CC4NodesFileReaderDseTest` and its network imports join P11; review fixes of the nodes import; behaviour outside `DSE_6` (1.2), kept as it is by the owner ("Leave as is", 7.1.8); texts P17 restores listed under P04; ported to the integration branch (`d5d5c0e7c3`) |
+| P03 | `dse6/p03-dse-local-keyspaces`; re-landed as `dse6/p03b-dse-local-keyspaces` (3ff) | `HCD-608-dse-to-hcd2-feat` (3fg; P12 before) | #79 (closed on the fork, 3ff; branch kept); the re-land #137 (draft) | merged on origin into its parent branch, not the feature branch, the merge then dropped (3ff); the re-land PR open; ported to origin (`datastax/cassandra#2839`, label `dse-to-hcd2`, by the sync after 3ff); before: PR open; ported to origin (`datastax/cassandra#2738`, draft, label `dse-to-hcd2`, 3dv) | at `e04913493c` (decision 3fg, 2026-11-20: the same commit moved to the bottom of the chain, onto the feature branch at `8ad20c53ac`, below P04); before it, at `ef14020d1b` (the head as of 3fc, re-landed by 3ff); before it, at `9a32947627` (restacked on P10's follow-up of 3eh at the sync of P00 to P26, 2026-11-09, recorded by decision 3eo); before it, at `4fc67b4a22` (restacked on P11's follow-up, the same patch, 2026-10-30; before: `2ada826a20`, restacked on P12, the same content, 3dx; before: `ee9089be56`, one commit; `ef9ab28d88` rewritten with the author of section 4, 3ds, then with the subject `HCD-608: …` and without trailing blank lines, 3dt; the same tree); new test `DseLocalKeyspacesTest`; new code: `StorageService.getEffectiveOwnership(null)` on the keyspaces that own token ranges (a 13th call site, 1.2); two javadocs and a comment reworded; nothing to restore (1.8); ported to the integration branch (`031262ddbe`); merges first, before P04 (3fg; after P12 before); the origin port restacked (3dz) |
+| P04 | `dse6/p04-nodes-import` | P03 (3fg; `HCD-608-dse-to-hcd2-feat` before, 3fc, once P02's follow-up was merged; P02's follow-up before, 3fb; P02 before) | #80 (draft) | PR open; ported to origin (`datastax/cassandra#2739`, draft, label `dse-to-hcd2`, 3dv) | at `f5f72801c9` (decision 3fg, 2026-11-20: the same two commits restacked on P03); before it, at `7a1e40a506` (decision 3fc, 2026-11-19: a second commit, the review follow-up of #2739: everything P04 added for DSE moved to the new `Dse6UpgradeNodesPersistence`, chosen by `Nodes.nodesDirectoryImport()`, `CC4UpgradeNodesPersistence` and its test back to the feature branch's content; on the first commit `69be5c60cf`, as the sync's restack left it on `8ad20c53ac`; ported to the integration branch, `e93d90b765`); before it, at `244879399b` (one commit; first pushed as `7b3f0f804b`, rewritten with the author of section 4, 3ds, then with the subject `HCD-608: …` and without trailing blank lines, 3dt; the same tree); C1, C7 (the import marker names `.imported-by-hcd-<host id>`, `.hcd-import-marker.tmp`); new method `dse6ModeImportsTheMixedPhaseFilesOfOneDataCenter`, `readsPeersOfBothVersions` split in two; two methods of `CC4NodesFileReaderDseTest` and its network imports join P11; review fixes of the nodes import; behaviour outside `DSE_6` (1.2), kept as it is by the owner ("Leave as is", 7.1.8); texts P17 restores listed under P04; ported to the integration branch (`d5d5c0e7c3`) |
 | P05 | `dse6/p05-startup-checks` | P04 | #81 (draft) | PR open; ported to origin (`datastax/cassandra#2740`, draft, label `dse-to-hcd2`, 3dv) | at `6e0f8fc39e` (one commit; first pushed as `ca39c518a0`, then rewritten with the subject `HCD-608: …` and without trailing blank lines as `e24b7f7efd`, the same tree, 3dt; restacked on P04 on 2026-10-29, the same content, 3du); C1, C6; `EndpointMessagingVersions.assume` joins P11; `DsePeersRecordTest`'s one `DsePeers` method joins P12, none P11; review-added code (`DsePeersRecord.parseEntry`, `unparsedEntries`, `persistOn`, `StartupChecks.writeUpgradeMarker`); texts P11 and P12 restore listed under P05; the WARN with no DSE peer known goes to P12, the final write at drain to P15; open item: the `checkDse6Artefacts` javadoc and message (a follow-up commit on the PR); ported to the integration branch (`fcbe601220`, which also ports P02's "chosen by the callers") |
-| P06 | `dse6/p06-auth-index` | P03 | #82 (draft) | PR open; ported to origin (`datastax/cassandra#2741`, draft, label `dse-to-hcd2`, 3dv) | at `d79badd0aa` (base `dse6/p03b-dse-local-keyspaces` since 3ff; the head since 3fc); before it, at `e089624043` (restacked on P10's follow-up of 3eh at the sync of P00 to P26, 2026-11-09, recorded by decision 3eo); before it, at `65a18e1191` (restacked on P11's follow-up, the same patch, 2026-10-30; before: `a5800076ca`, restacked on P03, 3dx: `63d9ae43cb` and `a5800076ca`, the one conflict of the restack resolved in the first, against the `compatstatus` sections of P05, P09, P11 and P12; before: `dd4e0e3e85`, two commits: `2ab06cc0f8`, opened as `47c1dab625` with the subject `HCD-608: …` and rebased on P02's rewritten head, the same tree, 3dt; then the texts on how DSE stores `MODIFY`, 3du); C1, C2, C6; `ResourcesTest` touched (`unknownResourceTypesAreNullNotErrors`); `Dse6IndexClassesTest`'s search method joins P17; the branches of `loneDseWriteGrantsSource` join P16; review-added code (a literal `MODIFY` revoked in `DSE_6`, the statement read, multi-part `NoopIndex` targets, foreign resource names fail closed) and five tests; texts P14, P15, P16, P17 and P22 restore listed under P06; the two assertions of `printsDseLoneWriteGrants` dropped on the integration branch too (3dp); 7.2.5 answered, the pair kept (7.1.16); the follow-up commit on P06's code texts and PR body done, and the corrected `SECURITY.md` and reference texts approved (7.1.17; 3du); the warning of a lone `UPDATE` keeps "inserts, updates and deletes" (7.1.18); ported to the integration branch (`3a0f434853`, merged as `ff43ae87d1`; the second commit as `13ff7f38fe`, merged as `888ed3cdd3`; the restack's reflow of a javadoc as `1cb0c68c4b`); P14 and P15 restore its texts, P16 its branches of `loneDseWriteGrantsSource` (done, 3dx); P14 needs it below (data safety, 3dx); merges after P12; the origin port restacked (3dz) |
+| P06 | `dse6/p06-auth-index` | P12 (3fg; P03 before) | #82 (draft) | PR open; ported to origin (`datastax/cassandra#2741`, draft, label `dse-to-hcd2`, 3dv) | at `492deb8fec` (decision 3fg, 2026-11-20: base `dse6/p12-gossip`, P03 having moved to the bottom of the chain; the same two commits and tree); before it, at `d79badd0aa` (base `dse6/p03b-dse-local-keyspaces` since 3ff; the head since 3fc); before it, at `e089624043` (restacked on P10's follow-up of 3eh at the sync of P00 to P26, 2026-11-09, recorded by decision 3eo); before it, at `65a18e1191` (restacked on P11's follow-up, the same patch, 2026-10-30; before: `a5800076ca`, restacked on P03, 3dx: `63d9ae43cb` and `a5800076ca`, the one conflict of the restack resolved in the first, against the `compatstatus` sections of P05, P09, P11 and P12; before: `dd4e0e3e85`, two commits: `2ab06cc0f8`, opened as `47c1dab625` with the subject `HCD-608: …` and rebased on P02's rewritten head, the same tree, 3dt; then the texts on how DSE stores `MODIFY`, 3du); C1, C2, C6; `ResourcesTest` touched (`unknownResourceTypesAreNullNotErrors`); `Dse6IndexClassesTest`'s search method joins P17; the branches of `loneDseWriteGrantsSource` join P16; review-added code (a literal `MODIFY` revoked in `DSE_6`, the statement read, multi-part `NoopIndex` targets, foreign resource names fail closed) and five tests; texts P14, P15, P16, P17 and P22 restore listed under P06; the two assertions of `printsDseLoneWriteGrants` dropped on the integration branch too (3dp); 7.2.5 answered, the pair kept (7.1.16); the follow-up commit on P06's code texts and PR body done, and the corrected `SECURITY.md` and reference texts approved (7.1.17; 3du); the warning of a lone `UPDATE` keeps "inserts, updates and deletes" (7.1.18); ported to the integration branch (`3a0f434853`, merged as `ff43ae87d1`; the second commit as `13ff7f38fe`, merged as `888ed3cdd3`; the restack's reflow of a javadoc as `1cb0c68c4b`); P14 and P15 restore its texts, P16 its branches of `loneDseWriteGrantsSource` (done, 3dx); P14 needs it below (data safety, 3dx); merges after P12; the origin port restacked (3dz) |
 | P07 | `dse6/p07-view-sstables` | P06 | #83 (draft) | PR open; ported to origin (`datastax/cassandra#2742`, draft, label `dse-to-hcd2`, 3dv) | at `18f6c66d35` (restacked on P10's follow-up of 3eh at the sync of P00 to P26, 2026-11-09, recorded by decision 3eo); before it, at `bedd4b2797` (restacked on P11's follow-up, the same patch, 2026-10-30; before: `071c060034`, restacked on P06, 3dx: `64ae90683d`, `8d77a951ef`, `071c060034`; before: `33233102af`, three commits: the patch, `37ead6fb6f`, and a DSE-written view fixture, `3265fd93e0`, 3du; the SAI property of `Dse6ViewStartupTest`, 3dv); C1, C8; new tests `DseViewHiddenColumnCatalogTest`, in-JVM `Dse6ViewStartupTest`, `DseViewUpdatesFixtureTest`; the fixtures of DSE 6.8.65 and 6.9.26 in P07, not P01 (no restack); review-added code (`LIVENESS_WITHOUT_HIDDEN_CELL`, DSE's table id only, `FSError` and `AssertionError` at the catalog's load, no DSE path for static rows); the four facts checked: (c) false in the safe direction, no code change; texts P15, P20, P22 and P23 restore listed under P07; the SAI property of `Dse6ViewStartupTest` set by P07 itself, nothing restored in P22 (7.2.8, decided: (c), 3dv); the `NullPointerException` of `restoreDdlFreeze` (3dv) closed by P20's null check (3dx); P15 and P20 restore its texts (done, 3dx); ported to the integration branch (`f0b3a45ce2`, `4afe9872c5`; the comment of the third commit, `e7cffb093c`); merges after P12; the origin port restacked (3dz) |
 | P08 | `dse6/p08-commitlog-hints` | P09 | #84 (draft) | PR open; ported to origin (`datastax/cassandra#2744`, draft, base `dse6/p09-sai-pin`, label `dse-to-hcd2`, 3dv) | at `01722bd817` (one commit, opened as `122f18c75a` on P02, 3du; restacked on P09 with the same content, 3dv); C1, C2; review-added conversion behaviour (hints of an unknown column dropped and counted, distinct WARNs for content that cannot be converted, hints of a host not in the ring, empty files and orphan companions deleted, files gone before their conversion counted); a cut file kept all or nothing (7.1.20); `DseHintsAcknowledgementTest` and `HintMessages` join P10; texts P13 and P15 restore listed under P08; the runbook's hints lines approved, with the check of `hints_compression` in section 1 (7.1.22, 3dv); ported to the integration branch (`164fb26700`) |
 | P09 | `dse6/p09-sai-pin` | P05 | #85 (draft) | PR open; ported to origin (`datastax/cassandra#2743`, draft, label `dse-to-hcd2`, 3dv) | at `ac5c1a2c3f` (one commit, 3du); C1, C6, C8; on `dse6/p05-startup-checks`, which is on P04; the rollback to DSE 6.9.26 with `ca` recorded as observed; texts P11 and P15 restore listed under P09; does not restore P07's SAI property (P07 sets it, 7.2.8: (c), 3dv); P08 stacked on it (3dv); ported to the integration branch (`fe3d4a2b43`) |

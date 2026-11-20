@@ -5556,6 +5556,55 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    usage errors). The mock suite: 631 checks in 52 scenarios, all green, on `e7c1e71e4e`. `plan/patches.md` is updated
    (sections 4, 5, 7.1 and 8).
 
+3fg. (2026-11-20) **P03 moved to the bottom of its stack, so that its origin PR can be merged into the feature branch
+   now.**
+   1. The request. The owner: "the target branch of #2839 is still wrong". P03's origin PR (`datastax/cassandra#2839`,
+      the port of fork #137 made by the sync after 3ff, label `dse-to-hcd2`) had base `dse6/p12-gossip`, since 3dx put
+      P03 between P12 and P06 so that the patches above it hold it; by 7.1.54 it could be merged only after P04 to P12.
+      At the start every fork head equalled its origin head and the feature branch was `8ad20c53ac` on both.
+   2. Independence. P03's commit uses nothing of P04 to P12: put on `8ad20c53ac` alone (`e04913493c`, one auto-merge,
+      in `StorageService`, the one file it shares with them, by line numbers only), `ant jar`, checkstyle,
+      checkstyle-test, `DseLocalKeyspacesTest` (3), `PendingRangeCalculatorServiceTest` (2) and
+      `StorageServiceDrainTest` (1) are green (JDK 17).
+   3. The move. The new order is feature branch ← P03 ← P04 ← P05 ← P09 ← P08 ← P10 ← P11 ← P12 ← P06 ← P07 ← P13 …,
+      everything else as it was: fork #137 (branch and title kept) has base `HCD-608-dse-to-hcd2-feat`, #80 (P04)
+      `dse6/p03b-dse-local-keyspaces`, #82 (P06) `dse6/p12-gossip`. Every branch was restacked bottom-up with `git
+      rebase --onto`, without a conflict, the author dates kept, author and committer the IBM address; the preview
+      rebuilt on `8ad20c53ac` (the merges of P17, P18 and P26, the same messages, P26's conflict resolved as before,
+      each merge's tree equal to the old one's); P21 to P25, P40 and the DSE 5.1 series on it; P39, which sat on
+      `e41946311c`, rebased onto `8ad20c53ac` so that the skill's `--merge` will accept it (its tree gains P02's
+      follow-up only). `git range-diff` "=" for all 95 commits, with no context-only change (the `StorageService` merge
+      differs in line numbers only, which `range-diff` ignores). Trees: from P12 up (P06, P07, P13 to P17, P19, P20,
+      P26, the preview, P21 to P25, P40, the DSE 5.1 series) identical to before; P04 to P11 and P18 the old tree plus
+      exactly P03's diff (equal `git patch-id`). The heads are in `plan/patches.md` section 4 (3fg).
+   4. The PR bodies on the fork: #137 (its base, the chain, the gate on the new base, mergeable now; its test list
+      marked as run on the earlier base), #80 (its base #137, unused), #81, #84 and #86 (the PRs below them), #82
+      (stacked on #89; the chain; it named the closed #79), #83, #91, #92 and #93 (the chain); found by the review and
+      fixed with them: #121, #123 and #129 named the project's own branches, now "the integration branch", and #94,
+      #99, #100 and #101 still named `main` where the feature branch is meant. The origin bodies were written at the
+      port and the skill does not sync them: #2839's still names #89 as its base and says it waits for the PRs below
+      it, the chain text of #2739, #2741, #2742, #2751, #2752 and #2753 is the old one, and #2789, #2790, #2791 and
+      #2806 name the project's own branches; they are for the owner to edit by hand (the batch never writes to
+      datastax/cassandra).
+   5. The order of the writes. A PR whose head is in its base is marked merged by GitHub. So on the fork: #137's branch
+      pushed and its base changed, then #80's and #82's bases, then every other branch in one atomic push with leases,
+      then the PR bodies; the project's branches (`dse-to-cc5`, the integration branch, `dse-to-cc5-split-fixes`)
+      last. The sync skill (`.bob/skills/dse6-pr-sync`) does the same on origin without a change of its code: it syncs
+      the PRs base before upper, each PR's `RESTACK` then its `BASE`, so #2839 is pushed and moved to the feature
+      branch before its old base, origin `dse6/p12-gossip`, which now holds it, is pushed (the preview and the PRs on
+      it, which hold it too, may be pushed before it: #2839 never has them as base). `9bb3f5af63` on
+      `dse-to-cc5-integration` (author `enrico.olivelli@ibm.com`) adds the mock scenario `t_move_to_bottom` (with the
+      preview, a lower PR number, merging the top; a hook of the origin repository checks after every push, and after
+      the last base change, that no open origin PR has its head in its base), the SKILL.md paragraph "A PR moved down a
+      stack" and the example stack of 2026-11-20; the mock suite: 643 checks in 53 scenarios, all green.
+   6. The integration branch has no code change: the skill commit, then `dse-to-cc5` merged; `dse-to-cc5-split-fixes`
+      set equal to it. Acceptance: the union of the series (P38's tip merged with P21, P40 and P39) against the
+      integration tree, outside the private paths, differs only in the `bdp/` lines of `.gitignore`.
+      `HCD-608-integration` (#132) not rebuilt (7.1.51), the lab pin not moved.
+   Gate (JDK 17): at P03 the above; `ant jar` after `ant realclean` at P18 (which holds P04 to P11), P04, P12, P06, the
+   preview and P38; all green. Review: one round, every finding fixed (the bodies, the wording of the rule, the
+   scenario, the gate, the plan's tables and notes). `plan/patches.md` is updated (sections 2, 3, 4, 5, 7.1 and 8).
+
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
