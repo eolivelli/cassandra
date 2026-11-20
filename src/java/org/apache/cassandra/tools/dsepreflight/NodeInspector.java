@@ -19,6 +19,7 @@ package org.apache.cassandra.tools.dsepreflight;
 import java.io.BufferedInputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.nio.file.FileStore;
 import java.nio.file.Files;
@@ -2190,9 +2191,31 @@ final class NodeInspector
         File nodes = new File(directory, "nodes");
         boolean ranHcd = new File(directory, DsePeersRecord.FILE_NAME).exists();
         if (nodes.isDirectory())
-            ranHcd |= nodes.listUnchecked(f -> f.name().startsWith(Dse6UpgradeNodesPersistence.IMPORT_MARKER_PREFIX)).length > 0;
+            ranHcd |= isImportMarker(nodes.toPath().resolve(Dse6UpgradeNodesPersistence.IMPORT_MARKER_NAME));
         if (ranHcd)
             findings.add(info("NODE_RAN_HCD", "the metadata directory holds files of an earlier run of HCD 2.0 on this node (it was rolled back to DSE)"));
+    }
+
+    /**
+     * Whether {@code marker} is the import marker of the node metadata: a regular file, as HCD 2.0 reads it (an entry
+     * of that name that is not a regular file is no marker).
+     *
+     * @throws UncheckedIOException if whether it exists cannot be told (a nodes directory this process may not search)
+     */
+    private static boolean isImportMarker(Path marker)
+    {
+        try
+        {
+            return Files.readAttributes(marker, BasicFileAttributes.class).isRegularFile();
+        }
+        catch (NoSuchFileException e)
+        {
+            return false;
+        }
+        catch (IOException e)
+        {
+            throw new UncheckedIOException("cannot tell whether " + marker + " exists: " + e, e);
+        }
     }
 
     // ---- live state ----

@@ -4096,6 +4096,26 @@ public class DsePreflightTest
     }
 
     @Test
+    public void theImportMarkerOfAnEarlierRunIsANote() throws IOException
+    {
+        // the marker of the import of DSE's node metadata, left in nodes/ by a run of HCD 2.0 that was rolled back
+        DseNodeFixture node = node();
+        assertThat(assertReady(run(node)).codes(Finding.Severity.INFO)).doesNotContain("NODE_RAN_HCD");
+        Path marker = node.metadata.resolve("nodes").resolve(".imported-by-hcd");
+        Files.write(marker, "local=absent\npeers=absent\n".getBytes(StandardCharsets.UTF_8));
+        Run run = assertReady(run(node));
+        assertThat(run.findings("NODE_RAN_HCD")).hasSize(1).allMatch(f -> f.severity == Finding.Severity.INFO);
+        assertThat(run.messages("NODE_RAN_HCD"))
+        .isEqualTo("the metadata directory holds files of an earlier run of HCD 2.0 on this node (it was rolled back to DSE)");
+
+        // a directory of that name is no marker, as for HCD 2.0
+        Files.delete(marker);
+        Files.createDirectory(marker);
+        assertThat(assertReady(run(node)).codes(Finding.Severity.INFO)).doesNotContain("NODE_RAN_HCD");
+        Files.delete(marker);
+    }
+
+    @Test
     public void anInterruptedRewriteOfNodesLocalBlocks() throws IOException
     {
         DseNodeFixture node = node();
