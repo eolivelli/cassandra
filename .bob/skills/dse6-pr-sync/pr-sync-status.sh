@@ -59,8 +59,8 @@
 #     the PRs of the fork become their origin PRs), must equal the origin ones,
 # and prints the next step (NEXT): one or more actions joined by "+" (RETARGET, PORT, UPDATE, RESTACK, BASE,
 # ORIGIN_LABEL, LABEL, BODY), or one of DONE, WAIT, SKIP, OWNER, STOP (REFERENCE.md#next). The feature branch has a
-# row of its own, with its actions (FEAT_CREATE, FEAT_FF, FEAT_PUSH, FEAT_FORCE_ORIGIN, FEAT_FORCE_EOL, MAIN_FF, FEAT_PR,
-# FEAT_ORIGIN_PR, ORIGIN_LABEL, LABEL).
+# row of its own, with its actions (FEAT_CREATE, FEAT_FF, FEAT_PUSH, FEAT_FORCE_ORIGIN, FEAT_FORCE_EOL, MAIN_FF,
+# FEAT_PR, FEAT_ORIGIN_PR, ORIGIN_LABEL, LABEL).
 #
 # The branches dse-to-cc5* (the project's own branches, with its notes and skills) live on eolivelli/cassandra only:
 # a PR with such a head or base is a STOP, and the plan script refuses any push or PR on datastax/cassandra naming one.
@@ -2354,6 +2354,7 @@ emit_plan_header() {
   emit '}'
   emit '# stopped <reason>: reports the failed step once and stops. In a $(...) subshell it only leaves its reason in'
   emit '# $REASON and exits: the main shell (its ERR trap) reports that reason instead of "the command above failed".'
+  emit '# A subshell that leaves a reason always fails the step, so a reason is never left over for a later failure.'
   emit 'stopped() {'
   emit '  local why="$*"'
   emit '  if [[ $BASHPID != "$$" ]]; then'
@@ -2511,7 +2512,9 @@ emit_plan_header() {
   emit '}'
   emit ''
   emit "echo \"PLAN \$PLAN_ID\""
-  emit 'GOT=$(git -C "$REPO" hash-object --no-filters -- "${BASH_SOURCE[0]}" 2>/dev/null || true)'
+  emit '# This file by its full path (git -C "$REPO" would read a relative one against the checkout).'
+  emit 'SELF=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/$(basename "${BASH_SOURCE[0]}") || SELF=""'
+  emit 'GOT=$(git -C "$REPO" hash-object --no-filters -- "$SELF" 2>/dev/null || true)'
   emit 'if [[ ! "$GOT" =~ ^[0-9a-f]{40,64}$ ]]; then'
   emit '  echo "PLAN_CHANGED $PLAN_ID: git cannot hash this file, so it cannot be checked against the" \'
   emit '    "consent; nothing was done (see REFERENCE.md#plan-changed)."'
@@ -2519,7 +2522,8 @@ emit_plan_header() {
   emit 'fi'
   emit 'if [[ ! "$PLAN_ARG" =~ ^[0-9a-f]{8}$ || "$PLAN_ARG" != "${GOT:0:8}" ]]; then'
   emit '  echo "PLAN_CHANGED $PLAN_ID: this file is plan ${GOT:0:8} now, not the plan" \'
-  emit '    "${PLAN_ARG:-(none given)} of the consent: it was changed after the consent, or the RUN line was not run as printed; nothing was done." \'
+  emit '    "${PLAN_ARG:-(none given)} of the consent: it was changed after the consent, or the RUN line was" \'
+  emit '    "not run as printed; nothing was done." \'
   emit '    "Make a new plan and ask again (see REFERENCE.md#plan-changed)."'
   emit '  exit 1'
   emit 'fi'
@@ -3115,9 +3119,9 @@ print_plan() {
   plan_out "PLAN=READY ($PLAN_N_STEPS step(s), in this order; step 0 re-checks every SHA, base and state read here"
 }
 
-# plan_out <first line without its end, in one or more words>: prints a plan made by gen_plan or merge_mode (PLAN_STEPS, CONSENT_DETAIL,
-# CONSENT, PLAN_FILE, PLAN_HASH): all of it to plan.txt in the run directory; on stdout, the steps and the long consent
-# text only with --verbose, then the short CONSENT line and the RUN line.
+# plan_out <first line without its end, in one or more words>: prints a plan made by gen_plan or merge_mode
+# (PLAN_STEPS, CONSENT_DETAIL, CONSENT, PLAN_FILE, PLAN_HASH): all of it to plan.txt in the run directory; on stdout,
+# the steps and the long consent text only with --verbose, then the short CONSENT line and the RUN line.
 plan_out() {
   local first="$*"
   open_run_dir
@@ -3523,7 +3527,8 @@ merge_mode() {
   emit '[[ "$(git -C "$REPO" log -1 --format=%s "$SQUASH")" == "$MSG_TITLE" ]] || verify_fail "the subject of the squash is not the agreed one"'
   emit 'GOT=$(git -C "$REPO" log -1 --format=%B "$SQUASH" | grep -ciE "$TRAILER_RE" || true)'
   emit '[[ "$GOT" == 0 ]] || verify_fail "the squash message has $GOT attribution line(s)"'
-  emit 'say "SQUASH_OK $SQUASH: parent ${FEAT_SHA:0:10}, the tree of ${HEAD_SHA:0:10}, author $(git -C "$REPO" log -1 --format="%an <%ae>" "$SQUASH")"'
+  emit 'say "SQUASH_OK $SQUASH: parent ${FEAT_SHA:0:10}, the tree of ${HEAD_SHA:0:10}," \'
+  emit '  "author $(git -C "$REPO" log -1 --format="%an <%ae>" "$SQUASH")"'
   end_step
   new_step "fast-forward eolivelli $FEAT_BRANCH ${feat:0:10} to the squash (no force)"
   emit 'expect_ref eolivelli "$FEAT" "$FEAT_SHA"'
@@ -3532,13 +3537,20 @@ merge_mode() {
   end_step
   new_step "report the branch $ohead on origin and the origin PRs that had it as base ($children_list)"
   emit 'ref_at origin "$HEAD_BRANCH"'
-  emit 'if [[ "$REF" == none ]]; then say "HEAD_BRANCH_DELETED $HEAD_BRANCH (by GitHub)"; else say "HEAD_BRANCH_KEPT $HEAD_BRANCH at ${REF:0:10}"; fi'
+  emit 'if [[ "$REF" == none ]]; then'
+  emit '  say "HEAD_BRANCH_DELETED $HEAD_BRANCH (by GitHub)"'
+  emit 'else'
+  emit '  say "HEAD_BRANCH_KEPT $HEAD_BRANCH at ${REF:0:10}"'
+  emit 'fi'
   for c in $children; do emit "child_report $c"; done
   end_step
   emit ''
-  emit "say \"MERGE_DONE #$n: $ORIGIN_REPO#$m squash-merged into $FEAT_BRANCH as \$SQUASH; eolivelli $FEAT_BRANCH fast-forwarded to it\""
+  emit "say \"MERGE_DONE #$n: $ORIGIN_REPO#$m squash-merged into $FEAT_BRANCH as \$SQUASH;\" \\"
+  emit "  \"eolivelli $FEAT_BRANCH fast-forwarded to it\""
   if [[ -n "$eol_children" ]]; then
-    emit "say $(qs "RESTACK_NEEDED: the PRs stacked on $head ($eol_children) still hold its original commits: the series is restacked onto the new $FEAT_BRANCH before anything else; the next status shows them RETARGET, and a sync plan (after the owner's yes) rebases them on both repositories.")"
+    emit "say $(qs "RESTACK_NEEDED: the PRs stacked on $head ($eol_children) still hold its original commits: the") \\"
+    emit "  $(qs "series is restacked onto the new $FEAT_BRANCH before anything else; the next status shows them") \\"
+    emit "  $(qs "RETARGET, and a sync plan (after the owner's yes) rebases them on both repositories.")"
   fi
   emit 'plan_done'
   PLAN_N_STEPS=$STEP_NO
@@ -3556,10 +3568,10 @@ merge_mode() {
   CONSENT="$CONSENT verify the squash and fast-forward eolivelli $FEAT_BRANCH to it (no force); $children_text; no other"
   CONSENT_DETAIL="$CONSENT PR is merged, no force-push. Proceed? (yes / no)"
   CONSENT="yes, merge #$n at ${sha:0:10} into $FEAT_BRANCH as plan $PLAN_HASH$despite"
-  [[ -z "$draft_text" ]] || CONSENT+=", marking it ready for review first"
-  CONSENT+=", then fast-forward eolivelli $FEAT_BRANCH to the squash"
-  plan_out "MERGE=READY ($PLAN_N_STEPS step(s), in this order; step 0 re-checks every SHA, base, review, review thread" \
-    "and check read here"
+  [[ -z "$draft_text" ]] || CONSENT+="; marking it ready for review first"
+  CONSENT+="; then fast-forward eolivelli $FEAT_BRANCH to the squash"
+  plan_out "MERGE=READY ($PLAN_N_STEPS step(s), in this order; step 0 re-checks every SHA, base, review, review" \
+    "thread and check read here"
   rate_note
   exit 0
 }
@@ -3618,7 +3630,8 @@ if [[ "$MODE" == "check" ]]; then
   L=$(lower_of "$N")
   if [[ "${P_CLASS[$N]}" == "ACT" && -n "${P_GROUP[$N]:-}" && "${P_GROUP[$N]}" != "$N" ]]; then
     P_CLASS[$N]=WAIT
-    P_TEXT[$N]="it moves with the RETARGET of #${P_GROUP[$N]}: run the check of #${P_GROUP[$N]} (it covers the PRs above it), or sync all."
+    P_TEXT[$N]="it moves with the RETARGET of #${P_GROUP[$N]}: run the check of #${P_GROUP[$N]} (it covers the PRs above"
+    P_TEXT[$N]+=" it), or sync all."
   elif [[ "${P_CLASS[$N]}" == "ACT" && -n "$L" && -z "${P_GROUP[$N]:-}" ]] && origin_syncs "$L"; then
     P_CLASS[$N]=WAIT
     P_TEXT[$N]="its lower PR #$L must be synced first (NEXT $(next_of "$L")): run the check of #$L first, or sync all."

@@ -412,8 +412,8 @@ def check_merge_consent(e, out):
     d = re.search(r'^CONSENT_DETAIL=Merge plan \S+( DESPITE [^:]*)?: ', detail, re.M)
     want = 'yes, merge #%s at %s into %s as plan %s%s' % (n, sha[:10], FEAT, e.plan_id(out), (d and d.group(1)) or '')
     if re.search(r'^DRAFT=yes', out, re.M):
-        want += ', marking it ready for review first'
-    want += ', then fast-forward eolivelli %s to the squash' % FEAT
+        want += '; marking it ready for review first'
+    want += '; then fast-forward eolivelli %s to the squash' % FEAT
     check('the short merge consent', d is not None and m == want, 'consent: %s\nwanted:  %s' % (m, want))
 
 
@@ -2185,8 +2185,9 @@ def t_private_guard():
     rc, log = e.run_plan(out, verbose=False)
     lines = log.splitlines()
     check('compact: the refusal inside a subshell reported once, with its reason and section', rc == 1
-          and len(lines) == 3 and re.match(r'STEP_FAIL \d+\. #83 PORT: .*: PRIVATE: dse-to-cc5 is one of the project\'s '
-                                           r'own branches .*\(see REFERENCE\.md#step-fail-private\)$', lines[1])
+          and len(lines) == 3 and re.match(r'STEP_FAIL \d+\. #83 PORT: .*: PRIVATE: dse-to-cc5 is one of the '
+                                           r'project\'s own branches .*\(see REFERENCE\.md#step-fail-private\)$',
+                                           lines[1])
           is not None and lines[2].startswith('PLAN_STOPPED '), log)
 
 
@@ -2584,8 +2585,8 @@ def t_merge_happy():
     pid = e.plan_id(out)
     check('--merge 77, compact: the short consent names the PR, the head and the plan id (the plan file\'s hash)',
           rc == 0 and re.search(r'^CONSENT=(.*)$', out, re.M).group(1)
-          == 'yes, merge #77 at %s into %s as plan %s, marking it ready for review first, then fast-forward eolivelli ' \
-             '%s to the squash' % (sha[:10], FEAT, pid, FEAT)
+          == 'yes, merge #77 at %s into %s as plan %s; marking it ready for review first; then fast-forward ' \
+             'eolivelli %s to the squash' % (sha[:10], FEAT, pid, FEAT)
           and pid == sh('git', 'hash-object', '--no-filters', '--', e.plan_path(out))[:8]
           and squash_body(out) == 'The test fixtures of the series.' and not re.search(r'^  \d+\. ', out, re.M)
           and 'CONSENT_DETAIL=' not in out and 'squash-merge origin PR #%d' % m in compact_file(out, 'plan.txt'),
@@ -2720,7 +2721,7 @@ def t_merge_old_approval():
     check('compact: the short consent keeps the reasons for caution', rc == 0
           and re.search(r'^CONSENT=(.*)$', out2, re.M).group(1)
           == 'yes, merge #75 at %s into %s as plan %s DESPITE the approval is only at an older commit, changes ' \
-             'requested, 1 unresolved review thread(s), then fast-forward eolivelli %s to the squash' % (
+             'requested, 1 unresolved review thread(s); then fast-forward eolivelli %s to the squash' % (
                  e.ref(e.ori, head)[:10], FEAT, e.plan_id(out2), FEAT), out2 + err)
     check('no ready step for a ready PR', step_no(out, 'mark it ready') is None, out)
     rc, log = e.run_plan(out)
@@ -3463,7 +3464,8 @@ def t_skill_files():
         ('STOP', 'branch foo/x is neither a dse6/..., dse51/... branch nor dse-to-hcd-server-side-preview nor '
                  'HCD-608-integration: this skill syncs only those; tell the user.', 'stop-branch-names'),
         ('STOP', "unexpected base 'x' on eolivelli/cassandra (expected HCD-608-dse-to-hcd2-feat, dse6/..., dse51/... "
-                 'or dse-to-hcd-server-side-preview; main for the integration PR); tell the user.', 'stop-branch-names'),
+                 'or dse-to-hcd-server-side-preview; main for the integration PR); tell the user.',
+         'stop-branch-names'),
         ('STOP', 'labelled dse6-ported-to-origin but no PR on datastax/cassandra matches its branch or title; tell the '
                  'user.', 'stop-branch-names'),
         ('STOP', 'branch b exists on datastax/cassandra at 1234567890 without a PR, and differs from the head to push; '

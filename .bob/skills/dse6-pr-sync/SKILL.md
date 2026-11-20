@@ -66,7 +66,7 @@ and `TEXTS_CHANGES` (the changed lines themselves when they are few); then one o
 - `PLAN=BLOCKED: …` (gh cannot write to datastax/cassandra): reply with the line (it has the SSO URL); stop;
 - `ERROR: …` (exit code 3): report the line; stop. Never read it as "not found".
 
-## 2. Reply to the owner (fixed shape, at most about 15 lines)
+## 2. Reply to the owner (fixed shape)
 
 ```
 Sync status: <the summary lines as printed, from FEATURE to TEXTS_CHANGES, and any WARNING line of stderr>
@@ -97,8 +97,9 @@ Run the `RUN=` line exactly as printed (`bash ~/.cache/dse6-pr-sync/plan-<…>.s
 All `bash .bob/skills/dse6-pr-sync/pr-sync-status.sh …`:
 
 - the status, no plan: no argument;
-- one PR only: `--check <n>`; reply with its `TITLE=`, `HEAD_BRANCH=`, `ORIGIN_BASE=`, `NEXT=` (and `SEE=`) and
-  `TEXTS` lines and the `CONSENT=` text, then as in section 3;
+- one PR only: `--check <n>`; reply with its `TITLE=`, `HEAD_BRANCH=`, `ORIGIN_BASE=`, `NEXT=`, `SEE=`, `TEXTS*`,
+  `OWNER_*`, `OLD_LAYOUT` and author-check (`AUTHOR_CHECK=BAD`, `BAD AUTHORS`, `MISMATCH`) lines and the `CONSENT=`
+  text, then as in section 3;
 - the texts the sync writes: `--body-diff` (a summary; every diff in its `texts.txt`);
 - the full output: add `--verbose`;
 - a rebased feature branch, with the leading side named by the owner: add `--feat-leader eolivelli` or
