@@ -382,7 +382,8 @@ def t_full_port():
     body = e.opr('dse6/p01-fixtures')['body']
     check('body references translated: #75 to its origin PR, #78 (ported by the same plan) filled in at the end',
           body.strip() == 'Part of the series; see #2733 and #%d.' % e.opr('dse6/p02-flag')['number']
-          and 'then write the numbers of the origin PRs this plan opens into the description(s) of 1 of them' in c,
+          and 'then write the numbers of the origin PRs this plan opens into the description(s) of the 1 origin PR(s)'
+          ' it opens for #77' in c,
           body + '\n' + c)
     st = e.load()
     eolp = {p['number']: p for p in st['eol']['prs']}
@@ -2701,6 +2702,32 @@ def text_edits(e):
     return e.load()['origin'].get('text_edits', [])
 
 
+def guard_words():
+    """The words of the guard list of the script (PUBLIC_DENY_RE), as plain words: each alternative, its optional
+    parts both left out and taken (one spelling of each class), its grouped context dropped."""
+    s = read(SCRIPT)
+    rx = ''.join(re.findall(r"^PUBLIC_DENY_RE\+?='([^']*)'", s, re.M))
+    alts, depth, cur = [], 0, ''
+    for ch in rx:
+        if ch == '|' and depth == 0:
+            alts.append(cur)
+            cur = ''
+            continue
+        depth += {'(': 1, ')': -1}.get(ch, 0)
+        cur += ch
+    alts.append(cur)
+    words = []
+    for a in alts:
+        a = re.sub(r'\([^)]*\)', '', a).replace('[[:space:]]+', ' ')
+        for opt in (False, True):
+            w = re.sub(r'\[([^]])[^]]*\]\?', (lambda m: m.group(1)) if opt else '', a)
+            w = re.sub(r'(.)\?', r'\1' if opt else '', w).replace('[- ]', '-')
+            if w and w not in words:
+                words.append(w)
+    need(len(words) >= 6 and all(re.fullmatch(r'[a-z -]+', w) for w in words), 'guard words not parsed: %s' % words)
+    return words
+
+
 def t_body_refresh():
     print('BODY: the origin title and description follow the fork, translated; idempotent; CRLF; merged PRs left alone')
     e = Env('body_refresh')
@@ -2716,11 +2743,11 @@ def t_body_refresh():
     # A new PR on P02 that this plan ports: a reference to it gets its number once it is opened.
     e.branch('dse6/p07-view-sstables', 'dse6/p02-flag', ['f07'])
     e.eolpr(83, 'dse6/p07-view-sstables', 'dse6/p02-flag')
-    body80 = ('Was #79, now merged (datastax/cassandra#2738, ported from #79). Above it: #81.\n'
-              'See eolivelli/cassandra#78, https://github.com/eolivelli/cassandra/pull/77/files and'
+    body80 = ('Was #79, now merged (datastax/cassandra#2738, ported from #79). Above it: PR #81.\n'
+              'See eolivelli/cassandra#078, https://github.com/eolivelli/cassandra/pull/77/files and'
               ' [the base](https://github.com/eolivelli/cassandra/tree/dse6/p02-flag/src) (fork PR #78).\n'
-              'Gone: [a branch](https://github.com/eolivelli/cassandra/tree/dse6/p99-gone), see also'
-              ' https://github.com/eolivelli/cassandra/compare/main...dse6/p99-gone.\n')
+              'Gone: [a branch](https://github.com/eolivelli/cassandra/tree/dse6/p99-gone); compare'
+              ' https://github.com/eolivelli/cassandra/compare/main...dse6/p02-flag.\n')
     set_fork(e, 80, body=body80)
     set_fork(e, 82, title='HCD-608: [P06] a new title', body='#83 follows; base #78.')
     # A merged origin PR: its fork PR's new description is never copied.
@@ -2735,21 +2762,23 @@ def t_body_refresh():
           and 'BODY: the description of origin PR #%d differs' % m[80] in out
           and 'BODY: the title and the description of origin PR #%d differ' % m[82] in out, out + err)
     rc, out, err = e.run('--body-diff')
-    check('--body-diff: the diff of each, the title of #82, the summary', rc == 0
+    check('--body-diff: the diff of each, the title of #82, the text of the PORT, the summary', rc == 0
           and 'BODY_DIFF #80 -> datastax/cassandra#%d (the description)' % m[80] in out
           and '+Was #2738, now merged (datastax/cassandra#2738). Above it: a later PR.' in out
-          and '-Part of' not in out
           and 'BODY_DIFF #82 -> datastax/cassandra#%d (the title and the description)' % m[82] in out
           and '  TITLE now: title of dse6/p06-auth-index\n  TITLE new: HCD-608: [P06] a new title' in out
           and '+#<origin PR of #83, opened by the plan> follows; base #%d.' % m[78] in out
+          and 'BODY_PORT #83 (a new origin PR)\n  TITLE new: title of dse6/p07-view-sstables\n\nBODY_PORT_END #83'
+          in out
           and 'BODY_DIFF_SUMMARY: 2 origin PR(s) to rewrite (#%d #%d); 0 refused (none); 1 PR(s) to port'
           % (m[80], m[82]) in out, out + err)
     rc, out, err = e.run('--plan')
     c = consent(out)
-    check('plan: the BODY steps last, after the PORT; the consent counts the descriptions', rc == 0
+    check('plan: the BODY steps last, after the PORT; the consent counts the descriptions, after the pushes', rc == 0
           and step_no(out, '#80 BODY') > step_no(out, '#83 PORT')
           and step_no(out, '#82 BODY') > step_no(out, '#83 LABEL')
-          and 'then rewrite the description and the title of 2 existing origin PR(s) from their eolivelli PR(s)' in c
+          and '; no force-push; then rewrite the description and the title of 2 existing origin PR(s) from their'
+          ' eolivelli PR(s)' in c
           and '#%d, #%d (with the number(s) of the origin PR(s) of #83)' % (m[80], m[82]) in c, out + err)
     rc, log = e.run_plan(out)
     m83 = (e.opr('dse6/p07-view-sstables') or {}).get('number')
@@ -2757,7 +2786,8 @@ def t_body_refresh():
     want80 = ('Was #2738, now merged (datastax/cassandra#2738). Above it: a later PR.\n'
               'See #%d, https://github.com/datastax/cassandra/pull/%d/files and'
               ' [the base](https://github.com/datastax/cassandra/tree/dse6/p02-flag/src) (#%d).\n'
-              'Gone: a branch, see also .\n' % (m[78], m[77], m[78]))
+              'Gone: a branch; compare https://github.com/datastax/cassandra/compare/main...dse6/p02-flag.\n'
+              % (m[78], m[77], m[78]))
     check('plan ran: the descriptions translated, the number of #83 filled in, nothing of eolivelli', rc == 0
           and 'PLAN_DONE' in log and o80['body'] == want80
           and o82['title'] == 'HCD-608: [P06] a new title' and o82['body'] == '#%d follows; base #%d.\n' % (m83, m[78])
@@ -2772,44 +2802,73 @@ def t_body_refresh():
           out + err)
     rc, out, err = e.run('--plan')
     check('rerun: PLAN=EMPTY', 'PLAN=EMPTY' in out, out + err)
+    # A title alone, checked and planned for one PR.
+    set_fork(e, 77, title='HCD-608: [P01] the fixtures')
+    rc, out, err = e.run('--check', '77')
+    check('--check of a title-only change: BODY, a plan of one step', rc == 0 and 'NEXT=BODY: ' in out
+          and 'BODY: the title of origin PR #%d differs' % m[77] in out
+          and step_no(out, '#77 BODY: rewrite the title of origin PR') is not None
+          and 'rewrite the description and the title of 1 existing origin PR(s)' in consent(out)
+          and consent(out).startswith('Run sync plan ') and 'no push, no base change, no label; no force-push' in
+          consent(out), out + err)
+    rc, log = e.run_plan(out)
+    check('the title rewritten', rc == 0 and e.opr('dse6/p01-fixtures')['title'] == 'HCD-608: [P01] the fixtures', log)
     # GitHub keeps what its web page sends: CRLF, blanks at the ends of lines, blank lines at the end.
     set_origin(e, 'dse6/p04-nodes-import', body=want80.replace('\n', ' \r\n') + '\r\n\r\n', title='  ' + o80['title'])
     rc, out, err = e.run()
     check('CRLF and trailing blanks: no BODY', nexts(out).get('80') == 'DONE', out + err)
-    # The plan reads the origin text again before it writes (a lease).
-    set_fork(e, 80, body='Changed again.')
-    rc, out, err = e.run('--plan')
-    set_origin(e, 'dse6/p04-nodes-import', body='Edited on GitHub meanwhile.')
-    rc, log = e.run_plan(out)
-    check('an origin description edited after the plan: LEASE, not overwritten', rc == 1
-          and re.search(r'STEP_FAIL \d+\. #80 BODY: .*: LEASE: the state, title or description of '
-                        r'datastax/cassandra#%d changed' % m[80], log) is not None
-          and e.opr('dse6/p04-nodes-import')['body'] == 'Edited on GitHub meanwhile.', log)
+    # The plan reads both texts again before it writes (its leases), and checks the file it writes.
+    for what in ('origin', 'fork', 'public', 'private'):
+        set_fork(e, 80, body='Changed again (%s).' % what)
+        rc, out, err = e.run('--plan')
+        if what == 'origin':
+            set_origin(e, 'dse6/p04-nodes-import', body='Edited on GitHub meanwhile.')
+            want = r'LEASE: the state, title or description of datastax/cassandra#%d changed' % m[80]
+        elif what == 'fork':
+            set_fork(e, 80, body='Edited on the fork meanwhile.')
+            want = r'LEASE: the title or the description of eolivelli/cassandra#80 changed'
+        else:
+            text = [f for f in os.listdir(os.path.join(e.home, '.cache/dse6-pr-sync')) if f.endswith('-80-final.md')]
+            need(len(text) == 1, 'no text file of #80: %s' % text)
+            with open(os.path.join(e.home, '.cache/dse6-pr-sync', text[0]), 'a') as f:
+                f.write('From eolivelli/main.\n' if what == 'public' else 'From dse-to-cc5-integration.\n')
+            want = r'PUBLIC: the title or the body holds' if what == 'public' else r'PRIVATE: the title or the body'
+        before = e.opr('dse6/p04-nodes-import')['body']
+        rc, log = e.run_plan(out)
+        check('the plan stops before it writes the text (%s)' % what, rc == 1
+              and re.search(r'STEP_FAIL \d+\. #80 BODY: .*: ' + want, log) is not None
+              and e.opr('dse6/p04-nodes-import')['body'] == before, log)
     # Read through curl (SAML): BODY is blocked like any write to datastax/cassandra.
     e.load()
     e.st['saml'] = True
     e.save()
     rc, out, err = e.run('--plan')
-    check('SAML: BODY BLOCKED now, PLAN=BLOCKED', 'BODY: ' in out and 'BLOCKED now' in out
-          and re.search(r'^#80 .*\n(?:    .*\n)*?    NEXT    BODY: .*BLOCKED now', out, re.M) is not None
+    check('SAML: BODY BLOCKED now, PLAN=BLOCKED',
+          re.search(r'^#80 .*\n(?:    .*\n)*?    NEXT    BODY: .*BLOCKED now', out, re.M) is not None
           and 'PLAN=BLOCKED' in out, out + err)
 
 
 def t_body_guard():
-    print('BODY guard: a text that would name eolivelli, a private branch, a vendor or a fork PR is refused')
+    print('BODY guard: a text naming the fork, a private branch, a word of the guard list or a fork PR is refused')
     e = Env('body_guard')
     series(e)
+    # A PR whose origin PR was closed without merge (a STOP itself), and a new PR not ported yet (a bad author).
+    e.branch('dse6/p08-closed', 'main', ['f08'])
+    e.eolpr(84, 'dse6/p08-closed', FEAT, labels=('dse6-split', 'dse6-ported-to-origin'))
     full_port(e)
+    e.oripr(2744, 'dse6/p08-closed', FEAT, state='closed', labels=('dse-to-hcd2',), title='title of dse6/p08-closed')
+    e.branch('dse6/p05-startup-checks', 'dse6/p02-flag', ['f05'], author=OTHER)
+    e.eolpr(81, 'dse6/p05-startup-checks', 'dse6/p02-flag')
     add_closed_fork_pr(e, 70, 'dse6/p70-never')
+    add_closed_fork_pr(e, 79, 'dse6/p03-old', origin=2738)
     before = json.dumps(e.load()['origin']['prs'])
     edits0 = list(text_edits(e))
-    # #78 has #80 and #82 above it: they wait.
+    # #78 has #80 and #82 above it: they are left as they are (DONE).
     set_fork(e, 78, body='Built on eolivelli/main.')
     rc, out, err = e.run('--plan')
     n = nexts(out)
-    check('eolivelli in the prose of #78: STOP naming the line, the PRs above it as they were (DONE), nothing planned',
+    check('the fork named in the prose of #78: STOP naming the line, the PRs above as they were, nothing planned',
           n.get('78') == 'STOP' and n.get('80') == 'DONE' and n.get('82') == 'DONE' and 'PLAN=EMPTY' in out
-          and 'line 1 of its description' not in out
           and 'its title or body holds "eolivelli", never written to datastax/cassandra, in the line "Built on'
           ' eolivelli/main."' in out, out + err)
     rc, out, err = e.run('--body-diff')
@@ -2817,41 +2876,73 @@ def t_body_guard():
           and '; 1 refused (#78);' in out, out + err)
     cases = [
         ('Tested on `dse-to-cc5-integration`.', "names one of the project's own branches (dse-to-cc5*)"),
-        ('See https://github.com/eolivelli/cassandra/tree/dse-to-cc5-integration for it.', 'dse-to-cc5'),
+        ('See https://github.com/eolivelli/cassandra/tree/dse-to-cc5-integration for it.',
+         "names one of the project's own branches (dse-to-cc5*)"),
         ('Ported from #77 by hand.', '"ported from" a fork PR'),
         ('As the fork PR says.', 'the words "fork PR"'),
         ('Closes #46.', '#46 is not a pull request of eolivelli/cassandra'),
         ('Replaces #70.', '#70 is closed on eolivelli/cassandra, and its origin PR is none, not merged'),
+        ('After #84.', 'the origin PR #2744 of #84 is closed without merge'),
+        ('See #123456789012.', '#123456789012 is not a pull request number'),
+        ('The old PR, #79, is closed now.', 'it says that the fork PR #79 is closed, but on datastax/cassandra #2738'
+         ' is a merged PR'),
+        ('See https://github.com/eolivelli/cassandra/pull/81 for it.',
+         'a link to #81, which has no PR on datastax/cassandra yet (write #81 instead)'),
+        ('See https://github.com/eolivelli/cassandra/tree/dse6/p99-gone for it.',
+         'a link to the fork that cannot be moved to datastax/cassandra'),
         ('Comment: https://github.com/eolivelli/cassandra/pull/77#issuecomment-1', 'holds "eolivelli"'),
-        ('Written with Claude.', 'holds "Claude"'),
-        ('An LLM wrote it.', 'holds "LLM"'),
-        ('Some LLMs, too.', 'holds "LLMs"'),
-        ('Generated with a tool.', 'holds "Generated with"'),
-        ('Co-authored-by: X <x@example.com>', 'holds "Co-authored-by"'),
-    ]
+    ] + [('x %s y' % w, 'never written to datastax/cassandra') for w in guard_words()]
     for body, why in cases:
         set_fork(e, 78, body=body)
         rc, out, err = e.run()
         check('refused: %r' % body, nexts(out).get('78') == 'STOP' and why in out, out + err)
     set_fork(e, 78, title='HCD-608: [P02] from eolivelli', body='')
     rc, out, err = e.run()
-    check('a title naming eolivelli: STOP',
+    check('a title naming the fork: STOP',
           nexts(out).get('78') == 'STOP' and 'its title or body holds "eolivelli"' in out, out + err)
+    set_fork(e, 78, title='title of dse6/p02-flag', body='x' * 65537)
+    rc, out, err = e.run()
+    check('a description longer than GitHub keeps: STOP', nexts(out).get('78') == 'STOP'
+          and 'its description, translated, has 65537 characters, more than GitHub keeps (65536)' in out, out + err)
     # Words that merely contain one of the list are fine; so is the path of the reader documents.
-    set_fork(e, 78, title='title of dse6/p02-flag',
-             body='The dllm file and docs/dse-to-cc5/RUNBOOK.md, a smaller fork.')
+    set_fork(e, 78, body='The dllm file and docs/dse-to-cc5/RUNBOOK.md, a smaller fork.')
     rc, out, err = e.run()
     check('no refusal for words that only contain one of the list, nor for the documents path',
           nexts(out).get('78') == 'BODY', out + err)
-    after = json.dumps(e.load()['origin']['prs'])
-    check('nothing written on datastax/cassandra by the refused runs', text_edits(e) == edits0 and after == before,
-          before + '\n' + after)
+    # A plan while #78 is refused: the other PR's text is written, #78's is not.
+    set_fork(e, 78, body='Built on eolivelli/main.')
+    set_fork(e, 77, body='Part of the series, reworded.')
+    rc, out, err = e.run('--plan')
+    rc, log = e.run_plan(out)
+    st = e.load()
+    o78 = [p for p in st['origin']['prs'] if p['head'] == 'dse6/p02-flag'][0]
+    check('a plan with #78 refused: only #77 rewritten', rc == 0 and nexts(out).get('78') == 'STOP'
+          and text_edits(e) == edits0 + [e.opr('dse6/p01-fixtures')['number']]
+          and o78['body'] == json.loads(before)[[p['head'] for p in json.loads(before)].index('dse6/p02-flag')]['body']
+          and 'eolivelli' not in o78['body'], log + out)
     # A PORT is refused the same way, before anything is pushed.
     e.branch('dse6/p07-view-sstables', 'dse6/p02-flag', ['f07'])
-    e.eolpr(83, 'dse6/p07-view-sstables', 'dse6/p02-flag', body='Done with an AI assistant.')
+    e.eolpr(83, 'dse6/p07-view-sstables', 'dse6/p02-flag', body='x %s y' % guard_words()[-1])
+    set_fork(e, 78, body='')
     rc, out, err = e.run('--plan')
     check('a PORT whose text is refused: STOP, never pushed', nexts(out).get('83') == 'STOP'
-          and 'holds "AI assistant"' in out and '#83 PORT' not in out, out + err)
+          and 'never written to datastax/cassandra' in out and '#83 PORT' not in out, out + err)
+
+
+def t_body_foreign():
+    print('BODY never writes an origin PR of someone else: its changed text is a STOP')
+    e = Env('body_foreign')
+    series(e)
+    full_port(e)
+    set_origin(e, 'dse6/p06-auth-index', author='someone')
+    rc, out, err = e.run()
+    check('the same text: DONE', nexts(out).get('82') == 'DONE', out + err)
+    set_fork(e, 82, body='A new text.')
+    edits0 = list(text_edits(e))
+    rc, out, err = e.run('--plan')
+    check('a new text on the fork: STOP, said so, nothing planned', nexts(out).get('82') == 'STOP'
+          and 'is by someone with its head on datastax/cassandra, and its title or description no longer matches #82'
+          in out and 'PLAN=EMPTY' in out and text_edits(e) == edits0, out + err)
 
 
 def t_body_with_restack():
@@ -2906,14 +2997,14 @@ def t_body_with_restack():
 
 
 def t_merge_message_guard():
-    print('--merge: a squash message that would name eolivelli, a private branch or a vendor is refused')
+    print('--merge: a squash message naming the fork, a private branch or a word of the guard list is refused')
     e = Env('merge_message_guard')
     merge_setup(e)
     msg = os.path.join(e.t, 'msg.txt')
     for text, why in (('HCD-608: fixtures\n\nAs on eolivelli/main.\n', 'holds "eolivelli"'),
                       ('HCD-608: fixtures from dse-to-cc5-integration\n\nWhy.\n',
                        "names one of the project's own branches"),
-                      ('HCD-608: fixtures\n\nWritten with Claude.\n', 'holds "Claude"')):
+                      ('HCD-608: fixtures\n\nx %s y\n' % guard_words()[1], 'holds "%s"' % guard_words()[1])):
         write(msg, text)
         rc, out, err = e.run('--merge', '77', '--merge-message', msg)
         check('message refused: %s' % why, rc == 1 and 'MERGE=REFUSED: the squash message %s' % why in out
@@ -2925,7 +3016,7 @@ def t_merge_message_guard():
     # The default message comes from the origin PR: an origin text that differs from the fork's is synced first.
     set_origin(e, 'dse6/p01-fixtures', body='Fixtures; see eolivelli/cassandra#75.')
     rc, out, err = e.run('--merge', '77')
-    check('an origin description not in sync (it names eolivelli): refused, sync first', rc == 1
+    check('an origin description not in sync (it names the fork): refused, sync first', rc == 1
           and 'MERGE=REFUSED: #77 is not fully synced (NEXT BODY' in out and merges(e) == [], out + err)
 
 
@@ -2938,7 +3029,7 @@ TESTS = [t_full_port, t_check_single, t_restack, t_base_change, t_retarget, t_re
          t_feat_rebase_stale, t_integration, t_integration_main, t_preview_after_merge, t_private_guard,
          t_merged_into_parent, t_merged_into_parent_retarget, t_move_to_bottom, t_merge_happy, t_merge_refusals,
          t_merge_old_approval, t_merge_checks, t_merge_head_moved, t_merge_verify_mismatch, t_merge_children,
-         t_body_refresh, t_body_guard, t_body_with_restack, t_merge_message_guard]
+         t_body_refresh, t_body_guard, t_body_foreign, t_body_with_restack, t_merge_message_guard]
 
 
 def main():

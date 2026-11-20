@@ -124,7 +124,8 @@ DOCS_DIR="docs/dse-to-cc5"
 READER_DOCS=(OVERVIEW.md RUNBOOK.md RUNBOOK-REFERENCE.md RUNBOOK-DSE51.md PREFLIGHT.md SECURITY.md)
 # The words that never appear in a text this skill writes on datastax/cassandra (grep -E, case-insensitive), besides
 # the names of the project's own branches.
-PUBLIC_DENY_RE='eolivelli|claude|anthropic|co-authored-by|generated with|ai assistant|(^|[^[:alnum:]_])llms?([^[:alnum:]_]|$)'
+PUBLIC_DENY_RE='eolivelli|claude|anthropic|co-authored[- ]?by|generated[[:space:]]+with|ai[- ]?assistant'
+PUBLIC_DENY_RE+='|(^|[^[:alnum:]_])llms?([^[:alnum:]_]|$)'
 # What a reference to a PR of the series that has no origin PR yet becomes in a translated text (see translate_text).
 LATER_TEXT="a later PR"
 # The mark, in a translated text of a plan, of the number of the origin PR a PORT of the same plan opens for the fork PR
@@ -1578,31 +1579,34 @@ skip_above() {
 #   <ref> are removed, <ref> being a reference to a PR of the fork (#80, eolivelli/cassandra#80 or its URL);
 # - #80 and eolivelli/cassandra#80 become #<m>, the origin PR of fork PR #80 (open or merged: for a fork PR closed
 #   after its origin PR was merged, that merged PR), or the words of LATER_TEXT for an open PR of the series that has
-#   no origin PR yet (in a plan that ports it, the mark of MARK_PREFIX, filled in once it is opened);
+#   no origin PR yet ("PR #80" too; in a plan that ports it, the mark of MARK_PREFIX, filled in once it is opened);
 #   https://github.com/eolivelli/cassandra/pull/80 (also /files, /commits) becomes the URL of that origin PR;
 # - a URL of a branch, a file at a branch or a comparison (tree, blob, commits, compare) of
-#   github.com/eolivelli/cassandra becomes the same URL on github.com/datastax/cassandra when its branches are there,
-#   else it is removed (in a Markdown link, the link text stays); one that names a dse-to-cc5* branch stays, so that
-#   the guard refuses it.
+#   github.com/eolivelli/cassandra becomes the same URL on github.com/datastax/cassandra when its branches are there;
+#   else, as the target of an inline Markdown link, the link becomes its text.
 # A line is refused, and so is the whole text, when it names a fork PR that is not one of the series, one closed
-# without an origin PR merged, or whose origin PR was closed without merge; links to a fork PR with no origin PR yet;
-# or still holds "ported from <ref>" or "fork PR". After the translation the guard (public_problem) refuses any line
-# that names a dse-to-cc5* branch or holds a word of PUBLIC_DENY_RE: then nothing at all is written for that PR (STOP).
-# Nothing else of the text is changed. The comparison with the origin text ignores carriage returns, blanks at the ends
-# of lines and blank lines at the end (GitHub keeps what an edit in its web page sends).
+# without an origin PR merged, or whose origin PR was closed without merge; says that a closed fork PR is closed (on
+# datastax/cassandra its number is a merged PR); links to a fork PR with no origin PR yet, or to a branch of the fork
+# that is not on datastax/cassandra outside an inline Markdown link; or still holds "ported from <ref>" or "fork PR".
+# After the translation the guard (public_problem) refuses any line that names a dse-to-cc5* branch or holds a word of
+# PUBLIC_DENY_RE, and a title or description longer than GitHub keeps: then nothing at all is written for that PR
+# (STOP). Nothing else of the text is changed. The comparison with the origin text ignores carriage returns, blanks at
+# the ends of lines and blank lines at the end (GitHub keeps what an edit in its web page sends).
 TEXT_JQ_DEFS='
 def fork_ref: "(?:https://github\\.com/eolivelli/cassandra/pull/|eolivelli/cassandra#|#)[0-9]+(?![A-Za-z0-9_])";
-def hash_re: "(?<p>^|[^A-Za-z0-9_/&#])(?<q>(?:eolivelli/cassandra)?)#(?<n>[0-9]+)(?![A-Za-z0-9_])";
+def hash_re: "(?<p>^|[^A-Za-z0-9_/&#])(?<w>(?:PR )?)(?<q>(?:eolivelli/cassandra)?)#(?<n>[0-9]+)(?![A-Za-z0-9_])";
 def url_re: "(?<p>^|[^A-Za-z0-9_/])https://github\\.com/eolivelli/cassandra/pull/(?<n>[0-9]+)(?<s>/files|/commits)?(?![A-Za-z0-9_/#?=&%-]|[.][A-Za-z0-9])";
+def branch_url: "https://github\\.com/eolivelli/cassandra/(?:tree|blob|commits|compare)/";
+def num: sub("^0+(?=[0-9])"; "");
 def unphrase: gsub("\r"; "") | gsub(", ported from " + fork_ref; ""; "i") | gsub(" \\(ported from " + fork_ref + "\\)"; ""; "i")
   | gsub("\\bfork PR (?=" + fork_ref + ")"; ""; "i");
-def numbers: [(match(hash_re; "g"), match(url_re; "g")) | .captures[] | select(.name == "n") | .string] | unique;
+def numbers: [(match(hash_re; "g"), match(url_re; "g")) | .captures[] | select(.name == "n") | .string | num] | unique;
 '
-# The translation of the text $t, with $map ({"<fork PR number>": {num: "<origin PR number>"} | {mark: "<mark>"} |
-# {later: true} | {refuse: "<why>"}}) and $branches (the branches on datastax/cassandra): {text, refused: [{line,
-# text, why}]}.
+# The translation of the text $t, with $map ({"<fork PR number>": {num: "<origin PR number>", closed: <true when the
+# fork PR is closed>} | {mark: "<mark>"} | {later: true} | {refuse: "<why>"}}) and $branches (the branches on
+# datastax/cassandra): {text, refused: [{line, text, why}]}.
 TRANSLATE_JQ='
-def entry($n): $map[$n] // {refuse: "#\($n) is not known"};
+def entry($n): $map[$n | num] // {refuse: "#\($n) is not known"};
 def hash_of($n): entry($n) | if .num then "#" + .num elif .mark then "#" + .mark elif .later then $later else null end;
 def on_origin($r): any($branches[]; . as $b | $r == $b or ($r | startswith($b + "/")));
 def burl($u): ($u | capture("^https://github\\.com/eolivelli/cassandra/(?<k>tree|blob|commits|compare)/(?<r>.+)$")) as $c
@@ -1611,44 +1615,70 @@ def burl($u): ($u | capture("^https://github\\.com/eolivelli/cassandra/(?<k>tree
           "https://github.com/datastax/cassandra/compare/" + $c.r else null end
     elif on_origin($c.r) then "https://github.com/datastax/cassandra/" + $c.k + "/" + $c.r
     else null end;
+def bare_url: "(?<p>^|[^A-Za-z0-9_/(\\[])(?<u>" + branch_url + "[^)\\s<>\"`]*[^)\\s<>\"`.,;:!?])";
 ($t | unphrase) as $t1
 | {refused: [$t1 | split("\n") | to_entries[] | (.key + 1) as $i | .value as $l
     | ([$l | match(hash_re; "g") | .captures[] | select(.name == "n") | .string | select(entry(.) | .refuse)]
        | if length > 0 then {line: $i, text: $l, why: (map(entry(.) | .refuse) | unique | join("; "))} else empty end),
-      ([$l | match(url_re; "g") | .captures[] | select(.name == "n") | .string | select(entry(.) | .num | not)]
-       | if length > 0 then {line: $i, text: $l, why: (map(. as $n | entry($n) | .refuse // "a link to #\($n), which has no PR on datastax/cassandra yet") | unique | join("; "))}
+      ([$l | match(hash_re; "g") | . as $m | (.captures[] | select(.name == "n") | .string) as $n
+        | select((entry($n) | .closed) and ($l[($m.offset + $m.length):] | test("^[^.\n]{0,60}\\bclosed\\b"; "i")))
+        | $n]
+       | if length > 0 then {line: $i, text: $l, why: (map("it says that the fork PR #\(.) is closed, but on datastax/cassandra #\(entry(.) | .num) is a merged PR: reword it") | unique | join("; "))}
          else empty end),
+      ([$l | match(url_re; "g") | .captures[] | select(.name == "n") | .string | select(entry(.) | .num | not)]
+       | if length > 0 then {line: $i, text: $l, why: (map(. as $n | entry($n) | .refuse // "a link to #\($n), which has no PR on datastax/cassandra yet (write #\($n) instead)") | unique | join("; "))}
+         else empty end),
+      ([$l | match(bare_url; "g") | .captures[] | select(.name == "u") | .string | select((burl(.) | not) and (test("dse-to-cc5"; "i") | not))]
+       | if length > 0 then {line: $i, text: $l, why: "a link to the fork that cannot be moved to datastax/cassandra (\(.[0]))"} else empty end),
       (if ($l | test("ported from " + fork_ref; "i")) then {line: $i, text: $l, why: "\"ported from\" a fork PR"}
        else empty end),
       (if ($l | test("\\bfork PR"; "i")) then {line: $i, text: $l, why: "the words \"fork PR\""} else empty end),
       (if ($l | contains($markprefix)) then {line: $i, text: $l, why: "the mark \($markprefix)"} else empty end)],
    text: ($t1
-    | gsub("\\[(?<x>[^\\]\n]*)\\]\\((?<u>https://github\\.com/eolivelli/cassandra/(?:tree|blob|commits|compare)/[^)\\s]+)\\)";
+    | gsub("\\[(?<x>[^\\]\n]*)\\]\\((?<u>" + branch_url + "[^)\\s]+)\\)";
         burl(.u) as $v | if $v then "[" + .x + "](" + $v + ")" elif (.u | test("dse-to-cc5"; "i")) then "[" + .x + "](" + .u + ")"
         else .x end)
-    | gsub("(?<p>^|[^A-Za-z0-9_/(\\[])(?<u>https://github\\.com/eolivelli/cassandra/(?:tree|blob|commits|compare)/[^)\\s<>\"`]*[^)\\s<>\"`.,;:!?])";
-        burl(.u) as $v | if $v then .p + $v elif (.u | test("dse-to-cc5"; "i")) then .p + .u else .p end)
+    | gsub(bare_url; burl(.u) as $v | if $v then .p + $v else .p + .u end)
     | gsub(url_re; entry(.n) as $e | if $e.num then .p + "https://github.com/datastax/cassandra/pull/" + $e.num + (.s // "")
         else .p + "https://github.com/eolivelli/cassandra/pull/" + .n + (.s // "") end)
-    | gsub(hash_re; hash_of(.n) as $v | if $v then .p + $v else .p + .q + "#" + .n end))}
+    | gsub(hash_re; hash_of(.n) as $v | if $v == null then .p + .w + .q + "#" + .n elif $v == $later then .p + $v
+        else .p + .w + $v end))}
 '
 # The comparison form of a description (norm_body) and of a title (norm_title).
 NORM_JQ='def norm_body: gsub("\r"; "") | split("\n") | map(sub("[ \t]+$"; "")) | join("\n") | sub("\n+$"; "");
 def norm_title: gsub("\r"; "") | sub("^\\s+"; "") | sub("\\s+$"; "");'
+# The longest title and description GitHub keeps, in characters.
+TITLE_MAX=256
+BODY_MAX=65536
 
-declare -A REF_ENTRY=() P_TR_TITLE=() P_TR_BODY=() P_TR_MARKS=() P_BODY_WHAT=() P_BODY_REFUSED=()
+declare -A REF_ENTRY=() P_TR_TITLE=() P_TR_BODY=() P_TR_MARKS=() P_TR_REFS=() P_BODY_WHAT=() P_BODY_REFUSED=()
 ORIGIN_BRANCHES_JSON=""
 
-# ref_entry <n>: sets REF_ENTRY[<n>] to what fork PR #<n>, named in a title or a description, becomes on
-# datastax/cassandra (the JSON of TRANSLATE_JQ's $map, without the mark of a PORT: see translate_pr). An open PR of the
-# series: its origin PR (as evaluate matched it, or by its branch); the feature branch's PR: its origin PR; any other
-# number is read on eolivelli/cassandra: a PR of the series closed there counts with its origin PR (by its branch) only
-# when that one is merged.
+# ref_entry <n>: sets REF_ENTRY[<n>] to what fork PR #<n> (no leading zero), named in a title or a description,
+# becomes on datastax/cassandra (the JSON of TRANSLATE_JQ's $map, without the mark of a PORT: see translate_pr). An
+# open PR of the series: its origin PR (as evaluate matched it; for a PR this run did not evaluate, as evaluate would:
+# by its branch, then by its title); the feature branch's PR: its origin PR; any other number is read on
+# eolivelli/cassandra: a PR of the series closed there counts with its origin PR (by its branch) only when that one is
+# merged.
 ref_entry() {
-  local n="$1" o j st head why=""
+  local n="$1" o j st head why="" closed=false
   [[ -z "${REF_ENTRY[$n]+set}" ]] || return 0
-  if [[ -n "${P_JSON[$n]+set}" ]]; then
-    if [[ -n "${EVALUATED[$n]:-}" ]]; then o="${P_ORIGIN[$n]}"; else origin_pr_by_branch "${P_BRANCH[$n]}"; o="$R"; fi
+  if [[ ${#n} -gt 9 ]]; then
+    why="#$n is not a pull request number"
+  elif [[ -n "${P_JSON[$n]+set}" ]]; then
+    if [[ -n "${EVALUATED[$n]:-}" ]]; then
+      o="${P_ORIGIN[$n]}"
+    else
+      origin_pr_by_branch "${P_BRANCH[$n]}"
+      o="$R"
+      if [[ "$o" == "null" ]]; then
+        origin_pr_by_title "$(jq -r .title <<<"${P_JSON[$n]}")"
+        o="$R"
+        if [[ "$o" != "null" && "$(jq -r '.state' <<<"$o")" != "open" && "$(jq -r '.head' <<<"$o")" != "${P_BRANCH[$n]}" ]]; then
+          o="null"
+        fi
+      fi
+    fi
   elif [[ "$(jq -r '.number // ""' <<<"$F_EOL_PR")" == "$n" ]]; then
     o="$F_ORIGIN"
   else
@@ -1661,27 +1691,29 @@ ref_entry() {
     elif [[ "$(jq -r .state <<<"$j")" == "OPEN" ]]; then
       o="null"
     else
+      closed=true
       head=$(jq -r .headRefName <<<"$j")
       origin_pr_by_branch "$head"
       o="$R"
       st=$(jq -r '.state // "none"' <<<"$o")
       [[ "$st" == "merged" ]] || why="#$n is closed on $EOLIVELLI_REPO, and its origin PR is $st, not merged"
     fi
-    if [[ -n "$why" ]]; then
-      REF_ENTRY[$n]=$(jq -cn --arg w "$why" '{refuse: $w}')
-      return 0
-    fi
+  fi
+  if [[ -n "$why" ]]; then
+    REF_ENTRY[$n]=$(jq -cn --arg w "$why" '{refuse: $w}')
+    return 0
   fi
   st=$(jq -r '.state // "none"' <<<"$o")
   case "$st" in
-    open|merged) REF_ENTRY[$n]=$(jq -c '{num: (.number | tostring)}' <<<"$o") ;;
+    open|merged) REF_ENTRY[$n]=$(jq -c --argjson c "$closed" '{num: (.number | tostring), closed: $c}' <<<"$o") ;;
     none) REF_ENTRY[$n]='{"later":true}' ;;
     *) REF_ENTRY[$n]=$(jq -cn --arg w "the origin PR #$(jq -r .number <<<"$o") of #$n is closed without merge" '{refuse: $w}') ;;
   esac
 }
 
 # translate_text <text> <map>: sets TR_TEXT and TR_REFUSED (the JSON array of the refused lines) to the translation of
-# the text (TRANSLATE_JQ). The text goes through a file: a description may be longer than an argument may be.
+# the text (TRANSLATE_JQ), and TR_LEN to its length in characters. The text goes through a file: a description may be
+# longer than an argument may be.
 translate_text() {
   local out
   printf '%s' "$1" >"$TMP/tr.in"
@@ -1690,13 +1722,24 @@ translate_text() {
     die "jq cannot translate a text (TRANSLATE_JQ)"
   TR_TEXT=$(jq -r '.text' <<<"$out")
   TR_REFUSED=$(jq -c '.refused' <<<"$out")
+  TR_LEN=$(jq -r '.text | length' <<<"$out")
 }
 
-# translate_pr <n> <marks: yes or no>: sets P_TR_TITLE, P_TR_BODY and P_TR_MARKS (the fork PRs whose mark it holds) of
-# #<n>, and TR_WHY to "" or to what refuses them (then nothing may be written for #<n>). With marks=yes, a fork PR that
-# this plan ports gets the mark of its origin PR number instead of LATER_TEXT.
+# ports_in <n>: true when a PR named in the texts of #<n> (translate_pr) is a PORT of this run.
+ports_in() {
+  local r
+  for r in ${P_TR_REFS[$1]:-}; do
+    if [[ -n "${P_JSON[$r]+set}" && "${P_CLASS[$r]:-}" == "ACT" ]] && has_token "$r" PORT; then return 0; fi
+  done
+  return 1
+}
+
+# translate_pr <n> <marks: yes or no>: sets P_TR_TITLE, P_TR_BODY, P_TR_REFS (the fork PRs the texts name) and
+# P_TR_MARKS (the fork PRs whose mark they hold) of #<n>, and TR_WHY to "" or to what refuses them (then nothing may be
+# written for #<n>). With marks=yes, a fork PR that this run ports gets the mark of its origin PR number instead of
+# LATER_TEXT.
 translate_pr() {
-  local n="$1" title body r map="{}" marks="" e
+  local n="$1" title body r map="{}" marks="" refs="" e
   title=$(jq -r '.title' <<<"${P_JSON[$n]}")
   body=$(jq -r '.body // ""' <<<"${P_JSON[$n]}")
   if [[ -z "$ORIGIN_BRANCHES_JSON" ]]; then
@@ -1705,6 +1748,7 @@ translate_pr() {
   printf '%s\n%s' "$title" "$body" >"$TMP/tr.in"
   for r in $(jq -rn --rawfile t "$TMP/tr.in" "$TEXT_JQ_DEFS"'$t | unphrase | numbers | .[]'); do
     ref_entry "$r"
+    refs="$refs $r"
     e="${REF_ENTRY[$r]}"
     if [[ "$2" == "yes" && "$e" == '{"later":true}' && -n "${P_JSON[$r]+set}" && "${P_CLASS[$r]:-}" == "ACT" ]] &&
        has_token "$r" PORT; then
@@ -1718,28 +1762,57 @@ translate_pr() {
   P_TR_TITLE[$n]="$TR_TEXT"
   if [[ "$TR_REFUSED" != "[]" ]]; then
     TR_WHY=$(jq -r '.[0] | "its title: \(.why) (\"\(.text)\")"' <<<"$TR_REFUSED")
+  elif [[ "$TR_LEN" -gt "$TITLE_MAX" ]]; then
+    TR_WHY="its title, translated, has $TR_LEN characters, more than GitHub keeps ($TITLE_MAX)"
   fi
   translate_text "$body" "$map"
   P_TR_BODY[$n]="$TR_TEXT"
   if [[ -z "$TR_WHY" && "$TR_REFUSED" != "[]" ]]; then
     TR_WHY=$(jq -r '.[0] | "line \(.line) of its description: \(.why) (\"\(.text | if length > 160 then .[0:160] + "..." else . end)\")"' <<<"$TR_REFUSED")
+  elif [[ -z "$TR_WHY" && "$TR_LEN" -gt "$BODY_MAX" ]]; then
+    TR_WHY="its description, translated, has $TR_LEN characters, more than GitHub keeps ($BODY_MAX)"
   fi
   if [[ -z "$TR_WHY" ]] && public_problem "${P_TR_TITLE[$n]}"$'\n'"${P_TR_BODY[$n]}"; then
     TR_WHY="its title or body $PUB_WHY, in the line \"$PUB_LINE\""
   fi
   P_TR_MARKS[$n]="${marks# }"
+  P_TR_REFS[$n]="${refs# }"
 }
 
 # origin_open <n>: the origin PR of #<n> is open.
 origin_open() { [[ "$(jq -r '.state // "none"' <<<"${P_ORIGIN[$1]:-null}")" == "open" ]]; }
+# text_candidate <n>: the texts of #<n> go to datastax/cassandra: a PORT, or an open origin PR, of a PR that is an
+# action or DONE.
+text_candidate() {
+  [[ -n "${EVALUATED[$1]:-}" ]] && [[ "${P_CLASS[$1]}" == "ACT" || "${P_CLASS[$1]}" == "DONE" ]] &&
+    { origin_open "$1" || has_token "$1" PORT; }
+}
 
-# body_guard: every PR whose title and description go to datastax/cassandra (a PORT, or an open origin PR, while the PR
-# is an ACT or DONE) is a STOP when the translation refuses them.
+# texts_differ <n>: true when the translated title or description of #<n> differs from its open origin PR's (in the
+# comparison form; a mark always differs: the origin PR it stands for does not exist yet); sets TEXTS_WHAT to "the
+# title", "the description" or "the title and the description".
+texts_differ() {
+  local n="$1" o="${P_ORIGIN[$1]}"
+  TEXTS_WHAT=""
+  if [[ "${P_TR_TITLE[$n]}" == *"$MARK_PREFIX"* ]] ||
+     ! jq -ne --arg a "${P_TR_TITLE[$n]}" --arg b "$(jq -r .title <<<"$o")" "$NORM_JQ"'($a | norm_title) == ($b | norm_title)' >/dev/null; then
+    TEXTS_WHAT="the title"
+  fi
+  printf '%s' "${P_TR_BODY[$n]}" >"$TMP/tr.a"
+  jq -r '.body // ""' <<<"$o" >"$TMP/tr.b"
+  if [[ "${P_TR_BODY[$n]}" == *"$MARK_PREFIX"* ]] ||
+     ! jq -ne --rawfile a "$TMP/tr.a" --rawfile b "$TMP/tr.b" "$NORM_JQ"'($a | norm_body) == ($b | norm_body)' >/dev/null; then
+    TEXTS_WHAT="${TEXTS_WHAT:+$TEXTS_WHAT and }the description"
+  fi
+  [[ -n "$TEXTS_WHAT" ]]
+}
+
+# body_guard: every PR whose title and description go to datastax/cassandra (text_candidate) is a STOP when the
+# translation refuses them.
 body_guard() {
   local n
   for n in "${TOPO[@]}"; do
-    [[ -n "${EVALUATED[$n]:-}" ]] && [[ "${P_CLASS[$n]}" == "ACT" || "${P_CLASS[$n]}" == "DONE" ]] || continue
-    origin_open "$n" || has_token "$n" PORT || continue
+    text_candidate "$n" || continue
     translate_pr "$n" no
     if [[ -n "$TR_WHY" ]]; then
       P_BODY_REFUSED[$n]="$TR_WHY"
@@ -1748,47 +1821,47 @@ body_guard() {
   done
 }
 
-# body_tokens: an open origin PR whose title or description differs from those of its eolivelli PR translated gets the
-# action BODY (a rewrite of both from the eolivelli PR). Run after body_guard and skip_above, when the PORTs of the plan
-# are known: their numbers are marks in the texts, filled in by the plan script (a PORT whose own text holds a mark gets
-# a last step that fills it in).
-body_tokens() {
-  local n o what="" t
+# body_foreign: an open origin PR by someone else (or with its head elsewhere) whose texts differ from the
+# translation is a STOP: this skill never writes them.
+body_foreign() {
+  local n o
   for n in "${TOPO[@]}"; do
-    [[ -n "${EVALUATED[$n]:-}" ]] && [[ "${P_CLASS[$n]}" == "ACT" || "${P_CLASS[$n]}" == "DONE" ]] || continue
-    origin_open "$n" || has_token "$n" PORT || continue
-    translate_pr "$n" yes
-    if [[ -n "$TR_WHY" ]]; then
-      P_BODY_REFUSED[$n]="$TR_WHY"
-      demote "$n" STOP "$TR_WHY: nothing is written for #$n on $ORIGIN_REPO until the owner rewords the PR on $EOLIVELLI_REPO; tell the user."
-      continue
-    fi
-    has_token "$n" PORT && continue
+    text_candidate "$n" && origin_open "$n" || continue
     o="${P_ORIGIN[$n]}"
-    what=""
-    # (A mark always differs: the origin PR it stands for does not exist yet.)
-    if [[ "${P_TR_TITLE[$n]}" == *"$MARK_PREFIX"* ]] ||
-       ! jq -ne --arg a "${P_TR_TITLE[$n]}" --arg b "$(jq -r .title <<<"$o")" "$NORM_JQ"'($a | norm_title) == ($b | norm_title)' >/dev/null; then
-      what="the title"
-    fi
-    printf '%s' "${P_TR_BODY[$n]}" >"$TMP/tr.a"
-    jq -r '.body // ""' <<<"$o" >"$TMP/tr.b"
-    if [[ "${P_TR_BODY[$n]}" == *"$MARK_PREFIX"* ]] ||
-       ! jq -ne --rawfile a "$TMP/tr.a" --rawfile b "$TMP/tr.b" "$NORM_JQ"'($a | norm_body) == ($b | norm_body)' >/dev/null; then
-      what="${what:+$what and }the description"
-    fi
-    [[ -n "$what" ]] || continue
-    if [[ "$(jq -r '.author // ""' <<<"$o")" != "$GH_LOGIN" || "$(jq -r '.head_repo // ""' <<<"$o")" != "$ORIGIN_REPO" ]]; then
-      demote "$n" STOP "the title or the description of origin PR #$(jq -r .number <<<"$o") differs from #$n's, but it is by $(jq -r '.author // "unknown"' <<<"$o") with its head on $(jq -r '.head_repo // "a deleted repository"' <<<"$o"): this skill changes only its own PRs; tell the user."
+    [[ "$(jq -r '.author // ""' <<<"$o")" != "$GH_LOGIN" || "$(jq -r '.head_repo // ""' <<<"$o")" != "$ORIGIN_REPO" ]] ||
       continue
-    fi
-    P_BODY_WHAT[$n]="$what"
+    texts_differ "$n" || continue
+    demote "$n" STOP "origin PR #$(jq -r .number <<<"$o") is by $(jq -r '.author // "unknown"' <<<"$o") with its head on $(jq -r '.head_repo // "a deleted repository"' <<<"$o"), and its title or description no longer matches #$n's, translated: this skill changes only its own PRs; tell the user."
+  done
+}
+
+# preview_merged: the origin PR of the preview shows merged (preview_rules then stops every action).
+preview_merged() {
+  local pv="${BY_HEAD[$PREVIEW_BRANCH]:-}"
+  [[ -n "$pv" && -n "${EVALUATED[$pv]:-}" && $(jq -r '.state // "none"' <<<"${P_ORIGIN[$pv]}") == "merged" ]]
+}
+
+# body_tokens: an open origin PR whose title or description differs from those of its eolivelli PR translated gets the
+# action BODY (a rewrite of both from the eolivelli PR). Run last, when every STOP and SKIP is settled and so the PORTs
+# of the plan are known: their numbers are marks in the texts, filled in by the plan script (a PORT whose own text
+# holds a mark gets a last step that fills it in). It stops no PR: the guard and the owner check ran before.
+body_tokens() {
+  local n o t
+  preview_merged && return 0
+  for n in "${TOPO[@]}"; do
+    text_candidate "$n" || continue
+    # The translation of body_guard stands, unless a PR it names is ported by this run (then with its mark).
+    if ports_in "$n"; then translate_pr "$n" yes; fi
+    has_token "$n" PORT && continue
+    texts_differ "$n" || continue
+    o="${P_ORIGIN[$n]}"
+    P_BODY_WHAT[$n]="$TEXTS_WHAT"
     t="${P_TEXT[$n]% BLOCKED now: *}"
     if [[ "${P_CLASS[$n]}" == "DONE" ]]; then t="origin PR #$(jq -r .number <<<"$o") is open, same head and base, both labels there."; fi
-    if [[ "$what" == *" and "* ]]; then
-      t="$t BODY: $what of origin PR #$(jq -r .number <<<"$o") differ from those of #$n translated for $ORIGIN_REPO"
+    if [[ "$TEXTS_WHAT" == *" and "* ]]; then
+      t="$t BODY: $TEXTS_WHAT of origin PR #$(jq -r .number <<<"$o") differ from those of #$n translated for $ORIGIN_REPO"
     else
-      t="$t BODY: $what of origin PR #$(jq -r .number <<<"$o") differs from that of #$n translated for $ORIGIN_REPO"
+      t="$t BODY: $TEXTS_WHAT of origin PR #$(jq -r .number <<<"$o") differs from that of #$n translated for $ORIGIN_REPO"
     fi
     t+=" (--body-diff shows how): rewrite the title and the description from #$n."
     if [[ "$ORIGIN_API" == "curl" ]]; then t="$t BLOCKED now: gh cannot write to $ORIGIN_REPO (see the WARNING at the end)."; fi
@@ -1801,30 +1874,37 @@ body_tokens() {
 
 # body_diff: --body-diff, read-only. For every PR with the action BODY, its origin title and description against those
 # the plan would write (both in the comparison form: no carriage returns, no blanks at the ends of lines), as a unified
-# diff; the number of a PR the same plan opens is shown as "#<origin PR of #<n>, opened by the plan>". Then every PR
-# whose text is refused, and a summary line.
+# diff; the number of a PR the same plan opens is shown as "#<origin PR of #<n>, opened by the plan>". For every PORT,
+# the title and the description it would write. Then the PRs whose text is refused, and a summary line.
 body_diff() {
   local n m k t b ot dir rc what
-  local -a rewrite=() refused=() ports=()
+  local -a rewrite=() refused=() ports=() refused_lines=()
   dir="$TMP/body-diff"
   mkdir -p "$dir"
   for n in "${TOPO[@]}"; do
     [[ -n "${EVALUATED[$n]:-}" ]] || continue
     if [[ -n "${P_BODY_REFUSED[$n]:-}" ]]; then
       refused+=("#$n")
-      echo "BODY_REFUSED #$n: ${P_BODY_REFUSED[$n]}"
+      refused_lines+=("BODY_REFUSED #$n: ${P_BODY_REFUSED[$n]}")
       continue
     fi
-    if has_token "$n" PORT; then ports+=("#$n"); fi
-    has_token "$n" BODY || continue
-    m=$(jq -r .number <<<"${P_ORIGIN[$n]}")
-    rewrite+=("#$m")
+    has_token "$n" PORT || has_token "$n" BODY || continue
     t="${P_TR_TITLE[$n]}"
     b="${P_TR_BODY[$n]}"
     for k in ${P_TR_MARKS[$n]}; do
       t="${t//"$MARK_PREFIX$k@@"/<origin PR of #$k, opened by the plan>}"
       b="${b//"$MARK_PREFIX$k@@"/<origin PR of #$k, opened by the plan>}"
     done
+    if has_token "$n" PORT; then
+      ports+=("#$n")
+      echo "BODY_PORT #$n (a new origin PR)"
+      echo "  TITLE new: $t"
+      printf '%s\n' "$b"
+      echo "BODY_PORT_END #$n"
+      continue
+    fi
+    m=$(jq -r .number <<<"${P_ORIGIN[$n]}")
+    rewrite+=("#$m")
     what="${P_BODY_WHAT[$n]}"
     echo "BODY_DIFF #$n -> $ORIGIN_REPO#$m ($what)"
     ot=$(jq -r .title <<<"${P_ORIGIN[$n]}")
@@ -1838,26 +1918,28 @@ body_diff() {
       printf '%s' "$b" >"$dir/in"
       jq -rn --rawfile t "$dir/in" "$NORM_JQ"'$t | norm_body' >"$dir/translated-$m.md"
       rc=0
-      git -C "$dir" diff --no-index --no-color -- "origin-$m.md" "translated-$m.md" || rc=$?
+      git -C "$dir" -c diff.noprefix=false diff --no-index --no-ext-diff --no-textconv --no-color -- \
+        "origin-$m.md" "translated-$m.md" || rc=$?
       [[ $rc -le 1 ]] || die "git diff --no-index failed on the description of $ORIGIN_REPO#$m"
     fi
     echo "BODY_DIFF_END #$n"
   done
+  [[ ${#refused_lines[@]} -eq 0 ]] || printf '%s\n' "${refused_lines[@]}"
   echo "BODY_DIFF_SUMMARY: ${#rewrite[@]} origin PR(s) to rewrite (${rewrite[*]:-none}); ${#refused[@]} refused" \
-    "(${refused[*]:-none}); ${#ports[@]} PR(s) to port, their text translated the same way (${ports[*]:-none})."
+    "(${refused[*]:-none}); ${#ports[@]} PR(s) to port, their texts above (${ports[*]:-none})."
 }
 
-# post_rules: the rules that need every evaluated PR, in this order. The preview's rules and skip_above run again after
-# body_tokens, which may stop a PR or give one an action.
+# post_rules: the rules that need every evaluated PR, in this order. The texts' rules come after the others, each
+# followed by skip_above; body_tokens last, once every STOP and SKIP is settled.
 post_rules() {
   preview_rules
   feat_rules
   skip_above
   body_guard
   skip_above
-  body_tokens
-  preview_rules
+  body_foreign
   skip_above
+  body_tokens
   old_layout_rules
 }
 
@@ -2123,7 +2205,9 @@ write_texts() {
   TEXT_MARKS=""
   for k in ${P_TR_MARKS[$n]}; do
     if [[ "$2" == "port" || " ${nums[*]} " != *" $k "* ]] || ! has_token "$k" PORT; then
+      title="${title//"PR #$MARK_PREFIX$k@@"/$LATER_TEXT}"
       title="${title//"#$MARK_PREFIX$k@@"/$LATER_TEXT}"
+      body="${body//"PR #$MARK_PREFIX$k@@"/$LATER_TEXT}"
       body="${body//"#$MARK_PREFIX$k@@"/$LATER_TEXT}"
     fi
     if [[ " ${nums[*]} " == *" $k "* ]] && has_token "$k" PORT; then TEXT_MARKS="$TEXT_MARKS $k"; fi
@@ -2509,12 +2593,15 @@ gen_plan() {
   [[ $n_olabel -eq 0 ]] || parts+=("add label $ORIGIN_LABEL to $n_olabel existing origin PR(s)")
   [[ "$label_create" != "yes" ]] || parts+=("create the label $PORTED_LABEL on $EOLIVELLI_REPO")
   [[ $n_label -eq 0 ]] || parts+=("label $n_label eolivelli PR(s) $PORTED_LABEL")
+  # The texts last, as in the plan: after the pushes and base changes (and their force-pushes, named before them).
+  local then_text=""
   if [[ ${#rewrite_list[@]} -gt 0 ]]; then
-    parts+=("then rewrite the description and the title of ${#rewrite_list[@]} existing origin PR(s) from their eolivelli PR(s), translated for $ORIGIN_REPO: $(printf '%s, ' "${rewrite_list[@]}" | sed 's/, $//')")
+    then_text="; then rewrite the description and the title of ${#rewrite_list[@]} existing origin PR(s) from their eolivelli PR(s), translated for $ORIGIN_REPO: $(printf '%s, ' "${rewrite_list[@]}" | sed 's/, $//')"
   fi
   if [[ ${#fill_list[@]} -gt 0 ]]; then
-    parts+=("then write the numbers of the origin PRs this plan opens into the description(s) of ${#fill_list[@]} of them (those of ${fill_list[*]})")
+    then_text+="; then write the numbers of the origin PRs this plan opens into the description(s) of the ${#fill_list[@]} origin PR(s) it opens for ${fill_list[*]}"
   fi
+  [[ ${#parts[@]} -gt 0 ]] || parts=("no push, no base change, no label")
   s=$(printf '%s; ' "${parts[@]}")
   s="${s%; }"
   if [[ ${#nums[@]} -gt 0 ]]; then
@@ -2529,6 +2616,7 @@ gen_plan() {
   else
     CONSENT="$CONSENT; no force-push"
   fi
+  CONSENT="$CONSENT$then_text"
   for n in "${TOPO[@]}"; do
     [[ -n "${EVALUATED[$n]:-}" ]] || continue
     case "${P_CLASS[$n]}" in
@@ -2643,8 +2731,9 @@ merge_facts() {
   st=$(gh api --paginate "repos/$1/commits/$h/status?per_page=100" --jq '.statuses[] | {name: .context, state}') ||
     return 1
   rv=$(jq -cs . <<<"$rv") && cr=$(jq -cs . <<<"$cr") && st=$(jq -cs . <<<"$st") || return 1
-  jq -cn --argjson pr "$pr" --argjson rv "$rv" --argjson th "$th" --argjson cr "$cr" --argjson st "$st" --arg me "$3" \
-    "$MF_JQ"
+  # The PR through stdin: with its body, it may be longer than an argument may be.
+  jq -c --argjson rv "$rv" --argjson th "$th" --argjson cr "$cr" --argjson st "$st" --arg me "$3" \
+    ". as \$pr | $MF_JQ" <<<"$pr"
 }
 EOF
 )

@@ -150,10 +150,11 @@ The **direction rule**, which the script enforces:
    pushes it.
 3. A rebase onto `main` (only on the owner's explicit request) is done by the owner on one side; the two branches then
    differ, and the row is a `STOP` naming `--feat-leader`. Only when the owner says which side leads, the status,
-   `--json` and `--plan` take `--feat-leader eolivelli` (or `origin`), as the last argument. The plan then checks that
-   the leader contains the current origin `main` and holds, on top of it, the same commits (by author and subject, in
-   order) as the other side holds on top of `main` (a merge made meanwhile on one side makes it a `STOP`; so the leader
-   publishes no commit of a new author or subject), and force-pushes the leader to the other side with a lease. The PRs
+   `--json`, `--plan` and `--body-diff` take `--feat-leader eolivelli` (or `origin`), as the last argument. The plan
+   then checks that the leader contains the current origin `main` and holds, on top of it, the same commits (by author
+   and subject, in order) as the other side holds on top of `main` (a merge made meanwhile on one side makes it a
+   `STOP`; so the leader publishes no commit of a new author or subject), and force-pushes the leader to the other side
+   with a lease. The PRs
    that need the feature branch (`PORT`, `BASE` or `RETARGET` onto it) wait (`SKIP`) until the next plan. A PR on the
    feature branch that still holds a commit of the old one (the squash of a PR merged before the rebase, found by its
    change, `git patch-id`) is an `OWNER` with the owner's restack steps (the preview aside, which the owner rebuilds).
@@ -199,33 +200,47 @@ translates, the same way for a `PORT` and a `BODY`:
 - `#80` and `eolivelli/cassandra#80`, for a PR of the series (fork PR #80), become `#<m>`, its origin PR (open or
   merged; for a fork PR closed after its origin PR was merged, such as P00 to P02 and the first P03, that merged PR);
   `https://github.com/eolivelli/cassandra/pull/80` (also `/files`, `/commits`) becomes the URL of that origin PR;
-- an open PR of the series with no origin PR yet becomes the words `a later PR`; in a plan that ports it, its number is
-  filled in at the end of that plan (and the next status shows a `BODY` for the texts written meanwhile, until it is
-  on datastax/cassandra);
+- an open PR of the series with no origin PR yet becomes the words `a later PR` (`PR #80` too); in a plan that ports
+  it, its number is filled in at the end of that plan; a text written with `a later PR` gets the number at the first
+  sync after that PR is on datastax/cassandra (a `BODY`);
 - the phrases `, ported from #79` and ` (ported from #79)` are removed, and `fork PR #80` becomes `#<m>`;
 - a URL of a branch, a file at a branch or a comparison (`tree/`, `blob/`, `commits/`, `compare/`) of
-  `github.com/eolivelli/cassandra` becomes the same URL on `github.com/datastax/cassandra` when its branches are there,
-  else it is removed (in a Markdown link, the link text stays);
-- nothing else is changed: no other word, line or sentence.
+  `github.com/eolivelli/cassandra` becomes the same URL on `github.com/datastax/cassandra` when its branches are among
+  those the script reads there (`main`, the feature, preview and integration branches, the `dse6/` and `dse51/`
+  branches); else, as the target of an inline Markdown link `[text](url)`, the link becomes its text;
+- nothing else is changed: no other word, line or sentence. Numbers in code spans and code blocks are translated too.
 
 The text is **refused** (the PR is a `STOP` naming the line, and nothing at all is written for it: no push, no base, no
-label, no text; the PRs above it are a `SKIP` as usual) when a line still names a fork PR the translation cannot map (a
-number that is not a PR of the series, a closed fork PR whose origin PR is not merged, a link to a PR with no origin PR
-yet), still says `ported from` before a fork PR or `fork PR`, or, after the translation, names a `dse-to-cc5*` branch or
-holds one of the words `eolivelli`, `claude`, `anthropic`, `co-authored-by`, `generated with`, `AI assistant`, `LLM`
-(as a word), in any case. The same guard applies to everything else the skill writes on datastax/cassandra: the
-messages of the commits it pushes (a `STOP` too) and the squash message of § 9 (`MERGE=REFUSED`); the labels it adds
-there and the feature branch's PR text are fixed, and it writes no comment there. The plan script checks the texts again
-before it writes them (`STEP_FAIL … PRIVATE: …` or `PUBLIC: …`, nothing written).
+label, no text; the PRs above it are a `SKIP` as usual) when a line:
+- names a fork PR the translation cannot map: a number that is not a PR of the series (an issue of the fork, a list item
+  `#1`, a datastax/cassandra number written bare), a closed fork PR whose origin PR is not merged, a PR whose origin PR
+  was closed without merge;
+- says that a closed fork PR is closed (`#79 is closed`): on datastax/cassandra its number is a merged PR;
+- links to a PR with no origin PR yet (write `#80` instead, which becomes `a later PR`), or to a branch of the fork that
+  is not on datastax/cassandra outside an inline Markdown link (a plain, angle-bracket or reference-style URL, a link to
+  a commit);
+- still says `ported from` before a fork PR, or `fork PR`;
+- or, after the translation, names a `dse-to-cc5*` branch (the path `docs/dse-to-cc5/` is fine) or holds a word of the
+  guard list (`PUBLIC_DENY_RE` in the script: the fork owner's name and a list of tool and vendor names and attribution
+  phrases, in any case); or when the title is longer than 256 characters, or the description than 65536 (GitHub's
+  limits).
+
+The same guard applies to everything else the skill writes on datastax/cassandra: the messages of the commits it pushes
+for a PR (a `STOP` too) and the squash message of § 9 (`MERGE=REFUSED`); the labels it adds there and the feature
+branch's PR text are fixed, and it writes no comment there. The feature branch itself is pushed there only with commits
+that are already on datastax/cassandra (**The feature branch**), so its messages are not checked. The plan script
+checks the texts again before it writes them (`STEP_FAIL … PRIVATE: …` or `PUBLIC: …`, nothing written).
 
 `BODY` compares the translation with the origin title and description ignoring carriage returns, blanks at the ends of
 lines and blank lines at the end (GitHub keeps what its web page sends), so an edit there that changes only those is no
 `BODY`; any other edit made on datastax/cassandra is overwritten by the next `BODY` (the consent says how many). It is
-planned only for an open origin PR of the gh user, of a PR that is an action or `DONE` (never a merged or closed origin
-PR, never the feature branch's PR against `main`, which is not a row of the table, never a PR outside the series), after
-every push and base change of the plan; the plan reads the origin text again first and stops (`LEASE`) if it changed
-since the plan was made. A re-landed PR (§ 5) gets the title of its own eolivelli PR; a merged origin PR of the old
-branch with the same title is never touched. To see the change before the consent:
+planned only for an open origin PR, of a PR that is an action or `DONE` (never a merged or closed origin PR, never the
+feature branch's PR against `main`, which is not a row of the table, never a PR outside the series), after every push
+and base change of the plan; the plan reads both texts again first and stops (`LEASE`) if one changed since the plan
+was made. An open origin PR by someone else (or with its head elsewhere) whose text no longer matches is a `STOP`: the
+skill never writes it. A re-landed PR (§ 5) gets the title of its own eolivelli PR; a merged origin PR of the old branch
+with the same title is never touched, nor is any merged origin PR: their texts, and the squash commits made from them,
+stay as they were merged. To see the change before the consent:
 
 ```bash
 bash .bob/skills/dse6-pr-sync/pr-sync-status.sh --body-diff
@@ -234,12 +249,17 @@ bash .bob/skills/dse6-pr-sync/pr-sync-status.sh --body-diff
 It reads like a status run (the same REST budget), writes nothing, and prints for each PR with a `BODY` a block
 `BODY_DIFF #<n> -> datastax/cassandra#<m> (<what>)`, the title now and new when it changes (`TITLE now:`, `TITLE new:`),
 the unified diff of the description (current origin text against the new one, both in the comparison form), and
-`BODY_DIFF_END #<n>`; then a line `BODY_REFUSED #<n>: <why>` for each refused PR, and `BODY_DIFF_SUMMARY: <k> origin
-PR(s) to rewrite (#…); <j> refused (#…); <p> PR(s) to port, …`.
+`BODY_DIFF_END #<n>`; for each `PORT` a block `BODY_PORT #<n> (a new origin PR)` with the title and the description it
+writes, up to `BODY_PORT_END #<n>`; then, after the blocks, a line `BODY_REFUSED #<n>: <why>` for each refused PR, and
+`BODY_DIFF_SUMMARY: <k> origin PR(s) to rewrite (#…); <j> refused (#…); <p> PR(s) to port, their texts above (#…).`
+It covers the whole series, like `--plan`.
 
-*For the owner.* Write the eolivelli descriptions as before, naming the other PRs `#80`: the skill writes the origin
-numbers. Name neither the fork nor its owner (say "the repository where it is built"), nor the project's own branches
-(say "the integration branch"), and none of the words above; a refused PR waits until its eolivelli title or
+*For the owner.* Write the eolivelli descriptions as before, naming the other PRs of the series `#80`: the skill writes
+the origin numbers. Every bare `#<n>` must be a PR of the series (an issue of the fork, a numbered item written `#1` or
+a datastax/cassandra number written bare is refused: write `datastax/cassandra#<m>` for the latter); do not say that a
+closed fork PR is closed. Name neither the fork nor its owner (say "the repository where it is built"), nor the
+project's own branches (say "the integration branch"), and no word of the guard list, even in ordinary prose (such as
+"fixtures generated with DSE", refused: say "made with DSE"). A refused PR waits until its eolivelli title or
 description is reworded, and the next sync copies it.
 
 **The old layout.** The script reads with `git ls-remote` (without fetching it) whether a branch named exactly
@@ -423,13 +443,14 @@ Besides the counts below, a force-push over an origin branch (`RESTACK`, a `RETA
 commit made by GitHub that eolivelli lacks (a squash) reads, once per branch, the PRs merged into it (1 request); and a
 fork PR that a description names and that is not an open PR of the series (a closed one, such as P00 to P02 and the
 first P03) costs 1 request per run, for its origin PR (4 today). A status (or `--plan`, or `--body-diff`) run takes 3
-requests (one for the feature branch's PR), plus 1 per PR, plus 1 or 2 for the title
-search when a PR is not found by branch, plus 1 per PR found by title: about 15 for 11 PRs, about 30 for 26, about 45
-for the 40 or so PRs of the series today. A `--check` takes about 4, plus 1 per PR below the checked one, plus 1 per PR
-above it when it is the first PR of a `RETARGET` stack; while a preview PR is open, a `--check` reads every PR, like a
-status run. With the whole series, a status, a plan and the status after it take more than the budget of one hour: run
-them an hour apart, or, better, have the gh token authorized (below). When the budget is used up, the script says
-`ERROR: … used up until <time>`.
+requests (one for the feature branch's PR), plus 1 per PR, plus 1 or 2 for the title search when a PR is not found by
+branch, plus 1 per PR found by title, plus those closed fork PRs: about 15 for 11 PRs, about 30 for 26, about 50 for
+the 40 or so PRs of the series today. A `--check` takes about 4, plus 1 per PR below the checked one, plus 1 per PR
+above it when it is the first PR of a `RETARGET` stack, plus 1 for each open PR of the series that the descriptions
+of those PRs name and that the check does not read otherwise (2 or 3 when it is found only by its title); while a
+preview PR is open, a `--check` reads every PR, like a status run. With the whole series, a status, a plan and the
+status after it take more than the budget of one hour: run them an hour apart, or, better, have the gh token authorized
+(below). When the budget is used up, the script says `ERROR: … used up until <time>`.
 
 If the script ends with `ERROR: …` (exit code 3), nothing it would say about that repository is known: report the
 line and stop. Never treat that as "not found".
@@ -505,8 +526,9 @@ For the first PR of a `RETARGET` stack, the plan covers that PR and every PR of 
 Report the `PR=`, `TITLE=`, `DRAFT=`, `HEAD_BRANCH=` and `ORIGIN_BASE=` lines, the `COMMITS` list, the `NEXT` line
 and the numbered steps of the plan. `ORIGIN_BASE` is the base the origin PR has or gets: `HCD-608-dse-to-hcd2-feat`, or
 for a stacked PR the lower branch (`main` for the integration PR). A `PORT` or `BODY` step writes the title and the
-description translated (**Titles and descriptions**); when the plan has a `BODY`, also run `--body-diff` (§ 6, 6b) and
-show its blocks before asking.
+description translated (**Titles and descriptions**); when the plan has a `PORT` or a `BODY`, also run `--body-diff`
+(§ 6, 6b) and show the blocks of the PRs of this plan before asking (`--body-diff` covers the whole series: the
+blocks of other PRs are not part of this plan).
 
 ### 3c. Ask for consent — MANDATORY
 
@@ -674,15 +696,17 @@ bash .bob/skills/dse6-pr-sync/pr-sync-status.sh --plan --feat-leader origin
 ### 6b. Show the user
 
 Report the numbered steps and, from the table, every PR whose `NEXT` is `SKIP`, `OWNER` or `STOP` with its `NEXT`
-line (and `owner` line). When a step is a `BODY` (a title or description rewritten on datastax/cassandra), run
+line (and `owner` line). When a step is a `BODY` or a `PORT` (a title and description written on
+datastax/cassandra), run
 
 ```bash
 bash .bob/skills/dse6-pr-sync/pr-sync-status.sh --body-diff
 ```
 
-and show the user its `BODY_DIFF` blocks (from `BODY_DIFF #…` to `BODY_DIFF_END #…`), its `BODY_REFUSED` lines and
-its `BODY_DIFF_SUMMARY` line, word for word, before asking: the owner sees what each description becomes. Expect the
-same PRs with a `BODY` as in the plan; if they differ (an eolivelli PR was edited meanwhile), make the plan again (6a).
+and show the user its `BODY_DIFF` and `BODY_PORT` blocks (from `BODY_DIFF #…` to `BODY_DIFF_END #…`, from
+`BODY_PORT #…` to `BODY_PORT_END #…`), its `BODY_REFUSED` lines and its `BODY_DIFF_SUMMARY` line, word for word,
+before asking: the owner sees what each description becomes, and what each `PORT` writes. Expect the same PRs with a
+`BODY` and a `PORT` as in the plan; if they differ (an eolivelli PR was edited meanwhile), make the plan again (6a).
 With the unauthenticated REST mode the plan is `PLAN=BLOCKED` anyway: do not run `--body-diff` then.
 
 ### 6c. Ask for consent — MANDATORY
@@ -764,8 +788,9 @@ If the plan stopped (§ 4), report as § 4 says, then, only if the user asks, ma
   writes a title, a description or a squash message, that names a `dse-to-cc5*` branch or holds a word of the guard
   (**Titles and descriptions**): no text on datastax/cassandra names the fork or its owner.
 - Never writes the title or description of a merged or closed origin PR, of the feature branch's PR against `main`, of
-  a PR by someone else, or of a PR outside the series; never writes a PR text on eolivelli/cassandra (only the link
-  comment and the labels there); never comments on datastax/cassandra.
+  a PR by someone else, or of a PR outside the series; never edits a PR text on eolivelli/cassandra (there it only
+  opens the feature branch's PR, with a fixed text, and adds the link comment and the labels); never comments on
+  datastax/cassandra.
 - Never force-pushes (`--force`, `--force-with-lease`, `+refspec`), except in these cases, always with
   `--force-with-lease=refs/heads/<branch>:<the SHA the plan read>` and only after the user's yes to the plan:
   - (a) `RESTACK`: the eolivelli head to the origin `dse6/*` or `dse51/*` branch, the preview branch
