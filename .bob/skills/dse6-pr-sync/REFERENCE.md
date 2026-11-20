@@ -1,24 +1,19 @@
-<!--
-Copyright IBM Corp.
+<!-- Copyright IBM Corp.
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
+Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the
+License. You may obtain a copy of the License at
 
 http://www.apache.org/licenses/LICENSE-2.0
 
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
--->
+Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the specific
+language governing permissions and limitations under the License. -->
 
 # dse6-pr-sync: reference
 
 This file holds everything SKILL.md leaves out: the rules the script applies, the meaning of every line it prints, and
-the history behind them. Bob does not read it whole. A line of output that needs explaining names its section
-(`see REFERENCE.md#<id>`); read only that section:
+the history behind them. Bob does not read it whole. A line of output that needs explaining names its section (`see
+REFERENCE.md#<id>`); read only that section:
 
 ```bash
 sed -n '/<a id="<id>"><\/a>/,/<a id=/p' .bob/skills/dse6-pr-sync/REFERENCE.md
@@ -27,15 +22,15 @@ sed -n '/<a id="<id>"><\/a>/,/<a id=/p' .bob/skills/dse6-pr-sync/REFERENCE.md
 Sections (by id): `layout`, `stacks`, `feature-branch`, `stop-feature`, `stop-preview`, `stop-integration`,
 `stop-private`, `stop-old-layout`, `stop-text`, `output`, `next`, `owner`, `skip`, `wait`, `stop`, `stop-authors`,
 `stop-foreign`, `stop-foreign-squash`, `stop-catching-up`, `stop-label`, `stop-stack`, `stop-branch-names`, `saml`,
-`errors`, `check`, `sync`, `consent`, `plan-run`, `plan-changed`, `plan-expired`, `step-fail-lease`,
-`step-fail-rebase`, `step-fail-private`, `step-fail-merge`, `step-fail-command`, `retarget`, `merge`,
-`merge-refused`, `prerequisites`, `never`, `tests`.
+`errors`, `check`, `sync`, `consent`, `plan-run`, `plan-changed`, `plan-expired`, `step-fail-lease`, `step-fail-rebase`,
+`step-fail-private`, `step-fail-merge`, `step-fail-command`, `retarget`, `merge`, `merge-refused`, `prerequisites`,
+`never`, `tests`.
 
 <a id="layout"></a>
 ## The repositories, the branches and the PRs of the series
 
-This skill manages the lifecycle of PRs that carry the **`dse6-split`** label in
-`eolivelli/cassandra` and need to be ported to `datastax/cassandra` (remote `origin`).
+This skill manages the lifecycle of PRs that carry the **`dse6-split`** label in `eolivelli/cassandra` and need to be
+ported to `datastax/cassandra` (remote `origin`).
 
 **Repos**
 | Short name | GitHub slug | Git remote |
@@ -53,9 +48,9 @@ This skill manages the lifecycle of PRs that carry the **`dse6-split`** label in
 | `dse6/…`, `dse51/…`, `dse-to-hcd-server-side-preview` | The PRs of the series and the preview | Against the feature branch, or stacked on a lower branch of the series |
 | `dse-to-cc5`, `dse-to-cc5-integration`, `dse-to-cc5-split-fixes`, any `dse-to-cc5*` | The project's own branches (its notes, its skills, the test runs) | None on datastax/cassandra: they stay on eolivelli/cassandra only (section `#stop-private`) |
 
-So `main` is the base of the two `HCD-608-*` PRs only. Never `main-4.0`: `main-4.0` is the HCD 1.2 line (the 4.0
-line), thousands of commits away. Both `HCD-608-*` branches are rebased onto `main` now and then, on demand: the
-integration branch at each refresh, the feature branch only when the owner explicitly asks.
+So `main` is the base of the two `HCD-608-*` PRs only. Never `main-4.0`: `main-4.0` is the HCD 1.2 line (the 4.0 line),
+thousands of commits away. Both `HCD-608-*` branches are rebased onto `main` now and then, on demand: the integration
+branch at each refresh, the feature branch only when the owner explicitly asks.
 
 **Branch rename (2026-11-14).** On both repositories `main-5.0` was renamed `main`, and the former `main` (HCD 1.2) to
 `main-4.0`; GitHub retargeted the open PRs. PR comments, plans and notes from before that date say `main-5.0` for
@@ -67,8 +62,8 @@ eolivelli/cassandra:
 - the origin PR exists (opened by this skill as a draft when the eolivelli PR is a draft), with the label
   **`dse-to-hcd2`**;
 - the origin branch holds exactly the eolivelli head (same SHA);
-- the origin PR has the same base as the eolivelli PR: `HCD-608-dse-to-hcd2-feat`, or for a stacked PR the lower
-  PR's branch (`main` for the integration PR only);
+- the origin PR has the same base as the eolivelli PR: `HCD-608-dse-to-hcd2-feat`, or for a stacked PR the lower PR's
+  branch (`main` for the integration PR only);
 - the origin PR has the eolivelli PR's title and description, translated for datastax/cassandra (section `#stop-text`);
 - the eolivelli PR has the label `dse6-ported-to-origin` and a comment with the link to the origin PR.
 
@@ -92,21 +87,21 @@ The DSE 5.1 PRs form one stack on top of the preflight stack: `dse51/p27-fixture
 sits on P24, P23 and P22, and P22 on the preview branch below), and each next DSE 5.1 PR has the previous `dse51/…`
 branch as base. The skill treats both prefixes alike: the same author check, the same stacking rules (`WAIT`, `SKIP`,
 `OWNER`, `UPDATE`, `RESTACK`, `BASE`, and a `RETARGET` when a DSE 5.1 origin PR below is merged into the feature
-branch), and the same flow on origin: a `PORT` opens the DSE 5.1 origin PR exactly like a DSE 6 one (the eolivelli
-title and description translated, the label `dse-to-hcd2`, a draft for a draft), with base its lower
-branch. The `dse51/…` branches are not merged into the preview; they are stacked on it through P22 to P25, so they
-follow it like P22 does. When the owner rebuilds the preview, P22 is a `STOP` (its own commits, against the new preview,
-still hold the old preview's merge commits); when the owner only adds commits on top of it, P22 is an `OWNER`. Either
-way everything above P22, the DSE 5.1 PRs included, is a `SKIP` until the owner restacks P22 to P25 and the `dse51/…`
-branches on eolivelli; then all of them are a `RESTACK`. A `RETARGET` after a DSE 6 merge below the preview never
-reaches them. A head other than `dse6/…`, `dse51/…`, the preview branch or `HCD-608-integration`, or a base other than
-the feature branch, `dse6/…`, `dse51/…` or the preview branch (`main` for the integration PR), is a `STOP`.
+branch), and the same flow on origin: a `PORT` opens the DSE 5.1 origin PR exactly like a DSE 6 one (the eolivelli title
+and description translated, the label `dse-to-hcd2`, a draft for a draft), with base its lower branch. The `dse51/…`
+branches are not merged into the preview; they are stacked on it through P22 to P25, so they follow it like P22 does.
+When the owner rebuilds the preview, P22 is a `STOP` (its own commits, against the new preview, still hold the old
+preview's merge commits); when the owner only adds commits on top of it, P22 is an `OWNER`. Either way everything above
+P22, the DSE 5.1 PRs included, is a `SKIP` until the owner restacks P22 to P25 and the `dse51/…` branches on eolivelli;
+then all of them are a `RESTACK`. A `RETARGET` after a DSE 6 merge below the preview never reaches them. A head other
+than `dse6/…`, `dse51/…`, the preview branch or `HCD-608-integration`, or a base other than the feature branch,
+`dse6/…`, `dse51/…` or the preview branch (`main` for the integration PR), is a `STOP`.
 
-**The documentation PR, P39** (`dse6/p39-operator-docs`). It holds the operator documents only, of the upgrade from
-DSE 5.1, 6.8 and 6.9 (six files, `RUNBOOK-DSE51.md` among them, although its head is a `dse6/` branch): like P00 and
-P01 it has base the feature branch and no PR below it, and no PR has it as base. When the documents change, the owner
-rebuilds its one commit on the same base (rebased onto a newer feature branch only when that changes one of its
-files) and force-pushes it on eolivelli; the skill mirrors that with a `RESTACK`, and a `RETARGET` never touches it.
+**The documentation PR, P39** (`dse6/p39-operator-docs`). It holds the operator documents only, of the upgrade from DSE
+5.1, 6.8 and 6.9 (six files, `RUNBOOK-DSE51.md` among them, although its head is a `dse6/` branch): like P00 and P01 it
+has base the feature branch and no PR below it, and no PR has it as base. When the documents change, the owner rebuilds
+its one commit on the same base (rebased onto a newer feature branch only when that changes one of its files) and
+force-pushes it on eolivelli; the skill mirrors that with a `RESTACK`, and a `RETARGET` never touches it.
 
 **A lower PR merged on origin.** When a teammate squash-merges the origin PR of a lower branch into the feature branch,
 the PRs above it still hold its original commits. The skill rebases the whole stack above it (`RETARGET`, section
@@ -116,9 +111,7 @@ history of the feature branch; one merged into `main` later is a `STOP` for the 
 feature branch onto `main`. GitHub keeps the base `main-5.0` on a PR merged before the rename: such a PR counts as
 merged into `main` when its merge commit is in the history of origin `main`; otherwise the PR above it is a `STOP`.
 
-**Key constraint:** Every commit of the PR (its own commits, against its base) must have author email
-`enrico.olivelli@ibm.com`, and no `Co-authored-by` trailer. A PR that fails this is a `STOP`: nothing is pushed for
-it, and the PRs above it are skipped (`SKIP`).
+Every commit of a PR must be by `enrico.olivelli@ibm.com`, without co-authors: section `#stop-authors`.
 
 <a id="stacks"></a>
 ## Stacked PRs, and a PR moved down a stack
@@ -142,8 +135,7 @@ changed before its old base branch is pushed.
 <a id="feature-branch"></a>
 ## The feature branch `HCD-608-dse-to-hcd2-feat`
 
-It has a row of its own at the top of the status table
-(`FEATURE …`), with its own actions:
+It has a row of its own at the top of the status table (`FEATURE …`), with its own actions:
 
 | Action | When | What the plan does |
 |--------|------|--------------------|
@@ -156,63 +148,60 @@ It has a row of its own at the top of the status table
 | `ORIGIN_LABEL`, `LABEL` | As for the PRs of the series | The label `dse-to-hcd2` on its origin PR; the link comment and `dse6-ported-to-origin` on its eolivelli PR |
 
 The **direction rule**, which the script enforces:
-1. The skill creates the origin branch once, at the commit eolivelli has, and only when that commit is in origin
-   `main`.
+1. The skill creates the origin branch once, at the commit eolivelli has, and only when that commit is in origin `main`.
 2. From then on the merges happen on datastax/cassandra, so origin leads: eolivelli follows by fast-forward only
-   (`FEAT_FF`). Eolivelli may lead only while its branch holds nothing but commits of origin `main` (`FEAT_PUSH`).
-   A commit of eolivelli's branch that origin lacks and that is not in origin `main` is a `STOP`: the skill never
-   pushes it.
+   (`FEAT_FF`). Eolivelli may lead only while its branch holds nothing but commits of origin `main` (`FEAT_PUSH`). A
+   commit of eolivelli's branch that origin lacks and that is not in origin `main` is a `STOP`: the skill never pushes
+   it.
 3. A rebase onto `main` (only on the owner's explicit request) is done by the owner on one side; the two branches then
    differ, and the row is a `STOP` naming `--feat-leader`. Only when the owner says which side leads, the status,
    `--json`, `--plan` and `--body-diff` take `--feat-leader eolivelli` (or `origin`), as the last argument. The plan
    then checks that the leader contains the current origin `main` and holds, on top of it, the same commits (by author
    and subject, in order) as the other side holds on top of `main` (a merge made meanwhile on one side makes it a
    `STOP`; so the leader publishes no commit of a new author or subject), and force-pushes the leader to the other side
-   with a lease. The PRs
-   that need the feature branch (`PORT`, `BASE` or `RETARGET` onto it) wait (`SKIP`) until the next plan. A PR on the
-   feature branch that still holds a commit of the old one (the squash of a PR merged before the rebase, found by its
-   change, `git patch-id`) is an `OWNER` with the owner's restack steps (the preview aside, which the owner rebuilds).
-   `--feat-leader` when the branches have not diverged is a `STOP` of the row; with `--check` it is a usage error. Never
-   pass `--feat-leader` on your own: only when the user (the owner) says which side leads, in those words.
+   with a lease. The PRs that need the feature branch (`PORT`, `BASE` or `RETARGET` onto it) wait (`SKIP`) until the
+   next plan. A PR on the feature branch that still holds a commit of the old one (the squash of a PR merged before the
+   rebase, found by its change, `git patch-id`) is an `OWNER` with the owner's restack steps (the preview aside, which
+   the owner rebuilds). `--feat-leader` when the branches have not diverged is a `STOP` of the row; with `--check` it is
+   a usage error. Never pass `--feat-leader` on your own: only when the user (the owner) says which side leads, in those
+   words.
 4. Anything else (the branch missing on eolivelli, more than one eolivelli PR with that head, its PR on a base other
    than `main`, closed, or by someone else) is a `STOP` of the row.
 
-While the row's branch part is a `STOP`, every PR whose actions need the origin feature branch is a `SKIP` (`it
-waits: the feature branch … is STOP`), and the PRs above it too. A `STOP` about its PRs only (the branch part fine)
-leaves the branch's own steps in a sync all, so the PRs above go on; the long consent then names `the PRs of
+While the row's branch part is a `STOP`, every PR whose actions need the origin feature branch is a `SKIP` (`it waits:
+the feature branch … is STOP`), and the PRs above it too. A `STOP` about its PRs only (the branch part fine) leaves the
+branch's own steps in a sync all, so the PRs above go on; the long consent then names `the PRs of
 HCD-608-dse-to-hcd2-feat against main STOP` as not touched.
 
-**The empty PR.** GitHub refuses a PR without commits, so while the feature branch is level with `main` (no patch
-merged yet) its row is `DONE` with `No PR yet: not yet possible, level with main`. Expected; nothing to do. The first
-plan after the first merge fast-forwards eolivelli and opens both PRs (`FEAT_FF+FEAT_ORIGIN_PR+…+FEAT_PR+LABEL`).
+**The empty PR.** GitHub refuses a PR without commits, so while the feature branch is level with `main` (no patch merged
+yet) its row is `DONE` with `No PR yet: not yet possible, level with main`. Expected; nothing to do. The first plan
+after the first merge fast-forwards eolivelli and opens both PRs (`FEAT_FF+FEAT_ORIGIN_PR+…+FEAT_PR+LABEL`).
 
 <a id="stop-feature"></a>
 ## A STOP of the feature branch's row
 
-The row `FEATURE HCD-608-dse-to-hcd2-feat: STOP: …` follows the direction rule of section `#feature-branch`: the
-skill never pushes a commit of the feature branch that datastax/cassandra lacks unless it is a commit of `main`, and
-after a rebase onto `main` (the two sides then differ) it waits for the owner to say which side leads. Tell the user
-the line. Never push, create or rebase the feature branch by hand; pass `--feat-leader eolivelli` or `--feat-leader
-origin` (as the last argument of the status, `--json`, `--plan` or `--body-diff`) only when the owner says which side
-leads, in those words. While the branch part of the row is a `STOP`, the PRs that need the feature branch are a `SKIP`
-(`it waits: the feature branch … is STOP`).
+The row `FEATURE HCD-608-dse-to-hcd2-feat: STOP: …` follows the direction rule of section `#feature-branch`: the skill
+never pushes a commit of the feature branch that datastax/cassandra lacks unless it is a commit of `main`, and after a
+rebase onto `main` (the two sides then differ) it waits for the owner to say which side leads. Tell the user the line.
+Never push, create or rebase the feature branch by hand; pass `--feat-leader eolivelli` or `--feat-leader origin` (as
+the last argument of the status, `--json`, `--plan` or `--body-diff`) only when the owner says which side leads, in
+those words. While the branch part of the row is a `STOP`, the PRs that need the feature branch are a `SKIP` (`it waits:
+the feature branch … is STOP`).
 
 <a id="stop-preview"></a>
 ## The preview branch `dse-to-hcd-server-side-preview`
 
-It is `main` plus merges of the tops of the
-server-side stacks, rebuilt often by the owner on eolivelli. Its eolivelli PR (a draft with the `dse6-split` label,
-base `HCD-608-dse-to-hcd2-feat`, title starting `HCD-608: [PREVIEW]`) is never merged: it only keeps the branch in
-sync on origin.
-Some PRs (the test-only P21 and P40, and the preflight tool from P22) have it as base. The skill treats it like a
-`dse6/*` or `dse51/*` branch, with these rules:
-- after a rebuild its `NEXT` is `RESTACK` (a force-push with lease, in the plan like any other), and the PRs stacked
-  on it follow once the owner has restacked them on eolivelli;
-- it is never rebased by a `RETARGET`, and never treated as a merged lower PR: when a real lower PR is merged on
-  origin, the owner rebuilds the preview on eolivelli and the skill restacks it;
+It is `main` plus merges of the tops of the server-side stacks, rebuilt often by the owner on eolivelli. Its eolivelli
+PR (a draft with the `dse6-split` label, base `HCD-608-dse-to-hcd2-feat`, title starting `HCD-608: [PREVIEW]`) is never
+merged: it only keeps the branch in sync on origin. Some PRs (the test-only P21 and P40, and the preflight tool from
+P22) have it as base. The skill treats it like a `dse6/*` or `dse51/*` branch, with these rules:
+- after a rebuild its `NEXT` is `RESTACK` (a force-push with lease, in the plan like any other), and the PRs stacked on
+  it follow once the owner has restacked them on eolivelli;
+- it is never rebased by a `RETARGET`, and never treated as a merged lower PR: when a real lower PR is merged on origin,
+  the owner rebuilds the preview on eolivelli and the skill restacks it;
 - a PR stacked on it keeps it as base until the owner rebases it and changes that base on eolivelli; then the skill
-  mirrors the change (`BASE`). A base changed without the rebase is a `STOP`: the PR's own commits would still hold
-  the preview's merge commits, which only the preview PR may have;
+  mirrors the change (`BASE`). A base changed without the rebase is a `STOP`: the PR's own commits would still hold the
+  preview's merge commits, which only the preview PR may have;
 - the merge commits of the preview are checked like any other commit: the owner makes them with the author
   `enrico.olivelli@ibm.com` (for example `git -c user.email=enrico.olivelli@ibm.com merge …`), else the preview is a
   `STOP` (`BAD AUTHORS`);
@@ -220,25 +209,24 @@ Some PRs (the test-only P21 and P40, and the preflight tool from P22) have it as
   `HCD-608-dse-to-hcd2-feat`; when a PR that the preview merges has the preview as base, on eolivelli or on origin (the
   preview is then not pushed either: GitHub would mark that PR as merged); and when an origin PR has the preview as base
   while its eolivelli PR does not, and its origin branch never held the preview (someone else retargeted it there);
-- when the origin preview PR shows merged, every PR with an action is a `STOP`: the server-side stacks may be in
-  the feature branch then, and the owner sorts it out by hand.
+- when the origin preview PR shows merged, every PR with an action is a `STOP`: the server-side stacks may be in the
+  feature branch then, and the owner sorts it out by hand.
 
 <a id="stop-integration"></a>
 ## The integration branch `HCD-608-integration`
 
-Every patch, for end-to-end tests, generated and force-pushed on
-eolivelli at each refresh by the owner. Its eolivelli PR (a draft against `main`, label `dse6-split`) is mirrored like a
-PR of the series: `PORT` (a draft against `main`, the eolivelli title and description translated, label
-`dse-to-hcd2`), then `UPDATE` or, after a regeneration, `RESTACK` (force-push with lease), and `BODY` like any PR. It is
-never merged and never retargeted, is never a lower PR (a PR with it as base is a `STOP`), and a `RETARGET` never
-touches it. `STOP` when its
-eolivelli PR is not a draft or not on `main`, when its origin PR has another base or shows merged, and when it changes a
-path outside what it may carry: a path whose top-level entry is not in origin `main`'s tree (such as the project's
-skills, its local configuration or the lab submodule), or a file of `docs/dse-to-cc5/` other than the six reader
-documents; those never reach datastax/cassandra. The check goes by top-level entry: inside an entry of `main` (`src/`,
-`test/`, `tools/`, `.gitignore`, …) no path is refused. When it is built on a commit of origin `main` newer than
-eolivelli's `main`, its eolivelli PR lists `main`'s newer commits too: it is a `STOP` saying so, and the feature
-branch's row has `MAIN_FF` (run by a sync all even when the row stops for its PRs); the sync after that plan ports it.
+Every patch, for end-to-end tests, generated and force-pushed on eolivelli at each refresh by the owner. Its eolivelli
+PR (a draft against `main`, label `dse6-split`) is mirrored like a PR of the series: `PORT` (a draft against `main`, the
+eolivelli title and description translated, label `dse-to-hcd2`), then `UPDATE` or, after a regeneration, `RESTACK`
+(force-push with lease), and `BODY` like any PR. It is never merged and never retargeted, is never a lower PR (a PR with
+it as base is a `STOP`), and a `RETARGET` never touches it. `STOP` when its eolivelli PR is not a draft or not on
+`main`, when its origin PR has another base or shows merged, and when it changes a path outside what it may carry: a
+path whose top-level entry is not in origin `main`'s tree (such as the project's skills, its local configuration or the
+lab submodule), or a file of `docs/dse-to-cc5/` other than the six reader documents; those never reach
+datastax/cassandra. The check goes by top-level entry: inside an entry of `main` (`src/`, `test/`, `tools/`,
+`.gitignore`, …) no path is refused. When it is built on a commit of origin `main` newer than eolivelli's `main`, its
+eolivelli PR lists `main`'s newer commits too: it is a `STOP` saying so, and the feature branch's row has `MAIN_FF` (run
+by a sync all even when the row stops for its PRs); the sync after that plan ports it.
 
 <a id="stop-private"></a>
 ## The project's own branches (`dse-to-cc5*`)
@@ -255,33 +243,29 @@ A `STOP` about such a branch, or `STEP_FAIL … PRIVATE: …`: tell the user. Th
 <a id="stop-old-layout"></a>
 ## The old layout (`main-5.0`, `main-4.0`)
 
-**Branch rename (2026-11-14).** On both repositories `main-5.0` was renamed `main`, and the former `main` (HCD 1.2) to
-`main-4.0`; GitHub retargeted the open PRs. PR comments, plans and notes from before that date say `main-5.0` for
-today's `main`, and `main` for today's `main-4.0`. There is no `main-5.0` branch any more (see section
-`#stop-old-layout`).
+The rename of 2026-11-14 (`main-5.0` became `main`, the former `main` became `main-4.0`): section `#layout`.
 
-The script reads with `git ls-remote` (without fetching it) whether a branch named exactly
-`main-5.0` exists on either repository, for example pushed back from a clone made before the rename. In the old
-layout `main` was the HCD 1.2 line, so nothing may be planned then:
-- a branch `main-5.0` on eolivelli/cassandra or on datastax/cassandra: every PR with an action, and every `OWNER`,
-  is a `STOP` whose text starts `the branch main-5.0 exists on …`; the `DONE` PRs stay `DONE`. The status (and
-  `--plan`, `--check`) prints the line `OLD_LAYOUT: …` (`--json` prints it on stderr), and `--plan` gives
-  `PLAN=EMPTY`. Tell the user the `OLD_LAYOUT` line; the owner sorts it out by hand (this skill never deletes or
-  pushes a branch `main-5.0`);
+The script reads with `git ls-remote` (without fetching it) whether a branch named exactly `main-5.0` exists on either
+repository, for example pushed back from a clone made before the rename. In the old layout `main` was the HCD 1.2 line,
+so nothing may be planned then:
+- a branch `main-5.0` on eolivelli/cassandra or on datastax/cassandra: every PR with an action, and every `OWNER`, is a
+  `STOP` whose text starts `the branch main-5.0 exists on …`; the `DONE` PRs stay `DONE`. The status (and `--plan`,
+  `--check`) prints the line `OLD_LAYOUT: …` (`--json` prints it on stderr), and `--plan` gives `PLAN=EMPTY`. Tell the
+  user the `OLD_LAYOUT` line; the owner sorts it out by hand (this skill never deletes or pushes a branch `main-5.0`);
 - an eolivelli PR, or an open origin PR, with base `main-5.0`: that PR is a `STOP` (`its base on … is main-5.0` or
   `origin PR #… has base main-5.0`), and the PRs above it are a `SKIP`;
-- a base `main-4.0`, on eolivelli or on an open origin PR: a `STOP` too (`the HCD 1.2 line: this skill never
-  targets it`);
-- a branch `main-5.0` while `main` is missing on a repository: the script ends with `ERROR: … has no branch main.
-  Also: the branch main-5.0 exists on …` (exit code 3). Report the `ERROR` line word for word and stop.
+- a base `main-4.0`, on eolivelli or on an open origin PR: a `STOP` too (`the HCD 1.2 line: this skill never targets
+  it`);
+- a branch `main-5.0` while `main` is missing on a repository: the script ends with `ERROR: … has no branch main. Also:
+  the branch main-5.0 exists on …` (exit code 3). Report the `ERROR` line word for word and stop.
 
 <a id="stop-text"></a>
 ## Titles and descriptions on datastax/cassandra (`BODY`, `PORT`, refused texts)
 
-The origin PR carries the eolivelli PR's title and description, translated for
-datastax/cassandra: a `PORT` writes them, and when they change on eolivelli afterwards (a new stack order, a follow-up
-commit, a better wording) the PR's `NEXT` gets the action `BODY`, which rewrites both on the origin PR. The script
-translates, the same way for a `PORT` and a `BODY`:
+The origin PR carries the eolivelli PR's title and description, translated for datastax/cassandra: a `PORT` writes them,
+and when they change on eolivelli afterwards (a new stack order, a follow-up commit, a better wording) the PR's `NEXT`
+gets the action `BODY`, which rewrites both on the origin PR. The script translates, the same way for a `PORT` and a
+`BODY`:
 - `#80` and `eolivelli/cassandra#80`, for a PR of the series (fork PR #80), become `#<m>`, its origin PR (open or
   merged; for a fork PR closed after its origin PR was merged, such as P00 to P02 and the first P03, that merged PR);
   `https://github.com/eolivelli/cassandra/pull/80` (also `/files`, `/commits`) becomes the URL of that origin PR;
@@ -311,8 +295,8 @@ label, no text; the PRs above it are a `SKIP` as usual) when a line:
 - still says `ported from` before a fork PR, or `fork PR`;
 - or, after the translation, names a `dse-to-cc5*` branch (the path `docs/dse-to-cc5/` is fine) or holds a word of the
   guard list (`PUBLIC_DENY_RE` in the script: the fork owner's name and a list of tool and vendor names and attribution
-  phrases, in any case, also a phrase split by a line break); or when the title could be longer than 256 characters,
-  or the description than 65536 (GitHub's limits; measured with a PR not on origin yet written as a nine-digit number).
+  phrases, in any case, also a phrase split by a line break); or when the title could be longer than 256 characters, or
+  the description than 65536 (GitHub's limits; measured with a PR not on origin yet written as a nine-digit number).
 
 The same guard applies to everything else the skill writes on datastax/cassandra: the messages of the commits it pushes
 for a PR (a `STOP` too) and the squash message of section `#merge` (`MERGE=REFUSED`); the labels it adds there and the
@@ -333,16 +317,16 @@ and the next status stops it). A re-landed PR (section `#retarget`) gets the tit
 origin PR of the old branch with the same title is never touched, nor is any merged origin PR: their texts, and the
 squash commits made from them, stay as they were merged.
 
-The full texts are always in `texts.txt` of the run directory (a status, `--plan` or `--body-diff` writes it): for
-each PR with a `BODY` a block `BODY_DIFF #<n> -> datastax/cassandra#<m> (<what>)`, the title now and new when it
-changes (`TITLE now:`, `TITLE new:`), the unified diff of the description (current origin text against the new one,
-both in the comparison form), and `BODY_DIFF_END #<n>`; for each `PORT` a block `BODY_PORT #<n> (a new origin PR)` with
-the title and the description it writes, up to `BODY_PORT_END #<n>`; then a line `BODY_REFUSED #<n>: <why>` for each
-refused PR, and `BODY_DIFF_SUMMARY: <k> origin PR(s) to rewrite (#…); <j> refused (#…); <p> PR(s) to port, …`. On
-stdout the summary has one line per text instead (`TEXTS <k> (…):`, then `#<n> -> #<m> [title,] +<added>/-<removed>`
-or `#<n> new PR, <k> line(s)`, on one line when there are more than five). `--body-diff` alone (read-only, the same
-REST budget as a status) prints that summary, the `BODY_REFUSED` lines and `BODY_DIFF_SUMMARY`; with `--verbose` it
-prints the whole file. It covers the whole series, like `--plan`.
+The full texts are always in `texts.txt` of the run directory (a status, `--plan` or `--body-diff` writes it): for each
+PR with a `BODY` a block `BODY_DIFF #<n> -> datastax/cassandra#<m> (<what>)`, the title now and new when it changes
+(`TITLE now:`, `TITLE new:`), the unified diff of the description (current origin text against the new one, both in the
+comparison form), and `BODY_DIFF_END #<n>`; for each `PORT` a block `BODY_PORT #<n> (a new origin PR)` with the title
+and the description it writes, up to `BODY_PORT_END #<n>`; then a line `BODY_REFUSED #<n>: <why>` for each refused PR,
+and `BODY_DIFF_SUMMARY: <k> origin PR(s) to rewrite (#…); <j> refused (#…); <p> PR(s) to port, …`. On stdout the summary
+has one line per text instead (`TEXTS <k> (…):`, then `#<n> -> #<m> [title,] +<added>/-<removed>` or `#<n> new PR, <k>
+line(s)`, on one line when there are more than five). `--body-diff` alone (read-only, the same REST budget as a status)
+prints that summary, the `BODY_REFUSED` lines and `BODY_DIFF_SUMMARY`; with `--verbose` it prints the whole file. It
+covers the whole series, like `--plan`.
 
 *For the owner.* Write the eolivelli descriptions as before, naming the other PRs of the series `#80`: the skill writes
 the origin numbers. Every bare `#<n>` must be a PR of the series (an issue of the fork, a numbered item written `#1` or
@@ -352,16 +336,16 @@ project's own branches (say "the integration branch"), and no word of the guard 
 "fixtures generated with DSE", refused: say "made with DSE"). A refused PR waits until its eolivelli title or
 description is reworded, and the next sync copies it.
 
-A `STOP` whose text names a line of the title or description (`its title: …`, `line <k> of its description: …`,
-`its title or body holds "…"`), a `BODY_REFUSED` line, or `STEP_FAIL … PUBLIC: …`: tell the user the line word for
-word: the owner rewords that eolivelli PR. Never edit a PR text yourself, on either repository.
+A `STOP` whose text names a line of the title or description (`its title: …`, `line <k> of its description: …`, `its
+title or body holds "…"`), a `BODY_REFUSED` line, or `STEP_FAIL … PUBLIC: …`: tell the user the line word for word: the
+owner rewords that eolivelli PR. Never edit a PR text yourself, on either repository.
 
 <a id="output"></a>
 ## The output: the summary, the run directory, `--verbose`
 
-Every mode but `--json` writes its full detail to a run directory, `~/.cache/dse6-pr-sync/run-<time>-<pid>/`,
-kept for a day, and prints a short summary on stdout. Add `--verbose` (anywhere among the arguments) for the full
-output on stdout, as before 2026-11-20: only when the owner asks for it.
+Every mode but `--json` writes its full detail to a run directory, `~/.cache/dse6-pr-sync/run-<time>-<pid>/`, kept for a
+day, and prints a short summary on stdout. Add `--verbose` (anywhere among the arguments) for the full output on stdout,
+as before 2026-11-20: only when the owner asks for it.
 
 | File | What it holds |
 |------|---------------|
@@ -370,19 +354,23 @@ output on stdout, as before 2026-11-20: only when the owner asks for it.
 | `plan.txt` | `--plan`, `--check`, `--merge`: every numbered step, `CONSENT_DETAIL=` (the long consent, which names every write), `CONSENT=` and `RUN=` |
 | `plan-run.log` | Written by the plan script: every step, every command's output |
 
-The summary of a status or a plan, in this order (only the lines that apply):
+The summary of a status or a plan, in this order (only the lines that apply): the lines that need attention (`READ_ONLY`
+to `SKIP`), every one of which Bob reports, come before the groups of PRs with actions:
 
 ```
 RUN_DIR=<dir> (…)
 FEATURE HCD-608-dse-to-hcd2-feat: <DONE | its actions | STOP: <text> (see REFERENCE.md#<id>)>
 PRS <total> (ported <k>, author problems <j>)
-<NEXT> <count>: #<n> #<n> …              one line per distinct NEXT made of actions, such as RESTACK+BODY
-SKIP <count> (above #<n>, <class>; see REFERENCE.md#skip): #<n> …   the PRs waiting for the same lower PR
-DONE <count>
+READ_ONLY: gh cannot write to datastax/cassandra (SAML): … <SSO URL> (see REFERENCE.md#saml)
+OLD_LAYOUT: …
+ORIGIN_LABEL_MISSING: … (see REFERENCE.md#stop-label)
 STOP #<n>: <text> (see REFERENCE.md#<id>)                one line per STOP
 OWNER #<n>: <text> (see REFERENCE.md#owner)               then the owner's command or steps
+SKIP <count> (above #<n>, <class>; see REFERENCE.md#skip): #<n> …   the PRs waiting for the same PR
+<NEXT> <count>: #<n> #<n> …              one line per distinct NEXT made of actions, such as RESTACK+BODY
+DONE <count>
 TEXTS <k> (…; every diff and text in <dir>/texts.txt):    then the texts' lines (section #stop-text)
-ORIGIN_LABEL_MISSING: … / OLD_LAYOUT: …
+TEXTS_CHANGES (…): the changed lines, when 40 or fewer (section #consent)
 PLAN=READY (<k> step(s), …; every step and the full text of the consent in <dir>/plan.txt)
 PLAN=EMPTY: …   or   PLAN=BLOCKED: …
 CONSENT=yes, run sync plan <id>: …
@@ -398,8 +386,8 @@ FEATURE HCD-608-dse-to-hcd2-feat  the target of the series: its PRs are merged i
     NEXT    FEAT_CREATE: Not on datastax/cassandra yet: create it there at 26b505b7b1, the commit eolivelli has (…)
 ```
 
-- **branch**: its commit on each repository, origin `main`'s, and whether it is ahead of `main` (`unknown against
-  main` while its branch part is a `STOP`).
+- **branch**: its commit on each repository, origin `main`'s, and whether it is ahead of `main` (`unknown against main`
+  while its branch part is a `STOP`).
 - **PR**: its PR against `main` on each repository, or `none`.
 - **NEXT**: its actions joined by `+` (section `#feature-branch`), or `DONE` or `STOP`, then the explanation.
 
@@ -409,21 +397,21 @@ Then, base before upper, for each PR (the integration PR among them):
 #78  DSE 6 compatibility: the `internode_compatibility_mode` flag and the on-disk output DSE reads
     branch  dse6/p02-flag (995026f296)  base dse6/p01-fixtures  draft
     author  OK (1 commit(s))
-    origin  #2737 open, base dse6/p01-fixtures, head 3f8cc78756, matched by branch, https://github.com/datastax/cassandra/pull/2737
+    origin  #2737 open, base dse6/p01-fixtures, head 3f8cc78756, matched by branch, <url>
     olabel  no
     label   yes
     NEXT    RESTACK+ORIGIN_LABEL: origin PR #2737 is open. RESTACK: … ORIGIN_LABEL: …
 ```
 
 - **branch / base**: the PR's head branch (and head SHA), its base on eolivelli/cassandra, `draft` for a draft PR.
-- **author**: `OK` if every commit of the PR is by `enrico.olivelli@ibm.com` without co-authors, and git and GitHub
-  list the same commits; otherwise the problem: `BAD AUTHORS: …` and/or `MISMATCH: …`.
+- **author**: `OK` if every commit of the PR is by `enrico.olivelli@ibm.com` without co-authors, and git and GitHub list
+  the same commits; otherwise the problem: `BAD AUTHORS: …` and/or `MISMATCH: …`.
 - **origin**: the peer PR on datastax/cassandra: `#<m> <open|merged|closed>, base <branch>, head <sha>, matched by
   <branch|title>, <url>`, or `none`.
 - **olabel**: `yes` if the origin PR has the label `dse-to-hcd2`, `no` if not, `-` without origin PR.
 - **label**: `yes` if the eolivelli PR already has the label `dse6-ported-to-origin`.
-- **owner**: only with `NEXT OWNER`, and not always: the command (or the steps) for the owner. **Never run or do
-  them**: tell them to the user. (`--check` prints them as `OWNER_COMMAND=` or `OWNER_STEPS=`.)
+- **owner**: only with `NEXT OWNER`, and not always: the command (or the steps) for the owner. **Never run or do them**:
+  tell them to the user. (`--check` prints them as `OWNER_COMMAND=` or `OWNER_STEPS=`.)
 - **NEXT**: the next step: one or more actions joined by `+` (for example `PORT+LABEL`, `RESTACK+BASE`), or one word
   (`DONE`, `WAIT`, `SKIP`, `OWNER`, `STOP`), then the explanation.
 
@@ -452,7 +440,7 @@ directory.
 | `RETARGET` | A lower PR was merged on origin into the feature branch: rebase the stack above it on both repositories (section `#retarget`) | section `#sync` (or section `#check` on the first PR of the stack) |
 | `ORIGIN_LABEL` | The origin PR (open or merged) lacks the label `dse-to-hcd2`: add it | section `#sync` (or section `#check`) |
 | `LABEL` | The eolivelli PR lacks the label `dse6-ported-to-origin` (and the link comment): add them | section `#sync` (or section `#check`) |
-| `BODY` | The origin PR's title or description differs from the eolivelli PR's, translated (section `#stop-text`): rewrite both, at the end of the plan | section `#sync` (or section `#check`), with `--body-diff` |
+| `BODY` | The origin PR's title or description differs from the eolivelli PR's, translated (section `#stop-text`): rewrite both, at the end of the plan | section `#sync` (or section `#check`); the texts in `texts.txt` |
 | `DONE` | In sync and labelled on both repositories | nothing |
 | `WAIT` | Only from `--check`: a lower PR must be synced first, or the PR moves with the `RETARGET` of a lower PR | the check of the PR the text names, or section `#sync` |
 | `SKIP` | A lower PR is `STOP`, `OWNER` or `SKIP`: nothing is done until that one is fixed | nothing; report it |
@@ -466,46 +454,52 @@ The actions of the feature branch's row (`FEAT_*`, `MAIN_FF`): section `#feature
 
 `OWNER #<n>: <text>`, with the owner's command or steps on the next line (`--check`: `OWNER_COMMAND=` or
 `OWNER_STEPS=`): the owner must restack the eolivelli branch onto its base, finish a retarget on eolivelli (`only its
-base is left`, after a plan stopped between the eolivelli push and the eolivelli base change of a `RETARGET`), or move
-a PR from `main` to the feature branch there. Tell the user the line and the command or steps. Never run or do them;
-after the owner did, a new plan finishes the sync. A PR on the feature branch that still holds a commit of a merged
-origin PR (the squash of a PR merged before a rebase, found by its change) is an `OWNER` with the owner's restack
-steps.
+base is left`, after a plan stopped between the eolivelli push and the eolivelli base change of a `RETARGET`), or move a
+PR from `main` to the feature branch there. Tell the user the line and the command or steps. Never run or do them; after
+the owner did, a new plan finishes the sync. A PR on the feature branch that still holds a commit of a merged origin PR
+(the squash of a PR merged before a rebase, found by its change) is an `OWNER` with the owner's restack steps.
 
 <a id="skip"></a>
 ## SKIP: a PR waiting for a lower PR
 
-`SKIP <count> (above #<n>, <class>; …): #…`: a lower PR is `STOP`, `OWNER` or `SKIP`, so nothing is done for these
-PRs until that one is fixed (the line names the lowest one). `SKIP … (it waits: the feature branch … is STOP)`: the
-PRs whose actions need the origin feature branch wait while its row is a `STOP` (section `#stop-feature`), or while
-the plan force-pushes a rebased feature branch (they follow in the next plan). Nothing to run: report the line. A PR
-above a `STOP`, `OWNER` or `SKIP` gets no `BODY` either.
+`SKIP <count> (above #<n>, <class>; …): #…`: a lower PR is `STOP`, `OWNER` or `SKIP`, so nothing is done for these PRs
+until that one is fixed (the line names the lowest one). `SKIP … (it waits: the feature branch … is STOP)`: the PRs
+whose actions need the origin feature branch wait while its row is a `STOP` (section `#stop-feature`), or while the plan
+force-pushes a rebased feature branch (they follow in the next plan). Nothing to run: report the line. A PR above a
+`STOP`, `OWNER` or `SKIP` gets no `BODY` either.
 
 <a id="wait"></a>
 ## WAIT (only from `--check`)
 
-`NEXT=WAIT: …`: a lower PR must be synced first (`its lower PR #<n> must be synced first`), or the PR moves with
-the `RETARGET` of a lower PR (`it moves with the RETARGET of #<n>`). Tell the user the line: the text names the PR to
-check instead; or make a sync of the whole series.
+`NEXT=WAIT: …`: a lower PR must be synced first (`its lower PR #<n> must be synced first`), or the PR moves with the
+`RETARGET` of a lower PR (`it moves with the RETARGET of #<n>`). Tell the user the line: the text names the PR to check
+instead; or make a sync of the whole series.
 
 <a id="stop"></a>
 ## STOP: something is wrong with a PR
 
-`STOP #<n>: <text> (see REFERENCE.md#<id>)`: nothing is done for that PR, and the PRs above it are a `SKIP`. Tell
-the user the line word for word; do nothing on that PR. The section named explains the kind of `STOP`; the text says
-what is wrong. A `STOP` can be: the authors, the bases, a head branch that is not `dse6/…`, `dse51/…`, the preview or
-the integration branch, a `dse-to-cc5*` branch, an origin PR closed or by someone else, the origin label missing, the
-old layout with `main-5.0`, a title, description or commit message refused by the guard, and more.
+`STOP #<n>: <text> (see REFERENCE.md#<id>)`: nothing is done for that PR, and the PRs above it are a `SKIP`. Tell the
+user the line word for word; do nothing on that PR. The section named explains the kind of `STOP`; the text says what is
+wrong. A `STOP` can be: the authors, the bases, a head branch that is not `dse6/…`, `dse51/…`, the preview or the
+integration branch, a `dse-to-cc5*` branch, an origin PR closed or by someone else, the origin label missing, the old
+layout with `main-5.0`, a title, description or commit message refused by the guard, and more.
 
 <a id="stop-authors"></a>
 ## STOP: the author check
 
 **Key constraint:** Every commit of the PR (its own commits, against its base) must have author email
-`enrico.olivelli@ibm.com`, and no `Co-authored-by` trailer. A PR that fails this is a `STOP`: nothing is pushed for
-it, and the PRs above it are skipped (`SKIP`).
+`enrico.olivelli@ibm.com`, and no `Co-authored-by` trailer. A PR that fails this is a `STOP`: nothing is pushed for it,
+and the PRs above it are skipped (`SKIP`).
 
-It lists the PR's own commits with `git log eolivelli/<base>..eolivelli/<head>`, compares them with GitHub's list
-of the PR's commits, and prints:
+To see one PR's commits and the author check:
+
+```bash
+# Replace <n> with the eolivelli PR number from the status table
+bash .bob/skills/dse6-pr-sync/pr-sync-status.sh --check <n>
+```
+
+It lists the PR's own commits with `git log eolivelli/<base>..eolivelli/<head>`, compares them with GitHub's list of the
+PR's commits, and prints:
 
 ```
 COMMITS (git log eolivelli/dse6/p01-fixtures..eolivelli/dse6/p02-flag):
@@ -513,26 +507,26 @@ COMMITS (git log eolivelli/dse6/p01-fixtures..eolivelli/dse6/p02-flag):
 AUTHOR_CHECK=OK (1 commit(s), required author enrico.olivelli@ibm.com, no co-authors)
 ```
 
-If the line is `AUTHOR_CHECK=BAD`, or a `BAD AUTHORS:` or `MISMATCH:` line appears, **stop and report** those
-lines. Nothing is done for that PR, nor for the PRs above it.
+If the line is `AUTHOR_CHECK=BAD`, or a `BAD AUTHORS:` or `MISMATCH:` line appears, **stop and report** those lines.
+Nothing is done for that PR, nor for the PRs above it.
 
 The status and the plan (section `#sync`) run the same check on every PR before deciding anything.
 
-Exit code of `--check`: 0 when `NEXT` is not `STOP`; 1 when `NEXT` is `STOP` (a failed author check among others);
-3 when a repository could not be read.
+Exit code of `--check`: 0 when `NEXT` is not `STOP`; 1 when `NEXT` is `STOP` (a failed author check among others); 3
+when a repository could not be read.
 
-Other texts of this kind: `GitHub lists at most 250 commits of a PR …` (the check cannot be done), `#<n> has <k>
-merge commit(s) among its own commits` (only the preview and integration PRs may have them: did it keep the preview's
-commits when its base changed?), `the PR has no commits`. Report the line and the offending e-mails; nothing is pushed
-for that PR or the PRs above it.
+Other texts of this kind: `GitHub lists at most 250 commits of a PR …` (the check cannot be done), `#<n> has <k> merge
+commit(s) among its own commits` (only the preview and integration PRs may have them: did it keep the preview's commits
+when its base changed?), `the PR has no commits`. Report the line and the offending e-mails; nothing is pushed for that
+PR or the PRs above it.
 
 <a id="stop-foreign"></a>
 ## STOP: an origin PR of someone else, or a base set by someone else
 
 `origin PR #<m> is by <user>, not by the gh user …`, `the head of origin PR #<m> is on <repository>, not on
-datastax/cassandra`, `… and its title or description no longer matches …, translated` (an open origin PR by someone
-else whose text differs: the skill never writes it), `… someone else retargeted it there`: the skill changes only the
-gh user's own PRs, with their head on datastax/cassandra. Tell the user the line; the owner sorts it out by hand.
+datastax/cassandra`, `… and its title or description no longer matches …, translated` (an open origin PR by someone else
+whose text differs: the skill never writes it), `… someone else retargeted it there`: the skill changes only the gh
+user's own PRs, with their head on datastax/cassandra. Tell the user the line; the owner sorts it out by hand.
 
 <a id="stop-foreign-squash"></a>
 ## STOP: an origin PR merged into another PR's branch, not the feature branch
@@ -554,33 +548,28 @@ the parent as usual, the new PR `PORT+LABEL` and the PRs above it `BASE`.
 <a id="stop-catching-up"></a>
 ## STOP: GitHub has not caught up
 
-`GitHub has not caught up (normal for a minute after a push); run again in a minute`, or `it moved while reading;
-run again`: right after a push GitHub may still report the old head. Run the status again a minute later, once; if
-it stays, report it.
+`GitHub has not caught up (normal for a minute after a push); run again in a minute`, or `it moved while reading; run
+again`: right after a push GitHub may still report the old head. Run the status again a minute later, once; if it stays,
+report it.
 
 <a id="stop-label"></a>
 ## STOP: the label `dse-to-hcd2` is missing on datastax/cassandra
 
-`ORIGIN_LABEL_MISSING: …` (with the owner's `gh label create` command), or a `STOP` saying that the label
-`dse-to-hcd2` does not exist on datastax/cassandra: tell the user the line. This skill never creates that label; every
-`PORT` and `ORIGIN_LABEL` is a `STOP` until the owner does.
+`ORIGIN_LABEL_MISSING: …` (with the owner's `gh label create` command), or a `STOP` saying that the label `dse-to-hcd2`
+does not exist on datastax/cassandra: tell the user the line. This skill never creates that label; every `PORT` and
+`ORIGIN_LABEL` is a `STOP` until the owner does.
 
 <a id="stop-stack"></a>
 ## STOP: a lower PR closed, merged elsewhere, or not of the series
 
-**A lower PR merged on origin.** When a teammate squash-merges the origin PR of a lower branch into the feature branch,
-the PRs above it still hold its original commits. The skill rebases the whole stack above it (`RETARGET`, section
-`#retarget`) on both repositories and gives the first PR above it base `HCD-608-dse-to-hcd2-feat` on both. A lower PR
-merged into `main` (P00, merged before the feature branch was cut) counts the same way when its merge commit is in the
-history of the feature branch; one merged into `main` later is a `STOP` for the PR above it, until the owner rebases the
-feature branch onto `main`. GitHub keeps the base `main-5.0` on a PR merged before the rename: such a PR counts as
-merged into `main` when its merge commit is in the history of origin `main`; otherwise the PR above it is a `STOP`.
-
-Other texts of this kind: `the origin PR #<m> of <branch> is closed without merge`, `its base <branch> is not the
-branch of an open dse6-split PR of eolivelli/cassandra, and has no merged origin PR`, `the commits between the head …
-of the merged origin PR #<m> and the head of #<n> are not the PR's commits (eolivelli <branch> moved after the
-merge)`, `origin PR #<m> is closed without merge`, `its base … is part of a cycle of bases`. Tell the user the line;
-the owner fixes the stack on eolivelli.
+A lower PR merged into the feature branch is no `STOP` but a `RETARGET` of the PRs above it (sections `#layout`, "A
+lower PR merged on origin", and `#retarget`); a lower PR merged into `main` after the feature branch was cut, or into
+`main-5.0` with a merge commit that is not in origin `main`, is a `STOP` for the PR above it, until the owner rebases
+the feature branch onto `main`. Texts of this kind: `the origin PR #<m> of <branch> is closed without merge`, `its base
+<branch> is not the branch of an open dse6-split PR of eolivelli/cassandra, and has no merged origin PR`, `the commits
+between the head … of the merged origin PR #<m> and the head of #<n> are not the PR's commits (eolivelli <branch> moved
+after the merge)`, `origin PR #<m> is closed without merge`, `its base … is part of a cycle of bases`. Tell the user the
+line; the owner fixes the stack on eolivelli.
 
 <a id="stop-branch-names"></a>
 ## STOP: a branch the skill does not sync
@@ -588,23 +577,23 @@ the owner fixes the stack on eolivelli.
 `branch <b> is neither a dse6/..., dse51/... branch nor dse-to-hcd-server-side-preview nor HCD-608-integration`,
 `unexpected base '<b>' on eolivelli/cassandra`, `the base branch <b> does not exist on eolivelli/cassandra`, and the
 texts saying that a branch on datastax/cassandra differs from what would be pushed (`branch <b> exists on
-datastax/cassandra at … without a PR`, `origin/<base>..<head> is not the PR's commits`, `labelled
-dse6-ported-to-origin but no PR on datastax/cassandra matches`): this skill syncs only the heads `dse6/…`, `dse51/…`,
-the preview and the integration branch, on the bases of section `#layout`. Tell the user the line.
+datastax/cassandra at … without a PR`, `origin/<base>..<head> is not the PR's commits`, `labelled dse6-ported-to-origin
+but no PR on datastax/cassandra matches`): this skill syncs only the heads `dse6/…`, `dse51/…`, the preview and the
+integration branch, on the bases of section `#layout`. Tell the user the line.
 
 <a id="saml"></a>
 ## Reading datastax/cassandra without gh (SAML), and the REST budget
 
-gh may be blocked on datastax/cassandra by the organization's SAML single sign-on.
-Then the script says `NOTE: gh cannot read datastax/cassandra` and reads it with unauthenticated GitHub REST, then
-ends with two `WARNING: ORIGIN_API=curl` lines, the second one with the SSO URL to open. The table header says
-`origin read via: curl`, and the `NEXT` text of every PR whose actions write to datastax/cassandra (`PORT`,
-`UPDATE`, `RESTACK`, `BASE`, `RETARGET`, `ORIGIN_LABEL`, `BODY`; for the feature branch also `FEAT_CREATE`, `FEAT_PUSH`,
-`FEAT_FORCE_ORIGIN`, `FEAT_ORIGIN_PR`) ends with `BLOCKED now`. In that case:
+gh may be blocked on datastax/cassandra by the organization's SAML single sign-on. Then the script says `NOTE: gh cannot
+read datastax/cassandra` and reads it with unauthenticated GitHub REST, then ends with two `WARNING: ORIGIN_API=curl`
+lines, the second one with the SSO URL to open. The table header says `origin read via: curl`, and the `NEXT` text of
+every PR whose actions write to datastax/cassandra (`PORT`, `UPDATE`, `RESTACK`, `BASE`, `RETARGET`, `ORIGIN_LABEL`,
+`BODY`; for the feature branch also `FEAT_CREATE`, `FEAT_PUSH`, `FEAT_FORCE_ORIGIN`, `FEAT_ORIGIN_PR`) ends with
+`BLOCKED now`. In that case:
 - the status and `--check` work normally, and a plan works for a PR whose `NEXT` is only `LABEL`;
-- every other action cannot be done: gh cannot push PRs, edit them or add labels on datastax/cassandra. `--plan`
-  prints `PLAN=BLOCKED`, `--check` answers `NEXT=STOP`. Tell the user to authorize the gh token for the datastax
-  organization (the SSO URL of the `WARNING` line) and stop.
+- every other action cannot be done: gh cannot push PRs, edit them or add labels on datastax/cassandra. `--plan` prints
+  `PLAN=BLOCKED`, `--check` answers `NEXT=STOP`. Tell the user to authorize the gh token for the datastax organization
+  (the SSO URL of the `WARNING` line) and stop.
 
 The unauthenticated REST budget is 60 requests per hour, per IP address, shared with every other session on the machine.
 Besides the counts below, a force-push over an origin branch (`RESTACK`, a `RETARGET` member) whose origin head holds a
@@ -612,20 +601,21 @@ commit made by GitHub that eolivelli lacks (a squash) reads, once per branch, th
 fork PR that a description names and that is not an open PR of the series (a closed one, such as P00 to P02 and the
 first P03) costs 1 request per run, for its origin PR (4 today). A status (or `--plan`, or `--body-diff`) run takes 3
 requests (one for the feature branch's PR), plus 1 per PR, plus 1 or 2 for the title search when a PR is not found by
-branch, plus 1 per PR found by title, plus those closed fork PRs: about 15 for 11 PRs, about 30 for 26, about 50 for
-the 40 or so PRs of the series today. A `--check` takes about 4, plus 1 per PR below the checked one, plus 1 per PR
-above it when it is the first PR of a `RETARGET` stack, plus 1 for each open PR of the series that the descriptions
-of those PRs name and that the check does not read otherwise (2 or 3 when it is found only by its title); while a
-preview PR is open, a `--check` reads every PR, like a status run. With the whole series, a status, a plan and the
-status after it take more than the budget of one hour: run them an hour apart, or, better, have the gh token authorized
-(below). When the budget is used up, the script says `ERROR: … used up until <time>`.
+branch, plus 1 per PR found by title, plus those closed fork PRs: about 15 for 11 PRs, about 30 for 26, about 50 for the
+40 or so PRs of the series today. A `--check` takes about 4, plus 1 per PR below the checked one, plus 1 per PR above it
+when it is the first PR of a `RETARGET` stack, plus 1 for each open PR of the series that the descriptions of those PRs
+name and that the check does not read otherwise (2 or 3 when it is found only by its title); while a preview PR is open,
+a `--check` reads every PR, like a status run. With the whole series, a status, a plan and the status after it take more
+than the budget of one hour: run them an hour apart, or, better, have the gh token authorized (below). When the budget
+is used up, the script says `ERROR: … used up until <time>`.
 
 <a id="errors"></a>
 ## Errors and other situations
 
-`ERROR: … (see REFERENCE.md#errors)` on stderr, exit code 3: a
-repository could not be read, so nothing the script would say about it is known. Report the line word for word and
-stop. Never treat that as "not found".
+`ERROR: … (see REFERENCE.md#errors)` on stderr, exit code 3: a repository could not be read, so nothing the script would
+say about it is known. Report the line word for word and stop. Never treat that as "not found". A status or a plan also
+ends so when `git diff` fails on a description it compares (`git diff --no-index failed on the description of …`):
+report it the same way.
 
 | Situation | Action |
 |-----------|--------|
@@ -649,30 +639,6 @@ stop. Never treat that as "not found".
 <a id="check"></a>
 ## One PR: `--check <n>` (the author check, and the sync of that PR only)
 
-To see one PR's commits and the author check:
-
-```bash
-# Replace <n> with the eolivelli PR number from the status table
-bash .bob/skills/dse6-pr-sync/pr-sync-status.sh --check <n>
-```
-
-It lists the PR's own commits with `git log eolivelli/<base>..eolivelli/<head>`, compares them with GitHub's list
-of the PR's commits, and prints:
-
-```
-COMMITS (git log eolivelli/dse6/p01-fixtures..eolivelli/dse6/p02-flag):
-  995026f296  enrico.olivelli@ibm.com  DSE 6 compatibility: the `internode_compatibility_mode` flag and …
-AUTHOR_CHECK=OK (1 commit(s), required author enrico.olivelli@ibm.com, no co-authors)
-```
-
-If the line is `AUTHOR_CHECK=BAD`, or a `BAD AUTHORS:` or `MISMATCH:` line appears, **stop and report** those
-lines. Nothing is done for that PR, nor for the PRs above it.
-
-The status and the plan (section `#sync`) run the same check on every PR before deciding anything.
-
-Exit code of `--check`: 0 when `NEXT` is not `STOP`; 1 when `NEXT` is `STOP` (a failed author check among others);
-3 when a repository could not be read.
-
 Use this when the user asks for one PR only. For the whole series, use section `#sync`. Do it for a PR whose `NEXT` in
 the status is made of actions (`PORT`, `UPDATE`, `RESTACK`, `BASE`, `RETARGET`, `ORIGIN_LABEL`, `LABEL`).
 
@@ -681,31 +647,32 @@ the status is made of actions (`PORT`, `UPDATE`, `RESTACK`, `BASE`, `RETARGET`, 
 bash .bob/skills/dse6-pr-sync/pr-sync-status.sh --check <n>
 ```
 
-Expect, in this order: `PR=`, `TITLE=`, `DRAFT=`, `HEAD_BRANCH=`, `HEAD_SHA=`, `EOLIVELLI_BASE=`, the `COMMITS`
-list, `AUTHOR_CHECK=OK`, `ORIGIN_PR=` (and `ORIGIN_LABEL=` when there is an origin PR), `ORIGIN_BRANCH_SHA=`,
-`LOWER=` (stacked PR only), `ORIGIN_BASE=`, `FEATURE=` (the feature branch's `NEXT` and text), `NEXT=<actions>: …`,
-then the plan: a line `PLAN=READY (<k> step(s) …):`, the numbered steps, a `CONSENT=` line and a `RUN=` line. When the
-PR goes onto the feature branch on origin (`PORT`, `BASE` or `RETARGET` onto it), the plan also holds the steps that
-create or fast-forward the feature branch itself; its PRs against `main`, and a feature branch row with actions but no
-PR that needs them (for example a `FEAT_FF` alone after a merge), are done only by a sync all (section `#sync`).
+Expect, in this order: `PR=`, `TITLE=`, `DRAFT=`, `HEAD_BRANCH=`, `HEAD_SHA=`, `EOLIVELLI_BASE=`, the `COMMITS` list,
+`AUTHOR_CHECK=OK`, `ORIGIN_PR=` (and `ORIGIN_LABEL=` when there is an origin PR), `ORIGIN_BRANCH_SHA=`, `LOWER=`
+(stacked PR only), `ORIGIN_BASE=`, `FEATURE=` (the feature branch's `NEXT` and text), `NEXT=<actions>: …`, then, without
+`--verbose`, `SEE=REFERENCE.md#<id>` after a `NEXT` that is `STOP`, `OWNER`, `SKIP` or `WAIT`, and for a plan the
+`TEXTS` lines, `PLAN=READY (…; every step … in <dir>/plan.txt)`, `CONSENT=` and `RUN=` (with `--verbose`, the numbered
+steps and `CONSENT_DETAIL=` instead of the path). When the PR goes onto the feature branch on origin (`PORT`, `BASE` or
+`RETARGET` onto it), the plan also holds the steps that create or fast-forward the feature branch itself; its PRs
+against `main`, and a feature branch row with actions but no PR that needs them (for example a `FEAT_FF` alone after a
+merge), are done only by a sync all (section `#sync`).
 
-- `NEXT=WAIT: …`: a lower PR must be synced first, or the PR moves with the `RETARGET` of a lower PR. Tell the user
-  the line. The text names the PR to check instead; or use section `#sync`.
+- `NEXT=WAIT: …`: a lower PR must be synced first, or the PR moves with the `RETARGET` of a lower PR. Tell the user the
+  line. The text names the PR to check instead; or use section `#sync`.
 - `NEXT=DONE`, `SKIP` or `OWNER`: tell the user the `NEXT` line (and the `OWNER_COMMAND=` or `OWNER_STEPS=` line);
   nothing to run.
-- `NEXT=STOP: …` (exit code 1): tell the user the line (and the `OLD_LAYOUT: …` line after it, when there is
-  one); stop.
+- `NEXT=STOP: …` (exit code 1): tell the user the line (and the `OLD_LAYOUT: …` line after it, when there is one); stop.
 - Anything else missing (no `PLAN=READY`, no `CONSENT=` or no `RUN=` with `NEXT` made of actions): stop and report.
 
 For the first PR of a `RETARGET` stack, the plan covers that PR and every PR of the stack above it (section
 `#retarget`).
 
-**Show the user**, as for a sync (SKILL.md): the lines from `PR=` to `NEXT=`, the `TEXTS` lines (the texts a
-`PORT` or `BODY` of this plan writes, all of them in `texts.txt` of the run directory), then the `CONSENT=` text.
+The author check and its `COMMITS` list: section `#stop-authors`. Exit code of `--check`: 0 when `NEXT` is not `STOP`; 1
+when `NEXT` is `STOP` (a failed author check among others); 3 when a repository could not be read.
 
-Without `--verbose`, `--check` prints the same fields, then `SEE=REFERENCE.md#<id>` after a `NEXT` that is `STOP`,
-`OWNER`, `SKIP` or `WAIT`, and for a plan `PLAN=READY (… every step … in <dir>/plan.txt)`, `CONSENT=` and `RUN=` (the
-steps are in `plan.txt`). Ask the `CONSENT=` text (section `#consent`), and run the `RUN=` line only after the yes.
+**Show the user** (SKILL.md, section 4): the `TITLE=`, `HEAD_BRANCH=`, `ORIGIN_BASE=` and `NEXT=` lines (and `SEE=`),
+the `TEXTS` lines (only the PRs of this plan; `texts.txt` holds the texts of every PR the check read), then the
+`CONSENT=` text (section `#consent`); run the `RUN=` line only after the yes.
 
 <a id="sync"></a>
 ## Sync all: `--plan`
@@ -716,8 +683,8 @@ bash .bob/skills/dse6-pr-sync/pr-sync-status.sh --plan
 
 It reads both repositories (10 to 60 seconds: it runs `git fetch` of `main`, the `dse6/*` and `dse51/*` branches, the
 preview branch and the `HCD-608-*` branches of both repositories, each into its own remote-tracking ref; never a
-`dse-to-cc5*` branch), decides the `NEXT` of every PR, writes the run directory (section `#output`) and the plan
-script, and prints the summary, then one of:
+`dse-to-cc5*` branch), decides the `NEXT` of every PR, writes the run directory (section `#output`) and the plan script,
+and prints the summary, then one of:
 
 - `PLAN=READY (…)`, `CONSENT=` and `RUN=` (exit code 0);
 - `PLAN=EMPTY: no PR has an action to run.` (exit code 0): report the summary; done;
@@ -736,17 +703,16 @@ made with that side as the last argument, for example:
 bash .bob/skills/dse6-pr-sync/pr-sync-status.sh --plan --feat-leader origin
 ```
 
-The same summary, without a plan: the status,
-`bash .bob/skills/dse6-pr-sync/pr-sync-status.sh`. The texts a plan writes: `--body-diff` (section `#stop-text`). The
-`PORT` and `BODY` texts of the plan are in `texts.txt` already: Bob runs `--body-diff` only when the owner asks to see
-them again. After the yes: the `RUN=` line, then section `#plan-run`.
+The same summary, without a plan: the status, `bash .bob/skills/dse6-pr-sync/pr-sync-status.sh`. The texts a plan
+writes: `--body-diff` (section `#stop-text`). The `PORT` and `BODY` texts of the plan are in `texts.txt` already: Bob
+runs `--body-diff` only when the owner asks to see them again. After the yes: the `RUN=` line, then section `#plan-run`.
 
 <a id="consent"></a>
 ## The consent and the plan id
 
-Every write is done by a plan script that the status script generates; the user answers one consent question for
-the whole plan. A merge has a plan and a consent of its own, one PR at a time, only when the owner asks for it
-(section `#merge`).
+Every write is done by a plan script that the status script generates; the user answers one consent question for the
+whole plan. A merge has a plan and a consent of its own, one PR at a time, only when the owner asks for it (section
+`#merge`).
 
 The `CONSENT=` line is the only text Bob quotes word for word, once per plan. A sync plan:
 
@@ -754,22 +720,39 @@ The `CONSENT=` line is the only text Bob quotes word for word, once per plan. A 
 CONSENT=yes, run sync plan <id>: <k1> force-push(es), <k2> base change(s), <k3> description rewrite(s), <k4> new PR(s)
 ```
 
-then, on the same line, `, <k> push(es) without force` and `, <k> label(s)` when not zero, ` on datastax/cassandra`;
-then, when the plan writes on eolivelli/cassandra, `; ` and the parts that are not zero of `<j> force-push(es), <j>
-base change(s), <j> push(es) without force, <j> new PR(s), <j> label(s) and link comment(s)`, ` on
-eolivelli/cassandra`; and `; <s> not touched (STOP, OWNER or SKIP)` when PRs stay out of the plan. For example:
-`CONSENT=yes, run sync plan a3440518: 17 force-push(es), 0 base change(s), 0 description rewrite(s), 0 new PR(s) on
-datastax/cassandra; 17 force-push(es), 1 base change(s) on eolivelli/cassandra` (one line). A merge plan:
+then, on the same line, when not zero, `, <k> description fill(s)` (the numbers of the origin PRs the plan opens,
+written into the descriptions it opened them with: the `#<n> PORT (end)` steps), `, <k> push(es) without force` and `,
+<k> label(s)`, then ` on datastax/cassandra`; then, when the plan writes on eolivelli/cassandra, `; ` and the parts that
+are not zero of `<j> force-push(es), <j> base change(s), <j> push(es) without force, <j> new PR(s), <j> label(s) and
+link comment(s)`, and `the label dse6-ported-to-origin created` when the plan creates it, then ` on
+eolivelli/cassandra`; and `; <s> not touched (STOP, OWNER or SKIP)` when PRs stay out of the plan, with `, <a> of them
+left on old commits above a rebased stack` when some sit above a stack the plan rebases (the owner restacks them
+afterwards). For example: `CONSENT=yes, run sync plan a3440518: 17 force-push(es), 0 base change(s), 0 description
+rewrite(s), 0 new PR(s) on datastax/cassandra; 17 force-push(es), 1 base change(s) on eolivelli/cassandra` (one line). A
+merge plan:
 
 ```
 CONSENT=yes, merge #<n> at <head sha, 10 digits> into HCD-608-dse-to-hcd2-feat as plan <id>[ DESPITE <reasons>]
 ```
 
+followed on the same line by `, marking it ready for review first` for a draft origin PR, and always `, then
+fast-forward eolivelli HCD-608-dse-to-hcd2-feat to the squash`.
+
+**What the owner sees of the texts.** A `BODY` rewrites a description on datastax/cassandra. Until 2026-11-20 Bob ran
+`--body-diff` and showed every diff word for word before asking. Now the summary has a `TEXTS` line per PR (or one line
+for all) with the lines added and removed, and, when the changed lines of all the descriptions are 40 or fewer,
+`TEXTS_CHANGES` with those lines themselves (and the titles now and new), which Bob shows as they are; when there are
+more, the line says so and names `texts.txt`, which the owner reads before answering (Bob gives its path). The texts of
+a new PR (`PORT`) are the fork PR's own, translated: their size only is shown, the text being in `texts.txt`.
+`texts.txt` is written by the same run as the plan, so the texts the owner reads are those the plan writes (the plan's
+leases refuse a text changed since on either repository); there is no `--body-diff` run to compare with the plan any
+more. (Decided in batch 3fj, not by the owner, who can overrule it: then the summary would show every diff.)
+
 `<id>` is the plan id: the first 8 hexadecimal digits of the git blob hash of the plan file. The `RUN=` line passes it
 to the plan script (`RUN=bash <plan file> <id>`), which computes its own hash first and refuses to run when the two
-differ (`PLAN_CHANGED`, section `#plan-changed`), on top of every lease of its step 0. So the owner's yes covers
-exactly that file. Every write the plan makes, by name, is in `CONSENT_DETAIL=` of `plan.txt` (and on stdout with
-`--verbose`), in this form:
+differ (`PLAN_CHANGED`, section `#plan-changed`), on top of every lease of its step 0. So the owner's yes covers exactly
+that file. Every write the plan makes, by name, is in `CONSENT_DETAIL=` of `plan.txt` (and on stdout with `--verbose`),
+in this form:
 
 > Run sync plan <time>-<pid> on <k> PR(s) (#…) and the feature branch HCD-608-dse-to-hcd2-feat: create the branch
 > HCD-608-dse-to-hcd2-feat on datastax/cassandra at <sha> (a commit of main, no force); fast-forward eolivelli
@@ -788,26 +771,26 @@ exactly that file. Every write the plan makes, by name, is in `CONSENT_DETAIL=` 
 > dse6/…, eolivelli dse51/…; not touched: #… STOP. Proceed? (yes / no)
 
 (only the parts that apply). When the owner asks what a plan does in detail, point to `plan.txt` (or quote its
-`CONSENT_DETAIL=` line). A PR of a `RETARGET` stack that is `STOP` is not rebased: the long text names it as `(above
-the rebased #<n>: the owner restacks it after this plan)`.
+`CONSENT_DETAIL=` line). A PR of a `RETARGET` stack that is `STOP` is not rebased: the long text names it as `(above the
+rebased #<n>: the owner restacks it after this plan)`.
 
 Asking: use `ask_followup_question` when the tools have it; else stop and ask in the reply. Only the answer `yes` (or
-the `CONSENT=` text itself) is consent; anything else is a no. Run nothing before it, and run the plan only once.
-Never answer for the owner, and never make the plan again to get another wording.
+the `CONSENT=` text itself) is consent; anything else is a no. Run nothing before it, and run the plan only once. Never
+answer for the owner, and never make the plan again to get another wording.
 
 <a id="plan-run"></a>
 ## The plan script and its output
 
-The plan script (`~/.cache/dse6-pr-sync/plan-<time>-<pid>.sh`, written by `--plan`, `--check` or `--merge`) does
-every write of the plan, in the order of its numbered steps, and stops at the first failure. Run it with the `RUN=`
-line exactly as printed: `bash <plan file> <plan id>`. Its output on stdout, without `--verbose` (its optional second
+The plan script (`~/.cache/dse6-pr-sync/plan-<time>-<pid>.sh`, written by `--plan`, `--check` or `--merge`) does every
+write of the plan, in the order of its numbered steps, and stops at the first failure. Run it with the `RUN=` line
+exactly as printed: `bash <plan file> <plan id>`. Its output on stdout, without `--verbose` (its optional second
 argument):
 
 - `PLAN <time>-<pid>` first;
-- on success, one line: `PLAN_DONE <time>-<pid>: steps 0 to <k> OK[; new PR(s): #<n>=datastax/cassandra#<m> …];
-  log: <dir>/plan-run.log`; a merge plan prints its own lines before it (section `#merge`);
-- on a failure, two lines: `STEP_FAIL <k>. <what>: <reason> (see REFERENCE.md#<id>)` and `PLAN_STOPPED <time>-<pid>:
-  the steps after this one did not run; steps 0 to <j> were done before it[; new PR(s): …]; log: <file>`; exit code 1.
+- on success, one line: `PLAN_DONE <time>-<pid>: steps 0 to <k> OK[; new PR(s): #<n>=datastax/cassandra#<m> …]; log:
+  <dir>/plan-run.log`; a merge plan prints its own lines before it (section `#merge`);
+- on a failure, two lines: `STEP_FAIL <k>. <what>: <reason> (see REFERENCE.md#<id>)` and `PLAN_STOPPED <time>-<pid>: the
+  steps after this one did not run; steps 0 to <j> were done before it[; new PR(s): …]; log: <file>`; exit code 1.
 
 Everything else goes to the log: for each step `STEP <k>. <what>`, the command output, and `STEP_OK <k>. <what>`; a
 `PORT` step's `ORIGIN_PR_CREATED #<n> https://github.com/datastax/cassandra/pull/<m>` (and, when its description names
@@ -826,27 +809,28 @@ again a minute later, once).
 On `STEP_FAIL`:
 1. Do not run the plan script again, and do not run any command of it by hand.
 2. Tell the user the `STEP_FAIL` and `PLAN_STOPPED` lines (the steps before it are done).
-3. Run the status and report it. It shows what is left; a new plan continues from there, once the user asks for it.
-   It may also show `OWNER` with `only its base is left` and the owner's `gh pr edit … --base
-   HCD-608-dse-to-hcd2-feat` command, when the plan stopped between the eolivelli push and the eolivelli base change of
-   a `RETARGET`: tell the user the command; after the owner ran it, a new plan finishes the sync.
+3. Run the status and report it. It shows what is left; a new plan continues from there, once the user asks for it. It
+   may also show `OWNER` with `only its base is left` and the owner's `gh pr edit … --base HCD-608-dse-to-hcd2-feat`
+   command, when the plan stopped between the eolivelli push and the eolivelli base change of a `RETARGET`: tell the
+   user the command; after the owner ran it, a new plan finishes the sync.
 
 For the command's own error, read the end of the log: `tail -n 20 <log>`.
 
 <a id="plan-changed"></a>
 ## PLAN_CHANGED: the plan file is not the one of the consent
 
-`PLAN_CHANGED <time>-<pid>: this file is plan <hash> now, not the plan <id> of the consent: …`, exit code 1,
-nothing done (and the plan is not marked as run): the plan file was changed after the consent, or the `RUN=` line was
-not run as printed (another id, or none). Tell the user the line. Never edit a plan file and never pass another id;
-make a new plan (`--plan`, or `--check`, or `--merge`) and ask the consent again, only if the user asks.
+`PLAN_CHANGED <time>-<pid>: this file is plan <hash> now, not the plan <id> of the consent: …`, exit code 1, nothing
+done (and the plan is not marked as run): the plan file was changed after the consent, or the `RUN=` line was not run as
+printed (another id, or none). Tell the user the line. Never edit a plan file and never pass another id; make a new plan
+(`--plan`, or `--check`, or `--merge`) and ask the consent again, only if the user asks.
 
 <a id="plan-expired"></a>
 ## PLAN_EXPIRED and PLAN_ALREADY_RUN
 
-Two lines come instead of step 0's checks, with exit code
-1, when the plan does not start at all (nothing is written; there is no `STEP_FAIL` line then):
-- `PLAN_EXPIRED <id>: …`: the plan is older than 2 hours. Make a new one and ask the consent again.
+Two lines come instead of step 0's checks, with exit code 1, when the plan does not start at all (nothing is written;
+there is no `STEP_FAIL` line then):
+- `PLAN_EXPIRED <id>: …`: the plan is older than 2 hours. Report the line; a new plan, and a new consent, only if the
+  user asks.
 - `PLAN_ALREADY_RUN <id>: …`: this plan was already run once. Run the status and report; make a new plan only if the
   user asks.
 
@@ -896,9 +880,7 @@ Refused before it ran, nothing of that step written. Never expected: tell the us
 | `MERGE_UNKNOWN: …` | A merge plan: GitHub's answer to the merge is not what was expected. Tell the user: the owner looks at the PR by hand. |
 | `MERGE_VERIFY: …` | A merge plan: the PR **is merged** on datastax/cassandra, but the squash on the feature branch is not what was agreed (another parent, another tree, another subject, an attribution line); nothing after it was done (eolivelli's feature branch not fast-forwarded). Tell the user the line word for word: the owner sorts it out by hand. |
 
-A `LEASE` of a merge plan (`the state, reviews, review threads or checks of datastax/cassandra#… changed since the
-consent …`): a review, a thread, a check or the PR changed after the consent; nothing was merged. Make a new merge check
-and ask again, only if the user asks. After `MERGE_VERIFY` do not sync until the owner says so.
+A `LEASE` of a merge plan: section `#step-fail-lease`. After `MERGE_VERIFY` do not sync until the owner says so.
 
 <a id="step-fail-command"></a>
 ## STEP_FAIL … the command above failed, or interrupted
@@ -908,8 +890,8 @@ and ask again, only if the user asks. After `MERGE_VERIFY` do not sync until the
 | `the command above failed (exit …)` | A git or gh command failed; its error is printed just above (for example a push `rejected` or `stale info`, which is a lease failure too). |
 | `interrupted` | The plan was stopped (Ctrl-C or killed). |
 
-Without `--verbose` the command's error is in the log the `PLAN_STOPPED` line names: `tail -n 20 <log>`. A push
-`rejected` or `stale info` is a lease failure too. Report the lines and run the status.
+Without `--verbose` the command's error is in the log the `PLAN_STOPPED` line names: `tail -n 20 <log>`. Report the
+lines and run the status.
 
 <a id="retarget"></a>
 ## Retarget after a lower PR was merged
@@ -918,33 +900,33 @@ The teammates review a PR on datastax/cassandra, iterate on it, then merge it in
 `HCD-608-dse-to-hcd2-feat` (squash merge, as for P00 into `main` before). Then the PR above it (for example
 `dse6/p02-flag` above `dse6/p01-fixtures`, the first PR of the stack) and every PR above that one still hold the lower
 branch's original commits. The `NEXT` of those PRs is `RETARGET` (with `PORT` too for a PR of the stack not on origin
-yet), and the feature branch's row is `FEAT_FF` (origin has the merge, eolivelli not yet). The plan does, for the
-whole stack at once:
+yet), and the feature branch's row is `FEAT_FF` (origin has the merge, eolivelli not yet). The plan does, for the whole
+stack at once:
 
-1. In a temporary worktree, rebase the first PR's own commits onto origin's feature branch (`git rebase --onto
-   <origin feature branch> <head of the merged origin PR>`), then each PR above onto its rebased lower PR, replaying
-   only its own commits (`git rebase --onto <rebased lower> <old lower head>`). Each rebase must print `REBASE_OK`:
-   the same authors and subjects as before, and author and committer `enrico.olivelli@ibm.com` (the rebase runs with
-   that identity, whatever the git configuration says). These rebases run right after step 0, before any write of
-   the plan: a conflict stops the plan with nothing written at all.
+1. In a temporary worktree, rebase the first PR's own commits onto origin's feature branch (`git rebase --onto <origin
+   feature branch> <head of the merged origin PR>`), then each PR above onto its rebased lower PR, replaying only its
+   own commits (`git rebase --onto <rebased lower> <old lower head>`). Each rebase must print `REBASE_OK`: the same
+   authors and subjects as before, and author and committer `enrico.olivelli@ibm.com` (the rebase runs with that
+   identity, whatever the git configuration says). These rebases run right after step 0, before any write of the plan: a
+   conflict stops the plan with nothing written at all.
 2. Fast-forward eolivelli's feature branch to origin's (`FEAT_FF`, a normal push, no force), so that the eolivelli PR
    shows only its own commits once its base is the feature branch.
 3. Push the rebased branches to eolivelli in one atomic push, each with `--force-with-lease` to the SHA the plan read.
 4. Give the first eolivelli PR base `HCD-608-dse-to-hcd2-feat`.
 5. Push the rebased branches that have an open origin PR to origin in one atomic push, same leases.
-6. Give the first origin PR base `HCD-608-dse-to-hcd2-feat` (skipped when GitHub already retargeted it, which it
-   does when the merged branch is deleted).
-7. Then, as usual, open the origin PRs of the stack that were not ported yet, and add the labels; the merged PR's
-   own row is `ORIGIN_LABEL` or `LABEL` when a label is missing, else `DONE` (`origin PR #… is merged`). With the
-   first merge the feature branch gets ahead of `main`, so a sync all also opens its PRs against `main` (`FEAT_PR`,
+6. Give the first origin PR base `HCD-608-dse-to-hcd2-feat` (skipped when GitHub already retargeted it, which it does
+   when the merged branch is deleted).
+7. Then, as usual, open the origin PRs of the stack that were not ported yet, and add the labels; the merged PR's own
+   row is `ORIGIN_LABEL` or `LABEL` when a label is missing, else `DONE` (`origin PR #… is merged`). With the first
+   merge the feature branch gets ahead of `main`, so a sync all also opens its PRs against `main` (`FEAT_PR`,
    `FEAT_ORIGIN_PR`).
 
-So eolivelli and origin stay equal: the owner has nothing to do on eolivelli. The owner should not rebase the stack
-on eolivelli by hand before this runs (nor retarget it to the feature branch there: a PR that still holds the commits
-of a merged origin PR is an `OWNER`, so that they are not pushed again), and should close the eolivelli PR of the
-merged lower branch (or delete its branch) only after the stack above it shows no `RETARGET`. The safety checks stay:
-the merged origin PR's head must be in the history of the PR above it (else `OWNER`), the commits between them must be
-the PR's own commits (else `STOP`), and the feature branch's row must not be a `STOP` (else the stack is a `SKIP`).
+So eolivelli and origin stay equal: the owner has nothing to do on eolivelli. The owner should not rebase the stack on
+eolivelli by hand before this runs (nor retarget it to the feature branch there: a PR that still holds the commits of a
+merged origin PR is an `OWNER`, so that they are not pushed again), and should close the eolivelli PR of the merged
+lower branch (or delete its branch) only after the stack above it shows no `RETARGET`. The safety checks stay: the
+merged origin PR's head must be in the history of the PR above it (else `OWNER`), the commits between them must be the
+PR's own commits (else `STOP`), and the feature branch's row must not be a `STOP` (else the stack is a `SKIP`).
 
 The merge itself is done by a teammate on datastax/cassandra, or by this skill when the owner asks (section `#merge`);
 either way the PRs above the merged one are a `RETARGET` in the next status, and a sync plan rebases them (this
@@ -953,8 +935,8 @@ section).
 A PR of the stack that is `STOP` (for example its origin PR is by someone else) is not rebased: the long consent
 (`CONSENT_DETAIL=`) names it as `(above the rebased #<n>: the owner restacks it after this plan)`. Tell the user.
 
-The `--check` of a PR above the first one says `WAIT` (it moves with the first PR); the `--check` of the first PR
-plans the whole stack, with the fast-forward of the feature branch (section `#check`).
+The `--check` of a PR above the first one says `WAIT` (it moves with the first PR); the `--check` of the first PR plans
+the whole stack, with the fast-forward of the feature branch (section `#check`).
 
 <a id="merge"></a>
 ## Merge one PR into the feature branch (`--merge <n>`)
@@ -967,10 +949,10 @@ merges.
 **The rule: only a PR whose base is the feature branch may be merged** (section `#retarget`). A PR stacked on another
 PR's branch is merged after its parent, once a sync has moved it onto the feature branch (`RETARGET`).
 
-**Owner's how-to.** "Merge #80" → Bob runs the check below, shows its lines, asks the `CONSENT=` line word for word,
-and runs the plan only after `yes`. To give the squash commit your own message, write it to a file (first line the
-subject, then a blank line and the body) and say so: Bob adds `--merge-message <file>`. Afterwards say "sync all"
-(section `#sync`) to rebase the PRs that were stacked on the merged one.
+**Owner's how-to.** "Merge #80" → Bob runs the check below, shows its lines, asks the `CONSENT=` line word for word, and
+runs the plan only after `yes`. To give the squash commit your own message, write it to a file (first line the subject,
+then a blank line and the body) and say so: Bob adds `--merge-message <file>`. Afterwards say "sync all" (section
+`#sync`) to rebase the PRs that were stacked on the merged one.
 
 **The check.**
 
@@ -1024,8 +1006,8 @@ CONSENT=yes, merge #<n> at <head sha> into HCD-608-dse-to-hcd2-feat as plan <id>
 RUN=bash ~/.cache/dse6-pr-sync/plan-<time>-<pid>.sh <id>
 ```
 
-The squash message: by default the subject is the origin PR title with ` (#<origin PR number>)`, as GitHub writes
-it, and the body the summary of the PR description (its first section when it starts with a heading, else its first
+The squash message: by default the subject is the origin PR title with ` (#<origin PR number>)`, as GitHub writes it,
+and the body the summary of the PR description (its first section when it starts with a heading, else its first
 paragraph), not the list of commit messages. With `--merge-message <file>`: the file's first line, and the rest. Lines
 such as `Co-authored-by:`, `Signed-off-by:` or `Generated with …` are always left out; the rest must pass the guard
 (precondition 7). The squash's author is the gh user (GitHub sets it); the skill never changes it.
@@ -1059,21 +1041,21 @@ Never answer for the owner, and never make the plan again to get another wording
 
 Run the `RUN=` line exactly as printed. Its steps (section `#plan-run` for the output format and the failures):
 
-0. preflight: the plan's age and single run, both feature branches, both head branches, both PRs (open, base the
-   feature branch), and the facts of the consent again (state, title, head, reviews, review threads, checks, and the
-   origin PRs with base the merged branch): any change is a `LEASE` and nothing is done;
+0. preflight: the plan's age and single run, both feature branches, both head branches, both PRs (open, base the feature
+   branch), and the facts of the consent again (state, title, head, reviews, review threads, checks, and the origin PRs
+   with base the merged branch): any change is a `LEASE` and nothing is done;
 1. for a draft origin PR: mark it ready for review (it stays so if a later step fails);
-2. the merge: GitHub must say again that the PR can be merged at the same head and base, then
-   `PUT repos/datastax/cassandra/pulls/<m>/merge` with `merge_method=squash`, `sha=<the head of the consent>` and the
-   agreed subject and body: a push after the consent makes GitHub refuse it (`MERGE_REFUSED`, nothing merged). Prints
-   `MERGED datastax/cassandra#<m> squash <sha>`;
-3. the verification: origin's feature branch is the squash, its only parent the previous feature head, its tree the
-   PR head's tree, its subject the agreed one, no attribution line (`SQUASH_OK …`). On a mismatch: `MERGE_VERIFY`, and
+2. the merge: GitHub must say again that the PR can be merged at the same head and base, then `PUT
+   repos/datastax/cassandra/pulls/<m>/merge` with `merge_method=squash`, `sha=<the head of the consent>` and the agreed
+   subject and body: a push after the consent makes GitHub refuse it (`MERGE_REFUSED`, nothing merged). Prints `MERGED
+   datastax/cassandra#<m> squash <sha>`;
+3. the verification: origin's feature branch is the squash, its only parent the previous feature head, its tree the PR
+   head's tree, its subject the agreed one, no attribution line (`SQUASH_OK …`). On a mismatch: `MERGE_VERIFY`, and
    nothing after it is done;
 4. fast-forward eolivelli's feature branch to the squash (a normal push, never forced; `FEAT_FF_OK …`);
-5. the report: whether GitHub deleted the merged head branch (`HEAD_BRANCH_DELETED` or `HEAD_BRANCH_KEPT`), and the
-   base of every origin PR that had it as base (`CHILD #<m> base HCD-608-dse-to-hcd2-feat: retargeted by GitHub`, or
-   `CHILD #<m> OPEN <branch>: not retargeted (yet)`; the skill never changes them here).
+5. the report: whether GitHub deleted the merged head branch (`HEAD_BRANCH_DELETED` or `HEAD_BRANCH_KEPT`), and the base
+   of every origin PR that had it as base (`CHILD #<m> base HCD-608-dse-to-hcd2-feat: retargeted by GitHub`, or `CHILD
+   #<m> OPEN <branch>: not retargeted (yet)`; the skill never changes them here).
 
 Then `MERGE_DONE …`, and when PRs were stacked on the merged one `RESTACK_NEEDED: …`, and `PLAN_DONE <id>`.
 
@@ -1093,10 +1075,9 @@ the `CHILD` lines, `MERGE_DONE`, `RESTACK_NEEDED` and `PLAN_DONE` on stdout, the
 <a id="merge-refused"></a>
 ## MERGE=REFUSED
 
-`MERGE=REFUSED: <reason> (see REFERENCE.md#merge-refused)`, exit code 1:
-one precondition of section `#merge` failed and nothing was planned. Tell the user the line word for word; never work
-around it. The reason says what comes first (merge the parent first, sync first, check again in a minute, the owner
-rebases, …).
+`MERGE=REFUSED: <reason> (see REFERENCE.md#merge-refused)`, exit code 1: one precondition of section `#merge` failed and
+nothing was planned. Tell the user the line word for word; never work around it. The reason says what comes first (merge
+the parent first, sync first, check again in a minute, the owner rebases, …).
 
 <a id="prerequisites"></a>
 ## Prerequisites in detail, and a clone made before the rename
@@ -1124,14 +1105,14 @@ Expected:
   file is left out of the check; never touch it. Any line: stop and ask the user. Do not stash, commit or discard their
   changes.
 
-The skill never checks out a branch in this working tree and never creates a local branch: it pushes commits by
-SHA, and the rebases of section `#retarget` happen in a separate temporary worktree under `~/.cache/dse6-pr-sync/`.
+The skill never checks out a branch in this working tree and never creates a local branch: it pushes commits by SHA, and
+the rebases of section `#retarget` happen in a separate temporary worktree under `~/.cache/dse6-pr-sync/`.
 
 **A clone made before the rename** needs no step for this skill: the script fetches only the branches it names, each
-forced into its own remote-tracking ref, and reads every SHA with `git ls-remote`. Its first run moves `origin/main`
-and `eolivelli/main` from the HCD 1.2 line to the new `main` (HCD 2.0). The other stale refs of the clone
-(`origin/main-5.0`, `eolivelli/main-5.0`, the local branches `main` and `main-5.0`) are never read, and the skill
-does not change them. A local `main` made before the rename is the HCD 1.2 line and now has the HCD 2.0 `main` as its
+forced into its own remote-tracking ref, and reads every SHA with `git ls-remote`. Its first run moves `origin/main` and
+`eolivelli/main` from the HCD 1.2 line to the new `main` (HCD 2.0). The other stale refs of the clone
+(`origin/main-5.0`, `eolivelli/main-5.0`, the local branches `main` and `main-5.0`) are never read, and the skill does
+not change them. A local `main` made before the rename is the HCD 1.2 line and now has the HCD 2.0 `main` as its
 upstream: never check it out or pull it. The owner may tidy such a clone once, by hand (this skill never runs these
 commands, and Bob does not either), each line only where that local branch or ref exists:
 
@@ -1201,5 +1182,5 @@ git remote set-head origin -a
 <a id="tests"></a>
 ## For the maintainers: the mock tests
 
-`test/` holds the mock tests of `pr-sync-status.sh`
-(`test/README.md`): for the maintainers only. Bob never runs or reads them, and never reads `pr-sync-status.sh`.
+`test/` holds the mock tests of `pr-sync-status.sh` (`test/README.md`): for the maintainers only. Bob never runs or
+reads them, and never reads `pr-sync-status.sh`.

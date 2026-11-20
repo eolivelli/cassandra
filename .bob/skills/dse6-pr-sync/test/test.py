@@ -245,6 +245,10 @@ class Env:
                            text=True, env=self.env(), timeout=300)
         refs2, _, state2 = self.snapshot()
         ANCHORS.update(ANCHOR_RE.findall(r.stdout + r.stderr))
+        if re.search(r'^CONSENT=yes, run sync plan ', r.stdout, re.M):
+            check_consent(self, r.stdout)
+        elif re.search(r'^CONSENT=yes, merge ', r.stdout, re.M):
+            check_merge_consent(self, r.stdout)
         new = [json.loads(x) for x in (read(self.calls).splitlines()[n:] if os.path.exists(self.calls) else [])]
         writes = [c for c in new if any(c[:len(w)] == w for w in WRITE_CALLS)
                   or (c[:2] == ['gh', 'api'] and '--method' in c) or 'mutation' in ' '.join(c)]
@@ -322,6 +326,95 @@ def check(name, cond, detail=''):
 
 def nexts(out):
     return dict(re.findall(r'^#(\d+) .*\n(?:    .*\n)*?    NEXT    (\S+?):', out, re.M))
+
+
+def plan_writes(path):
+    """The writes of a sync plan file, counted from its commands (after its header), by kind, as the short consent
+    counts them."""
+    lines = read(path).split('\n')
+    start = next(i for i, x in enumerate(lines) if x.startswith('STEP='))
+    c = dict.fromkeys(('of', 'obase', 'otext', 'onew', 'fill', 'opush', 'olabel', 'ef', 'ebase', 'epush', 'enew',
+                       'elabel', 'create'), 0)
+    for x in lines[start:]:
+        x = x.strip()
+        if x.startswith('opush '):
+            n = x.count('--force-with-lease=')
+            c['of'] += n
+            c['opush'] += 0 if n else 1
+        elif x.startswith('git -C "$REPO" push ') and ' eolivelli ' in x:
+            n = x.count('--force-with-lease=')
+            c['ef'] += n
+            c['epush'] += 0 if n else 1
+        elif 'ogh pr create ' in x:
+            c['onew'] += 1
+            if '--head ' + FEAT + ' ' not in x:
+                c['opush'] -= 1  # the push of a PORT goes with its new PR
+        elif x.startswith('ogh pr edit '):
+            if ' --base ' in x:
+                c['obase'] += 1
+            elif ' --add-label ' in x:
+                c['olabel'] += 1
+            elif x.startswith('ogh pr edit "$M" '):
+                c['fill'] += 1
+            elif ' --title ' in x:
+                c['otext'] += 1
+            else:
+                raise SetupError('unknown origin edit in the plan: ' + x)
+        elif x.startswith('gh pr edit ') and '--repo eolivelli/cassandra' in x:
+            if ' --base ' in x:
+                c['ebase'] += 1
+            elif ' --add-label ' in x:
+                c['elabel'] += 1
+        elif 'gh pr create --repo eolivelli/cassandra' in x:
+            c['enew'] += 1
+        elif x.startswith('gh label create '):
+            c['create'] += 1
+    return c
+
+
+def check_consent(e, out):
+    """The short consent of a sync plan says exactly the writes of its plan file, and its not touched PRs those of the
+    long text; its plan id is the RUN line's and the hash of the plan file."""
+    m = re.search(r'^CONSENT=yes, run sync plan ([0-9a-f]{8}): (.*)$', out, re.M)
+    path = e.plan_path(out)
+    c = plan_writes(path)
+    want = '%d force-push(es), %d base change(s), %d description rewrite(s), %d new PR(s)' % (
+        c['of'], c['obase'], c['otext'], c['onew'])
+    want += ', %d description fill(s)' % c['fill'] if c['fill'] else ''
+    want += ', %d push(es) without force' % c['opush'] if c['opush'] else ''
+    want += ', %d label(s)' % c['olabel'] if c['olabel'] else ''
+    want += ' on datastax/cassandra'
+    parts = [t % c[k] for t, k in (('%d force-push(es)', 'ef'), ('%d base change(s)', 'ebase'),
+                                    ('%d push(es) without force', 'epush'), ('%d new PR(s)', 'enew'),
+                                    ('%d label(s) and link comment(s)', 'elabel')) if c[k]]
+    if c['create']:
+        parts.append('the label dse6-ported-to-origin created')
+    if parts:
+        want += '; ' + ', '.join(parts) + ' on eolivelli/cassandra'
+    detail = out if 'CONSENT_DETAIL=' in out else compact_file(out, 'plan.txt')
+    d = re.search(r'^CONSENT_DETAIL=.*; not touched: (.*)\. Proceed\? \(yes / no\)$', detail, re.M)
+    untouched = d.group(1).split(', ') if d else []
+    if untouched:
+        want += '; %d not touched (STOP, OWNER or SKIP)' % len(untouched)
+        above = len([x for x in untouched if 'above the rebased' in x])
+        want += ', %d of them left on old commits above a rebased stack' % above if above else ''
+    check('the short consent says the writes of its plan file', m is not None and m.group(2) == want
+          and m.group(1) == sh('git', 'hash-object', '--no-filters', '--', path)[:8] == e.plan_id(out),
+          'consent: %s\nwanted:  %s' % (m and m.group(2), want))
+
+
+def check_merge_consent(e, out):
+    """The short consent of a merge plan: the PR, its head, the plan id, the reasons for caution of the long text."""
+    m = re.search(r'^CONSENT=(.*)$', out, re.M).group(1)
+    n = re.search(r'^MERGE_PR=#(\d+) ', out, re.M).group(1)
+    sha = re.search(r'^HEAD_SHA=([0-9a-f]{40})$', out, re.M).group(1)
+    detail = out if 'CONSENT_DETAIL=' in out else compact_file(out, 'plan.txt')
+    d = re.search(r'^CONSENT_DETAIL=Merge plan \S+( DESPITE [^:]*)?: ', detail, re.M)
+    want = 'yes, merge #%s at %s into %s as plan %s%s' % (n, sha[:10], FEAT, e.plan_id(out), (d and d.group(1)) or '')
+    if re.search(r'^DRAFT=yes', out, re.M):
+        want += ', marking it ready for review first'
+    want += ', then fast-forward eolivelli %s to the squash' % FEAT
+    check('the short merge consent', d is not None and m == want, 'consent: %s\nwanted:  %s' % (m, want))
 
 
 def compact_file(out, name):
@@ -672,6 +765,11 @@ def t_saml():
     rc, out, err = e.run('--plan')
     check('plan BLOCKED, exit 1, no RUN, the SSO URL given', rc == 1 and 'PLAN=BLOCKED' in out and 'RUN=' not in out
           and 'https://github.com/orgs/datastax/sso?authorization_request=MOCK' in out, out + err)
+    rc, out, err = e.run('--plan', compact=True)
+    check('compact: the READ_ONLY line with the SSO URL near the top, then PLAN=BLOCKED', rc == 1
+          and re.search(r'^READ_ONLY: gh cannot write to datastax/cassandra \(SAML\): .*authorization_request=MOCK '
+                        r'\(see REFERENCE\.md#saml\)$', out, re.M) is not None
+          and out.index('READ_ONLY: ') < out.index('PLAN=BLOCKED'), out + err)
     rc, out, err = e.run('--check', '75')
     check('--check 75 (a write to origin) is STOP', rc == 1 and 'NEXT=STOP: ORIGIN_LABEL is blocked' in out, out + err)
     e.load()
@@ -717,6 +815,13 @@ def t_label_missing():
           and steps == [FEAT + ' FEAT_CREATE:'], out + err)
     calls = read(e.calls) if os.path.exists(e.calls) else ''
     check('the label was not created', e.load()['origin']['labels'] == [] and '"label", "create"' not in calls)
+    rc, out, err = e.run('--plan', compact=True)
+    lines = out.splitlines()
+    check('compact: ORIGIN_LABEL_MISSING and the two STOP rows before the groups, with their sections',
+          re.search(r'^ORIGIN_LABEL_MISSING: .* \(see REFERENCE\.md#stop-label\)$', out, re.M) is not None
+          and len([x for x in lines if x.startswith('STOP #') and x.endswith('(see REFERENCE.md#stop-label)')]) == 2
+          and re.search(r'^SKIP 3 \(above #77, STOP; see REFERENCE\.md#skip\): #78 #80 #82$', out, re.M) is not None
+          and out.index('ORIGIN_LABEL_MISSING') < out.index('STOP #75') < out.index('SKIP 3'), out + err)
 
 
 def t_eol_label_created():
@@ -850,6 +955,12 @@ def t_half_retarget():
     n = nexts(out)
     check('status: 78 OWNER with the gh pr edit command, 80/82 SKIP', n.get('78') == 'OWNER'
           and 'gh pr edit 78 --repo eolivelli/cassandra --base %s\n' % FEAT in out and n.get('80') == 'SKIP', out + err)
+    rc, out, err = e.run(compact=True)
+    check('compact: the OWNER row with its section and the owner command, the PRs above it on one SKIP line',
+          re.search(r'^OWNER #78: .* \(see REFERENCE\.md#owner\)\n  owner command \(the owner\'s, never run\): gh pr '
+                    r'edit 78 --repo eolivelli/cassandra --base %s$' % FEAT, out, re.M) is not None
+          and re.search(r'^SKIP 2 \(above #78, OWNER; see REFERENCE\.md#skip\): #80 #82$', out, re.M) is not None,
+          out + err)
     e.load()
     e.eol_pr(78)['base'] = FEAT
     e.save()
@@ -1454,6 +1565,11 @@ def t_old_layout():
               and '    owner   ' not in out, out + err)
         check('main-5.0 on %s: the OLD_LAYOUT line' % what, re.search(r'^OLD_LAYOUT: ' + re.escape(txt), out, re.M)
               is not None, out)
+        rc, out2, err = e.run(compact=True)
+        check('main-5.0 on %s, compact: the OLD_LAYOUT line before the STOP rows, which name the section' % what,
+              re.search(r'^OLD_LAYOUT: ' + re.escape(txt), out2, re.M) is not None
+              and out2.index('OLD_LAYOUT: ') < out2.index('STOP #78')
+              and out2.count('(see REFERENCE.md#stop-old-layout)') == 3, out2 + err)
         rc, out, err = e.run('--plan')
         check('main-5.0 on %s: --plan is PLAN=EMPTY with the OLD_LAYOUT line' % what, rc == 0
               and 'PLAN=EMPTY' in out and 'RUN=' not in out and 'OLD_LAYOUT: ' + txt in out, out + err)
@@ -1833,6 +1949,10 @@ def t_feat_create_guards():
     check('missing on eolivelli: STOP; the PRs on it STOP (no base) or SKIP; nothing created',
           feat_next(out) == 'STOP' and 'does not exist on eolivelli/cassandra' in out
           and nexts(out).get('77') == 'STOP' and not e.ref(e.ori, FEAT), out + err)
+    rc, out, err = e.run('--plan', compact=True)
+    check('compact: the feature branch\'s STOP with its text and section',
+          re.search(r'^FEATURE %s: STOP: .*does not exist on eolivelli/cassandra.* \(see REFERENCE\.md#stop-feature\)$'
+                    % FEAT, out, re.M) is not None, out + err)
     e.checkout_remote('f', 'eol', 'main')
     e.commit('fown', 'own\n', 'not on main')
     e.g('push', '-q', 'eol', 'f:refs/heads/' + FEAT)
@@ -1840,6 +1960,12 @@ def t_feat_create_guards():
     check('not a commit of origin main: STOP, the PRs on it SKIP, never created on origin',
           feat_next(out) == 'STOP' and 'would publish new commits' in out and nexts(out).get('77') == 'SKIP'
           and 'PLAN=EMPTY' not in out and not re.search(r'^  \d+\. .*(FEAT_CREATE|#77 PORT)', out, re.M), out + err)
+    rc, out2, err = e.run('--plan', compact=True)
+    check('compact: #77 waits for the feature branch; the PRs above it grouped under what #77 waits for',
+          re.search(r'^SKIP 1 \(it waits: the feature branch %s is STOP \(its row\); see REFERENCE\.md#skip\): #77$'
+                    % FEAT, out2, re.M) is not None
+          and re.search(r'^SKIP 3 \(above #77, which waits: the feature branch %s is STOP \(its row\); '
+                        r'see REFERENCE\.md#skip\): #78 #80 #82$' % FEAT, out2, re.M) is not None, out2 + err)
     rc, log = e.run_plan(out)
     check('the plan of the other PRs ran; no feature branch on origin', rc == 0 and not e.ref(e.ori, FEAT), log)
 
@@ -2053,6 +2179,15 @@ def t_private_guard():
               and re.search(r'STEP_FAIL \d+\. #83 PORT: ', log) is not None
               and re.search(r'^(STEP_FAIL .*: )?PRIVATE: dse-to-cc5', log, re.M) is not None and not private
               and len(e.load()['origin']['prs']) == prs, log)
+    # The refusal inside the $(...) of gh pr create, compact: one STEP_FAIL with the reason, not two.
+    rc, out, err = e.run('--plan')
+    edit_plan(e.plan_path(out), '--base dse6/p02-flag ', '--base dse-to-cc5 ')
+    rc, log = e.run_plan(out, verbose=False)
+    lines = log.splitlines()
+    check('compact: the refusal inside a subshell reported once, with its reason and section', rc == 1
+          and len(lines) == 3 and re.match(r'STEP_FAIL \d+\. #83 PORT: .*: PRIVATE: dse-to-cc5 is one of the project\'s '
+                                           r'own branches .*\(see REFERENCE\.md#step-fail-private\)$', lines[1])
+          is not None and lines[2].startswith('PLAN_STOPPED '), log)
 
 
 def t_feat_pr_stop():
@@ -2449,7 +2584,8 @@ def t_merge_happy():
     pid = e.plan_id(out)
     check('--merge 77, compact: the short consent names the PR, the head and the plan id (the plan file\'s hash)',
           rc == 0 and re.search(r'^CONSENT=(.*)$', out, re.M).group(1)
-          == 'yes, merge #77 at %s into %s as plan %s' % (sha[:10], FEAT, pid)
+          == 'yes, merge #77 at %s into %s as plan %s, marking it ready for review first, then fast-forward eolivelli ' \
+             '%s to the squash' % (sha[:10], FEAT, pid, FEAT)
           and pid == sh('git', 'hash-object', '--no-filters', '--', e.plan_path(out))[:8]
           and squash_body(out) == 'The test fixtures of the series.' and not re.search(r'^  \d+\. ', out, re.M)
           and 'CONSENT_DETAIL=' not in out and 'squash-merge origin PR #%d' % m in compact_file(out, 'plan.txt'),
@@ -2584,7 +2720,8 @@ def t_merge_old_approval():
     check('compact: the short consent keeps the reasons for caution', rc == 0
           and re.search(r'^CONSENT=(.*)$', out2, re.M).group(1)
           == 'yes, merge #75 at %s into %s as plan %s DESPITE the approval is only at an older commit, changes ' \
-             'requested, 1 unresolved review thread(s)' % (e.ref(e.ori, head)[:10], FEAT, e.plan_id(out2)), out2 + err)
+             'requested, 1 unresolved review thread(s), then fast-forward eolivelli %s to the squash' % (
+                 e.ref(e.ori, head)[:10], FEAT, e.plan_id(out2), FEAT), out2 + err)
     check('no ready step for a ready PR', step_no(out, 'mark it ready') is None, out)
     rc, log = e.run_plan(out)
     mg = merges(e)
@@ -3174,7 +3311,8 @@ def t_compact_series():
           and 'CONSENT_DETAIL=' not in out, out + err)
     c = short_consent(e, out)
     check('the short consent counts the writes', c == '0 force-push(es), 0 base change(s), 0 description rewrite(s), '
-          '40 new PR(s), 1 push(es) without force on datastax/cassandra; 40 label(s) and link comment(s) on '
+          '40 new PR(s), 39 description fill(s), 1 push(es) without force on datastax/cassandra; 40 label(s) and link '
+          'comment(s) on '
           'eolivelli/cassandra', c)
     st, pl, tx = (compact_file(out, f) for f in ('status.txt', 'plan.txt', 'texts.txt'))
     check('status.txt: the full table of the 40 PRs', st.count('    NEXT    PORT+LABEL: ') == 40
@@ -3220,7 +3358,8 @@ def t_compact_series():
     check('texts.txt: every diff', compact_file(out, 'texts.txt').count('+Reworded.') == 40)
     rc, out2, err = e.run('--body-diff', compact=True)
     check('--body-diff, compact: the texts lines and the summary, no diff', rc == 0 and '+Reworded.' not in out2
-          and 'BODY_DIFF_SUMMARY: 40 origin PR(s) to rewrite' in out2 and len(out2.splitlines()) <= 4, out2 + err)
+          and 'BODY_DIFF_SUMMARY: 40 origin PR(s) to rewrite' in out2 and len(out2.splitlines()) <= 5
+          and 'TEXTS_CHANGES: 80 changed line(s), more than 40' in out2, out2 + err)
     rc, log = e.run_plan(out, verbose=False)
     check('the plan ran, two lines', rc == 0 and len(log.splitlines()) == 2 and 'new PR(s)' not in log, log)
     rc, out, err = e.run(compact=True)
@@ -3313,8 +3452,55 @@ def t_skill_files():
     missing = sorted(named - set(ids))
     check('every section the script, SKILL.md and the outputs of this run named exists (%d named)' % len(named),
           not missing and len(named) > 20, 'missing: %s' % missing)
-    check('SKILL.md names the commands that read the script and the tests as never to be run by Bob',
-          'pr-sync-status.sh' in skill and 'test/' in skill)
+    # The section each kind of STOP text names (the texts as the script writes them, shortened).
+    fn = m.group(0)
+    consts = '\n'.join(x for x in script.split('\n') if re.match(
+        r'^(OLD_MAIN_BRANCH|NEVER_BRANCH|ORIGIN_REPO|EOLIVELLI_REPO|FEAT_BRANCH|PREVIEW_BRANCH|INTEG_BRANCH|'
+        r'ORIGIN_LABEL)=', x))
+    table = [
+        ('STOP', 'line 3 of its description: "#12 is not known" ("see #12")', 'stop-text'),
+        ('STOP', 'its title or body holds "x", never written to datastax/cassandra, in the line "x"', 'stop-text'),
+        ('STOP', 'branch foo/x is neither a dse6/..., dse51/... branch nor dse-to-hcd-server-side-preview nor '
+                 'HCD-608-integration: this skill syncs only those; tell the user.', 'stop-branch-names'),
+        ('STOP', "unexpected base 'x' on eolivelli/cassandra (expected HCD-608-dse-to-hcd2-feat, dse6/..., dse51/... "
+                 'or dse-to-hcd-server-side-preview; main for the integration PR); tell the user.', 'stop-branch-names'),
+        ('STOP', 'labelled dse6-ported-to-origin but no PR on datastax/cassandra matches its branch or title; tell the '
+                 'user.', 'stop-branch-names'),
+        ('STOP', 'branch b exists on datastax/cassandra at 1234567890 without a PR, and differs from the head to push; '
+                 'tell the user.', 'stop-branch-names'),
+        ('STOP', "origin/b..h is not the PR's commits: eolivelli b and origin b differ under it; tell the user.",
+         'stop-branch-names'),
+        ('STOP', 'the origin PR #1 of b is merged into main-5.0, but its merge commit is not in main', 'stop-stack'),
+        ('STOP', 'its base on eolivelli/cassandra is main-5.0, but main-5.0 was renamed main', 'stop-old-layout'),
+        ('STOP', 'its base b is not the branch of an open dse6-split PR of eolivelli/cassandra, and has no merged '
+                 'origin PR; tell the user.', 'stop-stack'),
+        ('STOP', "the commits between the head 1234567890 of the merged origin PR #1 and the head of #2 are not the "
+                 "PR's commits (eolivelli b moved after the merge); tell the user.", 'stop-stack'),
+        ('STOP', 'origin PR #1 is closed without merge; tell the user.', 'stop-stack'),
+        ('STOP', 'origin PR #1 is by someone, not by the gh user eolivelli: this skill changes only its own PRs; '
+                 'tell the user.', 'stop-foreign'),
+        ('STOP', 'origin PR #1 is merged into dse6/p12-gossip, not HCD-608-dse-to-hcd2-feat: its squash is in no '
+                 'feature branch.', 'stop-foreign-squash'),
+        ('STOP', 'the author check failed (BAD AUTHORS: x); do not port; tell the user.', 'stop-authors'),
+        ('STOP', 'origin branch b is at x, its PR #1 says y: GitHub has not caught up (normal for a minute after a '
+                 'push); run again in a minute.', 'stop-catching-up'),
+        ('STOP', 'the label dse-to-hcd2 does not exist on datastax/cassandra: the owner creates it first',
+         'stop-label'),
+        ('STOP', 'the preview PR #97 is not a draft on eolivelli/cassandra: it is never to be merged', 'stop-preview'),
+        ('STOP', 'the integration PR #132 is not a draft on eolivelli/cassandra', 'stop-integration'),
+        ('STOP', "its head dse-to-cc5-x is one of the project's own branches (dse-to-cc5*)", 'stop-private'),
+        ('STOP', 'ORIGIN_LABEL is blocked: gh cannot write to datastax/cassandra (SAML).', 'saml'),
+        ('STOP', 'something else', 'stop'),
+        ('OWNER', 'the owner restacks', 'owner'), ('SKIP', 'its lower PR #1 is STOP', 'skip'),
+        ('WAIT', 'its lower PR #1 must be synced first', 'wait')]
+    prog = consts + '\n' + fn + '\n' + '\n'.join('row_anchor %s %s' % (shlex.quote(c), shlex.quote(t))
+                                                 for c, t, _ in table)
+    got = sh('bash', '-c', prog).split('\n')
+    bad = ['%s -> %s, not %s' % (t[:60], g, a) for (c, t, a), g in zip(table, got) if g != a]
+    check('row_anchor names the right section for each kind of text', not bad and len(got) == len(table),
+          '\n'.join(bad))
+    check('SKILL.md says never to read the script or the tests',
+          'Never read `pr-sync-status.sh` or anything under `test/`' in skill, skill[:1500])
 
 
 TESTS = [t_full_port, t_check_single, t_restack, t_base_change, t_retarget, t_retarget_conflict, t_lease,

@@ -50,9 +50,13 @@ The scenarios run the status script with `--verbose` (the full output: the table
 `CONSENT_DETAIL=`, every text), which their checks read, and the plan scripts with their plan id and `--verbose`; a
 plan file a scenario changes on purpose is run with its new hash as the plan id. The default, compact output (the
 summary, the short consent, the files of the run directory, the plan script's few lines) is checked by
-`t_compact_series`, `t_plan_id` and the compact runs of `t_merge_happy` and `t_merge_old_approval`; `t_skill_files`
-checks the size of `SKILL.md` and that every section of `REFERENCE.md` named by the script, by `SKILL.md` or by an
-output of the run exists.
+`t_compact_series`, `t_plan_id`, and compact runs in `t_saml`, `t_label_missing`, `t_half_retarget`, `t_old_layout`,
+`t_feat_create_guards`, `t_private_guard`, `t_merge_happy` and `t_merge_old_approval`; `t_skill_files` checks the size
+of `SKILL.md`, the section of `REFERENCE.md` that each kind of `STOP` text names, and that every section named by the
+script, by `SKILL.md` or by an output of the run exists. Every short consent the suite sees is checked against its
+plan file: the writes counted from the plan's commands (force-pushes, base changes, texts, new PRs, fills, other
+pushes, labels, on each repository, and the label created), the `not touched` PRs of the long text, and its plan id
+(the RUN line's, the file's hash); a merge's short consent against its head, its long text and the draft state.
 
 ## Running
 
@@ -145,6 +149,6 @@ and findutils (`date -d`, `find -delete`), as the skill itself does.
 | `t_body_foreign` | An origin PR by someone else: `DONE` while its text matches, `STOP` once the fork's text changes, nothing written; a text that differs only by the number of a PR the same plan opens: no `BODY` for it, then a `STOP` |
 | `t_body_with_restack` | `RESTACK+BASE+BODY` with another PR's `BODY` and the integration PR's `BODY` in one plan: every `BODY` step after the pushes and base changes; then all `DONE`; after a merge, the feature branch's PR against `main` changed on the fork: never copied |
 | `t_merge_message_guard` | `--merge` refused for a message file naming the fork, a project branch or a word of the guard list; a trailer dropped, not refused; an origin description out of sync (it names the fork): refused until a sync |
-| `t_compact_series` | A stack of 40 PRs ported, then restacked with all 40 descriptions changed, with the default output: the summary of each plan within fixed bounds (12 lines, 3 000 bytes) whatever the number of PRs, the PRs grouped by `NEXT` on one line, the texts on one line; the short consent's counts and its plan id (the RUN line's, the plan file's hash); `status.txt`, `plan.txt` and `texts.txt` with every row, step and text; the plan script's two lines, the new PRs named in the last one, every step in its log; `--body-diff` without diffs |
+| `t_compact_series` | A stack of 40 PRs ported, then restacked with all 40 descriptions changed, with the default output: the summary of each plan within 12 lines whatever the number of PRs (and, here, 3 000 bytes: the group and text lines grow with the number of PRs), the PRs grouped by `NEXT` on one line, the texts on one line; the short consent's counts and its plan id (the RUN line's, the plan file's hash); `status.txt`, `plan.txt` and `texts.txt` with every row, step and text; the plan script's two lines, the new PRs named in the last one, every step in its log; `--body-diff` without diffs |
 | `t_plan_id` | A plan file changed after the consent, a wrong plan id, no plan id: `PLAN_CHANGED`, nothing written, the plan not marked as run; run as printed: two lines; a failing step: three lines, the `STEP_FAIL` naming its section of `REFERENCE.md`, the command's error in the log; a `STOP` with its section and the PRs above it on one `SKIP` line; `SEE=` of `--check` |
-| `t_skill_files` | `SKILL.md` within 200 lines and 8 192 bytes; the ids of `REFERENCE.md` distinct; every section named by the script (`row_anchor` and the literal ones), by `SKILL.md` and by the outputs of the run exists |
+| `t_skill_files` | `SKILL.md` within 200 lines and 8 192 bytes, saying never to read the script or the tests; the section each kind of `STOP` text names (`row_anchor` on a table of texts); the ids of `REFERENCE.md` distinct; every section named by the script (`row_anchor` and the literal ones), by `SKILL.md` and by the outputs of the run exists |

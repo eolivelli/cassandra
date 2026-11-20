@@ -20,8 +20,8 @@ you do not understand, and then only that section:
 sed -n '/<a id="<id>"><\/a>/,/<a id=/p' .bob/skills/dse6-pr-sync/REFERENCE.md
 ```
 
-The files of a run (`status.txt`, `texts.txt`, `plan.txt`, `plan-run.log` in the `RUN_DIR`) are for the owner: open
-one only when the owner asks, or to report a failure.
+The files of a run (`status.txt`, `texts.txt`, `plan.txt`, `plan-run.log`) are for the owner: open one only when
+asked, or to report a failure.
 
 ## Rules
 
@@ -55,10 +55,11 @@ discard anything; never touch `tools/bin/analyzecompactionlog`).
 bash .bob/skills/dse6-pr-sync/pr-sync-status.sh --plan
 ```
 
-It takes up to a minute and prints a short summary: `RUN_DIR=`, the feature branch's row, `PRS`, one line per group
-of PRs with the same `NEXT` (`RESTACK 37: #81 #82 …`, `SKIP 3 (above #81, STOP; …): …`), `DONE <count>`, one line
-per `STOP` or `OWNER` PR, `TEXTS` (the titles and descriptions the plan writes on datastax/cassandra, with line
-counts), then one of:
+It takes up to a minute and prints a short summary: `RUN_DIR=`, the feature branch's row, `PRS`; then the lines that
+need attention (`READ_ONLY`, `OLD_LAYOUT`, `ORIGIN_LABEL_MISSING`, one line per `STOP` or `OWNER` PR with the owner's
+command, `SKIP <k> (above #81, STOP; …): …`); then one line per group of PRs with the same actions (`RESTACK 37: #81
+#82 …`), `DONE <count>`, `TEXTS` (the titles and descriptions the plan writes on datastax/cassandra, with line counts)
+and `TEXTS_CHANGES` (the changed lines themselves when they are few); then one of:
 
 - `PLAN=READY (…)`, `CONSENT=…`, `RUN=…`: reply (section 2) and wait for the answer;
 - `PLAN=EMPTY: …`: reply with the summary; done;
@@ -68,14 +69,16 @@ counts), then one of:
 ## 2. Reply to the owner (fixed shape, at most about 15 lines)
 
 ```
-Sync status: <the summary lines as printed, from FEATURE to the TEXTS lines; when there are more than 10, the first
-10 and "… (all in <RUN_DIR>/status.txt)">
+Sync status: <the summary lines as printed, from FEATURE to TEXTS_CHANGES, and any WARNING line of stderr>
 Details: <RUN_DIR> (status.txt: every PR; texts.txt: every text; plan.txt: every step)
 <the CONSENT= text, word for word>?
 ```
 
-Do not explain the tokens, do not repeat lines, do not restate the plan's steps. If the owner asks what something
-means, read that section of `REFERENCE.md` and answer briefly.
+Copy every line that needs attention and every `TEXTS`/`TEXTS_CHANGES` line; only the group lines of PRs with actions
+may be cut (keep the first 10, then `… (all in <RUN_DIR>/status.txt)`). When `TEXTS_CHANGES` says the changes are too
+many to show, tell the owner to read `texts.txt` before answering. Do not explain the tokens, do not repeat lines, do
+not restate the plan's steps. If the owner asks what something means, read that section of `REFERENCE.md` and answer
+briefly.
 
 ## 3. Run the plan (only after yes)
 
@@ -91,13 +94,15 @@ Run the `RUN=` line exactly as printed (`bash ~/.cache/dse6-pr-sync/plan-<…>.s
 
 ## 4. Other commands (only when asked)
 
-| The owner asks | Command (`bash .bob/skills/dse6-pr-sync/pr-sync-status.sh …`) |
-|----------------|------------------------------------------------------------|
-| the status, no plan | (no argument) |
-| one PR only | `--check <n>`: the PR's lines, then a plan as in sections 1 to 3 |
-| to see the texts the sync writes | `--body-diff` (summary; every diff in its `texts.txt`) |
-| the full output | add `--verbose` |
-| a rebased feature branch, with the leading side named | add `--feat-leader eolivelli` or `--feat-leader origin` last |
+All `bash .bob/skills/dse6-pr-sync/pr-sync-status.sh …`:
+
+- the status, no plan: no argument;
+- one PR only: `--check <n>`; reply with its `TITLE=`, `HEAD_BRANCH=`, `ORIGIN_BASE=`, `NEXT=` (and `SEE=`) and
+  `TEXTS` lines and the `CONSENT=` text, then as in section 3;
+- the texts the sync writes: `--body-diff` (a summary; every diff in its `texts.txt`);
+- the full output: add `--verbose`;
+- a rebased feature branch, with the leading side named by the owner: add `--feat-leader eolivelli` or
+  `--feat-leader origin` last.
 
 ## 5. Merge one PR (only when the owner asks: "merge #80")
 
@@ -107,22 +112,22 @@ bash .bob/skills/dse6-pr-sync/pr-sync-status.sh --merge <n>
 
 Add `--merge-message <file>` only when the owner gave a message file. `MERGE=REFUSED: …`: report the line word for
 word; stop. Else show the lines from `TITLE=` to `SQUASH_BODY_END` (the body word for word), ask the `CONSENT=` text
-(`yes, merge #<n> at <sha> into HCD-608-dse-to-hcd2-feat as plan <id>`, with `DESPITE <reasons>` when there are any),
-and after yes run the `RUN=` line. Report its lines (`MERGED`, `SQUASH_OK`, `CHILD`, `RESTACK_NEEDED`, `PLAN_DONE`),
+(`yes, merge #<n> at <sha> into … as plan <id>…`, with `DESPITE <reasons>` when there are any), and after yes run the
+`RUN=` line. Report its lines (`MERGED`, `SQUASH_OK`, `CHILD`, `RESTACK_NEEDED`, `PLAN_DONE`),
 then run the status: the PRs that were stacked on the merged one are now `RETARGET`, which the next sync does after
 the owner's yes. One PR per consent; never as part of a sync.
 
 ## 6. Report and stop
 
 Report the line word for word and do nothing else for it on: `STOP` (and the PRs it holds back, `SKIP`), `OWNER`
-(with the owner's command or steps: never run them), `ORIGIN_LABEL_MISSING`, `OLD_LAYOUT`, `WARNING: ORIGIN_API=curl`,
-a refused title or description (the owner rewords the eolivelli PR; never edit a PR text yourself), `MERGE=REFUSED`,
-`STEP_FAIL`. Each such line names its section of `REFERENCE.md`.
+(with the owner's command or steps: never run them), `ORIGIN_LABEL_MISSING`, `OLD_LAYOUT`, `READ_ONLY` and
+`WARNING: ORIGIN_API=curl`, a refused title or description (the owner rewords the eolivelli PR; never edit a PR text
+yourself), `MERGE=REFUSED`, `STEP_FAIL`. Each such line names its section of `REFERENCE.md`. After a `STEP_FAIL …
+MERGE_VERIFY` (the PR is merged, but not as agreed), make no sync until the owner says so.
 
 ## 7. Never
 
-- Never push, open or retarget anything on datastax/cassandra yourself, and never touch a `dse-to-cc5*` branch there.
-- Never force-push, merge, rebase, check out, create a local branch, or edit a file of the working tree.
-- Never write a PR title, description or comment on either repository yourself.
-- Never act on a PR without the `dse6-split` label, and never create the label `dse-to-hcd2`.
-- The full list, for the owner: `REFERENCE.md#never`.
+- Never push, open, retarget, merge or label anything on GitHub yourself, nor write a PR title, description or comment;
+  never touch a `dse-to-cc5*` branch on datastax/cassandra; never create the label `dse-to-hcd2`.
+- Never force-push, rebase, check out, create a local branch, or edit a file of the working tree.
+- Never act on a PR without the `dse6-split` label. The full list: `REFERENCE.md#never`.

@@ -31,14 +31,14 @@
 #                                                                and the PRs whose text is refused (writes nothing)
 #   ... [--json | --plan | --body-diff] --feat-leader <eolivelli|origin>
 #                                                                only when the owner said which side of a rebased
-#                                                                feature branch leads (see SKILL.md)
+#                                                                feature branch leads (REFERENCE.md#feature-branch)
 #   ... --verbose                                                with any mode: the full output on stdout (the table,
 #                                                                every step, every text, progress lines on stderr)
 #   bash .bob/skills/dse6-pr-sync/pr-sync-status.sh --merge <n> [--merge-message <file>]
 #                                                                only when the owner asks: the checks and the plan of
 #                                                                the squash merge of that one PR into the feature
 #                                                                branch on datastax/cassandra (its own consent question,
-#                                                                its own plan script; see SKILL.md)
+#                                                                its own plan script; REFERENCE.md#merge)
 #
 # The branch layout of 2026-11-18: the series targets the feature branch HCD-608-dse-to-hcd2-feat (its reviewed patches
 # are merged into it on datastax/cassandra; it is merged into main at the end), and HCD-608-integration holds every
@@ -58,8 +58,8 @@
 #   - the title and description of both PRs: the eolivelli ones, translated for datastax/cassandra (the references to
 #     the PRs of the fork become their origin PRs), must equal the origin ones,
 # and prints the next step (NEXT): one or more actions joined by "+" (RETARGET, PORT, UPDATE, RESTACK, BASE,
-# ORIGIN_LABEL, LABEL, BODY), or one of DONE, WAIT, SKIP, OWNER, STOP (see SKILL.md). The feature branch has a row of
-# its own, with its actions (FEAT_CREATE, FEAT_FF, FEAT_PUSH, FEAT_FORCE_ORIGIN, FEAT_FORCE_EOL, MAIN_FF, FEAT_PR,
+# ORIGIN_LABEL, LABEL, BODY), or one of DONE, WAIT, SKIP, OWNER, STOP (REFERENCE.md#next). The feature branch has a
+# row of its own, with its actions (FEAT_CREATE, FEAT_FF, FEAT_PUSH, FEAT_FORCE_ORIGIN, FEAT_FORCE_EOL, MAIN_FF, FEAT_PR,
 # FEAT_ORIGIN_PR, ORIGIN_LABEL, LABEL).
 #
 # The branches dse-to-cc5* (the project's own branches, with its notes and skills) live on eolivelli/cassandra only:
@@ -97,8 +97,8 @@ ORIGIN_REPO="datastax/cassandra"
 ORIGIN_OWNER="datastax"
 MAIN_BRANCH="main"
 # On 2026-11-14 both repositories renamed main-5.0 (HCD 2.0) to main and the former main (HCD 1.2, the 4.0 line) to
-# main-4.0. A branch named main-5.0 again, or an open PR with that base, is the old layout: STOP (see SKILL.md). A
-# PR merged into main-5.0 before the rename counts as merged into main.
+# main-4.0. A branch named main-5.0 again, or an open PR with that base, is the old layout: STOP
+# (REFERENCE.md#stop-old-layout). A PR merged into main-5.0 before the rename counts as merged into main.
 OLD_MAIN_BRANCH="main-5.0"
 # The HCD 1.2 line: never a base, never pushed.
 NEVER_BRANCH="main-4.0"
@@ -243,7 +243,8 @@ progress() {
 MODE=table
 CHECK_PR=""
 # --verbose, anywhere among the arguments: the full output of every mode on stdout (the table, every step, every text),
-# as before 2026-11-20, besides the files of the run directory. Without it, stdout is a short summary (see SKILL.md).
+# as before 2026-11-20, besides the files of the run directory. Without it, stdout is a short summary
+# (REFERENCE.md#output).
 VERBOSE=""
 ARGS=()
 for a in "$@"; do
@@ -1947,13 +1948,16 @@ body_tokens() {
 # diff; the number of a PR the same plan opens is shown as "#<origin PR of #<n>, opened by the plan>". For every PORT,
 # the title and the description it would write. Then the PRs whose text is refused, and a summary line. Sets BD_STATS
 # (one short entry per BODY and PORT, for the summary on stdout: "#<n> -> #<m> title, +<a>/-<b>" or "#<n> new PR,
-# <k> line(s)") and BD_SUMMARY (the summary line).
+# <k> line(s)"), BD_DIFF (of each BODY's PR: the title now and new when it changes, and the lines the description loses
+# and gains) and BD_SUMMARY (the summary line).
 BD_STATS=()
+declare -A BD_DIFF=()
 BD_SUMMARY=""
 body_diff() {
-  local n m k t b ot dir rc what add del st
+  local n m k t b ot dir rc what add del st x where=above
   local -a rewrite=() refused=() ports=() refused_lines=()
   BD_STATS=()
+  BD_DIFF=()
   dir="$TMP/body-diff"
   mkdir -p "$dir"
   for n in "${TOPO[@]}"; do
@@ -1989,6 +1993,7 @@ body_diff() {
       echo "  TITLE now: $ot"
       echo "  TITLE new: $t"
       st+=" title"
+      BD_DIFF[$n]="TITLE now: $ot"$'\n'"TITLE new: $t"
     fi
     if [[ "$what" == *description* ]]; then
       jq -r '.body // ""' <<<"${P_ORIGIN[$n]}" >"$dir/in"
@@ -2004,6 +2009,8 @@ body_diff() {
       read -r add del < <(awk '/^@@/ { h = 1; next } h && /^\+/ { a++ } h && /^-/ { d++ } END { print a + 0, d + 0 }' \
         "$dir/diff")
       if [[ "$st" == *" title" ]]; then st+=","; fi
+      x=$(awk '/^@@/ { h = 1; next } h && /^[-+]/' "$dir/diff")
+      if [[ -n "$x" ]]; then BD_DIFF[$n]="${BD_DIFF[$n]:+${BD_DIFF[$n]}$'\n'}$x"; fi
       st+=" +$add/-$del"
     fi
     BD_STATS+=("$st")
@@ -2011,8 +2018,11 @@ body_diff() {
   done
   [[ ${#refused_lines[@]} -eq 0 ]] || printf '%s\n' "${refused_lines[@]}"
   BD_SUMMARY="BODY_DIFF_SUMMARY: ${#rewrite[@]} origin PR(s) to rewrite (${rewrite[*]:-none}); ${#refused[@]} refused"
-  BD_SUMMARY+=" (${refused[*]:-none}); ${#ports[@]} PR(s) to port, their texts above (${ports[*]:-none})."
-  echo "$BD_SUMMARY"
+  BD_SUMMARY+=" (${refused[*]:-none}); ${#ports[@]} PR(s) to port, their texts @where@ (${ports[*]:-none})."
+  # The file has the texts above the line; the summary on stdout (without --verbose) points to the file.
+  echo "${BD_SUMMARY/@where@/above}"
+  [[ -n "$VERBOSE" ]] || where="in texts.txt"
+  BD_SUMMARY="${BD_SUMMARY/@where@/$where}"
 }
 
 # post_rules: the rules that need every evaluated PR, in this order. The texts' rules come after the others, each
@@ -2049,8 +2059,12 @@ row_anchor() {
     FEATURE) echo stop-feature; return 0 ;;
   esac
   case "$2" in
-    # The refusals of a title, a description or a commit message first: their texts quote a line of the PR.
+    # The refusals of a title, a description or a commit message first: their texts quote a line of the PR. Then the
+    # texts that name the preview or the integration branch among others (a branch the skill does not sync).
     "its title"*|"line "[0-9]*|"its description"*|"a commit message of"*) echo stop-text ;;
+    *"neither a "*|*"unexpected base"*|*"does not exist on $EOLIVELLI_REPO"*|*"without a PR"*) echo stop-branch-names ;;
+    *"is not the PR's commits"*|*"but no PR on $ORIGIN_REPO"*) echo stop-branch-names ;;
+    *"is merged into $OLD_MAIN_BRANCH"*) echo stop-stack ;;
     *"$OLD_MAIN_BRANCH"*|*"$NEVER_BRANCH"*) echo stop-old-layout ;;
     *"project's own branches"*) echo stop-private ;;
     *"gh cannot write"*) echo saml ;;
@@ -2062,8 +2076,9 @@ row_anchor() {
     *"label $ORIGIN_LABEL does not exist"*) echo stop-label ;;
     *"$PREVIEW_BRANCH"*|*"preview PR"*|*"the preview"*) echo stop-preview ;;
     *"$INTEG_BRANCH"*|*"integration"*) echo stop-integration ;;
-    *"closed without merge"*|*"is merged"*|*"merged origin PR"*|*"cycle of bases"*) echo stop-stack ;;
-    *"neither a "*|*"unexpected base"*|*"does not exist on $EOLIVELLI_REPO"*) echo stop-branch-names ;;
+    *"closed without merge"*|*"is merged"*|*"merged origin PR"*|*"cycle of bases"*|*"is not the branch of an open"*)
+      echo stop-stack ;;
+    *"are not the PR's commits"*) echo stop-stack ;;
     *) echo stop ;;
   esac
 }
@@ -2103,8 +2118,11 @@ print_table() {
 }
 
 # print_texts: the short lines of the texts a plan writes on datastax/cassandra (BD_STATS of body_diff): one per PR
-# when they are few, else one line for all.
+# when they are few, else one line for all; then, when they hold at most TEXTS_SHOWN lines in all, the changed lines of
+# every description rewrite (BD_DIFF) and every new title, so that the owner sees what the consent covers.
+TEXTS_SHOWN=40
 print_texts() {
+  local st n total=0
   [[ ${#BD_STATS[@]} -gt 0 ]] || return 0
   echo "TEXTS ${#BD_STATS[@]} (description rewrites and new PR texts; every diff and text in $RUN_DIR/texts.txt):"
   if [[ ${#BD_STATS[@]} -le 5 ]]; then
@@ -2112,69 +2130,106 @@ print_texts() {
   else
     echo "  $(printf '%s; ' "${BD_STATS[@]}" | sed 's/; $//')"
   fi
+  for st in "${BD_STATS[@]}"; do
+    n="${st%% *}"
+    n="${n#\#}"
+    [[ -z "${BD_DIFF[$n]:-}" ]] || total=$((total + $(wc -l <<<"${BD_DIFF[$n]}")))
+  done
+  if [[ $total -gt 0 && $total -le $TEXTS_SHOWN ]]; then
+    echo "TEXTS_CHANGES ($total line(s); the new PR texts in texts.txt):"
+    for st in "${BD_STATS[@]}"; do
+      n="${st%% *}"
+      n="${n#\#}"
+      if [[ -n "${BD_DIFF[$n]:-}" ]]; then
+        echo "  #$n:"
+        sed 's/^/    /' <<<"${BD_DIFF[$n]}"
+      fi
+    done
+  elif [[ $total -gt 0 ]]; then
+    echo "TEXTS_CHANGES: $total changed line(s), more than $TEXTS_SHOWN: the owner reads them in $RUN_DIR/texts.txt"
+  fi
 }
 
-# print_summary: the short summary of a status or a plan on stdout, bounded whatever the number of PRs but for the
-# rows that need attention (STOP, OWNER): the run directory, the feature branch's row, the counts, the PRs grouped by
-# NEXT (the actions; the SKIP PRs by the PR they wait for; DONE as a count), every STOP and OWNER row with its text and
-# the section of REFERENCE.md that explains it, and the texts the plan writes.
+# skip_key <n>: the group of a SKIP PR in the summary: the PR it waits for (down its chain of SKIP PRs that wait for
+# their lower PR), or, when the PR (or one of that chain) waits for something else, that PR's text.
+skip_key() {
+  local n="$1" l hops=0
+  if [[ "${P_TEXT[$n]}" != "its lower PR "* ]]; then
+    echo "SKIP (${P_TEXT[$n]%.}; see REFERENCE.md#skip)"
+    return 0
+  fi
+  l=$(lower_of "$n")
+  while [[ -n "$l" && "${P_CLASS[$l]:-}" == "SKIP" && "${P_TEXT[$l]}" == "its lower PR "* ]] &&
+    [[ $hops -lt ${#TOPO[@]} ]]; do
+    l=$(lower_of "$l")
+    hops=$((hops + 1))
+  done
+  if [[ -n "$l" && "${P_CLASS[$l]:-}" == "SKIP" ]]; then
+    l="$l, which waits: ${P_TEXT[$l]#it waits: }"
+    echo "SKIP (above #${l%.}; see REFERENCE.md#skip)"
+  else
+    echo "SKIP (above #$l, ${P_CLASS[$l]:-?}; see REFERENCE.md#skip)"
+  fi
+}
+
+# print_summary: the short summary of a status or a plan on stdout, bounded in lines whatever the number of PRs but for
+# the rows that need attention: the run directory, the feature branch's row, the counts; then what needs attention,
+# every line of it to be reported (SAML, the old layout, the missing label, every STOP and OWNER row with its text and
+# the section of REFERENCE.md that explains it, the SKIP PRs grouped by the PR they wait for); then the PRs with
+# actions grouped by NEXT, DONE as a count, and the texts the plan writes.
 print_summary() {
-  local n l k hops nx fnext
+  local n k nx fnext fa
   local -A grp=()
-  local -a keys=() attn=()
+  local -a keys=() skeys=() attn=()
   local done_n=0
   echo "RUN_DIR=$RUN_DIR (status.txt: every row; texts.txt: every text written on $ORIGIN_REPO)"
   fnext=$(jq -r '.next' <<<"$(feat_json)")
   case "$F_CLASS" in
     DONE) echo "FEATURE $FEAT_BRANCH: DONE" ;;
-    STOP|OWNER) echo "FEATURE $FEAT_BRANCH: $fnext: $F_TEXT (see REFERENCE.md#$(row_anchor FEATURE "$F_TEXT"))" ;;
+    STOP|OWNER)
+      fa=$(row_anchor STOP "$F_TEXT")
+      [[ "$fa" == stop-old-layout || "$fa" == stop-label ]] || fa=stop-feature
+      echo "FEATURE $FEAT_BRANCH: $fnext: $F_TEXT (see REFERENCE.md#$fa)" ;;
     *) echo "FEATURE $FEAT_BRANCH: $fnext" ;;
   esac
   jq -r '"PRS \(length) (ported \([.[] | select(.origin_pr.state == "open" or .origin_pr.state == "merged")] | length),"
     + " author problems \([.[] | select(.author_ok | not)] | length))"' <<<"$PR_RESULTS"
+  if [[ "$ORIGIN_API" == "curl" ]]; then
+    echo "READ_ONLY: gh cannot write to $ORIGIN_REPO (SAML): no action that writes there can be done until the owner" \
+      "authorizes the gh token for the $ORIGIN_OWNER organization: ${SSO_URL:-see gh auth status}" \
+      "(see REFERENCE.md#saml)"
+  fi
+  old_layout_note
+  if [[ "$ORIGIN_LABEL_EXISTS" != "yes" ]]; then
+    echo "ORIGIN_LABEL_MISSING: the label $ORIGIN_LABEL does not exist on $ORIGIN_REPO; the owner creates it:" \
+      "$ORIGIN_LABEL_CMD (see REFERENCE.md#stop-label)"
+  fi
   for n in "${TOPO[@]}"; do
     [[ -n "${EVALUATED[$n]:-}" ]] || continue
     nx=$(next_of "$n")
     case "${P_CLASS[$n]}" in
       DONE) done_n=$((done_n + 1)); continue ;;
-      ACT) k="$nx" ;;
-      SKIP)
-        l=$(lower_of "$n")
-        hops=0
-        while [[ -n "$l" && "${P_CLASS[$l]:-}" == "SKIP" && $hops -lt ${#TOPO[@]} ]]; do
-          l=$(lower_of "$l")
-          hops=$((hops + 1))
-        done
-        if [[ "${P_TEXT[$n]}" == "its lower PR "* && -n "$l" ]]; then
-          k="SKIP (above #$l, ${P_CLASS[$l]:-?}; see REFERENCE.md#skip)"
-        else
-          k="SKIP (${P_TEXT[$n]%.}; see REFERENCE.md#skip)"
-        fi ;;
+      ACT) k="$nx"; [[ -n "${grp[$k]+set}" ]] || keys+=("$k") ;;
+      SKIP) k=$(skip_key "$n"); [[ -n "${grp[$k]+set}" ]] || skeys+=("$k") ;;
       *)
         attn+=("${P_CLASS[$n]} #$n: ${P_TEXT[$n]} (see REFERENCE.md#$(row_anchor "${P_CLASS[$n]}" "${P_TEXT[$n]}"))")
         [[ -z "${P_OWNER_CMD[$n]}" ]] || attn+=("  owner command (the owner's, never run): ${P_OWNER_CMD[$n]}")
         [[ -z "${P_OWNER_STEPS[$n]}" ]] || attn+=("  owner steps (the owner's, never done): ${P_OWNER_STEPS[$n]}")
         continue ;;
     esac
-    [[ -n "${grp[$k]+set}" ]] || keys+=("$k")
     grp[$k]="${grp[$k]:-} #$n"
+  done
+  [[ ${#attn[@]} -eq 0 ]] || printf '%s\n' "${attn[@]}"
+  for k in ${skeys[@]+"${skeys[@]}"}; do
+    set -- ${grp[$k]}
+    echo "SKIP $# ${k#SKIP }: $*"
   done
   for k in ${keys[@]+"${keys[@]}"}; do
     set -- ${grp[$k]}
-    if [[ "$k" == "SKIP ("* ]]; then
-      echo "SKIP $# ${k#SKIP }: $*"
-    else
-      echo "$k $#: $*"
-    fi
+    echo "$k $#: $*"
   done
   [[ $done_n -eq 0 ]] || echo "DONE $done_n"
-  [[ ${#attn[@]} -eq 0 ]] || printf '%s\n' "${attn[@]}"
   print_texts
-  if [[ "$ORIGIN_LABEL_EXISTS" != "yes" ]]; then
-    echo "ORIGIN_LABEL_MISSING: the label $ORIGIN_LABEL does not exist on $ORIGIN_REPO; the owner creates it:" \
-      "$ORIGIN_LABEL_CMD (see REFERENCE.md#stop-label)"
-  fi
-  old_layout_note
 }
 
 # ── the plan script ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -2239,11 +2294,15 @@ emit_plan_header() {
   emit '# --verbose, stdout gets only the lines the user is told (the failure, the merge, the end with the new PRs);'
   emit '# the rest goes to $LOG.'
   emit 'set -eEuo pipefail'
+  emit '# fd 3: the lines for the user (say), stdout from the start; without --verbose stdout goes to the log later.'
+  emit 'exec 3>&1'
   emit 'export GIT_TERMINAL_PROMPT=0'
   emit "PLAN_ID=$(qv "$plan_id")"
   emit "REPO=$(qv "$REPO_DIR")"
   emit "WT=$(qv "$WORK_DIR/rebase-$plan_id")"
   emit "MARK=$(qv "$PLAN_FILE.started")"
+  emit "REASON=$(qv "$PLAN_FILE.reason")"
+  emit 'LOGGING=no'
   emit "CREATED=$created"
   emit "LOG=$(qv "$RUN_DIR/plan-run.log")"
   emit 'PLAN_ARG="${1:-}"'
@@ -2269,8 +2328,8 @@ emit_plan_header() {
   emit '}'
   emit '# say <line>: a line for the user, on stdout (and in the log without --verbose).'
   emit 'say() {'
-  emit '  echo "$*"'
-  emit '  if [[ -z "$VERBOSE" ]]; then echo "$*" >&3; fi'
+  emit '  if [[ -z "$VERBOSE" && "$LOGGING" == yes ]]; then echo "$*"; fi'
+  emit '  echo "$*" >&3'
   emit '}'
   emit '# fail_anchor <reason>: the section of REFERENCE.md that explains a STEP_FAIL reason.'
   emit 'fail_anchor() {'
@@ -2293,15 +2352,26 @@ emit_plan_header() {
   emit '    say "PLAN_DONE $PLAN_ID: steps 0 to $((STEPS_OK - 1)) OK${NEW_PRS:+; new PR(s):$NEW_PRS}; log: $LOG"'
   emit '  fi'
   emit '}'
+  emit '# stopped <reason>: reports the failed step once and stops. In a $(...) subshell it only leaves its reason in'
+  emit '# $REASON and exits: the main shell (its ERR trap) reports that reason instead of "the command above failed".'
   emit 'stopped() {'
-  emit '  say "STEP_FAIL $STEP: $* $(fail_anchor "$*")"'
+  emit '  local why="$*"'
+  emit '  if [[ $BASHPID != "$$" ]]; then'
+  emit '    printf "%s" "$why" >"$REASON"'
+  emit '    exit 1'
+  emit '  fi'
+  emit '  if [[ -s "$REASON" ]]; then why=$(<"$REASON"); fi'
+  emit '  rm -f "$REASON"'
+  emit '  # The section of REFERENCE.md only without --verbose (the line stays as it was with it).'
+  emit '  if [[ -z "$VERBOSE" ]]; then why+=" $(fail_anchor "$why")"; fi'
+  emit '  say "STEP_FAIL $STEP: $why"'
   emit '  if [[ -n "$VERBOSE" ]]; then'
   emit '    echo "PLAN_STOPPED $PLAN_ID: the steps after this one did not run."'
   emit '  else'
   emit '    DONE_TEXT="no step was done"'
   emit '    if [[ $STEPS_OK -gt 0 ]]; then DONE_TEXT="steps 0 to $((STEPS_OK - 1)) were done before it"; fi'
-  emit '    say "PLAN_STOPPED $PLAN_ID: the steps after this one did not run; $DONE_TEXT${NEW_PRS:+; new PR(s):$NEW_PRS};" \'
-  emit '      "log: $LOG"'
+  emit '    DONE_TEXT+="${NEW_PRS:+; new PR(s):$NEW_PRS}"'
+  emit '    say "PLAN_STOPPED $PLAN_ID: the steps after this one did not run; $DONE_TEXT; log: $LOG"'
   emit '  fi'
   emit '  cleanup'
   emit '  remove_texts'
@@ -2441,20 +2511,35 @@ emit_plan_header() {
   emit '}'
   emit ''
   emit "echo \"PLAN \$PLAN_ID\""
-  emit 'GOT=$(git hash-object --no-filters -- "${BASH_SOURCE[0]}" 2>/dev/null || true)'
+  emit 'GOT=$(git -C "$REPO" hash-object --no-filters -- "${BASH_SOURCE[0]}" 2>/dev/null || true)'
+  emit 'if [[ ! "$GOT" =~ ^[0-9a-f]{40,64}$ ]]; then'
+  emit '  echo "PLAN_CHANGED $PLAN_ID: git cannot hash this file, so it cannot be checked against the" \'
+  emit '    "consent; nothing was done (see REFERENCE.md#plan-changed)."'
+  emit '  exit 1'
+  emit 'fi'
   emit 'if [[ ! "$PLAN_ARG" =~ ^[0-9a-f]{8}$ || "$PLAN_ARG" != "${GOT:0:8}" ]]; then'
-  emit '  echo "PLAN_CHANGED $PLAN_ID: this file is plan ${GOT:0:8} now, not the plan ${PLAN_ARG:-(none given)} of the" \'
-  emit '    "consent: it was changed after the consent, or the RUN line was not run as printed; nothing was done." \'
+  emit '  echo "PLAN_CHANGED $PLAN_ID: this file is plan ${GOT:0:8} now, not the plan" \'
+  emit '    "${PLAN_ARG:-(none given)} of the consent: it was changed after the consent, or the RUN line was not run as printed; nothing was done." \'
   emit '    "Make a new plan and ask again (see REFERENCE.md#plan-changed)."'
   emit '  exit 1'
   emit 'fi'
-  emit "(( \$(date +%s) - CREATED <= $PLAN_MAX_AGE )) || { echo \"PLAN_EXPIRED \$PLAN_ID: the plan is older than $((PLAN_MAX_AGE / 3600)) hours; nothing was done. Make a new one (see REFERENCE.md#plan-expired).\"; exit 1; }"
-  emit "[[ ! -e \"\$MARK\" ]] || { echo \"PLAN_ALREADY_RUN \$PLAN_ID: this plan was already run once; nothing was done. Make a new one (see REFERENCE.md#plan-expired).\"; exit 1; }"
+  emit 'rm -f "$REASON"'
+  emit "if (( \$(date +%s) - CREATED > $PLAN_MAX_AGE )); then"
+  emit "  echo \"PLAN_EXPIRED \$PLAN_ID: the plan is older than $((PLAN_MAX_AGE / 3600)) hours; nothing was done.\" \\"
+  emit '    "Make a new one (see REFERENCE.md#plan-expired)."'
+  emit '  exit 1'
+  emit 'fi'
+  emit 'if [[ -e "$MARK" ]]; then'
+  emit '  echo "PLAN_ALREADY_RUN $PLAN_ID: this plan was already run once; nothing was done. Make a new one" \'
+  emit '    "(see REFERENCE.md#plan-expired)."'
+  emit '  exit 1'
+  emit 'fi'
   emit ': >"$MARK"'
-  emit '# Without --verbose: stdout to the log, the lines for the user through say (fd 3).'
+  emit '# Without --verbose: stdout and stderr to the log, the lines for the user through say (fd 3).'
   emit 'if [[ -z "$VERBOSE" ]]; then'
   emit '  mkdir -p "$(dirname "$LOG")"'
-  emit '  exec 3>&1 >>"$LOG" 2>&1'
+  emit '  exec >>"$LOG" 2>&1'
+  emit '  LOGGING=yes'
   emit 'fi'
   emit 'echo "STEP $STEP"'
 }
@@ -2467,7 +2552,7 @@ write_plan_file() {
   # Old plans (and their marks and body files) are of no use once expired.
   find "$WORK_DIR" -maxdepth 1 -type f \( -name 'plan-*' -o -name 'body-*' \) -mmin +$((PLAN_MAX_AGE / 60)) -delete 2>/dev/null || true
   printf '%s\n' "${PLAN_LINES[@]}" >"$PLAN_FILE"
-  PLAN_HASH=$(git hash-object --no-filters -- "$PLAN_FILE") || die "git hash-object failed on $PLAN_FILE"
+  PLAN_HASH=$(git -C "$REPO_DIR" hash-object --no-filters -- "$PLAN_FILE") || die "git hash-object failed on $PLAN_FILE"
   PLAN_HASH="${PLAN_HASH:0:8}"
 }
 
@@ -2966,7 +3051,7 @@ gen_plan() {
 
   # The short consent, bound to the plan file by its hash (the plan script refuses to run under another one): the
   # writes counted by kind, on each repository; every step and the long text above are in the run directory.
-  local of=0 ef=0 x eparts=()
+  local of=0 ef=0 above=0 x eparts=()
   for x in ${force_list[@]+"${force_list[@]}"}; do
     case "$x" in origin\ *) of=$((of + 1)) ;; eolivelli\ *) ef=$((ef + 1)) ;; esac
   done
@@ -2977,6 +3062,8 @@ gen_plan() {
   c_elabel=$((c_elabel + n_label))
   CONSENT="yes, run sync plan $PLAN_HASH: $of force-push(es), $c_obase base change(s), ${#rewrite_list[@]} description"
   CONSENT+=" rewrite(s), $c_onew new PR(s)"
+  # The PORT (end) steps: the numbers of the origin PRs this plan opens, written into the descriptions it wrote.
+  [[ ${#fill_list[@]} -eq 0 ]] || CONSENT+=", ${#fill_list[@]} description fill(s)"
   [[ $c_opush -eq 0 ]] || CONSENT+=", $c_opush push(es) without force"
   [[ $c_olabel -eq 0 ]] || CONSENT+=", $c_olabel label(s)"
   CONSENT+=" on $ORIGIN_REPO"
@@ -2984,11 +3071,16 @@ gen_plan() {
   [[ $c_ebase -eq 0 ]] || eparts+=("$c_ebase base change(s)")
   [[ $c_epush -eq 0 ]] || eparts+=("$c_epush push(es) without force")
   [[ $c_enew -eq 0 ]] || eparts+=("$c_enew new PR(s)")
-  [[ $c_elabel -eq 0 && "$label_create" != "yes" ]] || eparts+=("$c_elabel label(s) and link comment(s)")
+  [[ $c_elabel -eq 0 ]] || eparts+=("$c_elabel label(s) and link comment(s)")
+  [[ "$label_create" != "yes" ]] || eparts+=("the label $PORTED_LABEL created")
   if [[ ${#eparts[@]} -gt 0 ]]; then
     CONSENT+="; $(printf '%s, ' "${eparts[@]}" | sed 's/, $//') on $EOLIVELLI_REPO"
   fi
+  for x in ${skipped[@]+"${skipped[@]}"}; do
+    [[ "$x" != *"above the rebased"* ]] || above=$((above + 1))
+  done
   [[ ${#skipped[@]} -eq 0 ]] || CONSENT+="; ${#skipped[@]} not touched (STOP, OWNER or SKIP)"
+  [[ $above -eq 0 ]] || CONSENT+=", $above of them left on old commits above a rebased stack"
 }
 
 # print_plan <feature steps: all, branch or none> <PR numbers>: generates and prints the plan (PLAN=, the steps,
@@ -3023,27 +3115,28 @@ print_plan() {
   plan_out "PLAN=READY ($PLAN_N_STEPS step(s), in this order; step 0 re-checks every SHA, base and state read here"
 }
 
-# plan_out <first line without its end>: prints a plan made by gen_plan or merge_mode (PLAN_STEPS, CONSENT_DETAIL,
+# plan_out <first line without its end, in one or more words>: prints a plan made by gen_plan or merge_mode (PLAN_STEPS, CONSENT_DETAIL,
 # CONSENT, PLAN_FILE, PLAN_HASH): all of it to plan.txt in the run directory; on stdout, the steps and the long consent
 # text only with --verbose, then the short CONSENT line and the RUN line.
 plan_out() {
+  local first="$*"
   open_run_dir
   {
-    echo "$1):"
+    echo "$first):"
     printf '%s\n' "${PLAN_STEPS[@]}"
     echo "CONSENT_DETAIL=$CONSENT_DETAIL"
     echo "CONSENT=$CONSENT"
-    echo "RUN=bash $PLAN_FILE $PLAN_HASH"
+    echo "RUN=bash $(qv "$PLAN_FILE") $PLAN_HASH"
   } >"$RUN_DIR/plan.txt"
   if [[ -n "$VERBOSE" ]]; then
-    echo "$1):"
+    echo "$first):"
     printf '%s\n' "${PLAN_STEPS[@]}"
     echo "CONSENT_DETAIL=$CONSENT_DETAIL"
   else
-    echo "$1; every step and the full text of the consent in $RUN_DIR/plan.txt)"
+    echo "$first; every step and the full text of the consent in $RUN_DIR/plan.txt)"
   fi
   echo "CONSENT=$CONSENT"
-  echo "RUN=bash $PLAN_FILE $PLAN_HASH"
+  echo "RUN=bash $(qv "$PLAN_FILE") $PLAN_HASH"
 }
 
 # ── --merge <n>: the squash merge of one PR into the feature branch ──────────────────────────────────────────────────
@@ -3463,7 +3556,10 @@ merge_mode() {
   CONSENT="$CONSENT verify the squash and fast-forward eolivelli $FEAT_BRANCH to it (no force); $children_text; no other"
   CONSENT_DETAIL="$CONSENT PR is merged, no force-push. Proceed? (yes / no)"
   CONSENT="yes, merge #$n at ${sha:0:10} into $FEAT_BRANCH as plan $PLAN_HASH$despite"
-  plan_out "MERGE=READY ($PLAN_N_STEPS step(s), in this order; step 0 re-checks every SHA, base, review, review thread and check read here"
+  [[ -z "$draft_text" ]] || CONSENT+=", marking it ready for review first"
+  CONSENT+=", then fast-forward eolivelli $FEAT_BRANCH to the squash"
+  plan_out "MERGE=READY ($PLAN_N_STEPS step(s), in this order; step 0 re-checks every SHA, base, review, review thread" \
+    "and check read here"
   rate_note
   exit 0
 }
