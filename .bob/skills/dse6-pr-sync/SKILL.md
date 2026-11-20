@@ -200,9 +200,9 @@ translates, the same way for a `PORT` and a `BODY`:
 - `#80` and `eolivelli/cassandra#80`, for a PR of the series (fork PR #80), become `#<m>`, its origin PR (open or
   merged; for a fork PR closed after its origin PR was merged, such as P00 to P02 and the first P03, that merged PR);
   `https://github.com/eolivelli/cassandra/pull/80` (also `/files`, `/commits`) becomes the URL of that origin PR;
-- an open PR of the series with no origin PR yet becomes the words `a later PR` (`PR #80` too); in a plan that ports
-  it, its number is filled in at the end of that plan; a text written with `a later PR` gets the number at the first
-  sync after that PR is on datastax/cassandra (a `BODY`);
+- an open PR of the series with no origin PR yet becomes the words `a later PR` (`PR #80`, `the PR #80` and `the #80`
+  too); in a plan that ports it, its number is filled in at the end of that plan; a text written with `a later PR` gets
+  the number at the first sync after that PR is on datastax/cassandra (a `BODY`);
 - the phrases `, ported from #79` and ` (ported from #79)` are removed, and `fork PR #80` becomes `#<m>`;
 - a URL of a branch, a file at a branch or a comparison (`tree/`, `blob/`, `commits/`, `compare/`) of
   `github.com/eolivelli/cassandra` becomes the same URL on `github.com/datastax/cassandra` when its branches are among
@@ -215,15 +215,17 @@ label, no text; the PRs above it are a `SKIP` as usual) when a line:
 - names a fork PR the translation cannot map: a number that is not a PR of the series (an issue of the fork, a list item
   `#1`, a datastax/cassandra number written bare), a closed fork PR whose origin PR is not merged, a PR whose origin PR
   was closed without merge;
-- says that a closed fork PR is closed (`#79 is closed`): on datastax/cassandra its number is a merged PR;
+- says that a closed fork PR is closed (the word `closed` in the same sentence, up to 60 characters after the reference
+  or 30 before it: `#79 is closed`, `Closed: #79`): on datastax/cassandra its number is a merged PR;
+- glues a PR number to a word (`PR#80`), which the translation would not see;
 - links to a PR with no origin PR yet (write `#80` instead, which becomes `a later PR`), or to a branch of the fork that
   is not on datastax/cassandra outside an inline Markdown link (a plain, angle-bracket or reference-style URL, a link to
   a commit);
 - still says `ported from` before a fork PR, or `fork PR`;
 - or, after the translation, names a `dse-to-cc5*` branch (the path `docs/dse-to-cc5/` is fine) or holds a word of the
   guard list (`PUBLIC_DENY_RE` in the script: the fork owner's name and a list of tool and vendor names and attribution
-  phrases, in any case); or when the title is longer than 256 characters, or the description than 65536 (GitHub's
-  limits).
+  phrases, in any case, also a phrase split by a line break); or when the title is longer than 256 characters, or the
+  description than 65536 (GitHub's limits).
 
 The same guard applies to everything else the skill writes on datastax/cassandra: the messages of the commits it pushes
 for a PR (a `STOP` too) and the squash message of § 9 (`MERGE=REFUSED`); the labels it adds there and the feature
@@ -236,11 +238,13 @@ lines and blank lines at the end (GitHub keeps what its web page sends), so an e
 `BODY`; any other edit made on datastax/cassandra is overwritten by the next `BODY` (the consent says how many). It is
 planned only for an open origin PR, of a PR that is an action or `DONE` (never a merged or closed origin PR, never the
 feature branch's PR against `main`, which is not a row of the table, never a PR outside the series), after every push
-and base change of the plan; the plan reads both texts again first and stops (`LEASE`) if one changed since the plan
-was made. An open origin PR by someone else (or with its head elsewhere) whose text no longer matches is a `STOP`: the
-skill never writes it. A re-landed PR (§ 5) gets the title of its own eolivelli PR; a merged origin PR of the old branch
-with the same title is never touched, nor is any merged origin PR: their texts, and the squash commits made from them,
-stay as they were merged. To see the change before the consent:
+and base change of the plan; the plan reads both texts again first and stops (`LEASE`) if one changed since the plan was
+made (its author too). A PR above a `STOP`, `OWNER` or `SKIP` PR gets no `BODY` (it stays `DONE`, as the PRs above such
+a PR get no action). An open origin PR by someone else (or with its head elsewhere) whose text no longer matches is a
+`STOP`: the skill never writes it (when the only difference is the number of a PR the same plan opens, it stays `DONE`,
+and the next status stops it). A re-landed PR (§ 5) gets the title of its own eolivelli PR; a merged origin PR of the
+old branch with the same title is never touched, nor is any merged origin PR: their texts, and the squash commits made
+from them, stay as they were merged. To see the change before the consent:
 
 ```bash
 bash .bob/skills/dse6-pr-sync/pr-sync-status.sh --body-diff
@@ -251,7 +255,7 @@ It reads like a status run (the same REST budget), writes nothing, and prints fo
 the unified diff of the description (current origin text against the new one, both in the comparison form), and
 `BODY_DIFF_END #<n>`; for each `PORT` a block `BODY_PORT #<n> (a new origin PR)` with the title and the description it
 writes, up to `BODY_PORT_END #<n>`; then, after the blocks, a line `BODY_REFUSED #<n>: <why>` for each refused PR, and
-`BODY_DIFF_SUMMARY: <k> origin PR(s) to rewrite (#…); <j> refused (#…); <p> PR(s) to port, their texts above (#…).`
+`BODY_DIFF_SUMMARY: <k> origin PR(s) to rewrite (#…); <j> refused (#…); <p> PR(s) to port, …`.
 It covers the whole series, like `--plan`.
 
 *For the owner.* Write the eolivelli descriptions as before, naming the other PRs of the series `#80`: the skill writes
@@ -586,7 +590,7 @@ The reasons you may see:
 | `PRIVATE: …` | A push to datastax/cassandra, or a PR head or base, title or description there, named a `dse-to-cc5*` branch; refused before it ran. Never expected: tell the user. |
 | `PUBLIC: …` | A title or description to write on datastax/cassandra holds a word of the guard (**Titles and descriptions**); refused before it was written. Never expected: tell the user. |
 | `LEASE: the title or the description of eolivelli/cassandra#… changed since the plan was made` | The owner edited the eolivelli PR after the plan (a `PORT` or `BODY` writes the text the consent covered); nothing of that step was written. |
-| `LEASE: the state, title or description of datastax/cassandra#… changed since the plan was made` | Someone edited the origin PR (or closed or merged it) after the plan; its text was not overwritten. |
+| `LEASE: the state, author, title or description of datastax/cassandra#… changed since the plan was made` | Someone edited the origin PR (or closed or merged it) after the plan; its text was not overwritten. |
 | `the command above failed (exit …)` | A git or gh command failed; its error is printed just above (for example a push `rejected` or `stale info`, which is a lease failure too). |
 | `interrupted` | The plan was stopped (Ctrl-C or killed). |
 | `LEASE: the state, reviews, review threads or checks of datastax/cassandra#… changed since the consent …` | A merge plan (§ 9): a review, a thread, a check or the PR changed after the consent; nothing was merged. Make a new merge check and ask again, only if the user asks. |
