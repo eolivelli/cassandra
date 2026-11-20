@@ -1436,16 +1436,16 @@ could not be made, and does not count, when the tool exits 2 (nothing inspected:
 metadata directory), an `INSPECTION_ERROR` of the commit log or the metadata directory, or an `UNREADABLE_INPUT`: fix
 the tool's options (for example `--conf-dir`) or the permissions (run it as root or as DSE's OS user) and run it again;
 if it still cannot inspect the node, stop and report. A rollback removes the files behind the three findings (section 4:
-HCD 2.0's commit log segments, `commitlog/*.log.replayed`, `dse-peers-seen` and the import markers under
-`metadata/nodes/`), so they hold on a node upgraded again too. Run the tool from a scratch directory with room for the
-unpacked tarball: the HCD 2.0 tarball file, which the staging keeps on the node, unpacked into, for example,
-`/tmp/hcd-check`, with `JAVA_HOME=<jdk17> /tmp/hcd-check/tools/bin/dsepreflight`. If the node lacks the tarball file or
-JDK 17, copy them into a scratch directory, JDK 17 as its tarball or its unpacked tree: from the staging host, or from
-another node through the jump host, with `scp -rp <staging host>:<path> <scratch directory>` run on this node, pushed
-from a jump host, or `tar -c … | ssh <this node> tar -x …` (do not assume `rsync`, or ssh between production nodes).
-Never copy another node's `<hcd>`: an upgraded node's `logs/`, its `conf/` with its addresses, data center and rack, and
-its `data/` would come along. Never write into `<hcd>` or `CASSANDRA_LOG_DIR`: they hold the evidence of sub-step 2,
-kept for the report, and `<hcd>` is the staging.
+HCD 2.0's commit log segments, `commitlog/*.log.replayed`, `dse-peers-seen` and the import marker
+`metadata/nodes/.imported-by-hcd`), so they hold on a node upgraded again too. Run the tool from a scratch directory
+with room for the unpacked tarball: the HCD 2.0 tarball file, which the staging keeps on the node, unpacked into, for
+example, `/tmp/hcd-check`, with `JAVA_HOME=<jdk17> /tmp/hcd-check/tools/bin/dsepreflight`. If the node lacks the tarball
+file or JDK 17, copy them into a scratch directory, JDK 17 as its tarball or its unpacked tree: from the staging host,
+or from another node through the jump host, with `scp -rp <staging host>:<path> <scratch directory>` run on this node,
+pushed from a jump host, or `tar -c … | ssh <this node> tar -x …` (do not assume `rsync`, or ssh between production
+nodes). Never copy another node's `<hcd>`: an upgraded node's `logs/`, its `conf/` with its addresses, data center and
+rack, and its `data/` would come along. Never write into `<hcd>` or `CASSANDRA_LOG_DIR`: they hold the evidence of
+sub-step 2, kept for the report, and `<hcd>` is the staging.
 
 **If sub-step 2 or 3 shows that HCD 2.0 started since the drain**, DSE must not start on this node (it refuses HCD 2.0's
 commit log, step 3): a refusal at startup is handled as step 4 says (its text in appendix A; fix the setting and start
@@ -2161,7 +2161,7 @@ DSE's base data directory, `/var/lib/cassandra` for a package install; its commi
 `commitlog/CommitLog-7-*.log`, flushed by the successful drain of step 4: DSE refuses them, `Unsupported commit log
 version 7`; `commitlog/*.log.replayed`; its hints `hints/*-2.hints`, `hints/*-2.crc32`, `hints/*-2-Statistics.hints`,
 `saved_caches/*`, `<first data directory>/system/_paxos_repair_state/` (the block has moved its files into the
-quarantine), `metadata/nodes/.imported-by-hcd-*`, `metadata/nodes/.hcd-import-marker.tmp`, `metadata/dse-peers-seen`,
+quarantine), `metadata/nodes/.imported-by-hcd`, `metadata/nodes/.hcd-import-marker.tmp`, `metadata/dse-peers-seen`,
 `metadata/dse-peers-seen.tmp`); keep the `bb` sstables, DSE's own hints, `metadata/nodes/local` and
 `metadata/nodes/peers` (no DSE segment `CommitLog-680-*` can be in the commit log directory: DSE cannot have run since
 the upgrade), and the transaction logs `bb_txn_<type>_<id>.log` that a drain or a crash left in the table directories of
@@ -3404,7 +3404,7 @@ HCD 2.0 may give first for it. Then: section 3b step 3 says what a first start w
 `nodes.migrated`, and nothing refuses that start); section 4 step 5 stops and reports the rollback of such a node, whose
 start also wrote files DSE cannot read, and says what that rollback also needs (the move back of the directory among
 it); appendix A.2's refusal of a node that already ran without the mode points there when `nodes/local` is missing;
-section 4's list of the files HCD 2.0 leaves names the import marker and its temporary file as HCD 2.0 now names them,
+section 4's list of the files HCD 2.0 leaves names the import marker and its temporary file as HCD 2.0 then named them,
 `metadata/nodes/.imported-by-hcd-*` and `metadata/nodes/.hcd-import-marker.tmp`. Then: section 3b step 1 copies DSE's
 node metadata directory (`<metadata_directory>/nodes`, which the snapshot does not hold) to
 `<copies>/pre-hcd-<timestamp>/nodes`, under the snapshot's name, with `cp -a`, and checks the copy (a failure that stays
@@ -3569,6 +3569,8 @@ Then: the restart of every DSE node after the last rollback (section 4) is made 
 which one DSE node kept refusing messages to the rolled-back node until that restart; the signs listed in section 4 and
 section 6 name `READS.MULTI_RANGE_READ`, `serializedSize() called with non-matching version` and the timeouts of writes
 and of reads at `ALL`, and the count of the refusal lines counts that line too.
+Then: section 4's list of the files HCD 2.0 leaves names the import marker as one file of a fixed name,
+`metadata/nodes/.imported-by-hcd`, which no longer carries the node's host id *(unit tests only)*.
 
 ## <a id="r"></a>Appendix R. Where each step went
 

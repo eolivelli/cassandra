@@ -953,6 +953,9 @@ In the order of the reference; anchors without ids are not listed.
   names, `.imported-by-hcd-*` and `.hcd-import-marker.tmp` (cleanup C7 of `plan/patches.md`, P04, `d5d5c0e7c3` on
   the integration branch: `CC4UpgradeNodesPersistence.IMPORT_MARKER_PREFIX` and `MARKER_TEMP_NAME`, in
   `Dse6UpgradeNodesPersistence` since 3fc); no node in production carries the old names.
+- 3fi (2026-11-20, the review of P04's origin PR): the import marker is one file of a fixed name,
+  `.imported-by-hcd` (`Dse6UpgradeNodesPersistence.IMPORT_MARKER_NAME`), without the host id; its temporary file
+  keeps its name; no released build wrote the per host id name.
 
 ### `s4-logs`
 
