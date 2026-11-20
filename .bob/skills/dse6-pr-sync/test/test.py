@@ -57,6 +57,11 @@ INTEG = 'HCD-608-integration'
 
 FAILS = []
 CRASHES = []
+# The plan files a scenario changed on purpose (edit_plan): run_plan passes their new hash as the plan id.
+EDITED = set()
+# Every section of REFERENCE.md that an output of the script or of a plan script named (t_skill_files checks them).
+ANCHORS = set()
+ANCHOR_RE = re.compile(r'REFERENCE\.md#([A-Za-z0-9_-]+)')
 CHECKS = [0]
 ROOT = ''
 TOOLS_DIR = ''
@@ -231,12 +236,15 @@ class Env:
         n = len(read(self.calls).splitlines()) if os.path.exists(self.calls) else 0
         return refs, n, read(self.state)
 
-    def run(self, *args, script=None):
-        """Runs the status script; checks that it wrote nothing (no write call of gh, no ref moved, no state change)."""
+    def run(self, *args, script=None, compact=False):
+        """Runs the status script; checks that it wrote nothing (no write call of gh, no ref moved, no state change).
+        With --verbose (the full output, which the scenarios read), unless compact (the default output)."""
         refs, n, state = self.snapshot()
-        r = subprocess.run(['bash', script or self.script] + list(args), cwd=self.repo, capture_output=True,
+        extra = [] if compact or '--verbose' in args else ['--verbose']
+        r = subprocess.run(['bash', script or self.script] + list(args) + extra, cwd=self.repo, capture_output=True,
                            text=True, env=self.env(), timeout=300)
         refs2, _, state2 = self.snapshot()
+        ANCHORS.update(ANCHOR_RE.findall(r.stdout + r.stderr))
         new = [json.loads(x) for x in (read(self.calls).splitlines()[n:] if os.path.exists(self.calls) else [])]
         writes = [c for c in new if any(c[:len(w)] == w for w in WRITE_CALLS)
                   or (c[:2] == ['gh', 'api'] and '--method' in c) or 'mutation' in ' '.join(c)]
@@ -249,13 +257,26 @@ class Env:
         return r.returncode, r.stdout, r.stderr
 
     def plan_path(self, out):
-        m = re.search(r'^RUN=bash (\S+)$', out, re.M)
+        m = re.search(r'^RUN=bash (\S+) [0-9a-f]{8}$', out, re.M)
         need(m is not None, 'no RUN line in:\n' + out)
         return m.group(1)
 
-    def run_plan(self, out, **kw):
-        r = subprocess.run(['bash', self.plan_path(out)], cwd=self.repo, capture_output=True, text=True,
-                           env=self.env(**kw), timeout=300)
+    def plan_id(self, out):
+        m = re.search(r'^RUN=bash \S+ ([0-9a-f]{8})$', out, re.M)
+        need(m is not None, 'no RUN line in:\n' + out)
+        return m.group(1)
+
+    def run_plan(self, out, verbose=True, plan_id=None, **kw):
+        """Runs the plan script of the RUN line with its plan id (with the new hash of a plan that edit_plan changed),
+        with --verbose unless verbose is False."""
+        path = self.plan_path(out)
+        if plan_id is None:
+            plan_id = self.plan_id(out)
+            if path in EDITED:
+                plan_id = sh('git', 'hash-object', '--no-filters', '--', path)[:8]
+        r = subprocess.run(['bash', path, plan_id] + (['--verbose'] if verbose else []), cwd=self.repo,
+                           capture_output=True, text=True, env=self.env(**kw), timeout=300)
+        ANCHORS.update(ANCHOR_RE.findall(r.stdout + r.stderr))
         return r.returncode, r.stdout + r.stderr
 
     def ref(self, repo, b):
@@ -303,8 +324,16 @@ def nexts(out):
     return dict(re.findall(r'^#(\d+) .*\n(?:    .*\n)*?    NEXT    (\S+?):', out, re.M))
 
 
+def compact_file(out, name):
+    """A file of the run directory that a compact output names (RUN_DIR=, or the path in PLAN=READY or MERGE=READY)."""
+    m = re.search(r'^RUN_DIR=(\S+)', out, re.M) or re.search(r'in (\S+)/plan\.txt\)$', out, re.M)
+    need(m is not None, 'no run directory in:\n' + out)
+    return read(os.path.join(m.group(1), name))
+
+
 def consent(out):
-    m = re.search(r'^CONSENT=(.*)$', out, re.M)
+    """The long text of the consent (CONSENT_DETAIL, printed with --verbose), which names every write."""
+    m = re.search(r'^CONSENT_DETAIL=(.*)$', out, re.M)
     return m.group(1) if m else ''
 
 
@@ -347,6 +376,7 @@ def edit_plan(path, old, new, regex=False):
         s2 = s.replace(old, new)
     need(n == 1, 'the plan edit matched %d times: %s' % (n, old))
     write(path, s2)
+    EDITED.add(path)
 
 
 # ── scenarios ────────────────────────────────────────────────────────────────
@@ -2414,8 +2444,20 @@ def t_merge_happy():
           squash_body(out) == 'The test fixtures of the series.', repr(squash_body(out)))
     check('the plan marks the draft ready before the merge', step_no(out, 'is a draft: mark it ready') is not None
           and step_no(out, 'is a draft: mark it ready') < step_no(out, 'squash-merge origin PR'), out)
-    rc, log = e.run_plan(out)
+    # The default (compact) output: the facts, no step, the short consent bound to the plan file; that plan is run.
+    rc, out, err = e.run('--merge', '77', compact=True)
+    pid = e.plan_id(out)
+    check('--merge 77, compact: the short consent names the PR, the head and the plan id (the plan file\'s hash)',
+          rc == 0 and re.search(r'^CONSENT=(.*)$', out, re.M).group(1)
+          == 'yes, merge #77 at %s into %s as plan %s' % (sha[:10], FEAT, pid)
+          and pid == sh('git', 'hash-object', '--no-filters', '--', e.plan_path(out))[:8]
+          and squash_body(out) == 'The test fixtures of the series.' and not re.search(r'^  \d+\. ', out, re.M)
+          and 'CONSENT_DETAIL=' not in out and 'squash-merge origin PR #%d' % m in compact_file(out, 'plan.txt'),
+          out + err)
+    rc, log = e.run_plan(out, verbose=False)
     check('the merge plan ran', rc == 0 and 'PLAN_DONE' in log and 'SQUASH_OK' in log and 'FEAT_FF_OK' in log, log)
+    check('the merge plan, compact: the lines of the merge and the end only, no STEP line',
+          not re.search(r'^STEP', log, re.M) and len(log.splitlines()) <= 10 and 'MERGE_DONE #77' in log, log)
     mg = merges(e)
     check('one squash, with the agreed subject and body, no trailer',
           len(mg) == 1 and mg[0]['message'] == subject + '\n\nThe test fixtures of the series.', str(mg))
@@ -2538,6 +2580,11 @@ def t_merge_old_approval():
           and 'no PR is stacked on %s' % head in c, out + err)
     check('the body from the file, without trailers', squash_body(out) == 'Why: the dtests leave nodes behind.',
           repr(squash_body(out)))
+    rc, out2, err = e.run('--merge', '75', '--merge-message', msg, compact=True)
+    check('compact: the short consent keeps the reasons for caution', rc == 0
+          and re.search(r'^CONSENT=(.*)$', out2, re.M).group(1)
+          == 'yes, merge #75 at %s into %s as plan %s DESPITE the approval is only at an older commit, changes ' \
+             'requested, 1 unresolved review thread(s)' % (e.ref(e.ori, head)[:10], FEAT, e.plan_id(out2)), out2 + err)
     check('no ready step for a ready PR', step_no(out, 'mark it ready') is None, out)
     rc, log = e.run_plan(out)
     mg = merges(e)
@@ -3078,6 +3125,198 @@ def t_merge_message_guard():
           and 'MERGE=REFUSED: #77 is not fully synced (NEXT BODY' in out and merges(e) == [], out + err)
 
 
+# ── the compact output, the plan id, the skill's files ──────────────────────
+
+SKILL_DIR = os.path.dirname(HERE)
+# The bounds of the compact summary of a plan of 40 PRs (the run directory's path included, which is long here).
+COMPACT_MAX_LINES = 12
+COMPACT_MAX_BYTES = 3000
+SKILL_MAX_LINES = 200
+SKILL_MAX_BYTES = 8192
+
+
+def big_series(e, k=40):
+    """A stack of k PRs, #200 on the feature branch, each next one on the previous, each naming the one below."""
+    prev = 'main'
+    for i in range(k):
+        b = 'dse6/p%03d-big' % (100 + i)
+        e.branch(b, prev, ['g%03d' % i])
+        e.eolpr(200 + i, b, FEAT if i == 0 else prev, body='Stacked on #%d.' % (199 + i) if i else 'The bottom.')
+        prev = b
+    return ['dse6/p%03d-big' % (100 + i) for i in range(k)]
+
+
+def bounded(name, out, lines=COMPACT_MAX_LINES, size=COMPACT_MAX_BYTES):
+    n, b = len(out.splitlines()), len(out.encode())
+    check('%s: compact stdout within %d lines and %d bytes (%d lines, %d bytes)' % (name, lines, size, n, b),
+          n <= lines and b <= size, out)
+
+
+def short_consent(e, out):
+    """The short consent and its plan id, which must be the RUN line's and the plan file's hash."""
+    m = re.search(r'^CONSENT=yes, run sync plan ([0-9a-f]{8}): (.*)$', out, re.M)
+    need(m is not None, 'no short consent in:\n' + out)
+    check('the plan id of the consent is the RUN line\'s and the hash of the plan file',
+          m.group(1) == e.plan_id(out) == sh('git', 'hash-object', '--no-filters', '--', e.plan_path(out))[:8], out)
+    return m.group(2)
+
+
+def t_compact_series():
+    print('compact output: a stack of 40 PRs ported, then restacked with every description changed')
+    e = Env('compact_series')
+    br = big_series(e)
+    nums = ' '.join('#%d' % (200 + i) for i in range(40))
+    rc, out, err = e.run('--plan', compact=True)
+    bounded('port of 40', out)
+    check('the PRs grouped by NEXT on one line, the plan, no table, no step, no progress line', rc == 0
+          and re.search(r'^PORT\+LABEL 40: %s$' % nums, out, re.M) is not None and 'PLAN=READY (' in out
+          and '    NEXT    ' not in out and not re.search(r'^  \d+\. ', out, re.M) and 'Checking #' not in err
+          and 'CONSENT_DETAIL=' not in out, out + err)
+    c = short_consent(e, out)
+    check('the short consent counts the writes', c == '0 force-push(es), 0 base change(s), 0 description rewrite(s), '
+          '40 new PR(s), 1 push(es) without force on datastax/cassandra; 40 label(s) and link comment(s) on '
+          'eolivelli/cassandra', c)
+    st, pl, tx = (compact_file(out, f) for f in ('status.txt', 'plan.txt', 'texts.txt'))
+    check('status.txt: the full table of the 40 PRs', st.count('    NEXT    PORT+LABEL: ') == 40
+          and '#239  title of dse6/p139-big' in st, st[:3000])
+    check('plan.txt: every step, the long consent, the short one and the RUN line', '#239 PORT: push' in pl
+          and re.search(r'^CONSENT_DETAIL=Run sync plan .* port 40 ', pl, re.M) is not None
+          and ('CONSENT=yes, run sync plan ' + e.plan_id(out)) in pl and e.plan_path(out) in pl, pl[-3000:])
+    check('texts.txt: the text of every new PR', tx.count('BODY_PORT_END #') == 40 and 'BODY_PORT #239 ' in tx,
+          tx[-2000:])
+    rc, log = e.run_plan(out, verbose=False)
+    lines = log.splitlines()
+    check('the plan, compact: two lines, the new PRs named in the last one', rc == 0 and len(lines) == 2
+          and lines[0].startswith('PLAN ') and lines[1].startswith('PLAN_DONE ')
+          and len(re.findall(r' #2\d\d=datastax/cassandra#\d+', lines[1])) == 40 and ' log: ' in lines[1], log)
+    full = read(lines[1].rsplit(' log: ', 1)[1]) if ' log: ' in lines[-1] else ''
+    check('the plan\'s log has every step and every new PR', full.count('STEP_OK ') == full.count('STEP ') > 40
+          and 'ORIGIN_PR_CREATED #239 ' in full, full[-2000:])
+    check('all ported', mirrored(e, br))
+    rc, out, err = e.run(compact=True)
+    check('status, compact: DONE as a count', rc == 0 and re.search(r'^DONE 40$', out, re.M) is not None
+          and len(out.splitlines()) <= 5, out + err)
+    # Every branch rewritten (the bottom one amended, the others restacked) and every description changed.
+    e.checkout_remote('x', 'eol', br[0])
+    e.g('commit', '-q', '--amend', '-m', 'the bottom, reworded')
+    e.g('push', '-q', '-f', 'eol', 'x:refs/heads/' + br[0])
+    for i in range(1, 40):
+        old_below = sh('git', '-C', e.ori, 'rev-parse', 'refs/heads/' + br[i - 1])
+        e.checkout_remote('y', 'eol', br[i])
+        e.g('rebase', '-q', '--onto', 'eol/' + br[i - 1], old_below)
+        e.g('push', '-q', '-f', 'eol', 'y:refs/heads/' + br[i])
+    e.load()
+    for i in range(40):
+        e.eol_pr(200 + i)['body'] += '\n\nReworded.'
+    e.save()
+    rc, out, err = e.run('--plan', compact=True)
+    bounded('restack of 40 with 40 descriptions', out)
+    check('one group line, the texts on one line', re.search(r'^RESTACK\+BODY 40: %s$' % nums, out, re.M) is not None
+          and re.search(r'^TEXTS 40 \(', out, re.M) is not None
+          and re.search(r'^  #200 -> #\d+ \+2/-0; .*; #239 -> #\d+ \+2/-0$', out, re.M) is not None, out + err)
+    c = short_consent(e, out)
+    check('the short consent: 40 force-pushes, 40 rewrites',
+          c == '40 force-push(es), 0 base change(s), 40 description rewrite(s), 0 new PR(s) on datastax/cassandra', c)
+    check('texts.txt: every diff', compact_file(out, 'texts.txt').count('+Reworded.') == 40)
+    rc, out2, err = e.run('--body-diff', compact=True)
+    check('--body-diff, compact: the texts lines and the summary, no diff', rc == 0 and '+Reworded.' not in out2
+          and 'BODY_DIFF_SUMMARY: 40 origin PR(s) to rewrite' in out2 and len(out2.splitlines()) <= 4, out2 + err)
+    rc, log = e.run_plan(out, verbose=False)
+    check('the plan ran, two lines', rc == 0 and len(log.splitlines()) == 2 and 'new PR(s)' not in log, log)
+    rc, out, err = e.run(compact=True)
+    check('then all DONE', re.search(r'^DONE 40$', out, re.M) is not None, out + err)
+
+
+def t_plan_id():
+    print('the plan id: a plan file changed after the consent, a wrong or missing id; compact runs and STOP rows')
+    e = Env('plan_id')
+    series(e)
+    full_port(e)
+    old02 = e.ref(e.eol, 'dse6/p02-flag')
+    e.checkout_remote('x', 'eol', 'dse6/p02-flag')
+    e.g('commit', '-q', '--amend', '-m', 'commit p02 reworded')
+    new02 = e.g('rev-parse', 'HEAD')
+    e.g('push', '-q', '-f', 'eol', 'x:refs/heads/dse6/p02-flag')
+    for b in ('dse6/p04-nodes-import', 'dse6/p06-auth-index'):
+        e.g('checkout', '-q', '-B', 'y', 'eol/' + b)
+        e.g('rebase', '-q', '--onto', new02, old02)
+        e.g('push', '-q', '-f', 'eol', 'y:refs/heads/' + b)
+    rc, out, err = e.run('--plan', compact=True)
+    c = short_consent(e, out)
+    check('RESTACK of three, compact', re.search(r'^RESTACK 3: #78 #80 #82$', out, re.M) is not None
+          and re.search(r'^DONE 2$', out, re.M) is not None and c == '3 force-push(es), 0 base change(s), 0 '
+          'description rewrite(s), 0 new PR(s) on datastax/cassandra', out + err)
+    path = e.plan_path(out)
+    orig = read(path)
+    before = e.snapshot()
+    write(path, orig + '# a line added after the consent\n')
+    rc, log = e.run_plan(out, verbose=False)
+    check('a plan file changed after the consent: refused, nothing done', rc == 1
+          and re.search(r'^PLAN_CHANGED \S+: this file is plan [0-9a-f]{8} now, not the plan %s of the consent'
+                        % e.plan_id(out), log, re.M) is not None and 'REFERENCE.md#plan-changed' in log
+          and e.snapshot()[0] == before[0] and e.snapshot()[2] == before[2] and not os.path.exists(path + '.started'),
+          log)
+    write(path, orig)
+    for bad in ('00000000', ''):
+        rc, log = e.run_plan(out, verbose=False, plan_id=bad)
+        check('the plan id %r: refused' % bad, rc == 1 and 'PLAN_CHANGED' in log
+              and not os.path.exists(path + '.started'), log)
+    rc, log = e.run_plan(out, verbose=False)
+    lines = log.splitlines()
+    check('as printed: it runs, two lines', rc == 0 and len(lines) == 2
+          and re.match(r'PLAN_DONE \S+: steps 0 to 3 OK; log: \S+/plan-run\.log$', lines[1]) is not None, log)
+    check('the log has the steps', 'STEP_OK 3. #82 RESTACK' in read(lines[1].rsplit(' log: ', 1)[1]))
+    check('mirrored', mirrored(e, ['dse6/p02-flag', 'dse6/p04-nodes-import', 'dse6/p06-auth-index']))
+    # A failing step, compact: three lines, the reason's section named; the command's error in the log.
+    e.branch('dse6/p07-view-sstables', 'x', ['f07'])
+    e.eolpr(83, 'dse6/p07-view-sstables', 'dse6/p02-flag')
+    rc, out, err = e.run('--plan', compact=True)
+    rc, log = e.run_plan(out, verbose=False, MOCK_FAIL_CREATE='dse6/p07-view-sstables')
+    lines = log.splitlines()
+    check('a failing step, compact: STEP_FAIL with its section, PLAN_STOPPED with the log', rc == 1 and len(lines) == 3
+          and re.match(r'STEP_FAIL 1\. #83 PORT: .*the command above failed \(exit 1\) '
+                       r'\(see REFERENCE\.md#step-fail-command\)$', lines[1]) is not None
+          and re.match(r'PLAN_STOPPED \S+: the steps after this one did not run; steps 0 to 0 were done before it; '
+                       r'log: (\S+)$', lines[2]) is not None
+          and 'something went wrong (mock)' in read(lines[2].rsplit('log: ', 1)[1]), log)
+    # A STOP: an author check that fails; the PRs above it grouped as one SKIP line.
+    e.checkout_remote('z', 'eol', 'dse6/p02-flag')
+    e.commit('f02b', 'x\n', 'not by the owner', author=OTHER)
+    e.g('push', '-q', 'eol', 'z:refs/heads/dse6/p02-flag')
+    rc, out, err = e.run(compact=True)
+    check('status, compact: the STOP with its section, the PRs above it on one SKIP line', rc == 0
+          and re.search(r'^STOP #78: the author check failed .* \(see REFERENCE\.md#stop-authors\)$', out, re.M)
+          and re.search(r'^SKIP 3 \(above #78, STOP; see REFERENCE\.md#skip\): #80 #82 #83$', out, re.M), out + err)
+    rc, out, err = e.run('--check', '78', compact=True)
+    check('--check, compact: the section of the STOP', rc == 1
+          and re.search(r'^SEE=REFERENCE\.md#stop-authors$', out, re.M) is not None, out + err)
+    rc, out, err = e.run('--check', '80', compact=True)
+    check('--check of a SKIP, compact: its section', re.search(r'^SEE=REFERENCE\.md#skip$', out, re.M) is not None,
+          out + err)
+
+
+def t_skill_files():
+    print('the skill\'s files: SKILL.md short, every section of REFERENCE.md that is named exists')
+    skill = read(os.path.join(SKILL_DIR, 'SKILL.md'))
+    ref = read(os.path.join(SKILL_DIR, 'REFERENCE.md'))
+    script = read(SCRIPT)
+    check('SKILL.md within %d lines and %d bytes (%d lines, %d bytes)' % (
+        SKILL_MAX_LINES, SKILL_MAX_BYTES, len(skill.splitlines()), len(skill.encode())),
+        len(skill.splitlines()) <= SKILL_MAX_LINES and len(skill.encode()) <= SKILL_MAX_BYTES)
+    ids = re.findall(r'<a id="([A-Za-z0-9_-]+)"></a>', ref)
+    check('the sections of REFERENCE.md have distinct ids', len(ids) == len(set(ids)) and ids,
+          str(sorted(x for x in ids if ids.count(x) > 1)))
+    m = re.search(r'^row_anchor\(\) \{\n(.*?)\n\}$', script, re.M | re.S)
+    need(m is not None, 'row_anchor not found in the script')
+    named = set(ANCHOR_RE.findall(script)) | set(re.findall(r'echo ([a-z][a-z-]+)', m.group(1)))
+    named |= set(ANCHOR_RE.findall(skill)) | ANCHORS
+    missing = sorted(named - set(ids))
+    check('every section the script, SKILL.md and the outputs of this run named exists (%d named)' % len(named),
+          not missing and len(named) > 20, 'missing: %s' % missing)
+    check('SKILL.md names the commands that read the script and the tests as never to be run by Bob',
+          'pr-sync-status.sh' in skill and 'test/' in skill)
+
+
 TESTS = [t_full_port, t_check_single, t_restack, t_base_change, t_retarget, t_retarget_conflict, t_lease,
          t_bad_author, t_author_variants, t_saml, t_label_missing, t_eol_label_created, t_retarget_partial,
          t_fork_origin, t_closed_origin, t_create_fails, t_rerun_plan, t_half_retarget, t_two_stacks, t_cycle,
@@ -3087,7 +3326,8 @@ TESTS = [t_full_port, t_check_single, t_restack, t_base_change, t_retarget, t_re
          t_feat_rebase_stale, t_integration, t_integration_main, t_preview_after_merge, t_private_guard,
          t_merged_into_parent, t_merged_into_parent_retarget, t_move_to_bottom, t_merge_happy, t_merge_refusals,
          t_merge_old_approval, t_merge_checks, t_merge_head_moved, t_merge_verify_mismatch, t_merge_children,
-         t_body_refresh, t_body_guard, t_body_foreign, t_body_with_restack, t_merge_message_guard]
+         t_body_refresh, t_body_guard, t_body_foreign, t_body_with_restack, t_merge_message_guard,
+         t_compact_series, t_plan_id, t_skill_files]
 
 
 def main():
