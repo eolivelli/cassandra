@@ -5694,6 +5694,92 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    leading punctuation dropped), and a broader rule, kept and documented: any word without "/" glued to a number is
    refused (`file.md#12` too). `plan/patches.md` is updated (sections 7.1 and 8).
 
+3fi. (2026-11-20) **P04's second review on #2739 answered: one import marker of a fixed name, DSE6 in the import's
+   log lines; P03 merged into the feature branch, the series restacked on it.**
+   1. Found at the start: the owner squash-merged P03's origin PR (`datastax/cassandra#2839`) into
+      `HCD-608-dse-to-hcd2-feat` as `a35f337894`, whose only parent is `8ad20c53ac` and whose tree is that of fork P03's
+      head `e04913493c`; the fork's feature branch, still at `8ad20c53ac`, is fast-forwarded to it. Fork PR #137 is
+      closed with a comment (merged on datastax/cassandra into the feature branch), its branch kept, as #77, #78, #79
+      and #136 were. P04 (#80) is the bottom of the stack, base the feature branch.
+   2. The review. Zhao (jasonstack) approved #2739 (at `7a1e40a506`, before this batch) with two comments on
+      `Dse6UpgradeNodesPersistence`; the owner: apply them. (a) "some logs still mention `CC4`": the four lines of the
+      class that name the store they read say DSE6 (`Migrating local node metadata from DSE6 file-based store
+      (host_id=…)`, `Migrating {} peer entries from DSE6 file-based store`, `No DSE6 local metadata found to migrate,
+      falling back to system tables` at DEBUG and, with the flag dropped, the WARN `No DSE6 peer metadata found to
+      migrate, falling back to system tables`). The texts of `CC4NodesFileReader`, the reader the CC4 import shares,
+      and of `CC4UpgradeNodesPersistence` are unchanged (the review's first finding, answered: out of the comment's
+      scope; the reply says so). No test, document or lab playbook asserted or grepped those lines. The reader
+      documents quote the WARN `No CC4 peer metadata found to migrate, …` of a single node's first start in `NONE`
+      (section 5, F2, and the reference's section 5 and history): kept, since the run that saw it logged it from the
+      import without a marker (no stale-marker WARN), which is the CC4 import's own line. (b) "do we need the host id
+      here? the host id is already part of the checksum stored in marker, then we can remove list markers method": the
+      marker is one file, `nodes/.imported-by-hcd` (`IMPORT_MARKER_NAME`), no host id, no `-unknown`; `listMarkers`,
+      the removal of the markers of other host ids and the WARN of a marker of another host id are gone; the marker
+      write replaces an earlier marker through the temporary file `nodes/.hcd-import-marker.tmp`, as before. Checked
+      case by case that nothing the name covered is lost, so the host id is not put in the marker's content: a
+      replaced or rewritten `nodes/local` changes its size, modification time or CRC32; an import made without
+      `nodes/local` records `local=absent`, so a local file that appears later makes the import stale (new test); a
+      rollback in which DSE rewrote the files changes them as before; and another node's directory whose files match
+      its own marker (a copy that kept the modification times) is caught by the check, unchanged, of the host id of
+      `nodes/local` against the system tables behind a valid marker, which makes the import stale for the peers too
+      (new test, the peers asserted). `handlesNodesDirectory()` and the import state look for the one file
+      (`Files.readAttributes`, a regular file counts) and fail closed: a nodes directory that cannot be read fails the
+      start (`Failed to read <nodes>: whether it holds the import marker cannot be told`), and so does one that can be
+      read but not searched (`Failed to read the attributes of <marker>`), where the listing found no marker and the
+      CC4 import ran (new test). A damaged `nodes/local` behind a marker now fails at the import (`Failed to read CC4
+      local metadata from …`) rather than at the read of its host id for the marker's name. No released build wrote
+      the per host id name; such a file is no marker now (a lab node upgraded with it is rebuilt from DSE, as for
+      C7).
+   3. The commits. P04: a third commit, `2fb5ce9256`, on the two commits of P04 rebased onto `a35f337894` unchanged
+      (`git range-diff` "="), never rewriting them. Later patches that named the marker, amended in place by the
+      restack: P13 (`Dse6RollbackArtefactsTest`: its javadoc names the one file, the CRC32 the marker records and what
+      deleting it at a rollback adds, and its assertion on the metadata directory), P22's first commit
+      (`NodeInspector`'s `NODE_RAN_HCD` reads the attributes of the one file through a new `isImportMarker`: a
+      regular file counts, a nodes directory the tool may not search fails the inspection of the metadata directory
+      as the listing did, which `aNodesDirectoryTheToolMayNotReadIsUnreadableNotAbsent` asserts; new test
+      `theImportMarkerOfAnEarlierRunIsANote`, the literal name pinned). P15's first commit differs by the context of
+      P13's javadoc only, and P23's fifth commit no longer adds the imports `NoSuchFileException` and
+      `BasicFileAttributes` to `NodeInspector`, which P22 now has. Every other commit "=" in `git range-diff`. The
+      preview rebuilt on `a35f337894` (the merges of P17, P18 and P26, the same messages, the IBM identity, P26's
+      conflict resolved as before); P21 to P25, P40 and the DSE 5.1 series on it; P39 rebuilt on `a35f337894` with the
+      documents of this batch. The heads are in `plan/patches.md` section 4 (3fi). No other file of the series names
+      the marker; the fixtures' README keeps the old name where it describes a capture of an earlier build.
+   4. The documents, at the source (`bc0747f431`): RUNBOOK.md and RUNBOOK-REFERENCE.md remove
+      `metadata/nodes/.imported-by-hcd` at a rollback (section 4), the reference's section 3b step 3 names it among the
+      files a rollback removes, its header history records the change (and its older entry says "then named");
+      `plan/runbook-sources.md` follows. PREFLIGHT.md, OVERVIEW.md, SECURITY.md and RUNBOOK-DSE51.md name no marker
+      file. P39 refreshed with the steps of `plan/patches.md` section 10 on local refs: `check-runbook-split.sh` PASS
+      against the integration branch's port and P38's new head, no link outside the six, the publication grep empty.
+      The Bob skills name no marker file.
+   5. The lab (lab commit `f623d1c`, branch `dse51`, author `eolivelli@gmail.com`, made in a clone of its own):
+      `rollback-node.yml` removes `metadata/nodes/.imported-by-hcd` too, the older names kept (the tarballs the lab
+      runs may write any of them); syntax-checked, its deletion loop tried on a sample directory with the four names.
+      No playbook greps the import's log lines. The submodule points at it.
+   6. The integration branch: the port `6788991fc5` (`dse-to-cc5-split-fixes`' form, the seven files equal to P38's
+      new head), then `dse-to-cc5` merged; `dse-to-cc5-split-fixes` set equal to it. Acceptance: the union of the
+      series (P38's tip merged with P21, P40 and P39) against the integration tree, outside the private paths, differs
+      only in the `bdp/` lines of `.gitignore`. `HCD-608-integration` (#132) not rebuilt (7.1.51): behind by 3fc, 3fd
+      and 3fi.
+   7. On the fork: #80's base changed to the feature branch after P04's push, then #137 closed, then every other
+      branch in one atomic push with leases; #80's description (the marker, the texts, the counts, a section "Second
+      review follow-up") and the chain lines of #81, #82, #83, #84, #86, #91, #92, #93 and #94 (P03 merged, #80 the
+      bottom) updated, checked offline with the skill's translation and guard (nothing refused). Not synced to origin
+      by this batch: the skill's next plan restacks every origin PR of the series and refreshes their descriptions;
+      the replies for #2739, the squash message of P04 and the prompt for the sync and `--merge 80` are prepared for
+      the owner.
+   Gate (JDK 17): at P04 `CC4NodesFileReaderDseTest` (43), `Dse6UpgradeNodesPersistenceTest` (5),
+   `CC4UpgradeNodesPersistenceTest` (4), `CC4NodesFileReaderTest` (13), `NodesPersistenceTest` (3), `NodesTest` (17),
+   checkstyle and checkstyle-test; at P22 the same with `DsePreflightTest` (76); at P38's head the same (P11 adds two
+   tests to `CC4NodesFileReaderDseTest`: 45) with `DsePreflightTest` (167) and `Dse51PreflightTest` (49), checkstyle,
+   and in-JVM `Dse6RollbackArtefactsTest` (1, `test-jvm-dtest-dse`, the marker written as `.imported-by-hcd`); all
+   green. Review: four rounds of the picky reviewer, every finding fixed but one, answered (the reader's CC4 texts):
+   the first on P04's commit (4 minor: the reader's texts, the stale peers of the replaced-directory test, the
+   untested non-searchable directory, the comment of the host id check; 9 nits), the second (two layout nits), the
+   third on P13 and P22 (P13's javadoc on what the marker records; `NodeInspector`'s `exists()`, which counted a
+   directory and silently dropped a non-searchable one, the latter also failing
+   `aNodesDirectoryTheToolMayNotReadIsUnreadableNotAbsent`), the fourth (the cause in the exception text, a javadoc
+   line). `plan/patches.md` is updated (sections 2, 4, 5, 6, 7.1, 8 and 10).
+
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
