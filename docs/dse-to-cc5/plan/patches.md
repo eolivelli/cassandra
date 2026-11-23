@@ -810,6 +810,15 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
   overrule it): PR #81's base is now `dse6/p04-nodes-import`, its head `6e0f8fc39e`, the same P05 content (P04's and
   P05's files are disjoint), so that P09, which needs P04 and P05, has one base and the chain is P01 → P02 → P04 → P05
   → P09. The combination was not built when it was restacked; the worker of P09 builds it.
+* Review follow-up (decision 3fk, 2026-11-23; Zhao's two comments on #2740, the PR approved): a second commit,
+  `d964560c72`, on the first rebased onto the feature branch at `f1062fa373` unchanged. `checkDsePeersWithoutFlag`
+  leaves the default list and runs before the commit log starts (`StartupChecks.verifyBeforeCommitLogStart`, called by
+  the new `CassandraDaemon.runStartupChecksBeforeCommitLogStart` in `setup` and by the in-JVM `Instance`), so that a
+  refused start leaves no segment of version 110 (`storage_compatibility_mode` `NONE` or `UPGRADING`) that the retry in
+  the mode (`checkDse6Artefacts`) or a rollback would then refuse; the javadoc of
+  `INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS` starts with "Let". New test `Dse6StartupRefusalTest` (1);
+  `Dse6StartupChecksTest` asserts the check is out of the list. The later patches keep it out (P29 extends the check in
+  place); the integration branch has the same files (`plan/stages.md` 3fk).
 
 ### P06 — DSE 6 compatibility: DSE grants in system_auth and DSE index classes
 
@@ -3325,6 +3334,26 @@ P03's diff.*
   integration tree, outside the private paths, differs only in the `bdp/` lines of `.gitignore`. `HCD-608-integration`
   is not rebuilt (7.1.51). Not synced to origin by this batch: the skill's next plan restacks every origin PR of the
   series (and #2739's base, if GitHub has not moved it) and refreshes their descriptions.
+* *Decision 3fk (2026-11-23): P04 merged into the feature branch; P05's review answered, the series restacked on the
+  merge.* P04's origin PR (`datastax/cassandra#2739`) was squash-merged into `HCD-608-dse-to-hcd2-feat` as `f1062fa373`
+  (the tree of P04's head `2fb5ce9256`); the fork's feature branch was already there; fork #80 closed with a comment
+  (its branch kept), and #81 (P05) given base the feature branch. P05 has a second commit, `d964560c72` (the check of a
+  start without the mode before the commit log starts, "Let" in the override's javadoc; P05's entry, section 2, and
+  7.1.60), on its first commit rebased unchanged. Every other commit "=" in `git range-diff` but four that differ by
+  context only: P12, P29's first, P31's second and P34's first (the one conflict of the restack, resolved with the
+  commit's side and "Let"). The preview rebuilt on `f1062fa373` (the merges of P17, P18 and P26, the same messages, the
+  IBM identity, P26's conflict resolved as before), P21 to P25, P40 and the DSE 5.1 series on it, P39 rebased onto
+  `f1062fa373`. The heads: P05 `d964560c72`; P09 `5b9c5151f7`; P08 `fd31679429`; P10 `8e86202974`; P11 `068c5fefe6`; P12
+  `d77a06e6e8`; P18 `e64f699b91`; P06 `8b8dc06e64`; P07 `52ed586c89`; P13 `532564d192`; P14 `9b96b0d475`; P19
+  `120351be86`; P15 `26b4148664`; P20 `9b6f57fbb1`; P16 `cc74d7f479`; P26 `e9f972c56f`; P17 `bdab5ff975`; the preview
+  `9ba388dfdb`; P22 `03b6e3fe3c`; P21 `828d8acc5c`; P40 `1336491b10`; P23 `f21936f816`; P24 `d77a52c883`; P25
+  `ea92dfac0c`; P27 `386904b4eb`; P28 `be457bfb64`; P29 `22f5606bec`; P30 `ca532b930d`; P31 `450fdccc4e`; P32
+  `2e00b8de30`; P33 `5a66f19287`; P34 `01dcabe621`; P35 `1dd668e899`; P36 `8bf7c97513`; P37 `bf6c777e40`; P38
+  `e857618c9e`; P39 `b7a7362df7`. The integration branch: the port `5987a2eac0`, then `dse-to-cc5` merged;
+  `dse-to-cc5-split-fixes` set equal to it. The union of the series against the integration tree, outside the private
+  paths, differs only in the `bdp/` lines of `.gitignore`. `HCD-608-integration` is not rebuilt (7.1.51). Not synced to
+  origin by this batch: the skill's next plan restacks every origin PR of the series (and #2740's base, if GitHub has
+  not moved it) and refreshes their descriptions.
 * Before cutting: sync `eolivelli/main-5.0` with `origin/main-5.0`, merge `origin/main-5.0` into
   `dse-to-cc5-integration` (as in stage 15 (a)), refresh the code-only view on that base, and cut the patches from it.
   The patches then start from the same `main-5.0` as their PRs, and the one textual conflict (`BatchlogManager`,
@@ -4230,6 +4259,18 @@ The owner, on this plan's open questions:
     Decided while the batch was prepared, not by the owner, who can overrule it: the changed lines of the descriptions
     shown on stdout when they are 40 or fewer in all (else the owner reads `texts.txt`); the new PR texts shown by size
     only.
+
+60. The refusal of a start without the mode before the commit log starts (decision 3fk, 2026-11-23; Zhao's comments on
+    #2740, the PR approved; the details decided while the batch was prepared, not by the owner, who can overrule them).
+    The analysis of the comment found a real hazard with `storage_compatibility_mode` `NONE` or `UPGRADING`
+    (`plan/stages.md` 3fk item 2), so `checkDsePeersWithoutFlag` moved, the smallest change: out of the default list,
+    run by `StartupChecks.verifyBeforeCommitLogStart` from `CassandraDaemon.setup` and the in-JVM `Instance`, right
+    before the commit log starts; the commit log's start stays where it is, and so do the other checks. A caller of
+    `StartupChecks.withDefaultTests` outside this repository that starts a node (a daemon of the private HCD repository,
+    for example) must call `verifyBeforeCommitLogStart` too, before the commit log starts: not checked from here, for
+    the owner. The comment's suggestion "Let" applied to that one line. The commit is P05's second, the reviewed commit
+    kept. The replies, the squash message and the prompt of the next sync and `--merge 81` are for the owner (the batch
+    writes nothing on datastax/cassandra).
 
 Also decided: the generic in-JVM dtest fix (`Instance`, `WithProperties`) is its own PR off `main-5.0`, P00, merged
 before P13; `DseCompat` lands whole in P02 (its texts per 1.8: P11 and P12 extend them). The six restored legacy framing

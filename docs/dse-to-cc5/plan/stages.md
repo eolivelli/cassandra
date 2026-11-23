@@ -5849,6 +5849,90 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    verbose differences, the resolution of the plan's own path), fixed. The owner's rule on the texts comes from the
    batch's brief, given through the coordinator. `plan/patches.md` is updated (7.1).
 
+3fk. (2026-11-23) **P05's review on #2740 answered: the refusal of a start without the mode before the commit log
+   starts, "Let" in the override's javadoc; P04 merged into the feature branch, the series restacked on it.**
+   1. Found at the start: the owner squash-merged P04's origin PR (`datastax/cassandra#2739`) into
+      `HCD-608-dse-to-hcd2-feat` as `f1062fa373`, whose only parent is `a35f337894` and whose tree is that of fork P04's
+      head `2fb5ce9256`; the fork's feature branch was already at `f1062fa373` (fork and origin heads of every branch of
+      the series equal, the series not restacked). Fork PR #80 is closed with a comment (merged on datastax/cassandra
+      into the feature branch), its branch kept, as #77, #78, #79, #136 and #137 were. P05 (#81) is the bottom of the
+      stack, base the feature branch.
+   2. The review. Zhao (jasonstack) approved #2740 (at `cfbf50d80b`, before this batch) with two comments. (a) On the
+      javadoc of `INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS`, a suggestion: "Let a node start …" for "Lets a node
+      start …"; applied, the lines after it unchanged (they read on). No other text of P05, of the later patches or of
+      the documents restates that line; P31's extension ("It lets a node start in the same way …") still reads after it
+      and is kept. (b) On the entry `checkDsePeersWithoutFlag` of the default list: "commit log is started before
+      startup checks, is it safe? should we move `checkDsePeersWithoutFlag` before commitlog". The analysis, from the
+      code: `CassandraDaemon.setup` runs `migrateSystemDataIfNeeded` (a no-op on a node whose marker exists: the start
+      in `DSE_6` that wrote it already ran it), JMX, the nodetool extensions, the security manager, `logSystemInfo` and
+      `mlockall`, none of which writes to the node's directories; then `CommitLog.instance.start()`, whose construction
+      runs `DatabaseDescriptor.createAllDirectories` (directories only) and whose
+      `AbstractCommitLogSegmentManager.start` creates the first segment before it returns (the allocator thread prepares
+      a second one), of the version of `CommitLogDescriptor.currentStorageVersion`: 7 with `storage_compatibility_mode`
+      `HCD_1` (which `DSE_6` requires) or `CASSANDRA_4`, 110 (`VERSION_DS_20`) with `NONE` or `UPGRADING`; then the
+      startup checks, the refusal among them, before the system keyspace check, the import of P04 (in
+      `checkSystemKeyspaceState`, through `Nodes`), `persistLocalMetadata`, the schema load, the replay
+      (`recoverSegmentsOnDiskWithArchive`, which archives and renames: P08's `.replayed`), hints and every flush. So
+      nothing is replayed, archived, deleted, imported or flushed before the refusal; only the new segments are written.
+      With `HCD_1` they are harmless (a retry in `DSE_6` accepts version 7, and the rollback of the runbook removes
+      `commitlog/CommitLog-7-*.log`). With `NONE` or `UPGRADING` (a flag drop made together with the storage mode, or a
+      storage mode changed while the marker or the record is left) they were a real hazard: the retry with `DSE_6`
+      restored, the remedy the refusal names, was refused by `checkDse6Artefacts` ("the node already ran without it …
+      Restore the node from its pre-upgrade snapshot"), and a rollback to DSE stopped at the preflight's
+      `COMMITLOG_VERSION`, which must count only version 7. Shown by the new test before the change: the refused start
+      left `CommitLog-110-<id>.log` segments (5 MiB each in the test configuration). The same holds for P29's extension
+      of the check (`NONE` refused by the DSE 5.1 files; the retry in `DSE_5_1`, whose rule refuses any version above
+      7). The other DSE checks at that place are not subject to it and keep their place: `checkDse6Artefacts` (P05,
+      extended by P29 for `DSE_5_1`) runs in a mode whose storage mode writes version 7, which neither rule refuses;
+      P08's segments are moved aside at the replay, after every check.
+   3. The change (P05's second commit, on its first rebased onto `f1062fa373` unchanged): `checkDsePeersWithoutFlag`
+      leaves the default list; the new `StartupChecks.verifyBeforeCommitLogStart` runs it, through the new
+      `CassandraDaemon.runStartupChecksBeforeCommitLogStart`, which `setup` calls right before
+      `CommitLog.instance.start()`; the in-JVM `Instance` makes the same call before it starts the commit log (found by
+      the review: without it the in-JVM nodes no longer ran the check). The check reads only files of the metadata
+      directory and needs nothing the commit log or the other checks set up; not gated (it must run with `NONE`). A
+      one-line comment at the check names where it runs. New test `Dse6StartupRefusalTest`: `CassandraDaemon.setup` with
+      `NONE`, `storage_compatibility_mode: NONE` and the marker: refused, the data, commit log, metadata, hints, saved
+      caches and CDC directories unchanged (sizes and modification times), `checkDse6Artefacts` in `DSE_6` then finds
+      nothing; `Dse6StartupChecksTest` asserts the check is out of the default list. No reader document states the
+      order, so none changes; P39 is rebased only.
+   4. The restack. Every branch rebased bottom-up with `git rebase --onto` in the existing order and bases, the preview
+      rebuilt on `f1062fa373` (the merges of P17, P18 and P26, the same messages, the IBM identity, P26's conflict
+      resolved as before), P21 to P25, P40 and the DSE 5.1 series on it, P39 rebased onto `f1062fa373` (its tree: the
+      old one plus P04's diff). One conflict: P34's first commit (`CassandraRelevantProperties`, the new property
+      inserted above the changed javadoc line), resolved with the commit's side and "Let". Every tree is the old one
+      plus the follow-up's diff. `git range-diff` "=" for every commit but P05's new one and four that differ by context
+      only: P12 (the list entry above `checkDse6GossipedDseVersion`), P29's first commit (the comment in the check's
+      body), P31's second and P34's first (the javadoc's first word). The heads are in `plan/patches.md` section 4
+      (3fk).
+   5. On the fork: P05's branch pushed first, then #81's base changed to the feature branch, then #80 closed, then every
+      other branch in one atomic push with leases. #81's description (the check's place, the files, the gate, a section
+      "Review follow-up", the chain) and the chain lines of #82, #83, #84, #86, #91, #92, #93 and #94 (P04 merged, #81
+      the bottom) updated, checked offline with the skill's translation and guard (nothing refused). Not synced to
+      origin by this batch: the skill's next plan restacks every origin PR of the series and refreshes their
+      descriptions; the replies for #2740, the squash message of P05 and the prompt for the sync and `--merge 81` are
+      prepared for the owner.
+   6. The integration branch: the port `5987a2eac0` (the six files equal to P38's new head), then `dse-to-cc5` merged;
+      `dse-to-cc5-split-fixes` set equal to it. Acceptance: the union of the series (P38's tip merged with P21, P40 and
+      P39) against the integration tree, outside the private paths, differs only in the `bdp/` lines of `.gitignore`.
+      `HCD-608-integration` (#132) not rebuilt (7.1.51): behind by 3fc, 3fd, 3fi and 3fk.
+   Gate (JDK 17): at P05 `Dse6StartupRefusalTest` (1), `Dse6StartupChecksTest` (33), `DsePeersRecordTest` (12),
+   `StartupChecksTest` (15), `CompatStatusTest` (8), in-JVM `Dse6ModeSmokeTest` (2), checkstyle, checkstyle-test and
+   rat-check; at P38's head `Dse6StartupRefusalTest` (1), `Dse6StartupChecksTest` (38), `Dse51StartupChecksTest` (24),
+   `DsePeersRecordTest` (20), `StartupChecksTest` (15), `Dse6UpgradeGuardsTest` (27), `Dse6SaiVersionPinTest` (21),
+   `CompatStatusTest` (19), in-JVM `Dse6ModeSmokeTest` (2) and `Dse51ModeSmokeTest` (5), checkstyle and
+   checkstyle-test; all green. Review: three rounds of the picky reviewer. The first (1 major, 6 minor, 9 nits): the
+   in-JVM `Instance` no longer ran the check (now it calls the new daemon method); the rollback clause (kept, reworded,
+   with the reason: the runbook's rollback removes only version 7 and its preflight blocks on any other version); the
+   texts that would have turned wrong with the DSE 5.1 patches ("two files", "the NONE check"); the place of the check
+   named at its definition; the test (the marker deleted after it, the modes restored, the CDC directory, modification
+   times, the check asserted alone first, the exception's type, the migration of the local system data qualified); "two
+   segments" (the second is the allocator's spare); the commit message's gating paragraph and the rule for other callers
+   of `withDefaultTests` (any one outside this repository is the owner's to check). The second: a javadoc that said why
+   but not what (fixed) and an informational nit (a refusal in `Instance` exits the in-JVM JVM, as every check of
+   `runStartupChecks` does already; no change). The third found nothing. `plan/patches.md` is updated (sections 2, 4 and
+   7.1).
+
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
