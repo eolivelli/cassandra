@@ -621,7 +621,7 @@ public enum CassandraRelevantProperties
     INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE51_COMPRESSION(
         "cassandra.internode_compatibility_mode.ignore_dse51_compression", "false"),
     /**
-     * Lets a node start with {@code internode_compatibility_mode: NONE} although the DSE 6 upgrade marker file
+     * Let a node start with {@code internode_compatibility_mode: NONE} although the DSE 6 upgrade marker file
      * or the record of DSE 6 peers is still present in its metadata directory (for example a marker left behind,
      * or a DSE 6 peer that was removed while this node was down). It lets a node start in the same way with
      * {@code NONE} or {@code DSE_6} although the marker or the record of the upgrade from DSE 5.1 is present, and in
