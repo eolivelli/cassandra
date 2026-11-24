@@ -5933,6 +5933,17 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    `runStartupChecks` does already; no change). The third found nothing. `plan/patches.md` is updated (sections 2, 4 and
    7.1).
 
+3fl. (2026-11-24) **P05 merged into the feature branch; the series restacked on it by a script, no test run.**
+   The owner squash-merged P05's origin PR (`datastax/cassandra#2740`) into `HCD-608-dse-to-hcd2-feat` as `454304a787`
+   (parent `f1062fa373`, the tree of fork P05's head `d964560c72`); the fork's feature branch was already there. P09
+   (#85) is the new bottom, base the feature branch; #81 closed with a comment, its branch kept. A pure rebase: every
+   head's tree equal to the old one (P39's: the old one plus the squash, its own diff unchanged), every commit "=" in
+   `git range-diff`, the preview's three merges rebuilt with their messages and identity; so, by the owner's
+   instruction (7.1.61), no build, test, checkstyle or review. Done with the new `plan/restack-series.sh` (the stack in
+   `plan/restack-series.txt`; a dry run by default, `--push` for the leased pushes, the base change and the close).
+   The chain lines of #82, #83, #84, #86, #91, #92, #93 and #94 updated, checked offline with the skill's translation
+   and guard. Heads in `plan/patches.md` section 4 (3fl). Integration branch: `dse-to-cc5` merged only.
+
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

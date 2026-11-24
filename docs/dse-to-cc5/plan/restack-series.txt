@@ -1,0 +1,51 @@
+# The stacked series as restack-series.sh reads it, bottom-up: a branch comes after its parent.
+#   remote <name>        the fork's remote in the checkout
+#   repo <owner/name>    the fork on GitHub (gh)
+#   origin-repo <o/n>    where the patches are merged (named in the comment that closes the merged PR)
+#   feature <branch>     the branch the patches are squash-merged into
+#   <branch> <parent> <fork PR> [merge <branch>...]
+# A trailing backslash continues a line. A line with "merge" is rebuilt as its parent plus a --no-ff merge of each
+# listed branch, in that order, with the messages and identities of its old merges; a conflict is resolved with the
+# old merge's content of the conflicted paths. restack-series.sh --push drops the merged branch's line and moves its
+# children onto the feature branch.
+remote eolivelli
+repo eolivelli/cassandra
+origin-repo datastax/cassandra
+feature HCD-608-dse-to-hcd2-feat
+dse6/p09-sai-pin HCD-608-dse-to-hcd2-feat 85
+dse6/p08-commitlog-hints dse6/p09-sai-pin 84
+dse6/p10-codec dse6/p08-commitlog-hints 86
+dse6/p11-handshake dse6/p10-codec 88
+dse6/p12-gossip dse6/p11-handshake 89
+dse6/p18-tls-ports dse6/p11-handshake 90
+dse6/p06-auth-index dse6/p12-gossip 82
+dse6/p07-view-sstables dse6/p06-auth-index 83
+dse6/p13-dtest-harness dse6/p07-view-sstables 91
+dse6/p14-schema-exchange dse6/p13-dtest-harness 92
+dse6/p19-batchlog-paxos dse6/p13-dtest-harness 93
+dse6/p15-guards dse6/p14-schema-exchange 95
+dse6/p20-view-wire dse6/p19-batchlog-paxos 96
+dse6/p16-access-controls dse6/p15-guards 97
+dse6/p26-view-stored-updates dse6/p20-view-wire 104
+dse6/p17-non-core dse6/p16-access-controls 98
+dse-to-hcd-server-side-preview HCD-608-dse-to-hcd2-feat 94 merge dse6/p17-non-core \
+  dse6/p18-tls-ports dse6/p26-view-stored-updates
+dse6/p22-preflight-node dse-to-hcd-server-side-preview 99
+dse6/p21-multi-dc-tests dse-to-hcd-server-side-preview 103
+dse6/p40-sai-format-tests dse-to-hcd-server-side-preview 131
+dse6/p23-preflight-schema dse6/p22-preflight-node 100
+dse6/p24-preflight-aggregate dse6/p23-preflight-schema 101
+dse6/p25-preflight-paxos-rollback dse6/p24-preflight-aggregate 102
+dse51/p27-fixtures dse6/p25-preflight-paxos-rollback 114
+dse51/p28-mode-peer-identity dse51/p27-fixtures 112
+dse51/p29-startup-disk dse51/p28-mode-peer-identity 113
+dse51/p30-system-tables dse51/p29-startup-disk 115
+dse51/p31-messaging-peers-schema dse51/p30-system-tables 117
+dse51/p32-handshake-gossip-tls dse51/p31-messaging-peers-schema 118
+dse51/p33-grants-access-controls-indexes dse51/p32-handshake-gossip-tls 119
+dse51/p34-me-writer-storage-mode dse51/p33-grants-access-controls-indexes 120
+dse51/p35-preflight-node-inspection dse51/p34-me-writer-storage-mode 121
+dse51/p36-preflight-schema-inspection dse51/p35-preflight-node-inspection 122
+dse51/p37-preflight-paxos-rollback dse51/p36-preflight-schema-inspection 123
+dse51/p38-hints-v1-writer dse51/p37-preflight-paxos-rollback 129
+dse6/p39-operator-docs HCD-608-dse-to-hcd2-feat 130

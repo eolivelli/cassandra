@@ -3354,6 +3354,17 @@ P03's diff.*
   paths, differs only in the `bdp/` lines of `.gitignore`. `HCD-608-integration` is not rebuilt (7.1.51). Not synced to
   origin by this batch: the skill's next plan restacks every origin PR of the series (and #2740's base, if GitHub has
   not moved it) and refreshes their descriptions.
+* *Decision 3fl (2026-11-24): P05 merged into the feature branch, the series restacked on it (7.1.61).* P05's origin PR
+  (`datastax/cassandra#2740`) was squash-merged as `454304a787` (the tree of P05's head `d964560c72`); fork #81 closed
+  (its branch kept), #85 (P09) the bottom, base the feature branch. A pure rebase with `restack-series.sh`: every tree
+  equal to the old one (P39's: the old one plus the squash), every commit "=" in `git range-diff`. The heads: P09
+  `18a95de5bd`; P08 `2d85616062`; P10 `2673221307`; P11 `914e240de2`; P12 `825d04fc7e`; P18 `6145101bb1`; P06
+  `9e140c0393`; P07 `8a0744f973`; P13 `a308e4b6f0`; P14 `a6c045ba56`; P19 `442a80b297`; P15 `b5ed4bfa34`; P20
+  `3139bcc7c3`; P16 `c6fc352e9c`; P26 `9528659f22`; P17 `1b86bc1683`; the preview `9e45974093`; P22 `9f9fa89512`; P21
+  `876433ab1d`; P40 `b099ce0c78`; P23 `8c47cf84db`; P24 `bab4471391`; P25 `b0e1ade7ca`; P27 `87dab4ac89`; P28
+  `8e0743d7eb`; P29 `efb70079fc`; P30 `75a06b40b6`; P31 `b0082cf10d`; P32 `83c4a1f573`; P33 `9fa2d389a2`; P34
+  `2f8933db8d`; P35 `0d738b9271`; P36 `dce17059ea`; P37 `2e9d467315`; P38 `3d1a863546`; P39 `bca5b28c7f`. No code
+  change; `HCD-608-integration` (#132) not rebuilt (7.1.51). Not synced to origin by this batch.
 * Before cutting: sync `eolivelli/main-5.0` with `origin/main-5.0`, merge `origin/main-5.0` into
   `dse-to-cc5-integration` (as in stage 15 (a)), refresh the code-only view on that base, and cut the patches from it.
   The patches then start from the same `main-5.0` as their PRs, and the one textual conflict (`BatchlogManager`,
@@ -4271,6 +4282,11 @@ The owner, on this plan's open questions:
     the owner. The comment's suggestion "Let" applied to that one line. The commit is P05's second, the reviewed commit
     kept. The replies, the squash message and the prompt of the next sync and `--merge 81` are for the owner (the batch
     writes nothing on datastax/cassandra).
+61. A merge into the feature branch alone is a pure restack, with no test run (decision 3fl, 2026-11-24; the owner:
+    "please restack if needed, try to minimize the number of test runs, we are going to restack many other times").
+    No build, test, checkstyle or review when every rebased head has its old tree (the squash added where a branch did
+    not hold it) and every commit is "=" in `git range-diff`; else stop before any push. `plan/restack-series.sh`
+    does it in one command from the stack in `plan/restack-series.txt` (dry run by default, `--push` to push).
 
 Also decided: the generic in-JVM dtest fix (`Instance`, `WithProperties`) is its own PR off `main-5.0`, P00, merged
 before P13; `DseCompat` lands whole in P02 (its texts per 1.8: P11 and P12 extend them). The six restored legacy framing
