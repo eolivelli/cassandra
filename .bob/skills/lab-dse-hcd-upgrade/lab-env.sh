@@ -16,9 +16,11 @@
 
 # Settings and helpers of the skill lab-dse-hcd-upgrade. Source it in bash, from docs/dse-to-cc5/lab/ansible:
 #
-#   source ../../../../.bob/skills/lab-dse-hcd-upgrade/lab-env.sh [--new] <topology> <VM size> \
+#   source ../../../../.bob/skills/lab-dse-hcd-upgrade/lab-env.sh [--new] [--internode-tls all] <topology> <VM size> \
 #     <DSE tarball> <HCD 2.0 tarball>
 #
+# --internode-tls all (DSE 5.1 only) builds the DSE cluster with internode_encryption all (LAB_INTERNODE_ENCRYPTION);
+# without it, none. tlsck <name> then runs the lab's internode TLS check.
 # <topology> is one-dc (three nodes in dc1) or two-dc (six nodes, dc1 and dc2); <VM size> is small (node VMs of 2048 MB,
 # heaps of 531 MB, tools VM of 1024 MB) or large (node VMs of 4096 MB, tools VM of 2048 MB; one-dc only); the two
 # tarballs are absolute paths. The DSE tarball is of DSE 6.8, 6.9 or 5.1 (the release comes from its name; the lab's
@@ -58,7 +60,19 @@ A=$R/docs/dse-to-cc5/lab/ansible
 [ "$(pwd -P)" = "$(cd "$A" 2>/dev/null && pwd -P)" ] || { echo "source it from $A (here: $PWD): stop"; return 1; }
 
 NEW=
-[ "$1" = --new ] && { NEW=1; shift; }
+LAB_TLS_OPT=none
+# the options, in any order, before the topology
+while :; do
+  case "$1" in
+    --new) NEW=1; shift ;;
+    --internode-tls)
+      [ "$2" = all ] || { echo "--internode-tls takes all (got '$2'): stop"; unset LAB_TLS_OPT; return 1; }
+      LAB_TLS_OPT=all; shift 2 ;;
+    *) break ;;
+  esac
+done
+# LAB_TLS_OPT lives only while this file is sourced
+trap 'unset LAB_TLS_OPT; trap - RETURN' RETURN
 case "$1" in
   one-dc) N=3 ;;
   two-dc) N=6 ;;
@@ -99,6 +113,8 @@ DSE_VERSION=$(basename "$3" | sed -E 's/^dse-([0-9]+\.[0-9]+\.[0-9]+).*-bin\.tar
   { echo "DSE $DSE_VERSION: of DSE 5.1, only 5.1.51 is upgraded to HCD 2.0: stop"; return 1; }
 [[ $DSE_VERSION == 5.1.* && $TOPO != one-dc ]] &&
   { echo "DSE $DSE_VERSION runs with the topology one-dc only (got $TOPO): stop"; return 1; }
+[[ $LAB_TLS_OPT == all && $DSE_VERSION != 5.1.* ]] &&
+  { echo "--internode-tls all is for DSE 5.1 only (got DSE $DSE_VERSION): stop"; unset LAB_TLS_OPT; return 1; }
 case "$4" in
   /*.tar.gz) ;;
   *) echo "the fourth argument must be the absolute path of the HCD 2.0 tarball, a .tar.gz (got '$4'): stop"
@@ -117,7 +133,7 @@ fi
 unset LAY
 [ "$L" = hcd ] && T=resources/cassandra/ || T=
 export DSE_TARBALL=$3 DSE_VERSION CC5_TARBALL=$4 LAB_TOPOLOGY=$TOPO LAB_INTERNODE_COMPRESSION=dc \
-  LAB_INTERNODE_ENCRYPTION=none LAB_CANARY_LWT_KEYS=50 ANSIBLE_TIMEOUT=60
+  LAB_INTERNODE_ENCRYPTION=$LAB_TLS_OPT LAB_CANARY_LWT_KEYS=50 ANSIBLE_TIMEOUT=60
 unset LAB_NODES LAB_CPUS LAB_BOX LAB_LIBVIRT_URI LAB_CANARY_TABLE LAB_CANARY_LOCAL_DC CC5_NODES CC5_VERSION \
   REF_ENABLED TOOLS_ENABLED TOOLS_NODES TOOLS_CPUS LAB_DSE_ENABLE_LEGACY_SSL_STORAGE_PORT \
   LAB_CC5_LEGACY_SSL_STORAGE_PORT_ENABLED LAB_MAX_MUTATION_NODE LAB_MAX_MUTATION_KIB
@@ -254,7 +270,7 @@ vpn() { local t r; t=$(mktemp) || { _vpn; return; }; _vpn | tee "$t"; r=${PIPEST
 # $C/<name>-host-kernel.txt (AGENTS.md, "The lab host")
 kl() { local f=$C/$1-host-kernel.txt s e p=; keep "$f" || return 1; s=$(cat "$C/00-start.txt" 2>/dev/null); e=$(date -u '+%F %T'); [ -n "$s" ] || { echo "KERNEL LOG NOT SAVED (no $C/00-start.txt): stop"; return 1; }; journalctl _TRANSPORT=kernel --utc --since "$s UTC" --until "$e UTC" --no-pager > "$f" 2>&1; grep -qE 'insufficient permissions|not seeing messages' "$f" && p=sudo; [ -n "$p" ] && sudo -n journalctl _TRANSPORT=kernel --utc --since "$s UTC" --until "$e UTC" --no-pager > "$f" 2>&1; ${p:+sudo -n} journalctl -u systemd-oomd --utc --since "$s UTC" --until "$e UTC" --no-pager >> "$f" 2>&1; if grep -qE 'Failed to parse|^sudo:|No journal files|insufficient permissions|not seeing messages' "$f"; then echo "KERNEL LOG NOT SAVED (see $f): stop"; rec kernel-log --name "$1" --file "$f" --saved no; return 1; else echo "kernel log $s to $e UTC: $(wc -l < "$f") lines in $f"; rec kernel-log --name "$1" --file "$f" --saved yes; fi; }
 # tarball <name>: the sha256 of the two tarballs and the files of the HCD 2.0 tarball the lab and the runbook use
-tarball() { local f=$C/$1.txt l m= x r; sha256sum "$DSE_TARBALL" "$CC5_TARBALL" | tee "$f"; l=$(tar -tzf "$CC5_TARBALL" | sed -E 's#^[^/]+/##'); for x in bin/cassandra bin/nodetool conf/cassandra.yaml conf/cassandra-env.sh conf/jvm17-server.options tools/bin/dsepreflight; do grep -qx "$T$x" <<< "$l" || { echo "MISSING in the HCD 2.0 tarball: $T$x" | tee -a "$f"; m=1; }; done; if [ "$L" = hcd ]; then for x in bin/hcd resources/hcd/conf/hcd.yaml; do grep -qx "$x" <<< "$l" || { echo "MISSING in the HCD 2.0 tarball: $x" | tee -a "$f"; m=1; }; done; [ "$(grep -cE '^lib/hcd-core-[0-9][^/]*\.jar$' <<< "$l")" = 1 ] || { echo "MISSING in the HCD 2.0 tarball: exactly one lib/hcd-core-<version>.jar" | tee -a "$f"; m=1; }; fi; [ -z "$m" ] && echo "layout ok: $L" | tee -a "$f"; r=$?; rec run-start --file "$f" --release "$DSE_VERSION" --topology "$TOPO" --nodes "$N" --prefix "${LAB_PREFIX:-dselab_}" --subnet "$NET" --lab "$PIN" --layout "$L" --vm-size "$LAB_VM_SIZE" --vm-mb "$LAB_MEM" --tools-mb "$TOOLS_MEM"; return $r; }
+tarball() { local f=$C/$1.txt l m= x r; sha256sum "$DSE_TARBALL" "$CC5_TARBALL" | tee "$f"; l=$(tar -tzf "$CC5_TARBALL" | sed -E 's#^[^/]+/##'); for x in bin/cassandra bin/nodetool conf/cassandra.yaml conf/cassandra-env.sh conf/jvm17-server.options tools/bin/dsepreflight; do grep -qx "$T$x" <<< "$l" || { echo "MISSING in the HCD 2.0 tarball: $T$x" | tee -a "$f"; m=1; }; done; if [ "$L" = hcd ]; then for x in bin/hcd resources/hcd/conf/hcd.yaml; do grep -qx "$x" <<< "$l" || { echo "MISSING in the HCD 2.0 tarball: $x" | tee -a "$f"; m=1; }; done; [ "$(grep -cE '^lib/hcd-core-[0-9][^/]*\.jar$' <<< "$l")" = 1 ] || { echo "MISSING in the HCD 2.0 tarball: exactly one lib/hcd-core-<version>.jar" | tee -a "$f"; m=1; }; fi; [ -z "$m" ] && echo "layout ok: $L" | tee -a "$f"; r=$?; rec run-start --file "$f" --release "$DSE_VERSION" --topology "$TOPO" --nodes "$N" --prefix "${LAB_PREFIX:-dselab_}" --subnet "$NET" --lab "$PIN" --layout "$L" --vm-size "$LAB_VM_SIZE" --vm-mb "$LAB_MEM" --tools-mb "$TOOLS_MEM" --internode-tls "$LAB_INTERNODE_ENCRYPTION"; return $r; }
 # subnet: whether the lab's subnet is free on the host, or used only by the libvirt network of this prefix's lab
 _subnet() { local n x d o=; n=$(for x in $(virsh -c qemu:///system net-list --all --name); do virsh -c qemu:///system net-dumpxml "$x" | grep -q "ip address='$NET\.1'" && echo "$x"; done); if [ -z "$n" ]; then if ip -4 addr | grep -q " $NET\."; then echo "SUBNET $NET IN USE on the host, not by libvirt: stop"; return 1; fi; echo "subnet $NET: free"; return 0; fi; for d in $(virsh -c qemu:///system list --all --name); do [[ $d == "${LAB_PREFIX:-dselab_}"* ]] && continue; virsh -c qemu:///system domiflist "$d" | awk 'NR > 2 {print $3}' | grep -qx "$n" && o="$o $d"; done; if [ -n "$o" ]; then echo "SUBNET $NET USED BY$o: stop"; return 1; fi; echo "subnet $NET: network $n, no VM of another lab on it"; }
 subnet() { local t r; t=$(mktemp) || { _subnet; return; }; _subnet | tee "$t"; r=${PIPESTATUS[0]}; rec subnet --text="$(cat "$t")"; rm -f "$t"; return $r; }
@@ -276,6 +292,16 @@ cr() { local m r p f=$C/$1.txt n=$1; shift; fresh "$f" || return 1; m=$(mktemp);
 # rundata: at the run's end (step 10): records its end, writes $C/summary.json from $C/run.jsonl and validates both:
 # "summary: …" then "run data: ok (<n> records)", or the problems and a line ending in stop
 rundata() { command -v python3 > /dev/null || { echo "run data: no python3 on this host: stop"; return 1; }; python3 "$RD" finish --dir "$C" --run "$G" --step "${LAB_STEP:-}" --captures "$CAP"; }
+# tlsck <name>: with --internode-tls all, the lab's internode TLS check (playbooks/internode-tls-check.yml) into
+# $C/<name>.txt, its evidence in ../captures/$G-<name>/: the recap, then its report lines
+tlsck() {
+  local r
+  [ "$LAB_INTERNODE_ENCRYPTION" = all ] || { echo "tlsck: internode TLS is off in this run: stop"; return 1; }
+  play "$1" internode-tls-check.yml -e capture_tag=$G-$1; r=$?
+  [ -e "$C/$1.txt" ] || return $r
+  grep -oE '"msg": "dse-node-[0-9]+\.lab [^"]*"' "$C/$1.txt" | sed -E 's/^"msg": "//; s/"$//'
+  return $r
+}
 # lab: the lab checkout is at the commit the branch pins
 lab() { [ -n "$PIN" ] && [ "$(git -C "$R/docs/dse-to-cc5/lab" rev-parse HEAD 2>/dev/null)" = "$PIN" ] && echo "lab ${PIN:0:7}" || echo "LAB NOT AT ${PIN:+${PIN:0:7}}${PIN:-a pinned commit}: stop"; }
 
@@ -306,11 +332,13 @@ if [ -z "$5" ]; then
     [ -n "${LAB_PREFIX:-}" ] && echo "export LAB_PREFIX=$(printf %q "$LAB_PREFIX")" || echo "unset LAB_PREFIX"
     [ -n "${LAB_SUBNET:-}" ] && echo "export LAB_SUBNET=$(printf %q "$LAB_SUBNET")" || echo "unset LAB_SUBNET"
     echo "export LAB_LAYOUT=$L"
-    echo "cd $(printf %q "$A") && source $(printf %q "$R/.bob/skills/lab-dse-hcd-upgrade/lab-env.sh") $TOPO $LAB_VM_SIZE" \
+    echo "cd $(printf %q "$A") && source $(printf %q "$R/.bob/skills/lab-dse-hcd-upgrade/lab-env.sh")" \
+      "$([ "$LAB_TLS_OPT" = all ] && echo "--internode-tls all ")$TOPO $LAB_VM_SIZE" \
       "$(printf %q "$DSE_TARBALL") $(printf %q "$CC5_TARBALL") $G"
   } > "$CUR"
 fi
 LAB_ENV=$G
 # a load of the settings file, in every new shell: one short line
-[ -n "$5" ] && { echo "settings: run $G loaded, VM size $LAB_VM_SIZE (host memory check $HOST_MIN_MB MB), VM prefix ${LAB_PREFIX:-dselab_}, subnet $NET; $(lab)"; return 0; }
-echo "settings: DSE $DSE_VERSION, HCD 2.0 $(basename "$CC5_TARBALL") ($L layout), topology $TOPO ($N nodes), VM size $LAB_VM_SIZE (VMs ${LAB_MEM} MB + tools ${TOOLS_MEM} MB, host memory check $HOST_MIN_MB MB), internode TLS none, compression dc, canary LWT keys 50, VM prefix ${LAB_PREFIX:-dselab_}, subnet $NET, run $G, outputs in $C; $(lab)"
+[ -n "$5" ] && { echo "settings: run $G loaded, VM size $LAB_VM_SIZE (host memory check $HOST_MIN_MB MB), VM prefix ${LAB_PREFIX:-dselab_}, subnet $NET$([ "$LAB_TLS_OPT" = all ] && echo ", internode TLS all"); $(lab)"; unset LAB_TLS_OPT; return 0; }
+echo "settings: DSE $DSE_VERSION, HCD 2.0 $(basename "$CC5_TARBALL") ($L layout), topology $TOPO ($N nodes), VM size $LAB_VM_SIZE (VMs ${LAB_MEM} MB + tools ${TOOLS_MEM} MB, host memory check $HOST_MIN_MB MB), internode TLS $LAB_TLS_OPT, compression dc, canary LWT keys 50, VM prefix ${LAB_PREFIX:-dselab_}, subnet $NET, run $G, outputs in $C; $(lab)"
+unset LAB_TLS_OPT

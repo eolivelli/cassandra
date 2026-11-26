@@ -77,7 +77,8 @@ the gate files to the lab's captures directory. "?" marks a value that can be nu
   run-start    run_dir? (absolute path of $C) release? topology? nodes(int)? vm_prefix? subnet? lab_commit?
                layout? vm_size? ("small" or "large"; a field the records of earlier runs do not have: the summary's
                settings then give it from the topology and vm_mb) vm_mb(int)?
-               tools_mb(int)? captures? (absolute path of the lab's captures directory)
+               tools_mb(int)? internode_tls? ("none" or "all"; also absent from earlier records)
+               captures? (absolute path of the lab's captures directory)
                start? (00-start.txt, ISO) file tarballs {dse: {name, sha256}, hcd: {name, sha256}} (base names only)
                missing [str] ok(bool)
   run-end      start? end? (99-end.txt, ISO) duration_s(int)?
@@ -184,6 +185,8 @@ PLAYBOOKS = {
     # DSE 5.1 (steps 6 and 7)
     "prepare51": "dse51-prepare.yml", "m2": "m2-checks.yml", "m3": "m3-checks.yml", "refusals": "dse51-refusals.yml",
     "rollback": "rollback-node-dse51.yml",
+    # DSE 5.1 with internode TLS all (steps 5 to 9)
+    "tls": "internode-tls-check.yml",
 }
 
 
@@ -695,7 +698,7 @@ def run_start_fields(ctx, path, opts):
            "nodes": opts.get("nodes"),
            "vm_prefix": opts.get("prefix"), "subnet": opts.get("subnet"), "lab_commit": opts.get("lab"),
            "layout": f["layout"] or opts.get("layout"), "vm_size": opts.get("vm_size"), "vm_mb": opts.get("vm_mb"),
-           "tools_mb": opts.get("tools_mb"),
+           "tools_mb": opts.get("tools_mb"), "internode_tls": opts.get("internode_tls"),
            "captures": ctx.get("captures"), "start": iso_of_utc_line(start), "file": rel(path, ctx["dir"]),
            "tarballs": f["tarballs"], "missing": f["missing"], "ok": f["ok"]}
     return out
@@ -767,7 +770,7 @@ def cmd_record(a):
         elif k == "run-start":
             opts = {"release": a.release, "topology": a.topology, "nodes": a.nodes, "prefix": a.prefix,
                     "subnet": a.subnet, "lab": a.lab, "layout": a.layout, "vm_size": a.vm_size, "vm_mb": a.vm_mb,
-                    "tools_mb": a.tools_mb}
+                    "tools_mb": a.tools_mb, "internode_tls": a.internode_tls}
             out.append((k, run_start_fields(ctx, a.file, opts)))
         elif k == "block":
             attempt = block_attempt(cdir, a.name)
@@ -1514,6 +1517,8 @@ def validate_record(r, i, run, problems):
         # have no vm_size
         if "vm_size" in r and r["vm_size"] not in ("small", "large", None):
             problems.append(f"{where}: vm_size {json.dumps(r['vm_size'])[:40]}, not small or large")
+        if "internode_tls" in r and r["internode_tls"] not in ("none", "all", None):
+            problems.append(f"{where}: internode_tls {json.dumps(r['internode_tls'])[:40]}, not none or all")
         tb = r.get("tarballs") if isinstance(r.get("tarballs"), dict) else {}
         for key, v in tb.items():
             if key not in ("dse", "hcd") or not (isinstance(v, dict) and isinstance(v.get("name"), str)
@@ -1709,7 +1714,8 @@ def main(argv):
     r.add_argument("--captures")
     r.add_argument("kind")
     for o in ("name", "file", "min", "exit", "event", "report", "playbook", "started", "args", "text", "release",
-              "topology", "prefix", "subnet", "lab", "layout", "vm-size", "saved", "kept-as", "time"):
+              "topology", "prefix", "subnet", "lab", "layout", "vm-size", "internode-tls", "saved", "kept-as",
+              "time"):
         r.add_argument("--" + o)
     for o in ("nodes", "vm-mb", "tools-mb"):
         r.add_argument("--" + o, type=int)

@@ -1157,7 +1157,9 @@ def banner(run):
                          "See the problems."}.get(run.status, "")
     tb = st.get("tarballs") or {}
     facts = [("DSE release", val(st.get("release"))), ("Topology", val(st.get("topology"))),
-             ("Nodes", val(st.get("nodes"))), ("VM size", vm_text(st)), ("HCD layout", val(st.get("layout"))),
+             ("Nodes", val(st.get("nodes"))), ("VM size", vm_text(st)),
+             *([("Internode TLS", "all")] if st.get("internode_tls") == "all" else []),
+             ("HCD layout", val(st.get("layout"))),
              ("HCD 2.0 tarball", val((tb.get("hcd") or {}).get("name"))),
              ("Start", stamp(s.get("start"))), ("End", stamp(s.get("end"))), ("Duration", dur(s.get("duration_s"))),
              ("VM prefix, subnet", f"{val(st.get('vm_prefix'))}, {val(st.get('subnet'))}"),

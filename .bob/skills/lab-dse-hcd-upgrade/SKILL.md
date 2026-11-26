@@ -52,9 +52,10 @@ The standing rules of `AGENTS.md` apply, especially "The lab submodule" and "The
   $HOME/lab-demo/current-<prefix> && ` in front of every block and every `wt` call, before `need && `, for example
   `source $HOME/lab-demo/current-dselab_ && need && wt 05-cluster`. From any directory, it loads the run's settings,
   changes to `docs/dse-to-cc5/lab/ansible` and prints one line, `settings: run <tag> loaded, VM size <size> (host memory
-  check <MB> MB), VM prefix <prefix>, subnet <subnet>; lab <commit>`, before the block's lines (another tag or a line
-  ending in `stop`: stop). The same applies to the short blocks quoted in the text. `need: command not found` or `the
-  settings are not loaded in this shell …` means it was left out: run the block again with it.
+  check <MB> MB), VM prefix <prefix>, subnet <subnet>; lab <commit>` (with internode TLS `all`: `…, subnet <subnet>,
+  internode TLS all; lab <commit>`), before the block's lines (another tag or a line ending in `stop`: stop). The same
+  applies to the short blocks quoted in the text. `need: command not found` or `the settings are not loaded in this
+  shell …` means it was left out: run the block again with it.
 * **Long blocks run in the background.** `execute_command` ends a command after 270 seconds, and a block that runs a
   playbook can take longer (about 10 minutes with 3 nodes, about 20 with 6). Each of them is marked **long** below and
   is written as a here-document given to `long <name>`: copy its lines from `need && ` (with the load of the settings
@@ -104,6 +105,7 @@ Take the answers from the user's prompt. Ask the user for each one missing (the 
 | VM size | `small` | `small`: node VMs of 2048 MB (heaps of 531 MB) and a tools VM of 1024 MB; the host needs 9216 MB available before the VMs start with `one-dc`, 15360 MB with `two-dc`. `large`: node VMs of 4096 MB and a tools VM of 2048 MB, `one-dc` only, the host needs 16384 MB. Only these two words; `two-dc` takes only `small` |
 | VM prefix and subnet | `dselab_`, `192.168.57` | others only to run beside another lab on the same host (the lab's README), for example `dselab2_` and `192.168.59`; the subnet must not be used by another lab or interface (step 4 checks it) |
 | Destroy the current lab? | none, required | yes is required to go on: step 4 destroys every VM of this checkout's lab |
+| Internode TLS | `none` | DSE 5.1 only: `all` builds the cluster with `internode_encryption: all`, which the upgrade carries, and adds the TLS checks (step 2); client TLS is not taken |
 
 If the user does not confirm the destroy, stop. The flag drop of step 9, after which the lab's cluster cannot go back
 to DSE, is part of the demo the user asked for: no other confirmation is asked.
@@ -124,7 +126,8 @@ B=$(git branch --show-current); case "$B" in dse-to-cc5|dse-to-cc5-integration) 
 
 Replace `<topology>`, `<vm size>` (`small` or `large`), `<dse tarball>` and `<hcd tarball>` with the step 0 answers. In
 front of the line, put `unset LAB_PREFIX LAB_SUBNET; ` for the default VM prefix and subnet, or `export
-LAB_PREFIX=<prefix> LAB_SUBNET=<subnet>; ` for others. Run it once (the rules); from the repository root:
+LAB_PREFIX=<prefix> LAB_SUBNET=<subnet>; ` for others; with internode TLS `all`, put `--internode-tls all ` before
+`<topology>`. Run it once (the rules); from the repository root:
 ```
 cd docs/dse-to-cc5/lab/ansible && source ../../../../.bob/skills/lab-dse-hcd-upgrade/lab-env.sh <topology> <vm size> <dse tarball> <hcd tarball>
 ```
@@ -132,7 +135,8 @@ cd docs/dse-to-cc5/lab/ansible && source ../../../../.bob/skills/lab-dse-hcd-upg
 Expected: one line `settings: DSE <release>, HCD 2.0 <tarball name> (<hcd or apache> layout), topology <topology> (<3 or
 6> nodes), VM size <vm size> (VMs <MB> MB + tools <MB> MB, host memory check <MB> MB), …, VM prefix <prefix>, subnet
 <subnet>, run demo-<release digits>-<topology>-<UTC time>, outputs in …; lab <commit>`, with the VM size, the VM prefix
-and the subnet of step 0, and `DSE <release>` the release of the DSE tarball (`DSE 5.1.51` for a DSE 5.1 tarball: run
+and the subnet of step 0, `internode TLS none` (`all` with `--internode-tls all`; every load line then has `, internode
+TLS all` after the subnet), and `DSE <release>` the release of the DSE tarball (`DSE 5.1.51` for a DSE 5.1 tarball: run
 the blocks marked **DSE 5.1** in steps 6 and 7). The host memory check is the memory steps 4 and 5 ask for before the
 VMs start (`HOST_MIN_MB` in their blocks): 9216 with `one-dc small`, 16384 with `one-dc large`, 15360 with `two-dc
 small`. A line ending in `stop`, or another VM size, prefix or subnet, means stop (`two-dc` with `large` is refused:
@@ -141,8 +145,34 @@ only … stop`, and a DSE 5.1 release other than 5.1.51: `… only 5.1.51 is upg
 VM size: `the second argument must be the VM size … stop`). This source starts the run, with its own tag and output
 directory; `$HOME/lab-demo/current-<prefix>` names it, and loads it again in a shell without the settings (the rules).
 
+**Internode TLS `all`** (DSE 5.1): run the TLS check block below, named `<n>-tls`, at five points: `05-tls` after
+`05-data`; `07a-tls` after `07a-mixed`; `07b-tls` after `07b-rollback`; `08-tls` after `08-checks`; `09-tls` after
+`09-drop`, before `09-final`. **Long**, about 1 minute. It saves each node's settings, sockets and log lines in
+`../captures/$G-<n>-tls/`. Expected: `recap: … failed=0, unreachable=0`, then per node:
+* a DSE node: `dse-node-<n>.lab (dse 5.1.51): internode_encryption all, … listening on [7001], sees <N> node(s) UN,
+  connected to <address>:7001 …` (every peer on 7001), and `… log since its last start: encrypted listener on 7001,
+  plain listener 0, outbound done <n>, SSL error lines <n>`;
+* an upgraded node in `DSE_5_1`: `… (cc5): internode_encryption all, legacy_ssl_storage_port_enabled false,
+  listening on [7000, 7001], …, INFO line present (expected), connected from <the DSE nodes> on 7001 and to …` (each
+  DSE node on 7001; in `08-tls`, every node on HCD 2.0, the list is empty); `… outbound since its last start: <n>
+  encrypted, 0 unencrypted; plain to: none; …`; and `… since its last start: outbound <n> encrypted, 0 unencrypted,
+  versions …; inbound <n> encrypted, 0 unencrypted, versions …, plain from none; protocols …; ciphers …` (version 11
+  with DSE 5.1 nodes);
+* in `09-tls` (mode `NONE`): every node `(cc5)`, `listening on [7000]`, `INFO line absent (not expected)`,
+  `0 unencrypted`.
+
+A failed assertion (`failed=` above 0; its message is in `$C/<n>-tls.txt`) or an unencrypted connection: stop, the
+cluster left up (`need && kl <n>-tls`). `SSL error lines` above 0 is reported, not a stop.
+```
+need && long <n>-tls <<'BLOCK'
+tlsck <n>-tls
+BLOCK
+```
+Then `need && wt <n>-tls`, again while it prints `running`.
+
 `the run <tag> is not finished: … stop`: an earlier run of this lab did not reach its end. Ask the user whether to
-start a new run anyway; only on a yes, run the line again with `--new ` before `<topology>`; on a no, stop.
+start a new run anyway; only on a yes, run the line again with `--new ` before `<topology>` (any order with
+`--internode-tls all`); on a no, stop.
 
 `lab-env.sh` defines the helpers used below:
 
@@ -166,6 +196,7 @@ start a new run anyway; only on a yes, run the line again with `--new ` before `
 | `vpn` | prints `vpn: none found`, or the connected VPNs it found (interfaces that are up, NetworkManager connections, client processes), then `VPN ON: stop` |
 | `net` | prints `node <n>: 200` for each node and `tools: 200` for the tools VM when they reach the AlmaLinux mirrors, else `NETWORK DOWN … stop` |
 | `kl <name>` | saves the host's kernel log since the start of the run |
+| `tlsck <name>` | with internode TLS `all`: runs `internode-tls-check.yml` into `$C/<name>.txt`, prints its recap and its report lines |
 | `oom <name>` | counts the kernel OOM kills on each node |
 | `on <n>` / `nt <n> <dse\|cc5>` | runs a command, or `nodetool`, on node `n` |
 | `rundata` | at the end (step 10): writes the run's summary and checks the run data (below) |
@@ -601,6 +632,7 @@ Then give the user a short report:
   the `TRACE` lines under it; the `COUNTERS` lines (`../captures/$G/static-digest-counters-*.txt`); and where its
   files are (`../captures/$G/static-digest-*.txt` and `.log`);
 * the row counts before and after;
+* **internode TLS `all`**: the lines of the five TLS checks, and where they are (`../captures/$G-*-tls`);
 * the canary's final totals;
 * where the outputs are (`$C` and `../captures/$G*`), and the `run data` line with `$C/run.jsonl` and
   `$C/summary.json`;
