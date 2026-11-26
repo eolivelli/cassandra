@@ -28,17 +28,22 @@ limitations under the License.
 | Scope | One or more data centers (one validated), single-node clusters and data centers of one node included. Clusters without encrypted (TDE) tables and without a KMIP key provider. |
 
 <a id="validated"></a>**Validated** (development builds of this work):
-- The whole procedure, run end to end twice, each time on a test cluster of three DSE 5.1.51 nodes in one data center,
-  without internode TLS, on a small data set: the preflight `READY` on every node and in the aggregate; the first node
-  upgraded, and the mixed phase checked through both products (writes and reads at `ONE`, `QUORUM` and `ALL` through
-  every pair of coordinators, static columns, `GROUP BY`, paging across coordinators of the two products, LWTs, counters
-  and batches; a schema change and an SAI index refused through the upgraded node and counted by `nodetool
-  compatstatus`); that node rolled back to DSE 5.1 while no other node ran HCD 2.0 (section 4: the drain, the Paxos
-  rollback with its serial reads, the rollback check, the restore; step 2 had no hints for HCD 2.0 nodes to wait for),
-  DSE 5.1 starting on its files with no ERROR in its log and the table counts at `ALL` unchanged; then every node
-  upgraded, the flag drop and its full repair. Clients writing and reading through every node during each run had no
-  failed or wrong read or write, other than requests to a coordinator while it restarted, and the data was unchanged.
-  Not a test of performance or of scale.
+- The whole procedure, run end to end three times, each time on a test cluster of three DSE 5.1.51 nodes in one data
+  center, on a small data set, twice without internode TLS and once with `internode_encryption: all`: the preflight
+  `READY` on every node and in the aggregate; the first node upgraded, and the mixed phase checked through both products
+  (writes and reads at `ONE`, `QUORUM` and `ALL` through every pair of coordinators, static columns, `GROUP BY`, paging
+  across coordinators of the two products, LWTs, counters and batches; a schema change and an SAI index refused through
+  the upgraded node and counted by `nodetool compatstatus`); that node rolled back to DSE 5.1 while no other node ran
+  HCD 2.0 (section 4: the drain, the Paxos rollback with its serial reads, the rollback check, the restore; step 2 had
+  no hints for HCD 2.0 nodes to wait for), DSE 5.1 starting on its files with no ERROR in its log and the table counts
+  at `ALL` unchanged; then every node upgraded, the flag drop and its full repair. Clients writing and reading through
+  every node during each run had no failed or wrong read or write, other than requests to a coordinator while it
+  restarted, and the data was unchanged. With `internode_encryption: all` (DSE 5.1.51 on Java 8, HCD 2.0 on JDK 17,
+  `require_client_auth` and `require_endpoint_verification` true, no protocol or cipher suite set): every internode
+  connection encrypted at every phase; each DSE 5.1 node listening on `ssl_storage_port` only; each upgraded node in
+  `DSE_5_1` listening on `storage_port` and on `ssl_storage_port`, its connections with the DSE 5.1 nodes on
+  `ssl_storage_port` both ways at version 11, those with the other upgraded nodes on `storage_port`, TLSv1.3 negotiated;
+  no SSL error in the DSE 5.1 logs; after the flag drop, `storage_port` alone. Not a test of performance or of scale.
 - The files and bytes that DSE 5.1.51 writes, captured on real DSE 5.1.51 nodes on Java 8 and used by the tests of
   HCD 2.0: sstables (a table with collections, a view, a SASI index, compact tables), `system.local` and `system.peers`
   as flushed and as compacted, the schema and the grants (row-level access control on a table and on a view), commit log
@@ -53,13 +58,14 @@ limitations under the License.
   of `me` sstables and of hints version 1, of the preflight tool's checks on DSE 5.1 files, and of the rollback checks.
 
 <a id="not-validated"></a>**Not validated**: several data centers; more than three nodes, and data sets larger than the
-test cluster's; internode TLS and internode compression between the two products; the hints HCD 2.0 writes for DSE 5.1
-nodes, delivered while the cluster is mixed or after a rollback; the rollback of a node while other nodes run HCD 2.0
-(with the hints of section 4 step 2 for them, and the rollback check's `HINTS_FOR_HCD`), of a single-node cluster, of a
-node refused at its start, and the way back after a failed step of section 3b (the cases of section 4 are marked there);
-the check of `system.batches` of section 4 step 0, and the serial reads of step 6 after DSE 5.1's start; the access
-controls and DSE features refused at the start of an upgraded node; drivers other than the DSE Python driver of the test
-clients, and `cqlsh`, during the mixed phase. Each step below is the procedure as the code requires it.
+test cluster's; internode TLS `dc` and `rack`, client TLS, and internode compression between the two products; the hints
+HCD 2.0 writes for DSE 5.1 nodes, delivered while the cluster is mixed or after a rollback; the rollback of a node while
+other nodes run HCD 2.0 (with the hints of section 4 step 2 for them, and the rollback check's `HINTS_FOR_HCD`), of a
+single-node cluster, of a node refused at its start, and the way back after a failed step of section 3b (the cases of
+section 4 are marked there); the check of `system.batches` of section 4 step 0, and the serial reads of step 6 after DSE
+5.1's start; the access controls and DSE features refused at the start of an upgraded node; drivers other than the DSE
+Python driver of the test clients, and `cqlsh`, during the mixed phase. Each step below is the procedure as the code
+requires it.
 
 ## <a id="brief"></a>The procedure in brief
 
@@ -173,8 +179,8 @@ As [RUNBOOK.md, "Stopping a node"](RUNBOOK.md#stop): `nodetool disablebinary`, w
 ## <a id="s0"></a>0. Known limitations
 
 * **Not for production; one data center validated.** For review only; never on a production cluster. What was
-  validated is the header's "Validated" list (one data center of three nodes, without internode TLS); what was not, its
-  "Not validated" list.
+  validated is the header's "Validated" list (one data center of three nodes, without internode TLS and with
+  `internode_encryption: all`); what was not, its "Not validated" list.
 * **Only DSE 5.1.51.** Another DSE 5.1 release is upgraded to 5.1.51 with DSE's own procedure first; the preflight
   blocks on any other release, and an upgraded node logs a WARN for a DSE 5.1 peer of another release, without refusing
   it. DSE 5.0 and earlier, and clusters that hold DSE 5.1 and DSE 6 nodes at once, are out of scope.
@@ -446,15 +452,16 @@ to copy.
 that it succeeded (exit 0 and `DRAINED`); write down its UTC time; stop DSE.
 
 <a id="s3b-step3"></a>**3.** Make sure DSE cannot start on this node again, and create HCD 2.0's service unit, as
-[RUNBOOK.md section 3b step 3](RUNBOOK.md#s3b-step3) says (`systemctl disable dse`, the drop-in `hcd-upgraded.conf`
-with `RefuseManualStart=yes`, `/etc/systemd/system/hcd.service` with `JAVA_HOME=<jdk17>`). In HCD 2.0's
-`conf/cassandra.yaml` carry the preflight report's settings to carry (`cluster_name`, `num_tokens` and the tokens, the
-partitioner, the addresses and ports, with `storage_port`, `ssl_storage_port` and `native_transport_port` as DSE's, the
-seeds, the snitch mapped as the report says and `cassandra-rackdc.properties` with the data center and rack of the
-node's `system.local`, the authentication classes mapped, `internode_compression`, `client_encryption_options`,
-`saved_caches_directory`, `cdc_raw_directory`; with internode TLS, `server_encryption_options` with the keys HCD 2.0
-accepts) and set these keys where the shipped file has them (do not add a second copy; uncomment those it has commented
-out):
+[RUNBOOK.md section 3b step 3](RUNBOOK.md#s3b-step3) says (`systemctl disable dse`, the drop-in `hcd-upgraded.conf` with
+`RefuseManualStart=yes`, `/etc/systemd/system/hcd.service` with `JAVA_HOME=<jdk17>`). In HCD 2.0's `conf/cassandra.yaml`
+carry the preflight report's settings to carry (`cluster_name`, `num_tokens` and the tokens, the partitioner, the
+addresses and ports, with `storage_port`, `ssl_storage_port` and `native_transport_port` as DSE's, the seeds, the snitch
+mapped as the report says and `cassandra-rackdc.properties` with the data center and rack of the node's `system.local`,
+the authentication classes mapped, `internode_compression`, `client_encryption_options`, `saved_caches_directory`,
+`cdc_raw_directory`; with internode TLS, `server_encryption_options` with the keys HCD 2.0 accepts, DSE 5.1's
+`store_type` among them; HCD 2.0 opens the same truststore with its password, while DSE 5.1 loads it without one, so a
+PKCS12 truststore DSE 5.1 trusts its peers with already holds its certificates unencrypted) and set these keys where the
+shipped file has them (do not add a second copy; uncomment those it has commented out):
    ```
    internode_compatibility_mode: DSE_5_1
    storage_compatibility_mode: DSE_5_1

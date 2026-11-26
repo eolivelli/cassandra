@@ -152,8 +152,10 @@ mode: refusing the unencrypted fallback …`). It dials every DSE 5.1 node it en
 port on which DSE 5.1 accepts TLS, once it knows that node speaks the pre-4.0 dialect, and listens there for the DSE 5.1
 nodes too; keep `legacy_ssl_storage_port_enabled: false`. DSE 5.1 runs on Java 8, HCD 2.0 on JDK 17, which no longer
 enables some older protocols and cipher suites: the preflight reports the TLS settings (`TLS`, a note) and never blocks
-on them; check that the two negotiate before the first node. *(Not validated: unit tests only; no TLS connection between
-DSE 5.1 and HCD 2.0 has run.)*
+on them; check that the two negotiate before the first node. *(Validated with `internode_encryption: all` in one data
+center of three nodes, the shipped protocol and cipher suite settings on both sides: DSE 5.1.51 on Java 8 and HCD 2.0 on
+JDK 17 negotiated TLSv1.3, every internode connection was encrypted, none fell back to plain text. Not validated: `dc`,
+`rack`, client TLS.)*
 
 ## Open items
 

@@ -5944,6 +5944,39 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    The chain lines of #82, #83, #84, #86, #91, #92, #93 and #94 updated, checked offline with the skill's translation
    and guard. Heads in `plan/patches.md` section 4 (3fl). Integration branch: `dse-to-cc5` merged only.
 
+3fm. (2026-11-26) **The lab runs DSE 5.1.51 → HCD 2.0 with internode TLS `all`: green end to end.** The owner: "most
+   of the production deployments use TLS, it is very important that it works".
+   1. The lab (branch `dse51`, `0cafa1a`, `5ef325c`, `8b3d1e1`, author `eolivelli@gmail.com`, made in a clone of its
+      own; the submodule points at `8b3d1e1`): the dse role renders DSE 5.1's one `store_type` in both encryption
+      blocks (DSE 5.1 refuses `keystore_type`/`truststore_type`); `tls_checks.yml` takes `internode_encryption` `none`
+      or `all` with DSE 5.1 and still refuses `dc`, `rack` and client TLS; `internode-tls-check.yml` checks an upgraded
+      node in `DSE_5_1` as one in `DSE_6` and adds, with DSE 5.1, the DSE 5.1 nodes' listeners and SSL error lines
+      (system.log and debug.log, rotated files included) and each upgraded node's versions, protocols and ciphers in
+      and out. DSE 6 renders, saves and prints as before (rendering diffed for 6.8.65, 6.9.26, 5.1.51 with `all` and
+      `none`).
+   2. Found by the first start of the run (`demo-5151-one-dc-20261126T084503Z`, kept): every DSE 5.1 node saw only
+      itself, "No trusted certificate found" both ways. DSE 5.1.51's `DseConfigurationLoader` sets
+      `server_encryption_options.algorithm` to `DseServerReloadableTrustManager`, whose `reloadTrustManager()` loads the
+      truststore with `KeyStore.load(in, null)`: the encrypted certificate bag of a keytool PKCS12 truststore then
+      reads as empty. A lab fault, not a product one: the lab now imports the CA with
+      `-Dkeystore.pkcs12.certProtectionAlgorithm=NONE` for DSE 5.1, rebuilds a truststore DSE 5.1 cannot read without
+      its password and asserts it after a rebuild. HCD 2.0 opens the same file with its password. RUNBOOK-DSE51.md
+      section 3b step 3 says so.
+   3. The skill: `--internode-tls all` (DSE 5.1 only, any order with `--new`), kept in the settings file and the
+      run data (`internode_tls`, shown in the report when `all`), `tlsck`, five TLS checks (`05-tls`, `07a-tls`,
+      `07b-tls`, `08-tls`, `09-tls`). dse-picky-reviewer: three rounds, every finding fixed.
+   4. The run `demo-5151-one-dc-20261126T090633Z` (HCD 2.0 packaging of the public integration view `ce317eec48`,
+      small VMs, one data center): every step as expected, no rerun, steps 3 to 9 in 67 minutes. DSE 5.1 nodes on
+      7001 only; the upgraded node in `DSE_5_1` on 7000 and 7001 (its INFO line), the DSE 5.1 nodes connected to it on
+      7001 and dialled there at version 11, upgraded nodes between them on 7000; TLSv1.3 (`TLS_AES_128_GCM_SHA256`,
+      `TLS_AES_256_GCM_SHA384`) between Java 8u514 and JDK 17 with no protocol or suite set; no unencrypted
+      connection and no SSL error line in any check; after the flag drop 7000 alone. Mixed checks 275 and 31 passed,
+      both refusals, the rollback with 3 serial reads and no ERROR line, counts unchanged, canary `wrong_reads=0`.
+      `run data: ok (106 records)`, report green. No server code changed.
+   5. The reader documents (RUNBOOK-DSE51.md, OVERVIEW.md, SECURITY.md) now list internode TLS `all` as validated in
+      one data center; `dc`, `rack` and client TLS remain not validated. P39 and the series branches are not
+      refreshed by this batch (pending); `HCD-608-integration` not rebuilt.
+
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

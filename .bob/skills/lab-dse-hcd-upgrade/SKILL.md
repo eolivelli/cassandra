@@ -705,3 +705,14 @@ times of the blocks:
 | 7: canary start; first node; mixed checks; rollback; every node (**long** each) | 3; 4; 2; 3; 10 minutes |
 | 8: checks on HCD 2.0, **long** | 1 minute |
 | 9: flag drop, **long**; final checks, **long** | 6 minutes; 1 minute |
+
+On 2026-11-26, the same DSE 5.1 path with `--internode-tls all`, every block as written plus the five TLS checks, no
+rerun: every step as expected. Steps 3 to 9 took 67 minutes (the TLS checks under 1 minute each). Every TLS check
+`failed=0`: the DSE 5.1 nodes listening on 7001 only, with no SSL error line; the upgraded node in `DSE_5_1` on 7000 and
+7001, the DSE 5.1 nodes connected to it on 7001 and dialled there at version 11, TLSv1.3, `0 unencrypted` everywhere;
+after the flag drop 7000 alone. The mixed checks, the refusals, the rollback (3 serial reads, no ERROR line) and the
+canary as in the run above (`wrong_reads=0`, `RED` only for unavailable coordinators); `run data: ok (106 records)`,
+report `run green`. An earlier start of that run stopped in step 5 (each DSE 5.1 node saw only itself): a fault of the
+lab's truststore, fixed in the lab, after which the run was started again with `--new`. The times of the blocks that
+differ from the run above: step 5's cluster 12 minutes, the preparation 5, the first node 5, every node 14, the flag
+drop 9.

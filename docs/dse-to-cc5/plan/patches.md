@@ -3365,6 +3365,15 @@ P03's diff.*
   `8e0743d7eb`; P29 `efb70079fc`; P30 `75a06b40b6`; P31 `b0082cf10d`; P32 `83c4a1f573`; P33 `9fa2d389a2`; P34
   `2f8933db8d`; P35 `0d738b9271`; P36 `dce17059ea`; P37 `2e9d467315`; P38 `3d1a863546`; P39 `bca5b28c7f`. No code
   change; `HCD-608-integration` (#132) not rebuilt (7.1.51). Not synced to origin by this batch.
+* *Decision 3fm (2026-11-26): DSE 5.1.51 → HCD 2.0 with internode TLS `all` run in the lab, green.* The lab (`dse51`
+  at `8b3d1e1`) renders DSE 5.1's `store_type`, builds DSE 5.1's PKCS12 truststore with its certificate unencrypted
+  (DSE 5.1 loads it without its password), and checks and reports the ports, versions and protocols in `DSE_5_1`; the
+  skill takes `--internode-tls all`. Run `demo-5151-one-dc-20261126T090633Z`: every step as expected; the 9.5 cell 3
+  for `all` in one data center done (TLSv1.3 between Java 8 and JDK 17 with the shipped settings; the DSE 5.1 nodes
+  dialled and accepted on `ssl_storage_port` at 11). Reader documents updated at the source; P39 not refreshed
+  (pending), no series branch touched, `HCD-608-integration` not rebuilt (7.1.51). Open: `dc` and `rack` with DSE
+  5.1 (not refused by the product, refused by the lab), client TLS, `internode_compression: all`, and the probe of a
+  DSE 5.1 node not known yet on `storage_port` (P32's entry; not looked for in this run); `stages.md` 3fm.
 * Before cutting: sync `eolivelli/main-5.0` with `origin/main-5.0`, merge `origin/main-5.0` into
   `dse-to-cc5-integration` (as in stage 15 (a)), refresh the code-only view on that base, and cut the patches from it.
   The patches then start from the same `main-5.0` as their PRs, and the one textual conflict (`BatchlogManager`,
@@ -8685,7 +8694,8 @@ upstream 3.11 jar under the scope rules), so whatever needs one is checked there
      suites the shipped yaml lists in its comment (P32, P35; Q66.9); a DSE 5.1 node not known yet probed on
      `storage_port` until its `NET_VERSION` or its own connection records 11, the connection then moved to
      `ssl_storage_port` (P32's entry); not run by P32; P35 reports the TLS settings and blocks none until this cell runs
-     (9.7, item 59);
+     (9.7, item 59); internode `all` in one data center run in the lab (3fm): TLSv1.3 with the shipped settings, no
+     plain connection; `dc`, `rack`, client TLS, `internode_compression: all` and the probe on `storage_port` open;
   4. gossip and schema (P31, P32): the 5.1 logs free of version and graph-field lines and of repeated "state jump to
      NORMAL" and "Updating topology" INFO lines for an HCD node after its join, and the HCD nodes' `dse_version`
      `5.1.51` in the 5.1 nodes' `system.peers` (Q66.3, Q66.4); a DDL on a 5.1 node right after a handshake and later:
