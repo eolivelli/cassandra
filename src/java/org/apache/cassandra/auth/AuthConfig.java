@@ -139,18 +139,18 @@ public final class AuthConfig
 
     /**
      * In the DSE 6 compatibility mode, refuses the implementations that read tables of {@code system_auth} that DSE 6
-     * does not have (see {@link #refuseWhatNeedsTablesDseLacks}); a no-op without the mode.
+     * does not have (see {@link #validateAgainstDseSystemAuth}); a no-op without the mode.
      */
     @VisibleForTesting
     static void checkDse6CompatibilityMode(IAuthenticator authenticator, INetworkAuthorizer networkAuthorizer, ICIDRAuthorizer cidrAuthorizer)
     {
         if (DatabaseDescriptor.isDse6CompatibilityMode())
-            refuseWhatNeedsTablesDseLacks(authenticator, networkAuthorizer, cidrAuthorizer);
+            validateAgainstDseSystemAuth(authenticator, networkAuthorizer, cidrAuthorizer);
     }
 
     /**
      * In the DSE 5.1 compatibility mode, refuses the implementations that read tables of {@code system_auth} that
-     * DSE 5.1 does not have, the same ones as in the DSE 6 mode (see {@link #refuseWhatNeedsTablesDseLacks}); a no-op
+     * DSE 5.1 does not have, the same ones as in the DSE 6 mode (see {@link #validateAgainstDseSystemAuth}); a no-op
      * without the mode.
      */
     @VisibleForTesting
@@ -159,8 +159,8 @@ public final class AuthConfig
                                             ICIDRAuthorizer cidrAuthorizer)
     {
         if (DatabaseDescriptor.isDse51CompatibilityMode())
-            refuseWhatNeedsTablesDseLacks(InternodeCompatibilityMode.DSE_5_1, authenticator, networkAuthorizer,
-                                          cidrAuthorizer);
+            validateAgainstDseSystemAuth(InternodeCompatibilityMode.DSE_5_1, authenticator, networkAuthorizer,
+                                         cidrAuthorizer);
     }
 
     /**
@@ -173,25 +173,25 @@ public final class AuthConfig
      * @throws ConfigurationException naming each setting, the tables it reads and the implementation to use meanwhile
      */
     @VisibleForTesting
-    static void refuseWhatNeedsTablesDseLacks(IAuthenticator authenticator, INetworkAuthorizer networkAuthorizer, ICIDRAuthorizer cidrAuthorizer)
+    static void validateAgainstDseSystemAuth(IAuthenticator authenticator, INetworkAuthorizer networkAuthorizer, ICIDRAuthorizer cidrAuthorizer)
     {
-        refuseWhatNeedsTablesDseLacks(InternodeCompatibilityMode.DSE_6, authenticator, networkAuthorizer,
-                                      cidrAuthorizer);
+        validateAgainstDseSystemAuth(InternodeCompatibilityMode.DSE_6, authenticator, networkAuthorizer,
+                                     cidrAuthorizer);
     }
 
     /**
      * Refuses the implementations that read tables of {@code system_auth} that the DSE release of {@code mode} does
-     * not have, as {@link #refuseWhatNeedsTablesDseLacks(IAuthenticator, INetworkAuthorizer, ICIDRAuthorizer)} does
+     * not have, as {@link #validateAgainstDseSystemAuth(IAuthenticator, INetworkAuthorizer, ICIDRAuthorizer)} does
      * for DSE 6. DSE 5.1's {@code system_auth} has the tables {@code roles}, {@code role_members} and
      * {@code role_permissions} only, so the same three settings are refused in the DSE 5.1 mode.
      *
      * @throws ConfigurationException naming each setting, the tables it reads and the implementation to use meanwhile
      */
     @VisibleForTesting
-    static void refuseWhatNeedsTablesDseLacks(InternodeCompatibilityMode mode,
-                                              IAuthenticator authenticator,
-                                              INetworkAuthorizer networkAuthorizer,
-                                              ICIDRAuthorizer cidrAuthorizer)
+    static void validateAgainstDseSystemAuth(InternodeCompatibilityMode mode,
+                                             IAuthenticator authenticator,
+                                             INetworkAuthorizer networkAuthorizer,
+                                             ICIDRAuthorizer cidrAuthorizer)
     {
         Preconditions.checkArgument(mode.isDse(), "not a mode of an upgrade from DSE: %s", mode);
         List<String> refusals = new ArrayList<>();

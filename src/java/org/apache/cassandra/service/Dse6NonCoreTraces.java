@@ -16,6 +16,8 @@
 
 package org.apache.cassandra.service;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.EnumSet;
@@ -38,11 +40,13 @@ import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
+import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Dse51SystemTables;
 import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.gms.Dse51GossipStates;
 import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
+import org.apache.cassandra.index.Index;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.LocalStrategy;
@@ -58,6 +62,7 @@ import org.apache.cassandra.schema.SchemaKeyspaceTables;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.FBUtilities;
 
+import static org.apache.cassandra.config.CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE;
 import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS;
 
 /**
@@ -81,6 +86,11 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_
  *     {@code cfs} and {@code cfs_archive};</li>
  *     <li>DSE Advanced Replication: the keyspace {@code dse_advrep}.</li>
  * </ul>
+ * The check also refuses a custom index of any other class {@code SecondaryIndexManager} cannot build an index of when
+ * the keyspace is opened (after the expansion of the aliases: DSE 6.8's name of SAI is one): a class not found, unless
+ * {@code cassandra.index.unknown_custom_class.ignore} is set, which loads it as a no-op index; a class found that is
+ * not a concrete index class, public in its class file, with a public constructor of an index, whatever the
+ * properties. The classes are not initialized, so one whose static initializer fails is not seen.
  * Not traces: DSE core's own keyspaces ({@code dse_system}, {@code dse_system_local}, {@code dse_security},
  * {@code dse_perf}, {@code dse_leases}, {@code dse_insights}, {@code dse_insights_local}, {@code dse_audit}), the
  * {@code system*} keyspaces, and {@code solr_admin}: DSE core creates it on every node, whatever its workload (it is
@@ -102,11 +112,12 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_
  * {@code nodes/peers} holds no workload to check: it is not a trace, and is not reported. With {@code NONE} nothing
  * is read or checked.
  * <p>
- * The check runs at startup once the schema is loaded from disk and before any keyspace is opened, so that no index
- * of a DSE Search class is instantiated ({@code SecondaryIndexManager} refuses one in this mode as well). As for the
- * other startup refusals of the mode, the node has written its first files by then (the import of DSE's node metadata,
- * its local metadata, commit log segments), so a refused node goes back to DSE by a rollback, which the refusal
- * names.
+ * The check runs at startup once the schema is loaded from disk and before the keyspaces of the schema are opened, so
+ * that no index of a DSE Search class, or of another class this software cannot load, is instantiated
+ * ({@code SecondaryIndexManager} refuses a DSE Search one in this mode whatever the properties, any other unless
+ * {@code cassandra.index.unknown_custom_class.ignore} lets it load it as a no-op index). As for the other startup
+ * refusals of the mode, the node has written its first files by then (the import of DSE's node metadata, its local
+ * metadata, commit log segments), so a refused node goes back to DSE by a rollback, which the refusal names.
  * <p>
  * In {@code internode_compatibility_mode: DSE_5_1} ({@link #verifyDse51AtStartup}) the traces are those DSE 5.1.51
  * leaves, read from the rows of {@code system_schema} before the schema is loaded, whose load fails on some of them
@@ -122,6 +133,8 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_
  *     <li>DSE Graph: the three keyspaces of a graph, {@code <graph>}, {@code <graph>_system} and {@code <graph>_pvt},
  *     and a keyspace {@code <graph>_pvt} of {@code LocalStrategy} (DSE 5.1 has no {@code graph_engine});</li>
  *     <li>DSE Search: an index of a DSE Search class, a {@code solr.data} directory, as for DSE 6;</li>
+ *     <li>a custom index of a class this software cannot load (a SASI index among them), with the same rule as in
+ *     {@code DSE_6};</li>
  *     <li>DSE tiered storage and in-memory tables: a table or a materialized view compacted by
  *     {@code TieredCompactionStrategy} or {@code MemoryOnlyStrategy} (DSE classes this software does not have).</li>
  * </ul>
@@ -157,6 +170,8 @@ public final class Dse6NonCoreTraces
         TIERED_AND_IN_MEMORY("DSE tiered storage and in-memory tables"),
         /** not a DSE feature: a class of Apache Cassandra 3.11 that DSE 5.1 has but this software lacks */
         REMOVED_COMPACTION("a compaction strategy this software no longer has"),
+        /** not a DSE feature: the custom indexes of a class that is neither DSE Search nor loadable here */
+        UNLOADABLE_INDEXES("Custom indexes of a class this software cannot load"),
         /** not a feature: the DSE files the check could not read, so it cannot tell whether they hold traces */
         UNREADABLE("DSE files that cannot be read");
 
@@ -196,6 +211,7 @@ public final class Dse6NonCoreTraces
         GRAPH_KEYSPACE(Feature.GRAPH),
         SEARCH_INDEX(Feature.SEARCH),
         SOLR_DATA_DIRECTORY(Feature.SEARCH),
+        UNLOADABLE_INDEX(Feature.UNLOADABLE_INDEXES),
         /** a table or a materialized view compacted by a DSE class of DSE 5.1's tiered storage or in-memory tables */
         TABLE_COMPACTION(Feature.TIERED_AND_IN_MEMORY),
         /** a table or a materialized view compacted by a class this software no longer has */
@@ -369,9 +385,9 @@ public final class Dse6NonCoreTraces
 
     /**
      * The refusal of an index of a DSE Search class in {@code DSE_6} or {@code DSE_5_1} mode by
-     * {@code SecondaryIndexManager} and {@code IndexMetadata.validate}: the startup check refuses such a schema first,
-     * so it is only met by an index that gets past it, or by a {@code CREATE CUSTOM INDEX} of such a class while the
-     * schema freeze of the mode is lifted.
+     * {@code SecondaryIndexManager}, whatever {@code cassandra.index.unknown_custom_class.ignore} says: the startup
+     * check refuses such a schema first, so it is only met by an index that gets past it (a schema change received
+     * from a peer).
      */
     public static String searchIndexRefusal(String keyspace, String table, String index, String className)
     {
@@ -410,13 +426,27 @@ public final class Dse6NonCoreTraces
             keyspaces.put(row.getString("keyspace_name"),
                           row.has("replication") ? row.getFrozenTextMap("replication").get("class") : null);
         addDse51KeyspaceTraces(traces, keyspaces);
-        String indexColumns = "keyspace_name, table_name, index_name, options";
+        String indexColumns = "keyspace_name, table_name, index_name, kind, options";
+        boolean ignoreUnknownClasses = INDEX_UNKNOWN_IGNORE.getBoolean();
         for (UntypedResultSet.Row row : schemaRows(indexColumns, SchemaKeyspaceTables.INDEXES))
-            addDse51SearchIndexTrace(traces, row.getString("keyspace_name"), row.getString("table_name"),
-                                     row.getString("index_name"),
-                                     row.has("options")
-                                     ? row.getFrozenTextMap("options").get(IndexTarget.CUSTOM_INDEX_OPTION_NAME)
-                                     : null);
+        {
+            String className = row.has("options")
+                               ? row.getFrozenTextMap("options").get(IndexTarget.CUSTOM_INDEX_OPTION_NAME)
+                               : null;
+            String keyspace = row.getString("keyspace_name");
+            String table = row.getString("table_name");
+            String index = row.getString("index_name");
+            addDse51SearchIndexTrace(traces, keyspace, table, index, className);
+            if (className != null && !isSearchIndexClass(className) && row.has("kind") &&
+                IndexMetadata.Kind.CUSTOM.name().equals(row.getString("kind")))
+            {
+                // with the aliases expanded, as SecondaryIndexManager loads it
+                String expanded = IndexMetadata.expandAliases(className);
+                if (unloadable(expanded, ignoreUnknownClasses))
+                    traces.add(Kind.UNLOADABLE_INDEX, "index " + keyspace + '.' + table + '.' + index + " (" +
+                                                      expanded + ')');
+            }
+        }
         String tableColumns = "keyspace_name, table_name, compaction";
         for (UntypedResultSet.Row row : schemaRows(tableColumns, SchemaKeyspaceTables.TABLES))
             addCompactionTrace(traces, "table " + row.getString("keyspace_name") + '.' + row.getString("table_name"),
@@ -476,7 +506,8 @@ public final class Dse6NonCoreTraces
      * The traces {@link #verifyDse51AtStartup} refuses, gathered offline from the files of a DSE 5.1 node by the
      * preflight tool, which reads the rows itself (from the sstables of {@code system.local}, {@code system.peers} and
      * {@code system_schema}) and passes them here one by one: the same rules, in the same order, with nothing refused
-     * or logged. Not thread-safe.
+     * or logged, except the custom indexes of a class this software cannot load, which the tool reports with its
+     * schema inspection. Not thread-safe.
      */
     public static final class Dse51Markers
     {
@@ -792,7 +823,11 @@ public final class Dse6NonCoreTraces
         }
         addWorkloadTraces(traces, local, peers);
         addKeyspaceTraces(traces, keyspacesWithGraphEngine());
-        addSearchIndexTraces(traces, Schema.instance.getKeyspaces().stream().map(Schema.instance::getKeyspaceMetadata).collect(Collectors.toList()));
+        List<KeyspaceMetadata> keyspaces = Schema.instance.getKeyspaces().stream()
+                                                          .map(Schema.instance::getKeyspaceMetadata)
+                                                          .collect(Collectors.toList());
+        addSearchIndexTraces(traces, keyspaces);
+        addUnloadableIndexTraces(traces, keyspaces, INDEX_UNKNOWN_IGNORE.getBoolean());
         addSolrDataTraces(traces, DatabaseDescriptor.getAllDataFileLocations());
         verify(traces, INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getBoolean());
     }
@@ -871,6 +906,95 @@ public final class Dse6NonCoreTraces
                         traces.add(Kind.SEARCH_INDEX, "index " + table.keyspace + '.' + table.name + '.' + index.name + " (" + className + ')');
                 }
             }
+        }
+    }
+
+    /**
+     * The custom indexes of a class {@code SecondaryIndexManager} cannot build an index of, DSE Search ones apart (see
+     * {@link #addSearchIndexTraces}); with {@code ignoreUnknownClasses}
+     * ({@code cassandra.index.unknown_custom_class.ignore}) only those of a class found, since the others load as no-op
+     * indexes.
+     */
+    @VisibleForTesting
+    static void addUnloadableIndexTraces(Traces traces, Iterable<KeyspaceMetadata> keyspaces,
+                                         boolean ignoreUnknownClasses)
+    {
+        for (KeyspaceMetadata keyspace : keyspaces)
+        {
+            if (keyspace == null)
+                continue;
+            for (TableMetadata table : keyspace.tables)
+            {
+                for (IndexMetadata index : table.indexes)
+                {
+                    if (!index.isCustom() || index.options.get(IndexTarget.CUSTOM_INDEX_OPTION_NAME) == null)
+                        continue;
+                    // with the aliases expanded, as SecondaryIndexManager loads it
+                    String className = index.getIndexClassName();
+                    if (isSearchIndexClass(className))
+                        continue;
+                    if (unloadable(className, ignoreUnknownClasses))
+                        traces.add(Kind.UNLOADABLE_INDEX, "index " + table.keyspace + '.' + table.name + '.' +
+                                                          index.name + " (" + className + ')');
+                }
+            }
+        }
+    }
+
+    /**
+     * Whether the check refuses a custom index of {@code className}, its aliases expanded and not a DSE Search class:
+     * a class found that is not usable, or a class not found unless {@code ignoreUnknownClasses}.
+     */
+    private static boolean unloadable(String className, boolean ignoreUnknownClasses)
+    {
+        IndexClassLoad load = indexClassLoad(className);
+        return load == IndexClassLoad.UNUSABLE || (load == IndexClassLoad.NOT_FOUND && !ignoreUnknownClasses);
+    }
+
+    /** Whether {@code SecondaryIndexManager} can build an index of a class, and if not whether it finds the class. */
+    public enum IndexClassLoad
+    {
+        LOADABLE,
+        /** loaded as a no-op index with {@code cassandra.index.unknown_custom_class.ignore} */
+        NOT_FOUND,
+        /** found, but not a class of an index it can build: refused whatever the properties */
+        UNUSABLE
+    }
+
+    /**
+     * How {@code SecondaryIndexManager} loads {@code className}: an index needs a concrete class, public in its class
+     * file, with a public constructor taking the table's store and the index metadata. Checked without initializing
+     * the class: the preflight tool runs it too.
+     */
+    public static IndexClassLoad indexClassLoad(String className)
+    {
+        Class<?> type;
+        try
+        {
+            type = Class.forName(className, false, FBUtilities.class.getClassLoader());
+        }
+        catch (ClassNotFoundException | NoClassDefFoundError e)
+        {
+            return IndexClassLoad.NOT_FOUND;
+        }
+        catch (LinkageError e)
+        {
+            // a class file this JVM cannot link, compiled for a newer Java for instance
+            return IndexClassLoad.UNUSABLE;
+        }
+        if (!Index.class.isAssignableFrom(type) || type.isInterface() || Modifier.isAbstract(type.getModifiers()))
+            return IndexClassLoad.UNUSABLE;
+        try
+        {
+            // the manager, in another package, calls the constructor by reflection, which needs a class that is
+            // public in its class file
+            MethodHandles.publicLookup().accessClass(type);
+            type.getConstructor(ColumnFamilyStore.class, IndexMetadata.class);
+            return IndexClassLoad.LOADABLE;
+        }
+        catch (IllegalAccessException | NoSuchMethodException | LinkageError | SecurityException e)
+        {
+            return IndexClassLoad.UNUSABLE;
         }
     }
 
@@ -1001,6 +1125,8 @@ public final class Dse6NonCoreTraces
             remedies.add("migrate the data of the Analytics, DSEFS and CFS keyspaces elsewhere if it is needed and drop them, empty or not");
         if (byFeature.containsKey(Feature.ADVANCED_REPLICATION))
             remedies.add("stop Advanced Replication, migrate what its keyspace holds if it is needed and drop it, empty or not");
+        if (kinds.contains(Kind.UNLOADABLE_INDEX))
+            remedies.add("drop the indexes of a class this software cannot load (DROP INDEX <keyspace>.<index>)");
         if (kinds.contains(Kind.TABLE_COMPACTION))
             remedies.add("alter the tables and materialized views listed to a compaction strategy of Apache " +
                          "Cassandra (ALTER TABLE or ALTER MATERIALIZED VIEW ... WITH compaction)");
@@ -1010,8 +1136,12 @@ public final class Dse6NonCoreTraces
                          "{'class': 'TimeWindowCompactionStrategy', ...})");
 
         List<String> sentences = new ArrayList<>();
-        // a file that cannot be read is no trace: it only keeps the check from telling whether there is one
-        boolean onlyUnreadable = byFeature.keySet().equals(EnumSet.of(Feature.UNREADABLE));
+        // a file that cannot be read is no trace: it only keeps the check from telling whether there is one; the custom
+        // indexes this software cannot load and a compaction strategy it no longer has are not DSE features
+        Set<Feature> grouped = EnumSet.noneOf(Feature.class);
+        grouped.addAll(byFeature.keySet());
+        grouped.remove(Feature.REMOVED_COMPACTION);
+        boolean dseFeature = !EnumSet.of(Feature.UNLOADABLE_INDEXES, Feature.UNREADABLE).containsAll(grouped);
         List<Trace> removedCompaction = byFeature.getOrDefault(Feature.REMOVED_COMPACTION, List.of());
         String removed = "tables or materialized views on " + Feature.REMOVED_COMPACTION.displayName + ": " +
                          join(removedCompaction);
@@ -1021,11 +1151,14 @@ public final class Dse6NonCoreTraces
         }
         else
         {
-            String found = onlyUnreadable
-                           ? "cannot check for traces of DSE features that this software does not support"
-                           : "found traces of DSE features that this software does not support";
-            sentences.add(found + "; only DSE core (the Cassandra workload) can be upgraded. " +
-                          String.join("; ", groups));
+            if (grouped.equals(EnumSet.of(Feature.UNLOADABLE_INDEXES)))
+                sentences.add("the schema holds custom indexes of a class this software cannot load: " +
+                              join(byFeature.get(Feature.UNLOADABLE_INDEXES)));
+            else
+                sentences.add((dseFeature ? "found traces of DSE features that this software does not support"
+                                          : "cannot check for traces of DSE features that this software does not " +
+                                            "support") +
+                              "; only DSE core (the Cassandra workload) can be upgraded. " + String.join("; ", groups));
             if (!removedCompaction.isEmpty())
                 sentences.add("Also found " + removed);
         }
@@ -1039,8 +1172,8 @@ public final class Dse6NonCoreTraces
             String remove = how + " them there (" + String.join("; ", remedies) + ") and upgrade it again";
             // in DSE_5_1 a schema change on DSE 5.1 only while no other node runs this software, none in the mixed
             // phase; the restarts of nodes as plain Cassandra nodes and the deletion of solr.data are no such change
-            boolean schemaChanges = kinds.contains(Kind.SEARCH_INDEX) || kinds.contains(Kind.TABLE_COMPACTION) ||
-                                    kinds.contains(Kind.REMOVED_COMPACTION) ||
+            boolean schemaChanges = kinds.contains(Kind.SEARCH_INDEX) || kinds.contains(Kind.UNLOADABLE_INDEX) ||
+                                    kinds.contains(Kind.TABLE_COMPACTION) || kinds.contains(Kind.REMOVED_COMPACTION) ||
                                     byFeature.containsKey(Feature.GRAPH) || byFeature.containsKey(Feature.ANALYTICS) ||
                                     byFeature.containsKey(Feature.ADVANCED_REPLICATION) ||
                                     refused.stream().anyMatch(t -> t.kind == Kind.KEYSPACE &&

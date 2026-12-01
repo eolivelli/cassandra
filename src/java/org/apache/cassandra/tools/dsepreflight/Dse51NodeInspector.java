@@ -693,7 +693,8 @@ final class Dse51NodeInspector
                                 "MATERIALIZED VIEW ... WITH compaction = {'class': " +
                                 "'TimeWindowCompactionStrategy', ...})");
             default:
-                // the files of DSE 6 that cannot be read: no trace of a DSE 5.1 node
+                // never passed: the files of DSE 6 that cannot be read, no trace of a DSE 5.1 node, and the custom
+                // indexes of a class HCD 2.0 cannot load, which the schema inspection reports
                 return blocking("INSPECTION_ERROR", found, "report the error with the output of the tool");
         }
     }

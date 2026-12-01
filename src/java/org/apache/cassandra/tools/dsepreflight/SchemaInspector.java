@@ -45,7 +45,6 @@ import org.apache.cassandra.db.view.DseViewHiddenColumnCatalog;
 import org.apache.cassandra.db.view.DseViewHiddenColumnCatalog.HiddenColumn;
 import org.apache.cassandra.db.view.DseViewHiddenColumns;
 import org.apache.cassandra.dht.IPartitioner;
-import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.TargetParser;
 import org.apache.cassandra.io.FSError;
 import org.apache.cassandra.io.util.File;
@@ -1947,17 +1946,12 @@ final class SchemaInspector
                 search.add(name + " (" + expanded + ')');
                 continue;
             }
-            try
-            {
-                // loaded without being initialised: no code of the class runs in the tool
-                Class<?> indexClass = Class.forName(expanded, false, SchemaInspector.class.getClassLoader());
-                if (!Index.class.isAssignableFrom(indexClass))
-                    unloadable.add(name + " (" + expanded + " is not an index class)");
-            }
-            catch (ClassNotFoundException | LinkageError | RuntimeException e)
-            {
+            // the test of the node's startup check, without initialising the class: no code of it runs in the tool
+            Dse6NonCoreTraces.IndexClassLoad load = Dse6NonCoreTraces.indexClassLoad(expanded);
+            if (load == Dse6NonCoreTraces.IndexClassLoad.NOT_FOUND)
                 unloadable.add(name + " (" + expanded + ')');
-            }
+            else if (load == Dse6NonCoreTraces.IndexClassLoad.UNUSABLE)
+                unloadable.add(name + " (" + expanded + " is not an index class HCD 2.0 can load)");
         }
         if (!search.isEmpty())
             findings.add(blocking("SEARCH_INDEX",
@@ -1965,17 +1959,15 @@ final class SchemaInspector
                                   "DROP SEARCH INDEX ON <keyspace>.<table> on DSE for each, then delete the solr.data directories"));
         if (!sasi.isEmpty())
             findings.add(blocking("SASI_INDEX",
-                                  "SASI indexes: " + list(sasi) + "; HCD 2.0 has no SASI, so an upgraded node loads " +
-                                  "them as indexes that do nothing, the queries using them fail on it, and it " +
-                                  "writes no SASI file for the data it stores: once rolled back to DSE 5.1, such a " +
-                                  "node's indexes miss that data",
+                                  "SASI indexes: " + list(sasi) + "; HCD 2.0 has no SASI, so an upgraded node " +
+                                  "refuses to start with them",
                                   schemaChange(DSE51_BEFORE + "DROP INDEX for each (and create SAI indexes in their " +
                                                "place once no node runs DSE 5.1 and the upgrade is complete, if " +
                                                "needed)")));
         if (!unloadable.isEmpty())
             findings.add(blocking("UNLOADABLE_CLASS",
-                                  "indexes of a class HCD 2.0 does not have: " + list(unloadable) + "; an upgraded node would load them as indexes that do " +
-                                  "nothing, and the queries using them would fail",
+                                  "indexes of a class HCD 2.0 cannot load: " + list(unloadable) +
+                                  "; an upgraded node refuses to start with them",
                                   schemaChange("DROP INDEX on DSE (and recreate them as SAI indexes once the " +
                                                "upgrade is complete, if needed)")));
     }

@@ -74,14 +74,14 @@ public class AuthConfigDse6Test
     @Test
     public void defaultsAndPasswordAuthenticationAreAccepted()
     {
-        assertThatCode(() -> AuthConfig.refuseWhatNeedsTablesDseLacks(new AllowAllAuthenticator(), ALLOW_ALL_NETWORK, ALLOW_ALL_CIDR)).doesNotThrowAnyException();
-        assertThatCode(() -> AuthConfig.refuseWhatNeedsTablesDseLacks(PASSWORD, ALLOW_ALL_NETWORK, ALLOW_ALL_CIDR)).doesNotThrowAnyException();
+        assertThatCode(() -> AuthConfig.validateAgainstDseSystemAuth(new AllowAllAuthenticator(), ALLOW_ALL_NETWORK, ALLOW_ALL_CIDR)).doesNotThrowAnyException();
+        assertThatCode(() -> AuthConfig.validateAgainstDseSystemAuth(PASSWORD, ALLOW_ALL_NETWORK, ALLOW_ALL_CIDR)).doesNotThrowAnyException();
     }
 
     @Test
     public void networkAuthorizerIsRefused()
     {
-        assertThatThrownBy(() -> AuthConfig.refuseWhatNeedsTablesDseLacks(PASSWORD, NETWORK, ALLOW_ALL_CIDR))
+        assertThatThrownBy(() -> AuthConfig.validateAgainstDseSystemAuth(PASSWORD, NETWORK, ALLOW_ALL_CIDR))
         .isInstanceOf(ConfigurationException.class)
         .hasMessage("internode_compatibility_mode DSE_6 refused: " + NETWORK_REFUSAL);
     }
@@ -89,7 +89,7 @@ public class AuthConfigDse6Test
     @Test
     public void cidrAuthorizerIsRefused()
     {
-        assertThatThrownBy(() -> AuthConfig.refuseWhatNeedsTablesDseLacks(PASSWORD, ALLOW_ALL_NETWORK, CIDR))
+        assertThatThrownBy(() -> AuthConfig.validateAgainstDseSystemAuth(PASSWORD, ALLOW_ALL_NETWORK, CIDR))
         .isInstanceOf(ConfigurationException.class)
         .hasMessage("internode_compatibility_mode DSE_6 refused: " + CIDR_REFUSAL);
     }
@@ -98,7 +98,7 @@ public class AuthConfigDse6Test
     public void mutualTlsAuthenticatorsAreRefused()
     {
         for (IAuthenticator authenticator : new IAuthenticator[]{ mock(MutualTlsAuthenticator.class), mock(MutualTlsWithPasswordFallbackAuthenticator.class) })
-            assertThatThrownBy(() -> AuthConfig.refuseWhatNeedsTablesDseLacks(authenticator, ALLOW_ALL_NETWORK, ALLOW_ALL_CIDR))
+            assertThatThrownBy(() -> AuthConfig.validateAgainstDseSystemAuth(authenticator, ALLOW_ALL_NETWORK, ALLOW_ALL_CIDR))
             .isInstanceOf(ConfigurationException.class)
             .hasMessage("internode_compatibility_mode DSE_6 refused: " + authenticatorRefusal(authenticator));
     }
@@ -114,7 +114,7 @@ public class AuthConfigDse6Test
     @Test
     public void everyRefusedSettingIsNamedAtOnce()
     {
-        assertThatThrownBy(() -> AuthConfig.refuseWhatNeedsTablesDseLacks(PASSWORD, NETWORK, CIDR))
+        assertThatThrownBy(() -> AuthConfig.validateAgainstDseSystemAuth(PASSWORD, NETWORK, CIDR))
         .isInstanceOf(ConfigurationException.class)
         .hasMessage("internode_compatibility_mode DSE_6 refused: " + NETWORK_REFUSAL + ". " + CIDR_REFUSAL);
     }
@@ -143,8 +143,8 @@ public class AuthConfigDse6Test
         InternodeCompatibilityMode dse51 = InternodeCompatibilityMode.DSE_5_1;
         IAuthenticator allowAll = new AllowAllAuthenticator();
         for (IAuthenticator accepted : new IAuthenticator[]{ allowAll, PASSWORD })
-            assertThatCode(() -> AuthConfig.refuseWhatNeedsTablesDseLacks(dse51, accepted, ALLOW_ALL_NETWORK,
-                                                                          ALLOW_ALL_CIDR))
+            assertThatCode(() -> AuthConfig.validateAgainstDseSystemAuth(dse51, accepted, ALLOW_ALL_NETWORK,
+                                                                         ALLOW_ALL_CIDR))
             .doesNotThrowAnyException();
 
         IAuthenticator mutualTls = mock(MutualTlsWithPasswordFallbackAuthenticator.class);
@@ -163,7 +163,7 @@ public class AuthConfigDse6Test
                                       "storage_compatibility_mode DSE_5_1); use PasswordAuthenticator until then";
         String refusal = "internode_compatibility_mode DSE_5_1 refused: " + networkRefusal + ". " + cidrRefusal + ". " +
                          authenticatorRefusal;
-        assertThatThrownBy(() -> AuthConfig.refuseWhatNeedsTablesDseLacks(dse51, mutualTls, NETWORK, CIDR))
+        assertThatThrownBy(() -> AuthConfig.validateAgainstDseSystemAuth(dse51, mutualTls, NETWORK, CIDR))
         .isInstanceOf(ConfigurationException.class)
         .hasMessage(refusal);
 
@@ -184,8 +184,8 @@ public class AuthConfigDse6Test
         .hasMessage(refusal);
 
         // the refusal is worded for a mode of an upgrade from DSE only
-        assertThatThrownBy(() -> AuthConfig.refuseWhatNeedsTablesDseLacks(InternodeCompatibilityMode.NONE, mutualTls,
-                                                                          NETWORK, CIDR))
+        assertThatThrownBy(() -> AuthConfig.validateAgainstDseSystemAuth(InternodeCompatibilityMode.NONE, mutualTls,
+                                                                         NETWORK, CIDR))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("not a mode of an upgrade from DSE: NONE");
     }

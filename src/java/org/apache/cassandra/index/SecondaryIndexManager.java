@@ -118,7 +118,6 @@ import org.apache.cassandra.index.transactions.IndexTransaction;
 import org.apache.cassandra.index.transactions.UpdateTransaction;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.locator.InetAddressAndPort;
-import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.notifications.INotification;
 import org.apache.cassandra.notifications.INotificationConsumer;
 import org.apache.cassandra.notifications.SSTableAddedNotification;
@@ -970,15 +969,15 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
         return indexes.get(indexName);
     }
 
-    /** The text of the refusal to load a DSE-only index outside the DSE 6 compatibility mode. */
+    /** The text of the refusal to load a DSE-only index. */
     @VisibleForTesting
     static String dseOnlyIndexRefusal(ColumnFamilyStore baseCfs, IndexMetadata indexDef, String className)
     {
-        return "internode_compatibility_mode NONE refused: the schema still contains the DSE-only index " +
+        return "Cannot load the DSE-only index " +
                baseCfs.getKeyspaceName() + '.' + baseCfs.getTableName() + '.' + indexDef.name + " (" + className + "). DSE Search and the " +
                "other DSE features outside DSE core are not supported by this software, and a cluster using them cannot be upgraded: the " +
-               "index must be dropped on DSE before the upgrade (a node in DSE_6 mode refuses a DSE Search index and loads any other as a " +
-               "no-op index)";
+               "index must be dropped on DSE before the upgrade (a node being upgraded that refuses it: roll it back " +
+               "to DSE, drop the index there and upgrade it again)";
     }
 
     @Nullable
@@ -1005,8 +1004,12 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
                     //  anything from the index constructor will get wrapped in an InvocationTargetException
                     if (DatabaseDescriptor.isDseCompatibilityMode() && Dse6NonCoreTraces.isSearchIndexClass(className))
                     {
-                        // DSE Search is not supported, whatever the properties: the startup check refuses such a schema first
-                        throw new ConfigurationException(Dse6NonCoreTraces.searchIndexRefusal(baseCfs.getKeyspaceName(), baseCfs.getTableName(), indexDef.name, className), e);
+                        // DSE Search is not supported, whatever the properties: the startup check refuses such a
+                        // schema first
+                        String refusal = Dse6NonCoreTraces.searchIndexRefusal(baseCfs.getKeyspaceName(),
+                                                                              baseCfs.getTableName(), indexDef.name,
+                                                                              className);
+                        throw new ConfigurationException(refusal, e);
                     }
                     else if (INDEX_UNKNOWN_IGNORE.getBoolean())
                     {
@@ -1015,20 +1018,9 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
 
                         indexClass = NoopIndex.class;
                     }
-                    else if (DatabaseDescriptor.isDseCompatibilityMode())
-                    {
-                        // an index type this software does not have, in a schema from the product being upgraded from (DSE
-                        // Search indexes are refused above), a SASI index of DSE 5.1 among them
-                        logger.warn("Cannot find index type {} of index {}; running in " +
-                                    "internode_compatibility_mode {}, " +
-                                    "so it is loaded as a no-op index (a node in NONE mode refuses to load it: it must be dropped on DSE before the " +
-                                    "upgrade)", className, indexDef.name, DseCompat.textMode());
-                        indexClass = NoopIndex.class;
-                    }
                     else if (className.startsWith(DSE_INDEX_CLASS_PREFIX))
                     {
-                        // a DataStax Enterprise index type left in the schema by an in-place upgrade: without the DSE 6
-                        // compatibility mode the schema cannot load; say what to do instead of "Unable to find Index class"
+                        // a DataStax Enterprise index type left in the schema by an in-place upgrade: say what to do
                         throw new ConfigurationException(dseOnlyIndexRefusal(baseCfs, indexDef, className), e);
                     }
                     else
