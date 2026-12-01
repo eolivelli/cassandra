@@ -1,6 +1,6 @@
 # When a PR is mergeable
 
-The bot's checklist on each PR (Definition of Done, CNDB ticket, NoSpamLogger, Butler, coverage,
+The bot's checklist on each PR (Definition of Done, CNDB ticket, NoSpamLogger, Butler,
 commit titles, license header) is assumed; this page covers what reviewers actually check.
 
 ## Approval
@@ -17,15 +17,11 @@ commit titles, license header) is assumed; this page covers what reviewers actua
 - Conditional approvals are common: "approved on clean CI", "after the CNDB side is done". The
   condition must be met before merging.
 
-## CI and static analysis
+## CI
 
 - **Butler** results explained in a comment: known flaky (with ticket), timeout, or unrelated and
   passing locally (name the tests). When Butler is down, check Jenkins and say so. Unexplained
   failures stall a PR.
-- **SonarQube**: the quality gate passes; high-severity issues fixed or explicitly accepted with a
-  reason; coverage of changed branches checked. Not a reason to restyle upstream code or to do
-  refactors outside the ticket; reviewers reject Sonar advice they disagree with, and the 0% coverage
-  report on some branches is a known false alarm.
 - Tests touched by the change and closely related ones run locally; say so. Some suites do not run
   on PRs (bigtable, CDC-enabled): run them locally for sstable-format or CDC changes (#1930, #2043).
 - Each new unrelated failure gets its own ticket, linked in Butler; a "regression" is shown to fail the

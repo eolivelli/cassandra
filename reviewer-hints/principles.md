@@ -80,7 +80,7 @@ Area-specific expectations are in [subsystems.md](subsystems.md).
   files the change concerns (#2747). No unrelated rewording or cleanups (git history noise).
 - **Closely related regressions found in review** may be fixed in the same PR, with a test, after
   agreeing with the reviewer (#2832); otherwise open an issue.
-- **Upstream (Apache) code stays as upstream has it.** No restyling or Sonar fixes in ported code;
+- **Upstream (Apache) code stays as upstream has it.** No restyling or cleanups in ported code;
   every later merge would need manual work (#2810). Code meant to go upstream follows Apache rules
   (no `Stream` and no `var` in production code).
 - **Code adapted from other OSS projects is credited** (source link, "modified" note) (#1592). Generic

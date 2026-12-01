@@ -26,7 +26,7 @@ The short version:
    with an escape hatch for new behaviour.
 6. Tests fail without the fix, use the existing randomized/versioned suites, and are CI-proof.
 7. NEWS and docs accurate against the base branch; comments verified, not generated claims.
-8. Merge with the area maintainer's approval, Butler failures explained, Sonar gate passing, CNDB/HCD
+8. Merge with the area maintainer's approval, Butler failures explained, CNDB/HCD
    companion PRs green, and every maintained branch covered.
 
 ## Layout
