@@ -55,6 +55,7 @@ import org.apache.cassandra.io.sstable.format.Version;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.TrackedDataInputPlus;
 import org.apache.cassandra.metrics.StorageMetrics;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.StorageService;
@@ -191,12 +192,15 @@ public class CassandraStreamReader implements IStreamReader
         Preconditions.checkState(streamReceiver instanceof CassandraStreamReceiver);
         LifecycleNewTracker lifecycleNewTracker = CassandraStreamReceiver.fromReceiver(session.getAggregator(tableId)).createLifecycleNewTracker();
 
+        // in the DSE 5.1 compatibility mode the selected format, big at me, which DSE 5.1 reads, whatever the sender's
+        SSTableFormat<?, ?> writeFormat = DseCompat.writesForDse51() ? DatabaseDescriptor.getSelectedSSTableFormat()
+                                                                     : format;
         RangeAwareSSTableWriter writer = new RangeAwareSSTableWriter(cfs,
                                                                      estimatedKeys,
                                                                      repairedAt,
                                                                      pendingRepair,
                                                                      false,
-                                                                     format,
+                                                                     writeFormat,
                                                                      // Commit log intervals for other nodes are not relevant and should not be copied
                                                                      IntervalSet.empty(),
                                                                      sstableLevel,
