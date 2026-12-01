@@ -55,11 +55,11 @@ In detail:
   the DSE nodes' `ssl_storage_port`, and they to its own. On a single node with the SAI pin `aa`: SAI-indexed tables
   written, deleted from, flushed and compacted on HCD 2.0, then the rollback, DSE answering from HCD 2.0's index files
   with no index build (section 2, "Validated").
-- **DSE 6.9.26, one data center:** the mixed phase; reads and writes through every coordinator at the same levels,
-  LWTs, counters, hints, batches and views; a rollback; the full rolling upgrade and the flag drop, F3 and F4; replica
+- **DSE 6.9.26, one data center:** the mixed phase; reads and writes through every coordinator at the same levels, LWTs,
+  counters, hints, batches and views; a rollback; the full rolling upgrade and the flag drop with F1 to F3; replica
   placement identical through DSE and HCD 2.0 for keyspaces with replication factor 1 and 2; the NodeSync procedure of
-  section 1 item 6 (the flag off on every user table and every table of DSE's keyspaces, kept across a DSE restart,
-  then the full repair, which covered them all; the statements typed out, not generated); the flag drop with the client
+  section 1 item 6 (the flag off on every user table and every table of DSE's keyspaces, kept across a DSE restart, then
+  the full repair, which covered them all; the statements typed out, not generated); the flag drop with the client
   traffic taken off before each drain (no refused and no failed request) and F3 with its `system_distributed` repair.
 - **Internode TLS in one data center, DSE 6.9.26:** `all` with the configuration of section 3b step 3, and again with
   DSE's `enable_legacy_ssl_storage_port` and HCD 2.0's `legacy_ssl_storage_port_enabled` changed on the running nodes
@@ -107,7 +107,7 @@ In detail:
   processes started by hand, without systemd units): the single node, on DSE's shipped configuration (`DseSimpleSnitch`,
   one token), upgraded as it is: HCD 2.0 started at the first try and read `system_auth` at `LOCAL_QUORUM` (`DSE access
   controls ignored  : 0 (found by a LOCAL_QUORUM read)`), the role logged in, a wrong password and the grants it lacks
-  refused as on DSE, and the flag drop of section 5 (F1 to F4) went through, with the same checks in `NONE`. The three
+  refused as on DSE, and the flag drop of section 5 (F1 to F3) went through, with the same checks in `NONE`. The three
   nodes, `GossipingPropertyFileSnitch` in one rack: the preflight's `SYSTEM_AUTH_REPLICATION` warning on every node
   ("dc1 has 1 replica and 3 nodes: an upgraded node there cannot start while another node of dc1 is down …"), its
   mixed-phase remedy at P0 of the next nodes, the aggregate `READY`; the rolling upgrade, one node at a time with the
@@ -133,7 +133,7 @@ In detail:
     increments at `ALL` through every node, DSE ones included, with one data center fully upgraded and the other on DSE,
     then partly upgraded; a rollback of a node that is not a seed, with its data center's seed on HCD 2.0 and the other
     data center on DSE (section 4 without steps 5 and 6, and T0, T1 and T3 as a rehearsal), then its re-upgrade; the
-    flag drop, F3 data center by data center, F4; a client at `LOCAL_QUORUM` with conditional updates at `LOCAL_SERIAL`
+    flag drop, F3 data center by data center; a client at `LOCAL_QUORUM` with conditional updates at `LOCAL_SERIAL`
     in each data center, through a data-center-aware policy, with no failed request and no wrong read; DSE's
     `system.peers` and HCD 2.0's `system.peers_v2` agreeing on every node's data center, rack, host id and tokens
     through the mixed phase;
@@ -177,6 +177,8 @@ data centers and were not validated are marked *(several data centers: not valid
 - More than three nodes in a data center or six in all, and scale: tens to hundreds of nodes (gossip and handshakes with
   hundreds of peers, the time per node against `gc_grace_seconds`, the hints held per DSE node), out of scope of this
   version.
+- F4 (the fill of the permissions index by each node), and the refusal at startup of an index class HCD 2.0 cannot load:
+  unit and in-JVM tests only.
 - The rack rule (racks of two nodes ran with three replicas per data center, so every node held every key) and replica
   placement on keyspaces of replication factor 1 and 2 with several data centers (in-JVM tests only, with HCD 1.2
   standing in for DSE).
@@ -309,9 +311,9 @@ without internode TLS and with `internode_encryption: dc`, `rack` and `all`) and
    every DSE node is restarted that way, with or without internode TLS, before any repair or other operation: section
    4).
 4. **Drop the flag** (section 5) once every node runs HCD 2.0 and the checks of F1 pass: one more rolling restart with
-   `internode_compatibility_mode: NONE` (F2), then a full repair (F3, one data center after the other) and the rebuild
-   of the reverse index of the permissions (F4). Nothing replaces NodeSync on HCD 2.0: from then on, schedule regular
-   repairs (section 5).
+   `internode_compatibility_mode: NONE` (F2), then a full repair (F3, one data center after the other); no `DROP` until
+   every node has filled the reverse index of the permissions by itself and F3 has run (F4). Nothing replaces NodeSync
+   on HCD 2.0: from then on, schedule regular repairs (section 5).
 
 From the preflight (section 1 item 0) until the flag drop: no schema change, no grant and no role change; apart from the
 full repair right before the first node, no topology change (but the removal of a node lost for good, section 6) and
@@ -343,7 +345,7 @@ flowchart TD
     J -- yes --> K{"F1 checks pass? (section 5)"}
     K -- no --> I
     K -- yes --> M["Point of no return: F2, rolling restart in NONE mode, one data center after the other"]
-    M --> N["F3 repair, one data center after the other; F4 permissions index"]
+    M --> N["F3 repair, one data center after the other; F4 wait for the permissions index"]
     N --> L["Done: every node on HCD 2.0 in NONE mode"]
 ```
 
@@ -436,15 +438,15 @@ and is silently ignored here would **grant access after the upgrade**, so the up
    every start where it drops something; use it only on the upgrade owner's decision.
 2. **Dropped, removing access (fail closed; the node starts and warns, the preflight warns):** `AUTHORIZE FOR`
    delegations; `UPDATE` or `TRUNCATE` granted alone (the pair `UPDATE` + `TRUNCATE`, which is how DSE 6.8 and 6.9 store
-   the permissions of a table's creator and a `GRANT ALL` on a table, is read as `MODIFY`; DSE's `GRANT MODIFY` stores
-   `MODIFY` itself, read as is); proxy login and proxy execution (`PROXY.LOGIN`, `PROXY.EXECUTE`: applications that use
-   them must log in as the role they need before the upgrade; the node warns once per permission name,
-   `Ignoring the unknown permission 'PROXY.LOGIN' granted to role '<role>' on resource '<resource>' …`, and the same for
-   `PROXY.EXECUTE`); other DSE-only permissions and resources. In `DSE_6` mode `GRANT ALL` does not write `UNMASK` and
-   `SELECT_MASKED`, and an explicit grant of them is refused, until the flag drop. A `GRANT MODIFY` run on an upgraded
-   node despite item 4 is written as the pair, which DSE's `REVOKE MODIFY` leaves in place: once the upgrade is
-   complete, `REVOKE MODIFY` removes it; after a rollback to DSE, `REVOKE UPDATE` and `REVOKE TRUNCATE` do (and
-   `REVOKE MODIFY` if the role also held a `MODIFY` granted on DSE).
+   the permissions of a table's creator and a `GRANT ALL` on a table or a keyspace, is read as `MODIFY`; DSE's `GRANT
+   MODIFY` stores `MODIFY` itself, read as is); proxy login and proxy execution (`PROXY.LOGIN`, `PROXY.EXECUTE`:
+   applications that use them must log in as the role they need before the upgrade; the node warns once per permission
+   name, `Ignoring the unknown permission 'PROXY.LOGIN' granted to role '<role>' on resource '<resource>' …`, and the
+   same for `PROXY.EXECUTE`); other DSE-only permissions and resources. In `DSE_6` mode `GRANT ALL` does not write
+   `UNMASK` and `SELECT_MASKED`, and an explicit grant of them is refused, until the flag drop. A `GRANT MODIFY` or
+   `GRANT ALL` run on an upgraded node despite item 4, and the permissions of a resource's creator there, store the name
+   `MODIFY`, as DSE's `GRANT MODIFY` does; DSE honours it for writes and truncate, and `REVOKE MODIFY` or `REVOKE ALL`
+   removes it, on DSE (after a rollback) as on HCD 2.0. An upgraded node's `REVOKE MODIFY` also removes the pair.
 3. **DSE authentication:** only the internal scheme is supported. LDAP and Kerberos schemes and
    `role_management_options.mode: ldap` block the upgrade; with the internal scheme the classes change to
    `PasswordAuthenticator`, `CassandraRoleManager` and `CassandraAuthorizer` (the preflight's "Settings to carry").
@@ -650,19 +652,21 @@ request, unlike a refused one, may have run, so retrying it is safe only for an 
   writes that succeed store nothing on upgraded replicas and, by the Apache Cassandra 3.0 rule (not checked on DSE),
   leave no hint for them, so only the repair after the flag drop brings them; a batch that writes the new table and
   other tables of the same keyspace with the same partition key fails on upgraded replicas for all of them (inferred,
-  not tested). The effects of `ALTER` and `DROP` are only partly known and not tested. Signs to watch: a `schema push
-  (ignored)` line in `nodetool compatstatus` on an upgraded node (it appears with the first ignored push; the count
-  covers only the time since the node's last start), the WARN `… a schema change made on a DSE 6 node during the upgrade
-  does not reach this node`, and P9 (section 3a), which compares DSE's schema version with the one recorded before the
-  first node (section 1 item 0). The only protection is the rule of section 1 item 5. If it happens: upgrade no further
-  node (the next upgrade would spread DSE's new schema to the upgraded nodes; expected, not tested) and report it to the
-  upgrade owner. Rolling back every upgraded node (section 4; the restart of every DSE node after the last rollback
-  comes before the repair), then a repair on DSE, is the known way back to one schema; it has not been tested after a
-  schema change on DSE, and it must finish within the smallest `gc_grace_seconds` of the tables that take deletes,
-  counted from the start of the repair before the first node (section 1 item 6; repair is refused during the mixed
-  phase). Run that repair on DSE with the NodeSync flags still off (section 1 item 6 says when to put them back): DSE's
-  repair skips every table whose flag is on. Then start again from section 1 item 0 (new preflight reports, a new
-  recorded schema version).
+  not tested). The effects of `ALTER` and `DROP` are only partly known and not tested. A custom index of a class HCD 2.0
+  cannot load (SASI among them) created that way is reported by the next node's preflight (P0, `UNLOADABLE_CLASS`) when
+  it ran after the creation; otherwise that node refuses to start in `DSE_6` mode, after it has written its first files,
+  and is rolled back (appendix A.4). Signs to watch: a `schema push (ignored)` line in `nodetool compatstatus` on an
+  upgraded node (it appears with the first ignored push; the count covers only the time since the node's last start),
+  the WARN `… a schema change made on a DSE 6 node during the upgrade does not reach this node`, and P9 (section 3a),
+  which compares DSE's schema version with the one recorded before the first node (section 1 item 0). The only
+  protection is the rule of section 1 item 5. If it happens: upgrade no further node (the next upgrade would spread
+  DSE's new schema to the upgraded nodes; expected, not tested) and report it to the upgrade owner. Rolling back every
+  upgraded node (section 4; the restart of every DSE node after the last rollback comes before the repair), then a
+  repair on DSE, is the known way back to one schema; it has not been tested after a schema change on DSE, and it must
+  finish within the smallest `gc_grace_seconds` of the tables that take deletes, counted from the start of the repair
+  before the first node (section 1 item 6; repair is refused during the mixed phase). Run that repair on DSE with the
+  NodeSync flags still off (section 1 item 6 says when to put them back): DSE's repair skips every table whose flag is
+  on. Then start again from section 1 item 0 (new preflight reports, a new recorded schema version).
 
 ## <a id="s1"></a>1. Before the first node
 
@@ -2455,20 +2459,29 @@ peers, are deleted by hand while the node is stopped (F2).
   node, in the same order. Mandatory: DSE held back its hints for upgraded nodes, and hints that DSE nodes dropped, or
   that expired or were truncated before DSE acknowledged them, never reached them. HCD 2.0 repairs every table whatever
   its NodeSync flag (no `Skipping` line). It must finish within the deadline of section 1 item 6.
-- <a id="s5-f4"></a>F4. Rebuild the reverse index of the permissions, right after the last node restarted in `NONE` and
-  **before any `DROP`** of a table, keyspace, function or role: until then a `DROP` leaves the grants of the dropped
-  resource in `role_permissions`, and a resource created again with the same name gets them back
-  (`CassandraAuthorizer`). The index created at the first `NONE` start holds none of the grants made before. In `cqlsh`
-  connected to one node, as a superuser:
-  ```
-  CONSISTENCY QUORUM;
-  COPY system_auth.role_permissions (resource, role) TO '/tmp/role_permissions.csv';
-  COPY system_auth.resource_role_permissons_index (resource, role) FROM '/tmp/role_permissions.csv';
-  SELECT count(*) FROM system_auth.role_permissions;
-  SELECT count(*) FROM system_auth.resource_role_permissons_index;
-  ```
-  (`COPY` uses the session's consistency level.) The two counts must be equal (one index row per role and resource),
-  and both `COPY` commands must report no error.
+- <a id="s5-f4"></a>F4. The reverse index of the permissions, `system_auth.resource_role_permissons_index`: nothing to
+  run. A `DROP` of a table, keyspace, function or role reads it to find the roles holding permissions on the dropped
+  resource and delete their grants (`CassandraAuthorizer`); a grant it misses stays in `role_permissions`, and a
+  resource created again with the same name gets it back. The index created at the first `NONE` start holds none of the
+  grants made before. Each node fills it by itself at its first start with `internode_compatibility_mode: NONE` (the
+  trigger is DSE's `grantables` column of `role_permissions`, which stays in the schema): on a thread of its own, once
+  the live nodes agree on the schema (until then INFO `Filling system_auth.resource_role_permissons_index waits for the
+  live nodes to agree on the schema, rescheduling`, at most once a minute), it reads every row of `role_permissions` and
+  writes one index entry for each, then records the fill in its own `system."IndexInfo"` and logs at INFO `Filled
+  system_auth.resource_role_permissons_index with an entry for each of the <n> rows of role_permissions`. A failure is
+  logged at INFO, `Filling system_auth.resource_role_permissons_index failed, rescheduling` with the error, and the fill
+  starts again after 10 s; a drain stops it, and the next start does it again. The writes are idempotent, so every node
+  fills the whole index once, and so does a node added or replaced later. Until a node has filled it, a `DROP` run
+  through that node finds the roles by filtering `role_permissions` instead. **Before any `DROP`** of a table, keyspace,
+  function or role, wait until every node has logged the `Filled …` line and F3 has run: the fill and that filtering
+  read `role_permissions` at `auth_read_consistency_level` (`LOCAL_QUORUM` by default), and before F3 a grant held by a
+  minority of the replicas of `system_auth` can be missed by such a read. A grant missed by the fill of every node stays
+  out of the index: F3 does not add it and the fill does not run again, so it survives the `DROP` of its resource *(not
+  validated: unit and in-JVM tests only)*. To be certain for a resource, before its `DROP` run `LIST ALL PERMISSIONS ON
+  <resource> NORECURSIVE;` as a superuser and `REVOKE` what it lists; before a `DROP KEYSPACE`, run it for `KEYSPACE
+  <ks>`, `ALL TABLES IN KEYSPACE <ks>`, `ALL FUNCTIONS IN KEYSPACE <ks>` and each table and function of the keyspace,
+  since the drop clears the grants of all of them: the listing reads `role_permissions` itself, at
+  `auth_read_consistency_level`, not the index.
 - **NodeSync after the upgrade.** HCD 2.0 has no NodeSync, and nothing in it replaces NodeSync. The `nodesync` maps
   stay in the schema (with the flags off since section 1 item 6); HCD 2.0 keeps and ignores them, accepts the
   `nodesync` option of `CREATE TABLE` with the warning `The unsupported 'nodesync' table option was ignored.`, and its
@@ -2883,11 +2896,12 @@ retried; remove it once they are removed on DSE` and
 `cassandra.internode_compatibility_mode.dse_restrictions_local_check_only=true is set: when the cluster-wide check of
 the DSE access controls fails, only this node's replica is checked, and the cluster-wide check is not retried; remove it
 at the next restart`, each with its property. WARN `Found <n> grant(s) of UPDATE or TRUNCATE alone in
-system_auth.role_permissions (<source>), DataStax Enterprise permissions: this software has MODIFY only, …` *(not
-validated)* and `DSE AUTHORIZE FOR delegation in system_auth.role_permissions is not enforced by this software and is
-dropped …`, and, once per permission name, `Ignoring the unknown permission 'PROXY.LOGIN' granted to role '<role>' on
-resource '<resource>' …` (and the same for `PROXY.EXECUTE` and the other DSE-only permissions; `SECURITY.md` section 2,
-"Security first" rule 2).
+system_auth.role_permissions (<source>), DataStax Enterprise permissions: this software has MODIFY only, …` at the
+second startup pass and from the periodic check when the grants it finds change; after a complete read with none, INFO
+`No grant of UPDATE or TRUNCATE alone found in system_auth.role_permissions (<source>)` *(not validated)*; and `DSE
+AUTHORIZE FOR delegation in system_auth.role_permissions is not enforced by this software and is dropped …`, and, once
+per permission name, `Ignoring the unknown permission 'PROXY.LOGIN' granted to role '<role>' on resource '<resource>' …`
+(and the same for `PROXY.EXECUTE` and the other DSE-only permissions; `SECURITY.md` section 2, "Security first" rule 2).
 
 ### <a id="a4"></a>A.4 DSE features outside DSE core, refused at startup
 
@@ -2909,13 +2923,32 @@ resource '<resource>' …` (and the same for `PROXY.EXECUTE` and the other DSE-o
 * `internode_compatibility_mode DSE_6 refused: the schema contains the DSE Search index <ks>.<table>.<index>
   (<class>); DSE Search is not supported by this software. Roll this node back to DSE, drop the search index there
   (DROP SEARCH INDEX ON <ks>.<table>) and upgrade it again` — as above.
+* `internode_compatibility_mode DSE_6 refused: the schema holds custom indexes of a class this software cannot load:
+  index <ks>.<table>.<index> (<class>)[, …]. Roll this node back to DSE, remove them there (drop the indexes of a class
+  this software cannot load (DROP INDEX <keyspace>.<index>)) and upgrade it again`; next to DSE features, the first
+  item's text holds the group `Custom indexes of a class this software cannot load: …` and the same remedy. A class this
+  software cannot load is one it does not have (SASI among them), or one that is not an index class, is abstract or an
+  interface, is not public or lacks the constructor an index needs; the check applies the rule of the preflight's
+  `UNLOADABLE_CLASS`. Such an index was created on DSE after the preflight of this node, or the preflight missed it.
+  What follows is the recovery from a mistake: schema changes are forbidden in the mixed phase and upgraded nodes refuse
+  them, but a DSE node cannot be stopped from accepting one. The check runs before the keyspaces are opened, but after
+  the node has written its local metadata and its first commit log segments: roll the node back (section 4). If no other
+  node runs HCD 2.0, drop the index on DSE (`DROP INDEX <keyspace>.<index>`), run section 1 item 0 again (new reports,
+  the aggregate and the new schema version that P9 compares against) and upgrade the node again from section 3a.
+  Otherwise the index came from a schema change in the mixed phase: make no change on DSE, upgrade no further node and
+  report to the upgrade owner (section 0). Never set `-Dcassandra.index.unknown_custom_class.ignore=true` on part of the
+  cluster to get past the refusal: the check then lets through an index of a class not found, the node loads it as an
+  index that does nothing, and the upgraded nodes without the property that take its schema cannot load it (their schema
+  merge fails with the ERROR `Unable to merge schema from …`, and their next start is refused).
 
 Logged when the check passes (INFO): `DSE 6 compatibility mode: no trace of DSE Search, Graph, Analytics, DSEFS, CFS
-or Advanced Replication found`. In `NONE` mode (after the flag drop), refused at startup:
-`internode_compatibility_mode NONE refused: the schema still contains the DSE-only index <ks>.<table>.<index>
-(<class>). DSE Search and the other DSE features outside DSE core are not supported by this software, and a cluster
-using them cannot be upgraded: the index must be dropped on DSE before the upgrade (a node in DSE_6 mode refuses a DSE
-Search index and loads any other as a no-op index)` — an index that escaped the preflight and the checks: report it.
+or Advanced Replication found`. Refused when the index is loaded, in every mode (in a DSE mode, met only by an
+index received through a schema change, since the startup check refuses such a schema first):
+`Cannot load the DSE-only index <ks>.<table>.<index> (<class>). DSE Search and the other DSE features outside DSE core
+are not supported by this software, and a cluster using them cannot be upgraded: the index must be dropped on DSE
+before the upgrade (a node being upgraded that refuses it: roll it back to DSE, drop the index there and upgrade it
+again)` — on a node being upgraded, as the item above; in `NONE` mode (after the flag drop), an index that escaped the
+preflight and the checks: report it.
 
 ### <a id="a5"></a>A.5 SAI version pin, refused at startup
 
@@ -3009,6 +3042,10 @@ the permissions DataStax Enterprise also has are written. Grant <it|them> once t
 (internode_compatibility_mode NONE on every node)` (a `GRANT ALL`). Grants are not part of this procedure ("Security
 first", rule 4).
 
+In every mode, `CREATE CUSTOM INDEX` naming DSE 6.8's class of the storage-attached index: `Index class '<class>' is
+the DataStax Enterprise name of the storage-attached index, accepted only in a schema loaded from DSE; use
+'StorageAttachedIndex' instead` — use `USING 'StorageAttachedIndex'`.
+
 Partition denylist: `the partition denylist is unavailable: table system_distributed.partition_denylist is missing in
 internode_compatibility_mode DSE_6 (DSE 6 does not have it): the replicated system keyspaces keep DSE 6's definitions
 during the upgrade, and this software creates its own tables in them at the first start with
@@ -3068,9 +3105,6 @@ to yet, and once every node is upgraded but the mode is still `DSE_6`. The remed
   (for example Paxos v2 or repair): it fails at once instead of timing out; `<connection> not sending <verb>: the verb
   does not exist in the pre-4.0 dialect this peer speaks (DSE 6 compatibility mode)` for one queued before the peer's
   version was known. Report any that is not explained by an operator action.
-* WARN `Cannot find index type <class> of index <index>; running in internode_compatibility_mode DSE_6, so it is
-  loaded as a no-op index (a node in NONE mode refuses to load it: it must be dropped on DSE before the upgrade)` — an
-  index class section 1 (appendix B, `UNLOADABLE_CLASS`) should have removed: report it.
 * Materialized views: `materialized view data with a DSE hidden column this software does not reproduce` and `read of
   a materialized view filtering on a DSE hidden column` (counted refusals; the messages from DSE are refused rather
   than return wrong view rows) — a view section 1 item 2 should have dropped: report it.
@@ -3285,7 +3319,7 @@ start.
 | NodeSync | the service off for good (section 1 item 3); the per-table flag off on every table of the replicated keyspaces, user tables and DSE's own (section 1 item 6); after the upgrade, regular repairs in its place (section 5) | warns [`NODESYNC`, `LIVE_NODESYNC`] (the service; the per-table flag is not checked) |
 | Encrypted tables, transparent data encryption | decrypt the tables (`ALTER TABLE … WITH compression = {'class': 'LZ4Compressor'}`, then `nodetool upgradesstables -a` on every node); `transparent_data_encryption_options.enabled: false` and a restart of every node with the keystore it names still in place (section 0); `system_info_encryption` off in `dse.yaml` (`enabled: false`), a restart of DSE on every node with its whole `system_key_directory` still in place, `system/system_table_keytab` included (without the directory's original keytab DSE makes a new one with no warning and stops serving on the older encrypted hints files: seen on DSE 6.8.65, not tried on DSE 6.9.26), then, once DSE runs with it off on every node, `nodetool upgradesstables -a system batches paxos` and `nodetool upgradesstables -a system_backups` on every node, and, with that directory still in place, the wait until the hints files written before are delivered (`HINTS_COMPRESSION`); the four system tables are not altered by hand: DSE sets their compression back at the restart (section 1, "Required DSE release"; the order confirmed by a test run of DSE 6.8.65 and 6.9.26, but for the replay of encrypted commit log segments and the rewrite once every node runs with the setting off, which did not run) | blocks [`TDE_TABLE`, `TDE_COMMITLOG`] |
 | Tiered storage, DSE-only compaction or compression classes | `ALTER TABLE … WITH compaction = {'class': 'SizeTieredCompactionStrategy'}` (or `LeveledCompactionStrategy`; both products have both, and the preflight's remedies name them); remove `tiered_storage_options` | blocks [`TIERED_STORAGE`, `UNLOADABLE_CLASS`] |
-| Indexes of classes HCD 2.0 does not have (other than Search) | `DROP INDEX`; recreate as SAI after the flag drop if needed | blocks [`UNLOADABLE_CLASS`] |
+| Indexes of a class HCD 2.0 cannot load (other than Search; SASI among them) | `DROP INDEX`; recreate as SAI after the flag drop if needed | blocks [`UNLOADABLE_CLASS`] |
 | `VECTOR` columns and ANN workloads (DSE 6.9) | not supported by this upgrade: remove the columns (after dropping the indexes, vector SAI indexes among them, and the materialized views on them; a column of the primary key goes only with its table) or their tables, or move that data by other means; after dropping a column, `nodetool upgradesstables -a <keyspace> <table>` on every node, so that no sstable keeps its data; the finding names each table with its vector columns and declared types | blocks [`VECTOR_COLUMN`]; warns on a table whose only vector columns are dropped ones (the same rewrite) *(unit tests only)* |
 | Materialized views with hidden columns other than `.v` | drop them; recreate after the flag drop (section 1 item 2) | blocks [`VIEW_HIDDEN_COLUMNS`] |
 | JavaScript or other non-Java user-defined functions | rewrite in Java or drop them (and the aggregates using them) | blocks [`JAVASCRIPT_UDF`, `UDF_LANGUAGE`] |
@@ -3571,6 +3605,17 @@ section 6 name `READS.MULTI_RANGE_READ`, `serializedSize() called with non-match
 and of reads at `ALL`, and the count of the refusal lines counts that line too.
 Then: section 4's list of the files HCD 2.0 leaves names the import marker as one file of a fixed name,
 `metadata/nodes/.imported-by-hcd`, which no longer carries the node's host id *(unit tests only)*.
+Then, with a change of HCD 2.0: F4 of section 5 has nothing to run: each node fills the reverse index of the
+permissions by itself at its first start in `NONE` and logs it, and no `DROP` runs until every node has logged it and
+F3 has run, with the limit of a grant held by a minority of the replicas before F3; "Security first", item 2, says that
+a `GRANT MODIFY` or `GRANT ALL` run on an upgraded node stores `MODIFY`, which `REVOKE MODIFY` and `REVOKE ALL` remove
+on DSE as on HCD 2.0; appendix A.3 says when the WARN of lone `UPDATE` or `TRUNCATE` grants is logged; appendix A.4
+quotes the refusal of the custom indexes of a class HCD 2.0 cannot load, with the rollback that recovers from it and the
+rule on `cassandra.index.unknown_custom_class.ignore`, and the refusal of a DSE-only index in every mode; section 0
+says what such an index created on DSE in the mixed phase does; appendix A.7 quotes the refusal of DSE 6.8's class name
+of the storage-attached index; the "Not validated" list names F4 and the refusal at startup of an index class HCD 2.0
+cannot load; appendix B names the indexes of a class HCD 2.0 cannot load, SASI among them *(unit and in-JVM tests
+only)*.
 
 ## <a id="r"></a>Appendix R. Where each step went
 
@@ -3852,7 +3897,7 @@ The table is kept complete: each anchor of this file has a row, each row names a
 | `s5-f1` | F1. The conditions of the flag drop | [s5-f1](RUNBOOK.md#s5-f1) |
 | `s5-f2` | F2. One node at a time in `NONE`; the WARNs on a legacy log record and on no peer metadata | [s5-f2](RUNBOOK.md#s5-f2); the validation detail stays here |
 | `s5-f3` | F3. The full repair, `system_distributed` included | [s5-f3](RUNBOOK.md#s5-f3); why it is mandatory stays here |
-| `s5-f4` | F4. The reverse index of the permissions | [s5-f4](RUNBOOK.md#s5-f4); why `DROP` waits for it stays here |
+| `s5-f4` | F4. The reverse index of the permissions, filled by every node | [s5-f4](RUNBOOK.md#s5-f4); how it is filled and why `DROP` waits for it stay here |
 | `s5` | NodeSync after the upgrade: regular repairs | [s5](RUNBOOK.md#s5) |
 | `s5` | `X_11_PADDING` in `gossipinfo`: harmless | [s5](RUNBOOK.md#s5) |
 | `s5` | Settings that stay after the flag drop | [s5](RUNBOOK.md#s5) |

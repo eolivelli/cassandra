@@ -64,8 +64,9 @@ other nodes run HCD 2.0 (with the hints of section 4 step 2 for them, and the ro
 single-node cluster, of a node refused at its start, and the way back after a failed step of section 3b (the cases of
 section 4 are marked there); the check of `system.batches` of section 4 step 0, and the serial reads of step 6 after DSE
 5.1's start; the access controls and DSE features refused at the start of an upgraded node; drivers other than the DSE
-Python driver of the test clients, and `cqlsh`, during the mixed phase. Each step below is the procedure as the code
-requires it.
+Python driver of the test clients, and `cqlsh`, during the mixed phase; the fill of the permissions index by the nodes
+(F4) and the refusal of an index class HCD 2.0 cannot load: unit and in-JVM tests only. Each step below is the procedure
+as the code requires it.
 
 ## <a id="brief"></a>The procedure in brief
 
@@ -87,8 +88,8 @@ a single-node cluster included. When every node runs HCD 2.0, a last rolling res
 3. **Upgrade the nodes one at a time** (section 3), one data center at a time, the seeds last in each: stage JDK 17 and
    HCD 2.0, pass the checks of 3a, then upgrade the node (3b) and pass the gate of step 7. Anything unexpected: stop and
    report; a node can be rolled back (section 4).
-4. **Drop the flag** (section 5): one more rolling restart with `NONE` and `HCD_1`, the full repair, the permissions
-   index; then regular repairs.
+4. **Drop the flag** (section 5): one more rolling restart with `NONE` and `HCD_1`, the full repair, no `DROP` until
+   every node has filled the permissions index and the full repair has run; then regular repairs.
 
 From the preflight until the flag drop: no schema change, no grant, no role change, no topology change (but the removal
 of a node lost for good, as [RUNBOOK.md section 6](RUNBOOK.md#s6-lost-node) says) and no repair other than the full
@@ -116,7 +117,7 @@ flowchart TD
     J -- yes --> K{"F1 passes? (section 5)"}
     K -- no --> I
     K -- yes --> M["Point of no return: F2, rolling restart with NONE and HCD_1"]
-    M --> N["F3 repair; F4 permissions index"]
+    M --> N["F3 repair; F4 wait for the permissions index"]
 ```
 
 | State | Allowed | Not allowed |
@@ -197,8 +198,9 @@ As [RUNBOOK.md, "Stopping a node"](RUNBOOK.md#stop): `nodetool disablebinary`, w
 * **A schema change or a repair run through a DSE 5.1 node during the mixed phase is not prevented.** A DDL run on a DSE
   5.1 node reaches the other DSE 5.1 nodes only (the upgraded nodes ignore it, and count it in `nodetool compatstatus`
   as `schema push (ignored)`); a repair started on a DSE 5.1 node fails at once but leaves its session on the DSE 5.1
-  replicas until the node that started it restarts. If it happens: upgrade no further node and report to the upgrade
-  owner.
+  replicas until the node that started it restarts. A custom index of a class HCD 2.0 cannot load, SASI among them,
+  created that way makes the next upgraded node refuse to start (appendix A). If it happens: upgrade no further node and
+  report to the upgrade owner.
 * **Serial reads under contention** coordinated by an upgraded node can fail with a `WriteTimeout` (write type `CAS`),
   as [RUNBOOK.md section 0](RUNBOOK.md#s0) says for DSE 6: applications handle it as a `ReadTimeout` of a serial read;
   it stays after the flag drop while `paxos_variant` is `v1`.
@@ -328,7 +330,7 @@ nothing; the preflight blocks on any other version (`SSTABLE_FORMAT`). Then, on 
    * every `COMPACT STORAGE` table: `ALTER TABLE <ks>.<table> DROP COMPACT STORAGE` (it needs every sstable at `me`, so
      after `upgradesstables`; adapt the applications to the table's new columns first) (`COMPACT_STORAGE`);
    * every SASI index: `DROP INDEX`; create an SAI index after the flag drop if needed (`SASI_INDEX`): HCD 2.0 has no
-     SASI, and an index HCD 2.0 does not write would be incomplete after a rollback;
+     SASI, so an upgraded node refuses to start with one;
    * every table or view compressed with a compressor other than `LZ4Compressor`, `SnappyCompressor` or
      `DeflateCompressor`, encrypted, or with a `min_compress_ratio`: `ALTER TABLE … WITH compression = {'class':
      'LZ4Compressor'}` (no `min_compress_ratio`), then `nodetool upgradesstables -a <ks> <table>` on every node: an
@@ -699,9 +701,13 @@ node is stopped (F2).
   centers, one data center after the other). Mandatory, within the deadline of section 1 item 6. Until the `me`
   sstables of a node are rewritten (`nodetool upgradesstables`), they cannot be marked pending repair: run full repairs
   only, never an incremental one.
-- <a id="s5-f4"></a>F4. Right after the last node restarted in `NONE` and before any `DROP` of a table, keyspace,
-  function or role, rebuild the reverse index of the permissions, as [RUNBOOK.md F4](RUNBOOK.md#s5-f4) says: the first
-  start in `NONE` adds the table `system_auth.resource_role_permissons_index` that DSE 5.1 lacks, empty.
+- <a id="s5-f4"></a>F4. The reverse index of the permissions: nothing to run, and no `DROP` of a table, keyspace,
+  function or role until every node has filled it and F3 has run, as [RUNBOOK.md F4](RUNBOOK.md#s5-f4) says. The
+  first start in `NONE` adds the table `system_auth.resource_role_permissons_index` that DSE 5.1 lacks, empty. Each
+  node recorded at its first start in `DSE_5_1` that it owes the fill (INFO `system_auth.resource_role_permissons_index
+  may lack grants DSE 5.1 made: this node fills it once it runs with internode_compatibility_mode NONE`) and fills the
+  index at its first start in `NONE`, logging at INFO
+  `Filled system_auth.resource_role_permissons_index with an entry for each of the <n> rows of role_permissions`.
 - The hints files of version 1 left are delivered after the flag drop.
 - Settings that stay (to change later, one rolling restart each, outside this procedure): `storage_compatibility_mode:
   HCD_1`, `paxos_variant: v1` (at least as long as [RUNBOOK.md section 5](RUNBOOK.md#s5) says),
@@ -859,6 +865,15 @@ user.
   `system.peers`, as section 4 does. If every entry listed from `system.peers` is stale (a node since restarted as a
   Cassandra-only node, or gone), start with `-Dcassandra.internode_compatibility_mode.ignore_dse_peer_workloads=true`
   instead and keep it until the flag drop.
+* `internode_compatibility_mode DSE_5_1 refused: the schema holds custom indexes of a class this software cannot load:
+  index <ks>.<table>.<index> (<class>)…` (SASI among them; next to DSE features, the group `Custom indexes of a class
+  this software cannot load: …` in the text above): an index created on DSE 5.1 after the preflight, or one the
+  preflight missed. This is the recovery from a mistake: schema changes are forbidden in the mixed phase and upgraded
+  nodes refuse them, but a DSE 5.1 node cannot be stopped from accepting one. Roll the node back (section 4); as the
+  text says, the `DROP INDEX` on DSE 5.1 is made only while no other node runs HCD 2.0 (in the mixed phase, upgrade no
+  further node and report); then run section 1 item 0 again (new reports, the new schema version that item 5 and P2
+  compare against) and upgrade it again from 3a. Never set `-Dcassandra.index.unknown_custom_class.ignore=true` on part
+  of the cluster to get past it, as [RUNBOOK.md appendix A.4](RUNBOOK.md#a4) says.
 * Logged at ERROR every 10 minutes: `The periodic check found DSE 5.1 peers gossiping DSE workloads other than
   Cassandra…` (this node refuses its next start while they run them) and the periodic check of the access controls:
   report it.
@@ -875,6 +890,8 @@ user.
   (section 5, F3).
 * `internode_compatibility_mode DSE_5_1 refuses the entire sstable <version> streamed from <peer> for <table>: …`: set
   `stream_entire_sstables: false` on the sender (section 3b, "Offline sstable tools").
+* In every mode: `Index class '<class>' is the DataStax Enterprise name of the storage-attached index, accepted only in
+  a schema loaded from DSE; use 'StorageAttachedIndex' instead`: use `USING 'StorageAttachedIndex'`.
 * `Index <name> was not created: with internode_compatibility_mode DSE_5_1 no Storage Attached Index (SAI) is created,
   even with …`: create it after the flag drop (section 2).
 * WARN `DSE 5.1 upgrade in progress (internode_compatibility_mode: DSE_5_1): <n> peer(s) speaking the pre-4.0 dialect or
