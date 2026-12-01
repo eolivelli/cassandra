@@ -32,13 +32,15 @@
 # State file keys: login; saml (gh cannot reach datastax/cassandra), saml_no_url (the SAML error has no SSO URL),
 # auth_fail (gh auth status fails), rate_exhausted (the unauthenticated REST budget is used up); eol.prs, eol.labels;
 # origin.prs, origin.labels. An eolivelli PR: number, head, base, state (OPEN, CLOSED), title, body, draft, labels,
-# comments, and gh_drop_commit (GitHub lists one commit less than git). An origin PR: number, head, base, state (open,
+# comments, gh_drop_commit (GitHub lists one commit less than git) and gh_authors (the author emails GitHub lists for
+# each commit, oldest first, in place of those of git). An origin PR: number, head, base, state (open,
 # merged, closed), title, body, draft, labels, author, head_repo, head_sha, merged_at, merge_commit; for a merge:
 # reviews ([{user, state, commit_id}], oldest first), threads ([{isResolved}]), mergeable (true, false or null) and
 # mergeable_state (default clean, draft for a draft). Also origin.checks and origin.statuses ({sha: [{name, status,
 # conclusion}]}, {sha: [{context, state}]}), origin.delete_branch_on_merge (default true: like a repository with that
 # setting, a merge deletes the head branch and GitHub gives the open PRs on it the merged PR's base),
-# origin.merge_tamper ("tree": the squash gets a file the PR head lacks), origin.merges (every merge done, for the
+# origin.merge_tamper ("tree": the squash gets a file the PR head lacks), origin.merge_coauthors (lines added to the
+# squash message as Co-authored-by trailers, as GitHub may do), origin.merges (every merge done, for the
 # checks of the tests), origin.text_edits (the number of every origin PR whose title or body gh pr edit set, in order),
 # user_name and user_email (the gh user's identity, the author of a squash).
 #
@@ -137,15 +139,20 @@ def pick_fields(obj, spec, allowed):
 # ── eolivelli PRs, as gh returns them ────────────────────────────────────────
 
 def eol_commits(p):
-    out = git(EOL, 'log', '--format=%H%x09%ae%x09%(trailers:key=Co-authored-by,valueonly,separator=%x2C)',
-              'refs/heads/%s..refs/heads/%s' % (p['base'], p['head'])) or ''
+    # NUL between commits and \x01 between fields: an email or a trailer may hold a tab, as GitHub keeps it.
+    r = subprocess.run(['git', '-C', EOL, 'log', '-z', '--format=%H%x01%ae%x01%(trailers:key=Co-authored-by,valueonly,'
+                        'separator=%x2C)', 'refs/heads/%s..refs/heads/%s' % (p['base'], p['head'])],
+                       capture_output=True, text=True)
     res = []
-    for line in reversed([x for x in out.split('\n') if x]):
-        sha, ae, co = (line.split('\t') + ['', ''])[:3]
+    for rec in reversed([x for x in r.stdout.split('\0') if x] if r.returncode == 0 else []):
+        sha, ae, co = rec.split('\x01')
         emails = [ae] + re.findall(r'<([^>]+)>', co)
         res.append({'oid': sha, 'authors': [{'email': e} for e in emails]})
     if p.get('gh_drop_commit') and res:
         res = res[1:]
+    # gh_authors: the author emails GitHub lists for each commit, oldest first, in place of git's (null for none).
+    for c, emails in zip(res, p.get('gh_authors') or []):
+        c['authors'] = [{'email': e} for e in emails]
     return res
 
 
@@ -307,6 +314,8 @@ def api_merge(s, path, fields):
     msg = fields.get('commit_title', x['title'] + ' (#%d)' % x['number'])
     if fields.get('commit_message'):
         msg += '\n\n' + fields['commit_message']
+    if s['origin'].get('merge_coauthors'):
+        msg += '\n\n' + '\n'.join('Co-authored-by: %s' % a for a in s['origin']['merge_coauthors'])
     env = dict(os.environ, GIT_AUTHOR_NAME=s.get('user_name', 'Enrico Olivelli'),
                GIT_AUTHOR_EMAIL=s.get('user_email', 'enrico.olivelli@ibm.com'), GIT_COMMITTER_NAME='GitHub',
                GIT_COMMITTER_EMAIL='noreply@github.com')

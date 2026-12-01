@@ -40,6 +40,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(os.path.dirname(HERE), 'pr-sync-status.sh')
 FAKE = os.path.join(HERE, 'fakegh.py')
 AUTH = 'enrico.olivelli@ibm.com'
+# Another author at ibm.com (a reviewer), with the domain in capitals: it passes the author check.
+IBM2 = 'reviewer@IBM.com'
 OTHER = 'someone@example.com'
 EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 REMOTE_CHECK = 'remote_check eolivelli "$EOLIVELLI_REPO"\nremote_check origin "$ORIGIN_REPO"\n'
@@ -749,6 +751,201 @@ def t_author_variants():
           and 'co-author Someone <%s>' % OTHER in out and 'MISMATCH' in out, out + err)
 
 
+def t_ibm_authors():
+    print('author check: commits by two authors at ibm.com in a middle PR: OK, the PRs above it are ported too')
+    e = Env('ibm_authors')
+    e.branch('dse6/p01-fixtures', 'main', ['f01a'])
+    e.branch('dse6/p02-flag', 'dse6/p01-fixtures', ['f02'])
+    e.commit('f02b', 'x\n', 'a reviewer commit', author=IBM2)
+    e.commit('f02c', 'y\n', 'another reviewer commit', author=IBM2)
+    e.g('push', '-q', '-f', 'eol', 'dse6/p02-flag:refs/heads/dse6/p02-flag')
+    e.branch('dse6/p04-nodes-import', 'dse6/p02-flag', ['f04'], author=IBM2)
+    e.branch('dse6/p06-auth-index', 'dse6/p02-flag', ['f06'])
+    e.eolpr(77, 'dse6/p01-fixtures', FEAT)
+    e.eolpr(78, 'dse6/p02-flag', 'dse6/p01-fixtures')
+    e.eolpr(80, 'dse6/p04-nodes-import', 'dse6/p02-flag')
+    e.eolpr(82, 'dse6/p06-auth-index', 'dse6/p02-flag')
+    rc, out, err = e.run('--check', '78')
+    check('--check 78: OK with its three commits by two authors at ibm.com', rc == 0
+          and 'AUTHOR_CHECK=OK (3 commit(s), every author email at ibm.com, no co-authors)' in out
+          and '  %s  ' % IBM2 in out and '  %s  ' % AUTH in out and 'BAD AUTHORS' not in out, out + err)
+    rc, out, err = e.run('--plan')
+    check('all PORT+LABEL, nothing skipped', nexts(out) == {
+        '77': 'PORT+LABEL', '78': 'PORT+LABEL', '80': 'PORT+LABEL', '82': 'PORT+LABEL'}, out + err)
+    check('table: author OK for 78 and 80',
+          re.search(r'^#78 .*\n    branch  .*\n    author  OK \(3 commit\(s\)\)', out, re.M) is not None
+          and re.search(r'^#80 .*\n    branch  .*\n    author  OK \(1 commit\(s\)\)', out, re.M) is not None, out)
+    rc, log = e.run_plan(out)
+    check('plan ran, every branch on origin with its authors', rc == 0 and mirrored(
+        e, ['dse6/p01-fixtures', 'dse6/p02-flag', 'dse6/p04-nodes-import', 'dse6/p06-auth-index']), log)
+    who = sh('git', '-C', e.ori, 'log', '--reverse', '--format=%ae', 'dse6/p01-fixtures..dse6/p02-flag')
+    check('origin P02 keeps its authors', who.split('\n') == [AUTH, IBM2, IBM2], who)
+
+
+def t_author_lookalikes():
+    print('author check: addresses not at ibm.com, look-alike domains, an empty email, co-authors at ibm.com: STOP')
+    e = Env('author_lookalikes')
+    bad = [('dse6/p01-fixtures', 77, OTHER), ('dse6/p02-flag', 78, 'x@us.ibm.com'),
+           ('dse6/p03-x', 79, 'x@ibm.com.example.org'), ('dse6/p04-nodes-import', 80, 'x@notibm.com'),
+           ('dse6/p05-startup-checks', 81, 'x.ibm.com@example.com'), ('dse6/p06-auth-index', 82, ''),
+           ('dse6/p10-a', 86, 'x@IBM.COM.example.org'), ('dse6/p10-b', 87, 'x@IBM.com.'),
+           ('dse6/p10-c', 88, '@ibm.com'), ('dse6/p10-d', 89, 'a@b@ibm.com'), ('dse6/p10-e', 90, 'a b@ibm.com'),
+           ('dse6/p10-f', 91, 'a\tb@ibm.com')]
+    for head, n, email in bad:
+        e.branch(head, 'main', ['f%d' % n])
+        e.commit('g%d' % n, 'x\n', 'second commit of ' + head, author=email)
+        e.g('push', '-q', '-f', 'eol', '%s:refs/heads/%s' % (head, head))
+        e.eolpr(n, head, FEAT)
+    # A tab inside an author email at ibm.com, followed by a co-author not at ibm.com: the fields do not shift.
+    e.branch('dse6/p10-g', 'main', ['f92'], author='x@ibm.com\t\tz', trailer='\n\nCo-authored-by: S <%s>' % OTHER)
+    e.eolpr(92, 'dse6/p10-g', FEAT)
+    # A co-author at ibm.com on a commit by an author at ibm.com.
+    e.branch('dse6/p07-view-sstables', 'main', ['f83'], trailer='\n\nCo-authored-by: Reviewer <%s>' % IBM2)
+    e.eolpr(83, 'dse6/p07-view-sstables', FEAT)
+    # Above a STOP, a PR by the owner only: SKIP.
+    e.branch('dse6/p08-above', 'dse6/p02-flag', ['f84'])
+    e.eolpr(84, 'dse6/p08-above', 'dse6/p02-flag')
+    # A good PR next to them is still ported.
+    e.branch('dse6/p09-good', 'main', ['f85'])
+    e.eolpr(85, 'dse6/p09-good', FEAT)
+    rc, out, err = e.run('--plan')
+    n = nexts(out)
+    check('every bad address and the co-author STOP, the PR above SKIP, the good one PORT', n == {
+        '77': 'STOP', '78': 'STOP', '79': 'STOP', '80': 'STOP', '81': 'STOP', '82': 'STOP', '83': 'STOP',
+        '84': 'SKIP', '85': 'PORT+LABEL', '86': 'STOP', '87': 'STOP', '88': 'STOP', '89': 'STOP', '90': 'STOP',
+        '91': 'STOP', '92': 'STOP'}, out + err)
+    for head, num, email in bad:
+        shown = email.replace('\t', '<TAB>') or '(no email)'
+        check('#%d: BAD AUTHORS names %s on both sides' % (num, shown),
+              'BAD AUTHORS: git: %s; GitHub: %s' % (shown, shown) in out, out)
+    check('#83: the co-author named on both sides',
+          'BAD AUTHORS: git: %s co-author Reviewer <%s>; GitHub: %s co-author %s' % (AUTH, IBM2, AUTH, IBM2) in out,
+          out)
+    check('#92: the tab shown, the co-author not hidden',
+          'BAD AUTHORS: git: x@ibm.com<TAB><TAB>z co-author S <%s>; GitHub: x@ibm.com<TAB><TAB>z co-author %s'
+          % (OTHER, OTHER) in out, out)
+    rc, log = e.run_plan(out)
+    check('plan ran: only the good PR on origin', rc == 0 and e.ref(e.ori, 'dse6/p09-good')
+          and not any(e.ref(e.ori, h) for h, _, _ in bad) and not e.ref(e.ori, 'dse6/p07-view-sstables')
+          and not e.ref(e.ori, 'dse6/p08-above'), log)
+    rc, out, err = e.run('--check', '78')
+    check('--check 78 exits 1: AUTHOR_CHECK=BAD naming x@us.ibm.com', rc == 1
+          and 'AUTHOR_CHECK=BAD (2 commit(s), every author email at ibm.com, no co-authors)' in out
+          and 'x@us.ibm.com' in out, out + err)
+
+
+def t_author_github_side():
+    print('author check, GitHub side alone: GitHub lists no email, no author, two, another one, a newline')
+    e = Env('author_github_side')
+    cases = [(77, [[None]], '(no email)'), (78, [[]], '(no email)'),
+             (79, [[AUTH, IBM2]], '%s co-author %s' % (AUTH, IBM2)), (80, [[OTHER]], OTHER),
+             (81, [[AUTH + '\n']], AUTH + '<LF>'), (82, [[AUTH, None]], '%s co-author (no email)' % AUTH)]
+    for n, gh, _ in cases:
+        head = 'dse6/p%02d-gh' % n
+        e.branch(head, 'main', ['f%d' % n])
+        e.eolpr(n, head, FEAT)
+        e.load()
+        e.eol_pr(n)['gh_authors'] = gh
+        e.save()
+    # The git side alone: a tab in the git email while GitHub lists a clean one.
+    e.branch('dse6/p83-git', 'main', ['f83'], author='x@ibm.com\tz')
+    e.eolpr(83, 'dse6/p83-git', FEAT)
+    e.load()
+    e.eol_pr(83)['gh_authors'] = [[AUTH]]
+    e.save()
+    e.branch('dse6/p84-good', 'main', ['f84'], author=IBM2)
+    e.eolpr(84, 'dse6/p84-good', FEAT)
+    rc, out, err = e.run()
+    n = nexts(out)
+    check('every case STOP, the good one PORT', n == {
+        '77': 'STOP', '78': 'STOP', '79': 'STOP', '80': 'STOP', '81': 'STOP', '82': 'STOP', '83': 'STOP',
+        '84': 'PORT+LABEL'}, out + err)
+    for num, _, shown in cases:
+        check('#%d: BAD AUTHORS on the GitHub side only: %s' % (num, shown),
+              'BAD AUTHORS: git: none; GitHub: %s ' % shown in out, out)
+    check('#83: BAD AUTHORS on the git side only', 'BAD AUTHORS: git: x@ibm.com<TAB>z; GitHub: none' in out, out)
+
+
+def t_author_email_re():
+    print('the author email pattern: the same answer from awk, jq and bash, in the C and the C.UTF-8 locales')
+    script = read(SCRIPT)
+    re_line = re.search(r'^AUTHOR_LOCAL_CHARS="(.*)"$', script, re.M).group(1)
+    pat = re.search(r'^AUTHOR_EMAIL_RE="(.*)"$', script, re.M).group(1)
+    pat = pat.replace('$AUTHOR_LOCAL_CHARS', re_line).replace('\\$', '$')
+    good = ['enrico.olivelli@ibm.com', 'a.reviewer@IBM.com', 'x_y-z+1%2@iBm.CoM']
+    bad = ['', '@ibm.com', 'a@b@ibm.com', 'a b@ibm.com', 'a\tb@ibm.com', 'x@us.ibm.com', 'x@ibm.com.example.org',
+           'x@IBM.COM.example.org', 'x@IBM.com.', 'x@notibm.com', 'x.ibm.com@example.com', 'x@ibm.com ',
+           'a\u00a0b@ibm.com', 'a\u200bb@ibm.com', 'a\x7fb@ibm.com', 'a\x01b@ibm.com', "o'x@ibm.com",
+           'x@\u0130bm.com', 'x@\u0131bm.com', 'x@\uff49bm.com', '\u00e9@ibm.com', 'x<y>@ibm.com', 'x,y@ibm.com']
+    awk_p = 'BEGIN { print (ENVIRON["E"] ~ ENVIRON["R"]) ? "yes" : "no" }'
+    bash_p = 'if [[ $E =~ $R ]]; then echo yes; else echo no; fi'
+    # As the script tests a GitHub email: its tabs and newlines shown first.
+    jq_p = '$e | gsub("\\t"; "<TAB>") | gsub("\\n"; "<LF>") | if test($r) then "yes" else "no" end'
+    for loc in ('C', 'C.UTF-8'):
+        for email in good + bad:
+            want = 'yes' if email in good else 'no'
+            env = dict(BASE_ENV, LC_ALL=loc, LANG=loc, E=email, R=pat)
+            got = [sh('awk', awk_p, env=env), sh('bash', '-c', bash_p, env=env),
+                   sh('jq', '-rn', '--arg', 'e', email, '--arg', 'r', pat, jq_p, env=env)]
+            check('%s %r: %s from awk, bash and jq' % (loc, email, want), got == [want] * 3, str(got))
+    env = dict(BASE_ENV, E='x@ibm.com\n', R=pat)
+    check('jq: a final newline fails', sh('jq', '-rn', '--arg', 'e', 'x@ibm.com\n', '--arg', 'r', pat, jq_p, env=env)
+          == 'no')
+
+
+def t_retarget_ibm_authors():
+    print('RETARGET of a stack with commits by another author at ibm.com: authors kept, committed by the owner')
+    e = Env('retarget_ibm_authors')
+    series(e)
+    e.checkout_remote('x', 'eol', 'dse6/p02-flag')
+    e.commit('f02r', 'r\n', 'a reviewer commit on P02', author=IBM2)
+    e.g('push', '-q', '-f', 'eol', 'x:refs/heads/dse6/p02-flag')
+    for b in ('dse6/p04-nodes-import', 'dse6/p06-auth-index'):
+        e.checkout_remote('y', 'eol', b)
+        e.g('rebase', '-q', '--onto', 'eol/dse6/p02-flag', e.ref(e.eol, 'dse6/p02-flag') + '~1')
+        e.commit('r' + b[5:8], 'r\n', 'a reviewer commit on ' + b, author=IBM2)
+        e.g('push', '-q', '-f', 'eol', 'y:refs/heads/' + b)
+    full_port(e)
+    rc, out, err = e.run()
+    check('ported: all DONE', set(nexts(out).values()) == {'DONE'}, out + err)
+    e.squash_merge(e.opr('dse6/p01-fixtures')['number'])
+    sh('git', '-C', e.repo, 'config', 'user.email', OTHER)
+    sh('git', '-C', e.repo, 'config', 'user.name', 'Someone')
+    branches = ('dse6/p02-flag', 'dse6/p04-nodes-import', 'dse6/p06-auth-index')
+    before = {(r, b): e.ref(r, b) for r in (e.eol, e.ori) for b in branches}
+    # Each guard of the rebase, by a plan changed on purpose: REBASE_BAD, nothing written.
+    for what, old, new, want in [
+            ('an author changed', 'rebase --quiet --onto',
+             'rebase --quiet --exec "git commit --amend --quiet --no-edit --author=\'Z <z@ibm.com>\'" --onto',
+             'differ from the original ones'),
+            ('another committer', r'^export GIT_COMMITTER_NAME=.*$',
+             'export GIT_COMMITTER_NAME=Someone GIT_COMMITTER_EMAIL=%s' % AUTH, 'have committer Someone <'),
+            ('an author pattern that refuses the reviewer', r"^AUTHOR_EMAIL_RE=.*$",
+             "AUTHOR_EMAIL_RE='^enrico[.]olivelli@ibm[.]com$'", "has author '%s', not an email at ibm.com" % IBM2)]:
+        rc, out, err = e.run('--plan')
+        edit_plan(e.plan_path(out), old, new, regex=old.startswith('^'))
+        rc, log = e.run_plan(out)
+        check('REBASE_BAD for %s, nothing written' % what, rc == 1 and 'REBASE_BAD' in log and want in log
+              and before == {(r, b): e.ref(r, b) for r in (e.eol, e.ori) for b in branches}, log)
+    rc, out, err = e.run('--plan')
+    check('78/80/82 RETARGET', all(nexts(out).get(k) == 'RETARGET' for k in ('78', '80', '82')), out + err)
+    # The environment cannot change the identity of the rebases either.
+    rc, log = e.run_plan(out, GIT_COMMITTER_NAME='Someone', GIT_COMMITTER_EMAIL=OTHER, GIT_AUTHOR_NAME='Z',
+                         GIT_AUTHOR_EMAIL=OTHER, GIT_AUTHOR_DATE='2001-01-01T00:00:00Z')
+    check('plan ran, every rebase REBASE_OK', rc == 0 and log.count('REBASE_OK') == 3 and mirrored(
+        e, ['dse6/p02-flag', 'dse6/p04-nodes-import', 'dse6/p06-auth-index']), log)
+    p02 = sh('git', '-C', e.ori, 'log', '--reverse', '--format=%an <%ae>|%cn <%ce>|%s', FEAT + '..dse6/p02-flag')
+    own = 'Enrico Olivelli <%s>' % AUTH
+    check('P02 rebased: each commit keeps its author, all committed by the owner',
+          p02.split('\n') == ['X <%s>|%s|commit dse6/p02-flag f02' % (AUTH, own),
+                              'X <%s>|%s|a reviewer commit on P02' % (IBM2, own)], p02)
+    p04 = sh('git', '-C', e.ori, 'log', '--reverse', '--format=%ae|%cn <%ce>', 'dse6/p02-flag..dse6/p04-nodes-import')
+    check('P04 rebased: its reviewer commit keeps its author', p04.split('\n') == [
+        '%s|%s' % (AUTH, own), '%s|%s' % (IBM2, own)], p04)
+    rc, out, err = e.run()
+    check('rerun: all DONE', set(nexts(out).values()) == {'DONE'}, out + err)
+
+
 def t_saml():
     print('gh blocked by SAML on datastax: reads through curl, writes blocked')
     e = Env('saml')
@@ -1201,6 +1398,11 @@ def t_preview_guards():
         e.load()
         e.eol_pr(PREVIEW_PR)[field] = saved
         e.save()
+    # A merge commit of the preview by another author at ibm.com: no author problem.
+    build_preview(e, ['dse6/p04-nodes-import', 'dse6/p06-auth-index'], email=IBM2)
+    rc, out, err = e.run()
+    check('a preview merge by another author at ibm.com: author OK', nexts(out).get('97') != 'STOP'
+          and re.search(r'^#97 .*\n    branch  .*\n    author  OK ', out, re.M) is not None, out + err)
     # A merge commit of the preview by another address.
     build_preview(e, ['dse6/p04-nodes-import', 'dse6/p06-auth-index'], email=OTHER)
     rc, out, err = e.run()
@@ -2830,6 +3032,39 @@ def t_merge_verify_mismatch():
           and 'CHILD' not in log and 'MERGE_DONE' not in log, log)
 
 
+def t_merge_authors():
+    print('--merge of a PR with commits by two authors at ibm.com: the consent says the squash credits the gh user '
+          'alone; attribution lines added by GitHub stop the plan')
+    e = Env('merge_authors')
+
+    def reviewer_commit(e):
+        """A commit by IBM2 on P01, and the branches above it rebased on eolivelli."""
+        olds = {b: e.ref(e.eol, b) for b in ('dse6/p01-fixtures', 'dse6/p02-flag')}
+        e.checkout_remote('x', 'eol', 'dse6/p01-fixtures')
+        e.commit('f01r', 'r\n', 'a reviewer commit on P01', author=IBM2)
+        e.g('push', '-q', '-f', 'eol', 'x:refs/heads/dse6/p01-fixtures')
+        for b, base in (('dse6/p02-flag', 'dse6/p01-fixtures'), ('dse6/p04-nodes-import', 'dse6/p02-flag'),
+                        ('dse6/p06-auth-index', 'dse6/p02-flag')):
+            e.checkout_remote('y', 'eol', b)
+            e.g('rebase', '-q', '--onto', 'eol/' + base, olds[base])
+            e.g('push', '-q', '-f', 'eol', 'y:refs/heads/' + b)
+    merge_setup(e, extra=reviewer_commit)
+    feat0 = e.ref(e.ori, FEAT)
+    rc, out, err = e.run('--merge', '77')
+    check('MERGE=READY naming both authors, DESPITE the gh user alone', rc == 0
+          and '\nAUTHORS=%s, %s (the squash is authored by the gh user eolivelli alone' % (AUTH, IBM2.lower()) in out
+          and re.search(r'^CONSENT=yes, merge #77 .* DESPITE commits by 2 authors, the squash by eolivelli alone',
+                        out, re.M) is not None, out + err)
+    check_merge_consent(e, out)
+    e.load()
+    e.st['origin']['merge_coauthors'] = ['Reviewer <%s>' % IBM2]
+    e.save()
+    rc, log = e.run_plan(out)
+    check('GitHub adding a Co-authored-by line: MERGE_VERIFY, the fork not fast-forwarded', rc == 1
+          and 'MERGE_VERIFY: the squash message has 1 attribution line(s)' in log and e.ref(e.eol, FEAT) == feat0
+          and e.ref(e.ori, FEAT) != feat0 and 'MERGE_DONE' not in log, log)
+
+
 def t_merge_children():
     print('--merge: the head branch kept (no auto-delete): the children keep their base, the next sync retargets them')
     e = Env('merge_children')
@@ -3505,17 +3740,18 @@ def t_skill_files():
           'Never read `pr-sync-status.sh` or anything under `test/`' in skill, skill[:1500])
 
 
-TESTS = [t_full_port, t_check_single, t_restack, t_base_change, t_retarget, t_retarget_conflict, t_lease,
-         t_bad_author, t_author_variants, t_saml, t_label_missing, t_eol_label_created, t_retarget_partial,
-         t_fork_origin, t_closed_origin, t_create_fails, t_rerun_plan, t_half_retarget, t_two_stacks, t_cycle,
-         t_stop_in_stack, t_merged_commits, t_guards, t_preview, t_preview_guards, t_dse51,
-         t_dse51_merged_commits, t_docs_root, t_old_layout, t_old_bases, t_merged_before_rename, t_stale_clone,
-         t_layout_bases, t_feat_direction, t_feat_create_guards, t_feat_pr, t_feat_pr_stop, t_feat_main_ahead,
-         t_feat_rebase_stale, t_integration, t_integration_main, t_preview_after_merge, t_private_guard,
-         t_merged_into_parent, t_merged_into_parent_retarget, t_move_to_bottom, t_merge_happy, t_merge_refusals,
-         t_merge_old_approval, t_merge_checks, t_merge_head_moved, t_merge_verify_mismatch, t_merge_children,
-         t_body_refresh, t_body_guard, t_body_foreign, t_body_with_restack, t_merge_message_guard,
-         t_compact_series, t_plan_id, t_skill_files]
+TESTS = [t_full_port, t_check_single, t_restack, t_base_change, t_retarget, t_retarget_conflict, t_lease, t_bad_author,
+         t_author_variants, t_ibm_authors, t_author_lookalikes, t_author_github_side, t_author_email_re,
+         t_retarget_ibm_authors, t_saml, t_label_missing, t_eol_label_created, t_retarget_partial, t_fork_origin,
+         t_closed_origin, t_create_fails, t_rerun_plan, t_half_retarget, t_two_stacks, t_cycle, t_stop_in_stack,
+         t_merged_commits, t_guards, t_preview, t_preview_guards, t_dse51, t_dse51_merged_commits, t_docs_root,
+         t_old_layout, t_old_bases, t_merged_before_rename, t_stale_clone, t_layout_bases, t_feat_direction,
+         t_feat_create_guards, t_feat_pr, t_feat_pr_stop, t_feat_main_ahead, t_feat_rebase_stale, t_integration,
+         t_integration_main, t_preview_after_merge, t_private_guard, t_merged_into_parent,
+         t_merged_into_parent_retarget, t_move_to_bottom, t_merge_happy, t_merge_refusals, t_merge_old_approval,
+         t_merge_checks, t_merge_head_moved, t_merge_verify_mismatch, t_merge_authors, t_merge_children, t_body_refresh,
+         t_body_guard, t_body_foreign, t_body_with_restack, t_merge_message_guard, t_compact_series, t_plan_id,
+         t_skill_files]
 
 
 def main():

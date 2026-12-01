@@ -111,7 +111,7 @@ history of the feature branch; one merged into `main` later is a `STOP` for the 
 feature branch onto `main`. GitHub keeps the base `main-5.0` on a PR merged before the rename: such a PR counts as
 merged into `main` when its merge commit is in the history of origin `main`; otherwise the PR above it is a `STOP`.
 
-Every commit of a PR must be by `enrico.olivelli@ibm.com`, without co-authors: section `#stop-authors`.
+Every commit of a PR must have an author email at `ibm.com`, without co-authors: section `#stop-authors`.
 
 <a id="stacks"></a>
 ## Stacked PRs, and a PR moved down a stack
@@ -202,9 +202,9 @@ P22) have it as base. The skill treats it like a `dse6/*` or `dse51/*` branch, w
 - a PR stacked on it keeps it as base until the owner rebases it and changes that base on eolivelli; then the skill
   mirrors the change (`BASE`). A base changed without the rebase is a `STOP`: the PR's own commits would still hold the
   preview's merge commits, which only the preview PR may have;
-- the merge commits of the preview are checked like any other commit: the owner makes them with the author
-  `enrico.olivelli@ibm.com` (for example `git -c user.email=enrico.olivelli@ibm.com merge …`), else the preview is a
-  `STOP` (`BAD AUTHORS`);
+- the merge commits of the preview are checked like any other commit: the owner makes them with an author email at
+  `ibm.com` (for example `git -c user.email=enrico.olivelli@ibm.com merge …`), else the preview is a `STOP`
+  (`BAD AUTHORS`);
 - `STOP` when the preview PR is not a draft, its title does not start with `HCD-608: [PREVIEW]`, or its base is not
   `HCD-608-dse-to-hcd2-feat`; when a PR that the preview merges has the preview as base, on eolivelli or on origin (the
   preview is then not pushed either: GitHub would mark that PR as merged); and when an origin PR has the preview as base
@@ -409,8 +409,8 @@ Then, base before upper, for each PR (the integration PR among them):
 ```
 
 - **branch / base**: the PR's head branch (and head SHA), its base on eolivelli/cassandra, `draft` for a draft PR.
-- **author**: `OK` if every commit of the PR is by `enrico.olivelli@ibm.com` without co-authors, and git and GitHub list
-  the same commits; otherwise the problem: `BAD AUTHORS: …` and/or `MISMATCH: …`.
+- **author**: `OK` if every commit of the PR has an author email at `ibm.com` and no co-authors, and git and GitHub
+  list the same commits; otherwise the problem: `BAD AUTHORS: …` and/or `MISMATCH: …`.
 - **origin**: the peer PR on datastax/cassandra: `#<m> <open|merged|closed>, base <branch>, head <sha>, matched by
   <branch|title>, <url>`, or `none`.
 - **olabel**: `yes` if the origin PR has the label `dse-to-hcd2`, `no` if not, `-` without origin PR.
@@ -493,9 +493,17 @@ layout with `main-5.0`, a title, description or commit message refused by the gu
 <a id="stop-authors"></a>
 ## STOP: the author check
 
-**Key constraint:** Every commit of the PR (its own commits, against its base) must have author email
-`enrico.olivelli@ibm.com`, and no `Co-authored-by` trailer. A PR that fails this is a `STOP`: nothing is pushed for it,
-and the PRs above it are skipped (`SKIP`).
+**Key constraint:** Every commit of the PR (its own commits, against its base) must have an author email at `ibm.com`,
+and no `Co-authored-by` trailer. A PR that fails this is a `STOP`: nothing is pushed for it, and the PRs above it are
+skipped (`SKIP`).
+
+An email at `ibm.com` is a local part of ASCII letters, digits and `.` `_` `%` `+` `-`, one `@`, and the domain
+`ibm.com` exactly, in any case: `enrico.olivelli@ibm.com` and `a.reviewer@IBM.com` pass; `x@us.ibm.com`,
+`x@ibm.com.example.org`, `x@notibm.com`, `@ibm.com`, `a@b@ibm.com`, an email with a space or a tab and an empty email do
+not. The rule is the same for the author git records and for the email GitHub lists for the commit (GitHub gives the
+commit's own email, whether or not it belongs to a GitHub account; a commit GitHub lists with no author, or with more
+than one, from a `Co-authored-by` trailer, fails). Several authors in one PR are fine. In the lines, an empty email is
+`(no email)`, a tab `<TAB>` and a newline (in an email GitHub lists) `<LF>`.
 
 `--check <n>` (section `#check`) lists the PR's own commits with `git log eolivelli/<base>..eolivelli/<head>`, compares
 them with GitHub's list of the PR's commits, and prints:
@@ -503,7 +511,7 @@ them with GitHub's list of the PR's commits, and prints:
 ```
 COMMITS (git log eolivelli/dse6/p01-fixtures..eolivelli/dse6/p02-flag):
   995026f296  enrico.olivelli@ibm.com  DSE 6 compatibility: the `internode_compatibility_mode` flag and …
-AUTHOR_CHECK=OK (1 commit(s), required author enrico.olivelli@ibm.com, no co-authors)
+AUTHOR_CHECK=OK (1 commit(s), every author email at ibm.com, no co-authors)
 ```
 
 If the line is `AUTHOR_CHECK=BAD`, or a `BAD AUTHORS:` or `MISMATCH:` line appears, **stop and report** those lines.
@@ -615,7 +623,7 @@ report it the same way.
 
 | Situation | Action |
 |-----------|--------|
-| Non-`enrico.olivelli@ibm.com` author, or a co-author, on any commit | That PR is `STOP`, the PRs above it `SKIP`. Report the PR number and offending emails. Nothing is pushed for them. |
+| An author email not at `ibm.com`, or a co-author, on any commit | That PR is `STOP`, the PRs above it `SKIP`. Report the PR number and offending emails. Nothing is pushed for them. |
 | `ERROR: … unauthenticated REST limit … used up until <time>` | Tell the user; run again after that time. |
 | Status ends with `WARNING: ORIGIN_API=curl`, or `PLAN=BLOCKED` | No action that writes to datastax/cassandra can be done; the user must authorize the gh token for the datastax organization (SSO URL in the `WARNING` line). |
 | `ORIGIN_LABEL_MISSING: …` | The label `dse-to-hcd2` is missing on datastax/cassandra. Tell the user the line (the owner's command is in it). Never create it. |
@@ -854,7 +862,7 @@ asks.
 | `STEP_FAIL` reason | Meaning |
 |--------------------|---------|
 | `REBASE_CONFLICT: …` | A `RETARGET` rebase stopped on a conflict; it was aborted. The rebases run right after step 0, so nothing at all was written. The owner resolves it by hand. |
-| `REBASE_BAD: …` | The rebased commits differ from the original ones (authors, committer or subjects); nothing at all was written. |
+| `REBASE_BAD: …` | The rebased commits differ from the original ones (an author, an author date or a subject), have an author email not at `ibm.com`, or have a committer other than `Enrico Olivelli <enrico.olivelli@ibm.com>`; nothing at all was written. |
 
 Report the lines; the owner resolves a conflict by hand (section `#retarget`).
 
@@ -904,10 +912,11 @@ stack at once:
 
 1. In a temporary worktree, rebase the first PR's own commits onto origin's feature branch (`git rebase --onto <origin
    feature branch> <head of the merged origin PR>`), then each PR above onto its rebased lower PR, replaying only its
-   own commits (`git rebase --onto <rebased lower> <old lower head>`). Each rebase must print `REBASE_OK`: the same
-   authors and subjects as before, and author and committer `enrico.olivelli@ibm.com` (the rebase runs with that
-   identity, whatever the git configuration says). These rebases run right after step 0, before any write of the plan: a
-   conflict stops the plan with nothing written at all.
+   own commits (`git rebase --onto <rebased lower> <old lower head>`). Each rebase must print `REBASE_OK`: commit by
+   commit the same author (name, email, date) and subject as before (a rebase keeps each commit's author), every author
+   email at `ibm.com`, and committer `Enrico Olivelli <enrico.olivelli@ibm.com>` (the rebase runs with that identity,
+   whatever the git configuration or the environment says). These rebases run right after step 0, before any write of the plan: a conflict stops the plan
+   with nothing written at all.
 2. Fast-forward eolivelli's feature branch to origin's (`FEAT_FF`, a normal push, no force), so that the eolivelli PR
    shows only its own commits once its base is the feature branch.
 3. Push the rebased branches to eolivelli in one atomic push, each with `--force-with-lease` to the SHA the plan read.
@@ -996,6 +1005,7 @@ REVIEW_THREADS=<k> unresolved of <t>
 CHECKS=<green|failing|pending|none> (<k>): failing …; pending …
 MERGEABLE=yes (<state>)
 CHILDREN=origin PR(s) with base dse6/p04-nodes-import: #…|none; eolivelli PR(s) stacked on it: #…|none
+AUTHORS=<the author emails of the PR's commits> (the squash is authored by the gh user <login> alone, with no …)
 SQUASH_SUBJECT=<subject>
 SQUASH_BODY_BEGIN
 <body>
@@ -1009,7 +1019,12 @@ The squash message: by default the subject is the origin PR title with ` (#<orig
 and the body the summary of the PR description (its first section when it starts with a heading, else its first
 paragraph), not the list of commit messages. With `--merge-message <file>`: the file's first line, and the rest. Lines
 such as `Co-authored-by:`, `Signed-off-by:` or `Generated with …` are always left out; the rest must pass the guard
-(precondition 7). The squash's author is the gh user (GitHub sets it); the skill never changes it.
+(precondition 7). The squash's author is the gh user (GitHub sets it); the skill never changes it. So when the PR's
+commits have several authors (`AUTHORS=`), the others are not credited on datastax/cassandra: the consent says so
+(`DESPITE commits by <k> authors, the squash by <login> alone`). Whether GitHub adds `Co-authored-by` lines of its own to
+a squash merged through the API with an explicit message is not verified; if it does, the verification after the merge
+stops the plan (`MERGE_VERIFY: the squash message has <k> attribution line(s)`), the squash being already on
+datastax/cassandra: tell the owner.
 
 The numbered steps and the long consent (`CONSENT_DETAIL=`, the form below) are in `plan.txt` (and on stdout with
 `--verbose`). Show the owner the lines from `TITLE=` to `SQUASH_BODY_END` (the body word for word), then ask the
@@ -1030,7 +1045,7 @@ Its variants:
   > Proceed? (yes / no)
 - with a reason for caution, the line starts `Merge plan <id> DESPITE <reasons>:`
   (`the approval is only at an older commit`, `changes requested`, `<k> unresolved review thread(s)`, `failing checks`,
-  `pending checks`) and says it in place: `NOT approved at the head commit: approved only at an older commit (<user> at
+  `pending checks`, `commits by <k> authors, the squash by <login> alone`) and says it in place: `NOT approved at the head commit: approved only at an older commit (<user> at
   <sha>)`, `changes requested by <users>, not dismissed`, `<k> unresolved review thread(s)`, `checks FAILING (<names>)`,
   `checks PENDING (<names>)`;
 - no check at all on the head: `no checks reported on the head` (not a reason for caution by itself).

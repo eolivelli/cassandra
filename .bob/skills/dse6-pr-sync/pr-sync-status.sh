@@ -49,8 +49,8 @@
 # origin PR must have the eolivelli PR's base (the feature branch, or the origin branch of the lower PR for a stacked
 # PR; main for the integration PR). The feature branch itself goes the other way once created: datastax/cassandra
 # leads, eolivelli/cassandra follows by fast-forward. For each PR it reads:
-#   - the PR's own commits, from GitHub and from git (eolivelli <base>..<head>), and their authors: all must be
-#     enrico.olivelli@ibm.com, without co-authors;
+#   - the PR's own commits, from GitHub and from git (eolivelli <base>..<head>), and their authors: every author email
+#     must be at ibm.com, without co-authors;
 #   - its peer PR on datastax/cassandra (open, merged or closed), matched by head branch, then by title, and the
 #     origin labels;
 #   - for a stacked PR (base dse6/..., dse51/... or the preview branch), the lower PR, on both repositories;
@@ -106,8 +106,16 @@ RENAME_NOTE="$OLD_MAIN_BRANCH was renamed $MAIN_BRANCH on both repositories on 2
 RENAME_NOTE+=" (and the former $MAIN_BRANCH to $NEVER_BRANCH)"
 # The text of a STOP for a base main-5.0.
 OLD_BASE_TEXT="but $RENAME_NOTE: this is the old branch layout, so nothing is planned against it; tell the user."
-REQUIRED_AUTHOR="enrico.olivelli@ibm.com"
-REQUIRED_NAME="Enrico Olivelli"
+# The author check (REFERENCE.md#stop-authors): every commit of a PR must have an author email at ibm.com (the domain
+# exactly, any case; one @, a local part of ASCII letters, digits and . _ % + -) and no co-author. The same ERE serves
+# awk, jq and bash alike in any locale: listed characters only (no range, no character class, no case folding), no
+# backslash. (jq's $ also matches before a final newline: jq tests the email with its newlines shown as <LF>.)
+AUTHOR_DOMAIN="ibm.com"
+AUTHOR_LOCAL_CHARS="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._%+-"
+AUTHOR_EMAIL_RE="^[$AUTHOR_LOCAL_CHARS]+@[iI][bB][mM][.][cC][oO][mM]\$"
+# The identity of the commits the skill itself makes (the rebases of a RETARGET): never anyone else's.
+OWN_EMAIL="enrico.olivelli@ibm.com"
+OWN_NAME="Enrico Olivelli"
 SOURCE_LABEL="dse6-split"
 PORTED_LABEL="dse6-ported-to-origin"
 ORIGIN_LABEL="dse-to-hcd2"
@@ -341,16 +349,40 @@ rev_set() {
   git -C "$REPO_DIR" rev-list "$1" | sort
 }
 
-# The commits of a range with author and co-authors: <sha> TAB <author email> TAB <co-authors> TAB <subject>.
+# The commits of a range with author and co-authors: <sha> TAB <author email> TAB <co-authors> TAB <subject>. Git
+# keeps a tab inside an author email or a trailer, so each field is read by a git log of its own (<sha> SPACE <field>,
+# one line per commit) and a tab inside one is shown as <TAB>: the fields never shift.
 range_log() {
-  git -C "$REPO_DIR" log --format='%H%x09%ae%x09%(trailers:key=Co-authored-by,valueonly,separator=%x2C)%x09%s' "$1"
+  local ae co su
+  ae=$(git -C "$REPO_DIR" log --format='%H %ae' "$1") || die "git log $1 failed"
+  co=$(git -C "$REPO_DIR" log --format='%H %(trailers:key=Co-authored-by,valueonly,separator=%x2C)' "$1") ||
+    die "git log $1 failed"
+  su=$(git -C "$REPO_DIR" log --format='%H %s' "$1") || die "git log $1 failed"
+  AE="$ae" CO="$co" SU="$su" awk '
+    function load(v, m,   n, i, l, k) {
+      n = split(v, l, "\n")
+      for (i = 1; i <= n; i++) { k = index(l[i], " "); if (k > 0) m[substr(l[i], 1, k - 1)] = substr(l[i], k + 1) }
+    }
+    BEGIN {
+      load(ENVIRON["CO"], co); load(ENVIRON["SU"], su)
+      n = split(ENVIRON["AE"], l, "\n")
+      for (i = 1; i <= n; i++) {
+        k = index(l[i], " "); if (k == 0) continue
+        h = substr(l[i], 1, k - 1); e = substr(l[i], k + 1); c = co[h]; s = su[h]
+        gsub(/\t/, "<TAB>", e); gsub(/\t/, "<TAB>", c); gsub(/\t/, " ", s)
+        printf "%s\t%s\t%s\t%s\n", h, e, c, s
+      }
+    }'
 }
 print_log() {
   awk -F'\t' '$1 != "" { printf "  %s  %s%s  %s\n", substr($1, 1, 10), $2, ($3 == "" ? "" : " co-author " $3), $4 }' <<<"$1"
 }
+# bad_in_log <range_log output>: the authors failing the author check, comma-separated ("" when none), sorted by byte
+# like jq's unique.
 bad_in_log() {
-  awk -F'\t' -v a="$REQUIRED_AUTHOR" '$1 != "" && ($2 != a || $3 != "") { print $2 ($3 == "" ? "" : " co-author " $3) }' \
-    <<<"$1" | sort -u | paste -sd, -
+  awk -F'\t' -v r="$AUTHOR_EMAIL_RE" '$1 != "" && ($2 !~ r || $3 != "") {
+      print ($2 == "" ? "(no email)" : $2) ($3 == "" ? "" : " co-author " $3) }' <<<"$1" | LC_ALL=C sort -u |
+    paste -sd, -
 }
 
 # ── eolivelli/cassandra (gh, authenticated) ──────────────────────────────────────────────────────────────────────────
@@ -1046,7 +1078,13 @@ evaluate() {
   progress "Checking #$num ($head)..."
   commits=$(pr_commits "$num")
   n_commits=$(jq 'length' <<<"$commits")
-  bad=$(jq -r --arg a "$REQUIRED_AUTHOR" '[.[].emails[] | select(. != $a)] | unique | join(",")' <<<"$commits")
+  # GitHub lists the git author first, then the co-authors of the trailers (its email whatever the GitHub account).
+  # Shown like range_log shows them: an empty or null email as (no email), a tab as <TAB> (and a newline as <LF>).
+  bad=$(jq -r --arg r "$AUTHOR_EMAIL_RE" '[.[]
+      | (.emails | map(. // "" | if . == "" then "(no email)" else gsub("\t"; "<TAB>") | gsub("\n"; "<LF>") end)) as $e
+      | select(($e | length) != 1 or ($e[0] | test($r) | not))
+      | ($e[0] // "(no email)") + (if ($e | length) > 1 then " co-author " + ($e[1:] | join(",")) else "" end)]
+    | unique | join(",")' <<<"$commits")
   gh_shas=$(jq -r '.[].sha' <<<"$commits" | sort)
 
   # The PR's own commits from git: eolivelli <base>..<head>, compared with GitHub's list.
@@ -2315,8 +2353,14 @@ emit_plan_header() {
   emit "TEXTS=$(qv "$WORK_DIR/body-$plan_id-")"
   emit '# remove_texts: the files of the titles and descriptions this plan writes (made with it), once it ends.'
   emit 'remove_texts() { rm -f "$TEXTS"*; }'
-  emit '# The rebases of a RETARGET: the required identity, no hooks, no signing, no update of local branches.'
-  emit "GITX=(-c core.hooksPath=/dev/null -c commit.gpgSign=false -c rebase.updateRefs=false -c rebase.autoSquash=false -c $(qv "user.name=$REQUIRED_NAME") -c $(qv "user.email=$REQUIRED_AUTHOR"))"
+  emit '# The rebases of a RETARGET: committed as the owner (each commit keeps its author), no hooks, no signing, no'
+  emit '# update of local branches.'
+  emit "GITX=(-c core.hooksPath=/dev/null -c commit.gpgSign=false -c rebase.updateRefs=false -c rebase.autoSquash=false -c $(qv "user.name=$OWN_NAME") -c $(qv "user.email=$OWN_EMAIL"))"
+  emit '# The same identity whatever the environment says (GIT_COMMITTER_* would override user.*), and no author'
+  emit '# override: a rebase keeps each commit'"'"'s author.'
+  emit "export GIT_COMMITTER_NAME=$(qv "$OWN_NAME") GIT_COMMITTER_EMAIL=$(qv "$OWN_EMAIL")"
+  emit 'unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_AUTHOR_DATE GIT_COMMITTER_DATE'
+  emit "AUTHOR_EMAIL_RE=$(qs "$AUTHOR_EMAIL_RE")"
   emit 'STEP="0. preflight"'
   emit 'cleanup() {'
   emit '  if [[ -d "$WT" ]]; then'
@@ -2496,18 +2540,24 @@ emit_plan_header() {
   emit '  fi'
   emit '}'
   emit '# rebase_one <n> <head> <onto> <upstream>: rebases the commits upstream..head onto onto in $WT, sets NEW.'
+  emit '# The rebased commits keep, commit by commit, their author (name, email, date) and subject, every author email'
+  emit '# at ibm.com, all committed by the owner.'
   emit 'rebase_one() {'
-  emit '  local old new who'
+  emit '  local old new who authors a'
   emit '  git -C "$WT" "${GITX[@]}" checkout --quiet --detach "$2"'
   emit '  if ! git -C "$WT" "${GITX[@]}" rebase --quiet --onto "$3" "$4"; then'
   emit '    fail "REBASE_CONFLICT: the rebase of #$1 onto ${3:0:10} stopped on a conflict; it was aborted. Nothing was written by this plan."'
   emit '  fi'
   emit '  NEW=$(git -C "$WT" rev-parse HEAD)'
-  emit "  old=\$(git -C \"\$REPO\" log --reverse --format='%ae %s' \"\$4..\$2\") || fail \"git log failed\""
-  emit "  new=\$(git -C \"\$REPO\" log --reverse --format='%ae %s' \"\$3..\$NEW\") || fail \"git log failed\""
-  emit "  who=\$(git -C \"\$REPO\" log --format='%ae %ce' \"\$3..\$NEW\" | sort -u) || fail \"git log failed\""
-  emit '  [[ -n "$old" && "$old" == "$new" ]] || fail "REBASE_BAD: the rebased commits of #$1 differ from the original ones (authors or subjects). Nothing was written by this plan."'
-  emit "  [[ \"\$who\" == $(qv "$REQUIRED_AUTHOR $REQUIRED_AUTHOR") ]] || fail \"REBASE_BAD: the rebased commits of #\$1 have author or committer \$who, not $REQUIRED_AUTHOR. Nothing was written by this plan.\""
+  emit "  old=\$(git -C \"\$REPO\" log --reverse --format='%an <%ae>%x09%at%x09%s' \"\$4..\$2\") || fail \"git log failed\""
+  emit "  new=\$(git -C \"\$REPO\" log --reverse --format='%an <%ae>%x09%at%x09%s' \"\$3..\$NEW\") || fail \"git log failed\""
+  emit "  who=\$(git -C \"\$REPO\" log --format='%cn <%ce>' \"\$3..\$NEW\" | sort -u) || fail \"git log failed\""
+  emit "  authors=\$(git -C \"\$REPO\" log --format='%ae' \"\$3..\$NEW\") || fail \"git log failed\""
+  emit '  [[ -n "$old" && "$old" == "$new" ]] || fail "REBASE_BAD: the rebased commits of #$1 differ from the original ones (authors, author dates or subjects). Nothing was written by this plan."'
+  emit "  [[ \"\$who\" == $(qv "$OWN_NAME <$OWN_EMAIL>") ]] || fail \"REBASE_BAD: the rebased commits of #\$1 have committer \$who, not $OWN_NAME <$OWN_EMAIL>. Nothing was written by this plan.\""
+  emit '  while IFS= read -r a; do'
+  emit "    [[ \"\$a\" =~ \$AUTHOR_EMAIL_RE ]] || fail \"REBASE_BAD: a rebased commit of #\$1 has author '\$a', not an email at $AUTHOR_DOMAIN. Nothing was written by this plan.\""
+  emit '  done <<<"$authors"'
   emit '  echo "REBASE_OK #$1: $(wc -l <<<"$new") commit(s), new head ${NEW:0:10}"'
   emit '}'
   emit ''
@@ -3239,6 +3289,7 @@ merge_mode() {
   local n="$CHECK_PR" head base sha title o ostate m ohead obase oauthor orepo feat mf x parent
   local mg ms approved approved_old changes t_total t_unres ck_state ck_count ck_fail ck_pend subject body
   local children children_list eol_children="" q atext ctext draft_text="" children_text lease plan_id created c
+  local authors n_authors
   local -a warn=()
   [[ -z "$OLD_LAYOUT_TEXT" ]] || { old_layout_note; merge_refuse "$OLD_LAYOUT_TEXT"; }
   if [[ -z "${P_JSON[$n]+set}" ]]; then
@@ -3406,6 +3457,11 @@ merge_mode() {
   else
     children_text="no PR is stacked on $ohead"
   fi
+  # The squash is authored by the gh user alone and holds no attribution line: other authors are not credited.
+  authors=$(cut -f2 <<<"${P_GITLOG[$n]}" | sed '/^$/d' | LC_ALL=C tr 'A-Z' 'a-z' | LC_ALL=C sort -u)
+  n_authors=$(sed '/^$/d' <<<"$authors" | wc -l)
+  authors=$(paste -sd, - <<<"$authors" | sed 's/,/, /g')
+  if [[ "$n_authors" -gt 1 ]]; then warn+=("commits by $n_authors authors, the squash by $GH_LOGIN alone"); fi
   lease=$(jq -c "$MF_LEASE_JQ" <<<"$mf")
 
   echo "TITLE=$title"
@@ -3420,6 +3476,7 @@ merge_mode() {
   echo "CHECKS=$ck_state ($ck_count): failing ${ck_fail:-none}; pending ${ck_pend:-none}"
   echo "MERGEABLE=yes ($ms)"
   echo "CHILDREN=origin PR(s) with base $ohead: $children_list; eolivelli PR(s) stacked on it: ${eol_children:-none}"
+  echo "AUTHORS=${authors:-none} (the squash is authored by the gh user $GH_LOGIN alone, with no attribution line)"
   echo "SQUASH_SUBJECT=$subject"
   echo "SQUASH_BODY_BEGIN"
   printf '%s\n' "$body"
@@ -3650,7 +3707,7 @@ if [[ "$MODE" == "check" ]]; then
   echo "COMMITS (git log eolivelli/${P_BASE[$N]}..eolivelli/${P_BRANCH[$N]}):"
   print_log "$GIT_LOG"
   [[ -z "${P_AUTHOR_TEXT[$N]}" ]] || echo "${P_AUTHOR_TEXT[$N]}"
-  echo "AUTHOR_CHECK=${P_AUTHOR[$N]} ($(cut -f1 <<<"$GIT_LOG" | sed '/^$/d' | wc -l) commit(s), required author $REQUIRED_AUTHOR, no co-authors)"
+  echo "AUTHOR_CHECK=${P_AUTHOR[$N]} ($(cut -f1 <<<"$GIT_LOG" | sed '/^$/d' | wc -l) commit(s), every author email at $AUTHOR_DOMAIN, no co-authors)"
   O="${P_ORIGIN[$N]}"
   if [[ "$O" != "null" ]]; then
     echo "ORIGIN_PR=#$(jq -r .number <<<"$O") $(jq -r .state <<<"$O") base $(jq -r .base <<<"$O") head $(jq -r '.head_sha[0:10]' <<<"$O") (matched by $(jq -r '.origin_pr.matched_by' <<<"${P_EVAL[$N]}")) $(jq -r .url <<<"$O")"
