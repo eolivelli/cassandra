@@ -121,6 +121,12 @@ final class NodeInspector
     /** The JVM options DSE 5.1 must not run with set to true: HCD 2.0 refuses their dialect and gossip state. */
     static final List<String> REFUSED_JVM_PROPERTIES = List.of("cassandra.force_3_0_protocol_version",
                                                                "enable-old-dse-state");
+    /** The tables DSE 5.1.51 encrypts while system_info_encryption is enabled in dse.yaml. */
+    static final List<String> DSE51_SYSTEM_INFO_ENCRYPTED_TABLES = List.of("system.batches", "system.paxos");
+    /** The encrypting compressors of DSE 5.1 ({@code org.apache.cassandra.io.compress} in DSE), which HCD 2.0 lacks. */
+    static final Set<String> DSE51_ENCRYPTING_COMPRESSORS = Set.of("EncryptingLZ4Compressor",
+                                                                   "EncryptingSnappyCompressor",
+                                                                   "EncryptingDeflateCompressor");
     private final NodeLayout layout;
     /** whether the node is a DSE 5.1 node */
     private final boolean dse51;
@@ -141,6 +147,8 @@ final class NodeInspector
     private final Map<String, Long> liveBytesByDataDirectory = new LinkedHashMap<>();
     /** the table directories whose transaction logs could not be read */
     private final List<String> unreadableTransactionLogs = new ArrayList<>();
+    /** the table directories whose transaction logs fail verification */
+    private final List<String> invalidTransactionLogs = new ArrayList<>();
 
     NodeInspector(NodeLayout layout, boolean dse51)
     {
@@ -190,6 +198,8 @@ final class NodeInspector
         else
             inspectSchema();
         guarded("the data directories", this::inspectDataDirectories);
+        if (dse51)
+            guarded("the sstables of system.batches and system.paxos", this::inspectSystemInfoEncryptedSSTables);
         guarded("the hints directory", this::inspectHints);
         guarded("the commit log directory", this::inspectCommitLog);
         String readTables = dse51 ? "system.local and system.peers are" : "system_schema and system_auth are";
@@ -1021,6 +1031,11 @@ final class NodeInspector
             findings.add(warning("TXN_LOG_UNREADABLE",
                                  "transaction logs that cannot be read, every sstable of their directory checked: " +
                                  list(unreadableTransactionLogs)));
+        // neither DSE nor HCD 2.0 starts while such a log remains
+        if (!invalidTransactionLogs.isEmpty())
+            findings.add(blocking("TXN_LOG_INVALID",
+                                  "transaction logs whose records fail verification, every sstable of their " +
+                                  "directory checked: " + list(invalidTransactionLogs)));
         report.inputs.put("live_sstable_bytes", new LinkedHashMap<>(liveBytesByDataDirectory));
         checkDiskSpace();
     }
@@ -1048,19 +1063,26 @@ final class NodeInspector
             }
             bytes += file.length();
         }
-        // committed sstables only, so a flush or compaction in progress is no finding; an unreadable transaction log
-        // falls back to every Data.db file, which may include replaced sstables (TXN_LOG_UNREADABLE)
+        // committed sstables only, so a flush or compaction in progress is no finding; a transaction log that cannot be
+        // read or fails verification falls back to every Data.db file, which may include replaced sstables and ones
+        // still being written, so those are not checked for a TOC.txt (TXN_LOG_UNREADABLE, TXN_LOG_INVALID); each copy
+        // of a log is verified alone
         List<File> committed;
+        boolean listedThroughLogs = true;
         try
         {
-            committed = LifecycleTransaction.getFiles(directory.toPath(),
-                                                      (file, type) -> type == Directories.FileType.FINAL && file.name().endsWith("-Data.db"),
-                                                      Directories.OnTxnErr.IGNORE);
+            committed = committedDataFiles(directory);
         }
         catch (RuntimeException e)
         {
-            unreadableTransactionLogs.add(directory + " (" + rootCause(e) + ')');
+            // the tool does not log what verification found, so the entry names the log and its records' errors
+            String invalidLog = LifecycleTransaction.invalidTransactionLog(e);
+            if (invalidLog != null)
+                invalidTransactionLogs.add(directory + " (" + invalidLog + ')');
+            else
+                unreadableTransactionLogs.add(directory + " (" + rootCause(e) + ')');
             committed = List.of(directory.listUnchecked(f -> f.isFile() && f.name().endsWith("-Data.db")));
+            listedThroughLogs = false;
         }
         for (File file : committed)
         {
@@ -1068,7 +1090,7 @@ final class NodeInspector
             String problem = sstableProblem(name, dse51);
             if (problem != null)
                 problems.computeIfAbsent(problem, p -> new TreeMap<>()).computeIfAbsent(table, t -> new ArrayList<>()).add(name);
-            if (!new File(directory, name.substring(0, name.length() - "Data.db".length()) + "TOC.txt").exists())
+            if (listedThroughLogs && !new File(directory, name.substring(0, name.length() - "Data.db".length()) + "TOC.txt").exists())
                 problems.computeIfAbsent(WITHOUT_TOC, p -> new TreeMap<>()).computeIfAbsent(table, t -> new ArrayList<>()).add(name);
         }
         return bytes;
@@ -1183,12 +1205,96 @@ final class NodeInspector
         report.inputs.put("disk_space", space);
     }
 
+    /** The {@code -Data.db} files of the committed transactions of a table directory; throws for a log it cannot use. */
+    private static List<File> committedDataFiles(File directory)
+    {
+        return LifecycleTransaction.getFiles(directory.toPath(),
+                                             (file, type) -> type == Directories.FileType.FINAL && file.name().endsWith("-Data.db"),
+                                             Directories.OnTxnErr.THROW);
+    }
+
+    /**
+     * The sstables of {@link #DSE51_SYSTEM_INFO_ENCRYPTED_TABLES} whose {@code CompressionInfo.db} still names one of
+     * {@link #DSE51_ENCRYPTING_COMPRESSORS} while {@code system_info_encryption} is off in dse.yaml (it has its own
+     * finding while on): they stay encrypted until they are rewritten, and HCD 2.0 leaves out an sstable whose
+     * compressor it does not have. Only the sstables of committed transactions are read: DSE deletes those a committed
+     * rewrite replaced in the background.
+     */
+    private void inspectSystemInfoEncryptedSSTables()
+    {
+        if (isTrue(get(layout.dseConf, "system_info_encryption", "enabled")))
+            return;
+        List<String> encrypted = new ArrayList<>();
+        for (File dataDirectory : layout.dataDirectories)
+        {
+            for (String name : DSE51_SYSTEM_INFO_ENCRYPTED_TABLES)
+            {
+                List<String> keyspaceAndTable = Splitter.on('.').splitToList(name);
+                File keyspace = new File(dataDirectory, keyspaceAndTable.get(0));
+                if (!keyspace.isDirectory())
+                    continue;
+                String tableName = keyspaceAndTable.get(1);
+                // <table>-<id>, or <table> for a table created before Cassandra 2.1
+                for (File table : keyspace.listUnchecked(d -> d.isDirectory() &&
+                                                              (DseTableReader.isDirectoryOf(d.name(), tableName) ||
+                                                               d.name().equals(tableName))))
+                {
+                    List<File> dataFiles;
+                    try
+                    {
+                        dataFiles = committedDataFiles(table);
+                    }
+                    catch (RuntimeException e)
+                    {
+                        // the scan of the data directories reports the log
+                        dataFiles = List.of(table.listUnchecked(f -> f.isFile() && f.name().endsWith("-Data.db")));
+                    }
+                    for (File data : dataFiles)
+                    {
+                        String compressionInfo = data.name().substring(0, data.name().length() - "Data.db".length()) +
+                                                 "CompressionInfo.db";
+                        String compressor = sstableCompressor(table.toPath().resolve(compressionInfo));
+                        if (compressor != null && DSE51_ENCRYPTING_COMPRESSORS.contains(compressor))
+                            encrypted.add(name + ": " + compressionInfo + " (" + compressor + ')');
+                    }
+                }
+            }
+        }
+        if (!encrypted.isEmpty())
+            findings.add(blocking("TDE_TABLE", "sstables of system.batches and system.paxos still encrypted by " +
+                                               "system_info_encryption, which is off in dse.yaml (or dse.yaml could " +
+                                               "not be read): " + list(encrypted)));
+    }
+
+    /**
+     * The simple class name of the compressor a {@code CompressionInfo.db} file names first; nothing else of the file
+     * is read. Null when there is no such file: an uncompressed sstable, or one a compaction removed since the listing.
+     */
+    @Nullable
+    private static String sstableCompressor(Path file)
+    {
+        try (DataInputStream in = new DataInputStream(Files.newInputStream(file)))
+        {
+            String name = in.readUTF();
+            return name.substring(name.lastIndexOf('.') + 1);
+        }
+        catch (NoSuchFileException e)
+        {
+            return null;
+        }
+        catch (IOException e)
+        {
+            throw new UncheckedIOException("cannot read the compressor of " + file + ": " + e, e);
+        }
+    }
+
     // ---- hints, commit log, metadata ----
 
     private void inspectHints()
     {
         File directory = layout.hintsDirectory;
-        if (!directory.isDirectory())
+        // a path whose attributes cannot be read is not absent: the listing below reports it
+        if (Files.notExists(directory.toPath()))
         {
             findings.add(info("HINTS", "no hints directory at " + directory));
             return;
