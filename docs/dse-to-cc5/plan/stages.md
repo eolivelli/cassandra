@@ -204,6 +204,9 @@ Content:
   `org.apache.cassandra.index.sai.StorageAttachedIndex` (A16.06). In `DSE_6` mode an unknown
   custom index class loads as `NoopIndex` with a `WARN` (today only with
   `cassandra.index.unknown_custom_class.ignore`; `SecondaryIndexManager.java:975-996`).
+  *Superseded (2026-12-01, decision 3fn): no `NoopIndex` in any DSE mode; an index class this software cannot load is
+  refused at startup in `DSE_6` (P17) and `DSE_5_1` (P33), and without the mode by `SecondaryIndexManager`, as
+  upstream.*
 * `schema/Schema.java`, `SchemaConstants.java` (found by lab milestone M1: the first DSE 6.8.65 node
   upgraded in place did not start, `AssertionError: LocalStrategy should not be used` from
   `Schema.mergeAndUpdateVersion`): the distributed schema accepts `LocalStrategy` for DSE's two local
@@ -2382,6 +2385,8 @@ not; until stage 15, encrypted (TDE) tables are not.
    upgrade; rollback, including restoring `system` and `system_schema` from the upgrade snapshot; the flag drop;
    rebuilding `system_auth.resource_role_permissons_index` from `role_permissions` after the last NONE restart
    (decision: runbook step, not a startup backfill); the mandatory repair after the flag drop.
+   *Superseded (2026-12-01, decision 3fn): each upgraded node fills the reverse index itself at its first start with
+   `NONE`; the runbook step is a wait, not a copy.*
 3f. (2026-09-26, found in lab M1) DSE stores `GRANT MODIFY` as `UPDATE` + `TRUNCATE`: the pair maps to `MODIFY`; a
    single one is dropped with a warning and listed (startup, `compatstatus`, runbook preflight), never widened.
    Delivered in stage 4 (`403eda0ae7`): data resources only; every mode (DSE's rows outlive the flag, a deliberate
@@ -2389,7 +2394,8 @@ not; until stage 15, encrypted (TDE) tables are not.
    and REVOKE MODIFY removes DSE's names (`SECURITY.md` §2). Lab question: DSE's exact storage on GRANT/REVOKE
    MODIFY for tables, keyspaces and MBeans; `GRANT ALL` in `DSE_6` also writes `UNMASK`/`SELECT_MASKED`, which DSE
    lacks: delivered in stage 9 (in `DSE_6` they are not written, an explicit grant is refused); the lone-grant scan runs
-   inside stage 9's `Dse6AccessControlCheck`.
+   inside stage 9's `Dse6AccessControlCheck`. *Superseded in part (2026-12-01, decision 3fn): in `DSE_6` a grant of
+   `MODIFY` writes the name `MODIFY`; the lone grants are warned about, not listed (no `compatstatus` line).*
 3b. (2026-09-25, after the stage 4 review) DSE access controls that would grant access if ignored
    (`RESTRICT`, row-level access control) make the node refuse to start in `DSE_6` mode (stage 9);
    documented in `SECURITY.md` and in the first section of the runbook (stage 12).
@@ -3757,7 +3763,8 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    node and one DSE 6.9.26 node: nothing of the pair, and `GRANT MODIFY` stores a literal `MODIFY` on both releases, so
    decision 3f's "DSE stores `GRANT MODIFY` as `UPDATE` + `TRUNCATE`" is wrong (the pair comes from `GRANT ALL`, the
    creator's permissions or two separate grants). The owner: "Keep the pair" (P06 keeps writing the pair in `DSE_6`;
-   such a `MODIFY` is revoked on HCD 2.0, or on DSE with `REVOKE UPDATE` and `REVOKE TRUNCATE`); a follow-up commit on
+   such a `MODIFY` is revoked on HCD 2.0, or on DSE with `REVOKE UPDATE` and `REVOKE TRUNCATE`; *superseded on
+   2026-12-01 by decision 3fn: the name `MODIFY` is written*); a follow-up commit on
    P06's PR corrects its code texts and PR body; `SECURITY.md`, the reference's "Security first" item 2 and
    `plan/runbook-sources.md` are corrected in this round, awaiting the upgrade owner's approval (`plan/patches.md`
    7.2.6). P00 is ported to `origin` (`datastax/cassandra#2733`, label `dse6-ported-to-origin` on the fork PR). P07 is
@@ -5977,6 +5984,129 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
       one data center; `dc`, `rack` and client TLS remain not validated. P39 and the series branches are not
       refreshed by this batch (pending); `HCD-608-integration` not rebuilt.
 
+3fn. (2026-12-01) **P06's review: changes requested, fixed by the reviewer; one follow-up on P06; every patch above P06
+   rebuilt; three decisions reversed.**
+   1. The review. Jeremiah Jordan reviewed P06 (fork #82, origin `datastax/cassandra#2741`) on 2026-11-30 and requested
+      changes with five comments, from which the review guide draws its rules R1 to R5 (item 8): keep no list or
+      reporting surface that no decision reads; no no-op stand-in for a case a check already refuses; write what DSE
+      writes (`GRANT MODIFY` as `MODIFY`); let the node fill the reverse index of the permissions rather than a runbook
+      step; build both sides of a case-insensitive match with the same call. He wrote the fixes himself as
+      `datastax/cassandra#2855`, three commits on P06, ref `origin/dse6/p06-auth-index-review-fixes`: `44abe4628f0` (a
+      DSE index class handled as without the mode, no `NoopIndex` in the mode, `IndexMetadata.validate` and `NoopIndex`
+      as before the series, the DSE 6.8 SAI alias registered with `toLowerCase()`, `CREATE CUSTOM INDEX` with DSE's SAI
+      class name refused in every mode), `a930fba418f` (`GRANT MODIFY` writes `MODIFY` in `DSE_6`; the static list of
+      lone DSE grants, its scan hooks, the two MBean attributes, the `NodeProbe` methods and the `compatstatus` line
+      "DSE UPDATE/TRUNCATE alone" removed; the WARN per lone grant kept), `134114f7023` (outside the mode
+      `CassandraAuthorizer.setup` fills `system_auth.resource_role_permissons_index` when `role_permissions` has DSE's
+      `grantables` column and the fill is not recorded in `system."IndexInfo"`; `revokeAllOn` filters `role_permissions`
+      until then). The owner accepted them; they stay as written (author, message), never rewritten.
+   2. The review of the three commits (no blocker, 18 findings) and where each went: 2 (`GRANT MODIFY` in the mode could
+      write nothing on a row holding the pair or on a stale `LOCAL_ONE` read), 4 (an unpaged read and a parse per row),
+      6 (executor lifecycle), 9 (GRANT and REVOKE logging what they read), 10 (the `grantables` comment), 14 (a dead
+      assertion), 15 (the Turkish locale test) and 18 (the repeated INFO line) in P06's follow-up `df8bf6d2aa5`; 1 (an
+      index class the node cannot load reaching the mixed phase) in P17's new commit `9d04ba419a9` and in the runbooks
+      (no DDL on DSE in the mixed phase, P0's preflight before each node, the recovery: roll back, then `DROP INDEX` on
+      DSE and upgrade again only while no other node runs HCD 2.0, else report, never the ignore property on part of the
+      cluster); 3 (no fill after DSE 5.1, which has no `grantables`) in P33's new commit `40fe735896a`; 5 (the per-node
+      "filled" record) accepted, item 4; 7 (a grant held by a minority of replicas before F3 can be missed by the fill)
+      stated as a limit in the runbook, the fill not run again; 8 (the fill not gated by the mode) recorded, item 4; 11
+      (the stage gate and the documents) by this entry and the reader documents; 16 (the realistic sequence of the fill)
+      in P15's new in-JVM test `1a3bf33616b`; 17 (`CassandraAuthorizerDse6Test` at P14) in P14's first commit; 12 (the
+      wording of the reviewer's commit messages) and 13 (`IF NOT EXISTS` a no-op only for a byte-identical class string;
+      the reviewer's message says it for an index loaded from DSE) left, the reviewer's commits being kept.
+   3. P06's follow-up `df8bf6d2aa5` ("follow-up of the P06 review fixes (GRANT MODIFY always written in the mode, paged
+      fill)", 6 files, +237/−76): in `DSE_6` a grant of `MODIFY` on a data resource (`GRANT MODIFY`, `GRANT ALL`, a
+      creator's permissions) writes the name `MODIFY` whatever the `LOCAL_ONE` read found, the set returned to the
+      statement unchanged; the read of GRANT and REVOKE logs neither the pair nor a lone name (`permissions()` takes a
+      flag); the fill reads `role_permissions` 1000 rows a page at the auth read consistency level, prepares the INSERT
+      once, stops before its next write once `StorageService#isShutdown` (no record), is scheduled once per JVM, passes
+      a `Throwable` to `JVMStabilityInspector` and tries again, and logs the wait for schema agreement at most once a
+      minute; the `grantables` comment says why the column is kept. Tests: `CassandraAuthorizerDseRowsTest`,
+      `CassandraAuthorizerDse6Test`, `Dse6IndexClassesTest` (the ignore property in both modes),
+      `IndexMetadataTurkishLocaleTest`.
+   4. Reversed or new decisions. (a) "Keep the pair" (`plan/patches.md` 7.1.16, 3dt) is superseded: in `DSE_6` and
+      `DSE_5_1` a grant of `MODIFY` writes the name `MODIFY`, which DSE honours for writes and truncate and whose
+      `REVOKE MODIFY` and `REVOKE ALL` remove it; an upgraded node's `REVOKE MODIFY` removes `MODIFY`, `UPDATE` and
+      `TRUNCATE`. (b) Stage 4's "an unknown custom index class loads as `NoopIndex` with a `WARN` in `DSE_6`" is
+      reversed: no no-op index in any DSE mode; the startup check of the mode refuses an index class this software
+      cannot load (P17 for `DSE_6`, P33 for `DSE_5_1`). (c) The manual rebuild of the reverse index (3g, the open
+      decision of the lab M1 notes, runbook F4) is replaced by the fill each node makes at its first start with `NONE`;
+      F4 keeps its number and anchor and becomes a wait: no `DROP` until every node has logged the fill and F3 has run.
+      (d) The fill and one local `IndexInfo` read run outside the mode: a deliberate exception to "every new branch is
+      gated by the mode" (`plan/patches.md` 1.2); a cluster that never ran DSE pays a metadata lookup and one local read
+      at setup and at each drop of a resource. (e) The record of the fill is per node: every upgraded node fills the
+      whole index once, a node added or replaced later after DSE 6 too (idempotent writes); accepted. (f)
+      `AuthConfig.refuseWhatNeedsTablesDseLacks` is renamed `validateAgainstDseSystemAuth` (asked in P14's review).
+   5. DSE facts re-observed on 2026-12-01 on single DSE 6.8.65 and 6.9.26 nodes, identical on both: `GRANT MODIFY`
+      stores `MODIFY` (deprecation warning); a stored `MODIFY`, also one written raw, authorizes INSERT, UPDATE, DELETE
+      and TRUNCATE; `REVOKE MODIFY` removes only the literal `MODIFY` (on a row holding only the pair: nothing, warning
+      "was not granted MODIFY"; on a row with all three: the pair stays); `REVOKE UPDATE` and `REVOKE TRUNCATE` never
+      remove `MODIFY`; `GRANT ALL` on a table or keyspace and a table creator's permissions store `UPDATE` + `TRUNCATE`,
+      never `MODIFY`; `REVOKE ALL PERMISSIONS` removes every stored name, a literal `MODIFY` included; `DROP ROLE`
+      deletes a row holding only `MODIFY`. The 6.8.65 node was driven with the 6.9.26 `cqlsh`.
+   6. The rebuild. Every branch above P06 rebuilt locally as `rework/<branch>` on P06's new head, nothing pushed.
+      Edited: P14 (approved on `datastax/cassandra#2752` by a reviewer on 2026-12-01 at its old head `a6c045ba56`; the
+      first commit changed only for the fill, the javadoc of `maintainsResourceIndex`, the class javadoc and the fill
+      test of `CassandraAuthorizerDse6Test`, which switches to `NONE` before the keyspace setup, finding 17; plus the
+      rename commit `80eb1b1b647` the reviewer asked for), P15 (first commit: the javadoc of `grant` and
+      `Dse6IndexClassesTest` under the freeze; new `f3d09855662`, a unit test that DSE's `grantables` survives the first
+      start outside `DSE_6`, and `1a3bf33616b`, the in-JVM upgrade sequence of `Dse6ResourceIndexFillTest`), P16 (the
+      access-control check logs the lone grants itself, at startup and when a cluster-wide read finds a different set;
+      no list, no MBean attribute; the message notes that a whole cluster restarted in `DSE_6` one node at a time needs
+      `dse_restrictions_local_check_only` on its first nodes, or its nodes started together), P17 (texts of the DSE-only
+      index refusal, in every mode, with the rollback remedy; new `9d04ba419a9`, the startup check refuses an index
+      class this software cannot load, by `Dse6NonCoreTraces.indexClassLoad`), P23 (a javadoc reflowed; new
+      `3a8102952d8`, `UNLOADABLE_CLASS` uses the node's test and says the node refuses to start), P28 (the rename), P31
+      (`compatstatus`'s class javadoc without the lone grants), P33 (its messages and code: data resources treated as in
+      `DSE_6`, an unloadable index class refused at startup in `DSE_5_1`; new `40fe735896a`, the DSE 5.1 fill trigger,
+      item 7), P34 (its message names the DSE 5.1 case of `Dse6ResourceIndexFillTest`), P35 (the DSE 5.1 node inspection
+      leaves the unloadable index classes to the schema inspection), P36 (the `UNLOADABLE_CLASS` text in its rebased
+      commits; new `dbcf7669cde`, the `SASI_INDEX` text "HCD 2.0 has no SASI, so an upgraded node refuses to start with
+      them"); the preview rebuilt with its three merges (P17, P18, P26; the same messages and identity). Replayed
+      unchanged ("=" in `git range-diff`): P07, P13, P19, P20, P26, P21, P22, P24, P25, P40, P27, P29, P30, P32, P37,
+      P38. The heads in `plan/patches.md` section 4 (3fn), each patch's entry and the status table. Gates as run, from
+      the commit messages (JDK 17): at P06 the tests of item 3; at P14 `AuthConfigDse6Test`, `AuthConfigTest`, the gate
+      of its first commit with `CassandraAuthorizerDse6Test`; at P15 `CassandraAuthorizerDse6Test`, in-JVM
+      `Dse6ResourceIndexFillTest` (2), checkstyle-test; at P17 `Dse6NonCoreTracesTest`, `Dse6IndexClassesTest`,
+      `DseSchemaLoadTest`, `CompatStatusTest`, in-JVM `Dse6GuardsTest`; at P23 `DsePreflightTest` (164),
+      `Dse6NonCoreTracesTest` (20); at P33 `CassandraAuthorizerDse6Test` (12), in-JVM `Dse6ResourceIndexFillTest` (3);
+      at P36 `Dse51PreflightTest`; at P38's head the build and `Dse6UpgradeGuardsTest` (27), `SchemaTest` (5),
+      `AuthConfigTest` (3), `DseSystemKeyspacesTest` (5), `MigrationCoordinatorTest` (15), `ResourcesTest` (5),
+      `CreateIndexStatementTest` (3), in-JVM `Dse6GuardsTest` (9) and `Dse6ResourceIndexFillTest` (3), the full gate of
+      the final head of the series (`5c000efd692`), passed on 2026-12-01; all green.
+   7. The DSE 5.1 fill trigger (P33's new commit `40fe735896a`): DSE 5.1's `role_permissions` has no `grantables`
+      column, so in `DSE_5_1` `StorageService#doAuthSetup` has `CassandraAuthorizer` record, whatever the configured
+      authorizer, that this node owes the fill: a row of `system."IndexInfo"` named
+      `resource_role_permissons_index_fill_owed`, written once, kept after the fill, logged at INFO
+      "system_auth.resource_role_permissons_index may lack grants DSE 5.1 made: this node fills it once it runs with
+      internode_compatibility_mode NONE"; recorded also when `system_auth` has the table (DSE 5.1 is not known to
+      maintain it); the fill is scheduled in no DSE mode; a rollback to DSE 5.1 restores the `system` tables of the
+      snapshot. Decided by the owner (2026-12-01): no code for a DSE 5.1 node started without the mode (the runbook
+      requires the mode); the record stays written in `DSE_5_1` only. A node added after the upgrade from DSE 5.1 fills
+      nothing; the index, one replicated table, is filled by the upgraded nodes.
+   8. The review guide (local `rework/dse6/review-guide`, the reference, two commits, `3f4c9272491` and `ec8c478fef9`,
+      after two review rounds): `3f4c9272491` records the rules R1 to R5 drawn from the five comments and refreshes the
+      briefs of P06 and P14 to P17; `ec8c478fef9` refreshes the briefs of P23 and P28 to P36, re-checks P27 to P38
+      against R1 to R5 and applies the review of the guide, its candidates left as reviewer questions; every open patch
+      re-checked against the rules; the candidates found stay questions in the briefs of their patches, not findings
+      (the owner, 2026-12-01: leave them as questions).
+   9. The reader documents (`RUNBOOK.md`, `RUNBOOK-REFERENCE.md`, `RUNBOOK-DSE51.md`, `OVERVIEW.md`, `SECURITY.md`,
+      `PREFLIGHT.md`) updated at the source on this branch: F4, `GRANT MODIFY`, the lone grants, the index classes. Done
+      locally: the port to `dse-to-cc5-split-fixes` (`rework/dse-to-cc5-split-fixes`, `8dccfbbc2d`, to be pushed; proven
+      by comparison: the integration branch differs from the new top of the series exactly as it differed from the old
+      one; gate green: 19 unit classes, 484 tests, in-JVM `Dse6ResourceIndexFillTest` (3), checkstyle),
+      `dse-to-cc5-integration` to be fast-forwarded to the same commit plus the merge of these documents at the push.
+      Still to do: the refresh of the documentation patch P39; the lab playbook step that rebuilds the reverse index
+      (`drop-compat.yml`, `rebuild_permissions_index.py`), unnecessary for DSE 6 and DSE 5.1; the push of the rebuilt
+      series and the sync to origin (#2741's head and every origin PR above it); `HCD-608-integration` (#132) not
+      rebuilt.
+   10. The two documentation commits of this round went through two review rounds on 2026-12-01: every finding applied
+       but M2 (a cluster without `CassandraAuthorizer`), not applied by owner decision (2026-12-01): HCD always runs
+       with `CassandraAuthorizer`, and the case is not supported and not documented.
+   11. Open nit for P23, not fixed in code this round: the tool's `UNLOADABLE_CLASS` message says "an upgraded node
+       refuses to start with them" also for an index with no `class_name` option, which the node's startup check skips
+       (`PREFLIGHT.md` says so).
+
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
@@ -6128,7 +6258,7 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
     Stage 6 fix in progress; the lab is back to `internode_compression: dc` meanwhile.
   - Open decision: `system_auth.resource_role_permissons_index` is created empty at the first NONE start (DSE has
     none); recommended: mandatory runbook step, automated by the drop-compat playbook, copying (resource, role)
-    from `role_permissions` into it.
+    from `role_permissions` into it. *Superseded (2026-12-01, decision 3fn): the node fills it (P06, P33).*
 * **Lab M1 on DSE 6.8.65: reached (2026-09-27, umbrella `d8329e7f92`).** Stage 6 LZ4 fix (`b2cbcf4c74`: the hand-off
   of decompressed blocks main-5.0 had dropped, plus a guard for blocks after a fatal error; DSE's blocks carry
   HCD 1.2's xxHash32 checksum, A12 Q12.05 erratum). With `internode_compression: all` on every node, all

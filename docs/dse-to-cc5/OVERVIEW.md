@@ -146,10 +146,11 @@ flowchart LR
 4. **Drop the flag** ([section 5](RUNBOOK.md#s5)). Once every node runs HCD 2.0 and the checks pass, restart each node
    with `internode_compatibility_mode: NONE`. The mode is read only when a node starts, so this is a rolling restart: it
    cannot be changed on a running node, and the files of the upgrade that keep a node from starting with `NONE` are
-   deleted while the node is stopped. Then run a full repair and rebuild the reverse index of the permissions (a copy
-   made with CQL, before any `DROP`). HCD 2.0 has no NodeSync, so schedule regular repairs from then on. Some settings
-   of the mode stay after the flag drop: `storage_compatibility_mode: HCD_1`, `paxos_variant: v1` and the `bb` sstable
-   version among them. Each is changed later, with its own rolling restart, outside this procedure.
+   deleted while the node is stopped. Then run a full repair. Each node fills the reverse index of the permissions by
+   itself at its first start in `NONE`; no `DROP` runs before every node has done so and the repair has run. HCD 2.0 has
+   no NodeSync, so schedule regular repairs from then on. Some settings of the mode stay after the flag drop:
+   `storage_compatibility_mode: HCD_1`, `paxos_variant: v1` and the `bb` sstable version among them. Each is changed
+   later, with its own rolling restart, outside this procedure.
 
 ## 5. The upgrade from DSE 5.1
 
@@ -186,8 +187,10 @@ The same design, for DSE 5.1.51 (the Cassandra 3.11 based release), with its own
   flag drop and the repairs, with the data unchanged and no failed or wrong read or write, other than requests to a
   coordinator while it restarted. It was not run with several data centers, with internode TLS or compression between
   the two products, or with a rollback while other nodes ran HCD 2.0; its data set was small, and it was not a test of
-  performance or of scale. It also rests on files and bytes captured on real DSE 5.1.51 nodes, which the tests read, a
-  trial on DSE 5.1.51 of the remedies for views restricted to rows, and the tests of HCD 2.0 in the mode (section 7).
+  performance or of scale. The fill of the permissions index by the nodes and the refusal of an index class HCD 2.0
+  cannot load rest on unit and in-JVM tests only. It also rests on files and bytes captured on real DSE 5.1.51 nodes,
+  which the tests read, a trial on DSE 5.1.51 of the remedies for views restricted to rows, and the tests of HCD 2.0 in
+  the mode (section 7).
 
 ## 6. Limits
 
@@ -234,8 +237,9 @@ RUNBOOK-DSE51.md](RUNBOOK-DSE51.md#s0), with the differences of section 5 above.
   rollbacks; with `internode_encryption: all`, the mixed phase with one node upgraded; on a smaller test cluster, the
   replay of the view updates DSE stored and the order of the restart and of the rewrite with `system_info_encryption`
   (as on DSE 6.9.26). In two data centers, development runs only.
-- **Not validated:** several data centers on DSE 6.8; some rollback cases with internode TLS. The runbook's header
-  lists every item, under ["Not validated"](RUNBOOK.md#not-validated).
+- **Not validated:** several data centers on DSE 6.8; some rollback cases with internode TLS; the fill of the
+  permissions index by the nodes at the flag drop and the refusal at startup of an index class HCD 2.0 cannot load (unit
+  and in-JVM tests only). The runbook's header lists every item, under ["Not validated"](RUNBOOK.md#not-validated).
 - **Out of scope of this version:** TDE (and KMIP), upgrade tests with docker images of DSE and HCD 2.0, and
   validation at scale (tens to hundreds of nodes).
 - **DSE 5.1.51**: [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md), version 1.0, **not for production**. **Validated** three times
@@ -248,8 +252,9 @@ RUNBOOK-DSE51.md](RUNBOOK-DSE51.md#s0), with the differences of section 5 above.
   configuration); a trial on a three-node DSE 5.1.51 cluster of the remedies for views restricted to rows and of the
   leftover row of a failed `UNRESTRICT ROWS`; and the unit and in-JVM tests of HCD 2.0 in `DSE_5_1` mode and of the
   preflight tool's DSE 5.1 checks. Not validated: several data centers, internode TLS `dc` and `rack`, client TLS and
-  compression between the products, some rollback cases, larger clusters and data sets, and performance; the runbook's
-  header lists every item, under ["Not validated"](RUNBOOK-DSE51.md#not-validated).
+  compression between the products, some rollback cases, larger clusters and data sets, and performance; the fill of the
+  permissions index by the nodes and the refusal of an index class HCD 2.0 cannot load (unit and in-JVM tests only); the
+  runbook's header lists every item, under ["Not validated"](RUNBOOK-DSE51.md#not-validated).
 - **The build.** The runbooks require the HCD 2.0 release that contains the whole DSE compatibility work, its DSE 5.1
   part and its sync with the `main` code line included. The validated results above were taken with development builds
   of this work; no validation run has used that release yet.
@@ -279,10 +284,10 @@ reviewer should look hardest.
 | The mode and its configuration | The `internode_compatibility_mode` setting and its checks, its system properties, the shared DSE constants, and the counters of refused requests. | `config/InternodeCompatibilityMode`, `config/DatabaseDescriptor`, `config/Config`, `config/CassandraRelevantProperties`, `net/DseCompat`, `net/DseCompatRefusals`, `conf/cassandra.yaml`, `conf/cassandra_latest.yaml`, `conf/jvm-server.options` | The checks act only in `DSE_6`. |
 | Handshake and legacy framing | The pre-4.0 three-message handshake, the unframed and LZ4 frame codecs, the choice of dialect for each peer, the message types DSE knows, the TLS ports DSE uses and the refusal of a plain-text retry towards DSE peers, and the record of the DSE peers seen. | `net/HandshakeProtocol`, `net/InboundConnectionInitiator`, `net/OutboundConnectionInitiator`, `net/FrameDecoderLegacy*`, `net/FrameEncoderLegacy*`, `net/MessagingService`, `net/Verb`, `net/DsePeers`, `net/DseDialectVersions`, `net/DseTlsPorts`, `service/DsePeersRecord` | Shared path: connection setup, for messages and streams. The pre-4.0 branches and the refusal of the plain-text retry run only in `DSE_6`. |
 | Message codec, serializers and view rows | The pre-4.0 message header and parameters, the version 11 branches of the serializers, and DSE's hidden view columns on the wire, in sstable headers and in the view updates DSE stored. | `net/Message`, `net/ParamType`, `db/ReadResponse`, `db/filter/ColumnFilter`, `db/filter/DataLimits`, `db/view/DseView*`, `db/SerializationHeader`, `db/Columns` | Shared path: the serializers. The version 11 branches run only for DSE peers. In every mode, the sstable reader resolves and the writer drops DSE's hidden view columns: nothing changes without DSE's view sstables. |
-| DSE node files and features outside DSE core | The import of DSE's node metadata, the traces of DSE workloads and features outside DSE core, and DSE's index classes loaded as no-op indexes. | `nodes/CC4NodesFileReader`, `nodes/Nodes`, `nodes/Dse6UpgradeNodesPersistence`, `nodes/DseNodesFiles`, `service/Dse6NonCoreTraces`, `index/SecondaryIndexManager` | Shared path: the reader of node files and the choice of their import, also used by upgrades from HCD 1.x, whose import is unchanged. |
+| DSE node files and features outside DSE core | The import of DSE's node metadata, the traces of DSE workloads and features outside DSE core, and the refusal of the custom index classes this software cannot load. | `nodes/CC4NodesFileReader`, `nodes/Nodes`, `nodes/Dse6UpgradeNodesPersistence`, `nodes/DseNodesFiles`, `service/Dse6NonCoreTraces`, `index/SecondaryIndexManager` | Shared path: the reader of node files and the choice of their import, also used by upgrades from HCD 1.x, whose import is unchanged. |
 | Data written by DSE, and logs and statistics DSE reads | Replays DSE's commit log, converts and delivers DSE's hints, replays DSE's batchlog and reads DSE's Paxos state; names and writes the sstable transaction logs as DSE 6 reads them, so that a node rolled back to DSE completes them; writes the cell count histogram of new sstables with DSE 6's bucket count. | `hints/DseHintsConverter`, `hints/HintsDispatcher`, `db/commitlog/CommitLog`, `batchlog/BatchlogManager`, `service/paxos/uncommitted/PaxosRows`, `db/lifecycle/DseTransactionLogs`, `db/lifecycle/LogFile`, `db/lifecycle/LogRecord`, `io/sstable/metadata/MetadataCollector` | Shared paths: commit log replay, hints, batchlog, the sstable transaction logs and the sstable statistics. The DSE branches run only on DSE's files and records; the transaction logs get DSE 6's file names, and their remove records the stats file's time, and new sstables DSE 6's histogram size, only in `DSE_6` (for the node and for the offline tools). |
 | DSE keyspaces in the schema | Loads DSE's own keyspaces, those with `LocalStrategy` included, and defers the system-table additions DSE lacks. | `schema/DseSystemKeyspaces`, `schema/Schema`, `schema/SchemaConstants`, `schema/SchemaKeyspace`, `db/Keyspace`, `tracing/TraceKeyspace` | Shared path: a new list of the keyspaces that own token ranges, used by bootstrap, pending ranges, repair, size estimates and many `StorageService` operations, among them the effective ownership that `nodetool status`, `ring` and `describecluster` show without a keyspace. It is the same list as before when no keyspace uses `LocalStrategy`, and DSE's two such keyspaces are accepted in every mode. |
-| Auth and DSE access controls | Reads DSE's permission names and resources, drops DSE-only grants, and refuses to start on `RESTRICT` and row-level access control. | `auth/CassandraAuthorizer`, `auth/AuthConfig`, `auth/Resources`, `service/Dse6AccessControlCheck` | Shared path: `CassandraAuthorizer`. In every mode it reads DSE's grants of `UPDATE` and `TRUNCATE` as `MODIFY`; only DSE, and this software in `DSE_6` mode, write them. |
+| Auth and DSE access controls | Reads DSE's permission names and resources, drops DSE-only grants, and refuses to start on `RESTRICT` and row-level access control. | `auth/CassandraAuthorizer`, `auth/AuthConfig`, `auth/Resources`, `service/Dse6AccessControlCheck` | Shared path: `CassandraAuthorizer`. In every mode it reads DSE's grants of `UPDATE` and `TRUNCATE` as `MODIFY`; only DSE writes them. Outside the modes, on a `system_auth` that came from DSE, each node fills the reverse index of the permissions once (after DSE 5.1, each node that ran in the mode); a cluster that never ran DSE pays a metadata lookup and one local read at setup and at each drop of a resource. |
 | Gossip | DSE's gossip states and their numbering, the echo retries to DSE nodes, and the gossip exchange with DSE peers. | `gms/DseGossipStates`, `gms/DseEchoRetries`, `gms/EndpointState`, `gms/Gossiper`, `gms/GossipDigestAck` | Shared path: the gossip state serializer and the digest handlers. |
 | Operational guards and the schema freeze | Refuses schema changes, topology changes, repair, import and similar operations during the upgrade, and the reads DSE cannot serve. | `service/DseUpgradeGuards`, `service/DseReadGuard`, `service/StorageService`, `service/StorageProxy`, `cql3/statements/schema/AlterSchemaStatement` | Calls on shared entry points. The guards also act in `NONE` while a DSE peer is known; they are inert in a cluster that never ran DSE. |
 | Startup checks | Refuses `DSE_6` on a node that already ran without it, without the SAI pin, or with a DSE version to gossip that it may not use; warns about EC2 names that differ from DSE's; refuses `NONE` while a DSE peer or the upgrade marker remains. | `service/StartupChecks`, `service/Dse6SaiVersionPin`, `service/DseUpgradeMarker`, `service/CassandraDaemon`, `locator/Ec2Snitch` | Runs in `NONE` too. Inert on a node that never saw DSE. |
