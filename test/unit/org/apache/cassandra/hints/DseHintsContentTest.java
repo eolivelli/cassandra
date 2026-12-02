@@ -214,7 +214,7 @@ public class DseHintsContentTest extends CQLTester
             assertThat(version).isEqualTo(MessagingService.VERSION_30);
             for (HintsReader.Page page : reader)
             {
-                Iterator<ByteBuffer> buffers = page.buffersIterator();
+                Iterator<ByteBuffer> buffers = buffersAt(page, reader.descriptor().timestamp);
                 while (buffers.hasNext())
                 {
                     try (DataInputBuffer in = new DataInputBuffer(buffers.next(), true))
@@ -239,6 +239,57 @@ public class DseHintsContentTest extends CQLTester
         for (Hint hint : hints)
             hint.mutation.apply();
         assertTheFixtureDataSet();
+    }
+
+    /**
+     * The hints of the captured DSE 5.1.51 file are past their gc grace seconds ten days after DSE wrote them, and the
+     * reader skips them: none is read at the current time.
+     */
+    @Test
+    public void theHintsDse51WroteAreNoLongerLive() throws IOException
+    {
+        int pages = 0;
+        try (HintsReader reader = HintsReader.open(new File(DseFixtures.dse51().hintsFile())))
+        {
+            for (HintsReader.Page page : reader)
+            {
+                assertThat(page.buffersIterator().hasNext()).isFalse();
+                pages++;
+            }
+        }
+        assertThat(pages).isPositive();
+    }
+
+    /**
+     * The buffers of a page as the dispatcher reads them, with the clock moved back to {@code time} while the
+     * iterator is created: it reads the clock then, and skips the hints past their gc grace seconds at that time.
+     */
+    private static Iterator<ByteBuffer> buffersAt(HintsReader.Page page, long time)
+    {
+        Clock before = Clock.Global.clock();
+        long shift = before.currentTimeMillis() - time;
+        Clock.Global.unsafeSet(new Clock()
+        {
+            @Override
+            public long nanoTime()
+            {
+                return before.nanoTime();
+            }
+
+            @Override
+            public long currentTimeMillis()
+            {
+                return before.currentTimeMillis() - shift;
+            }
+        });
+        try
+        {
+            return page.buffersIterator();
+        }
+        finally
+        {
+            Clock.Global.unsafeSet(before);
+        }
     }
 
     /** {@code hint} serialized at {@code version} and read back. */

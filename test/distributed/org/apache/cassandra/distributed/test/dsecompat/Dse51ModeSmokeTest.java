@@ -39,7 +39,6 @@ import org.junit.Test;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.db.Dse51SystemTables;
-import org.apache.cassandra.db.commitlog.CommitLog;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
@@ -74,7 +73,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * DSE 5.1 upgrade marker once, at its first start in the mode, and is not refused by it when it starts again in the
  * mode, reads and records the values of DSE 5.1's columns of {@code system.local} and {@code system.peers} at its first
  * start in the mode and loads them from that record at the restart, and replays its own commit log segments at the
- * restarts without moving them aside. Its saved definitions of {@code system.local} and {@code system.peers} list the
+ * restarts, not as DSE 5.1's. Its saved definitions of {@code system.local} and {@code system.peers} list the
  * columns DSE 5.1 adds as dropped columns. The nodes talk to each other as nodes of this software, at their own
  * messaging version: GROUP BY queries with paging, logged batches and lightweight transactions run between them, while
  * the schema is frozen as in {@code DSE_6} and the property lifts the freeze. A node in the mode also starts on the
@@ -141,12 +140,8 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
                 .hasSize(1);
                 assertThat(instance.logs().grep(summary + "loaded from .*; rows holding a value: 0").getResult())
                 .hasSize(1);
-                // the segments the node wrote in the mode (version 7) are replayed as its own, not moved aside
+                // the segments the node wrote in the mode (version 7) are replayed as its own, not as DSE 5.1's
                 assertThat(instance.logs().grep("was written by DataStax Enterprise").getResult()).isEmpty();
-                assertThat(instance.callOnInstance(() -> {
-                    String[] names = DatabaseDescriptor.getCommitLogLocation().tryListNames();
-                    return names == null ? List.<String>of() : List.of(names);
-                })).isNotEmpty().noneMatch(name -> name.endsWith(CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX));
             }
             // the nodes see each other up before the read at ALL
             ClusterUtils.awaitRingStatus(cluster.get(2), cluster.get(1), "Up");

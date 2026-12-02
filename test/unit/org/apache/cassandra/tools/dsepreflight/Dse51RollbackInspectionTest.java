@@ -228,6 +228,7 @@ public class Dse51RollbackInspectionTest
                                     .with("replication", Map.of("class", "org.apache.cassandra.locator.SimpleStrategy",
                                                                 "replication_factor", "3")));
         // the commit log a drain leaves: an empty segment of HCD 2.0's version, the captured one of DSE 5.1 replayed
+        // and deleted
         try (Stream<Path> segments = Files.list(node.commitLog))
         {
             for (Path segment : (Iterable<Path>) segments::iterator)
@@ -470,16 +471,12 @@ public class Dse51RollbackInspectionTest
 
     /**
      * A commit log segment that holds mutations (the captured segment of DSE 5.1.51, as a node killed without a
-     * drain leaves it) refuses the rollback; the mutations are counted, never decoded. A segment HCD 2.0 replayed and
-     * set aside is only listed for removal.
+     * drain leaves it) refuses the rollback; the mutations are counted, never decoded.
      */
     @Test
     public void refusesACommitLogSegmentThatHoldsMutations() throws IOException
     {
         Dse51NodeFixture node = node();
-        Path replayed = Files.write(node.commitLog.resolve("CommitLog-6-1793958236000.log.replayed"), new byte[]{ 1 });
-        assertThat(assertReady(node).report.toRemove).contains(replayed.toString());
-
         Dse51Fixtures fixtures = DseFixtures.dse51();
         List<Path> segments = fixtures.unpackCommitLogSegments(fixtures.commitLogSegmentGz().getParent(),
                                                                node.commitLog);
@@ -495,7 +492,7 @@ public class Dse51RollbackInspectionTest
                    "DRAINED), stop it, and run this check again");
         // every segment is removed by the rollback, the empty one of the drain too
         assertThat(run.report.toRemove).contains(segments.get(0).toString(),
-                                                 node.commitLog.resolve(SEGMENT).toString(), replayed.toString());
+                                                 node.commitLog.resolve(SEGMENT).toString());
     }
 
     /** A segment cut in its header cannot be told empty; a missing commit log directory may not be HCD 2.0's. */
@@ -1110,10 +1107,10 @@ public class Dse51RollbackInspectionTest
     /**
      * Without the marker the metadata directory read may not be HCD 2.0's: refused, as the files go unchecked. The
      * rest of the rollback goes on without this check only when the logs of HCD 2.0 show its start refused before any
-     * line of the marker, never when the files show a start past the startup checks (a segment of DSE 5.1 replayed,
-     * the record HCD 2.0 writes after them, not the record of DSE 5.1 peers, which a rollback keeps); a directory that
-     * does not exist is not HCD 2.0's when the commit log shows that HCD 2.0 started (a segment it replayed or wrote),
-     * since it creates the directory first. A commit log not read is said, whether the directory exists or not.
+     * line of the marker, never when the files show a start past the startup checks (the record HCD 2.0 writes after
+     * them, not the record of DSE 5.1 peers, which a rollback keeps); a directory that does not exist is not HCD 2.0's
+     * when the commit log shows that HCD 2.0 started (a segment it wrote, not one of DSE 5.1's version), since it
+     * creates the directory first. A commit log not read is said, whether the directory exists or not.
      */
     @Test
     public void refusesWithoutTheMarker() throws IOException
@@ -1169,31 +1166,8 @@ public class Dse51RollbackInspectionTest
         Files.delete(peersRecord);
         Files.delete(record);
 
-        // a segment of DSE 5.1 replayed shows it too; a replayed one of HCD 2.0's version, which no start leaves,
-        // does not
-        Path ownReplayed = Files.write(node.commitLog.resolve("CommitLog-7-1793990000002.log.replayed"),
-                                       new byte[]{ 1 });
-        assertThat(assertBlocked(node, "MARKER_NOT_FOUND").finding("MARKER_NOT_FOUND").message).isEqualTo(noMarker);
-        Files.delete(ownReplayed);
-        String replayedName = "CommitLog-6-1793958236000.log.replayed";
-        Path replayed = Files.write(node.commitLog.resolve(replayedName), new byte[]{ 1 });
-        Run started = assertBlocked(node, "MARKER_NOT_FOUND");
-        assertThat(started.finding("MARKER_NOT_FOUND").message)
-        .isEqualTo(noMarker + pastTheChecks + replayedName + " (a segment of DSE 5.1 it replayed)");
-        assertThat(started.finding("MARKER_NOT_FOUND").remedy).isEqualTo(writeFailed);
-        // with the record too, and a second segment
-        String replayedName2 = "CommitLog-6-1793958236001.log.replayed";
-        Path replayed2 = Files.write(node.commitLog.resolve(replayedName2), new byte[]{ 1 });
-        Files.write(record, new byte[0]);
-        Run both = assertBlocked(node, "MARKER_NOT_FOUND");
-        assertThat(both.finding("MARKER_NOT_FOUND").message)
-        .isEqualTo(noMarker + pastTheChecks + replayedName + ", " + replayedName2 + ", dse51-system-columns " +
-                   "(segments of DSE 5.1 it replayed, the record it writes after those checks)");
-        assertThat(both.finding("MARKER_NOT_FOUND").remedy).isEqualTo(writeFailed);
-        Files.delete(replayed2);
-        Files.delete(record);
-
-        // a directory that does not exist: not HCD 2.0's while a segment shows that HCD 2.0 started
+        // a directory that does not exist: not HCD 2.0's while a segment it wrote shows that HCD 2.0 started; a segment
+        // of DSE 5.1's version does not show it
         deleteTree(node.metadata);
         String missing = "the metadata directory " + node.metadata + " does not exist or is not a directory: HCD " +
                          "2.0 creates its metadata directory at its first start, and writes there " +
@@ -1201,17 +1175,20 @@ public class Dse51RollbackInspectionTest
                          "metadata directory on this node, or HCD 2.0 never started here";
         String startedThere = "; but HCD 2.0 started on this node, which creates its metadata directory before its " +
                               "commit log, as the commit log directory shows: it holds ";
-        String wroteOrReplayed = " HCD 2.0 wrote or replayed, ";
+        String wrote = " HCD 2.0 wrote, ";
+        String second = "CommitLog-7-1793990000002.log";
+        emptySegment(node.commitLog, CommitLogDescriptor.VERSION_40, 1793990000002L);
+        emptySegment(node.commitLog, CommitLogDescriptor.VERSION_30, 1793958236000L);
         String notHcds = which + ", which this directory is not: HCD 2.0 creates it at its first start; " + never;
         Run noDirectory = assertBlocked(node, "MARKER_NOT_FOUND");
         assertThat(noDirectory.finding("MARKER_NOT_FOUND").message)
-        .isEqualTo(missing + startedThere + "segments" + wroteOrReplayed + replayedName + ", " + SEGMENT);
+        .isEqualTo(missing + startedThere + "segments" + wrote + SEGMENT + ", " + second);
         assertThat(noDirectory.finding("MARKER_NOT_FOUND").remedy).isEqualTo(notHcds);
-        // the segment of HCD 2.0's version alone shows it too
-        Files.delete(replayed);
+        // one segment of HCD 2.0's version shows it too
+        Files.delete(node.commitLog.resolve(second));
         Run ownSegment = assertBlocked(node, "MARKER_NOT_FOUND");
         assertThat(ownSegment.finding("MARKER_NOT_FOUND").message)
-        .isEqualTo(missing + startedThere + "a segment" + wroteOrReplayed + SEGMENT);
+        .isEqualTo(missing + startedThere + "a segment" + wrote + SEGMENT);
         assertThat(ownSegment.finding("MARKER_NOT_FOUND").remedy).isEqualTo(notHcds);
         // no segment of HCD 2.0: the logs decide
         Files.delete(node.commitLog.resolve(SEGMENT));

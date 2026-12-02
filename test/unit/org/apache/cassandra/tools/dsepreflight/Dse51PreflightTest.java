@@ -2285,13 +2285,10 @@ public class Dse51PreflightTest
     {
         Dse51NodeFixture node = thriftOff();
         Files.write(node.commitLog.resolve("CommitLog-7-100.log"), new byte[0]);
-        Files.write(node.commitLog.resolve("CommitLog-6-99.log.replayed"), new byte[0]);
         DsePreflightTest.Run run = assertBlocked(run(node), "COMMITLOG_VERSION");
         assertThat(run.codes(Finding.Severity.BLOCKING)).containsExactly("COMMITLOG_VERSION");
         assertThat(run.messages("COMMITLOG_VERSION")).startsWith("commit log segments of versions other than DSE " +
                                                                  "5.1's 6 (version: count) {7=1}");
-        assertThat(run.messages("COMMITLOG")).contains("already replayed by HCD 2.0")
-                                             .contains("CommitLog-6-99.log.replayed");
 
         // a version beyond an int, alone and beside another version
         Files.write(node.commitLog.resolve("CommitLog-99999999999-1.log"), new byte[0]);

@@ -34,7 +34,6 @@ import org.junit.Test;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.Keyspace;
-import org.apache.cassandra.db.commitlog.CommitLog;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.distributed.UpgradeableCluster;
@@ -63,15 +62,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  *     software's paxos repair state {@code system/_paxos_repair_state/ballot.meta}: delete; a transaction log that a drain
  *     or a crash leaves, {@code bb_txn_<type>_<id>.log} with the remove records DSE 6 checks (the stop here leaves
  *     none): keep, DSE 6 completes it at its start ({@code DseTransactionLogs});</li>
- * <li>commit log: this software's {@code CommitLog-7-*.log} segments (the 4.0 layout of {@code HCD_1}), which
- *     DSE cannot read, and every DSE segment found at the start (one here), replayed (its rows are in the data)
- *     and renamed {@code *.log.replayed} so that it is not replayed again (a later deletion stays deleted after a
- *     restart, tested): delete them all after the drain; a pattern such as {@code CommitLog-*.log} does not match
- *     {@code *.log.replayed}. Deleting the DSE segments loses the writes DSE had not flushed to the tables this
- *     software does not know (in the fixture NodeSync's status and checkpoints, which NodeSync rebuilds; any other
- *     DSE-only table the same way, rebuilt by nothing); renaming them back for DSE to replay would bring back rows
- *     whose deletion was purged since. The {@code *.log.replayed} files are no segments to this software: the
- *     procedure that drops the mode must delete them too;</li>
+ * <li>commit log: only this software's {@code CommitLog-7-*.log} segments (the 4.0 layout of {@code HCD_1}), which
+ *     DSE cannot read: delete them after the drain. Every DSE segment found at the start (one here) is replayed (its
+ *     rows are in the data) and deleted, so that it is not replayed again (a later deletion stays deleted after a
+ *     restart, tested); the writes it held to the tables this software does not know (in the fixture NodeSync's
+ *     status and checkpoints, which NodeSync rebuilds; those of any other DSE-only table, which nothing rebuilds) are
+ *     lost with it;</li>
  * <li>hints: only this software's {@code <host id>-<ts>-2.hints}, {@code .crc32} and {@code -2-Statistics.hints}
  *     (version 2 of {@code HCD_1}), which DSE does not read: delete. While this software runs it delivers them to
  *     a DSE peer that is up (at 11, each hint counted as delivered once DSE acknowledges it); the writes of the hints
@@ -158,6 +154,9 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
             assertThat(cluster.get(node).executeInternal("SELECT count(*) FROM " + FIXTURE_KEYSPACE + ".t")[0][0])
             .isEqualTo((long) DseFixtures.COLLECTION_TABLE_COUNT_STAR);
             assertThat(cluster.get(node).executeInternal("SELECT v FROM " + FIXTURE_KEYSPACE + ".t WHERE id = 25 AND ck = 'ck2'")[0][0]).isEqualTo("val50");
+            // and deleted, with one line naming it
+            String deleted = fixtureSegment + " was written by DataStax Enterprise 6 and read at the start";
+            assertThat(cluster.get(node).logs().grep(deleted).getResult()).hasSize(1);
 
             String downPeer = cluster.get(2).config().hostId().toString();
             // RF 2 and one replica down: every write at ONE leaves a hint for the down peer
@@ -176,7 +175,7 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
             });
 
             // a deletion whose tombstone is purged (gc_grace_seconds 0, major compaction) must survive a restart: the DSE
-            // segment is moved aside after its replay, not replayed again at every start
+            // segment is deleted after its replay, not replayed again at every start
             cluster.get(node).executeInternal("DELETE FROM " + FIXTURE_KEYSPACE + ".t WHERE id = 25");
             cluster.get(node).flush(FIXTURE_KEYSPACE);
             sleepMillis(1100); // the tombstone's deletion time must be in the past for gc_grace_seconds 0 to purge it
@@ -204,11 +203,9 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
             assertThat(data).anyMatch(n -> n.startsWith(FIXTURE_KEYSPACE + "/") && n.endsWith("-Data.db"));
 
             List<String> commitLog = walk(config.getString("commitlog_directory"));
-            String movedAside = fixtureSegment + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX;
-            assertThat(commitLog).contains(movedAside).doesNotContain(fixtureSegment);
             assertThat(commitLog).anyMatch(n -> COMMIT_LOG_SEGMENT_V7.matcher(n).matches());
-            assertThat(commitLog).allMatch(n -> n.equals(movedAside) || COMMIT_LOG_SEGMENT_V7.matcher(n).matches(),
-                                           "commit log version 7 and the replayed DSE segment: " + commitLog);
+            assertThat(commitLog).allMatch(n -> COMMIT_LOG_SEGMENT_V7.matcher(n).matches(),
+                                           "commit log version 7 only: " + commitLog);
 
             List<String> hints = walk(config.getString("hints_directory"));
             assertThat(hints).anyMatch(n -> n.startsWith(downPeer) && n.endsWith(".hints"));
@@ -230,7 +227,7 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
 
             assertThat(walk(config.getString("cdc_raw_directory"))).as("no CDC segments").isEmpty();
 
-            // restart: the moved-aside segment is not replayed, the purged partition stays deleted
+            // restart: the DSE segment is gone, the purged partition stays deleted
             cluster.get(node).startup();
             // partition 25 held two regular rows (ck1, ck2)
             assertThat(cluster.get(node).executeInternal("SELECT count(*) FROM " + FIXTURE_KEYSPACE + ".t")[0][0])

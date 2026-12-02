@@ -320,7 +320,11 @@ public final class Dse51Fixtures
         return unpacked;
     }
 
-    /** The hints file node 1 wrote for node 3 while node 3 was down ({@code <host id>-<timestamp>-1.hints}). */
+    /**
+     * The hints file node 1 wrote for node 3 while node 3 was down ({@code <host id>-<timestamp>-1.hints}). Its hints
+     * are past their gc grace seconds (864000) ten days after DSE wrote them: a reader that skips such hints reads them
+     * at a time of its own.
+     */
     public Path hintsFile() throws IOException
     {
         return single(DseFixtures.ROOT.resolve("hints").resolve(DIR), HOST_IDS.get(2) + "-", "-1.hints");

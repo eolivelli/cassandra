@@ -86,10 +86,10 @@ import static org.apache.cassandra.tools.dsepreflight.NodeInspector.rootCause;
  * directory without the DSE 5.1 upgrade marker, which HCD 2.0 writes at its first start in {@code DSE_5_1} mode (the
  * directory read is then not HCD 2.0's, or the start was refused before the marker was written, which only the logs
  * of HCD 2.0 tell, unless the files show that HCD 2.0 went past its startup checks, a post-action of which writes the
- * marker: a replayed segment of DSE 5.1, the record HCD 2.0 writes after those checks; for a metadata directory that
- * does not exist, any segment HCD 2.0 wrote or replayed shows that it started, and so that the directory is not
- * HCD 2.0's; a commit log not read is said), DSE's {@code cassandra.yaml} that cannot be read, and a data, commit
- * log, hints or metadata directory that cannot be listed.
+ * marker: the record HCD 2.0 writes after those checks; for a metadata directory that does not exist, any segment
+ * HCD 2.0 wrote shows that it started, and so that the directory is not HCD 2.0's; a commit log not read is said),
+ * DSE's {@code cassandra.yaml} that cannot be read, and a data, commit log, hints or metadata directory that cannot be
+ * listed.
  * <p>
  * The rollback keeps the DSE 5.1 upgrade marker, as for DSE 6, and removes the record of the values of DSE 5.1's
  * columns of {@code system.local} and {@code system.peers} ({@link Dse51SystemTables#RECORD_FILE_NAME}) and its
@@ -203,17 +203,16 @@ final class Dse51RollbackInspection
     private final List<Finding> findings = report.findings;
     /**
      * The files that show HCD 2.0 past its startup checks on this node, a post-action of which writes the DSE 5.1
-     * upgrade marker (or logs that it could not): the segments of DSE 5.1's version that HCD 2.0 replayed, after those
-     * checks, and set aside ({@code .replayed}), by name, sorted; then, from the metadata directory read, the record of
-     * the values of DSE 5.1's columns, which HCD 2.0 writes after them and every rollback removes (not the record of
-     * DSE 5.1 peers, which a rollback keeps: it may be of an earlier upgrade).
+     * upgrade marker (or logs that it could not): from the metadata directory read, the record of the values of
+     * DSE 5.1's columns, which HCD 2.0 writes after them and every rollback removes (not the record of DSE 5.1 peers,
+     * which a rollback keeps: it may be of an earlier upgrade).
      */
     private final List<String> filesOfAStart = new ArrayList<>();
     /**
      * The commit log segments that show that HCD 2.0 started on this node, which creates its metadata directory
      * before it creates the first of them (the commit log creates every directory of the configuration): the
-     * segments of DSE 5.1's version it replayed and those of a version other than DSE 5.1's, replayed or not (DSE
-     * 5.1 writes no other); by name, sorted.
+     * segments of a version other than DSE 5.1's (DSE 5.1 writes no other; HCD 2.0 deletes those of DSE 5.1 it
+     * replayed); by name, sorted.
      */
     private final List<String> segmentsOfHcd = new ArrayList<>();
     /** Whether every segment of the commit log directory was looked at, so that the segments listed are all. */
@@ -236,7 +235,7 @@ final class Dse51RollbackInspection
         guarded("the commit log directory", this::checkCommitLog);
         guarded("the hints directory", this::checkHints);
         guarded("the saved caches directory", this::listSavedCaches);
-        // after the commit log, whose replayed segments the findings of the metadata directory use
+        // after the commit log, whose segments the findings of the metadata directory use
         guarded("the metadata directory", this::checkMetadataDirectory);
         if (!report.toRemove.isEmpty())
             findings.add(info("ROLLBACK_REMOVES",
@@ -636,15 +635,8 @@ final class Dse51RollbackInspection
                 continue;
             report.toRemove.add(segment.toString());
             // compared as text: a version of more digits than an int holds is no reason to stop the check
-            boolean dse51Version = String.valueOf(Dse51NodeInspector.COMMITLOG_VERSION).equals(matcher.group(1));
-            boolean replayed = matcher.group(3) != null;
-            if (replayed && dse51Version)
-                filesOfAStart.add(segment.name());
-            if (replayed || !dse51Version)
+            if (!String.valueOf(Dse51NodeInspector.COMMITLOG_VERSION).equals(matcher.group(1)))
                 segmentsOfHcd.add(segment.name());
-            // a segment HCD 2.0 replayed and set aside holds nothing to replay
-            if (replayed)
-                continue;
             List<String> errors = new ArrayList<>();
             int entries = countEntries(segment, errors);
             if (entries > 0)
@@ -954,18 +946,12 @@ final class Dse51RollbackInspection
         if (!exists && !segmentsOfHcd.isEmpty())
             return "; but HCD 2.0 started on this node, which creates its metadata directory before its commit log, " +
                    "as the commit log directory shows: it holds " +
-                   (segmentsOfHcd.size() == 1 ? "a segment" : "segments") + " HCD 2.0 wrote or replayed, " +
+                   (segmentsOfHcd.size() == 1 ? "a segment" : "segments") + " HCD 2.0 wrote, " +
                    list(segmentsOfHcd);
         if (!filesOfAStart.isEmpty())
-        {
-            long segments = filesOfAStart.stream().filter(f -> f.endsWith(".replayed")).count();
-            boolean record = filesOfAStart.contains(Dse51SystemTables.RECORD_FILE_NAME);
-            String replayed = (segments == 1 ? "a segment" : "segments") + " of DSE 5.1 it replayed";
-            String written = "the record it writes after those checks";
-            String what = segments > 0 && record ? replayed + ", " + written : segments > 0 ? replayed : written;
             return "; but HCD 2.0 went past its startup checks on this node, a post-action of which writes the " +
-                   "marker, as these files show: " + list(filesOfAStart) + " (" + what + ')';
-        }
+                   "marker, as these files show: " + list(filesOfAStart) +
+                   " (the record it writes after those checks)";
         return commitLogRead ? "" : "; the commit log was not read, so it does not tell whether HCD 2.0 started here";
     }
 
@@ -1042,7 +1028,7 @@ final class Dse51RollbackInspection
         }
         List<File> sorted = new ArrayList<>(List.of(files));
         sorted.sort(Comparator.comparing(File::name));
-        // the record HCD 2.0 writes after its startup checks shows a start past them too: every rollback removes it,
+        // the record HCD 2.0 writes after its startup checks shows a start past them: every rollback removes it,
         // where it keeps the record of DSE 5.1 peers, which may be of an earlier upgrade
         sorted.stream()
               .filter(f -> f.name().equals(record))

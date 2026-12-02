@@ -85,6 +85,7 @@ import org.apache.cassandra.io.sstable.ISSTableScanner;
 import org.apache.cassandra.io.sstable.format.SSTableFormat;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.sstable.format.big.BigFormat;
+import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.ColumnMetadata;
@@ -118,7 +119,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * workload), the DSE node's own writes to system tables, and mutations of DSE-only tables and of the test cluster's
  * other keyspaces, which do not exist here and are skipped as unknown tables. The replay at the start keeps
  * such a segment, and replays it again at the next start (shown here with {@code NONE}), unless {@code DSE_6} mode
- * moves it aside. What a real start adds (the startup checks letting version 680 through, a restart after the move)
+ * deletes it. What a real start adds (the startup checks letting version 680 through, a restart after the deletion)
  * is not exercised here, where the test drives the replay directly: the in-JVM {@code Dse6RollbackArtefactsTest}
  * covers it. No DSE-written segment holds the update of a materialized view: the tests of such updates replay a segment
  * of version 680 built here ({@code dseSegment}), holding an update built in DSE's layout.
@@ -319,16 +320,17 @@ public class DseCommitLogReplayTest extends CQLTester
     }
 
     @Test
-    public void dse6ModeMovesTheReplayedDse6865SegmentAside() throws Throwable
+    public void dse6ModeDeletesTheReplayedDse6865Segment() throws Throwable
     {
-        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1, () -> assertMovedAside(replayAsAtStartup()));
+        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1,
+                  () -> assertDeleted(replayAsAtStartup()));
     }
 
     @Test
-    public void dse6ModeMovesTheReplayedDse6926SegmentAside() throws Throwable
+    public void dse6ModeDeletesTheReplayedDse6926Segment() throws Throwable
     {
         withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1,
-                  () -> assertMovedAside(replay(DseVersion.DSE_6_9_26, ColumnFamilyStore.FlushReason.STARTUP)));
+                  () -> assertDeleted(replay(DseVersion.DSE_6_9_26, ColumnFamilyStore.FlushReason.STARTUP)));
     }
 
     @Test
@@ -338,91 +340,87 @@ public class DseCommitLogReplayTest extends CQLTester
                   () -> assertKept(replay(DseVersion.DSE_6_9_26, ColumnFamilyStore.FlushReason.STARTUP)));
     }
 
-    private static void assertMovedAside(Path segment)
+    /** The segment is deleted, and nothing is left in its directory. */
+    private static void assertDeleted(Path segment) throws IOException
     {
-        assertThat(Files.exists(segment)).isFalse();
-        assertThat(Files.exists(segment.resolveSibling(segment.getFileName() + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX))).isTrue();
+        try (Stream<Path> files = Files.list(segment.getParent()))
+        {
+            assertThat(files).isEmpty();
+        }
     }
 
     private static void assertKept(Path segment)
     {
         assertThat(Files.exists(segment)).isTrue();
-        assertThat(Files.exists(segment.resolveSibling(segment.getFileName() + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX))).isFalse();
     }
 
     /**
      * The reader flags only the fixture segment for skipped mutations of unknown tables; a header-only DSE segment (as
-     * a freshly allocated segment is at a crash) is not flagged, and is moved aside all the same.
+     * a freshly allocated segment is at a crash) is not flagged, and is deleted all the same. An INFO line names each.
      */
     @Test
-    public void dse6ModeMovesAsideEveryDseSegmentOfTheStartupReplay() throws Throwable
+    public void dse6ModeDeletesEveryDseSegmentOfTheStartupReplay() throws Throwable
     {
         withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1, () -> {
             createFixtureSchema(DseVersion.DSE_6_8_65);
             Path segment = DseFixtures.unpackCommitLogSegment(DseVersion.DSE_6_8_65, folder.newFolder().toPath());
-            Path next = emptyDseSegment(segment.getParent(), CommitLogDescriptor.fromFileName(segment.getFileName().toString()).id + 1);
+            long nextId = CommitLogDescriptor.fromFileName(segment.getFileName().toString()).id + 1;
+            Path next = emptyDseSegment(segment.getParent(), nextId);
 
-            Map<Keyspace, Integer> replayed = CommitLog.instance.recoverSegmentsOnDiskNoArchive(ColumnFamilyStore.FlushReason.STARTUP,
-                                                                                                new File[]{ new File(segment), new File(next) });
-            assertThat(replayed.get(Keyspace.open(FIXTURE_KEYSPACE))).isEqualTo(FIXTURE_MUTATIONS);
-            try (Stream<Path> files = Files.list(segment.getParent()))
-            {
-                assertThat(files.map(p -> p.getFileName().toString()))
-                .containsExactlyInAnyOrder(segment.getFileName() + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX,
-                                           next.getFileName() + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX);
-            }
+            List<String> lines = segmentLines(() -> {
+                Map<Keyspace, Integer> replayed = CommitLog.instance.recoverSegmentsOnDiskNoArchive(
+                    ColumnFamilyStore.FlushReason.STARTUP, new File[]{ new File(segment), new File(next) });
+                assertThat(replayed.get(Keyspace.open(FIXTURE_KEYSPACE))).isEqualTo(FIXTURE_MUTATIONS);
+            });
+
+            assertThat(Files.exists(next)).isFalse();
+            assertDeleted(segment);
+            String deleted = "Deleted (what it replayed is flushed) so that it is not replayed again.";
+            assertThat(lines).hasSize(2);
+            assertThat(lines.get(0)).startsWith("Commit log segment " + segment + " was written by DataStax " +
+                                                "Enterprise 6 and read at the start")
+                                    .endsWith(deleted);
+            assertThat(lines.get(1)).startsWith("Commit log segment " + next + " was written by DataStax " +
+                                                "Enterprise 6 and read at the start")
+                                    .endsWith(deleted);
         });
     }
 
     /**
-     * A failed rename leaves the segment to the usual handling, which keeps the fixture segment (mutations of unknown
-     * tables were skipped in it): it would be replayed again at the next start, as the WARN says.
+     * A segment this software wrote (version 7) holding a mutation of a table unknown here keeps the usual
+     * handling in {@code DSE_6} mode: it is kept, to be replayed once the table exists, and no line says it was
+     * deleted.
      */
     @Test
-    public void dse6ModeKeepsTheFlaggedSegmentWhenTheRenameFails() throws Throwable
+    public void dse6ModeKeepsItsOwnSegmentWithUnknownTableMutations() throws Throwable
     {
+        TableMetadata unknown = TableMetadata.builder(KEYSPACE, "unknown")
+                                             .id(TableId.generate())
+                                             .addPartitionKeyColumn("k", Int32Type.instance)
+                                             .addRegularColumn("v", UTF8Type.instance)
+                                             .build();
+        Mutation mutation = new RowUpdateBuilder(unknown, 0, 1).add("v", "x").build();
+        ByteBuffer serialized;
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            Mutation.serializer.serialize(mutation, out, MessagingService.VERSION_40);
+            serialized = out.asNewBuffer();
+        }
+        Path segment = segment(folder.newFolder().toPath(), CommitLogDescriptor.VERSION_40, List.of(serialized));
+
         withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1, () -> {
-            createFixtureSchema(DseVersion.DSE_6_8_65);
-            Path segment = DseFixtures.unpackCommitLogSegment(DseVersion.DSE_6_8_65, folder.newFolder().toPath());
-            long size = Files.size(segment);
-            blockRename(segment);
-
-            List<String> warnings = replayAtStartupCollectingWarnings(segment, FIXTURE_MUTATIONS);
-
-            assertThat(Files.size(segment)).isEqualTo(size);
-            assertThat(warnings).anyMatch(w -> w.startsWith("Unable to move the DSE commit log segment " + segment) &&
-                                               w.contains("which by default keeps it: it will be replayed again at the next start"));
+            List<String> lines = segmentLines(() -> {
+                Map<Keyspace, Integer> replayed = CommitLog.instance.recoverSegmentsOnDiskNoArchive(
+                    ColumnFamilyStore.FlushReason.STARTUP, new File[]{ new File(segment) });
+                assertThat(replayed).isEmpty();
+            });
+            assertKept(segment);
+            assertThat(lines).isEmpty();
         });
     }
 
-    /** A failed rename of a segment the reader did not flag leaves it to the usual handling, which deletes it. */
-    @Test
-    public void dse6ModeDeletesAnUnflaggedSegmentWhenTheRenameFails() throws Throwable
-    {
-        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1, () -> {
-            Path segment = emptyDseSegment(folder.newFolder().toPath(), 1790248906232L);
-            blockRename(segment);
-
-            List<String> warnings = replayAtStartupCollectingWarnings(segment, null);
-
-            assertThat(Files.exists(segment)).isFalse();
-            assertThat(warnings).anyMatch(w -> w.startsWith("Unable to move the DSE commit log segment " + segment) &&
-                                               w.contains("which by default deletes it"));
-        });
-    }
-
-    /** A non-empty directory where the renamed file would go makes the rename fail. */
-    private static void blockRename(Path segment) throws IOException
-    {
-        Path blocker = Files.createDirectories(segment.resolveSibling(segment.getFileName() + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX));
-        Files.createFile(blocker.resolve("x"));
-    }
-
-    /**
-     * Replays the segment through the start-up path, asserts the updates replayed into the fixture keyspace (none when
-     * {@code expectedFixtureUpdates} is null) and returns the WARN messages of {@link CommitLog}.
-     */
-    private static List<String> replayAtStartupCollectingWarnings(Path segment, Integer expectedFixtureUpdates) throws IOException
+    /** Runs the body and returns the INFO lines of {@link CommitLog} it logged about a commit log segment. */
+    private static List<String> segmentLines(Body body) throws Throwable
     {
         Logger logger = (Logger) LoggerFactory.getLogger(CommitLog.class);
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
@@ -430,15 +428,11 @@ public class DseCommitLogReplayTest extends CQLTester
         logger.addAppender(appender);
         try
         {
-            Map<Keyspace, Integer> replayed = CommitLog.instance.recoverSegmentsOnDiskNoArchive(ColumnFamilyStore.FlushReason.STARTUP,
-                                                                                                new File[]{ new File(segment) });
-            if (expectedFixtureUpdates == null)
-                assertThat(replayed).isEmpty();
-            else
-                assertThat(replayed.get(Keyspace.open(FIXTURE_KEYSPACE))).isEqualTo(expectedFixtureUpdates);
+            body.run();
             return appender.list.stream()
-                                .filter(event -> event.getLevel() == Level.WARN)
+                                .filter(event -> event.getLevel() == Level.INFO)
                                 .map(ILoggingEvent::getFormattedMessage)
+                                .filter(line -> line.startsWith("Commit log segment "))
                                 .collect(Collectors.toList());
         }
         finally
@@ -449,7 +443,7 @@ public class DseCommitLogReplayTest extends CQLTester
     }
 
     @Test
-    public void dse6ModeMovesTheSegmentAsideOnlyAtTheStartupReplay() throws Throwable
+    public void dse6ModeDeletesTheSegmentOnlyAtTheStartupReplay() throws Throwable
     {
         withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1,
                   () -> assertKept(replay(DseVersion.DSE_6_8_65, ColumnFamilyStore.FlushReason.REMOTE_REPLAY)));
@@ -462,9 +456,9 @@ public class DseCommitLogReplayTest extends CQLTester
     }
 
     /**
-     * The hazard the rename of {@code DSE_6} mode prevents: the segment kept by the usual handling (mutations of unknown
-     * tables were skipped) is replayed again at the next start, and brings back a partition whose deletion was purged
-     * since by a compaction (gc_grace_seconds 0), as nothing on disk shadows the replayed rows any more.
+     * The hazard the deletion in {@code DSE_6} mode prevents: the segment kept by the usual handling (mutations of
+     * unknown tables were skipped) is replayed again at the next start, and brings back a partition whose deletion was
+     * purged since by a compaction (gc_grace_seconds 0), as nothing on disk shadows the replayed rows any more.
      */
     @Test
     public void aKeptSegmentReplayedAgainResurrectsAPurgedDeletion() throws Throwable
@@ -600,73 +594,10 @@ public class DseCommitLogReplayTest extends CQLTester
         return Schema.instance.getTableMetadata(FIXTURE_KEYSPACE, "t_by_v");
     }
 
-    /**
-     * A DSE segment (version 680) holding one mutation, framed as a commit log segment frames it: the header, a sync marker
-     * (the position of the next one and the CRC32 of the segment id and its own position), the mutation (its size, the
-     * CRC32 of the size, the mutation, the CRC32 of the size and the mutation), then an empty sync marker, the end of the
-     * log. A fresh segment id, above those of the segments of this test server.
-     */
+    /** A DSE segment (version 680) holding one mutation ({@link #segment}). */
     private static Path dseSegment(Path directory, ByteBuffer mutation) throws IOException
     {
-        CommitLogDescriptor descriptor = new CommitLogDescriptor(CommitLogDescriptor.VERSION_DSE_68, CommitLog.instance.getCurrentPosition().segmentId + 1000,
-                                                                 null, new EncryptionContext());
-        ByteBuffer buffer = ByteBuffer.allocate(4096 + mutation.remaining());
-        CommitLogDescriptor.writeHeader(buffer, descriptor);
-        int markerPosition = buffer.position();
-        int end = markerPosition + 8 + 4 + 4 + mutation.remaining() + 4;
-        CRC32 crc = new CRC32();
-        FBUtilities.updateChecksumInt(crc, (int) (descriptor.id & 0xFFFFFFFFL));
-        FBUtilities.updateChecksumInt(crc, (int) (descriptor.id >>> 32));
-        FBUtilities.updateChecksumInt(crc, markerPosition);
-        buffer.putInt(end).putInt((int) crc.getValue());
-        crc.reset();
-        FBUtilities.updateChecksumInt(crc, mutation.remaining());
-        buffer.putInt(mutation.remaining()).putInt((int) crc.getValue());
-        crc.update(mutation.duplicate());
-        buffer.put(mutation.duplicate()).putInt((int) crc.getValue());
-        assertThat(buffer.position()).isEqualTo(end);
-        buffer.putInt(0).putInt(0);
-        buffer.flip();
-        byte[] bytes = new byte[buffer.remaining()];
-        buffer.get(bytes);
-        return Files.write(directory.resolve(descriptor.fileName()), bytes);
-    }
-
-    /**
-     * A segment of {@code version} holding {@code mutations} in one sync section, framed as {@link #dseSegment} frames
-     * its mutation: the header, a sync marker, each mutation with its size and CRC32s, then an empty sync marker. The
-     * segments of DSE 5.1 (version 6) are built with it.
-     */
-    private static Path segment(Path directory, int version, List<ByteBuffer> mutations) throws IOException
-    {
-        long id = CommitLog.instance.getCurrentPosition().segmentId + 1000;
-        CommitLogDescriptor descriptor = new CommitLogDescriptor(version, id, null, new EncryptionContext());
-        int entries = 0;
-        for (ByteBuffer mutation : mutations)
-            entries += 4 + 4 + mutation.remaining() + 4;
-        ByteBuffer buffer = ByteBuffer.allocate(4096 + entries);
-        CommitLogDescriptor.writeHeader(buffer, descriptor);
-        int markerPosition = buffer.position();
-        int end = markerPosition + 8 + entries;
-        CRC32 crc = new CRC32();
-        FBUtilities.updateChecksumInt(crc, (int) (descriptor.id & 0xFFFFFFFFL));
-        FBUtilities.updateChecksumInt(crc, (int) (descriptor.id >>> 32));
-        FBUtilities.updateChecksumInt(crc, markerPosition);
-        buffer.putInt(end).putInt((int) crc.getValue());
-        for (ByteBuffer mutation : mutations)
-        {
-            crc.reset();
-            FBUtilities.updateChecksumInt(crc, mutation.remaining());
-            buffer.putInt(mutation.remaining()).putInt((int) crc.getValue());
-            crc.update(mutation.duplicate());
-            buffer.put(mutation.duplicate()).putInt((int) crc.getValue());
-        }
-        assertThat(buffer.position()).isEqualTo(end);
-        buffer.putInt(0).putInt(0);
-        buffer.flip();
-        byte[] bytes = new byte[buffer.remaining()];
-        buffer.get(bytes);
-        return Files.write(directory.resolve(descriptor.fileName()), bytes);
+        return segment(directory, CommitLogDescriptor.VERSION_DSE_68, List.of(mutation));
     }
 
     @Test
@@ -744,14 +675,14 @@ public class DseCommitLogReplayTest extends CQLTester
      * In {@code DSE_5_1}, the active segment of a DSE 5.1.51 node (version 6) read at the start is replayed: the
      * mutations of the collection table give back the fixture data set, those of tables unknown here (DSE 5.1's own,
      * and those of the cluster's other keyspaces) are skipped, those of {@code system.local} and {@code system.peers}
-     * naming the columns DSE 5.1 adds are applied without them, counted by one INFO line; the segment is then renamed
-     * so that it is not replayed again.
+     * naming the columns DSE 5.1 adds are applied without them, counted by one INFO line of the reader; the segment is
+     * then deleted so that it is not replayed again.
      */
     @Test
-    public void dse51ModeReplaysADse51SegmentAndMovesItAside() throws Throwable
+    public void dse51ModeReplaysADse51SegmentAndDeletesIt() throws Throwable
     {
         Path segment = replayTheActiveDse51Segment();
-        assertMovedAside(segment);
+        assertDeleted(segment);
         assertFixtureDataSet();
         assertDse51Peers();
         assertTheLocalRowIsThisServers();
@@ -759,10 +690,10 @@ public class DseCommitLogReplayTest extends CQLTester
 
     /**
      * In {@code DSE_5_1}, the segments of a DSE 5.1.51 node killed without a drain after a peer's restart are replayed
-     * at the start and moved aside: the older one holds, in its tail, the writes of DSE's endpoint state persister to
+     * at the start and deleted: the older one holds, in its tail, the writes of DSE's endpoint state persister to
      * {@code system.peers} for both peers after node 3 restarted, which are applied without the columns DSE 5.1 adds
-     * (node 3's row is written later than by the active segment alone), counted by its INFO line; the newer one holds
-     * its header only.
+     * (node 3's row is written later than by the active segment alone), counted by the reader's INFO line; the newer
+     * one holds its header only.
      */
     @Test
     public void dse51ModeReplaysTheSegmentsOfAKilledDse51Node() throws Throwable
@@ -784,24 +715,21 @@ public class DseCommitLogReplayTest extends CQLTester
         withDse51SSTableFormat(() -> {
             withModes(InternodeCompatibilityMode.DSE_5_1, StorageCompatibilityMode.DSE_5_1, () -> {
                 List<String> info = new ArrayList<>();
-                List<String> warnings = new ArrayList<>();
+                List<String> lines = new ArrayList<>();
                 Logger commitLogLogger = (Logger) LoggerFactory.getLogger(CommitLog.class);
                 Map<Keyspace, Integer> replayed = collecting(READER_LOGGER, Level.INFO, info, () -> {
-                    return collecting(commitLogLogger, Level.WARN, warnings, () -> {
+                    return collecting(commitLogLogger, Level.INFO, lines, () -> {
                         ColumnFamilyStore.FlushReason startup = ColumnFamilyStore.FlushReason.STARTUP;
                         return CommitLog.instance.recoverSegmentsOnDiskNoArchive(startup, files);
                     });
                 });
-                for (Path segment : segments)
-                    assertThat(warnings).anyMatch(w -> w.startsWith("Commit log segment " + segment + " was " +
-                                                                    "written by DataStax Enterprise 5.1 and read " +
-                                                                    "at the start"));
+                assertDse51SegmentsDeletedLines(lines, segments.toArray(new Path[0]));
                 assertThat(replayed.get(Keyspace.open(FIXTURE_KEYSPACE))).isEqualTo(FIXTURE_MUTATIONS);
                 assertThat(info).filteredOn(line -> line.startsWith("DSE 5.1 compatibility mode: mutations of"))
                                 .containsExactly(dse51ColumnsInfo(segments.get(0),
                                                                   DSE_51_KILLED_SEGMENT_PERSISTER_MUTATIONS));
                 for (Path segment : segments)
-                    assertMovedAside(segment);
+                    assertDeleted(segment);
             });
             assertFixtureDataSet();
             assertThat(latestWriteOfTheRowOf(3)).isGreaterThan(beforeTheRestart);
@@ -872,8 +800,8 @@ public class DseCommitLogReplayTest extends CQLTester
 
     /**
      * Replays the active segment of the DSE 5.1.51 fixtures in {@code DSE_5_1} through the start-up path, the
-     * collection table created, and returns it: its fixture mutations replayed, its WARN of a DSE 5.1 segment and its
-     * INFO line of the mutations naming the five logged.
+     * collection table created, and returns it: its fixture mutations replayed, its line of a deleted DSE 5.1 segment
+     * and its INFO line of the mutations naming the five logged.
      */
     private Path replayTheActiveDse51Segment() throws Throwable
     {
@@ -883,13 +811,17 @@ public class DseCommitLogReplayTest extends CQLTester
         withDse51SSTableFormat(() -> {
             withModes(InternodeCompatibilityMode.DSE_5_1, StorageCompatibilityMode.DSE_5_1, () -> {
                 List<String> info = new ArrayList<>();
-                List<String> warnings = new ArrayList<>();
-                collecting(READER_LOGGER, Level.INFO, info, () -> {
-                    warnings.addAll(replayAtStartupCollectingWarnings(segment, FIXTURE_MUTATIONS));
-                    return Map.of();
+                List<String> lines = new ArrayList<>();
+                Logger commitLogLogger = (Logger) LoggerFactory.getLogger(CommitLog.class);
+                Map<Keyspace, Integer> replayed = collecting(READER_LOGGER, Level.INFO, info, () -> {
+                    return collecting(commitLogLogger, Level.INFO, lines, () -> {
+                        ColumnFamilyStore.FlushReason startup = ColumnFamilyStore.FlushReason.STARTUP;
+                        return CommitLog.instance.recoverSegmentsOnDiskNoArchive(startup,
+                                                                                 new File[]{ new File(segment) });
+                    });
                 });
-                assertThat(warnings).anyMatch(w -> w.startsWith("Commit log segment " + segment + " was written by " +
-                                                                "DataStax Enterprise 5.1 and read at the start"));
+                assertThat(replayed.get(Keyspace.open(FIXTURE_KEYSPACE))).isEqualTo(FIXTURE_MUTATIONS);
+                assertDse51SegmentsDeletedLines(lines, segment);
                 assertThat(info).contains(dse51ColumnsInfo(segment, DSE_51_ACTIVE_SEGMENT_PERSISTER_MUTATIONS));
             });
         });
@@ -1012,11 +944,18 @@ public class DseCommitLogReplayTest extends CQLTester
     {
         Path segment = dse51Segment();
         withModes(InternodeCompatibilityMode.NONE, StorageCompatibilityMode.NONE, () -> {
-            List<String> warnings = replayAtStartupCollectingWarnings(segment, DSE_51_ROWS);
-            assertThat(warnings).noneMatch(w -> w.contains("was written by DataStax Enterprise"));
+            assertThat(segmentLines(() -> assertDse51RowsReplayed(segment))).isEmpty();
         });
         assertKept(segment);
         assertRows(execute("SELECT count(*) FROM " + DSE_51_TABLE), row((long) DSE_51_ROWS));
+    }
+
+    /** Replays the segment through the start-up path: {@link #DSE_51_ROWS} updates of the fixture keyspace. */
+    private static void assertDse51RowsReplayed(Path segment) throws IOException
+    {
+        Map<Keyspace, Integer> replayed = CommitLog.instance.recoverSegmentsOnDiskNoArchive(
+            ColumnFamilyStore.FlushReason.STARTUP, new File[]{ new File(segment) });
+        assertThat(replayed.get(Keyspace.open(FIXTURE_KEYSPACE))).isEqualTo(DSE_51_ROWS);
     }
 
     /**
@@ -1046,10 +985,27 @@ public class DseCommitLogReplayTest extends CQLTester
     }
 
     /**
+     * Asserts that {@code lines} holds exactly one INFO line of {@link CommitLog} per DSE 5.1 segment, in the order
+     * given, ending with the sentence of the deletion.
+     */
+    private static void assertDse51SegmentsDeletedLines(List<String> lines, Path... segments)
+    {
+        List<String> deleted = lines.stream()
+                                    .filter(line -> line.startsWith("Commit log segment "))
+                                    .collect(Collectors.toList());
+        assertThat(deleted).hasSize(segments.length);
+        for (int i = 0; i < segments.length; i++)
+            assertThat(deleted.get(i)).startsWith("Commit log segment " + segments[i] + " was written by DataStax " +
+                                                  "Enterprise 5.1 and read at the start")
+                                      .endsWith("Deleted (what it replayed is flushed) so that it is not replayed " +
+                                                "again.");
+    }
+
+    /**
      * In {@code DSE_5_1}, the writes of DSE 5.1's endpoint state persister to {@code system.peers} and
      * {@code system.local}, which name the columns DSE 5.1 adds to those tables, are replayed without the values of
-     * those columns, the other cells of their mutations applied, with one INFO line for the segment; the segment is
-     * then moved aside.
+     * those columns, the other cells of their mutations applied, with one INFO line of the reader for the segment;
+     * the segment is then deleted, with one INFO line naming it.
      */
     @Test
     public void dse51ModeReplaysThePersisterWritesWithoutTheColumnsDse51Adds() throws Throwable
@@ -1061,15 +1017,20 @@ public class DseCommitLogReplayTest extends CQLTester
             withDse51SSTableFormat(() -> {
                 withModes(InternodeCompatibilityMode.DSE_5_1, StorageCompatibilityMode.DSE_5_1, () -> {
                     List<String> info = new ArrayList<>();
-                    Map<Keyspace, Integer> replayed = replayCollecting(segment, READER_LOGGER, Level.INFO, info, null);
+                    List<String> lines = new ArrayList<>();
+                    Logger commitLogLogger = (Logger) LoggerFactory.getLogger(CommitLog.class);
+                    Map<Keyspace, Integer> replayed = collecting(commitLogLogger, Level.INFO, lines, () -> {
+                        return replayCollecting(segment, READER_LOGGER, Level.INFO, info, null);
+                    });
                     assertThat(replayed.get(Keyspace.open(SchemaConstants.SYSTEM_KEYSPACE_NAME))).isEqualTo(3);
+                    assertDse51SegmentsDeletedLines(lines, segment);
                     assertThat(info).contains("DSE 5.1 compatibility mode: mutations of system.local or system.peers " +
                                               "naming the columns [dse_version, graph, server_id, workload, " +
                                               "workloads] DSE 5.1 adds to those tables, read in " + segment + ": 3; " +
                                               "those not yet in an sstable are replayed without the values of those " +
                                               "columns, which this software reads as dropped columns");
                 });
-                assertMovedAside(segment);
+                assertDeleted(segment);
                 // the replayed rows hold no value of the five columns, as the sstable written from them shows
                 ColumnFamilyStore peers = Keyspace.open(SchemaConstants.SYSTEM_KEYSPACE_NAME)
                                                   .getColumnFamilyStore(SystemKeyspace.LEGACY_PEERS);
@@ -1304,6 +1265,42 @@ public class DseCommitLogReplayTest extends CQLTester
         ByteBuffer buffer = ByteBuffer.allocate(4096);
         CommitLogDescriptor.writeHeader(buffer, descriptor);
         buffer.putInt(0).putInt(0); // no sync marker: the end of the log
+        buffer.flip();
+        byte[] bytes = new byte[buffer.remaining()];
+        buffer.get(bytes);
+        return Files.write(directory.resolve(descriptor.fileName()), bytes);
+    }
+
+    /**
+     * A segment of {@code version} holding {@code mutations} in one sync section: the header, a sync marker, each
+     * mutation with its size and CRC32s, then an empty sync marker.
+     */
+    private static Path segment(Path directory, int version, List<ByteBuffer> mutations) throws IOException
+    {
+        long id = CommitLog.instance.getCurrentPosition().segmentId + 1000;
+        CommitLogDescriptor descriptor = new CommitLogDescriptor(version, id, null, new EncryptionContext());
+        int entries = 0;
+        for (ByteBuffer mutation : mutations)
+            entries += 4 + 4 + mutation.remaining() + 4;
+        ByteBuffer buffer = ByteBuffer.allocate(4096 + entries);
+        CommitLogDescriptor.writeHeader(buffer, descriptor);
+        int markerPosition = buffer.position();
+        int end = markerPosition + 8 + entries;
+        CRC32 crc = new CRC32();
+        FBUtilities.updateChecksumInt(crc, (int) (descriptor.id & 0xFFFFFFFFL));
+        FBUtilities.updateChecksumInt(crc, (int) (descriptor.id >>> 32));
+        FBUtilities.updateChecksumInt(crc, markerPosition);
+        buffer.putInt(end).putInt((int) crc.getValue());
+        for (ByteBuffer mutation : mutations)
+        {
+            crc.reset();
+            FBUtilities.updateChecksumInt(crc, mutation.remaining());
+            buffer.putInt(mutation.remaining()).putInt((int) crc.getValue());
+            crc.update(mutation.duplicate());
+            buffer.put(mutation.duplicate()).putInt((int) crc.getValue());
+        }
+        assertThat(buffer.position()).isEqualTo(end);
+        buffer.putInt(0).putInt(0);
         buffer.flip();
         byte[] bytes = new byte[buffer.remaining()];
         buffer.get(bytes);

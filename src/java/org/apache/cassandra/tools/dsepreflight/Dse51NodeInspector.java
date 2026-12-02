@@ -1444,7 +1444,6 @@ final class Dse51NodeInspector
             return;
         }
         Map<Integer, Integer> versions = new TreeMap<>();
-        List<String> replayed = new ArrayList<>();
         List<String> unparsed = new ArrayList<>();
         try
         {
@@ -1453,11 +1452,6 @@ final class Dse51NodeInspector
                 Matcher matcher = NodeInspector.COMMITLOG_FILE.matcher(file.name());
                 if (!matcher.matches())
                     continue;
-                if (matcher.group(3) != null)
-                {
-                    replayed.add(file.name());
-                    continue;
-                }
                 try
                 {
                     versions.merge(Integer.parseInt(matcher.group(1)), 1, Integer::sum);
@@ -1477,7 +1471,6 @@ final class Dse51NodeInspector
             return;
         }
         unparsed.sort(Comparator.naturalOrder());
-        replayed.sort(Comparator.naturalOrder());
         report.inputs.put("commitlog_segments_by_version", versions);
         if (!unparsed.isEmpty())
             report.inputs.put("commitlog_segments_version_unreadable", unparsed);
@@ -1495,10 +1488,6 @@ final class Dse51NodeInspector
                                   "another software)",
                                   "find out what wrote them, and move them out of the commit log directory once " +
                                   "their data is safe (a rollback to DSE 5.1 removes HCD 2.0's segments)"));
-        if (!replayed.isEmpty())
-            findings.add(info("COMMITLOG",
-                              "commit log segments already replayed by HCD 2.0 (left by an earlier run of HCD 2.0 on " +
-                              "this node): " + list(replayed)));
     }
 
     /**

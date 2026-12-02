@@ -103,7 +103,7 @@ final class NodeInspector
     static final int DSE_COMMITLOG_VERSION = CommitLogDescriptor.VERSION_DSE_68;
     /** A hints file: {@code <host id>-<timestamp>-<version>.hints}; DSE writes {@code v1}, this software a number. */
     static final Pattern HINTS_FILE = Pattern.compile("([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-(\\d+)-(v?)(\\d+)\\.hints");
-    static final Pattern COMMITLOG_FILE = Pattern.compile("CommitLog-(\\d+)-(\\d+)\\.log(\\.replayed)?");
+    static final Pattern COMMITLOG_FILE = Pattern.compile("CommitLog-(\\d+)-(\\d+)\\.log");
     /** The DSE authentication schemes HCD 2.0 does not have. */
     static final Set<String> UNSUPPORTED_SCHEMES = Set.of("ldap", "kerberos");
     static final String DSE_CLASS_PREFIX = "com.datastax.bdp.";
@@ -2133,7 +2133,6 @@ final class NodeInspector
             return;
         }
         Map<Integer, Integer> versions = new TreeMap<>();
-        List<String> replayed = new ArrayList<>();
         try
         {
             for (File file : directory.listUnchecked(File::isFile))
@@ -2141,11 +2140,6 @@ final class NodeInspector
                 Matcher matcher = COMMITLOG_FILE.matcher(file.name());
                 if (!matcher.matches())
                     continue;
-                if (matcher.group(3) != null)
-                {
-                    replayed.add(file.name());
-                    continue;
-                }
                 try
                 {
                     versions.merge(Integer.parseInt(matcher.group(1)), 1, Integer::sum);
@@ -2169,8 +2163,6 @@ final class NodeInspector
                                  "commit log segments of versions other than DSE's " + DSE_COMMITLOG_VERSION + " (version: count) " + others + "; DSE refuses to replay " +
                                  "them (written by another software)",
                                  "find out what wrote them; drain DSE before the upgrade"));
-        if (!replayed.isEmpty())
-            findings.add(info("COMMITLOG", "commit log segments already replayed by HCD 2.0 (left by an earlier run of HCD 2.0 on this node): " + list(replayed)));
     }
 
     private void inspectMetadataDirectory()

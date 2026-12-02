@@ -658,7 +658,8 @@ public class DseHintsConversionTest extends CQLTester
             KillerForTests killer = withDiskFailurePolicyDie(handled, () -> {
                 assertThatThrownBy(() -> converter.convert(dseFile, now)).isInstanceOf(RuntimeException.class).hasCause(oom);
                 assertThat(inspected).as("inspected by the conversion of the file").isEmpty();
-                assertThatThrownBy(() -> DseHintsConverter.convertAtDispatchStart(() -> converter.convertAll(HintsCatalog::dseHintsFiles, now)))
+                assertThatThrownBy(() -> DseHintsConverter.convertAtDispatchStart(
+                    () -> converter.convertAll(DseHintsConverter::dseHintsFiles, now)))
                 .isSameAs(oom);
             });
             // holds only because the recording handler replaces the default one, the only caller of the killer
@@ -1157,7 +1158,7 @@ public class DseHintsConversionTest extends CQLTester
         Expected one = expected(DseVersion.DSE_6_8_65, TableId.fromUUID(DseFixtures.fixtureTableId(DseVersion.DSE_6_8_65)));
         Expected two = expected(DseVersion.DSE_6_9_26, null);
 
-        DseHintsConverter.Summary summary = converter(id -> true).convertAll(HintsCatalog::dseHintsFiles, now);
+        DseHintsConverter.Summary summary = converter(id -> true).convertAll(DseHintsConverter::dseHintsFiles, now);
 
         assertThat(summary.filesFound).isEqualTo(2);
         assertThat(summary.filesConverted).isEqualTo(2);
@@ -1190,7 +1191,7 @@ public class DseHintsConversionTest extends CQLTester
     @Test
     public void noDseFileLogsNothing()
     {
-        DseHintsConverter.Summary summary = converter(id -> true).convertAll(HintsCatalog::dseHintsFiles, 0);
+        DseHintsConverter.Summary summary = converter(id -> true).convertAll(DseHintsConverter::dseHintsFiles, 0);
         assertThat(summary.filesFound).isZero();
         assertThat(appender.list).isEmpty();
     }
@@ -1200,7 +1201,7 @@ public class DseHintsConversionTest extends CQLTester
     {
         // a regular file where the directory should be: listing it fails with an IOException
         File notADirectory = new File(folder.newFile());
-        assertListingFailureLogged(notADirectory, HintsCatalog::dseHintsFiles);
+        assertListingFailureLogged(notADirectory, DseHintsConverter::dseHintsFiles);
     }
 
     @Test

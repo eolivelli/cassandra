@@ -130,7 +130,7 @@ public class DseHintsFileTest
 
             assertThat(file.getFileName().toString()).isEqualTo(hostId + "-" + timestamp + "-1.hints");
             assertThat(HintsDescriptor.isHintFileName(file)).isTrue();
-            assertThat(HintsCatalog.dseHintsFiles(directory)).isEmpty();
+            assertThat(DseHintsConverter.dseHintsFiles(directory)).isEmpty();
             HintsDescriptor descriptor = HintsDescriptor.readFromFileQuietly(file).orElseThrow();
             assertThat(descriptor.version).isEqualTo(HintsDescriptor.VERSION_30);
             assertThat(messagingVersionIn(mode, descriptor)).isEqualTo(mode.isDse51() ? MessagingService.VERSION_3014
@@ -193,7 +193,7 @@ public class DseHintsFileTest
             byte[] before = Files.readAllBytes(file);
 
             assertThat(HintsDescriptor.isHintFileName(file)).isTrue();
-            assertThat(HintsCatalog.dseHintsFiles(directory)).isEmpty();
+            assertThat(DseHintsConverter.dseHintsFiles(directory)).isEmpty();
             HintsDescriptor descriptor = HintsDescriptor.readFromFileQuietly(file).orElseThrow();
             assertThat(descriptor.version).isEqualTo(Dse51Fixtures.HINTS_VERSION);
             assertThat(messagingVersionIn(mode, descriptor)).isEqualTo(mode.isDse51() ? MessagingService.VERSION_3014
@@ -348,7 +348,7 @@ public class DseHintsFileTest
         byte[] before = Files.readAllBytes(dseFile);
 
         assertThat(HintsDescriptor.isHintFileName(dseFile)).isFalse();
-        assertThat(HintsCatalog.dseHintsFiles(directory)).containsExactly(dseFile);
+        assertThat(DseHintsConverter.dseHintsFiles(directory)).containsExactly(dseFile);
 
         loadAndCollectWarnings(directory, mode, 0);
 
