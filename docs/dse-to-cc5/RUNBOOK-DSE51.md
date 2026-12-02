@@ -363,10 +363,11 @@ the port only after the flag drop.
 
 <a id="s1-item5"></a>**5. No topology or schema changes** for the whole mixed phase: no node added, replaced,
 decommissioned, removed or moved (a node lost for good: [RUNBOOK.md section 6](RUNBOOK.md#s6-lost-node)), no data
-center added, no repair, no `import` or `refresh`, no DDL, no grant. Upgraded nodes refuse these (and `nodetool
-upgradesstables` and `recompress_sstables` are allowed in `DSE_5_1` mode, for the remedy of appendix A); DDL and repair
-run on a DSE 5.1 node are not prevented (section 0). Before every node's upgrade, `nodetool describecluster` on every
-DSE 5.1 node shows one schema version among the DSE 5.1 nodes, the one written down at item 0 (3a).
+center added, no repair, no `import`, `refresh` or `sstableloader`, no DDL, no grant. Upgraded nodes refuse these
+(and `nodetool upgradesstables` and `recompress_sstables` are allowed in `DSE_5_1` mode, for the remedy of appendix A);
+DDL and repair run on a DSE 5.1 node are not prevented (section 0). Before every node's upgrade, `nodetool
+describecluster` on every DSE 5.1 node shows one schema version among the DSE 5.1 nodes, the one written down at item 0
+(3a).
 
 <a id="s1-item6"></a>**6. A full repair first, and a time limit.** Read the deadline: on a DSE 5.1 node,
 `SELECT keyspace_name, table_name, gc_grace_seconds FROM system_schema.tables;` and the same for
@@ -544,13 +545,16 @@ the write reaches those nodes only by a repair: repair <table> once the cluster 
 
 <a id="s3b-tools"></a>**Offline sstable tools** on an upgraded node (`sstableupgrade`, `sstabledump`, `sstablemetadata`,
 …): run them with HCD 2.0's `conf/cassandra.yaml` of the `DSE_5_1` mode, so that what they write is `me` with DSE 5.1's
-transaction logs. Do not run `sstablescrub`, `sstablesplit` or `sstableloader` on `oa` data (big sstables of a node run
-outside the mode) in the mode: they would write a deletion or expiration time after 2038 wrong, without a failure. A
-node in the mode refuses an entire-sstable stream of a version DSE 5.1 does not read (appendix A.5). Nodes in the mode
-and nodes without it run together only during the flag drop, which streams nothing between them (no repair and no
-topology change until every node runs `NONE`, F3), so the procedure needs no setting for it. Should data be streamed
-into a node still in the mode by a sender not in it (`sstableloader` included), set `stream_entire_sstables: false` in
-the `cassandra.yaml` that sender runs with (for `sstableloader`, the one it is given).
+transaction logs. Do not run `sstablescrub` or `sstablesplit` on `oa` data (big sstables of a node run outside the mode)
+in the mode: they would write a deletion or expiration time after 2038 wrong, without a failure. No `sstableloader` into
+the cluster during the upgrade: an upgraded node refuses a bulk load while the upgrade is in progress (appendix A.5);
+load data only after the flag drop. During the upgrade the only streams that reach a node in the mode are those of the
+removal of a node lost for good (RUNBOOK.md section 6): the guards of an upgraded node refuse the other streaming
+operations, and section 1 item 5 forbids them on DSE 5.1 nodes. A node in the mode refuses an entire-sstable stream of a
+version DSE 5.1 does not read (appendix A.5). Nodes in the mode and nodes without it run together only during the flag
+drop, which streams nothing between them (no repair and no topology change until every node runs `NONE`, F3) but for the
+removal of a node lost during it: if a node still in the mode refuses an entire-sstable stream from a sender already in
+`NONE`, set `stream_entire_sstables: false` in the `cassandra.yaml` that sender runs with.
 
 ## <a id="s4"></a>4. Rolling a node back to DSE 5.1
 
@@ -724,7 +728,7 @@ node is stopped (F2).
 | `schema push (ignored)` in `compatstatus`, a DSE 5.1 schema version changed | section 0: upgrade no further node and report |
 | `<release> is a DSE 5.1 node of release …, not of DSE 5.1.51` on an upgraded node | upgrade that node to DSE 5.1.51 before it is upgraded to HCD 2.0 |
 | `VIEW_TABLE_ROW` in a report, or a DSE 5.1 node that does not start with `Attempting to load already loaded view`, `MissingColumns` or `No partition columns found` | below |
-| A node, DSE 5.1 or HCD 2.0, gone for good during the upgrade | [RUNBOOK.md section 6](RUNBOOK.md#s6-lost-node), "DSE 5.1" for "DSE 6" in its texts |
+| A node, DSE 5.1 or HCD 2.0, gone for good during the upgrade | [RUNBOOK.md section 6](RUNBOOK.md#s6-lost-node), "DSE 5.1" for "DSE 6" and `DSE_5_1` for `DSE_6` in its texts, but for those of a node in `NONE`, which name DSE 6 (its refusal of a removal ends `run the removal from a node in internode_compatibility_mode DSE_6 (DSE_5_1 in an upgrade from DSE 5.1)`) |
 
 ### <a id="s6-view-row"></a>The row a failed `UNRESTRICT ROWS` on a view leaves
 
@@ -883,9 +887,10 @@ user.
 ### <a id="a5"></a>A.5 Operations, streams and hints, refused or logged
 
 * `<operation> is refused while the DSE 5.1 upgrade is in progress…` (`repair`, `decommission`, `move`, `removenode`,
-  `rebuild`, `import`, `refresh`, `resetlocalschema`, `assassinate`, …; counted in `nodetool compatstatus`), `schema
-  changes are frozen during the DSE 5.1 upgrade…`, `repair is refused during the DSE 5.1 upgrade…`: wait for the flag
-  drop (section 1 item 5).
+  `rebuild`, `import`, `refresh`, `bulk load` (an incoming `sstableloader` stream, logged at WARN by the receiving node,
+  whose sender sees the stream fail), `resetlocalschema`, `assassinate`, …; counted in `nodetool compatstatus`; a node
+  in `NONE` that still sees DSE 5.1 nodes names DSE 6 in these texts), `schema changes are frozen during the DSE 5.1
+  upgrade…`, `repair is refused during the DSE 5.1 upgrade…`: wait for the flag drop (section 1 item 5).
 * `incremental repair is refused in storage_compatibility_mode DSE_5_1: …`: use a full repair, after the flag drop
   (section 5, F3).
 * `internode_compatibility_mode DSE_5_1 refuses the entire sstable <version> streamed from <peer> for <table>: …`: set

@@ -49,24 +49,23 @@ Also validated on DSE 6.9.26: replica placement for replication factor 1 and 2 i
 section 0), counters and batches through DSE and upgraded coordinators of two data centers, with one product in each and
 with a data center running both; the preflight aggregate `READY` on six nodes in two data centers; clients at
 `LOCAL_QUORUM`/`LOCAL_SERIAL`, `QUORUM`/`SERIAL` and `EACH_QUORUM`/`SERIAL` through the upgrades with no failed request
-and no wrong read; in one data center, the assassination of a DSE node lost for good during the upgrade, after the
-refusals before its silence threshold, with its `removenode` refused while another DSE node was alive, and of an HCD 2.0
-node lost for good, with the silence threshold set by the system property (a value below the floor refused at startup,
-one above it taken and logged), the assassination of the live DSE node refused and the lost node's `removenode` refused
-while that DSE node was alive (section 6). On DSE 6.8.65 and 6.9.26, one data center of two or three nodes in one rack:
-the replay of the view updates DSE stored in its batchlog, hints and commit log (section 6), and the order of the
-restart and of the rewrite with `system_info_encryption`, except the replay of encrypted commit log segments and the
-rewrite once every node runs with the setting off (section 1). On DSE 6.8.65, a single node with the SAI pin `aa`: the
-rollback after writes, deletions, flushes and a compaction on HCD 2.0, DSE answering its index queries from HCD 2.0's
-index files with no index build (section 2). On DSE 6.9.27, a patch release newer than the one this version names, one
-data center of three nodes without internode TLS, NodeSync off, a shortened ring delay: after the rollback of the only
-upgraded node, the restart of every DSE node after the last rollback ending the refusals one DSE node still made towards
-the rolled-back node, then the repair on DSE (section 4). On DSE 6.9.26 with authentication, `system_auth` at DSE's
-default (one replica): a single node on DSE's shipped configuration upgraded as it is, flag drop included; one data
-center of three nodes in one rack upgraded as it is, one node at a time with the others up, the preflight's
-`SYSTEM_AUTH_REPLICATION` warning and its mixed-phase remedy as written, and an upgraded node refused at its start while
-another node of the data center was down; with two nodes down, neither started alone and both did when started together
-(section 1 item 7, section 3b, section 5).
+and no wrong read; in one data center, the assassination of a DSE node lost for good during the upgrade, with its
+`removenode` refused while another DSE node was alive, and of an HCD 2.0 node lost for good, the assassination of the
+live DSE node refused and the lost node's `removenode` refused while that DSE node was alive (section 6; the test runs
+had a build that also waited for a period of silence before a node counted as lost). On DSE 6.8.65 and 6.9.26, one data
+center of two or three nodes in one rack: the replay of the view updates DSE stored in its batchlog, hints and commit
+log (section 6), and the order of the restart and of the rewrite with `system_info_encryption`, except the replay of
+encrypted commit log segments and the rewrite once every node runs with the setting off (section 1). On DSE 6.8.65, a
+single node with the SAI pin `aa`: the rollback after writes, deletions, flushes and a compaction on HCD 2.0, DSE
+answering its index queries from HCD 2.0's index files with no index build (section 2). On DSE 6.9.27, a patch release
+newer than the one this version names, one data center of three nodes without internode TLS, NodeSync off, a shortened
+ring delay: after the rollback of the only upgraded node, the restart of every DSE node after the last rollback ending
+the refusals one DSE node still made towards the rolled-back node, then the repair on DSE (section 4). On DSE 6.9.26
+with authentication, `system_auth` at DSE's default (one replica): a single node on DSE's shipped configuration upgraded
+as it is, flag drop included; one data center of three nodes in one rack upgraded as it is, one node at a time with the
+others up, the preflight's `SYSTEM_AUTH_REPLICATION` warning and its mixed-phase remedy as written, and an upgraded node
+refused at its start while another node of the data center was down; with two nodes down, neither started alone and both
+did when started together (section 1 item 7, section 3b, section 5).
 
 <a id="not-validated"></a>**Not validated** (the header's Not validated row; each also marked where it applies; details:
 [reference](RUNBOOK-REFERENCE.md#not-validated)):
@@ -90,9 +89,11 @@ another node of the data center was down; with two nodes down, neither started a
 - DSE's deletions of old view entries in the other data centers ([section 1 item 2](#s1-item2)).
 - The echo request sent again to every peer ([section 3b step 6c](#s3b-step6c)).
 - For a lost node, DSE or HCD 2.0: `removenode` once no other DSE node is alive and `removenode force`, steps 5 to 7,
-  several data centers and DSE 6.8; the moment a silent node starts to count as lost; the procedure in `NONE` mode
-  ([section 6](#s6-lost-node)).
+  several data centers and DSE 6.8; steps 1 to 3 with a build that counts a node as lost as soon as it is down; the
+  refusal of the removals on a node in `NONE` ([section 6](#s6-lost-node)).
 - A view update DSE stored that HCD 2.0 cannot translate, with its WARN ([section 6](#s6-batch)).
+- The refusal of an incoming bulk load (`sstableloader`) (unit and in-JVM tests only) ([section 1 item 5](#s1-item5),
+  [appendix A.7](#a7)).
 - The preflight's `TDE_TABLE` on the four tables `system_info_encryption` encrypts with the setting off, and the
   remedies' texts on the key directory (unit tests only; the test run had the earlier texts)
   ([Required DSE release](#s1-release)).
@@ -550,8 +551,9 @@ configuration before its first start on HCD 2.0.
 
 <a id="s1-item5"></a>**5. No topology or schema changes** for the whole mixed phase: no node added, replaced,
 decommissioned, removed or moved (a node lost for good: section 6), no data center added, no repair, no
-`upgradesstables`, no `import`, no DDL. Upgraded nodes refuse these (appendix A.7); DDL run on a DSE node is not
-prevented (section 0): make sure no application, tool or person runs DDL through any node until the flag drop.
+`upgradesstables`, no `import`, no `sstableloader`, no DDL. Upgraded nodes refuse these (appendix A.7); DDL run on a DSE
+node is not prevented (section 0): make sure no application, tool or person runs DDL through any node until the flag
+drop.
 
 <a id="s1-item6"></a>**6. A full repair first, and a time limit.** Read the deadline: on a DSE node,
 `SELECT keyspace_name, table_name, gc_grace_seconds, nodesync FROM system_schema.tables;`,
@@ -1508,39 +1510,33 @@ setting, or on DSE 6.8, report it.
 
 ### <a id="s6-lost-node"></a>A node lost for good during the upgrade
 
-*(Validated on DSE 6.9.26 in one data center, steps 1 to 3. A DSE node: the generic refusals before the silence
-threshold, a DSE node stopped for a few minutes and started again not counted as lost, then `removenode` refused while
-another DSE node was alive, the assassination allowed with its WARN and the node gone from the ring of the upgraded node
-and of the DSE node. An HCD 2.0 node: the system property of step 2 (a value below the floor refused at startup, one
-above it taken, with its INFO line), the generic refusal before the threshold, then, past it, the assassination of the
-live DSE node refused, `removenode` of the lost node refused while that DSE node was alive (its text naming the DSE node
-and the assassination), the assassination of the lost node allowed with its WARN and the node gone from the rings. Not
-validated: step 4 onwards, several data centers, DSE 6.8, the moment a silent node starts to count as lost, and the
-`NONE` mode.)* For a DSE node or an HCD 2.0 node that will never come back, never for one that is restarting, being
-upgraded or rolled back, or only cut off; every step with the upgrade owner's go-ahead. While the node is in the ring,
-P1 stops every further upgrade.
-1. Confirm out of band that the node is gone for good (its process stopped, its host retired).
-2. Run the HCD 2.0 commands below on an upgraded node that has been up longer than the silence threshold, during which
-   nothing may have been heard of the lost node: by default the largest of 30 minutes, `max_hint_window` and twice the
-   ring delay (3 hours with the default `max_hint_window`). Only with the upgrade owner's decision, the system property
-   `-Dcassandra.internode_compatibility_mode.lost_node_silence_seconds=<seconds>` sets it (in
-   `conf/jvm-server.options`, read at the node's next start, which starts the count again): at least the larger of one
-   minute and twice the ring delay (60 seconds with the default ring delay), otherwise the node refuses to start
-   (appendix A.7); a value it takes is logged at INFO, `A node that is down counts as lost during the DSE 6 upgrade
-   once nothing has been heard of it for <n> seconds …`. Refused with the generic `<operation> is refused while the
-   DSE 6 upgrade is in progress…`: the node does not count as lost there yet; wait.
-3. While DSE nodes other than the lost node are alive: `nodetool assassinate <address>` on an upgraded node; then
+*(Validated on DSE 6.9.26 in one data center, steps 1 to 3, with a build that also waited for a period of silence
+before a node counted as lost. A DSE node: `removenode` refused while another DSE node was alive, the assassination
+allowed with its WARN and the node gone from the ring of the upgraded node and of the DSE node. An HCD 2.0 node: the
+assassination of the live DSE node refused, `removenode` of the lost node refused while that DSE node was alive (its
+text naming the DSE node and the assassination), the assassination of the lost node allowed with its WARN and the node
+gone from the rings. Not validated: steps 1 to 3 with a build that counts a node as lost as soon as it is down, step 4
+onwards, several data centers, DSE 6.8, and the refusal on a node in `NONE`.)* For a DSE node or an HCD 2.0 node that
+will never come back, never for one that is restarting, being upgraded or rolled back, or only cut off; every step with
+the upgrade owner's go-ahead. While the node is in the ring, P1 stops every further upgrade.
+1. Confirm out of band that the node is gone for good (its process stopped, its host retired). HCD 2.0 counts as lost
+   any DSE or HCD 2.0 node that is down for the node running the command: making sure it will not come back is the
+   operator's check, as for `nodetool removenode` in any cluster.
+2. Run the HCD 2.0 commands below on an upgraded node in `DSE_6` that shows the lost node `DN` in `nodetool status`. A
+   node that sees it up refuses them with the generic `<operation> is refused while the DSE 6 upgrade is in progress…`
+   (step 1 again). A node in `NONE` refuses them while it still sees DSE nodes (appendix A.7).
+3. While DSE nodes other than the lost node are alive: `nodetool assassinate <address>` on the node of step 2; then
    `nodetool status` on every DSE node must no longer list it, otherwise stop and report. Until F3, reads at `QUORUM`
    or `LOCAL_QUORUM` can miss writes that reached only the lost node and one other replica.
 4. Once no DSE node other than the lost node is alive (the others upgraded, or lost too):
-   `nodetool removenode <host id>` on an upgraded node; if it hangs, `nodetool removenode force`.
+   `nodetool removenode <host id>` on the node of step 2; if it hangs, `nodetool removenode force`.
 5. No replacement during the upgrade: an upgraded node refuses to start as one, its text naming the removal. Remove
    the node (steps 3 and 4) and add a new node after the flag drop.
 6. After a rollback to DSE, the removed node is back in DSE's ring, down: remove it there with DSE's
    `nodetool removenode`.
 7. F1 must find the node neither in `compatstatus` nor in `dse-peers-seen` (otherwise report it); F3 as usual.
 
-Each allowed removal logs a WARN, expected: `Allowing the removal of the DSE 6 node <node>, silent for <n> seconds, …`
+Each allowed removal logs a WARN, expected: `Allowing the removal of the DSE 6 node <node>, which is down, …`
 (`… of the node <node> of this software, …` for an HCD 2.0 node), `Allowing the assassination of …` or
 `Allowing the forced removal of the lost nodes [<nodes>], …`.
 
@@ -1667,16 +1663,17 @@ the flag drop, report it.
 
 `<operation> is refused while the DSE 6 upgrade is in progress…` (`repair`, `decommission`, `move`, `removenode`,
 `removenode force`, `rebuild`, `bootstrap resume`, `join` (a node that has not completed its bootstrap),
-`upgradesstables`, `recompress_sstables`, `import`, `refresh`, `assassinate`, `resetlocalschema`, `changing
+`upgradesstables`, `recompress_sstables`, `import`, `refresh`, `bulk load` (an incoming `sstableloader` stream, logged
+at WARN by the receiving node, whose sender sees the stream fail), `assassinate`, `resetlocalschema`, `changing
 paxos_variant to <variant>`; counted in `nodetool compatstatus`), and at startup `bootstrapping a new node … is
 refused…` or `replacing a node is refused…` (an upgraded node's text names the removal of a node lost for good) — wait
 for the flag drop (section 1 item 5); for a node gone for good, DSE or HCD 2.0, section 6, "A node lost for good during
 the upgrade" (a generic refusal of `assassinate` or `removenode` of such a node: section 6, step 2).
 `removenode of <lost node> lost for good is refused while DSE 6 nodes not known to be lost are in the cluster…`
 (`<lost node>`: `the DSE 6 node <node>` or `the node <node> of this software`) — section 6, step 3.
-`-Dcassandra.internode_compatibility_mode.lost_node_silence_seconds=<value> is refused: …` (refused at startup, in
-either mode) — set a whole number of seconds at least as large as the text says, or remove the option for the default
-(section 6, step 2).
+`<operation> is refused while the DSE 6 upgrade is in progress (internode_compatibility_mode: NONE, …); a node
+without the mode cannot tell a DSE 6 node that is down from one that is up…` (`removenode`, `assassinate`,
+`removenode force`) — run the removal on an upgraded node in `DSE_6` (section 6, step 2).
 `repair is refused during the DSE 6 upgrade…` — run repair after the flag drop. `schema changes are frozen during the
 DSE 6 upgrade…` — run the DDL after the flag drop; do not use `allow_ddl`. `<permissions> cannot be granted with
 internode_compatibility_mode DSE_6…` (an explicit `GRANT UNMASK` or `SELECT_MASKED`) and the client warning

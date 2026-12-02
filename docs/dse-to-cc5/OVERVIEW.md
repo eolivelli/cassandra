@@ -71,13 +71,13 @@ In the other direction, HCD 2.0 reads what DSE left behind. At its first start i
 DSE's hints files and delivers those hints.
 
 **It freezes the cluster's shape.** Upgraded nodes refuse schema changes. They also refuse topology and on-disk changes,
-such as bootstrap, replace, decommission, removenode, rebuild, repair and sstable import. One exception: a node, DSE or
-HCD 2.0, that is gone for good, and that nothing has been heard of for a while, can be removed (the runbook's section 6,
-not validated). DSE nodes cannot be changed, so they refuse none of these: the operator must make sure nobody runs them
-through a DSE node. Upgraded nodes also refuse to start while some DSE access controls they cannot enforce still exist
-(`RESTRICT` and row-level access control). The preflight tool blocks on the others, or the node drops them, which
-removes access, never grants it ([SECURITY.md](SECURITY.md)). Upgraded nodes also refuse to start while DSE features
-outside DSE core are in use.
+such as bootstrap, replace, decommission, removenode, rebuild, repair, sstable import and bulk load. One exception: a
+node, DSE or HCD 2.0, that is gone for good can be removed from an upgraded node still in the compatibility mode, once
+the operator has made sure it will not come back (the runbook's section 6, not validated). DSE nodes cannot be changed,
+so they refuse none of these: the operator must make sure nobody runs them through a DSE node. Upgraded nodes also
+refuse to start while some DSE access controls they cannot enforce still exist (`RESTRICT` and row-level access
+control). The preflight tool blocks on the others, or the node drops them, which removes access, never grants it
+([SECURITY.md](SECURITY.md)). Upgraded nodes also refuse to start while DSE features outside DSE core are in use.
 
 **It keeps the way back open, until the flag drop.** Any upgraded node can go back to DSE on its own. The rollback
 restores the node's system tables from a snapshot taken at its upgrade, and DSE's node metadata, if HCD 2.0 moved it,
@@ -289,7 +289,7 @@ reviewer should look hardest.
 | DSE keyspaces in the schema | Loads DSE's own keyspaces, those with `LocalStrategy` included, and defers the system-table additions DSE lacks. | `schema/DseSystemKeyspaces`, `schema/Schema`, `schema/SchemaConstants`, `schema/SchemaKeyspace`, `db/Keyspace`, `tracing/TraceKeyspace` | Shared path: a new list of the keyspaces that own token ranges, used by bootstrap, pending ranges, repair, size estimates and many `StorageService` operations, among them the effective ownership that `nodetool status`, `ring` and `describecluster` show without a keyspace. It is the same list as before when no keyspace uses `LocalStrategy`, and DSE's two such keyspaces are accepted in every mode. |
 | Auth and DSE access controls | Reads DSE's permission names and resources, drops DSE-only grants, and refuses to start on `RESTRICT` and row-level access control. | `auth/CassandraAuthorizer`, `auth/AuthConfig`, `auth/Resources`, `service/Dse6AccessControlCheck` | Shared path: `CassandraAuthorizer`. In every mode it reads DSE's grants of `UPDATE` and `TRUNCATE` as `MODIFY`; only DSE writes them. Outside the modes, on a `system_auth` that came from DSE, each node fills the reverse index of the permissions once (after DSE 5.1, each node that ran in the mode); a cluster that never ran DSE pays a metadata lookup and one local read at setup and at each drop of a resource. |
 | Gossip | DSE's gossip states and their numbering, the echo retries to DSE nodes, and the gossip exchange with DSE peers. | `gms/DseGossipStates`, `gms/DseEchoRetries`, `gms/EndpointState`, `gms/Gossiper`, `gms/GossipDigestAck` | Shared path: the gossip state serializer and the digest handlers. |
-| Operational guards and the schema freeze | Refuses schema changes, topology changes, repair, import and similar operations during the upgrade, and the reads DSE cannot serve. | `service/DseUpgradeGuards`, `service/DseReadGuard`, `service/StorageService`, `service/StorageProxy`, `cql3/statements/schema/AlterSchemaStatement` | Calls on shared entry points. The guards also act in `NONE` while a DSE peer is known; they are inert in a cluster that never ran DSE. |
+| Operational guards and the schema freeze | Refuses schema changes, topology changes, repair, import, bulk loads and similar operations during the upgrade, and the reads DSE cannot serve. | `service/DseUpgradeGuards`, `service/DseReadGuard`, `service/StorageService`, `service/StorageProxy`, `cql3/statements/schema/AlterSchemaStatement`, `streaming/StreamDeserializingTask` | Calls on shared entry points, among them the first message of every incoming stream session (`StreamDeserializingTask`), checked for a bulk load only. The guards also act in `NONE` while a DSE peer is known; they are inert in a cluster that never ran DSE. |
 | Startup checks | Refuses `DSE_6` on a node that already ran without it, without the SAI pin, or with a DSE version to gossip that it may not use; warns about EC2 names that differ from DSE's; refuses `NONE` while a DSE peer or the upgrade marker remains. | `service/StartupChecks`, `service/Dse6SaiVersionPin`, `service/DseUpgradeMarker`, `service/CassandraDaemon`, `locator/Ec2Snitch` | Runs in `NONE` too. Inert on a node that never saw DSE. |
 | The preflight tool | `dsepreflight`: the offline check of a DSE node, the cluster aggregate and the Paxos rollback listing. | the `tools/dsepreflight/*` classes, the `tools/bin/dsepreflight` script | None: a new offline tool. |
 | `nodetool compatstatus` | The operator's view of the mode, the peers and the refusals, and the JMX attributes behind it. | `tools/nodetool/CompatStatus`, `tools/NodeProbe`, `net/MessagingServiceMBeanImpl` | None: a new command and new read-only attributes. |
