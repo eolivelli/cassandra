@@ -3884,10 +3884,11 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    2026-10-31, an HCD 2.0 node validated the same way, with the property of the silence threshold (30 seconds refused at
    startup, 120 taken); step 4 onwards, several data centers, DSE 6.8, the moment a silent node starts to count as
    lost and `NONE` mode (every run in `DSE_6`) still not validated.*; the threshold as a property is open
-   (recommended: no; decided otherwise in 3dy, "7.2.16: ye", 7.1.37; done in 3dz). P14 (#92, `ded2a3386f`), P19 (#93,
-   `dc096521d7`), P15 (#95, `be1fd14788`), P20 (#96, `7255ad8d9e`), P16 (#97, `fdb49d804d`) and P17 (#98, `6e1d0ee6ef`)
-   are open, draft, label `dse6-split`, their fixes on the integration branch (`8893a373d2`, `e19fe7d865`, `9bdd59de4d`,
-   `1751a64229`, `703b9d6d6f`, `c5f79d64e4`); P21 needs a base with both branches of P13 (proposed: the preview branch).
+   (recommended: no; decided otherwise in 3dy, "7.2.16: ye", 7.1.37; done in 3dz; the threshold itself removed by 3fo).
+   P14 (#92, `ded2a3386f`), P19 (#93, `dc096521d7`), P15 (#95, `be1fd14788`), P20 (#96, `7255ad8d9e`), P16 (#97,
+   `fdb49d804d`) and P17 (#98, `6e1d0ee6ef`) are open, draft, label `dse6-split`, their fixes on the integration branch
+   (`8893a373d2`, `e19fe7d865`, `9bdd59de4d`, `1751a64229`, `703b9d6d6f`, `c5f79d64e4`); P21 needs a base with both
+   branches of P13 (proposed: the preview branch).
    The runbook and its reference quote P15's, P16's and P17's texts (appendices A.3, A.4, A.7, A.9), awaiting the
    owner's approval. `OVERVIEW.md` §8's counts measured again against `b8bdd16490` (151 main files, +22,896/−541; 843
    test files, +59,858/−289; 994 files, +82,754/−830). Details in `HISTORY.md` (2026-10-30).
@@ -3914,9 +3915,9 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    block", "P24: yes": the plain fallback refused in `DSE_6` towards a pre-4.0 or unknown peer (P18 follow-up), a lost
    HCD 2.0 node removable and the replacement refusal reworded (P15 follow-up), P21 on the preview branch, "or repair
    the view" (P20 follow-up), the view updates DSE stored on its own disk translated by a new P26 on P20, the label kept
-   on the preview's origin PR, the lost-node silence threshold a property (P15 follow-up), both new preflight findings
-   blocking; recorded as decided, the code in progress (`plan/patches.md` 7.1.33 to 7.1.40). Details in `HISTORY.md`
-   (2026-10-30, 3dy).
+   on the preview's origin PR, the lost-node silence threshold a property (P15 follow-up; *superseded by 3fo*), both new
+   preflight findings blocking; recorded as decided, the code in progress (`plan/patches.md` 7.1.33 to 7.1.40). Details
+   in `HISTORY.md` (2026-10-30, 3dy).
 3dz. (2026-10-30) **The follow-ups of P15, P18 and P20 done, P26 opened.** P20's second commit (`8bce824c5b`): the
    advice of a kept view batch repairs the view on every node first (7.2.13). P18's second commit (`c840621f9c`): in
    `DSE_6` no plain-text retry of a connection the configuration encrypts to a peer not known at 4.0 or later, for
@@ -3924,17 +3925,18 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    owner, 7.1.41), with a WARN once per peer (7.2.11). P26 (#104, `7c43bffe6e`, on P20, merging after #75): the view
    updates DSE stored in its batchlog, hints and, beyond the plan, commit log translated when the catalog lists exactly
    the hidden column, else a WARN once per view and the behaviour of before; none outside `DSE_6` (7.2.14). P15's second
-   commit (`8a4b6c9b18`): a lost node of this software removable like a lost DSE 6 node, the replacement's refusal
-   naming only the removal, the silence threshold the property
+   commit (`8a4b6c9b18`): a lost node of this software removable like a lost DSE 6 node (*in `DSE_6` only since 3fo*),
+   the replacement's refusal naming only the removal, the silence threshold the property
    `cassandra.internode_compatibility_mode.lost_node_silence_seconds` (floor the larger of one minute and twice the ring
-   delay, refused below it at startup), the test hook gone (7.2.18, 7.2.16); P16 and P17 restacked (`9a9b2aead8`,
-   `bdc0f8c00e`). On the integration branch `cdfe5b5737`, `a47965428c`, `a19d77fdaa` and `c033c63435`. Every PR of the
-   series, and the preview's mock PR, found ported to origin (`datastax/cassandra` #2751 to #2764). The preview branch
-   rebuilt (`a7b7c2fcf5`: P00, P17, P18, P26) and P21 to P25 rebased on it; P22 amended (`180569f3ab`, on the
-   integration branch `2b49cfe285`): DSE encrypts its hints with `dse.yaml`'s `system_info_encryption`, not
-   `transparent_data_encryption_options`, and the remedy names it, the restart and the key kept in place (7.2.19, done;
-   the documents corrected); the tool's TDE texts put to the owner (7.2.22; fixed as the owner decided, 7.1.42: P22's
-   follow-up `d99b74159b`, P23 to P25 rebased on it, `57a86d1e49` for the integration branch). The completeness check:
+   delay, refused below it at startup), the test hook gone (7.2.18, 7.2.16; *the silence and the property superseded on
+   2026-12-02 by decision 3fo*); P16 and P17 restacked (`9a9b2aead8`, `bdc0f8c00e`). On the integration branch
+   `cdfe5b5737`, `a47965428c`, `a19d77fdaa` and `c033c63435`. Every PR of the series, and the preview's mock PR, found
+   ported to origin (`datastax/cassandra` #2751 to #2764). The preview branch rebuilt (`a7b7c2fcf5`: P00, P17, P18, P26)
+   and P21 to P25 rebased on it; P22 amended (`180569f3ab`, on the integration branch `2b49cfe285`): DSE encrypts its
+   hints with `dse.yaml`'s `system_info_encryption`, not `transparent_data_encryption_options`, and the remedy names it,
+   the restart and the key kept in place (7.2.19, done; the documents corrected); the tool's TDE texts put to the owner
+   (7.2.22; fixed as the owner decided, 7.1.42: P22's follow-up `d99b74159b`, P23 to P25 rebased on it, `57a86d1e49` for
+   the integration branch). The completeness check:
    no split error. The documents: the runbook's section 6 entry "A node lost for good during the upgrade" (DSE or HCD
    2.0, the property, the new texts, still not validated until A62; *Update (2026-10-31, A62 and A63): A62, 2026-10-30,
    a DSE node validated on DSE 6.9.26 in one data center up to its assassination; A63, 2026-10-31, an HCD 2.0 node
@@ -6106,6 +6108,91 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    11. Open nit for P23, not fixed in code this round: the tool's `UNLOADABLE_CLASS` message says "an upgraded node
        refuses to start with them" also for an index with no `class_name` option, which the node's startup check skips
        (`PREFLIGHT.md` says so).
+
+3fo. (2026-12-02) **P15's review: no lost-node silence, bulk loads refused, no messaging flag; a node without the mode
+   refuses the removals; P15 changed, the series above it rebuilt; the sync skill's author check widened.**
+   1. The review. Zhao reviewed P15 (fork #95, origin `datastax/cassandra#2755`) on 2026-12-02, with three points. (a)
+      The lost-node silence goes: no `cassandra.internode_compatibility_mode.lost_node_silence_seconds`, no default of
+      the largest of 30 minutes, `max_hint_window` and twice the ring delay, no startup check
+      (`StartupChecks.checkLostNodeSilence`) and no `StorageService.DEFAULT_RING_DELAY_MILLIS`; a node is lost for the
+      guards when it is down for the node that runs the command and of a known kind (a DSE 6 node, or a node of this
+      software), and the operator makes sure it will not come back, as for `removenode` in any cluster. The usual
+      protections stay: `removenode` refuses a node alive to the coordinator, and `removenode` and `assassinate` fail
+      when the node's gossip generation (for `assassinate`, also its heartbeat) changes during the ring delay.
+      `removenode` (streaming) still needs every DSE 6 node still in the cluster to be lost; `assassinate` and
+      `removenode force` do not. The defect that motivated it: `removenode` refreshes the gossip update timestamp of its
+      target (`Gossiper.advertiseRemoving`), on which the silence was measured, so a failed removal postponed
+      `removenode force` and `assassinate` by a whole window. (b) `DseUpgradeGuards.pre40Peers()` reads no messaging
+      versions in a tool or a client (`DatabaseDescriptor.isClientOrToolInitialized()`) instead of keying on
+      `MessagingService.isInstantiated()`, which is gone: P15 no longer changes `MessagingService`. (c) An incoming bulk
+      load (a `StreamInitMessage` of `BULK_LOAD`: `sstableloader`) is refused by `StreamDeserializingTask` while the
+      upgrade is in progress (`DSE_6`, or `NONE` with a DSE 6 peer recorded), the same rule as `nodetool import` and
+      `refresh`: the receiving node logs a WARN with the plan id and counts it under `bulk load` in `nodetool
+      compatstatus`, once per stream session; the sender gets `SESSION_FAILED`; no session is created.
+   2. A consequence of (a), drawn by the rework: a node without the mode never sees a DSE 6 node up (it completes no
+      echo with one), so without the silence it would count every DSE 6 node as lost. While DSE 6 nodes are recorded it
+      refuses `removenode`, `assassinate` and `removenode force` outright: "<operation> is refused while the DSE 6
+      upgrade is in progress (internode_compatibility_mode: NONE, but DSE 6 peers are in the cluster: [<peers>]); a node
+      without the mode cannot tell a DSE 6 node that is down from one that is up: run the removal from a node in
+      internode_compatibility_mode DSE_6" (from P31 on: "… DSE_6 (DSE_5_1 in an upgrade from DSE 5.1)"); the removal is
+      run from a node in the mode. The procedure does not reach that refusal once every node runs `NONE` (F1 leaves no
+      DSE node), so a node lost then is removed or replaced as in any cluster.
+   3. Reversed: the silence threshold of 3dx and its property (3dy and 3dz: `plan/patches.md` 7.1.37 and 7.2.16, 1.6's
+      row), and the removal of a lost node in `NONE` as in `DSE_6` (3dx, extended by 3dz to a node of this software;
+      7.1.39, 1.2's row of P15), now refused (item 2). The lab runs A62 and A63 stay a validation of the refusals and of
+      the assassination they observed, with a build that also waited for the silence; the procedure with the new build
+      is not validated.
+   4. The change: P15's new commit `d1f6da1dd91` on `rework/dse6/p15-guards` (local): `DseUpgradeGuards` (`isLostNode`
+      without the silence, `isClientOrToolInitialized`, `BULK_LOAD`, the WARNs "which is down", the refusal of item 2),
+      `StreamDeserializingTask` (the refusal), `StartupChecks`, `CassandraRelevantProperties`, `MessagingService` and
+      `StorageService` (hunks of P15 taken out). Tests: new `StreamDeserializingTaskBulkLoadTest` (the receive path), a
+      bulk-load step in in-JVM `Dse6GuardsTest`, the bulk load and the removals without the mode in
+      `Dse6UpgradeGuardsTest`; the lost-node tests run in `DSE_6` only, and in in-JVM `Dse6LostDseNodeTest` the removals
+      without the mode are replaced by their refusal; `DseUpgradeGuardsWithoutMessagingTest` runs as a tool; the tests
+      of the silence removed. Gate as run on P38's head `de31448cce8` (JDK 17): `Dse6UpgradeGuardsTest` (28),
+      `Dse51UpgradeGuardsTest` (9), `Dse6StartupChecksTest` (37), `Dse51StartupChecksTest` (24),
+      `StreamDeserializingTaskBulkLoadTest` (2), `DseUpgradeGuardsWithoutMessagingTest` (1),
+      `CassandraEntireSSTableStreamReaderDse51Test` (2), `InternodeCompatibilityModeTest` (21); in-JVM `Dse6GuardsTest`
+      (9), `Dse6LostDseNodeTest` (3), `Dse6LostNodeOfThisSoftwareTest` (2), `Dse6ResourceIndexFillTest` (3; two runs
+      failed on a port held by another test cluster on the machine, then passed on a free port); checkstyle; all green.
+      At P17 and the preview: the build and `Dse6UpgradeGuardsTest` (28). At P15's own head `d1f6da1dd91` no run is
+      recorded after its last amend (the earlier runs of the commit, `Dse6UpgradeGuardsTest` (26) and in-JVM
+      `Dse6LostDseNodeTest` (3), were before the remedy text changed): to run there before the push.
+   5. The reader documents (`RUNBOOK.md`, `RUNBOOK-REFERENCE.md`, `RUNBOOK-DSE51.md`, `OVERVIEW.md`) updated at the
+      source on this branch: section 6's lost node without a silence, run from an upgraded node in `DSE_6`, the refusal
+      in `NONE`, the WARNs, appendix A.7 without the property's startup refusals and with `bulk load`, section 1 item 5
+      and `RUNBOOK-DSE51.md` section 3b (`sstableloader` only after the flag drop), the validated lists (the test runs
+      had a build that also waited for a silence). The DSE 5.1 texts (`RUNBOOK-DSE51.md` section 3b, A.5, the row of
+      section 6) checked against the rebuilt P38 (`de31448cce8`): "DSE 5.1" for "DSE 6" and `DSE_5_1` for `DSE_6`, but
+      for the texts of a node in `NONE`, which name DSE 6 (P31's convention), its refusal of a removal ending "… DSE_6
+      (DSE_5_1 in an upgrade from DSE 5.1)"; section 3b says, as P34's javadoc, that during the upgrade only the streams
+      of a lost node's removal reach a node in the mode.
+   6. The review guide (`rework/dse6/review-guide`) not updated in this round: the places of P15's brief and of the
+      guide's section 6 that the change makes false, and three candidate rules for section 8 (a guard does not key on a
+      clock that the guarded operation itself resets; no tunable threshold where the stock checks and the operator's
+      confirmation already apply; a refusal of one entry point of an operation applies to all of them: import, refresh,
+      bulk load), listed for the owner.
+   7. Rebuilt locally (to be pushed), the 22 branches of the push plan, from P15 to P38; P16, P28, P31, P33, P34 and P38
+      needed a manual resolution of conflicts (not recorded here in detail), and P34's texts were amended
+      (`conf/cassandra.yaml`: the guards of the mode "refuse every import, refresh and bulk load"; the javadoc of
+      `CassandraEntireSSTableStreamReader`: during the upgrade only the streams of a lost node's removal reach a node in
+      the mode). Heads: P15 `d1f6da1dd91`; P16 `211d2e07d05`; P17 `de4edae9283`; the preview `f92297228e1`; P21
+      `9e3d164afa6`; P40 `6dd089c3871`; P22 `d90e315701b`; P23 `154aac630a9`; P24 `59dce1d83c8`; P25 `1c28fe2a8b7`; P27
+      `4a2a57bd3b8`; P28 `b7bf92321a7`; P29 `7609cd1d71b`; P30 `f283635929e`; P31 `c2b45c5fb60`; P32 `81f2deb7024`; P33
+      `6272d7f3cba`; P34 `3499a1bee83`; P35 `a6b1b756e9a`; P36 `6b8eb8d5797`; P37 `bcddd7a7895`; P38 `de31448cce8`. Not
+      in the push plan: the port to `dse-to-cc5-split-fixes` and P39; the push and the sync to origin follow.
+   8. The sync skill (`.bob/skills/dse6-pr-sync`, on the private integration branch: `94c03dfe9dd`, 2026-12-01, author
+      `enrico.olivelli@ibm.com`): the author check accepts every commit whose author email is at `ibm.com` (a local part
+      of ASCII letters, digits and `.` `_` `%` `+` `-`, the domain `ibm.com` exactly, any case; look-alike domains,
+      empty and malformed emails fail), on the git side and on the GitHub side alike, and still refuses co-authors (a
+      `Co-authored-by` trailer, or a commit GitHub lists with no author or more than one); several authors in one PR are
+      fine. The `RETARGET` rebases keep each commit's author and are committed as `Enrico Olivelli
+      <enrico.olivelli@ibm.com>`. A `--merge` of a PR with several authors prints them (`AUTHORS=`) and asks consent
+      with `DESPITE commits by <k> authors, the squash by <login> alone`: the squash credits the gh user only. Mock
+      suite: 1181 checks in 67 scenarios (was 1061 in 61). Open question (`plan/patches.md` 7.2): whether GitHub adds
+      `Co-authored-by` lines of its own to the squash of a pull request with several authors (if it does, the skill's
+      check after the merge stops the plan with the squash already merged); to test on a scratch repository before P06
+      is merged.
 
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
