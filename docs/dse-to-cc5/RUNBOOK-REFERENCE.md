@@ -159,6 +159,8 @@ In detail:
   - without internode TLS, before the `all` cluster: a DSE coordinator's write at `ALL` failing at once behind upgraded
     forwarders (every forwarder of the data center upgraded first on HCD 2.0 and one of its nodes refusing large
     mutations on purpose): `WriteFailure` at once through the DSE nodes, as with every node on DSE.
+- **DSE's commit log at the first start, in every run of this list:** a build that renamed each DSE commit log segment
+  read at the first start with the suffix `.replayed` instead of deleting it (section 3b step 4).
 - **DSE 6.8.65, two data centers, development runs (not validated):** without internode TLS, the same steps as on DSE
   6.9.26, with no failed request; with `internode_encryption: dc`, then `all`, one data center partly upgraded and
   rollbacks with steps 5 and 6, no node showing the rolled-back node `DN` (DSE 6.8 listens on `ssl_storage_port`), and
@@ -205,6 +207,9 @@ data centers and were not validated are marked *(several data centers: not valid
   decoded"; section 3b step 3b): no test run had one.
 - The refusal of an incoming bulk load (`sstableloader`) during the upgrade (section 1 item 5, appendix A.7): unit and
   in-JVM tests only.
+- The deletion of each DSE commit log segment read at the first start, after the flush of what it replayed, and its INFO
+  line (section 3b step 4, appendix A.10): unit and in-JVM tests only, the test runs having had a build that renamed the
+  segments instead.
 - The preflight's `TDE_TABLE` on the four tables `system_info_encryption` encrypts with the setting off, and the
   remedies' texts on the key directory and its keytab (section 1, "Required DSE release"): unit tests only, the test run
   having had the earlier texts.
@@ -1427,24 +1432,23 @@ If one of these shows a start, copy nothing for sub-step 3: go to the paragraph 
 
 **3.** The preflight check, on the stopped node: `dsepreflight`, run as in section 1 item 0 but without `--nodetool`
 (DSE is down; the tool only reads the node's files), and with `--json /tmp/preflight-wayback-$(hostname).json` (section
-1 item 0's report is kept as it is), reports no `NODE_RAN_HCD`, no `COMMITLOG` note
-`commit log segments already replayed by HCD 2.0` and no `COMMITLOG_VERSION`. Ignore the other findings, but the check
-could not be made, and does not count, when the tool exits 2 (nothing inspected: a usage error, or
+1 item 0's report is kept as it is), reports no `NODE_RAN_HCD` and no `COMMITLOG_VERSION`. Ignore the other findings,
+but the check could not be made, and does not count, when the tool exits 2 (nothing inspected: a usage error, or
 `the inspection failed: …`) or reports a `COMMITLOG_VERSION` that says `cannot list the commit log directory`, a
 `COMMITLOG` note `no commit log directory at …` (a wrong commit log path), a `NOT_A_DSE_NODE` (a wrong or missing
 metadata directory), an `INSPECTION_ERROR` of the commit log or the metadata directory, or an `UNREADABLE_INPUT`: fix
 the tool's options (for example `--conf-dir`) or the permissions (run it as root or as DSE's OS user) and run it again;
-if it still cannot inspect the node, stop and report. A rollback removes the files behind the three findings (section 4:
-HCD 2.0's commit log segments, `commitlog/*.log.replayed`, `dse-peers-seen` and the import marker
-`metadata/nodes/.imported-by-hcd`), so they hold on a node upgraded again too. Run the tool from a scratch directory
-with room for the unpacked tarball: the HCD 2.0 tarball file, which the staging keeps on the node, unpacked into, for
-example, `/tmp/hcd-check`, with `JAVA_HOME=<jdk17> /tmp/hcd-check/tools/bin/dsepreflight`. If the node lacks the tarball
-file or JDK 17, copy them into a scratch directory, JDK 17 as its tarball or its unpacked tree: from the staging host,
-or from another node through the jump host, with `scp -rp <staging host>:<path> <scratch directory>` run on this node,
-pushed from a jump host, or `tar -c … | ssh <this node> tar -x …` (do not assume `rsync`, or ssh between production
-nodes). Never copy another node's `<hcd>`: an upgraded node's `logs/`, its `conf/` with its addresses, data center and
-rack, and its `data/` would come along. Never write into `<hcd>` or `CASSANDRA_LOG_DIR`: they hold the evidence of
-sub-step 2, kept for the report, and `<hcd>` is the staging.
+if it still cannot inspect the node, stop and report. A rollback removes the files behind the two findings (section 4:
+HCD 2.0's commit log segments, `dse-peers-seen` and the import marker `metadata/nodes/.imported-by-hcd`), so they hold
+on a node upgraded again too. Run the tool from a scratch directory with room for the unpacked tarball: the HCD 2.0
+tarball file, which the staging keeps on the node, unpacked into, for example, `/tmp/hcd-check`, with
+`JAVA_HOME=<jdk17> /tmp/hcd-check/tools/bin/dsepreflight`. If the node lacks the tarball file or JDK 17, copy them into
+a scratch directory, JDK 17 as its tarball or its unpacked tree: from the staging host, or from another node through the
+jump host, with `scp -rp <staging host>:<path> <scratch directory>` run on this node, pushed from a jump host, or
+`tar -c … | ssh <this node> tar -x …` (do not assume `rsync`, or ssh between production nodes). Never copy another
+node's `<hcd>`: an upgraded node's `logs/`, its `conf/` with its addresses, data center and rack, and its `data/` would
+come along. Never write into `<hcd>` or `CASSANDRA_LOG_DIR`: they hold the evidence of sub-step 2, kept for the report,
+and `<hcd>` is the staging.
 
 **If sub-step 2 or 3 shows that HCD 2.0 started since the drain**, DSE must not start on this node (it refuses HCD 2.0's
 commit log, step 3): a refusal at startup is handled as step 4 says (its text in appendix A; fix the setting and start
@@ -1633,7 +1637,8 @@ from the staging (section 3), then 3a.
    refuses and the relative paths it found.
 3b. <a id="s3b-step3b"></a>Do not delete DSE's hints files: HCD 2.0 converts them at its first start (step 4) and
    delivers them, to upgraded and DSE nodes alike. Hints for a host id no longer in the ring, for a table that no longer
-   exists, naming a column HCD 2.0 does not know or past their expiry are dropped and counted. *(The column: not
+   exists, naming a column HCD 2.0 does not know or past their expiry (older than the smallest `gc_grace_seconds` of
+   their tables: `E expired` in the summary of step 4) are dropped and counted, never delivered. *(The column: not
    validated.)* A DSE hint that updates a materialized view names the view's hidden column: HCD 2.0 translates it, as
    it does the view data of DSE nodes, and delivers the hint, when DSE's `system_schema.hidden_columns` on the node
    lists exactly that column for the view; otherwise it logs the WARN of appendix A.10 once per view and drops the hint,
@@ -1644,10 +1649,11 @@ from the staging (section 3), then 3a.
    once, from DSE's hints, from DSE's batches and from HCD 2.0's own batches, with the cells and write timestamps of the
    original writes, which is harmless (seen on both releases: 11 view updates delivered three times, 11 from DSE's hints
    file and 22 from the batchlog replay).
-4. <a id="s3b-step4"></a>Start it and enable it at boot (`systemctl enable --now hcd`). Expected WARNs at this first
-   start: `Running in internode_compatibility_mode DSE_6: …` (appendix A.1) and, for each DSE commit log segment,
-   `Commit log segment <file> was written by DataStax Enterprise 6 and read at the start …` (appendix A.10). If it held
-   DSE hints files, expect `DSE 6 compatibility mode: converting N hints file(s) written by DataStax Enterprise 6 ...`,
+4. <a id="s3b-step4"></a>Start it and enable it at boot (`systemctl enable --now hcd`). Expected at this first start:
+   the WARN `Running in internode_compatibility_mode DSE_6: …` (appendix A.1) and, for each DSE commit log segment, the
+   INFO `Commit log segment <file> was written by DataStax Enterprise 6 and read at the start … Deleted (what it
+   replayed is flushed) so that it is not replayed again.` (appendix A.10). If it held DSE hints files,
+   expect `DSE 6 compatibility mode: converting N hints file(s) written by DataStax Enterprise 6 ...`,
    one `converted the hints file ...` line per file and a summary ending `0 left in place after a failure; H hint(s)
    converted, D dropped (0 for a host not in the ring, 0 for an unknown table, 0 for an unknown column, E expired)`
    (earlier in it, `G gone before their conversion` counts the files that disappeared before HCD 2.0 read them), and no
@@ -2158,13 +2164,14 @@ file that is also in the snapshot; the block copies it back when it runs again.)
 `schema.cql` are not table files: the block removes their copies. Then remove the files HCD 2.0 left (paths relative to
 DSE's base data directory, `/var/lib/cassandra` for a package install; its commit log segments
 `commitlog/CommitLog-7-*.log`, flushed by the successful drain of step 4: DSE refuses them, `Unsupported commit log
-version 7`; `commitlog/*.log.replayed`; its hints `hints/*-2.hints`, `hints/*-2.crc32`, `hints/*-2-Statistics.hints`,
+version 7`; its hints `hints/*-2.hints`, `hints/*-2.crc32`, `hints/*-2-Statistics.hints`,
 `saved_caches/*`, `<first data directory>/system/_paxos_repair_state/` (the block has moved its files into the
 quarantine), `metadata/nodes/.imported-by-hcd`, `metadata/nodes/.hcd-import-marker.tmp`, `metadata/dse-peers-seen`,
 `metadata/dse-peers-seen.tmp`); keep the `bb` sstables, DSE's own hints, `metadata/nodes/local` and
-`metadata/nodes/peers` (no DSE segment `CommitLog-680-*` can be in the commit log directory: DSE cannot have run since
-the upgrade), and the transaction logs `bb_txn_<type>_<id>.log` that a drain or a crash left in the table directories of
-the other keyspaces: in `DSE_6` HCD 2.0, the node and the offline tools, names its transaction logs for DSE and writes
+`metadata/nodes/peers` (no DSE segment `CommitLog-680-*` is expected in the commit log directory: HCD 2.0 deletes those
+it replays at its first start, and DSE cannot have run since the upgrade; if one is there, stop and report), and the
+transaction logs `bb_txn_<type>_<id>.log` that a drain or a crash left in the table directories of the other keyspaces:
+in `DSE_6` HCD 2.0, the node and the offline tools, names its transaction logs for DSE and writes
 their remove records with the update time DSE checks, and DSE completes such a log at its start. Then `find <DSE's data
 directories> -name 'bti-*_txn_*.log' -not -path '<quarantine>/*'` must print nothing: such a log is not expected (it
 comes only from HCD 2.0 run with a configuration other than `DSE_6`, such as an offline tool run with another
@@ -2433,8 +2440,8 @@ peers, are deleted by hand while the node is stopped (F2).
 - <a id="s5-f2"></a>F2. One node at a time: set `internode_compatibility_mode: NONE` in `cassandra.yaml` and remove
   `-Dcassandra.sai.latest.version=...`; `nodetool disablebinary`, then wait 15 s ("Stopping a node" at the top);
   `nodetool drain`, check that it succeeded (it exits 0 and `system.log` shows `DRAINED`), and `systemctl stop hcd`;
-  delete `<metadata_directory>/dse-upgrade-in-progress`, `dse-peers-seen`, `dse-peers-seen.tmp` and
-  `commitlog/*.log.replayed`; `systemctl start hcd`. `compatstatus` must say `NONE`, every node `UN`, counts right at
+  delete `<metadata_directory>/dse-upgrade-in-progress`, `dse-peers-seen` and `dse-peers-seen.tmp`;
+  `systemctl start hcd`. `compatstatus` must say `NONE`, every node `UN`, counts right at
   ALL, monitoring green. With several data centers, the nodes of one data center, then those of the next. At the first
   start in `NONE` the schema version changes: HCD 2.0 then makes the additions to the replicated system keyspaces that
   `DSE_6` defers, and for a few seconds the nodes can show several schema versions, then one: expected. Also expected
@@ -3104,11 +3111,15 @@ to yet, and once every node is upgraded but the mode is still `DSE_6`. The remed
 
 ### <a id="a10"></a>A.10 Commit log, hints, Paxos and batchlog
 
-* WARN, once per DSE commit log segment at the first `DSE_6` start (expected): `Commit log segment <file> was written
+* INFO, once per DSE commit log segment at the first `DSE_6` start (expected): `Commit log segment <file> was written
   by DataStax Enterprise 6 and read at the start (replayed, or skipped as empty); its mutations of tables unknown to
   this software (DSE-only tables, listed by the "Skipped ... mutations from unknown" lines above), if any, were
-  skipped. Renamed to <file>.replayed so that it is not replayed again. …` — nothing to do; the `.replayed` files are
-  removed at the rollback (section 4) or the flag drop (F2).
+  skipped. Deleted (what it replayed is flushed) so that it is not replayed again.` — nothing to do, and nothing of it
+  is left to remove at the rollback (section 4) or the flag drop (F2). The segment was the only copy of the writes DSE
+  had not flushed: those to DSE-only tables, which HCD 2.0 skips, are lost with it (NodeSync's tables, which NodeSync
+  rebuilds, and any other DSE-only table, which nothing rebuilds); the drain of section 3b step 2 flushes them on DSE
+  first. When a mutation of a segment fails to apply (WARN `Failed applying mutation for keyspace …`), the start fails
+  and the segment stays: stop and report it.
 * `Unable to verify commit log segments on disk: cannot list <directory>` (refused at startup) — make the
   commit log directory readable by the user HCD 2.0 runs as.
 
@@ -3618,6 +3629,17 @@ nodes refuses `assassinate`, `removenode` and `removenode force` (appendix A.7);
 runs of section 6 had a build that also waited for a period of silence. Section 1 item 5 and appendix A.7 add the
 refusal of a bulk load (`sstableloader`) into an upgraded node while the upgrade is in progress, counted as `bulk load`
 *(unit and in-JVM tests only)*, and `RUNBOOK-DSE51.md` loads data with `sstableloader` only after the flag drop.
+Then, with a change of HCD 2.0: HCD 2.0 deletes each DSE commit log segment read at its first start once the replay has
+flushed what it applied, where it renamed it with the suffix `.replayed`; section 3b step 4 and appendix A.10 quote its
+INFO line, where they quoted a WARN, and appendix A.10 says that the writes to DSE-only tables the segment held are lost
+with it unless DSE flushed them (the drain of section 3b step 2); section 4 and F2 no longer delete
+`commitlog/*.log.replayed`, and sub-step 3 of the way back of section 3b no longer names the preflight's `COMMITLOG`
+note on segments already replayed, which the tool no longer reports; the validated lists say that the test runs had a
+build that renamed the segments *(the deletion: unit and in-JVM tests only)*. `RUNBOOK-DSE51.md` says the same for DSE
+5.1's segments (section 3b step 4 with the INFO line and the writes to DSE 5.1's own tables lost unless the drain
+flushed them, section 4 steps 4 and 6 and F2, the validated lists, the deletion by unit tests only), and `PREFLIGHT.md`
+drops the `COMMITLOG` note on replayed segments and the rollback check's `.replayed` files from its findings and
+`MARKER_NOT_FOUND`.
 
 ## <a id="r"></a>Appendix R. Where each step went
 
