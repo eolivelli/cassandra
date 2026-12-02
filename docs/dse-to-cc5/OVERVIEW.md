@@ -67,8 +67,8 @@ translates gossip states into values DSE accepts.
 - writes SAI index files at the version DSE reads, pinned by the operator (`aa` for DSE 6.8, `ca` for DSE 6.9);
 - runs Paxos v1 only (`paxos_variant: v1`), as DSE does.
 
-In the other direction, HCD 2.0 reads what DSE left behind. At its first start it replays DSE's commit log, converts
-DSE's hints files and delivers those hints.
+In the other direction, HCD 2.0 reads what DSE left behind. At its first start it replays DSE's commit log and deletes
+DSE's segments once what it replayed from them is flushed, converts DSE's hints files and delivers those hints.
 
 **It freezes the cluster's shape.** Upgraded nodes refuse schema changes. They also refuse topology and on-disk changes,
 such as bootstrap, replace, decommission, removenode, rebuild, repair, sstable import and bulk load. One exception: a

@@ -67,6 +67,9 @@ others up, the preflight's `SYSTEM_AUTH_REPLICATION` warning and its mixed-phase
 refused at its start while another node of the data center was down; with two nodes down, neither started alone and both
 did when started together (section 1 item 7, section 3b, section 5).
 
+Every test run listed here had a build that renamed each DSE commit log segment read at the first start with the suffix
+`.replayed` instead of deleting it (section 3b step 4).
+
 <a id="not-validated"></a>**Not validated** (the header's Not validated row; each also marked where it applies; details:
 [reference](RUNBOOK-REFERENCE.md#not-validated)):
 - More than three nodes in a data center or six in all; clusters of tens to hundreds of nodes, out of scope of this
@@ -94,6 +97,8 @@ did when started together (section 1 item 7, section 3b, section 5).
 - A view update DSE stored that HCD 2.0 cannot translate, with its WARN ([section 6](#s6-batch)).
 - The refusal of an incoming bulk load (`sstableloader`) (unit and in-JVM tests only) ([section 1 item 5](#s1-item5),
   [appendix A.7](#a7)).
+- The deletion of each DSE commit log segment read at the first start, after the flush of what it replayed, with its
+  INFO line (unit and in-JVM tests only) ([section 3b step 4](#s3b-step4), [appendix A.10](#a10)).
 - The preflight's `TDE_TABLE` on the four tables `system_info_encryption` encrypts with the setting off, and the
   remedies' texts on the key directory (unit tests only; the test run had the earlier texts)
   ([Required DSE release](#s1-release)).
@@ -795,16 +800,15 @@ If one of these shows a start, copy nothing for way back 3: go to the paragraph 
 
 **Way back 3.** On the stopped node, `dsepreflight` as in section 1 item 0 but without `--nodetool` and with
 `--json /tmp/preflight-wayback-$(hostname).json`, run from a scratch copy (the staged tarball file unpacked into
-`/tmp/hcd-check`, with `JAVA_HOME=<jdk17> /tmp/hcd-check/tools/bin/dsepreflight`), reports no `NODE_RAN_HCD`, no
-`COMMITLOG` note `commit log segments already replayed by HCD 2.0` and no `COMMITLOG_VERSION`; ignore the other
-findings. The check does not count if the tool exits 2 or reports a `COMMITLOG_VERSION`
-`cannot list the commit log directory …`, a `COMMITLOG` `no commit log directory at …`, a `NOT_A_DSE_NODE`, an
-`INSPECTION_ERROR` of the commit log or metadata directory, or an `UNREADABLE_INPUT`: fix the options (for example
-`--conf-dir`) or the permissions (run it as root or as DSE's OS user) and run it again; if it still cannot inspect the
-node, stop and report. If the tarball or JDK 17 is missing, copy it into a scratch directory (JDK 17 as its tarball or
-unpacked tree, never a package) from the staging host or another node, with `scp` or `tar | ssh` through the jump host
-(do not assume `rsync`, or ssh between production nodes); never copy another node's `<hcd>`, and never write into
-`<hcd>` or `CASSANDRA_LOG_DIR` (they hold the evidence).
+`/tmp/hcd-check`, with `JAVA_HOME=<jdk17> /tmp/hcd-check/tools/bin/dsepreflight`), reports no `NODE_RAN_HCD` and no
+`COMMITLOG_VERSION`; ignore the other findings. The check does not count if the tool exits 2 or reports a
+`COMMITLOG_VERSION` `cannot list the commit log directory …`, a `COMMITLOG` `no commit log directory at …`, a
+`NOT_A_DSE_NODE`, an `INSPECTION_ERROR` of the commit log or metadata directory, or an `UNREADABLE_INPUT`: fix the
+options (for example `--conf-dir`) or the permissions (run it as root or as DSE's OS user) and run it again; if it still
+cannot inspect the node, stop and report. If the tarball or JDK 17 is missing, copy it into a scratch directory (JDK 17
+as its tarball or unpacked tree, never a package) from the staging host or another node, with `scp` or `tar | ssh`
+through the jump host (do not assume `rsync`, or ssh between production nodes); never copy another node's `<hcd>`, and
+never write into `<hcd>` or `CASSANDRA_LOG_DIR` (they hold the evidence).
 
 If way back 2 or 3 shows that HCD 2.0 started since the drain, DSE must not start: handle a refusal as step 4 says and
 start HCD 2.0 again; if HCD 2.0 cannot be brought up, stop and report (the way back is then the upgrade owner's
@@ -941,17 +945,17 @@ run on EC2 or with `prefer_local`)*.
    `INTERNODE_TLS` (a warning here) names the keys to leave out and the relative paths.
 
 <a id="s3b-step3b"></a>**3b.** Do not delete DSE's hints files: HCD 2.0 converts them at its first start and delivers
-them.
+them, but for those older than the smallest `gc_grace_seconds` of their tables, which it drops (`E expired`, step 4).
 
 <a id="s3b-step4"></a>**4.** Start it and enable it at boot (`systemctl enable --now hcd`). Expected at this first
-start: the WARNs `Running in internode_compatibility_mode DSE_6: …` (appendix A.1) and, per DSE commit log segment,
-`Commit log segment <file> was written by DataStax Enterprise 6 …`; with DSE hints files,
-`DSE 6 compatibility mode: converting N hints file(s) …`, one `converted the hints file …` line per file and a summary
-ending `0 left in place after a failure; H hint(s) converted, D dropped (0 for a host not in the ring, 0 for an unknown
-table, 0 for an unknown column, E expired)`, with no WARN or ERROR of `DseHintsConverter` other than the WARNs of
-dropped hints of appendix A.10 (read `system.log` and its archives). No `<host id>-<ts>-v<N>.hints` file may be left;
-an `unable to convert the hints file` WARN keeps the file for the next start (appendix A.10); hints dropped for a host
-not in the ring, an unknown table or an unknown column are writes for F3. Within about a minute,
+start: the WARN `Running in internode_compatibility_mode DSE_6: …` (appendix A.1) and, per DSE commit log segment, the
+INFO `Commit log segment <file> was written by DataStax Enterprise 6 … Deleted (what it replayed is flushed) …`; with
+DSE hints files, `DSE 6 compatibility mode: converting N hints file(s) …`, one `converted the hints file …` line per
+file and a summary ending `0 left in place after a failure; H hint(s) converted, D dropped (0 for a host not in the
+ring, 0 for an unknown table, 0 for an unknown column, E expired)`, with no WARN or ERROR of `DseHintsConverter` other
+than the WARNs of dropped hints of appendix A.10 (read `system.log` and its archives). No `<host id>-<ts>-v<N>.hints`
+file may be left; an `unable to convert the hints file` WARN keeps the file for the next start (appendix A.10); hints
+dropped for a host not in the ring, an unknown table or an unknown column are writes for F3. Within about a minute,
 `Finished hinted handoff of file <host id>-<ts>-2.hints to endpoint /<peer>` for each target that is up. Then
 `DSE 6 compatibility mode: [...] stored with a DSE 6 release (4.0.0.<build>); connecting to them with the pre-4.0
 handshake at version 11` and `Identified /<ip>:<port> as a DSE 6 node (…)`; `nodetool status` all `UN` here and on a DSE
@@ -1272,10 +1276,10 @@ interrupted, for example), compare the two with `cmp`: identical, delete the one
 reporting EOF on it, delete that one; otherwise stop and report. Then run the undo again. (When `<quarantine>` is on
 another file system than a data directory, each move is a copy, and a second run of the undo can delete, as a copy, a
 file that is also in the snapshot; the block copies it back when it runs again.) Then remove what HCD 2.0 left (paths
-relative to DSE's base data directory, `/var/lib/cassandra` for a package install): `commitlog/CommitLog-7-*.log`,
-`commitlog/*.log.replayed`, its hints `hints/*-2.hints`, `hints/*-2.crc32`, `hints/*-2-Statistics.hints`,
-`saved_caches/*`, `<first data directory>/system/_paxos_repair_state/` (the block has moved its files into the
-quarantine), `metadata/nodes/.imported-by-hcd`, `metadata/nodes/.hcd-import-marker.tmp`, `metadata/dse-peers-seen`,
+relative to DSE's base data directory, `/var/lib/cassandra` for a package install): `commitlog/CommitLog-7-*.log`, its
+hints `hints/*-2.hints`, `hints/*-2.crc32`, `hints/*-2-Statistics.hints`, `saved_caches/*`,
+`<first data directory>/system/_paxos_repair_state/` (the block has moved its files into the quarantine),
+`metadata/nodes/.imported-by-hcd`, `metadata/nodes/.hcd-import-marker.tmp`, `metadata/dse-peers-seen`,
 `metadata/dse-peers-seen.tmp`; keep the `bb` sstables, DSE's own hints, `metadata/nodes/local` and
 `metadata/nodes/peers`, and the transaction logs `bb_txn_<type>_<id>.log` that a drain or a crash left in the table
 directories of the other keyspaces (DSE completes them at its start; such a log: not validated). Then `find <DSE's data
@@ -1396,7 +1400,7 @@ peers, are deleted by hand while the node is stopped (F2).
 - <a id="s5-f2"></a>F2. One node at a time (with several data centers, one data center after the other): set
   `internode_compatibility_mode: NONE` and remove `-Dcassandra.sai.latest.version=...`; `nodetool disablebinary`, wait
   15 s; `nodetool drain`, check it (exit 0 and `DRAINED`); `systemctl stop hcd`; delete
-  `<metadata_directory>/dse-upgrade-in-progress`, `dse-peers-seen`, `dse-peers-seen.tmp` and `commitlog/*.log.replayed`;
+  `<metadata_directory>/dse-upgrade-in-progress`, `dse-peers-seen` and `dse-peers-seen.tmp`;
   `systemctl start hcd`. `compatstatus` must say `NONE`, every node `UN`, counts right at ALL, monitoring green. A few
   seconds of several schema versions at the first `NONE` start are expected, and so is the WARN `Found a legacy log
   record … with updateTime based on the stats file, ignoring to allow startup to continue`, once per such record left
@@ -1712,8 +1716,8 @@ same remedy.
 
 ### <a id="a10"></a>A.10 Commit log, hints, Paxos and batchlog
 
-* WARN `Commit log segment <file> was written by DataStax Enterprise 6 and read at the start…` — expected once per DSE
-  segment at the first start; nothing to do.
+* INFO `Commit log segment <file> was written by DataStax Enterprise 6 and read at the start… Deleted (what it replayed
+  is flushed) so that it is not replayed again.` — expected once per DSE segment at the first start; nothing to do.
 * `Unable to verify commit log segments on disk: cannot list <directory>` (refused at startup) — make the commit log
   directory readable by HCD 2.0's user.
 * WARN `DSE 6 compatibility mode: unable to convert the hints file <file>…` — fix the reason (disk space, permissions)

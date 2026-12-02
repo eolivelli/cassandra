@@ -3045,7 +3045,8 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    kept only in memory set aside after a reboot; no `system.log*` file in HCD 2.0's existing log directories modified
    since (`find … -newermt '<drain time> UTC'`), unless its last dated line is older than the drain; the marker
    absent, without text, or dated before the drain; `dsepreflight` on the stopped node without `NODE_RAN_HCD`,
-   `COMMITLOG`'s replayed segments and `COMMITLOG_VERSION`, run from a scratch directory (the HCD 2.0 tarball file, kept
+   `COMMITLOG`'s replayed segments (*no such note since 3fp*) and `COMMITLOG_VERSION`, run from a scratch directory
+   (the HCD 2.0 tarball file, kept
    on the node by the staging, unpacked into, for example, `/tmp/hcd-check`, and JDK 17 as its tarball or unpacked tree,
    copied from the staging host or another node through the jump host if missing; never another node's `<hcd>`, never
    into `<hcd>` or `CASSANDRA_LOG_DIR`), with its own report file (`/tmp/preflight-wayback-$(hostname).json`), and not
@@ -4901,10 +4902,10 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
       `dse51-system-columns`, which HCD 2.0 writes after its startup checks (a post-action of which writes the marker)
       and every rollback removes, show a start past them (not `dse51-peers-seen`, which a rollback keeps), and
       the remedy then leaves the logs out (the marker by hand); a segment HCD 2.0 wrote or replayed shows that it
-      started, and since its commit log creates every directory first, a missing metadata directory is then not HCD
-      2.0's; a commit log not read is said. The quoted words come from `DseUpgradeMarker.writtenText` and
-      `notWrittenText` and `StartupChecks.POST_ACTION_FAILED`, which the start now logs with (output unchanged, DSE 6
-      included).
+      started (*since 3fp, with the replayed segments deleted: the record alone, and a segment HCD 2.0 wrote*), and
+      since its commit log creates every directory first, a missing metadata directory is then not HCD 2.0's; a commit
+      log not read is said. The quoted words come from `DseUpgradeMarker.writtenText` and `notWrittenText` and
+      `StartupChecks.POST_ACTION_FAILED`, which the start now logs with (output unchanged, DSE 6 included).
    4. (P33) the refusal of a read carrying DSE 5.1's row-level access control expression (kind 4) advised `UNRESTRICT
       ROWS` on the DSE 5.1 nodes, a schema change the mixed phase forbids: it now says to upgrade no further node and
       report, the restriction removed on DSE 5.1 only once every upgraded node is rolled back (as before the upgrade:
@@ -5881,8 +5882,9 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
       `HCD_1` (which `DSE_6` requires) or `CASSANDRA_4`, 110 (`VERSION_DS_20`) with `NONE` or `UPGRADING`; then the
       startup checks, the refusal among them, before the system keyspace check, the import of P04 (in
       `checkSystemKeyspaceState`, through `Nodes`), `persistLocalMetadata`, the schema load, the replay
-      (`recoverSegmentsOnDiskWithArchive`, which archives and renames: P08's `.replayed`), hints and every flush. So
-      nothing is replayed, archived, deleted, imported or flushed before the refusal; only the new segments are written.
+      (`recoverSegmentsOnDiskWithArchive`, which archives and renames: P08's `.replayed`; *deletes since 3fp*), hints
+      and every flush. So nothing is replayed, archived, deleted, imported or flushed before the refusal; only the new
+      segments are written.
       With `HCD_1` they are harmless (a retry in `DSE_6` accepts version 7, and the rollback of the runbook removes
       `commitlog/CommitLog-7-*.log`). With `NONE` or `UPGRADING` (a flag drop made together with the storage mode, or a
       storage mode changed while the marker or the record is left) they were a real hazard: the retry with `DSE_6`
@@ -5893,7 +5895,7 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
       of the check (`NONE` refused by the DSE 5.1 files; the retry in `DSE_5_1`, whose rule refuses any version above
       7). The other DSE checks at that place are not subject to it and keep their place: `checkDse6Artefacts` (P05,
       extended by P29 for `DSE_5_1`) runs in a mode whose storage mode writes version 7, which neither rule refuses;
-      P08's segments are moved aside at the replay, after every check.
+      P08's segments are moved aside at the replay, after every check (*deleted since 3fp*).
    3. The change (P05's second commit, on its first rebased onto `f1062fa373` unchanged): `checkDsePeersWithoutFlag`
       leaves the default list; the new `StartupChecks.verifyBeforeCommitLogStart` runs it, through the new
       `CassandraDaemon.runStartupChecksBeforeCommitLogStart`, which `setup` calls right before
@@ -6194,6 +6196,121 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
       check after the merge stops the plan with the squash already merged); to test on a scratch repository before P06
       is merged.
 
+3fp. (2026-12-02) **P08's review: the DSE commit log segments read at the first start are deleted, no `.replayed`
+   files; the listing of DSE hints files moves to `DseHintsConverter`; P08 changed, the series above it rebuilt.**
+   1. The review. Zhao reviewed P08 (fork #84, origin `datastax/cassandra#2744`) on 2026-12-02, with two points. (a) The
+      rename of a DSE segment read at the start to `<segment>.replayed` goes: the renamed file was used neither by HCD
+      2.0 nor by a rollback (DSE does not replay a file of that name either); keeping it "for inspection" cost the
+      operator two manual deletion steps, at a rollback (runbook section 4) and when the mode is dropped (F2). In
+      `DSE_6` a DSE segment (version 680) read by the startup replay (replayed, or skipped as empty) without failed
+      mutations is handed to the usual segment handling as fully replayed, the flag of skipped mutations of unknown
+      tables cleared (those are of DSE-only tables, and a kept segment would be replayed at every start), so that the
+      default handler deletes it after the flush of what it replayed; one INFO line per deleted segment, logged after
+      the deletion: "Commit log segment `<path>` was written by DataStax Enterprise 6 and read at the start (replayed,
+      or skipped as empty); its mutations of tables unknown to this software (DSE-only tables, listed by the "Skipped
+      ... mutations from unknown" lines above), if any, were skipped. Deleted (what it replayed is flushed) so that it
+      is not replayed again." Gone: the rename, its directory sync, the WARN of the rename and the two WARNs of a failed
+      rename, `CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX` and the segment managers' hook `handleMovedAsideReplayedSegment`
+      (`CommitLog.moveAsideReplayedDseSegment` becomes `isReplayedDseSegmentToDelete`); `CommitLogSegmentManagerCDC` is
+      back to its own code, whose handling of a replayed segment deletes the untracked `cdc_raw` link. A segment with
+      failed mutations, a segment this software wrote, or a replay other than the startup one keep the usual handling;
+      nothing changes outside the mode. (b) `dseHintsFiles` and its file name pattern move from `HintsCatalog` to
+      `DseHintsConverter`, their only user; no change of behaviour (P08 keeps only the accessor
+      `HintsCatalog.getHintsDirectory`).
+   2. The owner chose the deletion on 2026-12-02. The consequence, stated in the reader documents: after the replay the
+      segment was the only copy of the writes DSE had not flushed, and those to DSE-only tables, skipped by the replay,
+      are lost with it (NodeSync's tables, which NodeSync rebuilds; any other DSE-only table, which nothing rebuilds).
+      They were lost with the rename too (DSE does not replay a `.replayed` file, and the rollback deleted it), so the
+      drain of DSE before the upgrade (runbook section 3b step 2) is what keeps them, as before. What the rename
+      allowed and the deletion does not: a replay of the segment again by hand, by removing the suffix, which its WARN
+      reserved for the recovery from a failed replay; a segment with a failed mutation is not deleted.
+   3. Superseded: the rename of the review round of 2026-09-26 ("Status and plan changes after the review round", the
+      bullets "Stage 10" and "Stage 10, rollback": the rollback and `drop-compat.yml` deleting
+      `commitlog/*.log.replayed`), P08's purpose and its row of 1.2 (`plan/patches.md`), P29's move-aside in `DSE_5_1`
+      (`plan/patches.md` 9.2 and P29's entry: now the deletion of DSE 5.1's segments, version 6, with "DataStax
+      Enterprise 5.1" in the INFO line), and in P37's rollback check (3ev item 3) a replayed DSE 5.1 segment as a sign
+      of a start past the startup checks (the record `dse51-system-columns` alone now) and as a segment HCD 2.0 replayed
+      (for a missing metadata directory, only a segment of another version than DSE 5.1's 6 now:
+      `it holds <a segment|segments> HCD 2.0 wrote, <names>`); the preflight's `COMMITLOG` note on segments already
+      replayed by HCD 2.0 (P22, P35) is gone, and with it the part of the way back's check of 3bp that looked for it;
+      `*.log.replayed` is no segment name to the tool; the rollback check lists no `.replayed` file.
+   4. The change: P08's new commit `90c4035af0f` on `rework/dse6/p08-commitlog-hints` (pushed; on `2d856160626`, P08's
+      head before): `CommitLog`, `AbstractCommitLogSegmentManager`, `CommitLogSegmentManagerCDC` (P08 no longer changes
+      the last two), `DseHintsConverter`, `HintsCatalog`, `HintsDescriptor` (a line wrapped). Tests:
+      `DseReplayedSegmentTest` (the selection of `isReplayedDseSegmentToDelete`, the tests of a failed rename gone),
+      `DseCommitLogReplayTest` (the startup replay deletes the DSE segments, logs one INFO line each, and only at the
+      startup replay; a segment of this software with mutations of an unknown table kept),
+      `CommitLogSegmentManagerCDCTest` (`testStartupReplayInDse6ModeDeletesTheDseSegmentAndItsCdcLink`),
+      `DseHintsConversionTest`. Tested on P08 (JDK 17): `DseReplayedSegmentTest` (4), `DseCommitLogReplayTest` (15),
+      `CommitLogSegmentManagerCDCTest` (11), `DseHintsConversionTest` (61), `DseHintsFileTest` (8),
+      `DseHintsContentTest` (3), `HintsCatalogTest` (5), `HintsDescriptorTest` (11), `CommitLogSegmentHandlerTest` (4),
+      `BatchCommitLogTest` (1440), `GroupCommitLogTest` (1332); checkstyle, checkstyle-test.
+   5. The series above P08 rebuilt locally and pushed to the fork on 2026-12-02 (P08 alone first, then the 33 others),
+      the 34 branches of the push plan from P08 to P38, the preview branch included. Adapted by hand: P13
+      (`Dse6RollbackArtefactsTest`: the DSE segment deleted, its INFO line asserted, the javadoc), P26
+      (`DseCommitLogReplayTest`), P22 (`NodeInspector`: no `COMMITLOG` note on replayed segments, `COMMITLOG_FILE`
+      without the suffix), P27 (`Dse51Fixtures`, the javadoc of the hints file), P29's two commits (`CommitLog`: in
+      `DSE_5_1` the deletion of DSE 5.1's segments; `DseHintsConverter` and `HintsCatalog`; `conf/cassandra.yaml` and
+      `conf/cassandra_latest.yaml`: "DSE 5.1's replayed commit log segments are deleted after the replay's flush";
+      `DseReplayedSegmentTest`, `DseCommitLogReplayTest`, `Dse51ModeSmokeTest`, `DseHintsFileTest`,
+      `DseHintsContentTest`), P30's two commits (`DseCommitLogReplayTest`, among them
+      `dse51ModeReplaysADse51SegmentAndDeletesIt`, `Dse51ModeSmokeTest`), P31's two commits (`Dse51ModeSmokeTest`, the
+      yaml texts), P32 (`Dse51ModeSmokeTest`), P34 (the yaml texts, `Dse51ModeSmokeTest`), P35 (`Dse51NodeInspector`,
+      `Dse51PreflightTest`: no `COMMITLOG` note on replayed segments), P37's two commits (`Dse51RollbackInspection`,
+      `Dse51RollbackInspectionTest`: no `.replayed` file listed or used, the texts of `MARKER_NOT_FOUND`), P38
+      (`DseHintsConverter`'s javadoc: messaging version 11 with `storage_compatibility_mode: DSE_5_1`); every other
+      commit replayed unchanged. Commit messages changed: P13's (`DseCommitLogReplayTest` 15, where it said 16); P29's
+      first ("deleted" where it said "moved aside", `DseHintsConverter` where it named `HintsCatalog`) and second (the
+      captured hints read with the clock at the file's timestamp, item 9); P30's second (`…AndDeletesIt`, "deleted",
+      the INFO line where it said the WARN); P37's second (`MARKER_NOT_FOUND` without the replayed segments).
+   6. Gate, on P38's head `ba25aa1450c` of the first rebuild of this round (JDK 17): the build; `DseCommitLogReplayTest`
+      (27), `DseReplayedSegmentTest` (8), `CommitLogSegmentManagerCDCTest` (11), `DseHintsConversionTest` (63),
+      `DseHintsFileTest` (12), `Dse51PreflightTest` (50), `Dse51RollbackInspectionTest` (29), `DsePreflightTest` (167),
+      `HintsCatalogTest` (5), `HintsDescriptorTest` (12); in-JVM `Dse6RollbackArtefactsTest` (1), `Dse51ModeSmokeTest`
+      (5), `Dse6ModeSmokeTest` (2); checkstyle; green but `DseHintsContentTest` (5, one failure: item 9). At P17 and the
+      preview: the build and `DseCommitLogReplayTest` (15 and 17). That rebuild's in-JVM `Dse6RollbackArtefactsTest`
+      asserted the deletion and its survival of a restart, not yet the INFO line, which a later rebuild added and no
+      in-JVM run has checked since (the unit `DseCommitLogReplayTest` asserts the line). On the next rebuild (P38
+      `cab04f6bc12`): the build, `DseCommitLogReplayTest` (27), checkstyle. At the final heads of P29 and P38 (item 10):
+      the build, `DseHintsContentTest` (6), `DseHintsFileTest` (12), `DseHintsConversionTest` (63); checkstyle-test;
+      green.
+   7. The reader documents (`RUNBOOK.md`, `RUNBOOK-REFERENCE.md`, `RUNBOOK-DSE51.md`, `PREFLIGHT.md`, `OVERVIEW.md`)
+      updated at the source on this branch: the INFO line of a deleted segment at the first start (section 3b step 4,
+      appendix A.10), where they quoted the WARN of a rename; no `commitlog/*.log.replayed` at the rollback (section 4,
+      `RUNBOOK-DSE51.md` section 4 step 6) nor at the flag drop (F2); the way back of section 3b without the
+      `COMMITLOG` note; `MARKER_NOT_FOUND` and `COMMITLOG` in `PREFLIGHT.md`; appendix A.10 of the reference on the
+      writes to DSE-only tables lost with a deleted segment unless DSE flushed them (the drain); the validated lists
+      (the test runs had a build that renamed the segments; the deletion covered by unit and in-JVM tests only, for
+      DSE 5.1 by unit tests only); `RUNBOOK-DSE51.md` section 3b step 4 on the writes to DSE 5.1's own tables lost the
+      same way; the reference's section 4 on a DSE segment left in the commit log directory and appendix A.10 on a
+      segment whose mutation failed to apply (not deleted: stop and report); section 3b step 3b of both runbook files on
+      DSE hints older than the smallest `gc_grace_seconds` of their tables, dropped (item 9).
+   8. The review guide (`eolivelli/dse6/review-guide`) not updated in this round: the places that the change makes false
+      (P08's brief, the briefs of P13, P22, P26, P29, P30, P35, P37 and P38, the README's tables) and a proposed rule
+      for its section 8, listed for the owner.
+   9. Found and fixed: `DseHintsContentTest.theHintsDse51WroteAreReadAsTheDispatcherReadsThemAndGiveBackTheFixtureRows`
+      failed at the top of the series independently of this change (the same way at the heads of 3fo, P37's
+      `bcddd7a7895` and P38's commit `cda9a23e19c`). Outcome: a test that depended on the date, not a defect of the
+      product. `HintsReader`'s iterators take the current time and skip a hint past its creation time plus its gc grace;
+      the captured DSE 5.1.51 hints were written on 2026-11-06 with a gc grace of ten days, so from 2026-11-16 the test
+      read none of the 203 hints. Fixed in the commit that added the test, P29's second commit (`a4894f545e5`): the test
+      reads at the file's timestamp, and a new test, `theHintsDse51WroteAreNoLongerLive`, pins that none is read at the
+      current time; P27's `Dse51Fixtures.hintsFile()` says in its javadoc that the hints have expired. The other fixture
+      tests checked: none depends on the date. The product is unchanged (stock): expired hints are not delivered, and
+      the DSE 6 conversion drops and counts them as expired; the runbook's section 3b step 3b now says so for DSE's
+      hints files (`RUNBOOK-DSE51.md` already said that a hint older than the smallest `gc_grace_seconds` of its tables
+      is dropped at its delivery).
+   10. Heads (pushed to the fork on 2026-12-02): P08 `90c4035af0f`; P10 `c7cbb92d787`; P11 `74f67082388`; P12
+      `84e2adcb445`; P18 `28cc91e0cf8`; P06 `a0741e2a31c`; P07 `40e6fe01dbf`; P13 `121526eb760`; P14 `f923de58c56`; P19
+      `4e8727d8653`; P15 `ee653d66d35`; P20 `4f8eebb5c0a`; P16 `18ee1f8501a`; P26 `f1b5b3525d2`; P17 `9bad7f7307f`; the
+      preview `ca3f093b1d0`; P22 `ce52fd5f069`; P21 `510cfeec176`; P40 `509dc38cf29`; P23 `c27dd58f391`; P24
+      `14336e698cb`; P25 `b647757d210`; P27 `6b4795d1b22`; P28 `55db5173298`; P29 `0e6d7ba18c3`; P30 `30131e7e427`; P31
+      `4a06d5bceb5`; P32 `d472fee586a`; P33 `a30f66e764f`; P34 `1bb81d5aeca`; P35 `d99c1310c41`; P36 `7b077c3501f`; P37
+      `bdfa6b2f687`; P38 `a84fbded2de`.
+   11. Not changed: the lab's playbooks `drop-compat.yml` and `rollback-node.yml` still delete
+       `commitlog/*.log.replayed` and describe such files in their comments; harmless (the glob matches nothing), to
+       correct with the lab's next change.
+
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
@@ -6242,7 +6359,8 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   are refused; override `ignore_sai_version_pin` warns on every start; `compatstatus` line `SAI version pinned`.
   Lab 6.8.65: with the pin, INFO `SAI on-disk version pinned to aa ... derived from DSE 6.8 (...)`; without it the
   start is refused with the message naming `-Dcassandra.sai.latest.version=aa`. Open: `ca` on 6.9.26 (Q34).
-* **Stage 10:** rollback deletes, besides `CommitLog-7-*`: `CommitLog-680-*.log.replayed`, CC5 hints (version 2),
+* **Stage 10:** rollback deletes, besides `CommitLog-7-*`: `CommitLog-680-*.log.replayed` (*none since 3fp: deleted at
+  the replay*), CC5 hints (version 2),
   `saved_caches/*`, `system/_paxos_repair_state`, `nodes/.imported-by-cc5-*`, and stage 9's `dse-peers-seen`
   records; DSE must deliver its hints before a node is switched (preflight gate, stage 11).
 * **Stage 5:** `jvm-dtest-dse` cannot run in CI (private HCD 1.2 jar, JDK 11): it runs on the developer machine
@@ -6261,8 +6379,11 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   `snapshots/upgrade-*`, `nodes/local` and `nodes/peers` (byte for byte) and `dse-upgrade-in-progress` while the
   cluster is mixed. `drop-compat.yml` refuses while a DSE `*-v*.hints` file remains and deletes
   `commitlog/*.log.replayed`. Deleting the set-aside DSE segments at rollback loses DSE's unflushed writes to
-  DSE-only tables: drain DSE before the switch. Lab M3 checks that imported truncation records suppress replay
-  and `system_auth` replay on a real node; M5 the system tables after a rollback.
+  DSE-only tables: drain DSE before the switch. *Superseded (2026-12-02, decision 3fp, P08's review): each DSE segment
+  read at the start is deleted after the flush of what it replayed; no `*.log.replayed` file, nothing for the rollback
+  or the flag drop to delete; the loss of DSE's unflushed writes to DSE-only tables stays, and with it the drain.* Lab
+  M3 checks that imported truncation records suppress replay and `system_auth` replay on a real node; M5 the system
+  tables after a rollback.
 * **Stage 9, deviations:** DDL that changes nothing (`CREATE … IF NOT EXISTS` of an existing object, `DROP … IF
   EXISTS` of a missing one) passes the schema freeze in `DSE_6` (decision 3 refuses only schema changes); with
   `NONE`, a `com.datastax.bdp.*` index fails with a message naming the index and the fix. A new node is refused
@@ -6433,7 +6554,8 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   draft in `RUNBOOK.md`) and the preflight inspection tool for every DSE node (stage 12b), which fails when a
   forbidden feature is present on disk.
 * **6.9.26 fixtures in the tests (2026-09-28, A32):** stage 0 `379bfbcdc8` and stage 10 `8435c6c429`, merged forward
-  (umbrella `0934a56a5c`): the 6.9.26 segment replays in `DSE_6` and `NONE` (renamed `*.log.replayed` in `DSE_6`), the
+  (umbrella `0934a56a5c`): the 6.9.26 segment replays in `DSE_6` and `NONE` (renamed `*.log.replayed` in `DSE_6`;
+  *deleted since 3fp*), the
   6.9.26 hints file is left unread like the 6.8.65 one, the formerly skipped fixture tests run (11/11). New facts: the
   hints header checksums are Cassandra's own `HintsDescriptor` CRC32 (each long fed low half first) and the records use
   this software's framing; both DSE hints files decode at the DSE 6.8 messaging version and not at the current one

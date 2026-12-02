@@ -44,6 +44,8 @@ limitations under the License.
   `DSE_5_1` listening on `storage_port` and on `ssl_storage_port`, its connections with the DSE 5.1 nodes on
   `ssl_storage_port` both ways at version 11, those with the other upgraded nodes on `storage_port`, TLSv1.3 negotiated;
   no SSL error in the DSE 5.1 logs; after the flag drop, `storage_port` alone. Not a test of performance or of scale.
+  The runs had a build that renamed each DSE 5.1 commit log segment read at the first start with the suffix `.replayed`
+  instead of deleting it (section 3b step 4).
 - The files and bytes that DSE 5.1.51 writes, captured on real DSE 5.1.51 nodes on Java 8 and used by the tests of
   HCD 2.0: sstables (a table with collections, a view, a SASI index, compact tables), `system.local` and `system.peers`
   as flushed and as compacted, the schema and the grants (row-level access control on a table and on a view), commit log
@@ -65,8 +67,9 @@ single-node cluster, of a node refused at its start, and the way back after a fa
 section 4 are marked there); the check of `system.batches` of section 4 step 0, and the serial reads of step 6 after DSE
 5.1's start; the access controls and DSE features refused at the start of an upgraded node; drivers other than the DSE
 Python driver of the test clients, and `cqlsh`, during the mixed phase; the fill of the permissions index by the nodes
-(F4) and the refusal of an index class HCD 2.0 cannot load: unit and in-JVM tests only. Each step below is the procedure
-as the code requires it.
+(F4) and the refusal of an index class HCD 2.0 cannot load: unit and in-JVM tests only; the deletion of each DSE 5.1
+commit log segment read at the first start, after the flush of what it replayed: unit tests only. Each step below is
+the procedure as the code requires it.
 
 ## <a id="brief"></a>The procedure in brief
 
@@ -497,9 +500,11 @@ its first start and delivers the hints.
 (from the code; on the test cluster every node started in the mode and joined, its lines not checked one by one): the
 WARN `Running in internode_compatibility_mode DSE_5_1: the node writes big me sstables, which DSE 5.1 reads, …`; the
 INFO `Wrote the DSE 5.1 upgrade marker <metadata_directory>/dse51-upgrade-in-progress`; per DSE 5.1 commit log segment,
-the WARN `Commit log segment <file> was written by DataStax Enterprise 5.1 and read at the start …`, the segment renamed
-with the suffix `.replayed`; the INFO line of the values of DSE 5.1's columns of `system.local` and `system.peers` it
-recorded (`DSE 5.1 compatibility mode: recorded the values of DSE 5.1's columns …`); `DSE 5.1 compatibility mode:
+the INFO `Commit log segment <file> was written by DataStax Enterprise 5.1 and read at the start … Deleted (what it
+replayed is flushed) so that it is not replayed again.` (the segment's writes to DSE 5.1's own tables, skipped, are
+lost with it unless the drain of step 2 flushed them); the INFO line of the values of DSE 5.1's columns of
+`system.local` and `system.peers` it recorded
+(`DSE 5.1 compatibility mode: recorded the values of DSE 5.1's columns …`); `DSE 5.1 compatibility mode:
 <peers> stored with a DSE 5.1 release (3.11.3.<build>) or dse_version (5.1.<patch>); connecting to them with the pre-4.0
 handshake at version 11` and `Identified /<ip>:<port> as a DSE 5.1 node (…)` per DSE 5.1 peer; the INFO of the non-core
 check of section 1 item 1b; `nodetool status` all `UN` here and on a DSE 5.1 node, `nodetool compatstatus` as P6. A
@@ -608,14 +613,13 @@ and DSE 5.1 not started, run the two rollback modes of the tool, from `<hcd>`, a
      `MARKER_NOT_FOUND`: pass `--metadata-dir` with the `metadata_directory` of HCD 2.0's `cassandra.yaml` (the
      directory of the path a line `Wrote the DSE 5.1 upgrade marker <path>` of HCD 2.0's logs since the drain of section
      3b step 2 names). As its "What to do" line says, it may remain, alone among the blocking findings, only when the
-     report's metadata directory is that one, its message does not say that HCD 2.0 went past its startup checks (a
-     segment of DSE 5.1's commit log it replayed, the record `dse51-system-columns`), and those logs show the start of
-     HCD 2.0 refused (the ERROR that ended it, a node refused at its start, below) with no line
-     `Wrote the DSE 5.1 upgrade marker`, `Unable to write the DSE 5.1 upgrade marker` or
-     `Failed to run startup check post-action on` before it. After the second or third line, or when the message says
-     HCD 2.0 went past its startup checks, create the marker by hand (an empty file, owned by HCD 2.0's user) and check
-     again; when it says that the directory read is not HCD 2.0's (HCD 2.0 started on the node), find the right one;
-     otherwise stop and report.
+     report's metadata directory is that one, its message does not say that HCD 2.0 went past its startup checks (the
+     record `dse51-system-columns`), and those logs show the start of HCD 2.0 refused (the ERROR that ended it, a node
+     refused at its start, below) with no line `Wrote the DSE 5.1 upgrade marker`,
+     `Unable to write the DSE 5.1 upgrade marker` or `Failed to run startup check post-action on` before it. After the
+     second or third line, or when the message says HCD 2.0 went past its startup checks, create the marker by hand (an
+     empty file, owned by HCD 2.0's user) and check again; when it says that the directory read is not HCD 2.0's (HCD
+     2.0 started on the node), find the right one; otherwise stop and report.
 
 <a id="s4-step5"></a>**5.** Run the reads of step 4 through another node, as [RUNBOOK.md section 4 step
 6](RUNBOOK.md#s4-step6) says, until every read has succeeded; do not start DSE 5.1 before.
@@ -624,8 +628,8 @@ and DSE 5.1 not started, run the two rollback modes of the tool, from `<hcd>`, a
 directory from the newest `pre-hcd-<timestamp>` snapshot, table by table, with the block of
 [RUNBOOK.md, "Then restore and start DSE"](RUNBOOK.md#s4-restore) and its checks, as written there (`<DSE's OS user>`
 `cassandra` for a package install). Then, as the rollback check's report lists them:
-   * remove the commit log segments HCD 2.0 left (`CommitLog-7-*.log`) and the replayed DSE 5.1 segments
-     (`*.log.replayed`): the `me` sstables carry the node's commit log intervals, and DSE 5.1 does not read version 7;
+   * remove the commit log segments HCD 2.0 left (`CommitLog-7-*.log`): the `me` sstables carry the node's commit log
+     intervals, and DSE 5.1 does not read version 7;
    * remove HCD 2.0's saved caches (`saved_caches/*`);
    * delete `<metadata_directory>/dse51-system-columns` and its `.tmp` file, if there;
    * keep `<metadata_directory>/dse51-upgrade-in-progress` and `dse51-peers-seen` (while the marker exists HCD 2.0
@@ -695,12 +699,11 @@ node is stopped (F2).
   one restart: neither `DSE_5_1` value is accepted without the other); `nodetool disablebinary`, wait 15 s;
   `nodetool drain`, check it (exit 0 and `DRAINED`); `systemctl stop hcd`; delete in `<metadata_directory>`
   `dse51-upgrade-in-progress`, `dse51-peers-seen`, `dse51-peers-seen.tmp`, `dse51-system-columns`, its `.tmp` file and
-  its `.unreadable-*` copies, and `<commitlog_directory>/*.log.replayed`; `systemctl start hcd`. Never start the node in
-  `DSE_5_1` again after these deletions: it would write the marker again and record values from sstables HCD 2.0 has
-  compacted. `nodetool compatstatus` must say `NONE` and `HCD_1`, every node `UN`, counts right at `ALL`, monitoring
-  green. From now on the node writes big `nb` sstables and no rollback is possible. If the start fails: leave the node
-  stopped with `NONE` and `HCD_1`, do not set the `DSE_5_1` values back (the deletions above are done), and report
-  (appendix A).
+  its `.unreadable-*` copies; `systemctl start hcd`. Never start the node in `DSE_5_1` again after these deletions: it
+  would write the marker again and record values from sstables HCD 2.0 has compacted. `nodetool compatstatus` must say
+  `NONE` and `HCD_1`, every node `UN`, counts right at `ALL`, monitoring green. From now on the node writes big `nb`
+  sstables and no rollback is possible. If the start fails: leave the node stopped with `NONE` and `HCD_1`, do not set
+  the `DSE_5_1` values back (the deletions above are done), and report (appendix A).
 - <a id="s5-f3"></a>F3. Every node on `NONE`: `nodetool repair -full -pr`, on each node in turn (with several data
   centers, one data center after the other). Mandatory, within the deadline of section 1 item 6. Until the `me`
   sstables of a node are rewritten (`nodetool upgradesstables`), they cannot be marked pending repair: run full repairs
