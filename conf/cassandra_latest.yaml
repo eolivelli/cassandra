@@ -2320,8 +2320,8 @@ storage_compatibility_mode: NONE
 # index, even with allow_ddl, and refuses the reads of DSE 5.1 nodes that carry row-level access
 # control. The node writes big sstables of version me, which DSE 5.1 reads; it can read every big
 # version up to oa, but a start in the mode refuses the big sstables newer than me, an
-# entire-sstable stream of one is refused, and the guards of the mode refuse every import and
-# refresh. Offline tools that read this file inherit the checks of the sstable format, the
+# entire-sstable stream of one is refused, and the guards of the mode refuse every import, refresh
+# and bulk load. Offline tools that read this file inherit the checks of the sstable format, the
 # compression selector, flush_compression and the checksum type, the numeric generations and the
 # transaction logs, statistics and sstable version of the mode (they write big me sstables too,
 # without the storage mode); clients that set the system property below get the big format selected

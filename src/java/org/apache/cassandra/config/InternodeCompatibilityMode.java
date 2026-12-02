@@ -40,12 +40,12 @@ package org.apache.cassandra.config;
  * replayed; it writes the transaction logs and the sstable statistics as DSE 5.1 reads them. The node writes big
  * sstables of version {@link #DSE_51_BIG_VERSION}, the version DSE 5.1 writes and reads; its code reads every big
  * version up to {@code oa}, but a start in the mode refuses the big sstables newer than {@link #DSE_51_BIG_VERSION}, an
- * entire-sstable stream of any version but the big 3.x ones is refused, and the guards of the mode refuse every import
- * and refresh. A node in the mode speaks, with DSE 5.1 peers, the pre-4.0 handshake and the Apache Cassandra 3.11
- * dialect DSE 5.1 uses (messaging version 11, with Apache Cassandra 3.11's limit ordinals), with this software's gossip
- * ordinals, and applies the operational guards and the schema freeze of {@link #DSE_6} (a schema statement, a schema
- * change received or a JMX compression change that sets a compressor DSE 5.1 does not read is refused too), except
- * that {@code upgradesstables} and {@code recompress_sstables} run, since every rewrite writes big
+ * entire-sstable stream of any version but the big 3.x ones is refused, and the guards of the mode refuse every import,
+ * refresh and bulk load. A node in the mode speaks, with DSE 5.1 peers, the pre-4.0 handshake and the Apache Cassandra
+ * 3.11 dialect DSE 5.1 uses (messaging version 11, with Apache Cassandra 3.11's limit ordinals), with this software's
+ * gossip ordinals, and applies the operational guards and the schema freeze of {@link #DSE_6} (a schema statement, a
+ * schema change received or a JMX compression change that sets a compressor DSE 5.1 does not read is refused too),
+ * except that {@code upgradesstables} and {@code recompress_sstables} run, since every rewrite writes big
  * {@link #DSE_51_BIG_VERSION}; it neither sends its schema to DSE 5.1 nodes nor applies theirs, and refuses their
  * repair messages and their reads that carry row-level access control. It refuses to start, as {@link #DSE_6} does,
  * while DSE access controls it does not enforce exist (row-level grants, tables and views restricted to rows) or any

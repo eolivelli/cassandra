@@ -206,7 +206,8 @@ public class CassandraEntireSSTableStreamReader implements IStreamReader
      * the mode. A sender of this software never streams a 3.x sstable entire (their bloom filter is of the old
      * format, {@code CassandraOutgoingFile.computeShouldStreamEntireSSTables}), so every entire-sstable stream from it
      * reaching a node in the mode is refused. A stream of a part of an sstable is written here at the version of the
-     * mode, and is not refused.
+     * mode, and is not refused. During the upgrade the streams that reach a node in the mode are those of the removal
+     * of a lost node: the other streaming operations and a bulk load are refused by the guards of the upgrade.
      */
     @VisibleForTesting
     static String dse51Refusal(Version version, InetAddressAndPort peer, TableMetadata table)

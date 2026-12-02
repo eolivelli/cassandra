@@ -52,8 +52,8 @@ public enum StorageCompatibilityMode
      * is required by (each is refused without the other): sstables are written in the big format at version {@code me},
      * the version DSE 5.1 writes, while the code reads every big version up to {@code oa} (a start in the internode
      * mode refuses those newer than {@code me}, an entire-sstable stream of any version but the big 3.x ones is
-     * refused, and the guards of the mode refuse every import and refresh); the hints files are written at hints
-     * version 1, their mutations at messaging version 11, the files DSE 5.1 reads
+     * refused, and the guards of the mode refuse every import, refresh and bulk load); the hints files are written at
+     * hints version 1, their mutations at messaging version 11, the files DSE 5.1 reads
      * ({@code HintsDescriptor.currentWriteMessagingVersion()}); the other on-disk formats written at a messaging
      * version ({@link #storageMessagingVersion()}: the commit log, the batch log) take that of {@link #HCD_1}, which
      * DSE 5.1 does not read back. Of major 3, so every rule of a storage mode before 5.0 applies

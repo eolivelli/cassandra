@@ -38,7 +38,6 @@ import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
-import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.gms.ApplicationState;
@@ -53,8 +52,6 @@ import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.repair.messages.PrepareMessage;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_LOST_NODE_SILENCE_SECONDS;
-import static org.apache.cassandra.config.CassandraRelevantProperties.RING_DELAY;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -62,7 +59,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * The operational guards of the upgrade in the DSE 5.1 compatibility mode: in progress from the start of the mode, a
  * single-node cluster included; the DSE 5.1 peers (at 10 or 11, or gossiping such a {@code NET_VERSION}) are the ones
  * they name and count, a lost DSE 5.1 node can be removed as a lost DSE 6 node can in {@code DSE_6}, and every text
- * names DSE 5.1 and the mode. {@code Dse6UpgradeGuardsTest} keeps the DSE 6 texts.
+ * in the mode names DSE 5.1 and the mode (with {@code NONE}, DSE 6). {@code Dse6UpgradeGuardsTest} keeps the DSE 6
+ * texts.
  */
 public class Dse51UpgradeGuardsTest
 {
@@ -70,7 +68,6 @@ public class Dse51UpgradeGuardsTest
     private InternodeCompatibilityMode modeBefore;
     private File metadataBefore;
     private Path metadata;
-    private WithProperties lostNodeSilence;
 
     @BeforeClass
     public static void init() throws Exception
@@ -88,13 +85,11 @@ public class Dse51UpgradeGuardsTest
         DatabaseDescriptor.setMetadataDirectory(new File(metadata));
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
         DseCompatRefusals.reset();
-        lostNodeSilence = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_LOST_NODE_SILENCE_SECONDS, 0);
     }
 
     @After
     public void tearDown() throws IOException
     {
-        lostNodeSilence.close();
         try
         {
             Gossiper.runInGossipStageBlocking(() -> Gossiper.instance.unsafeAnnulEndpoint(dse51Peer));
@@ -177,9 +172,9 @@ public class Dse51UpgradeGuardsTest
         });
         assertThat(DseCompatRefusals.total()).isZero();
         assertThat(warnings).hasSize(3);
-        assertThat(warnings.get(0)).startsWith("Allowing the removal of the DSE 5.1 node " + dse51Peer + ", silent ")
-                                   .contains("during the DSE 5.1 upgrade: its data is streamed from its other " +
-                                             "replicas, all of this software (a DSE 5.1 node that comes back");
+        assertThat(warnings.get(0)).startsWith("Allowing the removal of the DSE 5.1 node " + dse51Peer + ", which " +
+                                               "is down, during the DSE 5.1 upgrade: its data is streamed from its " +
+                                               "other replicas, all of this software (a DSE 5.1 node that comes back");
         assertThat(warnings.get(1)).startsWith("Allowing the assassination of the DSE 5.1 node " + dse51Peer)
                                    .contains("during the DSE 5.1 upgrade: nothing is streamed");
         assertThat(warnings.get(2)).startsWith("Allowing the forced removal of the lost nodes [" + dse51Peer + "]")
@@ -210,21 +205,45 @@ public class Dse51UpgradeGuardsTest
         }
     }
 
-    /** The refusal of a silence below the floor names the DSE 5.1 upgrade. */
+    /**
+     * The refusal of a bulk load applies in the mode, naming DSE 5.1; with NONE, while a DSE 5.1 peer is recorded (at
+     * 11), so do the refusals of removenode, assassinate, removenode force and a bulk load, whatever the node removed
+     * (the texts with NONE name DSE 6, as every text of a node without the mode does, and the remedy of the removals
+     * names both modes).
+     */
     @Test
-    public void aLostNodeSilenceBelowTheFloorIsRefusedNamingDse51()
+    public void aBulkLoadAndTheRemovalsWithoutTheModeAreRefused()
     {
-        try (WithProperties properties = new WithProperties()
-                                         .set(INTERNODE_COMPATIBILITY_MODE_LOST_NODE_SILENCE_SECONDS, 59)
-                                         .set(RING_DELAY, 30000))
-        {
-            assertThatThrownBy(DseUpgradeGuards::checkLostNodeSilence)
-            .isInstanceOf(ConfigurationException.class)
-            .hasMessage("-Dcassandra.internode_compatibility_mode.lost_node_silence_seconds=59 is refused: the " +
-                        "silence after which a node that is down counts as lost during the DSE 5.1 upgrade must be " +
-                        "at least 60 seconds, the larger of one minute and twice the ring delay; unset it for the " +
-                        "default (the largest of 30 minutes, max_hint_window and twice the ring delay)");
-        }
+        assertThat(DseUpgradeGuards.refusalWhileUpgrading(DseUpgradeGuards.BULK_LOAD))
+        .isEqualTo("bulk load is refused while the DSE 5.1 upgrade is in progress (internode_compatibility_mode: " +
+                   "DSE_5_1); finish the upgrade of every node and drop the mode first");
+        assertThat(DseCompatRefusals.count(DseUpgradeGuards.BULK_LOAD)).isEqualTo(1);
+
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        EndpointState state = stateWithNetVersion(MessagingService.VERSION_3014);
+        Gossiper.instance.endpointStateMap.put(dse51Peer, state);
+        Gossiper.runInGossipStageBlocking(() -> Gossiper.instance.markDead(dse51Peer, state));
+        MessagingService.instance().versions.set(dse51Peer, MessagingService.VERSION_3014);
+        assertThat(DseUpgradeGuards.upgradeInProgress()).isTrue();
+        String refused = " is refused while the DSE 6 upgrade is in progress (internode_compatibility_mode: NONE, " +
+                         "but DSE 6 peers are in the cluster: [" + dse51Peer + "]); a node without the mode cannot " +
+                         "tell a DSE 6 node that is down from one that is up: run the removal from a node in " +
+                         "internode_compatibility_mode DSE_6 (DSE_5_1 in an upgrade from DSE 5.1)";
+        assertThatThrownBy(() -> DseUpgradeGuards.refuseRemoveNodeWhileUpgrading(dse51Peer))
+        .isInstanceOf(UnsupportedOperationException.class)
+        .hasMessage("removenode" + refused);
+        assertThatThrownBy(() -> DseUpgradeGuards.refuseAssassinateWhileUpgrading(dse51Peer))
+        .isInstanceOf(UnsupportedOperationException.class)
+        .hasMessage("assassinate" + refused);
+        assertThatThrownBy(() -> DseUpgradeGuards.refuseForcedRemovalWhileUpgrading(Collections.singleton(dse51Peer)))
+        .isInstanceOf(UnsupportedOperationException.class)
+        .hasMessage("removenode force" + refused);
+        // and a bulk load
+        assertThat(DseUpgradeGuards.refusalWhileUpgrading(DseUpgradeGuards.BULK_LOAD))
+        .isEqualTo("bulk load is refused while the DSE 6 upgrade is in progress (internode_compatibility_mode: NONE, " +
+                   "but DSE 6 peers are in the cluster: [" + dse51Peer + "]); finish upgrading (or remove) the DSE 6 " +
+                   "nodes first");
+        assertThat(DseCompatRefusals.total()).isEqualTo(5);
     }
 
     /** A new node whose shadow round shows a DSE 5.1 node is refused, the remedy naming DSE 5.1. */
