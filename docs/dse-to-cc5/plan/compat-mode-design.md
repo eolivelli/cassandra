@@ -7,6 +7,14 @@ HCD_1`, rather than a new `storage_compatibility_mode` value (decision 3ca of `p
 (lifecycle, rollback) is superseded by `RUNBOOK.md`, which covers DSE 6.8 and 6.9; where a later decision of
 `plan/stages.md` or the runbook differs from any other detail below, the later text holds.
 
+*The status above holds for §2 only. Superseded in part (2026-12-02, decision 3fq of `plan/stages.md`, P09's rework):
+§1's setting and its reasoning ("Why a separate key and not a new `storage_compatibility_mode` value") no longer hold.
+There is one setting: `storage_compatibility_mode: DSE_6_8` or `DSE_6_9` turns the mode of this design on (and selects
+the SAI on-disk version, `aa` or `ca`); `internode_compatibility_mode` and its system property are removed. The "who we
+talk to" mode had driven the on-disk output from the start, and no procedure needed the two settings to hold independent
+values. §2's table describes the mode itself, which is unchanged: read "`DSE_6`" there as "`storage_compatibility_mode`
+`DSE_6_8` or `DSE_6_9`" and its "Storage" row as "the storage mode is the mode itself".*
+
 ## 1. The setting
 
 `cassandra.yaml`:

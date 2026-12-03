@@ -150,6 +150,9 @@ Tests: `InternodeCompatibilityModeTest` (config loading, each refusal text, prop
 command test.
 Gate: `NONE` invariance suite; a node started with `DSE_6` on a fresh directory writes `bb-1-…`
 files with numeric generations (checked by `SSTableWriterTestBase`-style unit test).
+*Superseded (2026-12-02, decision 3fq, P09's rework): no `internode_compatibility_mode` and no property override;
+`storage_compatibility_mode: DSE_6_8` or `DSE_6_9` turns the mode on, `compatstatus` prints the storage mode, and the
+MBean attribute `InternodeCompatibilityMode` is removed.*
 
 ### Stage 2 — Startup checks (2 days) — WP8 part 1
 
@@ -167,6 +170,7 @@ Content (`service/StartupChecks.java`, new `StartupCheckType` entries):
   `cassandra.internode_compatibility_mode.ignore_dse_peers` for a lost marker. No release-version
   heuristics (decision 2026-09-25). *Scoped exception (2026-09-28):* the SAI version pin check (stage 9) reads the
   stored `4.0.0.<build>` releases only to choose which SAI version must be pinned, never to decide the mode.
+  *Superseded (2026-12-02, decision 3fq): no pin, no check, and nothing reads the stored releases for the SAI version.*
 * With `DSE_6` and no DSE peer known: `WARN` "no DSE peers found, the mode can be dropped". *Not implemented by this
   stage, nor anywhere since (found when P05 was cut, decision 3dt); the owner: "P12 is fine", so the gossip patch of
   the split adds it (`plan/patches.md` 7.1.14).*
@@ -824,8 +828,9 @@ Content:
   (`me` etc., `upgradesstables` on DSE first); a DSE release other than 6.8/6.9.
 * **Warnings:** lone DSE `UPDATE`/`TRUNCATE` grants (decision 3f), other DSE-only permissions and resources
   (`SECURITY.md` §2), NodeSync enabled, undelivered DSE hints, pending compactions, low disk space for the snapshot; other table extension keys are informational.
-* **Upgrade path summary:** DSE release and build, the SAI version to pin (decision 3h), the settings to carry into
-  the HCD 2.0 configuration, the runbook steps that apply to this node.
+* **Upgrade path summary:** DSE release and build, the SAI version to pin (decision 3h), the settings to carry into the
+  HCD 2.0 configuration, the runbook steps that apply to this node. *Since decision 3fq (2026-12-02): the
+  `storage_compatibility_mode` to set (`DSE_6_8`, `DSE_6_9`) in place of the SAI version to pin, no pin step.*
 * **Output for hundreds of nodes:** a human summary plus a JSON report per node, and an aggregate mode that reads
   the per-node reports and checks cluster-wide consistency (one DSE release, one schema version, every node
   reported, no blocking finding anywhere). The runbook's preflight section explains how to run it on every node and
@@ -2410,6 +2415,8 @@ not; until stage 15, encrypted (TDE) tables are not.
    * three-digit builds map like four-digit ones: `4.0.0.68x` → DSE 6.8 (`aa`), `4.0.0.69x` → DSE 6.9 (`ca`),
      following DSE's release numbering (`4.0.0.678` = 6.7.8); any other build is unrecognised.
    Override `ignore_sai_version_pin` (warns at every start) for one start only, e.g. a stale peer row.
+   *Superseded (2026-12-02, decision 3fq, P09's rework): no pin, no startup check, no override property; the storage
+   mode `DSE_6_8` or `DSE_6_9` selects `aa` or `ca`, and nothing checks it against the stored DSE releases.*
 3j. (2026-09-28) **Only DSE core (the Cassandra workload) is in scope.** DSE Search (Solr), DSE Graph, DSE Analytics
    (Spark, Hive), DSEFS and CFS, and Advanced Replication are not supported by HCD 2.0 and never will be. Any trace of
    them blocks the upgrade twice: the preflight tool fails on it (stage 12b), and a node in `DSE_6` mode refuses to
@@ -3177,6 +3184,8 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    disk and has its own lifecycle (`HCD_1` → `UPGRADING` → `NONE`), the new mode governs who a node can talk to, and
    `DSE_6` requires `HCD_1`. `plan/compat-mode-design.md` is the current design for §1 and §2, in force, and says so in
    its header (its §3 superseded by `RUNBOOK.md`).
+   *Superseded (2026-12-02, decision 3fq, P09's rework): one setting, `storage_compatibility_mode: DSE_6_8` or
+   `DSE_6_9`; `internode_compatibility_mode` removed.*
 3cb. (2026-10-19) **Stage 15's merge sets the default memtable to `trie_stage2`** (owner), verbatim: "There are some
    bugs in the latest TrieMemtable implementation so you have to pin it to TrieMemTableStage2 (this is already done in
    HCD 2.0 docker images and tarball, but we cannot have them here. you can simply update the default cassandra.yaml
@@ -4278,7 +4287,8 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    with JDK 17 (no run reported on the integration branch); both SHAs predate the restack of 3ek, in progress (P29, P31
    and P33 changed, P30 to P34 rebased), which changes them. In `DSE_5_1` the node now writes big `me` sstables, the
    version DSE 5.1.51 reads, through the new `storage_compatibility_mode: DSE_5_1`, the two settings requiring each
-   other: flush, compaction, scrub and `upgradesstables` write `me`, and so do the offline tools run with the node's
+   other (*since decision 3fq, 2026-12-02: `storage_compatibility_mode: DSE_5_1` alone turns the DSE 5.1 mode on*):
+   flush, compaction, scrub and `upgradesstables` write `me`, and so do the offline tools run with the node's
    configuration and the clients in the mode (their version tested, no write through them); the components of `me` are
    byte for byte DSE 5.1.51's on P27's sstables, but for the order of `TOC.txt`; the mode refuses column types DSE 5.1
    cannot read, a checksum type other than CRC32, transient replication, incremental repair on a participant,
@@ -4666,7 +4676,8 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    `dse6-split`, base `main`); `dse-to-cc5` merged into `dse-to-cc5-integration` with the skill change of 3ep,
    `dse-to-cc5-split-fixes` fast-forwarded to it. `plan/patches.md` is updated (sections 8 and 10, 10.1 decided).
 3er. (2026-11-16) **P40: the SAI on-disk formats of DSE 6.8 and 6.9, tested in the tree.** The owner asked for in-tree
-   tests proving SAI on-disk compatibility between this software and DSE 6.8 and 6.9 under the pin of P09. Until then
+   tests proving SAI on-disk compatibility between this software and DSE 6.8 and 6.9 under the pin of P09 (*since
+   decision 3fq, 2026-12-02: under the SAI version the storage mode selects*). Until then
    the evidence was the lab: in the read direction, this software reading a DSE 6.9.26 sstable with its SAI index
    (`plan/implementation-plan.md` §6.17, both sets; see also the fixtures' README); in the write direction, DSE reading
    the pinned files after a rollback without rebuilding them (the stage 9 notes below, "Lab 6.8.65 2026-09-28", and, on
@@ -6027,12 +6038,16 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
       a `Throwable` to `JVMStabilityInspector` and tries again, and logs the wait for schema agreement at most once a
       minute; the `grantables` comment says why the column is kept. Tests: `CassandraAuthorizerDseRowsTest`,
       `CassandraAuthorizerDse6Test`, `Dse6IndexClassesTest` (the ignore property in both modes),
-      `IndexMetadataTurkishLocaleTest`.
+      `IndexMetadataTurkishLocaleTest`. *Amended (2026-12-02, decision 3fr, the reviewer's `0f2351e64ad`): only `GRANT
+      MODIFY` writes `MODIFY` whatever the read found; `GRANT ALL` and a creator's permissions leave a row holding the
+      pair (or `MODIFY`) as it is; the fill no longer stops at drain, is not guarded once per JVM and catches
+      `Exception`, without `JVMStabilityInspector`.*
    4. Reversed or new decisions. (a) "Keep the pair" (`plan/patches.md` 7.1.16, 3dt) is superseded: in `DSE_6` and
       `DSE_5_1` a grant of `MODIFY` writes the name `MODIFY`, which DSE honours for writes and truncate and whose
       `REVOKE MODIFY` and `REVOKE ALL` remove it; an upgraded node's `REVOKE MODIFY` removes `MODIFY`, `UPDATE` and
-      `TRUNCATE`. (b) Stage 4's "an unknown custom index class loads as `NoopIndex` with a `WARN` in `DSE_6`" is
-      reversed: no no-op index in any DSE mode; the startup check of the mode refuses an index class this software
+      `TRUNCATE`. *Amended (2026-12-02, decision 3fr): `GRANT ALL` and a creator's permissions keep a pair the row
+      holds, as DSE's do.* (b) Stage 4's "an unknown custom index class loads as `NoopIndex` with a `WARN` in `DSE_6`"
+      is reversed: no no-op index in any DSE mode; the startup check of the mode refuses an index class this software
       cannot load (P17 for `DSE_6`, P33 for `DSE_5_1`). (c) The manual rebuild of the reverse index (3g, the open
       decision of the lab M1 notes, runbook F4) is replaced by the fill each node makes at its first start with `NONE`;
       F4 keeps its number and anchor and becomes a wait: no `DROP` until every node has logged the fill and F3 has run.
@@ -6311,6 +6326,180 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
        `commitlog/*.log.replayed` and describe such files in their comments; harmless (the glob matches nothing), to
        correct with the lab's next change.
 
+3fq. (2026-12-02) **P09's rework: one setting, `storage_compatibility_mode: DSE_6_8` or `DSE_6_9`; the SAI version
+   follows it; `internode_compatibility_mode` and the SAI pin removed; the properties of the mode renamed; P09 pushed
+   alone, the series above it rebuilt.**
+   1. The review and the direction. Jeremiah Jordan's review of P09 (fork #85, origin `datastax/cassandra#2743`) led to
+      its rework, the owner's direction of 2026-12-02, agreed with the team (it reverses the owner's 3ca): the SAI
+      on-disk version follows from the storage mode instead of a system property the operator pins and the node checks,
+      and the second setting goes, its values never being able to differ from the storage mode's. A read-only
+      investigation the same day (kept with the rework's notes, not in this repository) found that no procedure, code
+      path or test needs the two settings to hold independent values: the code accepted exactly (`NONE`, any non-DSE
+      storage mode), (`DSE_6`, `HCD_1`) and (`DSE_5_1`, `DSE_5_1`), every runbook changes them in the same rolling
+      restart, and the "who we talk to" setting already drove the on-disk output (trie `bb`, numeric generations,
+      transaction logs, statistics, big `me`, commit log and hints, compressor refusals).
+   2. The change, three commits on P09's head before the rework, `18a95de5bd0` (the SAI pin, on the feature branch with
+      P05 merged): `52bb6dd5c09` ("SAI on-disk version from the DSE 6 storage compatibility modes": the new values
+      `StorageCompatibilityMode.DSE_6_8` and `DSE_6_9`, major 4 like `HCD_1`, `isDse6()`; the default SAI version
+      selector, `Version.Selector.DEFAULT`, returns `aa` for `DSE_6_8`, `ca` for `DSE_6_9`, else the stock default; in
+      that commit `internode_compatibility_mode: DSE_6` required `DSE_6_8` or `DSE_6_9` and the reverse, a pairing the
+      next commit removes with the setting; `service/Dse6SaiVersionPin`, `StartupChecks.checkDse6SaiVersionPin`, the
+      property `cassandra.internode_compatibility_mode.ignore_sai_version_pin`, the `compatstatus` line "SAI version
+      pinned", the MBean attribute `DseSaiVersionPin`, its `NodeProbe` method and the comment of
+      `conf/jvm-server.options` removed; new `Dse6StorageModeVersionTest`), `45ee9a02235` ("the storage compatibility
+      mode alone turns the DSE 6 mode on": `Config.internode_compatibility_mode` and the daemon property
+      `cassandra.internode_compatibility_mode` removed, a `cassandra.yaml` that still has the key refused by the loader
+      as an unknown property; `InternodeCompatibilityMode` kept as the value derived from the storage mode,
+      `getInternodeCompatibilityMode`, `isDse6CompatibilityMode`, `isDse6SSTableOutput` and the test setter
+      `setInternodeCompatibilityMode` unchanged in meaning; the pairing refusals gone; every refusal, log line and
+      javadoc names the storage mode, `storage_compatibility_mode DSE_6_8 requires paxos_variant v1, …`,
+      `storage_compatibility_mode is HCD_1 but …`, `cannot enter storage_compatibility_mode DSE_6_8: …`, the startup
+      WARN `Running in storage_compatibility_mode DSE_6_8: … until storage_compatibility_mode is changed`, the marker "…
+      before restarting with storage_compatibility_mode: HCD_1 (or a later mode)."; `compatstatus` prints the storage
+      mode as its first line, no "Internode compatibility mode" line, the MBean attribute `InternodeCompatibilityMode`
+      removed; one block in both yaml files under `storage_compatibility_mode`), `9a270943cc8` ("the properties of the
+      DSE 6 mode are named after storage_compatibility_mode": `cassandra.storage_compatibility_mode.allow_ddl`,
+      `.dse_version`, `.ignore_dse_peers`, constants `STORAGE_COMPATIBILITY_MODE_<NAME>`). Leaving the mode is setting
+      `storage_compatibility_mode: HCD_1` (or a later mode) in a rolling restart; the stock `UPGRADING` and `NONE` steps
+      follow as for any upgrade from HCD 1.x.
+   3. A finding of the rework, and how it is handled: stock code forces the effective storage mode of offline tools and
+      clients to `NONE` (`DatabaseDescriptor.applyCompatibilityMode`), so a tool keyed on the effective mode would write
+      the default SAI version and none of the DSE output. Tools and clients take the on-disk half of the mode from the
+      configured mode, `DatabaseDescriptor.getConfiguredStorageCompatibilityMode()` (the node's mode on the node; the
+      value of `conf` for a tool), which the SAI selector reads too; clients, which read no `cassandra.yaml`, take it
+      from the new property `cassandra.client.storage_compatibility_mode` (`DSE_6_8` or `DSE_6_9`, any other value
+      refused; read by clients only; `DSE_5_1` accepted from P28). Tests: `InternodeCompatibilityModeToolTest`,
+      `InternodeCompatibilityModeClientTest`, `Dse6StorageModeVersionTest`.
+   4. Not added by the rework, and listed in its report as open for the owner (`plan/patches.md` 7.2.34): no check of
+      the SAI properties against the mode (`-Dcassandra.sai.latest.version` is ignored in the mode by the default
+      selector; a custom `-Dcassandra.sai.version.selector.class` wins, as outside the mode); no check of
+      `DSE_6_8`/`DSE_6_9` against the DSE release stored in `nodes/local` and the saved peers (the operator sets the
+      value the preflight prints; `DSE_6_9` on a DSE 6.8 cluster writes `ca` index files, which a node rolled back to
+      DSE 6.8 rebuilds at its start; the reader documents say so); no compatibility code for the removed daemon
+      property, which a node now ignores like any unknown system property. Also open for the owner: naming leftovers in
+      code and tests (the enum `InternodeCompatibilityMode`, `checkDsePeersWithoutFlag`,
+      `InternodeCompatibilityModeTest` and some test method names).
+   5. Supersedes: the two-settings design of `plan/compat-mode-design.md` §1 (2026-09-23, "Why a separate key and not a
+      new `storage_compatibility_mode` value") and stage 1's setting as designed; decision 3ca (two settings stay); the
+      SAI pin decisions: 3h (pinned and enforced), the review round's "SAI version pin" of 2026-09-28 (mandatory runbook
+      step, enforced at startup, the override property, the `compatstatus` line), stage 2's scoped exception for the
+      pin's reading of stored releases, P09's purpose (`plan/patches.md`); on the DSE 5.1 side, 3ei's pairing of
+      `internode_compatibility_mode: DSE_5_1` with `storage_compatibility_mode: DSE_5_1` (`plan/patches.md` 9.2.1,
+      9.2.4, 9.2.5, 1.6): `storage_compatibility_mode: DSE_5_1` alone turns the DSE 5.1 mode on. Each is marked where it
+      stands. The lab runs stay a validation of what they observed (among them the rollbacks to DSE 6.8.65 with `aa` and
+      to DSE 6.9.26 with `ca` keeping the index files the upgraded node wrote), with builds that had the two settings
+      and the pin set by hand; the single setting and the SAI version it selects are covered by unit and in-JVM tests
+      only.
+   6. The fast path, a process decision of 2026-12-02: a reviewed patch is pushed alone first, for its review, and the
+      patches that depend on it follow as one batch once rebuilt. P09 was pushed alone to the fork at `45ee9a02235` (the
+      first two commits), then at `9a270943cc8` (the rename of the properties, a picky review's three findings fixed,
+      re-review clean). Gate as run on `9a270943cc8` (JDK 17): the build, `DseCompatTest` (7), `Dse6StartupChecksTest`
+      (33), `InternodeCompatibilityModeTest` (19), in-JVM `Dse6ModeSmokeTest` (2); checkstyle, checkstyle-test. The
+      classes the messages of `52bb6dd5c09` and `45ee9a02235` list ran on the working tree before those commits (logs
+      kept with the rework's notes), green: among them `InternodeCompatibilityModeTest` (19),
+      `Dse6StorageModeVersionTest` (5), `CompatStatusTest` (8), `DsePeersRecordTest` (12), `CC4NodesFileReaderDseTest`
+      (43), `MemtableParamsTest` (28), `MixedVersionsInSSTableTest` (110), `CreateIndexWithNewVersionTest` (220).
+      Origin's `dse6/p09-sai-pin` (#2743) took `45ee9a02235`; `9a270943cc8` to sync. The PRs are titled "HCD-608: [P09]
+      DSE 6 compatibility: storage modes DSE_6_8 / DSE_6_9 turn the mode on and select the SAI on-disk version".
+   7. The series above P09 rebuilt (local branches `restack/<branch>`), with these changes beyond the mechanical rename:
+      no `internode_compatibility_mode` key anywhere (the in-JVM configs and `DseDialectTestBase` set
+      `storage_compatibility_mode: DSE_6_8`, `DSE_6_9` or `DSE_5_1`); messages naming the storage mode; no SAI pin
+      (`Dse6SaiVersionPin`, `ignore_sai_version_pin`, the `compatstatus` line, `-Dcassandra.sai.latest.version` in the
+      in-JVM configs, "pinned to" log assertions); each later property named
+      `cassandra.storage_compatibility_mode.<name>` in the patch that introduces it; the preflight (P22, P24, P35, P37)
+      prints `storage_compatibility_mode: DSE_6_8`, `DSE_6_9` or `DSE_5_1`, no internode setting, no SAI JVM option, no
+      pin step, the release mapped by `NodeInspector.dse6StorageMode`; P07's third commit, which only set the SAI
+      property of `Dse6ViewStartupTest`, empty and pruned; P27, the fixtures README names the storage modes; P28,
+      `StorageCompatibilityMode.DSE_5_1` (major 4, as `HCD_1`, until P34 makes it the `me` writer) and
+      `InternodeCompatibilityMode.of(StorageCompatibilityMode)`, the refusal "DSE_5_1 requires
+      storage_compatibility_mode HCD_1" gone, messages `storage_compatibility_mode DSE_5_1 …`, the client property
+      accepting `DSE_5_1`, its tests reworked (`Dse51ModeConfigTest`, `Dse51ModeToolTest`, `Dse51ModeClientTest`,
+      `AuthConfigDse6Test`, `CompatStatusTest`); P29, the start refusals and the marker name the storage mode, the SAI
+      pin check gone from the DSE 5.1 changes, `Dse51Compressors`' advice naming the storage modes; P34, the both-ways
+      refusals and the `HCD_1` texts gone; P40, `DseSaiFormatCompatibilityTest` on the storage mode in place of
+      `Dse6SaiVersionPin`, its commit message corrected. The reviewer's commits keep their author, date and message
+      (Jeremiah's on P06).
+   8. A text sweep of the rebuilt series then renamed, in the patch that owns each one, the operator texts (string
+      literals and yaml comments) that said the mode or the flag is dropped, or `DSE_6` mode: "the switch to
+      storage_compatibility_mode HCD_1" and "the DSE 6 mode". The 10-minute status WARN of the guards
+      (`DseUpgradeGuards.statusLine`, logged, not a `nodetool compatstatus` line) now says "delete the upgrade marker,
+      then switch to storage_compatibility_mode HCD_1", since a start outside the mode is refused while the marker
+      exists (from P31, in the DSE 5.1 mode: "delete the upgrade marker and the other files of the DSE 5.1 upgrade that
+      the startup WARN lists, then switch to storage_compatibility_mode HCD_1"). The messages of the owner's commits on
+      P06 were swept too; the other commit messages were not (item 12).
+   9. Heads, pushed to the fork on 2026-12-03 (`eolivelli/<branch>`): P09 `9a270943cc8`; P08 `baa18fd75d5`; P10
+      `2e697da78f3`; P11 `f2b24ad1657`; P12 `a82b587bbc5`; P18 `b5ec32cd6a4`; P06 `3db5513c920`; P07 `9e1fe531f53`; P13
+      `683822c1952`; P14 `40002e03921`; P19 `aa5ac78502f`; P15 `18e733e86eb`; P20 `a89c43c8421`; P16 `7ba4162862a`; P26
+      `1d43e662c9c`; P17 `69f1f0daace`; the preview `ac075c381e0`; P22 `fb579b30c8d`; P21 `51012944691`; P40
+      `828e8c91443`; P23 `093f740c740`; P24 `d27fd613772`; P25 `7c2a65da04c`; P27 `46fd9a7e054`; P28 `a3cf4d46ec0`; P29
+      `5c869bd4520`; P30 `5d9767e56c9`; P31 `ea4e0a55ba7`; P32 `3229219e08f`; P33 `f073681a0f0`; P34 `c0da6a6f96b`; P35
+      `8e738b9ca26`; P36 `0ccd3c81603`; P37 `d1262cd7fb4`; P38 `ed514c4cf2d`.
+   10. Gate (JDK 17). At the tip, on `0af02369a1d`: the build, checkstyle, checkstyle-test and 67 unit classes (1219
+       tests), green but `Dse51SchemaExchangeTest` (4, 2 failures: item 11), rerun green on `d6ce6301147`. In-JVM, 19
+       classes, `jvm-dtest-some` and `jvm-dtest-dse`, on `d6ce6301147` and `71c0d23c052`, green (one ignored method in
+       `Dse6DialectSmokeTest` and in `MixedModeHintsTest`); `Dse6AccessControlMixedTest` and `Dse6DialectSmokeTest` gave
+       no result at the first run, the HCD 1.2 dtest jar (`build/dtest-4.0.11.0.jar`) missing, and passed once it was
+       built; `Dse6ResourceIndexFillTest` failed (item 11), once more on a port held by another run, and passed at
+       `ed514c4cf2d` and at P33 `f073681a0f0`. The trees tested differ from the final heads only in
+       `Dse51SchemaExchangeTest` and `Dse6ResourceIndexFillTest`, both rerun green at the final heads. At the preview
+       `ac075c381e0`: the build, checkstyle, checkstyle-test and 15 unit classes, among them `Dse6UpgradeGuardsTest`
+       (28). At intermediate heads, the build and the classes of each patch: P08 `baa18fd75d5`, P11 `f2b24ad1657`, P14
+       `40002e03921`, P22 to P25 (`DsePreflightTest` 76 at P22, 164 at P23 to P25), P40 `828e8c91443`
+       (`DseSaiFormatCompatibilityTest` 8), P28 `a3cf4d46ec0`, P31 `ea4e0a55ba7`, P34 `07f2b7c6d1f`, P36 `a6fbb25d013`,
+       P37 `a2afe59b169`, two commits of P06 and P15's first; at P18 `b5ec32cd6a4` the build and checkstyle only.
+       Earlier rounds of the gate also met a checkstyle failure at an intermediate tip (`af81377fb13`), fixed, and a
+       `DseSaiFormatCompatibilityTest` run at P25, where that test of P40 is absent (no result).
+   11. Four test defects found by the gate and fixed in the tests: `DsePreflightToolTest` still expected the report's
+       "SAI on-disk version to pin" line (fixed in P22's commit `2fcd4dac4b7`); `Dse51SchemaExchangeTest` expected the
+       log texts with "in storage_compatibility_mode DSE_5_1", where the code says "in the DSE 5.1 compatibility mode"
+       (a wrong rename in P31's first commit); the in-JVM `Dse6ResourceIndexFillTest` lacked a restart helper and used
+       an unescaped regular expression (P33; a redundant setting before a restart removed in P34);
+       `Dse6UpgradeGuardsTest.anEntryOfTheRecordThatIsNotAnAddressIsInTheStatusLine` asserted
+       `storage_compatibility_mode: HCD_1` in a test that runs in `DSE_6_8` (a wrong rename, fixed at P15's first commit
+       `505ac604e56`, 23 green there).
+   12. Waived: lines over 120 columns that the original patches already had; not every commit was built (105 commits
+       above P09 on the branches of the series, about 30 of them built). Left for the owner (7.2.34): the refusal of a
+       start on files written outside the mode, `StartupChecks`, "… and repair the node once the compatibility mode is
+       dropped" (P05's text, merged; P09 the lowest open patch that holds it); identifiers that still say Internode or
+       Flag; comments and javadoc, outside the sweep, that still say "flag drop", "DSE_6 mode" or "the mode is
+       dropped"; the messages of four of the reviewer's commits on P06 and of about 40 of the owner's commits above
+       P09 that name `DSE_6` or the removed setting; the release-to-mode mapping written twice, in P22's
+       `NodeInspector.dse6StorageMode` and in P40's test.
+   13. The reader documents (`RUNBOOK.md`, `RUNBOOK-REFERENCE.md`, `RUNBOOK-DSE51.md`, `PREFLIGHT.md`, `OVERVIEW.md`,
+       `SECURITY.md`) updated at the source on this branch: one setting, the value of the DSE release, which nothing
+       checks; `RUNBOOK.md` section 2 keeps its number with nothing to set; "the switch to `HCD_1`" where they said "the
+       flag drop"; appendix A without the pairing and pin texts; the renamed properties and `compatstatus` lines; a
+       `cassandra.yaml` still holding the old key refused at startup; the DSE 6 runbook at version 2.3 (a new entry of
+       the reference's header history); the validated lists (the lab runs had builds with the two settings and the pin;
+       the single setting covered by unit and in-JVM tests only). The review guide not updated in this round: the places
+       the change makes false and the proposed rules, listed for the owner.
+   14. The sync skill (`.bob/skills/dse6-pr-sync`) met a limit that day: it skips a PR whose base PR is not rebuilt yet,
+      so with P09 pushed alone it skipped every PR above it, P06 included. P06's new head (decision 3fr) was pushed to
+      origin by hand as a fast-forward of `dse6/p06-auth-index`. To consider for the skill: an explicit mode for a PR
+      whose new head only adds commits on its old head.
+
+3fr. (2026-12-02) **P06's second review commit: `GRANT ALL` keeps DSE's pair; the fill without its extra guards.**
+   1. Jeremiah Jordan pushed a second commit on P06, `0f2351e64ad` ("Keep DSE's pair on GRANT ALL in DSE_6 mode, drop
+      unneeded fill guards", on `a0741e2a31c`, P06's head of 3fp), taken as is (author, date and message kept). In the
+      DSE 6 mode, on a data resource: `GRANT MODIFY` through an upgraded node still writes the name `MODIFY` whatever
+      the row holds, as DSE's `GRANT MODIFY` does; `GRANT ALL` and a creator's permissions no longer add `MODIFY` to a
+      row that holds the pair `UPDATE` + `TRUNCATE` (or `MODIFY`): they leave it as it is, as DSE's do, so that a DSE
+      node's `REVOKE UPDATE` still takes the writes away; over a lone `UPDATE` or `TRUNCATE` they add `MODIFY`. The fill
+      of `system_auth.resource_role_permissons_index`: no check for drain before each write and before the record (drain
+      stops messaging first and flushes what the commit log holds), no once-per-JVM guard (`doAuthSetup` calls `setup()`
+      once), `Exception` caught and the fill rescheduled, as `CassandraRoleManager#scheduleSetupTask` does, where the
+      follow-up passed a `Throwable` to `JVMStabilityInspector`; still paged. Tests: `CassandraAuthorizerDseRowsTest`
+      (`GRANT ALL` over the pair), `CassandraAuthorizerDse6Test` (the case of a fill stopping at drain dropped).
+   2. Noted, not changed: `GRANT ALL` over the pair relies on the row read at `LOCAL_ONE`; a pair a DSE node has just
+      broken (a `REVOKE UPDATE` not yet seen by that replica) is read as `MODIFY` and nothing is written, as with any
+      grant this software makes on a stale read; the reader documents say so.
+   3. Supersedes in part 3fn item 3 and item 4 (a) (and `plan/patches.md` 7.1.62): a grant of `MODIFY` writes the name
+      `MODIFY` whatever the read found only for `GRANT MODIFY`; the fill's drain checks, once-per-JVM guard and
+      `Throwable` handling are gone. The same rule applies in the DSE 5.1 mode, where P33 treats data resources as in
+      the DSE 6 mode. The reader documents (`RUNBOOK-REFERENCE.md` "Security first" item 2, `SECURITY.md` section 2)
+      updated on this branch; the review guide's brief of P06 listed for the owner. Rebuilt with the series of 3fq
+      (P06's restack keeps its author, date and message): P06 at `3db5513c920`; gate: 3fq items 10 and 11.
+
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
@@ -6359,6 +6548,8 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   are refused; override `ignore_sai_version_pin` warns on every start; `compatstatus` line `SAI version pinned`.
   Lab 6.8.65: with the pin, INFO `SAI on-disk version pinned to aa ... derived from DSE 6.8 (...)`; without it the
   start is refused with the message naming `-Dcassandra.sai.latest.version=aa`. Open: `ca` on 6.9.26 (Q34).
+  *Superseded (2026-12-02, decision 3fq): no pin, no runbook step, no check; the storage mode selects the SAI version.
+  The lab observations stand, made with the pin set by hand.*
 * **Stage 10:** rollback deletes, besides `CommitLog-7-*`: `CommitLog-680-*.log.replayed` (*none since 3fp: deleted at
   the replay*), CC5 hints (version 2),
   `saved_caches/*`, `system/_paxos_repair_state`, `nodes/.imported-by-cc5-*`, and stage 9's `dse-peers-seen`
