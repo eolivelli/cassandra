@@ -67,11 +67,11 @@ must not change from the DSE inventory variables and the DSE node's rendered fil
 | `server_encryption_options`, `client_encryption_options` | same keystores when TLS is on (PKCS12 is accepted by 5.0); off by default in the lab |
 | `storage_compatibility_mode` | `HCD_1` |
 | `internode_compatibility_mode` | `DSE_6` (dropped by `drop-compat.yml`) |
+| `paxos_variant` | `v1` |
+| JVM | `conf/jvm-server.options` + `jvm17-server.options`, heap as DSE's, `JAVA_HOME` = JDK 17 in the unit |
 
 *Superseded (2026-12-03, decision 3fs): no `internode_compatibility_mode`; `storage_compatibility_mode` is the mode of
 the DSE release, `DSE_6_8` or `DSE_6_9`, and `drop-compat.yml` sets `HCD_1`.*
-| `paxos_variant` | `v1` |
-| JVM | `conf/jvm-server.options` + `jvm17-server.options`, heap as DSE's, `JAVA_HOME` = JDK 17 in the unit |
 
 Everything else keeps CC5 defaults. Keys DSE has and CC5 does not (or renamed) are never copied
 blindly: CC5 rejects unknown keys the same way DSE does (A18.05).

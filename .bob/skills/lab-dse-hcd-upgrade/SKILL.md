@@ -404,13 +404,14 @@ Then `need && wt 07-canary`, again while it prints `running`. `died`: stop and r
 **DSE 5.1**: skip to "With DSE 5.1" at the end of this step.
 
 Then every node, one at a time: hints check, drain, HCD 2.0 install with `storage_compatibility_mode` `DSE_6_8` or
-`DSE_6_9` (the mode of its DSE release), start, then a gate. The gate checks the ring, the counts at `ALL` and the
-canary. Before the first node and in each gate, before its canary, the static column check
-(`lab_static_digest_check=true`, plan item 7.2.30): reads that select some of a table's static columns, and two controls
-that select all of them, through every node at `QUORUM` and `ALL`, traced, with the read-repair counters of every node.
-It answers whether a DSE 6 replica and an HCD 2.0 replica give different digests for such a read: it reports a digest
-mismatch and fails only on a wrong result or a failed read. **Long**, about 15 minutes (about 3 minutes per node, and
-about 1 to 2 minutes per static column check: not timed yet).
+`DSE_6_9` (the mode of its DSE release), start, then a gate. The gate checks the ring, the counts at `ALL`, the names of
+the SAI files the node writes after a flush (`SAI+ca+` with `DSE_6_9`, `SAI_` with `DSE_6_8`) and the canary. Before the
+first node and in each gate, before its canary, the static column check (`lab_static_digest_check=true`, plan item
+7.2.30): reads that select some of a table's static columns, and two controls that select all of them, through every
+node at `QUORUM` and `ALL`, traced, with the read-repair counters of every node. It answers whether a DSE 6 replica and
+an HCD 2.0 replica give different digests for such a read: it reports a digest mismatch and fails only on a wrong result
+or a failed read. **Long**, about 15 minutes (about 3 minutes per node, and about 1 to 2 minutes per static column
+check: not timed yet).
 
 Expected:
 * `failed=0`;
@@ -550,7 +551,8 @@ Then `need && wt 08-checks`, again while it prints `running`.
 
 There is no way back to DSE after this step. Every node restarts with `storage_compatibility_mode: HCD_1` (its upgrade
 marker and record of DSE peers deleted while it is stopped), one at a time, each one gated. Then comes a full repair
-node by node, then the rebuild of the permissions index. **Long**, about 5 minutes. **DSE 5.1** (section 5 of its
+node by node, then the check that each node filled the permissions index by itself (runbook F4: nothing to run; the
+playbook polls each node's log for the line). **Long**, about 5 minutes. **DSE 5.1** (section 5 of its
 runbook): the same blocks; each node restarts with `storage_compatibility_mode: HCD_1`, after a check of its
 transaction logs on the drained node; about 6 minutes.
 
@@ -558,10 +560,13 @@ Expected:
 * `MEMORY OK: … at least 2048 MB needed` and `containers: 0`;
 * `failed=0`;
 * one line per node `dse-node-<n>.lab (dc<n>): … repair command(s) … completed in …`;
+* per node (`==> …/permissions-index-<node>.txt <==`) the line `… Filled system_auth.resource_role_permissons_index
+  with an entry for each of the <n> rows of role_permissions` (every node: DSE 6's `role_permissions` has the
+  `grantables` column, and with DSE 5.1 every node ran in the mode and recorded the fill it owes);
 * `RESULT: GREEN` for each gate file.
 ```
 need && step 9 && long 09-drop <<'BLOCK'
-mem 09 2048 && { play 09-drop drop-compat.yml -e lab_canary_since=demo-drop -e capture_tag=$G; grep -o '"dse-node-[0-9].lab (dc[12]): [0-9]* repair[^"]*"' $C/09-drop.txt; grep -H '^RESULT' ../captures/$G/canary-dc-preflight.txt ../captures/$G/canary-after-none-*.txt ../captures/$G/canary-final.txt; }
+mem 09 2048 && { play 09-drop drop-compat.yml -e lab_canary_since=demo-drop -e capture_tag=$G; grep -o '"dse-node-[0-9].lab (dc[12]): [0-9]* repair[^"]*"' $C/09-drop.txt; tail -n1 ../captures/$G/permissions-index-*.txt; grep -H '^RESULT' ../captures/$G/canary-dc-preflight.txt ../captures/$G/canary-after-none-*.txt ../captures/$G/canary-final.txt; }
 BLOCK
 ```
 Then `need && wt 09-drop`, again while it prints `running`.
@@ -569,7 +574,7 @@ Then `need && wt 09-drop`, again while it prints `running`.
 *If `wt` prints `died`*, run `need && pb 09-drop`:
 * `running: …`: the playbook still runs without its block. Stop and report; never start a second one.
 * `finished`: print the block's lines with this short block, then go on as if `wt` had printed them:
-  `need && { grep -o '"dse-node-[0-9].lab (dc[12]): [0-9]* repair[^"]*"' $C/09-drop.txt; grep -H '^RESULT' ../captures/$G/canary-dc-preflight.txt ../captures/$G/canary-after-none-*.txt ../captures/$G/canary-final.txt; }`
+  `need && { grep -o '"dse-node-[0-9].lab (dc[12]): [0-9]* repair[^"]*"' $C/09-drop.txt; tail -n1 ../captures/$G/permissions-index-*.txt; grep -H '^RESULT' ../captures/$G/canary-dc-preflight.txt ../captures/$G/canary-after-none-*.txt ../captures/$G/canary-final.txt; }`
 * `failed`: stop and report. The refusals are listed in `../captures/$G/refusals.txt`.
 * `not run`: the block did not start the playbook. Stop and report.
 * `interrupted`: the playbook was killed. Mark the canary again, then rerun the playbook, once (a new block, no

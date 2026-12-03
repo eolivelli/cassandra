@@ -108,14 +108,14 @@ STEP_TEXT = {
     8: "Checks the cluster on HCD 2.0: every node runs it and sees every node UN, its main class, its compatibility "
        "mode (DSE_6_8 or DSE_6_9), the row counts as in step 5, the canary since the upgrade began, and OOM kills.",
     9: "Restarts every node with storage_compatibility_mode: HCD_1, one at a time, each gated, then a full repair and "
-       "the rebuild of the permissions index: there is no way back to DSE after it. The final checks stop the canary "
-       "and count the rows again.",
+       "the check that each node filled the permissions index by itself: there is no way back to DSE after it. The "
+       "final checks stop the canary and count the rows again.",
     10: "Records the run's end, writes the summary of the run data and checks it, then builds and checks this report; "
         "then the collector reports to the user.",
 }
 STEP_SHORT = {3: "The two tarballs", 4: "Destroy, host checks", 5: "The DSE cluster", 6: "Before the first node",
               7: "The upgrade", 8: "HCD 2.0 verified", 9: "The switch to HCD_1", 10: "Report"}
-# a run from DSE 5.1 (its release 5.1.<n>): the steps whose text differs
+# a run from DSE 5.1 (its release 5.1.<n>): the steps whose text differs (step 9 is STEP_TEXT's)
 STEP_TEXT_DSE51 = {
     6: "The runbook's preparation for DSE 5.1: Thrift off and every sstable at big me, node by node, then the "
        "preflight inspection on every DSE node and its aggregate, the quick check of the build and the DSE schema "
@@ -127,9 +127,6 @@ STEP_TEXT_DSE51 = {
        "canary).",
     8: "Checks the cluster on HCD 2.0: every node runs it and sees every node UN, its main class, its compatibility "
        "mode DSE_5_1, the row counts as in step 5, the canary since the upgrade began, and OOM kills.",
-    9: "Restarts every node with storage_compatibility_mode: HCD_1, one at a time, each gated, then a full repair and "
-       "the rebuild of the permissions index: there is no way back to DSE after it. The final checks stop the canary "
-       "and count the rows again.",
 }
 # a run made with a build of two settings, whose compatstatus printed "Internode compatibility mode" (internode mode
 # DSE_6 with storage mode HCD_1, or DSE_5_1 with DSE_5_1, and NONE at the end): its texts of steps 7 to 9 and its
@@ -2092,6 +2089,12 @@ def cmd_selftest(_):
                step_text(fr, 7))
         if got != exp:
             bad.append(f"mode of {release!r} {tag!r} {internode!r}: {got}, not {exp}")
+    nines = [(FakeRun("5.1.51", "demo-5151-x"), STEP_TEXT[9]), (FakeRun("6.8.65", "demo-6865-x"), STEP_TEXT[9]),
+             (FakeRun("6.9.26", "demo-6926-x", "DSE_6"), STEP_TEXT_TWO_SETTINGS[9]),
+             (FakeRun("5.1.51", "demo-5151-x", "DSE_5_1"), STEP_TEXT_DSE51_TWO_SETTINGS[9])]
+    for fr, want in nines:
+        if step_text(fr, 9) != want:
+            bad.append(f"step 9 text of {fr.settings} {fr.tag}: {step_text(fr, 9)!r}")
     kinds = [("cc5/DSE_6_8", "k-d6"), ("cc5/DSE_6_9", "k-d6"), ("cc5/DSE_5_1", "k-d6"), ("cc5/DSE_6", "k-d6"),
              ("cc5/HCD_1", "k-none"), ("cc5/NONE", "k-none"), ("dse", "k-dse"), ("cc5", "")]
     for state, want in kinds:
@@ -2126,8 +2129,8 @@ def cmd_selftest(_):
                 ("DSE_6 step 7 has no DSE 5.1 block", not any("07a-" in b or "07b-" in b for b in b6.get(7, []))),
                 ("DSE_5_1 step 5 is DSE 6's", b51.get(5) == b6.get(5))]
         bad.extend(f"skill blocks: not true that {what}" for what, ok in real if not ok)
-    n = len(MASK_CASES) + len(epochs) + len(vms) + len(pages) + len(modes) + len(kinds) + len(compats) + len(splits) \
-        + len(real)
+    n = len(MASK_CASES) + len(epochs) + len(vms) + len(pages) + len(modes) + len(nines) + len(kinds) + len(compats) \
+        + len(splits) + len(real)
     for x in bad:
         print(x)
     print(f"report self-test: {len(bad)} problem(s) in {n} cases: stop" if bad else f"report self-test: ok ({n} cases)")
