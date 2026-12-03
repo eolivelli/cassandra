@@ -2593,30 +2593,33 @@ refusal applies to a v2 variant while DSE nodes are still in gossip.
 HCD 2.0 replays the batches DSE left in `system.batches` (versions 768, 1024, 1280 and 1536 with DSE's 6.8 layout, 256
 and 512 with the 3.0 layout). A batch it cannot decode (an unknown version, or bytes that do not decode) is kept in the
 batchlog, never replayed and never deleted, and does not block the other batches: the node logs this ERROR for it once
-per start (`… stored without a messaging version, cannot be decoded …` for a row with no version), and every 10 minutes
-a WARN `<k> batches of system.batches cannot be decoded and are kept in the batchlog, not replayed: …`. The batch's
-mutations may be missing on some replicas. To drop it, as a superuser and as the ERROR says: save it (`SELECT mutations,
-version FROM system.batches WHERE id = <id>` with cqlsh connected to that node), delete it on that node (`DELETE FROM
-system.batches WHERE id = <id>`), and repair the tables it names once the upgrade is finished (repair is refused during
-the mixed phase). For a mutation whose table is a materialized view the ERROR says instead `repair the view <ks.view>
-on every node (the view replicas that miss its updates are usually other nodes), which restores the lost view rows that
-another replica of the view holds, or repair its base table <ks.table>, which restores the lost view rows only where the
-replicas of the base table differ, or rebuild the view (drop it and create it again, with materialized_views_enabled:
-true), which restores all the view rows` (in the DSE 6 mode followed by ` (once the DSE 6 upgrade is finished: repair is
-refused while it is in progress)`): do that after F3 and F4 (a rebuild drops the view). The batchlog holds the view
-updates a base replica sends to its paired view replica, which is usually another node, and the base write usually
-reached every base replica: another view replica then usually holds the lost update, which a repair of the view, run on
-every node, restores, where a repair of the base table finds no difference. A view update DSE stored in its batchlog
-before the upgrade names the view's hidden column, which HCD 2.0 translates, as it does the view data of DSE nodes, so
-the batch is replayed, when DSE's `system_schema.hidden_columns` on the node lists exactly that column for the view;
-otherwise HCD 2.0 logs, once per view, the WARN of appendix A.10 (`… names the column <column> of materialized view
-<view>, which is not translated: <reason>. …`), and the batch cannot be decoded and gets this ERROR, as before (the
-replay validated on DSE 6.8.65's and 6.9.26's own view batches, with no ERROR and the view rows on the DSE view replica
-in DSE's encoding; the WARN's path not validated). A batch older than the `gc_grace_seconds` of its tables would not be
-replayed even if it could be decoded. DSE 6.9.26 stores its batches at version 1536 and DSE 6.8.65 at 1024, both
-decoded and replayed in test runs. When HCD 2.0 also replays DSE's commit log at the same start, after a crash rather
-than a drain, it writes the view batches of the base rows of this node again, so a view update can be delivered more
-than once, with the same cells and write timestamps: harmless (section 3b step 3b).
+per start (`… stored without a messaging version, cannot be decoded …` for a row with no version), with the stack trace
+of the decoding failure, if any, while at most ten batches are kept (past ten, one ERROR `More batches of system.batches
+cannot be decoded than the 10 logged above: …`, then a DEBUG line each (in `debug.log`; `SELECT id, version FROM
+system.batches` lists every batch)), and every 10 minutes a WARN `<k> batches of system.batches cannot be decoded and
+are kept in the batchlog, not replayed: …`. The batch's mutations may be missing on some replicas. To drop it, as a
+superuser and as the ERROR (or its DEBUG line) says: save it (`SELECT mutations, version FROM system.batches WHERE id =
+<id>` with cqlsh connected to that node), delete it on that node (`DELETE FROM system.batches WHERE id = <id>`), and
+repair the tables it names once the upgrade is finished (repair is refused during the mixed phase). For a mutation whose
+table is a materialized view the ERROR says instead `repair the view <ks.view> on every node (the view replicas that
+miss its updates are usually other nodes), which restores the lost view rows that another replica of the view holds, or
+repair its base table <ks.table>, which restores the lost view rows only where the replicas of the base table differ, or
+rebuild the view (drop it and create it again, with materialized_views_enabled: true), which restores all the view rows`
+(in the DSE 6 mode followed by ` (once the DSE 6 upgrade is finished: repair is refused while it is in progress)`): do
+that after F3 and F4 (a rebuild drops the view). The batchlog holds the view updates a base replica sends to its paired
+view replica, which is usually another node, and the base write usually reached every base replica: another view replica
+then usually holds the lost update, which a repair of the view, run on every node, restores, where a repair of the base
+table finds no difference. A view update DSE stored in its batchlog before the upgrade names the view's hidden column,
+which HCD 2.0 translates, as it does the view data of DSE nodes, so the batch is replayed, when DSE's
+`system_schema.hidden_columns` on the node lists exactly that column for the view; otherwise HCD 2.0 logs, once per
+view, the WARN of appendix A.10 (`… names the column <column> of materialized view <view>, which is not translated:
+<reason>. …`), and the batch cannot be decoded and gets this ERROR, as before (the replay validated on DSE 6.8.65's and
+6.9.26's own view batches, with no ERROR and the view rows on the DSE view replica in DSE's encoding; the WARN's path
+not validated). A batch older than the `gc_grace_seconds` of its tables would not be replayed even if it could be
+decoded. DSE 6.9.26 stores its batches at version 1536 and DSE 6.8.65 at 1024, both decoded and replayed in test runs.
+When HCD 2.0 also replays DSE's commit log at the same start, after a crash rather than a drain, it writes the view
+batches of the base rows of this node again, so a view update can be delivered more than once, with the same cells and
+write timestamps: harmless (section 3b step 3b).
 
 ### <a id="s6-txn"></a>`Unexpected files detected for sstable [<name>]: last update time [...] should have been [...]`
 
@@ -3180,7 +3183,9 @@ to yet, and once every node is upgraded but still in the DSE 6 mode. The remedy 
 * ERROR `Batch <id> of system.batches, <stored with messaging version <n>|stored without a messaging version>, cannot
   be decoded: <reason>. It is kept in the batchlog and not replayed; the other batches are replayed as usual. …` and
   WARN every 10 minutes `<k> batches of system.batches cannot be decoded and are kept in the batchlog, not replayed:
-  <ids>. See the error logged for each when it was first met` — section 6.
+  <ids>. See the errors logged when they were first met`, and past ten batches kept at once ERROR `More batches of
+  system.batches cannot be decoded than the 10 logged above: they are kept in the batchlog and not replayed as well,
+  each logged at DEBUG only; the periodic warning counts and lists them` — section 6.
 * WARN `Skipped batch replay of <id> (stored by DSE 6 with messaging version <n>; its mutations, none of which is
   replayed, write to <tables>, the first table of each mutation) due to <reason>` — a DSE batch for a table this
   software does not have (a DSE-only table): its writes are dropped, as for a dropped table.
@@ -3684,7 +3689,10 @@ the next start *(unit and in-JVM tests only)*. Then: the texts of HCD 2.0 that s
 the switch to `HCD_1`, but for the refusal of appendix A.2 that ends `repair the node once the compatibility mode is
 dropped`, and the 10-minute status WARN says to delete the upgrade marker, then switch; section 5 and appendix A.9 say
 that the marker goes first, as F2 does; what DSE 6.8 does with `ca` index files after a rollback is stated as expected,
-not run.
+not run. Then: section 6's entry on a batch that cannot be decoded says that its ERROR carries the stack trace of the
+decoding failure, if any, and that, past ten batches kept at once, one ERROR says so and the others are logged at DEBUG,
+in `debug.log`, with a query that lists every batch; appendix A.10 quotes the end of the periodic WARN as HCD 2.0 words
+it, and that ERROR.
 
 ## <a id="r"></a>Appendix R. Where each step went
 
