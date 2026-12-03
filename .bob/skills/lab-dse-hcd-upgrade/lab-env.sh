@@ -24,7 +24,8 @@
 # <topology> is one-dc (three nodes in dc1) or two-dc (six nodes, dc1 and dc2); <VM size> is small (node VMs of 2048 MB,
 # heaps of 531 MB, tools VM of 1024 MB) or large (node VMs of 4096 MB, tools VM of 2048 MB; one-dc only); the two
 # tarballs are absolute paths. The DSE tarball is of DSE 6.8, 6.9 or 5.1 (the release comes from its name; the lab's
-# group variables derive the source family, dse_major, and the compatibility mode, DSE_6 or DSE_5_1, from it); DSE 5.1
+# group variables derive the source family from it, dse_major and lab_dse_compat_mode, DSE_6 or DSE_5_1; the storage
+# mode, DSE_6_8, DSE_6_9 or DSE_5_1, comes from each node's DSE release at its upgrade); DSE 5.1
 # runs one-dc only. HOST_MIN_MB, the host memory the checks of steps 4 and 5 ask for before the VMs start,
 # is the memory of the VMs plus 2048 MB: 9216 (one-dc small), 16384 (one-dc large) or 15360 (two-dc small).
 # This first source starts a run: its tag G (demo-<DSE release digits>-<topology>-<UTC time>), its output directory
@@ -107,7 +108,7 @@ esac
 DSE_VERSION=$(basename "$3" | sed -E 's/^dse-([0-9]+\.[0-9]+\.[0-9]+).*-bin\.tar\.gz$/\1/')
 [[ $DSE_VERSION =~ ^(6\.[89]|5\.1)\.[0-9]+$ ]] ||
   { echo "no DSE 6.8, 6.9 or 5.1 release in the name $(basename "$3"): stop"; return 1; }
-# DSE 5.1 (internode_compatibility_mode DSE_5_1): 5.1.51 only, the one release the upgrade takes (the preflight refuses
+# DSE 5.1 (storage_compatibility_mode DSE_5_1): 5.1.51 only, the one release the upgrade takes (the preflight refuses
 # any other), and one data center only, the topology its lab runs were made with
 [[ $DSE_VERSION == 5.1.* && $DSE_VERSION != 5.1.51 ]] &&
   { echo "DSE $DSE_VERSION: of DSE 5.1, only 5.1.51 is upgraded to HCD 2.0: stop"; return 1; }
@@ -282,7 +283,8 @@ views() { local n p r; for n in "" $(seq 1 $N); do keep "$C/$1${n:+-n$n}.txt" ||
 # daemon <name>: the main class of each node's JVM, for the upgraded nodes (HcdDaemon when bin/hcd started it, else
 # CassandraDaemon); "none found" for a node without one
 daemon() { local n c r; keep "$C/$1.txt" || return 1; for n in $(seq 1 $N); do c=$(on $n 'ps -o args= -C java' | grep -oE 'com\.datastax\.hcd\.server\.HcdDaemon|org\.apache\.cassandra\.service\.CassandraDaemon' | head -1); echo "node $n: main class ${c:-none found}"; done | tee "$C/$1.txt"; r=$?; rec daemon --name "$1" --file "$C/$1.txt"; return $r; }
-# compat <name>: each upgraded node's compatibility modes
+# compat <name>: each upgraded node's storage compatibility mode (the internode one too in the output of earlier
+# builds, which printed it)
 compat() { local n p r; for n in "" $(seq 1 $N); do keep "$C/$1${n:+-n$n}.txt" || return 1; done; for n in $(seq 1 $N); do p=$(prod $n); if [ "$p" = cc5 ]; then nt $n cc5 compatstatus > "$C/$1-n$n.txt" 2>&1; echo "node $n: $(grep -E '^(Internode|Storage) compatibility mode' "$C/$1-n$n.txt" | sed 's/  */ /g' | paste -sd';' -)"; else echo "node $n: $p"; fi; done | tee "$C/$1.txt"; r=$?; rec compat --name "$1" --file "$C/$1.txt"; return $r; }
 # oom <name>: the kernel OOM kills on each node since its boot (with the kernel's lines when there are some)
 oom() { local n c r; keep "$C/$1.txt" || return 1; for n in $(seq 1 $N); do c=$(on $n 'grep "^oom_kill " /proc/vmstat | cut -d" " -f2'); echo "node $n: kernel OOM kills ${c:-? (ssh failed)}"; [ "${c:-0}" = 0 ] || on $n 'sudo dmesg -T | grep -i "killed process"'; done | tee "$C/$1.txt"; r=$?; rec oom --name "$1" --file "$C/$1.txt"; return $r; }

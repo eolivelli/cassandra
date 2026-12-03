@@ -6500,6 +6500,44 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
       updated on this branch; the review guide's brief of P06 listed for the owner. Rebuilt with the series of 3fq
       (P06's restack keeps its author, date and message): P06 at `3db5513c920`; gate: 3fq items 10 and 11.
 
+3fs. (2026-12-03) **The lab and the lab skills follow 3fq: one setting, no SAI pin, the switch to `HCD_1` at the end.**
+   1. The lab (branch `dse51`, `47c1c62`, `84fdff3` and `f507377` on `8b3d1e1`, author `eolivelli@gmail.com`, made in a
+      clone of its own; the submodule points at `f507377`; not run in the lab yet): the cc5 role renders no
+      `internode_compatibility_mode` (asserted) and no `-Dcassandra.sai.latest.version`; `upgrade-node.yml` sets
+      `storage_compatibility_mode` from the node's `dse -v` (6.8.x `DSE_6_8`, 6.9.x `DSE_6_9`, 5.1.x `DSE_5_1`), refuses
+      another release, no longer writes the DSE 6 upgrade marker and asserts after the start that HCD 2.0 wrote its
+      marker (`metadata/dse-upgrade-in-progress` or `dse51-upgrade-in-progress`); `upgrade-cluster.yml` checks each
+      upgraded node on `Storage compatibility mode` (the mode of the DSE release) and, in each gate with DSE 6, the SAI
+      files the node writes after a flush of `lab.types_all` (a row the node replicates, the first of ids 0 to 9 by
+      `nodetool getendpoints`, rewritten with its own values at `ALL` through it; none: skipped): with `DSE_6_9` at
+      least one `SAI+ca+` file and no `SAI+ec+` file, with `DSE_6_8` at least one file of the aa naming (`SAI_…`);
+      `drop-compat.yml`, the switch to `HCD_1`, sets `storage_compatibility_mode: HCD_1` before the drain on DSE 6 and
+      DSE 5.1 alike and checks the drain as F2 says (exit 0 and `DRAINED` since the last start; a failure, or with DSE
+      5.1 a transaction log left, sets the node's DSE mode back), refuses DSE 6 nodes in both `DSE_6_8` and `DSE_6_9`,
+      checks `Storage compatibility mode   : HCD_1`, and no longer rebuilds
+      `system_auth.resource_role_permissons_index`: it checks, per node, that the node filled it by itself (F4), by its
+      INFO line since the node's last start where the product fills (DSE 6's `grantables` column in `role_permissions`,
+      or the fill owed recorded in the DSE 5.1 mode; the conditions read with the node's own `cqlsh`, a failed read
+      failing the check), the rebuild kept as a fallback behind `-e lab_rebuild_permissions_index=true`;
+      `rollback-node.yml` rolls back only a node in `DSE_6_8` or `DSE_6_9` (a node in `HCD_1` is past the switch to
+      `HCD_1`: no rollback); `rollback-node-dse51.yml`, `internode-tls-check.yml` and `echo-loss.yml` read
+      `storage_compatibility_mode`; `cc5-build-update.yml` refuses a node whose `cassandra.yaml` holds
+      `internode_compatibility_mode`. No later step moves the mode beyond `HCD_1` (none did before). The lab variables
+      `lab_dse_compat_mode` and `lab_compat_mode` (`DSE_6`, `DSE_5_1`) stay, as the lab's names of the source family;
+      the capture names of the last step (`verify-after-none-<node>.log`, `canary-after-none-<node>.txt`, the canary
+      mark `after-none-<node>`) are kept, the report tools read them. Builds with `internode_compatibility_mode` are not
+      supported any more. Checked: `ansible-playbook --syntax-check` of every playbook, the new expressions on localhost
+      against sample `dse -v`, `compatstatus`, cqlsh and SAI file outputs, the log poll on sample `system.log` files,
+      the cc5 role's defaults rendered on localhost.
+   2. The skills: `lab-dse-hcd-upgrade` (its texts and expected lines, the permissions index line of each node in step
+      9; `run-data.py` gives a node the state `cc5/<storage mode>`, `cc5/<internode mode>` only from the output of
+      builds that printed it) and `lab-demo-report` (steps 8 and 9 expect `cc5/DSE_6_8`, `cc5/DSE_6_9` or
+      `cc5/DSE_5_1`, then `cc5/HCD_1`; a run whose records hold an internode mode keeps its texts and states,
+      `cc5/DSE_6`, `cc5/DSE_5_1`, `cc5/NONE`; a run that stopped before any compatibility record shows the texts of one
+      setting). The thirteen runs kept give the same summaries as before; their reports differ only in the names of
+      step 9, in the block of step 7 the DSE 5.1 runs show (this skill's, now reading the Storage line only) and, for
+      the two runs that stopped before step 8, in the texts of steps 7 to 9. The report's self-test covers both forms.
+
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

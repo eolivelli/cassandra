@@ -94,7 +94,8 @@ the gate files to the lab's captures directory. "?" marks a value that can be nu
   check-host   name file exit(int)? fail_lines(int) fails [str] ok(bool)
   views        name file nodes {"<n>": {product, un(int), dn [str]}} ok(bool)
   daemon       name file nodes {"<n>": main class or null} ok(bool)
-  compat       name file nodes {"<n>": {product, internode?, storage?}} ok(bool: every node cc5 with its modes)
+  compat       name file nodes {"<n>": {product, storage?, internode? (only from the output of builds that printed
+               the line "Internode compatibility mode")}} ok(bool: every node cc5 with its mode)
   oom          name file nodes {"<n>": kills(int) or null (ssh failed)} ok(bool)
   play         name file playbook? started? hosts {"<host>": {ok, changed, unreachable, failed, skipped, rescued,
                ignored (int)}} (the last recap line of each host) host_lines(int, all of them) failed_hosts [str]
@@ -142,8 +143,10 @@ Schema of summary.json ("lab-demo-summary/1")
                 it has no end or a finished playbook's data from the captures is missing (preflight, gates, the final
                 canary report); the step's status is that of its last attempt. Only the records validate accepts
                 are used (the others are counted in problems)
-  checkpoints   {"<step>": {state, nodes {"<n>": {state ("dse", "cc5/DSE_6", "cc5/DSE_5_1", "cc5/NONE", …), product?,
-                un?, dn?, main_class?, internode?, storage?, oom_kills?}}}} for each step with views or compat records
+  checkpoints   {"<step>": {state, nodes {"<n>": {state ("dse", "cc5/DSE_6_8", "cc5/DSE_6_9", "cc5/DSE_5_1",
+                "cc5/HCD_1", …: cc5/<the storage mode>; with an internode mode, from builds that printed it,
+                cc5/<the internode mode>: "cc5/DSE_6", "cc5/DSE_5_1", "cc5/NONE"), product?, un?, dn?, main_class?,
+                internode?, storage?, oom_kills?}}}} for each step with views or compat records
   counts        {"steps": {"<step>": [{table, rows, consistency?, through?}]}, unchanged (bool or null)}
   preflight     {nodes, aggregate, ok} of the last preflight record, or null
   canary        {final {…canary fields}?, reports [{step, name, report?, result?, since?, totals, problems, marks}]}
@@ -391,15 +394,24 @@ def parse_daemon(text):
 
 
 def parse_compat(text):
-    """ok: every node runs cc5 with its modes (compat runs only where every node should be upgraded)"""
+    """ok: every node runs cc5 with its mode (compat runs only where every node should be upgraded). The Storage line
+    gives the mode; the Internode line, printed by earlier builds only, is kept when there is one"""
     nodes = {}
     for n, body in re.findall(r"^node (\d+): (.*)$", text, re.M):
         modes = dict(re.findall(r"(Internode|Storage) compatibility mode\s*:\s*([A-Za-z0-9_]+)", body))
         if modes:
-            nodes[n] = {"product": "cc5", "internode": modes.get("Internode"), "storage": modes.get("Storage")}
+            nodes[n] = {"product": "cc5", "storage": modes.get("Storage")}
+            if "Internode" in modes:
+                nodes[n]["internode"] = modes["Internode"]
         else:
-            nodes[n] = {"product": body.strip(), "internode": None, "storage": None}
-    return {"nodes": nodes, "ok": bool(nodes) and all(v["internode"] for v in nodes.values())}
+            nodes[n] = {"product": body.strip(), "storage": None}
+    return {"nodes": nodes, "ok": bool(nodes) and all(node_mode(v) for v in nodes.values())}
+
+
+def node_mode(n):
+    """The mode a cc5 node runs: its internode mode when its build printed one (earlier builds), else its storage
+    mode"""
+    return n.get("internode") or n.get("storage")
 
 
 def parse_oom(text):
@@ -1041,7 +1053,7 @@ def problem_of(r):
         return f"{who}: no main class on node(s) " + " ".join(x for x, v in r.get("nodes", {}).items() if not v)
     if k == "compat":
         return f"{who}: no compatibility mode on node(s) " + " ".join(
-            f"{x} ({v.get('product')})" for x, v in r.get("nodes", {}).items() if not v.get("internode"))
+            f"{x} ({v.get('product')})" for x, v in r.get("nodes", {}).items() if not node_mode(v))
     if k == "net":
         bad = [f"node {x}: {v}" for x, v in r.get("nodes", {}).items() if v != "200"]
         if r.get("tools") != "200":
@@ -1124,8 +1136,8 @@ def attempts_of(recs):
 
 def node_state(n):
     p = n.get("product")
-    if p == "cc5" and n.get("internode"):
-        return f"cc5/{n['internode']}"
+    if p == "cc5" and node_mode(n):
+        return f"cc5/{node_mode(n)}"
     return p or "unknown"
 
 

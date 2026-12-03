@@ -33,6 +33,7 @@ ansible/
     upgrade-cluster.yml     upgrade-node for every node, one at a time, canary gate between nodes
     rollback-node.yml       drain, stop CC5, delete CC5 commit logs, restore config, start DSE, gate
     drop-compat.yml         rolling restart with internode_compatibility_mode: NONE (refuses if DSE peers remain)
+                            (since 3fs: storage_compatibility_mode: HCD_1, the switch to HCD_1)
     verify.yml              ring, schema versions, per-peer messaging versions, row counts vs. the data set
   roles/
     certificates, common, tools          (from the template, OpenSearch parts removed)
@@ -69,6 +70,9 @@ must not change from the DSE inventory variables and the DSE node's rendered fil
 | `paxos_variant` | `v1` |
 | JVM | `conf/jvm-server.options` + `jvm17-server.options`, heap as DSE's, `JAVA_HOME` = JDK 17 in the unit |
 
+*Superseded (2026-12-03, decision 3fs): no `internode_compatibility_mode`; `storage_compatibility_mode` is the mode of
+the DSE release, `DSE_6_8` or `DSE_6_9`, and `drop-compat.yml` sets `HCD_1`.*
+
 Everything else keeps CC5 defaults. Keys DSE has and CC5 does not (or renamed) are never copied
 blindly: CC5 rejects unknown keys the same way DSE does (A18.05).
 
@@ -83,6 +87,8 @@ blindly: CC5 rejects unknown keys the same way DSE does (A18.05).
 | L4 | `upgrade-cluster.yml` (M4) | zero canary failures, all nodes CC5 in `DSE_6` |
 | L5 | `rollback-node.yml` after 1 h mixed (M5) | node back on DSE, `UN`, canary green, row counts intact |
 | L6 | `drop-compat.yml`, then storage mode advancement per existing docs | cluster in `NONE`, canary green |
+
+*Since decision 3fs (2026-12-03): L6 is the switch to `HCD_1` (cluster in `HCD_1`); the lab has no later step.*
 
 The same playbooks run against real hosts with a production-style inventory (`cluster-info.txt`
 style discovery, as in the template's `configure-inventory-dse.sh`).

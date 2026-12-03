@@ -88,7 +88,7 @@ STEP_TITLES = {
     6: "Before the first node (runbook section 1)",
     7: "The upgrade (runbook section 3), under the canary",
     8: "HCD 2.0 verified",
-    9: "Finalize: drop the compatibility mode (runbook section 5)",
+    9: "Finalize: the switch to HCD_1 (runbook section 5)",
     10: "Report",
 }
 STEP_TEXT = {
@@ -101,6 +101,38 @@ STEP_TEXT = {
     6: "The runbook's preparation: the preflight inspection on every DSE node and its aggregate, the quick check of "
        "the build and the DSE schema version, then NodeSync off and the full repair, node by node.",
     7: "Starts the canary, which writes and reads through every node all the time, then upgrades every node in place "
+       "to HCD 2.0 with storage_compatibility_mode DSE_6_8 or DSE_6_9 (the mode of the DSE release), one at a time, "
+       "each followed by a gate (the ring, the counts at ALL and the canary). Since the static column digest check "
+       "exists, a run also reads, before the first node and in each gate, selections of some static columns through "
+       "both products (a digest mismatch is reported, not judged).",
+    8: "Checks the cluster on HCD 2.0: every node runs it and sees every node UN, its main class, its compatibility "
+       "mode (DSE_6_8 or DSE_6_9), the row counts as in step 5, the canary since the upgrade began, and OOM kills.",
+    9: "Restarts every node with storage_compatibility_mode: HCD_1, one at a time, each gated, then a full repair and "
+       "the check that each node filled the permissions index by itself: there is no way back to DSE after it. The "
+       "final checks stop the canary and count the rows again.",
+    10: "Records the run's end, writes the summary of the run data and checks it, then builds and checks this report; "
+        "then the collector reports to the user.",
+}
+STEP_SHORT = {3: "The two tarballs", 4: "Destroy, host checks", 5: "The DSE cluster", 6: "Before the first node",
+              7: "The upgrade", 8: "HCD 2.0 verified", 9: "The switch to HCD_1", 10: "Report"}
+# a run from DSE 5.1 (its release 5.1.<n>): the steps whose text differs (step 9 is STEP_TEXT's)
+STEP_TEXT_DSE51 = {
+    6: "The runbook's preparation for DSE 5.1: Thrift off and every sstable at big me, node by node, then the "
+       "preflight inspection on every DSE node and its aggregate, the quick check of the build and the DSE schema "
+       "version, then the full repair, node by node.",
+    7: "Starts the canary, which writes and reads through every node all the time, then upgrades the first node in "
+       "place to HCD 2.0 with storage_compatibility_mode DSE_5_1, checks the mixed cluster (reads and writes through "
+       "both products, conditional updates, counters, batches, the refusals of the mode), rolls that node back to "
+       "DSE 5.1, then upgrades every node, one at a time, each followed by a gate (the ring, the counts at ALL and the "
+       "canary).",
+    8: "Checks the cluster on HCD 2.0: every node runs it and sees every node UN, its main class, its compatibility "
+       "mode DSE_5_1, the row counts as in step 5, the canary since the upgrade began, and OOM kills.",
+}
+# a run made with a build of two settings, whose compatstatus printed "Internode compatibility mode" (internode mode
+# DSE_6 with storage mode HCD_1, or DSE_5_1 with DSE_5_1, and NONE at the end): its texts of steps 7 to 9 and its
+# expected states
+STEP_TEXT_TWO_SETTINGS = {
+    7: "Starts the canary, which writes and reads through every node all the time, then upgrades every node in place "
        "to HCD 2.0 with internode_compatibility_mode: DSE_6, one at a time, each followed by a gate (the ring, the "
        "counts at ALL and the canary). Since the static column digest check exists, a run also reads, before the "
        "first node and in each gate, selections of some static columns through both products (a digest mismatch is "
@@ -110,19 +142,8 @@ STEP_TEXT = {
     9: "Restarts every node with internode_compatibility_mode: NONE, one at a time, each gated, then a full repair and "
        "the rebuild of the permissions index: there is no way back to DSE after it. The final checks stop the canary "
        "and count the rows again.",
-    10: "Records the run's end, writes the summary of the run data and checks it, then builds and checks this report; "
-        "then the collector reports to the user.",
 }
-STEP_SHORT = {3: "The two tarballs", 4: "Destroy, host checks", 5: "The DSE cluster", 6: "Before the first node",
-              7: "The upgrade", 8: "HCD 2.0 verified", 9: "The flag drop", 10: "Report"}
-EXPECTED_STATE = {"5": "dse", "8": "cc5/DSE_6", "9": "cc5/NONE"}
-CHECKPOINT_LABELS = {"5": ("After step 5", "DSE"), "8": ("After step 8", "HCD 2.0, DSE_6"),
-                     "9": ("After step 9", "HCD 2.0, NONE")}
-# a run from DSE 5.1 (its release 5.1.<n>): the steps whose text differs, and the mode of step 8
-STEP_TEXT_DSE51 = {
-    6: "The runbook's preparation for DSE 5.1: Thrift off and every sstable at big me, node by node, then the "
-       "preflight inspection on every DSE node and its aggregate, the quick check of the build and the DSE schema "
-       "version, then the full repair, node by node.",
+STEP_TEXT_DSE51_TWO_SETTINGS = {
     7: "Starts the canary, which writes and reads through every node all the time, then upgrades the first node in "
        "place to HCD 2.0 with internode_compatibility_mode and storage_compatibility_mode DSE_5_1, checks the mixed "
        "cluster (reads and writes through both products, conditional updates, counters, batches, the refusals of the "
@@ -134,30 +155,68 @@ STEP_TEXT_DSE51 = {
        "time, each gated, then a full repair and the rebuild of the permissions index: there is no way back to DSE "
        "after it. The final checks stop the canary and count the rows again.",
 }
-
-
-EXPECTED_STORAGE_DSE51 = {"8": "DSE_5_1", "9": "HCD_1"}
+EXPECTED_STORAGE_DSE51_TWO_SETTINGS = {"8": "DSE_5_1", "9": "HCD_1"}
+MODE_STATES = ("cc5/DSE_6_8", "cc5/DSE_6_9", "cc5/DSE_5_1", "cc5/DSE_6")
+OUT_OF_MODE_STATES = ("cc5/HCD_1", "cc5/NONE")
 
 
 def source_mode(run):
-    """The compatibility mode of the run's DSE release: DSE_5_1 for DSE 5.1 (its release 5.1.<n>, or, when the
-    release was not recorded, its tag demo-51<n>-…), DSE_6 otherwise"""
+    """The source family of the run's DSE release: DSE_5_1 for DSE 5.1 (its release 5.1.<n>, or, when the release
+    was not recorded, its tag demo-51<n>-…), DSE_6 otherwise"""
     release = str((getattr(run, "settings", None) or {}).get("release") or "")
     if release:
         return "DSE_5_1" if release.startswith("5.1.") else "DSE_6"
     return "DSE_5_1" if str(getattr(run, "tag", "") or "").startswith("demo-51") else "DSE_6"
 
 
+def storage_mode(run):
+    """The storage mode of the run's DSE release (DSE_6_8, DSE_6_9 or DSE_5_1; from its tag demo-<digits>-… when the
+    release was not recorded), None when neither says"""
+    release = str((getattr(run, "settings", None) or {}).get("release") or "")
+    digits = release.replace(".", "")[:2] if release else str(getattr(run, "tag", "") or "")[5:7]
+    return {"68": "DSE_6_8", "69": "DSE_6_9", "51": "DSE_5_1"}.get(digits)
+
+
+def two_settings(run):
+    """Whether the run's compatibility records come from a build that printed "Internode compatibility mode" (a node
+    of a checkpoint has an internode mode)"""
+    cps = (getattr(run, "summary", None) or {}).get("checkpoints") or {}
+    return any(x.get("internode") for c in cps.values() for x in ((c or {}).get("nodes") or {}).values()
+               if isinstance(x, dict))
+
+
 def step_text(run, s):
-    return STEP_TEXT_DSE51.get(s, STEP_TEXT[s]) if source_mode(run) == "DSE_5_1" else STEP_TEXT[s]
+    dse51 = source_mode(run) == "DSE_5_1"
+    if two_settings(run):
+        texts = STEP_TEXT_DSE51_TWO_SETTINGS if dse51 else STEP_TEXT_TWO_SETTINGS
+        if s in texts:
+            return texts[s]
+    return STEP_TEXT_DSE51.get(s, STEP_TEXT[s]) if dse51 else STEP_TEXT[s]
+
+
+def mode_label(run):
+    """The mode of step 8 as the run's checkpoints name it"""
+    if two_settings(run):
+        return source_mode(run)
+    return storage_mode(run) or "DSE_6_8 or DSE_6_9"
 
 
 def expected_state(run):
-    return dict(EXPECTED_STATE, **{"8": f"cc5/{source_mode(run)}"})
+    """{checkpoint: the state every node must be in}; no entry for step 8 when the release is not known"""
+    if two_settings(run):
+        return {"5": "dse", "8": f"cc5/{source_mode(run)}", "9": "cc5/NONE"}
+    mode = storage_mode(run)
+    return {"5": "dse", "9": "cc5/HCD_1", **({"8": f"cc5/{mode}"} if mode else {})}
+
+
+def expected_storage(run):
+    """{checkpoint: the storage mode every node must show besides its state}: DSE 5.1 runs of two settings only"""
+    return EXPECTED_STORAGE_DSE51_TWO_SETTINGS if two_settings(run) and source_mode(run) == "DSE_5_1" else {}
 
 
 def checkpoint_labels(run):
-    return dict(CHECKPOINT_LABELS, **{"8": ("After step 8", f"HCD 2.0, {source_mode(run)}")})
+    return {"5": ("After step 5", "DSE"), "8": ("After step 8", f"HCD 2.0, {mode_label(run)}"),
+            "9": ("After step 9", "HCD 2.0, " + ("NONE" if two_settings(run) else "HCD_1"))}
 
 
 DSE51_PART = re.compile(r"^\*\*With DSE 5\.1\*\*", re.M)
@@ -749,7 +808,7 @@ def describe(r):
     if k == "compat":
         return f"compatibility modes {name}", nodes_txt(r.get("nodes"), lambda v: (
             f"internode {val(v.get('internode'))}, storage {val(v.get('storage'))}" if v.get("internode")
-            else val(v.get("product")))), verdict
+            else f"storage {v['storage']}" if v.get("storage") else val(v.get("product")))), verdict
     if k == "oom":
         return f"OOM kills {name}", nodes_txt(r.get("nodes"), lambda v: val(v, "ssh failed")), verdict
     if k == "play":
@@ -1197,15 +1256,15 @@ def step_cards(run):
 def node_kind(state):
     if state == "dse":
         return "k-dse"
-    if state in ("cc5/DSE_6", "cc5/DSE_5_1"):
+    if state in MODE_STATES:
         return "k-d6"
-    if state == "cc5/NONE":
+    if state in OUT_OF_MODE_STATES:
         return "k-none"
     return ""
 
 
 def state_name(state):
-    """'cc5/DSE_6' -> 'HCD 2.0 with DSE_6', 'dse' -> 'DSE'"""
+    """'cc5/DSE_6_9' -> 'HCD 2.0 with DSE_6_9', 'dse' -> 'DSE'"""
     prod, _, mode = str(state).partition("/")
     return product_name(prod) + (f" with {mode}" if mode else "")
 
@@ -1235,14 +1294,15 @@ def node_matrix(run):
                 row.append(f'<div class="cell">{chip("not recorded")}</div>')
                 continue
             want = expected_state(run).get(c)
-            # DSE 5.1 runs: the storage mode too (DSE_5_1 after step 8, HCD_1 after step 9)
-            want_storage = EXPECTED_STORAGE_DSE51.get(c) if source_mode(run) == "DSE_5_1" else None
+            # DSE 5.1 runs of two settings: the storage mode too (DSE_5_1 after step 8, HCD_1 after step 9)
+            want_storage = expected_storage(run).get(c)
             bad = (want is not None and x.get("state") != want) or x.get("un") != total or bool(x.get("dn")) \
                 or x.get("oom_kills") not in (0, None) \
                 or (want_storage is not None and x.get("storage") != want_storage)
             lines = [f'<b>{esc(product_name(x.get("product")))}</b>'
-                     + (f' · internode <b>{esc(x.get("internode"))}</b>' if x.get("internode") else "")]
-            if x.get("storage"):
+                     + (f' · internode <b>{esc(x.get("internode"))}</b>' if x.get("internode")
+                        else f' · storage <b>{esc(x.get("storage"))}</b>' if x.get("storage") else "")]
+            if x.get("internode") and x.get("storage"):
                 lines.append(f'<span class="sub">storage {esc(x.get("storage"))}</span>')
             ring = f"{val(x.get('un'))} UN" if x.get("un") is not None else "ring not recorded"
             if x.get("dn"):
@@ -1262,8 +1322,9 @@ def node_matrix(run):
             row.append(f'<div class="cell {node_kind(x.get("state"))}">' + "<br>".join(lines) + "</div>")
         rows.append(row)
     legend = ('<div class="legend"><span><i class="sw" style="background:var(--dse)"></i>DSE</span>'
-              f'<span><i class="sw" style="background:var(--d6)"></i>HCD 2.0 with {source_mode(run)}</span>'
-              '<span><i class="sw" style="background:var(--nonem)"></i>HCD 2.0 with NONE</span>'
+              f'<span><i class="sw" style="background:var(--d6)"></i>HCD 2.0 with {esc(mode_label(run))}</span>'
+              '<span><i class="sw" style="background:var(--nonem)"></i>HCD 2.0 with '
+              f'{"NONE" if two_settings(run) else "HCD_1"}</span>'
               f'<span>ok: the expected product and mode, {total} UN, no DN, no OOM kill</span></div>')
     return table(head, rows, "matrix") + legend
 
@@ -1363,7 +1424,7 @@ def gates_section(run, phases=("upgrade", "drop")):
     g = run.summary.get("gates") or {}
     out = []
     names = {"upgrade": "The upgrade (step 7): before the first node, then after each node",
-             "drop": "The flag drop (step 9): before, after each node, then final"}
+             "drop": "The switch to HCD_1 (step 9): before, after each node, then final"}
     for phase in phases:
         gs = g.get(phase)
         out.append(f"<h3>{esc(names[phase])}</h3>")
@@ -1443,7 +1504,7 @@ def index_page(run):
                  'kept.</div>' + order_only(run))
     b += ['<h2 id="nodes">Node states</h2>',
           '<p class="lede">Each node at the checkpoints (after steps 5, 8 and 9, and after any other step that read '
-          'the ring or the modes): the product it runs, its internode compatibility mode, how many nodes it sees UN, '
+          'the ring or the modes): the product it runs, its compatibility mode, how many nodes it sees UN, '
           'its main class and its OOM kills.</p>', node_matrix(run),
           '<h2 id="counts">Row counts</h2>', counts_table(run),
           '<h2 id="canary">Canary</h2>',
@@ -2002,19 +2063,53 @@ def cmd_selftest(_):
         if (want is None) != (not found) or (want and not any(want in x for x in found)):
             bad.append(f"check of {page!r}: {found}")
     class FakeRun:
-        def __init__(self, release, tag):
+        def __init__(self, release, tag, internode=None):
             self.settings, self.tag = {"release": release} if release else {}, tag
-    modes = [(("5.1.51", "demo-5151-one-dc-20261117T064526Z"), "DSE_5_1"),
-             (("6.9.26", "demo-6926-one-dc-20261025T093526Z"), "DSE_6"),
-             ((None, "demo-5151-one-dc-20261117T064526Z"), "DSE_5_1"),
-             ((None, "demo-6865-two-dc-20261015T080000Z"), "DSE_6")]
-    for (release, tag), want in modes:
-        fr = FakeRun(release, tag)
-        got = (source_mode(fr), expected_state(fr)["8"], checkpoint_labels(fr)["8"][1],
-               step_text(fr, 7) != STEP_TEXT[7])
-        exp = (want, f"cc5/{want}", f"HCD 2.0, {want}", want == "DSE_5_1")
+            # a run of two settings: a checkpoint node with its internode mode
+            self.summary = {"checkpoints": {"8": {"nodes": {"1": {"product": "cc5", "internode": internode}}}}} \
+                if internode else {}
+    # (release, tag, internode mode of a checkpoint), (family, state 8, label 8, state 9, step 7 text)
+    modes = [(("5.1.51", "demo-5151-one-dc-20261117T064526Z", None),
+              ("DSE_5_1", "cc5/DSE_5_1", "HCD 2.0, DSE_5_1", "cc5/HCD_1", STEP_TEXT_DSE51[7])),
+             (("6.9.26", "demo-6926-one-dc-20261025T093526Z", None),
+              ("DSE_6", "cc5/DSE_6_9", "HCD 2.0, DSE_6_9", "cc5/HCD_1", STEP_TEXT[7])),
+             ((None, "demo-5151-one-dc-20261117T064526Z", None),
+              ("DSE_5_1", "cc5/DSE_5_1", "HCD 2.0, DSE_5_1", "cc5/HCD_1", STEP_TEXT_DSE51[7])),
+             ((None, "demo-6865-two-dc-20261015T080000Z", None),
+              ("DSE_6", "cc5/DSE_6_8", "HCD 2.0, DSE_6_8", "cc5/HCD_1", STEP_TEXT[7])),
+             ((None, "demo-x-one-dc-20261015T080000Z", None),
+              ("DSE_6", None, "HCD 2.0, DSE_6_8 or DSE_6_9", "cc5/HCD_1", STEP_TEXT[7])),
+             (("6.9.26", "demo-6926-one-dc-20261025T093526Z", "DSE_6"),
+              ("DSE_6", "cc5/DSE_6", "HCD 2.0, DSE_6", "cc5/NONE", STEP_TEXT_TWO_SETTINGS[7])),
+             (("5.1.51", "demo-5151-one-dc-20261117T064526Z", "DSE_5_1"),
+              ("DSE_5_1", "cc5/DSE_5_1", "HCD 2.0, DSE_5_1", "cc5/NONE", STEP_TEXT_DSE51_TWO_SETTINGS[7]))]
+    for (release, tag, internode), exp in modes:
+        fr = FakeRun(release, tag, internode)
+        got = (source_mode(fr), expected_state(fr).get("8"), checkpoint_labels(fr)["8"][1], expected_state(fr)["9"],
+               step_text(fr, 7))
         if got != exp:
-            bad.append(f"mode of {release!r} {tag!r}: {got}, not {exp}")
+            bad.append(f"mode of {release!r} {tag!r} {internode!r}: {got}, not {exp}")
+    nines = [(FakeRun("5.1.51", "demo-5151-x"), STEP_TEXT[9]), (FakeRun("6.8.65", "demo-6865-x"), STEP_TEXT[9]),
+             (FakeRun("6.9.26", "demo-6926-x", "DSE_6"), STEP_TEXT_TWO_SETTINGS[9]),
+             (FakeRun("5.1.51", "demo-5151-x", "DSE_5_1"), STEP_TEXT_DSE51_TWO_SETTINGS[9])]
+    for fr, want in nines:
+        if step_text(fr, 9) != want:
+            bad.append(f"step 9 text of {fr.settings} {fr.tag}: {step_text(fr, 9)!r}")
+    kinds = [("cc5/DSE_6_8", "k-d6"), ("cc5/DSE_6_9", "k-d6"), ("cc5/DSE_5_1", "k-d6"), ("cc5/DSE_6", "k-d6"),
+             ("cc5/HCD_1", "k-none"), ("cc5/NONE", "k-none"), ("dse", "k-dse"), ("cc5", "")]
+    for state, want in kinds:
+        if node_kind(state) != want:
+            bad.append(f"node_kind {state!r}: {node_kind(state)!r}, not {want!r}")
+    rd = load_run_data()
+    compats = [("node 1: Storage compatibility mode : DSE_6_9", {"product": "cc5", "storage": "DSE_6_9"},
+                "cc5/DSE_6_9"),
+               ("node 1: Internode compatibility mode : DSE_6;Storage compatibility mode : HCD_1",
+                {"product": "cc5", "storage": "HCD_1", "internode": "DSE_6"}, "cc5/DSE_6"),
+               ("node 1: dse", {"product": "dse", "storage": None}, "dse")]
+    for text, want, state in compats:
+        got = rd.parse_compat(text)
+        if got != {"nodes": {"1": want}, "ok": want["product"] == "cc5"} or rd.node_state(want) != state:
+            bad.append(f"parse_compat {text!r}: {got}, state {rd.node_state(want)!r}, not {want} and {state!r}")
     splits = [("a\n```\nx\n```\n**With DSE 5.1** b\n```\ny\n```\n", (["x\n"], ["y\n"])),
               ("a\n```\nx\n```\n", (["x\n"], []))]
     for text, want in splits:
@@ -2034,7 +2129,8 @@ def cmd_selftest(_):
                 ("DSE_6 step 7 has no DSE 5.1 block", not any("07a-" in b or "07b-" in b for b in b6.get(7, []))),
                 ("DSE_5_1 step 5 is DSE 6's", b51.get(5) == b6.get(5))]
         bad.extend(f"skill blocks: not true that {what}" for what, ok in real if not ok)
-    n = len(MASK_CASES) + len(epochs) + len(vms) + len(pages) + len(modes) + len(splits) + len(real)
+    n = len(MASK_CASES) + len(epochs) + len(vms) + len(pages) + len(modes) + len(nines) + len(kinds) + len(compats) \
+        + len(splits) + len(real)
     for x in bad:
         print(x)
     print(f"report self-test: {len(bad)} problem(s) in {n} cases: stop" if bad else f"report self-test: ok ({n} cases)")
