@@ -85,8 +85,8 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
- * The batches DSE 6 left in {@code system.batches} of a node before its upgrade are replayed by this software, in both
- * {@code internode_compatibility_mode}s (the rows outlive the mode): DSE stores its own messaging version in the
+ * The batches DSE 6 left in {@code system.batches} of a node before its upgrade are replayed by this software, with
+ * and without the DSE 6 compatibility mode (the rows outlive the mode): DSE stores its own messaging version in the
  * {@code version} column (1024 on 6.8.1+, 1536 on 6.9.7+) and the mutations in the layout of its WRITES version DSE_68,
  * here the mutations of the DSE 6.8.65 and 6.9.26 hints fixtures. A batch whose mutations cannot be decoded is kept in
  * the batchlog and blocks neither the replay cycle nor the batches after it.

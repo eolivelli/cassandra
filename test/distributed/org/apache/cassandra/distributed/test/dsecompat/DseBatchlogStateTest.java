@@ -40,7 +40,6 @@ import org.apache.cassandra.metrics.StorageMetrics;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.utils.FBUtilities;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_CURRENT_VERSION;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
 import static org.apache.cassandra.distributed.api.Feature.NETWORK;
@@ -91,8 +90,6 @@ public class DseBatchlogStateTest extends TestBaseImpl
         UUID batch69 = atUnixMillis(hourAgo + 2, 0).asUUID();
 
         WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
-        if (dse6)
-            properties.set(SAI_CURRENT_VERSION, "aa"); // DSE_6 needs the SAI on-disk version pinned; these nodes store no DSE release
         try (properties;
              Cluster cluster = Cluster.build(2).withConfig(c -> config.accept(c.with(NETWORK, GOSSIP))).createWithoutStarting())
         {
@@ -119,7 +116,7 @@ public class DseBatchlogStateTest extends TestBaseImpl
                 for (IInvokableInstance node : cluster)
                 {
                     node.shutdown().get();
-                    node.config().set("internode_compatibility_mode", "DSE_6");
+                    node.config().set("storage_compatibility_mode", "DSE_6_8");
                     node.startup();
                     assertThat(node.callOnInstance(() -> DatabaseDescriptor.isDse6CompatibilityMode())).describedAs("node " + node.config().num()).isTrue();
                 }

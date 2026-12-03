@@ -367,10 +367,10 @@ public class BigFormat extends AbstractSSTableFormat<BigTableReader, BigTableWri
 
         /**
          * The version written, chosen once, when this class loads: {@code me}, the version DSE 5.1 writes and reads, in
-         * the DSE 5.1 compatibility mode (a storage mode of major 3, {@code storage_compatibility_mode: DSE_5_1}, which
-         * goes with {@code internode_compatibility_mode: DSE_5_1}, or an offline tool or a client run with that
-         * internode mode, which runs without the storage mode); {@code nb} under any other storage mode before 5.0;
-         * {@code oa} otherwise. {@code DatabaseDescriptor} applies both modes before it loads the sstable formats, and
+         * the DSE 5.1 compatibility mode: on the node {@code storage_compatibility_mode: DSE_5_1} (of major 3); for an
+         * offline tool or a client configured with it, which runs with the storage mode NONE,
+         * {@code DatabaseDescriptor.isDse51SSTableOutput()}; {@code nb} under any other storage mode before 5.0;
+         * {@code oa} otherwise. {@code DatabaseDescriptor} applies the mode before it loads the sstable formats, and
          * refuses to go on if this class was loaded earlier with another version.
          */
         private static String currentVersion()

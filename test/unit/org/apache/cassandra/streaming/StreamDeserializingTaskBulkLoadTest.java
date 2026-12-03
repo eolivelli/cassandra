@@ -43,6 +43,7 @@ import org.apache.cassandra.streaming.async.NettyStreamingChannel;
 import org.apache.cassandra.streaming.messages.PrepareSynMessage;
 import org.apache.cassandra.streaming.messages.StreamInitMessage;
 import org.apache.cassandra.streaming.messages.StreamMessage;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
 
 import static org.apache.cassandra.net.TestChannel.REMOTE_ADDR;
@@ -58,6 +59,7 @@ public class StreamDeserializingTaskBulkLoadTest
     private static final int VERSION = MessagingService.current_version;
 
     private InternodeCompatibilityMode modeBefore;
+    private StorageCompatibilityMode storageModeBefore;
     private TestChannel channel;
     private NettyStreamingChannel streamingChannel;
 
@@ -71,6 +73,8 @@ public class StreamDeserializingTaskBulkLoadTest
     public void setUp()
     {
         modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         DseCompatRefusals.reset();
         channel = new TestChannel();
         streamingChannel = new NettyStreamingChannel(channel, StreamingChannel.Kind.CONTROL);
@@ -81,6 +85,7 @@ public class StreamDeserializingTaskBulkLoadTest
     public void tearDown()
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
         DseCompatRefusals.reset();
         channel.close();
     }
@@ -112,8 +117,8 @@ public class StreamDeserializingTaskBulkLoadTest
         assertThat(logged).extracting(ILoggingEvent::getLevel).containsExactly(Level.WARN);
         assertThat(logged.get(0).getFormattedMessage())
         .contains("Refusing the stream #" + planId + " from ")
-        .endsWith("bulk load is refused while the DSE 6 upgrade is in progress (internode_compatibility_mode: " +
-                  "DSE_6); finish the upgrade of every node and drop the mode first");
+        .endsWith("bulk load is refused while the DSE 6 upgrade is in progress (storage_compatibility_mode: " +
+                  "DSE_6_8); finish the upgrade of every node and switch to storage_compatibility_mode HCD_1 first");
         ByteBuf sent = channel.readOutbound();
         try
         {

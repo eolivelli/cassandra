@@ -60,14 +60,14 @@ import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The column types of the big me sstables written for DSE 5.1: the types DSE 5.1.51 reads, their names as Cassandra
- * 3.x writes them, and the refusal, in {@code internode_compatibility_mode: DSE_5_1}, of a schema statement that would
+ * 3.x writes them, and the refusal, in {@code storage_compatibility_mode: DSE_5_1}, of a schema statement that would
  * give a table a type this software does not write for DSE 5.1.
  */
 public class Dse51ColumnTypesTest extends CQLTester
@@ -184,14 +184,14 @@ public class Dse51ColumnTypesTest extends CQLTester
     {
         String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
         {
             long before = DseCompatRefusals.count(Dse51ColumnTypes.REFUSED_SCHEMA_CHANGE);
             VectorType<Float> vector = VectorType.getInstance(FloatType.instance, 2);
             assertThatThrownBy(() -> execute("CREATE TABLE " + KEYSPACE + ".vectors (k int PRIMARY KEY, " +
                                              "e vector<float, 2>)"))
             .isInstanceOf(InvalidRequestException.class)
-            .hasMessage("internode_compatibility_mode DSE_5_1 refuses the statement: " + KEYSPACE + ".vectors.e (" +
+            .hasMessage("storage_compatibility_mode DSE_5_1 refuses the statement: " + KEYSPACE + ".vectors.e (" +
                         vector + ") is of a type this software does not write for DSE 5.1, so this node could " +
                         "write no sstable a DSE 5.1 node reads for it");
             assertThatThrownBy(() -> execute("ALTER TABLE " + KEYSPACE + '.' + table + " ADD e vector<float, 2>"))
@@ -207,7 +207,7 @@ public class Dse51ColumnTypesTest extends CQLTester
             assertThatThrownBy(() -> execute("CREATE TABLE " + KEYSPACE + ".both (k int PRIMARY KEY, " +
                                              "e vector<float, 2>) WITH compression = {'class': 'ZstdCompressor'}"))
             .isInstanceOf(InvalidRequestException.class)
-            .hasMessageStartingWith("internode_compatibility_mode DSE_5_1 refuses the statement: " + KEYSPACE +
+            .hasMessageStartingWith("storage_compatibility_mode DSE_5_1 refuses the statement: " + KEYSPACE +
                                     ".both (ZstdCompressor)")
             .hasMessageEndingWith("compression; " + KEYSPACE + ".both.e (" + vector + ") is of a type this software " +
                                   "does not write for DSE 5.1, so this node could write no sstable a DSE 5.1 node " +
@@ -232,11 +232,11 @@ public class Dse51ColumnTypesTest extends CQLTester
         String type = createType("CREATE TYPE %s (a int)");
         String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, u frozen<" + type + ">)");
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
         {
             assertThatThrownBy(() -> execute("ALTER TYPE " + KEYSPACE + '.' + type + " ADD e vector<float, 2>"))
             .isInstanceOf(InvalidRequestException.class)
-            .hasMessageStartingWith("internode_compatibility_mode DSE_5_1 refuses the statement: " + KEYSPACE + '.' +
+            .hasMessageStartingWith("storage_compatibility_mode DSE_5_1 refuses the statement: " + KEYSPACE + '.' +
                                     table + ".u (")
             .hasMessageContaining("VectorType");
         }
@@ -253,11 +253,11 @@ public class Dse51ColumnTypesTest extends CQLTester
     public void aUserTypeWithAVectorIsRefusedInDse51Mode() throws Throwable
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
         {
             assertThatThrownBy(() -> execute("CREATE TYPE " + KEYSPACE + ".vt (a int, e vector<float, 2>)"))
             .isInstanceOf(InvalidRequestException.class)
-            .hasMessage("internode_compatibility_mode DSE_5_1 refuses the statement: " + KEYSPACE + ".vt.e (" +
+            .hasMessage("storage_compatibility_mode DSE_5_1 refuses the statement: " + KEYSPACE + ".vt.e (" +
                         VectorType.getInstance(FloatType.instance, 2) + ") is of a type this software does not " +
                         "write for DSE 5.1, so this node could write no sstable a DSE 5.1 node reads for it");
         }
@@ -299,7 +299,7 @@ public class Dse51ColumnTypesTest extends CQLTester
             Collection<Mutation> pushed = List.of(push);
             SchemaPushVerbHandler.instance.doVerb(Message.builder(Verb.SCHEMA_PUSH_REQ, pushed).from(sender).build());
             assertThat(appender.list.stream().map(ILoggingEvent::getFormattedMessage))
-            .contains("Not applying a schema change from " + sender + " in internode_compatibility_mode DSE_5_1: it " +
+            .contains("Not applying a schema change from " + sender + " in storage_compatibility_mode DSE_5_1: it " +
                       "gives [" + KEYSPACE + ".pushed_vectors_handler.e (vector<float, 2>)] a type this software " +
                       "does not write for DSE 5.1. Only a node not in the mode sends such a change: this node's " +
                       "schema disagrees with that node's, and the schema this node pulls from it is not applied " +
@@ -383,7 +383,7 @@ public class Dse51ColumnTypesTest extends CQLTester
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
         assertThatThrownBy(Dse51ColumnTypes::verifyAtStartup)
         .isInstanceOf(StartupException.class)
-        .hasMessage("internode_compatibility_mode DSE_5_1 refused: " + column + " is of a type this software does " +
+        .hasMessage("storage_compatibility_mode DSE_5_1 refused: " + column + " is of a type this software does " +
                     "not write for DSE 5.1, so this node cannot write the sstables DSE 5.1 reads for it. Such a " +
                     "column comes with the schema of DSE 5.1 (a type of a class both load, such as a custom type, " +
                     "which the preflight inspection of a DSE 5.1 node blocks on as COLUMN_TYPE), or from a run of " +
@@ -391,13 +391,13 @@ public class Dse51ColumnTypesTest extends CQLTester
                     "needs to reach the DSE 5.1 nodes; roll it back to DSE 5.1, then, before the first node is " +
                     "upgraded, drop it there and upgrade the node again, or, in the mixed phase (a schema change " +
                     "made on DSE 5.1 since the upgrade began), upgrade no further node and report to the upgrade " +
-                    "owner. From a run of this node outside the mode (its flag drop undone): once no node runs DSE " +
-                    "5.1, end the mode on this node again by the flag drop (stop the node, delete the files of the " +
-                    "DSE 5.1 upgrade of its metadata directory and start it set to internode_compatibility_mode NONE " +
-                    "with storage_compatibility_mode HCD_1); while DSE 5.1 nodes remain, upgrade no further node and " +
-                    "report to the upgrade owner");
+                    "owner. From a run of this node outside the mode (its switch to storage_compatibility_mode HCD_1 " +
+                    "undone): once no node runs DSE 5.1, end the mode on this node again (stop the node, delete the " +
+                    "files of the DSE 5.1 upgrade of its metadata directory and start it with " +
+                    "storage_compatibility_mode HCD_1, or a later mode); while DSE 5.1 nodes remain, upgrade no " +
+                    "further node and report to the upgrade owner");
         assertThat(Dse51ColumnTypes.startRefusal(List.of("ks.t.a (x)", "ks.t.b (y)")))
-        .startsWith("internode_compatibility_mode DSE_5_1 refused: ks.t.a (x), ks.t.b (y) are of a type this " +
+        .startsWith("storage_compatibility_mode DSE_5_1 refused: ks.t.a (x), ks.t.b (y) are of a type this " +
                     "software does not write for DSE 5.1, so this node cannot write the sstables DSE 5.1 reads for " +
                     "them. ")
         .contains("; roll it back to DSE 5.1, then, before the first node is upgraded, drop them there and upgrade " +

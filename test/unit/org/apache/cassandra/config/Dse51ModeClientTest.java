@@ -27,8 +27,9 @@ import org.apache.cassandra.db.rows.CellData;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.io.sstable.format.big.BigFormat;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE;
+import static org.apache.cassandra.config.CassandraRelevantProperties.CLIENT_STORAGE_COMPATIBILITY_MODE;
 import static org.apache.cassandra.config.CassandraRelevantProperties.SSTABLE_CHECKSUM_TYPE;
 import static org.apache.cassandra.config.CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
@@ -37,9 +38,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Clients that write sstables without reading cassandra.yaml ({@code CQLSSTableWriter}, the bulk loader) and set
- * {@code -Dcassandra.internode_compatibility_mode=DSE_5_1} cannot select the sstable format themselves: they get the
- * big format and numeric generations forced, each with an INFO line, write the big version of the mode, {@code me}, and
- * the internode mode stays {@code NONE}. In a class of its own: {@code clientInitialization} happens once per JVM.
+ * {@code -Dcassandra.client.storage_compatibility_mode=DSE_5_1} cannot select the sstable format themselves: they get
+ * the big format and numeric generations forced, each with an INFO line, write the big version of the mode, {@code me},
+ * and the internode mode stays {@code NONE}. In a class of its own: {@code clientInitialization} happens once per JVM.
  */
 public class Dse51ModeClientTest
 {
@@ -47,7 +48,7 @@ public class Dse51ModeClientTest
     public void clientsGetTheBigFormatAndNumericGenerations()
     {
         try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION)
-                                                             .set(INTERNODE_COMPATIBILITY_MODE, "DSE_5_1"))
+                                                             .set(CLIENT_STORAGE_COMPATIBILITY_MODE, "DSE_5_1"))
         {
             Logger ddLogger = (Logger) LoggerFactory.getLogger(DatabaseDescriptor.class);
             ListAppender<ILoggingEvent> appender = new ListAppender<>();
@@ -62,15 +63,15 @@ public class Dse51ModeClientTest
                 ddLogger.detachAppender(appender);
             }
             assertThat(appender.list).noneMatch(e -> e.getLevel() == Level.WARN &&
-                                                     e.getFormattedMessage().contains("internode_compatibility_mode"));
+                                                     e.getFormattedMessage().contains("storage_compatibility_mode"));
             // the mode is announced by a node only
             assertThat(appender.list).noneMatch(e -> e.getFormattedMessage()
-                                                      .startsWith("Running in internode_compatibility_mode DSE_5_1"));
-            String format = "internode_compatibility_mode DSE_5_1 selects sstable.selected_format big in place of " +
+                                                      .startsWith("Running in storage_compatibility_mode DSE_5_1"));
+            String format = "storage_compatibility_mode DSE_5_1 selects sstable.selected_format big in place of " +
                             "bti: DSE 5.1 only reads the big format";
             assertThat(appender.list).anyMatch(e -> e.getLevel() == Level.INFO &&
                                                     e.getFormattedMessage().equals(format));
-            String generations = "internode_compatibility_mode DSE_5_1 forces uuid_sstable_identifiers_enabled off";
+            String generations = "storage_compatibility_mode DSE_5_1 forces uuid_sstable_identifiers_enabled off";
             assertThat(appender.list).anyMatch(e -> e.getLevel() == Level.INFO &&
                                                     e.getFormattedMessage().startsWith(generations));
 
@@ -94,6 +95,7 @@ public class Dse51ModeClientTest
 
             // a client configuration that already selects big: nothing to select, nothing logged about the format
             Config big = new Config();
+            big.storage_compatibility_mode = StorageCompatibilityMode.DSE_5_1;
             big.sstable.selected_format = BigFormat.NAME;
             ddLogger.addAppender(appender);
             appender.list.clear();
@@ -113,7 +115,9 @@ public class Dse51ModeClientTest
             String custom = "org.example.CustomSelector";
             try (WithProperties selector = new WithProperties().set(SSTABLE_COMPRESSION_SELECTOR_CLASS, custom))
             {
-                assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(new Config()))
+                Config config = new Config();
+                config.storage_compatibility_mode = StorageCompatibilityMode.DSE_5_1;
+                assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(config))
                 .isInstanceOf(ConfigurationException.class)
                 .hasMessage(Dse51ModeConfigTest.compressionSelectorRefusal(custom));
             }
@@ -121,6 +125,7 @@ public class Dse51ModeClientTest
             try (WithProperties checksum = new WithProperties().set(SSTABLE_CHECKSUM_TYPE, "CRC32C"))
             {
                 Config refused = new Config();
+                refused.storage_compatibility_mode = StorageCompatibilityMode.DSE_5_1;
                 String formatBefore = refused.sstable.selected_format;
                 assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(refused))
                 .isInstanceOf(ConfigurationException.class)

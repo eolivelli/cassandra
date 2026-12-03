@@ -111,9 +111,9 @@ import org.apache.cassandra.utils.ByteBufferUtil;
  * The other two kinds have no counterpart in this software (the liveness of several cells cannot be folded
  * into one primary key liveness), so an sstable carrying them is refused with an error naming the remedy,
  * as is a view with more than one regular base column in its primary key. This applies in every
- * compatibility mode: DSE view sstables stay on disk until compaction rewrites them, and in
- * {@code internode_compatibility_mode: NONE} such a header was refused before this class existed, so no
- * sstable this software could read before is read differently.
+ * compatibility mode: DSE view sstables stay on disk until compaction rewrites them, and outside the DSE 6
+ * compatibility mode such a header was refused before this class existed, so no sstable this software could read
+ * before is read differently.
  * <p>
  * The view data exchanged with DSE nodes in a mixed cluster carries the same hidden column, and is translated by
  * {@link DseViewWireFormat} with the same rule, for the views DSE lists that column for in its

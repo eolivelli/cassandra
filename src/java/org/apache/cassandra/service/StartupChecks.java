@@ -101,7 +101,6 @@ import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JavaUtils;
 import org.apache.cassandra.utils.INativeLibrary;
 import org.apache.cassandra.utils.SigarLibrary;
-import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.CASSANDRA_JMX_LOCAL_PORT;
 import static org.apache.cassandra.config.CassandraRelevantProperties.COM_SUN_MANAGEMENT_JMXREMOTE_PORT;
@@ -180,7 +179,6 @@ public class StartupChecks
                                                                       checkDse6GossipedDseVersion,
                                                                       checkSSTablesFormat,
                                                                       checkSystemKeyspaceState,
-                                                                      checkDse6SaiVersionPin,
                                                                       checkDse6Ec2NamingScheme,
                                                                       checkDatacenter,
                                                                       checkRack,
@@ -755,7 +753,7 @@ public class StartupChecks
     private static final String NEWEST_BIG_VERSION = "oa";
 
     /**
-     * With {@code internode_compatibility_mode: DSE_6}, refuses to start if the data directories or the commit log
+     * In the DSE 6 compatibility mode, refuses to start if the data directories or the commit log
      * directory hold a file that shows the node already ran without the mode:
      * <ul>
      *     <li>trie ({@code bti}) sstables of a version newer than {@code bb};</li>
@@ -784,7 +782,7 @@ public class StartupChecks
      * fires in {@code DSE_6} or {@code DSE_5_1} mode, and an operator must not be able to switch the rollback guarantee
      * off from the yaml in the middle of the upgrade.
      * <p>
-     * With {@code internode_compatibility_mode: DSE_5_1} it refuses, with rules of its own, what the node wrote without
+     * With {@code storage_compatibility_mode: DSE_5_1} it refuses, with rules of its own, what the node wrote without
      * that mode ({@link #isSSTableWrittenWithoutDse51Mode}, {@link #isCommitLogSegmentWrittenWithoutDse51Mode}):
      * sstables of the {@code bti} format, of any other format but {@code big}, of a big version newer than {@code me}
      * (the version the node and the offline tools write in the mode, the newest DSE 5.1 reads), or with a non-numeric
@@ -841,8 +839,9 @@ public class StartupChecks
 
             if (!unreadableByDse.isEmpty())
                 throw new StartupException(StartupException.ERR_WRONG_DISK_STATE,
-                                           "cannot enter " + mode + " compatibility mode: the node already ran " +
-                                           "without it, these files could not be read correctly, or at all, by " +
+                                           "cannot enter storage_compatibility_mode " +
+                                           DatabaseDescriptor.getStorageCompatibilityMode() + ": the node already " +
+                                           "ran without it, these files could not be read correctly, or at all, by " +
                                            mode.source() + " after a rollback: " +
                                            Joiner.on(", ").join(unreadableByDse) +
                                            (rewritableAtMe.isEmpty()
@@ -935,18 +934,18 @@ public class StartupChecks
         {
             if (Files.exists(path))
                 logger.warn("Unable to write the content of the {} upgrade marker {}; the file exists, which is all " +
-                            "that matters: a later start with internode_compatibility_mode {} is refused while it does",
-                            source, path, mode.isDse51() ? "NONE or DSE_6" : "NONE", e);
+                            "that matters: a later start without storage_compatibility_mode {} is refused while it " +
+                            "does", source, path, storageModes(mode), e);
             else if (mode.isDse51())
-                logger.error("{} {}: unless the file exists, a later start with internode_compatibility_mode " +
-                             "NONE or DSE_6 will not be refused while {} peers may remain; create it by hand. Until " +
-                             "it exists, every start also discards the record of the values of DSE 5.1's columns of " +
+                logger.error("{} {}: unless the file exists, a later start without storage_compatibility_mode {} " +
+                             "will not be refused while {} peers may remain; create it by hand. Until it exists, " +
+                             "every start also discards the record of the values of DSE 5.1's columns of " +
                              "system.local and system.peers",
-                             DseUpgradeMarker.notWrittenText(mode), path, source, e);
+                             DseUpgradeMarker.notWrittenText(mode), path, storageModes(mode), source, e);
             else
-                logger.error("{} {}: unless the file exists, a later start with internode_compatibility_mode " +
-                             "NONE will not be refused while {} peers may remain; create it by hand",
-                             DseUpgradeMarker.notWrittenText(mode), path, source, e);
+                logger.error("{} {}: unless the file exists, a later start without storage_compatibility_mode {} " +
+                             "will not be refused while {} peers may remain; create it by hand",
+                             DseUpgradeMarker.notWrittenText(mode), path, storageModes(mode), source, e);
         }
     }
 
@@ -1089,8 +1088,8 @@ public class StartupChecks
     }
 
     /**
-     * With {@code internode_compatibility_mode: DSE_6}, refuses to start when the DSE version this node is to gossip to
-     * DSE nodes ({@code cassandra.internode_compatibility_mode.dse_version}) is not one it may gossip, before the node
+     * In the DSE 6 compatibility mode, refuses to start when the DSE version this node is to gossip to
+     * DSE nodes ({@code cassandra.storage_compatibility_mode.dse_version}) is not one it may gossip, before the node
      * contacts any peer, and warns when it gossips none (see {@link DseCompat#gossipedDseVersion}). With
      * {@code DSE_5_1}, refuses to start when that property is set to anything but 5.1.51, {@code none} included, so
      * that the node never gossips a value DSE 5.1 cannot parse, nor none.
@@ -1115,14 +1114,14 @@ public class StartupChecks
                 logger.warn("This node gossips no DSE version to DSE nodes ({}={}): DSE nodes that stored one for it when it ran DSE send it " +
                             "the range reads of storage-attached index queries with a verb it cannot receive, unless they run with " +
                             "-Ddse.disable_endpoint_group_range_reads=true",
-                            CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_VERSION.getKey(), DseCompat.NO_DSE_VERSION);
+                            CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_VERSION.getKey(), DseCompat.NO_DSE_VERSION);
         }
     };
 
     /**
-     * With {@code internode_compatibility_mode: NONE} (or {@code DSE_5_1}, which does not talk to DSE 6 peers
-     * either), refuses to start while the DSE 6 upgrade marker is present or while the node's own record of DSE 6 peers
-     * ({@link DsePeersRecord}) is not empty: DSE peers may still be in the cluster, and a node without the DSE_6 mode
+     * Outside the DSE 6 compatibility mode (also in the DSE 5.1 mode, which does not talk to DSE 6 peers either),
+     * refuses to start while the DSE 6 upgrade marker is present or while the node's own record of DSE 6 peers
+     * ({@link DsePeersRecord}) is not empty: DSE peers may still be in the cluster, and a node without the DSE 6 mode
      * cannot talk to them. These two files are the only sources of truth here;
      * no guess is made from release versions. The record is what this node persisted the last time it ran: the
      * startup checks run before gossip and before any connection, so no live messaging version is known yet. The check
@@ -1131,8 +1130,8 @@ public class StartupChecks
      * <p>
      * With {@code NONE} it refuses, in the same way, while the marker or the record of the upgrade from DSE 5.1 exists
      * (the files {@code DSE_5_1} writes, {@link DseUpgradeMarker#path(InternodeCompatibilityMode)} and
-     * {@link DsePeersRecord#path(InternodeCompatibilityMode)}), naming DSE 5.1 and, among its remedies, {@code DSE_5_1}
-     * with the {@code storage_compatibility_mode} and the {@code big} format it requires. The DSE 6 files are checked
+     * {@link DsePeersRecord#path(InternodeCompatibilityMode)}), naming DSE 5.1 and, among its remedies,
+     * {@code storage_compatibility_mode: DSE_5_1} with the {@code big} format it requires. The DSE 6 files are checked
      * first, and the DSE 5.1 ones only when no DSE 6 file is found (a node of one upgrade has no file of the other,
      * unless it was started in {@code DSE_6} with the override despite the DSE 5.1 files, below; the DSE 5.1 files are
      * then refused once the DSE 6 ones are deleted): with the override property set, the WARN names the DSE 6 files
@@ -1165,27 +1164,26 @@ public class StartupChecks
                 // only the DSE_5_1 mode writes these files: a node that never ran in it has neither
                 if (Files.exists(DseUpgradeMarker.path(InternodeCompatibilityMode.DSE_5_1)) ||
                     Files.exists(DsePeersRecord.path(InternodeCompatibilityMode.DSE_5_1)))
-                    refuseWhileDsePeersMayRemain(mode, InternodeCompatibilityMode.DSE_5_1);
+                    refuseWhileDsePeersMayRemain(InternodeCompatibilityMode.DSE_5_1);
                 return;
             }
-            boolean dse6Found = refuseWhileDsePeersMayRemain(mode, InternodeCompatibilityMode.DSE_6);
+            boolean dse6Found = refuseWhileDsePeersMayRemain(InternodeCompatibilityMode.DSE_6);
             if (!dse6Found && !mode.isDse51())
-                refuseWhileDsePeersMayRemain(mode, InternodeCompatibilityMode.DSE_5_1);
+                refuseWhileDsePeersMayRemain(InternodeCompatibilityMode.DSE_5_1);
         }
     };
 
     /**
      * The refusal of {@link #checkDsePeersWithoutFlag} for the upgrade from the DSE release of {@code source},
-     * {@code DSE_6} or {@code DSE_5_1}, to a node in {@code mode}: refuses to start while its marker or its record
-     * exists, unless the override property is set, which logs the evidence at WARN instead.
+     * {@code DSE_6} or {@code DSE_5_1}: refuses to start while its marker or its record exists, unless the override
+     * property is set, which logs the evidence at WARN instead.
      *
      * @return whether the marker or the record was found (and the override set, since the start is refused otherwise)
      */
-    private static boolean refuseWhileDsePeersMayRemain(InternodeCompatibilityMode mode,
-                                                        InternodeCompatibilityMode source) throws StartupException
+    private static boolean refuseWhileDsePeersMayRemain(InternodeCompatibilityMode source) throws StartupException
     {
         String release = source.source();
-        String ignoreKey = CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey();
+        String ignoreKey = CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey();
         Path markerPath = DseUpgradeMarker.path(source);
         Path recordPath = DsePeersRecord.path(source);
         boolean marker = DseUpgradeMarker.exists(source);
@@ -1215,10 +1213,11 @@ public class StartupChecks
                          (recordProblem == null ? " listing " + dsePeers + " is present"
                                                 : " cannot be read (" + recordProblem + ')'));
         String found = String.join(" and ", evidence);
-        if (CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getBoolean())
+        if (CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getBoolean())
         {
             // a node in DSE_6 speaks DSE 6's dialect to them, which does not make them unreachable
-            String consequence = mode.isDse6() ? "will be spoken to as DSE 6 nodes" : "will be unreachable";
+            String consequence = DatabaseDescriptor.getInternodeCompatibilityMode().isDse6()
+                                 ? "will be spoken to as DSE 6 nodes" : "will be unreachable";
             logger.warn("{} but ignored ({}=true); {} peers, if any, {}",
                         Character.toUpperCase(found.charAt(0)) + found.substring(1), ignoreKey, release, consequence);
             return true;
@@ -1234,7 +1233,8 @@ public class StartupChecks
             remedy.append(marker ? "; " : "");
             // the node maintains the record of either upgrade while it runs in that mode, so it empties itself
             remedy.append("the record empties itself once this node has seen every listed peer at messaging ")
-                  .append("version 4.0 or later (run once more with ").append(source)
+                  .append("version 4.0 or later (run once more with storage_compatibility_mode ")
+                  .append(storageModes(source))
                   .append(" after the last upgrade); delete it by hand only after checking that the listed peers ")
                   .append("have left the cluster");
             List<String> notAddresses = new ArrayList<>();
@@ -1250,48 +1250,36 @@ public class StartupChecks
         }
         // a configuration refusal whatever the evidence, an unreadable record included: the start without the mode of
         // the upgrade is what is refused, and that mode is one of its remedies (loadDsePeersRecord, which cannot do
-        // without the record, reports the same file as a disk state error); DSE_5_1 is refused without the storage
-        // mode and the format it requires, so its remedy names them
-        String setting = source.isDse51()
-                         ? source + " with storage_compatibility_mode: " + StorageCompatibilityMode.DSE_5_1 +
-                           " and sstable.selected_format: " + BigFormat.NAME
-                         : source.toString();
+        // without the record, reports the same file as a disk state error); DSE_5_1 is refused without the format it
+        // requires, so its remedy names it
+        String setting = source.isDse51() ? storageModes(source) + " with sstable.selected_format: " + BigFormat.NAME
+                                          : storageModes(source);
         String remedies;
+        InternodeCompatibilityMode mode = DatabaseDescriptor.getInternodeCompatibilityMode();
         if (mode.isDse6())
             // the DSE 5.1 files on a node in DSE_6: a node of the upgrade from DSE 5.1 started in DSE_6 by mistake goes
             // back to DSE_5_1, but one of the upgrade from DSE 6 that kept them from an earlier upgrade from DSE 5.1
             // has peers that do not speak DSE 5.1's dialect, and deletes them instead
-            remedies = String.format("On a node of the upgrade from %s, set internode_compatibility_mode: %s, or %s. " +
+            remedies = String.format("On a node of the upgrade from %s, set storage_compatibility_mode: %s, or %s. " +
                                      "On a node of the upgrade from %s whose %s files are left from an earlier " +
                                      "upgrade from %s, delete those files once no %s node is left in the cluster. " +
                                      "Or start with -D%s=true",
                                      release, setting, remedy, mode.source(), release, release, release, ignoreKey);
         else
-            remedies = String.format("Set internode_compatibility_mode: %s, or %s, or start with -D%s=true",
+            remedies = String.format("Set storage_compatibility_mode: %s, or %s, or start with -D%s=true",
                                      setting, remedy, ignoreKey);
         throw new StartupException(StartupException.ERR_WRONG_CONFIG,
-                                   String.format("internode_compatibility_mode is %s but %s: %s peers may still be " +
-                                                 "in the cluster. %s",
-                                                 mode, found, release, remedies));
+                                   String.format("storage_compatibility_mode is %s but %s: %s peers may still be in " +
+                                                 "the cluster. %s",
+                                                 DatabaseDescriptor.getStorageCompatibilityMode(), found, release,
+                                                 remedies));
     }
 
-    /**
-     * In {@code DSE_6} mode, refuses to start unless the SAI on-disk version is pinned to the one the cluster's DSE
-     * release writes ({@link Dse6SaiVersionPin}); does nothing in {@code DSE_5_1}, DSE 5.1 having no SAI to pin to. It
-     * reads the node metadata, so it runs after {@link #checkSystemKeyspaceState}, which initialises it: on the first
-     * start in the mode the refusal therefore comes after the import of DSE's node metadata and the scrub of the system
-     * keyspace, both of which leave DSE's files as they are and are repeated harmlessly by the next start. Not
-     * configurable from the yaml, like the other checks of the mode; its own override property is logged at WARN on
-     * every start.
-     */
-    public static final StartupCheck checkDse6SaiVersionPin = new StartupCheck()
+    /** The storage modes that turn on the compatibility mode of {@code source}, as the texts name them. */
+    private static String storageModes(InternodeCompatibilityMode source)
     {
-        @Override
-        public void execute(StartupChecksOptions options) throws StartupException
-        {
-            Dse6SaiVersionPin.verifyAtStartup();
-        }
-    };
+        return source.isDse6() ? "DSE_6_8 or DSE_6_9" : "DSE_5_1";
+    }
 
     /**
      * In {@code DSE_6} or {@code DSE_5_1} mode, loads the record of the mode's DSE peers persisted by the previous run

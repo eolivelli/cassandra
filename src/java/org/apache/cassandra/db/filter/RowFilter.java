@@ -1648,7 +1648,7 @@ public class RowFilter
                 if (expression.kind() == Kind.USER && DseCompat.isDse51() && DseCompat.isPre40Layout(version))
                     throw new IllegalStateException("A user expression (" + expression.getClass().getName() + ") " +
                                                     "cannot be sent at messaging version " + version + " in " +
-                                                    "internode_compatibility_mode DSE_5_1: a DSE 5.1 node would read " +
+                                                    "storage_compatibility_mode DSE_5_1: a DSE 5.1 node would read " +
                                                     "it as one of its own expressions");
                 out.writeByte(expression.kind().getVal());
 
@@ -1723,7 +1723,7 @@ public class RowFilter
                 {
                     DseCompatRefusals.refused(DseCompat.REFUSED_DSE51_ROW_LEVEL_ACCESS_CONTROL);
                     String ignoreRestrictions =
-                        CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getKey();
+                        CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getKey();
                     throw new DseRefusedMessageException("Received a row filter with a user expression (kind 4) at " +
                                                          "messaging version " + version + " on " + metadata + ": the " +
                                                          "expression a DSE 5.1 node sends for a read of a table " +

@@ -86,7 +86,6 @@ import org.apache.cassandra.transport.ProtocolVersion;
 import org.apache.cassandra.transport.messages.ResultMessage;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
-import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.Pair;
 
@@ -146,8 +145,6 @@ public class CassandraAuthorizer implements IAuthorizer
     @VisibleForTesting
     public static final String RESOURCE_INDEX_FILL_OWED = AuthKeyspace.RESOURCE_ROLE_INDEX + "_fill_owed";
     private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1L, TimeUnit.MINUTES);
-    // setup() schedules the fill once per JVM
-    private static final AtomicBoolean resourceIndexFillScheduled = new AtomicBoolean();
 
     private static final String ROLE = "role";
     private static final String RESOURCE = "resource";
@@ -168,7 +165,7 @@ public class CassandraAuthorizer implements IAuthorizer
      * the mode: in DSE_6, so that DSE's own index stays complete; in DSE_5_1, whose DSE nodes are not known to maintain
      * it, it is not trusted until it is filled, see {@link #recordResourceIndexFillOwed()}.
      * <p>
-     * An index created at the first start with {@code internode_compatibility_mode: NONE} holds none of the grants made
+     * An index created at the first start outside the DSE compatibility modes holds none of the grants made
      * before (on DSE or in the mode) until it is filled, see {@link #fillResourceIndex()}.
      */
     private static boolean maintainsResourceIndex()
@@ -225,16 +222,15 @@ public class CassandraAuthorizer implements IAuthorizer
             return;
         SystemKeyspace.setIndexBuilt(auth, RESOURCE_INDEX_FILL_OWED);
         logger.info("{}.{} may lack grants DSE 5.1 made: this node fills it once it runs with " +
-                    "internode_compatibility_mode NONE", auth, AuthKeyspace.RESOURCE_ROLE_INDEX);
+                    "storage_compatibility_mode HCD_1 (or a later mode)", auth, AuthKeyspace.RESOURCE_ROLE_INDEX);
     }
 
     /**
      * Fills the reverse index with an entry for every row of role_permissions once the live nodes agree on the schema,
-     * and records it in this node's built indexes. Returns false if it did not: before the schema agreement (tried
-     * again) or at drain. Each node fills the whole index once, the writes being idempotent: after an upgrade from DSE
-     * 6 a node added or replaced later too (DSE 6's {@code grantables} column stays in the schema), after an upgrade
-     * from DSE 5.1 only the nodes that ran in the mode; the index being one replicated table, the fill of any of them
-     * populates it.
+     * and records it in this node's built indexes. Returns false if it did not, to be tried again. Each node fills the
+     * whole index once, the writes being idempotent: after an upgrade from DSE 6 a node added or replaced later too
+     * (DSE 6's {@code grantables} column stays in the schema), after an upgrade from DSE 5.1 only the nodes that ran in
+     * the mode; the index being one replicated table, the fill of any of them populates it.
      */
     @VisibleForTesting
     static boolean fillResourceIndex()
@@ -267,15 +263,11 @@ public class CassandraAuthorizer implements IAuthorizer
         int rows = 0;
         for (Row row : UntypedResultSet.create(select, readLevel, state, pager, pageSize))
         {
-            if (StorageService.instance.isShutdown())
-                return false;
             List<ByteBuffer> values = Arrays.asList(row.getBytes(RESOURCE), row.getBytes(ROLE));
             insert.execute(QueryState.forInternalCalls(), QueryOptions.forInternalCalls(writeLevel, values),
                            Dispatcher.RequestTime.forImmediateExecution());
             rows++;
         }
-        if (StorageService.instance.isShutdown())
-            return false;
         SystemKeyspace.setIndexBuilt(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX);
         logger.info("Filled {}.{} with an entry for each of the {} rows of {}", SchemaConstants.AUTH_KEYSPACE_NAME,
                     AuthKeyspace.RESOURCE_ROLE_INDEX, rows, AuthKeyspace.ROLE_PERMISSIONS);
@@ -285,8 +277,7 @@ public class CassandraAuthorizer implements IAuthorizer
     private static void scheduleResourceIndexFill()
     {
         // a thread of its own, shut down once filled: the fill waits for one write per grant
-        if (resourceIndexFillScheduled.compareAndSet(false, true))
-            scheduleResourceIndexFill(executorFactory().scheduled(false, "ResourceIndexFill"));
+        scheduleResourceIndexFill(executorFactory().scheduled(false, "ResourceIndexFill"));
     }
 
     @VisibleForTesting
@@ -313,16 +304,9 @@ public class CassandraAuthorizer implements IAuthorizer
                     return;
                 }
             }
-            catch (Throwable t)
+            catch (Exception e)
             {
-                JVMStabilityInspector.inspectThrowable(t);
-                // a read or write failing because of drain is expected
-                if (StorageService.instance.isShutdown())
-                    logger.debug("Filling {}.{} stopped at drain: {}", SchemaConstants.AUTH_KEYSPACE_NAME,
-                                 AuthKeyspace.RESOURCE_ROLE_INDEX, t.toString());
-                else
-                    logger.info("Filling {}.{} failed, rescheduling", SchemaConstants.AUTH_KEYSPACE_NAME,
-                                AuthKeyspace.RESOURCE_ROLE_INDEX, t);
+                logger.info("Filling {}.{} failed, rescheduling", SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX, e);
             }
             scheduleResourceIndexFill(executor);
         }, AuthKeyspace.SUPERUSER_SETUP_DELAY, TimeUnit.MILLISECONDS);
@@ -354,11 +338,12 @@ public class CassandraAuthorizer implements IAuthorizer
 
     /**
      * Grants the permissions the role does not have yet; DSE's {@code UPDATE} + {@code TRUNCATE} count as
-     * {@code MODIFY}. In the DSE 6 and DSE 5.1 compatibility modes, on a data resource, the name {@code MODIFY} is
-     * written whenever {@code MODIFY} is granted ({@code GRANT MODIFY}, {@code GRANT ALL}, a creator's permissions), as
-     * DSE's {@code GRANT MODIFY} writes it: a DSE 6 node's {@code REVOKE UPDATE} or {@code REVOKE TRUNCATE} can break
-     * the pair, and the row is read at {@code LOCAL_ONE}, so it may miss what a DSE node just revoked. The permissions
-     * DSE does not have ({@code UNMASK}, {@code SELECT_MASKED}) are not written on a data resource:
+     * {@code MODIFY}. In the DSE 6 and DSE 5.1 compatibility modes, on a data resource, {@code GRANT MODIFY} writes the
+     * name {@code MODIFY} whatever the row holds, as DSE's {@code GRANT MODIFY} does: a DSE node's
+     * {@code REVOKE UPDATE} or {@code REVOKE TRUNCATE} can break the pair, and the row is read at {@code LOCAL_ONE}, so
+     * it may miss what a DSE node just revoked. {@code GRANT ALL} and a creator's permissions leave a pair the row
+     * holds as it is, as DSE's do, so that a DSE node's {@code REVOKE UPDATE} still takes the writes away. The
+     * permissions DSE does not have ({@code UNMASK}, {@code SELECT_MASKED}) are not written on a data resource:
      * {@code GRANT ALL} and a creator's permissions (with {@code allow_ddl}) leave them out with a client warning (they
      * are returned as granted, so that {@code GRANT} does not report them as already granted), and a {@code GRANT}
      * naming them otherwise is refused.
@@ -374,11 +359,12 @@ public class CassandraAuthorizer implements IAuthorizer
         if (!unknownToDse.isEmpty() && !permissions.equals(resource.applicablePermissions()))
         {
             String pronoun = unknownToDse.size() == 1 ? "it" : "them";
-            throw new InvalidRequestException(String.format("%s cannot be granted with internode_compatibility_mode " +
+            throw new InvalidRequestException(String.format("%s cannot be granted with storage_compatibility_mode " +
                                                             "%s: DataStax Enterprise, which reads the same %s.%s, " +
                                                             "does not have %s. Grant %s once the upgrade is complete " +
-                                                            "(internode_compatibility_mode NONE on every node)",
-                                                            joined(unknownToDse), DseCompat.textMode(),
+                                                            "(storage_compatibility_mode HCD_1, or a later mode, on " +
+                                                            "every node)",
+                                                            joined(unknownToDse), DseCompat.textStorageModes(),
                                                             SchemaConstants.AUTH_KEYSPACE_NAME,
                                                             AuthKeyspace.ROLE_PERMISSIONS, pronoun, pronoun));
         }
@@ -396,16 +382,17 @@ public class CassandraAuthorizer implements IAuthorizer
             else
                 names.add(permission.name());
         }
-        if (readByDse(resource) && permissions.contains(Permission.MODIFY) && !names.contains(Permission.MODIFY.name()))
+        if (readByDse(resource) && permissions.contains(Permission.MODIFY) && !permissions.equals(resource.applicablePermissions())
+            && !names.contains(Permission.MODIFY.name()))
             names.add(Permission.MODIFY.name());
         if (!notGranted.isEmpty())
         {
-            String message = String.format("%s not granted to role '%s' on %s: with internode_compatibility_mode %s " +
+            String message = String.format("%s not granted to role '%s' on %s: with storage_compatibility_mode %s " +
                                            "only the permissions DataStax Enterprise also has are written. Grant %s " +
-                                           "once the upgrade is complete (internode_compatibility_mode NONE on every " +
-                                           "node)",
+                                           "once the upgrade is complete (storage_compatibility_mode HCD_1, or a " +
+                                           "later mode, on every node)",
                                            joined(notGranted), grantee.getRoleName(), resource.getName(),
-                                           DseCompat.textMode(), notGranted.size() == 1 ? "it" : "them");
+                                           DseCompat.textStorageModes(), notGranted.size() == 1 ? "it" : "them");
             logger.info(message);
             ClientWarn.instance.warn(message);
         }
@@ -936,7 +923,7 @@ public class CassandraAuthorizer implements IAuthorizer
      * permissions: the two together are read as {@code MODIFY}, which covers exactly what they grant. One alone is
      * dropped, and logged once per role and resource, unless the row holds {@code MODIFY} as well: {@code MODIFY} would
      * also grant the other. On other resources the two are unknown names like the others. This applies in every
-     * {@code internode_compatibility_mode}, since the rows stay after the upgrade. DSE's {@code RESTRICT} (the
+     * storage compatibility mode, since the rows stay after the upgrade. DSE's {@code RESTRICT} (the
      * {@code restricted} column) is not read, so the role's other rows apply in full.
      *
      * @param logDseWriteGrants whether the pair and a lone DSE name are logged: not for the read of GRANT and REVOKE

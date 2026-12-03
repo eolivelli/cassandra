@@ -117,9 +117,9 @@ public class MixedModeHintsTest extends DseDialectTestBase
      */
     @Ignore("HCD 1.2, like Cassandra 3.0 to 4.0 and DSE 6, dispatches hints only to a peer that gossips its own " +
             "schema version (HintsDispatchTrigger, HintsEndpointProvider.isSameSchemaVersion), and a node of this " +
-            "software in DSE_6 mode computes a different schema version for the same schema (checked with nodetool " +
-            "describecluster), so these hints stay on the HCD 1.2 node until the versions agree. This software has no " +
-            "such check, hence the other direction works.")
+            "software in the DSE 6 mode computes a different schema version for the same schema (checked with " +
+            "nodetool describecluster), so these hints stay on the HCD 1.2 node until the versions agree. This " +
+            "software has no such check, hence the other direction works.")
     @Test
     public void hintsFromHcdToUpgradedNode() throws Throwable
     {

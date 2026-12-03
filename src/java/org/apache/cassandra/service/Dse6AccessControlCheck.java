@@ -66,7 +66,7 @@ import static java.util.concurrent.TimeUnit.SECONDS;
 /**
  * The fail-fast check on DataStax Enterprise access controls this software does not enforce: anything that restricts
  * access on DSE and is silently ignored here would grant access after the upgrade, so a node in
- * {@code internode_compatibility_mode: DSE_6} refuses to start while such controls exist.
+ * the DSE 6 compatibility mode refuses to start while such controls exist.
  * <p>
  * What is matched in {@code system_auth.role_permissions} (the table DSE leaves behind):
  * <ul>
@@ -107,14 +107,14 @@ import static java.util.concurrent.TimeUnit.SECONDS;
  *     for that role without the restriction. A read that fails on the request (replicas not alive yet, a timeout, a
  *     read failure: the connections to the other replicas, DSE ones included, may still be coming up) is retried, with
  *     a pause of {@value #RETRY_INTERVAL_SECONDS} seconds after each failed attempt, for up to
- *     {@code cassandra.internode_compatibility_mode.dse_restrictions_check_wait_seconds} (120 by default); one that still
+ *     {@code cassandra.storage_compatibility_mode.dse_restrictions_check_wait_seconds} (120 by default); one that still
  *     fails then refuses the start too in {@code DSE_6} (see below for {@code DSE_5_1}), and one that fails otherwise
  *     refuses it in both modes (fail closed).</li>
  * </ol>
  * The check refuses whatever authorizer is configured (it fails closed: with one that enforces nothing, such as
  * {@code AllowAllAuthorizer}, the controls are not enforced either). With {@code NONE} nothing is read.
  * <p>
- * In {@code internode_compatibility_mode: DSE_5_1} the same passes and the periodic check run on what DSE 5.1 has:
+ * In {@code storage_compatibility_mode: DSE_5_1} the same passes and the periodic check run on what DSE 5.1 has:
  * its {@code role_permissions} has neither {@code restricted} nor {@code grantables} (DSE 5.1 has no {@code RESTRICT}
  * of a role and no delegation), and no {@code UPDATE} or {@code TRUNCATE}, so the lone grants are not looked for; its
  * {@code rows/} grants ({@code rows/<target>/data/<ks>/<table>}, the target being the value of the tenant column the
@@ -288,7 +288,7 @@ public final class Dse6AccessControlCheck
      * The first pass: refuses the start in {@code DSE_6} or {@code DSE_5_1} mode while this node's replica of the
      * permissions holds a DSE restriction or row-level grant, or the schema holds a table DSE restricts to rows (or, in
      * {@code DSE_5_1}, a materialized view), unless
-     * {@code cassandra.internode_compatibility_mode.ignore_dse_restrictions} is set; a no-op with {@code NONE}.
+     * {@code cassandra.storage_compatibility_mode.ignore_dse_restrictions} is set; a no-op with {@code NONE}.
      *
      * @throws StartupException with the roles and resources found, and what to do; also when
      *         {@code dse_restrictions_check_wait_seconds} is not a number of seconds (a missing
@@ -324,14 +324,14 @@ public final class Dse6AccessControlCheck
     /** One WARN per start for each property of this check that is set, so that a forgotten one never goes unnoticed. */
     private static void warnOfTheOverridesSet()
     {
-        if (CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getBoolean())
+        if (CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getBoolean())
             logger.warn("{}=true is set: the DSE access controls this software does not enforce are dropped knowingly instead of refusing the " +
                         "start, and the cluster-wide check is not retried; remove it once they are removed on DSE",
-                        CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getKey());
-        if (CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY.getBoolean())
+                        CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getKey());
+        if (CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY.getBoolean())
             logger.warn("{}=true is set: when the cluster-wide check of the DSE access controls fails, only this node's replica is " +
                         "checked, and the cluster-wide check is not retried; remove it at the next restart",
-                        CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY.getKey());
+                        CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY.getKey());
     }
 
     /** The read of this node's replica at startup, with {@code scan} as {@link #scan}; a failure refuses the start with the check named. */
@@ -355,11 +355,11 @@ public final class Dse6AccessControlCheck
      * default), which also covers the partitions this node does not replicate. A read that fails on the request (not
      * enough replicas alive, a timeout, a read failure: right after the start the connections to the other replicas,
      * DSE ones included, may not be up yet) is retried, with a pause of {@value #RETRY_INTERVAL_SECONDS} seconds after
-     * each failed attempt, for up to {@code cassandra.internode_compatibility_mode.dse_restrictions_check_wait_seconds};
+     * each failed attempt, for up to {@code cassandra.storage_compatibility_mode.dse_restrictions_check_wait_seconds};
      * every failure but the last is logged at WARN. A read that still fails then, or fails otherwise (including a read
      * aborted by the guardrails, which a retry would not change), refuses the start as well: the check fails closed.
-     * {@code cassandra.internode_compatibility_mode.dse_restrictions_local_check_only} accepts the first pass alone in
-     * that case, with a warning, and {@code cassandra.internode_compatibility_mode.ignore_dse_restrictions} accepts no
+     * {@code cassandra.storage_compatibility_mode.dse_restrictions_local_check_only} accepts the first pass alone in
+     * that case, with a warning, and {@code cassandra.storage_compatibility_mode.ignore_dse_restrictions} accepts no
      * cluster-wide check at all: what this node's replica and the schema hold is then listed and dropped knowingly,
      * under a {@code not checked: ...} source; with either of them set the read is not retried, since the operator
      * already chose what happens when it fails. The restrictions found by the first pass are still refused. In
@@ -375,8 +375,8 @@ public final class Dse6AccessControlCheck
         if (!DseCompat.enabled())
             return;
         long waitSeconds = waitSeconds();
-        boolean fallbackChosen = CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY.getBoolean() ||
-                                 CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getBoolean();
+        boolean fallbackChosen = CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY.getBoolean() ||
+                                 CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getBoolean();
         long waitNanos = fallbackChosen ? 0 : SECONDS.toNanos(waitSeconds);
         verifyAfterJoin(Dse6AccessControlCheck::scan, Clock.Global::nanoTime, nanos -> Uninterruptibles.sleepUninterruptibly(nanos, NANOSECONDS),
                         waitNanos, SECONDS.toNanos(RETRY_INTERVAL_SECONDS));
@@ -393,14 +393,14 @@ public final class Dse6AccessControlCheck
         try
         {
             // surrounding spaces are tolerated; the refusal below quotes the value exactly as it was set
-            return Long.parseLong(CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS.getString().trim());
+            return Long.parseLong(CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS.getString().trim());
         }
         catch (NumberFormatException e)
         {
             throw new StartupException(StartupException.ERR_WRONG_CONFIG,
                                        refused() + "invalid value '" +
-                                       CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS.getString() + "' for " +
-                                       CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS.getKey() +
+                                       CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS.getString() + "' for " +
+                                       CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS.getKey() +
                                        ": a number of seconds is expected", e);
         }
     }
@@ -457,7 +457,7 @@ public final class Dse6AccessControlCheck
                             "for up to {} s ({}): the replicas of {} may not be reachable yet",
                             SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS, consistency, attempts, message(e),
                             NANOSECONDS.toSeconds(retryNanos), NANOSECONDS.toSeconds(waitNanos),
-                            CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS.getKey(),
+                            CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS.getKey(),
                             SchemaConstants.AUTH_KEYSPACE_NAME);
                 pause.accept(retryNanos);
             }
@@ -474,22 +474,22 @@ public final class Dse6AccessControlCheck
             String tried = attempts == 1 ? "" : " after " + attempts + " attempts in " + NANOSECONDS.toSeconds(clock.getAsLong() - start) + " s";
             String problem = "unable to read system_auth.role_permissions at " + consistency + " (" + message(e) + ')' + tried + ", so the DSE access " +
                              "controls this software does not enforce cannot be checked across the cluster";
-            if (CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY.getBoolean())
+            if (CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY.getBoolean())
             {
                 logger.warn("{}; only this node's replica was checked ({}=true)", problem,
-                            CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY.getKey());
+                            CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY.getKey());
                 // the local findings are still refused, with the same text as the first pass
                 verify(scanLocally(clusterScan), LOCAL_SOURCE + " only: the cluster-wide read failed (" + message(e) + ')', true, false);
                 return;
             }
-            if (CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getBoolean())
+            if (CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getBoolean())
             {
                 logger.warn("{}; not checked ({}=true: DSE access controls are dropped knowingly)", problem,
-                            CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getKey());
+                            CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getKey());
                 // the cluster is not checked (compatstatus says so, never an all-clear); what this node's replica and the
                 // schema hold is handled as the local-only fallback does (listed, dropped knowingly, the dropped grants logged)
                 String notChecked = NOT_CHECKED + ": the cluster-wide read failed and " +
-                                    CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getKey() + "=true; ";
+                                    CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getKey() + "=true; ";
                 Findings known;
                 try
                 {
@@ -527,7 +527,7 @@ public final class Dse6AccessControlCheck
             if (dse51Table)
             {
                 logger.warn("The startup check of the DSE access controls could not read {}.{} at {} ({}){}; " +
-                            "with internode_compatibility_mode DSE_5_1 only this node's replica was checked, since " +
+                            "with storage_compatibility_mode DSE_5_1 only this node's replica was checked, since " +
                             "DSE 5.1 has no RESTRICT and no delegation and the restrictions DSE 5.1 applies on this " +
                             "node are in the schema this node checked; the periodic check reads the whole table " +
                             "again every {} minutes",
@@ -547,7 +547,7 @@ public final class Dse6AccessControlCheck
             throw new StartupException(StartupException.ERR_WRONG_CONFIG,
                                        refused() + problem + dse6Shaped +
                                        "; make the replicas of system_auth reachable, " +
-                                       "or start with -D" + CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY.getKey() +
+                                       "or start with -D" + CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY.getKey() +
                                        "=true to rely on the check of this node's replica alone", e);
         }
         if (attempts > 1)
@@ -648,7 +648,7 @@ public final class Dse6AccessControlCheck
     {
         if (!findings.wouldGrantAccessIfDropped())
             return;
-        if (CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getBoolean())
+        if (CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getBoolean())
         {
             // dropped knowingly: only what was not dropped and logged before (by a startup pass or an earlier periodic check)
             List<String> added = new ArrayList<>();
@@ -658,7 +658,7 @@ public final class Dse6AccessControlCheck
             if (!added.isEmpty())
                 logger.warn("The periodic check ({}) found DSE access controls this software does not enforce, dropped knowingly ({}=true) and " +
                             "access opens up accordingly: {}",
-                            source, CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getKey(), added);
+                            source, CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getKey(), added);
             return;
         }
         List<TableMetadata> withoutViews = withoutViews(findings.rowLevelRestrictedTables);
@@ -814,17 +814,17 @@ public final class Dse6AccessControlCheck
                 logLoneWriteGrants(findings.loneWriteGrants, source, complete);
         }
         // a node DSE ran always has the table once it has the schema: without it nothing could be checked, which fails closed too
-        if (secondPass && findings.permissionsTableMissing && !CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getBoolean())
+        if (secondPass && findings.permissionsTableMissing && !CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getBoolean())
             throw new StartupException(StartupException.ERR_WRONG_CONFIG,
                                        refused() + SchemaConstants.AUTH_KEYSPACE_NAME + '.' +
                                        AuthKeyspace.ROLE_PERMISSIONS +
                                        " is not in the schema, so the DSE access controls this software does not enforce cannot be checked; " +
-                                       "start with -D" + CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getKey() +
+                                       "start with -D" + CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getKey() +
                                        "=true to start without that check");
         if (!findings.wouldGrantAccessIfDropped())
             return;
         String what = describe(findings);
-        if (CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getBoolean())
+        if (CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getBoolean())
         {
             logIgnored(source, findings);
             return;
@@ -837,7 +837,13 @@ public final class Dse6AccessControlCheck
     {
         ignoredEntriesLogged.addAll(entries(findings));
         logger.warn("DSE access controls that this software does not enforce are ignored ({}=true) and access opens up accordingly ({}): {}",
-                    CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getKey(), source, describe(findings));
+                    CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getKey(), source, describe(findings));
+    }
+
+    /** The start of every refusal of the check, naming the storage mode. */
+    private static String refused()
+    {
+        return "storage_compatibility_mode " + DatabaseDescriptor.getStorageCompatibilityMode() + " refused: ";
     }
 
     /** The refusal of a startup pass, with the stale-replica advice when it read rows of this node's replica, and what to run on DSE. */
@@ -865,7 +871,7 @@ public final class Dse6AccessControlCheck
                   : "Roll this node back to DSE, remove them there (" + remedies + ") and upgrade it again") +
                (views.isEmpty() ? "" : (remedies.isEmpty() ? "" : ". ") + restrictedViewsAdvice(views)) +
                "; or start with -D" +
-               CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getKey() + "=true to drop them knowingly";
+               CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getKey() + "=true to drop them knowingly";
     }
 
     /**
@@ -927,15 +933,6 @@ public final class Dse6AccessControlCheck
     private static String qualified(String keyspace, String table)
     {
         return ColumnIdentifier.maybeQuote(keyspace) + '.' + ColumnIdentifier.maybeQuote(table);
-    }
-
-    /**
-     * The start of the startup refusals of this check: {@code internode_compatibility_mode DSE_6 refused: }, or
-     * {@code DSE_5_1} in that mode.
-     */
-    private static String refused()
-    {
-        return "internode_compatibility_mode " + DseCompat.textMode() + " refused: ";
     }
 
     /**

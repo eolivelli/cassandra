@@ -204,7 +204,7 @@ public final class AuthConfig
                          ? dseRefusal(setting, table + ", which DSE 6 does not have: " + DseSystemKeyspaces.DEFERRED,
                                       meanwhile, "then")
                          : dseRefusal(setting, table + ", which " + mode.source() + " does not have",
-                                      meanwhile, "the mode is dropped"));
+                                      meanwhile, "storage_compatibility_mode is changed"));
         }
         if (cidrAuthorizer instanceof CassandraCIDRAuthorizer)
             refusals.add(dseRefusal("cidr_authorizer " + cidrAuthorizer.getClass().getName(),
@@ -217,8 +217,10 @@ public final class AuthConfig
                                     authTable(AuthKeyspace.IDENTITY_TO_ROLES) + storage50Tables(mode, "it"),
                                     PasswordAuthenticator.class.getSimpleName(), "then"));
         if (!refusals.isEmpty())
-            throw new ConfigurationException("internode_compatibility_mode " + mode + " refused: " +
-                                             String.join(". ", refusals), false);
+        {
+            String prefix = "storage_compatibility_mode " + DatabaseDescriptor.getStorageCompatibilityMode();
+            throw new ConfigurationException(prefix + " refused: " + String.join(". ", refusals), false);
+        }
     }
 
     /**
@@ -228,8 +230,8 @@ public final class AuthConfig
     private static String storage50Tables(InternodeCompatibilityMode mode, String pronoun)
     {
         return ", which " + mode.source() + " does not have: this software creates " + pronoun + " only with " +
-               "storage_compatibility_mode UPGRADING or NONE, after the upgrade (internode_compatibility_mode " + mode +
-               " requires " + (mode.isDse51() ? "storage_compatibility_mode DSE_5_1" : "HCD_1") + ")";
+               "storage_compatibility_mode UPGRADING or NONE, after the upgrade (" +
+               (mode.isDse6() ? "DSE_6_8 and DSE_6_9 stay" : "DSE_5_1 stays") + " before 5.0, like HCD_1)";
     }
 
     private static String authTable(String table)

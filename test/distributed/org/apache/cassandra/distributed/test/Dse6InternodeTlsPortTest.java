@@ -35,7 +35,6 @@ import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.net.DseCompat;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_CURRENT_VERSION;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.distributed.test.AbstractEncryptionOptionsImpl.ConnectResult.NEGOTIATED;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -66,9 +65,8 @@ public class Dse6InternodeTlsPortTest extends AbstractEncryptionOptionsImpl
     @Test
     public void aDse6NodeListensWithTlsOnSslStoragePort() throws Throwable
     {
-        // the mode sets the trie version as a system property the in-JVM instances share, and needs the SAI version pinned
-        // (these nodes store no DSE release, so the pin is taken as set): both restored at the end
-        try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION).set(SAI_CURRENT_VERSION, "aa");
+        // the mode sets the trie version as a system property the in-JVM instances share: restored at the end
+        try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
              Cluster cluster = builder().withNodes(2).withConfig(c -> {
                  c.with(Feature.NETWORK, Feature.GOSSIP)
                   .set("storage_compatibility_mode", "HCD_1")
@@ -95,7 +93,7 @@ public class Dse6InternodeTlsPortTest extends AbstractEncryptionOptionsImpl
 
             IInvokableInstance upgraded = cluster.get(1);
             upgraded.shutdown().get();
-            upgraded.config().set("internode_compatibility_mode", "DSE_6");
+            upgraded.config().set("storage_compatibility_mode", "DSE_6_8");
             upgraded.startup();
 
             assertThat(new TlsConnection(host(upgraded), SSL_STORAGE_PORT).connect()).isEqualTo(NEGOTIATED);

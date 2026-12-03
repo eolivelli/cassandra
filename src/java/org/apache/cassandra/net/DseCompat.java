@@ -132,14 +132,14 @@ public final class DseCompat
     public static final int NET_VERSION_PUBLISHED = MessagingService.VERSION_40;
 
     /**
-     * The value of {@link CassandraRelevantProperties#INTERNODE_COMPATIBILITY_MODE_DSE_VERSION} with which this node
+     * The value of {@link CassandraRelevantProperties#STORAGE_COMPATIBILITY_MODE_DSE_VERSION} with which this node
      * gossips no {@code DSE_GOSSIP_STATE}.
      */
     public static final String NO_DSE_VERSION = "none";
 
     /**
-     * The {@code dse_version} a node in {@code internode_compatibility_mode: DSE_5_1} gossips to DSE 5.1 nodes, the
-     * only value {@link CassandraRelevantProperties#INTERNODE_COMPATIBILITY_MODE_DSE_VERSION} takes in that mode, and
+     * The {@code dse_version} a node in {@code storage_compatibility_mode: DSE_5_1} gossips to DSE 5.1 nodes, the
+     * only value {@link CassandraRelevantProperties#STORAGE_COMPATIBILITY_MODE_DSE_VERSION} takes in that mode, and
      * its default there: the version of the one DSE 5.1 release the mode supports, which the DSE 5.1 nodes run, so that
      * their version gates stay as in a cluster of DSE 5.1.51 nodes.
      */
@@ -172,7 +172,7 @@ public final class DseCompat
 
     /**
      * The DSE version this node gossips to DSE nodes
-     * ({@link CassandraRelevantProperties#INTERNODE_COMPATIBILITY_MODE_DSE_VERSION}), or null when it gossips none
+     * ({@link CassandraRelevantProperties#STORAGE_COMPATIBILITY_MODE_DSE_VERSION}), or null when it gossips none
      * ({@link #NO_DSE_VERSION}): in DSE 6 compatibility mode 6.8.0 or 6.8.1, or none; in the DSE 5.1 one
      * {@link #DSE51_GOSSIPED_DSE_VERSION} only, also when the property is not set, and never none: a DSE 5.1 node
      * without a saved row of a node that gossips no version counts that node as DSE 4.8.0, which keeps the version
@@ -185,28 +185,28 @@ public final class DseCompat
     {
         if (isDse51())
             return gossipedDse51DseVersion();
-        String configured = CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_VERSION.getString();
+        String configured = CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_VERSION.getString();
         if (NO_DSE_VERSION.equals(configured))
             return null;
         if (!GOSSIPED_DSE_VERSION.matcher(configured).matches())
             throw new ConfigurationException(String.format("%s is '%s': it must be '%s' (no DSE version) or the DSE version 6.8.0 or " +
                                                            "6.8.1, which this node gossips to DSE nodes so that they do not send it the " +
                                                            "range reads of a storage-attached index query with a verb only DSE nodes understand",
-                                                           CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_VERSION.getKey(), configured,
+                                                           CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_VERSION.getKey(), configured,
                                                            NO_DSE_VERSION));
         return configured;
     }
 
-    /** {@link #gossipedDseVersion} in {@code internode_compatibility_mode: DSE_5_1}. */
+    /** {@link #gossipedDseVersion} in {@code storage_compatibility_mode: DSE_5_1}. */
     private static String gossipedDse51DseVersion()
     {
-        CassandraRelevantProperties property = CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_VERSION;
+        CassandraRelevantProperties property = CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_VERSION;
         if (!property.isPresent())
             return DSE51_GOSSIPED_DSE_VERSION;
         String configured = property.getString();
         if (!DSE51_GOSSIPED_DSE_VERSION.equals(configured))
         {
-            String format = "%s is '%s': in internode_compatibility_mode DSE_5_1 it must be '%s', its default in that mode, " +
+            String format = "%s is '%s': in storage_compatibility_mode DSE_5_1 it must be '%s', its default in that mode, " +
                             "the DSE version of the DSE 5.1 nodes, which this node gossips to them so that their version " +
                             "gates stay as in a cluster of DSE 5.1.51 nodes; '%s' (no DSE version) is not accepted in that " +
                             "mode either: remove the property";
@@ -218,18 +218,18 @@ public final class DseCompat
 
     /**
      * The advice that ends the refusal of a DSE 5.1 node speaking messaging version 10 in
-     * {@code internode_compatibility_mode: DSE_5_1}: such a node was started with
+     * {@code storage_compatibility_mode: DSE_5_1}: such a node was started with
      * {@code -Dcassandra.force_3_0_protocol_version=true}, which the upgrade does not support.
      */
     public static String dse51Version10Advice()
     {
         return "a DSE 5.1 node speaks messaging version " + MessagingService.VERSION_30 + " only when started with -D" +
-               DSE51_FORCE_3_0_PROTOCOL_VERSION_PROPERTY + "=true, which internode_compatibility_mode DSE_5_1 does not " +
+               DSE51_FORCE_3_0_PROTOCOL_VERSION_PROPERTY + "=true, which storage_compatibility_mode DSE_5_1 does not " +
                "support: restart that node without the property";
     }
 
     /**
-     * True while the node accepts DSE peers, in {@code internode_compatibility_mode: DSE_6} or {@code DSE_5_1}: the
+     * True while the node accepts DSE peers, in the DSE 6 compatibility mode or {@code DSE_5_1}: the
      * guard of every pre-4.0 code path, of the operational guards of the upgrade and of the schema freeze. Both sources
      * speak messaging version 11 with this software. What only DSE 6 needs (its gossip ordinals and states, its views
      * and access controls) is guarded by {@link #isDse6()} instead, and what only DSE 5.1 needs by {@link #isDse51()}.
@@ -239,20 +239,20 @@ public final class DseCompat
         return DatabaseDescriptor.isDseCompatibilityMode();
     }
 
-    /** True while the node runs in {@code internode_compatibility_mode: DSE_6}. */
+    /** True while the node runs in the DSE 6 compatibility mode. */
     public static boolean isDse6()
     {
         return DatabaseDescriptor.isDse6CompatibilityMode();
     }
 
-    /** True while the node runs in {@code internode_compatibility_mode: DSE_5_1}; {@link #enabled()} is true then. */
+    /** True while the node runs in {@code storage_compatibility_mode: DSE_5_1}; {@link #enabled()} is true then. */
     public static boolean isDse51()
     {
         return DatabaseDescriptor.isDse51CompatibilityMode();
     }
 
     /**
-     * The DSE release the texts of the mode name: {@code DSE 5.1} in {@code internode_compatibility_mode: DSE_5_1},
+     * The DSE release the texts of the mode name: {@code DSE 5.1} in {@code storage_compatibility_mode: DSE_5_1},
      * {@code DSE 6} otherwise, so that a text of the DSE 6 compatibility mode comes out as it did before the DSE 5.1
      * one existed, with {@code NONE} as well.
      */
@@ -262,13 +262,22 @@ public final class DseCompat
     }
 
     /**
-     * The value of {@code internode_compatibility_mode} the texts of the mode name, as {@link #source} chooses it:
-     * {@code DSE_5_1} in that mode, {@code DSE_6} otherwise, with {@code NONE} too. Not the mode the node runs in
+     * The compatibility mode the texts of the mode name, as {@link #source} chooses it: {@code DSE_5_1} in that mode,
+     * {@code DSE_6} otherwise, with {@code NONE} too. Not the mode the node runs in
      * ({@link DatabaseDescriptor#getInternodeCompatibilityMode}).
      */
     public static InternodeCompatibilityMode textMode()
     {
         return isDse51() ? InternodeCompatibilityMode.DSE_5_1 : InternodeCompatibilityMode.DSE_6;
+    }
+
+    /**
+     * The storage modes of {@link #textMode()}, as the texts name them: {@code DSE_5_1}, or
+     * {@code DSE_6_8 or DSE_6_9}.
+     */
+    public static String textStorageModes()
+    {
+        return isDse51() ? "DSE_5_1" : "DSE_6_8 or DSE_6_9";
     }
 
     /** True for the first handshake message DSE sends to a peer whose version it does not know yet. */
@@ -344,7 +353,7 @@ public final class DseCompat
      * {@link MessagingService#VERSION_40} with {@code NONE} and in {@code DSE_5_1}, and kept in {@code DSE_6}, where
      * they take the pre-4.0 layout ({@link #isPre40Layout}). Any other version below {@link #DSE_60_VERSION} is this
      * software's and is returned as it is. A DSE 6 version, left in the table by DSE before the node was upgraded, is mapped
-     * to the layout DSE wrote at that version, in every {@code internode_compatibility_mode}: the rows outlive the mode. DSE
+     * to the layout DSE wrote at that version, in every storage compatibility mode: the rows outlive the mode. DSE
      * serializes mutations and partition updates at the WRITES version of its messaging version (the DSE 6.8.65 rows of
      * {@code test/data/dse-compat/paxos} carry the maximum timestamp only that version writes; for the other DSE versions
      * this follows from DSE's version matrix, see {@link #DSE_60_VERSION}): DSE_68 from DSE 6.8 on, which is

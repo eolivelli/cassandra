@@ -59,7 +59,7 @@ public class DsePreflightToolTest extends OfflineToolUtils
         Path json = temporaryFolder.getRoot().toPath().resolve("report.json");
         ToolResult tool = ToolRunner.invokeClass(DsePreflight.class, node.args("--json", json.toString()));
         assertThat(tool.getExitCode()).as("%s%s", tool.getStdout(), tool.getStderr()).isEqualTo(DsePreflight.EXIT_READY);
-        assertThat(tool.getStdout()).contains("Result: READY").contains("SAI on-disk version to pin: aa");
+        assertThat(tool.getStdout()).contains("Result: READY").contains("storage_compatibility_mode to set: DSE_6_8");
         assertThat(node.fingerprint()).isEqualTo(before);
 
         NodeReport report = ClusterAggregate.READER.readValue(Files.readAllBytes(json));

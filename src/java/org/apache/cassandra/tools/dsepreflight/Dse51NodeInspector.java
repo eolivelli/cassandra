@@ -1542,8 +1542,8 @@ final class Dse51NodeInspector
         if (!dse6Files.isEmpty())
             findings.add(blocking("DSE6_UPGRADE_FILES",
                                   "the metadata directory" + where + " holds " + String.join(" and ", dse6Files) +
-                                  ", files of the upgrade from DSE 6 (written by a start of HCD 2.0 in DSE_6 mode): " +
-                                  "HCD 2.0 refuses to start on this node in DSE_5_1 mode while they are there",
+                                  ", files of the upgrade from DSE 6 (written by a start of HCD 2.0 in the DSE 6 " +
+                                  "mode): HCD 2.0 refuses to start on this node in DSE_5_1 mode while they are there",
                                   "find out why they are there: a node of a DSE 5.1 cluster takes no part in an " +
                                   "upgrade from DSE 6; delete them before the first start of HCD 2.0 in DSE_5_1 mode " +
                                   "once no DSE 6 node is in the cluster"));
@@ -1603,9 +1603,9 @@ final class Dse51NodeInspector
                               "runs HCD 2.0 and, after the last rollback, while the node may be upgraded again; " +
                               "delete it, with " + record + " and " + DsePeersRecord.DSE_51_FILE_NAME + ", once " +
                               "every node of the cluster runs HCD 2.0, with the node stopped and set to " +
-                              "internode_compatibility_mode NONE with storage_compatibility_mode HCD_1, or when the " +
-                              "upgrade is abandoned for good; while it exists, HCD 2.0 refuses to start on this node " +
-                              "with NONE or DSE_6; DSE 5.1 does not read it"));
+                              "storage_compatibility_mode HCD_1 (or a later mode), or when the upgrade is abandoned " +
+                              "for good; while it exists, HCD 2.0 refuses to start on this node with a " +
+                              "storage_compatibility_mode other than DSE_5_1; DSE 5.1 does not read it"));
         if (peersRecordListed || Files.exists(directory.toPath().resolve(peersRecordName)))
             findings.add(info("NODE_RAN_HCD",
                               "the metadata directory" + where + " holds " + peersRecordName + ", a " +
@@ -1642,7 +1642,7 @@ final class Dse51NodeInspector
                               "5.1's columns of system.local and system.peers that HCD 2.0 read at its first start " +
                               "in DSE_5_1 mode, files of the upgrade; delete them with the DSE 5.1 upgrade marker " +
                               "once every node runs HCD 2.0, with the node stopped and set to " +
-                              "internode_compatibility_mode NONE with storage_compatibility_mode HCD_1"));
+                              "storage_compatibility_mode HCD_1 (or a later mode)"));
     }
 
     /**
@@ -1695,6 +1695,7 @@ final class Dse51NodeInspector
     private void buildUpgradePath()
     {
         NodeReport.UpgradePath path = report.upgradePath;
+        path.storageCompatibilityMode = StorageCompatibilityMode.DSE_5_1.name();
         if (local != null)
             path.dseRelease = "DSE " + report.node.dseVersion + " (release " + report.node.releaseVersion +
                               (report.node.installedDseVersion == null
@@ -1707,7 +1708,6 @@ final class Dse51NodeInspector
     private void buildSettings(Map<String, String> settings)
     {
         Map<String, Object> yaml = layout.cassandraConf;
-        settings.put("internode_compatibility_mode", InternodeCompatibilityMode.DSE_5_1.name());
         settings.put("storage_compatibility_mode", StorageCompatibilityMode.DSE_5_1.name());
         settings.put("paxos_variant", "v1");
         settings.put("sstable.selected_format", BigFormat.NAME);

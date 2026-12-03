@@ -61,8 +61,7 @@ public class Dse6DialectSmokeTest extends DseDialectTestBase
         })
         .runAfterNodeUpgrade((cluster, node) -> {
             String status = compatStatus(cluster, node);
-            assertThat(status).contains("Internode compatibility mode : DSE_6");
-            assertThat(status).contains("Storage compatibility mode   : HCD_1");
+            assertThat(status).contains("Storage compatibility mode   : DSE_6_8");
             // the HCD 1.2 peer is recorded at version 11, the dialect
             assertThat(status).contains("(1 speaking the pre-4.0 dialect)");
             // the schema and the data written before the upgrade are on disk and readable

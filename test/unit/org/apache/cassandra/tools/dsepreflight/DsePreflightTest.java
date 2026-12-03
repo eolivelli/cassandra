@@ -453,12 +453,11 @@ public class DsePreflightTest
         assertThat(report.node.dataCenter).isEqualTo("dc1");
         assertThat(report.node.hostId).isNotNull();
         assertThat(report.peers).hasSize(2).allMatch(p -> !p.upgraded && DseVersion.DSE_6_8_65.releaseVersion.equals(p.releaseVersion));
-        assertThat(report.upgradePath.saiVersion).isEqualTo("aa");
+        assertThat(report.upgradePath.storageCompatibilityMode).isEqualTo("DSE_6_8");
         assertThat(report.upgradePath.dseRelease).isEqualTo("DSE 6.8.65 (release 4.0.0.6865, installation 6.8.65-4a7b9eb)");
-        assertThat(report.upgradePath.settings).containsEntry("internode_compatibility_mode", "DSE_6")
+        assertThat(report.upgradePath.settings).containsEntry("storage_compatibility_mode", "DSE_6_8")
                                                // the only variant the DSE_6 mode accepts
                                                .containsEntry("paxos_variant", "v1")
-                                               .containsEntry("jvm-server.options", "-Dcassandra.sai.latest.version=aa")
                                                .containsEntry("cluster_name", "dse-lab")
                                                .containsEntry("authenticator", "PasswordAuthenticator (was com.datastax.bdp.cassandra.auth.DseAuthenticator)")
                                                .containsEntry("role_manager", "CassandraRoleManager (was com.datastax.bdp.cassandra.auth.DseRoleManager)")
@@ -466,7 +465,7 @@ public class DsePreflightTest
                                                .containsEntry("internode_compression", "all");
         // the printed variant is the one the DSE_6 mode accepts
         assertThat(DatabaseDescriptor.isDse6PaxosVariant(Config.PaxosVariant.valueOf(report.upgradePath.settings.get("paxos_variant")))).isTrue();
-        assertThat(report.upgradePath.upgradeSteps).anyMatch(s -> s.contains("-Dcassandra.sai.latest.version=aa"))
+        assertThat(report.upgradePath.upgradeSteps).noneMatch(s -> s.contains("cassandra.sai.latest.version"))
                                                    .contains("Materialized views: 1 view(s), none to drop")
                                                    // DSE grants the proxy permissions to the creator of every role
                                                    .contains("Security: review the access control warnings above")
@@ -498,7 +497,8 @@ public class DsePreflightTest
         assertThat(report.upgradePath.upgradeSteps).contains("Replication of system_auth: {'class': 'NetworkTopologyStrategy', 'dc1': '3'}, enough " +
                                                              "in every data center of nodes/local and nodes/peers");
         assertThat((List<String>) schema.get("keyspace_names")).contains("lab", "solr_admin", "dse_leases", "dse_system", "system_auth");
-        assertThat(run.out).contains("Result: READY").contains("SAI on-disk version to pin: aa").contains("Upgrade steps for this node:");
+        assertThat(run.out).contains("Result: READY").contains("storage_compatibility_mode to set: DSE_6_8")
+                           .contains("Upgrade steps for this node:");
     }
 
     @Test
@@ -524,8 +524,8 @@ public class DsePreflightTest
         writeAuthReplication(node, networkTopologyStrategy("Cassandra", "2"));
         Run run = assertReady(run(node));
         assertThat(run.report.node.releaseVersion).isEqualTo(DseVersion.DSE_6_9_26.releaseVersion);
-        assertThat(run.report.upgradePath.saiVersion).isEqualTo("ca");
-        assertThat(run.report.upgradePath.settings).containsEntry("jvm-server.options", "-Dcassandra.sai.latest.version=ca");
+        assertThat(run.report.upgradePath.storageCompatibilityMode).isEqualTo("DSE_6_9");
+        assertThat(run.report.upgradePath.settings).containsEntry("storage_compatibility_mode", "DSE_6_9");
         assertThat(run.messages("DSE_RELEASE")).isEqualTo("DSE 6.9 (6.9.26) is accepted; the upgrade requires the latest DSE 6.9 patch release, " +
                                                           "which this tool does not check");
         // that node ran in another cluster, which the configuration of the 6.8.65 node does not describe
@@ -1153,7 +1153,8 @@ public class DsePreflightTest
                                                           "to HCD 2.0 (6.9 preferred)");
         assertThat(run.findings("DSE_RELEASE").get(0).remedy).isEqualTo("upgrade every node to the latest DSE 6.9 (or 6.8) patch release first, " +
                                                                         "following DataStax's procedure");
-        assertThat(run.report.upgradePath.saiVersion).isNull();
+        assertThat(run.report.upgradePath.storageCompatibilityMode).isNull();
+        assertThat(run.report.upgradePath.settings).doesNotContainKey("storage_compatibility_mode");
     }
 
     @Test
@@ -4076,11 +4077,13 @@ public class DsePreflightTest
         Path marker = node.metadata.resolve(DseUpgradeMarker.FILE_NAME);
         Files.write(marker, "DSE 6 in-place upgrade in progress on this node since 2026-10-20T20:06:13.281Z\n".getBytes(StandardCharsets.UTF_8));
         Run run = assertReady(run(node));
-        String text = "the upgrade marker " + marker + " exists: HCD 2.0 writes it at its first start in DSE_6 mode (or someone created it by " +
+        String text = "the upgrade marker " + marker + " exists: HCD 2.0 writes it at its first start " +
+                      "in the DSE 6 mode (or someone created it by " +
                       "hand), and a rollback leaves it, in the mixed phase and after the last rollback alike; keep it while any node runs HCD " +
                       "2.0 and, after the last rollback, while the node may be upgraded again; delete it once every node of the cluster runs " +
-                      "HCD 2.0, before internode_compatibility_mode is set to NONE, or when the upgrade is abandoned for good; while it exists, " +
-                      "HCD 2.0 refuses to start on this node with internode_compatibility_mode NONE";
+                      "HCD 2.0, before storage_compatibility_mode is set to HCD_1, or when the upgrade is abandoned " +
+                      "for good; while it exists, HCD 2.0 refuses to start on this node with a " +
+                      "storage_compatibility_mode other than DSE_6_8 or DSE_6_9";
         assertThat(run.findings("MIXED_PHASE_MARKER")).hasSize(1).allMatch(f -> f.severity == Finding.Severity.INFO);
         assertThat(run.messages("MIXED_PHASE_MARKER")).isEqualTo(text + "; DSE does not read it");
         assertThat(run.codes(Finding.Severity.INFO)).doesNotContain("UPGRADED_PEERS");
@@ -4705,12 +4708,14 @@ public class DsePreflightTest
                    "-Dcassandra.ssl_storage_port, which must be absent or give that same ssl_storage_port (required: DSE honours it over " +
                    "cassandra.yaml, and this tool reads cassandra.yaml only; check it by hand: the command line of the running DSE process " +
                    "lists the -D options it was started with)); leave legacy_ssl_storage_port_enabled false and do not carry " +
-                   "enable_legacy_ssl_storage_port, the old name of that HCD 2.0 setting: in DSE_6 mode HCD 2.0 listens with TLS on " +
+                   "enable_legacy_ssl_storage_port, the old name of that HCD 2.0 setting: in the DSE 6 mode HCD 2.0 " +
+                   "listens with TLS on " +
                    "ssl_storage_port for the DSE nodes and dials each one on the port its release listens on");
         assertThat(allRun.report.upgradePath.settings).containsEntry("ssl_storage_port", "7443")
                                                       .containsEntry("server_encryption_options.internode_encryption", "all")
                                                       .containsEntry("server_encryption_options.legacy_ssl_storage_port_enabled",
-                                                                     "false (in DSE_6 mode HCD 2.0 listens on ssl_storage_port for DSE without it)");
+                                                                     "false (in the DSE 6 mode HCD 2.0 listens on " +
+                                                                     "ssl_storage_port for DSE without it)");
         assertThat(allRun.report.upgradePath.upgradeSteps)
         .contains("Internode TLS: carry the keys of server_encryption_options HCD 2.0 accepts and " +
                   "ssl_storage_port, leave legacy_ssl_storage_port_enabled false (see INTERNODE_TLS)")

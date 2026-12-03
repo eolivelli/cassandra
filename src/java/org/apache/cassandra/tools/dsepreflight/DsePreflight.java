@@ -603,7 +603,9 @@ public final class DsePreflight
         printFindings(report.findings, out);
         out.println();
         out.println("Upgrade path:");
-        out.println("  SAI on-disk version to pin: " + (report.upgradePath.saiVersion == null ? "none (release not supported)" : report.upgradePath.saiVersion));
+        out.println("  storage_compatibility_mode to set: " + (report.upgradePath.storageCompatibilityMode == null
+                                                                ? "none (release not supported)"
+                                                                : report.upgradePath.storageCompatibilityMode));
         out.println("  Settings to carry into HCD 2.0:");
         report.upgradePath.settings.forEach((key, value) -> out.println("    " + key + ": " + value));
         out.println("  Upgrade steps for this node:");
@@ -616,7 +618,7 @@ public final class DsePreflight
         }
     }
 
-    /** {@link #printNodeReport} of a DSE 5.1 node: its identity from {@code system.local}, no SAI version to pin. */
+    /** {@link #printNodeReport} of a DSE 5.1 node: its identity from {@code system.local}. */
     private static void printDse51NodeReport(NodeReport report, PrintStream out)
     {
         NodeReport.Node node = report.node;

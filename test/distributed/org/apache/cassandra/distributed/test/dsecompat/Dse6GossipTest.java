@@ -24,8 +24,6 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
-import org.junit.AfterClass;
-import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.InternodeCompatibilityMode;
@@ -44,10 +42,9 @@ import org.apache.cassandra.nodes.Nodes;
 import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.FBUtilities;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL;
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS;
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY;
-import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_CURRENT_VERSION;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
 import static org.apache.cassandra.distributed.api.Feature.NATIVE_PROTOCOL;
@@ -69,28 +66,6 @@ public class Dse6GossipTest extends TestBaseImpl
     private static final String PUBLISHED_NET_VERSION = "12";
     private static final String PUBLISHED_DSE_VERSION = "6.8.1";
 
-    /** The SAI on-disk version pin of the class, see {@link #pinSaiVersion()}. */
-    private static WithProperties saiVersionPin;
-
-    /**
-     * A node in {@code DSE_6} mode refuses to start unless the SAI on-disk version is pinned: {@code aa}, what DSE 6.8
-     * writes, for the whole class, as {@link DseDialectTestBase} pins it. A test that stores a DSE 6.9 release sets
-     * {@code ca} for its cluster.
-     */
-    @BeforeClass
-    public static void pinSaiVersion()
-    {
-        saiVersionPin = new WithProperties().set(SAI_CURRENT_VERSION, "aa");
-    }
-
-    @AfterClass
-    public static void unpinSaiVersion()
-    {
-        if (saiVersionPin != null)
-            saiVersionPin.close();
-        saiVersionPin = null;
-    }
-
     @Test
     public void dse6NodesGossipTheDseVersionAndNegotiateTheirOwn() throws Throwable
     {
@@ -102,7 +77,7 @@ public class Dse6GossipTest extends TestBaseImpl
                                                      .withConfig(config -> formerDseNode(config.with(GOSSIP).with(NETWORK).with(NATIVE_PROTOCOL)))))
         {
             // the schema is frozen in DSE_6 mode: the property lifts the freeze for the schema changes of the test
-            try (WithProperties ddl = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            try (WithProperties ddl = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 cluster.schemaChange("CREATE TABLE " + KEYSPACE + ".t (k int PRIMARY KEY, v text)");
             }
@@ -123,7 +98,7 @@ public class Dse6GossipTest extends TestBaseImpl
                 awaitPeersAtCurrentVersion(cluster, node);
             }
             ClusterUtils.awaitGossipSchemaMatch(cluster);
-            try (WithProperties ddl = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            try (WithProperties ddl = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 cluster.schemaChange("ALTER TABLE " + KEYSPACE + ".t ADD w int");
             }
@@ -142,7 +117,7 @@ public class Dse6GossipTest extends TestBaseImpl
     private static void formerDseNode(IInstanceConfig config)
     {
         DseDialectTestBase.configureDse6(config);
-        config.set("internode_compatibility_mode", InternodeCompatibilityMode.NONE.name());
+        config.set("storage_compatibility_mode", "HCD_1");
     }
 
     /**
@@ -187,16 +162,13 @@ public class Dse6GossipTest extends TestBaseImpl
     {
         // the DSE_6 mode sets the trie sstable version as a system property the in-JVM instances share: restored at the end
         // a subnet of its own: in-JVM clusters of other suites on 127.0.0.x must not reach these nodes
-        // the restart below stores DSE 6.9 releases: the SAI pin is ca, what 6.9 writes, for the whole life of the cluster
-        // (accepted at the first starts too, where no DSE release is stored)
         try (WithProperties trieVersion = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
-             WithProperties saiPin = new WithProperties().set(SAI_CURRENT_VERSION, "ca");
              Cluster cluster = formerDseNodes(Cluster.build(3)
                                                      .withSubnet(13)
                                                      .withConfig(config -> formerDseNode(config.with(GOSSIP).with(NETWORK).with(NATIVE_PROTOCOL)))))
         {
             // the schema is frozen in DSE_6 mode: the property lifts the freeze for the schema changes of the test
-            try (WithProperties ddl = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            try (WithProperties ddl = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 cluster.schemaChange("CREATE TABLE " + KEYSPACE + ".t (k int PRIMARY KEY, v text)");
             }
@@ -210,10 +182,7 @@ public class Dse6GossipTest extends TestBaseImpl
                 cluster.get(3).runOnInstance(() -> Nodes.peers().update(address(peer), p -> p.setReleaseVersion(new CassandraVersion(staleRelease)), true));
             long mark = cluster.get(3).logs().mark();
             cluster.get(3).shutdown().get();
-            // the saved peers now name DSE 6.9: the SAI on-disk version is pinned to what 6.9 writes (for the whole cluster)
             cluster.get(3).startup();
-            assertThat(cluster.get(3).logs().grep(mark, "SAI on-disk version pinned to ca \\(cassandra.sai.latest.version\\), derived from DSE 6.9").getResult())
-            .hasSize(1);
             awaitNewGeneration(cluster, 3);
             List<String> seeded = cluster.get(3).logs().grep(mark, "stored with a DSE 6 release \\(4\\.0\\.0\\.<build>\\); connecting to them with the pre-4.0 handshake at version 11").getResult();
             assertThat(seeded).as("the stale rows took both peers for DSE nodes").hasSize(1);
@@ -222,7 +191,7 @@ public class Dse6GossipTest extends TestBaseImpl
             for (int node = 1; node <= 3; node++)
                 awaitPeersAtCurrentVersion(cluster, node);
             ClusterUtils.awaitGossipSchemaMatch(cluster);
-            try (WithProperties ddl = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            try (WithProperties ddl = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 cluster.schemaChange("ALTER TABLE " + KEYSPACE + ".t ADD w int");
             }
@@ -282,7 +251,7 @@ public class Dse6GossipTest extends TestBaseImpl
                                                      .withConfig(config -> formerDseNode(config.with(GOSSIP).with(NETWORK).with(NATIVE_PROTOCOL)))))
         {
             // the schema is frozen in DSE_6 mode: the property lifts the freeze for the schema changes of the test
-            try (WithProperties ddl = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            try (WithProperties ddl = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 cluster.schemaChange("CREATE TABLE " + KEYSPACE + ".t (k int PRIMARY KEY, v text)");
             }
@@ -302,7 +271,7 @@ public class Dse6GossipTest extends TestBaseImpl
             cluster.get(1).shutdown().get();
             // the in-JVM instances start one at a time: the first one's cluster-wide access-control check cannot
             // reach the replicas of system_auth on the other, still down, so it relies on the check of its own replica
-            try (WithProperties localCheck = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
+            try (WithProperties localCheck = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
             {
                 cluster.get(1).startup();
                 cluster.get(2).startup();
@@ -313,10 +282,6 @@ public class Dse6GossipTest extends TestBaseImpl
                 List<String> seeded = cluster.get(node).logs().grep(marks[node - 1], "stored with a DSE 6 release").getResult();
                 assertThat(seeded).as("node " + node + " seeded the other").hasSize(1);
                 assertThat(seeded.get(0)).contains('/' + addresses[2 - node]);
-                // the stale 6.8 release also determines the SAI on-disk version to pin: aa, the pin of the harness
-                assertThat(cluster.get(node).logs().grep(marks[node - 1], "SAI on-disk version pinned to aa \\(cassandra.sai.latest.version\\), " +
-                                                                          "derived from DSE 6.8").getResult())
-                .as("node " + node + " derived the pin").hasSize(1);
             }
             for (int node = 1; node <= 2; node++)
             {
@@ -354,7 +319,7 @@ public class Dse6GossipTest extends TestBaseImpl
             long mark = cluster.get(1).logs().mark();
             cluster.get(2).shutdown().get();
             cluster.get(1).shutdown().get();
-            try (WithProperties wait = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, 240))
+            try (WithProperties wait = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, 240))
             {
                 Future<?> first = starter.submit(() -> cluster.get(1).startup());
                 // node 1 cannot read system_auth at LOCAL_QUORUM without node 2: it retries

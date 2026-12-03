@@ -95,7 +95,7 @@ import static org.apache.cassandra.utils.Clock.Global.currentTimeMillis;
  * ({@link TableMetadata.Builder#recordDeprecatedSystemColumns}, as {@code thrift_version}), in every mode, so that
  * an sstable DSE 5.1 wrote is read with their cells skipped (the rows outlive the mode, until a compaction rewrites
  * them without those values). A mutation of the commit log naming them is read only in
- * {@code internode_compatibility_mode: DSE_5_1}, where the start replays the segments DSE 5.1 left
+ * {@code storage_compatibility_mode: DSE_5_1}, where the start replays the segments DSE 5.1 left
  * ({@link #readsStoredDse51Columns}); without the mode its replay fails on the unknown column, as before.
  * <p>
  * At the first start in the mode, before this software writes to {@code system.local}, the values of the columns are

@@ -113,7 +113,7 @@ import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.apache.cassandra.locator.InetAddressAndPort.Serializer.inetAddressAndPortSerializer;
 import static org.apache.cassandra.net.MessagingService.VERSION_3014;
 import static org.apache.cassandra.net.NoPayload.noPayload;
@@ -170,7 +170,7 @@ public class V11SerializationAuditTest extends CQLTester
         modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         // the tables of these tests are created in DSE_6 mode, whose schema freeze the property lifts
-        allowDdl = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true);
+        allowDdl = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true);
     }
 
     @After
@@ -899,7 +899,7 @@ public class V11SerializationAuditTest extends CQLTester
     }
 
     /**
-     * The dialect has 32-bit deletion times (the last one early in 2038). DSE_6 requires storage_compatibility_mode HCD_1,
+     * The dialect has 32-bit deletion times (the last one early in 2038). The DSE 6 storage modes behave as HCD_1,
      * under which no cell or tombstone carries a later one; if one ever did, sending it at 11 fails before anything is written.
      */
     @Test
@@ -909,7 +909,7 @@ public class V11SerializationAuditTest extends CQLTester
         StorageCompatibilityMode previous = DatabaseDescriptor.getStorageCompatibilityMode();
         try
         {
-            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
             assertEquals(CellData.MAX_DELETION_TIME_2038_LEGACY_CAP, CellData.getVersionedMaxDeletiontionTime());
         }
         finally

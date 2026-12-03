@@ -51,10 +51,9 @@ import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.Shared;
 
 import static net.bytebuddy.matcher.ElementMatchers.named;
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL;
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY;
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS;
-import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_CURRENT_VERSION;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
 import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
@@ -136,10 +135,9 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
     @Test
     public void indexIsCreatedAndFilledAtTheFirstStartWithoutTheMode() throws Throwable
     {
-        // the SAI on-disk version is pinned in DSE_6 mode, and the schema freeze of the mode is lifted for the DDL
+        // the schema freeze of the mode is lifted for the DDL
         try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION)
-                                                             .set(SAI_CURRENT_VERSION, "aa")
-                                                             .set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true);
+                                                             .set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true);
              Cluster cluster = Cluster.build(3)
                                       .withInstanceInitializer(DseSystemAuth::install)
                                       .withConfig(c -> c.with(NETWORK, GOSSIP)
@@ -171,7 +169,7 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
             // one by one: the first ones, whose cluster-wide read of the DSE access controls cannot reach LOCAL_QUORUM,
             // check their own replica
             try (WithProperties localCheck = new WithProperties()
-                                             .set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
+                                             .set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
             {
                 restart(cluster, InternodeCompatibilityMode.DSE_6);
             }
@@ -200,11 +198,10 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
 
             // the first start without the mode creates the tables DSE lacks and fills the index, keeping DSE's
             // columns. The upgrade marker the mode wrote is ignored through
-            // cassandra.internode_compatibility_mode.ignore_dse_peers; DSE_6 sets
-            // cassandra.trie_index_format_version and needs the SAI pin, a start without the mode needs neither
+            // cassandra.storage_compatibility_mode.ignore_dse_peers; DSE_6 sets
+            // cassandra.trie_index_format_version, which a start without the mode does not need
             try (WithProperties none = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION)
-                                                           .clear(SAI_CURRENT_VERSION)
-                                                           .set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS, true))
+                                                           .set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS, true))
             {
                 restart(cluster, InternodeCompatibilityMode.NONE);
                 await().atMost(2, TimeUnit.MINUTES)
@@ -242,7 +239,7 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
     {
         // the schema freeze of the mode is lifted for the DDL; node 3 runs in the mode with another authorizer, and
         // owes the fill all the same
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true);
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true);
              Cluster cluster = Cluster.build(3)
                                       .withInstanceInitializer((classLoader, node) -> {
                                           DseSystemAuth.install(classLoader, node);
@@ -264,7 +261,7 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
             DseSystemAuth.State.enabled = true;
             DseSystemAuth.State.dse51 = true;
             try (WithProperties localCheck = new WithProperties()
-                                             .set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
+                                             .set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
             {
                 cluster.startup();
             }
@@ -281,7 +278,7 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
 
             // a restart in the mode keeps the record, written once
             try (WithProperties localCheck = new WithProperties()
-                                             .set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
+                                             .set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
             {
                 restart(cluster, InternodeCompatibilityMode.DSE_5_1);
             }
@@ -296,7 +293,8 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
                 assertThat(fillOwed(instance)).isTrue();
                 assertThat(instance.logs().grep("system_auth.resource_role_permissons_index may lack grants DSE " +
                                                 "5.1 made: this node fills it once it runs with " +
-                                                "internode_compatibility_mode NONE").getResult()).hasSize(1);
+                                                "storage_compatibility_mode HCD_1 \\(or a later mode\\)").getResult())
+                .hasSize(1);
             }
 
             // grants made in the mode through the authorizer, and one written as DSE 5.1 writes it
@@ -314,9 +312,7 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
             // the first start without the mode creates the index and fills it, node 3 back on CassandraAuthorizer; the
             // record survived the restart
             cluster.get(3).config().set("authorizer", "CassandraAuthorizer");
-            for (IInvokableInstance instance : cluster)
-                instance.config().set("storage_compatibility_mode", "HCD_1");
-            try (WithProperties none = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS, true))
+            try (WithProperties none = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS, true))
             {
                 restart(cluster, InternodeCompatibilityMode.NONE);
                 await().atMost(2, TimeUnit.MINUTES)
@@ -353,7 +349,8 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
             cluster.get(i).shutdown().get();
         for (IInvokableInstance instance : cluster)
         {
-            instance.config().set("internode_compatibility_mode", mode.name());
+            instance.config().set("storage_compatibility_mode",
+                                  mode.isDse6() ? "DSE_6_8" : mode.isDse51() ? "DSE_5_1" : "HCD_1");
             instance.startup();
         }
     }

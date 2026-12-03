@@ -69,7 +69,7 @@ import static org.apache.cassandra.utils.Clock.Global.currentTimeMillis;
  * files of this software, so that their hints are dispatched like any other: the writes the node's peers missed while
  * it was DSE (and the ones an upgraded peer missed while DSE held them back, since DSE dispatches hints only to peers
  * of its own schema version) reach their targets within minutes of the switch instead of at the repair after the
- * compatibility mode is dropped. Runs only in {@code internode_compatibility_mode: DSE_6}, when hints dispatch starts
+ * compatibility mode is dropped. Runs only in the DSE 6 compatibility mode, when hints dispatch starts
  * (after the schema and the saved peers are loaded; on a node switched from DSE, the peers imported from DSE's node
  * metadata files), and at every such start while DSE files remain; with {@code NONE} the files are left alone. The
  * conversion runs on the thread that starts the dispatch, during the start of the node, which it delays by the time it
@@ -256,7 +256,7 @@ final class DseHintsConverter
     }
 
     /**
-     * In {@code internode_compatibility_mode: DSE_6}, converts the DSE hints files of the catalog's directory and hands
+     * In the DSE 6 compatibility mode, converts the DSE hints files of the catalog's directory and hands
      * the new files to the catalog's stores; with any other mode does nothing.
      *
      * @return what was done, or {@code null} when the mode is not {@code DSE_6}
@@ -583,14 +583,14 @@ final class DseHintsConverter
                     logger.warn("DSE 6 compatibility mode: unable to convert the hints file {} written by DataStax Enterprise 6{}, left in place " +
                                 "with its companion files: {}. Its content cannot be converted: the conversion fails the same way at " +
                                 "every start of this node, which starts all the same. A repair of the affected tables once " +
-                                "internode_compatibility_mode is dropped restores its writes; once it has, move the file and its " +
-                                "companion files out of the hints directory.",
+                                "storage_compatibility_mode is changed restores its writes; once it has, move the " +
+                                "file and its companion files out of the hints directory.",
                                 dseFile.getFileName(), descriptor == null ? "" : " for host " + descriptor.hostId, reason(t));
                 else
                     logger.warn("DSE 6 compatibility mode: unable to convert the hints file {} written by DataStax Enterprise 6{}, left in place " +
                                 "with its companion files: {}. The conversion is tried again at the next start of this node; until then " +
                                 "its hints are delivered only if this node is rolled back to DSE, and otherwise a repair of the affected " +
-                                "tables once internode_compatibility_mode is dropped restores them.",
+                                "tables once storage_compatibility_mode is changed restores them.",
                                 dseFile.getFileName(), descriptor == null ? "" : " for host " + descriptor.hostId, reason(t));
             }
             else if (handing)
@@ -768,12 +768,12 @@ final class DseHintsConverter
             logger.warn("DSE 6 compatibility mode: dropped the {} hint(s) of the hints file {} written by DataStax Enterprise 6 " +
                         "for host {}, which is not a peer of this node in the ring (neither in its token metadata nor in " +
                         "system.peers). If that host is part of the cluster, a repair of the affected tables once " +
-                        "internode_compatibility_mode is dropped brings those writes to it.",
+                        "storage_compatibility_mode is changed brings those writes to it.",
                         counts.unknownHost, dseFile.getFileName(), hostId);
         if (counts.unknownColumn > 0)
             logger.warn("DSE 6 compatibility mode: dropped {} hint(s) of the hints file {} written by DataStax Enterprise 6 for " +
                         "host {} that name a column this node does not know ({}). A repair of those tables once " +
-                        "internode_compatibility_mode is dropped brings their writes to the host.",
+                        "storage_compatibility_mode is changed brings their writes to the host.",
                         counts.unknownColumn, dseFile.getFileName(), hostId, String.join(", ", unknownColumns));
     }
 

@@ -106,15 +106,17 @@ public class DseHintsAcknowledgementTest
     private static final int DSE_HINT_VERB = 1;
     /** The WARN about a page a DSE 6 node did not acknowledge in full (HintsDispatcher): node, count, file, node. */
     private static final String WARNING = "DSE 6 compatibility mode: hints not acknowledged by DSE 6 node %s: %d in file %s; the " +
-                                          "file stays and is sent again from that page. The node may be down or overloaded, it " +
-                                          "may have answered with a failure, the hints may not have been sent (see the messaging " +
-                                          "log), or it dropped them: DSE 6 does not acknowledge a hint it drops (unknown table, " +
-                                          "invalid data, range no longer owned if configured to reject such hints), and such a " +
-                                          "hint holds back this file and the later ones for that node until it expires (the " +
-                                          "smallest gc_grace_seconds of its tables, capped by cassandra.maxHintTTL) or the node is " +
-                                          "upgraded. If this repeats for the same file, nodetool truncatehints %s deletes all the " +
-                                          "pending hints for that node, and the repair after the compatibility mode is dropped " +
-                                          "brings their writes to it.";
+                                          "file stays and is sent again from that page. The node may be down or " +
+                                          "overloaded, it may have answered with a failure, the hints may not have " +
+                                          "been sent (see the messaging log), or it dropped them: DSE 6 does not " +
+                                          "acknowledge a hint it drops (unknown table, invalid data, range no longer " +
+                                          "owned if configured to reject such hints), and such a hint holds back " +
+                                          "this file and the later ones for that node until it expires (the smallest " +
+                                          "gc_grace_seconds of its tables, capped by cassandra.maxHintTTL) or the " +
+                                          "node is upgraded. If this repeats for the same file, nodetool " +
+                                          "truncatehints %s deletes all the pending hints for that node, and the " +
+                                          "repair after the switch to storage_compatibility_mode HCD_1 brings their " +
+                                          "writes to it.";
 
     /**
      * How far the clock of the rate-limited WARN (once every ten minutes per node) is ahead: twenty more minutes for
@@ -497,7 +499,8 @@ public class DseHintsAcknowledgementTest
                      "holds back this file and the later ones for that node until it expires (the smallest " +
                      "gc_grace_seconds of its tables, capped by cassandra.maxHintTTL) or the node is upgraded. If " +
                      "this repeats for the same file, nodetool truncatehints 127.0.0.2 deletes all the pending hints " +
-                     "for that node, and the repair after the compatibility mode is dropped brings their writes to it.",
+                     "for that node, and the repair after the switch to storage_compatibility_mode HCD_1 brings " +
+                     "their writes to it.",
                      MessageFormatter.arrayFormat(HintsDispatcher.unacknowledgedHintsWarning(true), args).getMessage());
     }
 

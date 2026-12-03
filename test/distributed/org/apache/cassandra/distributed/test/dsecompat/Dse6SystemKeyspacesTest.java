@@ -32,7 +32,6 @@ import java.util.concurrent.TimeUnit;
 import org.junit.Test;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.distributed.api.IInstance;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.schema.DefaultSchemaUpdateHandler;
@@ -49,7 +48,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * pull the schema of a peer of another major version by itself, and the harness runs without gossip (see
  * {@code Dse6GossipTest}), so the test makes the HCD 1.2 node do what DSE did: send a schema pull to the upgraded node at
  * the DSE dialect and merge the answer through the path of its migration coordinator, and push a schema change to the
- * upgraded node, which ignores it. At the end the upgraded node restarts with {@code internode_compatibility_mode: NONE}
+ * upgraded node, which ignores it. At the end the upgraded node restarts with {@code storage_compatibility_mode: HCD_1}
  * and makes the additions it deferred.
  */
 public class Dse6SystemKeyspacesTest extends DseDialectTestBase
@@ -83,10 +82,12 @@ public class Dse6SystemKeyspacesTest extends DseDialectTestBase
             assertThat(tables(cluster.get(node))).isEqualTo(tablesBefore);
             assertThat(columns(cluster.get(node))).isEqualTo(columnsBefore);
             for (String keyspace : new String[]{ "system_auth", "system_distributed", "system_traces" })
-                assertThat(cluster.get(node).logs().grep("internode_compatibility_mode DSE_6: " + keyspace + " keeps the definition it was loaded with").getResult())
+                assertThat(cluster.get(node).logs().grep("storage_compatibility_mode DSE_6_8: " + keyspace + " keeps " +
+                                                         "the definition it was loaded with").getResult())
                 .as(keyspace).isNotEmpty();
             assertThat(tablesBefore).doesNotContain(DEFERRED_TABLE);
-            assertThat(cluster.get(node).logs().grep("internode_compatibility_mode DSE_6: system_distributed keeps the definition .*: \\[.*" +
+            assertThat(cluster.get(node).logs().grep("storage_compatibility_mode DSE_6_8: system_distributed keeps " +
+                                                     "the definition .*: \\[.*" +
                                                      DEFERRED_TABLE.replace(".", "\\.") + "[,\\]]").getResult())
             .as("the deferred additions of system_distributed").isNotEmpty();
 
@@ -112,8 +113,8 @@ public class Dse6SystemKeyspacesTest extends DseDialectTestBase
             // marker and the record of DSE peers, which would refuse that start, are passed by the property
             cluster.get(HCD).shutdown().get();
             cluster.get(node).shutdown().get();
-            cluster.get(node).config().set("internode_compatibility_mode", InternodeCompatibilityMode.NONE.name());
-            try (WithProperties properties = new WithProperties().set(CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS, true))
+            cluster.get(node).config().set("storage_compatibility_mode", "HCD_1");
+            try (WithProperties properties = new WithProperties().set(CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS, true))
             {
                 cluster.get(node).startup();
             }

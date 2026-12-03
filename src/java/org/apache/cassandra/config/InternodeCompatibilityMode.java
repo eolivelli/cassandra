@@ -16,45 +16,48 @@
 
 package org.apache.cassandra.config;
 
+import org.apache.cassandra.utils.StorageCompatibilityMode;
+
 /**
- * Which foreign internode dialect this node is willing to speak, on top of its own.
+ * The transitional mode of an in-place upgrade from another database, derived from {@code storage_compatibility_mode}
+ * (it is not configured on its own).
  * <p>
- * {@link #DSE_6} is a transitional mode for the in-place upgrade of a DataStax Enterprise 6.9 (or 6.8)
- * cluster. It keeps the node's on-disk output readable by DSE so that a node can be rolled back (trie
- * sstables of version {@link #DSE_6_TRIE_INDEX_FORMAT_VERSION} with numeric generations), and requires
- * {@code storage_compatibility_mode: HCD_1}, the {@code bti} sstable format and {@code paxos_variant: v1}.
- * Offline tools and clients inherit the on-disk half only. A node in the mode also speaks, with DSE 6 peers, the
- * pre-4.0 handshake and the Cassandra 3.0.14 messaging dialect DSE uses with non-DSE peers, with DSE's gossip
- * states, and refuses the operations a mixed cluster cannot run (topology changes, repair, sstable rewrites, schema
- * changes).
+ * {@link #DSE_6} is the mode of {@code storage_compatibility_mode} {@code DSE_6_8} or {@code DSE_6_9}, for the in-place
+ * upgrade of a DataStax Enterprise 6.8 or 6.9 cluster. It keeps the node's on-disk output readable by DSE so that a
+ * node can be rolled back (trie sstables of version {@link #DSE_6_TRIE_INDEX_FORMAT_VERSION} with numeric generations,
+ * SAI indexes in the version of the DSE release), and requires the {@code bti} sstable format and
+ * {@code paxos_variant: v1}. Offline tools and clients inherit the on-disk half only. A node in the mode also speaks,
+ * with DSE 6 peers, the pre-4.0 handshake and the Cassandra 3.0.14 messaging dialect DSE uses with non-DSE peers, with
+ * DSE's gossip states, and refuses the operations a mixed cluster cannot run (topology changes, repair, sstable
+ * rewrites, schema changes).
  * <p>
- * {@link #DSE_5_1} is the mode of the in-place upgrade of a DataStax Enterprise 5.1.51 cluster. It requires
- * {@code storage_compatibility_mode: DSE_5_1} (which requires it in turn), the {@code big} sstable format and
- * {@code paxos_variant: v1}, writes numeric sstable generations, refuses the compressors DSE 5.1 does not read (and a
- * {@code min_compress_ratio}), the column types it does not read, a checksum type other than CRC32, transient
- * replication and incremental repair, and refuses the authenticators and authorizers that read tables of
- * {@code system_auth} DSE 5.1 does not have. At start it refuses the files a node in the mode never writes (sstables of
- * the {@code bti} format or another format than {@code big}, big sstables newer than {@link #DSE_51_BIG_VERSION},
- * non-numeric generations, commit log segments above version 7), writes the marker of the upgrade from DSE 5.1 (which
- * refuses a later start with {@code NONE} or {@code DSE_6}) and moves aside the commit log segments of DSE 5.1 it
- * replayed; it writes the transaction logs and the sstable statistics as DSE 5.1 reads them. The node writes big
- * sstables of version {@link #DSE_51_BIG_VERSION}, the version DSE 5.1 writes and reads; its code reads every big
- * version up to {@code oa}, but a start in the mode refuses the big sstables newer than {@link #DSE_51_BIG_VERSION}, an
- * entire-sstable stream of any version but the big 3.x ones is refused, and the guards of the mode refuse every import,
- * refresh and bulk load. A node in the mode speaks, with DSE 5.1 peers, the pre-4.0 handshake and the Apache Cassandra
- * 3.11 dialect DSE 5.1 uses (messaging version 11, with Apache Cassandra 3.11's limit ordinals), with this software's
- * gossip ordinals, and applies the operational guards and the schema freeze of {@link #DSE_6} (a schema statement, a
- * schema change received or a JMX compression change that sets a compressor DSE 5.1 does not read is refused too),
- * except that {@code upgradesstables} and {@code recompress_sstables} run, since every rewrite writes big
- * {@link #DSE_51_BIG_VERSION}; it neither sends its schema to DSE 5.1 nodes nor applies theirs, and refuses their
- * repair messages and their reads that carry row-level access control. It refuses to start, as {@link #DSE_6} does,
- * while DSE access controls it does not enforce exist (row-level grants, tables and views restricted to rows) or any
- * trace of the DSE features it does not support (Search, Graph, Analytics, DSEFS, CFS, Advanced Replication, tiered
- * storage, in-memory tables); it also refuses, unlike {@link #DSE_6}, a table or view on a compaction strategy this
- * software no longer has, and creates no SAI index, even with the schema freeze lifted. Offline tools inherit only the
- * checks of the on-disk settings and the transaction logs, statistics and sstable version of the mode (they write big
- * {@link #DSE_51_BIG_VERSION} too, without the storage mode); clients, which do not read {@code cassandra.yaml}, get
- * the {@code big} format and numeric generations forced, and write big {@link #DSE_51_BIG_VERSION}.
+ * {@link #DSE_5_1} is the mode of {@code storage_compatibility_mode: DSE_5_1}, for the in-place upgrade of a
+ * DataStax Enterprise 5.1.51 cluster. It requires the {@code big} sstable format and {@code paxos_variant: v1}, writes
+ * numeric sstable generations, refuses the compressors DSE 5.1 does not read (and a {@code min_compress_ratio}), the
+ * column types it does not read, a checksum type other than CRC32, transient replication and incremental repair, and
+ * refuses the authenticators and authorizers that read tables of {@code system_auth} DSE 5.1 does not have. At start it
+ * refuses the files a node in the mode never writes (sstables of the {@code bti} format or another format than
+ * {@code big}, big sstables newer than {@link #DSE_51_BIG_VERSION}, non-numeric generations, commit log segments above
+ * version 7), writes the marker of the upgrade from DSE 5.1 (which refuses a later start in another storage mode) and
+ * moves aside the commit log segments of DSE 5.1 it replayed; it writes the transaction logs and the sstable
+ * statistics as DSE 5.1 reads them. The node writes big sstables of version {@link #DSE_51_BIG_VERSION}, the version
+ * DSE 5.1 writes and reads; its code reads every big version up to {@code oa}, but a start in the mode refuses the big
+ * sstables newer than {@link #DSE_51_BIG_VERSION}, an entire-sstable stream of any version but the big 3.x ones is
+ * refused, and the guards of the mode refuse every import, refresh and bulk load. A node in the mode speaks, with DSE
+ * 5.1 peers, the pre-4.0 handshake and the Apache Cassandra 3.11 dialect DSE 5.1 uses (messaging version 11, with
+ * Apache Cassandra 3.11's limit ordinals), with this software's gossip ordinals, and applies the operational guards and
+ * the schema freeze of {@link #DSE_6} (a schema statement, a schema change received or a JMX compression change that
+ * sets a compressor DSE 5.1 does not read is refused too), except that {@code upgradesstables} and
+ * {@code recompress_sstables} run, since every rewrite writes big {@link #DSE_51_BIG_VERSION}; it neither sends its
+ * schema to DSE 5.1 nodes nor applies theirs, and refuses their repair messages and their reads that carry row-level
+ * access control. It refuses to start, as {@link #DSE_6} does, while DSE access controls it does not enforce exist
+ * (row-level grants, tables and views restricted to rows) or any trace of the DSE features it does not support (Search,
+ * Graph, Analytics, DSEFS, CFS, Advanced Replication, tiered storage, in-memory tables); it also refuses, unlike
+ * {@link #DSE_6}, a table or view on a compaction strategy this software no longer has, and creates no SAI index, even
+ * with the schema freeze lifted. Offline tools inherit only the checks of the on-disk settings and the transaction
+ * logs, statistics and sstable version of the mode (they write big {@link #DSE_51_BIG_VERSION} too, without the
+ * storage mode); clients, which do not read {@code cassandra.yaml}, get the {@code big} format and numeric generations
+ * forced, and write big {@link #DSE_51_BIG_VERSION}.
  * <p>
  * The mode is removed with a rolling restart once every node runs this software.
  */
@@ -83,6 +86,16 @@ public enum InternodeCompatibilityMode
     public static final String DSE_51_BIG_VERSION = "me";
 
     private final String source;
+
+    /** The mode {@code storageMode} derives: {@link #NONE} for null or a storage mode of no upgrade from DSE. */
+    public static InternodeCompatibilityMode of(StorageCompatibilityMode storageMode)
+    {
+        if (storageMode == null)
+            return NONE;
+        if (storageMode.isDse6())
+            return DSE_6;
+        return storageMode.isDse51() ? DSE_5_1 : NONE;
+    }
 
     InternodeCompatibilityMode(String source)
     {

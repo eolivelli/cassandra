@@ -38,7 +38,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * The transaction log tests of {@link LogTransactionTest}, every one of them, with
- * {@code internode_compatibility_mode: DSE_5_1} and the {@code big} format the mode writes: the records then name the
+ * {@code storage_compatibility_mode: DSE_5_1} and the {@code big} format the mode writes: the records then name the
  * sstables by their path without the trailing component separator, with the remove records' update time taken over
  * every file, in milliseconds ({@link DseTransactionLogs}), and every path of a transaction (tracking new and obsolete
  * sstables, untracking, commit, abort, the listing of temporary files, the clean-up at start) works on them as on the

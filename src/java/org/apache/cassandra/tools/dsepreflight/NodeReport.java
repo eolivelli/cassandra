@@ -156,9 +156,12 @@ public final class NodeReport
         /** the DSE release, such as {@code DSE 6.8.65 (release 4.0.0.6865, installation 6.8.65-4a7b9eb)} */
         @JsonProperty("dse_release")
         public String dseRelease;
-        /** the SAI on-disk version to pin, {@code aa} or {@code ca}; null when the release is not 6.8 or 6.9 */
-        @JsonProperty("sai_version")
-        public String saiVersion;
+        /**
+         * the storage compatibility mode to set, {@code DSE_6_8} or {@code DSE_6_9}, {@code DSE_5_1} for DSE 5.1.51;
+         * null for another release
+         */
+        @JsonProperty("storage_compatibility_mode")
+        public String storageCompatibilityMode;
         /** the settings to carry into the configuration of HCD 2.0, by key */
         @JsonProperty("settings")
         public Map<String, String> settings = new LinkedHashMap<>();

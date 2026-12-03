@@ -1585,11 +1585,6 @@ public class NodeProbe implements AutoCloseable
         return msProxy.getDroppedMessages();
     }
 
-    public String getInternodeCompatibilityMode()
-    {
-        return msProxy.getInternodeCompatibilityMode();
-    }
-
     public String getStorageCompatibilityMode()
     {
         return msProxy.getStorageCompatibilityMode();
@@ -1623,11 +1618,6 @@ public class NodeProbe implements AutoCloseable
     public Map<String, List<String>> getDseAccessControlCheck()
     {
         return msProxy.getDseAccessControlCheck();
-    }
-
-    public String getDseSaiVersionPin()
-    {
-        return msProxy.getDseSaiVersionPin();
     }
 
     public String getDseNonCoreTraces()

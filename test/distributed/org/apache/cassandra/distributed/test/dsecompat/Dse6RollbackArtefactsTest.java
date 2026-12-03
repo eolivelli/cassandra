@@ -149,7 +149,7 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
             }
         })
         .runAfterNodeUpgrade((cluster, node) -> {
-            assertThat(compatStatus(cluster, node)).contains("Internode compatibility mode : DSE_6");
+            assertThat(compatStatus(cluster, node)).contains("Storage compatibility mode   : DSE_6_8");
             // the DSE segment was replayed at the start: the data set of the fixtures README
             assertThat(cluster.get(node).executeInternal("SELECT count(*) FROM " + FIXTURE_KEYSPACE + ".t")[0][0])
             .isEqualTo((long) DseFixtures.COLLECTION_TABLE_COUNT_STAR);

@@ -57,9 +57,9 @@ import org.apache.cassandra.service.DseUpgradeMarker;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.FBUtilities;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL;
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS;
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS;
 import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
 import static org.apache.cassandra.distributed.api.Feature.NATIVE_PROTOCOL;
 import static org.apache.cassandra.distributed.api.Feature.NETWORK;
@@ -67,7 +67,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * A cluster of nodes of this software in {@code internode_compatibility_mode: DSE_5_1}, on the storage settings the
+ * A cluster of nodes of this software in {@code storage_compatibility_mode: DSE_5_1}, on the storage settings the
  * mode requires, from their first start on, as upgraded DSE 5.1 nodes ({@link Dse51NewNodes}), writes, flushes and
  * restarts: each node writes big {@code me} sstables with numeric generations, on flush and on compaction, writes the
  * DSE 5.1 upgrade marker once, at its first start in the mode, and is not refused by it when it starts again in the
@@ -186,7 +186,7 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
     /**
      * A node in the mode compacts into big {@code me} too, refuses a repair (the guards of the mode refuse every
      * repair; the refusal of an incremental one by the storage mode is {@code RepairMessageVerbHandlerDse51Test}'s),
-     * and after the flag drop ({@code internode_compatibility_mode: NONE} with
+     * and after the flag drop (
      * {@code storage_compatibility_mode: HCD_1}) writes big {@code nb} again, while it still reads the {@code me}
      * sstables it wrote in the mode.
      */
@@ -217,9 +217,9 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
 
             // the flag drop
             instance.shutdown().get();
-            instance.config().set("internode_compatibility_mode", "NONE");
             instance.config().set("storage_compatibility_mode", "HCD_1");
-            try (WithProperties ignore = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS, true))
+            instance.config().set("storage_compatibility_mode", "HCD_1");
+            try (WithProperties ignore = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS, true))
             {
                 instance.startup();
             }
@@ -280,17 +280,17 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
             // the schema is frozen
             String alter = withKeyspace("ALTER TABLE %s.g ADD w int");
             assertThatThrownBy(() -> cluster.coordinator(1).execute(alter, ConsistencyLevel.ALL))
-            .hasMessageContaining("schema changes are frozen during the DSE 5.1 upgrade; run them after the flag is " +
-                                  "dropped");
-            try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            .hasMessageContaining("schema changes are frozen during the DSE 5.1 upgrade; run them after the switch " +
+                                  "to storage_compatibility_mode HCD_1");
+            try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 cluster.coordinator(1).execute(withKeyspace("ALTER TABLE %s.g ADD w int"), ConsistencyLevel.ALL);
                 // but no SAI index is created, the freeze lifted or not
                 String sai = withKeyspace("CREATE CUSTOM INDEX g_v_sai ON %s.g (v) USING 'sai'");
                 assertThatThrownBy(() -> cluster.coordinator(1).execute(sai, ConsistencyLevel.ALL))
-                .hasMessageContaining("Index g_v_sai was not created: with internode_compatibility_mode DSE_5_1 no " +
+                .hasMessageContaining("Index g_v_sai was not created: with storage_compatibility_mode DSE_5_1 no " +
                                       "Storage Attached Index (SAI) is created, even with " +
-                                      "-Dcassandra.internode_compatibility_mode.allow_ddl=true");
+                                      "-Dcassandra.storage_compatibility_mode.allow_ddl=true");
             }
             assertThat(cluster.get(1).executeInternal("SELECT index_name FROM system_schema.indexes WHERE " +
                                                       "keyspace_name = ?",
@@ -318,7 +318,7 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
                                      Dse51NewNodes.configure(c);
                                  })
                                  .start();
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
         {
             init(cluster, nodes);
             for (String statement : schema)
@@ -383,7 +383,7 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
             // of the DSE access controls cannot be made: after the wait, lowered here, only this node's replica is
             // checked and the node starts, with a WARN
             try (WithProperties wait = new WithProperties()
-                                       .set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, 6))
+                                       .set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, 6))
             {
                 instance.startup();
             }
@@ -391,7 +391,7 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
             // a single attempt when the first read takes longer than the wait less the pause
             String fallback = "The startup check of the DSE access controls could not read " +
                               "system_auth.role_permissions at LOCAL_QUORUM \\(.*\\)( after [0-9]+ attempts in " +
-                              "[0-9]+ s)?; with internode_compatibility_mode DSE_5_1 only this node's replica was " +
+                              "[0-9]+ s)?; with storage_compatibility_mode DSE_5_1 only this node's replica was " +
                               "checked, since DSE 5.1 has no RESTRICT and no delegation and the restrictions DSE 5.1 " +
                               "applies on this node are in the schema this node checked; the periodic check reads " +
                               "the whole table again every 10 minutes";
@@ -471,9 +471,9 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
             assertHintsFilesOfVersion1(hints, replicaHostId);
             for (IInvokableInstance instance : List.of(coordinator, replica))
             {
-                instance.config().set("internode_compatibility_mode", "NONE");
                 instance.config().set("storage_compatibility_mode", "HCD_1");
-                try (WithProperties ignore = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS,
+                instance.config().set("storage_compatibility_mode", "HCD_1");
+                try (WithProperties ignore = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS,
                                                                       true))
                 {
                     instance.startup();

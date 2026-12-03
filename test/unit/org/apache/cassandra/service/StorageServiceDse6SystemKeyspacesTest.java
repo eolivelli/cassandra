@@ -35,6 +35,7 @@ import org.apache.cassandra.schema.KeyspaceParams;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.Tables;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -52,11 +53,13 @@ public class StorageServiceDse6SystemKeyspacesTest extends CQLTester
     private String keyspace;
 
     private InternodeCompatibilityMode modeBefore;
+    private StorageCompatibilityMode storageModeBefore;
 
     @Before
     public void saveMode()
     {
         modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         keyspace = "dse6_replicated_ks_" + RUNS.incrementAndGet();
     }
 
@@ -66,12 +69,14 @@ public class StorageServiceDse6SystemKeyspacesTest extends CQLTester
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
         schemaChange("DROP KEYSPACE IF EXISTS " + keyspace);
         DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
     }
 
     @Test
     public void createdInDse6ModeThenKeptThenCompletedWithNone() throws Throwable
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         StorageService.setUpSystemKeyspace(keyspaceOf(table("a").build()), 1);
         assertThat(tableNames()).containsExactly("a");
 
@@ -80,9 +85,11 @@ public class StorageServiceDse6SystemKeyspacesTest extends CQLTester
         withLogAppender(StorageService.class, appender -> {
             StorageService.setUpSystemKeyspace(later, 2);
             List<String> infos = appender.list.stream().map(ILoggingEvent::getFormattedMessage).collect(Collectors.toList());
-            assertThat(infos).contains("internode_compatibility_mode DSE_6: " + keyspace + " keeps the definition it was loaded with " +
-                                       "(DSE's on an upgraded node); this software's additions to it are made at the first start with " +
-                                       "internode_compatibility_mode NONE: [" + keyspace + ".a.extra, " + keyspace + ".b]");
+            assertThat(infos).contains("storage_compatibility_mode DSE_6_8: " + keyspace + " keeps the definition it " +
+                                       "was loaded with (DSE's on an upgraded node); this software's additions to it " +
+                                       "are made at the first start with " +
+                                       "storage_compatibility_mode HCD_1 (or a later mode): [" + keyspace +
+                                       ".a.extra, " + keyspace + ".b]");
         });
         assertThat(tableNames()).containsExactly("a");
         assertThat(Schema.instance.getTableMetadata(keyspace, "a").getColumn(UTF8Type.instance.decompose("extra"))).isNull();
@@ -100,6 +107,7 @@ public class StorageServiceDse6SystemKeyspacesTest extends CQLTester
     @Test
     public void createdInDse51ModeThenKept() throws Throwable
     {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
         StorageService.setUpSystemKeyspace(keyspaceOf(table("a").build()), 1);
         assertThat(tableNames()).containsExactly("a");
@@ -109,11 +117,11 @@ public class StorageServiceDse6SystemKeyspacesTest extends CQLTester
             StorageService.setUpSystemKeyspace(later, 2);
             List<String> infos = appender.list.stream().map(ILoggingEvent::getFormattedMessage)
                                               .collect(Collectors.toList());
-            assertThat(infos).contains("internode_compatibility_mode DSE_5_1: " + keyspace + " keeps the " +
+            assertThat(infos).contains("storage_compatibility_mode DSE_5_1: " + keyspace + " keeps the " +
                                        "definition it was loaded with (DSE's on an upgraded node); this " +
                                        "software's additions to it are made at the first start with " +
-                                       "internode_compatibility_mode NONE: [" + keyspace + ".a.extra, " + keyspace +
-                                       ".b]");
+                                       "storage_compatibility_mode HCD_1 (or a later mode): [" + keyspace +
+                                       ".a.extra, " + keyspace + ".b]");
         });
         assertThat(tableNames()).containsExactly("a");
         assertThat(Schema.instance.getTableMetadata(keyspace, "a").getColumn(UTF8Type.instance.decompose("extra")))

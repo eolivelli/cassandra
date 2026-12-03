@@ -27,6 +27,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -52,6 +53,7 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.config.CassandraRelevantProperties;
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.ColumnFamilyStore;
@@ -86,12 +88,13 @@ import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.util.FileHandle;
 import org.apache.cassandra.io.util.FileUtils;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.IndexMetadata;
-import org.apache.cassandra.service.Dse6SaiVersionPin;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.Hex;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 import org.apache.cassandra.utils.bytecomparable.ByteSourceInverse;
 import org.apache.lucene.codecs.CodecUtil;
@@ -104,8 +107,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The SAI on-disk formats of DSE 6.8 ({@code aa}) and DSE 6.9 ({@code ca}), which a node upgraded from DSE writes
- * under the pin of {@code cassandra.sai.latest.version} ({@link Dse6SaiVersionPin}), against the index files DSE
- * wrote: the {@code <version>-t} fixtures of {@link DseFixtures#sstableDirectory}, the collection table
+ * in {@code storage_compatibility_mode} {@code DSE_6_8} or {@code DSE_6_9} (called the pin here), against the index
+ * files DSE wrote: the {@code <version>-t} fixtures of {@link DseFixtures#sstableDirectory}, the collection table
  * {@code test_ks.t} and its index {@code t_v_sai} on {@code v text}.
  * <p>
  * Reading: the fixture sstable is placed in the table directory and opened the way a node opens the sstables it
@@ -118,10 +121,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * posting per partition ({@link #assertAaPostings}), and DSE's {@code ca} files keep a posting for a cell deleted
  * after it was indexed ({@link #assertCaPostings}).
  * <p>
- * The node is not run in DSE 6 compatibility mode: the pin is set as {@link Dse6SaiVersionPin} derives it from the
- * release of the fixture ({@link SAIUtil#setCurrentVersion}), the trie version {@code bb} that the mode sets is set by
- * {@link #TRIE_VERSION}, and the sstables flushed here keep the identifiers of the test configuration, not the numeric
- * generations of the mode; SAI file names are compared without the sstable's own prefix. No SAI code reads the mode.
+ * The node is not run in DSE 6 compatibility mode: the pin is set ({@link SAIUtil#setCurrentVersion}) to the version
+ * that the storage mode of the release of the fixture selects ({@link #pinOf}), the trie version {@code bb} that the
+ * mode sets is set by {@link #TRIE_VERSION}, and the sstables flushed here keep the identifiers of the test
+ * configuration, not the numeric generations of the mode; SAI file names are compared without the sstable's own
+ * prefix. No SAI code but the default version selector reads the mode.
  * <p>
  * Whether DSE reads the files this tree writes needs a DSE binary and is not tested here.
  */
@@ -145,6 +149,9 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
         Injections.newCounter("DseSaiIndexBuilds")
                   .add(newInvokePoint().onClass(CompactionManager.class).onMethod("submitIndexBuild"))
                   .build();
+
+    /** The pin of each fixture ({@link #pinOf}). */
+    private static final Map<DseVersion, Version> PINS = new EnumMap<>(DseVersion.class);
 
     /** The SAI version a node writes without the pin: the default of {@code cassandra.sai.latest.version}. */
     private static final Version UNPINNED =
@@ -190,13 +197,16 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
 
     /**
      * Hides {@link CQLTester#setUpClass()}, so that the trie version that {@link #TRIE_VERSION} sets when this class is
-     * initialised is checked before the server starts, and the version the server writes after.
+     * initialised is checked before the server starts, and the version the server writes after; the pins are read
+     * before the server starts too.
      */
     @BeforeClass
     public static void setUpClass()
     {
         assertThat(CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.getString())
         .isEqualTo(DSE_6_TRIE_INDEX_FORMAT_VERSION);
+        for (DseVersion fixture : DseVersion.values())
+            PINS.put(fixture, selectedVersionOf(fixture));
         CQLTester.setUpClass();
         assertThat(BtiFormat.getInstance().getLatestVersion().version).isEqualTo(DSE_6_TRIE_INDEX_FORMAT_VERSION);
     }
@@ -1303,10 +1313,40 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
 
     // ---------------------------------------------------------------------------------------------------------------
 
-    /** The SAI version {@link Dse6SaiVersionPin} pins a node upgraded from the DSE release of {@code fixture} to. */
     private static Version pinOf(DseVersion fixture)
     {
-        return Version.parse(Dse6SaiVersionPin.saiVersionOf(new CassandraVersion(fixture.releaseVersion)));
+        return PINS.get(fixture);
+    }
+
+    /**
+     * The SAI version that the default selector picks in the storage mode of a node upgraded from the DSE release of
+     * {@code fixture}, {@code DSE_6_8} or {@code DSE_6_9}; read before the server starts ({@link #setUpClass()}).
+     */
+    private static Version selectedVersionOf(DseVersion fixture)
+    {
+        int[] minorAndPatch = DseCompat.dse6MinorAndPatch(new CassandraVersion(fixture.releaseVersion));
+        StorageCompatibilityMode mode;
+        switch (minorAndPatch == null ? -1 : minorAndPatch[0])
+        {
+            case 8:
+                mode = StorageCompatibilityMode.DSE_6_8;
+                break;
+            case 9:
+                mode = StorageCompatibilityMode.DSE_6_9;
+                break;
+            default:
+                throw new AssertionError("no DSE 6 storage compatibility mode for " + fixture);
+        }
+        StorageCompatibilityMode previous = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        try
+        {
+            return Version.Selector.DEFAULT.select(KEYSPACE_NAME);
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(previous);
+        }
     }
 
     private static ColumnFamilyStore table()

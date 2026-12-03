@@ -46,9 +46,10 @@ import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaKeyspaceTables;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE;
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -68,16 +69,21 @@ public class Dse6IndexClassesTest extends CQLTester
 
     private InternodeCompatibilityMode modeBefore;
 
+    private StorageCompatibilityMode storageModeBefore;
+
     @Before
     public void saveMode()
     {
         modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
     }
 
     @After
     public void restoreMode()
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
     }
 
     @Test
@@ -183,9 +189,10 @@ public class Dse6IndexClassesTest extends CQLTester
     /** The refusal of an index of the current table of a DSE Search class in DSE_6 mode. */
     private String searchIndexRefusal(String index, String className)
     {
-        return "internode_compatibility_mode DSE_6 refused: the schema contains the DSE Search index " + KEYSPACE + '.' + currentTable() + '.' +
-               index + " (" + className + "); DSE Search is not supported by this software. Roll this node back to DSE, drop the search " +
-               "index there (DROP SEARCH INDEX ON " + KEYSPACE + '.' + currentTable() + ") and upgrade it again";
+        return "storage_compatibility_mode DSE_6_8 refused: the schema contains the DSE Search index " +
+               KEYSPACE + '.' + currentTable() + '.' + index + " (" + className + "); DSE Search is not supported by " +
+               "this software. Roll this node back to DSE, drop the search index there (DROP SEARCH INDEX ON " +
+               KEYSPACE + '.' + currentTable() + ") and upgrade it again";
     }
 
     @Test
@@ -193,6 +200,7 @@ public class Dse6IndexClassesTest extends CQLTester
     {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
         ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         // every DSE Search class, DSE 6's and the earlier releases' names, whatever the target
         String[][] searchIndexes = { { "t_solr_query_index", SOLR_INDEX, "solr_query" },
@@ -307,7 +315,7 @@ public class Dse6IndexClassesTest extends CQLTester
             }
 
             // and dropping it works (the loop ends in DSE_6, whose schema freeze is lifted by its property)
-            try (WithProperties allowDdl = new WithProperties().set(CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL,
+            try (WithProperties allowDdl = new WithProperties().set(CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL,
                                                                     true))
             {
                 execute("DROP INDEX " + KEYSPACE + ".foreign_index");
@@ -349,6 +357,7 @@ public class Dse6IndexClassesTest extends CQLTester
                                                                    Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, sasi,
                                                                           IndexTarget.TARGET_OPTION_NAME, "v"));
 
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
         assertThatThrownBy(() -> cfs.indexManager.addIndex(sasiIndex, true))
         .hasMessageContaining("Unable to find Index class")
@@ -367,7 +376,7 @@ public class Dse6IndexClassesTest extends CQLTester
                     IndexMetadata.fromSchemaMetadata("solr_index", IndexMetadata.Kind.CUSTOM,
                                                      Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, className,
                                                             IndexTarget.TARGET_OPTION_NAME, "solr_query"));
-                String refusal = "internode_compatibility_mode DSE_5_1 refused: the schema contains the DSE Search " +
+                String refusal = "storage_compatibility_mode DSE_5_1 refused: the schema contains the DSE Search " +
                                  "index " + KEYSPACE + '.' + currentTable() + ".solr_index (" + className + "); DSE " +
                                  "Search is not supported by this software. Roll this node back to DSE 5.1; if no " +
                                  "other node runs this software, drop the search index there (DROP SEARCH INDEX ON " +
@@ -396,7 +405,7 @@ public class Dse6IndexClassesTest extends CQLTester
                        "Index (SAI) instead.");
         }
 
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
         {
             assertThatThrownBy(() -> execute("CREATE CUSTOM INDEX ON %s (v) USING '" + FOREIGN_INDEX + '\''))
             .hasMessageContaining("Unable to find custom indexer class '" + FOREIGN_INDEX + '\'');

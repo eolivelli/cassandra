@@ -41,7 +41,6 @@ import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.service.paxos.Ballot;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_CURRENT_VERSION;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.QUORUM;
@@ -118,8 +117,6 @@ public class DsePaxosStateTest extends TestBaseImpl
         assertThat(Ballot.fromUuid(fromUpgraded.mostRecentCommitAt).flag()).isEqualTo(Ballot.Flag.GLOBAL);
         assertThat(Ballot.fromUuid(fromDse.mostRecentCommitAt).flag()).isEqualTo(Ballot.Flag.NONE);
         WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
-        if (dse6)
-            properties.set(SAI_CURRENT_VERSION, "aa"); // DSE_6 needs the SAI on-disk version pinned; these nodes store no DSE release
         try (properties;
              Cluster cluster = Cluster.build(3).withConfig(c -> config.accept(c.with(NETWORK, GOSSIP))).createWithoutStarting())
         {
@@ -176,7 +173,7 @@ public class DsePaxosStateTest extends TestBaseImpl
                 for (IInvokableInstance node : cluster)
                 {
                     node.shutdown().get();
-                    node.config().set("internode_compatibility_mode", "DSE_6");
+                    node.config().set("storage_compatibility_mode", "DSE_6_8");
                     node.startup();
                 }
             }
@@ -258,8 +255,9 @@ public class DsePaxosStateTest extends TestBaseImpl
                 {
                     refused.asserts().failure();
                     assertThat(refused.getStderr()).contains("repair is refused while the DSE 6 upgrade is in progress " +
-                                                             "(internode_compatibility_mode: DSE_6")
-                                                   .contains("finish the upgrade of every node and drop the mode first");
+                                                             "(storage_compatibility_mode: DSE_6_8")
+                                                   .contains("finish the upgrade of every node and switch to " +
+                                                             "storage_compatibility_mode HCD_1 first");
                 }
                 // each node refused and counted its own repair
                 long[] refusedAfter = refusedRepairs(cluster);

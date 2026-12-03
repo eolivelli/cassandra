@@ -74,7 +74,7 @@ import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JsonUtils;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE;
+import static org.apache.cassandra.config.CassandraRelevantProperties.CLIENT_STORAGE_COMPATIBILITY_MODE;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -110,7 +110,7 @@ public class Dse51PaxosRollbackTest
     {
         // the sstables written here are big me, as a client in the DSE 5.1 mode writes them
         try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION)
-                                                             .set(INTERNODE_COMPATIBILITY_MODE, "DSE_5_1"))
+                                                             .set(CLIENT_STORAGE_COMPATIBILITY_MODE, "DSE_5_1"))
         {
             DatabaseDescriptor.clientInitialization();
         }

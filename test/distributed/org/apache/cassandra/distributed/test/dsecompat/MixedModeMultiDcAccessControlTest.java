@@ -50,7 +50,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <li>With {@code SimpleStrategy}, {@code LOCAL_QUORUM} takes a quorum of the whole replication factor among the replicas
  *     of the node's data center, which some ranges do not have: the read is unavailable from an upgraded node of either
  *     data center although every node is up, and after the wait of
- *     {@code cassandra.internode_compatibility_mode.dse_restrictions_check_wait_seconds} (short here) the start is
+ *     {@code cassandra.storage_compatibility_mode.dse_restrictions_check_wait_seconds} (short here) the start is
  *     refused, after two attempts or more; {@code QUORUM} as {@code auth_read_consistency_level} reads it, and
  *     {@code dse_restrictions_local_check_only} accepts the start on this node's replica alone, which then misses a grant
  *     this node does not replicate.</li>
@@ -73,13 +73,15 @@ public class MixedModeMultiDcAccessControlTest extends DseDialectTestBase
      * attempted once; only a wait of more than 15 s (the timeout plus the interval) would retry it.
      */
     private static final int WAIT_MARGIN_SECONDS = 2;
+    /** The start of every refusal: the upgraded nodes run in the storage mode {@link DseDialectTestBase} sets. */
+    private static final String REFUSED = "storage_compatibility_mode DSE_6_8 refused: ";
     /** The refusal of an unavailable {@code LOCAL_QUORUM} read once a further attempt would start after the wait: the attempts, then the seconds. */
     private static final Pattern LOCAL_QUORUM_UNAVAILABLE =
-        Pattern.compile(Pattern.quote("internode_compatibility_mode DSE_6 refused: unable to read system_auth.role_permissions at LOCAL_QUORUM " +
+        Pattern.compile(Pattern.quote(REFUSED + "unable to read system_auth.role_permissions at LOCAL_QUORUM " +
                                       "(Cannot achieve consistency level LOCAL_QUORUM) after ") + "(\\d+)" + Pattern.quote(" attempts in ") +
                         "(\\d+)" + Pattern.quote(" s, so the DSE access controls this software does not enforce cannot be checked across the " +
                                                   "cluster; make the replicas of system_auth reachable, or start with " +
-                                                  "-Dcassandra.internode_compatibility_mode.dse_restrictions_local_check_only=true to rely on " +
+                                                  "-Dcassandra.storage_compatibility_mode.dse_restrictions_local_check_only=true to rely on " +
                                                   "the check of this node's replica alone"));
 
     @Test
@@ -124,7 +126,7 @@ public class MixedModeMultiDcAccessControlTest extends DseDialectTestBase
                               String previous = setAuthReadConsistencyLevel(1, "QUORUM");
                               try
                               {
-                                  assertThat(clusterWidePass(1)).startsWith("internode_compatibility_mode DSE_6 refused: unable to read system_auth.role_permissions at QUORUM (")
+                                  assertThat(clusterWidePass(1)).startsWith(REFUSED + "unable to read system_auth.role_permissions at QUORUM (")
                                                                 .contains("cannot be checked across the cluster");
                               }
                               finally
@@ -187,7 +189,7 @@ public class MixedModeMultiDcAccessControlTest extends DseDialectTestBase
                           }
 
                           // the local check alone accepts node 1, whose replica does not hold the grant
-                          try (WithProperties localOnly = new WithProperties().set(CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
+                          try (WithProperties localOnly = new WithProperties().set(CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
                           {
                               assertThat(clusterWidePass(1)).isNull();
                           }
@@ -227,7 +229,7 @@ public class MixedModeMultiDcAccessControlTest extends DseDialectTestBase
      */
     private static WithProperties shortWait(long waitSeconds)
     {
-        return new WithProperties().set(CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, waitSeconds);
+        return new WithProperties().set(CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, waitSeconds);
     }
 
     /**
@@ -254,10 +256,10 @@ public class MixedModeMultiDcAccessControlTest extends DseDialectTestBase
 
     private static String rowLevelRefusal(String consistency, String role)
     {
-        return "internode_compatibility_mode DSE_6 refused: DSE access controls that this software does not enforce would grant access if " +
+        return REFUSED + "DSE access controls that this software does not enforce would grant access if " +
                "ignored (found by a " + consistency + " read): row-level grants [role '" + role + "' on " + RESOURCE + ": [SELECT]]. Roll this " +
                "node back to DSE, remove them there (REVOKE the row-level grants) and upgrade it again; " +
-               "or start with -Dcassandra.internode_compatibility_mode.ignore_dse_restrictions=true to drop them knowingly";
+               "or start with -Dcassandra.storage_compatibility_mode.ignore_dse_restrictions=true to drop them knowingly";
     }
 
     /**

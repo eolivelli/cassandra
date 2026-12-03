@@ -74,9 +74,9 @@ public class MetadataCollector implements PartitionStatisticsCollector
     static final int DSE_6_CELL_COUNT_BUCKETS = 114;
 
     /**
-     * The cell count histogram of a new sstable: in {@code internode_compatibility_mode: DSE_6} or {@code DSE_5_1}, and
-     * for a tool that reads such a configuration ({@link DatabaseDescriptor#isDseSSTableOutput()}), with DSE's
-     * {@link #DSE_6_CELL_COUNT_BUCKETS} buckets, whose largest offset is 1996099046 cells: a partition with more
+     * The cell count histogram of a new sstable: in the DSE 6 or DSE 5.1 compatibility mode, and for a tool whose
+     * storage_compatibility_mode is DSE_6_8, DSE_6_9 or DSE_5_1 ({@link DatabaseDescriptor#isDseSSTableOutput()}), with
+     * DSE's {@link #DSE_6_CELL_COUNT_BUCKETS} buckets, whose largest offset is 1996099046 cells: a partition with more
      * cells is counted in the overflow bucket, as DSE counts it. When this software reads such an sstable from disk it
      * clears that bucket with a WARN ({@link StatsMetadata}), but the reader a flush or a compaction opens keeps the
      * stats it collected, whose mean and percentiles throw until the sstable is opened again (for that table, a

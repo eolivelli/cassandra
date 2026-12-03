@@ -39,19 +39,18 @@ import org.apache.cassandra.utils.SyncUtil;
  * The file that says "this node is part of an in-place upgrade from DataStax Enterprise 6 that has not
  * been completed": {@code <metadata_directory>/dse-upgrade-in-progress}.
  * <p>
- * The node writes it on its first start in {@code internode_compatibility_mode: DSE_6}. While it exists, a
- * start with {@code internode_compatibility_mode: NONE} is refused, because DSE peers may still be in the
- * cluster and a node without the mode cannot talk to them. The operator deletes it once every node of the
- * cluster runs this software, before dropping the mode. No release-version heuristics are used to detect
- * DSE peers at startup: the marker and the record of DSE 6 peers ({@link DsePeersRecord}) are the only
- * evidence the check of a start with {@code NONE} uses.
+ * The node writes it on its first start in the DSE 6 compatibility mode. While it exists, a start outside the mode
+ * is refused, because DSE peers may still be in the cluster and a node without the mode cannot talk to them. The
+ * operator deletes it once every node of the cluster runs this software, before dropping the mode. No
+ * release-version heuristics are used to detect DSE peers at startup: the marker and the record of DSE 6 peers
+ * ({@link DsePeersRecord}) are the only evidence the check of a start outside the mode uses.
  * <p>
  * The upgrade from DataStax Enterprise 5.1 has a marker of its own,
  * {@code <metadata_directory>/dse51-upgrade-in-progress}, which the node writes on its first start in
- * {@code internode_compatibility_mode: DSE_5_1}: the name says which upgrade a marker is of, whatever its content (the
+ * {@code storage_compatibility_mode: DSE_5_1}: the name says which upgrade a marker is of, whatever its content (the
  * content is only informative, and may be empty or partial), so that a start in the mode of that upgrade is not refused
- * by it, and a start in {@code NONE} or {@code DSE_6} is; the DSE 6 marker also refuses a start in {@code DSE_5_1}.
- * The methods without a mode are those of the DSE 6 marker.
+ * by it, and a start in another storage mode is; the DSE 6 marker also refuses a start in {@code DSE_5_1}. The methods
+ * without a mode are those of the DSE 6 marker.
  */
 public final class DseUpgradeMarker
 {
@@ -132,10 +131,11 @@ public final class DseUpgradeMarker
                                          (mode.isDse51()
                                           ? "Delete this file, with the other files of the DSE 5.1 upgrade in this " +
                                             "directory, only after every node of the cluster runs this software, " +
-                                            "before restarting the node set to internode_compatibility_mode NONE " +
-                                            "with storage_compatibility_mode HCD_1.\n"
+                                            "before restarting with storage_compatibility_mode: HCD_1 (or a later " +
+                                            "mode).\n"
                                           : "Delete this file only after every node of the cluster runs this " +
-                                            "software, before restarting with internode_compatibility_mode: NONE.\n");
+                                            "software, before restarting with storage_compatibility_mode: HCD_1 " +
+                                            "(or a later mode).\n");
         return writeIfAbsent(mode, content, (channel, bytes) -> {
             while (bytes.hasRemaining())
                 channel.write(bytes);

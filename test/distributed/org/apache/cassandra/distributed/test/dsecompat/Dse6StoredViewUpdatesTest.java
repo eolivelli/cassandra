@@ -41,7 +41,6 @@ import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.utils.FBUtilities;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_CURRENT_VERSION;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.distributed.shared.AssertUtils.assertRows;
 import static org.apache.cassandra.distributed.shared.AssertUtils.row;
@@ -51,7 +50,7 @@ import static org.awaitility.Awaitility.await;
 
 /**
  * The view updates DSE 6 stored on the disk of a node before its upgrade, at the first start of the node in
- * {@code internode_compatibility_mode: DSE_6}: a batch of its batchlog and a hint of its hints files, each holding the
+ * the DSE 6 compatibility mode: a batch of its batchlog and a hint of its hints files, each holding the
  * update of a materialized view that names DSE's hidden column {@code .v}, are translated with DSE's
  * {@code system_schema.hidden_columns}, which the start reads before it converts the hints files and replays the
  * batchlog. The batch is replayed to both view replicas and the hint delivered to its host. Without the mode, the batch
@@ -69,8 +68,7 @@ public class Dse6StoredViewUpdatesTest extends TestBaseImpl
     @Test
     public void viewUpdatesDseStoredAreTranslatedAtTheFirstStartInDse6Mode() throws Throwable
     {
-        // the SAI on-disk version is pinned to aa, the one DSE 6.8 writes, as on a node upgraded from DSE 6.8
-        try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION).set(SAI_CURRENT_VERSION, "aa");
+        try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
              Cluster cluster = Cluster.build(2)
                                       .withDynamicPortAllocation(true)
                                       .withConfig(c -> c.set("storage_compatibility_mode", "HCD_1")
@@ -144,7 +142,7 @@ public class Dse6StoredViewUpdatesTest extends TestBaseImpl
                     }
                 }
             }
-            node.config().set("internode_compatibility_mode", "DSE_6")
+            node.config().set("storage_compatibility_mode", "DSE_6_8")
                          // the in-JVM default, which the mode turns off (Dse6ModeSmokeTest shows the numeric generations it writes)
                          .set("uuid_sstable_identifiers_enabled", true);
             node.startup();

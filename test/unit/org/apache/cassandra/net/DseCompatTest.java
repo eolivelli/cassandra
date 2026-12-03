@@ -45,7 +45,7 @@ import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.Hex;
 import org.apache.cassandra.utils.JsonUtils;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_VERSION;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_VERSION;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -184,25 +184,25 @@ public class DseCompatTest
     @Test
     public void gossipedDseVersion()
     {
-        try (WithProperties unset = new WithProperties().clear(INTERNODE_COMPATIBILITY_MODE_DSE_VERSION))
+        try (WithProperties unset = new WithProperties().clear(STORAGE_COMPATIBILITY_MODE_DSE_VERSION))
         {
             assertThat(DseCompat.gossipedDseVersion()).isEqualTo("6.8.1");
         }
-        try (WithProperties v680 = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_VERSION, "6.8.0"))
+        try (WithProperties v680 = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_VERSION, "6.8.0"))
         {
             assertThat(DseCompat.gossipedDseVersion()).isEqualTo("6.8.0");
         }
-        try (WithProperties none = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_VERSION, DseCompat.NO_DSE_VERSION))
+        try (WithProperties none = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_VERSION, DseCompat.NO_DSE_VERSION))
         {
             assertThat(DseCompat.gossipedDseVersion()).isNull();
         }
         for (String refused : new String[]{ "6.8.2", "6.9.26", "6.8", "6.8.1.0", "" })
         {
-            try (WithProperties other = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_VERSION, refused))
+            try (WithProperties other = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_VERSION, refused))
             {
                 assertThatThrownBy(DseCompat::gossipedDseVersion).as(refused)
                                                                  .isInstanceOf(ConfigurationException.class)
-                                                                 .hasMessage(INTERNODE_COMPATIBILITY_MODE_DSE_VERSION.getKey() + " is '" + refused + "': it must be 'none' (no DSE " +
+                                                                 .hasMessage(STORAGE_COMPATIBILITY_MODE_DSE_VERSION.getKey() + " is '" + refused + "': it must be 'none' (no DSE " +
                                                                              "version) or the DSE version 6.8.0 or 6.8.1, which this node gossips " +
                                                                              "to DSE nodes so that they do not send it the range reads of a " +
                                                                              "storage-attached index query with a verb only DSE nodes understand");
@@ -218,22 +218,22 @@ public class DseCompatTest
     public void gossipedDseVersionInDse51Mode()
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
-        try (WithProperties unset = new WithProperties().clear(INTERNODE_COMPATIBILITY_MODE_DSE_VERSION))
+        try (WithProperties unset = new WithProperties().clear(STORAGE_COMPATIBILITY_MODE_DSE_VERSION))
         {
             assertThat(DseCompat.gossipedDseVersion()).isEqualTo(DseCompat.DSE51_GOSSIPED_DSE_VERSION).isEqualTo("5.1.51");
         }
-        try (WithProperties set = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_VERSION, "5.1.51"))
+        try (WithProperties set = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_VERSION, "5.1.51"))
         {
             assertThat(DseCompat.gossipedDseVersion()).isEqualTo("5.1.51");
         }
         for (String refused : new String[]{ DseCompat.NO_DSE_VERSION, "6.8.1", "5.1.50", "5.1.51.0", "abc", "" })
         {
-            try (WithProperties other = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_VERSION, refused))
+            try (WithProperties other = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_VERSION, refused))
             {
                 assertThatThrownBy(DseCompat::gossipedDseVersion).as(refused)
                                                                  .isInstanceOf(ConfigurationException.class)
-                                                                 .hasMessage(INTERNODE_COMPATIBILITY_MODE_DSE_VERSION.getKey() + " is '" + refused +
-                                                                             "': in internode_compatibility_mode DSE_5_1 it must be '5.1.51', its " +
+                                                                 .hasMessage(STORAGE_COMPATIBILITY_MODE_DSE_VERSION.getKey() + " is '" + refused +
+                                                                             "': in storage_compatibility_mode DSE_5_1 it must be '5.1.51', its " +
                                                                              "default in that mode, the DSE version of the DSE 5.1 nodes, which this " +
                                                                              "node gossips to them so that their version gates stay as in a cluster " +
                                                                              "of DSE 5.1.51 nodes; 'none' (no DSE version) is not accepted in that " +
@@ -247,7 +247,7 @@ public class DseCompatTest
     {
         assertThat(DseCompat.dse51Version10Advice()).isEqualTo("a DSE 5.1 node speaks messaging version 10 only when started with " +
                                                                "-Dcassandra.force_3_0_protocol_version=true, which " +
-                                                               "internode_compatibility_mode DSE_5_1 does not support: restart " +
+                                                               "storage_compatibility_mode DSE_5_1 does not support: restart " +
                                                                "that node without the property");
     }
 

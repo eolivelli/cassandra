@@ -451,10 +451,10 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
             assertThat(granted.getExecutionInfo().getWarnings()).containsExactly("Role '" + role + "' was already granted MODIFY on <table " + KEYSPACE + '.' + pairTable + '>');
             assertThat(storedNames(role, pairTable)).containsExactlyInAnyOrder("UPDATE", "TRUNCATE", "MODIFY");
 
-            // GRANT ALL over the pair (MODIFY already held) writes the name MODIFY as well
+            // GRANT ALL over the pair (MODIFY already held) leaves the pair as it is, as DSE's GRANT ALL does
             executeNet(format("GRANT ALL ON %s.%s TO %s", KEYSPACE, allTable, role));
             assertThat(storedNames(role, allTable))
-            .containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE", "UPDATE", "TRUNCATE");
+            .containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "AUTHORIZE", "UPDATE", "TRUNCATE");
 
             AuthenticatedUser.permissionsCache.invalidate();
             useUser(role, PASSWORD);
@@ -538,13 +538,19 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
             assertThat(queries).containsExactly(read, grantModify, indexEntry);
             assertThat(storedNamesOf(role, resource)).containsExactlyInAnyOrder("UPDATE", "MODIFY");
 
-            // the read of GRANT and REVOKE logs neither the pair nor a lone name
+            // the read of GRANT and REVOKE logs neither a lone name nor the pair, which leaves the one-off logs to
+            // the next other read
             insertGrant(role, resource, "'TRUNCATE'");
             assertThat(recording.revoke(system, select, data, grantee)).isEmpty();
+            assertThat(appender.list).noneMatch(e -> e.getFormattedMessage().startsWith("Ignoring the permission"));
+            recording.list(system, modify, data, grantee);
+            assertThat(appender.list).filteredOn(e -> e.getFormattedMessage().startsWith("Ignoring the permission 'TRUNCATE'"))
+                                     .hasSize(1);
             insertGrant(role, resource, "'UPDATE', 'TRUNCATE'");
             assertThat(recording.revoke(system, select, data, grantee)).isEmpty();
-            assertThat(appender.list).noneMatch(e -> e.getFormattedMessage().startsWith("Ignoring the permission") ||
-                                                     e.getFormattedMessage().startsWith(PAIR_READ_PREFIX));
+            assertThat(appender.list).noneMatch(e -> e.getFormattedMessage().startsWith(PAIR_READ_PREFIX));
+            recording.list(system, modify, data, grantee);
+            assertThat(appender.list).filteredOn(e -> e.getFormattedMessage().startsWith(PAIR_READ_PREFIX)).hasSize(1);
 
             // the read sees nothing: both names, and MODIFY, are removed all the same, silently, and the reverse index is left as it is
             String revokeAll = format("UPDATE system_auth.role_permissions SET permissions = permissions - {'MODIFY','UPDATE','TRUNCATE'} " +
@@ -832,17 +838,18 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
                 ResultSet all = executeNet(format("GRANT ALL ON %s.%s TO %s", KEYSPACE, table, role));
                 assertThat(all.getExecutionInfo().getWarnings())
                 .containsExactly("UNMASK and SELECT_MASKED not granted to role '" + role + "' on " + resource + ": " +
-                                 "with internode_compatibility_mode DSE_5_1 only the permissions DataStax Enterprise " +
+                                 "with storage_compatibility_mode DSE_5_1 only the permissions DataStax Enterprise " +
                                  "also has are written. Grant them once the upgrade is complete " +
-                                 "(internode_compatibility_mode NONE on every node)");
+                                 "(storage_compatibility_mode HCD_1, or a later mode, on every node)");
                 assertThat(storedNames(role, table))
                 .containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE");
                 executeNet(format("REVOKE ALL ON %s.%s FROM %s", KEYSPACE, table, role));
 
                 assertThatThrownBy(() -> executeNet(format("GRANT UNMASK ON %s.%s TO %s", KEYSPACE, table, role)))
-                .hasMessage("UNMASK cannot be granted with internode_compatibility_mode DSE_5_1: DataStax " +
+                .hasMessage("UNMASK cannot be granted with storage_compatibility_mode DSE_5_1: DataStax " +
                             "Enterprise, which reads the same system_auth.role_permissions, does not have it. Grant " +
-                            "it once the upgrade is complete (internode_compatibility_mode NONE on every node)");
+                            "it once the upgrade is complete (storage_compatibility_mode HCD_1, or a later mode, on " +
+                            "every node)");
                 assertThat(storedNames(role, table)).isEmpty();
             });
         }

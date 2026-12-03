@@ -70,7 +70,7 @@ import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JsonUtils;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE;
+import static org.apache.cassandra.config.CassandraRelevantProperties.CLIENT_STORAGE_COMPATIBILITY_MODE;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.tools.dsepreflight.DseNodeFixture.row;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -103,7 +103,7 @@ public class Dse51PreflightTest
     {
         // the sstables the tests add next to DSE's are written at big me, as a client in the DSE 5.1 mode writes them
         try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION)
-                                                             .set(INTERNODE_COMPATIBILITY_MODE, "DSE_5_1"))
+                                                             .set(CLIENT_STORAGE_COMPATIBILITY_MODE, "DSE_5_1"))
         {
             DatabaseDescriptor.clientInitialization();
         }
@@ -321,8 +321,9 @@ public class Dse51PreflightTest
         assertThat(report.findings).noneMatch(f -> List.of("SSTABLE_FORMAT", "UNREADABLE_SCHEMA", "MIXED_PHASE_MARKER",
                                                            "NODE_RAN_HCD").contains(f.code));
 
+        assertThat(report.upgradePath.storageCompatibilityMode).isEqualTo("DSE_5_1");
         Map<String, String> settings = report.upgradePath.settings;
-        assertThat(settings).containsEntry("internode_compatibility_mode", "DSE_5_1")
+        assertThat(settings).doesNotContainKey("internode_compatibility_mode")
                             .containsEntry("storage_compatibility_mode", "DSE_5_1")
                             .containsEntry("paxos_variant", "v1")
                             .containsEntry("sstable.selected_format", "big")
@@ -1658,9 +1659,9 @@ public class Dse51PreflightTest
         .startsWith("the DSE 5.1 upgrade marker " + node.metadata.resolve("dse51-upgrade-in-progress") + " exists " +
                     "(DSE 5.1 has no metadata directory: " + node.metadata + " is the one read for HCD 2.0's files, " +
                     "given by --metadata-dir)")
-        // the flag drop sets both modes, neither of whose DSE 5.1 values a start accepts without the other
-        .contains(" with the node stopped and set to internode_compatibility_mode NONE with " +
-                  "storage_compatibility_mode HCD_1, or when the upgrade is abandoned for good; ");
+        // the end of the upgrade sets the storage mode back
+        .contains(" with the node stopped and set to storage_compatibility_mode HCD_1 (or a later mode), or when " +
+                  "the upgrade is abandoned for good; ");
         assertThat(run.findings("DSE6_UPGRADE_FILES")).isEmpty();
         assertThat(run.messages("NODE_RAN_HCD")).contains("holds dse51-peers-seen");
         assertThat(run.messages("DSE51_SYSTEM_COLUMNS"))
@@ -1684,8 +1685,8 @@ public class Dse51PreflightTest
         assertThat(assertReady(run(node)).findings("DSE51_SYSTEM_COLUMNS"))
         .singleElement().satisfies(f -> {
             assertThat(f.severity).isEqualTo(Finding.Severity.INFO);
-            assertThat(f.message).endsWith(", with the node stopped and set to internode_compatibility_mode NONE " +
-                                           "with storage_compatibility_mode HCD_1");
+            assertThat(f.message).endsWith(", with the node stopped and set to storage_compatibility_mode HCD_1 " +
+                                           "(or a later mode)");
         });
     }
 

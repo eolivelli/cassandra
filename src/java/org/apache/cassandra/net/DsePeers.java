@@ -28,6 +28,7 @@ import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.Dse51SystemTables;
 import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.EndpointState;
@@ -129,7 +130,7 @@ import org.apache.cassandra.utils.FBUtilities;
  * first gossip exchange that carries the node's own state, which identifies it: at the latest the answer to this node's
  * request for the state of a node whose state it does not have.
  * <p>
- * In the DSE 5.1 compatibility mode ({@code internode_compatibility_mode: DSE_5_1}) the peers recorded here are the DSE
+ * In the DSE 5.1 compatibility mode ({@code storage_compatibility_mode: DSE_5_1}) the peers recorded here are the DSE
  * 5.1 nodes, by the rule of that mode ({@link DseCompat#isDse51Peer}): a peer that gossips a {@code NET_VERSION} of 10
  * or 11, opens a handshake requesting 10 or 11, or answers this node's first handshake message with 10 or 11. In such a
  * cluster only DSE 5.1 nodes speak a pre-4.0 version. A gossiped {@code NET_VERSION} is authoritative both ways
@@ -205,7 +206,7 @@ public final class DsePeers
                                   && !DSE51_TESTED_PATCH.equals(DseCompat.dse51Patch(null, dseVersion));
         if ((otherRelease || otherDseVersion) && WARNED_RELEASE.add(peer))
             logger.warn("{} is a DSE 5.1 node of release {} (dse_version {}), not of DSE 5.1.51, the one DSE 5.1 " +
-                        "release internode_compatibility_mode DSE_5_1 supports; it is not refused: upgrade it to DSE " +
+                        "release storage_compatibility_mode DSE_5_1 supports; it is not refused: upgrade it to DSE " +
                         "5.1.51 before it is upgraded to this software",
                         peer, release == null ? "unknown" : release, dseVersion == null ? "unknown" : dseVersion);
     }
@@ -466,21 +467,23 @@ public final class DsePeers
         if (!DseCompat.enabled() || !knownAtStartup().isEmpty())
             return;
         if (DseCompat.isDse51())
-            logger.warn("No DSE peers found, the mode can be dropped (internode_compatibility_mode DSE_5_1: no peer " +
-                        "speaks the pre-4.0 dialect, and none is known or on record as a DSE 5.1 node): once every " +
-                        "node runs this software, stop the node, delete the DSE 5.1 upgrade marker {}, the record of " +
-                        "DSE 5.1 peers {} and the record of DSE 5.1's columns of system.local and system.peers {}, " +
-                        "each record with its .tmp file, that of DSE 5.1's columns with its .unreadable-<time> " +
-                        "copies too, and start it set to internode_compatibility_mode NONE with " +
-                        "storage_compatibility_mode HCD_1",
+            logger.warn("No DSE peers found, the switch to storage_compatibility_mode HCD_1 can be made " +
+                        "(storage_compatibility_mode {}: no peer speaks the pre-4.0 dialect, and none is known or on " +
+                        "record as a DSE 5.1 node): once every node runs this software, stop the node, delete the " +
+                        "DSE 5.1 upgrade marker {}, the record of DSE 5.1 peers {} and the record of DSE 5.1's " +
+                        "columns of system.local and system.peers {}, each record with its .tmp file, that of DSE " +
+                        "5.1's columns with its .unreadable-<time> copies too, and start it with " +
+                        "storage_compatibility_mode HCD_1 (or a later mode)",
+                        DatabaseDescriptor.getStorageCompatibilityMode(),
                         DseUpgradeMarker.path(DseCompat.textMode()), DsePeersRecord.path(DseCompat.textMode()),
                         Dse51SystemTables.recordPath());
         else
-            logger.warn("No DSE peers found, the mode can be dropped (internode_compatibility_mode DSE_6: no peer " +
-                        "speaks the pre-4.0 dialect or gossips a DSE messaging version, and none is known or on " +
-                        "record as a DSE 6 node): once every node runs this software, delete the DSE 6 upgrade " +
-                        "marker {} and restart the node with internode_compatibility_mode NONE",
-                        DseUpgradeMarker.path());
+            logger.warn("No DSE peers found, the switch to storage_compatibility_mode HCD_1 can be made " +
+                        "(storage_compatibility_mode {}: no peer speaks the pre-4.0 dialect or gossips a DSE " +
+                        "messaging version, and none is known or on record as a DSE 6 node): once every node runs " +
+                        "this software, delete the DSE 6 upgrade marker {} and restart the node with " +
+                        "storage_compatibility_mode HCD_1 (or a later mode)",
+                        DatabaseDescriptor.getStorageCompatibilityMode(), DseUpgradeMarker.path());
     }
 
     /**

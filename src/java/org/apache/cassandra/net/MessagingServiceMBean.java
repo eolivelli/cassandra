@@ -151,9 +151,6 @@ public interface MessagingServiceMBean
 
     public int getVersion(String address) throws UnknownHostException;
 
-    /** The configured {@code internode_compatibility_mode} ({@code NONE}, {@code DSE_6} or {@code DSE_5_1}). */
-    public String getInternodeCompatibilityMode();
-
     /** The configured {@code storage_compatibility_mode}. */
     public String getStorageCompatibilityMode();
 
@@ -194,12 +191,6 @@ public interface MessagingServiceMBean
      * what it found; empty before the first check and outside those modes.
      */
     public Map<String, List<String>> getDseAccessControlCheck();
-
-    /**
-     * In {@code DSE_6} mode, the SAI on-disk version the startup check found pinned and what it was derived from, or
-     * why it was not enforced ({@code Dse6SaiVersionPin}); null outside {@code DSE_6} and before the check.
-     */
-    public String getDseSaiVersionPin();
 
     /**
      * In {@code DSE_6} mode, what the startup check of the DSE features this software does not support found

@@ -390,7 +390,7 @@ public class DefaultSchemaUpdateHandler implements SchemaUpdateHandler, IEndpoin
             return false;
         DseCompatRefusals.refused(Dse51ColumnTypes.REFUSED_SCHEMA_CHANGE);
         NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 10, TimeUnit.MINUTES,
-                         "Not applying a schema change from {} in internode_compatibility_mode DSE_5_1: it gives {} " +
+                         "Not applying a schema change from {} in storage_compatibility_mode DSE_5_1: it gives {} " +
                          "a type this software does not write for DSE 5.1. Only a node not in the mode sends such " +
                          "a change: this node's schema disagrees with that node's, and the schema this node pulls " +
                          "from it is not applied either, until the change is reverted there", from, refused);
@@ -398,7 +398,7 @@ public class DefaultSchemaUpdateHandler implements SchemaUpdateHandler, IEndpoin
     }
 
     /**
-     * In {@code internode_compatibility_mode: DSE_5_1}, whether the schema {@code mutations} received from
+     * In {@code storage_compatibility_mode: DSE_5_1}, whether the schema {@code mutations} received from
      * {@code from}, pushed or answering a pull, are not applied because they give a table or a view a compressor DSE
      * 5.1 does not read, encryption, or a {@code min_compress_ratio} ({@link Dse51Compressors#refusedSchemaMutations}):
      * none of them is applied, the refusal is counted in {@code nodetool compatstatus} and logged at WARN at most once
@@ -415,7 +415,7 @@ public class DefaultSchemaUpdateHandler implements SchemaUpdateHandler, IEndpoin
             return false;
         DseCompatRefusals.refused(Dse51Compressors.REFUSED_SCHEMA_CHANGE);
         NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 10, TimeUnit.MINUTES,
-                         "Not applying a schema change from {} in internode_compatibility_mode DSE_5_1: it " +
+                         "Not applying a schema change from {} in storage_compatibility_mode DSE_5_1: it " +
                          "compresses {} with a compressor DSE 5.1 does not read, encrypts them, or gives them a " +
                          "min_compress_ratio (DSE 5.1 reads LZ4Compressor, SnappyCompressor and DeflateCompressor, " +
                          "every chunk compressed). Only a node not in the mode sends " +
@@ -445,18 +445,17 @@ public class DefaultSchemaUpdateHandler implements SchemaUpdateHandler, IEndpoin
             {
                 NoSpamLogger.log(logger, NoSpamLogger.Level.INFO, 10, TimeUnit.MINUTES,
                                  "Answering with a failure the schema pulls of peers whose messaging version is " +
-                                 "neither this node's nor {}'s (for example {}): in internode_compatibility_mode {} " +
-                                 "this node's schema is sent only to peers speaking its messaging version; the peer " +
-                                 "retries",
-                                 DseCompat.source(), from, DseCompat.textMode());
+                                 "neither this node's nor {}'s (for example {}): in the {} compatibility mode this " +
+                                 "node's schema is sent only to peers speaking its messaging version; the peer retries",
+                                 DseCompat.source(), from, DseCompat.source());
                 return null;
             }
             DseCompatRefusals.refused(SCHEMA_PULL_WITHOUT_SCHEMA);
             NoSpamLogger.log(logger, NoSpamLogger.Level.INFO, 10, TimeUnit.MINUTES,
                              "Answering with no schema the schema pulls of peers that do not speak this node's " +
-                             "messaging version, {} nodes in the first place (for example {}): in " +
-                             "internode_compatibility_mode {} the schema is frozen and this node's schema must not " +
-                             "reach the {} nodes", DseCompat.source(), from, DseCompat.textMode(), DseCompat.source());
+                             "messaging version, {} nodes in the first place (for example {}): in the {} " +
+                             "compatibility mode the schema is frozen and this node's schema must not reach the {} " +
+                             "nodes", DseCompat.source(), from, DseCompat.source(), DseCompat.source());
             return Collections.emptyList();
         }
         return getSchemaMutations();
@@ -476,9 +475,9 @@ public class DefaultSchemaUpdateHandler implements SchemaUpdateHandler, IEndpoin
         DseCompatRefusals.refused(SCHEMA_PUSH_IGNORED);
         NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 10, TimeUnit.MINUTES,
                          "Ignoring the schema pushes of peers that do not speak this node's messaging version, {} " +
-                         "nodes in the first place (for example {}): in internode_compatibility_mode {} the schema " +
-                         "is frozen, and a schema change made on a {} node during the upgrade does not reach this node",
-                         DseCompat.source(), from, DseCompat.textMode(), DseCompat.source());
+                         "nodes in the first place (for example {}): in the {} compatibility mode the schema is " +
+                         "frozen, and a schema change made on a {} node during the upgrade does not reach this node",
+                         DseCompat.source(), from, DseCompat.source(), DseCompat.source());
     }
 
     private synchronized Collection<Mutation> getSchemaMutations()

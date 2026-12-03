@@ -2120,7 +2120,7 @@ public class DseHandshakeTest
         InetAddressAndPort peer = InetAddressAndPort.getByAddress(InetAddressAndPort.getByName("127.0.51.13").getAddress());
         String refusal = "peer " + ABANDONING_PEER + " (" + peer + ") confirmed the pre-4.0 handshake with version 10 instead of the 11 we answered; closing";
         String advice = "a DSE 5.1 node speaks messaging version 10 only when started with -Dcassandra.force_3_0_protocol_version=true, " +
-                        "which internode_compatibility_mode DSE_5_1 does not support: restart that node without the property";
+                        "which storage_compatibility_mode DSE_5_1 does not support: restart that node without the property";
         for (InternodeCompatibilityMode mode : new InternodeCompatibilityMode[]{ InternodeCompatibilityMode.DSE_5_1, InternodeCompatibilityMode.DSE_6 })
         {
             DatabaseDescriptor.setInternodeCompatibilityMode(mode);
@@ -2176,7 +2176,7 @@ public class DseHandshakeTest
     public void dse6HandshakesAreRefusedInDse51Mode() throws Exception
     {
         dse51();
-        String reason = ": internode_compatibility_mode DSE_5_1 connects to DSE 5.1 nodes and nodes of this software only, and " +
+        String reason = ": storage_compatibility_mode DSE_5_1 connects to DSE 5.1 nodes and nodes of this software only, and " +
                         "no DSE 6 node can be in a cluster under the DSE 5.1 upgrade; closing";
         Fed flagged = feedInbound(flaggedMsg1(DseVersion.DSE_6_9_26));
         assertThat(flagged.replies).isEmpty();
@@ -2203,7 +2203,7 @@ public class DseHandshakeTest
             assertThat(probe.incompatible().maxMessagingVersion).isEqualTo(DSE_697_HANDSHAKE_VERSION);
             assertThat(OutboundConnection.incompatiblePeerMessage(dse6.endpoint(), DSE_697_HANDSHAKE_VERSION))
             .isEqualTo("Incompatible peer: " + dse6.endpoint() + ", messaging version: 1536: a DSE 6 messaging version, and " +
-                       "internode_compatibility_mode DSE_5_1 connects to DSE 5.1 nodes and nodes of this software only (no DSE 6 " +
+                       "storage_compatibility_mode DSE_5_1 connects to DSE 5.1 nodes and nodes of this software only (no DSE 6 " +
                        "node can be in a cluster under the DSE 5.1 upgrade)");
         }
         assertThat(DsePeers.snapshot()).isEmpty();

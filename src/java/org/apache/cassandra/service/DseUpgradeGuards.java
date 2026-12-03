@@ -48,7 +48,7 @@ import org.apache.cassandra.utils.FBUtilities;
 
 /**
  * The operational guards of the in-place upgrade from DataStax Enterprise 6, and from DataStax Enterprise 5.1 in
- * {@code internode_compatibility_mode: DSE_5_1}, where they apply as in {@code DSE_6} (a single-node cluster included:
+ * {@code storage_compatibility_mode: DSE_5_1}, where they apply as in {@code DSE_6} (a single-node cluster included:
  * the rollback restores {@code system_schema}, so its schema is frozen too), to the DSE 5.1 peers, and their texts name
  * DSE 5.1 and that mode ({@link DseCompat#source()}); the periodic check of the DSE access controls is DSE 6's only.
  * <p>
@@ -59,7 +59,7 @@ import org.apache.cassandra.utils.FBUtilities;
  * import, an incoming bulk load (sstableloader) and resetlocalschema are refused, and so is a change of
  * {@code paxos_variant} to anything but {@code v1} in {@code DSE_6} mode (to a v2 variant in {@code NONE} mode). The
  * schema is frozen too: DDL is refused in {@code DSE_6} mode unless
- * {@code -Dcassandra.internode_compatibility_mode.allow_ddl=true} (a schema change made on a DSE node never reaches
+ * {@code -Dcassandra.storage_compatibility_mode.allow_ddl=true} (a schema change made on a DSE node never reaches
  * this software, and one made here would not be understood by DSE); a statement that would change nothing runs. The
  * refusals of operations requested through JMX or nodetool, of bulk loads, of schema changes and of repair messages
  * (under {@code repair}) are counted in {@link DseCompatRefusals} and shown by {@code nodetool compatstatus}; those of
@@ -87,7 +87,7 @@ import org.apache.cassandra.utils.FBUtilities;
  * every node runs without the mode and no other DSE 6 node is in gossip ({@link #refuseJoinWithDsePeersInGossip} does
  * not count the replaced node), but a lost DSE 6 node stays on the record of DSE 6 peers of the nodes that saw it until
  * it is removed, and their start without the mode is refused until then (unless
- * {@code -Dcassandra.internode_compatibility_mode.ignore_dse_peers=true}): the removal is the way out.
+ * {@code -Dcassandra.storage_compatibility_mode.ignore_dse_peers=true}): the removal is the way out.
  */
 public final class DseUpgradeGuards
 {
@@ -110,7 +110,8 @@ public final class DseUpgradeGuards
     /** The error text of a repair message to or from a peer speaking the pre-4.0 dialect, in {@code DSE_6}. */
     public static final String REPAIR_WITH_DSE_PEER = repairWithDsePeer("DSE 6");
 
-    private static final String DSE_MODE_REMEDY = "finish the upgrade of every node and drop the mode first";
+    private static final String DSE_MODE_REMEDY = "finish the upgrade of every node and switch to " +
+                                                  "storage_compatibility_mode HCD_1 first";
     /**
      * The remedy of a refused replacement in {@code DSE_6} or {@code DSE_5_1} mode: the removal, which needs no node to
      * change its mode first.
@@ -118,10 +119,10 @@ public final class DseUpgradeGuards
     private static String replaceRemedy()
     {
         String source = DseCompat.source();
-        return "a replacement cannot start in internode_compatibility_mode " + DseCompat.textMode() + "; remove the " +
-               "node lost for good instead, a " + source + " node or a node of this software (nodetool removenode " +
-               "once every " + source + " node still in the cluster is lost, nodetool assassinate otherwise), and " +
-               "add a new node once the upgrade is finished";
+        return "a replacement cannot start in the " + source + " compatibility mode; remove the node lost for good " +
+               "instead, a " + source + " node or a node of this software (nodetool removenode once every " + source +
+               " node still in the cluster is lost, nodetool assassinate otherwise), and add a new node once the " +
+               "upgrade is finished";
     }
 
     /** What the removal of a lost node leaves to the operator, logged when it is allowed. */
@@ -138,8 +139,8 @@ public final class DseUpgradeGuards
      */
     private static final String REMOVAL_WITHOUT_MODE_REMEDY = "a node without the mode cannot tell a DSE 6 node that " +
                                                               "is down from one that is up: run the removal from a " +
-                                                              "node in internode_compatibility_mode DSE_6 (DSE_5_1 " +
-                                                              "in an upgrade from DSE 5.1)";
+                                                              "node in the DSE 6 compatibility mode (the DSE 5.1 " +
+                                                              "one in an upgrade from DSE 5.1)";
 
     /** The kinds of lost node ({@link #lostNodeKind}). */
     private static final String LOST_DSE_NODE = "DSE node";
@@ -167,7 +168,8 @@ public final class DseUpgradeGuards
     /** The error text of a refused schema change during the upgrade from {@code source} ({@link DseCompat#source}). */
     public static String schemaFrozen(String source)
     {
-        return "schema changes are frozen during the " + source + " upgrade; run them after the flag is dropped";
+        return "schema changes are frozen during the " + source + " upgrade; run them after the switch to " +
+               "storage_compatibility_mode HCD_1";
     }
 
     /** The error text of a refused schema change in the mode the node runs in ({@link DseCompat#source()}). */
@@ -180,7 +182,8 @@ public final class DseUpgradeGuards
     public static String repairWithDsePeer(String source)
     {
         return "repair is refused during the " + source + " upgrade: repair messages cannot be exchanged " +
-               "with a peer speaking the pre-4.0 dialect (" + source + "); run repair after the flag is dropped";
+               "with a peer speaking the pre-4.0 dialect (" + source + "); run repair after the switch to " +
+               "storage_compatibility_mode HCD_1";
     }
 
     /** {@link #repairWithDsePeer(String)} in the mode the node runs in ({@link DseCompat#source()}). */
@@ -558,27 +561,27 @@ public final class DseUpgradeGuards
         String source = DseCompat.source();
         StringBuilder message = new StringBuilder(operation).append(" is refused while the ").append(source)
                                                             .append(" upgrade is in progress ")
-                                                            .append("(internode_compatibility_mode: ");
+                                                            .append("(storage_compatibility_mode: ")
+                                                            .append(DatabaseDescriptor.getStorageCompatibilityMode());
         if (DseCompat.enabled())
         {
-            message.append(DseCompat.textMode());
             if (!peers.isEmpty())
                 message.append(", ").append(source).append(" peers: ").append(peers);
         }
         else
         {
-            message.append("NONE, but DSE 6 peers are in the cluster: ").append(peers);
+            message.append(", but DSE 6 peers are in the cluster: ").append(peers);
         }
         return message.append("); ").append(remedy).toString();
     }
 
     /**
      * True while the schema is frozen: in {@code DSE_6} or {@code DSE_5_1} mode, unless
-     * {@code cassandra.internode_compatibility_mode.allow_ddl} is set.
+     * {@code cassandra.storage_compatibility_mode.allow_ddl} is set.
      */
     public static boolean schemaChangesFrozen()
     {
-        return DseCompat.enabled() && !CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL.getBoolean();
+        return DseCompat.enabled() && !CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL.getBoolean();
     }
 
     /**
@@ -593,7 +596,7 @@ public final class DseUpgradeGuards
     {
         DseCompatRefusals.refused(SCHEMA_CHANGE);
         throw new InvalidRequestException(schemaFrozen() + " (or start the node with -D" +
-                                          CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL.getKey() + "=true)");
+                                          CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL.getKey() + "=true)");
     }
 
     /**
@@ -610,11 +613,16 @@ public final class DseUpgradeGuards
         for (long count : refusals.values())
             total += count;
         String source = DseCompat.source();
-        StringBuilder line = new StringBuilder(source).append(" upgrade in progress (internode_compatibility_mode: ")
-                                                      .append(DseCompat.textMode()).append("): ");
+        StringBuilder line = new StringBuilder(source).append(" upgrade in progress (storage_compatibility_mode: ")
+                                                      .append(DatabaseDescriptor.getStorageCompatibilityMode())
+                                                      .append("): ");
         if (peers.isEmpty() && unparsed.isEmpty())
-            line.append("no peer speaks the pre-4.0 dialect any more and none is on record; once every node runs this software, drop the mode " +
-                        "and delete the upgrade marker");
+            line.append("no peer speaks the pre-4.0 dialect any more and none is on record; once every node runs " +
+                        "this software, delete the upgrade marker" +
+                        (DseCompat.isDse51()
+                         ? " and the other files of the DSE 5.1 upgrade that the startup WARN lists"
+                         : "") +
+                        ", then switch to storage_compatibility_mode HCD_1");
         else if (peers.isEmpty())
             line.append("no peer speaks the pre-4.0 dialect any more");
         else
@@ -623,8 +631,9 @@ public final class DseUpgradeGuards
         if (!unparsed.isEmpty())
             line.append("; the record of ").append(source).append(" peers ")
                 .append(DsePeersRecord.path(DseCompat.textMode()))
-                .append(" has entries that are not addresses, which keep ")
-                .append("a start with internode_compatibility_mode NONE refused until they are removed by hand: ").append(unparsed);
+                .append(" has entries that are not addresses, which keep a start without storage_compatibility_mode ")
+                .append(DseCompat.textStorageModes()).append(" refused until they are removed by hand: ")
+                .append(unparsed);
         line.append("; requests refused so far: ").append(total);
         if (total > 0)
             line.append(' ').append(refusals);

@@ -1053,8 +1053,8 @@ final class Dse51RollbackInspection
                 findings.add(info("MIXED_PHASE_MARKER",
                                   "the DSE 5.1 upgrade marker " + file + ", kept by the rollback: keep it while any " +
                                   "node runs HCD 2.0 and while this node may be upgraded again; DSE 5.1 does not " +
-                                  "read it, and HCD 2.0 refuses to start on this node with NONE or DSE_6 while it " +
-                                  "exists"));
+                                  "read it, and HCD 2.0 refuses to start on this node with a " +
+                                  "storage_compatibility_mode other than DSE_5_1 while it exists"));
             }
             else if (file.name().equals(peersRecordName))
             {
@@ -1083,7 +1083,8 @@ final class Dse51RollbackInspection
         if (!copies.isEmpty())
             findings.add(info("DSE51_SYSTEM_COLUMNS_COPIES",
                               "copies of records of DSE 5.1's columns HCD 2.0 could not read, kept by the rollback " +
-                              "(never loaded; deleted with the DSE 5.1 upgrade marker at the flag drop): " +
+                              "(never loaded; deleted with the DSE 5.1 upgrade marker at the switch to " +
+                              "storage_compatibility_mode HCD_1): " +
                               list(copies)));
     }
 }

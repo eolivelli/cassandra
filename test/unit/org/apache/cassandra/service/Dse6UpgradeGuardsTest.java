@@ -75,9 +75,10 @@ import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.service.paxos.Paxos;
 import org.apache.cassandra.streaming.PreviewKind;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -89,10 +90,12 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 public class Dse6UpgradeGuardsTest
 {
     private static final String REFUSED = "is refused while the DSE 6 upgrade is in progress";
-    private static final String DROP_MODE_FIRST = "finish the upgrade of every node and drop the mode first";
+    private static final String DROP_MODE_FIRST = "finish the upgrade of every node and switch to " +
+                                                  "storage_compatibility_mode HCD_1 first";
     private static final String NONE_REMEDY = "finish upgrading (or remove) the DSE 6 nodes first";
     private static InetAddressAndPort dsePeer;
     private InternodeCompatibilityMode modeBefore;
+    private StorageCompatibilityMode storageModeBefore;
     private Config.PaxosVariant paxosVariantBefore;
     private File metadataBefore;
     private Path metadata;
@@ -108,6 +111,7 @@ public class Dse6UpgradeGuardsTest
     public void setUp() throws IOException
     {
         modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         paxosVariantBefore = Paxos.getPaxosVariant();
         // a metadata directory of each test's own, so that no record of DSE 6 peers is left where other tests start a node
         metadataBefore = DatabaseDescriptor.getMetadataDirectory();
@@ -122,6 +126,7 @@ public class Dse6UpgradeGuardsTest
         dse6();
         MessagingService.instance().versions.reset(dsePeer);
         DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
         Paxos.setPaxosVariant(paxosVariantBefore);
         DseCompatRefusals.reset();
         DsePeersRecord.clear();
@@ -131,11 +136,13 @@ public class Dse6UpgradeGuardsTest
 
     private static void dse6()
     {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
     }
 
     private static void none()
     {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
     }
 
@@ -154,8 +161,8 @@ public class Dse6UpgradeGuardsTest
         assertThat(DseUpgradeGuards.upgradeInProgress()).isTrue();
         assertThatThrownBy(() -> DseUpgradeGuards.refuseWhileUpgrading("decommission"))
         .isInstanceOf(UnsupportedOperationException.class)
-        .hasMessage("decommission is refused while the DSE 6 upgrade is in progress (internode_compatibility_mode: NONE, but DSE 6 peers " +
-                    "are in the cluster: [" + dsePeer + "]); " + NONE_REMEDY);
+        .hasMessage("decommission is refused while the DSE 6 upgrade is in progress (storage_compatibility_mode: " +
+                    "HCD_1, but DSE 6 peers are in the cluster: [" + dsePeer + "]); " + NONE_REMEDY);
         assertThatThrownBy(() -> DseUpgradeGuards.refuseAtStartupWhileUpgrading("bootstrapping a new node"))
         .isInstanceOf(ConfigurationException.class);
         // the schema freeze is a property of the mode only
@@ -178,10 +185,12 @@ public class Dse6UpgradeGuardsTest
         dse6();
         assertThatThrownBy(() -> DseUpgradeGuards.refuseWhileUpgrading("decommission"))
         .isInstanceOf(UnsupportedOperationException.class)
-        .hasMessage("decommission is refused while the DSE 6 upgrade is in progress (internode_compatibility_mode: DSE_6); " + DROP_MODE_FIRST);
+        .hasMessage("decommission is refused while the DSE 6 upgrade is in progress (storage_compatibility_mode: " +
+                    "DSE_6_8); " + DROP_MODE_FIRST);
         assertThatThrownBy(() -> DseUpgradeGuards.refuseAtStartupWhileUpgrading("bootstrapping a new node"))
         .isInstanceOf(ConfigurationException.class)
-        .hasMessage("bootstrapping a new node is refused while the DSE 6 upgrade is in progress (internode_compatibility_mode: DSE_6); " + DROP_MODE_FIRST);
+        .hasMessage("bootstrapping a new node is refused while the DSE 6 upgrade is in progress " +
+                    "(storage_compatibility_mode: DSE_6_8); " + DROP_MODE_FIRST);
         assertThat(DseCompatRefusals.count("decommission")).isEqualTo(1);
         // a refusal at start is not counted: the node exits
         assertThat(DseCompatRefusals.count("bootstrapping a new node")).isZero();
@@ -190,7 +199,8 @@ public class Dse6UpgradeGuardsTest
         MessagingService.instance().versions.set(dsePeer, MessagingService.VERSION_3014);
         assertThatThrownBy(() -> DseUpgradeGuards.refuseWhileUpgrading("repair"))
         .isInstanceOf(UnsupportedOperationException.class)
-        .hasMessage("repair is refused while the DSE 6 upgrade is in progress (internode_compatibility_mode: DSE_6, DSE 6 peers: [" +
+        .hasMessage("repair is refused while the DSE 6 upgrade is in progress (storage_compatibility_mode: DSE_6_8, " +
+                    "DSE 6 peers: [" +
                     dsePeer + "]); " + DROP_MODE_FIRST);
         assertThat(DseCompatRefusals.count("repair")).isEqualTo(1);
         assertThat(DseCompatRefusals.total()).isEqualTo(2);
@@ -201,7 +211,7 @@ public class Dse6UpgradeGuardsTest
     {
         dse6();
         assertThat(DseUpgradeGuards.refusalWhileUpgrading(DseUpgradeGuards.BULK_LOAD))
-        .isEqualTo("bulk load " + REFUSED + " (internode_compatibility_mode: DSE_6); " + DROP_MODE_FIRST);
+        .isEqualTo("bulk load " + REFUSED + " (storage_compatibility_mode: DSE_6_8); " + DROP_MODE_FIRST);
         assertThat(DseCompatRefusals.count(DseUpgradeGuards.BULK_LOAD)).isEqualTo(1);
 
         // without the mode: refused only while a DSE peer is recorded
@@ -210,7 +220,7 @@ public class Dse6UpgradeGuardsTest
         assertThat(DseCompatRefusals.count(DseUpgradeGuards.BULK_LOAD)).isEqualTo(1);
         MessagingService.instance().versions.set(dsePeer, 1536);
         assertThat(DseUpgradeGuards.refusalWhileUpgrading(DseUpgradeGuards.BULK_LOAD))
-        .isEqualTo("bulk load " + REFUSED + " (internode_compatibility_mode: NONE, but DSE 6 peers are in the " +
+        .isEqualTo("bulk load " + REFUSED + " (storage_compatibility_mode: HCD_1, but DSE 6 peers are in the " +
                    "cluster: [" + dsePeer + "]); " + NONE_REMEDY);
         assertThat(DseCompatRefusals.count(DseUpgradeGuards.BULK_LOAD)).isEqualTo(2);
     }
@@ -233,10 +243,10 @@ public class Dse6UpgradeGuardsTest
             Gossiper.instance.endpointStateMap.put(lostHcd, stateWithNetVersion(MessagingService.VERSION_DS_20));
             markDown(lostHcd);
 
-            String inProgress = REFUSED + " (internode_compatibility_mode: NONE, but DSE 6 peers are in the " +
+            String inProgress = REFUSED + " (storage_compatibility_mode: HCD_1, but DSE 6 peers are in the " +
                                 "cluster: [" + dsePeer + "]); ";
             String remedy = "a node without the mode cannot tell a DSE 6 node that is down from one that is up: " +
-                            "run the removal from a node in internode_compatibility_mode DSE_6 (DSE_5_1 in an " +
+                            "run the removal from a node in the DSE 6 compatibility mode (the DSE 5.1 one in an " +
                             "upgrade from DSE 5.1)";
             for (InetAddressAndPort target : new InetAddressAndPort[]{ dsePeer, lostHcd })
             {
@@ -410,10 +420,10 @@ public class Dse6UpgradeGuardsTest
         assertThat(DseUpgradeGuards.schemaChangesFrozen()).isTrue();
         assertThatThrownBy(DseUpgradeGuards::refuseSchemaChange)
         .isInstanceOf(InvalidRequestException.class)
-        .hasMessage(DseUpgradeGuards.SCHEMA_FROZEN + " (or start the node with -Dcassandra.internode_compatibility_mode.allow_ddl=true)");
+        .hasMessage(DseUpgradeGuards.SCHEMA_FROZEN + " (or start the node with -Dcassandra.storage_compatibility_mode.allow_ddl=true)");
         assertThat(DseCompatRefusals.count(DseUpgradeGuards.SCHEMA_CHANGE)).isEqualTo(1);
 
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
         {
             assertThat(DseUpgradeGuards.schemaChangesFrozen()).isFalse();
         }
@@ -459,15 +469,16 @@ public class Dse6UpgradeGuardsTest
     {
         dse6();
         assertThat(DseUpgradeGuards.statusLine())
-        .isEqualTo("DSE 6 upgrade in progress (internode_compatibility_mode: DSE_6): no peer speaks the pre-4.0 dialect any more and " +
-                   "none is on record; once every node runs this software, drop the mode and delete the upgrade marker; requests refused so far: 0");
+        .isEqualTo("DSE 6 upgrade in progress (storage_compatibility_mode: DSE_6_8): no peer speaks the pre-4.0 " +
+                   "dialect any more and none is on record; once every node runs this software, delete the upgrade " +
+                   "marker, then switch to storage_compatibility_mode HCD_1; requests refused so far: 0");
 
         MessagingService.instance().versions.set(dsePeer, MessagingService.VERSION_3014);
         DseCompatRefusals.refused("repair");
         DseCompatRefusals.refused("repair");
         assertThat(DseUpgradeGuards.statusLine())
-        .isEqualTo("DSE 6 upgrade in progress (internode_compatibility_mode: DSE_6): 1 peer(s) speaking the pre-4.0 dialect or on record " +
-                   "as DSE 6 peers: [" + dsePeer + "]; requests refused so far: 2 {repair=2}");
+        .isEqualTo("DSE 6 upgrade in progress (storage_compatibility_mode: DSE_6_8): 1 peer(s) speaking the pre-4.0 " +
+                   "dialect or on record as DSE 6 peers: [" + dsePeer + "]; requests refused so far: 2 {repair=2}");
     }
 
     @Test
@@ -811,10 +822,11 @@ public class Dse6UpgradeGuardsTest
         dse6();
         assertThatThrownBy(DseUpgradeGuards::refuseReplacementWhileUpgrading)
         .isInstanceOf(ConfigurationException.class)
-        .hasMessage("replacing a node is refused while the DSE 6 upgrade is in progress (internode_compatibility_mode: DSE_6); a replacement " +
-                    "cannot start in internode_compatibility_mode DSE_6; remove the node lost for good instead, a DSE 6 node or a node of this " +
-                    "software (nodetool removenode once every DSE 6 node still in the cluster is lost, nodetool assassinate otherwise), and add " +
-                    "a new node once the upgrade is finished");
+        .hasMessage("replacing a node is refused while the DSE 6 upgrade is in progress (storage_compatibility_mode: " +
+                    "DSE_6_8); a replacement cannot start in the DSE 6 compatibility mode; remove the node lost for " +
+                    "good instead, a DSE 6 node or a node of this software (nodetool removenode once every DSE 6 " +
+                    "node still in the cluster is lost, nodetool assassinate otherwise), and add a new node once the " +
+                    "upgrade is finished");
         // not counted: the node exits
         assertThat(DseCompatRefusals.total()).isZero();
 
@@ -1095,12 +1107,12 @@ public class Dse6UpgradeGuardsTest
         Files.write(DsePeersRecord.path(), "127.0.0.99:not-a-port\n".getBytes(StandardCharsets.UTF_8));
         DsePeersRecord.loadAtStartup();
         assertThat(DseUpgradeGuards.knownDsePeers()).isEmpty();
-        // it keeps a start with NONE refused: the status line does not say that the mode can be dropped
+        // it keeps a start outside the mode refused: the status line does not suggest the switch to HCD_1
         assertThat(DseUpgradeGuards.statusLine())
-        .isEqualTo("DSE 6 upgrade in progress (internode_compatibility_mode: DSE_6): no peer speaks the pre-4.0 dialect any more; the " +
-                   "record of DSE 6 peers " + DsePeersRecord.path() + " has entries that are not addresses, which keep a start with " +
-                   "internode_compatibility_mode NONE refused until they are removed by hand: [127.0.0.99:not-a-port]; " +
-                   "requests refused so far: 0");
+        .isEqualTo("DSE 6 upgrade in progress (storage_compatibility_mode: DSE_6_8): no peer speaks the pre-4.0 " +
+                   "dialect any more; the record of DSE 6 peers " + DsePeersRecord.path() + " has entries that are " +
+                   "not addresses, which keep a start without storage_compatibility_mode DSE_6_8 or DSE_6_9 refused " +
+                   "until they are removed by hand: [127.0.0.99:not-a-port]; requests refused so far: 0");
         // named next to the DSE peers too
         MessagingService.instance().versions.set(dsePeer, MessagingService.VERSION_3014);
         assertThat(DseUpgradeGuards.statusLine())

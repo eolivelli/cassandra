@@ -60,8 +60,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * The record of DSE 6 peers: maintained from the messaging versions the node records (the dialect from a
  * handshake, DSE's own gossip values), loaded from the previous run at startup, persisted for the startup checks
- * (once more at a drain), and untouched with {@code internode_compatibility_mode: NONE}. The record of DSE 5.1 peers,
- * maintained the same way in {@code DSE_5_1}, in a file of its own.
+ * (once more at a drain), and untouched outside the DSE 6 compatibility mode. The record of DSE 5.1 peers,
+ * maintained the same way in the DSE 5.1 compatibility mode, in a file of its own.
  */
 public class DsePeersRecordTest
 {
@@ -318,7 +318,8 @@ public class DsePeersRecordTest
                                                .map(ILoggingEvent::getFormattedMessage)
                                                .collect(Collectors.toList());
             assertThat(errors).containsExactly("Unable to persist the record of DSE 6 peers to " + notADirectory.resolve(DsePeersRecord.FILE_NAME) +
-                                               "; a later start with internode_compatibility_mode: NONE will not know about them");
+                                               "; a later start without storage_compatibility_mode DSE_6_8 or " +
+                                               "DSE_6_9 will not know about them");
         }
         finally
         {
@@ -547,8 +548,8 @@ public class DsePeersRecordTest
             assertThat(DsePeersRecord.peers()).containsExactly(dsePeer, otherDsePeer);
             assertThat(messages(appender, Level.ERROR))
             .containsExactly("Unable to persist the record of DSE 5.1 peers to " +
-                             notADirectory.resolve(DsePeersRecord.DSE_51_FILE_NAME) + "; a later start with " +
-                             "internode_compatibility_mode: NONE will not know about them");
+                             notADirectory.resolve(DsePeersRecord.DSE_51_FILE_NAME) + "; a later start without " +
+                             "storage_compatibility_mode DSE_5_1 will not know about them");
         }
         finally
         {

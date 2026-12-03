@@ -66,11 +66,11 @@ import static org.apache.cassandra.config.InternodeCompatibilityMode.DSE_5_1;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * In {@code internode_compatibility_mode: DSE_6} the transaction logs carry the name, and the remove records the update
+ * In the DSE 6 compatibility mode the transaction logs carry the name, and the remove records the update
  * time, that DSE 6 completes at its start after a rollback ({@link DseTransactionLogs}), and this software still
- * reads them back, in that mode and after the flag drop; with {@code NONE} both are unchanged. In {@code DSE_5_1} the
- * same holds with the types DSE 5.1 knows, and the logs DSE 5.1.51 wrote ({@link Dse51Fixtures#transactionLog}),
- * moved into a directory of the test, are completed or rolled back.
+ * reads them back, in that mode and once the node has left it; outside the mode both are unchanged. In the DSE 5.1
+ * mode the same holds with the types DSE 5.1 knows, and the logs DSE 5.1.51 wrote
+ * ({@link Dse51Fixtures#transactionLog}), moved into a directory of the test, are completed or rolled back.
  */
 public class DseTransactionLogsTest
 {

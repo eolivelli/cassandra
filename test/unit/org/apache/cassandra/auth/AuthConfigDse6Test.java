@@ -24,6 +24,7 @@ import org.junit.Test;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.exceptions.ConfigurationException;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -45,13 +46,16 @@ public class AuthConfigDse6Test
     private static final String NETWORK_REFUSAL = "network_authorizer " + NETWORK.getClass().getName() + " reads system_auth.network_permissions, " +
                                                   "which DSE 6 does not have: the replicated system keyspaces keep DSE 6's definitions during the " +
                                                   "upgrade, and this software creates its own tables in them at the first start with " +
-                                                  "internode_compatibility_mode NONE; use AllowAllNetworkAuthorizer until then";
+                                                  "storage_compatibility_mode HCD_1 (or a later mode); use " +
+                                                  "AllowAllNetworkAuthorizer until then";
     private static final String CIDR_REFUSAL = "cidr_authorizer " + CIDR.getClass().getName() + " reads system_auth.cidr_permissions and " +
                                                "system_auth.cidr_groups, which DSE 6 does not have: this software creates them only with " +
-                                               "storage_compatibility_mode UPGRADING or NONE, after the upgrade (internode_compatibility_mode DSE_6 " +
-                                               "requires HCD_1); use AllowAllCIDRAuthorizer until then";
+                                               "storage_compatibility_mode UPGRADING or NONE, after the upgrade " +
+                                               "(DSE_6_8 and DSE_6_9 stay before 5.0, like HCD_1); use " +
+                                               "AllowAllCIDRAuthorizer until then";
 
     private InternodeCompatibilityMode modeBefore;
+    private StorageCompatibilityMode storageModeBefore;
 
     @BeforeClass
     public static void setUpClass()
@@ -63,12 +67,15 @@ public class AuthConfigDse6Test
     public void saveMode()
     {
         modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
     }
 
     @After
     public void restoreMode()
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
     }
 
     @Test
@@ -83,7 +90,7 @@ public class AuthConfigDse6Test
     {
         assertThatThrownBy(() -> AuthConfig.validateAgainstDseSystemAuth(PASSWORD, NETWORK, ALLOW_ALL_CIDR))
         .isInstanceOf(ConfigurationException.class)
-        .hasMessage("internode_compatibility_mode DSE_6 refused: " + NETWORK_REFUSAL);
+        .hasMessage("storage_compatibility_mode DSE_6_8 refused: " + NETWORK_REFUSAL);
     }
 
     @Test
@@ -91,7 +98,7 @@ public class AuthConfigDse6Test
     {
         assertThatThrownBy(() -> AuthConfig.validateAgainstDseSystemAuth(PASSWORD, ALLOW_ALL_NETWORK, CIDR))
         .isInstanceOf(ConfigurationException.class)
-        .hasMessage("internode_compatibility_mode DSE_6 refused: " + CIDR_REFUSAL);
+        .hasMessage("storage_compatibility_mode DSE_6_8 refused: " + CIDR_REFUSAL);
     }
 
     @Test
@@ -100,7 +107,7 @@ public class AuthConfigDse6Test
         for (IAuthenticator authenticator : new IAuthenticator[]{ mock(MutualTlsAuthenticator.class), mock(MutualTlsWithPasswordFallbackAuthenticator.class) })
             assertThatThrownBy(() -> AuthConfig.validateAgainstDseSystemAuth(authenticator, ALLOW_ALL_NETWORK, ALLOW_ALL_CIDR))
             .isInstanceOf(ConfigurationException.class)
-            .hasMessage("internode_compatibility_mode DSE_6 refused: " + authenticatorRefusal(authenticator));
+            .hasMessage("storage_compatibility_mode DSE_6_8 refused: " + authenticatorRefusal(authenticator));
     }
 
     /** The refusal of a mutual TLS authenticator, as part of the message. */
@@ -108,7 +115,7 @@ public class AuthConfigDse6Test
     {
         return "authenticator " + authenticator.getClass().getName() + " reads system_auth.identity_to_role, which DSE 6 does not have: " +
                "this software creates it only with storage_compatibility_mode UPGRADING or NONE, after the upgrade " +
-               "(internode_compatibility_mode DSE_6 requires HCD_1); use PasswordAuthenticator until then";
+               "(DSE_6_8 and DSE_6_9 stay before 5.0, like HCD_1); use PasswordAuthenticator until then";
     }
 
     @Test
@@ -116,7 +123,7 @@ public class AuthConfigDse6Test
     {
         assertThatThrownBy(() -> AuthConfig.validateAgainstDseSystemAuth(PASSWORD, NETWORK, CIDR))
         .isInstanceOf(ConfigurationException.class)
-        .hasMessage("internode_compatibility_mode DSE_6 refused: " + NETWORK_REFUSAL + ". " + CIDR_REFUSAL);
+        .hasMessage("storage_compatibility_mode DSE_6_8 refused: " + NETWORK_REFUSAL + ". " + CIDR_REFUSAL);
     }
 
     /** The check applyAuth runs refuses in DSE_6 mode only. */
@@ -127,10 +134,12 @@ public class AuthConfigDse6Test
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
         assertThatCode(() -> AuthConfig.checkDse6CompatibilityMode(mutualTls, NETWORK, CIDR)).doesNotThrowAnyException();
 
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         assertThatThrownBy(() -> AuthConfig.checkDse6CompatibilityMode(mutualTls, NETWORK, CIDR))
         .isInstanceOf(ConfigurationException.class)
-        .hasMessage("internode_compatibility_mode DSE_6 refused: " + NETWORK_REFUSAL + ". " + CIDR_REFUSAL + ". " + authenticatorRefusal(mutualTls));
+        .hasMessage("storage_compatibility_mode DSE_6_8 refused: " + NETWORK_REFUSAL + ". " + CIDR_REFUSAL + ". " +
+                    authenticatorRefusal(mutualTls));
     }
 
     /**
@@ -140,6 +149,7 @@ public class AuthConfigDse6Test
     @Test
     public void theSameSettingsAreRefusedInDse51Mode()
     {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
         InternodeCompatibilityMode dse51 = InternodeCompatibilityMode.DSE_5_1;
         IAuthenticator allowAll = new AllowAllAuthenticator();
         for (IAuthenticator accepted : new IAuthenticator[]{ allowAll, PASSWORD })
@@ -150,18 +160,17 @@ public class AuthConfigDse6Test
         IAuthenticator mutualTls = mock(MutualTlsWithPasswordFallbackAuthenticator.class);
         String networkRefusal = "network_authorizer " + NETWORK.getClass().getName() + " reads " +
                                 "system_auth.network_permissions, which DSE 5.1 does not have; use " +
-                                "AllowAllNetworkAuthorizer until the mode is dropped";
+                                "AllowAllNetworkAuthorizer until storage_compatibility_mode is changed";
         String cidrRefusal = "cidr_authorizer " + CIDR.getClass().getName() + " reads system_auth.cidr_permissions " +
                              "and system_auth.cidr_groups, which DSE 5.1 does not have: this software creates them " +
                              "only with storage_compatibility_mode UPGRADING or NONE, after the upgrade " +
-                             "(internode_compatibility_mode DSE_5_1 requires storage_compatibility_mode DSE_5_1); " +
-                             "use AllowAllCIDRAuthorizer until then";
+                             "(DSE_5_1 stays before 5.0, like HCD_1); use AllowAllCIDRAuthorizer until then";
         String authenticatorRefusal = "authenticator " + mutualTls.getClass().getName() + " reads " +
                                       "system_auth.identity_to_role, which DSE 5.1 does not have: this software " +
                                       "creates it only with storage_compatibility_mode UPGRADING or NONE, after the " +
-                                      "upgrade (internode_compatibility_mode DSE_5_1 requires " +
-                                      "storage_compatibility_mode DSE_5_1); use PasswordAuthenticator until then";
-        String refusal = "internode_compatibility_mode DSE_5_1 refused: " + networkRefusal + ". " + cidrRefusal + ". " +
+                                      "upgrade (DSE_5_1 stays before 5.0, like HCD_1); use PasswordAuthenticator " +
+                                      "until then";
+        String refusal = "storage_compatibility_mode DSE_5_1 refused: " + networkRefusal + ". " + cidrRefusal + ". " +
                          authenticatorRefusal;
         assertThatThrownBy(() -> AuthConfig.validateAgainstDseSystemAuth(dse51, mutualTls, NETWORK, CIDR))
         .isInstanceOf(ConfigurationException.class)

@@ -138,6 +138,8 @@ public class DseSchemaLoadTest extends CQLTester
 
     private InternodeCompatibilityMode modeBefore;
 
+    private StorageCompatibilityMode storageModeBefore;
+
     /**
      * The native network (and so {@code StorageService.initServer}) is started once, in NONE mode: in DSE_6 mode a
      * fresh node that has not bootstrapped is refused (the guards of the upgrade), and an upgraded node always starts bootstrapped.
@@ -152,6 +154,8 @@ public class DseSchemaLoadTest extends CQLTester
     public void saveMode()
     {
         modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
     }
 
     /**
@@ -166,6 +170,7 @@ public class DseSchemaLoadTest extends CQLTester
     public void dropDseKeyspacesAndRestoreMode() throws Throwable
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
         for (String keyspace : EXPECTED_STRATEGIES.keySet())
             if (!SchemaConstants.isReplicatedSystemKeyspace(keyspace))
                 schemaChange("DROP KEYSPACE IF EXISTS " + keyspace);
@@ -189,7 +194,7 @@ public class DseSchemaLoadTest extends CQLTester
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         // the DDL of the checks (ALTER TABLE, and ALTER KEYSPACE refused for its strategy) would meet the schema freeze of the mode
-        try (WithProperties allowDdl = new WithProperties().set(CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        try (WithProperties allowDdl = new WithProperties().set(CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
         {
             loadAndCheckDseSchema(true);
         }
@@ -434,8 +439,8 @@ public class DseSchemaLoadTest extends CQLTester
             StorageService.instance.setUpDistributedSystemKeyspaces();
             StorageService.instance.setUpDistributedSystemKeyspaces();
             for (String keyspace : SchemaConstants.REPLICATED_SYSTEM_KEYSPACE_NAMES)
-                assertThat(appender.list.stream().filter(e -> e.getFormattedMessage().startsWith("internode_compatibility_mode DSE_6: " + keyspace +
-                                                                                                    " keeps the definition it was loaded with")))
+                assertThat(appender.list.stream().filter(e -> e.getFormattedMessage().startsWith(
+                    "storage_compatibility_mode DSE_6_8: " + keyspace + " keeps the definition it was loaded with")))
                 .as(keyspace).hasSize(1);
         });
 

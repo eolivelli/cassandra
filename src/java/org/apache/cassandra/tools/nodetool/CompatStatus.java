@@ -27,27 +27,30 @@ import javax.management.AttributeNotFoundException;
 
 import com.google.common.annotations.VisibleForTesting;
 import io.airlift.airline.Command;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.service.Dse6AccessControlCheck;
 import org.apache.cassandra.tools.NodeProbe;
 import org.apache.cassandra.tools.NodeTool;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 /**
- * Shows the compatibility modes the node runs with, the sstable format it writes, what it knows about its peers'
+ * Shows the compatibility mode the node runs with, the sstable format it writes, what it knows about its peers'
  * messaging versions, the DSE peers it sees in gossip or has identified by a handshake, the DSE 6 peers it has on
- * record, the SAI on-disk version it pins for a rollback to DSE, the traces of the DSE features it does not support
- * that it ignored, the DSE access controls it does not enforce and the requests it refused because of the upgrade:
- * the operator's view during an in-place upgrade from DataStax Enterprise 6. In {@code DSE_5_1}, the upgrade from
- * DataStax Enterprise 5.1, the peers are the DSE 5.1 ones and the record that of the DSE 5.1 peers, the traces and the
- * access controls those DSE 5.1 has, and no SAI version is pinned; the help text is left as it was.
+ * record, the traces of the DSE features it does not support that it ignored, the DSE access controls it does not
+ * enforce and the requests it refused because of the upgrade: the operator's view during an in-place upgrade from
+ * DataStax Enterprise 6. In the DSE 5.1 compatibility mode, the upgrade from DataStax Enterprise 5.1, the peers are the
+ * DSE 5.1 ones and the record that of the DSE 5.1 peers, the traces and the access controls those DSE 5.1 has; the
+ * help text is left as it was.
  */
-@Command(name = "compatstatus", description = "Print the internode and storage compatibility modes, the sstable format written, the messaging version of every known peer, the DSE peers seen in gossip or identified by a handshake, the DSE 6 peers on record, the SAI on-disk version pinned, the traces of the DSE features not supported that were ignored, the DSE access controls not enforced and the requests refused during the upgrade")
+@Command(name = "compatstatus", description = "Print the storage compatibility mode, the sstable format written, " +
+                                              "the messaging version of every known peer, the DSE peers seen in " +
+                                              "gossip or identified by a handshake, the DSE 6 peers on record, the " +
+                                              "traces of the DSE features not supported that were ignored, the DSE " +
+                                              "access controls not enforced and the requests refused during the " +
+                                              "upgrade")
 public class CompatStatus extends NodeTool.NodeToolCmd
 {
-    private static final String DSE_6 = InternodeCompatibilityMode.DSE_6.name();
-    private static final String DSE_5_1 = InternodeCompatibilityMode.DSE_5_1.name();
     /** What is printed for an attribute the node does not have: a server older than this nodetool. */
     private static final String NOT_REPORTED = "unknown (this node does not report them)";
 
@@ -56,14 +59,13 @@ public class CompatStatus extends NodeTool.NodeToolCmd
     {
         PrintStream out = probe.output().out;
         // the first attribute tells a server without any of them, which has no compatibility status to report
-        String mode = ifReported(probe::getInternodeCompatibilityMode);
+        String mode = ifReported(probe::getStorageCompatibilityMode);
         if (mode == null)
         {
-            out.printf("Internode compatibility mode : unknown (this node does not report its compatibility status)%n");
+            out.printf("Storage compatibility mode   : unknown (this node does not report its compatibility status)%n");
             return;
         }
-        out.printf("Internode compatibility mode : %s%n", mode);
-        out.printf("Storage compatibility mode   : %s%n", probe.getStorageCompatibilityMode());
+        out.printf("Storage compatibility mode   : %s%n", mode);
         out.printf("SSTable format written       : %s%n", probe.getSSTableFormatVersion());
 
         // raw values: a peer speaking the pre-4.0 dialect is recorded at its version (11 for a DSE node in DSE_6 mode, by the
@@ -84,16 +86,20 @@ public class CompatStatus extends NodeTool.NodeToolCmd
         for (Map.Entry<String, Integer> e : versions.entrySet())
         {
             int version = e.getValue();
-            String note = version < MessagingService.VERSION_40 ? "  (pre-4.0 dialect)"
-                                                                : isDseGossipValue(version) ? "  (DSE 6 node known from gossip only; reachable in DSE_6 mode only)" : "";
+            String note = version < MessagingService.VERSION_40
+                          ? "  (pre-4.0 dialect)"
+                          : isDseGossipValue(version)
+                            ? "  (DSE 6 node known from gossip only; reachable in the DSE 6 compatibility mode only)"
+                            : "";
             out.printf("  %-45s %d%s%n", e.getKey(), version, note);
         }
 
-        // the DSE peers and their record exist in DSE_6 and DSE_5_1 modes, the access-control check too;
-        // the record's entries that are not addresses with port are counted and listed too
-        boolean dse6 = DSE_6.equals(mode);
-        boolean dse51 = DSE_5_1.equals(mode);
-        String notInTheMode = " (internode_compatibility_mode " + mode + ')';
+        // the DSE peers and their record exist in the DSE 6 and DSE 5.1 modes, the access-control check too; the
+        // record's entries that are not addresses with port are counted and listed too
+        boolean dse6 = StorageCompatibilityMode.DSE_6_8.name().equals(mode) ||
+                       StorageCompatibilityMode.DSE_6_9.name().equals(mode);
+        boolean dse51 = StorageCompatibilityMode.DSE_5_1.name().equals(mode);
+        String notInTheMode = " (storage_compatibility_mode " + mode + ')';
         if (dse6 || dse51)
             printDsePeers(probe, out);
         else
@@ -108,14 +114,8 @@ public class CompatStatus extends NodeTool.NodeToolCmd
         else
             out.printf("%s%d%s%n", recordLabel, onRecord.size(), onRecord.isEmpty() ? "" : " " + onRecord);
 
-        // the SAI on-disk version a node rolled back to DSE reads, pinned by a startup check in DSE_6 mode
-        if (dse6)
-            printDseSaiVersionPin(probe, out);
-        else
-            out.printf("SAI version pinned           : not checked%s%n", notInTheMode);
-
-        // the traces of the DSE features this software does not support, which refuse the start in DSE_6 and DSE_5_1
-        // mode
+        // the traces of the DSE features this software does not support, which refuse the start in the DSE 6 and
+        // DSE 5.1 modes
         if (dse6 || dse51)
             printDseNonCoreTraces(probe, out);
         else
@@ -151,16 +151,6 @@ public class CompatStatus extends NodeTool.NodeToolCmd
     private static boolean isDseGossipValue(int rawVersion)
     {
         return DseCompat.messagingVersionFromGossip(rawVersion) != rawVersion;
-    }
-
-    private static void printDseSaiVersionPin(NodeProbe probe, PrintStream out)
-    {
-        // the server returns null before the check: an Optional tells it from a server without the attribute
-        Optional<String> pin = ifReported(() -> Optional.ofNullable(probe.getDseSaiVersionPin()));
-        if (pin == null)
-            out.printf("SAI version pinned           : unknown (this node does not report it)%n");
-        else
-            out.printf("SAI version pinned           : %s%n", pin.orElse("unknown (not checked yet)"));
     }
 
     private static void printDseNonCoreTraces(NodeProbe probe, PrintStream out)

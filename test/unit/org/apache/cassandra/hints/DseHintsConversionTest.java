@@ -99,7 +99,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * The conversion of the hints files DataStax Enterprise 6 left on a node upgraded in place into hints files of this
  * software ({@link DseHintsConverter}), on the 6.8.65 and 6.9.26 fixtures: which hints are converted, which are
  * dropped and why, what the new file holds, when the DSE file and its companions are deleted, and that a failure
- * keeps them and does not throw. With {@code internode_compatibility_mode: NONE} nothing is converted. The time the
+ * keeps them and does not throw. Outside the DSE 6 compatibility mode nothing is converted. The time the
  * TTL of the hints is checked against is set by each test, close after the last hint of the fixture.
  */
 public class DseHintsConversionTest extends CQLTester
@@ -1441,7 +1441,8 @@ public class DseHintsConversionTest extends CQLTester
                               .isEqualTo("DSE 6 compatibility mode: dropped " + counts.unknownColumn + " hint(s) of the hints file " +
                                          dseFile.getFileName() + " written by DataStax Enterprise 6 for host " + dse.hostId +
                                          " that name a column this node does not know (column n of " + FIXTURE_KEYSPACE + ".t). " +
-                                         "A repair of those tables once internode_compatibility_mode is dropped brings their writes to the host.");
+                                         "A repair of those tables once storage_compatibility_mode is changed brings " +
+                                         "their writes to the host.");
 
         // the hints kept for the fixture table are its deletions: the one of partition 1 shadows an older row
         String t = FIXTURE_KEYSPACE + ".t";
@@ -1706,7 +1707,8 @@ public class DseHintsConversionTest extends CQLTester
                               .isEqualTo("DSE 6 compatibility mode: dropped the " + records + " hint(s) of the hints file " + dseFile.getFileName() +
                                          " written by DataStax Enterprise 6 for host " + dse.hostId + ", which is not a peer of this node in the " +
                                          "ring (neither in its token metadata nor in system.peers). If that host is part of the cluster, a " +
-                                         "repair of the affected tables once internode_compatibility_mode is dropped brings those writes to it.");
+                                         "repair of the affected tables once storage_compatibility_mode is changed " +
+                                         "brings those writes to it.");
     }
 
     /**

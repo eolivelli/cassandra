@@ -122,7 +122,7 @@ public class DseViewWireFormatTest extends CQLTester
     @BeforeClass
     public static void allowDdlInDse6Mode()
     {
-        allowDdl = new WithProperties().set(CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true);
+        allowDdl = new WithProperties().set(CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true);
     }
 
     @AfterClass

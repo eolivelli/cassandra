@@ -29,7 +29,7 @@ import org.apache.cassandra.serializers.MarshalException;
 import org.apache.cassandra.utils.JsonUtils;
 
 /**
- * The gossip of the DSE 5.1 compatibility mode ({@code internode_compatibility_mode: DSE_5_1}). DSE 5.1 has the
+ * The gossip of the DSE 5.1 compatibility mode ({@code storage_compatibility_mode: DSE_5_1}). DSE 5.1 has the
  * application states of Apache Cassandra 3.11, ordinals 0 to 24 ({@code X1} to {@code X10} at 15 to 24, which it never
  * publishes nor reads), and this software's ordinals 0 to 14 mean the same there; so gossip with a DSE 5.1 node keeps
  * this software's ordinals, and its states at 15 to 20 land in DSE 5.1's unused padding states. A state at an ordinal

@@ -62,7 +62,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * nothing. DSE names its files {@code <host id>-<timestamp>-v<version>.hints}, which the catalog's file-name filter
  * does not match, so the catalog never opens, delivers or moves the file aside as corrupt, in either mode, and logs
  * nothing about it. Its descriptor has the 3.0 layout but DSE's own version (-1), which this software does not know.
- * In {@code internode_compatibility_mode: DSE_6} the file is converted when hints dispatch starts, not when the catalog
+ * In the DSE 6 compatibility mode the file is converted when hints dispatch starts, not when the catalog
  * loads (see {@link DseHintsConversionTest}); with {@code NONE} it is left alone for good.
  */
 public class DseHintsFileTest

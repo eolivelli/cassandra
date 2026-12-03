@@ -58,11 +58,10 @@ import org.apache.cassandra.streaming.StreamOperation;
 import org.apache.cassandra.streaming.StreamPlan;
 import org.apache.cassandra.streaming.StreamResultFuture;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL;
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS;
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.REPLACE_ADDRESS;
-import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_CURRENT_VERSION;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.distributed.api.TokenSupplier.evenlyDistributedTokens;
 import static org.apache.cassandra.distributed.shared.NetworkTopology.singleDcNetworkTopology;
@@ -79,12 +78,14 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * <p>
  * A node may only run in {@code DSE_6} mode once it has joined a ring (a former DSE node has), so the nodes
  * are started without the mode first, on the storage settings DSE reads (trie {@code bb}, numeric generations,
- * {@code HCD_1}), and restarted in the mode: the same restart as an upgraded DSE node.
+ * {@code HCD_1}), and restarted in the mode ({@code DSE_6_8}): the same restart as an upgraded DSE node.
  */
 public class Dse6GuardsTest extends TestBaseImpl
 {
-    private static final String REFUSED = "is refused while the DSE 6 upgrade is in progress (internode_compatibility_mode: DSE_6)";
-    private static final String SCHEMA_FROZEN = "schema changes are frozen during the DSE 6 upgrade; run them after the flag is dropped";
+    private static final String REFUSED = "is refused while the DSE 6 upgrade is in progress " +
+                                          "(storage_compatibility_mode: DSE_6_8)";
+    private static final String SCHEMA_FROZEN = "schema changes are frozen during the DSE 6 upgrade; run them after " +
+                                                "the switch to storage_compatibility_mode HCD_1";
     /** A DSE node that exists only in the gossip state injected on node 1. */
     static final String DSE_NODE = "127.0.10.99:7012";
     /** A subnet of its own: in-JVM clusters of other suites on 127.0.0.x must not reach these nodes. */
@@ -97,23 +98,15 @@ public class Dse6GuardsTest extends TestBaseImpl
      */
     private WithProperties trieIndexFormatVersion;
 
-    /**
-     * A node in {@code DSE_6} mode refuses to start unless the SAI on-disk version is pinned; these nodes store no DSE
-     * release, so the pin is taken as set: {@code aa} for every test, restored after it.
-     */
-    private WithProperties saiVersionPin;
-
     @Before
     public void setSystemProperties()
     {
         trieIndexFormatVersion = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
-        saiVersionPin = new WithProperties().set(SAI_CURRENT_VERSION, "aa");
     }
 
     @After
     public void restoreSystemProperties()
     {
-        saiVersionPin.close();
         trieIndexFormatVersion.close();
     }
 
@@ -151,7 +144,7 @@ public class Dse6GuardsTest extends TestBaseImpl
     private static void restartInDse6Mode(IInvokableInstance node) throws Throwable
     {
         node.shutdown().get();
-        node.config().set("internode_compatibility_mode", "DSE_6");
+        node.config().set("storage_compatibility_mode", "DSE_6_8");
         node.startup();
     }
 
@@ -161,7 +154,7 @@ public class Dse6GuardsTest extends TestBaseImpl
         try (Cluster cluster = formerDseNodes(2, builder -> {}))
         {
             // the schema is frozen: the property is needed to get a table at all
-            try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 cluster.schemaChange(withKeyspace("CREATE TABLE %s.t (id int PRIMARY KEY, v text)"));
                 cluster.coordinator(1).execute(withKeyspace("CREATE TABLE %s.t2 (id int PRIMARY KEY)"), ConsistencyLevel.ALL);
@@ -229,7 +222,7 @@ public class Dse6GuardsTest extends TestBaseImpl
             NodeToolResult status = node.nodetoolResult("compatstatus");
             status.asserts().success();
             String out = status.getStdout();
-            assertThat(out).contains("Internode compatibility mode : DSE_6");
+            assertThat(out).contains("Storage compatibility mode   : DSE_6_8");
             // the peer of this software is not a DSE peer
             assertThat(out).contains("(0 speaking the pre-4.0 dialect)");
             assertThat(out).contains("DSE 6 peers on record        : 0\n");
@@ -272,8 +265,9 @@ public class Dse6GuardsTest extends TestBaseImpl
     @Test
     public void operationsAndSchemaChangesAreRefusedInDse51Mode() throws Throwable
     {
-        String refused = "is refused while the DSE 5.1 upgrade is in progress (internode_compatibility_mode: DSE_5_1)";
-        String frozen = "schema changes are frozen during the DSE 5.1 upgrade; run them after the flag is dropped";
+        String refused = "is refused while the DSE 5.1 upgrade is in progress (storage_compatibility_mode: DSE_5_1)";
+        String frozen = "schema changes are frozen during the DSE 5.1 upgrade; run them after the switch to " +
+                        "storage_compatibility_mode HCD_1";
         Cluster.Builder builder = Cluster.build(2).withSubnet(SUBNET).withDynamicPortAllocation(true)
                                          .withInstanceInitializer(Dse51NewNodes::install)
                                          .withConfig(c -> {
@@ -282,7 +276,7 @@ public class Dse6GuardsTest extends TestBaseImpl
                                          });
         try (Cluster cluster = builder.start())
         {
-            try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 init(cluster);
                 cluster.schemaChange(withKeyspace("CREATE TABLE %s.t (id int PRIMARY KEY, v text)"));
@@ -324,7 +318,7 @@ public class Dse6GuardsTest extends TestBaseImpl
             NodeToolResult status = node.nodetoolResult("compatstatus");
             status.asserts().success();
             String out = status.getStdout();
-            assertThat(out).contains("Internode compatibility mode : DSE_5_1");
+            assertThat(out).contains("Storage compatibility mode   : DSE_5_1");
             assertThat(out).contains("(0 speaking the pre-4.0 dialect)");
             assertThat(out).contains("DSE peers                    : 0\n");
             assertThat(out).contains("DSE 5.1 peers on record      : 0\n");
@@ -351,7 +345,7 @@ public class Dse6GuardsTest extends TestBaseImpl
             for (boolean autoBootstrap : new boolean[]{ true, false })
             {
                 IInstanceConfig config = cluster.newInstanceConfig();
-                config.set("auto_bootstrap", autoBootstrap).set("internode_compatibility_mode", "DSE_6");
+                config.set("auto_bootstrap", autoBootstrap).set("storage_compatibility_mode", "DSE_6_8");
                 IInvokableInstance newNode = cluster.bootstrap(config);
                 Throwable failure = catchThrowable(() -> newNode.startup(cluster));
                 assertThat(failure).as("auto_bootstrap " + autoBootstrap).isNotNull();
@@ -361,7 +355,7 @@ public class Dse6GuardsTest extends TestBaseImpl
 
             // a replacement of node 1 (its address, on a fresh directory) is refused too
             IInstanceConfig replacement = cluster.newInstanceConfig();
-            replacement.set("auto_bootstrap", true).set("internode_compatibility_mode", "DSE_6");
+            replacement.set("auto_bootstrap", true).set("storage_compatibility_mode", "DSE_6_8");
             IInvokableInstance replacing = cluster.bootstrap(replacement);
             String replaced = cluster.get(1).broadcastAddress().getAddress().getHostAddress() + ':' + cluster.get(1).broadcastAddress().getPort();
             Throwable failure;
@@ -371,10 +365,11 @@ public class Dse6GuardsTest extends TestBaseImpl
             }
             assertThat(failure).isNotNull();
             assertThat(messages(failure)).contains("replacing a node " + REFUSED)
-                                         .contains("a replacement cannot start in internode_compatibility_mode DSE_6; remove the node lost " +
-                                                   "for good instead, a DSE 6 node or a node of this software (nodetool removenode once every " +
-                                                   "DSE 6 node still in the cluster is lost, nodetool assassinate otherwise), and add a new node " +
-                                                   "once the upgrade is finished");
+                                         .contains("a replacement cannot start in the DSE 6 compatibility mode; " +
+                                                   "remove the node lost for good instead, a DSE 6 node or a node of " +
+                                                   "this software (nodetool removenode once every DSE 6 node still " +
+                                                   "in the cluster is lost, nodetool assassinate otherwise), and add " +
+                                                   "a new node once the upgrade is finished");
             shutdownIfRunning(replacing);
 
             cluster.get(1).nodetoolResult("status").asserts().success();
@@ -494,12 +489,13 @@ public class Dse6GuardsTest extends TestBaseImpl
             node.shutdown().get();
             Throwable failure = catchThrowable(node::startup);
             assertThat(failure).isNotNull();
-            assertThat(messages(failure)).contains("internode_compatibility_mode DSE_6 refused: DSE access controls that this software does not enforce would grant access if ignored");
+            assertThat(messages(failure)).contains("storage_compatibility_mode DSE_6_8 refused: DSE access controls " +
+                                                   "that this software does not enforce would grant access if ignored");
             shutdownIfRunning(node);
 
             // nothing of the refusal stays behind: started with the override, the grant removed while the node is up, the node
             // restarts without any property
-            try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
+            try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
             {
                 node.startup();
             }
@@ -517,7 +513,7 @@ public class Dse6GuardsTest extends TestBaseImpl
         {
             // a table as DSE's RESTRICT ROWS ON <table> USING tenant leaves it (0x74656e616e74 is 'tenant' in UTF-8); the schema
             // is frozen in DSE_6 mode, the property lets the test create it
-            try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 cluster.schemaChange(withKeyspace("CREATE TABLE %s.restricted (tenant text PRIMARY KEY, v int) " +
                                                   "WITH extensions = {'DSE_RLACA': 0x74656e616e74, 'other': 0x02}"));
@@ -548,7 +544,7 @@ public class Dse6GuardsTest extends TestBaseImpl
             assertThat(node.logs().grep("schema extensions").getResult()).noneMatch(line -> line.contains("WARN"));
 
             // the override drops it knowingly
-            try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
+            try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
             {
                 node.runOnInstance(Dse6GuardsTest::localPass);
             }
@@ -564,11 +560,11 @@ public class Dse6GuardsTest extends TestBaseImpl
 
             // nothing of the refusal stays behind: started with the override, the extension removed while the node is up, the
             // node restarts without any property
-            try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
+            try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
             {
                 node.startup();
             }
-            try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 cluster.schemaChange(withKeyspace("ALTER TABLE %s.restricted WITH extensions = {'other': 0x02}"));
             }
@@ -591,14 +587,15 @@ public class Dse6GuardsTest extends TestBaseImpl
 
             // the keyspace of DSE Advanced Replication, empty, as DSE creates it; the schema is frozen in DSE_6 mode, the
             // property lets the test create it
-            try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 cluster.schemaChange("CREATE KEYSPACE dse_advrep WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}");
             }
-            String refusal = "internode_compatibility_mode DSE_6 refused: found traces of DSE features that this software does not " +
-                             "support; only DSE core (the Cassandra workload) can be upgraded. DSE Advanced Replication: keyspace " +
-                             "dse_advrep. Roll this node back to DSE, remove them there (stop Advanced Replication, migrate what its " +
-                             "keyspace holds if it is needed and drop it, empty or not) and upgrade it again";
+            String refusal = "storage_compatibility_mode DSE_6_8 refused: found traces of DSE features that this " +
+                             "software does not support; only DSE core (the Cassandra workload) can be upgraded. DSE " +
+                             "Advanced Replication: keyspace dse_advrep. Roll this node back to DSE, remove them " +
+                             "there (stop Advanced Replication, migrate what its keyspace holds if it is needed and " +
+                             "drop it, empty or not) and upgrade it again";
             Throwable check = catchThrowable(() -> node.runOnInstance(Dse6GuardsTest::nonCoreTracesCheck));
             assertThat(check).isNotNull();
             assertThat(messages(check)).contains(refusal);
@@ -606,7 +603,7 @@ public class Dse6GuardsTest extends TestBaseImpl
             // the node does not start again in DSE_6 mode while the keyspace exists; the override of the entries of
             // nodes/peers does not cover it
             node.shutdown().get();
-            try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS, true))
+            try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS, true))
             {
                 Throwable failure = catchThrowable(node::startup);
                 assertThat(failure).isNotNull();
@@ -622,7 +619,7 @@ public class Dse6GuardsTest extends TestBaseImpl
         try (Cluster cluster = formerDseNodes(1, builder -> {}))
         {
             IInvokableInstance node = cluster.get(1);
-            try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 cluster.schemaChange(withKeyspace("CREATE TABLE %s.searched (k int PRIMARY KEY, v text)"));
             }
@@ -642,8 +639,9 @@ public class Dse6GuardsTest extends TestBaseImpl
             node.shutdown().get();
             Throwable failure = catchThrowable(node::startup);
             assertThat(failure).isNotNull();
-            assertThat(messages(failure)).contains("internode_compatibility_mode DSE_6 refused: found traces of DSE features that this software " +
-                                                   "does not support; only DSE core (the Cassandra workload) can be upgraded. DSE Search: " +
+            assertThat(messages(failure)).contains("storage_compatibility_mode DSE_6_8 refused: found traces of DSE " +
+                                                   "features that this software does not support; only DSE core (the " +
+                                                   "Cassandra workload) can be upgraded. DSE Search: " +
                                                    "index " + KEYSPACE + ".searched.searched_solr_query_index (com.datastax.bdp.search.solr." +
                                                    "Cql3SolrSecondaryIndex), directory " + solrData + ". Roll this node back to DSE, remove " +
                                                    "them there (drop the search indexes (DROP SEARCH INDEX ON <keyspace>.<table>); delete the " +
@@ -680,7 +678,7 @@ public class Dse6GuardsTest extends TestBaseImpl
             cluster.get(1).runOnInstance(Dse6GuardsTest::localPass);
             cluster.get(1).runOnInstance(Dse6GuardsTest::quorumPass);
             String out = cluster.get(1).nodetoolResult("compatstatus").getStdout();
-            assertThat(out).contains("Internode compatibility mode : NONE");
+            assertThat(out).contains("Storage compatibility mode   : HCD_1");
             assertThat(out).contains("Requests refused (upgrade)   : 0\n");
             assertThat(cluster.get(1).logs().grep("DSE 6 upgrade status").getResult()).isEmpty();
             assertThat(cluster.get(1).logs().grep("DSE access controls").getResult()).isEmpty();
@@ -692,7 +690,7 @@ public class Dse6GuardsTest extends TestBaseImpl
             cluster.get(1).shutdown().get();
             cluster.get(1).startup();
             assertThat(cluster.get(1).nodetoolResult("compatstatus").getStdout())
-            .contains("Non-core DSE traces          : not checked (internode_compatibility_mode NONE)\n");
+            .contains("Non-core DSE traces          : not checked (storage_compatibility_mode HCD_1)\n");
             assertThat(cluster.get(1).logs().grep("trace of DSE Search").getResult()).isEmpty();
         }
     }

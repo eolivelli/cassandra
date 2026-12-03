@@ -33,15 +33,14 @@ import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.FileUtils;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL;
-import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_CURRENT_VERSION;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
 /**
- * The startup check of the materialized views of a node in {@code internode_compatibility_mode: DSE_6}, through the
+ * The startup check of the materialized views of a node in the DSE 6 compatibility mode, through the
  * start of an instance ({@code DseViewHiddenColumnCatalog.checkViewsAtStartup}): a node whose data directories hold
  * DSE's {@code system_schema.hidden_columns} starts with its views, one whose data directories do not hold it does not;
  * in {@code DSE_5_1} the table is not read.
@@ -54,8 +53,7 @@ public class Dse6ViewStartupTest extends TestBaseImpl
     @Test
     public void aNodeWithViewsStartsInDse6ModeOnlyWithDsesTableOfHiddenColumns() throws Throwable
     {
-        // the SAI on-disk version is pinned to aa, the one DSE 6.8 writes, as on a node upgraded from DSE 6.8
-        try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION).set(SAI_CURRENT_VERSION, "aa");
+        try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
              Cluster cluster = Cluster.build(1)
                                       .withDynamicPortAllocation(true)
                                       .withConfig(c -> c.set("storage_compatibility_mode", "HCD_1")
@@ -97,7 +95,7 @@ public class Dse6ViewStartupTest extends TestBaseImpl
                 assertThat(cluster.coordinator(1).execute(withKeyspace("SELECT pk, ck FROM %s.t_by_v WHERE v = 'a'"), ConsistencyLevel.ONE).length).isEqualTo(1);
             }
             node.shutdown().get();
-            node.config().set("internode_compatibility_mode", "DSE_6")
+            node.config().set("storage_compatibility_mode", "DSE_6_8")
                          // the in-JVM default, which the mode turns off (Dse6ModeSmokeTest shows the numeric generations it writes)
                          .set("uuid_sstable_identifiers_enabled", true);
 
@@ -147,7 +145,7 @@ public class Dse6ViewStartupTest extends TestBaseImpl
     }
 
     /**
-     * A node in {@code internode_compatibility_mode: DSE_5_1} starts with its views without DSE 6's
+     * A node in {@code storage_compatibility_mode: DSE_5_1} starts with its views without DSE 6's
      * {@code system_schema.hidden_columns}, which it does not read: DSE 5.1's views have no hidden column. The view is
      * created by this software here; a view as DSE 5.1.51 stored it, with no {@code version} column (a view of version
      * 0), is loaded from the schema fixture of DSE 5.1.51 by {@code Dse6AccessControlCheckTest}.
@@ -166,7 +164,7 @@ public class Dse6ViewStartupTest extends TestBaseImpl
                                       .start())
         {
             IInvokableInstance node = cluster.get(1);
-            try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 init(cluster);
                 cluster.schemaChange(withKeyspace("CREATE TABLE %s.t (pk int, ck int, v text, PRIMARY KEY (pk, ck))"));

@@ -111,8 +111,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * A former DSE node that was not drained before the switch (a crash, a killed process) leaves the active
  * commit log segment behind, in DSE's segment version 680. This software replays it: the segment version
  * maps to the DSE 6.8 messaging version, whose mutation layout the partition update serializer reads. The
- * replay does not depend on {@code internode_compatibility_mode}: each case runs with the modes a former DSE
- * node uses ({@code DSE_6}, storage {@code HCD_1}) and with the defaults, and gets the same result.
+ * replay does not depend on the DSE 6 compatibility mode: each case runs with the mode a former DSE node uses
+ * (storage {@code DSE_6_8} or {@code DSE_6_9}) and with the defaults, and gets the same result.
  * <p>
  * The fixture segments hold the inserts and deletions of the collection table {@code test_ks_fixture.t}
  * (see {@code test/data/dse-compat/README.md}; the 6.9.26 segment holds them twice, from two runs of the fixture
@@ -298,7 +298,8 @@ public class DseCommitLogReplayTest extends CQLTester
     @Test
     public void replaysTheSegmentOfDse6865InDse6Mode() throws Throwable
     {
-        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1, () -> replayAndVerify(DseVersion.DSE_6_8_65));
+        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.DSE_6_8,
+                  () -> replayAndVerify(DseVersion.DSE_6_8_65));
     }
 
     @Test
@@ -310,7 +311,8 @@ public class DseCommitLogReplayTest extends CQLTester
     @Test
     public void replaysTheSegmentOfDse6926InDse6Mode() throws Throwable
     {
-        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1, () -> replayAndVerify(DseVersion.DSE_6_9_26));
+        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.DSE_6_9,
+                  () -> replayAndVerify(DseVersion.DSE_6_9_26));
     }
 
     @Test
@@ -322,14 +324,14 @@ public class DseCommitLogReplayTest extends CQLTester
     @Test
     public void dse6ModeDeletesTheReplayedDse6865Segment() throws Throwable
     {
-        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1,
+        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.DSE_6_8,
                   () -> assertDeleted(replayAsAtStartup()));
     }
 
     @Test
     public void dse6ModeDeletesTheReplayedDse6926Segment() throws Throwable
     {
-        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1,
+        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.DSE_6_9,
                   () -> assertDeleted(replay(DseVersion.DSE_6_9_26, ColumnFamilyStore.FlushReason.STARTUP)));
     }
 
@@ -361,7 +363,7 @@ public class DseCommitLogReplayTest extends CQLTester
     @Test
     public void dse6ModeDeletesEveryDseSegmentOfTheStartupReplay() throws Throwable
     {
-        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1, () -> {
+        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.DSE_6_8, () -> {
             createFixtureSchema(DseVersion.DSE_6_8_65);
             Path segment = DseFixtures.unpackCommitLogSegment(DseVersion.DSE_6_8_65, folder.newFolder().toPath());
             long nextId = CommitLogDescriptor.fromFileName(segment.getFileName().toString()).id + 1;
@@ -408,7 +410,7 @@ public class DseCommitLogReplayTest extends CQLTester
         }
         Path segment = segment(folder.newFolder().toPath(), CommitLogDescriptor.VERSION_40, List.of(serialized));
 
-        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1, () -> {
+        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.DSE_6_8, () -> {
             List<String> lines = segmentLines(() -> {
                 Map<Keyspace, Integer> replayed = CommitLog.instance.recoverSegmentsOnDiskNoArchive(
                     ColumnFamilyStore.FlushReason.STARTUP, new File[]{ new File(segment) });
@@ -445,7 +447,7 @@ public class DseCommitLogReplayTest extends CQLTester
     @Test
     public void dse6ModeDeletesTheSegmentOnlyAtTheStartupReplay() throws Throwable
     {
-        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1,
+        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.DSE_6_8,
                   () -> assertKept(replay(DseVersion.DSE_6_8_65, ColumnFamilyStore.FlushReason.REMOTE_REPLAY)));
     }
 
@@ -764,10 +766,10 @@ public class DseCommitLogReplayTest extends CQLTester
                 List<Path> segments = dse51.unpackCommitLogSegments(dse51.killedCommitLogDirectory(),
                                                                     folder.newFolder().toPath());
                 File[] files = segments.stream().map(File::new).toArray(File[]::new);
-                // NONE with the default storage mode, as a node that dropped the flag
+                // NONE with the default storage mode, as a node that left the mode
                 StorageCompatibilityMode storage = mode == InternodeCompatibilityMode.NONE
                                                    ? StorageCompatibilityMode.NONE
-                                                   : StorageCompatibilityMode.HCD_1;
+                                                   : StorageCompatibilityMode.DSE_6_8;
                 withModes(mode, storage, () -> {
                     ColumnFamilyStore.FlushReason startup = ColumnFamilyStore.FlushReason.STARTUP;
                     assertThatThrownBy(() -> CommitLog.instance.recoverSegmentsOnDiskNoArchive(startup, files))
@@ -1433,12 +1435,12 @@ public class DseCommitLogReplayTest extends CQLTester
 
     /**
      * The schema the fixture segment was written with, created before its replay: in {@code DSE_6} mode the schema is
-     * frozen ({@code DseUpgradeGuards}), so {@code cassandra.internode_compatibility_mode.allow_ddl} allows the schema
+     * frozen ({@code DseUpgradeGuards}), so {@code cassandra.storage_compatibility_mode.allow_ddl} allows the schema
      * changes for the duration.
      */
     private void createFixtureSchema(DseVersion version) throws Throwable
     {
-        try (WithProperties allowDdl = new WithProperties().set(CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        try (WithProperties allowDdl = new WithProperties().set(CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
         {
             for (String statement : DseFixtures.fixtureSchema(version))
                 execute(statement);

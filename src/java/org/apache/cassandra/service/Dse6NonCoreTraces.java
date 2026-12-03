@@ -63,10 +63,10 @@ import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.FBUtilities;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE;
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS;
 
 /**
- * In {@code internode_compatibility_mode: DSE_6}, refuses to start while the node finds any trace of the DSE features
+ * In the DSE 6 compatibility mode, refuses to start while the node finds any trace of the DSE features
  * this software does not support and never will: DSE Search (Solr), DSE Graph, DSE Analytics (Spark, Hive), DSEFS and
  * CFS, and DSE Advanced Replication. Only DSE core, the Cassandra workload, is upgraded. The traces, even empty
  * ones:
@@ -106,7 +106,7 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_
  * read is listed as well, and the collection goes on. The entries of {@code nodes/peers} may be stale: DSE records a
  * peer's workloads when that peer gossips them, and this software never rewrites the file, so the entry of a node
  * restarted as a Cassandra-only node while this node was down keeps its old workloads.
- * {@code cassandra.internode_compatibility_mode.ignore_dse_peer_workloads=true} ignores those entries only (and an
+ * {@code cassandra.storage_compatibility_mode.ignore_dse_peer_workloads=true} ignores those entries only (and an
  * unreadable {@code nodes/peers}), with a warning on every start; every other trace describes this node's own disk or
  * the schema of the whole cluster, is never stale, and has no override. An absent {@code nodes/local} or
  * {@code nodes/peers} holds no workload to check: it is not a trace, and is not reported. With {@code NONE} nothing
@@ -119,7 +119,7 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_
  * refusals of the mode, the node has written its first files by then (the import of DSE's node metadata, its local
  * metadata, commit log segments), so a refused node goes back to DSE by a rollback, which the refusal names.
  * <p>
- * In {@code internode_compatibility_mode: DSE_5_1} ({@link #verifyDse51AtStartup}) the traces are those DSE 5.1.51
+ * In {@code storage_compatibility_mode: DSE_5_1} ({@link #verifyDse51AtStartup}) the traces are those DSE 5.1.51
  * leaves, read from the rows of {@code system_schema} before the schema is loaded, whose load fails on some of them
  * (a compaction class of DSE, a keyspace of {@code LocalStrategy} of DSE Graph) with an error that names no DSE
  * feature:
@@ -150,6 +150,11 @@ public final class Dse6NonCoreTraces
 {
     private static final Logger logger = LoggerFactory.getLogger(Dse6NonCoreTraces.class);
 
+    /** The start of every refusal of the check, naming the storage mode. */
+    static String refused()
+    {
+        return "storage_compatibility_mode " + DatabaseDescriptor.getStorageCompatibilityMode() + " refused: ";
+    }
     /** The directory DSE Search keeps its index files in, in the first data directory by default. */
     public static final String SOLR_DATA = "solr.data";
     static final String THIS_NODE = "this node (nodes/local)";
@@ -402,15 +407,6 @@ public final class Dse6NonCoreTraces
     }
 
     /**
-     * The start of the refusals: {@code internode_compatibility_mode DSE_6 refused: }, or {@code DSE_5_1} in that
-     * mode.
-     */
-    static String refused()
-    {
-        return "internode_compatibility_mode " + DseCompat.textMode() + " refused: ";
-    }
-
-    /**
      * Runs the check of {@code DSE_5_1} on the rows of {@code system_schema}, before the schema is loaded, and on what
      * DSE 5.1 stored in {@code system.local} and {@code system.peers}, once {@code Dse51SystemTables} has read it; does
      * nothing in the other modes.
@@ -457,7 +453,7 @@ public final class Dse6NonCoreTraces
                                        row.getString("view_name"),
                                row.has("compaction") ? row.getFrozenTextMap("compaction").get("class") : null);
         addSolrDataTraces(traces, DatabaseDescriptor.getAllDataFileLocations());
-        verify(traces, INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getBoolean());
+        verify(traces, STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getBoolean());
     }
 
     /** The rows of {@code columns} of the table {@code table} of {@code system_schema}, as stored. */
@@ -829,7 +825,7 @@ public final class Dse6NonCoreTraces
         addSearchIndexTraces(traces, keyspaces);
         addUnloadableIndexTraces(traces, keyspaces, INDEX_UNKNOWN_IGNORE.getBoolean());
         addSolrDataTraces(traces, DatabaseDescriptor.getAllDataFileLocations());
-        verify(traces, INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getBoolean());
+        verify(traces, STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getBoolean());
     }
 
     /** Every keyspace of {@code system_schema.keyspaces} with its {@code graph_engine}, null when not set, sorted by name. */
@@ -1031,7 +1027,7 @@ public final class Dse6NonCoreTraces
         }
 
         // the override is reported on every start, also when it changes nothing
-        String key = INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getKey();
+        String key = STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getKey();
         if (unreadablePeers != null)
             logger.warn("DSE's nodes/peers cannot be read and is left unchecked ({}=true): a DSE workload other than Cassandra recorded " +
                         "for a peer would not refuse the start of this node", key, unreadablePeers.cause);
@@ -1202,20 +1198,23 @@ public final class Dse6NonCoreTraces
         boolean peersUnreadable = kinds.contains(Kind.UNREADABLE_NODES_PEERS);
         if (localUnreadable || peersUnreadable)
             sentences.add("Make " + (localUnreadable && peersUnreadable ? "nodes/local and nodes/peers" : localUnreadable ? "nodes/local" : "nodes/peers") +
-                          " readable: the files DSE wrote in the metadata directory, left in place in DSE_6 mode (restore them from the " +
+                          " readable: the files DSE wrote in the metadata directory, left in place in the DSE 6 mode " +
+                          "(restore them from the " +
                           "copy of the nodes directory made before the upgrade if they are damaged)" +
-                          (peersUnreadable ? "; -D" + INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getKey() + "=true leaves nodes/peers unchecked" : ""));
+                          (peersUnreadable ? "; -D" + STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getKey() + "=true leaves nodes/peers unchecked" : ""));
         if (kinds.contains(Kind.PEER_ENTRY) && dse51)
             sentences.add("An entry of system.peers is stale when that node has since been restarted as a " +
                           "Cassandra-only node or has left the cluster: if every entry listed from system.peers is " +
-                          "stale, start with -D" + INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getKey() +
+                          "stale, start with -D" + STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getKey() +
                           "=true instead (it warns at every start; this node keeps the values it read at its first " +
-                          "start in DSE_5_1 mode, so keep the option until the flag drop)");
+                          "start in DSE_5_1 mode, so keep the option until the switch to storage_compatibility_mode " +
+                          "HCD_1)");
         else if (kinds.contains(Kind.PEER_ENTRY))
             sentences.add("An entry of nodes/peers is stale when that node has since been restarted as a Cassandra-only node or has left " +
                           "the cluster: if every entry listed from nodes/peers is stale, start with -D" +
-                          INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getKey() + "=true instead (it warns at every start; " +
-                          "this software never rewrites nodes/peers, so keep the option until the flag drop)");
+                          STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getKey() + "=true instead (it warns at every start; " +
+                          "this software never rewrites nodes/peers, so keep the option until the switch to " +
+                          "storage_compatibility_mode HCD_1)");
         return refused() + String.join(". ", sentences);
     }
 

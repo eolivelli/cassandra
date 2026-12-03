@@ -47,9 +47,8 @@ import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.service.StorageService;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.apache.cassandra.config.CassandraRelevantProperties.REPLACE_ADDRESS;
-import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_CURRENT_VERSION;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.distributed.api.TokenSupplier.evenlyDistributedTokens;
 import static org.apache.cassandra.distributed.shared.NetworkTopology.singleDcNetworkTopology;
@@ -79,21 +78,18 @@ public class Dse6LostDseNodeTest extends TestBaseImpl
     private static final String RF2 = "ks_rf2";
     private static final int ROWS = 100;
 
-    /** As in {@link Dse6GuardsTest}: the trie version of the mode is a JVM-wide property, and the SAI pin is taken as set. */
+    /** As in {@link Dse6GuardsTest}: the trie version of the mode is a JVM-wide property. */
     private WithProperties trieIndexFormatVersion;
-    private WithProperties saiVersionPin;
 
     @Before
     public void setSystemProperties()
     {
         trieIndexFormatVersion = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
-        saiVersionPin = new WithProperties().set(SAI_CURRENT_VERSION, "aa");
     }
 
     @After
     public void restoreSystemProperties()
     {
-        saiVersionPin.close();
         trieIndexFormatVersion.close();
     }
 
@@ -120,7 +116,7 @@ public class Dse6LostDseNodeTest extends TestBaseImpl
      */
     static void removeLostNodes(Cluster cluster, String[] lostNodes, int[] netVersions, String[] subjects) throws Exception
     {
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
         {
             cluster.schemaChange("CREATE KEYSPACE " + RF2 + " WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 2}");
             cluster.schemaChange("CREATE TABLE " + RF2 + ".t (k int PRIMARY KEY, v text)");
@@ -220,13 +216,12 @@ public class Dse6LostDseNodeTest extends TestBaseImpl
 
         assertRefused(node.nodetoolResult("removenode", hostId),
                       "removenode of " + subject + " lost for good is refused while DSE 6 nodes not known to be lost " +
-                      "are in the cluster " +
-                      "([/" + DSE_NODE + "])");
+                      "are in the cluster ([/" + DSE_NODE + "])");
         assertRefused(node.nodetoolResult("removenode", hostId),
                       "remove the lost node with nodetool assassinate " + lostNode);
         assertRefused(node.nodetoolResult("assassinate", DSE_NODE),
-                      "assassinate is refused while the DSE 6 upgrade is in progress (internode_compatibility_mode: " +
-                      "DSE_6, DSE 6 peers: [");
+                      "assassinate is refused while the DSE 6 upgrade is in progress (storage_compatibility_mode: " +
+                      "DSE_6_8, DSE 6 peers: [");
 
         node.nodetoolResult("assassinate", lostNode).asserts().success();
         await().atMost(1, TimeUnit.MINUTES).pollInterval(1, TimeUnit.SECONDS)
@@ -264,13 +259,14 @@ public class Dse6LostDseNodeTest extends TestBaseImpl
             awaitStatus(node, "DN", address(LOST_DSE_NODE));
             // the upgrade is in progress on node 1, without the mode, because of the lost DSE 6 node: other operations are
             // still refused
-            assertRefused(node.nodetoolResult("move", "1"), "move is refused while the DSE 6 upgrade is in progress (internode_compatibility_mode: " +
-                                                            "NONE, but DSE 6 peers are in the cluster: [/" + LOST_DSE_NODE + "])");
+            assertRefused(node.nodetoolResult("move", "1"),
+                          "move is refused while the DSE 6 upgrade is in progress (storage_compatibility_mode: " +
+                          "HCD_1, but DSE 6 peers are in the cluster: [/" + LOST_DSE_NODE + "])");
             String removalRefused = " is refused while the DSE 6 upgrade is in progress " +
-                                    "(internode_compatibility_mode: NONE, but DSE 6 peers are in the cluster: [/" +
+                                    "(storage_compatibility_mode: HCD_1, but DSE 6 peers are in the cluster: [/" +
                                     LOST_DSE_NODE + "]); a node without the mode cannot tell a DSE 6 node that is " +
                                     "down from one that is up: run the removal from a node in " +
-                                    "internode_compatibility_mode DSE_6 (DSE_5_1 in an upgrade from DSE 5.1)";
+                                    "the DSE 6 compatibility mode (the DSE 5.1 one in an upgrade from DSE 5.1)";
             assertRefused(node.nodetoolResult("removenode", hostId), "removenode" + removalRefused);
             assertRefused(node.nodetoolResult("assassinate", LOST_DSE_NODE), "assassinate" + removalRefused);
 

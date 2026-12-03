@@ -32,7 +32,7 @@ import javax.annotation.Nullable;
  * option. {@code crc_check_chance}, which DSE 5.1.51 removes with a warning, is an option no class supports for this
  * rule: its callers remove it first.
  * <p>
- * The rule refuses, in {@code internode_compatibility_mode: DSE_5_1}, a {@code hints_compression} the node would
+ * The rule refuses, in {@code storage_compatibility_mode: DSE_5_1}, a {@code hints_compression} the node would
  * write such files with ({@code DatabaseDescriptor}, which refuses {@code crc_check_chance} with a text of its own: it
  * has no use in a hints file). The rollback check of {@code dsepreflight} reads a hints file of version 1 as DSE
  * 5.1.51 does: it removes {@code crc_check_chance}, then refuses with this rule.

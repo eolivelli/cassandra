@@ -1098,7 +1098,7 @@ public final class SchemaKeyspace
     }
 
     /**
-     * In {@code internode_compatibility_mode: DSE_5_1}, refuses a schema where a row of {@code system_schema.tables}
+     * In {@code storage_compatibility_mode: DSE_5_1}, refuses a schema where a row of {@code system_schema.tables}
      * has the name or the id of a materialized view of {@code system_schema.views}: the row DSE 5.1.51 leaves on the
      * node where {@code UNRESTRICT ROWS} on a view failed, which keeps DSE 5.1.51 itself from starting the node, and
      * this software too (the two share the id, which fails the build of the schema with an error that does not say
@@ -1156,7 +1156,7 @@ public final class SchemaKeyspace
      */
     public static String dse51TableRowsOfViewsRefusal(List<String> found)
     {
-        return "internode_compatibility_mode DSE_5_1 refused: system_schema.tables holds rows of materialized views " +
+        return "storage_compatibility_mode DSE_5_1 refused: system_schema.tables holds rows of materialized views " +
                "of system_schema.views: " + String.join(", ", found) + ". DSE 5.1.51 leaves such a row on the node " +
                "where UNRESTRICT ROWS on a view failed, after which neither DSE 5.1.51 nor this software can start " +
                "the node; this software does not repair it. If no other node runs this software, on a DSE 5.1 node " +

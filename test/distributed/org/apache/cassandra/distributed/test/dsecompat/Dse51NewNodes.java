@@ -29,7 +29,7 @@ import static net.bytebuddy.matcher.ElementMatchers.named;
 
 /**
  * Nodes of this software that stand for upgraded DSE 5.1 nodes in the in-JVM tests, which cannot hold a DSE 5.1 node:
- * they run in {@code internode_compatibility_mode: DSE_5_1} with the storage settings of the mode from their first
+ * they run in {@code storage_compatibility_mode: DSE_5_1} with the storage settings of the mode from their first
  * start on, so that every sstable they write is a big {@code me} one, as on a node that ran DSE 5.1 before (a first
  * start without the mode would leave big {@code nb} sstables, which a start in the mode refuses). A node in the mode
  * refuses to bootstrap; an upgraded DSE 5.1 node has bootstrapped already, on DSE 5.1, so the refusal is lifted for
@@ -43,11 +43,10 @@ public final class Dse51NewNodes
     {
     }
 
-    /** The settings of the mode: the internode and storage modes, the big format and numeric generations. */
+    /** The settings of the mode: the storage mode, the big format and numeric generations. */
     public static void configure(IInstanceConfig config)
     {
-        config.set("internode_compatibility_mode", "DSE_5_1")
-              .set("storage_compatibility_mode", "DSE_5_1")
+        config.set("storage_compatibility_mode", "DSE_5_1")
               .set("uuid_sstable_identifiers_enabled", false)
               .set("sstable", Map.of("selected_format", "big"));
     }

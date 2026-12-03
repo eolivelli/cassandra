@@ -63,7 +63,7 @@ import org.apache.cassandra.utils.FBUtilities;
  * with any other one cannot be opened by a DSE 5.1 node: it reports the sstable as corrupt and, with its default
  * {@code disk_failure_policy: stop}, does not start. The node flushes and compacts with the compressor of each table
  * (the compression selector and {@code flush_compression} are checked by {@link DatabaseDescriptor}), so in
- * {@code internode_compatibility_mode: DSE_5_1} it refuses to start while a table or a view of its schema is
+ * {@code storage_compatibility_mode: DSE_5_1} it refuses to start while a table or a view of its schema is
  * compressed with another compressor, or encrypted: the encryption of this software is not supported in the mode. The
  * check runs once the schema is loaded and before any keyspace is opened. A table given a {@code min_compress_ratio}
  * is refused too: the big {@code me} sstables written for DSE 5.1 have no uncompressed chunk (DSE 5.1 decompresses
@@ -115,7 +115,7 @@ public final class Dse51Compressors
                                                             "uncompressed chunk, so it would be ignored";
 
     /** The start of the refusal of a schema statement in the mode, for its compression or for a column type. */
-    public static final String STATEMENT_REFUSAL = "internode_compatibility_mode DSE_5_1 refuses the statement: ";
+    public static final String STATEMENT_REFUSAL = "storage_compatibility_mode DSE_5_1 refuses the statement: ";
 
     /** The reason under which the refused statements and the schema changes not applied are counted. */
     public static final String REFUSED_SCHEMA_CHANGE = "schema change with a compressor DSE 5.1 does not read";
@@ -202,7 +202,7 @@ public final class Dse51Compressors
             default:
                 why = "a DSE 5.1 node could not open the sstables this node writes with them";
         }
-        return "internode_compatibility_mode DSE_5_1 refuses the compression parameters of " +
+        return "storage_compatibility_mode DSE_5_1 refuses the compression parameters of " +
                describe(keyspace, table, params, finding) + ": " + why + ". " + READ_BY_DSE51_TEXT +
                "; use one of them without " + CompressionParams.MIN_COMPRESS_RATIO + ", or no compression";
     }
@@ -360,7 +360,7 @@ public final class Dse51Compressors
 
     /**
      * Runs the check of the schema in {@code DSE_5_1}; does nothing in the other modes. With
-     * {@code -Dcassandra.internode_compatibility_mode.ignore_dse51_compression=true} what the check finds is logged at
+     * {@code -Dcassandra.storage_compatibility_mode.ignore_dse51_compression=true} what the check finds is logged at
      * WARN instead, for the start that changes the compression of the tables named. The sstables on disk are checked
      * later in the start, by {@link #verifySSTablesAtStartup}.
      */
@@ -374,7 +374,7 @@ public final class Dse51Compressors
         List<String> withRatio = withMinCompressRatio(keyspaces);
         if (unreadable.isEmpty() && encrypted.isEmpty() && withRatio.isEmpty())
             return;
-        if (CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE51_COMPRESSION.getBoolean())
+        if (CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE51_COMPRESSION.getBoolean())
         {
             logger.warn("{}", ignoredRefusal(unreadable, encrypted, withRatio));
             return;
@@ -387,7 +387,7 @@ public final class Dse51Compressors
      * modes. It runs once the leftovers of the transactions that did not finish are removed from the data directories
      * (so that the files of a rewrite that finished, and those of one that did not, are not taken for sstables) and
      * before any keyspace is opened. With
-     * {@code -Dcassandra.internode_compatibility_mode.ignore_dse51_compression=true} what it finds is logged at WARN
+     * {@code -Dcassandra.storage_compatibility_mode.ignore_dse51_compression=true} what it finds is logged at WARN
      * instead. A compression info file that cannot be read, or a directory that cannot be listed, is logged at WARN
      * ({@link #notReadWarning}), neither refused nor counted in {@code compatstatus}: an sstable whose compression
      * info cannot be read is damaged, which the regular open of the sstables handles under the
@@ -405,7 +405,7 @@ public final class Dse51Compressors
             logger.warn("{}", notReadWarning(onDisk.notRead));
         if (onDisk.unreadableByDse51.isEmpty())
             return;
-        if (CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE51_COMPRESSION.getBoolean())
+        if (CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE51_COMPRESSION.getBoolean())
         {
             logger.warn("{}", ignoredFilesRefusal(onDisk.unreadableByDse51));
             return;
@@ -588,13 +588,13 @@ public final class Dse51Compressors
     {
         int count = count(unreadableByDse51);
         boolean oneTable = unreadableByDse51.size() == 1;
-        return "internode_compatibility_mode DSE_5_1 refused: " + count + (count == 1 ? " sstable" : " sstables") +
+        return "storage_compatibility_mode DSE_5_1 refused: " + count + (count == 1 ? " sstable" : " sstables") +
                " on disk " + (count == 1 ? "is" : "are") + " compressed with a compressor DSE 5.1 does not read, or " +
                "encrypted, although the schema of " + (oneTable ? "its table" : "their tables") + " is not (" +
                describeFiles(unreadableByDse51) + "): a rewrite of them did not finish, or did not run since the " +
                "compression of " + (oneTable ? "that table" : "those tables") + " changed, and a DSE 5.1 node " +
                "could not open them. " + READ_BY_DSE51_TEXT + ". Start this node once more in the mode with -D" +
-               CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE51_COMPRESSION.getKey() + "=true, " +
+               CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE51_COMPRESSION.getKey() + "=true, " +
                "which logs this at WARN instead; then rewrite the sstables of " +
                (oneTable ? "that table" : "those tables") + " (" + REWRITE_COMMANDS + "), and restart the node in " +
                "the mode without that property";
@@ -606,8 +606,8 @@ public final class Dse51Compressors
     {
         int count = count(unreadableByDse51);
         boolean oneTable = unreadableByDse51.size() == 1;
-        return "internode_compatibility_mode DSE_5_1 starts with -D" +
-               CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE51_COMPRESSION.getKey() + "=true " +
+        return "storage_compatibility_mode DSE_5_1 starts with -D" +
+               CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE51_COMPRESSION.getKey() + "=true " +
                "although " + count + (count == 1 ? " sstable" : " sstables") + " on disk " +
                (count == 1 ? "is" : "are") + " compressed with a compressor DSE 5.1 does not read, or encrypted (" +
                describeFiles(unreadableByDse51) + "): rewrite the sstables of " +
@@ -627,7 +627,7 @@ public final class Dse51Compressors
     {
         List<String> named = notRead.subList(0, Math.min(notRead.size(), PATHS_NOT_READ_NAMED));
         int more = notRead.size() - named.size();
-        return "internode_compatibility_mode DSE_5_1 could not check the compressor of the sstables at " +
+        return "storage_compatibility_mode DSE_5_1 could not check the compressor of the sstables at " +
                String.join(", ", named) + (more > 0 ? " and " + more + " more" : "") +
                ": whether a DSE 5.1 node could open them is not known; check those paths before a rollback to DSE 5.1";
     }
@@ -689,12 +689,12 @@ public final class Dse51Compressors
     @VisibleForTesting
     static String refusal(List<String> unreadable, List<String> encrypted, List<String> withRatio)
     {
-        return "internode_compatibility_mode DSE_5_1 refused: " + reasons(unreadable, encrypted, withRatio) + ". " +
+        return "storage_compatibility_mode DSE_5_1 refused: " + reasons(unreadable, encrypted, withRatio) + ". " +
                READ_BY_DSE51_TEXT + ". Start this node once more in the mode with -D" +
-               CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE51_COMPRESSION.getKey() + "=true, " +
+               CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE51_COMPRESSION.getKey() + "=true, " +
                "which logs this at WARN instead; then change the compression of the tables named to one of them " +
                "without " + CompressionParams.MIN_COMPRESS_RATIO + ", or to none (ALTER TABLE or ALTER MATERIALIZED " +
-               "VIEW, with -D" + CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL.getKey() +
+               "VIEW, with -D" + CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL.getKey() +
                "=true too), " + REWRITE_TEXT + ", and restart the node in the mode without those properties";
     }
 
@@ -702,12 +702,12 @@ public final class Dse51Compressors
     @VisibleForTesting
     static String ignoredRefusal(List<String> unreadable, List<String> encrypted, List<String> withRatio)
     {
-        return "internode_compatibility_mode DSE_5_1 starts with -D" +
-               CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE51_COMPRESSION.getKey() + "=true " +
+        return "storage_compatibility_mode DSE_5_1 starts with -D" +
+               CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE51_COMPRESSION.getKey() + "=true " +
                "although " + reasons(unreadable, encrypted, withRatio) + ". " + READ_BY_DSE51_TEXT + ". Change the " +
                "compression of the tables named to one of them without " + CompressionParams.MIN_COMPRESS_RATIO +
                ", or to none (ALTER TABLE or ALTER MATERIALIZED VIEW, with -D" +
-               CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL.getKey() + "=true), " + REWRITE_TEXT +
+               CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL.getKey() + "=true), " + REWRITE_TEXT +
                ", and restart the node without those properties" +
                (unreadable.isEmpty() && encrypted.isEmpty()
                 ? ""

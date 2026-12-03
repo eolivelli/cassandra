@@ -83,16 +83,17 @@ import org.apache.cassandra.service.Dse6NonCoreTraces.IndexClassLoad;
 import org.apache.cassandra.service.Dse6NonCoreTraces.Kind;
 import org.apache.cassandra.service.Dse6NonCoreTraces.Traces;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.msgpack.jackson.dataformat.MessagePackFactory;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE;
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS;
 import static org.apache.cassandra.cql3.QueryProcessor.executeOnceInternal;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * The startup check of {@code internode_compatibility_mode: DSE_6} that refuses any trace of the DSE features this
+ * The startup check of the DSE 6 compatibility mode that refuses any trace of the DSE features this
  * software does not support ({@link Dse6NonCoreTraces}): each kind of trace, the DSE core keyspaces that are not traces,
  * the workloads of DSE's {@code nodes/local} and {@code nodes/peers} (the fixtures written by DSE, and copies of them with
  * other workloads), the override of the entries of {@code nodes/peers}, and {@code NONE}, which reads nothing. In
@@ -101,7 +102,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 public class Dse6NonCoreTracesTest extends CQLTester
 {
-    private static final String OVERRIDE_KEY = INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getKey();
+    private static final String OVERRIDE_KEY = STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getKey();
     private static final String SOLR_INDEX = "com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex";
     private static final String NO_TRACE = "DSE 6 compatibility mode: no trace of DSE Search, Graph, Analytics, DSEFS, CFS or Advanced Replication found";
     private static final String REMEDY_PREFIX = ". Roll this node back to DSE, remove them there (";
@@ -121,11 +122,13 @@ public class Dse6NonCoreTracesTest extends CQLTester
     private static final String PEER_ADVICE = ". An entry of nodes/peers is stale when that node has since been restarted as a Cassandra-only " +
                                               "node or has left the cluster: if every entry listed from nodes/peers is stale, start with -D" +
                                               OVERRIDE_KEY + "=true instead (it warns at every start; this software never rewrites " +
-                                              "nodes/peers, so keep the option until the flag drop)";
-    private static final String FOUND = "internode_compatibility_mode DSE_6 refused: found traces of DSE features that this software does " +
-                                        "not support; only DSE core (the Cassandra workload) can be upgraded. ";
+                                              "nodes/peers, so keep the option until the switch to " +
+                                              "storage_compatibility_mode HCD_1)";
+    private static final String FOUND = "storage_compatibility_mode DSE_6_8 refused: found traces of DSE features " +
+                                        "that this software does not support; only DSE core (the Cassandra workload) " +
+                                        "can be upgraded. ";
 
-    private static final String FOUND_DSE51 = "internode_compatibility_mode DSE_5_1 refused: found traces of DSE " +
+    private static final String FOUND_DSE51 = "storage_compatibility_mode DSE_5_1 refused: found traces of DSE " +
                                               "features that this software does not support; only DSE core (the " +
                                               "Cassandra workload) can be upgraded. ";
     private static final String NO_TRACE_DSE51 = "DSE 5.1 compatibility mode: no trace of DSE Search, Graph, " +
@@ -139,6 +142,8 @@ public class Dse6NonCoreTracesTest extends CQLTester
                                                          "workload Search";
 
     private InternodeCompatibilityMode modeBefore;
+
+    private StorageCompatibilityMode storageModeBefore;
     private File metadataBefore;
     private Path root;
 
@@ -146,6 +151,8 @@ public class Dse6NonCoreTracesTest extends CQLTester
     public void setUp() throws Exception
     {
         modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         metadataBefore = DatabaseDescriptor.getMetadataDirectory();
         root = Files.createTempDirectory("dse6noncore");
         DatabaseDescriptor.setMetadataDirectory(new File(Files.createDirectories(root.resolve("metadata"))));
@@ -156,6 +163,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
     public void tearDown()
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
         DatabaseDescriptor.setMetadataDirectory(metadataBefore);
         new File(root).deleteRecursive();
         Dse6NonCoreTraces.resetStatus();
@@ -335,7 +343,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
 
     // ---- custom indexes of a class this software cannot load ----
 
-    private static final String UNLOADABLE = "internode_compatibility_mode DSE_6 refused: the schema holds custom " +
+    private static final String UNLOADABLE = "storage_compatibility_mode DSE_6_8 refused: the schema holds custom " +
                                              "indexes of a class this software cannot load: ";
     private static final String DROP_INDEXES = "drop the indexes of a class this software cannot load " +
                                                "(DROP INDEX <keyspace>.<index>)";
@@ -451,12 +459,12 @@ public class Dse6NonCoreTracesTest extends CQLTester
         withUnreadable.addUnreadable(Kind.UNREADABLE_NODES_LOCAL, local, new IllegalStateException("broken"));
         assertThatThrownBy(() -> Dse6NonCoreTraces.verify(withUnreadable, false))
         .isInstanceOf(StartupException.class)
-        .hasMessage("internode_compatibility_mode DSE_6 refused: cannot check for traces of DSE features that this " +
+        .hasMessage("storage_compatibility_mode DSE_6_8 refused: cannot check for traces of DSE features that this " +
                     "software does not support; only DSE core (the Cassandra workload) can be upgraded. " +
                     UNLOADABLE_GROUP + missing + "; DSE files that cannot be read: " + local + UNLOADABLE_REMEDY +
                     ". Make nodes/local readable: the files DSE wrote in the metadata directory, left in place in " +
-                    "DSE_6 mode (restore them from the copy of the nodes directory made before the upgrade if they " +
-                    "are damaged)");
+                    "the DSE 6 mode (restore them from the copy of the nodes directory made before the upgrade if " +
+                    "they are damaged)");
     }
 
     @Test
@@ -475,6 +483,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
         // DSE wrote them in the schema the node loads; here the table can only carry them as no-op indexes
         swap(withSearch);
 
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         String search = "DSE Search: index " + table + ".t_solr_query_index (" + SOLR_INDEX + ')';
         String sasi = "index " + table + ".sasi_index (" + SASI_INDEX + ')';
@@ -495,6 +504,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
         // without the DSE Search index
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
         swap(withSasi);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         assertThatThrownBy(Dse6NonCoreTraces::verifyAtStartup).hasMessage(UNLOADABLE + sasi + UNLOADABLE_REMEDY);
         try (WithProperties ignore = new WithProperties().set(INDEX_UNKNOWN_IGNORE, true))
@@ -752,6 +762,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
             solrData.createDirectoriesIfNotExists();
             try
             {
+                DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
                 DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
                 // a check that passed before: its status goes with the refusal
                 Dse6NonCoreTraces.verify(new Traces(), false);
@@ -765,7 +776,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
                 assertThat(Dse6NonCoreTraces.status()).isNull();
 
                 // the override leaves the peer entry out of the refusal only
-                try (WithProperties override = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS, true))
+                try (WithProperties override = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS, true))
                 {
                     assertThatThrownBy(Dse6NonCoreTraces::verifyAtStartup)
                     .hasMessageStartingWith(FOUND + "DSE Search: directory " + solrData + "; DSE Graph: keyspace " + graph +
@@ -781,12 +792,13 @@ public class Dse6NonCoreTracesTest extends CQLTester
             DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
             schemaChange("DROP KEYSPACE dse_advrep");
             executeOnceInternal("UPDATE system_schema.keyspaces SET graph_engine = null WHERE keyspace_name = ?", graph);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
             DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
             assertThatThrownBy(Dse6NonCoreTraces::verifyAtStartup)
             .hasMessage(FOUND + "DSE workloads other than Cassandra: peer 127.0.0.2 (nodes/peers): workloads [Graph]" + REMEDY_PREFIX +
                         "restart the peers listed as plain Cassandra nodes while this node runs, so that its nodes/peers records " +
                         "their new workloads" + REMEDY_SUFFIX + PEER_ADVICE);
-            try (WithProperties override = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS, true))
+            try (WithProperties override = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS, true))
             {
                 assertThat(logsOf(Level.INFO, Dse6NonCoreTraces::verifyAtStartup))
                 .containsExactly(NO_TRACE + " apart from what of nodes/peers is ignored");
@@ -813,10 +825,12 @@ public class Dse6NonCoreTracesTest extends CQLTester
         schemaChange("CREATE KEYSPACE IF NOT EXISTS dse_advrep WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}");
         try
         {
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
             DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
             Path nodes = DseFixtures.installNodesDirectory(DatabaseDescriptor.getMetadataDirectory().toPath(), DseVersion.DSE_6_9_26, false);
             Files.write(nodes.resolve("peers"), new byte[]{ (byte) 0x91, (byte) 0x85, 0x01 });
-            String readable = "Make nodes/peers readable: the files DSE wrote in the metadata directory, left in place in DSE_6 mode (restore " +
+            String readable = "Make nodes/peers readable: the files DSE wrote in the metadata directory, left in " +
+                              "place in the DSE 6 mode (restore " +
                               "them from the copy of the nodes directory made before the upgrade if they are damaged); -D" + OVERRIDE_KEY + "=true leaves nodes/peers unchecked";
             // the collection goes on after the unreadable file: one refusal lists the keyspace too
             assertThatThrownBy(Dse6NonCoreTraces::verifyAtStartup)
@@ -828,7 +842,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
             .hasCauseInstanceOf(RuntimeException.class);
 
             // the override leaves nodes/peers unchecked, with a warning of its own, but not the keyspace
-            try (WithProperties override = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS, true))
+            try (WithProperties override = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS, true))
             {
                 String[] refused = new String[1];
                 List<ILoggingEvent> warnings = new ArrayList<>();
@@ -855,6 +869,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
 
                 DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
                 schemaChange("DROP KEYSPACE dse_advrep");
+                DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
                 DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
                 assertThat(logsOf(Level.INFO, Dse6NonCoreTraces::verifyAtStartup)).containsExactly(NO_TRACE + " apart from what of nodes/peers is ignored");
                 assertThat(Dse6NonCoreTraces.status()).isEqualTo("none but nodes/peers ignored (" + OVERRIDE_KEY + "=true): nodes/peers cannot " +
@@ -865,10 +880,12 @@ public class Dse6NonCoreTracesTest extends CQLTester
                 Files.write(nodes.resolve("local"), new byte[]{ (byte) 0x85, 0x01 });
                 assertThatThrownBy(Dse6NonCoreTraces::verifyAtStartup)
                 .isInstanceOfSatisfying(StartupException.class, e -> assertThat(e.returnCode).isEqualTo(StartupException.ERR_WRONG_DISK_STATE))
-                .hasMessage("internode_compatibility_mode DSE_6 refused: cannot check for traces of DSE features that this software does " +
-                            "not support; only DSE core (the Cassandra workload) can be upgraded. DSE files that cannot be read: nodes/local " +
+                .hasMessage("storage_compatibility_mode DSE_6_8 refused: cannot check for traces of DSE features " +
+                            "that this software does not support; only DSE core (the Cassandra workload) can be " +
+                            "upgraded. DSE files that cannot be read: nodes/local " +
                             "(java.lang.RuntimeException: Failed to read the DSE workloads from the node metadata file " + nodes.resolve("local") +
-                            "), so the workloads of this node are unknown. Make nodes/local readable: the files DSE wrote in the metadata directory, left in place in DSE_6 mode " +
+                            "), so the workloads of this node are unknown. Make nodes/local readable: the files DSE " +
+                            "wrote in the metadata directory, left in place in the DSE 6 mode " +
                             "(restore them from the copy of the nodes directory made before the upgrade if they are damaged)");
             }
         }
@@ -913,6 +930,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
     public void theSchemaOfThisTestNodeHasNoTrace() throws Throwable
     {
         // the keyspaces this software creates, and no nodes directory: the check passes in DSE_6 mode
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         assertThat(logsOf(Level.INFO, Dse6NonCoreTraces::verifyAtStartup)).containsExactly(NO_TRACE);
         assertThat(Dse6NonCoreTraces.status()).isEqualTo("none");
@@ -949,6 +967,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
     private static void loadStored(Dse51SystemTables.StoredColumns... rows) throws Exception
     {
         Dse51SystemTablesRecords.write(rows);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
         Dse51SystemTables.loadOrReadAtStart();
     }
@@ -972,6 +991,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
     @Test
     public void dse51OnlyTheSchemaChangesAreConditional()
     {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
         Traces solrData = new Traces();
         solrData.add(Kind.SOLR_DATA_DIRECTORY, "directory /var/lib/cassandra/data/solr.data");
@@ -1035,9 +1055,10 @@ public class Dse6NonCoreTracesTest extends CQLTester
                         "stale when that node has since been restarted as a Cassandra-only node or has left the " +
                         "cluster: if every entry listed from system.peers is stale, start with -D" + OVERRIDE_KEY +
                         "=true instead (it warns at every start; this node keeps the values it read at its first " +
-                        "start in DSE_5_1 mode, so keep the option until the flag drop)");
+                        "start in DSE_5_1 mode, so keep the option until the switch to storage_compatibility_mode " +
+                        "HCD_1)");
             try (WithProperties override = new WithProperties()
-                                           .set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS, true))
+                                           .set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS, true))
             {
                 List<String> logged = logsOf(null, Dse6NonCoreTraces::verifyDse51AtStartup);
                 assertThat(logged).containsExactly("The DSE workloads other than Cassandra recorded for peers in " +
@@ -1095,6 +1116,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
             executeOnceInternal("INSERT INTO system_schema.indexes (keyspace_name, table_name, index_name, kind, " +
                                 "options) VALUES (?, ?, ?, 'CUSTOM', ?)", KEYSPACE, tiered, "solr_query_index",
                                 Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, SOLR_INDEX, "target", "solr_query"));
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
             DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
             String index = "index " + KEYSPACE + '.' + tiered + ".solr_query_index (" + SOLR_INDEX + ")";
             String graphs = "DSE Graph: keyspace " + graph + " (a keyspace of the graph " + graph + "), keyspace " +
@@ -1124,6 +1146,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
             // without solr_admin, the search index is no reason to drop it
             DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
             schemaChange("DROP KEYSPACE solr_admin");
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
             DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
             assertThatThrownBy(Dse6NonCoreTraces::verifyDse51AtStartup)
             .hasMessage(FOUND_DSE51 + "DSE Search: " + index + ", directory " + solrData + "; " + graphs +
@@ -1177,8 +1200,9 @@ public class Dse6NonCoreTracesTest extends CQLTester
                                 Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, IndexMetadata.DSE_STORAGE_ATTACHED_INDEX,
                                        "target", "v"));
             executeOnceInternal(insert, KEYSPACE, table, "legacy_index", "COMPOSITES", Map.of("target", "v"));
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
             DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
-            String unloadable = "internode_compatibility_mode DSE_5_1 refused: the schema holds custom indexes of a " +
+            String unloadable = "storage_compatibility_mode DSE_5_1 refused: the schema holds custom indexes of a " +
                                 "class this software cannot load: ";
             String remedy = ". Roll this node back to DSE 5.1, remove them there (" + DROP_INDEXES + REMEDY_SUFFIX +
                             "; make the schema changes among them only if no other node runs this software; " +
@@ -1269,13 +1293,14 @@ public class Dse6NonCoreTracesTest extends CQLTester
             executeOnceInternal("UPDATE system_schema.views SET compaction = " +
                                 "{'class': 'DateTieredCompactionStrategy'} WHERE keyspace_name = ? AND view_name = ?",
                                 KEYSPACE, view);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
             DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
             String removed = "tables or materialized views on a compaction strategy this software no longer has: " +
                              "table " + KEYSPACE + '.' + table + " (compaction " + dateTiered + "), materialized " +
                              "view " + KEYSPACE + '.' + view + " (compaction DateTieredCompactionStrategy)";
             assertThatThrownBy(Dse6NonCoreTraces::verifyDse51AtStartup)
             .isInstanceOf(StartupException.class)
-            .hasMessage("internode_compatibility_mode DSE_5_1 refused: found " + removed +
+            .hasMessage("storage_compatibility_mode DSE_5_1 refused: found " + removed +
                         DSE51_ONLY_ALTER_REMEDY_PREFIX + removedRemedy + DSE51_REMEDY_SUFFIX)
             .satisfies(e -> assertThat(((StartupException) e).returnCode).isEqualTo(StartupException.ERR_WRONG_CONFIG));
             assertThat(Dse6NonCoreTraces.status()).isNull();
@@ -1288,6 +1313,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
             String tieredClass = "org.apache.cassandra.db.compaction.TieredCompactionStrategy";
             executeOnceInternal("UPDATE system_schema.views SET compaction = {'class': '" + tieredClass + "'} " +
                                 "WHERE keyspace_name = ? AND view_name = ?", KEYSPACE, view);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
             DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
             String dseRemedy = "alter the tables and materialized views listed to a compaction strategy of Apache " +
                                "Cassandra (ALTER TABLE or ALTER MATERIALIZED VIEW ... WITH compaction)";
@@ -1302,6 +1328,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
                                 "WHERE keyspace_name = ? AND view_name = ?", KEYSPACE, view);
             executeOnceInternal("UPDATE system_schema.tables SET compaction = {'class': '" + dateTiered + "'} " +
                                 "WHERE keyspace_name = ? AND table_name = ?", KEYSPACE, table);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
             DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
             assertThatThrownBy(Dse6NonCoreTraces::verifyDse51AtStartup)
             .hasMessage(FOUND_DSE51 + "DSE tiered storage and in-memory tables: materialized view " + KEYSPACE + '.' +
@@ -1432,6 +1459,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
     @Test
     public void dse51TheWorkloadsADse51PeerGossipsAreTraces() throws Throwable
     {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
         InetAddressAndPort searchGraphNode = InetAddressAndPort.getByName(SEARCH_GRAPH_NODE);
         DseNodeWorkloads searchGraph = Dse51GossipStates.gossipedWorkloads(searchGraphNode, searchGraphState());
@@ -1483,6 +1511,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
         Gossiper.instance.endpointStateMap.put(self, searchGraphState());
         try
         {
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
             DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
             assertThat(Dse6NonCoreTraces.gossipedWorkloads()).extracting(w -> w.peer)
                                                               .containsExactly(searchGraph.getAddress());

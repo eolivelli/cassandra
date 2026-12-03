@@ -76,12 +76,12 @@ import org.apache.cassandra.nodes.Dse6UpgradeNodesPersistence;
 import org.apache.cassandra.nodes.DseNodeRecord;
 import org.apache.cassandra.nodes.DseNodesFiles;
 import org.apache.cassandra.service.Dse6NonCoreTraces;
-import org.apache.cassandra.service.Dse6SaiVersionPin;
 import org.apache.cassandra.service.DsePeersRecord;
 import org.apache.cassandra.service.DseUpgradeMarker;
 import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JsonUtils;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.tools.dsepreflight.Finding.blocking;
 import static org.apache.cassandra.tools.dsepreflight.Finding.info;
@@ -614,20 +614,34 @@ final class NodeInspector
         checkPeers();
     }
 
+    /**
+     * The storage compatibility mode of a node upgraded from the DSE 6 release {@code release}: {@code DSE_6_8} or
+     * {@code DSE_6_9}, or null for any other release.
+     */
+    @Nullable
+    static StorageCompatibilityMode dse6StorageMode(@Nullable CassandraVersion release)
+    {
+        int[] minorAndPatch = DseCompat.dse6MinorAndPatch(release);
+        if (minorAndPatch == null)
+            return null;
+        return minorAndPatch[0] == 8 ? StorageCompatibilityMode.DSE_6_8
+                                     : minorAndPatch[0] == 9 ? StorageCompatibilityMode.DSE_6_9 : null;
+    }
+
     private void checkLocalRelease(@Nullable String installed)
     {
         localRelease = parse(local.releaseVersion);
-        String sai = Dse6SaiVersionPin.saiVersionOf(localRelease);
+        StorageCompatibilityMode storageMode = dse6StorageMode(localRelease);
         if (!DseCompat.isDse6ReleaseVersion(localRelease))
             findings.add(blocking("DSE_RELEASE",
                                   "nodes/local records the release " + local.releaseVersion + ", not a DSE 6 release (4.0.0.<build>): this node does not run DSE 6",
                                   "run the tool on DSE 6.8 or 6.9 nodes only; a node already upgraded to HCD 2.0 needs no preflight"));
-        else if (sai == null)
+        else if (storageMode == null)
             findings.add(blocking("DSE_RELEASE",
                                   "this node runs DSE " + local.dseVersion + " (release " + local.releaseVersion + "); only DSE 6.8 and 6.9 are upgraded in place " +
                                   "to HCD 2.0 (6.9 preferred)",
                                   "upgrade every node to the latest DSE 6.9 (or 6.8) patch release first, following DataStax's procedure"));
-        else if ("aa".equals(sai))
+        else if (storageMode == StorageCompatibilityMode.DSE_6_8)
             findings.add(info("DSE_RELEASE", "DSE 6.8 (" + dseVersionOrRelease() + ") is accepted; the upgrade requires the latest DSE 6.8 or 6.9 " +
                               "patch release, which this tool does not check; DSE 6.9 is preferred"));
         else
@@ -1171,7 +1185,8 @@ final class NodeInspector
                                                   "be the same for DSE and HCD 2.0)") +
                        "; carry ssl_storage_port: " + sslStoragePort(yaml) + " (" + CHECK_SSL_STORAGE_PORT_OPTION + "); leave " +
                        "legacy_ssl_storage_port_enabled false and do not " +
-                       "carry enable_legacy_ssl_storage_port, the old name of that HCD 2.0 setting: in DSE_6 mode HCD 2.0 listens with TLS " +
+                       "carry enable_legacy_ssl_storage_port, the old name of that HCD 2.0 setting: in the DSE 6 " +
+                       "mode HCD 2.0 listens with TLS " +
                        "on ssl_storage_port for the DSE nodes and dials each one on the port its release listens on";
         String sets = "DSE's cassandra.yaml sets internode_encryption: " + encryption + " (server_encryption_options)";
         String validated = "internode TLS between DSE and HCD 2.0 is validated on DSE 6.9.26 with all, rack and dc, in one data center " +
@@ -2170,12 +2185,15 @@ final class NodeInspector
         File directory = layout.metadataDirectory;
         File marker = new File(directory, DseUpgradeMarker.FILE_NAME);
         if (marker.exists())
-            findings.add(info("MIXED_PHASE_MARKER", "the upgrade marker " + marker + " exists: HCD 2.0 writes it at its first start in DSE_6 mode (or " +
+            findings.add(info("MIXED_PHASE_MARKER", "the upgrade marker " + marker + " exists: HCD 2.0 writes it " +
+                                                    "at its first start in the DSE 6 mode (or " +
                                                     "someone created it by hand), and a rollback leaves it, in the mixed phase and after the last " +
                                                     "rollback alike; keep it while any node runs HCD 2.0 and, after the last rollback, while the " +
                                                     "node may be upgraded again; delete it once every node of the cluster runs HCD 2.0, before " +
-                                                    "internode_compatibility_mode is set to NONE, or when the upgrade is abandoned for good; while it exists, " +
-                                                    "HCD 2.0 refuses to start on this node with internode_compatibility_mode NONE" +
+                                                    "storage_compatibility_mode is set to HCD_1, or when the upgrade " +
+                                                    "is abandoned for good; while it exists, HCD 2.0 refuses to " +
+                                                    "start on this node with a storage_compatibility_mode other " +
+                                                    "than DSE_6_8 or DSE_6_9" +
                                                     (marker.length() == 0 ? "; this one is empty: if HCD 2.0 has not started on this node since its " +
                                                                             "drain, remove it only if this node never ran HCD 2.0 before (an empty " +
                                                                             "marker may also be one made by hand at an earlier upgrade)" : "") +
@@ -2394,17 +2412,16 @@ final class NodeInspector
         if (local != null)
             path.dseRelease = "DSE " + local.dseVersion + " (release " + local.releaseVersion +
                               (report.node.installedDseVersion == null ? "" : ", installation " + report.node.installedDseVersion) + ')';
-        path.saiVersion = Dse6SaiVersionPin.saiVersionOf(localRelease);
+        StorageCompatibilityMode storageMode = dse6StorageMode(localRelease);
+        path.storageCompatibilityMode = storageMode == null ? null : storageMode.name();
 
         Map<String, Object> yaml = layout.cassandraConf;
         Map<String, String> settings = path.settings;
-        settings.put("internode_compatibility_mode", InternodeCompatibilityMode.DSE_6.name());
-        settings.put("storage_compatibility_mode", "HCD_1");
+        if (storageMode != null)
+            settings.put("storage_compatibility_mode", storageMode.name());
         settings.put("paxos_variant", "v1");
         settings.put("sstable.selected_format", BtiFormat.NAME);
         settings.put("uuid_sstable_identifiers_enabled", "false");
-        if (path.saiVersion != null)
-            settings.put("jvm-server.options", "-Dcassandra.sai.latest.version=" + path.saiVersion);
         carry(settings, yaml, "cluster_name");
         Object numTokens = yaml.get("num_tokens");
         Integer tokenCount = local == null ? null : local.tokenCount;
@@ -2457,7 +2474,8 @@ final class NodeInspector
         if (!yaml.isEmpty() && !internodeEncryption(yaml).equalsIgnoreCase("none"))
         {
             settings.putIfAbsent("ssl_storage_port", DEFAULT_SSL_STORAGE_PORT + " (DSE's cassandra.yaml sets none: the default of both products)");
-            settings.put("server_encryption_options.legacy_ssl_storage_port_enabled", "false (in DSE_6 mode HCD 2.0 listens on ssl_storage_port for DSE without it)");
+            settings.put("server_encryption_options.legacy_ssl_storage_port_enabled", "false (in the DSE 6 mode HCD " +
+                         "2.0 listens on ssl_storage_port for DSE without it)");
         }
         if (get(yaml, "client_encryption_options", "enabled") != null)
             settings.put("client_encryption_options.enabled", getString(yaml, "client_encryption_options", "enabled"));
@@ -2532,8 +2550,6 @@ final class NodeInspector
         steps.add("Replication of the other system keyspaces: " + (schema == null || schema.otherReplicationStep == null
                                                                    ? "not checked (the schema could not be read, or its inspection failed)"
                                                                    : schema.otherReplicationStep));
-        steps.add("SAI version pin: " + (path.saiVersion == null ? "no SAI version can be chosen for this release"
-                                                                 : "add -Dcassandra.sai.latest.version=" + path.saiVersion + " to conf/jvm-server.options of HCD 2.0 before its first start"));
         steps.add("During the mixed phase: no topology or schema change, no repair and no upgradesstables");
         String p5;
         if (!dataDirectoriesScanned)

@@ -85,7 +85,8 @@ import static org.junit.Assert.assertTrue;
 public class Dse6ReadGuardTest extends CQLTester
 {
     private static final String REFUSAL_SUFFIX = " is not available while the upgrade from DSE 6 is in progress; " +
-                                                 "run the query once internode_compatibility_mode is NONE on every node";
+                                                 "run the query once storage_compatibility_mode is HCD_1 (or a later " +
+                                                 "mode) on every node";
 
     private InternodeCompatibilityMode modeBefore;
 
@@ -233,7 +234,7 @@ public class Dse6ReadGuardTest extends CQLTester
 
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
         String suffix = " is not available while the upgrade from DSE 5.1 is in progress; run the query once " +
-                        "internode_compatibility_mode is NONE on every node";
+                        "storage_compatibility_mode is HCD_1 (or a later mode) on every node";
         InvalidRequestException refused = assertThrows(InvalidRequestException.class,
                                                        () -> DseReadGuard.checkReadCommand(notIn));
         assertEquals("DSE 5.1 compatibility mode: the " + Operator.NOT_IN + " operator" + suffix, refused.getMessage());

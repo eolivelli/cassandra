@@ -75,12 +75,13 @@ import org.apache.cassandra.schema.Views;
 import org.apache.cassandra.service.Dse6AccessControlCheck.Findings;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL;
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS;
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY;
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -105,7 +106,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  */
 public class Dse6AccessControlCheckTest extends CQLTester
 {
-    private static final String OVERRIDE = "-Dcassandra.internode_compatibility_mode.ignore_dse_restrictions=true";
+    private static final String OVERRIDE = "-Dcassandra.storage_compatibility_mode.ignore_dse_restrictions=true";
     private static final String ROLL_BACK = "Roll this node back to DSE, remove them there (";
     /** The advice of a refusal that read rows of this node's replica. */
     private static final String STALE = "The rows listed from system_auth.role_permissions may be stale: the replica may hold partitions this " +
@@ -113,7 +114,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
                                         "removal made on DSE while this node was down (once it is rolled back to DSE, hints or nodetool repair " +
                                         "system_auth deliver it). ";
     /** The warning of every start with the override set. */
-    private static final String OVERRIDE_SET = "cassandra.internode_compatibility_mode.ignore_dse_restrictions=true is set: the DSE access " +
+    private static final String OVERRIDE_SET = "cassandra.storage_compatibility_mode.ignore_dse_restrictions=true is set: the DSE access " +
                                                "controls this software does not enforce are dropped knowingly instead of refusing the start, " +
                                                "and the cluster-wide check is not retried; remove it once they are removed on DSE";
     private static final String UPGRADE_AGAIN = ") and upgrade it again; or start with " + OVERRIDE + " to drop them knowingly";
@@ -130,7 +131,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
     private static final String BROKEN_READ_IGNORED =
     "unable to read system_auth.role_permissions at LOCAL_QUORUM (broken read), so the DSE access controls this " +
     "software does not enforce cannot be checked across the cluster; not checked " +
-    "(cassandra.internode_compatibility_mode.ignore_dse_restrictions=true: DSE access controls are dropped knowingly)";
+    "(cassandra.storage_compatibility_mode.ignore_dse_restrictions=true: DSE access controls are dropped knowingly)";
     /** The warning of the second pass with the override when its read of this node's replica fails too. */
     private static final String NOT_READ_AGAIN = "The startup check of the DSE access controls could not read this node's replica again; the " +
                                                  "schema and what the first pass found in the replica are listed, the DSE AUTHORIZE FOR " +
@@ -201,10 +202,11 @@ public class Dse6AccessControlCheckTest extends CQLTester
                                                     "change (the nodes of this software do not take DSE 5.1's " +
                                                     "schema changes), upgrade no further node and report to the " +
                                                     "upgrade owner";
-    private static final String DSE51_REFUSED = "internode_compatibility_mode DSE_5_1 refused: DSE access controls " +
+    private static final String DSE51_REFUSED = "storage_compatibility_mode DSE_5_1 refused: DSE access controls " +
                                                 "that this software does not enforce would grant access if ignored " +
                                                 "(found by this node's replica): ";
     private InternodeCompatibilityMode modeBefore;
+    private StorageCompatibilityMode storageModeBefore;
     private boolean ownsAToken;
     private final List<String> rolesToDelete = new ArrayList<>(List.of("analyst", "auditor", "delegate"));
 
@@ -214,7 +216,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
     @BeforeClass
     public static void setUpAuth()
     {
-        singleAttempt = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, 0);
+        singleAttempt = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, 0);
         requireAuthentication();
     }
 
@@ -229,6 +231,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
     public void setUp()
     {
         modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         CassandraAuthorizer.resetLoggedDseWriteGrants();
     }
 
@@ -236,6 +239,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
     public void tearDown() throws Throwable
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
         leaveTheRing();
         Dse6AccessControlCheck.resetLastCheck();
         CassandraAuthorizer.resetLoggedDseWriteGrants();
@@ -261,6 +265,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
 
     private static void dse6()
     {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
     }
 
@@ -330,8 +335,9 @@ public class Dse6AccessControlCheckTest extends CQLTester
         assertThat(Dse6AccessControlCheck.scan(null).rowLevelGrants).containsExactly("role 'analyst' on rows/top_secret/data/ks1/table1: [MODIFY, SELECT]");
         assertThatThrownBy(Dse6AccessControlCheck::verifyAtStartup)
         .isInstanceOf(StartupException.class)
-        .hasMessage("internode_compatibility_mode DSE_6 refused: DSE access controls that this software does not enforce would grant access " +
-                    "if ignored (found by this node's replica): row-level grants [role 'analyst' on rows/top_secret/data/ks1/table1: [MODIFY, SELECT]]. " +
+        .hasMessage("storage_compatibility_mode DSE_6_8 refused: DSE access controls that this software does not " +
+                    "enforce would grant access if ignored (found by this node's replica): row-level grants [role " +
+                    "'analyst' on rows/top_secret/data/ks1/table1: [MODIFY, SELECT]]. " +
                     STALE + REMEDY);
     }
 
@@ -373,14 +379,14 @@ public class Dse6AccessControlCheckTest extends CQLTester
         assertThat(findings.wouldGrantAccessIfDropped()).isFalse();
         // fail closed: dropped with a warning, the node starts; the warning comes from the cluster-wide pass only (once per start)
         assertThat(warnings(Dse6AccessControlCheck::verifyAtStartup)).isEmpty();
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
         {
             assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin))
             .contains("DSE AUTHORIZE FOR delegation in system_auth.role_permissions is not enforced by this software and is dropped " +
                       "(the delegate can no longer grant; re-grant AUTHORIZE where needed): role 'delegate' on data/ks1: [SELECT]");
         }
         // and so with the override when the cluster-wide read fails
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
         {
             assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin))
             .contains("DSE AUTHORIZE FOR delegation in system_auth.role_permissions is not enforced by this software and is dropped " +
@@ -413,14 +419,16 @@ public class Dse6AccessControlCheckTest extends CQLTester
         // this node never joined a ring: the read at the authorizer's consistency (LOCAL_QUORUM) fails, and the check fails closed
         assertThatThrownBy(Dse6AccessControlCheck::verifyAfterJoin)
         .isInstanceOf(StartupException.class)
-        .hasMessage("internode_compatibility_mode DSE_6 refused: unable to read system_auth.role_permissions at LOCAL_QUORUM (Cannot achieve " +
-                    "consistency level LOCAL_QUORUM), so the DSE access controls this software does not enforce cannot be checked across the " +
-                    "cluster; make the replicas of system_auth reachable, or start with " +
-                    "-Dcassandra.internode_compatibility_mode.dse_restrictions_local_check_only=true to rely on the check of this node's replica alone")
+        .hasMessage("storage_compatibility_mode DSE_6_8 refused: unable to read system_auth.role_permissions at " +
+                    "LOCAL_QUORUM (Cannot achieve consistency level LOCAL_QUORUM), so the DSE access controls this " +
+                    "software does not enforce cannot be checked across the cluster; make the replicas of " +
+                    "system_auth reachable, or start with " +
+                    "-Dcassandra.storage_compatibility_mode.dse_restrictions_local_check_only=true to rely on the " +
+                    "check of this node's replica alone")
         .hasCauseInstanceOf(UnavailableException.class);
 
         // the local-only property skips the cluster-wide read, with a warning, but not the refusal of the local findings
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
         {
             // the local findings are refused by this pass too, with the local text
             assertThatThrownBy(Dse6AccessControlCheck::verifyAfterJoin)
@@ -437,10 +445,10 @@ public class Dse6AccessControlCheckTest extends CQLTester
             assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin))
             .containsExactly("unable to read system_auth.role_permissions at LOCAL_QUORUM (Cannot achieve consistency level LOCAL_QUORUM), so the " +
                              "DSE access controls this software does not enforce cannot be checked across the cluster; only this node's replica " +
-                             "was checked (cassandra.internode_compatibility_mode.dse_restrictions_local_check_only=true)");
+                             "was checked (cassandra.storage_compatibility_mode.dse_restrictions_local_check_only=true)");
         }
         // the override that drops the controls knowingly also accepts the unchecked cluster
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
         {
             Dse6AccessControlCheck.verifyAfterJoin();
         }
@@ -451,12 +459,12 @@ public class Dse6AccessControlCheckTest extends CQLTester
     {
         dse6();
         execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('analyst', 'rows/top_secret/data/ks1/table1', {'SELECT'})");
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
         {
             assertThat(warnings(Dse6AccessControlCheck::verifyAtStartup))
             .containsExactly(OVERRIDE_SET,
                              "DSE access controls that this software does not enforce are ignored " +
-                             "(cassandra.internode_compatibility_mode.ignore_dse_restrictions=true) and access opens up accordingly " +
+                             "(cassandra.storage_compatibility_mode.ignore_dse_restrictions=true) and access opens up accordingly " +
                              "(this node's replica): row-level grants [role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]]");
         }
         // compatstatus shows what was dropped knowingly from the start, not only after the first periodic check
@@ -492,14 +500,15 @@ public class Dse6AccessControlCheckTest extends CQLTester
         // no advice about a stale replica: the tables come from the schema, not from the rows of this node's replica
         assertThatThrownBy(Dse6AccessControlCheck::verifyAtStartup)
         .isInstanceOf(StartupException.class)
-        .hasMessage("internode_compatibility_mode DSE_6 refused: DSE access controls that this software does not enforce would grant access " +
+        .hasMessage("storage_compatibility_mode DSE_6_8 refused: DSE access controls that this software does not " +
+                    "enforce would grant access " +
                     "if ignored (found by this node's replica): row-level restricted tables in the schema " + tables + ". " +
                     unrestrictRows(table, quoted, undecodable));
         assertThat(Dse6AccessControlCheck.lastCheck().findings)
         .isEqualTo(tables.stream().map(t -> "row-level restricted table in the schema " + t).collect(Collectors.toList()));
 
         // the second pass refuses them too, here from this node's replica
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
         {
             assertThatThrownBy(Dse6AccessControlCheck::verifyAfterJoin)
             .isInstanceOf(StartupException.class)
@@ -509,7 +518,8 @@ public class Dse6AccessControlCheckTest extends CQLTester
         // and so does a pass whose read of the permissions succeeds with nothing in them
         assertThatThrownBy(() -> Dse6AccessControlCheck.verifyAfterJoin(consistency -> new Findings(), () -> 0L, nanos -> {}, 0, PAUSE))
         .isInstanceOf(StartupException.class)
-        .hasMessage("internode_compatibility_mode DSE_6 refused: DSE access controls that this software does not enforce would grant access " +
+        .hasMessage("storage_compatibility_mode DSE_6_8 refused: DSE access controls that this software does not " +
+                    "enforce would grant access " +
                     "if ignored (found by a LOCAL_QUORUM read): row-level restricted tables in the schema " + tables + ". " +
                     unrestrictRows(table, quoted, undecodable));
     }
@@ -555,8 +565,9 @@ public class Dse6AccessControlCheckTest extends CQLTester
         // the advice about a stale replica is back with a row of this node's replica
         assertThatThrownBy(Dse6AccessControlCheck::verifyAtStartup)
         .isInstanceOf(StartupException.class)
-        .hasMessage("internode_compatibility_mode DSE_6 refused: DSE access controls that this software does not enforce would grant access " +
-                    "if ignored (found by this node's replica): row-level grants [role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]]; " +
+        .hasMessage("storage_compatibility_mode DSE_6_8 refused: DSE access controls that this software does not " +
+                    "enforce would grant access if ignored (found by this node's replica): row-level grants [role " +
+                    "'analyst' on rows/top_secret/data/ks1/table1: [SELECT]]; " +
                     "row-level restricted tables in the schema [" + table + " (tenant column tenant)]. " + STALE + ROLL_BACK +
                     "REVOKE the row-level grants, UNRESTRICT ROWS ON " + table + UPGRADE_AGAIN);
 
@@ -617,7 +628,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
                   ", the same on the other 1 listed" + UPGRADE_AGAIN);
 
         // the INFO line on the other extension keys names the first tables only, and a key that could forge a log line in hexadecimal
-        try (WithProperties ddl = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        try (WithProperties ddl = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
         {
             execute("ALTER TABLE " + tables.get(0) + " WITH extensions = {'DSE_RLACA': 0x74656e616e74, 'a\u202Eb': 0x02}");
         }
@@ -644,25 +655,25 @@ public class Dse6AccessControlCheckTest extends CQLTester
         String grant = "role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]";
         String tables = "row-level grants [" + grant + "]; row-level restricted tables in the schema [" + table + " (tenant column tenant)]";
         List<String> found = List.of("row-level grant " + grant, "row-level restricted table in the schema " + table + " (tenant column tenant)");
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
         {
             assertThat(warnings(Dse6AccessControlCheck::verifyAtStartup))
             .containsExactly(OVERRIDE_SET,
                              "DSE access controls that this software does not enforce are ignored " +
-                             "(cassandra.internode_compatibility_mode.ignore_dse_restrictions=true) and access opens up accordingly " +
+                             "(cassandra.storage_compatibility_mode.ignore_dse_restrictions=true) and access opens up accordingly " +
                              "(this node's replica): " + tables);
             assertThat(Dse6AccessControlCheck.lastCheck().findings).isEqualTo(found);
 
             // the second pass: its cluster-wide read fails here; what this node's replica and the schema hold is dropped knowingly
             // all the same, and stays listed
-            String source = "not checked: the cluster-wide read failed and cassandra.internode_compatibility_mode.ignore_dse_restrictions=true; " +
+            String source = "not checked: the cluster-wide read failed and cassandra.storage_compatibility_mode.ignore_dse_restrictions=true; " +
                             "what this node's replica and the schema hold is listed";
             assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin))
             .containsExactly("unable to read system_auth.role_permissions at LOCAL_QUORUM (" + LOCAL_QUORUM_FAILED + "), so the DSE access " +
                              "controls this software does not enforce cannot be checked across the cluster; not checked " +
-                             "(cassandra.internode_compatibility_mode.ignore_dse_restrictions=true: DSE access controls are dropped knowingly)",
+                             "(cassandra.storage_compatibility_mode.ignore_dse_restrictions=true: DSE access controls are dropped knowingly)",
                              "DSE access controls that this software does not enforce are ignored " +
-                             "(cassandra.internode_compatibility_mode.ignore_dse_restrictions=true) and access opens up accordingly (" +
+                             "(cassandra.storage_compatibility_mode.ignore_dse_restrictions=true) and access opens up accordingly (" +
                              source + "): " + tables);
             assertThat(Dse6AccessControlCheck.lastCheck().source).isEqualTo(source);
             // compatstatus shows a source starting so as unknown, never as an all-clear
@@ -681,13 +692,13 @@ public class Dse6AccessControlCheckTest extends CQLTester
             RuntimeException broken = new IllegalStateException("broken read");
             List<String> warnings = messages(Dse6AccessControlCheck.class, Level.WARN, () ->
                                              Dse6AccessControlCheck.verifyAfterJoin(consistency -> { throw broken; }, () -> 0L, nanos -> {}, 0, PAUSE));
-            String schemaOnly = "not checked: the cluster-wide read failed and cassandra.internode_compatibility_mode.ignore_dse_restrictions=true; " +
+            String schemaOnly = "not checked: the cluster-wide read failed and cassandra.storage_compatibility_mode.ignore_dse_restrictions=true; " +
                                 "what the schema holds and what the first pass found in this node's replica are listed (the read of this " +
                                 "node's replica failed again: broken read)";
             assertThat(warnings).containsExactly(BROKEN_READ_IGNORED,
                                                  NOT_READ_AGAIN,
                                                  "DSE access controls that this software does not enforce are ignored " +
-                                                 "(cassandra.internode_compatibility_mode.ignore_dse_restrictions=true) and access opens up accordingly (" +
+                                                 "(cassandra.storage_compatibility_mode.ignore_dse_restrictions=true) and access opens up accordingly (" +
                                                  schemaOnly + "): row-level restricted tables in the schema [" + table + " (tenant column tenant)]");
             assertThat(Dse6AccessControlCheck.lastCheck().source).isEqualTo(schemaOnly);
             assertThat(Dse6AccessControlCheck.lastCheck().findings).isEqualTo(found);
@@ -739,7 +750,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
         assertThat(Dse6AccessControlCheck.lastCheck().findings).isEmpty();
 
         // the first pass only: neither the second pass nor the periodic check lists them again
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
         {
             assertThat(messages(Dse6AccessControlCheck.class, Level.INFO, Dse6AccessControlCheck::verifyAfterJoin))
             .noneMatch(message -> message.contains("schema extensions"));
@@ -770,7 +781,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
         execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('analyst', 'rows/top_secret/data/ks1/table1', {'SELECT'})");
         Dse6AccessControlCheck.verifyAtStartup();
         // the wait property of the DSE_6 mode is not even read: a wrong value says nothing
-        try (WithProperties wait = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, "two minutes"))
+        try (WithProperties wait = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, "two minutes"))
         {
             assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin)).isEmpty();
         }
@@ -810,7 +821,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
             assertThat(warnings(Dse6AccessControlCheck::verifyAtStartup)).isEmpty();
 
             // the second pass logs them once (here it cannot reach LOCAL_QUORUM, and relies on this node's replica)
-            try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
+            try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
             {
                 assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin)).containsOnlyOnce(bothFound(LOCAL_ONLY));
             }
@@ -825,9 +836,9 @@ public class Dse6AccessControlCheckTest extends CQLTester
         leaveTheRing();
 
         // the override that accepts an unchecked cluster reads this node's replica again and logs what it finds
-        String unchecked = "not checked: the cluster-wide read failed and cassandra.internode_compatibility_mode.ignore_dse_restrictions=true; " +
+        String unchecked = "not checked: the cluster-wide read failed and cassandra.storage_compatibility_mode.ignore_dse_restrictions=true; " +
                            "what this node's replica and the schema hold is listed";
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
         {
             assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin)).containsOnlyOnce(bothFound(unchecked));
         }
@@ -835,7 +846,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
         // when that read fails too (and the schema holds no table restricted to rows), the failure is logged, saying
         // that the lone grants are not
         RuntimeException broken = new IllegalStateException("broken read");
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
         {
             List<ILoggingEvent> events = events(Dse6AccessControlCheck.class, () ->
                                                 Dse6AccessControlCheck.verifyAfterJoin(consistency -> { throw broken; }, () -> 0L, nanos -> {}, 0, PAUSE));
@@ -846,7 +857,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
                               .extracting(proxy -> proxy.getMessage()).containsExactly("broken read");
         }
         // after a start that logged none of them, the first complete periodic read logs them
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS,
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS,
                                                                   true))
         {
             Dse6AccessControlCheck.verifyAtStartup();
@@ -859,12 +870,13 @@ public class Dse6AccessControlCheckTest extends CQLTester
         .containsExactly(bothFound("the periodic check, a LOCAL_QUORUM read"));
         leaveTheRing();
         // the local-only fallback reads the replica through the same scan, and refuses the start when it fails
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
         {
             assertThatThrownBy(() -> Dse6AccessControlCheck.verifyAfterJoin(consistency -> { throw broken; }, () -> 0L, nanos -> {}, 0, PAUSE))
             .isInstanceOf(StartupException.class)
-            .hasMessage("internode_compatibility_mode DSE_6 refused: unable to read system_auth.role_permissions on this node " +
-                        "(java.lang.IllegalStateException: broken read), so the DSE access controls this software does not enforce cannot be checked")
+            .hasMessage("storage_compatibility_mode DSE_6_8 refused: unable to read system_auth.role_permissions on " +
+                        "this node (java.lang.IllegalStateException: broken read), so the DSE access controls this " +
+                        "software does not enforce cannot be checked")
             .hasCause(broken);
         }
     }
@@ -952,7 +964,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
     public void theLoneWriteGrantsWarningIsBounded() throws Throwable
     {
         dse6();
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
         {
             assertThat(messages(Dse6AccessControlCheck.class, Level.INFO, Dse6AccessControlCheck::verifyAfterJoin))
             .noneMatch(message -> message.startsWith("No grant of UPDATE or TRUNCATE alone"));
@@ -1065,7 +1077,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
     {
         return "The startup check of the DSE access controls could not read system_auth.role_permissions at LOCAL_QUORUM (attempt " + attempt +
                ": " + failure + "); retrying in " + Dse6AccessControlCheck.RETRY_INTERVAL_SECONDS + " s, for up to " + waitSeconds + " s " +
-               "(cassandra.internode_compatibility_mode.dse_restrictions_check_wait_seconds): the replicas of system_auth may not be reachable yet";
+               "(cassandra.storage_compatibility_mode.dse_restrictions_check_wait_seconds): the replicas of system_auth may not be reachable yet";
     }
 
     private static String unableToRead(String failure, String tried)
@@ -1076,9 +1088,10 @@ public class Dse6AccessControlCheckTest extends CQLTester
 
     private static String refusal(String failure, String tried)
     {
-        return "internode_compatibility_mode DSE_6 refused: " + unableToRead(failure, tried) + "; make the replicas of system_auth reachable, " +
-               "or start with -Dcassandra.internode_compatibility_mode.dse_restrictions_local_check_only=true to rely on the check of this node's " +
-               "replica alone";
+        return "storage_compatibility_mode DSE_6_8 refused: " + unableToRead(failure, tried) + "; make the replicas " +
+               "of system_auth reachable, or start with " +
+               "-Dcassandra.storage_compatibility_mode.dse_restrictions_local_check_only=true to rely on the check " +
+               "of this node's replica alone";
     }
 
     /** Replicas not reachable yet, then a timeout, then the read succeeds: the pass waits for it and checks as usual. */
@@ -1112,8 +1125,9 @@ public class Dse6AccessControlCheckTest extends CQLTester
         ScriptedRead read = new ScriptedRead(List.of(new ReadTimeoutException(ConsistencyLevel.LOCAL_QUORUM, 1, 2, false)), findings, time);
         assertThatThrownBy(() -> Dse6AccessControlCheck.verifyAfterJoin(read, time.now::get, time, SECONDS.toNanos(120), PAUSE))
         .isInstanceOf(StartupException.class)
-        .hasMessage("internode_compatibility_mode DSE_6 refused: DSE access controls that this software does not enforce would grant access " +
-                    "if ignored (found by a LOCAL_QUORUM read): row-level grants [role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]]. " +
+        .hasMessage("storage_compatibility_mode DSE_6_8 refused: DSE access controls that this software does not " +
+                    "enforce would grant access if ignored (found by a LOCAL_QUORUM read): row-level grants [role " +
+                    "'analyst' on rows/top_secret/data/ks1/table1: [SELECT]]. " +
                     REMEDY);
         assertThat(read.attempts).isEqualTo(2);
     }
@@ -1188,7 +1202,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
     private static String dse51FallbackWarning(String failure, String tried)
     {
         return "The startup check of the DSE access controls could not read system_auth.role_permissions at " +
-               "LOCAL_QUORUM (" + failure + ')' + tried + "; with internode_compatibility_mode DSE_5_1 only this " +
+               "LOCAL_QUORUM (" + failure + ')' + tried + "; with storage_compatibility_mode DSE_5_1 only this " +
                "node's replica was checked, since DSE 5.1 has no RESTRICT and no delegation and the restrictions DSE " +
                "5.1 applies on this node are in the schema this node checked; the periodic check reads the whole " +
                "table again every 10 minutes";
@@ -1251,7 +1265,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
         Function<ConsistencyLevel, Findings> refusedScan = orThisNodesReplica(new ScriptedRead(List.of(), null, again));
         assertThatThrownBy(() -> Dse6AccessControlCheck.verifyAfterJoin(refusedScan, again.now::get, again, 0, 0))
         .isInstanceOf(StartupException.class)
-        .hasMessageStartingWith("internode_compatibility_mode DSE_5_1 refused: DSE access controls that this " +
+        .hasMessageStartingWith("storage_compatibility_mode DSE_5_1 refused: DSE access controls that this " +
                                 "software does not enforce would grant access if ignored (found by this node's " +
                                 "replica only: the cluster-wide read failed (" + TIMED_OUT + ")): row-level grants " +
                                 "[role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]]. " + DSE51_STALE);
@@ -1278,7 +1292,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
                 FakeTime time = new FakeTime();
                 ScriptedRead read = new ScriptedRead(List.of(), null, time);
                 Function<ConsistencyLevel, Findings> scan = orThisNodesReplica(read);
-                String refusal = refusal(TIMED_OUT, " after 3 attempts in 10 s").replace("DSE_6 refused",
+                String refusal = refusal(TIMED_OUT, " after 3 attempts in 10 s").replace("DSE_6_8 refused",
                                                                                          "DSE_5_1 refused");
                 String unable = unableToRead(TIMED_OUT, " after 3 attempts in 10 s");
                 assertThatThrownBy(() -> Dse6AccessControlCheck.verifyAfterJoin(scan, time.now::get, time,
@@ -1354,7 +1368,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
             assertThatThrownBy(() -> Dse6AccessControlCheck.verifyAfterJoin(failingScan, once.now::get, once,
                                                                             SECONDS.toNanos(120), PAUSE))
             .isInstanceOf(StartupException.class)
-            .hasMessage(refusal(failure.getMessage(), "").replace("DSE_6 refused", "DSE_5_1 refused"))
+            .hasMessage(refusal(failure.getMessage(), "").replace("DSE_6_8 refused", "DSE_5_1 refused"))
             .hasCause(failure);
             assertThat(failing.attempts).isEqualTo(1);
         }
@@ -1369,15 +1383,16 @@ public class Dse6AccessControlCheckTest extends CQLTester
     public void theWaitPropertyOfTheRealPass() throws Throwable
     {
         dse6();
-        assertThat(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS.getDefaultValue()).isEqualTo("120");
-        try (WithProperties wait = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, 7))
+        assertThat(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS.getDefaultValue()).isEqualTo("120");
+        try (WithProperties wait = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, 7))
         {
             assertThatThrownBy(Dse6AccessControlCheck::verifyAfterJoin)
             .isInstanceOf(StartupException.class)
-            .hasMessageStartingWith("internode_compatibility_mode DSE_6 refused: unable to read system_auth.role_permissions at LOCAL_QUORUM (" +
+            .hasMessageStartingWith("storage_compatibility_mode DSE_6_8 refused: unable to read " +
+                                    "system_auth.role_permissions at LOCAL_QUORUM (" +
                                     LOCAL_QUORUM_FAILED + ") after 2 attempts in ");
-            for (CassandraRelevantProperties property : new CassandraRelevantProperties[]{ INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY,
-                                                                                            INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS })
+            for (CassandraRelevantProperties property : new CassandraRelevantProperties[]{ STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY,
+                                                                                            STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS })
             {
                 try (WithProperties fallback = new WithProperties().set(property, true))
                 {
@@ -1388,11 +1403,12 @@ public class Dse6AccessControlCheckTest extends CQLTester
             }
         }
         // a negative value makes a single attempt
-        try (WithProperties wait = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, -5))
+        try (WithProperties wait = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, -5))
         {
             assertThat(warnings(() -> assertThatThrownBy(Dse6AccessControlCheck::verifyAfterJoin)
                                       .isInstanceOf(StartupException.class)
-                                      .hasMessageStartingWith("internode_compatibility_mode DSE_6 refused: unable to read system_auth.role_permissions " +
+                                      .hasMessageStartingWith("storage_compatibility_mode DSE_6_8 refused: unable to " +
+                                                              "read system_auth.role_permissions " +
                                                               "at LOCAL_QUORUM (" + LOCAL_QUORUM_FAILED + "), so the DSE access controls")))
             .noneMatch(line -> line.contains("retrying in"));
         }
@@ -1400,14 +1416,14 @@ public class Dse6AccessControlCheckTest extends CQLTester
         // pass refuses it already, before the node joins the ring
         for (String invalid : new String[]{ "two minutes", "0x78" })
         {
-            try (WithProperties wait = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, invalid))
+            try (WithProperties wait = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, invalid))
             {
-                String refused = "internode_compatibility_mode DSE_6 refused: invalid value '" + invalid + "' for " +
-                                 "cassandra.internode_compatibility_mode.dse_restrictions_check_wait_seconds: a number of seconds is expected";
+                String refused = "storage_compatibility_mode DSE_6_8 refused: invalid value '" + invalid + "' for " +
+                                 "cassandra.storage_compatibility_mode.dse_restrictions_check_wait_seconds: a number of seconds is expected";
                 assertThatThrownBy(Dse6AccessControlCheck::verifyAfterJoin).isInstanceOf(StartupException.class).hasMessage(refused);
                 assertThatThrownBy(Dse6AccessControlCheck::verifyAtStartup).isInstanceOf(StartupException.class).hasMessage(refused);
-                for (CassandraRelevantProperties fallback : new CassandraRelevantProperties[]{ INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY,
-                                                                                                INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS })
+                for (CassandraRelevantProperties fallback : new CassandraRelevantProperties[]{ STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY,
+                                                                                                STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS })
                 {
                     try (WithProperties set = new WithProperties().set(fallback, true))
                     {
@@ -1427,7 +1443,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
     {
         dse6();
         joinTheRing();
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
         {
             Dse6AccessControlCheck.verifyAtStartup();
             Dse6AccessControlCheck.verifyAfterJoin();
@@ -1437,7 +1453,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
             assertThat(first).noneMatch(e -> e.getLevel() == Level.ERROR);
             assertThat(first).filteredOn(e -> e.getLevel() == Level.WARN).extracting(ILoggingEvent::getFormattedMessage)
                              .containsExactly("The periodic check (a LOCAL_QUORUM read) found DSE access controls this software does not enforce, " +
-                                              "dropped knowingly (cassandra.internode_compatibility_mode.ignore_dse_restrictions=true) and access " +
+                                              "dropped knowingly (cassandra.storage_compatibility_mode.ignore_dse_restrictions=true) and access " +
                                               "opens up accordingly: [" + grant + ']');
             assertThat(Dse6AccessControlCheck.lastCheck().findings).containsExactly(grant);
             // logged once: the next periodic check finds nothing new
@@ -1490,15 +1506,15 @@ public class Dse6AccessControlCheckTest extends CQLTester
     {
         dse6();
         assertThat(warnings(Dse6AccessControlCheck::verifyAtStartup)).isEmpty();
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
         {
             assertThat(warnings(Dse6AccessControlCheck::verifyAtStartup))
             .containsExactly(OVERRIDE_SET);
         }
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
         {
             assertThat(warnings(Dse6AccessControlCheck::verifyAtStartup))
-            .containsExactly("cassandra.internode_compatibility_mode.dse_restrictions_local_check_only=true is set: when the cluster-wide check of " +
+            .containsExactly("cassandra.storage_compatibility_mode.dse_restrictions_local_check_only=true is set: when the cluster-wide check of " +
                              "the DSE access controls fails, only this node's replica is checked, and the cluster-wide check is not retried; " +
                              "remove it at the next restart");
         }
@@ -1540,7 +1556,8 @@ public class Dse6AccessControlCheckTest extends CQLTester
         assertThat(Dse6AccessControlCheck.lastCheck().source)
         .isEqualTo("not checked: system_auth.role_permissions is not in the schema (this node's replica)");
 
-        String refusal = "internode_compatibility_mode DSE_6 refused: system_auth.role_permissions is not in the schema, so the DSE access " +
+        String refusal = "storage_compatibility_mode DSE_6_8 refused: system_auth.role_permissions is not in the " +
+                         "schema, so the DSE access " +
                          "controls this software does not enforce cannot be checked; start with " + OVERRIDE + " to start without that check";
         assertThatThrownBy(() -> Dse6AccessControlCheck.verifyAfterJoin(missing, () -> 0L, nanos -> {}, 0, PAUSE))
         .isInstanceOf(StartupException.class)
@@ -1548,7 +1565,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
         String source = "not checked: system_auth.role_permissions is not in the schema (a LOCAL_QUORUM read)";
         assertThat(Dse6AccessControlCheck.lastCheck().source).isEqualTo(source);
         // nor is it an all-clear on the lone grants
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
         {
             assertThat(messages(Dse6AccessControlCheck.class, Level.INFO,
                                 () -> Dse6AccessControlCheck.verifyAfterJoin(missing, () -> 0L, nanos -> {}, 0, PAUSE)))
@@ -1569,7 +1586,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
     {
         dse6();
         joinTheRing();
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
         {
             Dse6AccessControlCheck.verifyAtStartup();
             String insert = "INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('analyst', 'rows/top_secret/data/ks1/table1', {'SELECT'})";
@@ -1600,6 +1617,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
 
     private static void dse51()
     {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
     }
 
@@ -1639,7 +1657,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
         String second = SchemaKeyspace.dse51TableRowOfView("ks.t2", "id2", "ks.\"V2\"", "id2");
         assertThat(first).isEqualTo("the table row ks.v1 (id id1) beside the materialized view ks.v1 (id id1)");
         assertThat(SchemaKeyspace.dse51TableRowsOfViewsRefusal(List.of(first, second)))
-        .isEqualTo("internode_compatibility_mode DSE_5_1 refused: system_schema.tables holds rows of materialized " +
+        .isEqualTo("storage_compatibility_mode DSE_5_1 refused: system_schema.tables holds rows of materialized " +
                    "views of system_schema.views: " + first + ", " + second + ". DSE 5.1.51 leaves such a row on " +
                    "the node where UNRESTRICT ROWS on a view failed, after which neither DSE 5.1.51 nor this " +
                    "software can start the node; this software does not repair it. " + DSE51_TABLE_ROW_ADVICE);
@@ -1674,7 +1692,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
             // in DSE_5_1 the startup check refuses the row before the schema is loaded, with the text of the
             // check of SchemaKeyspace, which stands behind it for every read of the schema
             dse51();
-            String refusal = "internode_compatibility_mode DSE_5_1 refused: system_schema.tables holds rows of " +
+            String refusal = "storage_compatibility_mode DSE_5_1 refused: system_schema.tables holds rows of " +
                              "materialized views of system_schema.views: the table row " + DSE51_VIEW + " (id " + id +
                              ") beside the materialized view " + DSE51_VIEW + " (id " + id + "). DSE 5.1.51 leaves " +
                              "such a row on the node where UNRESTRICT ROWS on a view failed, after which neither DSE " +
@@ -1768,6 +1786,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
                     "reader", "data/" + DSE51_TABLE.replace('.', '/'), Set.of("UPDATE"));
             assertThat(Dse6AccessControlCheck.scan(null).loneWriteGrants).isEmpty();
             // the same row in DSE_6 mode
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
             DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
             assertThat(Dse6AccessControlCheck.scan(null).loneWriteGrants)
             .containsExactly("role 'reader' on data/" + DSE51_TABLE.replace('.', '/') + ": UPDATE");
@@ -1817,7 +1836,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
             execute("DELETE FROM system_auth.role_permissions WHERE role = 'reader'");
             dse6();
             assertThatThrownBy(Dse6AccessControlCheck::verifyAtStartup)
-            .hasMessage("internode_compatibility_mode DSE_6 refused: DSE access controls that this software does not " +
+            .hasMessage("storage_compatibility_mode DSE_6_8 refused: DSE access controls that this software does not " +
                         "enforce would grant access if ignored (found by this node's replica): " + tables + ". " +
                         ROLL_BACK + "UNRESTRICT ROWS ON " + DSE51_TABLE + UPGRADE_AGAIN);
         }

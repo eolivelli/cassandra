@@ -90,8 +90,8 @@ import static org.junit.Assert.fail;
 /**
  * The Paxos state DSE 6.8.65 left in {@code system.paxos} of a node of its test cluster
  * ({@link DseFixtures#paxosRows()}), and the {@code system.paxos} sstable DSE 6.9.26 left on a node of another test
- * cluster ({@link DseFixtures#dse6926PaxosSSTableDirectory()}), are read by this software, in both
- * {@code internode_compatibility_mode}s: the rows outlive the mode. Paxos v2 runs in {@code NONE} only: the DSE 6
+ * cluster ({@link DseFixtures#dse6926PaxosSSTableDirectory()}), are read by this software, with and without the
+ * DSE 6 compatibility mode: the rows outlive the mode. Paxos v2 runs in {@code NONE} only: the DSE 6
  * peers of a node in {@code DSE_6} have Paxos v1 only, so such a node keeps {@code paxos_variant: v1}.
  */
 public class DsePaxosRowsTest extends CQLTester

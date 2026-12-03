@@ -25,7 +25,6 @@ import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.net.MessagingService;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_CURRENT_VERSION;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.distributed.test.dsecompat.Dse6GuardsTest.formerDseNodes;
 import static org.apache.cassandra.distributed.test.dsecompat.Dse6LostDseNodeTest.assassinateALostNode;
@@ -44,21 +43,18 @@ public class Dse6LostNodeOfThisSoftwareTest extends TestBaseImpl
     private static final String LOST_NODE = "127.0.10.97:7012";
     private static final String SUBJECT = "the node /" + LOST_NODE + " of this software";
 
-    /** As in {@link Dse6GuardsTest}: the trie version of the mode is a JVM-wide property, and the SAI pin is taken as set. */
+    /** As in {@link Dse6GuardsTest}: the trie version of the mode is a JVM-wide property. */
     private WithProperties trieIndexFormatVersion;
-    private WithProperties saiVersionPin;
 
     @Before
     public void setSystemProperties()
     {
         trieIndexFormatVersion = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
-        saiVersionPin = new WithProperties().set(SAI_CURRENT_VERSION, "aa");
     }
 
     @After
     public void restoreSystemProperties()
     {
-        saiVersionPin.close();
         trieIndexFormatVersion.close();
     }
 

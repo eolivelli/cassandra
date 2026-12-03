@@ -308,7 +308,7 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             assertThat(fillOwed()).isFalse();
             assertThat(logs(CassandraAuthorizer::recordResourceIndexFillOwed))
             .containsExactly("system_auth.resource_role_permissons_index may lack grants DSE 5.1 made: this node " +
-                             "fills it once it runs with internode_compatibility_mode NONE");
+                             "fills it once it runs with storage_compatibility_mode HCD_1 (or a later mode)");
             assertThat(fillOwed()).isTrue();
             // recorded once, and kept at the next start in the mode
             assertThat(logs(CassandraAuthorizer::recordResourceIndexFillOwed)).isEmpty();
@@ -384,7 +384,7 @@ public class CassandraAuthorizerDse6Test extends CQLTester
                                                         AuthKeyspace.RESOURCE_ROLE_INDEX)).isNotNull();
             assertThat(logs(CassandraAuthorizer::recordResourceIndexFillOwed))
             .containsExactly("system_auth.resource_role_permissons_index may lack grants DSE 5.1 made: this node " +
-                             "fills it once it runs with internode_compatibility_mode NONE");
+                             "fills it once it runs with storage_compatibility_mode HCD_1 (or a later mode)");
             assertThat(fillOwed()).isTrue();
             assertThat(CassandraAuthorizer.resourceIndexFillPending()).isTrue();
             // the index is not trusted: the hook of a dropped resource finds the role in the permissions
@@ -471,14 +471,11 @@ public class CassandraAuthorizerDse6Test extends CQLTester
     @Test
     public void indexFillStopsAtDrain() throws Throwable
     {
-        // system_auth as DSE defines it, the index not filled, a grant without its entry
+        // system_auth as DSE defines it, the index not filled
         TableMetadata permissions = Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME,
                                                                      AuthKeyspace.ROLE_PERMISSIONS);
         SetType<String> grantables = SetType.getInstance(UTF8Type.instance, true);
         SchemaTestUtil.announceTableUpdate(permissions.unbuild().addRegularColumn("grantables", grantables).build());
-        String role = "dse6_fill_drained";
-        String resource = "data/" + KEYSPACE;
-        insertSelectGrant(role, resource);
         ScheduledExecutorPlus executor = executorFactory().scheduled(false, "ResourceIndexFill");
         StorageService.instance.setIsShutdownUnsafeForTests(true);
         try
@@ -487,17 +484,11 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             CassandraAuthorizer.scheduleResourceIndexFill(executor);
             assertThat(executor.awaitTermination(1, TimeUnit.MINUTES)).isTrue();
             assertThat(CassandraAuthorizer.resourceIndexFillPending()).isTrue();
-
-            // a fill under way stops before its next write
-            assertThat(CassandraAuthorizer.fillResourceIndex()).isFalse();
-            assertThat(CassandraAuthorizer.resourceIndexFillPending()).isTrue();
-            assertThat(indexedRoles(resource)).doesNotContain(role);
         }
         finally
         {
             StorageService.instance.setIsShutdownUnsafeForTests(false);
             executor.shutdownNow();
-            execute(format("DELETE FROM system_auth.role_permissions WHERE role = '%s'", role));
             SchemaTestUtil.announceTableUpdate(permissions);
             SystemKeyspace.setIndexRemoved(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX);
         }
@@ -541,14 +532,16 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             // naming them is refused, and nothing is written
             assertThatThrownBy(() -> executeNet(format("GRANT UNMASK ON %s.%s TO %s", KEYSPACE, table, role)))
             .isInstanceOf(InvalidQueryException.class)
-            .hasMessage("UNMASK cannot be granted with internode_compatibility_mode DSE_6: DataStax Enterprise, which reads the same " +
-                        "system_auth.role_permissions, does not have it. Grant it once the upgrade is complete (internode_compatibility_mode " +
-                        "NONE on every node)");
+            .hasMessage("UNMASK cannot be granted with storage_compatibility_mode DSE_6_8 or DSE_6_9: DataStax " +
+                        "Enterprise, which reads the same system_auth.role_permissions, does not have it. Grant it " +
+                        "once the upgrade is complete (storage_compatibility_mode HCD_1, or a later mode, on every " +
+                        "node)");
             executeNet(format("REVOKE ALL ON %s.%s FROM %s", KEYSPACE, table, role));
             assertThatThrownBy(() -> executeNet(format("GRANT SELECT, SELECT_MASKED, UNMASK ON %s.%s TO %s", KEYSPACE, table, role)))
             .isInstanceOf(InvalidQueryException.class)
-            .hasMessageStartingWith("UNMASK and SELECT_MASKED cannot be granted with internode_compatibility_mode DSE_6: DataStax Enterprise, " +
-                                    "which reads the same system_auth.role_permissions, does not have them. Grant them once");
+            .hasMessageStartingWith("UNMASK and SELECT_MASKED cannot be granted with storage_compatibility_mode " +
+                                    "DSE_6_8 or DSE_6_9: DataStax Enterprise, which reads the same " +
+                                    "system_auth.role_permissions, does not have them. Grant them once");
             assertThat(permissions(role, resource)).isEmpty();
 
             // a role that holds them already, granted before the mode, is told so as without the mode; REVOKE ALL removes them
@@ -573,7 +566,7 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             assertThat(permissions(role, "data")).isEmpty();
 
             // the permissions granted to the creator of a keyspace and of a table, when DDL is allowed in the mode
-            try (WithProperties allowDdl = new WithProperties().set(CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            try (WithProperties allowDdl = new WithProperties().set(CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 String createdKeyspace = "data/created_ks_in_dse6";
                 assertThat(executeNet("CREATE KEYSPACE created_ks_in_dse6 WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}")
@@ -603,9 +596,10 @@ public class CassandraAuthorizerDse6Test extends CQLTester
     /** The warning of a grant in the mode that leaves out UNMASK and SELECT_MASKED. */
     private static String notGranted(String role, String resource)
     {
-        return "UNMASK and SELECT_MASKED not granted to role '" + role + "' on " + resource + ": with internode_compatibility_mode DSE_6 " +
-               "only the permissions DataStax Enterprise also has are written. Grant them once the upgrade is complete " +
-               "(internode_compatibility_mode NONE on every node)";
+        return "UNMASK and SELECT_MASKED not granted to role '" + role + "' on " + resource + ": with " +
+               "storage_compatibility_mode DSE_6_8 or DSE_6_9 only the permissions DataStax Enterprise also has are " +
+               "written. Grant them once the upgrade is complete (storage_compatibility_mode HCD_1, or a later mode, " +
+               "on every node)";
     }
 
     /** GRANT, REVOKE, the hook of a dropped resource and DROP ROLE keep the index up to date in the given mode. */

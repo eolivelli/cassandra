@@ -82,7 +82,7 @@ import static org.apache.cassandra.tools.dsepreflight.NodeInspector.rootCause;
  * The schema rows are turned into this software's metadata with the parsers of its own schema load (table parameters by
  * {@link SchemaKeyspace#createTableParamsFromRow}, types by {@link CQLTypeParser}, replication by
  * {@link KeyspaceParams#create}), so that what an upgraded node would fail to load is found here first. The rules on
- * DSE features are those of the startup checks of {@code internode_compatibility_mode: DSE_6}
+ * DSE features are those of the startup checks of the DSE 6 compatibility mode
  * ({@link Dse6NonCoreTraces}, {@link Dse6AccessControlCheck}, {@link DseViewHiddenColumnCatalog}), which refuse the
  * same things on the first start of an upgraded node.
  * <p>
@@ -1047,7 +1047,7 @@ final class SchemaInspector
      * traces of queries to {@code system_traces} at {@code ANY} (and, once repairs are allowed again after the upgrade,
      * the repair history at {@code ANY} and the repair traces, read back at {@code ONE}), and does not use DSE's
      * keyspaces (the partition denylist, which reads {@code system_distributed} at {@code denylist_consistency_level},
-     * is off in {@code internode_compatibility_mode DSE_6}). So a warning {@code KEYSPACE_REPLICATION} per keyspace
+     * is off in the DSE 6 compatibility mode). So a warning {@code KEYSPACE_REPLICATION} per keyspace
      * where a data center with nodes has no replica (not listed, at 0 or with no number,
      * {@code NetworkTopologyStrategy} listing no data center with a replica, {@code SimpleStrategy} over several data
      * centers, unless its replicas are at least the nodes, all counted, or with no {@code replication_factor}, 0 or one

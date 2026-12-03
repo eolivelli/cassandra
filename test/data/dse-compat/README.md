@@ -1,8 +1,8 @@
 # Artefacts written by real DataStax Enterprise nodes
 
-These files are the test fixtures of the DSE 6 and DSE 5.1 internode compatibility modes
-(`internode_compatibility_mode: DSE_6` and `DSE_5_1`, see `docs/dse-to-cc5/`). They were produced by running DSE,
-never by hand (the one exception, `conf/`, is the configuration the lab's Ansible rendered for a DSE
+These files are the test fixtures of the DSE 6 and DSE 5.1 compatibility modes
+(`storage_compatibility_mode: DSE_6_8`, `DSE_6_9` and `DSE_5_1`, see `docs/dse-to-cc5/`). They were produced by
+running DSE, never by hand (the one exception, `conf/`, is the configuration the lab's Ansible rendered for a DSE
 node), and are read through `org.apache.cassandra.dsecompat.DseFixtures`. Three DSE versions, two of them DSE 6 (the
 DSE 5.1.51 fixtures of the DSE 5.1 series, `dse-5.1.51*`, come from local clusters and have their own section,
 with the edits it declares, at the end):
@@ -542,7 +542,7 @@ directories in `cassandra.yaml` are the node's (`/var/lib/cassandra/...`); the t
 
 ## DSE 5.1.51 (`*/dse-5.1.51*`)
 
-The fixtures of the DSE 5.1 series (`internode_compatibility_mode: DSE_5_1`), read through
+The fixtures of the DSE 5.1 series (`storage_compatibility_mode: DSE_5_1`), read through
 `DseFixtures.dse51()` (`org.apache.cassandra.dsecompat.Dse51Fixtures`), not through `DseVersion`, whose values
 the DSE 6 tests iterate. Every file was written by real DSE 5.1.51 nodes, or is the unchanged output of DSE's own
 `nodetool`, `cqlsh` or `sstablemetadata`, except where a paragraph below names an edit. `RELEASE_VERSION`

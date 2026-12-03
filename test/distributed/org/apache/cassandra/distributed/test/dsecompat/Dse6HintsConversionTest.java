@@ -79,7 +79,7 @@ public class Dse6HintsConversionTest extends DseDialectTestBase
             }
         })
         .runAfterNodeUpgrade((cluster, node) -> {
-            assertThat(compatStatus(cluster, node)).contains("Internode compatibility mode : DSE_6");
+            assertThat(compatStatus(cluster, node)).contains("Storage compatibility mode   : DSE_6_8");
             assertThat(cluster.get(DSE).executeInternal("SELECT count(*) FROM " + FIXTURE_TABLE)[0][0]).isEqualTo(0L);
             // the catalog leaves the DSE file alone; the dispatch start converts it (the in-JVM nodes start it only on demand)
             assertThat(dseFile.get()).exists();

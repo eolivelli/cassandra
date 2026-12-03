@@ -65,6 +65,7 @@ import org.apache.cassandra.service.DsePeersRecord;
 import org.apache.cassandra.service.DseUpgradeMarker;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.CassandraVersion;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.GOSSIP_DISABLE_THREAD_VALIDATION;
 import static org.apache.cassandra.net.MessagingService.VERSION_40;
@@ -89,6 +90,7 @@ public class DseDialectVersionsTest
     private static final String DSE_RELEASE = DseVersion.DSE_6_9_26.releaseVersion;
 
     private InternodeCompatibilityMode modeBefore;
+    private StorageCompatibilityMode storageModeBefore;
     private int minClusterVersionBefore;
 
     @BeforeClass
@@ -106,6 +108,7 @@ public class DseDialectVersionsTest
     public void saveState()
     {
         modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         // resetting a version does not recompute the minimum when the map becomes empty: restored after each test
         minClusterVersionBefore = MessagingService.instance().versions.minClusterVersion;
     }
@@ -114,12 +117,14 @@ public class DseDialectVersionsTest
     public void restoreState()
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
         DsePeers.reset();
         MessagingService.instance().versions.minClusterVersion = minClusterVersionBefore;
     }
 
     private static void dse6()
     {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
     }
 
@@ -363,9 +368,9 @@ public class DseDialectVersionsTest
 
     /**
      * At startup, after the wait for gossip to settle, a node in DSE_6 mode that knows no DSE 6 peer is told that the
-     * mode can be dropped. Each source of a DSE 6 peer keeps it quiet: a peer at the dialect, a presumed or identified
-     * DSE node, a gossiped DSE NET_VERSION, an entry of the record (an address or not); a node of this software and a
-     * DSE node that left the ring do not. Nothing is logged without the mode.
+     * switch to HCD_1 can be made. Each source of a DSE 6 peer keeps it quiet: a peer at the dialect, a presumed or
+     * identified DSE node, a gossiped DSE NET_VERSION, an entry of the record (an address or not); a node of this
+     * software and a DSE node that left the ring do not. Nothing is logged without the mode.
      */
     @Test
     public void aNodeThatKnowsNoDsePeerAtStartupIsToldTheModeCanBeDropped() throws Exception
@@ -394,11 +399,14 @@ public class DseDialectVersionsTest
             DsePeers.warnIfNoneKnownAtStartup();
             assertThat(appender.list).singleElement().satisfies(e -> {
                 assertThat(e.getLevel()).isEqualTo(Level.WARN);
-                assertThat(e.getFormattedMessage()).isEqualTo("No DSE peers found, the mode can be dropped (internode_compatibility_mode DSE_6: " +
+                assertThat(e.getFormattedMessage()).isEqualTo("No DSE peers found, the switch to " +
+                                                              "storage_compatibility_mode HCD_1 can be made " +
+                                                              "(storage_compatibility_mode DSE_6_8: " +
                                                               "no peer speaks the pre-4.0 dialect or gossips a DSE messaging version, and none is " +
                                                               "known or on record as a DSE 6 node): once every node runs this software, delete " +
                                                               "the DSE 6 upgrade marker " + DseUpgradeMarker.path() +
-                                                              " and restart the node with internode_compatibility_mode NONE");
+                                                              " and restart the node with " +
+                                                              "storage_compatibility_mode HCD_1 (or a later mode)");
             });
 
             // a node of this software, and a DSE node identified before it left the ring, are not DSE peers

@@ -59,24 +59,24 @@ import org.apache.cassandra.utils.SyncUtil;
  * mode, see below), kept in memory and persisted to {@code <metadata_directory>/dse-peers-seen}, one address with port
  * per line.
  * <p>
- * The startup checks run before gossip and before any connection, so the messaging versions the node knows at
- * that time are only those it persisted itself: this file is what lets a start with
- * {@code internode_compatibility_mode: NONE} be refused while a DSE 6 peer was still in the cluster the last
- * time this node ran (the second source of {@code StartupChecks.checkDsePeersWithoutFlag}, next to the upgrade
- * marker). No release-version heuristics are involved. A peer enters the record when the node's own messaging
- * version map ({@code MessagingService.versions}) puts it at a pre-4.0 version: an inbound handshake, or a gossip
- * {@code NET_VERSION}, which the storage service stores in DSE 6 compatibility mode as the dialect when DSE gossips
- * its own relative version (256 or more; the record also reads such a raw value as the dialect, through
- * {@link DseCompat#messagingVersionFromGossip}), or an answer in the dialect to this node's 4.0-style first handshake
- * message, which the node's map records too ({@code DseDialectVersions.answeredInTheDialect}). Otherwise an outbound
- * handshake records the version in the copy of the map its connection works from, not in the node's map: a DSE peer
- * this node has only connected to with the pre-4.0 first message is recorded when it connects back or its gossip state
- * arrives, as in any cluster where both sides gossip. The dialect the node's map assumes for a peer stored with a DSE 6
- * release before any connection ({@code DseDialectVersions.seed}, {@code EndpointMessagingVersions.assume}) is not a
- * sighting and is not recorded. A peer leaves the record only when it is seen at 4.0 or later (it was upgraded) or its
- * version is forgotten (it left the ring). At a {@code DSE_6} start the persisted record is loaded first
- * ({@code StartupChecks.loadDsePeersRecord}), so a DSE peer that stays down during a whole run of this node is not
- * forgotten, and a peer upgraded while this node was down leaves the record when it is seen.
+ * The startup checks run before gossip and before any connection, so the messaging versions the node knows at that time
+ * are only those it persisted itself: this file is what lets a start outside the DSE 6 compatibility mode be refused
+ * while a DSE 6 peer was still in the cluster the last time this node ran (the second source of
+ * {@code StartupChecks.checkDsePeersWithoutFlag}, next to the upgrade marker). No release-version heuristics are
+ * involved. A peer enters the record when the node's own messaging version map ({@code MessagingService.versions}) puts
+ * it at a pre-4.0 version: an inbound handshake, or a gossip {@code NET_VERSION}, which the storage service stores in
+ * DSE 6 compatibility mode as the dialect when DSE gossips its own relative version (256 or more; the record also reads
+ * such a raw value as the dialect, through {@link DseCompat#messagingVersionFromGossip}), or an answer in the dialect
+ * to this node's 4.0-style first handshake message, which the node's map records too
+ * ({@code DseDialectVersions.answeredInTheDialect}). Otherwise an outbound handshake records the version in the copy of
+ * the map its connection works from, not in the node's map: a DSE peer this node has only connected to with the pre-4.0
+ * first message is recorded when it connects back or its gossip state arrives, as in any cluster where both sides
+ * gossip. The dialect the node's map assumes for a peer stored with a DSE 6 release before any connection
+ * ({@code DseDialectVersions.seed}, {@code EndpointMessagingVersions.assume}) is not a sighting and is not recorded. A
+ * peer leaves the record only when it is seen at 4.0 or later (it was upgraded) or its version is forgotten (it left
+ * the ring). At a {@code DSE_6} start the persisted record is loaded first ({@code StartupChecks.loadDsePeersRecord}),
+ * so a DSE peer that stays down during a whole run of this node is not forgotten, and a peer upgraded while this node
+ * was down leaves the record when it is seen.
  * <p>
  * The file is rewritten off the calling thread (the version is recorded on event loops and the gossip stage),
  * atomically and synced, and once more, synchronously, when the node drains ({@link #persistAtDrain}). Only maintained
@@ -84,14 +84,13 @@ import org.apache.cassandra.utils.SyncUtil;
  * <p>
  * The upgrade from DataStax Enterprise 5.1 has a record of its own, {@code <metadata_directory>/dse51-peers-seen}, with
  * a header naming DSE 5.1 ({@link #path(InternodeCompatibilityMode)}, {@link #content}), maintained the same way in
- * {@code internode_compatibility_mode: DSE_5_1} ({@link DseCompat#enabled()} is true in both modes): a peer enters it
+ * {@code storage_compatibility_mode: DSE_5_1} ({@link DseCompat#enabled()} is true in both modes): a peer enters it
  * when the node's messaging version map puts it at 10 or 11, which only a DSE 5.1 node speaks in such a cluster (an
  * inbound handshake, its gossiped {@code NET_VERSION}, an answer in the dialect), the rule by which {@code DsePeers}
  * identifies a DSE 5.1 node, and leaves it when it is seen at 4.0 or later. It is loaded at a {@code DSE_5_1} start,
- * and the check of a start in {@code NONE} or {@code DSE_6} reads it ({@code StartupChecks.checkDsePeersWithoutFlag}),
- * which refuses the start while it lists a peer, as for the DSE 6 record, which also refuses a start in
- * {@code DSE_5_1}. The methods without a mode are those of the DSE 6 record, whose file and bytes do not depend on the
- * DSE 5.1 one.
+ * and the check of a start in another storage mode reads it ({@code StartupChecks.checkDsePeersWithoutFlag}), which
+ * refuses the start while it lists a peer, as for the DSE 6 record, which also refuses a start in {@code DSE_5_1}. The
+ * methods without a mode are those of the DSE 6 record, whose file and bytes do not depend on the DSE 5.1 one.
  */
 public final class DsePeersRecord
 {
@@ -373,8 +372,9 @@ public final class DsePeersRecord
         }
         catch (IOException | RuntimeException | FSError e)
         {
-            logger.error("Unable to persist the record of {} peers to {}; a later start with " +
-                         "internode_compatibility_mode: NONE will not know about them", source.source(), path, e);
+            logger.error("Unable to persist the record of {} peers to {}; a later start without " +
+                         "storage_compatibility_mode {} will not know about them", source.source(), path,
+                         source.isDse6() ? "DSE_6_8 or DSE_6_9" : "DSE_5_1", e);
         }
     }
 

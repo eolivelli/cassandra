@@ -67,7 +67,7 @@ import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JsonUtils;
 import org.apache.cassandra.utils.TimeUUID;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE;
+import static org.apache.cassandra.config.CassandraRelevantProperties.CLIENT_STORAGE_COMPATIBILITY_MODE;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.tools.dsepreflight.DseNodeFixture.row;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -111,7 +111,7 @@ public class Dse51RollbackInspectionTest
     {
         // the sstables written here are big me, as a client in the DSE 5.1 mode writes them
         try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION)
-                                                             .set(INTERNODE_COMPATIBILITY_MODE, "DSE_5_1"))
+                                                             .set(CLIENT_STORAGE_COMPATIBILITY_MODE, "DSE_5_1"))
         {
             DatabaseDescriptor.clientInitialization();
         }
@@ -403,7 +403,9 @@ public class Dse51RollbackInspectionTest
         Path marker = node.metadata.resolve(DseUpgradeMarker.DSE_51_FILE_NAME);
         Path record = node.metadata.resolve(Dse51SystemTables.RECORD_FILE_NAME);
         assertThat(run.finding("MIXED_PHASE_MARKER").message)
-        .startsWith("the DSE 5.1 upgrade marker " + marker + ", kept by the rollback");
+        .startsWith("the DSE 5.1 upgrade marker " + marker + ", kept by the rollback")
+        .endsWith("HCD 2.0 refuses to start on this node with a storage_compatibility_mode other than DSE_5_1 " +
+                  "while it exists");
         assertThat(run.finding("DSE51_SYSTEM_COLUMNS").severity).isEqualTo(Finding.Severity.INFO);
         assertThat(run.finding("DSE51_SYSTEM_COLUMNS").message)
         .isEqualTo(record + ", the record of the values of DSE 5.1's columns of system.local and system.peers that " +

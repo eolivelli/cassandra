@@ -242,13 +242,13 @@ public final class CreateIndexStatement extends AlterSchemaStatement
         if (DatabaseDescriptor.isDse51CompatibilityMode() && StorageAttachedIndex.class.getName().equals(className))
         {
             DseCompatRefusals.refused(DSE51_SAI_INDEX);
-            throw ire("Index %s was not created: with internode_compatibility_mode DSE_5_1 no Storage Attached Index " +
+            throw ire("Index %s was not created: with storage_compatibility_mode DSE_5_1 no Storage Attached Index " +
                       "(SAI) is created, even with -D%s=true, since DSE 5.1 has no SAI and this node sends its " +
                       "schema to no DSE 5.1 node, so the index would be in the schema of the nodes of this software " +
-                      "only; create it once the upgrade is complete (internode_compatibility_mode NONE with " +
-                      "storage_compatibility_mode HCD_1 on every node). A CREATE INDEX without USING creates an SAI " +
-                      "index when default_secondary_index is sai",
-                      name, CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL.getKey());
+                      "only; create it once the upgrade is complete (storage_compatibility_mode HCD_1, or a " +
+                      "later mode, on every node). A CREATE INDEX without USING creates an SAI index when " +
+                      "default_secondary_index is sai",
+                      name, CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL.getKey());
         }
 
         IndexGuardrails guardRails = IndexGuardrails.forClassName(className);

@@ -122,6 +122,7 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.ALLOCATE_T
 import static org.apache.cassandra.config.CassandraRelevantProperties.ALLOW_UNLIMITED_CONCURRENT_VALIDATIONS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.AUTO_BOOTSTRAP;
 import static org.apache.cassandra.config.CassandraRelevantProperties.CHRONICLE_ANALYTICS_DISABLE;
+import static org.apache.cassandra.config.CassandraRelevantProperties.CLIENT_STORAGE_COMPATIBILITY_MODE;
 import static org.apache.cassandra.config.CassandraRelevantProperties.CONFIG_LOADER;
 import static org.apache.cassandra.config.CassandraRelevantProperties.DISABLE_STCS_IN_L0;
 import static org.apache.cassandra.config.CassandraRelevantProperties.FILE_CACHE_SIZE_IN_MB;
@@ -253,8 +254,8 @@ public class DatabaseDescriptor
     private static StorageCompatibilityMode storageCompatibilityMode = CassandraRelevantProperties.TEST_STORAGE_COMPATIBILITY_MODE.getEnum(true, StorageCompatibilityMode.class);
     private static InternodeCompatibilityMode internodeCompatibilityMode = InternodeCompatibilityMode.NONE;
     /**
-     * The internode compatibility mode requested, for the node and for tools alike (see {@link #isDse6SSTableOutput()}
-     * and {@link #isDseSSTableOutput()}); {@code NONE} without one.
+     * The DSE compatibility mode derived from the storage mode, for the node, tools and clients alike (see
+     * {@link #isDse6SSTableOutput()} and {@link #isDseSSTableOutput()}); {@code NONE} without one.
      */
     private static InternodeCompatibilityMode sstableOutputMode = InternodeCompatibilityMode.NONE;
 
@@ -1734,131 +1735,111 @@ public class DatabaseDescriptor
     private static void applyCompatibilityMode()
     {
         if (isClientOrToolInitialized())
+        {
             // tools or clients should not limit the sstable formats they support
             storageCompatibilityMode = StorageCompatibilityMode.NONE;
+            // a client reads no cassandra.yaml: the storage mode whose on-disk output it writes comes from a property
+            if (isClientInitialized() && conf != null && CLIENT_STORAGE_COMPATIBILITY_MODE.isPresent())
+                conf.storage_compatibility_mode = clientStorageCompatibilityMode();
+        }
         else if (conf != null && conf.storage_compatibility_mode != null)
             storageCompatibilityMode = conf.storage_compatibility_mode;
 
         applyInternodeCompatibilityMode(conf);
     }
 
+    @VisibleForTesting
+    static StorageCompatibilityMode clientStorageCompatibilityMode()
+    {
+        String value = CLIENT_STORAGE_COMPATIBILITY_MODE.getString();
+        StorageCompatibilityMode mode;
+        try
+        {
+            mode = CLIENT_STORAGE_COMPATIBILITY_MODE.getEnum(true, StorageCompatibilityMode.class);
+        }
+        catch (IllegalArgumentException e)
+        {
+            mode = null;
+        }
+        if (!InternodeCompatibilityMode.of(mode).isDse())
+        {
+            String message = String.format("%s: %s is not accepted, expected DSE_6_8, DSE_6_9 or DSE_5_1",
+                                           CLIENT_STORAGE_COMPATIBILITY_MODE.getKey(), value);
+            throw new ConfigurationException(message, false);
+        }
+        return mode;
+    }
+
     /**
-     * Reads {@code internode_compatibility_mode} (the {@code cassandra.internode_compatibility_mode} property wins
-     * over the yaml) and, for {@link InternodeCompatibilityMode#DSE_6}, checks (and for the sstable settings
-     * forces) the settings a DSE peer needs to read what this node writes: {@code storage_compatibility_mode: HCD_1},
-     * the {@code bti} sstable format at trie version {@code bb}, numeric sstable generations, the default compression
-     * selector, {@code flush_compression} {@code fast} or {@code table} and {@code paxos_variant: v1}. Must run before
-     * the sstable formats are loaded, because the trie version is read once when {@code BtiFormat} initialises.
+     * Derives the DSE compatibility mode from the storage mode ({@link InternodeCompatibilityMode#of}):
+     * {@code storage_compatibility_mode} {@code DSE_6_8} or {@code DSE_6_9} derives
+     * {@link InternodeCompatibilityMode#DSE_6}, which checks (and for the sstable settings forces) the settings DSE 6
+     * needs to read, after a rollback, what this node writes: the {@code bti} sstable format at trie version
+     * {@code bb}, numeric sstable generations, the default compression selector, {@code flush_compression}
+     * {@code fast} or {@code table} and {@code paxos_variant: v1}; the storage mode also selects the SAI on-disk
+     * version. Must run before the sstable formats are loaded, because the trie version is read once when
+     * {@code BtiFormat} initialises.
      * <p>
+     * On the node the storage mode is the one {@link #applyCompatibilityMode()} applied, not the one of {@code conf}.
      * Tools and clients do not speak the internode protocol, so for them the mode stays {@code NONE}; they still
-     * inherit its on-disk half (trie version {@code bb}, numeric generations, the compressor checks), because what an
-     * offline tool such as {@code sstablescrub} writes during the upgrade must stay readable by DSE like what the node
-     * writes.
+     * inherit its on-disk half from their configured storage mode ({@link #getConfiguredStorageCompatibilityMode()}:
+     * trie version {@code bb}, numeric generations, the compressor checks, the SAI version), because what an offline
+     * tool such as {@code sstablescrub} writes during the upgrade must stay readable by DSE like what the node writes.
      * <p>
-     * For {@link InternodeCompatibilityMode#DSE_5_1} it checks the same settings, with
-     * {@code storage_compatibility_mode: DSE_5_1} in place of {@code HCD_1} (and that storage mode is refused without
-     * this internode mode, for the node and for tools alike), the {@code big} sstable format in place of {@code bti}
-     * and no trie version, the checksum type CRC32 of the sstable digests, no transient replication and a
-     * {@code hints_compression} DSE 5.1 can build (for the node only: tools write no hints), and forces
-     * numeric sstable generations; tools inherit the on-disk checks (the format, the compressors, the checksum type,
-     * the generations) and the transaction logs, statistics and sstable version of the mode
-     * ({@link #isDseSSTableOutput()}) without the storage mode and paxos checks, and clients, which do not read
+     * {@code storage_compatibility_mode: DSE_5_1} derives {@link InternodeCompatibilityMode#DSE_5_1}, which checks the
+     * same settings, with the {@code big} sstable format in place of {@code bti} and no trie version, the checksum type
+     * CRC32 of the sstable digests, no transient replication and a {@code hints_compression} DSE 5.1 can build (for the
+     * node only: tools write no hints), and forces numeric sstable generations; tools inherit the on-disk checks (the
+     * format, the compressors, the checksum type, the generations) and the transaction logs, statistics and sstable
+     * version of the mode ({@link #isDseSSTableOutput()}) without the paxos check, and clients, which do not read
      * {@code cassandra.yaml}, get the {@code big} format forced instead of refused. The node, the offline tools run
-     * with its configuration and the clients in the mode write big sstables of version {@code me}, which DSE 5.1
-     * reads; a node in the mode speaks the pre-4.0 dialect of DSE 5.1 with its DSE 5.1 peers.
+     * with its configuration and the clients in the mode write big sstables of version {@code me}, which DSE 5.1 reads;
+     * a node in the mode speaks the pre-4.0 dialect of DSE 5.1 with its DSE 5.1 peers.
      */
     @VisibleForTesting
     static void applyInternodeCompatibilityMode(Config conf)
     {
-        InternodeCompatibilityMode mode = requestedInternodeCompatibilityMode(conf);
-
-        // the storage mode of DSE 5.1 writes for DSE 5.1 only while the node (or the tool) is in its internode mode:
-        // a tool runs with the storage mode NONE, so its configuration is what is checked
-        StorageCompatibilityMode configuredStorageMode = isClientOrToolInitialized()
-                                                         ? (conf == null ? null : conf.storage_compatibility_mode)
-                                                         : storageCompatibilityMode;
-        if (configuredStorageMode == StorageCompatibilityMode.DSE_5_1 && !mode.isDse51())
-        {
-            String message = String.format("storage_compatibility_mode DSE_5_1 requires " +
-                                           "internode_compatibility_mode DSE_5_1, found %s: the storage mode writes " +
-                                           "the sstables of DSE 5.1 for as long as the node is in the DSE 5.1 " +
-                                           "compatibility mode, and the two are set and dropped together; set " +
-                                           (mode.isDse6()
-                                            ? "storage_compatibility_mode: HCD_1, which DSE_6 requires, "
-                                            : "storage_compatibility_mode: HCD_1 with " +
-                                              "internode_compatibility_mode: NONE, or both to DSE_5_1, ") +
-                                           "in conf/cassandra.yaml, then restart the node or run the tool again",
-                                           mode);
-            throw new ConfigurationException(message, false);
-        }
+        // tools and clients run with the storage mode NONE: their configured one is what counts
+        StorageCompatibilityMode storageMode = isClientOrToolInitialized()
+                                               ? (conf == null ? null : conf.storage_compatibility_mode)
+                                               : storageCompatibilityMode;
+        InternodeCompatibilityMode mode = InternodeCompatibilityMode.of(storageMode);
 
         if (isClientOrToolInitialized())
         {
             if (mode.isDse6())
-                applyDse6SSTableOutput(conf);
+                applyDse6SSTableOutput(conf, storageMode);
             else if (mode.isDse51())
-                applyDse51SSTableOutput(conf);
+                applyDse51SSTableOutput(conf, storageMode);
             internodeCompatibilityMode = InternodeCompatibilityMode.NONE;
             sstableOutputMode = mode;
             return;
         }
 
-        if (mode.isDse6())
+        if (mode.isDse())
         {
-            if (storageCompatibilityMode != StorageCompatibilityMode.HCD_1)
-                throw new ConfigurationException(String.format("internode_compatibility_mode DSE_6 requires storage_compatibility_mode HCD_1, found %s: " +
-                                                               "DSE 6 cannot read data written in a newer storage format", storageCompatibilityMode), false);
-            Config.PaxosVariant paxosVariant = conf == null ? Config.PaxosVariant.v1 : conf.paxos_variant;
-            if (!isDse6PaxosVariant(paxosVariant))
-                throw new ConfigurationException(dse6PaxosVariantRefusal(paxosVariant), false);
-            applyDse6SSTableOutput(conf);
-        }
-        else if (mode.isDse51())
-        {
-            if (storageCompatibilityMode != StorageCompatibilityMode.DSE_5_1)
-            {
-                String message = String.format("internode_compatibility_mode DSE_5_1 requires " +
-                                               "storage_compatibility_mode DSE_5_1, found %s: DSE_5_1 writes the " +
-                                               "big me sstables DSE 5.1 reads; set storage_compatibility_mode: " +
-                                               "DSE_5_1 in conf/cassandra.yaml, then restart the node",
-                                               storageCompatibilityMode);
-                throw new ConfigurationException(message, false);
-            }
             Config.PaxosVariant paxosVariant = conf == null ? Config.PaxosVariant.v1 : conf.paxos_variant;
             if (!isDsePaxosVariant(paxosVariant))
-                throw new ConfigurationException(dsePaxosVariantRefusal(mode, paxosVariant), false);
-            if (conf != null && conf.transient_replication_enabled)
-                throw new ConfigurationException("internode_compatibility_mode DSE_5_1 refuses " +
+                throw new ConfigurationException(dsePaxosVariantRefusal(storageMode, paxosVariant), false);
+            if (mode.isDse51() && conf != null && conf.transient_replication_enabled)
+                throw new ConfigurationException("storage_compatibility_mode DSE_5_1 refuses " +
                                                  "transient_replication_enabled: the big me sstables written for DSE " +
                                                  "5.1 cannot mark an sstable transient; set " +
                                                  "transient_replication_enabled: false in conf/cassandra.yaml, then " +
                                                  "restart the node", false);
-            checkDse51HintsCompression(conf);
-            applyDse51SSTableOutput(conf);
+            if (mode.isDse6())
+            {
+                applyDse6SSTableOutput(conf, storageMode);
+            }
+            else
+            {
+                checkDse51HintsCompression(conf);
+                applyDse51SSTableOutput(conf, storageMode);
+            }
         }
 
         internodeCompatibilityMode = mode;
         sstableOutputMode = mode;
-    }
-
-    private static InternodeCompatibilityMode requestedInternodeCompatibilityMode(Config conf)
-    {
-        if (CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE.isPresent())
-        {
-            String value = CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE.getString();
-            try
-            {
-                return CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE.getEnum(true, InternodeCompatibilityMode.class);
-            }
-            catch (IllegalArgumentException e)
-            {
-                throw new ConfigurationException(String.format("internode_compatibility_mode: unknown value %s, " +
-                                                               "expected NONE, DSE_6 or DSE_5_1", value), false);
-            }
-        }
-        if (conf != null && conf.internode_compatibility_mode != null)
-            return conf.internode_compatibility_mode;
-        return InternodeCompatibilityMode.NONE;
     }
 
     /**
@@ -1884,25 +1865,16 @@ public class DatabaseDescriptor
     }
 
     /**
-     * The refusal of a Paxos variant other than v1 in DSE_6 mode, at startup and at runtime alike, with the reason
-     * that applies to the variant.
+     * The refusal of a Paxos variant other than v1 in a DSE storage mode, at startup and at runtime alike, with the
+     * reason that applies to the variant.
      */
-    private static String dse6PaxosVariantRefusal(Config.PaxosVariant variant)
-    {
-        return dsePaxosVariantRefusal(InternodeCompatibilityMode.DSE_6, variant);
-    }
-
-    /**
-     * The refusal of a Paxos variant other than v1 in DSE_6 or DSE_5_1 mode, at startup and at runtime alike, with
-     * the reason that applies to the variant.
-     */
-    private static String dsePaxosVariantRefusal(InternodeCompatibilityMode mode, Config.PaxosVariant variant)
+    private static String dsePaxosVariantRefusal(StorageCompatibilityMode storageMode, Config.PaxosVariant variant)
     {
         String reason = variant == Config.PaxosVariant.v1_without_linearizable_reads_or_rejected_writes
                         ? "with it SERIAL and LOCAL_SERIAL reads propose nothing, which breaks the linearizability of LWTs against the DSE nodes"
-                        : mode.source() + " has no Paxos v2";
-        return String.format("internode_compatibility_mode %s requires paxos_variant v1, found %s: %s",
-                             mode, variant, reason);
+                        : InternodeCompatibilityMode.of(storageMode).source() + " has no Paxos v2";
+        return String.format("storage_compatibility_mode %s requires paxos_variant v1, found %s: %s",
+                             storageMode, variant, reason);
     }
 
     /**
@@ -1912,7 +1884,7 @@ public class DatabaseDescriptor
     public static void checkPaxosVariantAllowed(Config.PaxosVariant variant)
     {
         if (isDseCompatibilityMode() && !isDsePaxosVariant(variant))
-            throw new IllegalArgumentException(dsePaxosVariantRefusal(internodeCompatibilityMode, variant));
+            throw new IllegalArgumentException(dsePaxosVariantRefusal(storageCompatibilityMode, variant));
     }
 
     /**
@@ -1921,34 +1893,42 @@ public class DatabaseDescriptor
      * {@code flush_compression} {@code fast} or {@code table}: {@code adaptive} would flush with
      * {@code AdaptiveCompressor}, {@code none} with {@code NoopCompressor}).
      */
-    private static void applyDse6SSTableOutput(Config conf)
+    private static void applyDse6SSTableOutput(Config conf, StorageCompatibilityMode storageMode)
     {
         String selectedFormat = conf == null || conf.sstable == null || StringUtils.isBlank(conf.sstable.selected_format)
                                 ? BtiFormat.NAME : conf.sstable.selected_format;
         if (!BtiFormat.NAME.equals(selectedFormat))
-            throw new ConfigurationException(String.format("internode_compatibility_mode DSE_6 requires sstable.selected_format %s, found %s: " +
-                                                           "DSE 6 only reads its own trie format", BtiFormat.NAME, selectedFormat), false);
+        {
+            String message = String.format("storage_compatibility_mode %s requires sstable.selected_format %s, " +
+                                           "found %s: DSE 6 only reads its own trie format",
+                                           storageMode, BtiFormat.NAME, selectedFormat);
+            throw new ConfigurationException(message, false);
+        }
 
         // the compressor of what this node flushes and compacts must stay one DSE 6 reads, as the tables' own are
-        checkDseFlushAndCompactionCompressors(InternodeCompatibilityMode.DSE_6, conf);
-        forceNumericSSTableGenerations(InternodeCompatibilityMode.DSE_6, conf);
+        checkDseFlushAndCompactionCompressors(storageMode, conf);
+        forceNumericSSTableGenerations(storageMode, conf);
 
         String trieVersion = InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION;
+        String trieKey = CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.getKey();
         if (CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.isPresent())
         {
             String requested = CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.getString();
             if (!trieVersion.equals(requested))
-                throw new ConfigurationException(String.format("internode_compatibility_mode DSE_6 requires trie index format version %s, but %s=%s: " +
-                                                               "DSE 6 cannot read newer trie indexes", trieVersion,
-                                                               CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.getKey(), requested), false);
+            {
+                String message = String.format("storage_compatibility_mode %s requires trie index format version %s, " +
+                                               "but %s=%s: DSE 6 cannot read newer trie indexes",
+                                               storageMode, trieVersion, trieKey, requested);
+                throw new ConfigurationException(message, false);
+            }
         }
         else
         {
             // the expected case, with nothing for the operator to change: INFO for the node as well (on the node the
             // mode itself is announced with a WARN once the version is verified)
-            logger.info("internode_compatibility_mode DSE_6 sets {}={}, which was not set: " +
+            logger.info("storage_compatibility_mode {} sets {}={}, which was not set: " +
                         "DSE 6 cannot read newer trie indexes",
-                        CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.getKey(), trieVersion);
+                        storageMode, trieKey, trieVersion);
             CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.setString(trieVersion);
         }
     }
@@ -1960,14 +1940,14 @@ public class DatabaseDescriptor
      * reads, as for DSE_6 (see {@link #applyDse6SSTableOutput}). The compressors of the tables themselves are checked
      * once the schema is loaded ({@link org.apache.cassandra.schema.Dse51Compressors}).
      */
-    private static void applyDse51SSTableOutput(Config conf)
+    private static void applyDse51SSTableOutput(Config conf, StorageCompatibilityMode storageMode)
     {
         // refused before anything of the configuration is changed
         CassandraRelevantProperties checksumProperty = CassandraRelevantProperties.SSTABLE_CHECKSUM_TYPE;
         String checksumType = checksumProperty.getString();
         if (!ChecksumType.CRC32.name().equalsIgnoreCase(checksumType))
         {
-            String message = String.format("internode_compatibility_mode DSE_5_1 requires the sstable checksum type " +
+            String message = String.format("storage_compatibility_mode DSE_5_1 requires the sstable checksum type " +
                                            "%s, but %s=%s: DSE 5.1 only reads the digest Digest.crc32; remove -D%s " +
                                            "from the JVM options (conf/jvm-server.options or JVM_EXTRA_OPTS for the " +
                                            "node, conf/jvm-clients.options or JVM_OPTS for a tool), or set it to " +
@@ -1981,24 +1961,24 @@ public class DatabaseDescriptor
         {
             if (conf == null || conf.sstable == null || !isClientInitialized())
             {
-                String message = String.format("internode_compatibility_mode DSE_5_1 requires " +
+                String message = String.format("storage_compatibility_mode %s requires " +
                                                "sstable.selected_format %s, found %s: DSE 5.1 only reads the big " +
                                                "format; set selected_format: %s in the sstable section of " +
                                                "conf/cassandra.yaml, then restart the node or run the tool again",
-                                               BigFormat.NAME, selectedFormat, BigFormat.NAME);
+                                               storageMode, BigFormat.NAME, selectedFormat, BigFormat.NAME);
                 throw new ConfigurationException(message, false);
             }
             // clients do not read cassandra.yaml, so they cannot select the format themselves
-            logger.info("internode_compatibility_mode DSE_5_1 selects sstable.selected_format {} in place of {}: " +
-                        "DSE 5.1 only reads the big format", BigFormat.NAME, selectedFormat);
+            logger.info("storage_compatibility_mode {} selects sstable.selected_format {} in place of {}: " +
+                        "DSE 5.1 only reads the big format", storageMode, BigFormat.NAME, selectedFormat);
             conf.sstable.selected_format = BigFormat.NAME;
         }
-        checkDseFlushAndCompactionCompressors(InternodeCompatibilityMode.DSE_5_1, conf);
-        forceNumericSSTableGenerations(InternodeCompatibilityMode.DSE_5_1, conf);
+        checkDseFlushAndCompactionCompressors(storageMode, conf);
+        forceNumericSSTableGenerations(storageMode, conf);
     }
 
     /**
-     * In {@code internode_compatibility_mode: DSE_5_1}, refuses a {@code hints_compression} whose compressor DSE 5.1
+     * In {@code storage_compatibility_mode: DSE_5_1}, refuses a {@code hints_compression} whose compressor DSE 5.1
      * cannot build ({@link Dse51HintsCompression}): the node writes its class and options into the descriptor of each
      * hints file, and a node rolled back to DSE 5.1 would never deliver such a file. It refuses as well
      * {@code crc_check_chance}, which DSE 5.1 removes with a warning but which has no use in a hints file, and an
@@ -2018,7 +1998,7 @@ public class DatabaseDescriptor
             options.remove(crcCheckChance);
         String refusal = Dse51HintsCompression.refusal(compression.class_name, options);
         if (refusal != null)
-            throw new ConfigurationException(String.format("internode_compatibility_mode DSE_5_1 refuses " +
+            throw new ConfigurationException(String.format("storage_compatibility_mode DSE_5_1 refuses " +
                                                            "hints_compression %s: %s, so DSE 5.1 could not build " +
                                                            "the compressor of the hints files written with it, and a " +
                                                            "node rolled back to DSE 5.1 would never deliver them; " +
@@ -2026,7 +2006,7 @@ public class DatabaseDescriptor
                                                            "conf/cassandra.yaml, then restart the node",
                                                            setting, refusal, Dse51HintsCompression.ACCEPTED), false);
         if (!noOption && compression.parameters.containsKey(crcCheckChance))
-            throw new ConfigurationException(String.format("internode_compatibility_mode DSE_5_1 refuses " +
+            throw new ConfigurationException(String.format("storage_compatibility_mode DSE_5_1 refuses " +
                                                            "hints_compression %s: the option %s has no use in a " +
                                                            "hints file (DSE 5.1 removes it with a warning); remove " +
                                                            "it from hints_compression in conf/cassandra.yaml, then " +
@@ -2039,7 +2019,7 @@ public class DatabaseDescriptor
                                                          .findFirst()
                                                          .orElse(null);
         if (noValue != null)
-            throw new ConfigurationException(String.format("internode_compatibility_mode DSE_5_1 refuses " +
+            throw new ConfigurationException(String.format("storage_compatibility_mode DSE_5_1 refuses " +
                                                            "hints_compression %s: the option %s has no value, and " +
                                                            "the node cannot build the compressor of its hints files " +
                                                            "with it; give the option a value or remove it, in " +
@@ -2049,23 +2029,24 @@ public class DatabaseDescriptor
 
     /**
      * Refuses the settings that would make this node, or a tool, flush or compact with a compressor the DSE release
-     * of {@code mode} is not known to read: a compression selector other than the default, and
+     * of {@code storageMode} is not known to read: a compression selector other than the default, and
      * {@code flush_compression} {@code adaptive} ({@code AdaptiveCompressor}) or {@code none}
      * ({@code NoopCompressor}).
      */
-    private static void checkDseFlushAndCompactionCompressors(InternodeCompatibilityMode mode, Config conf)
+    private static void checkDseFlushAndCompactionCompressors(StorageCompatibilityMode storageMode, Config conf)
     {
+        String source = InternodeCompatibilityMode.of(storageMode).source();
         CassandraRelevantProperties selectorProperty = CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS;
         String compressionSelector = selectorProperty.getString();
         if (!compressionSelector.isEmpty() && !selectorProperty.getDefaultValue().equals(compressionSelector))
         {
-            String message = String.format("internode_compatibility_mode %s requires the default compression " +
+            String message = String.format("storage_compatibility_mode %s requires the default compression " +
                                            "selector, but %s=%s: that class chooses the compressor of new tables, " +
                                            "flushes and compactions, which %s is not known to read; remove -D%s from " +
                                            "the JVM options (conf/jvm-server.options or JVM_EXTRA_OPTS for the node, " +
                                            "conf/jvm-clients.options or JVM_OPTS for a tool), then restart the node " +
-                                           "or run the tool again", mode, selectorProperty.getKey(),
-                                           compressionSelector, mode.source(), selectorProperty.getKey());
+                                           "or run the tool again", storageMode, selectorProperty.getKey(),
+                                           compressionSelector, source, selectorProperty.getKey());
             throw new ConfigurationException(message, false);
         }
         Config.FlushCompression flushCompression = conf == null ? null : conf.flush_compression;
@@ -2073,25 +2054,26 @@ public class DatabaseDescriptor
         {
             String compressor = flushCompression == Config.FlushCompression.adaptive ? "AdaptiveCompressor"
                                                                                      : "NoopCompressor";
-            String message = String.format("internode_compatibility_mode %s requires flush_compression fast or " +
+            String message = String.format("storage_compatibility_mode %s requires flush_compression fast or " +
                                            "table, found %s: flushes would write sstables compressed with %s, which " +
                                            "%s is not known to read; set flush_compression: fast in " +
                                            "conf/cassandra.yaml, then restart the node or run the tool again",
-                                           mode, flushCompression, compressor, mode.source());
+                                           storageMode, flushCompression, compressor, source);
             throw new ConfigurationException(message, false);
         }
     }
 
     /**
-     * Forces {@code uuid_sstable_identifiers_enabled} off: the DSE release of {@code mode} only parses numeric
+     * Forces {@code uuid_sstable_identifiers_enabled} off: the DSE release of {@code storageMode} only parses numeric
      * generations.
      */
-    private static void forceNumericSSTableGenerations(InternodeCompatibilityMode mode, Config conf)
+    private static void forceNumericSSTableGenerations(StorageCompatibilityMode storageMode, Config conf)
     {
         if (conf != null && conf.uuid_sstable_identifiers_enabled)
         {
-            String message = String.format("internode_compatibility_mode %s forces uuid_sstable_identifiers_enabled " +
-                                           "off: %s only parses numeric sstable generations", mode, mode.source());
+            String message = String.format("storage_compatibility_mode %s forces uuid_sstable_identifiers_enabled " +
+                                           "off: %s only parses numeric sstable generations", storageMode,
+                                           InternodeCompatibilityMode.of(storageMode).source());
             // clients do not read cassandra.yaml, so they cannot turn the setting off themselves: not worth a warning
             if (isClientInitialized())
                 logger.info(message);
@@ -2105,7 +2087,7 @@ public class DatabaseDescriptor
      * Runs once the sstable formats are loaded: {@code BtiFormat} reads the trie version property when its class
      * initialises, so if that happened before {@link #applyInternodeCompatibilityMode(Config)} set the property, the
      * node (or tool) would write a version DSE cannot read. Refuse rather than write it. On the daemon path, once the
-     * version is verified, this is also where the DSE_6 mode is announced with a WARN (not for tools and clients).
+     * version is verified, this is also where the DSE 6 mode is announced with a WARN (not for tools and clients).
      */
     @VisibleForTesting
     static void verifyDse6SSTableFormat()
@@ -2115,21 +2097,25 @@ public class DatabaseDescriptor
         String trieVersion = InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION;
         String effective = getSelectedSSTableFormat().getLatestVersion().version;
         if (!trieVersion.equals(effective))
-            throw new ConfigurationException(String.format("internode_compatibility_mode DSE_6 requires trie index format version %s, but the format " +
-                                                           "was already initialised with %s; start with -D%s=%s", trieVersion, effective,
-                                                           CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.getKey(), trieVersion), false);
+        {
+            String message = String.format("storage_compatibility_mode %s requires trie index format version %s, " +
+                                           "but the format was already initialised with %s; start with -D%s=%s",
+                                           getConfiguredStorageCompatibilityMode(), trieVersion, effective,
+                                           CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.getKey(), trieVersion);
+            throw new ConfigurationException(message, false);
+        }
         // logged once the version is known to be the one written
         if (internodeCompatibilityMode.isDse6())
-            logger.warn("Running in internode_compatibility_mode DSE_6: the node writes trie {} sstables with numeric generations " +
-                        "and requires paxos_variant v1; it speaks with DSE 6 peers the pre-4.0 internode dialect DSE uses with non-DSE " +
-                        "peers, until the flag is dropped",
-                        effective);
+            logger.warn("Running in storage_compatibility_mode {}: the node writes trie {} sstables with numeric " +
+                        "generations and requires paxos_variant v1; it speaks with DSE 6 peers the pre-4.0 internode " +
+                        "dialect DSE uses with non-DSE peers, until storage_compatibility_mode is changed",
+                        storageCompatibilityMode, effective);
     }
 
     /**
      * Runs once the sstable formats are loaded: {@code BigFormat} chooses the version it writes when its class
      * initialises, so if that happened before {@link #applyInternodeCompatibilityMode(Config)} applied the DSE_5_1
-     * modes, the node (or tool, or client) would write a version DSE 5.1 cannot read. Refuse rather than write it.
+     * mode, the node (or tool, or client) would write a version DSE 5.1 cannot read. Refuse rather than write it.
      */
     @VisibleForTesting
     static void verifyDse51SSTableFormat()
@@ -2140,13 +2126,13 @@ public class DatabaseDescriptor
         SSTableFormat<?, ?> big = getSSTableFormats().get(BigFormat.NAME);
         String effective = big == null ? null : big.getLatestVersion().version;
         if (!InternodeCompatibilityMode.DSE_51_BIG_VERSION.equals(effective))
-            throw new ConfigurationException(String.format("internode_compatibility_mode DSE_5_1 requires the big " +
+            throw new ConfigurationException(String.format("storage_compatibility_mode DSE_5_1 requires the big " +
                                                            "sstable version %s, but the format was already " +
                                                            "initialised with %s, before the mode was applied: " +
                                                            "the code that started loaded the sstable formats too " +
                                                            "early, an initialisation order to report; a client sets " +
-                                                           "-Dcassandra.internode_compatibility_mode=DSE_5_1 before " +
-                                                           "it starts",
+                                                           "-Dcassandra.client.storage_compatibility_mode=DSE_5_1 " +
+                                                           "before it starts",
                                                            InternodeCompatibilityMode.DSE_51_BIG_VERSION, effective),
                                              false);
     }
@@ -2161,11 +2147,11 @@ public class DatabaseDescriptor
         if (!internodeCompatibilityMode.isDse51())
             return;
         // the version verifyDse51SSTableFormat makes sure the big format writes
-        logger.warn("Running in internode_compatibility_mode DSE_5_1: the node writes {} {} sstables, which DSE 5.1 " +
-                    "reads, with numeric generations, and requires paxos_variant v1 and storage_compatibility_mode " +
-                    "DSE_5_1; it speaks the pre-4.0 dialect with DSE 5.1 nodes, with the schema frozen (unless " +
-                    "allow_ddl is set; a compressor DSE 5.1 does not read, or a column type this software does " +
-                    "not write for it, is refused even then) and repair and topology changes refused",
+        logger.warn("Running in storage_compatibility_mode DSE_5_1: the node writes {} {} sstables, which DSE 5.1 " +
+                    "reads, with numeric generations, and requires paxos_variant v1; it speaks the pre-4.0 dialect " +
+                    "with DSE 5.1 nodes, with the schema frozen (unless allow_ddl is set; a compressor DSE 5.1 does " +
+                    "not read, or a column type this software does not write for it, is refused even then) and " +
+                    "repair and topology changes refused",
                     BigFormat.NAME, InternodeCompatibilityMode.DSE_51_BIG_VERSION);
     }
 
@@ -5959,14 +5945,26 @@ public class DatabaseDescriptor
         storageCompatibilityMode = mode;
     }
 
+    /**
+     * The storage compatibility mode whose on-disk output is written (the SAI on-disk version included): the node's
+     * mode, or the configured one for tools and clients, which run with the storage mode {@code NONE} but must write
+     * what the node writes (a client takes it from {@code cassandra.client.storage_compatibility_mode}).
+     */
+    public static StorageCompatibilityMode getConfiguredStorageCompatibilityMode()
+    {
+        if (isClientOrToolInitialized() && conf != null && conf.storage_compatibility_mode != null)
+            return conf.storage_compatibility_mode;
+        return storageCompatibilityMode;
+    }
+
     public static InternodeCompatibilityMode getInternodeCompatibilityMode()
     {
         return internodeCompatibilityMode;
     }
 
     /**
-     * True while the node runs in {@code internode_compatibility_mode: DSE_6} or {@code DSE_5_1} (never for tools and
-     * clients): the gate of what the two upgrades from DSE share.
+     * True while the node runs in {@code storage_compatibility_mode} {@code DSE_6_8}, {@code DSE_6_9} or
+     * {@code DSE_5_1} (never for tools and clients): the gate of what the two upgrades from DSE share.
      */
     public static boolean isDseCompatibilityMode()
     {
@@ -5974,7 +5972,7 @@ public class DatabaseDescriptor
     }
 
     /**
-     * True while the node runs in {@code internode_compatibility_mode: DSE_5_1} (never for tools and clients): the
+     * True while the node runs in {@code storage_compatibility_mode: DSE_5_1} (never for tools and clients): the
      * gate of what only the upgrade from DSE 5.1 needs.
      */
     public static boolean isDse51CompatibilityMode()
@@ -5983,11 +5981,11 @@ public class DatabaseDescriptor
     }
 
     /**
-     * True while the node runs in {@code internode_compatibility_mode: DSE_6} (never for tools and clients); the gate
-     * of the code paths only DSE 6 needs, among them the on-disk format DSE 6 reads, DSE's gossip ordinals and states,
-     * the TLS ports, the wire format of the views, the access-control check and the SAI version pin. The pre-4.0
+     * True while the node runs in {@code storage_compatibility_mode} {@code DSE_6_8} or {@code DSE_6_9} (never for
+     * tools and clients); the gate of the code paths only DSE 6 needs, among them the on-disk format DSE 6 reads, DSE's
+     * gossip ordinals and states, the TLS ports, the wire format of the views and the access-control check. The pre-4.0
      * internode dialect and the operations refused during the upgrade are gated by {@link #isDseCompatibilityMode()},
-     * true in {@code DSE_5_1} too (the operations are refused with {@code NONE} too while DSE peers are seen).
+     * true in {@code DSE_5_1} too (the operations are refused outside the modes too while DSE peers are seen).
      */
     public static boolean isDse6CompatibilityMode()
     {
@@ -5995,9 +5993,9 @@ public class DatabaseDescriptor
     }
 
     /**
-     * True when {@code internode_compatibility_mode: DSE_6} was requested, for the node and for tools alike (unlike
-     * {@link #isDse6CompatibilityMode()}): the on-disk half of the mode, whose files must stay readable by DSE 6 after a
-     * rollback (see {@link #applyInternodeCompatibilityMode(Config)}).
+     * True with {@code storage_compatibility_mode} {@code DSE_6_8} or {@code DSE_6_9}, for the node and for tools and
+     * clients alike (unlike {@link #isDse6CompatibilityMode()}): the on-disk half of the mode, whose files must stay
+     * readable by DSE 6 after a rollback (see {@link #applyInternodeCompatibilityMode(Config)}).
      */
     public static boolean isDse6SSTableOutput()
     {
@@ -6005,8 +6003,8 @@ public class DatabaseDescriptor
     }
 
     /**
-     * True when {@code internode_compatibility_mode: DSE_6} or {@code DSE_5_1} was requested, for the node and for
-     * tools alike (unlike {@link #isDseCompatibilityMode()}): what the two sources share of the on-disk half of the
+     * True with storage_compatibility_mode DSE_6_8, DSE_6_9 or DSE_5_1, for the node, tools and clients
+     * alike (unlike {@link #isDseCompatibilityMode()}): what the two sources share of the on-disk half of the
      * mode, the transaction logs and the statistics a DSE node reads after a rollback.
      */
     public static boolean isDseSSTableOutput()
@@ -6015,7 +6013,7 @@ public class DatabaseDescriptor
     }
 
     /**
-     * True when {@code internode_compatibility_mode: DSE_5_1} was requested, for the node and for tools alike (unlike
+     * True with {@code storage_compatibility_mode: DSE_5_1}, for the node, tools and clients alike (unlike
      * {@link #isDse51CompatibilityMode()}): where the on-disk half of the mode differs from that of {@code DSE_6}.
      */
     public static boolean isDse51SSTableOutput()
@@ -6023,6 +6021,10 @@ public class DatabaseDescriptor
         return sstableOutputMode.isDse51();
     }
 
+    /**
+     * Sets the DSE compatibility mode (and its on-disk half) directly, as an override that leaves the storage mode
+     * as it is.
+     */
     @VisibleForTesting
     public static void setInternodeCompatibilityMode(InternodeCompatibilityMode mode)
     {

@@ -102,12 +102,12 @@ import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.Throwables;
 import org.apache.cassandra.utils.TimeUUID;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * The writer of big {@code me} sstables of a node in {@code internode_compatibility_mode: DSE_5_1} and
+ * The writer of big {@code me} sstables of a node in {@code storage_compatibility_mode: DSE_5_1} and
  * {@code storage_compatibility_mode: DSE_5_1}, which this JVM is initialised in: the node writes {@code me} on flush,
  * compaction, scrub and upgradesstables, and the sstables DSE 5.1.51 wrote (the user sstables of the DSE 5.1.51
  * fixtures), rewritten here from the rows this software reads in them, come out with the very bytes DSE 5.1.51 wrote,
@@ -142,9 +142,8 @@ public class BigMeWriterTest extends CQLTester
     public static void setUpClass()
     {
         // the schema is frozen in the mode
-        allowDdl = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true);
+        allowDdl = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true);
         Config config = DatabaseDescriptor.loadConfig();
-        config.internode_compatibility_mode = InternodeCompatibilityMode.DSE_5_1;
         config.storage_compatibility_mode = StorageCompatibilityMode.DSE_5_1;
         config.paxos_variant = Config.PaxosVariant.v1;
         config.uuid_sstable_identifiers_enabled = false;

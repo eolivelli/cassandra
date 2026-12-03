@@ -481,8 +481,8 @@ public class InboundConnectionInitiator
             if (initiate.type.isStreaming())
             {
                 logger.warn("peer {} attempted a pre-4.0 streaming connection (requested version {}): streaming " +
-                            "with {} peers is not supported in internode_compatibility_mode {}",
-                            remote, requested, DseCompat.source(), DseCompat.textMode());
+                            "with {} peers is not supported in storage_compatibility_mode {}",
+                            remote, requested, DseCompat.source(), DatabaseDescriptor.getStorageCompatibilityMode());
                 failHandshake(ctx);
                 return;
             }
@@ -500,7 +500,7 @@ public class InboundConnectionInitiator
             boolean flagged = requested == DseCompat.DSE_VERSION_BYTE;
             if (DseCompat.isDse51() && (flagged || requested == DseCompat.NET_VERSION_PUBLISHED))
             {
-                logger.warn("peer {} sent a first handshake message only a DSE 6 node sends ({}): internode_compatibility_mode " +
+                logger.warn("peer {} sent a first handshake message only a DSE 6 node sends ({}): storage_compatibility_mode " +
                             "DSE_5_1 connects to DSE 5.1 nodes and nodes of this software only, and no DSE 6 node can be in a " +
                             "cluster under the DSE 5.1 upgrade; closing",
                             remote, flagged ? "DSE-flagged" : "pre-4.0, requesting version " + requested);

@@ -185,7 +185,7 @@ final class HintsDispatcher implements AutoCloseable
      * the hint's callback is reported as a timeout failure when it comes before the dispatcher's own deadline. Once
      * every ten minutes per node at most.
      * <p>
-     * In {@code internode_compatibility_mode: DSE_5_1}, for a page sent to a DSE 5.1 node, the WARN names DSE 5.1,
+     * In {@code storage_compatibility_mode: DSE_5_1}, for a page sent to a DSE 5.1 node, the WARN names DSE 5.1,
      * which by its source acknowledges the hints it drops too (an unknown table, invalid data, a range it no longer
      * owns, whose hint it sends on to the replicas) and leaves unanswered only a hint whose application fails
      * ({@link #unacknowledgedHintsWarning}).
@@ -214,7 +214,7 @@ final class HintsDispatcher implements AutoCloseable
                    "node until it expires (the smallest gc_grace_seconds of its tables, capped by " +
                    "cassandra.maxHintTTL) or the node is upgraded. If this repeats for the same file, nodetool " +
                    "truncatehints {} deletes all the pending hints for that node, and the repair after the " +
-                   "compatibility mode is dropped brings their writes to it.";
+                   "switch to storage_compatibility_mode HCD_1 brings their writes to it.";
         return "DSE 6 compatibility mode: hints not acknowledged by DSE 6 node {}: {} in file {}; the file stays and " +
                "is sent again from that page. The node may be down or overloaded, it may have answered with a " +
                "failure, the hints may not have been sent (see the messaging log), or it dropped them: DSE 6 does " +
@@ -222,7 +222,8 @@ final class HintsDispatcher implements AutoCloseable
                "reject such hints), and such a hint holds back this file and the later ones for that node until it " +
                "expires (the smallest gc_grace_seconds of its tables, capped by cassandra.maxHintTTL) or the node is " +
                "upgraded. If this repeats for the same file, nodetool truncatehints {} deletes all the pending hints " +
-               "for that node, and the repair after the compatibility mode is dropped brings their writes to it.";
+               "for that node, and the repair after the switch to storage_compatibility_mode HCD_1 brings their " +
+               "writes to it.";
     }
 
     private void updateMetrics(long success, long failures, long timeouts)

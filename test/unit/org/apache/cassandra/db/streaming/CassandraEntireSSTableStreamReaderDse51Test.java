@@ -111,7 +111,7 @@ public class CassandraEntireSSTableStreamReaderDse51Test
         for (Version version : refused)
             assertThat(CassandraEntireSSTableStreamReader.dse51Refusal(version, peer, table))
             .as("%s", version)
-            .isEqualTo("internode_compatibility_mode DSE_5_1 refuses the entire sstable " +
+            .isEqualTo("storage_compatibility_mode DSE_5_1 refuses the entire sstable " +
                        version.toFormatAndVersionString() + " streamed from /127.0.0.2:7000 for " + table +
                        ": DSE 5.1 does not read that version, which an entire sstable stream keeps; stream " +
                        "it with stream_entire_sstables: false on the sender, so that it is written here at the " +

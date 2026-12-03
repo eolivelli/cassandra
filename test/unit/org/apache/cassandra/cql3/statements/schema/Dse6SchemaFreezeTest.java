@@ -33,14 +33,14 @@ import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.service.DseUpgradeGuards;
 import org.apache.cassandra.triggers.TriggersTest;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The schema freeze of the DSE 6 upgrade: every kind of schema statement that would change the schema is refused in
  * {@code DSE_6} mode, through the client path and the internal one alike, unless
- * {@code cassandra.internode_compatibility_mode.allow_ddl} is set; one that changes nothing runs.
+ * {@code cassandra.storage_compatibility_mode.allow_ddl} is set; one that changes nothing runs.
  */
 public class Dse6SchemaFreezeTest extends CQLTester
 {
@@ -108,7 +108,7 @@ public class Dse6SchemaFreezeTest extends CQLTester
             .as(statement)
             .isInstanceOf(InvalidRequestException.class)
             .hasMessageStartingWith(DseUpgradeGuards.SCHEMA_FROZEN)
-            .hasMessageContaining("-Dcassandra.internode_compatibility_mode.allow_ddl=true");
+            .hasMessageContaining("-Dcassandra.storage_compatibility_mode.allow_ddl=true");
         }
         assertThat(DseCompatRefusals.count(DseUpgradeGuards.SCHEMA_CHANGE)).isEqualTo(statements.length);
 
@@ -211,7 +211,7 @@ public class Dse6SchemaFreezeTest extends CQLTester
     {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
         {
             execute("ALTER TABLE %s ADD w int");
             execute("INSERT INTO %s (k, v, w) VALUES (1, 1, 1)");
@@ -232,8 +232,8 @@ public class Dse6SchemaFreezeTest extends CQLTester
         createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
         String frozen = DseUpgradeGuards.schemaFrozen("DSE 5.1");
-        assertThat(frozen).isEqualTo("schema changes are frozen during the DSE 5.1 upgrade; run them after the flag " +
-                                     "is dropped");
+        assertThat(frozen).isEqualTo("schema changes are frozen during the DSE 5.1 upgrade; run them after the " +
+                                     "switch to storage_compatibility_mode HCD_1");
         String[] statements = { "CREATE KEYSPACE dse51_frozen WITH replication = " +
                                 "{'class': 'SimpleStrategy', 'replication_factor': 1}",
                                 "CREATE TABLE " + KEYSPACE + ".dse51_frozen (k int PRIMARY KEY)",
@@ -245,7 +245,7 @@ public class Dse6SchemaFreezeTest extends CQLTester
             assertThatThrownBy(() -> execute(statement))
             .as(statement)
             .isInstanceOf(InvalidRequestException.class)
-            .hasMessage(frozen + " (or start the node with -Dcassandra.internode_compatibility_mode.allow_ddl=true)");
+            .hasMessage(frozen + " (or start the node with -Dcassandra.storage_compatibility_mode.allow_ddl=true)");
         }
         assertThatThrownBy(() -> executeNet("ALTER TABLE " + KEYSPACE + '.' + currentTable() + " ADD w int"))
         .isInstanceOf(InvalidQueryException.class)
@@ -254,7 +254,7 @@ public class Dse6SchemaFreezeTest extends CQLTester
         // a statement that changes nothing runs
         execute("CREATE TABLE IF NOT EXISTS %s (k int PRIMARY KEY, v int)");
 
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
         {
             execute("ALTER TABLE %s ADD w int");
         }
@@ -273,15 +273,15 @@ public class Dse6SchemaFreezeTest extends CQLTester
     {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, v int, w int)");
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
         {
-            String refusal = " was not created: with internode_compatibility_mode DSE_5_1 no Storage Attached Index " +
-                             "(SAI) is created, even with -Dcassandra.internode_compatibility_mode.allow_ddl=true, " +
+            String refusal = " was not created: with storage_compatibility_mode DSE_5_1 no Storage Attached Index " +
+                             "(SAI) is created, even with -Dcassandra.storage_compatibility_mode.allow_ddl=true, " +
                              "since DSE 5.1 has no SAI and this node sends its schema to no DSE 5.1 node, so the " +
                              "index would be in the schema of the nodes of this software only; create it once the " +
-                             "upgrade is complete (internode_compatibility_mode NONE with storage_compatibility_mode " +
-                             "HCD_1 on every node). A CREATE INDEX without USING creates an SAI index when " +
-                             "default_secondary_index is sai";
+                             "upgrade is complete (storage_compatibility_mode HCD_1, or a later mode, on every " +
+                             "node). A CREATE INDEX without USING creates an SAI index when default_secondary_index " +
+                             "is sai";
             String[] names = { "StorageAttachedIndex", "sai", "org.apache.cassandra.index.sai.StorageAttachedIndex" };
             for (String using : names)
             {
@@ -307,7 +307,7 @@ public class Dse6SchemaFreezeTest extends CQLTester
                                        " (v) USING 'sai'";
             assertThatThrownBy(() -> executeNet(overTheClientPath))
             .isInstanceOf(InvalidQueryException.class)
-            .hasMessageStartingWith("Index dse51_sai was not created: with internode_compatibility_mode DSE_5_1 no " +
+            .hasMessageStartingWith("Index dse51_sai was not created: with storage_compatibility_mode DSE_5_1 no " +
                                     "Storage Attached");
             assertThat(DseCompatRefusals.count(CreateIndexStatement.DSE51_SAI_INDEX)).isEqualTo(5);
             assertThat(Schema.instance.getKeyspaceMetadata(KEYSPACE).findIndexedTable("dse51_sai")).isEmpty();
@@ -319,7 +319,7 @@ public class Dse6SchemaFreezeTest extends CQLTester
         }
         // in DSE_6 mode, with the freeze lifted, an SAI index is created as before
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
         {
             execute("CREATE CUSTOM INDEX dse6_sai ON %s (v) USING 'StorageAttachedIndex'");
         }

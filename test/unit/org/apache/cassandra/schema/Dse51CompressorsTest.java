@@ -74,13 +74,13 @@ import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.service.DseUpgradeGuards;
 import org.apache.cassandra.utils.FBUtilities;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * In {@code internode_compatibility_mode: DSE_5_1} the node refuses to start while a table or a view is compressed with
+ * In {@code storage_compatibility_mode: DSE_5_1} the node refuses to start while a table or a view is compressed with
  * a compressor DSE 5.1 does not read, encrypted, or given a {@code min_compress_ratio}; LZ4, Snappy, Deflate and no
  * compression are accepted, and the other modes check nothing. In the mode a schema statement, {@code allow_ddl} or
  * not, and a schema change received from another node that set such a compression are refused too.
@@ -96,7 +96,7 @@ public class Dse51CompressorsTest extends CQLTester
                                           "min_compress_ratio alone needs no rewrite)";
 
     private static final CassandraRelevantProperties IGNORE_DSE51_COMPRESSION =
-        CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE51_COMPRESSION;
+        CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE51_COMPRESSION;
 
     private InternodeCompatibilityMode modeBefore;
 
@@ -223,7 +223,7 @@ public class Dse51CompressorsTest extends CQLTester
         .hasMessage(Dse51Compressors.refusal(List.of(), List.of(), List.of(named)));
 
         try (WithProperties properties = new WithProperties().set(IGNORE_DSE51_COMPRESSION, true)
-                                                             .set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+                                                             .set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
         {
             withLogAppender(Dse51Compressors.class, appender -> {
                 Dse51Compressors.verifyAtStartup();
@@ -231,13 +231,13 @@ public class Dse51CompressorsTest extends CQLTester
                 assertThat(appender.list.get(0).getLevel()).isEqualTo(Level.WARN);
                 assertThat(appender.list.get(0).getFormattedMessage())
                 .isEqualTo(Dse51Compressors.ignoredRefusal(List.of(), List.of(), List.of(named)))
-                .isEqualTo("internode_compatibility_mode DSE_5_1 starts with " +
-                           "-Dcassandra.internode_compatibility_mode.ignore_dse51_compression=true although " + named +
+                .isEqualTo("storage_compatibility_mode DSE_5_1 starts with " +
+                           "-Dcassandra.storage_compatibility_mode.ignore_dse51_compression=true although " + named +
                            " is ignored: the sstables this node writes for DSE 5.1 have no uncompressed chunk. " +
                            "DSE 5.1 reads LZ4Compressor, SnappyCompressor and DeflateCompressor, every chunk " +
                            "compressed. Change the compression of the tables named to one of them without " +
                            "min_compress_ratio, or to none (ALTER TABLE or ALTER MATERIALIZED VIEW, with " +
-                           "-Dcassandra.internode_compatibility_mode.allow_ddl=true), " + REWRITE + ", and restart " +
+                           "-Dcassandra.storage_compatibility_mode.allow_ddl=true), " + REWRITE + ", and restart " +
                            "the node without those properties");
                 // a compressor DSE 5.1 does not read: the sstables written until then are unreadable to it
                 assertThat(Dse51Compressors.ignoredRefusal(List.of("ks.z (ZstdCompressor)"), List.of(), List.of()))
@@ -260,7 +260,7 @@ public class Dse51CompressorsTest extends CQLTester
             assertThatThrownBy(() -> store.setCompressionParameters(Map.of("class", "LZ4Compressor",
                                                                            "min_compress_ratio", "1.5")))
             .isInstanceOf(IllegalArgumentException.class)
-            .hasMessage("internode_compatibility_mode DSE_5_1 refuses the compression parameters of " + KEYSPACE +
+            .hasMessage("storage_compatibility_mode DSE_5_1 refuses the compression parameters of " + KEYSPACE +
                         '.' + lz4 + " (LZ4Compressor), min_compress_ratio 1.5: the sstables this node writes for DSE " +
                         "5.1 have no uncompressed chunk, so it would be ignored. DSE 5.1 reads LZ4Compressor, " +
                         "SnappyCompressor and DeflateCompressor, every chunk compressed; use one of them without " +
@@ -326,7 +326,7 @@ public class Dse51CompressorsTest extends CQLTester
         .containsExactly(link.resolve("me-1-big-CompressionInfo.db") + " (ZstdCompressor)");
         assertThat(onDisk.notRead).containsExactly(empty + " (EOFException)");
         assertThat(Dse51Compressors.notReadWarning(onDisk.notRead))
-        .isEqualTo("internode_compatibility_mode DSE_5_1 could not check the compressor of the sstables at " + empty +
+        .isEqualTo("storage_compatibility_mode DSE_5_1 could not check the compressor of the sstables at " + empty +
                    " (EOFException): whether a DSE 5.1 node could open them is not known; check those paths before a " +
                    "rollback to DSE 5.1");
         // the paths named are capped
@@ -343,7 +343,7 @@ public class Dse51CompressorsTest extends CQLTester
             withLogAppender(Dse51Compressors.class, appender -> {
                 assertThatThrownBy(Dse51Compressors::verifySSTablesAtStartup)
                 .isInstanceOf(StartupException.class)
-                .hasMessageStartingWith("internode_compatibility_mode DSE_5_1 refused: 4 sstables on disk are " +
+                .hasMessageStartingWith("storage_compatibility_mode DSE_5_1 refused: 4 sstables on disk are " +
                                         "compressed with a compressor DSE 5.1 does not read, or encrypted, although " +
                                         "the schema of their tables is not (" + name + ": 2 sstables, " + zstd)
                 .hasMessageContaining("; " + linkedName + ": 1 sstable, ")
@@ -364,18 +364,18 @@ public class Dse51CompressorsTest extends CQLTester
         // the texts, for one table
         SortedMap<String, List<String>> one = new TreeMap<>(Map.of("ks.t", List.of(zstd + " (ZstdCompressor)")));
         assertThat(Dse51Compressors.filesRefusal(one))
-        .isEqualTo("internode_compatibility_mode DSE_5_1 refused: 1 sstable on disk is compressed with a compressor " +
+        .isEqualTo("storage_compatibility_mode DSE_5_1 refused: 1 sstable on disk is compressed with a compressor " +
                    "DSE 5.1 does not read, or encrypted, although the schema of its table is not (ks.t: 1 sstable, " +
                    zstd + " (ZstdCompressor)): a rewrite of them did not finish, or did not run since the " +
                    "compression of that table changed, and a DSE 5.1 node could not open them. DSE 5.1 reads " +
                    "LZ4Compressor, SnappyCompressor and DeflateCompressor, every chunk compressed. Start this node " +
                    "once more in the mode with " +
-                   "-Dcassandra.internode_compatibility_mode.ignore_dse51_compression=true, which logs this at WARN " +
+                   "-Dcassandra.storage_compatibility_mode.ignore_dse51_compression=true, which logs this at WARN " +
                    "instead; then rewrite the sstables of that table (" + REWRITE_COMMANDS + "), and restart the " +
                    "node in the mode without that property");
         assertThat(Dse51Compressors.ignoredFilesRefusal(one))
-        .isEqualTo("internode_compatibility_mode DSE_5_1 starts with " +
-                   "-Dcassandra.internode_compatibility_mode.ignore_dse51_compression=true although 1 sstable on " +
+        .isEqualTo("storage_compatibility_mode DSE_5_1 starts with " +
+                   "-Dcassandra.storage_compatibility_mode.ignore_dse51_compression=true although 1 sstable on " +
                    "disk is compressed with a compressor DSE 5.1 does not read, or encrypted (ks.t: 1 sstable, " +
                    zstd + " (ZstdCompressor)): rewrite the sstables of that table (" + REWRITE_COMMANDS + "), and " +
                    "restart the node without that property: until then a DSE 5.1 node could not open them");
@@ -383,7 +383,7 @@ public class Dse51CompressorsTest extends CQLTester
         SortedMap<String, List<String>> many = new TreeMap<>(Map.of("ks.t", List.of("a", "b", "c", "d", "e"),
                                                                     "ks.u", List.of("f")));
         assertThat(Dse51Compressors.filesRefusal(many))
-        .startsWith("internode_compatibility_mode DSE_5_1 refused: 6 sstables on disk are compressed with a " +
+        .startsWith("storage_compatibility_mode DSE_5_1 refused: 6 sstables on disk are compressed with a " +
                     "compressor DSE 5.1 does not read, or encrypted, although the schema of their tables is not " +
                     "(ks.t: 5 sstables, a, b, c and 2 more; ks.u: 1 sstable, f): a rewrite of them did not finish, " +
                     "or did not run since the compression of those tables changed")
@@ -452,7 +452,7 @@ public class Dse51CompressorsTest extends CQLTester
             assertThat(indexTable.metadata.getLocal().params.compression.klass()).isEqualTo(ZstdCompressor.class);
 
             DatabaseDescriptor.setInternodeCompatibilityMode(mode);
-            try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 execute("ALTER TABLE %s WITH compression = {'class': 'LZ4Compressor'}");
             }
@@ -604,35 +604,35 @@ public class Dse51CompressorsTest extends CQLTester
         // it, past the refusal, changes the compression and rewrites the sstables
         String fix = ". DSE 5.1 reads LZ4Compressor, SnappyCompressor and DeflateCompressor, every chunk compressed. " +
                      "Start this node once more in the mode with " +
-                     "-Dcassandra.internode_compatibility_mode.ignore_dse51_compression=true, which logs this at " +
+                     "-Dcassandra.storage_compatibility_mode.ignore_dse51_compression=true, which logs this at " +
                      "WARN instead; then change the compression of the tables named to one of them without " +
                      "min_compress_ratio, or to none (ALTER TABLE or ALTER MATERIALIZED VIEW, with " +
-                     "-Dcassandra.internode_compatibility_mode.allow_ddl=true too), " +
+                     "-Dcassandra.storage_compatibility_mode.allow_ddl=true too), " +
                      REWRITE + ", and restart the node in the mode without those properties";
         assertThat(Dse51Compressors.refusal(List.of("ks.t (ZstdCompressor)"), List.of(), List.of()))
-        .isEqualTo("internode_compatibility_mode DSE_5_1 refused: ks.t (ZstdCompressor) is compressed with a " +
+        .isEqualTo("storage_compatibility_mode DSE_5_1 refused: ks.t (ZstdCompressor) is compressed with a " +
                    "compressor DSE 5.1 does not read, so a DSE 5.1 node could not open the sstables this node writes " +
                    "for it" + fix);
         assertThat(Dse51Compressors.refusal(List.of("ks.a (NoopCompressor)", "ks.b (ZstdCompressor)"), List.of(),
                                             List.of()))
-        .isEqualTo("internode_compatibility_mode DSE_5_1 refused: ks.a (NoopCompressor), ks.b (ZstdCompressor) " +
+        .isEqualTo("storage_compatibility_mode DSE_5_1 refused: ks.a (NoopCompressor), ks.b (ZstdCompressor) " +
                    "are compressed with a compressor DSE 5.1 does not read, so a DSE 5.1 node could not open the " +
                    "sstables this node writes for them" + fix);
         assertThat(Dse51Compressors.refusal(List.of(), List.of("ks.e (Encryptor)"), List.of()))
-        .isEqualTo("internode_compatibility_mode DSE_5_1 refused: ks.e (Encryptor) is encrypted, which this mode " +
+        .isEqualTo("storage_compatibility_mode DSE_5_1 refused: ks.e (Encryptor) is encrypted, which this mode " +
                    "does not support" + fix);
         List<String> twoEncrypted = List.of("ks.e (Encryptor)", "ks.f (Encryptor)");
         assertThat(Dse51Compressors.refusal(List.of("ks.t (ZstdCompressor)"), twoEncrypted, List.of()))
-        .isEqualTo("internode_compatibility_mode DSE_5_1 refused: ks.t (ZstdCompressor) is compressed with a " +
+        .isEqualTo("storage_compatibility_mode DSE_5_1 refused: ks.t (ZstdCompressor) is compressed with a " +
                    "compressor DSE 5.1 does not read, so a DSE 5.1 node could not open the sstables this node writes " +
                    "for it; ks.e (Encryptor), ks.f (Encryptor) are encrypted, which this mode does not support" + fix);
         String r = "ks.r (LZ4Compressor), min_compress_ratio 1.5";
         assertThat(Dse51Compressors.refusal(List.of(), List.of(), List.of(r)))
-        .isEqualTo("internode_compatibility_mode DSE_5_1 refused: ks.r (LZ4Compressor), min_compress_ratio 1.5 is " +
+        .isEqualTo("storage_compatibility_mode DSE_5_1 refused: ks.r (LZ4Compressor), min_compress_ratio 1.5 is " +
                    "ignored: the sstables this node writes for DSE 5.1 have no uncompressed chunk" + fix);
         String s = "ks.s (SnappyCompressor), min_compress_ratio 2.0";
         assertThat(Dse51Compressors.refusal(List.of(), List.of(), List.of(r, s)))
-        .startsWith("internode_compatibility_mode DSE_5_1 refused: ks.r (LZ4Compressor), min_compress_ratio 1.5, " +
+        .startsWith("storage_compatibility_mode DSE_5_1 refused: ks.r (LZ4Compressor), min_compress_ratio 1.5, " +
                     "ks.s (SnappyCompressor), min_compress_ratio 2.0 are ignored: ");
     }
 
@@ -650,7 +650,7 @@ public class Dse51CompressorsTest extends CQLTester
         String view = createViewAsync("CREATE MATERIALIZED VIEW %s AS SELECT * FROM %s " +
                                       "WHERE k IS NOT NULL AND c IS NOT NULL PRIMARY KEY (c, k)");
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
         {
             long before = DseCompatRefusals.count(Dse51Compressors.REFUSED_SCHEMA_CHANGE);
             String zstd = "{'class': 'ZstdCompressor'}";
@@ -704,7 +704,7 @@ public class Dse51CompressorsTest extends CQLTester
         DatabaseDescriptor.setDiagnosticEventsEnabled(true);
         DiagnosticEventService.instance().subscribe(SchemaAnnouncementEvent.class, listener);
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
         {
             QueryProcessor.process("ALTER TABLE " + KEYSPACE + '.' + table + " WITH comment = 'announced'",
                                    ConsistencyLevel.ONE);
@@ -744,7 +744,7 @@ public class Dse51CompressorsTest extends CQLTester
                        "compressed; use one of them without min_compress_ratio, or no compression";
         assertThatThrownBy(() -> store.setCompressionParameters(Map.of("class", "ZstdCompressor")))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage("internode_compatibility_mode DSE_5_1 refuses the compression parameters of " + KEYSPACE + '.' +
+        .hasMessage("storage_compatibility_mode DSE_5_1 refuses the compression parameters of " + KEYSPACE + '.' +
                     table + " (ZstdCompressor): a DSE 5.1 node could not open the sstables this node writes with " +
                     "them" + reads);
         Map<String, String> encryptor = Map.of("class", "Encryptor",
@@ -753,7 +753,7 @@ public class Dse51CompressorsTest extends CQLTester
                                                "key_provider", EncryptorTest.KeyProviderFactoryStub.class.getName());
         assertThatThrownBy(() -> store.setCompressionParameters(encryptor))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage("internode_compatibility_mode DSE_5_1 refuses the compression parameters of " + KEYSPACE + '.' +
+        .hasMessage("storage_compatibility_mode DSE_5_1 refuses the compression parameters of " + KEYSPACE + '.' +
                     table + " (Encryptor): they encrypt, which this mode does not support" + reads);
         assertThat(DseCompatRefusals.count(Dse51Compressors.REFUSED_SCHEMA_CHANGE)).isEqualTo(before + 2);
         assertThat(store.getCompressionParameters()).containsEntry("class", LZ4Compressor.class.getName());
@@ -788,7 +788,7 @@ public class Dse51CompressorsTest extends CQLTester
         String withNone = createTableCompressedWith("{'class': 'ZstdCompressor'}");
         execute("ALTER TABLE " + KEYSPACE + '.' + withNone + " WITH compression = " + ENCRYPTOR);
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
         {
             String inDse6 = createTableCompressedWith("{'class': 'ZstdCompressor'}");
             execute("ALTER TABLE " + KEYSPACE + '.' + inDse6 + " WITH compression = " + ENCRYPTOR);
@@ -831,7 +831,7 @@ public class Dse51CompressorsTest extends CQLTester
                 SchemaPushVerbHandler.instance.doVerb(Message.builder(Verb.SCHEMA_PUSH_REQ, pushed).from(sender)
                                                              .build());
                 assertThat(appender.list.stream().map(ILoggingEvent::getFormattedMessage))
-                .contains("Not applying a schema change from " + sender + " in internode_compatibility_mode DSE_5_1: " +
+                .contains("Not applying a schema change from " + sender + " in storage_compatibility_mode DSE_5_1: " +
                           "it compresses [" + KEYSPACE + ".pushed_zstd (ZstdCompressor)] with a compressor DSE 5.1 " +
                           "does not read, encrypts them, or gives them a min_compress_ratio (DSE 5.1 reads " +
                           "LZ4Compressor, SnappyCompressor and DeflateCompressor, every chunk compressed). Only a " +
@@ -921,18 +921,18 @@ public class Dse51CompressorsTest extends CQLTester
         String reads = ". DSE 5.1 reads LZ4Compressor, SnappyCompressor and DeflateCompressor, every chunk " +
                        "compressed; use one of them without min_compress_ratio, or no compression";
         assertThat(Dse51Compressors.statementRefusal(List.of("ks.t (ZstdCompressor)"), List.of(), List.of()))
-        .isEqualTo("internode_compatibility_mode DSE_5_1 refuses the statement: ks.t (ZstdCompressor) would be " +
+        .isEqualTo("storage_compatibility_mode DSE_5_1 refuses the statement: ks.t (ZstdCompressor) would be " +
                    "compressed with a compressor DSE 5.1 does not read, so a DSE 5.1 node could not open the " +
                    "sstables this node writes for it" + reads);
         assertThat(Dse51Compressors.statementRefusal(List.of("ks.a (NoopCompressor)", "ks.b (ZstdCompressor)"),
                                                      List.of("ks.e (Encryptor)"), List.of()))
-        .isEqualTo("internode_compatibility_mode DSE_5_1 refuses the statement: ks.a (NoopCompressor), ks.b " +
+        .isEqualTo("storage_compatibility_mode DSE_5_1 refuses the statement: ks.a (NoopCompressor), ks.b " +
                    "(ZstdCompressor) would be compressed with a compressor DSE 5.1 does not read, so a DSE 5.1 node " +
                    "could not open the sstables this node writes for them; ks.e (Encryptor) would be encrypted, " +
                    "which this mode does not support" + reads);
         assertThat(Dse51Compressors.statementRefusal(List.of(), List.of(),
                                                      List.of("ks.r (LZ4Compressor), min_compress_ratio 1.5")))
-        .isEqualTo("internode_compatibility_mode DSE_5_1 refuses the statement: ks.r (LZ4Compressor), " +
+        .isEqualTo("storage_compatibility_mode DSE_5_1 refuses the statement: ks.r (LZ4Compressor), " +
                    "min_compress_ratio 1.5 would be ignored: the sstables this node writes for DSE 5.1 have no " +
                    "uncompressed chunk" + reads);
     }

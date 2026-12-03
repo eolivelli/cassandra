@@ -60,11 +60,12 @@ public class Dse6AccessControlMixedTest extends DseDialectTestBase
             }
             assertThat(role).as("a role held by the HCD 1.2 node only").isNotNull();
             String refusal = clusterWidePass();
-            assertThat(refusal).isEqualTo("internode_compatibility_mode DSE_6 refused: DSE access controls that this software does not " +
-                                          "enforce would grant access if ignored (found by a LOCAL_QUORUM read): row-level grants [role '" +
+            assertThat(refusal).isEqualTo("storage_compatibility_mode DSE_6_8 refused: DSE access controls that this " +
+                                          "software does not enforce would grant access if ignored (found by a " +
+                                          "LOCAL_QUORUM read): row-level grants [role '" +
                                           role + "' on rows/top_secret/data/ks1/table1: [SELECT]]. Roll this node back to DSE, remove them " +
                                           "there (REVOKE the row-level grants) " +
-                                          "and upgrade it again; or start with -Dcassandra.internode_compatibility_mode.ignore_dse_restrictions=true " +
+                                          "and upgrade it again; or start with -Dcassandra.storage_compatibility_mode.ignore_dse_restrictions=true " +
                                           "to drop them knowingly");
 
             cluster.coordinator(HCD).execute("DELETE FROM system_auth.role_permissions WHERE role = ?", ALL, role);

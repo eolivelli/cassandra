@@ -214,7 +214,7 @@ public class CassandraEntireSSTableStreamReader implements IStreamReader
     {
         if (!DatabaseDescriptor.isDse51SSTableOutput() || version.hasPre40Encoding())
             return null;
-        return format("internode_compatibility_mode DSE_5_1 refuses the entire sstable %s streamed from %s for %s: " +
+        return format("storage_compatibility_mode DSE_5_1 refuses the entire sstable %s streamed from %s for %s: " +
                       "DSE 5.1 does not read that version, which an entire sstable stream keeps; stream it with " +
                       "stream_entire_sstables: false on the sender, so that it is written here at the version DSE " +
                       "5.1 reads", version.toFormatAndVersionString(), peer, table);

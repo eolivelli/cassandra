@@ -125,8 +125,8 @@ public class Dse51SchemaExchangeTest extends CQLTester
                 push(dse51, pushedKeyspace);
                 assertThat(messages(appender)).contains("Ignoring the schema pushes of peers that do not speak this " +
                                                         "node's messaging version, DSE 5.1 nodes in the first " +
-                                                        "place (for example " + dse51 + "): in " +
-                                                        "internode_compatibility_mode DSE_5_1 the schema is frozen, " +
+                                                        "place (for example " + dse51 + "): in the " +
+                                                        "DSE 5.1 compatibility mode the schema is frozen, " +
                                                         "and a schema change made on a DSE 5.1 node during the " +
                                                         "upgrade does not reach this node");
             });
@@ -151,8 +151,8 @@ public class Dse51SchemaExchangeTest extends CQLTester
                 assertThat(handler().schemaMutationsForPull(dse51)).isEmpty();
                 assertThat(messages(appender)).contains("Answering with no schema the schema pulls of peers that do " +
                                                         "not speak this node's messaging version, DSE 5.1 nodes in " +
-                                                        "the first place (for example " + dse51 + "): in " +
-                                                        "internode_compatibility_mode DSE_5_1 the schema is frozen " +
+                                                        "the first place (for example " + dse51 + "): in the " +
+                                                        "DSE 5.1 compatibility mode the schema is frozen " +
                                                         "and this node's schema must not reach the DSE 5.1 nodes");
             });
         }

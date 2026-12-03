@@ -50,6 +50,7 @@ import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.service.DsePeersRecord;
 import org.apache.cassandra.service.DseUpgradeMarker;
 import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -67,6 +68,7 @@ public class Dse51PeersTest
     private static InetAddressAndPort node2;
 
     private InternodeCompatibilityMode modeBefore;
+    private StorageCompatibilityMode storageModeBefore;
     private File metadataBefore;
     private Path metadata;
     private final Logger logger = (Logger) LoggerFactory.getLogger(DsePeers.class);
@@ -84,10 +86,12 @@ public class Dse51PeersTest
     public void dse51Mode() throws IOException
     {
         modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         // a metadata directory of each test's own, where the record of the DSE 5.1 peers it sees is written
         metadataBefore = DatabaseDescriptor.getMetadataDirectory();
         metadata = Files.createTempDirectory("dse51-peers");
         DatabaseDescriptor.setMetadataDirectory(new File(metadata));
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
         DsePeers.reset();
         appender.start();
@@ -106,6 +110,7 @@ public class Dse51PeersTest
         DsePeers.reset();
         DsePeersRecord.clear();
         DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
         DatabaseDescriptor.setMetadataDirectory(metadataBefore);
         new File(metadata).deleteRecursive();
     }
@@ -343,9 +348,8 @@ public class Dse51PeersTest
     }
 
     /**
-     * With no DSE 5.1 peer known at startup, the WARN that the mode can be dropped names DSE 5.1, the files of the
-     * upgrade the flag drop deletes and both of its settings, as the procedure names them: the storage compatibility
-     * mode beside the internode one.
+     * With no DSE 5.1 peer known at startup, the WARN that the switch to HCD_1 can be made names DSE 5.1, the files of
+     * the upgrade to delete before it and the storage mode to start with, as the procedure names them.
      */
     @Test
     public void noDse51PeerKnownAtStartupIsWarned()
@@ -353,15 +357,15 @@ public class Dse51PeersTest
         assertThat(DsePeers.knownAtStartup()).isEmpty();
         DsePeers.warnIfNoneKnownAtStartup();
         assertThat(messages(Level.WARN))
-        .containsExactly("No DSE peers found, the mode can be dropped (internode_compatibility_mode DSE_5_1: no peer " +
+        .containsExactly("No DSE peers found, the switch to storage_compatibility_mode HCD_1 can be made " +
+                         "(storage_compatibility_mode DSE_5_1: no peer " +
                          "speaks the pre-4.0 dialect, and none is known or on record as a DSE 5.1 node): once every " +
                          "node runs this software, stop the node, delete the DSE 5.1 upgrade marker " +
                          DseUpgradeMarker.path(InternodeCompatibilityMode.DSE_5_1) + ", the record of DSE 5.1 peers " +
                          DsePeersRecord.path(InternodeCompatibilityMode.DSE_5_1) + " and the record of DSE 5.1's " +
                          "columns of system.local and system.peers " + Dse51SystemTables.recordPath() + ", each " +
                          "record with its .tmp file, that of DSE 5.1's columns with its .unreadable-<time> copies " +
-                         "too, and start it set to internode_compatibility_mode NONE with " +
-                         "storage_compatibility_mode HCD_1");
+                         "too, and start it with storage_compatibility_mode HCD_1 (or a later mode)");
         appender.list.clear();
         MessagingService.instance().versions.set(node1, MessagingService.VERSION_3014);
         DsePeers.warnIfNoneKnownAtStartup();
@@ -372,7 +376,7 @@ public class Dse51PeersTest
     private static String warning(InetAddressAndPort peer, String release, String dseVersion)
     {
         return peer + " is a DSE 5.1 node of release " + release + " (dse_version " + dseVersion + "), not of DSE " +
-               "5.1.51, the one DSE 5.1 release internode_compatibility_mode DSE_5_1 supports; it is not refused: " +
+               "5.1.51, the one DSE 5.1 release storage_compatibility_mode DSE_5_1 supports; it is not refused: " +
                "upgrade it to DSE 5.1.51 before it is upgraded to this software";
     }
 

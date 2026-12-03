@@ -42,12 +42,12 @@ import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaTransformations;
 import org.apache.cassandra.schema.TableMetadata;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * A node in {@code internode_compatibility_mode: DSE_5_1} refuses to start, once its schema is loaded, while a table is
+ * A node in {@code storage_compatibility_mode: DSE_5_1} refuses to start, once its schema is loaded, while a table is
  * compressed with a compressor DSE 5.1 does not read, and starts while every table uses one DSE 5.1 reads. The node
  * runs in the mode from its first start ({@link Dse51NewNodes}), and the Zstd table reaches its schema as no schema
  * statement in the mode can bring it, through the schema directly, as a table created on the node before the mode
@@ -57,7 +57,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 public class Dse51CompressorsStartupTest extends TestBaseImpl
 {
     private static final CassandraRelevantProperties IGNORE_DSE51_COMPRESSION =
-        CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE51_COMPRESSION;
+        CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE51_COMPRESSION;
 
     @Test
     public void aTableCompressedWithZstdRefusesTheStartInTheMode() throws Throwable
@@ -68,7 +68,7 @@ public class Dse51CompressorsStartupTest extends TestBaseImpl
             addZstdTable(node);
             node.shutdown().get();
             assertThatThrownBy(node::startup)
-            .hasStackTraceContaining("internode_compatibility_mode DSE_5_1 refused: " + KEYSPACE + ".zstd " +
+            .hasStackTraceContaining("storage_compatibility_mode DSE_5_1 refused: " + KEYSPACE + ".zstd " +
                                      "(ZstdCompressor) is compressed with a compressor DSE 5.1 does not read");
         }
     }
@@ -89,7 +89,7 @@ public class Dse51CompressorsStartupTest extends TestBaseImpl
             IInvokableInstance node = cluster.get(1);
             addZstdTable(node);
             // a secondary index, whose table takes the compression of its base table
-            try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 cluster.schemaChange(withKeyspace("CREATE INDEX zstd_v ON %s.zstd (v) USING 'legacy_local_table'"));
             }
@@ -106,17 +106,17 @@ public class Dse51CompressorsStartupTest extends TestBaseImpl
             node.shutdown().get();
 
             try (WithProperties properties = new WithProperties().set(IGNORE_DSE51_COMPRESSION, true)
-                                                                 .set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+                                                                 .set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 node.startup();
-                assertThat(node.logs().grep("internode_compatibility_mode DSE_5_1 starts with " +
-                                            "-Dcassandra.internode_compatibility_mode.ignore_dse51_compression=true " +
+                assertThat(node.logs().grep("storage_compatibility_mode DSE_5_1 starts with " +
+                                            "-Dcassandra.storage_compatibility_mode.ignore_dse51_compression=true " +
                                             "although " + KEYSPACE + ".zstd \\(ZstdCompressor\\) is compressed")
                                .getResult())
                 .hasSize(1);
                 // and the same start names the sstables on disk, of the table and of its index
-                assertThat(node.logs().grep("internode_compatibility_mode DSE_5_1 starts with " +
-                                            "-Dcassandra.internode_compatibility_mode.ignore_dse51_compression=true " +
+                assertThat(node.logs().grep("storage_compatibility_mode DSE_5_1 starts with " +
+                                            "-Dcassandra.storage_compatibility_mode.ignore_dse51_compression=true " +
                                             "although 2 sstables on disk are compressed with a compressor DSE 5.1 " +
                                             "does not read, or encrypted \\(" + KEYSPACE + "\\.zstd: 1 sstable, " +
                                             ".*; " + KEYSPACE + "\\.zstd index zstd_v: 1 sstable, ")
@@ -156,12 +156,12 @@ public class Dse51CompressorsStartupTest extends TestBaseImpl
     {
         try (Cluster cluster = nodeInTheMode())
         {
-            try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 String zstd = withKeyspace("CREATE TABLE %s.zstd (k int PRIMARY KEY, v int) " +
                                            "WITH compression = {'class': 'ZstdCompressor'}");
                 assertThatThrownBy(() -> cluster.coordinator(1).execute(zstd, ConsistencyLevel.ONE))
-                .hasMessageContaining("internode_compatibility_mode DSE_5_1 refuses the statement: " + KEYSPACE +
+                .hasMessageContaining("storage_compatibility_mode DSE_5_1 refuses the statement: " + KEYSPACE +
                                       ".zstd " +
                                       "(ZstdCompressor) would be compressed with a compressor DSE 5.1 does not read");
                 cluster.schemaChange(withKeyspace("CREATE TABLE %s.lz4 (k int PRIMARY KEY, v int) " +
@@ -184,7 +184,7 @@ public class Dse51CompressorsStartupTest extends TestBaseImpl
     {
         try (Cluster cluster = nodeInTheMode())
         {
-            try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 for (String compressor : new String[]{ "LZ4Compressor", "SnappyCompressor", "DeflateCompressor" })
                     cluster.schemaChange(withKeyspace("CREATE TABLE %s." + compressor.toLowerCase() +
@@ -196,7 +196,7 @@ public class Dse51CompressorsStartupTest extends TestBaseImpl
             node.startup();
             assertThat(node.callOnInstance(DatabaseDescriptor::isDse51CompatibilityMode)).isTrue();
             // announced at each start in the mode, with the version the node writes
-            assertThat(node.logs().grep("Running in internode_compatibility_mode DSE_5_1: the node writes big me " +
+            assertThat(node.logs().grep("Running in storage_compatibility_mode DSE_5_1: the node writes big me " +
                                         "sstables, which DSE 5.1 reads, with numeric generations").getResult())
             .hasSize(2);
         }
@@ -283,15 +283,16 @@ public class Dse51CompressorsStartupTest extends TestBaseImpl
             });
             node.shutdown().get();
             assertThatThrownBy(node::startup)
-            .hasStackTraceContaining("internode_compatibility_mode DSE_5_1 refused: " + KEYSPACE + ".both.e (")
+            .hasStackTraceContaining("storage_compatibility_mode DSE_5_1 refused: " + KEYSPACE + ".both.e (")
             .hasStackTraceContaining(") is of a type this software does not write for DSE 5.1, so this node " +
                                      "cannot write the sstables DSE 5.1 reads for it. Such a column comes with the " +
                                      "schema of DSE 5.1 (")
             .hasStackTraceContaining("From DSE 5.1's schema: do not end the mode on this node, which it needs to " +
                                      "reach the DSE 5.1 nodes; roll it back to DSE 5.1, then, before the first node " +
                                      "is upgraded, drop it there and upgrade the node again")
-            .hasStackTraceContaining("From a run of this node outside the mode (its flag drop undone): once no node " +
-                                     "runs DSE 5.1, end the mode on this node again by the flag drop")
+            .hasStackTraceContaining("From a run of this node outside the mode (its switch to " +
+                                     "storage_compatibility_mode HCD_1 undone): once no node runs DSE 5.1, end the " +
+                                     "mode on this node again")
             .satisfies(e -> assertThat(stackTrace(e)).doesNotContain("(ZstdCompressor) is compressed"));
         }
     }
@@ -311,7 +312,7 @@ public class Dse51CompressorsStartupTest extends TestBaseImpl
                                  .withInstanceInitializer(Dse51NewNodes::install)
                                  .withConfig(Dse51NewNodes::configure)
                                  .start();
-        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
         {
             init(cluster);
         }

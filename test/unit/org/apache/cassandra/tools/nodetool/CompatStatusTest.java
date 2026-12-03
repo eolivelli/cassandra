@@ -33,7 +33,6 @@ import org.mockito.Mockito;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
-import org.apache.cassandra.config.StartupChecksOptions;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.gms.ApplicationState;
@@ -49,20 +48,17 @@ import org.apache.cassandra.net.EndpointMessagingVersions;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.service.Dse6AccessControlCheck;
 import org.apache.cassandra.service.Dse6NonCoreTraces;
-import org.apache.cassandra.service.Dse6SaiVersionPin;
 import org.apache.cassandra.service.DsePeersRecord;
-import org.apache.cassandra.service.StartupChecks;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.tools.NodeProbe;
 import org.apache.cassandra.tools.Output;
 import org.apache.cassandra.tools.ToolRunner;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL;
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS;
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS;
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_SAI_VERSION_PIN;
-import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_CURRENT_VERSION;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS;
 import static org.apache.cassandra.cql3.QueryProcessor.executeOnceInternal;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -98,7 +94,6 @@ public class CompatStatusTest extends CQLTester
             ToolRunner.ToolResult tool = ToolRunner.invokeNodetool("compatstatus");
             tool.assertOnCleanExit();
             String out = tool.getStdout();
-            assertThat(out).contains("Internode compatibility mode : " + DatabaseDescriptor.getInternodeCompatibilityMode().name());
             assertThat(out).contains("Storage compatibility mode   : " + DatabaseDescriptor.getStorageCompatibilityMode().name());
             SSTableFormat<?, ?> format = DatabaseDescriptor.getSelectedSSTableFormat();
             assertThat(out).contains("SSTable format written       : " + format.name() + '-' + format.getLatestVersion().version);
@@ -106,12 +101,14 @@ public class CompatStatusTest extends CQLTester
             assertThat(lines).contains(String.format("  %-45s %d", "127.0.0.42:7000", MessagingService.current_version));
             assertThat(lines).contains(String.format("  %-45s %d  (pre-4.0 dialect)", "127.0.0.43:7000", MessagingService.VERSION_3014));
             assertThat(out).contains("(1 speaking the pre-4.0 dialect)");
-            // NONE: the DSE peers, their record and the access-control check are not kept, and nothing was refused
-            assertThat(out).contains("DSE peers                    : not tracked (internode_compatibility_mode NONE)\n");
-            assertThat(out).contains("DSE 6 peers on record        : not maintained (internode_compatibility_mode NONE)\n");
-            assertThat(out).contains("SAI version pinned           : not checked (internode_compatibility_mode NONE)\n");
-            assertThat(out).contains("Non-core DSE traces          : not checked (internode_compatibility_mode NONE)\n");
-            assertThat(out).contains("DSE access controls ignored  : not checked (internode_compatibility_mode NONE)\n");
+            // outside the DSE 6 mode: the DSE peers, their record, the non-core DSE traces and the access-control check
+            // are not kept, and nothing was refused
+            String notInTheMode = "(storage_compatibility_mode " + DatabaseDescriptor.getStorageCompatibilityMode() +
+                                  ")\n";
+            assertThat(out).contains("DSE peers                    : not tracked " + notInTheMode);
+            assertThat(out).contains("DSE 6 peers on record        : not maintained " + notInTheMode);
+            assertThat(out).contains("Non-core DSE traces          : not checked " + notInTheMode);
+            assertThat(out).contains("DSE access controls ignored  : not checked " + notInTheMode);
             assertThat(out).contains("Requests refused (upgrade)   : 0\n");
         }
         finally
@@ -140,14 +137,14 @@ public class CompatStatusTest extends CQLTester
             tool.assertOnCleanExit();
             List<String> lines = Arrays.asList(tool.getStdout().split("\\R"));
             assertThat(lines).contains("Requests refused (upgrade)   : 3");
-            // the peer versions, the DSE peers, the record of DSE peers, the SAI pin, the non-core DSE traces, the access controls,
+            // the peer versions, the DSE peers, the record of DSE peers, the non-core DSE traces, the access controls,
             // then the refusals
             String out = tool.getStdout();
             assertThat(out.indexOf("Peers with a known version")).isNotNegative()
                                                                   .isLessThan(out.indexOf("DSE peers                    :"));
             assertThat(out.indexOf("DSE peers                    :")).isLessThan(out.indexOf("DSE 6 peers on record        :"));
-            assertThat(out.indexOf("DSE 6 peers on record        :")).isLessThan(out.indexOf("SAI version pinned           :"));
-            assertThat(out.indexOf("SAI version pinned           :")).isLessThan(out.indexOf("Non-core DSE traces          :"));
+            assertThat(out.indexOf("DSE 6 peers on record        :"))
+            .isLessThan(out.indexOf("Non-core DSE traces          :"));
             assertThat(out.indexOf("Non-core DSE traces          :")).isLessThan(out.indexOf("DSE access controls ignored  :"));
             assertThat(out.indexOf("DSE access controls ignored  :")).isLessThan(out.indexOf("Requests refused (upgrade)"));
             assertThat(lines).contains(String.format("  %-45s %d", "read with an index hint", 1));
@@ -165,7 +162,9 @@ public class CompatStatusTest extends CQLTester
         InetAddressAndPort dsePeer = InetAddressAndPort.getByName("127.0.0.44:7000");
         boolean localKnown = knowLocalEndpoint();
         InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        StorageCompatibilityMode storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         DseCompatRefusals.reset();
         try
         {
@@ -177,7 +176,7 @@ public class CompatStatusTest extends CQLTester
             ToolRunner.ToolResult tool = ToolRunner.invokeNodetool("compatstatus");
             tool.assertOnCleanExit();
             String out = tool.getStdout();
-            assertThat(out).contains("Internode compatibility mode : DSE_6");
+            assertThat(out).contains("Storage compatibility mode   : DSE_6_8");
             assertThat(Arrays.asList(out.split("\\R"))).contains(String.format("  %-45s %d  (pre-4.0 dialect)", "127.0.0.44:7000", MessagingService.VERSION_3014));
             assertThat(out).contains("(1 speaking the pre-4.0 dialect)");
             assertThat(out).contains("Requests refused (upgrade)   : 3");
@@ -190,6 +189,7 @@ public class CompatStatusTest extends CQLTester
             forgetLocalEndpoint(localKnown);
             DseCompatRefusals.reset();
             DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+            DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
         }
         assertThat(MessagingService.instance().versions.minClusterVersion).isEqualTo(MessagingService.current_version);
     }
@@ -200,7 +200,9 @@ public class CompatStatusTest extends CQLTester
         InetAddressAndPort dsePeer = InetAddressAndPort.getByName("127.0.0.44:7000");
         boolean localKnown = knowLocalEndpoint();
         InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        StorageCompatibilityMode storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         DsePeersRecord.clear();
         try
         {
@@ -216,43 +218,19 @@ public class CompatStatusTest extends CQLTester
             MessagingService.instance().versions.reset(dsePeer);
             forgetLocalEndpoint(localKnown);
             DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+            DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
             DsePeersRecord.clear();
         }
         assertThat(MessagingService.instance().versions.minClusterVersion).isEqualTo(MessagingService.current_version);
     }
 
     @Test
-    public void printsTheSaiVersionPinInDse6Mode() throws Exception
-    {
-        InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-        try
-        {
-            // before the startup check: unknown
-            Dse6SaiVersionPin.resetStatus();
-            assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout()).contains("SAI version pinned           : unknown (not checked yet)\n");
-
-            // the startup check of the SAI pin: no DSE release is stored in this JVM, the pin is taken as set
-            try (WithProperties pin = new WithProperties().set(SAI_CURRENT_VERSION, "aa").clear(INTERNODE_COMPATIBILITY_MODE_IGNORE_SAI_VERSION_PIN))
-            {
-                StartupChecks.checkDse6SaiVersionPin.execute(new StartupChecksOptions());
-            }
-            assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout())
-            .contains("SAI version pinned           : aa, set explicitly; the DSE release the cluster ran cannot be determined: " +
-                      "no DSE 6 release (4.0.0.<build>) is stored for this node or its saved peers\n");
-        }
-        finally
-        {
-            DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
-            Dse6SaiVersionPin.resetStatus();
-        }
-    }
-
-    @Test
     public void printsTheAccessControlCheckInDse6Mode() throws Throwable
     {
         InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        StorageCompatibilityMode storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         try
         {
             // before any check of the DSE access controls: unknown, not 0
@@ -263,7 +241,7 @@ public class CompatStatusTest extends CQLTester
             execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('analyst', 'rows/top_secret/data/ks1/table1', {'SELECT'})");
             // and a table DSE restricts to rows (RESTRICT ROWS ... USING tenant); the schema is frozen in DSE_6 mode
             String table;
-            try (WithProperties ddl = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            try (WithProperties ddl = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 table = createTable("CREATE TABLE %s (tenant text PRIMARY KEY, v int) WITH extensions = {'DSE_RLACA': 0x74656e616e74}");
             }
@@ -301,6 +279,7 @@ public class CompatStatusTest extends CQLTester
         finally
         {
             DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+            DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
             Dse6AccessControlCheck.resetLastCheck();
         }
     }
@@ -317,9 +296,11 @@ public class CompatStatusTest extends CQLTester
         StorageService.instance.getTokenMetadata()
                                .updateNormalToken(DatabaseDescriptor.getPartitioner().getRandomToken(), down);
         InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        StorageCompatibilityMode storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
         try (WithProperties wait = new WithProperties()
-                                   .set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, 0))
+                                   .set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, 0))
         {
             Dse6AccessControlCheck.resetLastCheck();
             Dse6AccessControlCheck.verifyAfterJoin();
@@ -330,6 +311,7 @@ public class CompatStatusTest extends CQLTester
         finally
         {
             DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+            DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
             StorageService.instance.getTokenMetadata().removeEndpoint(down);
             Dse6AccessControlCheck.resetLastCheck();
         }
@@ -345,6 +327,8 @@ public class CompatStatusTest extends CQLTester
     {
         String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
         InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        StorageCompatibilityMode storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
         try
         {
@@ -364,6 +348,7 @@ public class CompatStatusTest extends CQLTester
         finally
         {
             DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+            DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
             Dse6NonCoreTraces.resetStatus();
             // dropped here, so that the row the test changed is not left behind for the next test
             schemaChange("DROP TABLE " + KEYSPACE + '.' + table);
@@ -374,7 +359,9 @@ public class CompatStatusTest extends CQLTester
     public void printsTheNonCoreTracesInDse6Mode() throws Exception
     {
         InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        StorageCompatibilityMode storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         try
         {
             // before the startup check: unknown
@@ -385,16 +372,17 @@ public class CompatStatusTest extends CQLTester
             Dse6NonCoreTraces.verifyAtStartup();
             assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout()).contains("Non-core DSE traces          : none\n");
             // the override is shown even when it ignores nothing
-            try (WithProperties override = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS, true))
+            try (WithProperties override = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS, true))
             {
                 Dse6NonCoreTraces.verifyAtStartup();
             }
             assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout())
-            .contains("Non-core DSE traces          : none (" + INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getKey() + "=true is set)\n");
+            .contains("Non-core DSE traces          : none (" + STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getKey() + "=true is set)\n");
         }
         finally
         {
             DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+            DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
             Dse6NonCoreTraces.resetStatus();
         }
     }
@@ -414,10 +402,14 @@ public class CompatStatusTest extends CQLTester
             tool.assertOnCleanExit();
             List<String> lines = Arrays.asList(tool.getStdout().split("\\R"));
             assertThat(lines).anyMatch(line -> line.matches("Peers with a known version   : \\d+ \\(0 speaking the pre-4.0 dialect, 1 DSE 6 node\\(s\\) known from gossip only\\)"))
-                             .contains(String.format("  %-45s %d  (DSE 6 node known from gossip only; reachable in DSE_6 mode only)", "127.0.0.46:7000", 1536))
-                             .contains("DSE peers                    : not tracked (internode_compatibility_mode NONE)")
-                             .contains("DSE 6 peers on record        : not maintained (internode_compatibility_mode NONE)")
-                             .contains("DSE access controls ignored  : not checked (internode_compatibility_mode NONE)");
+                             .contains(String.format("  %-45s %d  (DSE 6 node known from gossip only; reachable in " +
+                                                     "the DSE 6 compatibility mode only)", "127.0.0.46:7000", 1536))
+                             .contains("DSE peers                    : not tracked (storage_compatibility_mode " +
+                                       DatabaseDescriptor.getStorageCompatibilityMode() + ")")
+                             .contains("DSE 6 peers on record        : not maintained (storage_compatibility_mode " +
+                                       DatabaseDescriptor.getStorageCompatibilityMode() + ")")
+                             .contains("DSE access controls ignored  : not checked (storage_compatibility_mode " +
+                                       DatabaseDescriptor.getStorageCompatibilityMode() + ")");
             assertThat(DsePeersRecord.peers()).isEmpty();
         }
         finally
@@ -436,24 +428,26 @@ public class CompatStatusTest extends CQLTester
     @Test
     public void printsTheModeInDse51Mode()
     {
+        StorageCompatibilityMode storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
         try
         {
             ToolRunner.ToolResult tool = ToolRunner.invokeNodetool("compatstatus");
             tool.assertOnCleanExit();
             List<String> lines = Arrays.asList(tool.getStdout().split("\\R"));
-            String inTheMode = " (internode_compatibility_mode DSE_5_1)";
-            assertThat(lines).contains("Internode compatibility mode : DSE_5_1",
+            String inTheMode = " (storage_compatibility_mode DSE_5_1)";
+            assertThat(lines).contains("Storage compatibility mode   : DSE_5_1",
                                        "DSE peers                    : 0",
                                        "DSE 5.1 peers on record      : 0",
-                                       "SAI version pinned           : not checked" + inTheMode,
                                        "Non-core DSE traces          : unknown (not checked yet)",
                                        "DSE access controls ignored  : unknown (not checked yet)");
         }
         finally
         {
             DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+            DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
         }
     }
 
@@ -483,13 +477,11 @@ public class CompatStatusTest extends CQLTester
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         PrintStream out = new PrintStream(bytes, true, StandardCharsets.UTF_8);
         Mockito.when(probe.output()).thenReturn(new Output(out, out));
-        Mockito.when(probe.getInternodeCompatibilityMode()).thenReturn("DSE_6");
-        Mockito.when(probe.getStorageCompatibilityMode()).thenReturn("NONE");
+        Mockito.when(probe.getStorageCompatibilityMode()).thenReturn("DSE_6_9");
         Mockito.when(probe.getSSTableFormatVersion()).thenReturn("bti-da");
         Mockito.when(probe.getEndpointMessagingVersions()).thenReturn(Map.of("127.0.0.45:7000", MessagingService.VERSION_3014));
         Mockito.when(probe.getDsePeers()).thenReturn(Map.of("127.0.0.45:7000", "release 4.0.0.6865, NET_VERSION 1024"));
         Mockito.when(probe.getDsePeersOnRecord()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DsePeersOnRecord")));
-        Mockito.when(probe.getDseSaiVersionPin()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DseSaiVersionPin")));
         Mockito.when(probe.getDseNonCoreTraces()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DseNonCoreTraces")));
         Mockito.when(probe.getDseAccessControlCheck()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DseAccessControlCheck")));
         Mockito.when(probe.getDseCompatRefusals()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DseCompatRefusals")));
@@ -497,15 +489,13 @@ public class CompatStatusTest extends CQLTester
         new CompatStatus().execute(probe);
 
         assertThat(Arrays.asList(bytes.toString(StandardCharsets.UTF_8).split("\\R")))
-        .containsExactly("Internode compatibility mode : DSE_6",
-                         "Storage compatibility mode   : NONE",
+        .containsExactly("Storage compatibility mode   : DSE_6_9",
                          "SSTable format written       : bti-da",
                          "Peers with a known version   : 1 (1 speaking the pre-4.0 dialect)",
                          String.format("  %-45s %d  (pre-4.0 dialect)", "127.0.0.45:7000", MessagingService.VERSION_3014),
                          "DSE peers                    : 1",
                          String.format("  %-45s %s", "127.0.0.45:7000", "release 4.0.0.6865, NET_VERSION 1024"),
                          "DSE 6 peers on record        : unknown (this node does not report them)",
-                         "SAI version pinned           : unknown (this node does not report it)",
                          "Non-core DSE traces          : unknown (this node does not report them)",
                          "DSE access controls ignored  : unknown (this node does not report them)",
                          "Requests refused (upgrade)   : unknown (this node does not report them)");
@@ -523,19 +513,21 @@ public class CompatStatusTest extends CQLTester
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         PrintStream out = new PrintStream(bytes, true, StandardCharsets.UTF_8);
         Mockito.when(probe.output()).thenReturn(new Output(out, out));
-        Mockito.when(probe.getInternodeCompatibilityMode()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("InternodeCompatibilityMode")));
+        AttributeNotFoundException notFound = new AttributeNotFoundException("StorageCompatibilityMode");
+        Mockito.when(probe.getStorageCompatibilityMode()).thenThrow(new UndeclaredThrowableException(notFound));
 
         new CompatStatus().execute(probe);
 
         assertThat(bytes.toString(StandardCharsets.UTF_8))
-        .isEqualTo(String.format("Internode compatibility mode : unknown (this node does not report its compatibility status)%n"));
+        .isEqualTo(String.format("Storage compatibility mode   : unknown (this node does not report its " +
+                                 "compatibility status)%n"));
         Mockito.verify(probe).output();
-        Mockito.verify(probe).getInternodeCompatibilityMode();
+        Mockito.verify(probe).getStorageCompatibilityMode();
         Mockito.verifyNoMoreInteractions(probe);
 
         // any other failure is not hidden
         UndeclaredThrowableException other = new UndeclaredThrowableException(new IOException("connection lost"));
-        Mockito.doThrow(other).when(probe).getInternodeCompatibilityMode();
+        Mockito.doThrow(other).when(probe).getStorageCompatibilityMode();
         assertThatThrownBy(() -> new CompatStatus().execute(probe)).isSameAs(other);
     }
 
@@ -551,8 +543,10 @@ public class CompatStatusTest extends CQLTester
         StorageService.instance.getTokenMetadata().updateNormalToken(DatabaseDescriptor.getPartitioner().getRandomToken(), dsePeer);
         Gossiper.instance.endpointStateMap.put(dsePeer, new EndpointState(new HeartBeatState(1, 1), states));
         InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        StorageCompatibilityMode storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         // the DSE peers are listed in DSE 6 compatibility mode only
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         try
         {
             ToolRunner.ToolResult tool = ToolRunner.invokeNodetool("compatstatus");
@@ -579,6 +573,7 @@ public class CompatStatusTest extends CQLTester
         {
             DsePeers.reset();
             DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+            DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
             Gossiper.instance.endpointStateMap.remove(dsePeer);
             StorageService.instance.getTokenMetadata().removeEndpoint(dsePeer);
         }

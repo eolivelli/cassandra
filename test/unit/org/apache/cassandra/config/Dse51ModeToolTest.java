@@ -33,16 +33,16 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.CONFIG_ALL
 import static org.apache.cassandra.config.CassandraRelevantProperties.SSTABLE_CHECKSUM_TYPE;
 import static org.apache.cassandra.config.CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
-import static org.apache.cassandra.config.InternodeCompatibilityMode.DSE_5_1;
+import static org.apache.cassandra.utils.StorageCompatibilityMode.DSE_5_1;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Offline tools reading a cassandra.yaml that says {@code internode_compatibility_mode: DSE_5_1} run with the mode
- * {@code NONE} and inherit the checks of its on-disk settings: the big format, the compression selector,
+ * Offline tools reading a cassandra.yaml that says {@code storage_compatibility_mode: DSE_5_1} run with the internode
+ * mode {@code NONE} and inherit the checks of its on-disk settings: the big format, the compression selector,
  * {@code flush_compression} and the checksum type, and numeric generations, and the big version of the mode,
- * {@code me}, which they write without the storage mode; the storage mode of DSE 5.1 without the internode mode is
- * refused to them as to the node. In a class of its own: {@code toolInitialization} happens once per JVM.
+ * {@code me}, which they write without the storage mode. In a class of its own: {@code toolInitialization} happens
+ * once per JVM.
  */
 public class Dse51ModeToolTest
 {
@@ -53,14 +53,13 @@ public class Dse51ModeToolTest
     {
         try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION)
                                                              .set(CONFIG_ALLOW_SYSTEM_PROPERTIES, true)
-                                                             .with(SETTINGS + "internode_compatibility_mode",
+                                                             .with(SETTINGS + "storage_compatibility_mode",
                                                                    "DSE_5_1",
                                                                    SETTINGS + "uuid_sstable_identifiers_enabled",
                                                                    "true",
                                                                    SETTINGS + "sstable.selected_format", "big",
-                                                                   // the daemon would refuse both; a tool does not
-                                                                   // check them
-                                                                   SETTINGS + "storage_compatibility_mode", "NONE",
+                                                                   // the daemon would refuse it; a tool does not
+                                                                   // check it
                                                                    SETTINGS + "paxos_variant", "v2"))
         {
             Logger ddLogger = (Logger) LoggerFactory.getLogger(DatabaseDescriptor.class);
@@ -75,13 +74,13 @@ public class Dse51ModeToolTest
             {
                 ddLogger.detachAppender(appender);
             }
-            String warning = "internode_compatibility_mode DSE_5_1 forces uuid_sstable_identifiers_enabled off: " +
+            String warning = "storage_compatibility_mode DSE_5_1 forces uuid_sstable_identifiers_enabled off: " +
                              "DSE 5.1 only parses numeric sstable generations";
             assertThat(appender.list).anyMatch(e -> e.getLevel() == Level.WARN &&
                                                     e.getFormattedMessage().equals(warning));
             // the mode is announced by a node only
             assertThat(appender.list).noneMatch(e -> e.getFormattedMessage()
-                                                      .startsWith("Running in internode_compatibility_mode DSE_5_1"));
+                                                      .startsWith("Running in storage_compatibility_mode DSE_5_1"));
 
             assertThat(DatabaseDescriptor.getInternodeCompatibilityMode()).isEqualTo(InternodeCompatibilityMode.NONE);
             assertThat(DatabaseDescriptor.isDseCompatibilityMode()).isFalse();
@@ -105,7 +104,7 @@ public class Dse51ModeToolTest
 
             // a tool refuses the format and the compressors the daemon refuses
             Config bti = new Config();
-            bti.internode_compatibility_mode = DSE_5_1;
+            bti.storage_compatibility_mode = DSE_5_1;
             bti.uuid_sstable_identifiers_enabled = true;
             assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(bti))
             .isInstanceOf(ConfigurationException.class)
@@ -115,7 +114,7 @@ public class Dse51ModeToolTest
             for (Config.FlushCompression flushCompression : refused)
             {
                 Config config = new Config();
-                config.internode_compatibility_mode = DSE_5_1;
+                config.storage_compatibility_mode = DSE_5_1;
                 config.sstable.selected_format = BigFormat.NAME;
                 config.flush_compression = flushCompression;
                 String compressor = flushCompression == Config.FlushCompression.adaptive ? "AdaptiveCompressor"
@@ -127,23 +126,17 @@ public class Dse51ModeToolTest
             try (WithProperties checksum = new WithProperties().set(SSTABLE_CHECKSUM_TYPE, "CRC32C"))
             {
                 Config config = new Config();
-                config.internode_compatibility_mode = DSE_5_1;
+                config.storage_compatibility_mode = DSE_5_1;
                 config.sstable.selected_format = BigFormat.NAME;
                 assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(config))
                 .isInstanceOf(ConfigurationException.class)
                 .hasMessage(Dse51ModeConfigTest.checksumTypeRefusal("CRC32C"));
             }
-            // the storage mode of DSE 5.1 in the configuration of a tool without the internode mode
-            Config storageOnly = new Config();
-            storageOnly.storage_compatibility_mode = StorageCompatibilityMode.DSE_5_1;
-            assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(storageOnly))
-            .isInstanceOf(ConfigurationException.class)
-            .hasMessage(Dse51ModeConfigTest.dse51InternodeModeRefusal(InternodeCompatibilityMode.NONE));
             String custom = "org.example.CustomSelector";
             try (WithProperties selector = new WithProperties().set(SSTABLE_COMPRESSION_SELECTOR_CLASS, custom))
             {
                 Config config = new Config();
-                config.internode_compatibility_mode = DSE_5_1;
+                config.storage_compatibility_mode = DSE_5_1;
                 config.sstable.selected_format = BigFormat.NAME;
                 assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(config))
                 .isInstanceOf(ConfigurationException.class)

@@ -25,8 +25,8 @@ import org.apache.cassandra.net.DseCompat;
 /**
  * The replicated system keyspaces ({@code system_auth}, {@code system_distributed}, {@code system_traces}) in the DSE 6
  * compatibility mode: they keep the definitions DSE 6 wrote, and this software's additions to them (the tables and
- * columns DSE 6 does not have, the table options this software sets) are deferred to the first start with
- * {@code internode_compatibility_mode: NONE}, when {@code StorageService.setUpDistributedSystemKeyspaces} makes them as
+ * columns DSE 6 does not have, the table options this software sets) are deferred to the first start outside the
+ * mode, when {@code StorageService.setUpDistributedSystemKeyspaces} makes them as
  * it always does (schema mutations at fixed timestamps, so every node makes the same ones): the missing tables and
  * columns are added, while a table option this software sets takes effect only where its fixed timestamp is newer than
  * the one DSE wrote the option with.
@@ -44,10 +44,9 @@ import org.apache.cassandra.net.DseCompat;
  *     ({@code AuthConfig});</li>
  * <li>not deferred but missing as well: {@code system_auth.cidr_permissions}, {@code cidr_groups} and
  *     {@code identity_to_role} are created only with {@code storage_compatibility_mode} UPGRADING or NONE, so not at
- *     the first start with {@code internode_compatibility_mode: NONE} either while the storage mode stays
- *     {@code HCD_1} (or {@code DSE_5_1}, in the DSE 5.1 mode); the CIDR authorizer and the mutual TLS
- *     authenticators are refused at startup
- *     ({@code AuthConfig});</li>
+ *     the first start outside the mode either while the storage mode stays before 5.0 ({@code HCD_1}, or
+ *     {@code DSE_5_1} in the DSE 5.1 mode); the CIDR authorizer and the mutual TLS authenticators are refused at
+ *     startup ({@code AuthConfig});</li>
  * <li>{@code system_auth.resource_role_permissons_index}: {@code CassandraAuthorizer} maintains it only when the loaded
  *     {@code system_auth} has it;</li>
  * <li>{@code system_distributed.partition_denylist}: the partition denylist is off, its operations refused with a
@@ -78,7 +77,8 @@ public final class DseSystemKeyspaces
     public static String deferred(String source)
     {
         return "the replicated system keyspaces keep " + source + "'s definitions during the upgrade, and this " +
-               "software creates its own tables in them at the first start with internode_compatibility_mode NONE";
+               "software creates its own tables in them at the first start with storage_compatibility_mode HCD_1 " +
+               "(or a later mode)";
     }
 
     /**
@@ -95,7 +95,7 @@ public final class DseSystemKeyspaces
     /** {@link #deferredTable(String)} in {@code mode}, {@code DSE_6} or {@code DSE_5_1}. */
     public static String deferredTable(String table, InternodeCompatibilityMode mode)
     {
-        return "table " + table + " is missing in internode_compatibility_mode " + mode + " (" + mode.source() +
+        return "table " + table + " is missing in the " + mode.source() + " compatibility mode (" + mode.source() +
                " does not have it): " + deferred(mode.source());
     }
 
