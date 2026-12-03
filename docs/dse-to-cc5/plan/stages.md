@@ -6574,6 +6574,119 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
       when it was first met", which P19's review fixes of 2026-10-29 changed); a sentence of version 2.3 in the header
       history. The port to the integration branch, P39 and the review guide's brief of P19 follow.
 
+3fu. (2026-12-03) **The upgrade from DSE ends with `UPGRADING`, then `NONE`; new P41 (the 2038 limit kept in
+      `UPGRADING`) and P42 (the texts of P09, P08 and P10).**
+   1. The owner's decisions (2026-12-03): the upgrade from DSE does not pass through `storage_compatibility_mode:
+      HCD_1`. Once no DSE node remains, one rolling restart from the DSE mode (`DSE_6_8`, `DSE_6_9`, `DSE_5_1`) to
+      `UPGRADING`, the marker and the record deleted while the node is stopped (as before); later one rolling restart to
+      `NONE`. No `-Dcassandra.trie_index_format_version=bb` step: the DSE 6 mode sets `bb` itself, new sstables take the
+      default version after the switch, a line left by an earlier runbook is harmless in the mode and is removed at the
+      switch. The rollback to DSE is guaranteed only while a node is in the DSE mode; its first start outside it is the
+      point of no return, and the return to the DSE mode after such a start is not offered (the node refuses it,
+      `checkDse6Artefacts`): the old "if the start fails, set the DSE mode back and recreate the marker" is removed, a
+      failed start in `UPGRADING` is fixed and started again in `UPGRADING`. The procedure stays as short as possible,
+      with no CQL interruption. P41: a generic fix on the feature branch, the 2038 limit kept in `UPGRADING` until
+      `NONE`. P42: the texts of P09, P08 and P10, a patch of its own above P10, so that those three keep their heads.
+   2. The evidence (an investigation of 2026-12-03 with an uncommitted in-JVM test, then the trie check): every action
+      of a node leaving the DSE mode is gated by "not a DSE mode", none by `HCD_1`, and `HCD_1` differs from
+      `UPGRADING`/`NONE` only by the storage major (commit log 7 against 110, big `nb` against `oa`, the `memtable`
+      column of the schema, the three CIDR and identity tables of `system_auth`); DSE_6_9 → `UPGRADING` → `NONE` and
+      DSE_5_1 → `UPGRADING` → `NONE` ran with 3 nodes, writes and reads at ALL, LWTs through every node, a `CREATE
+      TABLE` through the first `UPGRADING` node reaching the nodes still in the mode, schema agreement within 0.5 s and
+      no failed request. The hazard found: in this code base every node of HCD 2.0 speaks `DS_20`, so `UPGRADING` never
+      kept the 2038 limit; a 15-year TTL through an `UPGRADING` coordinator broke the next commit log replay of the
+      replicas in `DSE_6_9` or `HCD_1` and was written wrapped into DSE 5.1's big `me` (also on the stock `HCD_1` →
+      `UPGRADING` path): hence P41. A start in `UPGRADING` writes commit log segments of version 110 before the startup
+      checks (`CommitLog.start` precedes `runStartupChecks`; only the marker check runs before it), so even a failed
+      start closes the way back (both new tests prove the refusal). The trie check of the same day found that the old
+      way back of F2 worked only because the property kept `bb` in `HCD_1`; with `UPGRADING` it is moot.
+   3. P41 (`dse6/p41-upgrading-deletion-time-cap`, #154, one commit `197bc08dfd2` on the feature branch, amended after
+      two reviews): `CellData.getVersionedMaxDeletiontionTime` gives 2106 only in `NONE`; NEWS.txt, CASSANDRA-14092.txt,
+      the yaml files; `ExpirationDateOverflowHandlingTest` and in-JVM `UpgradingModeExpirationLimitTest` (new, the
+      latter failing without the change), `TTLTest`; the upstream `MixedModeTTLOverflow*UpgradeTest` adapted, not run.
+      A behaviour change for every user of `UPGRADING` (patches.md 1.2). P42 (`dse6/p42-upgrading-texts`, #155, one
+      commit `6ab92c884fd` on P10's head `2e697da78f3`, merging after P41): the yaml paragraph, the DSE 6 marker, the
+      hints WARN, the read guard's refusal; P11 rebased on it. Follow-up commits naming `UPGRADING` as the end of the
+      upgrade, with their tests, on P12, P06, P14, P15, P17 (new in-JVM `Dse6ModeToUpgradingTest`), P21, P22, P29, P31,
+      P33, P34 (new in-JVM `Dse51ModeToUpgradingTest`), P35, P37 and P38; the other branches above P10 replayed (P28 and
+      P36 with a conflict resolved as the transform of their own files). P11 also got a test commit answering a comment
+      of its upstream review, `6556c400df8`: `DseCompatTest` checks that this software's messaging versions stay below
+      DSE's handshake range. P09, P08 and P10 keep their heads. Every operator text, old and new, in the code round's
+      `texts-old-new.md`.
+   4. Heads pushed to the fork on 2026-12-03 (old → new): P41 new `197bc08dfd2`; P42 new `6ab92c884fd`; P11
+      `f2b24ad1657` → `6556c400df8`; P12 `a82b587bbc5` → `feae1e2858c`; P06 `3db5513c920` → `5b5b9f159e8`; P07
+      `9e1fe531f53` → `6d984e6f509`; P13 `683822c1952` → `84284a7dcaa`; P14 `40002e03921` → `b7da5b80bb2`; P15
+      `18e733e86eb` → `febf42b8651`; P16 `7ba4162862a` → `f02df658271`; P17 `69f1f0daace` → `e50ef6b826d`; P18
+      `b5ec32cd6a4` → `640a6bcce14`; P19 `f1459c0d713` → `5462e0cb293`; P20 `2c0ca98c8dd` → `ccc10b031ab`; P26
+      `cdaaa3f7a40` → `ba8f3d22940`; the preview `6e8a337000f` → `ff5eebc84f6`; P21 `187696e0761` → `c9f71a41675`; P40
+      `78d8e2a8b53` → `1e7d0ea44c2`; P22 `1c05b87604e` → `d29b7ecb2e8`; P23 `aa1c13c4a8a` → `b9deac549ff`; P24
+      `c41441c82c1` → `a13c3b6f4c0`; P25 `f5cd33f7fc4` → `076de83ea14`; P27 `97615ceaf84` → `7e589de4f1c`; P28
+      `c37c742a5bb` → `ea6e024b657`; P29 `e675d46bc61` → `1fb2e4fbc0a`; P30 `e282b5fc811` → `3ac12ec2d23`; P31
+      `6cf57ffcd5d` → `4e0a6856538`; P32 `d03b3ad3e09` → `dbb6537a3df`; P33 `80b59a4275b` → `d1acca637ac`; P34
+      `3266107c7d2` → `c517ad5cd59`; P35 `542590eb8f9` → `50deee5878f`; P36 `e0e44b8735c` → `efc4ea103b6`; P37
+      `a225f46170e` → `d67d0d559e1`; P38 `5a315902035` → `a5fa363f6c2`; the full preview `234e14f061c` → `4ed0c5cb0b2`
+      (now P38 with merges of P21, P40 and P41, the conflict of the merge of P41 in `CellData` resolved as "2106 only in
+      `NONE` and not when writing for DSE 5.1"; patches.md section 8).
+   5. Gate (JDK 17): at P38 the build, checkstyle, 47 unit classes (842 tests) and `DseCompatTest` (18), in-JVM
+      `Dse51ModeSmokeTest` (5); at the full preview the build, checkstyle, 55 unit classes (905 tests), in-JVM
+      `UpgradingModeExpirationLimitTest` (2), `Dse6ModeToUpgradingTest` (1), `Dse51ModeToUpgradingTest` (1),
+      `Dse6ModeSmokeTest` (2), `Dse6GuardsTest` (9), `Dse6ResourceIndexFillTest` (3), `Dse6LostDseNodeTest` (3),
+      `Dse51CompressorsStartupTest` (5), `DsePaxosStateTest` (3), `Dse6SystemKeyspacesTest` (1); at every intermediate
+      head with a follow-up, the build and the unit and in-JVM tests it touches; P41 alone
+      `ExpirationDateOverflowHandlingTest` (3), `TTLTest` (19, 1 skipped), `UpgradingModeExpirationLimitTest` (2),
+      checkstyle. All green (one environmental port-bind failure, green when run alone). Not run: the
+      `MixedModeTTLOverflow*` upgrade dtests (they need older-version dtest jars), checkstyle at intermediate heads, the
+      in-JVM suites the round does not touch, a lab run of the new end of the upgrade.
+   6. The reader documents (this branch): `RUNBOOK.md` version 2.4 (a procedural change; history in the reference),
+      `RUNBOOK-REFERENCE.md`, `RUNBOOK-DSE51.md` version 1.1, `OVERVIEW.md`, `SECURITY.md`, `PREFLIGHT.md`: the switch
+      to `UPGRADING` as the end of the upgrade, then the switch to `NONE` (every node in `UPGRADING` and F3 finished;
+      never while a node is in a DSE mode), what changes on disk at the first start in `UPGRADING`, the point of no
+      return of each node and the remedy of a failed start (fixed and started again in `UPGRADING`; section 6's
+      transaction log completed by hand with the upgrade owner's go-ahead; appendix A.2's refusal of a node set back to
+      the DSE mode), no trie property (section 3b step 3, F2 removes a line left), the settings that stay
+      (`paxos_variant: v1`, `uuid_sstable_identifiers_enabled: false`), the TTL rules of P41, the DSE 5.1 specifics (big
+      `oa` after the switch, `upgradesstables` after F3, needed only for incremental repair), every quoted text as the
+      code now words it. The validated runs ended with `HCD_1` and say so; the new end rests on in-JVM tests only.
+      Section numbers unchanged.
+   7. The lab (`dse51`, `f0a5a64` on `f507377`, made in a clone of its own; the submodule points at it; not run in the
+      lab): `drop-compat.yml` sets `UPGRADING` (refusals, skip of the nodes already there, the asserts of
+      `Storage compatibility mode`), removes a trie version property from the cc5 unit's JVM options at the switch (the
+      property last, in the middle or alone on the `JVM_EXTRA_OPTS` line, its closing quote kept), checks after the
+      drain that no transaction log is left (DSE 6 and DSE 5.1, for the switch to `UPGRADING` only), keeps the set-back
+      of the node's mode only on a failed drain or such a log (the node has not started outside it then), never after a
+      start, and offers the later switch with `-e lab_storage_mode_target=NONE` (off by default: every node in
+      `UPGRADING` or `NONE`, no repair); `upgrade-node.yml` and the cc5 role set no trie property; `rollback-node.yml`
+      refuses any non-DSE mode as past the switch; texts and README. Checked: `ansible-playbook --syntax-check` of the
+      47 playbooks, the new expressions on localhost (the removal of the property on the exact unit lines),
+      `py_compile`. The skills (`lab-dse-hcd-upgrade`, `lab-demo-report`): new runs end in `cc5/UPGRADING`; runs of one
+      setting that ended in `HCD_1` (their checkpoint of step 9) and runs of two settings keep their texts and states;
+      `report.py selftest` ok (77 cases); the thirteen runs kept re-rendered with the same statuses and link counts,
+      only the two runs that stopped before step 8 show the new texts of step 9.
+   8. Restack topology (`plan/restack-series.txt`): P41 on the feature branch (#154), P42 on P10 (#155), P11 on P42, and
+      the full preview as a merge line (P38 plus P21, P40, P41). `restack-series.sh` now accepts a commit whose replay
+      differs by its context only when the branch's tree is the old one with the squash merged in, on a WARN line. Dry
+      runs: a synthetic squash of P09: OK, P41 on a WARN line (its context in `conf/cassandra.yaml`), every other branch
+      OK, the full preview rebuilt from its three merges; a synthetic squash of P41: P09 and P28 on WARN lines, FAIL at
+      P34 (a real conflict in `CellData.getVersionedMaxDeletiontionTime`, the only conflicted file) and so P35 to P38
+      and the full preview: nothing pushed; the file says what to do by hand then (P34 resolved as the full preview's
+      merge, P35 to P38 replayed, P41 dropped from the full preview's merges and from the file).
+   9. Left open (patches.md 7.2.35): the `cc` trie sstables' max local deletion time capped at 2038 in `NONE`, a defect
+      to file on its own; the ways back to a DSE mode after a run outside it that the code still offers
+      (`Dse51ColumnTypes.startRefusal`, `DSE51_REWRITE_AT_ME`, the restore or deletion of the DSE 6 refusal of
+      `checkDse6Artefacts`): the next code round; "(or a later mode)" kept in state texts only; the batchlog label of a
+      major-4 node; the remedies written from reading the code (a transaction log at the first start in `UPGRADING`, a
+      node started in `NONE` by mistake). The port to the integration branch (`9f35a5353f8`, the code of the full
+      preview: the delta to it as before the round less the javadoc of `MixedModeMultiDcPaxosTest`, which now takes
+      P21's text), P39 and the review guide follow.
+  10. The review of the closing batch (2026-12-03), every point applied: the lab's removal of the trie property no
+      longer eats the closing quote of the unit's `JVM_EXTRA_OPTS` line, and its check of the transaction logs after the
+      drain runs for DSE 6 too, for the switch to `UPGRADING` only; F2 of both runbooks sets the DSE mode back after a
+      failed drain or when a transaction log is left after it (prevention of section 6's case, whose hand completion is
+      the last resort, files moved aside and kept until F3); the remedy of a node started in `NONE` by mistake; the
+      known defect of the trie sstables written in `NONE` named under the TTLs; for DSE 5.1 the deletions of F2 are the
+      point of no return, and its F3 repairs `system_distributed`; `restack-series.sh` accepts a context-only range-diff
+      on the tree check (item 8); `report.py`'s `end_mode` left as it is.
+
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

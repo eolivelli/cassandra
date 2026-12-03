@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.0)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.1)
 
-> **Version 1.0, not for production.** What was run is in the Validated list below; the rest is not validated. It is
+> **Version 1.1, not for production.** What was run is in the Validated list below; the rest is not validated. It is
 > the operator's text for the upgrade from DSE 5.1.51; the upgrade from DSE 6.8 or 6.9 is [RUNBOOK.md](RUNBOOK.md),
 > which this file follows in its structure and cites where a step is the same.
 
@@ -47,7 +47,8 @@ limitations under the License.
   scale. The runs had a build that renamed each DSE 5.1 commit log segment read at the first start with the suffix
   `.replayed` instead of deleting it (section 3b step 4), and that set the mode with two settings,
   `internode_compatibility_mode: DSE_5_1` and `storage_compatibility_mode: DSE_5_1`, changed together at the end of the
-  upgrade (to `NONE` and `HCD_1`).
+  upgrade (to `NONE` and `HCD_1`). This version ends the upgrade with the switch to `UPGRADING` instead, then a later
+  rolling restart to `NONE` (section 5): no test run listed here made those restarts.
 - The files and bytes that DSE 5.1.51 writes, captured on real DSE 5.1.51 nodes on Java 8 and used by the tests of
   HCD 2.0: sstables (a table with collections, a view, a SASI index, compact tables), `system.local` and `system.peers`
   as flushed and as compacted, the schema and the grants (row-level access control on a table and on a view), commit log
@@ -72,18 +73,21 @@ section 4 are marked there); the check of `system.batches` of section 4 step 0, 
 Python driver of the test clients, and `cqlsh`, during the mixed phase; the fill of the permissions index by the nodes
 (F4) and the refusal of an index class HCD 2.0 cannot load: unit and in-JVM tests only; the deletion of each DSE 5.1
 commit log segment read at the first start, after the flush of what it replayed: unit tests only; the mode set by
-`storage_compatibility_mode: DSE_5_1` alone, and left by `storage_compatibility_mode: HCD_1` alone: unit and in-JVM
-tests only. Each step below is the procedure as the code requires it.
+`storage_compatibility_mode: DSE_5_1` alone; the end of the upgrade, the switch to `UPGRADING` (the first start in
+`UPGRADING`, big `oa` sstables after it, the refusal of a return to the DSE 5.1 mode) and the later switch to `NONE`,
+with the limit of TTLs to 2038 until `NONE`: in-JVM tests only. Each step below is the procedure as the code requires
+it.
 
 ## <a id="brief"></a>The procedure in brief
 
 A rolling, in-place upgrade: one node at a time stops DSE 5.1 and starts HCD 2.0 on the same data, commit log and hints
-directories while the other nodes serve clients. Until the switch to `HCD_1` the upgraded nodes run with
+directories while the other nodes serve clients. Until the switch to `UPGRADING` the upgraded nodes run with
 `storage_compatibility_mode: DSE_5_1`, the DSE 5.1 mode: they speak the pre-4.0 internode dialect (messaging version 11)
 with the DSE 5.1 nodes, and write their sstables at the big format version `me` and their hints files at version 1,
 which DSE 5.1 reads, so any upgraded node can be rolled back on its own (section 4), a single-node cluster included.
-When every node runs HCD 2.0, a last rolling restart sets `storage_compatibility_mode: HCD_1`, the *switch to `HCD_1`*
-(section 5): the point of no return.
+When every node runs HCD 2.0, a rolling restart sets `storage_compatibility_mode: UPGRADING`, the *switch to
+`UPGRADING`* (section 5): the point of no return, each node's way back to DSE 5.1 ending when the files of its upgrade
+are deleted, right before its first start in `UPGRADING`. A later rolling restart sets `NONE`.
 
 1. **Prepare the cluster, on DSE 5.1** (section 1, "Security first", appendices B and C): DSE 5.1.51 on every node, on a
    Java 8 build that reads file times to the millisecond; `nodetool upgradesstables` so that every sstable is at `me`;
@@ -95,16 +99,17 @@ When every node runs HCD 2.0, a last rolling restart sets `storage_compatibility
 3. **Upgrade the nodes one at a time** (section 3), one data center at a time, the seeds last in each: stage JDK 17 and
    HCD 2.0, pass the checks of 3a, then upgrade the node (3b) and pass the gate of step 7. Anything unexpected: stop and
    report; a node can be rolled back (section 4).
-4. **Switch to `HCD_1`** (section 5): one more rolling restart with `storage_compatibility_mode: HCD_1`, the full
-   repair, no `DROP` until every node has filled the permissions index and the full repair has run; then regular
-   repairs.
+4. **Switch to `UPGRADING`** (section 5): one more rolling restart with `storage_compatibility_mode: UPGRADING`, the
+   full repair, no `DROP` until every node has filled the permissions index and the full repair has run; then regular
+   repairs (full ones until `nodetool upgradesstables` has rewritten the node's `me` sstables), and later one more
+   rolling restart with `storage_compatibility_mode: NONE`. No TTL past 2038 until every node runs `NONE`.
 
-From the preflight until the switch to `HCD_1`: no schema change, no grant, no role change, no topology change (but the
-removal of a node lost for good, as [RUNBOOK.md section 6](RUNBOOK.md#s6-lost-node) says) and no repair other than the
-full repair before the first node. Upgraded nodes refuse schema and topology changes and repair; DSE 5.1 nodes refuse
-none of these. The mixed phase, the switch to `HCD_1` and its repair must finish within the smallest `gc_grace_seconds`
-of the tables that take deletes, counted from the start of that repair. Every planned node stop follows "Stopping a
-node".
+From the preflight until the switch to `UPGRADING`: no schema change, no grant, no role change, no topology change (but
+the removal of a node lost for good, as [RUNBOOK.md section 6](RUNBOOK.md#s6-lost-node) says) and no repair other than
+the full repair before the first node. Upgraded nodes refuse schema and topology changes and repair; DSE 5.1 nodes
+refuse none of these. The mixed phase, the switch to `UPGRADING` and its repair must finish within the smallest
+`gc_grace_seconds` of the tables that take deletes, counted from the start of that repair. Every planned node stop
+follows "Stopping a node".
 
 ```mermaid
 flowchart TD
@@ -125,15 +130,16 @@ flowchart TD
     J -- no --> F
     J -- yes --> K{"F1 passes? (section 5)"}
     K -- no --> I
-    K -- yes --> M["Point of no return: F2, rolling restart with HCD_1"]
+    K -- yes --> M["Point of no return: F2, rolling restart with UPGRADING"]
     M --> N["F3 repair; F4 wait for the permissions index"]
+    N --> O["Later: rolling restart with NONE"]
 ```
 
 | State | Allowed | Not allowed |
 |---|---|---|
 | All nodes on DSE 5.1 | the changes of section 1 in its order of work; the full repair right before the first node | after item 0, any schema, access-control, role or topology change |
 | Mixed, or all on HCD 2.0 in the DSE 5.1 mode | rolling back any upgraded node (section 4) | schema, topology, access-control and role changes, repair; DDL and repair through a DSE 5.1 node are not prevented: make sure nobody runs them |
-| Switch to `HCD_1` started, and after it | schema changes (`DROP` only after F4), topology operations and grants once every node runs `HCD_1`; F3 within the deadline | going back to DSE 5.1 |
+| Switch to `UPGRADING` started, and after it | schema changes (`DROP` only after F4), topology operations and grants once every node runs `UPGRADING`; F3 within the deadline; later, the switch to `NONE` | going back to DSE 5.1 or to the DSE 5.1 mode; a TTL that expires after 2038, and a bulk load of data that does, until every node runs `NONE` |
 
 ## <a id="use"></a>How to use this runbook
 
@@ -145,7 +151,7 @@ flowchart TD
   A](RUNBOOK.md#a) reads "DSE 6", and `DSE_5_1` where it reads `<mode>` (`DSE_6_8` or `DSE_6_9`), and take the same
   remedies there.
 * Order: section 1 once; for each node, section 3 (staging), 3a and 3b; after the last node, section 5. Section 4 rolls
-  one node back at any time before the switch to `HCD_1`. Section 6 is troubleshooting.
+  one node back at any time before the switch to `UPGRADING`. Section 6 is troubleshooting.
 * Neither `dsepreflight` nor HCD 2.0's messages cite a section of this file: [PREFLIGHT.md](PREFLIGHT.md) section 7
   lists the checks of the tool on a DSE 5.1 node. Where a text of the tool or of HCD 2.0 names "the procedures the
   upgrade documentation gives for a node already down", they are in section 6, ["A node already down"](#s6-node-down).
@@ -155,8 +161,8 @@ flowchart TD
 
 Words used: *DSE 5.1 node* = a node running DSE 5.1.51; *upgraded node* = a node running HCD 2.0 with
 `storage_compatibility_mode: DSE_5_1` (*the DSE 5.1 mode*); *mixed phase* = from the first node upgraded until the last
-node restarts with `storage_compatibility_mode: HCD_1`; *the upgrade owner* = the person who decides for the upgrade and
-to whom deviations are reported.
+node restarts with `storage_compatibility_mode: UPGRADING`; *the upgrade owner* = the person who decides for the upgrade
+and to whom deviations are reported.
 
 ## <a id="security"></a>Security first
 
@@ -168,7 +174,7 @@ here would grant access after the upgrade, so the upgrade fails fast on them:
 2. **Dropped, removing access** (the node starts and warns, the preflight warns): proxy login and proxy execution
    (applications must log in as the role they need before the upgrade); other DSE-only permissions and resources. In
    the DSE 5.1 mode `GRANT ALL` does not write `UNMASK` and `SELECT_MASKED`, and an explicit grant of them is refused,
-   until the switch to `HCD_1`.
+   until the switch to `UPGRADING`.
 3. **Authentication:** only DSE's internal scheme. LDAP, Kerberos and LDAP role management block the upgrade
    (preflight); the classes become `PasswordAuthenticator`, `CassandraRoleManager` and `CassandraAuthorizer` (the
    preflight report's settings to carry).
@@ -199,12 +205,12 @@ As [RUNBOOK.md, "Stopping a node"](RUNBOOK.md#stop): `nodetool disablebinary`, w
   tables (appendix B).
 * **No SAI during the upgrade.** DSE 5.1 has no SAI; an upgraded node refuses to create an SAI index in the DSE 5.1
   mode, even with `allow_ddl` (`CREATE INDEX … USING 'sai'`, and a `CREATE INDEX` without `USING` when
-  `default_secondary_index` is `sai`). SAI indexes are created after the switch to `HCD_1`.
+  `default_secondary_index` is `sai`). SAI indexes are created after the switch to `UPGRADING`.
 * **No encrypted (TDE) tables, no KMIP key provider: out of scope of this version.** The preflight blocks on
   `transparent_data_encryption_options` and on `system_info_encryption`; an upgraded node refuses to start on an
   encrypted table or sstable.
 * **No incremental repair, no transient replication** while the storage mode is `DSE_5_1`, and after the switch to
-  `HCD_1` until the `me` sstables are rewritten (section 5): use full repairs.
+  `UPGRADING` until the `me` sstables are rewritten (section 5): use full repairs.
 * **A schema change or a repair run through a DSE 5.1 node during the mixed phase is not prevented.** A DDL run on a DSE
   5.1 node reaches the other DSE 5.1 nodes only (the upgraded nodes ignore it, and count it in `nodetool compatstatus`
   as `schema push (ignored)`); a repair started on a DSE 5.1 node fails at once but leaves its session on the DSE 5.1
@@ -213,10 +219,10 @@ As [RUNBOOK.md, "Stopping a node"](RUNBOOK.md#stop): `nodetool disablebinary`, w
   report to the upgrade owner.
 * **Serial reads under contention** coordinated by an upgraded node can fail with a `WriteTimeout` (write type `CAS`),
   as [RUNBOOK.md section 0](RUNBOOK.md#s0) says for DSE 6: applications handle it as a `ReadTimeout` of a serial read;
-  it stays after the switch to `HCD_1` while `paxos_variant` is `v1`.
+  it stays after the switch to `UPGRADING` while `paxos_variant` is `v1`.
 * **Some reads are refused** while DSE 5.1 replicas remain (the features of [RUNBOOK.md appendix A.8](RUNBOOK.md#a8),
   whose text starts `DSE 5.1 compatibility mode:` and names DSE 5.1 where A.8 names DSE 6): change the query or wait for
-  the switch to `HCD_1`. **A read at `ONE` answered by an upgraded replica can be stale**: DSE 5.1 does not deliver
+  the switch to `UPGRADING`. **A read at `ONE` answered by an upgraded replica can be stale**: DSE 5.1 does not deliver
   hints to upgraded nodes during the upgrade (section 3b, "Hints during the mixed phase").
 * **Not validated at scale**, nor with several data centers: clusters of tens to hundreds of nodes are out of scope of
   this version.
@@ -261,7 +267,7 @@ seeds, then the seeds, as [RUNBOOK.md section 3](RUNBOOK.md#s3-order-dc) says.
 
 **Step 7.** Item 0: the preflight on every DSE 5.1 node, the aggregate, the schema version written down.
 
-**Step 8.** Item 5 applies from now on until the switch to `HCD_1`.
+**Step 8.** Item 5 applies from now on until the switch to `UPGRADING`.
 
 **Step 9.** Item 6: the full repair, right before the first node. Then section 3 for the first node.
 
@@ -339,8 +345,8 @@ has`.
 nothing; the preflight blocks on any other version (`SSTABLE_FORMAT`). Then, on DSE 5.1:
    * every `COMPACT STORAGE` table: `ALTER TABLE <ks>.<table> DROP COMPACT STORAGE` (it needs every sstable at `me`, so
      after `upgradesstables`; adapt the applications to the table's new columns first) (`COMPACT_STORAGE`);
-   * every SASI index: `DROP INDEX`; create an SAI index after the switch to `HCD_1` if needed (`SASI_INDEX`): HCD 2.0
-     has no SASI, so an upgraded node refuses to start with one;
+   * every SASI index: `DROP INDEX`; create an SAI index after the switch to `UPGRADING` if needed (`SASI_INDEX`): HCD
+     2.0 has no SASI, so an upgraded node refuses to start with one;
    * every table or view compressed with a compressor other than `LZ4Compressor`, `SnappyCompressor` or
      `DeflateCompressor`, encrypted, or with a `min_compress_ratio`: `ALTER TABLE … WITH compression = {'class':
      'LZ4Compressor'}` (no `min_compress_ratio`), then `nodetool upgradesstables -a <ks> <table>` on every node: an
@@ -367,9 +373,9 @@ still connected: check it is 0 on every node before the restart.
 
 <a id="s1-item4"></a>**4. One native port.** DSE 5.1.51 announces no native port per node, so drivers use one port for
 every node, and every upgraded node must keep the `native_transport_port` of the DSE 5.1 nodes until the switch to
-`HCD_1`. A cluster with a second port (`native_transport_port_ssl`) moves to a single port on DSE 5.1 before the first
-node (with `optional` client encryption during the move); the preflight blocks while two ports are set (`NATIVE_PORTS`).
-Change the port only after the switch to `HCD_1`.
+`UPGRADING`. A cluster with a second port (`native_transport_port_ssl`) moves to a single port on DSE 5.1 before the
+first node (with `optional` client encryption during the move); the preflight blocks while two ports are set
+(`NATIVE_PORTS`). Change the port only after the switch to `UPGRADING`.
 
 <a id="s1-item5"></a>**5. No topology or schema changes** for the whole mixed phase: no node added, replaced,
 decommissioned, removed or moved (a node lost for good: [RUNBOOK.md section 6](RUNBOOK.md#s6-lost-node)), no data center
@@ -378,13 +384,13 @@ added, no repair, no `import`, `refresh` or `sstableloader`, no DDL, no grant. U
 and repair run on a DSE 5.1 node are not prevented (section 0). Before every node's upgrade, `nodetool describecluster`
 on every DSE 5.1 node shows one schema version among the DSE 5.1 nodes, the one written down at item 0 (3a).
 
-<a id="s1-item6"></a>**6. A full repair first, and a time limit.** Read the deadline: on a DSE 5.1 node,
-`SELECT keyspace_name, table_name, gc_grace_seconds FROM system_schema.tables;` and the same for `system_schema.views`.
-Tables with `gc_grace_seconds` 0 or very short take no deletes, or the value is raised on DSE 5.1 before item 0. Right
-before the first node, on every node in turn (with several data centers, one data center after the other): `nodetool
-repair -full -pr`, saving each output; DSE 5.1.51's default is a full repair, `-full` makes it explicit. From the start
-of that repair, the whole mixed phase, the switch to `HCD_1` and F3 must finish within the smallest `gc_grace_seconds`
-of the tables that take deletes. Every command must exit 0; a failed one is run again, whole, on its node.
+<a id="s1-item6"></a>**6. A full repair first, and a time limit.** Read the deadline: on a DSE 5.1 node, `SELECT
+keyspace_name, table_name, gc_grace_seconds FROM system_schema.tables;` and the same for `system_schema.views`. Tables
+with `gc_grace_seconds` 0 or very short take no deletes, or the value is raised on DSE 5.1 before item 0. Right before
+the first node, on every node in turn (with several data centers, one data center after the other): `nodetool repair
+-full -pr`, saving each output; DSE 5.1.51's default is a full repair, `-full` makes it explicit. From the start of that
+repair, the whole mixed phase, the switch to `UPGRADING` and F3 must finish within the smallest `gc_grace_seconds` of
+the tables that take deletes. Every command must exit 0; a failed one is run again, whole, on its node.
 
 <a id="s1-item7"></a>**7. The replication of `system_auth`** (and, with several data centers, of the other replicated
 system keyspaces). An upgraded node reads `system_auth.role_permissions` when it starts, to check the access controls
@@ -401,7 +407,7 @@ they are.
 
 Nothing to set, as in the upgrade from DSE 6, where `storage_compatibility_mode` selects the SAI on-disk version
 ([RUNBOOK.md section 2](RUNBOOK.md#s2)). DSE 5.1 has no SAI: do not add `-Dcassandra.sai.latest.version`, and create no
-SAI index until the switch to `HCD_1` (an upgraded node refuses it in the DSE 5.1 mode).
+SAI index until the switch to `UPGRADING` (an upgraded node refuses it in the DSE 5.1 mode).
 
 ## <a id="s3"></a>3. Per node
 
@@ -488,7 +494,7 @@ shipped file has them (do not add a second copy; uncomment those it has commente
 `dse51-upgrade-in-progress`, the record `dse51-peers-seen` and the record `dse51-system-columns`). Take
 `/var/lib/cassandra/metadata`, where the preflight tool and the rollback check look for it whatever DSE's directories
 are; another directory works if every later run of the tool names it with `--metadata-dir`. Keep it the same at every
-start until the switch to `HCD_1`. Leave `flush_compression` unset, or `fast` or `table`; leave `hints_compression`
+start until the switch to `UPGRADING`. Leave `flush_compression` unset, or `fast` or `table`; leave `hints_compression`
 unset, or set one DSE 5.1 can build (`LZ4Compressor`, `SnappyCompressor` or `DeflateCompressor`; appendix A); leave
 `transient_replication_enabled` false, and `-Dcassandra.sstable.checksums.type` and
 `-Dcassandra.sstable.compression.selector.class` unset; the shipped file names `paxos_variant` only in a comment: add
@@ -561,12 +567,13 @@ that what they write is `me` with DSE 5.1's transaction logs; a client that read
 `sstablescrub` or `sstablesplit` on `oa` data (big sstables of a node run outside the mode) in the mode: they would
 write a deletion or expiration time after 2038 wrong, without a failure. No `sstableloader` into the cluster during the
 upgrade: an upgraded node refuses a bulk load while the upgrade is in progress (appendix A.5); load data only after the
-switch to `HCD_1`. During the upgrade the only streams that reach a node in the mode are those of the removal of a node
-lost for good (RUNBOOK.md section 6): the guards of an upgraded node refuse the other streaming operations, and section
-1 item 5 forbids them on DSE 5.1 nodes. A node in the mode refuses an entire-sstable stream of a version DSE 5.1 does
-not read (appendix A.5). Nodes in the mode and nodes without it run together only during the switch to `HCD_1`, which
-streams nothing between them (no repair and no topology change until every node runs `HCD_1`, F3) but for the removal of
-a node lost during it: if a node still in the mode refuses an entire-sstable stream from a sender already in `HCD_1`,
+switch to `UPGRADING`, and data with expiration or deletion times past 2038 only once every node runs `NONE` (section
+5). During the upgrade the only streams that reach a node in the mode are those of the removal of a node lost for good
+(RUNBOOK.md section 6): the guards of an upgraded node refuse the other streaming operations, and section 1 item 5
+forbids them on DSE 5.1 nodes. A node in the mode refuses an entire-sstable stream of a version DSE 5.1 does not read
+(appendix A.5). Nodes in the mode and nodes without it run together only during the switch to `UPGRADING`, which streams
+nothing between them (no repair and no topology change until every node runs `UPGRADING`, F3) but for the removal of a
+node lost during it: if a node still in the mode refuses an entire-sstable stream from a sender already in `UPGRADING`,
 set `stream_entire_sstables: false` in the `cassandra.yaml` that sender runs with.
 
 ## <a id="s4"></a>4. Rolling a node back to DSE 5.1
@@ -688,47 +695,68 @@ node shows this node `UN` and its client port is open (`nodetool statusbinary`; 
 running); remove the snapshot of section 3b step 1 (`nodetool clearsnapshot -t pre-hcd-<UTC timestamp>`); report to the
 upgrade owner, saying if the node was down longer than the time limit of this section. *(Not validated.)*
 
-## <a id="s5"></a>5. After the last node: the switch to `HCD_1`
+## <a id="s5"></a>5. After the last node: the switch to `UPGRADING`
 
 `storage_compatibility_mode` is read only when a node starts: it cannot be changed on a running node, so the switch to
-`HCD_1` is a rolling restart that sets `storage_compatibility_mode: HCD_1`. The files of the upgrade (the marker, which
-keeps a node from starting outside the DSE 5.1 mode, and the records) are deleted by hand while the node is stopped,
-before its start in `HCD_1` (F2), which the marker would refuse.
+`UPGRADING` is a rolling restart that sets `storage_compatibility_mode: UPGRADING`. The files of the upgrade (the
+marker, which keeps a node from starting outside the DSE 5.1 mode, and the records) are deleted by hand while the node
+is stopped, before its start in `UPGRADING` (F2), which the marker would refuse. A node's point of no return is these
+deletions: without the record of DSE 5.1's columns (`dse51-system-columns`) the node must not start in the DSE 5.1 mode
+again, and its first start in `UPGRADING`, right after, writes commit log segments of version 110 and big `oa`
+sstables, which a start in the DSE 5.1 mode refuses (appendix A.2 of [RUNBOOK.md](RUNBOOK.md#a2)), so it cannot be
+rolled back. Later, one more rolling restart sets `NONE` (below).
 
 - <a id="s5-f1"></a>F1. Refuse unless all of these hold: `systemctl is-active dse` is inactive on every node; P1 on
   every node and one schema version; on every node `nodetool compatstatus` shows no `(pre-4.0 dialect)` line and
   `DSE 5.1 peers on record      : 0`; `grep -v '^#' <metadata_directory>/dse51-peers-seen` prints nothing (or the file
   is absent); `find <data_dir> -name '*_txn_*.log'` prints nothing on every node; monitoring green. An upgraded node
-  with no DSE 5.1 node left logs the WARN `No DSE peers found, the switch to storage_compatibility_mode HCD_1 can be
+  with no DSE 5.1 node left logs the WARN `No DSE peers found, the switch to storage_compatibility_mode UPGRADING can be
   made (storage_compatibility_mode DSE_5_1: …)`, the cue for this section (it names the files and the setting of F2), as
   is the form of the 10-minute status WARN of appendix A.5 that says `… no peer speaks the pre-4.0 dialect any more and
   none is on record …`.
 - <a id="s5-f2"></a>F2. One node at a time (with several data centers, one data center after the other): in
-  `conf/cassandra.yaml` set `storage_compatibility_mode: HCD_1` (keep `sstable: selected_format: big`); `nodetool
-  disablebinary`, wait 15 s; `nodetool drain`, check it (exit 0 and `DRAINED`); `systemctl stop hcd`; delete in
-  `<metadata_directory>` `dse51-upgrade-in-progress`, `dse51-peers-seen`, `dse51-peers-seen.tmp`,
-  `dse51-system-columns`, its `.tmp` file and its `.unreadable-*` copies; `systemctl start hcd`. Never start the node in
-  the DSE 5.1 mode again after these deletions: it would write the marker again and record values from sstables HCD 2.0
-  has compacted. `nodetool compatstatus` must say `Storage compatibility mode   : HCD_1`, every node `UN`, counts right
-  at `ALL`, monitoring green. From now on the node writes big `nb` sstables and no rollback is possible. If the start
-  fails: leave the node stopped with `HCD_1`, do not set `DSE_5_1` back (the deletions above are done), and report
-  (appendix A).
-- <a id="s5-f3"></a>F3. Every node on `HCD_1`: `nodetool repair -full -pr`, on each node in turn (with several data
-  centers, one data center after the other). Mandatory, within the deadline of section 1 item 6. Until the `me`
-  sstables of a node are rewritten (`nodetool upgradesstables`), they cannot be marked pending repair: run full repairs
-  only, never an incremental one.
+  `conf/cassandra.yaml` set `storage_compatibility_mode: UPGRADING` (keep `sstable: selected_format: big`);
+  `nodetool disablebinary`, wait 15 s; `nodetool drain`, check it (exit 0 and `DRAINED`); `systemctl stop hcd`. If the
+  drain fails: set `storage_compatibility_mode` back to `DSE_5_1`, delete nothing, start the node, wait for `UN`,
+  report, then F2 again (the node has not started outside the mode). Then `find <data directories> -name '*_txn_*.log'`
+  must print nothing; if it prints a log, set `DSE_5_1` back and start the node (the DSE 5.1 mode completes the logs it
+  wrote), then F2 again from the drain. Then delete in `<metadata_directory>` `dse51-upgrade-in-progress`,
+  `dse51-peers-seen`, `dse51-peers-seen.tmp`, `dse51-system-columns`, its `.tmp` file and its `.unreadable-*` copies;
+  `systemctl start hcd`. Never start the node in the DSE 5.1 mode again after these deletions: it would write the marker
+  again and record values from sstables HCD 2.0 has compacted. `nodetool compatstatus` must say
+  `Storage compatibility mode   : UPGRADING`, every node `UN`, counts right at `ALL`, monitoring green. From now on the
+  node writes big `oa` sstables (the `me` sstables already on disk stay until compacted or rewritten), commit log
+  segments of version 110 and hints files of the current version, and no rollback is possible; the first start adds to
+  the replicated system keyspaces the tables DSE 5.1 lacks, as [RUNBOOK.md F2](RUNBOOK.md#s5-f2) lists them. If the
+  start fails: look the text up in appendix A, fix the cause and start the node again in `UPGRADING`; never set
+  `DSE_5_1` back (the deletions above are done, and the files the start wrote are refused in the DSE 5.1 mode).
+- <a id="s5-f3"></a>F3. Every node in `UPGRADING`: `nodetool repair -full -pr`, then
+  `nodetool repair -full -pr system_distributed`, on each node in turn (with several data centers, one data center after
+  the other). Mandatory, within the deadline of section 1 item 6. Until the `me` sstables of a node are rewritten
+  (`nodetool upgradesstables`), they cannot be marked pending repair: run full repairs only, never an incremental one.
+- **`nodetool upgradesstables`.** Not required: HCD 2.0 reads `me`. It rewrites a node's `me` sstables at `oa`, after
+  which incremental repair can be used; run it after F3 (not during it: both read and write every sstable), on one node
+  at a time.
 - <a id="s5-f4"></a>F4. The reverse index of the permissions: nothing to run, and no `DROP` of a table, keyspace,
   function or role until every node has filled it and F3 has run, as [RUNBOOK.md F4](RUNBOOK.md#s5-f4) says. The first
-  start in `HCD_1` adds the table `system_auth.resource_role_permissons_index` that DSE 5.1 lacks, empty. Each node
+  start in `UPGRADING` adds the table `system_auth.resource_role_permissons_index` that DSE 5.1 lacks, empty. Each node
   recorded at its first start in the DSE 5.1 mode that it owes the fill (INFO
   `system_auth.resource_role_permissons_index may lack grants DSE 5.1 made: this node fills it once it runs with
-  storage_compatibility_mode HCD_1 (or a later mode)`) and fills the index at its first start in `HCD_1`, logging at
-  INFO `Filled system_auth.resource_role_permissons_index with an entry for each of the <n> rows of role_permissions`.
-- The hints files of version 1 left are delivered after the switch to `HCD_1`.
-- Settings that stay (to change later, one rolling restart each, outside this procedure): `storage_compatibility_mode:
-  HCD_1` (then `UPGRADING` and `NONE`, as after an upgrade from HCD 1.x), `paxos_variant: v1` (at least as long as
-  [RUNBOOK.md section 5](RUNBOOK.md#s5) says), `uuid_sstable_identifiers_enabled: false`, `sstable: selected_format:
-  big`.
+  storage_compatibility_mode UPGRADING (or a later mode)`) and fills the index at its first start in `UPGRADING`,
+  logging at INFO `Filled system_auth.resource_role_permissons_index with an entry for each of the <n> rows of
+  role_permissions`.
+- The hints files of version 1 left are delivered after the switch to `UPGRADING`.
+- **The switch to `NONE`** and **TTLs past 2038**: as [RUNBOOK.md section 5](RUNBOOK.md#s5) says, with
+  `storage_compatibility_mode: NONE` (keep `sstable: selected_format: big`; the nodes go on writing big `oa`). Until
+  every node runs `NONE`, no TTL expiring after 2038 and no bulk load of data with such times; never `NONE` while a node
+  is still in the DSE 5.1 mode, whose `me` sstables cannot hold such a time. A node started in `NONE` by mistake during
+  F2: as RUNBOOK.md says (drain it, set `UPGRADING`, start it again, nothing to delete; report how long it ran in
+  `NONE`); a TTL past 2038 written through it can be stored wrapped in the big `me` sstables of the replicas still in
+  the DSE 5.1 mode (a wrong expiration time, no error), and a replica of those that stops without a successful drain may
+  fail its commit log replay: report it and repair the affected tables after F3.
+- Settings that stay (to change later, one rolling restart each, outside this procedure): `paxos_variant: v1` (at least
+  as long as [RUNBOOK.md section 5](RUNBOOK.md#s5) says), `uuid_sstable_identifiers_enabled: false`, `sstable:
+  selected_format: big`.
 - `GRANT UNMASK` and `GRANT SELECT_MASKED` are allowed again, and so are schema changes (`DROP` only after F4), SAI
   indexes and topology operations.
 
@@ -801,9 +829,8 @@ none is used without the upgrade owner's decision.
   `… requires the default compression selector, but …` and `… requires flush_compression fast or table, found <value>…`:
   remove the property, or set `flush_compression: fast`, as the text says.
 * `storage_compatibility_mode DSE_5_1 refused: network_authorizer …` (or `cidr_authorizer`, or a mutual TLS
-  authenticator) `… which DSE 5.1 does not have…`: use the class the text names; `network_authorizer` until the switch
-  to `HCD_1`, `cidr_authorizer` and a mutual TLS authenticator until `storage_compatibility_mode` is `UPGRADING` or
-  `NONE` (section 5, "Settings that stay").
+  authenticator) `… which DSE 5.1 does not have…`: use the class the text names until the switch to `UPGRADING`, whose
+  first start creates their tables (section 5).
 
 Expected at every start in the DSE 5.1 mode (WARN): `Running in storage_compatibility_mode DSE_5_1: …`. With
 `uuid_sstable_identifiers_enabled: true`: `storage_compatibility_mode DSE_5_1 forces uuid_sstable_identifiers_enabled
@@ -815,20 +842,25 @@ Logged: ERROR `Unable to write the DSE 5.1 upgrade marker <path>: unless the fil
 storage_compatibility_mode DSE_5_1 will not be refused …`: create the empty file by hand, owned by HCD 2.0's user.
 
 * `cannot enter storage_compatibility_mode DSE_5_1: the node already ran without it, these files could not be read
-  correctly, or at all, by DSE 5.1 after a rollback: <files>…` (sstables of the `bti` format or of another format than
-  `big`, big sstables newer than `me`, non-numeric generations, commit log segments above version 7): the node ran HCD
-  2.0, or an offline tool, without the mode. When the list holds big `na`, `nb` or `oa` sstables, the text gives the
-  remedy that keeps the data: with the node stopped, `sstablerepairedset --really-set --is-unrepaired <Data.db>` on
-  those still pending repair, then `sstableupgrade <keyspace> <table>` run with this node's `cassandra.yaml`, for each
-  of their tables, then the start again. `sstableupgrade` does not rewrite an `oa` sstable with a deletion or expiration
-  time after 2038-01-19T03:14:06Z, which `me` cannot hold (it prints `Error upgrading <sstable>: …`, keeps the sstable
-  and still exits 0), nor the sstables of a secondary index (the `.<index>` directories of a table): for those, and the
-  other files, the snapshot restore. Report it in every case.
+  correctly, or at all, by DSE 5.1 after a rollback:
+  <files>…` (sstables of the `bti` format or of another format than `big`, big sstables newer than `me`, non-numeric
+  generations, commit log segments above version 7): the node ran HCD 2.0, or an offline tool, without the mode. When
+  the list holds big `na`, `nb` or `oa` sstables, the text gives the remedy that keeps the data: with the node stopped,
+  `sstablerepairedset --really-set --is-unrepaired <Data.db>` on those still pending repair, then
+  `sstableupgrade <keyspace> <table>` run with this node's `cassandra.yaml`, for each of their tables, then the start
+  again. `sstableupgrade` does not rewrite an `oa` sstable with a deletion or expiration time after
+  2038-01-19T03:14:06Z, which `me` cannot hold (it prints `Error upgrading <sstable>: …`, keeps the sstable and still
+  exits 0), nor the sstables of a secondary index (the `.<index>` directories of a table): for those, and the other
+  files, the snapshot restore. Report it in every case. After the switch to `UPGRADING`: a node set back to `DSE_5_1`
+  after a start in `UPGRADING` gets this refusal, its list holding commit log segments `CommitLog-110-…` and/or big `oa`
+  sstables if it flushed, which no rewrite at `me` covers: the return to the DSE 5.1 mode is not offered; set
+  `storage_compatibility_mode: UPGRADING` again and start the node (section 5).
 * `storage_compatibility_mode is <mode> but the DSE 5.1 upgrade marker <path> is present…: DSE 5.1 peers may still be in
-  the cluster…` (with `HCD_1`, or `DSE_6_8` or `DSE_6_9` by mistake): before the switch to `HCD_1`, start in the DSE 5.1
-  mode with its format again (`Set storage_compatibility_mode: DSE_5_1 with sstable.selected_format: big, …` with
-  `HCD_1`; `On a node of the upgrade from DSE 5.1, set storage_compatibility_mode: DSE_5_1 with …` with a DSE 6 value,
-  as the text says); at the switch to `HCD_1`, check F1 and delete the files as F2 says.
+  the cluster…` (with `UPGRADING` or another mode outside the DSE 5.1 mode, or `DSE_6_8` or `DSE_6_9` by mistake; the
+  refusal comes before the node writes anything): before the switch to `UPGRADING`, start in the DSE 5.1 mode with its
+  format again (`Set storage_compatibility_mode: DSE_5_1 with sstable.selected_format: big, …` outside the DSE modes;
+  `On a node of the upgrade from DSE 5.1, set storage_compatibility_mode: DSE_5_1 with …` with a DSE 6 value, as the
+  text says); at the switch to `UPGRADING`, check F1 and delete the files as F2 says.
 * `cannot start in DSE_5_1 compatibility mode: <record>, the record of the values of DSE 5.1's columns of system.local
   and system.peers of an earlier upgrade, cannot be deleted …`: delete the file by hand (the ERROR logged before it says
   why it could not be), then start the node again.
@@ -859,8 +891,9 @@ storage_compatibility_mode DSE_5_1 will not be refused …`: create the empty fi
   drop the column on DSE 5.1 and upgrade the node again, or, in the mixed phase (a schema change made on a DSE 5.1 node,
   section 0), upgrade no further node and report; if the rollback check reports `COMMITLOG_UNFLUSHED` (the start wrote
   the local node's metadata before this refusal), stop and report, as "A node refused at its start" says. From a run of
-  this node outside the mode (its switch to `HCD_1` undone): once no node runs DSE 5.1, end the mode on this node
-  again, as the text says (the switch to `HCD_1`, section 5, F2); otherwise stop and report.
+  this node outside the mode (a node set back to the DSE 5.1 mode after a start outside it, which section 5 does not
+  offer: such a start refuses that return first, appendix A.2): once no node runs DSE 5.1, end the mode on this node
+  again, as the text says (the switch to `UPGRADING`, section 5, F2); otherwise stop and report.
 * `storage_compatibility_mode DSE_5_1 refused: system_schema.tables holds rows of materialized views…`: section 6.
 * At DDL time, with `allow_ddl`: `storage_compatibility_mode DSE_5_1 refuses the statement: …` (a compressor DSE 5.1
   does not read, or a column, or a field of a user type, of a type this software does not write for DSE 5.1).
@@ -881,7 +914,7 @@ storage_compatibility_mode DSE_5_1 will not be refused …`: create the empty fi
   also says the rollback must delete the record `dse51-system-columns` when the workloads came from `system.local` or
   `system.peers`, as section 4 does. If every entry listed from `system.peers` is stale (a node since restarted as a
   Cassandra-only node, or gone), start with `-Dcassandra.storage_compatibility_mode.ignore_dse_peer_workloads=true`
-  instead and keep it until the switch to `HCD_1`.
+  instead and keep it until the switch to `UPGRADING`.
 * `storage_compatibility_mode DSE_5_1 refused: the schema holds custom indexes of a class this software cannot load:
   index <ks>.<table>.<index> (<class>)…` (SASI among them; next to DSE features, the group `Custom indexes of a class
   this software cannot load: …` in the text above): an index created on DSE 5.1 after the preflight, or one the
@@ -903,21 +936,21 @@ storage_compatibility_mode DSE_5_1 will not be refused …`: create the empty fi
   `rebuild`, `import`, `refresh`, `bulk load` (an incoming `sstableloader` stream, logged at WARN by the receiving node,
   whose sender sees the stream fail), `resetlocalschema`, `assassinate`, …; counted in `nodetool compatstatus`; a node
   outside the mode that still sees DSE 5.1 nodes names DSE 6 in these texts), `schema changes are frozen during the DSE
-  5.1 upgrade…`, `repair is refused during the DSE 5.1 upgrade…`: wait for the switch to `HCD_1` (section 1 item 5).
+  5.1 upgrade…`, `repair is refused during the DSE 5.1 upgrade…`: wait for the switch to `UPGRADING` (section 1 item 5).
 * `incremental repair is refused in storage_compatibility_mode DSE_5_1: …`: use a full repair, after the switch to
-  `HCD_1` (section 5, F3).
+  `UPGRADING` (section 5, F3).
 * `storage_compatibility_mode DSE_5_1 refuses the entire sstable <version> streamed from <peer> for <table>: …`: set
   `stream_entire_sstables: false` on the sender (section 3b, "Offline sstable tools").
 * In every mode: `Index class '<class>' is the DataStax Enterprise name of the storage-attached index, accepted only in
   a schema loaded from DSE; use 'StorageAttachedIndex' instead`: use `USING 'StorageAttachedIndex'`.
 * `Index <name> was not created: with storage_compatibility_mode DSE_5_1 no Storage Attached Index (SAI) is created,
-  even with …`: create it after the switch to `HCD_1` (section 2).
+  even with …`: create it after the switch to `UPGRADING` (section 2).
 * WARN `DSE 5.1 upgrade in progress (storage_compatibility_mode: DSE_5_1): <n> peer(s) speaking the pre-4.0 dialect or
   on record as DSE 5.1 peers: …`, every 10 minutes; once no DSE 5.1 peer is left, `… no peer speaks the pre-4.0 dialect
   any more and none is on record; once every node runs this software, delete the upgrade marker and the other files of
-  the DSE 5.1 upgrade that the startup WARN lists, then switch to storage_compatibility_mode HCD_1`: the cue for section
-  5 (the shorter `… no peer speaks the pre-4.0 dialect any more`, without `and none is on record`, is not). If it says
-  the record of DSE 5.1 peers has entries that are not addresses, report it.
+  the DSE 5.1 upgrade that the startup WARN lists, then switch to storage_compatibility_mode UPGRADING`: the cue for
+  section 5 (the shorter `… no peer speaks the pre-4.0 dialect any more`, without `and none is on record`, is not). If
+  it says the record of DSE 5.1 peers has entries that are not addresses, report it.
 * WARN `DSE 5.1 compatibility mode: not sending the gossip state <state> (ordinal <n>, value '<value>') to a DSE 5.1
   node, which knows no ordinal above …`: not expected with this software's own states: report it.
 * WARN `DSE 5.1 compatibility mode: a hint for <nodes> of <table> was not stored: …`: section 3b, "Hints during the
@@ -974,7 +1007,7 @@ brackets); "refuses" means an upgraded node also refuses to start.
 
 * **Pin native protocol V4** on every client for the whole mixed phase: DSE 5.1 negotiates `DSE_V1` by default, which
   HCD 2.0 does not accept (it accepts V3 to V5). Java driver 4.x `advanced.protocol.version = V4`; Python driver
-  `Cluster(protocol_version=4)`. Keep the pin until the switch to `HCD_1`.
+  `Cluster(protocol_version=4)`. Keep the pin until the switch to `UPGRADING`.
 * **`cqlsh`**: pin protocol V4 in `cqlshrc` (`[connection]`, `protocol_version = 4`); otherwise it negotiates `DSE_V1`
   with a DSE 5.1 node and V4 with an upgraded node, connection by connection.
 * **No continuous paging** and no other DSE-only client feature (DSE Graph): turn them off before the first node.

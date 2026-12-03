@@ -25,8 +25,10 @@
 # branch is the merged one. Every other branch is replayed bottom-up onto its new parent, commit by commit, in the
 # object database only (nothing is checked out, no ref is changed locally); the merged branch's children go onto the
 # new feature head. Checks, per branch: the new tree is the old one with the squash merged in (the old tree when the
-# branch already held the merged patch), `git range-diff` "=" for every commit, the identities and messages copied,
-# no Claude reference in messages or paths. One line per branch, then OK or FAIL. No build, no test.
+# branch already held the merged patch), `git range-diff` "=" for every commit (a commit that differs by its context
+# only, the squash having touched lines next to its own, is accepted when the tree check passes, on a WARN line), the
+# identities and messages copied, no Claude reference in messages or paths. One line per branch (OK, WARN or FAIL),
+# then OK or FAIL. No build, no test.
 # --dry-run (the default) prints the pushes and gh calls; --push, only when every check passes: pushes the feature
 # branch if the fork lags, the new bottom(s), changes their PRs' base to the feature branch, closes the merged PR
 # (its branch kept), pushes the rest in one atomic push, every push with leases on the fetched heads, and rewrites
@@ -165,10 +167,13 @@ for b in "${ORDER[@]}"; do
       n=$(git rev-list --count "${OBASE[$b]}..${OLD[$b]}")
       eq=$(git range-diff --no-color "${OBASE[$b]}..${OLD[$b]}" "${NBASE[$b]}..$cur" |
         grep -c '^ *[0-9]*: *[0-9a-f]* = ') || true
-      INFO="range-diff=$eq/$n"; [[ "$eq" -eq "$n" ]] || { st=FAIL; WHY="range-diff not \"=\" for every commit"; }
+      # a commit that is not "=" (its context changed: the squash touched lines next to its own) is accepted when the
+      # branch's tree is the old one with the squash merged in (checked below); a conflict has failed above
+      INFO="range-diff=$eq/$n"
+      [[ "$eq" -eq "$n" ]] || { st=WARN; WHY="range-diff not \"=\" for every commit; accepted on the tree check"; }
     fi
   fi
-  if [[ $st == OK ]]; then
+  if [[ $st == OK || $st == WARN ]]; then
     if ! expected "${OLD[$b]}"; then st=FAIL
     elif [[ $(tree "${NEW[$b]}") != "$EXP" ]]; then st=FAIL; WHY="tree differs from the old one with the squash"
     elif [[ $(tree "${NEW[$b]}") == $(tree "${OLD[$b]}") ]]; then INFO="tree=old $INFO"
@@ -176,7 +181,7 @@ for b in "${ORDER[@]}"; do
     if git log --format='%B' "${NBASE[$b]}..${NEW[$b]}" | grep -qiE "$DENY" ||
        git ls-tree -r --name-only "${NEW[$b]}" | grep -qi claude; then st=FAIL; WHY="a Claude reference"; fi
   fi
-  [[ $st == OK ]] || { FAIL=1; NEW[$b]=none; }
+  [[ $st == OK || $st == WARN ]] || { FAIL=1; NEW[$b]=none; }
   printf '%-4s %-44s %.10s -> %.10s %s%s\n' "$st" "$b" "${OLD[$b]}" "${NEW[$b]}" "$INFO" "${WHY:+ ($WHY)}"
 done
 [[ $FAIL -eq 0 ]] || { echo "FAIL: nothing pushed"; exit 1; }

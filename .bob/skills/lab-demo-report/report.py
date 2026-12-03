@@ -88,7 +88,7 @@ STEP_TITLES = {
     6: "Before the first node (runbook section 1)",
     7: "The upgrade (runbook section 3), under the canary",
     8: "HCD 2.0 verified",
-    9: "Finalize: the switch to HCD_1 (runbook section 5)",
+    9: "Finalize: the switch to UPGRADING (runbook section 5)",
     10: "Report",
 }
 STEP_TEXT = {
@@ -107,14 +107,14 @@ STEP_TEXT = {
        "both products (a digest mismatch is reported, not judged).",
     8: "Checks the cluster on HCD 2.0: every node runs it and sees every node UN, its main class, its compatibility "
        "mode (DSE_6_8 or DSE_6_9), the row counts as in step 5, the canary since the upgrade began, and OOM kills.",
-    9: "Restarts every node with storage_compatibility_mode: HCD_1, one at a time, each gated, then a full repair and "
-       "the check that each node filled the permissions index by itself: there is no way back to DSE after it. The "
-       "final checks stop the canary and count the rows again.",
+    9: "Restarts every node with storage_compatibility_mode: UPGRADING, one at a time, each gated, then a full repair "
+       "and the check that each node filled the permissions index by itself: there is no way back to DSE, nor to the "
+       "mode of the DSE release, after it. The final checks stop the canary and count the rows again.",
     10: "Records the run's end, writes the summary of the run data and checks it, then builds and checks this report; "
         "then the collector reports to the user.",
 }
 STEP_SHORT = {3: "The two tarballs", 4: "Destroy, host checks", 5: "The DSE cluster", 6: "Before the first node",
-              7: "The upgrade", 8: "HCD 2.0 verified", 9: "The switch to HCD_1", 10: "Report"}
+              7: "The upgrade", 8: "HCD 2.0 verified", 9: "The switch to UPGRADING", 10: "Report"}
 # a run from DSE 5.1 (its release 5.1.<n>): the steps whose text differs (step 9 is STEP_TEXT's)
 STEP_TEXT_DSE51 = {
     6: "The runbook's preparation for DSE 5.1: Thrift off and every sstable at big me, node by node, then the "
@@ -127,6 +127,12 @@ STEP_TEXT_DSE51 = {
        "canary).",
     8: "Checks the cluster on HCD 2.0: every node runs it and sees every node UN, its main class, its compatibility "
        "mode DSE_5_1, the row counts as in step 5, the canary since the upgrade began, and OOM kills.",
+}
+# a run of one setting that ended with the switch to HCD_1 (its checkpoint of step 9 records HCD_1): its text of step 9
+STEP_TEXT_HCD1 = {
+    9: "Restarts every node with storage_compatibility_mode: HCD_1, one at a time, each gated, then a full repair and "
+       "the check that each node filled the permissions index by itself: there is no way back to DSE after it. The "
+       "final checks stop the canary and count the rows again.",
 }
 # a run made with a build of two settings, whose compatstatus printed "Internode compatibility mode" (internode mode
 # DSE_6 with storage mode HCD_1, or DSE_5_1 with DSE_5_1, and NONE at the end): its texts of steps 7 to 9 and its
@@ -157,7 +163,7 @@ STEP_TEXT_DSE51_TWO_SETTINGS = {
 }
 EXPECTED_STORAGE_DSE51_TWO_SETTINGS = {"8": "DSE_5_1", "9": "HCD_1"}
 MODE_STATES = ("cc5/DSE_6_8", "cc5/DSE_6_9", "cc5/DSE_5_1", "cc5/DSE_6")
-OUT_OF_MODE_STATES = ("cc5/HCD_1", "cc5/NONE")
+OUT_OF_MODE_STATES = ("cc5/UPGRADING", "cc5/HCD_1", "cc5/NONE")
 
 
 def source_mode(run):
@@ -185,12 +191,31 @@ def two_settings(run):
                if isinstance(x, dict))
 
 
+def end_mode(run):
+    """The mode every node runs after step 9: NONE for a run of two settings (its internode mode), HCD_1 for a run of
+    one setting whose checkpoint of step 9 records HCD_1 (the earlier end of the upgrade), UPGRADING otherwise"""
+    if two_settings(run):
+        return "NONE"
+    cps = (getattr(run, "summary", None) or {}).get("checkpoints") or {}
+    nodes = ((cps.get("9") or {}).get("nodes") or {}).values()
+    return "HCD_1" if any(isinstance(x, dict) and x.get("storage") == "HCD_1" for x in nodes) else "UPGRADING"
+
+
+def step_title(run, s, titles=None):
+    """The title of step s (STEP_SHORT's with titles=STEP_SHORT): step 9 names the run's end, HCD_1 for the runs that
+    ended in HCD_1 or NONE (the earlier end of the upgrade, as their reports named it)"""
+    title = (titles or STEP_TITLES)[s]
+    return title.replace("UPGRADING", "HCD_1") if s == 9 and end_mode(run) != "UPGRADING" else title
+
+
 def step_text(run, s):
     dse51 = source_mode(run) == "DSE_5_1"
     if two_settings(run):
         texts = STEP_TEXT_DSE51_TWO_SETTINGS if dse51 else STEP_TEXT_TWO_SETTINGS
         if s in texts:
             return texts[s]
+    if s in STEP_TEXT_HCD1 and end_mode(run) == "HCD_1":
+        return STEP_TEXT_HCD1[s]
     return STEP_TEXT_DSE51.get(s, STEP_TEXT[s]) if dse51 else STEP_TEXT[s]
 
 
@@ -206,7 +231,7 @@ def expected_state(run):
     if two_settings(run):
         return {"5": "dse", "8": f"cc5/{source_mode(run)}", "9": "cc5/NONE"}
     mode = storage_mode(run)
-    return {"5": "dse", "9": "cc5/HCD_1", **({"8": f"cc5/{mode}"} if mode else {})}
+    return {"5": "dse", "9": f"cc5/{end_mode(run)}", **({"8": f"cc5/{mode}"} if mode else {})}
 
 
 def expected_storage(run):
@@ -216,7 +241,7 @@ def expected_storage(run):
 
 def checkpoint_labels(run):
     return {"5": ("After step 5", "DSE"), "8": ("After step 8", f"HCD 2.0, {mode_label(run)}"),
-            "9": ("After step 9", "HCD 2.0, " + ("NONE" if two_settings(run) else "HCD_1"))}
+            "9": ("After step 9", "HCD 2.0, " + end_mode(run))}
 
 
 DSE51_PART = re.compile(r"^\*\*With DSE 5\.1\*\*", re.M)
@@ -947,7 +972,7 @@ def gantt(run):
         if kind == "step":
             st = x.get("status") or "not run"
             out.append(f'<text class="lbl" x="8" y="{y + 16}">{esc(f"Step {s}")}</text>'
-                       f'<text class="sm" x="62" y="{y + 16}">{esc(STEP_SHORT[s])}</text>')
+                       f'<text class="sm" x="62" y="{y + 16}">{esc(step_title(run, s, STEP_SHORT))}</text>')
             atts = x.get("attempts") or []
             if not atts or epoch(x.get("start")) is None:
                 out.append(f'<text class="sm" x="{L}" y="{y + 16}">{esc(st)}</text>')
@@ -999,7 +1024,7 @@ def order_only(run):
     for s in STEPS:
         st = steps.get(str(s)) or {}
         blocks = sorted({str(n) for n, *_ in block_spans(run, s)})
-        rows.append([f'<a href="step-{s:02d}.html">Step {s}</a>', esc(STEP_TITLES[s]),
+        rows.append([f'<a href="step-{s:02d}.html">Step {s}</a>', esc(step_title(run, s)),
                      chip(st.get("status") or "not run"), esc(val(len(st.get("attempts") or []))),
                      esc(", ".join(blocks) or "none")])
     return table([("Step", ""), ("What", ""), ("Status", ""), ("Attempts", "num"), ("Long blocks", "mono")], rows)
@@ -1248,7 +1273,7 @@ def step_cards(run):
         meta.append(f"{len(atts)} attempt(s)")
         tone = TONE.get(status, "none")
         out.append(f'<a class="step t-{tone}" href="step-{s:02d}.html"><div class="n">Step {s}</div>'
-                   f'<div class="ttl">{esc(STEP_TITLES[s])}</div>{chip(status)}'
+                   f'<div class="ttl">{esc(step_title(run, s))}</div>{chip(status)}'
                    f'<div class="meta">{esc(" · ".join(meta))}</div></a>')
     return '<div class="steps">' + "".join(out) + "</div>"
 
@@ -1324,7 +1349,7 @@ def node_matrix(run):
     legend = ('<div class="legend"><span><i class="sw" style="background:var(--dse)"></i>DSE</span>'
               f'<span><i class="sw" style="background:var(--d6)"></i>HCD 2.0 with {esc(mode_label(run))}</span>'
               '<span><i class="sw" style="background:var(--nonem)"></i>HCD 2.0 with '
-              f'{"NONE" if two_settings(run) else "HCD_1"}</span>'
+              f'{esc(end_mode(run))}</span>'
               f'<span>ok: the expected product and mode, {total} UN, no DN, no OOM kill</span></div>')
     return table(head, rows, "matrix") + legend
 
@@ -1424,7 +1449,8 @@ def gates_section(run, phases=("upgrade", "drop")):
     g = run.summary.get("gates") or {}
     out = []
     names = {"upgrade": "The upgrade (step 7): before the first node, then after each node",
-             "drop": "The switch to HCD_1 (step 9): before, after each node, then final"}
+             "drop": f"The switch to {'UPGRADING' if end_mode(run) == 'UPGRADING' else 'HCD_1'} (step 9): before, "
+                     "after each node, then final"}
     for phase in phases:
         gs = g.get(phase)
         out.append(f"<h3>{esc(names[phase])}</h3>")
@@ -1594,7 +1620,7 @@ def step_page(run, s, caps, blocks_of_skill):
     status = st.get("status") or "not run"
     recs = run.by_step.get(s, [])
     b = [f'<p class="muted"><a href="index.html">Overview</a> › Step {s}</p>',
-         f'<h1>Step {s} — {esc(STEP_TITLES[s])}</h1>',
+         f'<h1>Step {s} — {esc(step_title(run, s))}</h1>',
          f'<p>{chip(status, big=True)} <span class="muted">&nbsp;'
          f'{esc(dur(st.get("duration_s")) if st.get("duration_s") is not None else "duration not recorded")}'
          f' · {len(st.get("attempts") or [])} attempt(s) · {len(recs)} record(s)</span></p>',
@@ -2063,46 +2089,67 @@ def cmd_selftest(_):
         if (want is None) != (not found) or (want and not any(want in x for x in found)):
             bad.append(f"check of {page!r}: {found}")
     class FakeRun:
-        def __init__(self, release, tag, internode=None):
+        def __init__(self, release, tag, internode=None, storage9=None):
             self.settings, self.tag = {"release": release} if release else {}, tag
-            # a run of two settings: a checkpoint node with its internode mode
-            self.summary = {"checkpoints": {"8": {"nodes": {"1": {"product": "cc5", "internode": internode}}}}} \
-                if internode else {}
+            # a run of two settings: a checkpoint node with its internode mode; storage9: the storage mode its
+            # checkpoint of step 9 records
+            cps = {"8": {"nodes": {"1": {"product": "cc5", "internode": internode}}}} if internode else {}
+            if storage9:
+                cps["9"] = {"nodes": {"1": {"product": "cc5", "storage": storage9}}}
+            self.summary = {"checkpoints": cps} if cps else {}
     # (release, tag, internode mode of a checkpoint), (family, state 8, label 8, state 9, step 7 text)
-    modes = [(("5.1.51", "demo-5151-one-dc-20261117T064526Z", None),
-              ("DSE_5_1", "cc5/DSE_5_1", "HCD 2.0, DSE_5_1", "cc5/HCD_1", STEP_TEXT_DSE51[7])),
-             (("6.9.26", "demo-6926-one-dc-20261025T093526Z", None),
-              ("DSE_6", "cc5/DSE_6_9", "HCD 2.0, DSE_6_9", "cc5/HCD_1", STEP_TEXT[7])),
-             ((None, "demo-5151-one-dc-20261117T064526Z", None),
-              ("DSE_5_1", "cc5/DSE_5_1", "HCD 2.0, DSE_5_1", "cc5/HCD_1", STEP_TEXT_DSE51[7])),
-             ((None, "demo-6865-two-dc-20261015T080000Z", None),
-              ("DSE_6", "cc5/DSE_6_8", "HCD 2.0, DSE_6_8", "cc5/HCD_1", STEP_TEXT[7])),
-             ((None, "demo-x-one-dc-20261015T080000Z", None),
-              ("DSE_6", None, "HCD 2.0, DSE_6_8 or DSE_6_9", "cc5/HCD_1", STEP_TEXT[7])),
-             (("6.9.26", "demo-6926-one-dc-20261025T093526Z", "DSE_6"),
-              ("DSE_6", "cc5/DSE_6", "HCD 2.0, DSE_6", "cc5/NONE", STEP_TEXT_TWO_SETTINGS[7])),
-             (("5.1.51", "demo-5151-one-dc-20261117T064526Z", "DSE_5_1"),
-              ("DSE_5_1", "cc5/DSE_5_1", "HCD 2.0, DSE_5_1", "cc5/NONE", STEP_TEXT_DSE51_TWO_SETTINGS[7]))]
-    for (release, tag, internode), exp in modes:
-        fr = FakeRun(release, tag, internode)
+    # (release, tag, internode mode of a checkpoint, storage mode of checkpoint 9), (family, state 8, label 8,
+    # state 9, step 7 text, label 9, title 9)
+    up = "Finalize: the switch to UPGRADING (runbook section 5)"
+    h1 = "Finalize: the switch to HCD_1 (runbook section 5)"
+    modes = [(("5.1.51", "demo-5151-one-dc-20261117T064526Z", None, None),
+              ("DSE_5_1", "cc5/DSE_5_1", "HCD 2.0, DSE_5_1", "cc5/UPGRADING", STEP_TEXT_DSE51[7],
+               "HCD 2.0, UPGRADING", up)),
+             (("6.9.26", "demo-6926-one-dc-20261025T093526Z", None, "UPGRADING"),
+              ("DSE_6", "cc5/DSE_6_9", "HCD 2.0, DSE_6_9", "cc5/UPGRADING", STEP_TEXT[7], "HCD 2.0, UPGRADING", up)),
+             (("6.9.26", "demo-6926-one-dc-20261025T093526Z", None, "HCD_1"),
+              ("DSE_6", "cc5/DSE_6_9", "HCD 2.0, DSE_6_9", "cc5/HCD_1", STEP_TEXT[7], "HCD 2.0, HCD_1", h1)),
+             (("5.1.51", "demo-5151-one-dc-20261117T064526Z", None, "HCD_1"),
+              ("DSE_5_1", "cc5/DSE_5_1", "HCD 2.0, DSE_5_1", "cc5/HCD_1", STEP_TEXT_DSE51[7], "HCD 2.0, HCD_1", h1)),
+             ((None, "demo-5151-one-dc-20261117T064526Z", None, None),
+              ("DSE_5_1", "cc5/DSE_5_1", "HCD 2.0, DSE_5_1", "cc5/UPGRADING", STEP_TEXT_DSE51[7],
+               "HCD 2.0, UPGRADING", up)),
+             ((None, "demo-6865-two-dc-20261015T080000Z", None, None),
+              ("DSE_6", "cc5/DSE_6_8", "HCD 2.0, DSE_6_8", "cc5/UPGRADING", STEP_TEXT[7], "HCD 2.0, UPGRADING", up)),
+             ((None, "demo-x-one-dc-20261015T080000Z", None, None),
+              ("DSE_6", None, "HCD 2.0, DSE_6_8 or DSE_6_9", "cc5/UPGRADING", STEP_TEXT[7], "HCD 2.0, UPGRADING", up)),
+             (("6.9.26", "demo-6926-one-dc-20261025T093526Z", "DSE_6", None),
+              ("DSE_6", "cc5/DSE_6", "HCD 2.0, DSE_6", "cc5/NONE", STEP_TEXT_TWO_SETTINGS[7], "HCD 2.0, NONE", h1)),
+             (("5.1.51", "demo-5151-one-dc-20261117T064526Z", "DSE_5_1", "HCD_1"),
+              ("DSE_5_1", "cc5/DSE_5_1", "HCD 2.0, DSE_5_1", "cc5/NONE", STEP_TEXT_DSE51_TWO_SETTINGS[7],
+               "HCD 2.0, NONE", h1))]
+    for (release, tag, internode, storage9), exp in modes:
+        fr = FakeRun(release, tag, internode, storage9)
         got = (source_mode(fr), expected_state(fr).get("8"), checkpoint_labels(fr)["8"][1], expected_state(fr)["9"],
-               step_text(fr, 7))
+               step_text(fr, 7), checkpoint_labels(fr)["9"][1], step_title(fr, 9))
         if got != exp:
-            bad.append(f"mode of {release!r} {tag!r} {internode!r}: {got}, not {exp}")
+            bad.append(f"mode of {release!r} {tag!r} {internode!r} {storage9!r}: {got}, not {exp}")
     nines = [(FakeRun("5.1.51", "demo-5151-x"), STEP_TEXT[9]), (FakeRun("6.8.65", "demo-6865-x"), STEP_TEXT[9]),
+             (FakeRun("6.8.65", "demo-6865-x", None, "UPGRADING"), STEP_TEXT[9]),
+             (FakeRun("6.8.65", "demo-6865-x", None, "HCD_1"), STEP_TEXT_HCD1[9]),
+             (FakeRun("5.1.51", "demo-5151-x", None, "HCD_1"), STEP_TEXT_HCD1[9]),
              (FakeRun("6.9.26", "demo-6926-x", "DSE_6"), STEP_TEXT_TWO_SETTINGS[9]),
              (FakeRun("5.1.51", "demo-5151-x", "DSE_5_1"), STEP_TEXT_DSE51_TWO_SETTINGS[9])]
     for fr, want in nines:
         if step_text(fr, 9) != want:
             bad.append(f"step 9 text of {fr.settings} {fr.tag}: {step_text(fr, 9)!r}")
     kinds = [("cc5/DSE_6_8", "k-d6"), ("cc5/DSE_6_9", "k-d6"), ("cc5/DSE_5_1", "k-d6"), ("cc5/DSE_6", "k-d6"),
-             ("cc5/HCD_1", "k-none"), ("cc5/NONE", "k-none"), ("dse", "k-dse"), ("cc5", "")]
+             ("cc5/UPGRADING", "k-none"), ("cc5/HCD_1", "k-none"), ("cc5/NONE", "k-none"), ("dse", "k-dse"),
+             ("cc5", "")]
     for state, want in kinds:
         if node_kind(state) != want:
             bad.append(f"node_kind {state!r}: {node_kind(state)!r}, not {want!r}")
     rd = load_run_data()
     compats = [("node 1: Storage compatibility mode : DSE_6_9", {"product": "cc5", "storage": "DSE_6_9"},
                 "cc5/DSE_6_9"),
+               ("node 1: Storage compatibility mode : UPGRADING", {"product": "cc5", "storage": "UPGRADING"},
+                "cc5/UPGRADING"),
+               ("node 1: Storage compatibility mode : HCD_1", {"product": "cc5", "storage": "HCD_1"}, "cc5/HCD_1"),
                ("node 1: Internode compatibility mode : DSE_6;Storage compatibility mode : HCD_1",
                 {"product": "cc5", "storage": "HCD_1", "internode": "DSE_6"}, "cc5/DSE_6"),
                ("node 1: dse", {"product": "dse", "storage": None}, "dse")]

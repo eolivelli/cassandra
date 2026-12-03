@@ -144,9 +144,9 @@ Schema of summary.json ("lab-demo-summary/1")
                 canary report); the step's status is that of its last attempt. Only the records validate accepts
                 are used (the others are counted in problems)
   checkpoints   {"<step>": {state, nodes {"<n>": {state ("dse", "cc5/DSE_6_8", "cc5/DSE_6_9", "cc5/DSE_5_1",
-                "cc5/HCD_1", …: cc5/<the storage mode>; with an internode mode, from builds that printed it,
-                cc5/<the internode mode>: "cc5/DSE_6", "cc5/DSE_5_1", "cc5/NONE"), product?, un?, dn?, main_class?,
-                internode?, storage?, oom_kills?}}}} for each step with views or compat records
+                "cc5/UPGRADING", "cc5/HCD_1", …: cc5/<the storage mode>; with an internode mode, from builds that
+                printed it, cc5/<the internode mode>: "cc5/DSE_6", "cc5/DSE_5_1", "cc5/NONE"), product?, un?, dn?,
+                main_class?, internode?, storage?, oom_kills?}}}} for each step with views or compat records
   counts        {"steps": {"<step>": [{table, rows, consistency?, through?}]}, unchanged (bool or null)}
   preflight     {nodes, aggregate, ok} of the last preflight record, or null
   canary        {final {…canary fields}?, reports [{step, name, report?, result?, since?, totals, problems, marks}]}
