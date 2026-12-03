@@ -3587,7 +3587,7 @@ P03's diff.*
   P09; P06's new head was pushed to origin by hand as a fast-forward.
 * *Decision 3fr (2026-12-02): the reviewer's second commit on P06, `0f2351e64ad`, taken as is (7.1.71).* Rebuilt with
   the series of 3fq; `plan/stages.md` 3fr.
-* *Decision 3fs (2026-12-03): the lab (`dse51` at `84fdff3`) and the lab skills follow 3fq.* One setting,
+* *Decision 3fs (2026-12-03): the lab (`dse51` at `f507377`) and the lab skills follow 3fq.* One setting,
   `storage_compatibility_mode` of the DSE release, no SAI property, the switch to `HCD_1` at the end; no series branch
   touched; not run in the lab yet; `plan/stages.md` 3fs.
 * Before cutting: sync `eolivelli/main-5.0` with `origin/main-5.0`, merge `origin/main-5.0` into
