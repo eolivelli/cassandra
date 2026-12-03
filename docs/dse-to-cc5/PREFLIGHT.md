@@ -316,7 +316,9 @@ fail to load shows here first.
   other than DSE Search; an upgraded node fails to open its keyspace with it): `DROP INDEX` on DSE, and recreate it as
   SAI once the upgrade is complete, if needed.
 - **`COMPACT_STORAGE`**, blocking: `tables with COMPACT STORAGE: <list>`. `ALTER TABLE ... DROP COMPACT STORAGE` on
-  DSE for each before the upgrade.
+  DSE for each before the upgrade. The data stays, but CQL then shows the columns `COMPACT STORAGE` hid (such as
+  `column1` and `value`) and may show regular columns as static: adapt the applications to the table's new columns
+  first, or instead move the data on DSE to a new table without `COMPACT STORAGE`.
 - **`VECTOR_COLUMN`**, blocking: `the table <ks>.<t> has the vector column[s] <columns>[; the indexes on it/them: …][;
   its dropped vector column[s]: …][; its indexes whose target does not parse: …]`. Remove these columns or tables, or move that data by other means, before the upgrade: drop the indexes on a
   column before the column (a vector in the primary key goes only with its table), then `nodetool upgradesstables -a
@@ -422,12 +424,14 @@ TLS settings is checked by the aggregate (section 4).
   a damaged DSE hints file in place undelivered.
 - **`PENDING_HINTS`**, warning: `DSE hints files not delivered yet: <targets>`, or `cannot list the hints directory
   <dir>: <error>`. Before the node is upgraded, wait until the files for DSE nodes are delivered and gone (section 3b
-  step 0); the files for upgraded nodes are delivered by HCD 2.0 in place. Warning: `DSE hints files for host ids
-  neither in nodes/local nor in nodes/peers: <list>[; nodes/peers is missing (NO_PEERS_FILE)]`: find out which nodes
-  they were for; HCD 2.0 keeps such files (and `nodetool listpendinghints` fails with `error: null` while they are
-  there): remove them with `nodetool truncatehints` after the upgrade, or before it on DSE (with `NO_PEERS_FILE`, the
-  peers file was probably lost: report to the upgrade owner). Info: `DSE hints files for host ids not checked,
-  nodes/local or nodes/peers not read: <list>`: fix what keeps those files from being read, then run the tool again.
+  step 0); the files for upgraded nodes are delivered by HCD 2.0 in place. A hints directory that cannot be listed:
+  make it readable by the user running the tool and run the tool again before the upgrade; until then the hints files
+  are not checked for `HINTS_COMPRESSION`. Warning: `DSE hints files for host ids neither in nodes/local nor in
+  nodes/peers: <list>[; nodes/peers is missing (NO_PEERS_FILE)]`: find out which nodes they were for; HCD 2.0 keeps such
+  files (and `nodetool listpendinghints` fails with `error: null` while they are there): remove them with `nodetool
+  truncatehints` after the upgrade, or before it on DSE (with `NO_PEERS_FILE`, the peers file was probably lost: report
+  to the upgrade owner). Info: `DSE hints files for host ids not checked, nodes/local or nodes/peers not read: <list>`:
+  fix what keeps those files from being read, then run the tool again.
 - **`NON_DSE_HINTS`**, warning: `hints files DSE did not write: <list>` (left by an earlier run of HCD 2.0). Remove
   them as the rollback procedure says (section 4).
 - **`HINTS`**, info: `no hints directory at <dir>`. Nothing to do.
@@ -766,7 +770,9 @@ Schema inspection on DSE 5.1 (every change runs on DSE 5.1, before the first nod
 - **`MATERIALIZED_VIEW`**, blocking: `DROP MATERIALIZED VIEW` for each (it also removes the view's `rows/` grants);
   beside a `VIEW_TABLE_ROW` row, repair that row first.
 - **`COMPACT_STORAGE`**, blocking: `ALTER TABLE ... DROP COMPACT STORAGE` for each, once every sstable of the table is
-  at `me` (`nodetool upgradesstables` first); CQL may then show columns COMPACT STORAGE hid (`column1`, `value`).
+  at `me` (`nodetool upgradesstables` first); the data stays, but CQL then shows the columns COMPACT STORAGE hid
+  (`column1`, `value`) and may show regular columns as static: adapt the applications first, or move the data to a
+  new table without COMPACT STORAGE.
 - **`UNLOADABLE_CLASS`**, blocking: SASI indexes: `DROP INDEX` for each, and create SAI indexes in their place once
   the upgrade is complete, if needed; `DateTieredCompactionStrategy`: `ALTER TABLE ... WITH compaction = {'class':
   'TimeWindowCompactionStrategy', ...}` (or another strategy HCD 2.0 has); `MemoryOnlyStrategy`: `ALTER TABLE ... WITH
@@ -796,9 +802,10 @@ node's own report blocks on what concerns that node.
 
 `--paxos-rollback` works as section 5 says, its options, results and exit codes the same; on a node going back to
 DSE 5.1 (told as the node inspection tells one) the report is titled `DSE 5.1 rollback: open Paxos rounds of this
-node`, its JSON has `rollback_to: DSE 5.1`, and the data centers come from the system tables of the snapshot (DSE 5.1
-has no nodes files), else `--dc`, else `cassandra-rackdc.properties`. A proposal at messaging version 10 or 11 is
-DSE 5.1's, one at `VERSION_40` HCD 2.0's. Problems of its own:
+node`, its JSON has `rollback_to: DSE 5.1`, this node's data center comes from `--dc`, else `system.local` of the
+snapshot, else `cassandra-rackdc.properties`, and the nodes of each data center from `system.local` and `system.peers`
+of the snapshot (DSE 5.1 has no nodes files). A proposal at messaging version 10 or 11 is DSE 5.1's, one at `VERSION_40`
+HCD 2.0's. Problems of its own:
 
 - `no row in system.local of the snapshot <tag>: the data centers are unknown`, `cannot read system.local|system.peers
   of the snapshot <tag>: <cause>: the data centers are unknown`, `no directory of system.peers of the snapshot <tag>:
