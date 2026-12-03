@@ -676,9 +676,8 @@ queries on that node are incomplete until it finishes).
 
 Do not add `-Dcassandra.sai.latest.version` or `-Dcassandra.sai.version.selector.class` to HCD 2.0's JVM options: the
 first is ignored in the DSE 6 mode and applies again after the switch to `UPGRADING`, the second would replace the
-version the mode selects; remove a line left from an earlier procedure. Check on each node, after the first flush of an
-SAI-indexed table (`nodetool flush <keyspace> <table>`): the new sstable's index files have DSE's name pattern above,
-not `SAI+ec+`.
+version the mode selects. Check on each node, after the first flush of an SAI-indexed table (`nodetool flush <keyspace>
+<table>`): the new sstable's index files have DSE's name pattern above, not `SAI+ec+`.
 
 Details: [reference, section 2](RUNBOOK-REFERENCE.md#s2).
 
@@ -1392,9 +1391,9 @@ one more rolling restart sets `NONE` (below).
   file for a host not in the ring stays on disk: `nodetool truncatehints` on that node removes it (F3 brings its
   writes). Monitoring green.
 - <a id="s5-f2"></a>F2. One node at a time (with several data centers, one data center after the other): set
-  `storage_compatibility_mode: UPGRADING`, and remove any `-Dcassandra.trie_index_format_version` or
-  `-Dcassandra.sai.latest.version` line from `conf/jvm-server.options` (left by an earlier version of this runbook;
-  nothing else to change); `nodetool disablebinary`, wait 15 s; `nodetool drain`, check it (exit 0 and `DRAINED`);
+  `storage_compatibility_mode: UPGRADING`, and remove any `-Dcassandra.trie_index_format_version` line from
+  `conf/jvm-server.options` (left by an earlier version of this runbook; nothing else to change); `nodetool
+  disablebinary`, wait 15 s; `nodetool drain`, check it (exit 0 and `DRAINED`);
   `systemctl stop hcd`. If the drain fails: set `storage_compatibility_mode` back to `DSE_6_8` or `DSE_6_9`, delete
   nothing, start the node, wait for `UN`, report, then F2 again (the node has not started outside the mode). Then
   `find <data directories> -name '*_txn_*.log'` must print nothing; if it prints a log, set the DSE 6 mode back and
