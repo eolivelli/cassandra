@@ -1,6 +1,6 @@
 ---
 name: lab-dse-hcd-upgrade
-description: Use when the user asks to run the end-to-end lab demo of the DSE 6 or DSE 5.1 to HCD 2.0 upgrade, or to set up the lab, install a DSE cluster, upgrade it to HCD 2.0 and finalize the upgrade. Takes a DSE tarball and an HCD 2.0 tarball (it builds nothing), creates a DSE 6.8, 6.9 or 5.1 cluster on lab VMs (default 3 nodes, 1 data center), verifies it, upgrades every node in place as the runbook says, verifies again, then ends it with the switch to storage_compatibility_mode HCD_1.
+description: Use when the user asks to run the end-to-end lab demo of the DSE 6 or DSE 5.1 to HCD 2.0 upgrade, or to set up the lab, install a DSE cluster, upgrade it to HCD 2.0 and finalize the upgrade. Takes a DSE tarball and an HCD 2.0 tarball (it builds nothing), creates a DSE 6.8, 6.9 or 5.1 cluster on lab VMs (default 3 nodes, 1 data center), verifies it, upgrades every node in place as the runbook says, verifies again, then ends it with the switch to storage_compatibility_mode UPGRADING.
 metadata:
   argument-hint: "[DSE tarball] [HCD 2.0 tarball]"
 ---
@@ -14,7 +14,7 @@ builds nothing: it takes a DSE tarball and an HCD 2.0 tarball, and does only the
 2. Create a DSE cluster and verify it.
 3. Do the runbook's preparation (section 1).
 4. Upgrade every node under the canary (section 3), then verify the cluster again.
-5. Finalize: the switch to `storage_compatibility_mode: HCD_1` (section 5).
+5. Finalize: the switch to `storage_compatibility_mode: UPGRADING` (section 5).
 
 The DSE release comes from the name of the DSE tarball: DSE 6.8 runs the upgrade in
 `storage_compatibility_mode: DSE_6_8`, DSE 6.9 in `DSE_6_9` (the DSE 6 mode), DSE 5.1 (5.1.51, `one-dc` only) in
@@ -74,7 +74,7 @@ The standing rules of `AGENTS.md` apply, especially "The lab submodule" and "The
 * **Rerun only where this skill says so**, once, and keep the earlier outputs: put `rerun && ` right after `need && `
   in the block (`need && rerun && long <name> <<'BLOCK'` for a long block). In that block, an output file written
   again is not refused or overwritten: the earlier one is kept as `<name>.failed-<n>.<ext>`. A rerun is allowed:
-  * in steps 7 and 9, when the upgrade or the switch to `HCD_1` was interrupted (they say how, with blocks of their
+  * in steps 7 and 9, when the upgrade or the switch to `UPGRADING` was interrupted (they say how, with blocks of their
     own);
   * after a `VPN ON` line from step 4's `vpn`, once the user turned the VPNs off: nothing after it ran, rerun the
     same block (when the user says to go on with the VPN on, run the block without `vpn && `);
@@ -109,8 +109,8 @@ Take the answers from the user's prompt. Ask the user for each one missing (the 
 | Destroy the current lab? | none, required | yes is required to go on: step 4 destroys every VM of this checkout's lab |
 | Internode TLS | `none` | DSE 5.1 only: `all` builds the cluster with `internode_encryption: all`, which the upgrade carries, and adds the TLS checks (step 2); client TLS is not taken |
 
-If the user does not confirm the destroy, stop. The switch to `HCD_1` of step 9, after which the lab's cluster cannot go
-back to DSE, is part of the demo the user asked for: no other confirmation is asked.
+If the user does not confirm the destroy, stop. The switch to `UPGRADING` of step 9, after which the lab's cluster
+cannot go back to DSE, is part of the demo the user asked for: no other confirmation is asked.
 
 ## Step 1 — Checkout and lab commit
 
@@ -160,7 +160,7 @@ directory; `$HOME/lab-demo/current-<prefix>` names it, and loads it again in a s
   encrypted, 0 unencrypted; plain to: none; …`; and `… since its last start: outbound <n> encrypted, 0 unencrypted,
   versions …; inbound <n> encrypted, 0 unencrypted, versions …, plain from none; protocols …; ciphers …` (version 11
   with DSE 5.1 nodes);
-* in `09-tls` (mode `HCD_1`): every node `(cc5)`, `listening on [7000]`, `INFO line absent (not expected)`,
+* in `09-tls` (mode `UPGRADING`): every node `(cc5)`, `listening on [7000]`, `INFO line absent (not expected)`,
   `0 unencrypted`.
 
 A failed assertion (`failed=` above 0; its message is in `$C/<n>-tls.txt`) or an unencrypted connection: stop, the
@@ -385,7 +385,7 @@ under a label; a report given `canary_since=<label>`, or a playbook given `lab_c
 (each later gate counts from the gate before), counts only what came after it. The marks of this run:
 * `demo-upgrade`, made by this block: the start of the upgrade, which step 7's first gate and step 8's report count
   from;
-* `demo-drop`, made by step 8's report: the start of the switch to `HCD_1`, which step 9's first gate counts from;
+* `demo-drop`, made by step 8's report: the start of the switch to `UPGRADING`, which step 9's first gate counts from;
 * `demo-upgrade-rerun` and `demo-drop-rerun`, made only by the rerun blocks of steps 7 and 9;
 * **DSE 5.1**: `demo-upgrade-2`, made by the block of the rollback below: the start of the upgrade of every node, which
   the upgrade block of DSE 5.1 counts from.
@@ -547,14 +547,16 @@ BLOCK
 ```
 Then `need && wt 08-checks`, again while it prints `running`.
 
-## Step 9 — Finalize: the switch to `HCD_1` (runbook section 5)
+## Step 9 — Finalize: the switch to `UPGRADING` (runbook section 5)
 
-There is no way back to DSE after this step. Every node restarts with `storage_compatibility_mode: HCD_1` (its upgrade
-marker and record of DSE peers deleted while it is stopped), one at a time, each one gated. Then comes a full repair
-node by node, then the check that each node filled the permissions index by itself (runbook F4: nothing to run; the
-playbook polls each node's log for the line). **Long**, about 5 minutes. **DSE 5.1** (section 5 of its
-runbook): the same blocks; each node restarts with `storage_compatibility_mode: HCD_1`, after a check of its
-transaction logs on the drained node; about 6 minutes.
+There is no way back to DSE after this step, nor to the mode of the DSE release: a node's first start in `UPGRADING`
+writes files that mode refuses. Every node restarts with `storage_compatibility_mode: UPGRADING` (its upgrade marker and
+record of DSE peers deleted while it is stopped, no trie version property), one at a time, each one gated. Then comes a
+full repair node by node, then the check that each node filled the permissions index by itself (runbook F4: nothing to
+run; the playbook polls each node's log for the line). **Long**, about 5 minutes. **DSE 5.1** (section 5 of its
+runbook): the same blocks; each node restarts with `storage_compatibility_mode: UPGRADING`, after a check of its
+transaction logs on the drained node; about 6 minutes. The later switch to `NONE` of the runbook is not part of the
+demo (the playbook has it behind `-e lab_storage_mode_target=NONE`).
 
 Expected:
 * `MEMORY OK: … at least 2048 MB needed` and `containers: 0`;
@@ -578,7 +580,7 @@ Then `need && wt 09-drop`, again while it prints `running`.
 * `failed`: stop and report. The refusals are listed in `../captures/$G/refusals.txt`.
 * `not run`: the block did not start the playbook. Stop and report.
 * `interrupted`: the playbook was killed. Mark the canary again, then rerun the playbook, once (a new block, no
-  `rerun` needed). It skips the nodes already on `HCD_1`. A refusal of the rerun, a failure or a second `died`: stop
+  `rerun` needed). It skips the nodes already on `UPGRADING`. A refusal of the rerun, a failure or a second `died`: stop
   and report. The block (long):
 
 ```
@@ -590,7 +592,7 @@ Then `need && wt 09-drop-rerun`, again while it prints `running`.
 
 Then the final checks. The canary stops and prints its totals since its start. **Long**, under 1 minute.
 Expected:
-* each node `Storage compatibility mode : HCD_1` (**DSE 5.1** too);
+* each node `Storage compatibility mode : UPGRADING` (**DSE 5.1** too);
 * every node `(cc5)` with `<N> UN; DN: `;
 * `failed=0` twice, and the same row counts as step 5;
 * the canary's `totals` with `wrong_reads=0`, then `RESULT: GREEN`, or `RED` only with `coordinator … was unavailable`
@@ -669,7 +671,8 @@ The times below were measured with the large VM size (VMs of 4096 MB, then the o
 size, the default, has not been run end to end with this skill yet; the lab's own two-DC runs used the same VM sizes.
 Every run below had a build where the mode took two settings, `internode_compatibility_mode` (`DSE_6` or `DSE_5_1`)
 with `storage_compatibility_mode`, and step 9 set `internode_compatibility_mode: NONE`; no run has been made yet with
-the one setting this skill now sets.
+the one setting this skill now sets, nor with its end in `UPGRADING` (the tables below name that step 9 as the switch to
+`HCD_1`, as this skill did before).
 
 On 2026-10-25, `one-dc`, DSE 6.9.26 and an HCD 2.0 product tarball (`hcd` layout), VMs of 4096 MB, every long block
 run with `long` and `wt`, the settings loaded from the settings file in every new shell, and no shell call longer than
