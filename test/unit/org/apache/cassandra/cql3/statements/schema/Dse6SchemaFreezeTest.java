@@ -233,7 +233,7 @@ public class Dse6SchemaFreezeTest extends CQLTester
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
         String frozen = DseUpgradeGuards.schemaFrozen("DSE 5.1");
         assertThat(frozen).isEqualTo("schema changes are frozen during the DSE 5.1 upgrade; run them after the " +
-                                     "switch to storage_compatibility_mode HCD_1");
+                                     "switch to storage_compatibility_mode UPGRADING");
         String[] statements = { "CREATE KEYSPACE dse51_frozen WITH replication = " +
                                 "{'class': 'SimpleStrategy', 'replication_factor': 1}",
                                 "CREATE TABLE " + KEYSPACE + ".dse51_frozen (k int PRIMARY KEY)",
@@ -279,7 +279,7 @@ public class Dse6SchemaFreezeTest extends CQLTester
                              "(SAI) is created, even with -Dcassandra.storage_compatibility_mode.allow_ddl=true, " +
                              "since DSE 5.1 has no SAI and this node sends its schema to no DSE 5.1 node, so the " +
                              "index would be in the schema of the nodes of this software only; create it once the " +
-                             "upgrade is complete (storage_compatibility_mode HCD_1, or a later mode, on every " +
+                             "upgrade is complete (storage_compatibility_mode UPGRADING, or a later mode, on every " +
                              "node). A CREATE INDEX without USING creates an SAI index when default_secondary_index " +
                              "is sai";
             String[] names = { "StorageAttachedIndex", "sai", "org.apache.cassandra.index.sai.StorageAttachedIndex" };

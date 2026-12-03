@@ -308,7 +308,7 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             assertThat(fillOwed()).isFalse();
             assertThat(logs(CassandraAuthorizer::recordResourceIndexFillOwed))
             .containsExactly("system_auth.resource_role_permissons_index may lack grants DSE 5.1 made: this node " +
-                             "fills it once it runs with storage_compatibility_mode HCD_1 (or a later mode)");
+                             "fills it once it runs with storage_compatibility_mode UPGRADING (or a later mode)");
             assertThat(fillOwed()).isTrue();
             // recorded once, and kept at the next start in the mode
             assertThat(logs(CassandraAuthorizer::recordResourceIndexFillOwed)).isEmpty();
@@ -384,7 +384,7 @@ public class CassandraAuthorizerDse6Test extends CQLTester
                                                         AuthKeyspace.RESOURCE_ROLE_INDEX)).isNotNull();
             assertThat(logs(CassandraAuthorizer::recordResourceIndexFillOwed))
             .containsExactly("system_auth.resource_role_permissons_index may lack grants DSE 5.1 made: this node " +
-                             "fills it once it runs with storage_compatibility_mode HCD_1 (or a later mode)");
+                             "fills it once it runs with storage_compatibility_mode UPGRADING (or a later mode)");
             assertThat(fillOwed()).isTrue();
             assertThat(CassandraAuthorizer.resourceIndexFillPending()).isTrue();
             // the index is not trusted: the hook of a dropped resource finds the role in the permissions
@@ -534,8 +534,8 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             .isInstanceOf(InvalidQueryException.class)
             .hasMessage("UNMASK cannot be granted with storage_compatibility_mode DSE_6_8 or DSE_6_9: DataStax " +
                         "Enterprise, which reads the same system_auth.role_permissions, does not have it. Grant it " +
-                        "once the upgrade is complete (storage_compatibility_mode HCD_1, or a later mode, on every " +
-                        "node)");
+                        "once the upgrade is complete (storage_compatibility_mode UPGRADING, or a later mode, on " +
+                        "every node)");
             executeNet(format("REVOKE ALL ON %s.%s FROM %s", KEYSPACE, table, role));
             assertThatThrownBy(() -> executeNet(format("GRANT SELECT, SELECT_MASKED, UNMASK ON %s.%s TO %s", KEYSPACE, table, role)))
             .isInstanceOf(InvalidQueryException.class)
@@ -598,8 +598,8 @@ public class CassandraAuthorizerDse6Test extends CQLTester
     {
         return "UNMASK and SELECT_MASKED not granted to role '" + role + "' on " + resource + ": with " +
                "storage_compatibility_mode DSE_6_8 or DSE_6_9 only the permissions DataStax Enterprise also has are " +
-               "written. Grant them once the upgrade is complete (storage_compatibility_mode HCD_1, or a later mode, " +
-               "on every node)";
+               "written. Grant them once the upgrade is complete (storage_compatibility_mode UPGRADING, or a later " +
+               "mode, on every node)";
     }
 
     /** GRANT, REVOKE, the hook of a dropped resource and DROP ROLE keep the index up to date in the given mode. */

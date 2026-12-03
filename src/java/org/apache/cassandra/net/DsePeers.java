@@ -467,22 +467,22 @@ public final class DsePeers
         if (!DseCompat.enabled() || !knownAtStartup().isEmpty())
             return;
         if (DseCompat.isDse51())
-            logger.warn("No DSE peers found, the switch to storage_compatibility_mode HCD_1 can be made " +
+            logger.warn("No DSE peers found, the switch to storage_compatibility_mode UPGRADING can be made " +
                         "(storage_compatibility_mode {}: no peer speaks the pre-4.0 dialect, and none is known or on " +
                         "record as a DSE 5.1 node): once every node runs this software, stop the node, delete the " +
                         "DSE 5.1 upgrade marker {}, the record of DSE 5.1 peers {} and the record of DSE 5.1's " +
                         "columns of system.local and system.peers {}, each record with its .tmp file, that of DSE " +
                         "5.1's columns with its .unreadable-<time> copies too, and start it with " +
-                        "storage_compatibility_mode HCD_1 (or a later mode)",
+                        "storage_compatibility_mode UPGRADING",
                         DatabaseDescriptor.getStorageCompatibilityMode(),
                         DseUpgradeMarker.path(DseCompat.textMode()), DsePeersRecord.path(DseCompat.textMode()),
                         Dse51SystemTables.recordPath());
         else
-            logger.warn("No DSE peers found, the switch to storage_compatibility_mode HCD_1 can be made " +
+            logger.warn("No DSE peers found, the switch to storage_compatibility_mode UPGRADING can be made " +
                         "(storage_compatibility_mode {}: no peer speaks the pre-4.0 dialect or gossips a DSE " +
                         "messaging version, and none is known or on record as a DSE 6 node): once every node runs " +
                         "this software, delete the DSE 6 upgrade marker {} and restart the node with " +
-                        "storage_compatibility_mode HCD_1 (or a later mode)",
+                        "storage_compatibility_mode UPGRADING",
                         DatabaseDescriptor.getStorageCompatibilityMode(), DseUpgradeMarker.path());
     }
 

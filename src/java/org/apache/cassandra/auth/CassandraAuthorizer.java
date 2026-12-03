@@ -222,7 +222,7 @@ public class CassandraAuthorizer implements IAuthorizer
             return;
         SystemKeyspace.setIndexBuilt(auth, RESOURCE_INDEX_FILL_OWED);
         logger.info("{}.{} may lack grants DSE 5.1 made: this node fills it once it runs with " +
-                    "storage_compatibility_mode HCD_1 (or a later mode)", auth, AuthKeyspace.RESOURCE_ROLE_INDEX);
+                    "storage_compatibility_mode UPGRADING (or a later mode)", auth, AuthKeyspace.RESOURCE_ROLE_INDEX);
     }
 
     /**
@@ -362,8 +362,8 @@ public class CassandraAuthorizer implements IAuthorizer
             throw new InvalidRequestException(String.format("%s cannot be granted with storage_compatibility_mode " +
                                                             "%s: DataStax Enterprise, which reads the same %s.%s, " +
                                                             "does not have %s. Grant %s once the upgrade is complete " +
-                                                            "(storage_compatibility_mode HCD_1, or a later mode, on " +
-                                                            "every node)",
+                                                            "(storage_compatibility_mode UPGRADING, or a later mode, " +
+                                                            "on every node)",
                                                             joined(unknownToDse), DseCompat.textStorageModes(),
                                                             SchemaConstants.AUTH_KEYSPACE_NAME,
                                                             AuthKeyspace.ROLE_PERMISSIONS, pronoun, pronoun));
@@ -389,7 +389,7 @@ public class CassandraAuthorizer implements IAuthorizer
         {
             String message = String.format("%s not granted to role '%s' on %s: with storage_compatibility_mode %s " +
                                            "only the permissions DataStax Enterprise also has are written. Grant %s " +
-                                           "once the upgrade is complete (storage_compatibility_mode HCD_1, or a " +
+                                           "once the upgrade is complete (storage_compatibility_mode UPGRADING, or a " +
                                            "later mode, on every node)",
                                            joined(notGranted), grantee.getRoleName(), resource.getName(),
                                            DseCompat.textStorageModes(), notGranted.size() == 1 ? "it" : "them");

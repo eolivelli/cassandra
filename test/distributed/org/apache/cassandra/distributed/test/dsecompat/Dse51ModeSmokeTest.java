@@ -187,11 +187,11 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
      * A node in the mode compacts into big {@code me} too, refuses a repair (the guards of the mode refuse every
      * repair; the refusal of an incremental one by the storage mode is {@code RepairMessageVerbHandlerDse51Test}'s),
      * and after the flag drop (
-     * {@code storage_compatibility_mode: HCD_1}) writes big {@code nb} again, while it still reads the {@code me}
+     * {@code storage_compatibility_mode: UPGRADING}) writes big {@code oa}, while it still reads the {@code me}
      * sstables it wrote in the mode.
      */
     @Test
-    public void aNodeInTheModeCompactsIntoMeAndWritesNbAfterTheFlagDrop() throws Throwable
+    public void aNodeInTheModeCompactsIntoMeAndWritesOaAfterTheFlagDrop() throws Throwable
     {
         try (Cluster cluster = upgradedNodes(1, "CREATE TABLE %s.t (id int PRIMARY KEY, v text)"))
         {
@@ -217,8 +217,7 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
 
             // the flag drop
             instance.shutdown().get();
-            instance.config().set("storage_compatibility_mode", "HCD_1");
-            instance.config().set("storage_compatibility_mode", "HCD_1");
+            instance.config().set("storage_compatibility_mode", "UPGRADING");
             try (WithProperties ignore = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS, true))
             {
                 instance.startup();
@@ -228,9 +227,9 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
                                            ConsistencyLevel.ALL, 1000, "after");
             instance.flush(KEYSPACE);
             List<String> after = dataFiles(instance);
-            // the me sstables of the mode stay, beside the nb one of the flush
+            // the me sstables of the mode stay, beside the oa one of the flush
             assertThat(after).anyMatch(f -> f.matches("me-[0-9]+-big-Data\\.db"))
-                             .anyMatch(f -> f.matches("nb-[0-9]+-big-Data\\.db"));
+                             .anyMatch(f -> f.matches("oa-[0-9]+-big-Data\\.db"));
             assertThat(cluster.coordinator(1).execute(withKeyspace("SELECT count(*) FROM %s.t"), ConsistencyLevel.ALL))
             .isDeepEqualTo(new Object[][]{ { (long) 2 * ROWS + 1 } });
         }
@@ -281,7 +280,7 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
             String alter = withKeyspace("ALTER TABLE %s.g ADD w int");
             assertThatThrownBy(() -> cluster.coordinator(1).execute(alter, ConsistencyLevel.ALL))
             .hasMessageContaining("schema changes are frozen during the DSE 5.1 upgrade; run them after the switch " +
-                                  "to storage_compatibility_mode HCD_1");
+                                  "to storage_compatibility_mode UPGRADING");
             try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 cluster.coordinator(1).execute(withKeyspace("ALTER TABLE %s.g ADD w int"), ConsistencyLevel.ALL);
@@ -436,8 +435,8 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
     /**
      * The hints of a node in the mode: with a replica down, the writes at ONE are stored in hints files of version 1
      * (named {@code <host id>-<timestamp>-1.hints}, the version 1 DSE 5.1 reads at the start of each), and delivered
-     * once the replica is back. After the flag drop of both nodes ({@code NONE} with {@code HCD_1}), the hints file of
-     * version 1 the node wrote in the mode before it stopped is delivered too.
+     * once the replica is back. After the flag drop of both nodes (internode mode NONE, storage_compatibility_mode
+     * UPGRADING), the hints file of version 1 the node wrote in the mode before it stopped is delivered too.
      */
     @Test
     public void theHintsOfTheModeAreOfVersion1AndDeliveredInTheModeAndAfterTheFlagDrop() throws Throwable
@@ -471,8 +470,7 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
             assertHintsFilesOfVersion1(hints, replicaHostId);
             for (IInvokableInstance instance : List.of(coordinator, replica))
             {
-                instance.config().set("storage_compatibility_mode", "HCD_1");
-                instance.config().set("storage_compatibility_mode", "HCD_1");
+                instance.config().set("storage_compatibility_mode", "UPGRADING");
                 try (WithProperties ignore = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS,
                                                                       true))
                 {

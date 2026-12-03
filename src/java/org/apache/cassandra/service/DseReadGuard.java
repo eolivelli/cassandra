@@ -87,7 +87,8 @@ public final class DseReadGuard
             String source = DseCompat.source();
             throw new InvalidRequestException(source + " compatibility mode: " + feature + " is not available while " +
                                               "the upgrade from " + source + " is in progress; run the query once " +
-                                              "storage_compatibility_mode is HCD_1 (or a later mode) on every node");
+                                              "storage_compatibility_mode is UPGRADING (or a later mode) on every " +
+                                              "node");
         }
     }
 

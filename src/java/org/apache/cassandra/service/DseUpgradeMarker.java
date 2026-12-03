@@ -131,11 +131,10 @@ public final class DseUpgradeMarker
                                          (mode.isDse51()
                                           ? "Delete this file, with the other files of the DSE 5.1 upgrade in this " +
                                             "directory, only after every node of the cluster runs this software, " +
-                                            "before restarting with storage_compatibility_mode: HCD_1 (or a later " +
-                                            "mode).\n"
+                                            "before restarting with storage_compatibility_mode: UPGRADING.\n"
                                           : "Delete this file only after every node of the cluster runs this " +
-                                            "software, before restarting with storage_compatibility_mode: HCD_1 " +
-                                            "(or a later mode).\n");
+                                            "software, before restarting with storage_compatibility_mode: " +
+                                            "UPGRADING.\n");
         return writeIfAbsent(mode, content, (channel, bytes) -> {
             while (bytes.hasRemaining())
                 channel.write(bytes);

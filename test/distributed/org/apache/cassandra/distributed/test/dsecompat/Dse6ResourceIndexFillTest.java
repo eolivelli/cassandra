@@ -293,7 +293,8 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
                 assertThat(fillOwed(instance)).isTrue();
                 assertThat(instance.logs().grep("system_auth.resource_role_permissons_index may lack grants DSE " +
                                                 "5.1 made: this node fills it once it runs with " +
-                                                "storage_compatibility_mode HCD_1 \\(or a later mode\\)").getResult())
+                                                "storage_compatibility_mode UPGRADING \\(or a later " +
+                                                "mode\\)").getResult())
                 .hasSize(1);
             }
 
@@ -350,7 +351,7 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
         for (IInvokableInstance instance : cluster)
         {
             instance.config().set("storage_compatibility_mode",
-                                  mode.isDse6() ? "DSE_6_8" : mode.isDse51() ? "DSE_5_1" : "HCD_1");
+                                  mode.isDse6() ? "DSE_6_8" : mode.isDse51() ? "DSE_5_1" : "UPGRADING");
             instance.startup();
         }
     }
@@ -361,7 +362,7 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
                             table + '\'');
     }
 
-    /** The tables of this software's system_auth, with storage_compatibility_mode HCD_1, that DSE does not have. */
+    /** The tables DSE lacks that this software creates in every storage mode. */
     private static List<String> tablesDseLacks()
     {
         List<String> tables = new ArrayList<>();

@@ -111,7 +111,7 @@ public final class DseUpgradeGuards
     public static final String REPAIR_WITH_DSE_PEER = repairWithDsePeer("DSE 6");
 
     private static final String DSE_MODE_REMEDY = "finish the upgrade of every node and switch to " +
-                                                  "storage_compatibility_mode HCD_1 first";
+                                                  "storage_compatibility_mode UPGRADING first";
     /**
      * The remedy of a refused replacement in {@code DSE_6} or {@code DSE_5_1} mode: the removal, which needs no node to
      * change its mode first.
@@ -169,7 +169,7 @@ public final class DseUpgradeGuards
     public static String schemaFrozen(String source)
     {
         return "schema changes are frozen during the " + source + " upgrade; run them after the switch to " +
-               "storage_compatibility_mode HCD_1";
+               "storage_compatibility_mode UPGRADING";
     }
 
     /** The error text of a refused schema change in the mode the node runs in ({@link DseCompat#source()}). */
@@ -183,7 +183,7 @@ public final class DseUpgradeGuards
     {
         return "repair is refused during the " + source + " upgrade: repair messages cannot be exchanged " +
                "with a peer speaking the pre-4.0 dialect (" + source + "); run repair after the switch to " +
-               "storage_compatibility_mode HCD_1";
+               "storage_compatibility_mode UPGRADING";
     }
 
     /** {@link #repairWithDsePeer(String)} in the mode the node runs in ({@link DseCompat#source()}). */
@@ -622,7 +622,7 @@ public final class DseUpgradeGuards
                         (DseCompat.isDse51()
                          ? " and the other files of the DSE 5.1 upgrade that the startup WARN lists"
                          : "") +
-                        ", then switch to storage_compatibility_mode HCD_1");
+                        ", then switch to storage_compatibility_mode UPGRADING");
         else if (peers.isEmpty())
             line.append("no peer speaks the pre-4.0 dialect any more");
         else
