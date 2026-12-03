@@ -153,7 +153,7 @@ s1-item4|4.|scheme|s1
 s1-item5|5.|scheme|s1
 s1-item6|6.|scheme|s1
 s1-item7|7.|scheme|s1
-s2|2. Pin the SAI on-disk version|scheme|-
+s2|2. The SAI on-disk version: nothing to pin|scheme|-
 s3|3. Per node|scheme|-
 s3-order-dc|Order across data centers|scheme|s3
 s3-staging|Staging, before 3a|scheme|s3
