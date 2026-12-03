@@ -145,7 +145,7 @@ access controls and the `nodetool` outputs are in the JSON only.
 - `storage_compatibility_mode`: the value to set, from the release in `nodes/local`: `DSE_6_8` for DSE 6.8, `DSE_6_9`
   for DSE 6.9; absent from the JSON for another release, or when the release in `nodes/local` cannot be read (see
   `DSE_RELEASE` and `UNREADABLE_INPUT`); the screen report prints `storage_compatibility_mode to set: DSE_6_9`, or `none
-  (release not supported)` in those cases (a DSE 5.1 node: section 7). It turns the DSE 6 compatibility mode on and
+  (release not supported)` in those cases (DSE 5.1: section 7 below). It turns the DSE 6 compatibility mode on and
   selects the SAI on-disk version HCD 2.0 writes (`aa` for `DSE_6_8`, `ca` for `DSE_6_9`; runbook section 2). Nothing
   checks it later: an upgraded node takes the value of its `cassandra.yaml` without comparing it with the DSE release,
   so set the one the report gives. With `DSE_6_9` on a DSE 6.8 cluster, HCD 2.0 writes SAI files of a version DSE 6.8 is
