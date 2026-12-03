@@ -176,8 +176,8 @@ flowchart LR
    runs `NONE`, no TTL may expire after 2038: such a write is refused (or capped, by configuration), and no data with
    such times is bulk-loaded. Two settings of the mode stay after the switch, `paxos_variant: v1` and
    `uuid_sstable_identifiers_enabled: false`, each changed later with its own rolling restart, outside this procedure.
-   Remove any `-Dcassandra.sai.latest.version` or `-Dcassandra.trie_index_format_version` line left from an earlier
-   procedure ([section 2](RUNBOOK.md#s2), [section 5](RUNBOOK.md#s5)): outside the mode they would apply again.
+   Remove any `-Dcassandra.trie_index_format_version` line left from an earlier procedure ([section 5](RUNBOOK.md#s5)):
+   outside the mode it would apply again.
 
 ## 5. The upgrade from DSE 5.1
 
