@@ -6538,6 +6538,42 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
       step 9, in the block of step 7 the DSE 5.1 runs show (this skill's, now reading the Storage line only) and, for
       the two runs that stopped before step 8, in the texts of steps 7 to 9. The report's self-test covers both forms.
 
+3ft. (2026-12-03) **P19's origin review: the kept batches as a set of ids, every ERROR with its stack trace, the cap
+      on the batches kept at once.**
+   1. The reviewer (`jasonstack`) approved P19 on origin (`datastax/cassandra#2753`) with three comments on
+      `BatchlogManager`, answered by one more commit on P19, `f1459c0d713` on `aa5ac78502f` (P19's head of 3fq):
+      `undecodableBatches` is a `Set<TimeUUID>` (a `LinkedHashSet`, the order the batches were met), so the periodic
+      WARN lists ids without `(version <n>)` / `(no version)` (the version is in each batch's ERROR); the counter
+      `undecodableErrorsLogged` is gone, a batch is logged at ERROR while at most ten are kept, counting it
+      (`UNDECODABLE_ERROR_MAX_BATCHES`, now commented as the most batches kept at once that are logged at ERROR), and
+      the notice of the cap when the set reaches eleven; `tracedUndecodableCauses` is gone, every ERROR carries the
+      stack trace of its decoding failure (none for an unknown or missing version), where only the first of each
+      exception class did. Difference: the old counter was reset only when the set emptied; now, once the periodic check
+      forgets deleted rows, ERRORs resume and the notice can be logged again. The message templates are unchanged; the
+      WARN's list drops the versions. `DseBatchlogReplayTest` covers the listing, the stack traces and the cap after
+      forgetting. A fourth comment, on `PaxosRows.getAccepted(Row, long, long)`, was withdrawn by the reviewer (kept for
+      compatibility).
+   2. The 22 branches above P19 rebuilt and pushed to the fork on 2026-12-03, every commit replayed with its author,
+      date and message, but P20's (`keepUndecodableBatch`, resolved by hand: `describeRepair` kept, the plain cause) and
+      P31's (its context only); between old and new heads only `BatchlogManager.java` and `DseBatchlogReplayTest.java`
+      differ. Heads: P19 `f1459c0d713`; P20 `2c0ca98c8dd`; P26 `cdaaa3f7a40`; the preview `6e8a337000f`; P21
+      `187696e0761`; P22 `1c05b87604e`; P23 `aa1c13c4a8a`; P24 `c41441c82c1`; P25 `f5cd33f7fc4`; P40 `78d8e2a8b53`; P27
+      `97615ceaf84`; P28 `c37c742a5bb`; P29 `e675d46bc61`; P30 `e282b5fc811`; P31 `6cf57ffcd5d`; P32 `d03b3ad3e09`; P33
+      `80b59a4275b`; P34 `3266107c7d2`; P35 `542590eb8f9`; P36 `e0e44b8735c`; P37 `a225f46170e`; P38 `5a315902035`; the
+      full preview `234e14f061c`.
+   3. Gate (JDK 17): at P19 the build, `DseBatchlogReplayTest` (17), `BatchlogManagerInterceptorTest` (8),
+      `BatchlogManagerTest` (9), checkstyle; in-JVM `DseBatchlogStateTest` (2) and `MixedModeDseBatchlogTest` (1) at the
+      first version of the commit; at P20 and P31 the build and `DseBatchlogReplayTest` (20, 28); at P38 the build,
+      `DseBatchlogReplayTest` (28), `BatchlogManagerTest` (10), `BatchlogManagerInterceptorTest` (8), checkstyle; green.
+      Not run: the in-JVM tests on the rebuilt heads, the other branches (their trees differ only in the two files).
+   4. The reader documents (`RUNBOOK-REFERENCE.md`) updated at the source on this branch: section 6's entry says that
+      the ERROR carries the stack trace and that, past ten batches kept at once, one ERROR says so and the others are
+      logged at DEBUG (in `debug.log`; `SELECT id, version FROM system.batches` lists every batch), the procedure
+      following the ERROR or its DEBUG line; appendix A.10 quotes that ERROR and the WARN's ending as the code says it
+      ("See the errors logged when they were first met"; it quoted the earlier wording, "See the error logged for each
+      when it was first met", which P19's review fixes of 2026-10-29 changed); a sentence of version 2.3 in the header
+      history. The port to the integration branch, P39 and the review guide's brief of P19 follow.
+
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
