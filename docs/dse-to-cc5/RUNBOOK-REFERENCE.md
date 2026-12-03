@@ -1276,7 +1276,10 @@ Why: a package download that times out after the drain leaves the node down, wit
   item 0 says, then P0 runs again. In the mixed phase a `PENDING_HINTS` warning
   for DSE's hints files held for upgraded nodes (section 3b step 0 leaves them for HCD 2.0 to deliver) and the
   `UPGRADED_PEERS` note are expected (the aggregate of section 1 item 0 shows `UPGRADED_PEERS` too). The tool does not
-  read the live state: P1, P2, P4 and P6 are the checks of the running cluster.
+  read the live state: P1, P2, P4 and P6 are the checks of the running cluster. A `PENDING_HINTS` warning `cannot list
+  the hints directory <dir>: <error>` is not expected: the report can still be `READY`, but the hints files were not
+  checked for `HINTS_COMPRESSION` (compressed or encrypted DSE hints files, which HCD 2.0 leaves in place undelivered);
+  make the directory readable by the user running the tool and run it again before the upgrade.
 - <a id="s3a-p1"></a>P1. `nodetool status` on every node of every data center, DSE and upgraded alike: every node `UN`
   in every node's view.
 - <a id="s3a-p2"></a>P2. `nodetool describecluster` on every node of every data center, DSE's `nodetool` on a DSE node
@@ -2462,12 +2465,15 @@ in `UPGRADING` on, no node goes back to DSE.
   instead. **Before any `DROP`** of a table, keyspace, function or role, wait until every node has logged the `Filled …`
   line and F3 has run: the fill and that filtering read `role_permissions` at `auth_read_consistency_level`
   (`LOCAL_QUORUM` by default), and before F3 a grant held by a minority of the replicas of `system_auth` can be missed
-  by such a read. A grant missed by the fill of every node stays out of the index: F3 does not add it and the fill does
-  not run again, so it survives the `DROP` of its resource *(not validated: unit and in-JVM tests only)*. To be certain
-  for a resource, before its `DROP` run `LIST ALL PERMISSIONS ON <resource> NORECURSIVE;` as a superuser and `REVOKE`
-  what it lists; before a `DROP KEYSPACE`, run it for `KEYSPACE <ks>`, `ALL TABLES IN KEYSPACE <ks>`, `ALL FUNCTIONS IN
-  KEYSPACE <ks>` and each table and function of the keyspace, since the drop clears the grants of all of them: the
-  listing reads `role_permissions` itself, at `auth_read_consistency_level`, not the index.
+  by such a read. With `AllowAllAuthorizer` (authorization off on DSE, section 3b) nothing fills or reads the index (its
+  `DROP` revokes nothing) and no node logs these lines: skip F4, and do it at the rolling restart that sets
+  `CassandraAuthorizer`, whose first start fills the index. A grant missed by the fill of every node stays out of the
+  index: F3 does not add it and the fill does not run again, so it survives the `DROP` of its resource *(not validated:
+  unit and in-JVM tests only)*. To be certain for a resource, before its `DROP` run `LIST ALL PERMISSIONS ON <resource>
+  NORECURSIVE;` as a superuser and `REVOKE` what it lists; before a `DROP KEYSPACE`, run it for `KEYSPACE <ks>`, `ALL
+  TABLES IN KEYSPACE <ks>`, `ALL FUNCTIONS IN KEYSPACE <ks>` and each table and function of the keyspace, since the drop
+  clears the grants of all of them: the listing reads `role_permissions` itself, at `auth_read_consistency_level`, not
+  the index.
 - **The switch to `NONE`.** `UPGRADING` and `NONE` write the same formats; `NONE` lifts the limit of 2038 on the
   expiration and deletion times a node creates (below). Once every node runs `UPGRADING` (F2 finished on every node of
   every data center) and F3 has finished, at a time the upgrade owner chooses: one more rolling restart, one node at a
@@ -3182,7 +3188,7 @@ start.
 | `VECTOR` columns (DSE 6.9) | not supported by this upgrade (section 0): remove them on DSE as [`PREFLIGHT.md`](PREFLIGHT.md) says for `VECTOR_COLUMN` | blocks [`VECTOR_COLUMN`]; warns on a table whose only vector columns are dropped ones *(unit tests only)* |
 | Materialized views | `DROP MATERIALIZED VIEW` (section 1 item 2); the base tables keep their data | blocks [`MATERIALIZED_VIEW`], refuses |
 | JavaScript or other non-Java user-defined functions | rewrite in Java or drop them (and the aggregates using them) | blocks [`JAVASCRIPT_UDF`, `UDF_LANGUAGE`] |
-| `COMPACT STORAGE` tables | `ALTER TABLE … DROP COMPACT STORAGE` | blocks [`COMPACT_STORAGE`] |
+| `COMPACT STORAGE` tables | `ALTER TABLE … DROP COMPACT STORAGE`; the data stays, but CQL then shows the columns `COMPACT STORAGE` hid (such as `column1` and `value`) and may show regular columns as static: adapt the applications to the table's new columns first, or instead move the data on DSE to a new table without `COMPACT STORAGE` | blocks [`COMPACT_STORAGE`] |
 | Legacy authentication tables | check their content is migrated to `roles`, `role_members`, `role_permissions`; drop them | blocks [`LEGACY_AUTH_TABLES`] |
 | Keyspaces, types or tables HCD 2.0 cannot load | change them on DSE as [`PREFLIGHT.md`](PREFLIGHT.md) says for each code | blocks [`UNLOADABLE_KEYSPACE`, `UNLOADABLE_TYPE`, `UNLOADABLE_TABLE`] |
 | sstables in formats DSE 6 did not write or `big` sstables | `nodetool upgradesstables` on DSE (P5) | blocks [`SSTABLE_FORMAT`] |

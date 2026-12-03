@@ -673,9 +673,12 @@ and DSE 5.1 not started, run the two rollback modes of the tool, from `<hcd>`, a
 6](RUNBOOK.md#s4-step6) says, until every read has succeeded; do not start DSE 5.1 before.
 
 <a id="s4-restore"></a>**6. Restore and start DSE 5.1.** Restore the `system` and `system_schema` tables of each data
-directory from the newest `pre-hcd-<timestamp>` snapshot, table by table, with the block of
-[RUNBOOK.md, "Then restore and start DSE"](RUNBOOK.md#s4-restore) and its checks, as written there (`<DSE's OS user>`
-`cassandra` for a package install). Then, as the rollback check's report lists them:
+directory from the snapshot the rollback check verified, table by table, with the block of [RUNBOOK.md, "Then restore
+and start DSE"](RUNBOOK.md#s4-restore) and its checks, as written there (`<DSE's OS user>` `cassandra` for a package
+install), with `snap` set to the tag of the check's `SNAPSHOT` line (`the restore of system and system_schema takes the
+snapshot <tag>`). If the block stops with `STOP: the newest snapshot is '<other tag>'`, do not change `snap`: stop
+and report (the block restores only the newest snapshot, and a snapshot the check did not verify may lack tables, which
+the restore would leave empty, `system.local` among them). Then, as the rollback check's report lists them:
    * remove the commit log segments HCD 2.0 left (`CommitLog-7-*.log`): the `me` sstables carry the node's commit log
      intervals, and DSE 5.1 does not read version 7;
    * remove HCD 2.0's saved caches (`saved_caches/*`);
@@ -1019,7 +1022,7 @@ brackets); "refuses" means an upgraded node also refuses to start, "fails" that 
 | A release other than 5.1.51 | DSE's own upgrade to 5.1.51 on every node | blocks [`DSE_RELEASE`, `MIXED_RELEASES`, `PEER_RELEASE`] |
 | sstables below `me` | `nodetool upgradesstables` (section 1 item 2) | blocks [`SSTABLE_FORMAT`] |
 | Expiration times past 2038 that an earlier release overflowed | `nodetool scrub --reinsert-overflowed-ttl` on every node (section 1 item 2) | not checked |
-| `COMPACT STORAGE` tables | `ALTER TABLE … DROP COMPACT STORAGE`, after `upgradesstables` | blocks [`COMPACT_STORAGE`] |
+| `COMPACT STORAGE` tables | `ALTER TABLE … DROP COMPACT STORAGE`, after `upgradesstables`; the data stays, but CQL then shows the columns `COMPACT STORAGE` hid (such as `column1` and `value`) and may show regular columns as static: adapt the applications to the table's new columns first, or instead move the data on DSE to a new table without `COMPACT STORAGE` | blocks [`COMPACT_STORAGE`] |
 | SASI indexes | `DROP INDEX` | blocks [`UNLOADABLE_CLASS`], fails |
 | Row-level access control on tables, `rows/` grants | section 1 item 1 | blocks [`ROW_LEVEL_ACCESS`], refuses |
 | Materialized views | `DROP MATERIALIZED VIEW` (section 1 item 2) | blocks [`MATERIALIZED_VIEW`], refuses |
