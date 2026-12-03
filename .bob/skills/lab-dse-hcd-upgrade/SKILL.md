@@ -1,6 +1,6 @@
 ---
 name: lab-dse-hcd-upgrade
-description: Use when the user asks to run the end-to-end lab demo of the DSE 6 or DSE 5.1 to HCD 2.0 upgrade, or to set up the lab, install a DSE cluster, upgrade it to HCD 2.0 and finalize the upgrade. Takes a DSE tarball and an HCD 2.0 tarball (it builds nothing), creates a DSE 6.8, 6.9 or 5.1 cluster on lab VMs (default 3 nodes, 1 data center), verifies it, upgrades every node in place as the runbook says, verifies again, then drops the compatibility mode.
+description: Use when the user asks to run the end-to-end lab demo of the DSE 6 or DSE 5.1 to HCD 2.0 upgrade, or to set up the lab, install a DSE cluster, upgrade it to HCD 2.0 and finalize the upgrade. Takes a DSE tarball and an HCD 2.0 tarball (it builds nothing), creates a DSE 6.8, 6.9 or 5.1 cluster on lab VMs (default 3 nodes, 1 data center), verifies it, upgrades every node in place as the runbook says, verifies again, then ends it with the switch to storage_compatibility_mode HCD_1.
 metadata:
   argument-hint: "[DSE tarball] [HCD 2.0 tarball]"
 ---
@@ -14,10 +14,11 @@ builds nothing: it takes a DSE tarball and an HCD 2.0 tarball, and does only the
 2. Create a DSE cluster and verify it.
 3. Do the runbook's preparation (section 1).
 4. Upgrade every node under the canary (section 3), then verify the cluster again.
-5. Finalize: drop the compatibility mode (section 5).
+5. Finalize: the switch to `storage_compatibility_mode: HCD_1` (section 5).
 
-The DSE release comes from the name of the DSE tarball: DSE 6.8 or 6.9 runs the upgrade in
-`internode_compatibility_mode: DSE_6`, DSE 5.1 (5.1.51, `one-dc` only) in `DSE_5_1`. With DSE 5.1, steps 6 and 7 run
+The DSE release comes from the name of the DSE tarball: DSE 6.8 runs the upgrade in
+`storage_compatibility_mode: DSE_6_8`, DSE 6.9 in `DSE_6_9` (the DSE 6 mode), DSE 5.1 (5.1.51, `one-dc` only) in
+`DSE_5_1`. With DSE 5.1, steps 6 and 7 run
 blocks of their own, marked **DSE 5.1** in those steps: the preparation of DSE 5.1 before the preflight, and in step 7
 the first node alone, the checks of the mixed cluster, the rollback of that node to DSE 5.1, then every node. Run only
 the blocks of the DSE release of the settings line (step 2); the other steps are the same for both.
@@ -73,7 +74,8 @@ The standing rules of `AGENTS.md` apply, especially "The lab submodule" and "The
 * **Rerun only where this skill says so**, once, and keep the earlier outputs: put `rerun && ` right after `need && `
   in the block (`need && rerun && long <name> <<'BLOCK'` for a long block). In that block, an output file written
   again is not refused or overwritten: the earlier one is kept as `<name>.failed-<n>.<ext>`. A rerun is allowed:
-  * in steps 7 and 9, when the upgrade or the flag drop was interrupted (they say how, with blocks of their own);
+  * in steps 7 and 9, when the upgrade or the switch to `HCD_1` was interrupted (they say how, with blocks of their
+    own);
   * after a `VPN ON` line from step 4's `vpn`, once the user turned the VPNs off: nothing after it ran, rerun the
     same block (when the user says to go on with the VPN on, run the block without `vpn && `);
   * after a `MEMORY LOW` or `CONTAINERS RUNNING` line from a `mem`. Close the other workloads (`AGENTS.md`, "The lab
@@ -107,8 +109,8 @@ Take the answers from the user's prompt. Ask the user for each one missing (the 
 | Destroy the current lab? | none, required | yes is required to go on: step 4 destroys every VM of this checkout's lab |
 | Internode TLS | `none` | DSE 5.1 only: `all` builds the cluster with `internode_encryption: all`, which the upgrade carries, and adds the TLS checks (step 2); client TLS is not taken |
 
-If the user does not confirm the destroy, stop. The flag drop of step 9, after which the lab's cluster cannot go back
-to DSE, is part of the demo the user asked for: no other confirmation is asked.
+If the user does not confirm the destroy, stop. The switch to `HCD_1` of step 9, after which the lab's cluster cannot go
+back to DSE, is part of the demo the user asked for: no other confirmation is asked.
 
 ## Step 1 — Checkout and lab commit
 
@@ -158,7 +160,7 @@ directory; `$HOME/lab-demo/current-<prefix>` names it, and loads it again in a s
   encrypted, 0 unencrypted; plain to: none; …`; and `… since its last start: outbound <n> encrypted, 0 unencrypted,
   versions …; inbound <n> encrypted, 0 unencrypted, versions …, plain from none; protocols …; ciphers …` (version 11
   with DSE 5.1 nodes);
-* in `09-tls` (mode `NONE`): every node `(cc5)`, `listening on [7000]`, `INFO line absent (not expected)`,
+* in `09-tls` (mode `HCD_1`): every node `(cc5)`, `listening on [7000]`, `INFO line absent (not expected)`,
   `0 unencrypted`.
 
 A failed assertion (`failed=` above 0; its message is in `$C/<n>-tls.txt`) or an unencrypted connection: stop, the
@@ -188,7 +190,7 @@ start a new run anyway; only on a yes, run the line again with `--new ` before `
 | `tarball <name>` | prints the sha256 of the two tarballs and checks the files of the HCD 2.0 tarball |
 | `views <name>` | prints one line per node: its product (`dse`, `cc5`, or `none` when neither runs) and how many nodes it sees `UN` |
 | `daemon <name>` | prints the main class of each node's JVM |
-| `compat <name>` | prints the compatibility modes of each upgraded node |
+| `compat <name>` | prints the storage compatibility mode of each upgraded node |
 | `cr <name> [args]` | reports the canary |
 | `subnet` | says whether the lab's subnet is free, or used only by the network of this prefix's lab |
 | `chk <name>` | runs the lab's host check and prints its exit status and its number of `FAIL` lines |
@@ -383,7 +385,7 @@ under a label; a report given `canary_since=<label>`, or a playbook given `lab_c
 (each later gate counts from the gate before), counts only what came after it. The marks of this run:
 * `demo-upgrade`, made by this block: the start of the upgrade, which step 7's first gate and step 8's report count
   from;
-* `demo-drop`, made by step 8's report: the start of the flag drop, which step 9's first gate counts from;
+* `demo-drop`, made by step 8's report: the start of the switch to `HCD_1`, which step 9's first gate counts from;
 * `demo-upgrade-rerun` and `demo-drop-rerun`, made only by the rerun blocks of steps 7 and 9;
 * **DSE 5.1**: `demo-upgrade-2`, made by the block of the rollback below: the start of the upgrade of every node, which
   the upgrade block of DSE 5.1 counts from.
@@ -401,13 +403,14 @@ Then `need && wt 07-canary`, again while it prints `running`. `died`: stop and r
 
 **DSE 5.1**: skip to "With DSE 5.1" at the end of this step.
 
-Then every node, one at a time: hints check, drain, HCD 2.0 install with `internode_compatibility_mode: DSE_6`, start,
-then a gate. The gate checks the ring, the counts at `ALL` and the canary. Before the first node and in each gate,
-before its canary, the static column check (`lab_static_digest_check=true`, plan item 7.2.30): reads that select some of
-a table's static columns, and two controls that select all of them, through every node at `QUORUM` and `ALL`, traced,
-with the read-repair counters of every node. It answers whether a DSE 6 replica and an HCD 2.0 replica give different
-digests for such a read: it reports a digest mismatch and fails only on a wrong result or a failed read. **Long**, about
-15 minutes (about 3 minutes per node, and about 1 to 2 minutes per static column check: not timed yet).
+Then every node, one at a time: hints check, drain, HCD 2.0 install with `storage_compatibility_mode` `DSE_6_8` or
+`DSE_6_9` (the mode of its DSE release), start, then a gate. The gate checks the ring, the counts at `ALL` and the
+canary. Before the first node and in each gate, before its canary, the static column check
+(`lab_static_digest_check=true`, plan item 7.2.30): reads that select some of a table's static columns, and two controls
+that select all of them, through every node at `QUORUM` and `ALL`, traced, with the read-repair counters of every node.
+It answers whether a DSE 6 replica and an HCD 2.0 replica give different digests for such a read: it reports a digest
+mismatch and fails only on a wrong result or a failed read. **Long**, about 15 minutes (about 3 minutes per node, and
+about 1 to 2 minutes per static column check: not timed yet).
 
 Expected:
 * `failed=0`;
@@ -451,8 +454,8 @@ this order. A block that prints `died` here: for the last one, `07-upgrade`, the
 three, run `need && pb <name>` for each playbook output of the block (`07a-upgrade`; `07a-m2`, `07a-m3` and
 `07a-refusals`; `07b-rollback`, `07b-verify` and `07b-canary`), then stop and report what `pb` says.
 
-First the first node alone (`dse-node-1.lab`): hints check, drain, HCD 2.0 install with `internode_compatibility_mode`
-and `storage_compatibility_mode` `DSE_5_1`, start, then a gate. **Long**, about 4 minutes. Expected:
+First the first node alone (`dse-node-1.lab`): hints check, drain, HCD 2.0 install with
+`storage_compatibility_mode: DSE_5_1`, start, then a gate. **Long**, about 4 minutes. Expected:
 * `failed=0`;
 * `Upgraded 1 node(s): ['dse-node-1.lab']`;
 * `RESULT: GREEN` for the preflight gate and for the gate after the node.
@@ -467,8 +470,7 @@ Then the checks of the mixed cluster: the modes of node 1, reads and writes thro
 and `ALL` with paging and GROUP BY across coordinators (`m2-checks.yml`), conditional updates, counters and batches
 through every coordinator (`m3-checks.yml`), and the refusals of the mode through node 1 (`dse51-refusals.yml`: a
 `CREATE TABLE` and an SAI index). **Long**, about 2 minutes. Expected:
-* `Internode compatibility mode : DSE_5_1` and `Storage compatibility mode   : DSE_5_1` (node 1's `nodetool
-  compatstatus`);
+* `Storage compatibility mode   : DSE_5_1` (node 1's `nodetool compatstatus`);
 * `failed=0` three times;
 * `RESULT: <n> passed, 0 failure(s), <k> known issue(s)` for `m2-checks.txt` and for `m3-checks.txt`;
 * `schema freeze refused through dse-node-1.lab: schema changes are frozen during the DSE 5.1 upgrade` and `SAI index
@@ -477,7 +479,7 @@ through every coordinator (`m3-checks.yml`), and the refusals of the mode throug
 A failure count above 0, or a statement not refused: stop and report (the files in `../captures/$G-mixed/`).
 ```
 need && long 07a-mixed <<'BLOCK'
-nt 1 cc5 compatstatus > $C/07a-compatstatus.txt 2>&1; grep -E '^(Internode|Storage) compatibility mode' $C/07a-compatstatus.txt; play 07a-m2 m2-checks.yml -e capture_tag=$G-mixed; play 07a-m3 m3-checks.yml -e capture_tag=$G-mixed; play 07a-refusals dse51-refusals.yml -e capture_tag=$G-mixed; grep -H '^RESULT: [0-9]' ../captures/$G-mixed/m2-checks.txt ../captures/$G-mixed/m3-checks.txt; grep -o '"[a-zA-Z ]* refused through [^"]*"' $C/07a-refusals.txt
+nt 1 cc5 compatstatus > $C/07a-compatstatus.txt 2>&1; grep -E '^Storage compatibility mode' $C/07a-compatstatus.txt; play 07a-m2 m2-checks.yml -e capture_tag=$G-mixed; play 07a-m3 m3-checks.yml -e capture_tag=$G-mixed; play 07a-refusals dse51-refusals.yml -e capture_tag=$G-mixed; grep -H '^RESULT: [0-9]' ../captures/$G-mixed/m2-checks.txt ../captures/$G-mixed/m3-checks.txt; grep -o '"[a-zA-Z ]* refused through [^"]*"' $C/07a-refusals.txt
 BLOCK
 ```
 Then `need && wt 07a-mixed`, again while it prints `running`.
@@ -531,7 +533,7 @@ Its canary report counts from `demo-upgrade` and marks `demo-drop`, from which s
 * every node `(cc5)` with `<N> UN; DN: `;
 * each node `main class com.datastax.hcd.server.HcdDaemon` with the `hcd` layout (the HCD jars are loaded), or
   `org.apache.cassandra.service.CassandraDaemon` with the `apache` layout;
-* each node `Internode compatibility mode : DSE_6` (**DSE 5.1**: `Internode compatibility mode : DSE_5_1;Storage
+* each node `Storage compatibility mode : DSE_6_8` with DSE 6.8, `DSE_6_9` with DSE 6.9 (**DSE 5.1**: `Storage
   compatibility mode : DSE_5_1`);
 * `failed=0` and the same row counts as step 5;
 * then `canary: … RESULT: GREEN (report …)`, or `RED` only with `coordinator … was unavailable` for upgraded nodes
@@ -544,13 +546,13 @@ BLOCK
 ```
 Then `need && wt 08-checks`, again while it prints `running`.
 
-## Step 9 — Finalize: drop the compatibility mode (runbook section 5)
+## Step 9 — Finalize: the switch to `HCD_1` (runbook section 5)
 
-There is no way back to DSE after this step. Every node restarts with `internode_compatibility_mode: NONE`, one at a
-time, each one gated. Then comes a full repair node by node, then the rebuild of the permissions index. **Long**, about
-5 minutes. **DSE 5.1** (section 5 of its runbook): the same blocks; each node restarts with
-`internode_compatibility_mode: NONE` and `storage_compatibility_mode: HCD_1`, after a check of its transaction logs on
-the drained node; about 6 minutes.
+There is no way back to DSE after this step. Every node restarts with `storage_compatibility_mode: HCD_1` (its upgrade
+marker and record of DSE peers deleted while it is stopped), one at a time, each one gated. Then comes a full repair
+node by node, then the rebuild of the permissions index. **Long**, about 5 minutes. **DSE 5.1** (section 5 of its
+runbook): the same blocks; each node restarts with `storage_compatibility_mode: HCD_1`, after a check of its
+transaction logs on the drained node; about 6 minutes.
 
 Expected:
 * `MEMORY OK: … at least 2048 MB needed` and `containers: 0`;
@@ -571,7 +573,7 @@ Then `need && wt 09-drop`, again while it prints `running`.
 * `failed`: stop and report. The refusals are listed in `../captures/$G/refusals.txt`.
 * `not run`: the block did not start the playbook. Stop and report.
 * `interrupted`: the playbook was killed. Mark the canary again, then rerun the playbook, once (a new block, no
-  `rerun` needed). It skips the nodes already on `NONE`. A refusal of the rerun, a failure or a second `died`: stop
+  `rerun` needed). It skips the nodes already on `HCD_1`. A refusal of the rerun, a failure or a second `died`: stop
   and report. The block (long):
 
 ```
@@ -583,8 +585,7 @@ Then `need && wt 09-drop-rerun`, again while it prints `running`.
 
 Then the final checks. The canary stops and prints its totals since its start. **Long**, under 1 minute.
 Expected:
-* each node `Internode compatibility mode : NONE` (**DSE 5.1**: `Internode compatibility mode : NONE;Storage
-  compatibility mode : HCD_1`);
+* each node `Storage compatibility mode : HCD_1` (**DSE 5.1** too);
 * every node `(cc5)` with `<N> UN; DN: `;
 * `failed=0` twice, and the same row counts as step 5;
 * the canary's `totals` with `wrong_reads=0`, then `RESULT: GREEN`, or `RED` only with `coordinator … was unavailable`
@@ -661,6 +662,9 @@ the steps above.
 
 The times below were measured with the large VM size (VMs of 4096 MB, then the only size of `one-dc`). The small
 size, the default, has not been run end to end with this skill yet; the lab's own two-DC runs used the same VM sizes.
+Every run below had a build where the mode took two settings, `internode_compatibility_mode` (`DSE_6` or `DSE_5_1`)
+with `storage_compatibility_mode`, and step 9 set `internode_compatibility_mode: NONE`; no run has been made yet with
+the one setting this skill now sets.
 
 On 2026-10-25, `one-dc`, DSE 6.9.26 and an HCD 2.0 product tarball (`hcd` layout), VMs of 4096 MB, every long block
 run with `long` and `wt`, the settings loaded from the settings file in every new shell, and no shell call longer than
@@ -675,10 +679,10 @@ the blocks and one run of step 5's network rerun block included (under 2 minutes
 | 6: preflight and aggregate, **long**; build check and schema; NodeSync off and repair, **long** | 1 minute; a few seconds; under 1 minute |
 | 7: canary start, **long**; upgrade of 3 nodes, **long** | 3 minutes; 9 minutes |
 | 8: checks on HCD 2.0, **long** | under 1 minute |
-| 9: flag drop, **long**; final checks, **long** | 5 minutes; under 1 minute |
+| 9: switch to `HCD_1`, **long**; final checks, **long** | 5 minutes; under 1 minute |
 
 The canary's final report was `RED` only for `coordinator dse-node-<n>.lab was unavailable 2 time(s)` on each node (the
-upgrade's restart and the flag drop's), with `wrong_reads=0` and no failure.
+upgrade's restart and the switch to `HCD_1`'s), with `wrong_reads=0` and no failure.
 
 The collector's own run of the same day, with its `execute_command`, took 38 minutes from step 3 to step 9, every step
 as expected and no rerun.
@@ -704,15 +708,15 @@ times of the blocks:
 | 6: preparation, **long**; preflight and aggregate, **long**; build check; repair, **long** | 4 minutes; 1 minute; seconds; under 1 minute |
 | 7: canary start; first node; mixed checks; rollback; every node (**long** each) | 3; 4; 2; 3; 10 minutes |
 | 8: checks on HCD 2.0, **long** | 1 minute |
-| 9: flag drop, **long**; final checks, **long** | 6 minutes; 1 minute |
+| 9: switch to `HCD_1`, **long**; final checks, **long** | 6 minutes; 1 minute |
 
 On 2026-11-26, the same DSE 5.1 path with `--internode-tls all`, every block as written plus the five TLS checks, no
 rerun: every step as expected. Steps 3 to 9 took 67 minutes (the TLS checks under 1 minute each). Every TLS check
 `failed=0`: the DSE 5.1 nodes listening on 7001 only, with no SSL error line; the upgraded node in `DSE_5_1` on 7000 and
 7001, the DSE 5.1 nodes connected to it on 7001 and dialled there at version 11, TLSv1.3, `0 unencrypted` everywhere;
-after the flag drop 7000 alone. The mixed checks, the refusals, the rollback (3 serial reads, no ERROR line) and the
-canary as in the run above (`wrong_reads=0`, `RED` only for unavailable coordinators); `run data: ok (106 records)`,
+after the switch to `HCD_1` 7000 alone. The mixed checks, the refusals, the rollback (3 serial reads, no ERROR line) and
+the canary as in the run above (`wrong_reads=0`, `RED` only for unavailable coordinators); `run data: ok (106 records)`,
 report `run green`. An earlier start of that run stopped in step 5 (each DSE 5.1 node saw only itself): a fault of the
 lab's truststore, fixed in the lab, after which the run was started again with `--new`. The times of the blocks that
-differ from the run above: step 5's cluster 12 minutes, the preparation 5, the first node 5, every node 14, the flag
-drop 9.
+differ from the run above: step 5's cluster 12 minutes, the preparation 5, the first node 5, every node 14, the switch
+to `HCD_1` 9.
