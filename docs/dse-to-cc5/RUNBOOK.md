@@ -1063,7 +1063,9 @@ pending hint for that node); F3 brings the writes.
 logs they write are named for DSE. A client that writes sstables and reads no `cassandra.yaml` (`CQLSSTableWriter`)
 writes what the mode writes only with `-Dcassandra.client.storage_compatibility_mode=DSE_6_8` (or `DSE_6_9`).
 `sstableloader` streams existing files: during the upgrade an upgraded node refuses each of its stream sessions, and a
-DSE node may accept it (section 1 item 5, appendix A.7).
+DSE node may accept it (section 1 item 5, appendix A.7). `CQLSSTableWriter` run with the property computes an
+expiration as an upgraded node does: by default it refuses a TTL that expires after 2038-01-19T03:14:06+00:00, and caps
+it at that date with `-Dcassandra.expiration_date_overflow_policy=CAP` (reference, section 3b).
 
 Some reads are refused by an upgraded coordinator in the DSE 6 mode, until the switch to `UPGRADING` (map-entry range
 predicates and the other features of appendix A.8), although DSE accepts them. A filtered read above CL ONE that
