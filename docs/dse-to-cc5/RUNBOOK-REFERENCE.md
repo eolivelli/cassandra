@@ -1814,7 +1814,12 @@ version of section 2; with another configuration the logs would be named `bti-â€
 A client that writes sstables and reads no `cassandra.yaml` (`CQLSSTableWriter`) writes what the mode writes only with
 `-Dcassandra.client.storage_compatibility_mode=DSE_6_8` (or `DSE_6_9`). `sstableloader` streams existing files: during
 the upgrade an upgraded node refuses each of its stream sessions, and a DSE node may accept it (section 1 item 5,
-appendix A.7).
+appendix A.7). `CQLSSTableWriter` run with the property computes an expiration as an upgraded node does, at most
+2038-01-19T03:14:06+00:00 since `bb` holds 32-bit deletion times: by default a TTL that expires later is refused
+(`Request on table <keyspace>.<table> with ttl of <n> seconds exceeds maximum supported expiration date of
+2038-01-19T03:14:06+00:00. â€¦`), and with `-Dcassandra.expiration_date_overflow_policy=CAP` (or `CAP_NOWARN`) it is
+capped at that date. `sstableloader` streams the expirations of its files as they are, and the offline tools take no
+TTL.
 
 **Map-entry range predicates** (`map_col['key'] > ...`) are refused by an upgraded coordinator in the DSE 6 mode, until the switch to
 `UPGRADING`, although DSE accepts them; `=` on map entries works. So are the other read features the pre-4.0 dialect cannot carry (appendix A,
