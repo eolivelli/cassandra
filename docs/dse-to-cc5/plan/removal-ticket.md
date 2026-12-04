@@ -2,7 +2,10 @@
 
 Status: written for stage 12 (2026-10-06), from the code of umbrella `c0a51a67db` (branch `dse-to-cc5-integration` of
 `eolivelli/cassandra`), against the `main-5.0` commit it branches from, `bd3b503745`. To file once DSE 6 support is
-dropped; line numbers are those of `c0a51a67db` and move with later commits.
+dropped; line numbers are those of `c0a51a67db` and move with later commits. *Since decision 3fv (2026-12-04)
+materialized views are not supported: the view code once listed below (DSE's hidden view columns in sstables, on the
+wire and in reads) is gone (its rows removed; the addendum at the end lists the new call sites); the start refusal of a
+schema with a view and of `CREATE MATERIALIZED VIEW` goes with the mode.*
 
 ## When
 
@@ -28,13 +31,13 @@ drop; it can go only when that data is gone too:
 ```
 git diff -U0 bd3b503745 c0a51a67db -- <file>   # the added lines of each modified source file, with their numbers
 ```
-filtered on the guards and the dialect: `isDse6CompatibilityMode()`, `DseCompat.`, `DseUpgradeGuards.`,
-`DseReadGuard.`, `Dse6*.`, `DsePeers.`, `DsePeersRecord.`, `DseDialectVersions.`, `DseCompatRefusals.`,
-`DseHintsConverter.`, `DseView*.`, `DseGossipStates.`, `DseSystemKeyspaces.`, `DseNode*.`, `DseUpgradeMarker.`,
-`DseEchoRetries.`, the legacy framing classes, `INTERNODE_COMPATIBILITY_MODE*`, `isDse6()`, `isDse6PaxosVariant`,
-`checkPaxosVariantAllowed`, `VERSION_30`, `VERSION_3014`, `VERSION_DSE_68` and comparisons with `VERSION_40`; comments
-and imports left out. 342 call sites in 61 modified files. `git diff bd3b503745 c0a51a67db -- <file>` gives every
-hunk, the supporting changes around the call sites included.
+filtered on the guards and the dialect: `isDse6CompatibilityMode()`, `DseCompat.`, `DseUpgradeGuards.`, `DseReadGuard.`,
+`Dse6*.`, `DsePeers.`, `DsePeersRecord.`, `DseDialectVersions.`, `DseCompatRefusals.`, `DseHintsConverter.`, `DseView*.`
+(gone since 3fv), `DseGossipStates.`, `DseSystemKeyspaces.`, `DseNode*.`, `DseUpgradeMarker.`, `DseEchoRetries.`, the
+legacy framing classes, `INTERNODE_COMPATIBILITY_MODE*`, `isDse6()`, `isDse6PaxosVariant`, `checkPaxosVariantAllowed`,
+`VERSION_30`, `VERSION_3014`, `VERSION_DSE_68` and comparisons with `VERSION_40`; comments and imports left out. 342
+call sites in 61 modified files. `git diff bd3b503745 c0a51a67db -- <file>` gives every hunk, the supporting changes
+around the call sites included.
 
 ## Files to delete (new with the mode)
 
@@ -44,7 +47,6 @@ Under `src/java/org/apache/cassandra/`:
   `net/FrameDecoderLegacy.java`, `net/FrameDecoderLegacyLZ4.java`, `net/FrameEncoderLegacy.java`,
   `net/FrameEncoderLegacyLZ4.java`, `net/LegacyFlag.java`, `net/LegacyLZ4Constants.java`
 * `gms/DseEchoRetries.java`, `gms/DseGossipStates.java`
-* `db/view/DseViewHiddenColumnCatalog.java`, `db/view/DseViewHiddenColumns.java`, `db/view/DseViewWireFormat.java`
 * `hints/DseHintsConverter.java`
 * `nodes/DseNodeRecord.java`, `nodes/DseNodeWorkloads.java`, `nodes/DseNodesFiles.java`,
   `nodes/Dse6UpgradeNodesPersistence.java` (since decision 3fc; then `Nodes.nodesDirectoryImport()` takes
@@ -84,7 +86,7 @@ Configuration: `conf/cassandra.yaml` 2352-2375 and `conf/cassandra_latest.yaml` 
 | `config/DatabaseDescriptor.java` | 1753, 1756, 1760, 1766, 1772, 1777, 1779, 1782, 1801, 1822, 1824, 1881, 3633, 5692, 5694, 5701 | the mode, its required settings (storage mode, bti/`bb`, numeric generations, Paxos v1) and `isDse6CompatibilityMode()` |
 | `config/CassandraRelevantProperties.java` | 564, 569, 579, 585, 592, 598, 607, 614, 621 | the `cassandra.internode_compatibility_mode*` properties |
 | `service/StartupChecks.java` | 755, 791, 795, 796, 802, 865, 878, 883, 893, 909, 911, 916, 927, 930, 932, 935, 937, 940, 975, 992, 1007, 1011 | `checkDse6Artefacts`, the upgrade marker, `checkDse6GossipedDseVersion`, `checkDsePeersWithoutFlag` (NONE), `checkDse6SaiVersionPin`, `loadDsePeersRecord` |
-| `service/CassandraDaemon.java` | 295, 333, 407, 472 | the startup calls of the non-core traces, view and access-control checks |
+| `service/CassandraDaemon.java` | 295, 333, 407, 472 | the startup calls of the non-core traces (materialized views included) and access-control checks |
 | `auth/AuthConfig.java` | 144, 163 | refusal of the network, CIDR and mutual-TLS settings whose tables DSE lacks |
 
 ### Operational guards (stage 9)
@@ -125,16 +127,13 @@ Configuration: `conf/cassandra.yaml` 2352-2375 and `conf/cassandra_latest.yaml` 
 |---|---|---|
 | `db/Mutation.java` | 395, 396, 398, 403 | the 3.0 / DSE 6.8 mutation versions |
 | `db/CounterMutation.java` | 507, 508, 510, 515 | the same for counter mutations |
-| `db/ReadCommand.java` | 1301, 1313, 1348, 1407 | the 3.0 read command layout, view hidden column fetch |
+| `db/ReadCommand.java` | 1301, 1313, 1348, 1407 | the 3.0 read command layout |
 | `db/ReadResponse.java` | 147, 151, 206, 224, 225, 287, 288, 323, 324, 329, 355, 356, 385, 386, 413, 414 | the 3.0 read response (no repaired-data digest) |
 | `db/filter/ColumnFilter.java` | 989, 994, 1039, 1058 | the 3.0.14 fetch-all rule |
 | `db/filter/DataLimits.java` | 1467 | DSE's data limits layout |
-| `db/filter/RowFilter.java` | 1312, 1314 | refusal of a filter on a DSE view hidden column |
 | `db/rows/UnfilteredSerializer.java` | 164, 299, 777 | the 3.0 row layout |
 | `db/rows/UnfilteredRowIteratorSerializer.java` | 145 | the 3.0 partition layout |
-| `db/partitions/PartitionUpdate.java` | 510, 511, 552 | view hidden cells for DSE peers; the DSE 6.8 version |
-| `db/Columns.java` | 595 | DSE view hidden column on the wire |
-| `db/SerializationHeader.java` | 584, 588, 746, 758 | DSE view hidden column in sstables |
+| `db/partitions/PartitionUpdate.java` | 552 | the DSE 6.8 version |
 | `service/reads/repair/BlockingPartitionRepair.java` | 195 | read-repair version array from the pre-4.0 version |
 | `service/reads/range/RangeCommandIterator.java` | 191 | no endpoint grouping with DSE peers |
 
@@ -190,8 +189,6 @@ Configuration: `conf/cassandra.yaml` 2352-2375 and `conf/cassandra_latest.yaml` 
 * Commit log, Paxos: `db/SystemKeyspace.java`, `db/commitlog/AbstractCommitLogSegmentManager.java`,
   `db/commitlog/CommitLogDescriptor.java`, `db/commitlog/CommitLogSegmentManagerCDC.java` (replayed DSE segments moved
   aside).
-* Views: `db/partitions/UnfilteredPartitionIterators.java`, `io/sstable/format/SSTableWriter.java` (DSE's hidden
-  columns).
 * Gossip: `gms/ApplicationState.java` (`X_11_PADDING` carries `DSE_GOSSIP_STATE`),
   `gms/GossipDigestAck2VerbHandler.java`, `gms/GossipDigestSynVerbHandler.java` (the recipient passed down for DSE
   ordinals).
@@ -245,8 +242,8 @@ From stage 14 `9527f65cd4` to `c6d0c48cf1` (PR #43, umbrella `8d27131132`).
   with the call site, as CASSANDRA-18314 did).
 * New tests: `db/MutationVerbHandlerForwardingTest.java`; the in-JVM `distributed/test/dsecompat/TwoDataCenters.java` (a
   helper) and `MixedModeMultiDcPaxosTest`, `MixedModeMultiDcReadRepairTest`, `MixedModeMultiDcEachQuorumTest`,
-  `MixedModeMultiDcBatchlogCounterTest`, `MixedModeMultiDcViewTest`. Existing tests extended:
-  `net/ForwardingInfoTest.java` (`testUseSameMessageID`), `distributed/test/dsecompat/MixedModeForwardingTest.java`,
+  `MixedModeMultiDcBatchlogCounterTest`. Existing tests extended: `net/ForwardingInfoTest.java`
+  (`testUseSameMessageID`), `distributed/test/dsecompat/MixedModeForwardingTest.java`,
   `tools/dsepreflight/ClusterAggregateTest.java`.
 * The preflight tool (deleted with it): in `tools/dsepreflight/ClusterAggregate.java` the aggregate's listing by data
   center, the `TOPOLOGY_MISMATCH` warning, `DUPLICATE_REPORT` by broadcast address and `UNREADABLE_REPORT` for a report
@@ -288,3 +285,15 @@ Stage 14 `6f64f34cb5e` (fork PR #57, branch `dse-to-cc5-s14-followups2`; merged 
 * Existing tests: `net/DseHandshakeTest.java` (the asserted debug texts, and two test races fixed: a counter read
   before the connection completed, a fake DSE node that closed an established socket),
   `tools/dsepreflight/ClusterAggregateTest.java` (the remedy text).
+
+## Addendum (2026-12-04): decision 3fv, materialized views not supported
+
+Line numbers of the integration branch's port of 3fv. The view code of DSE's hidden columns is gone (the rows above
+trimmed); new call sites, removed with the mode:
+
+| File | Lines | What |
+|---|---|---|
+| `cql3/statements/schema/CreateViewStatement.java` | 163, 164 | `CREATE MATERIALIZED VIEW` refused in a DSE mode (`DseUpgradeGuards.refuseMaterializedView`) |
+| `service/DseUpgradeGuards.java` | 616 | `refuseMaterializedView`, counted as a schema change |
+| `service/Dse6NonCoreTraces.java` | 191, 239, 480, 853, 969, 984, 1183, 1208 | the views as traces of the start checks of `DSE_6` and `DSE_5_1` (`addViewTraces`, `viewTrace`, the remedy and the group `Materialized views`) |
+| `service/Dse6NonCoreTraces.java`, `service/CassandraDaemon.java` | 433; 305 | `verifyDse51BeforeSchemaLoad`: in `DSE_5_1`, the leftover view row, then the views of `system_schema.views` |

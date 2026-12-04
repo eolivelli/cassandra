@@ -500,7 +500,8 @@ CONFIRMED or PLAUSIBLE there are used; each carries its answer id. Open points a
   (ignore the name, keep the others). Without this, one DSE-only grant makes every request of that
   role fail with an authorization error on CC5. Preflight lists roles holding such grants; the
   runbook says DSE-only grants are dropped on CC5 (they have no meaning there).
-* WP6 stretch (digest equality): include `hidden_columns` rows when materialized views exist.
+* WP6 stretch (digest equality): include `hidden_columns` rows when materialized views exist. *(Moot since decision 3fv,
+  2026-12-04: materialized views are not supported.)*
 * Keyspace replication of DSE keyspaces is known (A21.01); all strategies exist here. `dse_system`
   is forced to `EverywhereStrategy` by DSE at startup: CC5 must not "fix" it while mixed.
 * Node identity storage: A21.02 contradicts A17 (physical vs virtual `system.local`); `Q25` settles

@@ -6687,6 +6687,48 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
       point of no return, and its F3 repairs `system_distributed`; `restack-series.sh` accepts a context-only range-diff
       on the tree check (item 8); `report.py`'s `end_mode` left as it is.
 
+3fv. (2026-12-04) **Materialized views are not supported by the upgrade from DSE; P07, P20 and P26 dropped.**
+   1. The owner's decision (2026-12-04): the in-place upgrade from DSE 6.8, 6.9 and 5.1 does not support materialized
+      views. They are dropped on DSE before the upgrade, the base tables keeping their data; the preflight blocks on
+      them (`MATERIALIZED_VIEW`); a node in a DSE mode refuses to start while its schema holds a view (remedy: roll that
+      node back, drop the views on DSE, upgrade it again) and refuses `CREATE MATERIALIZED VIEW`, even with `allow_ddl`.
+      The rules that stay: no DDL on DSE nodes in the mixed phase, the preflight run again before each node. After the
+      upgrade views can be created again as HCD 2.0 views, under that product's own conditions
+      (`materialized_views_enabled`, `false` in the shipped yaml files). For DSE 5.1, `VIEW_TABLE_ROW` stays, its repair
+      ending with the drop of the view; `RESTRICTED_VIEW` and the other view findings go. The documents are simplified:
+      the view procedures, the hidden-column explanations and the view caveats are deleted, not reworded.
+   2. The code (`plan/patches.md` 7.1.75 and the entries of each patch): P07, P20 and P26 dropped whole (fork PRs #83,
+      #96, #104 and their origin ports to close); P13 on P06; the preview merges P17, P18 and P19. Changed: P15
+      (`CreateViewStatement` refuses the view in every DSE mode, `DseUpgradeGuards.refuseMaterializedView`, counted as a
+      schema change), P17 (`Dse6NonCoreTraces`: the start refusal of a schema with a view, in-JVM
+      `Dse6ViewRefusalTest`), P19 (a javadoc), P21 (`MixedModeMultiDcViewTest` removed), P23 (`MATERIALIZED_VIEW` in
+      place of `VIEW_HIDDEN_COLUMNS`, `VIEW_OLD_FORMAT`, `VIEWS_HANDLED` and the view variants of `TIERED_STORAGE`,
+      `TDE_TABLE` and `UNLOADABLE_TABLE`; `hidden_columns` no longer read), P24 (a test), P29 (test helpers), P31, P33
+      (the DSE 5.1 start refusal from the rows of `system_schema.views`, after the check of the leftover view row, both
+      in `verifyDse51BeforeSchemaLoad`; the view half of the access-control check removed), P34, P35, P36
+      (`RESTRICTED_VIEW` removed, `MATERIALIZED_VIEW` for DSE 5.1); the others above P06 rebased only, P40 too. P06 and
+      the patches below it, P08, P09, P10, P11, P12, P18, P41, P42 and the feature branch unchanged. P39 amended with
+      the documents. New P43 on the feature branch: the fixtures' README (`test/data/dse-compat/README.md`), which still
+      described DSE's hidden view columns; the full preview merges it. The mutations of a dropped view still in DSE's
+      commit log, hints files or batchlog are skipped as those of an unknown table (existing code and tests). Gate (JDK
+      17) at P25 and P38 green; heads, conflicts and results in the code round's report; not pushed yet (after the
+      owner's go-ahead).
+   3. Superseded: the reading of DSE's hidden view columns and P07's fixtures (7.1.19, 3du, 3dv), the restores of P07's
+      texts (7.1.25), the advice of a kept view batch and its "or repair the view" (7.1.27, 7.1.34, 3dx, 3dz), the
+      replay of the view updates DSE stored (7.1.35, P26, 3dy, 3dz), the remedies of a view restricted to rows on DSE
+      5.1 (9.7 item 18, 3ei, 3ek) and the restricted-view texts of P33 and P36 (3em, 3en); the lab's views dataset and
+      `m1-views-check.yml` (the M1 and two-DC views checks are history).
+   4. The documents (this branch): `RUNBOOK.md` version 2.5, `RUNBOOK-DSE51.md` version 1.2, `RUNBOOK-REFERENCE.md`,
+      `OVERVIEW.md`, `SECURITY.md`, `PREFLIGHT.md`: section 1 item 2 drops every view, section 0 says why, appendices
+      A.4 and A.7 quote the refusals, appendix B has one row; the view procedures, the hidden-column texts, the rebuild
+      of the views at a rollback, the view advice of section 6 and the view items of appendices A.9 and A.10 removed;
+      for DSE 5.1, every view dropped in item 2, a leftover view row repaired first, section 6's repair ending with the
+      drop. The lab: the views dataset and `m1-views-check.yml` removed, a negative check added (the preflight blocks
+      with `MATERIALIZED_VIEW` on a schema with a view; not run). `plan/restack-series.txt`, the gate's class list and
+      the plan documents follow. The port to the integration branch, P39 and the review guide follow. Views can be
+      created again once every node runs `UPGRADING`, as the code allows (`DseCompat.enabled()` gates the refusal): the
+      owner's "after the upgrade" read that way, to confirm.
+
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

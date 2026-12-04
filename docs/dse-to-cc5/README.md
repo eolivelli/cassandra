@@ -7,8 +7,10 @@ branch `main` was called `main-5.0` until 2026-11-14.
 
 **Start here:** [OVERVIEW.md](OVERVIEW.md), the design in one page for readers new to the project.
 
-Status (2026-11-01): **runbook version 2.2, not for production**: version 2.0, the short operator runbook split from 1.2
-(stage 14b) and approved by the upgrade owner (decision 3cp), with the runbook changes R9, R10 and R11 the owner
+Status (2026-12-04): **runbook version 2.5 and DSE 5.1 runbook version 1.2, not for production**; the changes since
+version 2.2 are in the version history of `RUNBOOK-REFERENCE.md` and in `plan/stages.md` (the latest, decision 3fv:
+materialized views are not supported). Version 2.2, as of 2026-11-01: version 2.0, the short operator runbook split from
+1.2 (stage 14b) and approved by the upgrade owner (decision 3cp), with the runbook changes R9, R10 and R11 the owner
 approved on 2026-10-21 (decision 3cq), the two corrections after A60 (decision 3db), no build date (decision 3dc) and
 the corrections after A61 (decision 3dd), all approved (the wording written beyond 3dc and 3dd's corrections on
 2026-10-22, decision 3de), and the correction of appendix A.8 of 2026-10-28 (3dn), approved the same day (3do); the
@@ -239,14 +241,17 @@ found with `git log --diff-filter=D -- docs/dse-to-cc5/HISTORY.md`, then read wi
 <commit>^:docs/dse-to-cc5/HISTORY.md`.
 
 **Scope of the first version** (decision 3q): one data center (the labs have three racks, one node each), for the
-owner's team to review, not for production. Several data centers and large clusters are stage 14 of
-`plan/stages.md`. *Since 2026-10-10 (runbook 1.1, decision 3au):* one or more data centers, validated on two data
-centers of DSE 6.9.26 without internode TLS and with `internode_encryption: dc`; still not for production, and scale
-is deferred (decision 3ak). *Since 2026-10-15 (A57):* also with `rack`, through the second data center's upgrade and the
-flag drop (the runbook credits no run since version 2.1, decision 3cu). *Since 2026-10-21 (the owner's scope, decision
-3dd):* TDE (with KMIP), the docker-based upgrade tests (stage 13) and the validation at scale are out of scope of the
-first version. *Since 2026-11-19 (the owner, decision 3fd):* ANN workloads and tables with vector columns (DSE 6.9)
-are not supported by the upgrade; the preflight blocks on them (`VECTOR_COLUMN`).
+owner's team to review, not for production. Several data centers and large clusters are stage 14 of `plan/stages.md`.
+*Since 2026-10-10 (runbook 1.1, decision 3au):* one or more data centers, validated on two data centers of DSE 6.9.26
+without internode TLS and with `internode_encryption: dc`; still not for production, and scale is deferred (decision
+3ak). *Since 2026-10-15 (A57):* also with `rack`, through the second data center's upgrade and the flag drop (the
+runbook credits no run since version 2.1, decision 3cu). *Since 2026-10-21 (the owner's scope, decision 3dd):* TDE (with
+KMIP), the docker-based upgrade tests (stage 13) and the validation at scale are out of scope of the first version.
+*Since 2026-11-19 (the owner, decision 3fd):* ANN workloads and tables with vector columns (DSE 6.9) are not supported
+by the upgrade; the preflight blocks on them (`VECTOR_COLUMN`). *Since 2026-12-04 (the owner, decision 3fv):*
+materialized views are not supported: they are dropped on DSE before the upgrade, the preflight blocks on them
+(`MATERIALIZED_VIEW`), a node in a DSE mode refuses to start with a view in its schema and refuses
+`CREATE MATERIALIZED VIEW`; P07, P20 and P26 are dropped (`plan/patches.md` 7.1.75).
 
 ## Scope in one sentence
 
@@ -304,7 +309,7 @@ team (DSE 6.8.65 too, and anything else that does not need DSE's code: decision 
 | `plan/removal-ticket.md` | The code to remove once DSE 6 support is dropped: guarded call sites, new files, data that outlives the flag drop. | engineers |
 | `plan/upgrade-automation.md` | Requirements for the real upgrade tool (lab and production). Details later. | engineers |
 | `plan/runbook-sources.md` | The sources of the user-facing documents, which carry no ids: for each section of the runbook and its reference, the decisions, answers and runs behind it; where each change of version 2.1 landed, and those of version 2.2 with the build-date text it removed, word for word; the reference's Header history as it stood before. | engineers |
-| `plan/patches.md` | The plan to split the work into pull requests (decision 3dm): the patches P00 to P26, their files, tests, bases, gates and status; the completeness check; the cleanups. | engineers |
+| `plan/patches.md` | The plan to split the work into pull requests (decision 3dm): the patches P00 to P43 (P07, P20 and P26 dropped, P43 new, decision 3fv), their files, tests, bases, gates and status; the completeness check; the cleanups. | engineers |
 | `plan/gate-3ch-unit-classes.txt` | The unit test classes of the merge gate (decisions 3ch and 3cx): this work's own test classes. | engineers |
 | `tools/check-runbook-split.sh` | Read-only check of the runbook split (stage 14b): the code's runbook citations, the anchors, links and Appendix R, no SHA or PR number, and no id of the project in the five user-facing documents. | engineers |
 
