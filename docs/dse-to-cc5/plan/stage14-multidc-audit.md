@@ -205,6 +205,9 @@ repairs the other contacted replica of each).
 
 ### 2.7 Materialized views
 
+*Moot since decision 3fv (2026-12-04): materialized views are not supported by the upgrade; they are dropped on DSE
+before it, and the view tests and the lab's views check are removed.*
+
 Code. `db/view/ViewUtils.java:60-104` (`getViewNaturalEndpoint`: the paired view replica is taken in the base
 replica's own data center), `service/StorageProxy.java:1415-1454` (`mutateMV`). The view data at version 11, DSE's
 hidden column, is stage 7's (`DseViewWireFormat`, `DseViewHiddenColumnCatalog`).

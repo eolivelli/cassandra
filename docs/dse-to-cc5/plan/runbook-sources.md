@@ -191,6 +191,19 @@ is quoted in each row.
 | TDE and KMIP out of scope of this version, in the reference: the heading "Encrypted (TDE) tables are not supported yet." and "The `main-5.0` code (HCD 2.0) this work was synced with had known open TDE bugs, so the upgrade of a cluster with TDE could not be tested; they are fixed in later `main-5.0` code, and TDE in the upgrade is planned for a later version." go, replaced by "The upgrade of a cluster with TDE was not tested." (the code this work was synced with already holds the TDE fixes, 3i's update and stage 15 (a)); "is not supported in this version**: HCD 2.0 has no KMIP key provider yet. KMIP support is expected in later `main-5.0` code; until then it stays out of scope even when TDE without KMIP becomes supported." becomes "is out of scope of this version**: the `main-5.0` code this work was synced with has no KMIP key provider."; "Not validated"'s "TDE." becomes "TDE and KMIP: out of scope of this version (section 0)." | the same scope; 3i, 3x, 3ck | `s0`, `not-validated` (reference) |
 | TDE and KMIP out of scope of this version, in `RUNBOOK.md`: section 0's heading "No encrypted (TDE) tables, no KMIP key provider." gains ": out of scope of this version", its "A cluster that uses a KMIP key provider is not supported." ends "is out of scope of this version."; "Not validated"'s "TDE and KMIP: out of scope" gains "of this version", the reference's words | the same scope; 3i, 3x | `s0`, `not-validated` (`RUNBOOK.md`) |
 
+## Version 2.5: materialized views not supported (2026-12-04)
+
+Decision 3fv (`plan/stages.md`; `plan/patches.md` 7.1.75). `RUNBOOK.md` version 2.5, `RUNBOOK-DSE51.md` version 1.2.
+Every view text of the documents rests on the code of the series as reworked by 3fv: the start refusal of the DSE 6
+modes (P17, `Dse6NonCoreTraces`) and of `DSE_5_1` (P33, `verifyDse51BeforeSchemaLoad`, the leftover view row checked
+first), the refusal of `CREATE MATERIALIZED VIEW` in every DSE mode (P15, `DseUpgradeGuards.refuseMaterializedView`; for
+`DSE_5_1` P31), the preflight's `MATERIALIZED_VIEW` (P23, P24, P35, P36), the repair of `VIEW_TABLE_ROW` ending with the
+drop of the view (P33, P36); the mutations of a dropped view skipped as those of an unknown table (P08 and P19 for DSE
+6, P29 for DSE 5.1; no new code). Validated by unit and in-JVM tests only. The sources listed below for the view texts
+that version 2.5 removed (the replay of the view updates DSE stored, the hidden view columns, the advice of `s6-batch`
+for a view, the view items of `a9` and `a10`, the rebuild of the views at a rollback, `RESTRICTED_VIEW` and the remedy
+of a view restricted to rows) are kept as history: those texts are gone.
+
 ## The header
 
 ### `header`

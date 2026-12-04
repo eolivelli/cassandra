@@ -14,7 +14,9 @@
 # then, by hand: replay dse51/p34 onto the new dse51/p33, resolving the method as the full preview's merge does
 # (2106 only with NONE and not when writing for DSE 5.1), replay dse51/p35 to dse51/p38 onto it, drop dse6/p41 from the
 # full preview's merge line and its own line here, and rebuild the full preview as dse51/p38 plus the merges of
-# dse6/p21 and dse6/p40.
+# dse6/p21 and dse6/p40. Since decision 3fv (2026-12-04) dse6/p07, dse6/p20 and dse6/p26 are dropped (materialized
+# views are not supported): dse6/p13 is on dse6/p06, and the preview merges dse6/p19 in place of dse6/p26;
+# dse6/p43-fixtures-readme-views (the fixtures' README) is new, merged by the full preview.
 remote eolivelli
 repo eolivelli/cassandra
 origin-repo datastax/cassandra
@@ -28,17 +30,14 @@ dse6/p11-handshake dse6/p42-upgrading-texts 88
 dse6/p12-gossip dse6/p11-handshake 89
 dse6/p18-tls-ports dse6/p11-handshake 90
 dse6/p06-auth-index dse6/p12-gossip 82
-dse6/p07-view-sstables dse6/p06-auth-index 83
-dse6/p13-dtest-harness dse6/p07-view-sstables 91
+dse6/p13-dtest-harness dse6/p06-auth-index 91
 dse6/p14-schema-exchange dse6/p13-dtest-harness 92
 dse6/p19-batchlog-paxos dse6/p13-dtest-harness 93
 dse6/p15-guards dse6/p14-schema-exchange 95
-dse6/p20-view-wire dse6/p19-batchlog-paxos 96
 dse6/p16-access-controls dse6/p15-guards 97
-dse6/p26-view-stored-updates dse6/p20-view-wire 104
 dse6/p17-non-core dse6/p16-access-controls 98
 dse-to-hcd-server-side-preview HCD-608-dse-to-hcd2-feat 94 merge dse6/p17-non-core \
-  dse6/p18-tls-ports dse6/p26-view-stored-updates
+  dse6/p18-tls-ports dse6/p19-batchlog-paxos
 dse6/p22-preflight-node dse-to-hcd-server-side-preview 99
 dse6/p21-multi-dc-tests dse-to-hcd-server-side-preview 103
 dse6/p40-sai-format-tests dse-to-hcd-server-side-preview 131
@@ -58,5 +57,6 @@ dse51/p36-preflight-schema-inspection dse51/p35-preflight-node-inspection 122
 dse51/p37-preflight-paxos-rollback dse51/p36-preflight-schema-inspection 123
 dse51/p38-hints-v1-writer dse51/p37-preflight-paxos-rollback 129
 dse6/p39-operator-docs HCD-608-dse-to-hcd2-feat 130
+dse6/p43-fixtures-readme-views HCD-608-dse-to-hcd2-feat -
 dse-to-hcd-full-preview dse51/p38-hints-v1-writer - merge dse6/p21-multi-dc-tests \
-  dse6/p40-sai-format-tests dse6/p41-upgrading-deletion-time-cap
+  dse6/p40-sai-format-tests dse6/p41-upgrading-deletion-time-cap dse6/p43-fixtures-readme-views

@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.1)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.2)
 
-> **Version 1.1, not for production.** What was run is in the Validated list below; the rest is not validated. It is
+> **Version 1.2, not for production.** What was run is in the Validated list below; the rest is not validated. It is
 > the operator's text for the upgrade from DSE 5.1.51; the upgrade from DSE 6.8 or 6.9 is [RUNBOOK.md](RUNBOOK.md),
 > which this file follows in its structure and cites where a step is the same.
 
@@ -56,9 +56,8 @@ limitations under the License.
   (repair, reads with row-level access control), and DSE's configuration as installed and as running. The tests check
   that HCD 2.0 reads them, and that the sstables, hints files and transaction logs it writes in the mode have DSE 5.1's
   layout.
-- On a three-node DSE 5.1.51 cluster, on DSE alone: the remedy of a materialized view restricted to rows (section 1
-  item 1), the repair of the row that a failed `UNRESTRICT ROWS` on a view leaves, for a node still running and for a
-  node already down (section 6), and how a view's `RESTRICT ROWS` spreads at a restart.
+- On a three-node DSE 5.1.51 cluster, on DSE alone: the repair of the row that a failed `UNRESTRICT ROWS` on a view
+  leaves, for a node still running and for a node already down (section 6).
 - HCD 2.0 alone, in the DSE 5.1 mode: unit tests and in-JVM tests of the mode, of its refusals at startup, of the
   writers of `me` sstables and of hints version 1, of the preflight tool's checks on DSE 5.1 files, and of the rollback
   checks.
@@ -71,8 +70,10 @@ single-node cluster, of a node refused at its start, and the way back after a fa
 section 4 are marked there); the check of `system.batches` of section 4 step 0, and the serial reads of step 6 after DSE
 5.1's start; the access controls and DSE features refused at the start of an upgraded node; drivers other than the DSE
 Python driver of the test clients, and `cqlsh`, during the mixed phase; the fill of the permissions index by the nodes
-(F4) and the refusal of an index class HCD 2.0 cannot load: unit and in-JVM tests only; the deletion of each DSE 5.1
-commit log segment read at the first start, after the flush of what it replayed: unit tests only; the mode set by
+(F4) and the refusal of an index class HCD 2.0 cannot load: unit and in-JVM tests only; the preflight's
+`MATERIALIZED_VIEW`, the refusal of a materialized view at the start of an upgraded node and of
+`CREATE MATERIALIZED VIEW` in the DSE 5.1 mode: unit tests only; the deletion of each DSE 5.1 commit log segment read at
+the first start, after the flush of what it replayed: unit tests only; the mode set by
 `storage_compatibility_mode: DSE_5_1` alone; the end of the upgrade, the switch to `UPGRADING` (the first start in
 `UPGRADING`, big `oa` sstables after it, the refusal of a return to the DSE 5.1 mode) and the later switch to `NONE`,
 with the limit of TTLs to 2038 until `NONE`: in-JVM tests only. Each step below is the procedure as the code requires
@@ -90,10 +91,11 @@ When every node runs HCD 2.0, a rolling restart sets `storage_compatibility_mode
 are deleted, right before its first start in `UPGRADING`. A later rolling restart sets `NONE`.
 
 1. **Prepare the cluster, on DSE 5.1** (section 1, "Security first", appendices B and C): DSE 5.1.51 on every node, on a
-   Java 8 build that reads file times to the millisecond; `nodetool upgradesstables` so that every sstable is at `me`;
-   remove what HCD 2.0 does not support (DSE features outside DSE core, row-level access control, SASI indexes, `COMPACT
-   STORAGE`, `DateTieredCompactionStrategy`, compressors DSE 5.1 has and HCD 2.0 does not); Thrift off and its clients
-   moved; one native port; drivers on native protocol V4; `system_auth` with replicas in every data center.
+   Java 8 build that reads file times to the millisecond; the materialized views dropped, then
+   `nodetool upgradesstables` so that every sstable is at `me`; remove what HCD 2.0 does not support (DSE features
+   outside DSE core, row-level access control, SASI indexes, `COMPACT STORAGE`, `DateTieredCompactionStrategy`,
+   compressors DSE 5.1 has and HCD 2.0 does not); Thrift off and its clients moved; one native port; drivers on native
+   protocol V4; `system_auth` with replicas in every data center.
 2. **Run the preflight on every DSE 5.1 node** until every node and the aggregate are `READY`; record the schema
    version; run the full repair right before the first node (section 1, items 0 and 6).
 3. **Upgrade the nodes one at a time** (section 3), one data center at a time, the seeds last in each: stage JDK 17 and
@@ -169,8 +171,9 @@ and to whom deviations are reported.
 The rules of [SECURITY.md](SECURITY.md), section 5 for DSE 5.1. Anything that restricts access in DSE 5.1 and is ignored
 here would grant access after the upgrade, so the upgrade fails fast on them:
 
-1. **Refused (remove them on DSE 5.1 before the first node):** row-level access control, on tables and on materialized
-   views (section 1 item 1). DSE 5.1 has no `RESTRICT` and no `AUTHORIZE FOR`.
+1. **Refused (remove them on DSE 5.1 before the first node):** row-level access control on tables (section 1 item 1); a
+   view restricted to rows is dropped like every view (section 1 item 2). DSE 5.1 has no `RESTRICT` and no
+   `AUTHORIZE FOR`.
 2. **Dropped, removing access** (the node starts and warns, the preflight warns): proxy login and proxy execution
    (applications must log in as the role they need before the upgrade); other DSE-only permissions and resources. In
    the DSE 5.1 mode `GRANT ALL` does not write `UNMASK` and `SELECT_MASKED`, and an explicit grant of them is refused,
@@ -203,6 +206,11 @@ As [RUNBOOK.md, "Stopping a node"](RUNBOOK.md#stop): `nodetool disablebinary`, w
   it. DSE 5.0 and earlier, and clusters that hold DSE 5.1 and DSE 6 nodes at once, are out of scope.
 * **Only DSE core.** No DSE Search, Graph, Analytics, DSEFS/CFS, Advanced Replication, tiered storage or in-memory
   tables (appendix B).
+* **No materialized views.** The in-place upgrade does not support them: drop every view on DSE 5.1 (section 1 item 2);
+  the base tables keep their data. The preflight blocks on them (`MATERIALIZED_VIEW`), an upgraded node refuses to start
+  while the schema holds one, and the DSE 5.1 mode refuses `CREATE MATERIALIZED VIEW`, even with `allow_ddl` (appendix
+  A). Once every node runs `UPGRADING`, views can be created again as HCD 2.0 views
+  ([RUNBOOK.md section 0](RUNBOOK.md#s0)).
 * **No SAI during the upgrade.** DSE 5.1 has no SAI; an upgraded node refuses to create an SAI index in the DSE 5.1
   mode, even with `allow_ddl` (`CREATE INDEX … USING 'sai'`, and a `CREATE INDEX` without `USING` when
   `default_secondary_index` is `sai`). SAI indexes are created after the switch to `UPGRADING`.
@@ -214,9 +222,10 @@ As [RUNBOOK.md, "Stopping a node"](RUNBOOK.md#stop): `nodetool disablebinary`, w
 * **A schema change or a repair run through a DSE 5.1 node during the mixed phase is not prevented.** A DDL run on a DSE
   5.1 node reaches the other DSE 5.1 nodes only (the upgraded nodes ignore it, and count it in `nodetool compatstatus`
   as `schema push (ignored)`); a repair started on a DSE 5.1 node fails at once but leaves its session on the DSE 5.1
-  replicas until the node that started it restarts. A custom index of a class HCD 2.0 cannot load, SASI among them,
-  created that way makes the next upgraded node refuse to start (appendix A). If it happens: upgrade no further node and
-  report to the upgrade owner.
+  replicas until the node that started it restarts. A materialized view created that way is reported by the next node's
+  preflight (section 3a, P0); one created after that P0, or a custom index of a class HCD 2.0 cannot load, SASI among
+  them, makes that node refuse to start (appendix A). If it happens: upgrade no further node and report to the upgrade
+  owner.
 * **Serial reads under contention** coordinated by an upgraded node can fail with a `WriteTimeout` (write type `CAS`),
   as [RUNBOOK.md section 0](RUNBOOK.md#s0) says for DSE 6: applications handle it as a `ReadTimeout` of a serial read;
   it stays after the switch to `UPGRADING` while `paxos_variant` is `v1`.
@@ -294,31 +303,20 @@ reads `cassandra.yaml` and `jvm.options` only: check by hand on the command line
 `-Dcassandra.ssl_storage_port=` equal to the file's value. Collect every node's report into one directory and run
 `dsepreflight --aggregate <directory>` with the same release of the tool, within 24 hours of the reports: it exits 1
 unless every report is ready, with one release (5.1.51), one schema version, one release of the tool, and a report for
-every node of `system.peers`; it also names, per node, the views restricted to rows and the leftover view rows, which
-only the reports of every node together find (a view's `RESTRICT ROWS` is in the schema of the node that ran it only,
-until that node restarts). Write down that schema version. Do not start the upgrade while any node or the aggregate
-reports a blocking finding: resolve each with the "What to do" line it prints. Keep each report: its settings to carry
-feed section 3b step 3. [PREFLIGHT.md](PREFLIGHT.md) section 7 lists the checks.
+every node of `system.peers`; it also names, per node, the leftover view rows (section 6). Write down that schema
+version. Do not start the upgrade while any node or the aggregate reports a blocking finding: resolve each with the
+"What to do" line it prints. Keep each report: its settings to carry feed section 3b step 3.
+[PREFLIGHT.md](PREFLIGHT.md) section 7 lists the checks.
 
-<a id="s1-item1"></a>**1. Row-level access control, on DSE 5.1.** An upgraded node refuses to start while a table or a
-materialized view is restricted to rows (`DSE_RLACA` in its `extensions`) or a `rows/…` grant exists, whether row-level
-access control is enforced in `dse.yaml` or not; the preflight blocks on them (`ROW_LEVEL_ACCESS` for the tables and the
-grants, `RESTRICTED_VIEW` for the views), and warns `ROW_LEVEL_ACCESS` while DSE 5.1 enforces row-level access control
-on the node. First give the users who read restricted tables or views through `rows/` grants the access they need
-without row-level access control (or none). Then:
+<a id="s1-item1"></a>**1. Row-level access control, on DSE 5.1.** An upgraded node refuses to start while a table is
+restricted to rows (`DSE_RLACA` in its `extensions`) or a `rows/…` grant exists, whether row-level access control is
+enforced in `dse.yaml` or not; the preflight blocks on them (`ROW_LEVEL_ACCESS`), and warns `ROW_LEVEL_ACCESS` while DSE
+5.1 enforces row-level access control on the node. First give the users who read restricted tables through `rows/`
+grants the access they need without row-level access control (or none). Then:
    * A **table** restricted to rows: `UNRESTRICT ROWS ON <ks>.<table>`, then `REVOKE` its `rows/` grants, which
      `UNRESTRICT ROWS` leaves: `REVOKE SELECT ON '<value>' ROWS IN <ks>.<table> FROM <role>`, and the same for
      `MODIFY`, for each grant the preflight lists.
-   * A **view** restricted to rows: never `UNRESTRICT ROWS` on it. `REVOKE` its `rows/` grants, then drop the view
-     (`DROP MATERIALIZED VIEW`, which removes its `rows/` grants too) and create it again without the restriction; the
-     view is built again from its base table under a new id: check its build in `system.built_views` and
-     `system_distributed.view_build_status` before going on (the old view's directory keeps only its snapshots and
-     backups). A view's `RESTRICT ROWS` is in the schema of the node that ran it until that node restarts; after it,
-     every node takes it from that node: so aggregate the reports of every node (item 0) to find every restricted view.
-     *(Validated on DSE 5.1.51.)* In the mixed phase no view is dropped or created, and its `rows/` grants stay (their
-     roles would lose their rows on the DSE 5.1 nodes): upgrade no further node and report to the upgrade owner.
-   * The row a failed `UNRESTRICT ROWS` on a view left (`VIEW_TABLE_ROW`, an upgraded node refuses to start too): repair
-     it first, as section 6 says.
+   * A **view** restricted to rows: never `UNRESTRICT ROWS` on it; it is dropped with the other views (item 2).
    * Then `authorization_options.allow_row_level_security: false` in `dse.yaml` (step 4's restart).
    * Proxy login and proxy execution: make the applications log in as the role they need ("Security first").
 
@@ -330,39 +328,46 @@ keeps its data center name first, `GossipingPropertyFileSnitch` with its `dc` an
 `cassandra-rackdc.properties`, then `nodetool flush system` and the preflight again); drop the search indexes
 (`DROP SEARCH INDEX ON <ks>.<table>`), delete the `solr.data` directories and drop `solr_admin` once no node runs
 Search; migrate and drop the graph keyspaces, the Analytics, DSEFS and CFS keyspaces and `dse_advrep`, empty or not;
-alter every table or view on tiered storage or in-memory compaction to a compaction strategy of Apache Cassandra; alter
-every table or view compacted by `DateTieredCompactionStrategy` to `TimeWindowCompactionStrategy` (`ALTER TABLE … WITH
-compaction = {'class': 'TimeWindowCompactionStrategy', …}`), which HCD 2.0 no longer has. An upgraded node refuses to
-start while a trace remains (`storage_compatibility_mode DSE_5_1 refused: found traces of DSE features that this
-software does not support…`, appendix A), also, once gossip has settled, while a DSE 5.1 peer gossips another workload.
-When the check passes, `system.log` shows `DSE 5.1 compatibility mode: no trace of DSE Search, Graph, Analytics, DSEFS,
-CFS, Advanced Replication, tiered storage or in-memory tables found, nor a compaction strategy this software no longer
-has`.
+alter every table on tiered storage or in-memory compaction to a compaction strategy of Apache Cassandra; alter every
+table compacted by `DateTieredCompactionStrategy` to `TimeWindowCompactionStrategy` (`ALTER TABLE … WITH compaction =
+{'class': 'TimeWindowCompactionStrategy', …}`), which HCD 2.0 no longer has. An upgraded node refuses to start while a
+trace remains (`storage_compatibility_mode DSE_5_1 refused: found traces of DSE features that this software does not
+support…`, appendix A), also, once gossip has settled, while a DSE 5.1 peer gossips another workload. When the check
+passes, `system.log` shows `DSE 5.1 compatibility mode: no trace of DSE Search, Graph, Analytics, DSEFS, CFS, Advanced
+Replication, tiered storage or in-memory tables found, nor a materialized view or a compaction strategy this software no
+longer has`.
 
-<a id="s1-item2"></a>**2. Every sstable at `me`, and the schema HCD 2.0 needs.** On every DSE 5.1 node:
-`nodetool upgradesstables` (every keyspace), until
-`find <data_dir> -name '*-Data.db' -not -path '*/snapshots/*' -not -path '*/backups/*' | grep -v '/me-'` prints
-nothing; the preflight blocks on any other version (`SSTABLE_FORMAT`). Then, on DSE 5.1:
+<a id="s1-item2"></a>**2. Every sstable at `me`, and the schema HCD 2.0 needs.** First, on DSE 5.1, every materialized
+view: `DROP MATERIALIZED VIEW <ks>.<view>` (`MATERIALIZED_VIEW`; list them with
+`SELECT keyspace_name, view_name FROM system_schema.views;`), so that `upgradesstables` does not rewrite them. The
+in-place upgrade does not support materialized views, and an upgraded node refuses to start while the schema holds one.
+The base tables keep their data; the applications read the base table or a table they maintain instead; once every node
+runs `UPGRADING`, views can be created again as HCD 2.0 views ([RUNBOOK.md section 0](RUNBOOK.md#s0)). Repair first a
+leftover row beside a view (`VIEW_TABLE_ROW`, section 6): the view's drop fails on that node while the row is there.
+With `auto_snapshot` on, DSE keeps a snapshot of each dropped view (`nodetool listsnapshots`); remove only that one, by
+its tag, with `nodetool clearsnapshot -t <tag> -- <keyspace>`, never `nodetool clearsnapshot` without a tag, which
+removes every snapshot of the node. Then, on every DSE 5.1 node: `nodetool upgradesstables` (every keyspace), until
+`find <data_dir> -name '*-Data.db' -not -path '*/snapshots/*' -not -path '*/backups/*' | grep -v '/me-'` prints nothing;
+the preflight blocks on any other version (`SSTABLE_FORMAT`). Then, on DSE 5.1:
    * every `COMPACT STORAGE` table: `ALTER TABLE <ks>.<table> DROP COMPACT STORAGE` (it needs every sstable at `me`, so
      after `upgradesstables`; adapt the applications to the table's new columns first) (`COMPACT_STORAGE`);
    * every SASI index: `DROP INDEX`; create an SAI index after the switch to `UPGRADING` if needed (`SASI_INDEX`): HCD
      2.0 has no SASI, so an upgraded node refuses to start with one;
-   * every table or view compressed with a compressor other than `LZ4Compressor`, `SnappyCompressor` or
-     `DeflateCompressor`, encrypted, or with a `min_compress_ratio`: `ALTER TABLE … WITH compression = {'class':
-     'LZ4Compressor'}` (no `min_compress_ratio`), then `nodetool upgradesstables -a <ks> <table>` on every node: an
-     upgraded node refuses to start on such a table or such an sstable (appendix A). The preflight blocks on encrypted
-     tables (`TDE_TABLE`) and on a compressor HCD 2.0 cannot load (`UNLOADABLE_CLASS`, `UNLOADABLE_TABLE` for a view),
-     but not on a `min_compress_ratio`, nor on a compressor HCD 2.0 loads other than the three; list the compression on
-     a DSE 5.1 node with `SELECT keyspace_name, table_name, compression FROM system_schema.tables;` and `SELECT
-     keyspace_name, view_name, compression FROM system_schema.views;`, and check that every `class` is one of the three
-     (by its short name or under `org.apache.cassandra.io.compress`), or that compression is off, and that no map has a
-     `min_compress_ratio` above 0;
+   * every table compressed with a compressor other than `LZ4Compressor`, `SnappyCompressor` or `DeflateCompressor`,
+     encrypted, or with a `min_compress_ratio`: `ALTER TABLE … WITH compression = {'class': 'LZ4Compressor'}` (no
+     `min_compress_ratio`), then `nodetool upgradesstables -a <ks> <table>` on every node: an upgraded node refuses to
+     start on such a table or such an sstable (appendix A). The preflight blocks on encrypted tables (`TDE_TABLE`) and
+     on a compressor HCD 2.0 cannot load (`UNLOADABLE_CLASS`), but not on a `min_compress_ratio`, nor on a compressor
+     HCD 2.0 loads other than the three; list the compression on a DSE 5.1 node with `SELECT keyspace_name, table_name,
+     compression FROM system_schema.tables;`, and check that every `class` is one of the three (by its short name or
+     under `org.apache.cassandra.io.compress`), or that compression is off, and that no map has a `min_compress_ratio`
+     above 0;
    * column types, keyspaces, tables, user types and functions the preflight cannot load in HCD 2.0 (`UNLOADABLE_*`,
      `JAVASCRIPT_UDF`, `UDF_LANGUAGE`): change them as the finding says;
    * every column of a type HCD 2.0 loads but does not write for DSE 5.1, a type outside those of Cassandra 3.11 and
      DSE's geometric and date range types, such as a custom type (`COLUMN_TYPE`): drop it as the finding says (its
-     secondary indexes and the views that select it first), or its table for a column of the primary key; an upgraded
-     node refuses to start on it (appendix A.3).
+     secondary indexes first), or its table for a column of the primary key; an upgraded node refuses to start on it
+     (appendix A.3).
 
 <a id="s1-item3"></a>**3. Thrift off.** HCD 2.0 has no Thrift. DSE 5.1.51's installed `cassandra.yaml` has
 `start_rpc: true`, so nearly every node needs `start_rpc: false` (and no `-Dcassandra.start_rpc=true` among its JVM
@@ -385,12 +390,12 @@ and repair run on a DSE 5.1 node are not prevented (section 0). Before every nod
 on every DSE 5.1 node shows one schema version among the DSE 5.1 nodes, the one written down at item 0 (3a).
 
 <a id="s1-item6"></a>**6. A full repair first, and a time limit.** Read the deadline: on a DSE 5.1 node, `SELECT
-keyspace_name, table_name, gc_grace_seconds FROM system_schema.tables;` and the same for `system_schema.views`. Tables
-with `gc_grace_seconds` 0 or very short take no deletes, or the value is raised on DSE 5.1 before item 0. Right before
-the first node, on every node in turn (with several data centers, one data center after the other): `nodetool repair
--full -pr`, saving each output; DSE 5.1.51's default is a full repair, `-full` makes it explicit. From the start of that
-repair, the whole mixed phase, the switch to `UPGRADING` and F3 must finish within the smallest `gc_grace_seconds` of
-the tables that take deletes. Every command must exit 0; a failed one is run again, whole, on its node.
+keyspace_name, table_name, gc_grace_seconds FROM system_schema.tables;`. Tables with `gc_grace_seconds` 0 or very short
+take no deletes, or the value is raised on DSE 5.1 before item 0. Right before the first node, on every node in turn
+(with several data centers, one data center after the other): `nodetool repair -full -pr`, saving each output; DSE
+5.1.51's default is a full repair, `-full` makes it explicit. From the start of that repair, the whole mixed phase, the
+switch to `UPGRADING` and F3 must finish within the smallest `gc_grace_seconds` of the tables that take deletes. Every
+command must exit 0; a failed one is run again, whole, on its node.
 
 <a id="s1-item7"></a>**7. The replication of `system_auth`** (and, with several data centers, of the other replicated
 system keyspaces). An upgraded node reads `system_auth.role_permissions` when it starts, to check the access controls
@@ -775,18 +780,17 @@ rolled back. Later, one more rolling restart sets `NONE` (below).
 
 On DSE 5.1.51, `UNRESTRICT ROWS` on a view fails and leaves, on the node that ran it, a row of `system_schema.tables`
 named after the view; neither DSE 5.1.51 nor HCD 2.0 starts that node again with it. The preflight reports it
-(`VIEW_TABLE_ROW`, the aggregate naming the node), and an upgraded node refuses to start
-(`storage_compatibility_mode DSE_5_1 refused: system_schema.tables holds rows of materialized views of
-system_schema.views: …`). *(Validated on DSE 5.1.51, on DSE alone: the repairs of the row below, for a node still
-running and for a node already down; not validated: the view created again where a `DROP MATERIALIZED VIEW` had already
-run, the preflight run again after the repair of a node already down, and the path of an upgraded node.)*
+(`VIEW_TABLE_ROW`, the aggregate naming the node), and an upgraded node refuses to start (`storage_compatibility_mode
+DSE_5_1 refused: system_schema.tables holds rows of materialized views of system_schema.views: …`). The repair ends with
+the drop of the view, as every view is dropped (section 1 item 2). *(Validated on DSE 5.1.51, on DSE alone: the repairs
+of the row below, for a node still running and for a node already down; not validated: the preflight run again after the
+repair of a node already down, and the path of an upgraded node.)*
 
-**On a node still running DSE 5.1**, before the first node is upgraded: as a superuser connected to that node,
-`DELETE FROM system_schema.tables WHERE keyspace_name = '<keyspace>' AND table_name = '<view>'` (not the view's rows of
+**On a node still running DSE 5.1**, before the first node is upgraded: as a superuser connected to that node, `DELETE
+FROM system_schema.tables WHERE keyspace_name = '<keyspace>' AND table_name = '<view>'` (not the view's rows of
 `system_schema.columns`, which the view uses, unless a `DROP MATERIALIZED VIEW` already ran on that node: then delete
-them too), drain and restart the node, check one schema version with `nodetool describecluster`, then remove the view's
-restriction (section 1 item 1), which that restart spreads to every node; where a `DROP MATERIALIZED VIEW` already ran,
-the view is gone: create it again without the restriction and revoke its `rows/` grants if any is left. Never
+them too), drain and restart the node, check one schema version with `nodetool describecluster`, then drop the view
+(`DROP MATERIALIZED VIEW`, which also removes its `rows/` grants), unless one already ran. Never
 `nodetool resetlocalschema`, and no `DROP MATERIALIZED VIEW` of the view while the row is there (it fails on that node
 and leaves the row without columns). In the mixed phase, no schema change is made: upgrade no further node and report to
 the upgrade owner.
@@ -796,13 +800,11 @@ already down"):
    * refused at start with `MissingColumns` or `No partition columns found` (a `DROP MATERIALIZED VIEW` ran while the
      row was there): start DSE 5.1 once with `-Dcassandra.ignore_corrupted_schema_tables=true`, run both `DELETE`s above
      (the row of `system_schema.tables` and the view's rows of `system_schema.columns`), restart without the property,
-     check `nodetool describecluster`, then create the view again without the restriction and revoke its `rows/` grants
-     if any is left;
+     check `nodetool describecluster`, then revoke the view's `rows/` grants if any is left (the view is gone);
    * refused with `Attempting to load already loaded view`, where the property does not help: with the node stopped,
-     move its `system_schema` sstables aside and keep them, start it so that it pulls the schema from its peers,
-     `REVOKE` the view's `rows/` grants, which the pulled schema leaves, and, if the node was not drained, repair it,
-     since its unflushed writes are skipped at the commit log replay; then the preflight again on every node, and the
-     remedy of a restricted view (section 1 item 1) if `RESTRICTED_VIEW` still names the view;
+     move its `system_schema` sstables aside and keep them, start it so that it pulls the schema from its peers, and, if
+     the node was not drained, repair it, since its unflushed writes are skipped at the commit log replay; then drop the
+     view (`DROP MATERIALIZED VIEW`, which also removes its `rows/` grants) and run the preflight again on every node;
    * an upgraded node refused for such a row: roll it back (section 4), repair it as above on DSE 5.1, then upgrade it
      again.
 
@@ -872,15 +874,15 @@ storage_compatibility_mode DSE_5_1 will not be refused …`: create the empty fi
 * `storage_compatibility_mode DSE_5_1 refused: <tables> would be compressed with a compressor DSE 5.1 does not read…`
   (or `… would be encrypted…`, or `… would be ignored: …` for a `min_compress_ratio`): start once more in the mode with
   `-Dcassandra.storage_compatibility_mode.ignore_dse51_compression=true`, which logs this at WARN instead; change the
-  compression of the tables named (`ALTER TABLE` or `ALTER MATERIALIZED VIEW`, with
-  `-Dcassandra.storage_compatibility_mode.allow_ddl=true` too) to `LZ4Compressor`, `SnappyCompressor` or
-  `DeflateCompressor` without `min_compress_ratio`, or to none; `nodetool upgradesstables -a <keyspace> <table>`, which
-  rewrites the sstables of the table and of its secondary indexes at `me` (not needed for a table named for its ratio
-  alone); then restart in the mode without those properties. That `ALTER` is a schema change in the mixed phase: it
-  reaches the upgraded nodes only, never the DSE 5.1 nodes, whose schema keeps the old compression, so each later node
-  meets the same refusal at its upgrade. Use it only with the upgrade owner's decision; otherwise roll the node back
-  (section 4), change the compression on DSE 5.1 (section 1 item 2, with `upgradesstables -a` on every node), and
-  upgrade it again. Section 1 item 2's check keeps the case from arising.
+  compression of the tables named (`ALTER TABLE`, with `-Dcassandra.storage_compatibility_mode.allow_ddl=true` too) to
+  `LZ4Compressor`, `SnappyCompressor` or `DeflateCompressor` without `min_compress_ratio`, or to none;
+  `nodetool upgradesstables -a <keyspace> <table>`, which rewrites the sstables of the table and of its secondary
+  indexes at `me` (not needed for a table named for its ratio alone); then restart in the mode without those properties.
+  That `ALTER` is a schema change in the mixed phase: it reaches the upgraded nodes only, never the DSE 5.1 nodes, whose
+  schema keeps the old compression, so each later node meets the same refusal at its upgrade. Use it only with the
+  upgrade owner's decision; otherwise roll the node back (section 4), change the compression on DSE 5.1 (section 1 item
+  2, with `upgradesstables -a` on every node), and upgrade it again. Section 1 item 2's check keeps the case from
+  arising.
 * `storage_compatibility_mode DSE_5_1 refused: <n> sstables on disk are compressed with a compressor DSE 5.1 does not
   read, or encrypted, although the schema of their tables is not…`: one more start with the property above, then
   `nodetool upgradesstables -a <keyspace> <table>` (allowed in the mode), then a restart without it; no schema change.
@@ -901,17 +903,21 @@ storage_compatibility_mode DSE_5_1 will not be refused …`: create the empty fi
 ### <a id="a4"></a>A.4 Access controls and DSE features, refused at startup
 
 * `storage_compatibility_mode DSE_5_1 refused: DSE access controls that this software does not enforce would grant
-  access if ignored…` (`rows/` grants, tables or views restricted to rows): roll the node back (section 4), remove them
-  on DSE 5.1 (section 1 item 1), then section 3 again. As the text says, the removal on DSE 5.1 is made only while no
-  other node runs HCD 2.0; in the mixed phase, upgrade no further node and report.
+  access if ignored…` (`rows/` grants, tables restricted to rows): roll the node back (section 4), remove them on DSE
+  5.1 (section 1 item 1), then section 3 again. As the text says, the removal on DSE 5.1 is made only while no other
+  node runs HCD 2.0; in the mixed phase, upgrade no further node and report.
+* `storage_compatibility_mode DSE_5_1 refused: the schema holds materialized views, which the in-place upgrade from DSE
+  does not support: <views>…`: roll the node back (section 4), drop the views on DSE 5.1 (section 1 item 2) and upgrade
+  it again; as the text says, only while no other node runs HCD 2.0; in the mixed phase, upgrade no further node and
+  report. A leftover row beside a view (section 6) is refused first.
 * `storage_compatibility_mode DSE_5_1 refused: unable to read system_auth.role_permissions at <level>…`: section 3b,
   "Starting an upgraded node while other replicas are down".
-* `storage_compatibility_mode DSE_5_1 refused: found traces of DSE features that this software does not support…` or
-  `… found tables or materialized views on DateTieredCompactionStrategy…`: roll the node back, remove or alter them on
-  DSE 5.1 (section 1 item 1b) and upgrade it again; as the text says, the schema changes among them are made only while
-  no other node runs HCD 2.0 (in the mixed phase, upgrade no further node and report). Restarting nodes as plain
-  Cassandra nodes is no schema change: the mixed phase allows it ("A node refused at its start", section 4). The text
-  also says the rollback must delete the record `dse51-system-columns` when the workloads came from `system.local` or
+* `storage_compatibility_mode DSE_5_1 refused: found traces of DSE features that this software does not support…` or `…
+  found tables on a compaction strategy this software no longer has…`: roll the node back, remove or alter them on DSE
+  5.1 (section 1 item 1b) and upgrade it again; as the text says, the schema changes among them are made only while no
+  other node runs HCD 2.0 (in the mixed phase, upgrade no further node and report). Restarting nodes as plain Cassandra
+  nodes is no schema change: the mixed phase allows it ("A node refused at its start", section 4). The text also says
+  the rollback must delete the record `dse51-system-columns` when the workloads came from `system.local` or
   `system.peers`, as section 4 does. If every entry listed from `system.peers` is stale (a node since restarted as a
   Cassandra-only node, or gone), start with `-Dcassandra.storage_compatibility_mode.ignore_dse_peer_workloads=true`
   instead and keep it until the switch to `UPGRADING`.
@@ -937,6 +943,10 @@ storage_compatibility_mode DSE_5_1 will not be refused …`: create the empty fi
   whose sender sees the stream fail), `resetlocalschema`, `assassinate`, …; counted in `nodetool compatstatus`; a node
   outside the mode that still sees DSE 5.1 nodes names DSE 6 in these texts), `schema changes are frozen during the DSE
   5.1 upgrade…`, `repair is refused during the DSE 5.1 upgrade…`: wait for the switch to `UPGRADING` (section 1 item 5).
+* `storage_compatibility_mode DSE_5_1 refused: CREATE MATERIALIZED VIEW: materialized views are not supported while the
+  upgrade from DSE is in progress…` (with or without `allow_ddl`, counted with the schema changes; with
+  `materialized_views_enabled: false`, the default, the client gets `Materialized views are disabled. Enable in
+  cassandra.yaml to use.` instead, not counted): section 0, "No materialized views".
 * `incremental repair is refused in storage_compatibility_mode DSE_5_1: …`: use a full repair, after the switch to
   `UPGRADING` (section 5, F3).
 * `storage_compatibility_mode DSE_5_1 refuses the entire sstable <version> streamed from <peer> for <table>: …`: set
@@ -970,7 +980,7 @@ storage_compatibility_mode DSE_5_1 will not be refused …`: create the empty fi
   `-Dcassandra.storage_compatibility_mode.ignore_dse_restrictions=true`, [SECURITY.md](SECURITY.md) section 5): report
   it. For the second, as its text says, upgrade no further node: `UNRESTRICT ROWS` is a schema change, which the mixed
   phase forbids; the restriction is removed on DSE 5.1 only once every upgraded node is rolled back (section 4), as
-  section 1 item 1 says, never with `UNRESTRICT ROWS` on a view.
+  section 1 item 1 says.
 * WARN `DSE 5.1 compatibility mode: refusing the unencrypted fallback of the internode connections to <peer>: …`: TLS to
   that node fails; fix its `internode_encryption`, `ssl_storage_port`, certificates or truststores.
 
@@ -985,13 +995,14 @@ brackets); "refuses" means an upgraded node also refuses to start.
 | sstables below `me` | `nodetool upgradesstables` (section 1 item 2) | blocks [`SSTABLE_FORMAT`], refuses |
 | `COMPACT STORAGE` tables | `ALTER TABLE … DROP COMPACT STORAGE`, after `upgradesstables` | blocks [`COMPACT_STORAGE`] |
 | SASI indexes | `DROP INDEX` | blocks [`SASI_INDEX`] |
-| Row-level access control (tables and views), `rows/` grants | section 1 item 1 | blocks [`ROW_LEVEL_ACCESS`, `RESTRICTED_VIEW`], refuses |
+| Row-level access control on tables, `rows/` grants | section 1 item 1 | blocks [`ROW_LEVEL_ACCESS`], refuses |
+| Materialized views | `DROP MATERIALIZED VIEW` (section 1 item 2) | blocks [`MATERIALIZED_VIEW`], refuses |
 | The row a failed `UNRESTRICT ROWS` on a view left | section 6 | blocks [`VIEW_TABLE_ROW`], refuses |
 | DSE Search, Graph, Analytics, DSEFS, CFS, Advanced Replication, workloads other than Cassandra | section 1 item 1b | blocks [`NON_CORE_WORKLOAD`, `SEARCH_INDEX`, `SOLR_DATA`, `GRAPH_KEYSPACE`, `NON_CORE_KEYSPACE`, `ADVANCED_REPLICATION`, `DSEFS`], refuses |
 | Tiered storage, in-memory compaction | `ALTER TABLE … WITH compaction` to a strategy of Apache Cassandra | blocks [`TIERED_STORAGE`], refuses |
-| `DateTieredCompactionStrategy` | `ALTER TABLE` or `ALTER MATERIALIZED VIEW … WITH compaction = {'class': 'TimeWindowCompactionStrategy', …}` | blocks [`REMOVED_COMPACTION`], refuses |
+| `DateTieredCompactionStrategy` | `ALTER TABLE … WITH compaction = {'class': 'TimeWindowCompactionStrategy', …}` | blocks [`REMOVED_COMPACTION`], refuses |
 | Columns of a type HCD 2.0 loads but does not write for DSE 5.1 (a custom type) | drop them, or their tables (section 1 item 2) | blocks [`COLUMN_TYPE`], refuses |
-| Compressors other than LZ4, Snappy, Deflate; `min_compress_ratio` | section 1 item 2 | refuses; the preflight blocks on encryption [`TDE_TABLE`] and on a class HCD 2.0 cannot (`UNLOADABLE_TABLE` for a view) load [`UNLOADABLE_CLASS`], not on the rest: the check by hand of section 1 item 2 |
+| Compressors other than LZ4, Snappy, Deflate; `min_compress_ratio` | section 1 item 2 | refuses; the preflight blocks on encryption [`TDE_TABLE`] and on a class HCD 2.0 cannot load [`UNLOADABLE_CLASS`], not on the rest: the check by hand of section 1 item 2 |
 | Thrift (`start_rpc`) | section 1 item 3 | blocks [`THRIFT`] |
 | A second native port (`native_transport_port_ssl`) | section 1 item 4 | blocks [`NATIVE_PORTS`] |
 | `-Dcassandra.force_3_0_protocol_version=true`, `-Denable-old-dse-state=true` | remove them from the JVM options | blocks [`JVM_OPTIONS`] |

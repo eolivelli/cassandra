@@ -95,11 +95,10 @@ style discovery, as in the template's `configure-inventory-dse.sh`).
 
 ## 5. Data set and canary
 
-* Data set (`dataset.yml`, run from the tools box with `cqlsh` and NoSQLBench or `cassandra-stress`):
-  keyspace RF 3; tables covering every type, frozen and non-frozen UDTs, tuples, collections,
-  counters, static columns, TTLs, wide partitions, tombstones; one materialized view; one SAI index
-  (created on DSE, so its `class_name` is the DSE one: exercises the alias); LWT-managed rows;
-  logged batches. Row counts per table are recorded to compare after every phase.
+* Data set (`dataset.yml`, run from the tools box with `cqlsh` and NoSQLBench or `cassandra-stress`): keyspace RF 3;
+  tables covering every type, frozen and non-frozen UDTs, tuples, collections, counters, static columns, TTLs, wide
+  partitions, tombstones; one SAI index (created on DSE, so its `class_name` is the DSE one: exercises the alias);
+  LWT-managed rows; logged batches. Row counts per table are recorded to compare after every phase.
 * Canary (`roles/canary`, Python driver, protocol v4): writes and reads its own keyspace at
   `ONE`, `LOCAL_QUORUM`, `QUORUM`, `ALL`, `SERIAL` (LWT), counters, batches; verifies
   read-your-writes; logs per-second success/failure/latency per coordinator; the report is fetched
