@@ -956,14 +956,17 @@ id>-<ts>-v1.hints to endpoint /<peer>: <host id>` and `Deleted hint file <host i
 up; a file cut in its last record is delivered up to the cut (WARN `Unexpected EOF replaying hints (…)`), then
 deleted. A DSE file that cannot be delivered stays in place with a WARN (`Left DSE 6 hints file …`, `Marked DSE 6 hints
 file … as corrupt, left in place: …`, `Skipped <t> hints of unknown tables and <c> of unknown columns in DSE 6 hints
-file …`: appendix A.10). Then `DSE compatibility mode: connecting to the DSE peers [<peers>] with the pre-4.0
-handshake`; `nodetool status` all `UN` here and on a DSE node, `nodetool compatstatus` listing the DSE nodes under `DSE
-peers` (P7). With internode TLS, an INFO per listening address `DSE compatibility mode: also listening with TLS only on
-<address> (ssl_storage_port) for DSE nodes` (when `ssl_storage_port` differs from `storage_port`), and with `rack` or
-`dc` and `require_client_auth: true` the upstream WARN `Setting require_client_auth is incompatible with 'rack' and
-'dc' internode_encryption values. …`: keep the settings carried from DSE. With internode TLS, a few seconds of refused
-connections to a DSE 6.8 node whose version the node does not know yet are harmless (each attempt chooses the port
-again, until that node's gossip arrives). If the node refuses to start, look its text up in appendix A.
+file …`: appendix A.10). A DSE mutation or hint that also writes a DSE-only table of the same keyspace and partition
+(a batch over both) is skipped whole, its writes to the known tables included: a mutation at the commit log replay of
+this start, the segment still deleted; a hint at its delivery, the hints file still deleted once delivered. Those writes
+are for F3 too. Then `DSE compatibility mode: connecting to the DSE peers [<peers>] with the
+pre-4.0 handshake`; `nodetool status` all `UN` here and on a DSE node, `nodetool compatstatus` listing the DSE nodes
+under `DSE peers` (P7). With internode TLS, an INFO per listening address `DSE compatibility mode: also listening with
+TLS only on <address> (ssl_storage_port) for DSE nodes` (when `ssl_storage_port` differs from `storage_port`), and with
+`rack` or `dc` and `require_client_auth: true` the upstream WARN `Setting require_client_auth is incompatible with
+'rack' and 'dc' internode_encryption values. …`: keep the settings carried from DSE. With internode TLS, a few seconds
+of refused connections to a DSE 6.8 node whose version the node does not know yet are harmless (each attempt chooses the
+port again, until that node's gossip arrives). If the node refuses to start, look its text up in appendix A.
 
    Also expected, at this start or at every start, with nothing to do: the WARNs `Guardrails value "" for
    write_consistency_levels_disallowed does not contain "ANY". …` (the shipped guardrail), `Found unknown system

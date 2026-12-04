@@ -539,15 +539,19 @@ and speaks the pre-4.0 dialect with DSE 5.1 peers`; the INFO `Wrote the DSE 5.1 
 <metadata_directory>/dse-upgrade-in-progress` (not when the node is upgraded again after a rollback, which keeps the
 marker); per DSE 5.1 commit log segment, the INFO `Deleted DataStax Enterprise 5.1 commit log segment <file>, read at
 the start; any mutations of unknown tables were skipped` (the segment's writes to DSE 5.1's own tables, skipped, are
-lost with it unless the drain of step 2 flushed them); the INFO `DSE compatibility mode: connecting to the DSE peers
-<peers> with the pre-4.0 handshake`; `nodetool status` all `UN` here and on a DSE 5.1 node, `nodetool compatstatus` as
-P6. A hints file DSE 5.1 left open when it was killed has no `-Statistics.hints` companion: HCD 2.0 logs the WARN
-``Cannot find stats component `<file>` for hints descriptor, initialising with empty statistics.`` at each load of it,
-harmless. Also harmless: per table, the INFO `Origin of <n> sstables is unknown or doesn't match the local node;
-commitLogIntervals for them were ignored` (`me` sstables carry no host id); the WARN `Protocol exception with client
-networking: org.apache.cassandra.transport.ProtocolException: Invalid or unsupported protocol version (10); supported
-versions are (3/v3, 4/v4, 5/v5, 6/v6-beta)` from drivers that try a DSE protocol version first. If the node refuses to
-start, look its text up in appendix A.
+lost with it unless the drain of step 2 flushed them; a mutation that also writes a table HCD 2.0 knows, in the same
+keyspace and partition (a batch over both), is skipped whole, its writes to that table included: repair those tables at
+F3); the INFO `DSE compatibility mode: connecting to the DSE peers <peers> with the pre-4.0 handshake`; `nodetool
+status` all `UN` here and on a DSE 5.1 node, `nodetool compatstatus` as P6. A hints file DSE 5.1 left open when it was
+killed has no `-Statistics.hints` companion: HCD 2.0 logs the WARN ``Cannot find stats component `<file>` for hints
+descriptor, initialising with empty statistics.`` at each load of it, harmless. A DSE 5.1 hint for an upgraded node that
+writes one of DSE 5.1's own tables is dropped at its delivery, whole if it also writes a table HCD 2.0 knows, with the
+WARN `Failed to read a hint for /<ip>:<port>: <host id> - table with id <id> is unknown in file <file>`, and the file is
+still deleted once delivered: repair those tables at F3 too. Also harmless: per table, the INFO `Origin of <n> sstables
+is unknown or doesn't match the local node; commitLogIntervals for them were ignored` (`me` sstables carry no host id);
+the WARN `Protocol exception with client networking: org.apache.cassandra.transport.ProtocolException: Invalid or
+unsupported protocol version (10); supported versions are (3/v3, 4/v4, 5/v5, 6/v6-beta)` from drivers that try a DSE
+protocol version first. If the node refuses to start, look its text up in appendix A.
 
 <a id="s3b-step5"></a>**5.** On a DSE 5.1 node: `nodetool gossipinfo` shows the upgraded node with a DSE state
 (`X_11_PADDING`, the name DSE 5.1's nodetool gives it) holding `"dse_version":"5.1.51"`, and

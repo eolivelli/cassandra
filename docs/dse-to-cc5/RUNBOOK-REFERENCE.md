@@ -1606,7 +1606,9 @@ from the staging (section 3), then 3a.
    the WARN `Running in storage_compatibility_mode DSE_6_8: the node writes trie bb sstables with numeric generations
    and speaks the pre-4.0 dialect with DSE 6 peers` (`DSE_6_9` on DSE 6.9; appendix A.1) and, for each DSE commit log
    segment, the INFO `Deleted DataStax Enterprise 6 commit log segment <file>, read at the start; any mutations of
-   unknown tables were skipped` (appendix A.10). Read `system.log` and any `system.log.*.zip` rotated since the upgrade
+   unknown tables were skipped` (appendix A.10). A DSE mutation that also writes a DSE-only table of the same keyspace
+   and partition (a batch over both) is skipped whole, its writes to the known tables included, and the segment is
+   still deleted: repair those tables at F3. Read `system.log` and any `system.log.*.zip` rotated since the upgrade
    started (HCD 2.0 logs in UTC).
 
    **DSE's hints files.** In the DSE 6 modes only, HCD 2.0 dispatches DSE's hints files
@@ -1620,7 +1622,9 @@ from the staging (section 3), then 3a.
    - hints of a table or a column this node does not know (dropped on DSE while the hints waited) are skipped:
      `Skipped <t> hints of unknown tables and <c> of unknown columns in DSE 6 hints file <file>; last: <last>` (at most
      once a minute per file). A skipped hint of an unknown column is a lost write: repair that table after the switch
-     to `UPGRADING` (F3); one of a dropped table needs nothing;
+     to `UPGRADING` (F3); one of a dropped table needs nothing, but a hint that also writes a known table of the same
+     keyspace and partition (a batch over both) is skipped whole, its writes to the known table included: repair that
+     table at F3 too;
    - a file that cannot be dispatched at all (compressed or encrypted, a `-v1` name with another version, a header
      failing its checksum, cut in its header or its parameters) stays in place: `Left DSE 6 hints file <path> in place,
      it cannot be dispatched: <reason>`, at every start. A read error in the middle of a dispatch (a damaged record, a
@@ -3047,8 +3051,12 @@ yet, and once every node is upgraded but still in the DSE 6 mode. The remedy is 
   nothing of it is left to remove at the rollback (section 4) or the switch to `UPGRADING` (F2). The segment was the
   only copy of the writes DSE had not flushed: those to DSE-only tables, which HCD 2.0 skips, are lost with it
   (NodeSync's tables, which NodeSync rebuilds, and any other DSE-only table, which nothing rebuilds); the drain of
-  section 3b step 2 flushes them on DSE first. When a mutation of a segment fails to apply (WARN `Failed applying
-  mutation for keyspace …`), the start fails and the segment stays: stop and report it.
+  section 3b step 2 flushes them on DSE first. A mutation decodes whole or not at all: one that also writes a table
+  this software knows, in the same keyspace and partition (a batch over both tables), is skipped with its writes to that
+  table, which are lost with the segment unless the drain flushed them; a DSE hint of that kind is skipped as one of an
+  unknown table, and its file deleted once delivered. Repair the known tables of such a keyspace after the switch to
+  `UPGRADING` (F3). When a mutation of a segment fails to apply (WARN `Failed applying mutation for keyspace …`), the
+  start fails and the segment stays: stop and report it.
 
 DSE's own hints files (`<host id>-<timestamp>-v1.hints`) are delivered in place, in the DSE 6 mode only, never
 rewritten: a file delivered logs the standard INFO `Finished hinted handoff of file <file> to endpoint <address>: <host
