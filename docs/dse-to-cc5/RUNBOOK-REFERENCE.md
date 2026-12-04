@@ -1218,10 +1218,11 @@ index files, a version DSE 6.8 is not known to read: a node rolled back to DSE 6
 startup the indexes of the sstables HCD 2.0 wrote, as a test run saw it do for files of another version (`ec`, below;
 with `ca`: not run; the log shows `Submitting N parallel initial index builds`), and SAI queries on that node are
 incomplete until the build finishes. If a node ran with the wrong value, do not delete index files by hand (DSE lists
-the leftover files in the sstable's `TOC.txt`, as it did for `ec` files); if the node stays on HCD 2.0, set the right
-value and restart it as in "Stopping a node"; the files already written remain readable by HCD 2.0, and a later rollback
-of that node is still expected to rebuild the indexes of the sstables written with `ca` until compaction has rewritten
-them.
+the leftover files in the sstable's `TOC.txt`, as it did for `ec` files), and do not restart it with the other value:
+the node keeps its value until the end of the mode, or is rolled back to DSE (section 4) and rebuilds those indexes as
+above. The value is the one of the DSE release the cluster ran: a switch between `DSE_6_8` and `DSE_6_9`, or to or
+from `DSE_5_1`, is not a valid change, and nothing checks it. The other mismatch, `DSE_6_8` on a DSE 6.9 cluster, writes
+`aa`, the version of DSE 6.8 (a rollback to DSE 6.9 with it: not run).
 
 **After the switch to `UPGRADING`.** No node goes back to DSE: the node writes new index files in the default format;
 the files written in the DSE 6 mode stay readable. No index rebuild is needed.
@@ -2823,10 +2824,6 @@ release (`DSE_6_8` or `DSE_6_9`): section 3b step 3 sets it, and section 2 says 
   `storage_compatibility_mode` back to the value of the cluster's DSE release. At the switch: check F1, then delete the
   marker as F2 says. The marker is the only evidence of the upgrade on disk; the override is for a lost or unreadable
   marker only, once F1 holds.
-* `The DSE upgrade marker <path> is not of DSE 6: set the storage_compatibility_mode of the release it names` — the
-  marker was written by an upgrade from DSE 5.1: this node is not one of a DSE 6 cluster, or its metadata directory is
-  not its own. Stop and report to the upgrade owner; an upgrade from DSE 5.1 follows
-  [`RUNBOOK-DSE51.md`](RUNBOOK-DSE51.md). An empty marker, or one written by hand, refuses nothing.
 
 Logged (not refusals): INFO `Wrote the DSE 6 upgrade marker <path>` at the first start in the DSE 6 mode; WARN `Unable
 to write the content of the DSE 6 upgrade marker <path>; the file exists, which is all that matters` — nothing to do;

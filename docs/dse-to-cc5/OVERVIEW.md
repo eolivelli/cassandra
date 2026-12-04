@@ -54,7 +54,9 @@ storage_compatibility_mode: DSE_6_8   # DSE_6_9 for a cluster on DSE 6.9
 
 `DSE_6_8` and `DSE_6_9` are values of the existing `storage_compatibility_mode`: they write the formats of `HCD_1`,
 except the versions DSE reads (trie `bb`, the SAI version of the release), and they turn on the *DSE 6 mode*. Nothing
-checks the value against the DSE release: the operator sets the one of the release, which the preflight tool prints.
+checks the value against the DSE release: the operator sets the one of the release, which the preflight tool prints,
+before the node's first start, and keeps it while the node runs in the mode. A switch between `DSE_6_8` and `DSE_6_9`,
+or between `DSE_5_1` and a DSE 6 value, is not a valid change, and nothing checks it either.
 Every other value (`HCD_1` by default) leaves the DSE 6 mode off. At the end of the upgrade the setting goes to
 `UPGRADING`, then, with a later rolling restart, to `NONE`, the last two steps of its usual lifecycle. Offline sstable
 tools follow the setting of their `cassandra.yaml`; clients that read no `cassandra.yaml` (`CQLSSTableWriter`,

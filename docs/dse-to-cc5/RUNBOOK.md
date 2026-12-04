@@ -665,9 +665,10 @@ Details: [reference, section 1](RUNBOOK-REFERENCE.md#s1).
 The storage mode selects it: in the DSE 6 mode the node writes SAI index files in the on-disk version of the DSE release
 that `storage_compatibility_mode` names, so that a rolled-back node reads them without rebuilding its indexes. Set the
 value of the cluster's DSE release (`dse -v`); the preflight prints it (`storage_compatibility_mode to set: DSE_6_8`).
-Nothing checks the value against the release: with `DSE_6_9` on a DSE 6.8 cluster a rolled-back node is expected (not
-run) to rebuild, at startup, the index of every sstable HCD 2.0 wrote (`Submitting N parallel initial index builds`; SAI
-queries on that node are incomplete until it finishes).
+Keep it while the node runs in the mode: a switch between `DSE_6_8` and `DSE_6_9`, or to or from `DSE_5_1`, is not a
+valid change, and nothing checks it. Nothing checks the value against the release either: with `DSE_6_9` on a DSE 6.8
+cluster a rolled-back node is expected (not run) to rebuild, at startup, the index of every sstable HCD 2.0 wrote
+(`Submitting N parallel initial index builds`; SAI queries on that node are incomplete until it finishes).
 
 | DSE release (`dse -v`) | `storage_compatibility_mode` | SAI version written | index file names DSE writes |
 |---|---|---|---|
@@ -1648,8 +1649,6 @@ expected only with the fallback of section 3b step 6b. With `partition_denylist_
   by HCD 2.0's user. The override logs `Ignoring the DSE upgrade marker <path>
   (cassandra.storage_compatibility_mode.ignore_dse_peers=true): DSE peers, if any, are unreachable` at every start: only
   on the upgrade owner's decision.
-* `The DSE upgrade marker <path> is not of DSE 6: set the storage_compatibility_mode of the release it names` — the
-  marker was written by an upgrade from DSE 5.1 ([`RUNBOOK-DSE51.md`](RUNBOOK-DSE51.md)): stop and report.
 * `Unable to verify commit log segments on disk: cannot list <directory>` or `Unable to verify sstable files on disk` —
   make the commit log and data directories readable by HCD 2.0's user.
 * `Cannot start node if snitch's data center (<dc>) differs from previous data center (<dc>). …` (or `rack`) — with an

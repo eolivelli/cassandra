@@ -525,7 +525,9 @@ unset, or set one DSE 5.1 can build (`LZ4Compressor`, `SnappyCompressor` or `Def
 `paxos_variant: v1`, or leave it out, v1 being the default. With internode TLS, keep `legacy_ssl_storage_port_enabled:
 false` (the node listens on `ssl_storage_port` for the DSE 5.1 nodes without it). Add no
 `-Dcassandra.sai.latest.version` (section 2) and no `-Dcassandra.storage_compatibility_mode.dse_version` (the node
-gossips the DSE version 5.1.51 itself). Do not change the seed list.
+gossips the DSE version 5.1.51 itself). Do not change the seed list. Keep `storage_compatibility_mode: DSE_5_1` while
+the node runs in the mode: it is the value of the DSE release the cluster ran, and a switch to a DSE 6 value is not a
+valid change; nothing checks it.
 
 <a id="s3b-step3b"></a>**3b.** Do not delete DSE 5.1's commit log or hints files: HCD 2.0 replays the commit log at
 its first start and delivers the hints. A DSE 6 hints file (`<host id>-<ts>-v1.hints`) is neither loaded nor delivered
@@ -905,8 +907,6 @@ uuid_sstable_identifiers_enabled off: DSE 5.1 only parses numeric sstable genera
   check F1 and delete the marker as F2 says. With the override the node logs the WARN `Ignoring the DSE upgrade marker
   <path> (cassandra.storage_compatibility_mode.ignore_dse_peers=true): DSE peers, if any, are unreachable`: never set it
   while a DSE 5.1 node runs.
-* `The DSE upgrade marker <path> is not of DSE 5.1: set the storage_compatibility_mode of the release it names` (the
-  marker of an upgrade from DSE 6 on this node, or `DSE_5_1` set by mistake on a node of such an upgrade): report it.
 * `Unable to write <path>, which makes the node fill resource_role_permissons_index with the grants of DSE 5.1`: give
   HCD 2.0's OS user write access to `metadata_directory`, and free space on its disk, then start the node again.
 
