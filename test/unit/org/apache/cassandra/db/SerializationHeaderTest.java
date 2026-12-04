@@ -778,7 +778,7 @@ public class SerializationHeaderTest
             try (DataInputBuffer in = new DataInputBuffer(out.getData(), 0, out.getLength()))
             {
                 boolean storedByDse51 = Dse51SystemTables.readsStoredDse51Columns(metadata, version);
-                return Columns.serializer.deserialize(in, metadata, false, false, storedByDse51);
+                return Columns.serializer.deserialize(in, metadata, storedByDse51);
             }
         }
     }

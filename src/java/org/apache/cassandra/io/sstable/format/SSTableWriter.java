@@ -562,14 +562,11 @@ public abstract class SSTableWriter extends SSTable implements Transactional, SS
 
         public B setSerializationHeader(SerializationHeader serializationHeader)
         {
-            // A header read from a DSE view sstable (scrub, cleanup and streaming reuse the header of their input)
-            // names a hidden column whose cells never reach the rows written here: the new sstable must not name it.
             // The version decides how a LIVE deletion time is written: for big me (DSE 5.1), as Cassandra 3.x writes
             // it; the writer, its partition writer and its row index all take this header.
             this.serializationHeader = serializationHeader == null
                                        ? null
-                                       : serializationHeader.withoutDseViewLivenessColumn()
-                                                            .forSSTableVersion(descriptor.version);
+                                       : serializationHeader.forSSTableVersion(descriptor.version);
             return (B) this;
         }
 

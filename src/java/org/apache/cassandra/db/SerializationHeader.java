@@ -41,8 +41,6 @@ import org.apache.cassandra.db.marshal.CompositeType;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.rows.EncodingStats;
 import org.apache.cassandra.db.rows.UnfilteredSerializer;
-import org.apache.cassandra.db.view.DseViewHiddenColumns;
-import org.apache.cassandra.db.view.DseViewWireFormat;
 import org.apache.cassandra.exceptions.InvalidColumnTypeException;
 import org.apache.cassandra.exceptions.UnknownColumnException;
 import org.apache.cassandra.io.sstable.Descriptor;
@@ -78,15 +76,6 @@ public class SerializationHeader
     private final Map<ByteBuffer, AbstractType<?>> typeMap;
 
     /**
-     * The DSE hidden column whose cells give the rows of a DSE view sstable their liveness (see
-     * {@link DseViewHiddenColumns}), or {@code null}: always {@code null} unless the header was read from an
-     * sstable, or the header of an sstable stream, that names such a column, or from the view data a DSE 6 peer sent
-     * or a view update DSE stored on the disk of this node, in DSE 6 compatibility mode ({@link DseViewWireFormat}; such
-     * a header may not name the column, whose cells its rows then lack).
-     */
-    private final ColumnMetadata dseViewLivenessColumn;
-
-    /**
      * Whether a LIVE deletion time is written as Cassandra 3.x writes it, for the rows of an sstable of a version that
      * has that encoding ({@link #forSSTableVersion}); false for every other header.
      */
@@ -99,7 +88,7 @@ public class SerializationHeader
                                 EncodingStats stats,
                                 Map<ByteBuffer, AbstractType<?>> typeMap)
     {
-        this(isForSSTable, keyType, clusteringTypes, columns, stats, typeMap, null);
+        this(isForSSTable, keyType, clusteringTypes, columns, stats, typeMap, false);
     }
 
     private SerializationHeader(boolean isForSSTable,
@@ -108,18 +97,6 @@ public class SerializationHeader
                                 RegularAndStaticColumns columns,
                                 EncodingStats stats,
                                 Map<ByteBuffer, AbstractType<?>> typeMap,
-                                ColumnMetadata dseViewLivenessColumn)
-    {
-        this(isForSSTable, keyType, clusteringTypes, columns, stats, typeMap, dseViewLivenessColumn, false);
-    }
-
-    private SerializationHeader(boolean isForSSTable,
-                                AbstractType<?> keyType,
-                                List<AbstractType<?>> clusteringTypes,
-                                RegularAndStaticColumns columns,
-                                EncodingStats stats,
-                                Map<ByteBuffer, AbstractType<?>> typeMap,
-                                ColumnMetadata dseViewLivenessColumn,
                                 boolean pre40LiveDeletionTime)
     {
         this.isForSSTable = isForSSTable;
@@ -128,7 +105,6 @@ public class SerializationHeader
         this.columns = columns;
         this.stats = stats;
         this.typeMap = typeMap;
-        this.dseViewLivenessColumn = dseViewLivenessColumn;
         this.pre40LiveDeletionTime = pre40LiveDeletionTime;
     }
 
@@ -157,8 +133,7 @@ public class SerializationHeader
             stats.updateTimestamp(sstable.getMinTimestamp());
             stats.updateLocalDeletionTime(sstable.getMinLocalDeletionTime());
             stats.updateTTL(sstable.getMinTTL());
-            // the rows read from a DSE view sstable never carry its hidden column, see DseViewHiddenColumns
-            columns.addAll(sstable.header.withoutDseViewLivenessColumn().columns());
+            columns.addAll(sstable.header.columns());
         }
         return new SerializationHeader(true, metadata, columns.build(), stats.get());
     }
@@ -192,35 +167,6 @@ public class SerializationHeader
     }
 
     /**
-     * The DSE hidden column of a regular base column in the view primary key, when this header was read from
-     * a view sstable written by DSE or from the header of a stream of one (see {@link DseViewHiddenColumns}), or from the
-     * view data of a DSE 6 peer or a view update DSE stored (see {@link DseViewWireFormat}); {@code null} otherwise.
-     */
-    public ColumnMetadata dseViewLivenessColumn()
-    {
-        return dseViewLivenessColumn;
-    }
-
-    /**
-     * This header without {@link #dseViewLivenessColumn()}: the rows read through this header never carry a cell
-     * of that column, so an sstable written with them must not name it (only sstables written by DSE do, which is
-     * what makes the reader apply DSE's liveness rule to their rows). Returns this header when it has no such column.
-     */
-    public SerializationHeader withoutDseViewLivenessColumn()
-    {
-        if (dseViewLivenessColumn == null)
-            return this;
-        Map<ByteBuffer, AbstractType<?>> types = null;
-        if (typeMap != null)
-        {
-            types = new HashMap<>(typeMap);
-            types.remove(dseViewLivenessColumn.name.bytes);
-        }
-        return new SerializationHeader(isForSSTable, keyType, clusteringTypes, columns.without(dseViewLivenessColumn),
-                                       stats, types, null, pre40LiveDeletionTime);
-    }
-
-    /**
      * This header for writing the rows of an sstable of {@code version}: itself, unless the version is written as
      * Cassandra 3.x writes it ({@link Version#hasPre40Encoding()}, big {@code me} in the DSE 5.1 compatibility mode),
      * whose readers take a deletion time for LIVE only when its local deletion time is {@code Integer.MAX_VALUE}: the
@@ -234,8 +180,7 @@ public class SerializationHeader
         boolean pre40 = isForSSTable && version.hasPre40Encoding();
         if (pre40 == pre40LiveDeletionTime)
             return this;
-        return new SerializationHeader(isForSSTable, keyType, clusteringTypes, columns, stats, typeMap,
-                                       dseViewLivenessColumn, pre40);
+        return new SerializationHeader(isForSSTable, keyType, clusteringTypes, columns, stats, typeMap, pre40);
     }
 
     public boolean hasStatic()
@@ -468,8 +413,7 @@ public class SerializationHeader
     @Override
     public String toString()
     {
-        String header = String.format("SerializationHeader[key=%s, cks=%s, columns=%s, stats=%s, typeMap=%s]", keyType, clusteringTypes, columns, stats, typeMap);
-        return dseViewLivenessColumn == null ? header : header + "[dseViewLivenessColumn=" + dseViewLivenessColumn + ']';
+        return String.format("SerializationHeader[key=%s, cks=%s, columns=%s, stats=%s, typeMap=%s]", keyType, clusteringTypes, columns, stats, typeMap);
     }
 
     /**
@@ -681,7 +625,6 @@ public class SerializationHeader
             Map<ByteBuffer, AbstractType<?>> typeMap = new HashMap<>(staticColumns.size() + regularColumns.size());
 
             RegularAndStaticColumns.Builder builder = RegularAndStaticColumns.builder();
-            ColumnMetadata dseViewLivenessColumn = null;
             for (Map<ByteBuffer, AbstractType<?>> map : ImmutableList.of(staticColumns, regularColumns))
             {
                 boolean isStatic = map == staticColumns;
@@ -707,18 +650,7 @@ public class SerializationHeader
                         // system.local and system.peers are read that way, in every mode (Dse51SystemTables).
                         ColumnMetadata droppedColumn = metadata.getDroppedColumn(name, isStatic);
                         if (droppedColumn == null)
-                        {
-                            // A view sstable written by DSE names the hidden columns DSE does not list among the
-                            // view's columns: read the one that carries the liveness of the rows, refuse the others.
-                            ColumnMetadata hidden = column == null ? DseViewHiddenColumns.resolve(descriptor, metadata, name, type, isStatic) : null;
-                            if (hidden == null)
-                                throw new UnknownColumnException("Unknown column " + UTF8Type.instance.getString(name) + " during deserialization");
-                            if (dseViewLivenessColumn != null)
-                                throw DseViewHiddenColumns.multipleRequiredColumns(descriptor, metadata, dseViewLivenessColumn, hidden);
-                            dseViewLivenessColumn = hidden;
-                            builder.add(hidden);
-                            continue;
-                        }
+                            throw new UnknownColumnException("Unknown column " + UTF8Type.instance.getString(name) + " during deserialization");
 
                         // Use the SSTable's validated type for the dropped column metadata instead of the
                         // schema's type. This is critical because column ordering depends on isComplex() which depends
@@ -748,7 +680,7 @@ public class SerializationHeader
                                                                                sstableVersion.hasImplicitlyFrozenTuples(),
                                                                                isForOfflineTool);
 
-            return new SerializationHeader(true, keyType, clusteringTypes, builder.build(), stats, typeMap, dseViewLivenessColumn);
+            return new SerializationHeader(true, keyType, clusteringTypes, builder.build(), stats, typeMap);
         }
 
         @Override
@@ -850,18 +782,15 @@ public class SerializationHeader
 
         public SerializationHeader deserializeForMessaging(DataInputPlus in, TableMetadata metadata, ColumnFilter selection, boolean hasStatic) throws IOException
         {
-            return deserializeForMessaging(in, metadata, selection, hasStatic, MessagingService.current_version, false);
+            return deserializeForMessaging(in, metadata, selection, hasStatic, MessagingService.current_version);
         }
 
         /**
-         * @param version the messaging version of the data
-         * @param keepDseViewHiddenCells in DSE 6 compatibility mode, for the data of a materialized view sent by a DSE 6
-         * peer ({@link DseViewWireFormat#hiddenColumn}), whether its rows keep the cells of DSE's hidden column and the
-         * primary key liveness DSE gave them, as the peer holds them (to compute the digest the peer computes), instead of
-         * getting the liveness of their hidden cell, as everywhere else ({@link #dseViewLivenessColumn()})
+         * @param version the messaging version of the data, which tells the updates of {@code system.local} and
+         * {@code system.peers} DSE 5.1 stored ({@link Dse51SystemTables#readsStoredDse51Columns})
          */
         public SerializationHeader deserializeForMessaging(DataInputPlus in, TableMetadata metadata, ColumnFilter selection, boolean hasStatic,
-                                                           int version, boolean keepDseViewHiddenCells) throws IOException
+                                                           int version) throws IOException
         {
             EncodingStats stats = EncodingStats.serializer.deserialize(in);
 
@@ -873,9 +802,7 @@ public class SerializationHeader
             {
                 statics = hasStatic ? Columns.serializer.deserialize(in, metadata) : Columns.NONE;
                 boolean storedByDse51 = Dse51SystemTables.readsStoredDse51Columns(metadata, version);
-                regulars = Columns.serializer.deserialize(in, metadata, DseViewWireFormat.translates(metadata, version),
-                                                           DseViewWireFormat.translatesStored(metadata, version),
-                                                           storedByDse51);
+                regulars = Columns.serializer.deserialize(in, metadata, storedByDse51);
             }
             else
             {
@@ -883,16 +810,7 @@ public class SerializationHeader
                 regulars = Columns.serializer.deserializeSubset(selection.fetchedColumns().regulars, in);
             }
 
-            // A DSE 6 peer decides the liveness of a view row by its hidden cell alone, whatever the row's primary key
-            // liveness, and so does this header, like the one of a DSE view sstable: even when the peer's header does not
-            // name the column, its rows have no hidden cell and DSE does not consider them live. The same for a view update
-            // DSE stored on the disk of this node, decoded at DSE's own version.
-            ColumnMetadata dseViewLivenessColumn = null;
-            ColumnMetadata dseHidden = keepDseViewHiddenCells ? null : DseViewWireFormat.inboundHiddenColumn(metadata, version);
-            if (dseHidden != null)
-                dseViewLivenessColumn = regulars.contains(dseHidden) ? regulars.getSimple(regulars.simpleIdx(dseHidden)) : dseHidden;
-
-            return new SerializationHeader(false, keyType, clusteringTypes, new RegularAndStaticColumns(statics, regulars), stats, null, dseViewLivenessColumn);
+            return new SerializationHeader(false, keyType, clusteringTypes, new RegularAndStaticColumns(statics, regulars), stats, null);
         }
 
         public long serializedSizeForMessaging(SerializationHeader header, ColumnFilter selection, boolean hasStatic)

@@ -81,10 +81,8 @@ import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.RowIterator;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.db.transform.Transformation;
-import org.apache.cassandra.db.view.DseViewWireFormat;
 import org.apache.cassandra.exceptions.InvalidPatternException;
 import org.apache.cassandra.exceptions.InvalidRequestException;
-import org.apache.cassandra.exceptions.UnknownColumnException;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexRegistry;
 import org.apache.cassandra.index.sai.utils.GeoUtil;
@@ -1739,10 +1737,9 @@ public class RowFilter
                                                          "removed on DSE 5.1 only once no node runs this software " +
                                                          "(every upgraded node rolled back), as before the upgrade: " +
                                                          "for a table, UNRESTRICT ROWS, then REVOKE its rows/ " +
-                                                         "grants; for a view, REVOKE its rows/ grants, drop it and " +
-                                                         "create it again without the restriction, never UNRESTRICT " +
-                                                         "ROWS on it (on DSE 5.1.51 it fails and keeps the node from " +
-                                                         "starting)");
+                                                         "grants; for a view, drop it (DROP MATERIALIZED VIEW), " +
+                                                         "never UNRESTRICT ROWS on it (on DSE 5.1.51 it fails and " +
+                                                         "keeps the node from starting)");
                 }
 
                 if (kind == Kind.USER)
@@ -1756,19 +1753,7 @@ public class RowFilter
                 // Compact storage tables, when used with thrift, used to allow falling through this withouot throwing an
                 // exception. However, since thrift was removed in 4.0, this behaviour was not restored in CASSANDRA-16217
                 if (column == null)
-                {
-                    // DSE 6 never filters on the hidden columns of its views, whose cells have no value; fail with a clear
-                    // error rather than drop the expression or evaluate it on a column this software does not keep
-                    if (DseViewWireFormat.translates(metadata, version) && DseViewWireFormat.resolveHiddenColumn(metadata, name) != null)
-                    {
-                        DseCompatRefusals.refused(DseViewWireFormat.REFUSED_HIDDEN_COLUMN_FILTER);
-                        throw new UnknownColumnException(String.format("A read of materialized view %s from a DSE 6 peer filters on the DSE hidden column %s, " +
-                                                                       "which this software does not keep; it refuses the message rather than " +
-                                                                       "return wrong view rows",
-                                                                       metadata, UTF8Type.instance.getString(name)));
-                    }
                     throw new RuntimeException("Unknown (or dropped) column " + UTF8Type.instance.getString(name) + " during deserialization");
-                }
 
                 switch (kind)
                 {

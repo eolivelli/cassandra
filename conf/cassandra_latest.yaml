@@ -2327,16 +2327,17 @@ storage_compatibility_mode: NONE
 # state in the form DSE 5.1 writes it, with the dse_version 5.1.51 (the only value the system
 # property cassandra.storage_compatibility_mode.dse_version takes in this mode), sends DSE 5.1
 # nodes only the gossip states they ask for, and dials those it encrypts on ssl_storage_port. It
-# refuses to start while DSE access controls it does not enforce exist (row-level grants, tables
-# and materialized views restricted to rows), or any trace of DSE Search, Graph, Analytics, DSEFS,
-# CFS, Advanced Replication, tiered storage or in-memory tables, or a table or materialized view on
-# a compaction strategy this software no longer has (DateTieredCompactionStrategy); it creates no
-# SAI index, even with allow_ddl, and refuses the reads of DSE 5.1 nodes that carry row-level
-# access control. The node writes big sstables of version me, which DSE 5.1 reads; it can read
-# every big version up to oa, but a start in the mode refuses the big sstables newer than me, an
-# entire-sstable stream of one is refused, and the guards of the mode refuse every import, refresh
-# and bulk load. Offline tools that read this file inherit the checks of the sstable format, the
-# compression selector, flush_compression and the checksum type, the numeric generations and the
-# transaction logs, statistics and sstable version of the mode (they write big me sstables too);
-# clients that set -Dcassandra.client.storage_compatibility_mode=DSE_5_1 get the big format
-# selected instead of refused, and write big me sstables.
+# refuses to start while the schema holds a materialized view, which the in-place upgrade does not
+# support, or while DSE access controls it does not enforce (row-level grants, tables restricted to
+# rows), any trace of DSE Search, Graph, Analytics, DSEFS, CFS, Advanced Replication, tiered storage
+# or in-memory tables, or a table on a compaction strategy this software no longer has
+# (DateTieredCompactionStrategy) exist; it creates no SAI index, even with allow_ddl, and refuses
+# the reads of DSE 5.1 nodes that carry row-level access control. The node writes big sstables of
+# version me, which DSE 5.1 reads; it can read every big version up to oa, but a start in the mode
+# refuses the big sstables newer than me, an entire-sstable stream of one is refused, and the guards
+# of the mode refuse every import, refresh and bulk load. Offline tools that read this file inherit
+# the checks of the sstable format, the compression selector, flush_compression and the checksum
+# type, the numeric generations and the transaction logs, statistics and sstable version of the mode
+# (they write big me sstables too); clients that set
+# -Dcassandra.client.storage_compatibility_mode=DSE_5_1 get the big format selected instead of
+# refused, and write big me sstables.

@@ -37,22 +37,10 @@ import java.util.stream.Stream;
 import java.util.zip.CRC32;
 import java.util.zip.GZIPInputStream;
 
-import org.apache.cassandra.db.Clustering;
-import org.apache.cassandra.db.LivenessInfo;
 import org.apache.cassandra.db.Mutation;
-import org.apache.cassandra.db.marshal.Int32Type;
-import org.apache.cassandra.db.marshal.UTF8Type;
-import org.apache.cassandra.db.partitions.PartitionUpdate;
-import org.apache.cassandra.db.rows.BTreeRow;
-import org.apache.cassandra.db.rows.BufferCell;
-import org.apache.cassandra.db.rows.Cell;
-import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.net.MessagingService;
-import org.apache.cassandra.schema.ColumnMetadata;
-import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.paxos.Ballot;
-import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.Hex;
 import org.apache.cassandra.utils.vint.VIntCoding;
@@ -564,16 +552,8 @@ public final class DseFixtures
             ByteBuffer.wrap(hint).putLong(0, creationTime);
             hints.add(hint);
         }
-        return writeDseHintsFile(directory, hostId, timestamp, descriptorVersion, parametersJson, hints);
-    }
-
-    /**
-     * As {@link #writeDseHintsFile(DseVersion, Path, UUID, long, long)}, with the given hints (see {@link #dseHint}) instead
-     * of those of a fixture file: a hints file as DSE writes one, holding hints a test built.
-     */
-    public static Path writeDseHintsFile(Path directory, UUID hostId, long timestamp, List<byte[]> hints) throws IOException
-    {
-        return writeDseHintsFile(directory, hostId, timestamp, -1, "{}", hints);
+        return writeHintsFile(directory, hostId + "-" + timestamp + "-v1.hints", hostId, timestamp, descriptorVersion,
+                              parametersJson, hints);
     }
 
     /**
@@ -609,48 +589,9 @@ public final class DseFixtures
         }
     }
 
-    private static Path writeDseHintsFile(Path directory, UUID hostId, long timestamp, int descriptorVersion, String parametersJson,
-                                          List<byte[]> hints) throws IOException
-    {
-        byte[] parameters = parametersJson.getBytes(StandardCharsets.UTF_8);
-        int size = HINTS_HEADER_SIZE + parameters.length;
-        for (byte[] hint : hints)
-            size += 3 * Integer.BYTES + hint.length;
-        ByteBuffer out = ByteBuffer.allocate(size);
-        CRC32 crc = new CRC32();
-        out.putInt(descriptorVersion);
-        updateChecksumInt(crc, descriptorVersion);
-        out.putLong(timestamp);
-        updateChecksumLong(crc, timestamp);
-        out.putLong(hostId.getMostSignificantBits());
-        updateChecksumLong(crc, hostId.getMostSignificantBits());
-        out.putLong(hostId.getLeastSignificantBits());
-        updateChecksumLong(crc, hostId.getLeastSignificantBits());
-        out.putInt(parameters.length);
-        updateChecksumInt(crc, parameters.length);
-        out.putInt((int) crc.getValue());
-        out.put(parameters);
-        crc.update(parameters);
-        out.putInt((int) crc.getValue());
-
-        for (byte[] hint : hints)
-        {
-            crc.reset();
-            updateChecksumInt(crc, hint.length);
-            out.putInt(hint.length);
-            out.putInt((int) crc.getValue());
-            out.put(hint);
-            crc.update(hint);
-            out.putInt((int) crc.getValue());
-        }
-        Path file = Files.createDirectories(directory).resolve(hostId + "-" + timestamp + "-v1.hints");
-        Files.write(file, Arrays.copyOf(out.array(), out.position()));
-        return file;
-    }
-
     /**
      * A hints file named {@code name} in the directory: the header of Cassandra 3.0's layout with the given version and
-     * parameters, then the hints framed as in {@link #writeDseHintsFile(Path, UUID, long, List)}.
+     * parameters, then the hints framed as in {@link #writeDseHintsFile(DseVersion, Path, UUID, long, long)}.
      */
     private static Path writeHintsFile(Path directory, String name, UUID hostId, long timestamp, int descriptorVersion,
                                        String parametersJson, List<byte[]> hints) throws IOException
@@ -693,7 +634,7 @@ public final class DseFixtures
 
     /**
      * A hint as DSE serializes it in its hints files: its creation time (8 bytes), its gc grace seconds (unsigned vint),
-     * then its mutation in DSE's layout ({@link #dse68Mutation}, or {@link #hintMutation} of a fixture hint).
+     * then its mutation ({@link #mutation40} for DSE 5.1, or {@link #hintMutation} of a fixture hint).
      */
     public static byte[] dseHint(long creationTime, int gcgs, ByteBuffer mutation)
     {
@@ -702,59 +643,6 @@ public final class DseFixtures
         VIntCoding.writeUnsignedVInt32(gcgs, hint);
         hint.put(mutation.duplicate());
         return hint.array();
-    }
-
-    /**
-     * {@code mutation}, of one partition update, in the layout DSE 6.8 and 6.9 store it with in their batchlog, hints files
-     * and commit log segments, the one this software decodes at {@link MessagingService#VERSION_DSE_68}: the layout of
-     * {@link MessagingService#VERSION_40} with DSE's maximum timestamp of the update (8 bytes) after its table id, as in
-     * the hints of the fixtures. A mutation of a table whose metadata has a DSE hidden column among its regular columns
-     * is written with its cells, as DSE writes the update of a materialized view.
-     */
-    public static ByteBuffer dse68Mutation(Mutation mutation) throws IOException
-    {
-        assertEquals("partition updates of the mutation", 1, mutation.getPartitionUpdates().size());
-        long maxTimestamp = mutation.getPartitionUpdates().iterator().next().maxTimestamp();
-        byte[] bytes;
-        try (DataOutputBuffer out = new DataOutputBuffer())
-        {
-            Mutation.serializer.serialize(mutation, out, MessagingService.VERSION_40);
-            bytes = out.toByteArray();
-        }
-        assertEquals("partition updates of the mutation", 1, bytes[0]);
-        // the number of partition updates (1 byte) and the table id (16 bytes), then the maximum timestamp
-        ByteBuffer dse68 = ByteBuffer.allocate(bytes.length + Long.BYTES);
-        dse68.put(bytes, 0, 1 + 16).putLong(maxTimestamp).put(bytes, 1 + 16, bytes.length - (1 + 16));
-        dse68.flip();
-        return dse68;
-    }
-
-    /**
-     * The update DSE writes into the partition {@code v} of {@code view}, a view of the fixture table
-     * ({@link #FIXTURE_KEYSPACE}{@code .t}) keyed by {@code (v, id, ck)}, on the view as DSE knows it, with its hidden
-     * column {@code .v}: the live entry {@code (1, 'a')}, and the entry {@code (2, 'b')} DSE holds dead after its base cell
-     * changed, a primary key liveness next to a hidden tombstone.
-     */
-    public static Mutation dseViewUpdate(TableMetadata view, String v)
-    {
-        TableMetadata dseView = view.unbuild().addRegularColumn(".v", UTF8Type.instance).build();
-        ColumnMetadata hidden = dseView.getColumn(ByteBufferUtil.bytes(".v"));
-        long timestamp = FBUtilities.timestampMicros();
-        long nowInSec = FBUtilities.nowInSeconds();
-        PartitionUpdate.Builder builder = PartitionUpdate.builder(dseView, dseView.partitioner.decorateKey(ByteBufferUtil.bytes(v)),
-                                                                  dseView.regularAndStaticColumns(), 2);
-        builder.add(dseViewRow(1, "a", LivenessInfo.create(timestamp, nowInSec), BufferCell.live(hidden, timestamp, ByteBufferUtil.EMPTY_BYTE_BUFFER)));
-        builder.add(dseViewRow(2, "b", LivenessInfo.create(timestamp, nowInSec), BufferCell.tombstone(hidden, timestamp, nowInSec)));
-        return new Mutation(builder.build());
-    }
-
-    private static Row dseViewRow(int id, String ck, LivenessInfo liveness, Cell<?> hidden)
-    {
-        Row.Builder builder = BTreeRow.unsortedBuilder();
-        builder.newRow(Clustering.make(Int32Type.instance.decompose(id), UTF8Type.instance.decompose(ck)));
-        builder.addPrimaryKeyLivenessInfo(liveness);
-        builder.addCell(hidden);
-        return builder.build();
     }
 
     // the checksum helpers are deliberately independent of FBUtilities and HintsDescriptor: DseFixturesTest checks the

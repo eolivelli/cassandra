@@ -63,8 +63,8 @@ import org.apache.cassandra.utils.FBUtilities;
  * with any other one cannot be opened by a DSE 5.1 node: it reports the sstable as corrupt and, with its default
  * {@code disk_failure_policy: stop}, does not start. The node flushes and compacts with the compressor of each table
  * (the compression selector and {@code flush_compression} are checked by {@link DatabaseDescriptor}), so in
- * {@code storage_compatibility_mode: DSE_5_1} it refuses to start while a table or a view of its schema is
- * compressed with another compressor, or encrypted: the encryption of this software is not supported in the mode. The
+ * {@code storage_compatibility_mode: DSE_5_1} it refuses to start while a table of its schema is compressed with
+ * another compressor, or encrypted: the encryption of this software is not supported in the mode. The
  * check runs once the schema is loaded and before any keyspace is opened. A table given a {@code min_compress_ratio}
  * is refused too: the big {@code me} sstables written for DSE 5.1 have no uncompressed chunk (DSE 5.1 decompresses
  * every chunk), so the node would ignore it. Later in the start it also refuses to start while an sstable on disk
@@ -209,8 +209,8 @@ public final class Dse51Compressors
 
     /**
      * In {@code DSE_5_1}, the refusal of a schema statement that changes {@code before} into {@code after} so that a
-     * table or a view is created, or its compression changed, with a compression {@link #check} does not accept; null
-     * when there is none, or outside the mode. The refusal names each such table with its compressor
+     * table is created, or the compression of a table or a view changed, with a compression {@link #check} does not
+     * accept; null when there is none, or outside the mode. The refusal names each such table with its compressor
      * ({@link #unreadable}, {@link #encrypted} and {@link #withMinCompressRatio} name them so) and the compressors
      * DSE 5.1 reads. Only the tables and
      * views whose compression the change sets are checked: the start check refuses a schema that holds another one.
@@ -230,6 +230,7 @@ public final class Dse51Compressors
             for (TableMetadata table : keyspace.tables)
                 if (setsCompression(previous == null ? null : previous.getTableOrViewNullable(table.name), table))
                     tables.add(table);
+            // a view here came from a node not in the mode: the mode refuses one at start and at CREATE
             for (ViewMetadata view : keyspace.views)
                 if (setsCompression(previous == null ? null : previous.getTableOrViewNullable(view.name()),
                                     view.metadata))
@@ -399,7 +400,7 @@ public final class Dse51Compressors
             return;
         List<TableMetadata> tables = new ArrayList<>();
         for (KeyspaceMetadata keyspace : keyspaces())
-            keyspace.tablesAndViews().forEach(tables::add);
+            keyspace.tables.forEach(tables::add);
         SSTablesOnDisk onDisk = sstablesOnDisk(tables);
         if (!onDisk.notRead.isEmpty())
             logger.warn("{}", notReadWarning(onDisk.notRead));
@@ -669,6 +670,7 @@ public final class Dse51Compressors
         List<String> tables = new ArrayList<>();
         for (KeyspaceMetadata keyspace : keyspaces)
         {
+            // views for the statement check; at start a view is refused before the schema load
             for (TableMetadata table : keyspace.tablesAndViews())
             {
                 CompressionParams compression = table.params.compression;
@@ -681,7 +683,7 @@ public final class Dse51Compressors
     }
 
     /**
-     * The refusal of the start, naming every table and view {@link #unreadable}, {@link #encrypted} or
+     * The refusal of the start, naming every table {@link #unreadable}, {@link #encrypted} or
      * {@link #withMinCompressRatio} found, with the remedy, which keeps every sstable at the version DSE 5.1 reads: one
      * more start in the mode with {@code ignore_dse51_compression}, in which their compression is changed and their
      * sstables are rewritten.
@@ -693,8 +695,8 @@ public final class Dse51Compressors
                READ_BY_DSE51_TEXT + ". Start this node once more in the mode with -D" +
                CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE51_COMPRESSION.getKey() + "=true, " +
                "which logs this at WARN instead; then change the compression of the tables named to one of them " +
-               "without " + CompressionParams.MIN_COMPRESS_RATIO + ", or to none (ALTER TABLE or ALTER MATERIALIZED " +
-               "VIEW, with -D" + CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL.getKey() +
+               "without " + CompressionParams.MIN_COMPRESS_RATIO + ", or to none (ALTER TABLE, with -D" +
+               CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL.getKey() +
                "=true too), " + REWRITE_TEXT + ", and restart the node in the mode without those properties";
     }
 
@@ -706,7 +708,7 @@ public final class Dse51Compressors
                CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE51_COMPRESSION.getKey() + "=true " +
                "although " + reasons(unreadable, encrypted, withRatio) + ". " + READ_BY_DSE51_TEXT + ". Change the " +
                "compression of the tables named to one of them without " + CompressionParams.MIN_COMPRESS_RATIO +
-               ", or to none (ALTER TABLE or ALTER MATERIALIZED VIEW, with -D" +
+               ", or to none (ALTER TABLE, with -D" +
                CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL.getKey() + "=true), " + REWRITE_TEXT +
                ", and restart the node without those properties" +
                (unreadable.isEmpty() && encrypted.isEmpty()

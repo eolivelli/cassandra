@@ -25,7 +25,6 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -37,7 +36,6 @@ import org.jboss.byteman.contrib.bmunit.BMRule;
 import org.jboss.byteman.contrib.bmunit.BMUnitRunner;
 import org.junit.After;
 import org.junit.Before;
-import org.junit.BeforeClass;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -51,9 +49,6 @@ import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.marshal.BytesType;
-import org.apache.cassandra.db.view.DseViewHiddenColumnCatalog;
-import org.apache.cassandra.db.view.DseViewHiddenColumnCatalog.HiddenColumn;
-import org.apache.cassandra.db.view.DseViewWireFormat;
 import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
@@ -67,12 +62,7 @@ import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
-import org.apache.cassandra.schema.SchemaTransformations;
-import org.apache.cassandra.schema.SystemDistributedKeyspace;
-import org.apache.cassandra.schema.TableId;
-import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.StorageService;
-import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.Pair;
 import org.apache.cassandra.utils.TimeUUID;
@@ -100,24 +90,12 @@ public class DseBatchlogReplayTest extends CQLTester
     private static final String T69 = "t69";
     private static final String EXPECTED68 = "expected68";
     private static final String EXPECTED69 = "expected69";
-    /** DSE's hidden column of a view of the fixture table keyed by {@code v}, as system_schema.hidden_columns lists it. */
-    private static final HiddenColumn DSE_V = new HiddenColumn(".v", "regular", true, "text");
     private static final String COLUMNS = "(id int, ck text, fu frozen<addr>, l list<int>, m map<text, int>, n bigint, s int static, " +
                                           "tp frozen<tuple<int, text>>, u addr, v text, PRIMARY KEY (id, ck))";
 
     private InternodeCompatibilityMode modeBefore;
     /** The mode a test runs in, which decides the expected end of the ERROR about a kept batch. */
     private InternodeCompatibilityMode mode = InternodeCompatibilityMode.NONE;
-
-    /**
-     * The keyspace system_distributed, where the build and the drop of a materialized view are recorded: the tests run
-     * without the network, which creates it otherwise, and each test drops the fixture keyspace with its views.
-     */
-    @BeforeClass
-    public static void createSystemDistributedKeyspace()
-    {
-        Schema.instance.transform(SchemaTransformations.updateSystemKeyspace(SystemDistributedKeyspace.metadata(), SystemDistributedKeyspace.GENERATION));
-    }
 
     @Before
     public void createFixtureTables() throws Throwable
@@ -424,8 +402,8 @@ public class DseBatchlogReplayTest extends CQLTester
     }
 
     /**
-     * A DSE batch whose mutation names a column the table does not have (as the hidden column of a DSE materialized view
-     * does) is kept, and none of its mutations is applied: the replay applies all the mutations of a batch or none.
+     * A DSE batch whose mutation names a column the table does not have (as a DSE-only column does) is kept, and none
+     * of its mutations is applied: the replay applies all the mutations of a batch or none.
      */
     @Test
     public void dseBatchNamingAnUnknownColumnIsKept() throws Throwable
@@ -895,281 +873,6 @@ public class DseBatchlogReplayTest extends CQLTester
         assertEquals("no mutation", BatchlogManager.describeTables(Collections.emptyList()));
     }
 
-    /**
-     * {@link DseFixtures#dse68Mutation}, which the tests of the view updates DSE stored build them with, writes the bytes DSE
-     * wrote: each mutation of the hints fixtures, decoded and written again, is the same bytes.
-     */
-    @Test
-    public void dse68MutationWritesTheBytesOfDse() throws Throwable
-    {
-        for (DseVersion version : new DseVersion[]{ DseVersion.DSE_6_8_65, DseVersion.DSE_6_9_26 })
-        {
-            for (ByteBuffer dse : DseFixtures.fixtureHintMutations(version))
-            {
-                Mutation decoded;
-                try (DataInputBuffer in = new DataInputBuffer(dse.duplicate(), true))
-                {
-                    decoded = Mutation.serializer.deserialize(in, MessagingService.VERSION_DSE_68);
-                }
-                assertEquals(ByteBufferUtil.bytesToHex(dse), ByteBufferUtil.bytesToHex(DseFixtures.dse68Mutation(decoded)));
-            }
-        }
-    }
-
-    /**
-     * In {@code DSE_6}, a DSE batch holding the update of a materialized view, which names DSE's hidden column of the view,
-     * is replayed when the catalog of DSE's hidden columns lists that column for the view: the rows get the liveness of
-     * their hidden cells, so the entry DSE wrote dead (a hidden tombstone) stays dead, and the batch is removed.
-     */
-    @Test
-    public void dseBatchOfAViewIsReplayedInDse6Mode() throws Throwable
-    {
-        String viewName = "t_by_v";
-        createFixtureView(viewName, T68);
-        useMode(InternodeCompatibilityMode.DSE_6);
-        TableMetadata view = Schema.instance.getTableMetadata(KS, viewName);
-        TimeUUID id = batchId(0);
-        storeBatch(id, storedVersion(DseVersion.DSE_6_8_65), Collections.singletonList(DseFixtures.dse68Mutation(DseFixtures.dseViewUpdate(view, "x"))));
-        long replayedBefore = BatchlogManager.instance.getTotalBatchesReplayed();
-
-        withCatalog(Collections.singletonMap(Pair.create(KS, viewName), Collections.singletonList(DSE_V)), () ->
-            withLogAppender(BatchlogManager.class, appender -> {
-                BatchlogManager.instance.forceBatchlogReplay();
-
-                assertEquals(Collections.emptySet(), storedBatchIds());
-                assertEquals(Collections.emptySet(), BatchlogManager.instance.undecodableBatchIds());
-                assertEquals(1, BatchlogManager.instance.getTotalBatchesReplayed() - replayedBefore);
-                assertEquals(Collections.emptyList(), messages(appender.list, Level.ERROR));
-                assertRows(execute("SELECT v, id, ck FROM " + KS + '.' + viewName + " WHERE v = 'x'"), row("x", 1, "a"));
-            }));
-    }
-
-    /**
-     * Without the mode, a DSE batch holding the update of a materialized view is kept, as before, with the advice for a
-     * view: the hidden column of the view is not translated, and the catalog of DSE's hidden columns is not read.
-     */
-    @Test
-    public void dseBatchOfAViewIsKeptInNoneMode() throws Throwable
-    {
-        String viewName = "t_by_v";
-        createFixtureView(viewName, T68);
-        useMode(InternodeCompatibilityMode.NONE);
-        TableMetadata view = Schema.instance.getTableMetadata(KS, viewName);
-        TimeUUID id = batchId(0);
-        storeBatch(id, storedVersion(DseVersion.DSE_6_8_65), Collections.singletonList(DseFixtures.dse68Mutation(DseFixtures.dseViewUpdate(view, "x"))));
-
-        withCatalog(null, () -> {
-            withLogAppender(BatchlogManager.class, appender -> {
-                BatchlogManager.instance.forceBatchlogReplay();
-
-                assertKeptViewBatch(appender.list, id, view);
-            });
-            assertNull("the catalog was not read", DseViewHiddenColumnCatalog.setInstance(null));
-        });
-    }
-
-    /**
-     * In {@code DSE_6}, a DSE batch holding the update of a materialized view is kept, as before, when the translation of
-     * the hidden column is not certain (the catalog of DSE's hidden columns lists no hidden column for the view, or cannot
-     * be read), or when the batch is DSE 6.0's (views with hidden columns came with DSE 6.7); a WARN says why the column is
-     * not translated.
-     */
-    @Test
-    public void dseBatchOfAViewIsKeptWhenItsTranslationIsUncertain() throws Throwable
-    {
-        createFixtureView("unlisted_by_v", T68);
-        createFixtureView("unreadable_by_v", T68);
-        createFixtureView("dse60_by_v", T68);
-        useMode(InternodeCompatibilityMode.DSE_6);
-        TableMetadata unlisted = Schema.instance.getTableMetadata(KS, "unlisted_by_v");
-        TableMetadata unreadable = Schema.instance.getTableMetadata(KS, "unreadable_by_v");
-        TableMetadata dse60 = Schema.instance.getTableMetadata(KS, "dse60_by_v");
-        int version = storedVersion(DseVersion.DSE_6_8_65);
-
-        TimeUUID unlistedId = batchId(0);
-        storeBatch(unlistedId, version, Collections.singletonList(DseFixtures.dse68Mutation(DseFixtures.dseViewUpdate(unlisted, "x"))));
-        withCatalog(Collections.emptyMap(), () -> withLogAppender(DseViewWireFormat.class, warnings -> {
-            withLogAppender(BatchlogManager.class, appender -> {
-                BatchlogManager.instance.forceBatchlogReplay();
-
-                assertKeptViewBatch(appender.list, unlistedId, unlisted);
-            });
-            assertTrue(warnings.list.toString(), messages(warnings.list, Level.WARN).stream().anyMatch(m -> m.contains(
-            "names the column .v of materialized view " + unlisted + ", which is not translated: DSE's system_schema.hidden_columns on this " +
-            "node lists no hidden column for that view.")));
-        }));
-
-        TimeUUID unreadableId = batchId(1);
-        // the scan of the next replay starts from the first batch again: the batches kept before are not decoded again
-        BatchlogManager.instance.resetLastReplayedUuid();
-        storeBatch(unreadableId, version, Collections.singletonList(DseFixtures.dse68Mutation(DseFixtures.dseViewUpdate(unreadable, "x"))));
-        withCatalog(null, () -> withLogAppender(DseViewWireFormat.class, warnings -> {
-            withLogAppender(BatchlogManager.class, appender -> {
-                BatchlogManager.instance.forceBatchlogReplay();
-
-                assertKeptViewBatch(appender.list, unreadableId, unreadable);
-            });
-            assertTrue(warnings.list.toString(), messages(warnings.list, Level.WARN).stream().anyMatch(m -> m.contains(
-            "names the column .v of materialized view " + unreadable + ", which is not translated: DSE 6 compatibility mode: cannot read " +
-            "DSE's system_schema.hidden_columns from the data directories of this node")));
-        }));
-
-        // DSE 6.0's layout: the update without the maximum timestamp DSE_68 writes after the table id
-        TimeUUID dse60Id = batchId(2);
-        // the scan of the next replay starts from the first batch again: the batches kept before are not decoded again
-        BatchlogManager.instance.resetLastReplayedUuid();
-        storeBatch(dse60Id, DseCompat.DSE_60_VERSION, Collections.singletonList(withoutMaxTimestamp(DseFixtures.dse68Mutation(DseFixtures.dseViewUpdate(dse60, "x")))));
-        withCatalog(Collections.singletonMap(Pair.create(KS, "dse60_by_v"), Collections.singletonList(DSE_V)), () ->
-            withLogAppender(BatchlogManager.class, appender -> {
-                BatchlogManager.instance.forceBatchlogReplay();
-
-                List<ILoggingEvent> errors = events(appender.list, Level.ERROR);
-                assertEquals(errors.toString(), 1, errors.size());
-                assertTrue(errors.get(0).getFormattedMessage(),
-                           errors.get(0).getFormattedMessage().startsWith("Batch " + dse60Id + " of system.batches, stored with messaging version " +
-                                                                          DseCompat.DSE_60_VERSION + ", cannot be decoded: java.lang.RuntimeException: " +
-                                                                          "Unknown column .v during deserialization of " + dse60 + ". "));
-            }));
-        assertEquals(new HashSet<>(Arrays.asList(unlistedId, unreadableId, dse60Id)), storedBatchIds());
-        assertEquals(new HashSet<>(Arrays.asList(unlistedId, unreadableId, dse60Id)), BatchlogManager.instance.undecodableBatchIds());
-        for (String viewName : new String[]{ "unlisted_by_v", "unreadable_by_v", "dse60_by_v" })
-            assertEmpty(execute("SELECT * FROM " + KS + '.' + viewName));
-    }
-
-    /**
-     * The batch {@code id}, holding the view update of {@link DseFixtures#dseViewUpdate} for {@code view}, is kept with one ERROR naming
-     * the hidden column as a column unknown here and advising to repair or rebuild the view; none of its rows is written.
-     */
-    private void assertKeptViewBatch(List<ILoggingEvent> events, TimeUUID id, TableMetadata view) throws Throwable
-    {
-        assertTrue(storedBatchIds().contains(id));
-        assertTrue(BatchlogManager.instance.undecodableBatchIds().contains(id));
-        List<String> errors = messages(events, Level.ERROR);
-        assertEquals(errors.toString(), 1, errors.size());
-        assertTrue(errors.get(0), errors.get(0).startsWith("Batch " + id + " of system.batches, stored with messaging version " +
-                                                           storedVersion(DseVersion.DSE_6_8_65) + ", cannot be decoded: java.lang.RuntimeException: " +
-                                                           "Unknown column .v during deserialization of " + view + ". "));
-        assertTrue(errors.get(0), errors.get(0).endsWith("(DELETE FROM system.batches WHERE id = " + id + ") and " +
-                                                         viewAdvice(T68, view.name) + repairWhen()));
-        assertEmpty(execute("SELECT * FROM " + view));
-    }
-
-    /**
-     * Runs {@code body} with the catalog of DSE's hidden columns listing {@code hiddenColumns}, or with none read yet when
-     * {@code hiddenColumns} is null (this test's data directories do not hold DSE's table, so reading it fails), then
-     * restores the catalog.
-     */
-    private static void withCatalog(Map<Pair<String, String>, List<HiddenColumn>> hiddenColumns, ThrowingRunnable body) throws Throwable
-    {
-        DseViewHiddenColumnCatalog before = DseViewHiddenColumnCatalog.setInstance(hiddenColumns == null ? null : new DseViewHiddenColumnCatalog(hiddenColumns));
-        try
-        {
-            body.run();
-        }
-        finally
-        {
-            DseViewHiddenColumnCatalog.setInstance(before);
-        }
-    }
-
-    private interface ThrowingRunnable
-    {
-        void run() throws Throwable;
-    }
-
-    @Test
-    public void keptBatchOfAViewAdvisesToRepairTheViewInNoneMode() throws Throwable
-    {
-        keptBatchOfAViewAdvisesToRepairTheView(InternodeCompatibilityMode.NONE);
-    }
-
-    @Test
-    public void keptBatchOfAViewAdvisesToRepairTheViewInDse6Mode() throws Throwable
-    {
-        keptBatchOfAViewAdvisesToRepairTheView(InternodeCompatibilityMode.DSE_6);
-    }
-
-    /**
-     * A kept batch whose mutations write to a materialized view (the batchlog holds the view updates of base writes): the
-     * ERROR advises to repair the view, to repair its base table or to rebuild the view, and to repair the other tables
-     * the batch writes to, each with the timing of the mode.
-     */
-    private void keptBatchOfAViewAdvisesToRepairTheView(InternodeCompatibilityMode mode) throws Throwable
-    {
-        // the schema first, as for the fixture tables: the mode is entered once it is in place
-        String viewName = "t_by_v";
-        createFixtureView(viewName, T68);
-        useMode(mode);
-        TableMetadata view = Schema.instance.getTableMetadata(KS, viewName);
-        String tableT = KS + '.' + T68 + " (" + DseFixtures.fixtureTableId(DseVersion.DSE_6_8_65) + ')';
-        String tableView = KS + '.' + viewName + " (" + view.id + ')';
-
-        TimeUUID viewOnly = batchId(0);
-        TimeUUID viewAndTable = batchId(1);
-        storeBatch(viewOnly, storedVersion(DseVersion.DSE_6_8_65), Arrays.asList(corruptMutation(view.id), corruptMutation(view.id)));
-        storeBatch(viewAndTable, storedVersion(DseVersion.DSE_6_8_65), Arrays.asList(corruptMutation(view.id), corruptMutation()));
-        withLogAppender(BatchlogManager.class, appender -> {
-            BatchlogManager.instance.forceBatchlogReplay();
-
-            assertEquals(new HashSet<>(Arrays.asList(viewOnly, viewAndTable)), BatchlogManager.instance.undecodableBatchIds());
-            List<String> errors = messages(appender.list, Level.ERROR);
-            assertEquals(errors.toString(), 2, errors.size());
-            assertTrue(errors.get(0), errors.get(0).contains(" they write to " + tableView + " (the first table of each mutation). "));
-            assertTrue(errors.get(0), errors.get(0).endsWith("(DELETE FROM system.batches WHERE id = " + viewOnly + ") and " +
-                                                             viewAdvice(T68, viewName) + repairWhen()));
-            assertTrue(errors.get(1), errors.get(1).contains(" they write to " + tableView + ", " + tableT + " (the first table of each mutation). "));
-            assertTrue(errors.get(1), errors.get(1).endsWith("(DELETE FROM system.batches WHERE id = " + viewAndTable + ") and repair the other " +
-                                                             "tables it writes to" + repairWhen() + "; " + viewAdvice(T68, viewName) + repairWhen()));
-        });
-    }
-
-    /**
-     * {@link BatchlogManager#describeRepair} names each view among the first tables of the mutations, with its base table,
-     * once, and the other tables as a whole: a base table with a view, a view no longer in the schema and a mutation that
-     * does not name its table are among the other tables. Each clause ends with the timing given.
-     */
-    @Test
-    public void describeRepair() throws Throwable
-    {
-        createFixtureView("t_by_v", T68);
-        createFixtureView("t69_by_v", T69);
-        createFixtureView("dropped_by_v", T69);
-        TableId droppedId = Schema.instance.getTableMetadata(KS, "dropped_by_v").id;
-        schemaChange("DROP MATERIALIZED VIEW " + KS + ".dropped_by_v");
-        ByteBuffer view = corruptMutation(Schema.instance.getTableMetadata(KS, "t_by_v").id);
-        ByteBuffer view69 = corruptMutation(Schema.instance.getTableMetadata(KS, "t69_by_v").id);
-        ByteBuffer droppedView = corruptMutation(droppedId);
-        // the fixture table, the base table of t_by_v
-        ByteBuffer table = DseFixtures.fixtureHintMutations(DseVersion.DSE_6_8_65).get(0);
-        ByteBuffer tooShort = ByteBuffer.wrap(new byte[]{ 1, 2, 3 });
-        String when = " (once)";
-
-        assertEquals("repair the tables it writes to", BatchlogManager.describeRepair(Collections.emptyList(), ""));
-        assertEquals("repair the tables it writes to" + when, BatchlogManager.describeRepair(Arrays.asList(table, tooShort, droppedView), when));
-        assertEquals(viewAdvice(T68, "t_by_v"), BatchlogManager.describeRepair(Arrays.asList(view, view.duplicate()), ""));
-        assertEquals("repair the other tables it writes to" + when + "; " + viewAdvice(T68, "t_by_v") + when + "; " + viewAdvice(T69, "t69_by_v") + when,
-                     BatchlogManager.describeRepair(Arrays.asList(view, tooShort, view69), when));
-    }
-
-    /** The advice of the ERROR of a kept batch for the view {@code view} of the fixture table {@code base}, without its timing. */
-    private static String viewAdvice(String base, String view)
-    {
-        return "repair the view " + KS + '.' + view + " on every node (the view replicas that miss its updates are usually other nodes), " +
-               "which restores the lost view rows that another replica of the view holds, or repair its base table " + KS + '.' + base +
-               ", which restores the lost view rows only where the replicas of the base table differ, or rebuild the view (drop it and " +
-               "create it again, with materialized_views_enabled: true), which restores all the view rows";
-    }
-
-    /**
-     * Creates the materialized view {@code view} of the table {@code base} of the fixture keyspace, keyed by {@code v}. The
-     * keyspace system_distributed, where the build and the drop of a view are recorded, is created by the class setup.
-     */
-    private void createFixtureView(String view, String base) throws Throwable
-    {
-        schemaChange("CREATE MATERIALIZED VIEW " + KS + '.' + view + " AS SELECT id, ck, v FROM " + KS + '.' + base +
-                     " WHERE v IS NOT NULL AND id IS NOT NULL AND ck IS NOT NULL PRIMARY KEY (v, id, ck)");
-    }
-
     private void assertError(ILoggingEvent error, TimeUUID id, int version, String reason, String tables, boolean traced)
     {
         String message = error.getFormattedMessage();
@@ -1291,21 +994,6 @@ public class DseBatchlogReplayTest extends CQLTester
         for (int i = 1 + 16 + 8; i < bytes.length; i++)
             bytes[i] = (byte) 0xF7;
         return ByteBuffer.wrap(bytes);
-    }
-
-    /** {@link #corruptMutation()}, writing to the table {@code tableId} instead of the fixture table. */
-    private static ByteBuffer corruptMutation(TableId tableId) throws IOException
-    {
-        ByteBuffer corrupt = corruptMutation();
-        try (DataOutputBuffer out = new DataOutputBuffer())
-        {
-            tableId.serialize(out);
-            // after the number of partition updates (1 byte)
-            ByteBuffer id = out.asNewBuffer();
-            for (int i = 0; i < id.remaining(); i++)
-                corrupt.put(corrupt.position() + 1 + i, id.get(id.position() + i));
-        }
-        return corrupt;
     }
 
     /** A mutation of the fixture table, in this software's layout, cut short after its table id and 8 more bytes. */

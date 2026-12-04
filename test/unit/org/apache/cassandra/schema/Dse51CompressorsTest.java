@@ -73,6 +73,7 @@ import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.service.DseUpgradeGuards;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -80,8 +81,8 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * In {@code storage_compatibility_mode: DSE_5_1} the node refuses to start while a table or a view is compressed with
- * a compressor DSE 5.1 does not read, encrypted, or given a {@code min_compress_ratio}; LZ4, Snappy, Deflate and no
+ * In {@code storage_compatibility_mode: DSE_5_1} the node refuses to start while a table is compressed with a
+ * compressor DSE 5.1 does not read, encrypted, or given a {@code min_compress_ratio}; LZ4, Snappy, Deflate and no
  * compression are accepted, and the other modes check nothing. In the mode a schema statement, {@code allow_ddl} or
  * not, and a schema change received from another node that set such a compression are refused too.
  */
@@ -236,7 +237,7 @@ public class Dse51CompressorsTest extends CQLTester
                            " is ignored: the sstables this node writes for DSE 5.1 have no uncompressed chunk. " +
                            "DSE 5.1 reads LZ4Compressor, SnappyCompressor and DeflateCompressor, every chunk " +
                            "compressed. Change the compression of the tables named to one of them without " +
-                           "min_compress_ratio, or to none (ALTER TABLE or ALTER MATERIALIZED VIEW, with " +
+                           "min_compress_ratio, or to none (ALTER TABLE, with " +
                            "-Dcassandra.storage_compatibility_mode.allow_ddl=true), " + REWRITE + ", and restart " +
                            "the node without those properties");
                 // a compressor DSE 5.1 does not read: the sstables written until then are unreadable to it
@@ -606,7 +607,7 @@ public class Dse51CompressorsTest extends CQLTester
                      "Start this node once more in the mode with " +
                      "-Dcassandra.storage_compatibility_mode.ignore_dse51_compression=true, which logs this at " +
                      "WARN instead; then change the compression of the tables named to one of them without " +
-                     "min_compress_ratio, or to none (ALTER TABLE or ALTER MATERIALIZED VIEW, with " +
+                     "min_compress_ratio, or to none (ALTER TABLE, with " +
                      "-Dcassandra.storage_compatibility_mode.allow_ddl=true too), " +
                      REWRITE + ", and restart the node in the mode without those properties";
         assertThat(Dse51Compressors.refusal(List.of("ks.t (ZstdCompressor)"), List.of(), List.of()))
@@ -637,10 +638,11 @@ public class Dse51CompressorsTest extends CQLTester
     }
 
     /**
-     * In {@code DSE_5_1}, with {@code allow_ddl}, a {@code CREATE TABLE}, an {@code ALTER TABLE}, a
-     * {@code CREATE MATERIALIZED VIEW} and an {@code ALTER MATERIALIZED VIEW} that would compress with Zstd, and a
-     * {@code CREATE TABLE} and an {@code ALTER TABLE} that would encrypt, are refused, each counted, and change
-     * nothing; one with a compressor DSE 5.1 reads, or another option, runs.
+     * In {@code DSE_5_1}, with {@code allow_ddl}, a {@code CREATE TABLE}, an {@code ALTER TABLE} and an
+     * {@code ALTER MATERIALIZED VIEW} that would compress with Zstd, and a {@code CREATE TABLE} and an
+     * {@code ALTER TABLE} that would encrypt, are refused, each counted, and change nothing; one with a compressor DSE
+     * 5.1 reads, or another option, runs. A {@code CREATE MATERIALIZED VIEW} is refused before its compression is
+     * checked: the mode creates no view.
      */
     @Test
     public void aStatementSettingACompressorDse51DoesNotReadIsRefusedInDse51ModeWithAllowDdl() throws Throwable
@@ -673,20 +675,36 @@ public class Dse51CompressorsTest extends CQLTester
             .isEqualTo("LZ4Compressor");
 
             String createdView = "view_with_zstd";
-            assertRefused("CREATE MATERIALIZED VIEW " + KEYSPACE + '.' + createdView + " AS SELECT * FROM " +
-                          KEYSPACE + '.' + base + " WHERE k IS NOT NULL AND c IS NOT NULL PRIMARY KEY (c, k) WITH " +
-                          "compression = " + zstd,
-                          List.of(KEYSPACE + '.' + createdView + " (ZstdCompressor)"), List.of());
+            String createView = "CREATE MATERIALIZED VIEW " + KEYSPACE + '.' + createdView + " AS SELECT * FROM " +
+                                KEYSPACE + '.' + base + " WHERE k IS NOT NULL AND c IS NOT NULL PRIMARY KEY (c, k) " +
+                                "WITH compression = " + zstd;
+            long schemaChangesBefore = DseCompatRefusals.count(DseUpgradeGuards.SCHEMA_CHANGE);
+            StorageCompatibilityMode storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+            try
+            {
+                assertThatThrownBy(() -> execute(createView))
+                .isInstanceOf(InvalidRequestException.class)
+                .hasMessage("storage_compatibility_mode DSE_5_1 refused: CREATE MATERIALIZED VIEW: materialized " +
+                            "views are not supported while the upgrade from DSE is in progress; create the view " +
+                            "after the switch to storage_compatibility_mode UPGRADING");
+            }
+            finally
+            {
+                DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
+            }
+            assertThat(DseCompatRefusals.count(DseUpgradeGuards.SCHEMA_CHANGE)).isEqualTo(schemaChangesBefore + 1);
+            assertThat(keyspaceMetadata().getTableOrViewNullable(createdView)).isNull();
             assertRefused("ALTER MATERIALIZED VIEW " + KEYSPACE + '.' + view + " WITH compression = " + zstd,
                           List.of(KEYSPACE + '.' + view + " (ZstdCompressor)"), List.of());
-            assertThat(DseCompatRefusals.count(Dse51Compressors.REFUSED_SCHEMA_CHANGE)).isEqualTo(before + 6);
+            assertThat(DseCompatRefusals.count(Dse51Compressors.REFUSED_SCHEMA_CHANGE)).isEqualTo(before + 5);
 
             // a compressor DSE 5.1 reads, or another option of a table, runs
             execute("ALTER TABLE " + KEYSPACE + '.' + lz4 + " WITH compression = {'class': 'SnappyCompressor'}");
             execute("ALTER TABLE " + KEYSPACE + '.' + lz4 + " WITH comment = 'altered'");
             String deflate = createTableCompressedWith("{'class': 'DeflateCompressor'}");
             assertThat(keyspaceMetadata().getTableOrViewNullable(deflate)).isNotNull();
-            assertThat(DseCompatRefusals.count(Dse51Compressors.REFUSED_SCHEMA_CHANGE)).isEqualTo(before + 6);
+            assertThat(DseCompatRefusals.count(Dse51Compressors.REFUSED_SCHEMA_CHANGE)).isEqualTo(before + 5);
         }
     }
 

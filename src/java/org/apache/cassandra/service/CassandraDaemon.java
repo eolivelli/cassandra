@@ -51,7 +51,6 @@ import org.apache.cassandra.db.SizeEstimatesRecorder;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.SystemKeyspaceMigrator41;
 import org.apache.cassandra.db.commitlog.CommitLog;
-import org.apache.cassandra.db.view.DseViewHiddenColumnCatalog;
 import org.apache.cassandra.db.virtual.SystemViewsKeyspace;
 import org.apache.cassandra.db.virtual.VirtualKeyspaceRegistry;
 import org.apache.cassandra.db.virtual.VirtualSchemaKeyspace;
@@ -297,13 +296,13 @@ public class CassandraDaemon
             exitOrFail(e.returnCode, e.getMessage(), e.getCause());
         }
 
-        // DSE 5.1 compatibility: refuse to start on any trace of the DSE features this software does not support, and
-        // on the row a failed UNRESTRICT ROWS on a view leaves, read from the rows of system_schema before the schema
-        // is loaded (its load fails on some of them without naming them) and before the first write to system.local
+        // DSE 5.1 compatibility: refuse to start on the row a failed UNRESTRICT ROWS on a view leaves, then on the
+        // materialized views and any trace of the DSE features this software does not support, read from the rows of
+        // system_schema before the schema is loaded (its load fails on some of them without naming them) and before
+        // the first write to system.local
         try
         {
-            Dse6NonCoreTraces.verifyDse51AtStartup();
-            Dse6AccessControlCheck.verifyDse51SchemaRowsAtStartup();
+            Dse6NonCoreTraces.verifyDse51BeforeSchemaLoad();
         }
         catch (StartupException e)
         {
@@ -333,8 +332,8 @@ public class CassandraDaemon
         }
 
         // DSE 6 compatibility: refuse to start on any trace of the DSE features this software does not support (Search,
-        // Graph, Analytics, DSEFS/CFS, Advanced Replication) and on a custom index it cannot load, once the schema is
-        // loaded and before the keyspaces of the schema are opened
+        // Graph, Analytics, DSEFS/CFS, Advanced Replication), on a custom index it cannot load and on a materialized
+        // view, once the schema is loaded and before the keyspaces of the schema are opened
         try
         {
             Dse6NonCoreTraces.verifyAtStartup();
@@ -400,16 +399,6 @@ public class CassandraDaemon
                     store.disableAutoCompaction();
                 }
             }
-        }
-
-        // DSE 6 compatibility mode: whether the data of each materialized view can be exchanged with DSE 6 nodes
-        try
-        {
-            DseViewHiddenColumnCatalog.checkViewsAtStartup();
-        }
-        catch (StartupException e)
-        {
-            exitOrFail(e.returnCode, e.getMessage(), e.getCause());
         }
 
         try

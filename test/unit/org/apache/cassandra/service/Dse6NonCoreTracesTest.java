@@ -31,6 +31,7 @@ import java.util.stream.Collectors;
 
 import org.junit.After;
 import org.junit.Before;
+import org.junit.BeforeClass;
 import org.junit.Test;
 
 import ch.qos.logback.classic.Level;
@@ -104,7 +105,8 @@ public class Dse6NonCoreTracesTest extends CQLTester
 {
     private static final String OVERRIDE_KEY = STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getKey();
     private static final String SOLR_INDEX = "com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex";
-    private static final String NO_TRACE = "DSE 6 compatibility mode: no trace of DSE Search, Graph, Analytics, DSEFS, CFS or Advanced Replication found";
+    private static final String NO_TRACE = "DSE 6 compatibility mode: no trace of DSE Search, Graph, Analytics, " +
+                                           "DSEFS, CFS or Advanced Replication found, nor a materialized view";
     private static final String REMEDY_PREFIX = ". Roll this node back to DSE, remove them there (";
     private static final String REMEDY_SUFFIX = ") and upgrade it again";
     /** The remedies in DSE_5_1: its schema changes on DSE 5.1 only while no other node runs this software. */
@@ -133,8 +135,8 @@ public class Dse6NonCoreTracesTest extends CQLTester
                                               "Cassandra workload) can be upgraded. ";
     private static final String NO_TRACE_DSE51 = "DSE 5.1 compatibility mode: no trace of DSE Search, Graph, " +
                                                  "Analytics, DSEFS, CFS, Advanced Replication, tiered storage or " +
-                                                 "in-memory tables found, nor a compaction strategy this software " +
-                                                 "no longer has";
+                                                 "in-memory tables found, nor a materialized view or a compaction " +
+                                                 "strategy this software no longer has";
     /** The Search and Graph node of the DSE 5.1.51 fixtures. */
     private static final String SEARCH_GRAPH_NODE = "127.0.51.21";
     /** What DSE 5.1.51 stored for the Search and Graph node, as the refusals list it. */
@@ -146,6 +148,14 @@ public class Dse6NonCoreTracesTest extends CQLTester
     private StorageCompatibilityMode storageModeBefore;
     private File metadataBefore;
     private Path root;
+
+    @BeforeClass
+    public static void setUpSystemDistributed()
+    {
+        // the drop of a materialized view records it in system_distributed, which a test node has without the network
+        if (Schema.instance.getKeyspaceMetadata(SchemaConstants.DISTRIBUTED_KEYSPACE_NAME) == null)
+            SchemaTestUtil.addOrUpdateKeyspace(SystemDistributedKeyspace.metadata(), true);
+    }
 
     @Before
     public void setUp() throws Exception
@@ -530,6 +540,76 @@ public class Dse6NonCoreTracesTest extends CQLTester
                 return schema.withAddedOrUpdated(ksm.withSwapped(ksm.tables.withSwapped(table)));
             });
         }
+    }
+
+    // ---- materialized views ----
+
+    private static final String VIEWS = "storage_compatibility_mode DSE_6_8 refused: the schema holds materialized " +
+                                        "views, which the in-place upgrade from DSE does not support: ";
+    private static final String DROP_VIEWS = "drop the materialized views with DROP MATERIALIZED VIEW " +
+                                             "<keyspace>.<view> (their base tables keep their data)";
+    private static final String VIEWS_GROUP = "Materialized views: ";
+
+    @Test
+    public void aMaterializedViewIsATraceOutsideTheSystemKeyspaces() throws Throwable
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        String view = createViewAsync("CREATE MATERIALIZED VIEW %s AS SELECT k, v FROM %s " +
+                                      "WHERE k IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k)");
+        KeyspaceMetadata keyspace = Schema.instance.getKeyspaceMetadata(KEYSPACE);
+        String trace = KEYSPACE + '.' + view + " (base table " + KEYSPACE + '.' + currentTable() + ')';
+
+        Traces traces = new Traces();
+        Dse6NonCoreTraces.addViewTraces(traces, List.of(keyspace, keyspace.rename("system_distributed"),
+                                                        keyspace.rename("system_traces")));
+        assertThat(descriptions(traces)).containsExactly("MATERIALIZED_VIEWS " + trace);
+        assertThat(refusal(traces, false)).isEqualTo(VIEWS + trace + REMEDY_PREFIX + DROP_VIEWS + REMEDY_SUFFIX);
+
+        // next to a DSE feature, the refusal names both
+        Traces withAdvancedReplication = keyspaces("dse_advrep");
+        withAdvancedReplication.add(Kind.VIEW, trace);
+        assertThat(refusal(withAdvancedReplication, false))
+        .isEqualTo(FOUND + "DSE Advanced Replication: keyspace dse_advrep; " + VIEWS_GROUP + trace + REMEDY_PREFIX +
+                   "stop Advanced Replication, migrate what its keyspace holds if it is needed and drop it, empty or " +
+                   "not; " + DROP_VIEWS + REMEDY_SUFFIX);
+
+        // next to a custom index of a class this software cannot load, one sentence each
+        Traces withIndex = new Traces();
+        withIndex.add(Kind.UNLOADABLE_INDEX, "index ks.t.i (" + SASI_INDEX + ')');
+        withIndex.add(Kind.VIEW, trace);
+        assertThat(refusal(withIndex, false))
+        .isEqualTo(UNLOADABLE + "index ks.t.i (" + SASI_INDEX + "). The schema holds materialized views, which the " +
+                   "in-place upgrade from DSE does not support: " + trace + REMEDY_PREFIX + DROP_INDEXES + "; " +
+                   DROP_VIEWS + REMEDY_SUFFIX);
+
+        // names are quoted where CQL needs it, so that the DROP the remedy names can take them as they are
+        assertThat(Dse6NonCoreTraces.viewTrace("ks", "MixedV", "base table"))
+        .isEqualTo("ks.\"MixedV\" (base table ks.\"base table\")");
+    }
+
+    @Test
+    public void theWholeCheckRefusesAMaterializedView() throws Throwable
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        String view = createViewAsync("CREATE MATERIALIZED VIEW %s AS SELECT k, v FROM %s " +
+                                      "WHERE k IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k)");
+        String trace = KEYSPACE + '.' + view + " (base table " + KEYSPACE + '.' + currentTable() + ')';
+
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        assertThatThrownBy(Dse6NonCoreTraces::verifyAtStartup)
+        .isInstanceOfSatisfying(StartupException.class,
+                                e -> assertThat(e.returnCode).isEqualTo(StartupException.ERR_WRONG_CONFIG))
+        .hasMessage(VIEWS + trace + REMEDY_PREFIX + DROP_VIEWS + REMEDY_SUFFIX);
+        assertThat(Dse6NonCoreTraces.status()).isNull();
+
+        // the view dropped, the node starts
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        execute("DROP MATERIALIZED VIEW " + KEYSPACE + '.' + view);
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        assertThat(logsOf(Level.INFO, Dse6NonCoreTraces::verifyAtStartup)).containsExactly(NO_TRACE);
+        assertThat(Dse6NonCoreTraces.status()).isEqualTo("none");
     }
 
     @Test
@@ -1130,9 +1210,8 @@ public class Dse6NonCoreTracesTest extends CQLTester
             String otherRemedies = "migrate the data of the graph keyspaces elsewhere and drop them; migrate the " +
                                    "data of the Analytics, DSEFS and CFS keyspaces elsewhere if it is needed and " +
                                    "drop them, empty or not; stop Advanced Replication, migrate what its keyspace " +
-                                   "holds if it is needed and drop it, empty or not; alter the tables and " +
-                                   "materialized views listed to a compaction strategy of Apache Cassandra (ALTER " +
-                                   "TABLE or ALTER MATERIALIZED VIEW ... WITH compaction)";
+                                   "holds if it is needed and drop it, empty or not; alter the tables listed to a " +
+                                   "compaction strategy of Apache Cassandra (ALTER TABLE ... WITH compaction)";
             assertThatThrownBy(Dse6NonCoreTraces::verifyDse51AtStartup)
             .hasMessage(FOUND_DSE51 + "DSE Search: keyspace solr_admin, " + index + ", directory " + solrData + "; " +
                         graphs + DSE51_ALTER_REMEDY_PREFIX + "drop the search indexes (DROP SEARCH INDEX ON " +
@@ -1233,6 +1312,65 @@ public class Dse6NonCoreTracesTest extends CQLTester
     }
 
     /**
+     * In {@code DSE_5_1} a materialized view in the rows of {@code system_schema.views} is refused before the schema is
+     * loaded, as in {@code DSE_6}, but for those of the system keyspaces; the remedy, a schema change on DSE
+     * 5.1, is made only while no other node runs this software.
+     */
+    @Test
+    public void dse51AMaterializedViewIsRefusedFromTheRowsOfTheSchema() throws Throwable
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        String view = createViewAsync("CREATE MATERIALIZED VIEW %s AS SELECT * FROM %s WHERE k IS NOT NULL AND v IS " +
+                                      "NOT NULL PRIMARY KEY (v, k)");
+        String insert = "INSERT INTO system_schema.views (keyspace_name, view_name, base_table_name) VALUES (?, ?, ?)";
+        executeOnceInternal(insert, SchemaConstants.TRACE_KEYSPACE_NAME, "not_a_trace", "sessions");
+        try
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
+            assertThatThrownBy(Dse6NonCoreTraces::verifyDse51AtStartup)
+            .isInstanceOfSatisfying(StartupException.class,
+                                    e -> assertThat(e.returnCode).isEqualTo(StartupException.ERR_WRONG_CONFIG))
+            .hasMessage("storage_compatibility_mode DSE_5_1 refused: the schema holds materialized views, which the " +
+                        "in-place upgrade from DSE does not support: " + KEYSPACE + '.' + view + " (base table " +
+                        KEYSPACE + '.' + table + ')' + DSE51_REMEDY_PREFIX + DROP_VIEWS + DSE51_REMEDY_SUFFIX);
+        }
+        finally
+        {
+            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+            executeOnceInternal("DELETE FROM system_schema.views WHERE keyspace_name = ? AND view_name = ?",
+                                SchemaConstants.TRACE_KEYSPACE_NAME, "not_a_trace");
+            dropView(view);
+        }
+    }
+
+    /** In {@code DSE_5_1} a row of {@code system_schema.views} without its base table is refused all the same. */
+    @Test
+    public void dse51AViewRowWithoutItsBaseTableIsRefused() throws Throwable
+    {
+        executeOnceInternal("INSERT INTO system_schema.views (keyspace_name, view_name) VALUES (?, ?)", KEYSPACE,
+                            "partial");
+        try
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
+            assertThatThrownBy(Dse6NonCoreTraces::verifyDse51AtStartup)
+            .isInstanceOfSatisfying(StartupException.class,
+                                    e -> assertThat(e.returnCode).isEqualTo(StartupException.ERR_WRONG_CONFIG))
+            .hasMessage("storage_compatibility_mode DSE_5_1 refused: the schema holds materialized views, which the " +
+                        "in-place upgrade from DSE does not support: " + KEYSPACE + ".partial (base table " +
+                        KEYSPACE + ".?)" + DSE51_REMEDY_PREFIX + DROP_VIEWS + DSE51_REMEDY_SUFFIX);
+        }
+        finally
+        {
+            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+            executeOnceInternal("DELETE FROM system_schema.views WHERE keyspace_name = ? AND view_name = ?", KEYSPACE,
+                                "partial");
+        }
+    }
+
+    /**
      * The traces {@link Dse6NonCoreTraces.Dse51Markers} finds in the rows of {@code system_schema} of this node and its
      * data directories, fed one by one as the preflight tool feeds what it read offline, joined as the refusal of the
      * start check joins its groups.
@@ -1251,9 +1389,6 @@ public class Dse6NonCoreTracesTest extends CQLTester
         for (UntypedResultSet.Row row : executeOnceInternal("SELECT * FROM system_schema.tables"))
             markers.table(row.getString("keyspace_name"), row.getString("table_name"),
                           row.getFrozenTextMap("compaction").get("class"));
-        for (UntypedResultSet.Row row : executeOnceInternal("SELECT * FROM system_schema.views"))
-            markers.view(row.getString("keyspace_name"), row.getString("view_name"),
-                         row.getFrozenTextMap("compaction").get("class"));
         markers.solrData(DatabaseDescriptor.getAllDataFileLocations());
         return markers.byFeature()
                       .entrySet()
@@ -1263,29 +1398,27 @@ public class Dse6NonCoreTracesTest extends CQLTester
     }
 
     /**
-     * A table and a materialized view compacted by {@code DateTieredCompactionStrategy}, which DSE 5.1.51 has and this
-     * software no longer has, are refused in a group of their own with the remedy, before the schema is loaded; the
-     * compaction of the materialized views is read for the DSE classes too. The rows are written directly to
-     * {@code system_schema}, as DSE wrote them. With {@code NONE} and {@code DSE_6} nothing of it is read: the check of
-     * {@code DSE_6} ({@link Dse6NonCoreTraces#verifyAtStartup}) reads the loaded schema only, not these rows.
+     * A table compacted by {@code DateTieredCompactionStrategy}, which DSE 5.1.51 has and this software no longer
+     * has, is refused in a group of its own with the remedy, before the schema is loaded, and a materialized view is
+     * refused whatever its compaction, as in {@code DSE_6}. The rows are written directly to {@code system_schema}, as
+     * DSE wrote them. With {@code NONE} and {@code DSE_6} nothing of it is read: the check of {@code DSE_6}
+     * ({@link Dse6NonCoreTraces#verifyAtStartup}) reads the loaded schema only, not these rows.
      */
     @Test
-    public void dse51TablesAndViewsOnACompactionStrategyThisSoftwareNoLongerHasAreRefused() throws Throwable
+    public void dse51TablesOnACompactionStrategyThisSoftwareNoLongerHasAndViewsAreRefused() throws Throwable
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
-        // the drop of a view records it in system_distributed, which this test node does not create
-        String distributed = SchemaConstants.DISTRIBUTED_KEYSPACE_NAME;
-        boolean distributedAdded = Schema.instance.getKeyspaceMetadata(distributed) == null;
-        if (distributedAdded)
-            SchemaTestUtil.addOrUpdateKeyspace(SystemDistributedKeyspace.metadata(), true);
         String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
         // the build of the view is not waited for: its rows do not matter here
         String view = createViewAsync("CREATE MATERIALIZED VIEW %s AS SELECT * FROM %s WHERE k IS NOT NULL AND v IS " +
                                       "NOT NULL PRIMARY KEY (v, k)");
         String dateTiered = "org.apache.cassandra.db.compaction.DateTieredCompactionStrategy";
-        String removedRemedy = "alter the tables and materialized views compacted by DateTieredCompactionStrategy to " +
-                               "TimeWindowCompactionStrategy (ALTER TABLE or ALTER MATERIALIZED VIEW ... WITH " +
-                               "compaction = {'class': 'TimeWindowCompactionStrategy', ...})";
+        String removedRemedy = "alter the tables compacted by DateTieredCompactionStrategy to " +
+                               "TimeWindowCompactionStrategy (ALTER TABLE ... WITH compaction = {'class': " +
+                               "'TimeWindowCompactionStrategy', ...})";
+        String viewTrace = KEYSPACE + '.' + view + " (base table " + KEYSPACE + '.' + table + ')';
+        String removed = "tables on a compaction strategy this software no longer has: table " + KEYSPACE + '.' +
+                         table + " (compaction " + dateTiered + ')';
         try
         {
             executeOnceInternal("UPDATE system_schema.tables SET compaction = {'class': '" + dateTiered + "'} " +
@@ -1295,52 +1428,39 @@ public class Dse6NonCoreTracesTest extends CQLTester
                                 KEYSPACE, view);
             DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
             DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
-            String removed = "tables or materialized views on a compaction strategy this software no longer has: " +
-                             "table " + KEYSPACE + '.' + table + " (compaction " + dateTiered + "), materialized " +
-                             "view " + KEYSPACE + '.' + view + " (compaction DateTieredCompactionStrategy)";
             assertThatThrownBy(Dse6NonCoreTraces::verifyDse51AtStartup)
             .isInstanceOf(StartupException.class)
-            .hasMessage("storage_compatibility_mode DSE_5_1 refused: found " + removed +
-                        DSE51_ONLY_ALTER_REMEDY_PREFIX + removedRemedy + DSE51_REMEDY_SUFFIX)
+            .hasMessage("storage_compatibility_mode DSE_5_1 refused: the schema holds materialized views, which the " +
+                        "in-place upgrade from DSE does not support: " + viewTrace + ". Also found " + removed +
+                        DSE51_ALTER_REMEDY_PREFIX + removedRemedy + "; " + DROP_VIEWS + DSE51_REMEDY_SUFFIX)
             .satisfies(e -> assertThat(((StartupException) e).returnCode).isEqualTo(StartupException.ERR_WRONG_CONFIG));
             assertThat(Dse6NonCoreTraces.status()).isNull();
 
-            // a view on a DSE class of tiered storage or in-memory tables is refused as a table is, the strategy this
-            // software no longer has in its group, after the DSE features
+            // next to a DSE class of tiered storage or in-memory tables, the views have a group of their own
             DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
             executeOnceInternal("UPDATE system_schema.tables SET compaction = {'class': 'MemoryOnlyStrategy'} " +
                                 "WHERE keyspace_name = ? AND table_name = ?", KEYSPACE, table);
-            String tieredClass = "org.apache.cassandra.db.compaction.TieredCompactionStrategy";
-            executeOnceInternal("UPDATE system_schema.views SET compaction = {'class': '" + tieredClass + "'} " +
-                                "WHERE keyspace_name = ? AND view_name = ?", KEYSPACE, view);
             DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
             DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
-            String dseRemedy = "alter the tables and materialized views listed to a compaction strategy of Apache " +
-                               "Cassandra (ALTER TABLE or ALTER MATERIALIZED VIEW ... WITH compaction)";
+            String dseRemedy = "alter the tables listed to a compaction strategy of Apache Cassandra (ALTER TABLE " +
+                               "... WITH compaction)";
             assertThatThrownBy(Dse6NonCoreTraces::verifyDse51AtStartup)
             .hasMessage(FOUND_DSE51 + "DSE tiered storage and in-memory tables: table " + KEYSPACE + '.' + table +
-                        " (compaction MemoryOnlyStrategy), materialized view " + KEYSPACE + '.' + view +
-                        " (compaction " + tieredClass + ')' + DSE51_ONLY_ALTER_REMEDY_PREFIX + dseRemedy +
-                        DSE51_REMEDY_SUFFIX);
+                        " (compaction MemoryOnlyStrategy); " + VIEWS_GROUP + viewTrace + DSE51_ALTER_REMEDY_PREFIX +
+                        dseRemedy + "; " + DROP_VIEWS + DSE51_REMEDY_SUFFIX);
 
+            // the view dropped, the table on a strategy this software no longer has alone
             DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
-            executeOnceInternal("UPDATE system_schema.views SET compaction = {'class': 'MemoryOnlyStrategy'} " +
-                                "WHERE keyspace_name = ? AND view_name = ?", KEYSPACE, view);
+            dropView(view);
             executeOnceInternal("UPDATE system_schema.tables SET compaction = {'class': '" + dateTiered + "'} " +
                                 "WHERE keyspace_name = ? AND table_name = ?", KEYSPACE, table);
             DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
             DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
             assertThatThrownBy(Dse6NonCoreTraces::verifyDse51AtStartup)
-            .hasMessage(FOUND_DSE51 + "DSE tiered storage and in-memory tables: materialized view " + KEYSPACE + '.' +
-                        view + " (compaction MemoryOnlyStrategy). Also found tables or materialized views on a " +
-                        "compaction strategy this software no longer has: table " + KEYSPACE + '.' + table +
-                        " (compaction " + dateTiered + ')' + DSE51_ONLY_ALTER_REMEDY_PREFIX + dseRemedy + "; " +
-                        removedRemedy +
-                        DSE51_REMEDY_SUFFIX);
+            .hasMessage("storage_compatibility_mode DSE_5_1 refused: found " + removed +
+                        DSE51_ONLY_ALTER_REMEDY_PREFIX + removedRemedy + DSE51_REMEDY_SUFFIX);
             // the markers of the preflight tool, fed the same rows, find the same traces in the same groups
-            assertThat(offlineMarkers()).isEqualTo("DSE tiered storage and in-memory tables: materialized view " +
-                                                   KEYSPACE + '.' + view + " (compaction MemoryOnlyStrategy); a " +
-                                                   "compaction strategy this software no longer has: table " +
+            assertThat(offlineMarkers()).isEqualTo("a compaction strategy this software no longer has: table " +
                                                    KEYSPACE + '.' + table + " (compaction " + dateTiered + ')');
 
             // the rows are not read with NONE or DSE_6
@@ -1356,10 +1476,9 @@ public class Dse6NonCoreTracesTest extends CQLTester
             DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
             Dse6NonCoreTraces.resetStatus();
             // dropped here, so that no row the test changed is left behind for the next test
-            dropView(view);
+            if (Schema.instance.getKeyspaceMetadata(KEYSPACE).views.getNullable(view) != null)
+                dropView(view);
             schemaChange("DROP TABLE " + KEYSPACE + '.' + table);
-            if (distributedAdded)
-                SchemaTestUtil.dropKeyspaceIfExist(distributed, true);
         }
     }
 

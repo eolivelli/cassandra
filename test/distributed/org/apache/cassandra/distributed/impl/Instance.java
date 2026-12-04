@@ -79,7 +79,6 @@ import org.apache.cassandra.db.commitlog.CommitLog;
 import org.apache.cassandra.db.compaction.CompactionLogger;
 import org.apache.cassandra.db.compaction.CompactionManager;
 import org.apache.cassandra.db.memtable.AbstractAllocatorMemtable;
-import org.apache.cassandra.db.view.DseViewHiddenColumnCatalog;
 import org.apache.cassandra.db.virtual.SystemViewsKeyspace;
 import org.apache.cassandra.db.virtual.VirtualKeyspaceRegistry;
 import org.apache.cassandra.db.virtual.VirtualSchemaKeyspace;
@@ -673,13 +672,12 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
                     throw new RuntimeException(e.getMessage(), e);
                 }
 
-                // as CassandraDaemon.setup: the DSE 5.1 checks of the DSE features this software does not support and
-                // of the row a failed UNRESTRICT ROWS on a view leaves, on the rows of system_schema before the schema
-                // is loaded
+                // as CassandraDaemon.setup: the DSE 5.1 checks of the row a failed UNRESTRICT ROWS on a view leaves,
+                // then of the materialized views and the DSE features this software does not support, on the rows of
+                // system_schema before the schema is loaded
                 try
                 {
-                    Dse6NonCoreTraces.verifyDse51AtStartup();
-                    Dse6AccessControlCheck.verifyDse51SchemaRowsAtStartup();
+                    Dse6NonCoreTraces.verifyDse51BeforeSchemaLoad();
                 }
                 catch (StartupException e)
                 {
@@ -752,16 +750,6 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
                 }
 
                 Keyspace.setInitialized();
-
-                // DSE 6 compatibility mode: whether the data of each materialized view can be exchanged with DSE 6 nodes, see CassandraDaemon.setup
-                try
-                {
-                    DseViewHiddenColumnCatalog.checkViewsAtStartup();
-                }
-                catch (StartupException e)
-                {
-                    throw new RuntimeException(e.getMessage(), e);
-                }
 
                 // Replay any CommitLogSegments found on disk
                 try

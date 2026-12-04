@@ -65,7 +65,7 @@ public class DsePreflightToolTest extends OfflineToolUtils
         NodeReport report = ClusterAggregate.READER.readValue(Files.readAllBytes(json));
         assertThat(report.result).isEqualTo(NodeReport.READY);
         assertThat(report.findings).noneMatch(f -> f.code.equals("SSTABLE_FORMAT") || f.code.equals("UNREADABLE_SCHEMA"));
-        assertThat(report.findings).anyMatch(f -> f.code.equals("VIEWS_HANDLED") && f.message.contains("lab.wide_by_v"));
+        assertThat(report.upgradePath.upgradeSteps).contains("Materialized views: none");
 
         assertSchemaNotLoaded();
         assertKeyspaceNotLoaded();
@@ -122,7 +122,8 @@ public class DsePreflightToolTest extends OfflineToolUtils
         assertThat(report.findings).filteredOn(f -> f.severity == Finding.Severity.BLOCKING)
                                    .extracting(f -> f.code)
                                    .containsExactlyInAnyOrder("THRIFT", "COMPACT_STORAGE", "SASI_INDEX",
-                                                              "ROW_LEVEL_ACCESS", "RESTRICTED_VIEW", "VIEW_TABLE_ROW");
+                                                              "ROW_LEVEL_ACCESS", "MATERIALIZED_VIEW",
+                                                              "VIEW_TABLE_ROW");
         assertThat(report.node.hostId).isEqualTo("c8896567-fb1e-4ce9-bb92-c8a31586e679");
 
         assertSchemaNotLoaded();
