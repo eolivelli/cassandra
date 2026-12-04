@@ -1060,7 +1060,10 @@ pending hint for that node); F3 brings the writes.
 
 <a id="s3b-tools"></a>**Offline sstable tools** on an upgraded node (`sstabledump`, `sstablemetadata` and the others of
 `<hcd>/tools/bin`): run them with HCD 2.0's `conf/cassandra.yaml`, the one of the DSE 6 mode, so that the transaction
-logs they write are named for DSE.
+logs they write are named for DSE. A client that writes sstables and reads no `cassandra.yaml` (`CQLSSTableWriter`)
+writes what the mode writes only with `-Dcassandra.client.storage_compatibility_mode=DSE_6_8` (or `DSE_6_9`).
+`sstableloader` streams existing files: during the upgrade an upgraded node refuses each of its stream sessions, and a
+DSE node may accept it (section 1 item 5, appendix A.7).
 
 Some reads are refused by an upgraded coordinator in the DSE 6 mode, until the switch to `UPGRADING` (map-entry range
 predicates and the other features of appendix A.8), although DSE accepts them. A filtered read above CL ONE that

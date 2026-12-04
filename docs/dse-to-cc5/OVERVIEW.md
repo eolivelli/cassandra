@@ -59,8 +59,10 @@ before the node's first start, and keeps it while the node runs in the mode. A s
 or between `DSE_5_1` and a DSE 6 value, is not a valid change, and nothing checks it either.
 Every other value (`HCD_1` by default) leaves the DSE 6 mode off. At the end of the upgrade the setting goes to
 `UPGRADING`, then, with a later rolling restart, to `NONE`, the last two steps of its usual lifecycle. Offline sstable
-tools follow the setting of their `cassandra.yaml`; clients that read no `cassandra.yaml` (`CQLSSTableWriter`,
-`sstableloader`) take it from the system property `cassandra.client.storage_compatibility_mode`. The mode forces
+tools follow the setting of their `cassandra.yaml`; a client that writes sstables and reads no `cassandra.yaml`
+(`CQLSSTableWriter`) takes it from the system property `cassandra.client.storage_compatibility_mode`. `sstableloader`
+streams existing files: during the upgrade an upgraded node refuses each of its stream sessions, and a DSE node may
+accept it. The mode forces
 `uuid_sstable_identifiers_enabled` off, with a WARN (`storage_compatibility_mode DSE_6_8 forces
 uuid_sstable_identifiers_enabled off: DSE 6 only parses numeric sstable generations`): set it to `false` in
 `cassandra.yaml` to avoid the warning. The SAI on-disk version is the one of the DSE release: `aa` for `DSE_6_8`, `ca`

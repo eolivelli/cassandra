@@ -1811,9 +1811,10 @@ their writes to it.
 `storage_compatibility_mode`. With it the transaction logs they write are named for DSE (`bb_txn_compaction_<id>.log`,
 whatever the operation), which DSE completes at its start after a rollback, and the SAI index files they write have the
 version of section 2; with another configuration the logs would be named `bti-…` and DSE would ignore them (section 4).
-A client that reads no `cassandra.yaml` (`CQLSSTableWriter`, `sstableloader`) writes what the mode writes only with
-`-Dcassandra.client.storage_compatibility_mode=DSE_6_8` (or `DSE_6_9`); bulk loads are refused during the upgrade anyway
-(section 1 item 5).
+A client that writes sstables and reads no `cassandra.yaml` (`CQLSSTableWriter`) writes what the mode writes only with
+`-Dcassandra.client.storage_compatibility_mode=DSE_6_8` (or `DSE_6_9`). `sstableloader` streams existing files: during
+the upgrade an upgraded node refuses each of its stream sessions, and a DSE node may accept it (section 1 item 5,
+appendix A.7).
 
 **Map-entry range predicates** (`map_col['key'] > ...`) are refused by an upgraded coordinator in the DSE 6 mode, until the switch to
 `UPGRADING`, although DSE accepts them; `=` on map entries works. So are the other read features the pre-4.0 dialect cannot carry (appendix A,
