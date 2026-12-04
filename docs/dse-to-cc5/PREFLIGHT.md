@@ -680,8 +680,9 @@ command (`SSTABLES_ONLY` names the tables).
 
 **The report.** The header reads `DSE 5.1 preflight inspection for the upgrade to HCD 2.0`, the release line `DSE
 release: DSE 5.1.51 (release 3.11.3.5151, ...)`, the peers line `Peers in system.peers: <n>`, and the last line
-`storage_compatibility_mode to set: DSE_5_1`. The JSON is a node report as in section 2, with `source` `DSE 5.1`.
-The settings to carry are in the runbook (section 3b).
+`storage_compatibility_mode to set: DSE_5_1`, or `none (release not supported)` for another release, which
+`DSE_RELEASE` blocks. The JSON is a node report as in section 2, with `source` `DSE 5.1`; its
+`storage_compatibility_mode` is `DSE_5_1` for DSE 5.1.51 only. The settings to carry are in the runbook (section 3b).
 
 **In the mixed phase** (`UPGRADED_PEERS`), no schema change is made, as in section 3: upgrade no further node and
 report to the upgrade owner.
