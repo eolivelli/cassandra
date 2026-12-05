@@ -80,7 +80,7 @@ public final class DseDialectVersions
     }
 
     /** True when {@code versions} knows {@code peer} at the pre-4.0 dialect (or at a DSE version, which maps to it). */
-    static boolean isPre40(EndpointMessagingVersions versions, InetAddressAndPort peer)
+    public static boolean isPre40(EndpointMessagingVersions versions, InetAddressAndPort peer)
     {
         Integer raw = versions.getRawIfKnown(peer);
         return raw != null && DseCompat.dialectFor(raw) < VERSION_40;
@@ -97,6 +97,35 @@ public final class DseDialectVersions
         if (raw == null || DseCompat.dialectFor(raw) < VERSION_40)
             return -1;
         return Math.min(raw, MessagingService.current_version);
+    }
+
+    /**
+     * In the DSE 6 mode, records the {@code NET_VERSION} {@code value} that {@code peer} gossips: a DSE version as the
+     * dialect; 12, which a node of this software gossips for DSE's sake, never lowers a version a handshake negotiated
+     * (schema pulls, read digests and hints rely on it); a value that is not a number is ignored.
+     */
+    public static void recordGossipedNetVersion(InetAddressAndPort peer, String value)
+    {
+        int version = DsePeers.parseNetVersion(value);
+        if (version < 0)
+        {
+            logger.warn("Ignoring the NET_VERSION '{}' gossiped by {}: not a messaging version", value, peer);
+            return;
+        }
+        DsePeers.warnIfNotDse6(peer, version);
+        version = DseCompat.dialectFor(version);
+        EndpointMessagingVersions versions = MessagingService.instance().versions;
+        boolean wasPre40;
+        // under the lock of recordHandshakeVersion, which reads the gossip state this version was stored in
+        synchronized (versions)
+        {
+            Integer negotiated = versions.getRawIfKnown(peer);
+            if (version == DseCompat.NET_VERSION_PUBLISHED && negotiated != null && negotiated > version)
+                return;
+            wasPre40 = isPre40(versions, peer);
+            versions.set(peer, version);
+        }
+        versionRaised(peer, wasPre40, version);
     }
 
     /**
