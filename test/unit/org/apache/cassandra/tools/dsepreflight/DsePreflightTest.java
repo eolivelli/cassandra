@@ -1326,7 +1326,7 @@ public class DsePreflightTest
     }
 
     @Test
-    public void aHintsDirectoryThatCannotBeListedIsNotCheckedInTheUpgradeStep() throws IOException
+    public void aHintsDirectoryThatCannotBeListedWarns() throws IOException
     {
         DseNodeFixture node = node();
         Files.setPosixFilePermissions(node.hints, PosixFilePermissions.fromString("-w-------"));
@@ -1813,7 +1813,7 @@ public class DsePreflightTest
     }
 
     @Test
-    public void anUnreadableOptionalSchemaTableLeavesTheStepsIncomplete() throws IOException
+    public void anUnreadableOptionalSchemaTableBlocks() throws IOException
     {
         DseNodeFixture indexes = node();
         corruptData(schemaTableDirectory(indexes, "indexes"));
