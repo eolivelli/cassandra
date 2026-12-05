@@ -486,7 +486,7 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
 
     /**
      * In the mode, REVOKE MODIFY on a data resource removes DSE's two names, and the name MODIFY (what DSE's GRANT
-     * MODIFY writes), even when the LOCAL_ONE read of the row saw none (a DSE node may just have granted them); GRANT
+     * MODIFY writes), even when the read of the row saw none (a DSE node may just have granted them); GRANT
      * MODIFY writes the name MODIFY when the read does not see it held. Neither logs what the read found.
      */
     @Test
