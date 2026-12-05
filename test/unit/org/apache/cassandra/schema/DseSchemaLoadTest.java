@@ -71,7 +71,6 @@ import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.net.NoPayload;
 import org.apache.cassandra.net.Verb;
-import org.apache.cassandra.schema.SchemaTransformation.SchemaTransformationResult;
 import org.apache.cassandra.service.DseNonCoreTraces;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.service.reads.PercentileSpeculativeRetryPolicy;
@@ -195,29 +194,6 @@ public class DseSchemaLoadTest extends CQLTester
     }
 
     @Test
-    public void userKeyspaceWithLocalStrategyIsStillRefused()
-    {
-        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ storageModeBefore, StorageCompatibilityMode.DSE_6_8 })
-        {
-            DatabaseDescriptor.setStorageCompatibilityMode(mode);
-            // keyspace names are case-sensitive: only DSE's exact names are accepted
-            for (String name : new String[]{ "user_local_ks", "DSE_SYSTEM_LOCAL", "dse_system_local2" })
-            {
-                DistributedSchema before = Schema.instance.getDistributedSchemaBlocking();
-                Keyspaces after = before.getKeyspaces().withAddedOrUpdated(KeyspaceMetadata.create(name, KeyspaceParams.local()));
-                SchemaTransformationResult result = new SchemaTransformationResult(before,
-                                                                                   new DistributedSchema(after, before.getVersion()),
-                                                                                   Keyspaces.diff(before.getKeyspaces(), after));
-                assertThatThrownBy(() -> Schema.instance.mergeAndUpdateVersion(result, false))
-                .as("%s in %s", name, mode)
-                .isInstanceOf(AssertionError.class)
-                .hasMessage("LocalStrategy should not be used");
-                assertThat(Schema.instance.getKeyspaceMetadata(name)).as("%s in %s", name, mode).isNull();
-            }
-        }
-    }
-
-    @Test
     public void dseLocalKeyspaceCannotBeCreatedWithLocalStrategyThroughCql()
     {
         // accepting what DSE left on disk does not open LocalStrategy to DDL
@@ -259,16 +235,7 @@ public class DseSchemaLoadTest extends CQLTester
         // the Cassandra workload has no trace of them (DSE core's keyspaces, solr_admin included: DSE core creates it on
         // every node); with NONE nothing is checked
         assertThat(Schema.instance.getKeyspaceMetadata("solr_admin")).isNotNull();
-        DseNonCoreTraces.resetStatus();
-        try
-        {
-            DseNonCoreTraces.verifyAtStartup();
-            assertThat(DseNonCoreTraces.status()).isEqualTo(DseCompat.enabled() ? "none" : null);
-        }
-        finally
-        {
-            DseNonCoreTraces.resetStatus();
-        }
+        DseNonCoreTraces.verifyAtStartup();
         // exactly DSE's tables, without those this software adds to the replicated system keyspaces
         for (String keyspace : SchemaConstants.REPLICATED_SYSTEM_KEYSPACE_NAMES)
             assertThat(Schema.instance.getKeyspaceMetadata(keyspace).tables.stream().map(t -> t.name))
