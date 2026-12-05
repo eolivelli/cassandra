@@ -39,13 +39,13 @@ import org.junit.rules.TemporaryFolder;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.FileInputStreamPlus;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.utils.Clock;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -68,7 +68,7 @@ public class DseHintsFileTest
     @Test
     public void dseHintsFileIsNeitherLoadedNorTouchedWithNone() throws IOException
     {
-        assertDseFileUntouched(InternodeCompatibilityMode.NONE, DseVersion.DSE_6_8_65);
+        assertDseFileUntouched(DatabaseDescriptor.getStorageCompatibilityMode(), DseVersion.DSE_6_8_65);
     }
 
     @Test
@@ -80,7 +80,7 @@ public class DseHintsFileTest
     @Test
     public void dse6926HintsFileIsNeitherLoadedNorTouchedWithNone() throws IOException
     {
-        assertDseFileUntouched(InternodeCompatibilityMode.NONE, DseVersion.DSE_6_9_26);
+        assertDseFileUntouched(DatabaseDescriptor.getStorageCompatibilityMode(), DseVersion.DSE_6_9_26);
     }
 
     @Test
@@ -147,7 +147,7 @@ public class DseHintsFileTest
     private static void assertLeftInPlace(File directory, Path dseFile, String reason) throws IOException
     {
         byte[] before = Files.readAllBytes(dseFile);
-        List<String> warnings = loadAndCollectWarnings(directory, InternodeCompatibilityMode.DSE_6, 0);
+        List<String> warnings = loadAndCollectWarnings(directory, StorageCompatibilityMode.DSE_6_8, 0);
         assertThat(warnings).hasSize(1);
         assertThat(warnings.get(0)).startsWith("Left DSE 6 hints file " + dseFile +
                                                " in place, it cannot be dispatched: " + reason);
@@ -174,14 +174,14 @@ public class DseHintsFileTest
     @Test
     public void catalogLoadIsSilentInBothModes() throws IOException
     {
-        for (InternodeCompatibilityMode mode : new InternodeCompatibilityMode[]{ InternodeCompatibilityMode.NONE,
-                                                                                 InternodeCompatibilityMode.DSE_6 })
+        StorageCompatibilityMode modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ modeBefore, StorageCompatibilityMode.DSE_6_8 })
         {
             File directory = new File(folder.newFolder());
             Path dseFile = install(directory, DseVersion.DSE_6_8_65);
             Path second = install(directory, DseVersion.DSE_6_9_26, false);
 
-            int stores = mode == InternodeCompatibilityMode.DSE_6 ? 2 : 0;
+            int stores = mode == StorageCompatibilityMode.DSE_6_8 ? 2 : 0;
             assertThat(loadAndCollectEvents(directory, mode, stores)).as("log of the catalog load in " + mode)
                                                                      .isEmpty();
             assertThat(list(directory)).containsExactlyInAnyOrder(dseFile.getFileName().toString(),
@@ -203,10 +203,10 @@ public class DseHintsFileTest
                                                   Clock.Global.currentTimeMillis(), ImmutableMap.of());
         HintsWriter.create(directory, own).close();
 
-        assertThat(loadAndCollectWarnings(directory, InternodeCompatibilityMode.DSE_6, 1)).isEmpty();
+        assertThat(loadAndCollectWarnings(directory, StorageCompatibilityMode.DSE_6_8, 1)).isEmpty();
     }
 
-    private void assertDseFileUntouched(InternodeCompatibilityMode mode, DseVersion version) throws IOException
+    private void assertDseFileUntouched(StorageCompatibilityMode mode, DseVersion version) throws IOException
     {
         File directory = new File(folder.newFolder());
         Path dseFile = install(directory, version);
@@ -224,10 +224,10 @@ public class DseHintsFileTest
         File directory = new File(folder.newFolder());
         Path dseFile = install(directory, version);
         byte[] before = Files.readAllBytes(dseFile);
-        InternodeCompatibilityMode previous = DatabaseDescriptor.getInternodeCompatibilityMode();
+        StorageCompatibilityMode previous = DatabaseDescriptor.getStorageCompatibilityMode();
         try
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
             assertThat(HintsDescriptor.isHintFileName(dseFile)).isTrue();
             HintsCatalog catalog = HintsCatalog.load(directory, ImmutableMap.of());
             HintsDescriptor descriptor = catalog.stores().findFirst().get().poll();
@@ -239,7 +239,7 @@ public class DseHintsFileTest
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(previous);
+            DatabaseDescriptor.setStorageCompatibilityMode(previous);
         }
         assertThat(HintsDescriptor.isHintFileName(dseFile)).isFalse();
         assertThat(Files.readAllBytes(dseFile)).isEqualTo(before);
@@ -301,7 +301,7 @@ public class DseHintsFileTest
     }
 
     /** Loads the catalog in the given mode, asserts the number of stores it found, returns its WARN messages. */
-    private static List<String> loadAndCollectWarnings(File directory, InternodeCompatibilityMode mode,
+    private static List<String> loadAndCollectWarnings(File directory, StorageCompatibilityMode mode,
                                                        int expectedStores)
     {
         return messages(loadAndCollectEvents(directory, mode, expectedStores), Level.WARN);
@@ -316,7 +316,7 @@ public class DseHintsFileTest
     }
 
     /** Loads the catalog in the given mode, asserts the number of stores it found, returns what it logged. */
-    private static List<ILoggingEvent> loadAndCollectEvents(File directory, InternodeCompatibilityMode mode,
+    private static List<ILoggingEvent> loadAndCollectEvents(File directory, StorageCompatibilityMode mode,
                                                             int expectedStores)
     {
         Logger catalogLogger = (Logger) LoggerFactory.getLogger(HintsCatalog.class);
@@ -325,10 +325,10 @@ public class DseHintsFileTest
         appender.start();
         catalogLogger.addAppender(appender);
         descriptorLogger.addAppender(appender);
-        InternodeCompatibilityMode previous = DatabaseDescriptor.getInternodeCompatibilityMode();
+        StorageCompatibilityMode previous = DatabaseDescriptor.getStorageCompatibilityMode();
         try
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
             HintsCatalog catalog = HintsCatalog.load(directory, ImmutableMap.of());
             assertThat(catalog.stores().count()).isEqualTo(expectedStores);
             assertThat(catalog.hasFiles()).isEqualTo(expectedStores > 0);
@@ -336,7 +336,7 @@ public class DseHintsFileTest
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(previous);
+            DatabaseDescriptor.setStorageCompatibilityMode(previous);
             catalogLogger.detachAppender(appender);
             descriptorLogger.detachAppender(appender);
             appender.stop();
