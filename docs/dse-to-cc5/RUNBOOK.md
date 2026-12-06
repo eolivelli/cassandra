@@ -1815,8 +1815,8 @@ same remedy.
   decode) — never the disk failure policy; tried again at the next start. If it stays, report it;
   `nodetool truncatehints` deletes it, and F3 brings its writes.
 * WARN `Skipped <t> hints of unknown tables and <c> of unknown columns in DSE 6 hints file <file>; last: <…>` (at most
-  once a minute per file) — hints of tables or columns dropped on DSE while it held them; the hints of unknown columns
-  are lost writes: F3 brings them.
+  once a minute per file) — hints of DSE-only tables (such as `system_distributed.nodesync_status`, expected) or of
+  tables or columns dropped on DSE while it held them; the hints of unknown columns are lost writes: F3 brings them.
 * A DSE hints file for a host not in the ring stays on disk (`nodetool listpendinghints` then fails with `error: null`):
   section 3b step 0 stops on it; remove it with `nodetool truncatehints` (or `auto_hints_cleanup_enabled`) if the
   upgrade owner decides so.

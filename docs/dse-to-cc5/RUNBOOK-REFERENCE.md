@@ -1619,12 +1619,13 @@ from the staging (section 3), then 3a.
    delivered hints may be delivered twice (section 4). What can happen to a DSE file:
    - a file cut short in its last record (DSE stopped while writing it) is delivered up to the cut, with the standard
      WARN `Unexpected EOF replaying hints …`, then deleted;
-   - hints of a table or a column this node does not know (dropped on DSE while the hints waited) are skipped:
+   - hints of a table or a column this node does not know (a DSE-only table, such as
+     `system_distributed.nodesync_status`, or one dropped on DSE while the hints waited) are skipped:
      `Skipped <t> hints of unknown tables and <c> of unknown columns in DSE 6 hints file <file>; last: <last>` (at most
      once a minute per file). A skipped hint of an unknown column is a lost write: repair that table after the switch
-     to `UPGRADING` (F3); one of a dropped table needs nothing, but a hint that also writes a known table of the same
-     keyspace and partition (a batch over both) is skipped whole, its writes to the known table included: repair that
-     table at F3 too;
+     to `UPGRADING` (F3); one of a DSE-only or dropped table needs nothing, but a hint that also writes a known table of
+     the same keyspace and partition (a batch over both) is skipped whole, its writes to the known table included:
+     repair that table at F3 too;
    - a file that cannot be dispatched at all (compressed or encrypted, a `-v1` name with another version, a header
      failing its checksum, cut in its header or its parameters) stays in place: `Left DSE 6 hints file <path> in place,
      it cannot be dispatched: <reason>`, at every start. A read error in the middle of a dispatch (a damaged record, a
