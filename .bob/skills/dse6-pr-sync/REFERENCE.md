@@ -519,9 +519,9 @@ Nothing is done for that PR, nor for the PRs above it.
 
 The status and a plan run the same check on every PR.
 
-Other texts of this kind: `GitHub lists at most 250 commits of a PR …` (the check cannot be done), `#<n> has <k> merge
-commit(s) among its own commits` (only the preview and integration PRs may have them: did it keep the preview's commits
-when its base changed?), `the PR has no commits`. Report the line and the offending e-mails; nothing is pushed for that
+Other texts of this kind: `GitHub lists <k> of the <t> commits of #<n> …` (the check cannot be done), `#<n> has <k>
+merge commit(s) among its own commits` (only the preview and integration PRs may have them: did it keep the preview's
+commits when its base changed?), `the PR has no commits`. Report the line and the offending e-mails; nothing is pushed for that
 PR or the PRs above it.
 
 <a id="stop-foreign"></a>

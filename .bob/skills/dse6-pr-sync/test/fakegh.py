@@ -31,8 +31,11 @@
 #
 # State file keys: login; saml (gh cannot reach datastax/cassandra), saml_no_url (the SAML error has no SSO URL),
 # auth_fail (gh auth status fails), rate_exhausted (the unauthenticated REST budget is used up); eol.prs, eol.labels;
-# origin.prs, origin.labels. An eolivelli PR: number, head, base, state (OPEN, CLOSED), title, body, draft, labels,
-# comments, gh_drop_commit (GitHub lists one commit less than git) and gh_authors (the author emails GitHub lists for
+# commits_page (the size of a page of the commits query, default 100), commits_fail_page (the commits query fails in
+# place of that page, the first being 1); origin.prs, origin.labels. An eolivelli PR: number, head, base, state (OPEN,
+# CLOSED), title, body, draft, labels,
+# comments, gh_drop_commit (GitHub lists one commit less than git), gh_total (GitHub's count of the PR's commits, in
+# place of the number it lists) and gh_authors (the author emails GitHub lists for
 # each commit, oldest first, in place of those of git). An origin PR: number, head, base, state (open,
 # merged, closed), title, body, draft, labels, author, head_repo, head_sha, merged_at, merge_commit; for a merge:
 # reviews ([{user, state, commit_id}], oldest first), threads ([{isResolved}]), mergeable (true, false or null) and
@@ -76,11 +79,17 @@ FLAGS = {
 }
 # The flags that may be given more than once (their values are kept as a list).
 MULTI = {'--raw-field', '--field'}
-# The only GraphQL query the skill sends: the review threads of a PR.
+# The GraphQL queries the skill sends: the review threads of an origin PR, and the commits of an eolivelli PR in pages.
 THREADS_QUERY = ('query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) {'
                  ' pullRequest(number: $n) { reviewThreads(first: 100) { totalCount nodes { isResolved } } } } }')
+COMMITS_QUERY = ('query($owner: String!, $name: String!, $n: Int!, $endCursor: String) {'
+                 ' repository(owner: $owner, name: $name) { pullRequest(number: $n) {'
+                 ' commits(first: 100, after: $endCursor) { totalCount pageInfo { hasNextPage endCursor }'
+                 ' nodes { commit { oid authors(first: 100) { nodes { email } } } } } } } }')
+# The commits of a page of COMMITS_QUERY (the state's commits_page makes it smaller, for a short scenario).
+COMMITS_PAGE = 100
 EOL_FIELDS = {'number', 'title', 'url', 'state', 'isDraft', 'headRefName', 'baseRefName', 'headRefOid', 'labels',
-              'body', 'commits'}
+              'body'}
 ORIGIN_VIEW_FIELDS = {'number', 'state', 'baseRefName'}
 ORIGIN_LIST_FIELDS = {'number', 'headRepositoryOwner'}
 
@@ -161,8 +170,7 @@ def eol_obj(p):
             'url': 'https://github.com/%s/pull/%d' % (EOL_REPO, p['number']),
             'state': p.get('state', 'OPEN'), 'isDraft': p.get('draft', True), 'headRefName': p['head'],
             'baseRefName': p['base'], 'headRefOid': branch_sha(EOL, p['head']),
-            'labels': [{'name': x} for x in p.get('labels', [])], 'body': p.get('body', ''),
-            'commits': eol_commits(p)}
+            'labels': [{'name': x} for x in p.get('labels', [])], 'body': p.get('body', '')}
 
 
 # ── origin PRs, as the REST API returns them ─────────────────────────────────
@@ -251,6 +259,30 @@ def log(argv):
     if os.environ.get('MOCK_LOG'):
         with open(os.environ['MOCK_LOG'], 'a') as f:
             f.write(json.dumps(argv) + '\n')
+
+
+def commit_pages(s, o, fields):
+    """Prints the pages of the commits of an eolivelli PR, as gh api graphql does: the first only without --paginate.
+    The cursor is not modelled: like gh, the fake walks the pages itself."""
+    raw = [f.partition('=')[0] for f in o.get('--raw-field', [])]
+    if sorted(raw) != ['name', 'owner', 'query'] or [f.partition('=')[0] for f in o.get('--field', [])] != ['n']:
+        die('fake gh: the commits query takes query, owner and name as --raw-field and n as --field')
+    if '--method' in o or fields['owner'] + '/' + fields['name'] != EOL_REPO:
+        die('fake gh: unexpected GraphQL call: %s' % json.dumps(fields))
+    x = [p for p in s['eol']['prs'] if p['number'] == int(fields['n'])]
+    if not x:
+        die('GraphQL: Could not resolve to a PullRequest with the number of %s. (repository.pullRequest)' % fields['n'])
+    nodes = [{'commit': {'oid': c['oid'], 'authors': {'nodes': c['authors']}}} for c in eol_commits(x[0])]
+    total = x[0].get('gh_total', len(nodes))
+    size = max(1, s.get('commits_page', COMMITS_PAGE))
+    for k, i in enumerate(range(0, max(len(nodes), 1), size), 1):
+        if k == s.get('commits_fail_page'):
+            die('gh: Bad Gateway (HTTP 502)')
+        jqout({'data': {'repository': {'pullRequest': {'commits': {
+            'totalCount': total, 'pageInfo': {'hasNextPage': i + size < len(nodes), 'endCursor': str(i + size)},
+            'nodes': nodes[i:i + size]}}}}}, o.get('--jq'))
+        if not o.get('--paginate'):
+            break
 
 
 def graphql(s, fields):
@@ -423,7 +455,10 @@ def gh(args):
             if not eq:
                 die('field "%s" requires a value separated by an \'=\' sign' % f)
             fields[k] = v
-        if pos[0] == 'graphql':
+        if pos[0] == 'graphql' and fields.get('query') == COMMITS_QUERY:
+            commit_pages(s, o, fields)
+            return
+        elif pos[0] == 'graphql':
             if fields.get('owner') == 'datastax' and s.get('saml'):
                 saml_error(s)
             code, obj = graphql(s, fields)

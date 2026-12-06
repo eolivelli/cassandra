@@ -751,6 +751,35 @@ def t_author_variants():
           and 'co-author Someone <%s>' % OTHER in out and 'MISMATCH' in out, out + err)
 
 
+def t_author_pages():
+    print('author check: the commits of a PR read in more than one page')
+    e = Env('author_pages')
+    e.branch('dse6/p01-fixtures', 'main', ['f01a', 'f01b', 'f01c', 'f01d', 'f01e'])
+    e.eolpr(77, 'dse6/p01-fixtures', FEAT)
+    e.load()
+    e.st['commits_page'] = 2
+    e.save()
+    rc, out, err = e.run('--check', '77')
+    paged = [c for c in map(json.loads, read(e.calls).splitlines()) if c[:3] == ['gh', 'api', 'graphql']]
+    check('--check 77: OK with its five commits, read in three pages', rc == 0
+          and 'AUTHOR_CHECK=OK (5 commit(s), every author email at ibm.com, no co-authors)' in out
+          and 'MISMATCH' not in out and paged and all('--paginate' in c for c in paged), out + err)
+    e.load()
+    e.st['commits_fail_page'] = 2
+    e.save()
+    rc, out, err = e.run('--check', '77')
+    check('a page that fails: exit code 3, the commits of the first page not used', rc == 3
+          and 'ERROR: cannot read the commits of eolivelli/cassandra#77' in err and 'AUTHOR_CHECK' not in out,
+          out + err)
+    e.load()
+    del e.st['commits_fail_page']
+    e.eol_pr(77)['gh_total'] = 7
+    e.save()
+    rc, out, err = e.run()
+    check('GitHub lists fewer commits than it counts: STOP', nexts(out) == {'77': 'STOP'}
+          and 'GitHub lists 5 of the 7 commits of #77' in out, out + err)
+
+
 def t_ibm_authors():
     print('author check: commits by two authors at ibm.com in a middle PR: OK, the PRs above it are ported too')
     e = Env('ibm_authors')
@@ -3741,7 +3770,7 @@ def t_skill_files():
 
 
 TESTS = [t_full_port, t_check_single, t_restack, t_base_change, t_retarget, t_retarget_conflict, t_lease, t_bad_author,
-         t_author_variants, t_ibm_authors, t_author_lookalikes, t_author_github_side, t_author_email_re,
+         t_author_variants, t_author_pages, t_ibm_authors, t_author_lookalikes, t_author_github_side, t_author_email_re,
          t_retarget_ibm_authors, t_saml, t_label_missing, t_eol_label_created, t_retarget_partial, t_fork_origin,
          t_closed_origin, t_create_fails, t_rerun_plan, t_half_retarget, t_two_stacks, t_cycle, t_stop_in_stack,
          t_merged_commits, t_guards, t_preview, t_preview_guards, t_dse51, t_dse51_merged_commits, t_docs_root,

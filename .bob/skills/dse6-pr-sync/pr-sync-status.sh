@@ -170,8 +170,6 @@ STACK_GLOBS="${STACK_GLOBS// / and }"
 BRANCH_RE="^(($STACK_ALT)/[A-Za-z0-9._/-]+|$PREVIEW_BRANCH|$INTEG_BRANCH)\$"
 # The preview PR: a draft, with this title prefix.
 PREVIEW_TITLE="HCD-608: [PREVIEW]"
-# GitHub lists at most this many commits of a PR.
-GH_COMMITS_MAX=250
 # Actions that write to datastax/cassandra (blocked when gh cannot reach it).
 ORIGIN_WRITES=" RETARGET PORT UPDATE RESTACK BASE ORIGIN_LABEL BODY FEAT_CREATE FEAT_PUSH FEAT_FORCE_ORIGIN FEAT_ORIGIN_PR "
 # Actions that change an origin branch or base (a PR stacked on it waits for them in --check).
@@ -401,11 +399,20 @@ FEAT_EOL_PRS=$(gh pr list --repo "$EOLIVELLI_REPO" --head "$FEAT_BRANCH" --state
   die "cannot read the PRs of $FEAT_BRANCH on $EOLIVELLI_REPO: $(tr '\n' ' ' <"$TMP/gh.err")"
 SOURCE_PRS=$(jq -c --arg f "$FEAT_BRANCH" 'map(select(.headRefName != $f))' <<<"$SOURCE_PRS")
 
-# pr_commits <n>: the PR's own commits as GitHub lists them, [{sha, emails: [author and co-authors]}].
+# pr_commits <n>: the PR's own commits as GitHub lists them, [{sha, emails: [author and co-authors], total}], total
+# being GitHub's count of the PR's commits. Read in pages: gh pr view --json commits gives the first 100 only.
+COMMITS_QUERY='query($owner: String!, $name: String!, $n: Int!, $endCursor: String) {'
+COMMITS_QUERY+=' repository(owner: $owner, name: $name) { pullRequest(number: $n) {'
+COMMITS_QUERY+=' commits(first: 100, after: $endCursor) { totalCount pageInfo { hasNextPage endCursor }'
+COMMITS_QUERY+=' nodes { commit { oid authors(first: 100) { nodes { email } } } } } } } }'
 pr_commits() {
-  gh pr view "$1" --repo "$EOLIVELLI_REPO" --json commits \
-    --jq '[.commits[] | {sha: .oid, emails: [.authors[].email]}]' 2>"$TMP/gh.err" ||
-    die "cannot read the commits of $EOLIVELLI_REPO#$1: $(tr '\n' ' ' <"$TMP/gh.err")"
+  local out
+  out=$(gh api graphql --paginate --raw-field query="$COMMITS_QUERY" --raw-field owner="${EOLIVELLI_REPO%%/*}" \
+    --raw-field name="${EOLIVELLI_REPO#*/}" --field n="$1" \
+    --jq '.data.repository.pullRequest.commits as $c | $c.nodes[]
+          | {sha: .commit.oid, emails: [.commit.authors.nodes[].email], total: $c.totalCount}' \
+    2>"$TMP/gh.err") || die "cannot read the commits of $EOLIVELLI_REPO#$1: $(tr '\n' ' ' <"$TMP/gh.err")"
+  jq -cs '.' <<<"$out" || die "cannot read the commits of $EOLIVELLI_REPO#$1: bad JSON"
 }
 
 # ── datastax/cassandra (read only: gh when it can, else unauthenticated REST) ────────────────────────────────────────
@@ -1061,6 +1068,7 @@ on_origin_base() {
 # read stops the script.
 evaluate() {
   local num="$1" pr title head base sha labelled commits n_commits bad gh_shas base_sha git_log git_shas git_bad
+  local gh_total
   local origin match o_num o_state o_base o_head o_sha o_author o_repo o_labelled o_branch_sha
   local lower="" l_num="" lo="null" lo_state="none" lo_num="" lo_tip="" lo_base="" lo_merge="" lo_main="" lo_into=""
   local target_sha="${TARGET_SHA:-${EOL_SHA_OF[$FEAT_BRANCH]:-}}"
@@ -1078,6 +1086,8 @@ evaluate() {
   progress "Checking #$num ($head)..."
   commits=$(pr_commits "$num")
   n_commits=$(jq 'length' <<<"$commits")
+  gh_total=$(jq '.[0].total // 0' <<<"$commits")
+  commits=$(jq -c 'map(del(.total))' <<<"$commits")
   # GitHub lists the git author first, then the co-authors of the trailers (its email whatever the GitHub account).
   # Shown like range_log shows them: an empty or null email as (no email), a tab as <TAB> (and a newline as <LF>).
   bad=$(jq -r --arg r "$AUTHOR_EMAIL_RE" '[.[]
@@ -1241,8 +1251,9 @@ evaluate() {
   elif [[ -n "$preview_inside" && "$base" == "$PREVIEW_BRANCH" ]]; then
     cls=STOP; preview_conflict=yes
     text="#$num is merged into the preview branch $PREVIEW_BRANCH, so it cannot have it as base on $EOLIVELLI_REPO; tell the user."
-  elif [[ "$n_commits" -ge "$GH_COMMITS_MAX" ]]; then
-    cls=STOP; text="GitHub lists at most $GH_COMMITS_MAX commits of a PR and #$num has $n_commits or more, so its author check cannot be done; tell the user."
+  elif [[ "$gh_total" -ne "$n_commits" ]]; then
+    cls=STOP; text="GitHub lists $n_commits of the $gh_total commits of #$num, so its author check cannot be done;"
+    text+=" tell the user."
   elif [[ "$head" != "$PREVIEW_BRANCH" && "$head" != "$INTEG_BRANCH" && "$own_merges" -gt 0 ]]; then
     cls=STOP; text="#$num has $own_merges merge commit(s) among its own commits (did it keep the preview's commits when its base changed?): only the preview and integration PRs may have them; tell the user."
   elif [[ -z "$base_sha" ]]; then

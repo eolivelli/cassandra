@@ -31,7 +31,8 @@ contacts GitHub.** Instead:
   URLs left out (one scenario runs the unmodified script and expects that check to refuse the local remotes);
 - `fakegh.py` stands in for `gh` and `curl`, backed by a JSON state file per scenario: the PRs of both
   repositories, their labels and comments, SAML blocking, a used-up REST budget; for the merges, the reviews of an
-  origin PR, its review threads (the one GraphQL query the skill sends), the check runs and commit statuses of a
+  origin PR, its review threads and the commits of an eolivelli PR, in pages (the two GraphQL queries the skill sends;
+  `commits_page` makes a page smaller), the check runs and commit statuses of a
   commit, whether a PR can be merged, `gh pr ready`, and the squash merge through the API (pinned to a head SHA,
   refused with HTTP 409 when the head moved, the head branch deleted and the PRs on it given the merged PR's base, as
   a repository set up so does), and the title and body edits of an origin PR (`gh pr edit --title --body-file`,
@@ -89,6 +90,8 @@ and findutils (`date -d`, `find -delete`), as the skill itself does.
 - The fake lists a commit's authors as git records them (the author, then the `Co-authored-by` emails), as GitHub
   does; a scenario sets other ones with `gh_authors`. Whether GitHub adds `Co-authored-by` lines to a squash merged
   through the API with an explicit message is not known: `merge_coauthors` makes the fake add them.
+- The fake ignores the cursor of the commits query and walks the pages itself, as gh does with `--paginate`; it models
+  no limit of GitHub on a PR's commit list (a scenario sets `gh_total` for a list shorter than GitHub's count).
 - The scenarios run in the C locale; `t_author_email_re` alone checks the author email pattern in C.UTF-8 too.
 
 ## Scenarios
@@ -104,6 +107,7 @@ and findutils (`date -d`, `find -delete`), as the skill itself does.
 | `t_lease` | A branch moved between the plan and its run: the preflight stops; a force-push refused by its own lease |
 | `t_bad_author` | A bad author in a middle PR: it is `STOP`, the PRs above it `SKIP`, the others are ported |
 | `t_author_variants` | A `Co-authored-by` trailer, and git and GitHub listing different commits: `STOP` |
+| `t_author_pages` | GitHub's commit list of a PR read in three pages (the fake's `commits_page` = 2, five commits): author check `OK`; a page that fails: exit code 3, no partial list used; GitHub listing fewer commits than it counts: `STOP` |
 | `t_ibm_authors` | A middle PR with commits by two authors at `ibm.com` (one with the domain in capitals): author check `OK`, the PRs above it ported too, the authors kept on origin |
 | `t_author_lookalikes` | Author emails not at `ibm.com` (`someone@example.com`, `x@us.ibm.com`, `x@ibm.com.example.org` and `x@IBM.COM.example.org`, `x@IBM.com.`, `x@notibm.com`, `x.ibm.com@example.com`, `@ibm.com`, `a@b@ibm.com`, a space, a tab, an empty email), a tab inside an email at `ibm.com` followed by a co-author not at `ibm.com` (shown as `<TAB>`, the co-author not hidden), and a co-author at `ibm.com` on a commit by the owner: each a `STOP` with `BAD AUTHORS` on both the git and the GitHub side, the PR above one `SKIP`, a good PR next to them ported |
 | `t_author_github_side` | GitHub listing other authors than git (the fake's `gh_authors`): no email, no author, a second author without a trailer, another email, an email with a newline, a co-author without email: `STOP` with `BAD AUTHORS: git: none; GitHub: …`; a tab in the git email while GitHub lists a clean one: `BAD AUTHORS: git: …; GitHub: none` |
