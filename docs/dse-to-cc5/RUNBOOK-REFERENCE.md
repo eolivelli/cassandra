@@ -1806,9 +1806,12 @@ Causes, in order:
   they expire (the smallest `gc_grace_seconds` of their tables, capped by `-Dcassandra.maxHintTTL`) or that DSE node is
   upgraded (HCD 2.0 acknowledges the hints it drops).
 
-Remedy when the WARN repeats for the same file and NodeSync is off: `nodetool truncatehints <address>`
-on the upgraded node deletes all the hints pending for that node; the repair after the switch to `UPGRADING` (F3) brings
-their writes to it.
+When the WARN repeats for the same file and NodeSync is off, check that DSE node (down or overloaded: `nodetool status`,
+`nodetool tpstats` and `system.log` on it) and the messaging log of the upgraded node first: any page that fails or
+times out gives the WARN, not only a hint DSE drops. With both nodes and the connection between them healthy, the hints
+behind a dropped hint wait until it expires; to give them up instead, `nodetool truncatehints <address>` on the upgraded
+node deletes all the hints pending for that node, not only that file's, and the repair after the switch to `UPGRADING`
+(F3) brings their writes to it.
 
 <a id="s3b-tools"></a>**Offline sstable tools** on an upgraded node (`sstabledump`, `sstablemetadata` and the others of
 `<hcd>/tools/bin`): run them with HCD 2.0's `conf/cassandra.yaml`, the one of the DSE 6 mode: the tools follow its
