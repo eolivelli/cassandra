@@ -173,7 +173,7 @@ final class HintsDispatcher implements AutoCloseable
         {
             HintDiagnostics.pageFailureResult(this, success, failures, timeouts);
             if (DseCompat.isPre40Layout(messagingVersion))
-                warnUnacknowledgedByDse6(failures + timeouts);
+                warnUnacknowledgedByDse(failures + timeouts);
             return Action.ABORT;
         }
         else
@@ -183,11 +183,11 @@ final class HintsDispatcher implements AutoCloseable
         }
     }
 
-    /** DSE 6 does not acknowledge a hint it drops: such a hint holds back the file until it expires. */
-    private void warnUnacknowledgedByDse6(long unacknowledged)
+    /** DSE does not acknowledge a hint it drops: such a hint holds back the file until it expires. */
+    private void warnUnacknowledgedByDse(long unacknowledged)
     {
-        NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, "dse6-unacknowledged-hints-" + address, 10, TimeUnit.MINUTES,
-                         "Hints not acknowledged by DSE 6 node {}: {} in file {}; " +
+        NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, "dse-unacknowledged-hints-" + address, 10, TimeUnit.MINUTES,
+                         "Hints not acknowledged by DSE node {}: {} in file {}; " +
                          "see RUNBOOK-REFERENCE.md \"Hints to DSE nodes\"",
                          address, unacknowledged, reader.descriptor().fileName());
     }
