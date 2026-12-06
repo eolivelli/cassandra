@@ -18,9 +18,9 @@ package org.apache.cassandra.net;
 
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 
-import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -34,8 +34,8 @@ import org.apache.cassandra.service.DseUpgradeMarker;
 import org.apache.cassandra.utils.FBUtilities;
 
 /**
- * Gossip helpers that tell DSE peers apart, in the DSE 6 mode, where a DSE peer is a peer the node knows at a pre-4.0
- * messaging version ({@link DseDialectVersions#isPre40}) or one gossiping a DSE {@code NET_VERSION}.
+ * Gossip helpers that tell DSE peers apart, where a DSE peer is a peer the node knows at a pre-4.0 messaging version
+ * ({@link DseDialectVersions#isPre40}) or one gossiping a DSE {@code NET_VERSION}.
  */
 public final class DsePeers
 {
@@ -64,7 +64,7 @@ public final class DsePeers
     }
 
     /** The {@code NET_VERSION} a node gossips, or -1 when the state is null or has none or one that is not a number. */
-    static int gossipedNetVersion(EndpointState state)
+    public static int gossipedNetVersion(EndpointState state)
     {
         VersionedValue netVersion = state == null ? null : state.getApplicationState(ApplicationState.NET_VERSION);
         return netVersion == null ? -1 : parseNetVersion(netVersion.value);
@@ -95,24 +95,30 @@ public final class DsePeers
     /** In the DSE 6 mode, at startup after gossip settles: warns when no DSE peer is known, as the mode may end. */
     public static void warnIfNoneKnownAtStartup()
     {
-        if (DseCompat.enabled() && !knowsDsePeer())
+        if (DseCompat.enabled() && knownDsePeers().isEmpty())
             logger.warn("No DSE peers found: once every node runs this software, delete the DSE 6 upgrade marker {} " +
                         "and restart the node with storage_compatibility_mode UPGRADING", DseUpgradeMarker.path());
     }
 
     /**
-     * True when a gossip endpoint that has not left the ring is at the pre-4.0 dialect (which includes the saved peers
-     * stored with a DSE 6 release) or gossips a DSE {@code NET_VERSION}.
+     * The DSE peers this node knows, sorted: those at the pre-4.0 dialect (a DSE peer that is down is seeded there from
+     * its stored release) and those gossiping a DSE {@code NET_VERSION}, unless they left the ring. None in a tool.
      */
-    @VisibleForTesting
-    static boolean knowsDsePeer()
+    public static Set<InetAddressAndPort> knownDsePeers()
     {
-        InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
+        Set<InetAddressAndPort> peers = new TreeSet<>();
+        // reading the versions would create the messaging service
+        if (DatabaseDescriptor.isClientOrToolInitialized())
+            return peers;
         EndpointMessagingVersions versions = MessagingService.instance().versions;
+        for (InetAddressAndPort peer : versions.endpoints())
+            if (DseDialectVersions.isPre40(versions, peer))
+                peers.add(peer);
         for (Map.Entry<InetAddressAndPort, EndpointState> e : Gossiper.instance.endpointStateMap.entrySet())
-            if (!e.getKey().equals(self) && !hasLeftTheRing(e.getValue())
-                && (gossipedDseVersion(e.getValue()) >= 0 || DseDialectVersions.isPre40(versions, e.getKey())))
-                return true;
-        return false;
+            if (gossipedDseVersion(e.getValue()) >= 0)
+                peers.add(e.getKey());
+        peers.remove(FBUtilities.getBroadcastAddressAndPort());
+        peers.removeIf(peer -> hasLeftTheRing(Gossiper.instance.getEndpointStateForEndpoint(peer)));
+        return peers;
     }
 }
