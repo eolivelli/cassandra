@@ -1637,9 +1637,9 @@ from the staging (section 3), then 3a.
      `error: null`): remove it with `nodetool truncatehints` once the upgrade owner agrees (`auto_hints_cleanup_enabled`
      removes it too).
    Before the switch to `UPGRADING` (section 5, F1) no DSE hints file may be left on any node: `find <hints_dir>
-   -name '*-v1.hints'` prints nothing (its `-Statistics.hints` and `.crc32` companions go with it); a DSE file still
-   there when the node leaves the DSE 6 mode is no longer loaded.
-   *(Delivery in place, the cut file and the skipped hints: unit and in-JVM tests only.)*
+   -name '*-v1.hints'` prints nothing (its `.crc32` companion goes with it); a DSE file still there when the node leaves
+   the DSE 6 mode is no longer loaded. *(Delivery in place, the cut file and the skipped hints: unit and in-JVM tests
+   only.)*
 
    Then expect in its `system.log`: `DSE compatibility mode: connecting to the DSE peers [<peers>] with the pre-4.0
    handshake`. Check `nodetool status` (all `UN`) on this node and on a DSE
@@ -1783,7 +1783,7 @@ ls -l <hints_dir> | grep -E ' <host id>-[0-9]+-v[0-9]+\.hints$'
 df -h <hints_dir>
 ```
 with the host id of each upgraded node from `nodetool status` (DSE 6.9.26's nodetool has no `listpendinghints`);
-the `ls` line lists the hints files DSE holds for that node (not their `-Statistics.hints` companions), and prints
+the `ls` line lists the hints files DSE holds for that node (not their `.crc32` companions), and prints
 nothing when there are none. A size that keeps growing fast between checks means writes keep timing out on an
 upgraded node, and a file system short of space puts the DSE node at risk: report either to the upgrade owner.
 
@@ -3074,8 +3074,8 @@ longer loaded).
 * WARN `Left DSE 6 hints file <path> in place, it cannot be dispatched: <reason>` — at load: the file is compressed or
   encrypted (which section 1 rules out and the preflight blocks with `HINTS_COMPRESSION`), has a `-v1` name with another
   version, a header that fails its checksum, is cut or has unreadable parameters. Its hints are not delivered; P7 fails
-  while it is there. Stop and report to the upgrade owner; once decided, move the file and its companions
-  (`-Statistics.hints`, `.crc32`) out of the hints directory and repair the tables after the switch to `UPGRADING` (F3).
+  while it is there. Stop and report to the upgrade owner; once decided, move the file and its `.crc32` companion out of
+  the hints directory and repair the tables after the switch to `UPGRADING` (F3).
 * WARN `Marked DSE 6 hints file <file> as corrupt, left in place: <cause>` — a read error during the delivery (a damaged
   record, a hint that does not decode); never the disk failure policy. The delivery is tried again at the next start;
   `nodetool truncatehints` deletes the file. Report it; if it stays, truncate it and repair the tables after F3.
