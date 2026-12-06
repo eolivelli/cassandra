@@ -1058,8 +1058,11 @@ rolling restart; not validated).
 every 10 minutes per node). DSE does not acknowledge a hint it drops, so the file is sent again from that page. Once is
 harmless. If that DSE node logs `Cannot write message READS.NODESYNC ... to legacy node`, NodeSync runs there: turn it
 off on every DSE node as section 1 item 3 says, and the file finishes; do not truncate its hints. Otherwise, repeating
-across 10-minute periods for the same file: run `nodetool truncatehints <address>` on the upgraded node (it deletes every
-pending hint for that node); F3 brings the writes.
+across 10-minute periods for the same file: check that DSE node (down or overloaded: `nodetool status`, `nodetool
+tpstats` and `system.log` on it) and the messaging log of the upgraded node. With both nodes and the connection between
+them healthy, one cause is a hint in the file that DSE drops: the file and the later ones then wait until that hint
+expires. Truncate only to give up all the pending hints for that node, not only that file's: `nodetool truncatehints
+<address>` on the upgraded node; F3 brings the writes.
 
 <a id="s3b-tools"></a>**Offline sstable tools** on an upgraded node (`sstabledump`, `sstablemetadata` and the others of
 `<hcd>/tools/bin`): run them with HCD 2.0's `conf/cassandra.yaml`, the one of the DSE 6 mode, so that the transaction
