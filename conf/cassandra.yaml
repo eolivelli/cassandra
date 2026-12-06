@@ -2339,6 +2339,7 @@ drop_compact_storage_enabled: false
 # ** HCD_1: Stays compatible with the 4.x line in features, formats and component versions.
 # ** DSE_6_8, DSE_6_9: Transitional, for a cluster upgraded in place from DataStax Enterprise 6.8 or 6.9:
 #                the DSE 6 compatibility mode (see below).
+# ** DSE_5_1:     Transitional, for a cluster upgraded in place from DataStax Enterprise 5.1.51 (see below).
 # ** UPGRADING:   The cluster monitors the version of each node during this interim stage. This has a cost but ensures
 #                all new features, formats, versions, etc. are enabled safely.
 # ** NONE:        Start with all the new features and formats enabled.
@@ -2363,6 +2364,11 @@ storage_compatibility_mode: HCD_1
 # with a rolling restart, then NONE with another one.
 # See docs/dse-to-cc5/OVERVIEW.md, "How the compatibility mode works", and
 # docs/dse-to-cc5/RUNBOOK-REFERENCE.md, "A.1 Configuration of the mode, refused at startup".
+
+# DSE 5.1 compatibility mode: set storage_compatibility_mode to DSE_5_1 on every node of a cluster upgraded in place
+# from DataStax Enterprise 5.1.51. It requires sstable format big, paxos_variant v1 and compressors DSE 5.1 reads.
+# Once every node runs this software, end the upgrade as for DSE 6 above.
+# See docs/dse-to-cc5/RUNBOOK-DSE51.md, "A.1 Configuration of the mode, refused at startup".
 
 # Changes defaults considered production safest for HCD users
 # hcd_guardrail_defaults: false
