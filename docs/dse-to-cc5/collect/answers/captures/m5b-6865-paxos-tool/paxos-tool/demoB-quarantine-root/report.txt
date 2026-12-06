@@ -1,0 +1,12 @@
+DSE 6 rollback: open Paxos rounds of this node (dsepreflight 5.0.7.0-SNAPSHOT)
+Precondition, not verified by the tool: HCD 2.0 stopped after a successful drain (nodetool drain exited 0, DRAINED in system.log), DSE not started.
+Host: dse-node-3.lab; data center: dc1 (/tmp/m5b-demo/metadata/nodes/local); one data center in the nodes files
+Data directories: /tmp/m5b-demo/data
+Snapshot: pre-cc5-20261003T163700Z; schema read from: data directories
+system.paxos sstables read, each on its own (274 rows):
+  data directory: /tmp/m5b-demo/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-5-bti (bti bb, 137 rows, 0 open)
+  snapshot pre-cc5-20261003T163700Z: /tmp/m5b-demo/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/snapshots/pre-cc5-20261003T163700Z/bb-5-bti (bti bb, 137 rows, 0 open)
+
+Result: NOTHING_TO_READ (0 partitions with an open round; reads listed: 0 at SERIAL, 0 at LOCAL_SERIAL; 0 need no read, 0 cannot be protected, 0 need their serial consistency, 0 to check, 0 to handle by hand)
+
+cqlsh input written to /tmp/paxos-reads.cql (SERIAL, through any other node) and /tmp/paxos-reads-local-serial.cql (LOCAL_SERIAL, through another node of data center dc1): run them as their headers say, before DSE starts.

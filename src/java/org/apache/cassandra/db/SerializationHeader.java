@@ -38,7 +38,10 @@ import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.CompositeType;
 import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.db.rows.Cell;
+import org.apache.cassandra.db.rows.CellData;
 import org.apache.cassandra.db.rows.EncodingStats;
+import org.apache.cassandra.db.rows.UnfilteredSerializer;
 import org.apache.cassandra.exceptions.InvalidColumnTypeException;
 import org.apache.cassandra.exceptions.UnknownColumnException;
 import org.apache.cassandra.io.sstable.Descriptor;
@@ -49,7 +52,9 @@ import org.apache.cassandra.io.sstable.metadata.MetadataComponent;
 import org.apache.cassandra.io.sstable.metadata.MetadataType;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.ColumnMetadata;
+import org.apache.cassandra.schema.Dse51ColumnTypes;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.serializers.AbstractTypeSerializer;
 import org.apache.cassandra.utils.ByteBufferUtil;
@@ -70,6 +75,9 @@ public class SerializationHeader
 
     private final Map<ByteBuffer, AbstractType<?>> typeMap;
 
+    /** LIVE is written as Cassandra 3.x writes it, for an sstable of a 3.x version ({@link #forSSTableVersion}). */
+    private final boolean pre40LiveDeletionTime;
+
     private SerializationHeader(boolean isForSSTable,
                                 AbstractType<?> keyType,
                                 List<AbstractType<?>> clusteringTypes,
@@ -77,12 +85,24 @@ public class SerializationHeader
                                 EncodingStats stats,
                                 Map<ByteBuffer, AbstractType<?>> typeMap)
     {
+        this(isForSSTable, keyType, clusteringTypes, columns, stats, typeMap, false);
+    }
+
+    private SerializationHeader(boolean isForSSTable,
+                                AbstractType<?> keyType,
+                                List<AbstractType<?>> clusteringTypes,
+                                RegularAndStaticColumns columns,
+                                EncodingStats stats,
+                                Map<ByteBuffer, AbstractType<?>> typeMap,
+                                boolean pre40LiveDeletionTime)
+    {
         this.isForSSTable = isForSSTable;
         this.keyType = keyType;
         this.clusteringTypes = clusteringTypes;
         this.columns = columns;
         this.stats = stats;
         this.typeMap = typeMap;
+        this.pre40LiveDeletionTime = pre40LiveDeletionTime;
     }
 
     public static SerializationHeader makeWithoutStats(TableMetadata metadata)
@@ -138,9 +158,37 @@ public class SerializationHeader
              null);
     }
 
+    /**
+     * A header for messaging at {@code version}: at a pre-4.0 version (DSE modes only) one that refuses
+     * a local deletion time past 2038 as it writes it ({@link #withPre40DeletionTimeCheck}).
+     */
+    public static SerializationHeader forMessaging(TableMetadata metadata,
+                                                   RegularAndStaticColumns columns,
+                                                   EncodingStats stats,
+                                                   int version)
+    {
+        return DseCompat.isPre40Layout(version)
+               ? new Pre40SerializationHeader(metadata.partitionKeyType, metadata.comparator.subtypes(), columns, stats,
+                                              null, version)
+               : new SerializationHeader(false, metadata, columns, stats);
+    }
+
     public RegularAndStaticColumns columns()
     {
         return columns;
+    }
+
+    /**
+     * This header for the rows of an sstable of {@code version}: for a 3.x version (big {@code me}, DSE 5.1), one
+     * that writes LIVE with the local deletion time {@code Integer.MAX_VALUE} its 32-bit readers take for LIVE.
+     */
+    public SerializationHeader forSSTableVersion(Version version)
+    {
+        // a header of another version's writer (a scrub, a stream) does not carry its encoding over
+        boolean pre40 = isForSSTable && version.hasPre40Encoding();
+        if (pre40 == pre40LiveDeletionTime)
+            return this;
+        return new SerializationHeader(isForSSTable, keyType, clusteringTypes, columns, stats, typeMap, pre40);
     }
 
     public boolean hasStatic()
@@ -183,6 +231,41 @@ public class SerializationHeader
         out.writeUnsignedVInt(timestamp - stats.minTimestamp);
     }
 
+    /**
+     * This messaging header, refusing a local deletion time past 2038 as it writes it
+     * ({@link UnfilteredSerializer#checkPre40DeletionTime}): for what is serialized at the pre-4.0 {@code version}.
+     */
+    public SerializationHeader withPre40DeletionTimeCheck(int version)
+    {
+        assert !isForSSTable;
+        if (this instanceof Pre40SerializationHeader && ((Pre40SerializationHeader) this).version == version)
+            return this;
+        return new Pre40SerializationHeader(keyType, clusteringTypes, columns, stats, typeMap, version);
+    }
+
+    private static final class Pre40SerializationHeader extends SerializationHeader
+    {
+        private final int version;
+
+        private Pre40SerializationHeader(AbstractType<?> keyType,
+                                         List<AbstractType<?>> clusteringTypes,
+                                         RegularAndStaticColumns columns,
+                                         EncodingStats stats,
+                                         Map<ByteBuffer, AbstractType<?>> typeMap,
+                                         int version)
+        {
+            super(false, keyType, clusteringTypes, columns, stats, typeMap);
+            this.version = version;
+        }
+
+        @Override
+        public void writeLocalDeletionTime(long localDeletionTime, DataOutputPlus out) throws IOException
+        {
+            UnfilteredSerializer.checkPre40DeletionTime(localDeletionTime, version);
+            super.writeLocalDeletionTime(localDeletionTime, out);
+        }
+    }
+
     public void writeLocalDeletionTime(long localDeletionTime, DataOutputPlus out) throws IOException
     {
         out.writeUnsignedVInt32((int) (localDeletionTime - stats.minLocalDeletionTime));
@@ -199,10 +282,87 @@ public class SerializationHeader
         // LIVE DeletionTime has localDeletionTime=Long.MAX_VALUE which overflows the 32-bit delta encoding
         // (Long.MAX_VALUE - minLocalDeletionTime doesn't fit in an int). Write a zero delta instead;
         // the read side recognizes LIVE by markedForDeleteAt == Long.MIN_VALUE.
-        if (dt.isLive())
+        if (dt.isLive() && pre40LiveDeletionTime)
+            out.writeUnsignedVInt32(pre40LiveLocalDeletionTimeDelta());
+        else if (dt.isLive())
             writeLocalDeletionTime(stats.minLocalDeletionTime, out);
         else
             writeLocalDeletionTime(dt.localDeletionTime(), out);
+    }
+
+    /**
+     * Writes {@code dt} as {@link #writeDeletionTime(DeletionTime, DataOutputPlus)} does, but for a LIVE deletion
+     * time that DSE 6 may read: sent to a pre-4.0 peer (a DSE 6 node, in DSE 6 compatibility mode), or written in an
+     * sstable while sstables are written for DSE 6 ({@link DseCompat#writesForDse6()}), which reads
+     * them after a rollback. DSE 6, like Cassandra 3.x, reads the local deletion time as a 32-bit delta from the
+     * header's minimum and takes a deletion time for LIVE only when that time is {@code Integer.MAX_VALUE}: LIVE is
+     * written with the delta that decodes to it, as Cassandra 3.x writes it. With the zero delta of the default
+     * encoding DSE 6 would read LIVE as a deletion, and the row layout writes one for every complex column of a row as
+     * soon as one of them has a complex deletion: its digests would no longer match those of the data DSE 6 wrote.
+     * This software reads both encodings as LIVE ({@link #readDeletionTime}). Messages from 4.0 on, and sstables and
+     * messages without the mode, keep the default encoding.
+     *
+     * @param version the messaging version {@code dt} is serialized at
+     */
+    public void writeDeletionTime(DeletionTime dt, DataOutputPlus out, int version) throws IOException
+    {
+        if (dt.isLive() && isFor32BitReader(version))
+        {
+            writeTimestamp(dt.markedForDeleteAt(), out);
+            out.writeUnsignedVInt32(pre40LiveLocalDeletionTimeDelta(version));
+        }
+        else
+        {
+            writeDeletionTime(dt, out);
+        }
+    }
+
+    /**
+     * True for a header for messaging serialized at a pre-4.0 version, which only the DSE modes use, and
+     * for an sstable written for DSE 6.
+     */
+    private boolean isFor32BitReader(int version)
+    {
+        return isForSSTable ? DseCompat.writesForDse6() : DseCompat.isPre40Layout(version);
+    }
+
+    /**
+     * The delta a 32-bit reader adds to the header's minimum local deletion time to get {@code Integer.MAX_VALUE}, in
+     * 32-bit arithmetic as Cassandra 3.x computes it. The minimum fits in 32 bits, since no deletion time past 2038 is
+     * serialized at a pre-4.0 version or written in DSE 6 compatibility mode; a minimum past 2038 is refused as such a
+     * deletion time is ({@link UnfilteredSerializer#checkPre40DeletionTime}, and for an sstable
+     * {@link #checkDse6SSTableDeletionTime}), whether or not assertions are enabled. The minimum is never
+     * {@link Cell#NO_DELETION_TIME}, which those checks let through: {@link EncodingStats} stores its epoch instead.
+     */
+    private int pre40LiveLocalDeletionTimeDelta(int version)
+    {
+        if (isForSSTable)
+            checkDse6SSTableDeletionTime(stats.minLocalDeletionTime);
+        else
+            UnfilteredSerializer.checkPre40DeletionTime(stats.minLocalDeletionTime, version);
+        return pre40LiveLocalDeletionTimeDelta();
+    }
+
+    /**
+     * For big {@code me}: computed in 32 bits as its reader adds it, so a minimum outside
+     * {@code [0, Integer.MAX_VALUE]} (CASSANDRA-14092 data) wraps as the reader's sum does.
+     */
+    private int pre40LiveLocalDeletionTimeDelta()
+    {
+        return Integer.MAX_VALUE - (int) stats.minLocalDeletionTime;
+    }
+
+    /**
+     * Fails the write of a DSE 6 sstable (32-bit deletion times) with a deletion time past 2038; never fires, as
+     * the DSE modes cap deletion times as {@code HCD_1} does.
+     */
+    private static void checkDse6SSTableDeletionTime(long localDeletionTime)
+    {
+        if (localDeletionTime > CellData.MAX_DELETION_TIME_2038_LEGACY_CAP
+            && localDeletionTime != Cell.NO_DELETION_TIME)
+            throw new IllegalStateException("DSE 6 compatibility mode: local deletion time " + localDeletionTime +
+                                            " is past 2038 and cannot be written in an sstable that DSE 6 reads," +
+                                            " whose deletion times are 32-bit");
     }
 
     public long readTimestamp(DataInputPlus in) throws IOException
@@ -249,8 +409,20 @@ public class SerializationHeader
 
     public long deletionTimeSerializedSize(DeletionTime dt)
     {
+        if (dt.isLive() && pre40LiveDeletionTime)
+            return timestampSerializedSize(dt.markedForDeleteAt())
+                   + TypeSizes.sizeofUnsignedVInt(pre40LiveLocalDeletionTimeDelta());
         return timestampSerializedSize(dt.markedForDeleteAt())
                + localDeletionTimeSerializedSize(dt.isLive() ? stats.minLocalDeletionTime : dt.localDeletionTime());
+    }
+
+    /** The size of {@code dt} as {@link #writeDeletionTime(DeletionTime, DataOutputPlus, int)} writes it. */
+    public long deletionTimeSerializedSize(DeletionTime dt, int version)
+    {
+        if (dt.isLive() && isFor32BitReader(version))
+            return timestampSerializedSize(dt.markedForDeleteAt())
+                   + TypeSizes.sizeofUnsignedVInt(pre40LiveLocalDeletionTimeDelta(version));
+        return deletionTimeSerializedSize(dt);
     }
 
     public void skipTimestamp(DataInputPlus in) throws IOException
@@ -700,11 +872,58 @@ public class SerializationHeader
         {
             EncodingStats.serializer.serialize(header.stats, out);
 
+            if (hasPre40TypeNames(version))
+            {
+                writePre40Type(header.keyType, out);
+                out.writeUnsignedVInt32(header.clusteringTypes.size());
+                for (AbstractType<?> type : header.clusteringTypes)
+                    writePre40Type(type, out);
+                writePre40ColumnsWithTypes(header.staticColumns, out);
+                writePre40ColumnsWithTypes(header.regularColumns, out);
+                return;
+            }
+
             typeSerializer.serialize(header.keyType, out);
             typeSerializer.serializeList(header.clusteringTypes, out);
 
             writeColumnsWithTypes(header.staticColumns, out);
             writeColumnsWithTypes(header.regularColumns, out);
+        }
+
+        /** Big {@code me} written in the DSE 5.1 mode names the types as DSE 5.1 parses them. */
+        private static boolean hasPre40TypeNames(Version version)
+        {
+            return version.hasPre40Encoding() && DseCompat.writesForDse51();
+        }
+
+        private static ByteBuffer pre40TypeName(AbstractType<?> type)
+        {
+            return UTF8Type.instance.decompose(Dse51ColumnTypes.sstableTypeName(type));
+        }
+
+        private static void writePre40Type(AbstractType<?> type, DataOutputPlus out) throws IOException
+        {
+            ByteBufferUtil.writeWithVIntLength(pre40TypeName(type), out);
+        }
+
+        private static void writePre40ColumnsWithTypes(Map<ByteBuffer, AbstractType<?>> columns, DataOutputPlus out)
+        throws IOException
+        {
+            out.writeUnsignedVInt32(columns.size());
+            for (Map.Entry<ByteBuffer, AbstractType<?>> entry : columns.entrySet())
+            {
+                ByteBufferUtil.writeWithVIntLength(entry.getKey(), out);
+                writePre40Type(entry.getValue(), out);
+            }
+        }
+
+        private static long sizeofPre40ColumnsWithTypes(Map<ByteBuffer, AbstractType<?>> columns)
+        {
+            long size = TypeSizes.sizeofUnsignedVInt(columns.size());
+            for (Map.Entry<ByteBuffer, AbstractType<?>> entry : columns.entrySet())
+                size += ByteBufferUtil.serializedSizeWithVIntLength(entry.getKey()) +
+                        ByteBufferUtil.serializedSizeWithVIntLength(pre40TypeName(entry.getValue()));
+            return size;
         }
 
         // For SSTables
@@ -725,6 +944,17 @@ public class SerializationHeader
         public int serializedSize(Version version, Component header)
         {
             int size = EncodingStats.serializer.serializedSize(header.stats);
+
+            if (hasPre40TypeNames(version))
+            {
+                long pre40 = ByteBufferUtil.serializedSizeWithVIntLength(pre40TypeName(header.keyType));
+                pre40 += TypeSizes.sizeofUnsignedVInt(header.clusteringTypes.size());
+                for (AbstractType<?> type : header.clusteringTypes)
+                    pre40 += ByteBufferUtil.serializedSizeWithVIntLength(pre40TypeName(type));
+                pre40 += sizeofPre40ColumnsWithTypes(header.staticColumns);
+                pre40 += sizeofPre40ColumnsWithTypes(header.regularColumns);
+                return Math.toIntExact(size + pre40);
+            }
 
             size += typeSerializer.serializedSize(header.keyType);
             size += typeSerializer.serializedListSize(header.clusteringTypes);

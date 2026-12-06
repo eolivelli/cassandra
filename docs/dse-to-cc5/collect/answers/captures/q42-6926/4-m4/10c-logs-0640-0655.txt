@@ -1,0 +1,8 @@
+== node 1
+INFO  [GossipTasks:1] 2026-10-06 06:46:43,959  Gossiper.java:1326 - InetAddress /192.168.57.12 is now DOWN
+WARN  [PERIODIC-COMMIT-LOG-SYNCER] 2026-10-06 06:47:03,647  NoSpamLogger.java:98 - Out of 1 commit log syncs over the past 0.00s with average duration of 37720.66ms, 1 have exceeded the configured commit interval by an average of 27720.66ms
+INFO  [InternalResponseStage:34] 2026-10-06 06:47:03,732  Gossiper.java:1311 - InetAddress /192.168.57.12 is now UP
+== node 2
+INFO  [GossipTasks:1] 2026-10-06 06:46:44,493  Gossiper.java:1326 - InetAddress /192.168.57.11 is now DOWN
+INFO  [InternalResponseStage:26] 2026-10-06 06:47:03,724  Gossiper.java:1311 - InetAddress /192.168.57.11 is now UP
+WARN  [PERIODIC-COMMIT-LOG-SYNCER] 2026-10-06 06:47:03,734  NoSpamLogger.java:98 - Out of 1 commit log syncs over the past 0.00s with average duration of 39456.92ms, 1 have exceeded the configured commit interval by an average of 29456.92ms

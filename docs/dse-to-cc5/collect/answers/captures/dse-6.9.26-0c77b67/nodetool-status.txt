@@ -1,0 +1,7 @@
+Datacenter: Cassandra
+=====================
+Status=Up/Down
+|/ State=Normal/Leaving/Joining/Moving/Stopped
+--  Address    Load       Tokens       Owns (effective)  Host ID                               Rack
+UN  127.0.0.1  266.1 KiB  8            100.0%            55771b40-b5c1-4123-94e5-8af8ce644811  rack1
+

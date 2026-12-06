@@ -1,0 +1,31 @@
+[ERROR]: Task failed: Module failed: non-zero return code
+Origin: <adhoc 'shell' task>
+
+{'action': 'shell', 'args': {'_raw_params': 'D=/tmp/m5b-demo; mkdir -p $D/metadata/nodes; cp -p $D/rollback- [...]
+
+dse-node-3.lab | FAILED | rc=1 >>
+######## demoA-table-dir: --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d
+$ JAVA_HOME=<jdk17> /tmp/hcd-c47/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos-reads.cql --json /tmp/paxos-$(hostname).json --snapshot pre-cc5-20261003T163700Z --data-dir /tmp/m5b-demo/data --metadata-dir /tmp/m5b-demo/metadata --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d
+exit code: 0
+system.paxos sstables read, each on its own (453 rows):
+  data directory: /tmp/m5b-demo/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-5-bti (bti bb, 137 rows, 0 open)
+  snapshot pre-cc5-20261003T163700Z: /tmp/m5b-demo/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/snapshots/pre-cc5-20261003T163700Z/bb-5-bti (bti bb, 137 rows, 0 open)
+  --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d: /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-9-bti (bti bb, 179 rows, 94 open)
+Result: READS_LISTED (94 partitions with an open round; reads listed: 94 at SERIAL, 0 at LOCAL_SERIAL; 0 need no read, 0 cannot be protected, 0 need their serial consistency, 0 to check, 0 to handle by hand)
+94
+######## demoB-quarantine-root: --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z
+$ JAVA_HOME=<jdk17> /tmp/hcd-c47/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos-reads.cql --json /tmp/paxos-$(hostname).json --snapshot pre-cc5-20261003T163700Z --data-dir /tmp/m5b-demo/data --metadata-dir /tmp/m5b-demo/metadata --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z
+exit code: 0
+system.paxos sstables read, each on its own (274 rows):
+  data directory: /tmp/m5b-demo/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-5-bti (bti bb, 137 rows, 0 open)
+  snapshot pre-cc5-20261003T163700Z: /tmp/m5b-demo/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/snapshots/pre-cc5-20261003T163700Z/bb-5-bti (bti bb, 137 rows, 0 open)
+Result: NOTHING_TO_READ (0 partitions with an open round; reads listed: 0 at SERIAL, 0 at LOCAL_SERIAL; 0 need no read, 0 cannot be protected, 0 need their serial consistency, 0 to check, 0 to handle by hand)
+0
+######## demoC-quarantine-system: --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system
+$ JAVA_HOME=<jdk17> /tmp/hcd-c47/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos-reads.cql --json /tmp/paxos-$(hostname).json --snapshot pre-cc5-20261003T163700Z --data-dir /tmp/m5b-demo/data --metadata-dir /tmp/m5b-demo/metadata --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system
+exit code: 0
+system.paxos sstables read, each on its own (274 rows):
+  data directory: /tmp/m5b-demo/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-5-bti (bti bb, 137 rows, 0 open)
+  snapshot pre-cc5-20261003T163700Z: /tmp/m5b-demo/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/snapshots/pre-cc5-20261003T163700Z/bb-5-bti (bti bb, 137 rows, 0 open)
+Result: NOTHING_TO_READ (0 partitions with an open round; reads listed: 0 at SERIAL, 0 at LOCAL_SERIAL; 0 need no read, 0 cannot be protected, 0 need their serial consistency, 0 to check, 0 to handle by hand)
+0non-zero return code

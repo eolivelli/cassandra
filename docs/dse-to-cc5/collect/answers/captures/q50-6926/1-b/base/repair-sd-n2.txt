@@ -1,0 +1,5 @@
+[2026-10-08 19:52:03,268] Starting repair command #11 (bb9a60a0-c351-11f1-a320-a12f39bfa169), repairing keyspace system_distributed with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: {}, dataCenters: {}, hosts: {}, previewKind: NONE, # of ranges: 8, pull repair: false, force repair: false)
+[2026-10-08 19:52:03,810] Repair session bb9c3560-c351-11f1-a320-a12f39bfa169 for range [(2206734411377371600,2836563372586667781], (-2470680575875222861,-1796826870753360529], (5643043098845739307,6696334129896599764], (-5292874926974182001,-4637170268072688221], (-9119326590822364633,-8597780336460043817], (3807519761490961497,4824004995137462572], (6696334129896599764,7399512260353668435], (58969866816385827,534096306969907174]] finished (progress: 8%)
+[2026-10-08 19:52:03,817] Repair completed successfully
+[2026-10-08 19:52:03,818] Repair command #11 finished in 0 seconds
+exit=0

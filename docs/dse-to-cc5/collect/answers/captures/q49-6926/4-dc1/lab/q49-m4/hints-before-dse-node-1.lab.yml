@@ -1,0 +1,18 @@
+cc5:
+-   file: 80f593ae-296a-4114-8aab-61487b6e03a3-1791541457232-v1.hints
+    ip: 192.168.57.16
+    size: 21263
+-   file: 4edea6c5-e95e-49ea-8d05-ddf09fddc10f-1791541737277-v1.hints
+    ip: 192.168.57.14
+    size: 20132
+-   file: dc59d445-10df-4270-acf0-00b534b86a24-1791543257478-v1.hints
+    ip: 192.168.57.15
+    size: 18127
+-   file: cf32b1f0-a357-4dbd-98b3-2ac5f1130827-1791543547537-v1.hints
+    ip: 192.168.57.12
+    size: 20342
+-   file: 2e6cba03-2570-4c06-983e-cac8637531d6-1791543847556-v1.hints
+    ip: 192.168.57.13
+    size: 19972
+dse: []
+unknown: []

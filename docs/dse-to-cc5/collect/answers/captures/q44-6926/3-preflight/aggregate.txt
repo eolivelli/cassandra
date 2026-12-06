@@ -1,0 +1,12 @@
+DSE 6 preflight inspection, cluster aggregate (dsepreflight 5.0.7.0-SNAPSHOT)
+Reports read: 3
+  192.168.57.11 (n1.json): READY, 0 blocking, 2 warnings
+  192.168.57.12 (n2.json): READY, 0 blocking, 2 warnings
+  192.168.57.13 (n3.json): READY, 0 blocking, 2 warnings
+
+Result: READY
+
+Warnings of the node reports, by code:
+  AUTH_CONFIG_CHANGE: 192.168.57.11, 192.168.57.12, 192.168.57.13
+  PROXY_GRANT: 192.168.57.11, 192.168.57.12, 192.168.57.13
+exit=0

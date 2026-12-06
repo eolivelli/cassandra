@@ -1,0 +1,11 @@
+server_encryption_options:
+  enable_legacy_ssl_storage_port: true
+  internode_encryption: dc
+  keystore: /opt/dse/resources/cassandra/conf/certs/node-keystore.p12
+  keystore_type: PKCS12
+  require_client_auth: true
+  require_endpoint_verification: true
+  truststore: /opt/dse/resources/cassandra/conf/certs/node-truststore.p12
+  truststore_type: PKCS12
+LISTEN 0      500    192.168.57.11:7001 0.0.0.0:*
+LISTEN 0      500    192.168.57.11:7000 0.0.0.0:*

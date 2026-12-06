@@ -1,0 +1,200 @@
+{
+  "tool" : "dsepreflight",
+  "format_version" : 1,
+  "kind" : "node",
+  "software_version" : "5.0.7.0-SNAPSHOT",
+  "generated_at" : "2026-10-09T10:11:07.141Z",
+  "hostname" : "dse-node-5.lab",
+  "result" : "READY",
+  "node" : {
+    "host_id" : "dc59d445-10df-4270-acf0-00b534b86a24",
+    "broadcast_address" : "192.168.57.15",
+    "listen_address" : "192.168.57.15",
+    "cluster_name" : "dse-lab",
+    "data_center" : "dc2",
+    "rack" : "rack1",
+    "release_version" : "4.0.0.6926",
+    "dse_version" : "6.9.26",
+    "installed_dse_version" : "6.9.26-0c77b67",
+    "schema_version" : "2d69734f-7e4a-36be-8e0e-73c51dd0ad02"
+  },
+  "peers" : [ {
+    "address" : "192.168.57.11",
+    "host_id" : "519bda59-070b-4e10-b6f5-c5ea3f53208a",
+    "data_center" : "dc1",
+    "rack" : "rack1",
+    "release_version" : "4.0.0.6926",
+    "dse_version" : "6.9.26",
+    "schema_version" : "2d69734f-7e4a-36be-8e0e-73c51dd0ad02",
+    "upgraded" : false
+  }, {
+    "address" : "192.168.57.12",
+    "host_id" : "cf32b1f0-a357-4dbd-98b3-2ac5f1130827",
+    "data_center" : "dc1",
+    "rack" : "rack1",
+    "release_version" : "4.0.0.6926",
+    "dse_version" : "6.9.26",
+    "schema_version" : "2d69734f-7e4a-36be-8e0e-73c51dd0ad02",
+    "upgraded" : false
+  }, {
+    "address" : "192.168.57.13",
+    "host_id" : "2e6cba03-2570-4c06-983e-cac8637531d6",
+    "data_center" : "dc1",
+    "rack" : "rack2",
+    "release_version" : "4.0.0.6926",
+    "dse_version" : "6.9.26",
+    "schema_version" : "2d69734f-7e4a-36be-8e0e-73c51dd0ad02",
+    "upgraded" : false
+  }, {
+    "address" : "192.168.57.14",
+    "host_id" : "4edea6c5-e95e-49ea-8d05-ddf09fddc10f",
+    "data_center" : "dc2",
+    "rack" : "rack1",
+    "release_version" : "4.0.0.6926",
+    "dse_version" : "6.9.26",
+    "schema_version" : "2d69734f-7e4a-36be-8e0e-73c51dd0ad02",
+    "upgraded" : false
+  }, {
+    "address" : "192.168.57.16",
+    "host_id" : "80f593ae-296a-4114-8aab-61487b6e03a3",
+    "data_center" : "dc2",
+    "rack" : "rack2",
+    "release_version" : "4.0.0.6926",
+    "dse_version" : "6.9.26",
+    "schema_version" : "2d69734f-7e4a-36be-8e0e-73c51dd0ad02",
+    "upgraded" : false
+  } ],
+  "findings" : [ {
+    "severity" : "WARNING",
+    "code" : "AUTH_CONFIG_CHANGE",
+    "message" : "DSE security classes have no counterpart of the same name in HCD 2.0; the roles and grants stored in system_auth are kept: authenticator: PasswordAuthenticator (was com.datastax.bdp.cassandra.auth.DseAuthenticator with the internal scheme), role_manager: CassandraRoleManager (was com.datastax.bdp.cassandra.auth.DseRoleManager in mode internal), authorizer: CassandraAuthorizer (was com.datastax.bdp.cassandra.auth.DseAuthorizer)",
+    "remedy" : "set these classes in the cassandra.yaml of HCD 2.0 (see the settings to carry)"
+  }, {
+    "severity" : "WARNING",
+    "code" : "PROXY_GRANT",
+    "message" : "DSE proxy authentication grants (DSE also grants them to the creator of every role): role 'cassandra' on roles/dseadmin: [PROXY.EXECUTE, PROXY.LOGIN]; HCD 2.0 has no proxy login or proxy execution, so an application relying on them cannot log in or run as the proxied role once its coordinator runs HCD 2.0",
+    "remedy" : "make every application that uses proxy login or execution log in as the role it needs before the upgrade; the grants themselves can stay"
+  }, {
+    "severity" : "INFO",
+    "code" : "VIEWS_HANDLED",
+    "message" : "materialized views whose data HCD 2.0 exchanges with DSE 6 nodes: lab.wide_by_v (hidden column .v)"
+  }, {
+    "severity" : "INFO",
+    "code" : "AUTH_REPLICA",
+    "message" : "system_auth.role_permissions was read from this node's replica (12 rows): a node holds only the partitions it replicates, so check the reports of every node (the aggregate mode does)"
+  }, {
+    "severity" : "INFO",
+    "code" : "SSTABLES_ONLY",
+    "message" : "system_schema and system_auth are read from their sstables, so changes a running DSE node has not flushed yet (a GRANT, a RESTRICT, a schema change) are not seen: run nodetool flush system_schema system_auth right before the tool"
+  }, {
+    "severity" : "INFO",
+    "code" : "LIVE_COMMAND_UNKNOWN",
+    "message" : "commands the nodetool of this DSE release does not have, skipped: nodetool listpendinghints (the hints directory is checked on disk)"
+  } ],
+  "upgrade_path" : {
+    "dse_release" : "DSE 6.9.26 (release 4.0.0.6926, installation 6.9.26-0c77b67)",
+    "sai_version" : "ca",
+    "settings" : {
+      "internode_compatibility_mode" : "DSE_6",
+      "storage_compatibility_mode" : "HCD_1",
+      "paxos_variant" : "v1",
+      "sstable.selected_format" : "bti",
+      "uuid_sstable_identifiers_enabled" : "false",
+      "jvm-server.options" : "-Dcassandra.sai.latest.version=ca",
+      "cluster_name" : "dse-lab",
+      "num_tokens" : "8",
+      "allocate_tokens_for_local_replication_factor" : "3",
+      "partitioner" : "org.apache.cassandra.dht.Murmur3Partitioner",
+      "endpoint_snitch" : "GossipingPropertyFileSnitch",
+      "cassandra-rackdc.properties" : "dc=dc2, rack=rack1",
+      "seed_provider" : "org.apache.cassandra.locator.SimpleSeedProvider seeds: 192.168.57.11,192.168.57.14",
+      "listen_address" : "192.168.57.15",
+      "broadcast_address" : "192.168.57.15",
+      "rpc_address" : "192.168.57.15 (native_transport_address of DSE)",
+      "broadcast_rpc_address" : "192.168.57.15 (native_transport_broadcast_address of DSE)",
+      "storage_port" : "7000",
+      "ssl_storage_port" : "7001",
+      "native_transport_port" : "9042",
+      "data_file_directories" : "[/var/lib/cassandra/data]",
+      "commitlog_directory" : "/var/lib/cassandra/commitlog",
+      "hints_directory" : "/var/lib/cassandra/hints",
+      "metadata_directory" : "/var/lib/cassandra/metadata",
+      "saved_caches_directory" : "/var/lib/cassandra/saved_caches",
+      "cdc_raw_directory" : "/var/lib/cassandra/cdc_raw",
+      "internode_compression" : "dc",
+      "server_encryption_options.internode_encryption" : "none",
+      "client_encryption_options.enabled" : "false",
+      "authenticator" : "PasswordAuthenticator (was com.datastax.bdp.cassandra.auth.DseAuthenticator)",
+      "authorizer" : "CassandraAuthorizer (was com.datastax.bdp.cassandra.auth.DseAuthorizer)",
+      "role_manager" : "CassandraRoleManager (was com.datastax.bdp.cassandra.auth.DseRoleManager)"
+    },
+    "runbook_steps" : [ "Section 1, item 0: run this tool on every DSE node, collect the JSON reports and check them with dsepreflight --aggregate <directory>", "Section 1, item 1 (security): no DSE access control this software ignores was found", "Section 1, item 1b (DSE core only): no trace of DSE Search, Graph, Analytics, DSEFS or Advanced Replication was found", "Section 1, item 2 (materialized views): 1 view(s), none to drop", "Section 1, item 3 (NodeSync): enabled: false is set under nodesync: in DSE's cassandra.yaml; check nodetool nodesyncservice status", "Section 1, item 4 and section 2 (SAI version pin): add -Dcassandra.sai.latest.version=ca to conf/jvm-server.options of HCD 2.0 before its first start", "Section 1, item 5: no topology or schema change, no repair and no upgradesstables during the mixed phase", "Section 3a, P5 (sstable formats): every sstable is in DSE 6's trie format", "Section 3a, P8: every driver pins native protocol V4; DSE continuous paging leaves no trace on disk, so check the drivers' settings (continuous paging is not available once a coordinator runs HCD 2.0)", "Section 3b, step 0 (hints): no DSE hints file pending", "Section 3b, step 1 (snapshot): nodetool flush, then nodetool snapshot -t pre-cc5-<UTC timestamp>; copy cassandra.yaml, dse.yaml and cassandra-rackdc.properties aside", "Section 3b, step 3: install HCD 2.0 with the settings to carry listed here" ]
+  },
+  "access_controls" : {
+    "authorization_enabled" : true,
+    "role_permissions_rows" : 12
+  },
+  "inputs" : {
+    "dse_home" : "/opt/dse",
+    "cassandra_yaml" : "/opt/dse/resources/cassandra/conf/cassandra.yaml",
+    "dse_yaml" : "/opt/dse/resources/dse/conf/dse.yaml",
+    "cassandra_rackdc_properties" : "/opt/dse/resources/cassandra/conf/cassandra-rackdc.properties",
+    "data_file_directories" : [ "/var/lib/cassandra/data" ],
+    "metadata_directory" : "/var/lib/cassandra/metadata",
+    "commitlog_directory" : "/var/lib/cassandra/commitlog",
+    "hints_directory" : "/var/lib/cassandra/hints",
+    "schema" : {
+      "keyspaces" : 15,
+      "tables" : 66,
+      "views" : 1,
+      "keyspace_names" : [ "dse_insights", "dse_insights_local", "dse_leases", "dse_perf", "dse_security", "dse_system", "dse_system_local", "lab", "solr_admin", "system", "system_auth", "system_backups", "system_distributed", "system_schema", "system_traces" ]
+    },
+    "live_sstable_bytes" : {
+      "/var/lib/cassandra/data" : 252850
+    },
+    "disk_space" : {
+      "/var/lib/cassandra/data" : "sstables 252850 bytes, usable 16024109056 bytes"
+    },
+    "commitlog_segments_by_version" : {
+      "680" : 2
+    }
+  },
+  "live" : {
+    "version" : {
+      "exit_code" : 0,
+      "output" : "DSE version: 6.9.26\nReleaseVersion: 4.0.0.6926\n"
+    },
+    "status" : {
+      "exit_code" : 0,
+      "output" : "Datacenter: dc1\n===============\nStatus=Up/Down\n|/ State=Normal/Leaving/Joining/Moving/Stopped\n--  Address        Load       Tokens       Owns (effective)  Host ID                               Rack\nUN  192.168.57.11  246.11 KiB  8            100.0%            519bda59-070b-4e10-b6f5-c5ea3f53208a  rack1\nUN  192.168.57.12  295.2 KiB  8            100.0%            cf32b1f0-a357-4dbd-98b3-2ac5f1130827  rack1\nUN  192.168.57.13  243.22 KiB  8            100.0%            2e6cba03-2570-4c06-983e-cac8637531d6  rack2\nDatacenter: dc2\n===============\nStatus=Up/Down\n|/ State=Normal/Leaving/Joining/Moving/Stopped\n--  Address        Load       Tokens       Owns (effective)  Host ID                               Rack\nUN  192.168.57.14  257.82 KiB  8            100.0%            4edea6c5-e95e-49ea-8d05-ddf09fddc10f  rack1\nUN  192.168.57.15  246.92 KiB  8            100.0%            dc59d445-10df-4270-acf0-00b534b86a24  rack1\nUN  192.168.57.16  233.75 KiB  8            100.0%            80f593ae-296a-4114-8aab-61487b6e03a3  rack2\n\n"
+    },
+    "describecluster" : {
+      "exit_code" : 0,
+      "output" : "Cluster Information:\n\tName: dse-lab\n\tSnitch: org.apache.cassandra.locator.GossipingPropertyFileSnitch\n\tDynamicEndPointSnitch: enabled\n\tPartitioner: org.apache.cassandra.dht.Murmur3Partitioner\n\tSchema versions:\n\t\t2d69734f-7e4a-36be-8e0e-73c51dd0ad02: [192.168.57.11, 192.168.57.12, 192.168.57.13, 192.168.57.14, 192.168.57.15, 192.168.57.16]\n\n"
+    },
+    "nodesyncservice status" : {
+      "exit_code" : 0,
+      "output" : "The NodeSync service is not running\n"
+    },
+    "compactionstats" : {
+      "exit_code" : 0,
+      "output" : "pending tasks: 0\nwrite amplification: 0.00\n\n"
+    },
+    "netstats" : {
+      "exit_code" : 0,
+      "output" : "Mode: NORMAL\nNot sending any streams.\nRead Repair Statistics:\nAttempted: 0\nMismatch (Blocking): 13\nMismatch (ReconcileRead): 0\nMismatch (Background): 0\nPool Name                    Active   Pending      Completed   Dropped\nLarge messages                  n/a         0              8         0\nSmall messages                  n/a         0          62850         0\nGossip messages                 n/a         0           4088         0\n"
+    },
+    "listpendinghints" : {
+      "exit_code" : 1,
+      "output" : "nodetool: Found unexpected parameters: [listpendinghints]\nSee 'nodetool help' or 'nodetool help <command>'.\n"
+    },
+    "gossipinfo" : {
+      "exit_code" : 0,
+      "output" : "/192.168.57.11\n  generation:1791539338\n  heartbeat:2920\n  STATUS:81:NORMAL,-4083733693391014424\n  LOAD:2913:263269.0\n  SCHEMA:2107:2d69734f-7e4a-36be-8e0e-73c51dd0ad02\n  DC:16:dc1\n  RACK:18:rack1\n  RELEASE_VERSION:4:4.0.0.6926\n  INTERNAL_IP:14:192.168.57.11\n  NATIVE_TRANSPORT_ADDRESS:3:192.168.57.11\n  DSE_GOSSIP_STATE:2918:{\"graph\":false,\"active\":false,\"cluster_name\":\"dse-lab\",\"dse_version\":\"6.9.26\",\"partitioner_name\":\"org.apache.cassandra.dht.Murmur3Partitioner\",\"workloads\":\"Cassandra\",\"workload\":\"Cassandra\",\"server_id\":\"52-54-00-5B-9F-99\",\"health\":0.7,\"secondaryIndexStatus\":{\"secondaryIndexStatusOriginalSize\":\"44\",\"compressedSecondaryIndexStatus\":\"8B17ImxhYi50eXBlc19hbGxfdGV4dF9zYWkiOiJCVUlMRF9TVUNDRUVERUQifQ==\"}}\n  NET_VERSION:1:1536\n  HOST_ID:2:519bda59-070b-4e10-b6f5-c5ea3f53208a\n  NATIVE_TRANSPORT_READY:133:true\n  NATIVE_TRANSPORT_PORT:7:9042\n  NATIVE_TRANSPORT_PORT_SSL:8:9042\n  STORAGE_PORT:9:7000\n  STORAGE_PORT_SSL:10:7001\n  JMX_PORT:11:7199\n  SCHEMA_COMPATIBILITY_VERSION:5:2\n  TOKENS:80:<hidden>\n/192.168.57.12\n  generation:1791539494\n  heartbeat:1899\n  STATUS:104:NORMAL,-5218308913267160133\n  LOAD:1854:302286.0\n  SCHEMA:1367:2d69734f-7e4a-36be-8e0e-73c51dd0ad02\n  DC:15:dc1\n  RACK:17:rack1\n  RELEASE_VERSION:4:4.0.0.6926\n  INTERNAL_IP:13:192.168.57.12\n  NATIVE_TRANSPORT_ADDRESS:3:192.168.57.12\n  DSE_GOSSIP_STATE:1897:{\"graph\":false,\"active\":false,\"cluster_name\":\"dse-lab\",\"dse_version\":\"6.9.26\",\"partitioner_name\":\"org.apache.cassandra.dht.Murmur3Partitioner\",\"workloads\":\"Cassandra\",\"workload\":\"Cassandra\",\"server_id\":\"52-54-00-AC-BB-45\",\"health\":0.7,\"secondaryIndexStatus\":{\"secondaryIndexStatusOriginalSize\":\"44\",\"compressedSecondaryIndexStatus\":\"8B17ImxhYi50eXBlc19hbGxfdGV4dF9zYWkiOiJCVUlMRF9TVUNDRUVERUQifQ==\"}}\n  NET_VERSION:1:1536\n  HOST_ID:2:cf32b1f0-a357-4dbd-98b3-2ac5f1130827\n  NATIVE_TRANSPORT_READY:128:true\n  NATIVE_TRANSPORT_PORT:6:9042\n  NATIVE_TRANSPORT_PORT_SSL:7:9042\n  STORAGE_PORT:8:7000\n  STORAGE_PORT_SSL:9:7001\n  JMX_PORT:10:7199\n  SCHEMA_COMPATIBILITY_VERSION:5:2\n  TOKENS:103:<hidden>\n/192.168.57.13\n  generation:1791539583\n  heartbeat:1707\n  STATUS:105:NORMAL,3358242324213500183\n  LOAD:1619:249060.0\n  SCHEMA:1178:2d69734f-7e4a-36be-8e0e-73c51dd0ad02\n  DC:15:dc1\n  RACK:17:rack2\n  RELEASE_VERSION:4:4.0.0.6926\n  INTERNAL_IP:13:192.168.57.13\n  NATIVE_TRANSPORT_ADDRESS:3:192.168.57.13\n  DSE_GOSSIP_STATE:1705:{\"graph\":false,\"active\":false,\"cluster_name\":\"dse-lab\",\"dse_version\":\"6.9.26\",\"partitioner_name\":\"org.apache.cassandra.dht.Murmur3Partitioner\",\"workloads\":\"Cassandra\",\"workload\":\"Cassandra\",\"server_id\":\"52-54-00-8A-08-7B\",\"health\":0.6,\"secondaryIndexStatus\":{\"secondaryIndexStatusOriginalSize\":\"44\",\"compressedSecondaryIndexStatus\":\"8B17ImxhYi50eXBlc19hbGxfdGV4dF9zYWkiOiJCVUlMRF9TVUNDRUVERUQifQ==\"}}\n  NET_VERSION:1:1536\n  HOST_ID:2:2e6cba03-2570-4c06-983e-cac8637531d6\n  NATIVE_TRANSPORT_READY:126:true\n  NATIVE_TRANSPORT_PORT:6:9042\n  NATIVE_TRANSPORT_PORT_SSL:7:9042\n  STORAGE_PORT:8:7000\n  STORAGE_PORT_SSL:9:7001\n  JMX_PORT:10:7199\n  SCHEMA_COMPATIBILITY_VERSION:5:2\n  TOKENS:104:<hidden>\n/192.168.57.14\n  generation:1791539434\n  heartbeat:2501\n  STATUS:50:NORMAL,4501171924302409324\n  LOAD:2448:264012.0\n  SCHEMA:1745:2d69734f-7e4a-36be-8e0e-73c51dd0ad02\n  DC:16:dc2\n  RACK:18:rack1\n  RELEASE_VERSION:4:4.0.0.6926\n  INTERNAL_IP:14:192.168.57.14\n  NATIVE_TRANSPORT_ADDRESS:3:192.168.57.14\n  DSE_GOSSIP_STATE:2496:{\"graph\":false,\"active\":false,\"cluster_name\":\"dse-lab\",\"dse_version\":\"6.9.26\",\"partitioner_name\":\"org.apache.cassandra.dht.Murmur3Partitioner\",\"workloads\":\"Cassandra\",\"workload\":\"Cassandra\",\"server_id\":\"52-54-00-AD-C9-3F\",\"health\":0.7,\"secondaryIndexStatus\":{\"secondaryIndexStatusOriginalSize\":\"44\",\"compressedSecondaryIndexStatus\":\"8B17ImxhYi50eXBlc19hbGxfdGV4dF9zYWkiOiJCVUlMRF9TVUNDRUVERUQifQ==\"}}\n  NET_VERSION:1:1536\n  HOST_ID:2:4edea6c5-e95e-49ea-8d05-ddf09fddc10f\n  NATIVE_TRANSPORT_READY:68:true\n  NATIVE_TRANSPORT_PORT:7:9042\n  NATIVE_TRANSPORT_PORT_SSL:8:9042\n  STORAGE_PORT:9:7000\n  STORAGE_PORT_SSL:10:7001\n  JMX_PORT:11:7199\n  SCHEMA_COMPATIBILITY_VERSION:5:2\n  TOKENS:49:<hidden>\n/192.168.57.15\n  generation:1791539674\n  heartbeat:1551\n  STATUS:105:NORMAL,3366596704426263614\n  LOAD:1512:241592.0\n  SCHEMA:1044:2d69734f-7e4a-36be-8e0e-73c51dd0ad02\n  DC:15:dc2\n  RACK:17:rack1\n  RELEASE_VERSION:4:4.0.0.6926\n  INTERNAL_IP:13:192.168.57.15\n  NATIVE_TRANSPORT_ADDRESS:3:192.168.57.15\n  DSE_GOSSIP_STATE:1163:{\"graph\":false,\"active\":\"true\",\"cluster_name\":\"dse-lab\",\"dse_version\":\"6.9.26\",\"partitioner_name\":\"org.apache.cassandra.dht.Murmur3Partitioner\",\"workloads\":\"Cassandra\",\"workload\":\"Cassandra\",\"server_id\":\"52-54-00-D5-AE-52\",\"health\":0.6,\"secondaryIndexStatus\":{\"secondaryIndexStatusOriginalSize\":\"44\",\"compressedSecondaryIndexStatus\":\"8B17ImxhYi50eXBlc19hbGxfdGV4dF9zYWkiOiJCVUlMRF9TVUNDRUVERUQifQ==\"}}\n  NET_VERSION:1:1536\n  HOST_ID:2:dc59d445-10df-4270-acf0-00b534b86a24\n  NATIVE_TRANSPORT_READY:130:true\n  NATIVE_TRANSPORT_PORT:6:9042\n  NATIVE_TRANSPORT_PORT_SSL:7:9042\n  STORAGE_PORT:8:7000\n  STORAGE_PORT_SSL:9:7001\n  JMX_PORT:10:7199\n  SCHEMA_COMPATIBILITY_VERSION:5:2\n  TOKENS:104:<hidden>\n/192.168.57.16\n  generation:1791539772\n  heartbeat:1445\n  STATUS:112:NORMAL,-6503596131802627682\n  LOAD:1376:239362.0\n  SCHEMA:920:2d69734f-7e4a-36be-8e0e-73c51dd0ad02\n  DC:15:dc2\n  RACK:17:rack2\n  RELEASE_VERSION:4:4.0.0.6926\n  INTERNAL_IP:13:192.168.57.16\n  NATIVE_TRANSPORT_ADDRESS:3:192.168.57.16\n  DSE_GOSSIP_STATE:1439:{\"graph\":false,\"active\":false,\"cluster_name\":\"dse-lab\",\"dse_version\":\"6.9.26\",\"partitioner_name\":\"org.apache.cassandra.dht.Murmur3Partitioner\",\"workloads\":\"Cassandra\",\"workload\":\"Cassandra\",\"server_id\":\"52-54-00-54-5E-7D\",\"health\":0.6,\"secondaryIndexStatus\":{\"secondaryIndexStatusOriginalSize\":\"44\",\"compressedSecondaryIndexStatus\":\"8B17ImxhYi50eXBlc19hbGxfdGV4dF9zYWkiOiJCVUlMRF9TVUNDRUVERUQifQ==\"}}\n  NET_VERSION:1:1536\n  HOST_ID:2:80f593ae-296a-4114-8aab-61487b6e03a3\n  NATIVE_TRANSPORT_READY:139:true\n  NATIVE_TRANSPORT_PORT:6:9042\n  NATIVE_TRANSPORT_PORT_SSL:7:9042\n  STORAGE_PORT:8:7000\n  STORAGE_PORT_SSL:9:7001\n  JMX_PORT:10:7199\n  SCHEMA_COMPATIBILITY_VERSION:5:2\n  TOKENS:111:<hidden>\n\n"
+    },
+    "tpstats" : {
+      "exit_code" : 0,
+      "output" : "Pools                                           Active        Pending   Backpressure   Delayed      Shared      Stolen      Completed   Blocked  All time blocked\nAntiEntropyStage                                     0              0            N/A       N/A         N/A         N/A            188         0                 0\nAuthzStage                                           0              0            N/A       N/A         N/A         N/A             14         0                 0\nCompactionExecutor                                   0              0            N/A       N/A         N/A         N/A            842         0                 0\nGossipStage                                          0              0            N/A       N/A         N/A         N/A           3550         0                 0\nInternalResponseStage                                0              0            N/A       N/A         N/A         N/A          11661         0                 0\nMemtableFlushWriter                                  0              0            N/A       N/A         N/A         N/A             78         0                 0\nMemtablePostFlush                                    0              0            N/A       N/A         N/A         N/A            500         0                 0\nMemtableReclaimMemory                                0              0            N/A       N/A         N/A         N/A             78         0                 0\nMigrationStage                                       0              0            N/A       N/A         N/A         N/A             36         0                 0\nMiscStage                                            0              0            N/A       N/A         N/A         N/A          12376         0                 0\nPendingRangeCalculator                               0              0            N/A       N/A         N/A         N/A              8         0                 0\nPerDiskMemtableFlushWriter_0                         0              0            N/A       N/A         N/A         N/A             77         0                 0\nRepair-Task                                          0              0            N/A       N/A         N/A         N/A             17         0                 0\nSecondaryIndexManagement                             0              0            N/A       N/A         N/A         N/A              1         0                 0\nTPC/all/INCREMENTAL_NODESYNC_MAINTENANCE             0            N/A            N/A       N/A           0           0          13640       N/A               N/A\nTPC/all/LWT_COMMIT                                   0              0            N/A       N/A           0           0            200       N/A                 0\nTPC/all/LWT_PREPARE                                  0              0            N/A       N/A           0           0            200       N/A                 0\nTPC/all/LWT_PROPOSE                                  0              0            N/A       N/A           0           0            200       N/A                 0\nTPC/all/NODESYNC_VALIDATION                          0            N/A            N/A       N/A           0           0            662       N/A               N/A\nTPC/all/OUTBOUND_FLUSH                               0            N/A            N/A       N/A           0           0          56635       N/A               N/A\nTPC/all/PARALLEL_MESSAGE_DECODE                      0            N/A            N/A       N/A           0           0          46034       N/A               N/A\nTPC/all/READ_DISK_ASYNC                              0            N/A            N/A       N/A           0           0             70       N/A               N/A\nTPC/all/READ_INTERNAL                                0            N/A            N/A       N/A           0           0          32284       N/A               N/A\nTPC/all/READ_RANGE_INTERNAL                          0            N/A            N/A       N/A           0           0           1609       N/A               N/A\nTPC/all/READ_RANGE_NODESYNC                          0              0            N/A       N/A           0           0            198       N/A                 0\nTPC/all/READ_RANGE_REMOTE                            0              0            N/A       N/A           0           0             32       N/A                 0\nTPC/all/READ_REMOTE                                  0              0            N/A       N/A           0           0            200       N/A                 0\nTPC/all/READ_RESPONSE                                0            N/A            N/A       N/A           0           0          36629       N/A               N/A\nTPC/all/READ_SPECULATE                               0            N/A            N/A       N/A           0           0             66       N/A               N/A\nTPC/all/SAVE_LOCAL_NODE                              0            N/A            N/A       N/A           0           0            777       N/A               N/A\nTPC/all/SAVE_PEER_NODES                              0            N/A            N/A       N/A           0           0             49       N/A               N/A\nTPC/all/SYSTEM_KEYSPACE_ACQUIRE_LOCK                 0            N/A            N/A       N/A           0           0             16       N/A               N/A\nTPC/all/TIMED_TIMEOUT                                0            N/A            N/A       N/A           0           0           9984       N/A               N/A\nTPC/all/TIMED_UNKNOWN                                0            N/A            N/A       N/A           0           0             26       N/A               N/A\nTPC/all/VIEW_ACQUIRE_LOCK                            0            N/A            N/A       N/A           0           0            162       N/A               N/A\nTPC/all/WRITE_INTERNAL                               0            N/A            N/A       N/A           0           0          12644       N/A               N/A\nTPC/all/WRITE_LOCAL                                  0              0            N/A       N/A           0           0           5000       N/A                 0\nTPC/all/WRITE_REMOTE                                 0              0            N/A       N/A           0           0           5954       N/A                 0\nTPC/all/WRITE_RESPONSE                               0            N/A            N/A       N/A           0           0          16478       N/A               N/A\nTPC/all/WRITE_SWITCH_FOR_MEMTABLE                    0            N/A            N/A       N/A           0           0           6303       N/A               N/A\nValidationExecutor                                   0              0            N/A       N/A         N/A         N/A              6         0                 0\nViewBuildExecutor                                    0              0            N/A       N/A         N/A         N/A             48         0                 0\n\nMeters                                   One Minute Rate    Five Minute Rate     Fifteen Minute Rate      Mean Rate          Count    Connections\nTPC/all/CLIENT_REQUEST                              0.00                0.00                    0.00           0.00              0              0\nTPC/all/INTERNODE_MESSAGE                           7.55               46.16                   39.68          61.99          61921             15\n\nMessages                Dropped                  Latency waiting in queue (micros)                                    \n                                              50%               95%               99%               Max\nSCHEMA                        0             57.34            458.75            458.75            524.29\nSNAPSHOT                      0               N/A               N/A               N/A               N/A\nRANGE_SLICE                   0              0.00              0.00              0.00              0.00\nREAD                          0             49.15             63.90             63.90             65.54\nLWT                           0              0.00             57.34             57.34             65.54\nOTHER                         0              0.00            126.98            786.43           3670.02\nBATCH_STORE                   0               N/A               N/A               N/A               N/A\nVIEW_MUTATION                 0               N/A               N/A               N/A               N/A\nREPAIR                        0             60.72           1048.58           4718.59           5242.88\nMULTI_RANGE_READ              0               N/A               N/A               N/A               N/A\nCOUNTER_MUTATION              0               N/A               N/A               N/A               N/A\nREAD_REPAIR                   0              0.00              0.00              0.00              0.00\nNODESYNC                      0              0.00           2097.15           3145.73           3670.02\nMUTATION                      0              0.00            681.57           1966.08           5242.88\nTRUNCATE                      0               N/A               N/A               N/A               N/A\nHINT                          0               N/A               N/A               N/A               N/A\n"
+    }
+  }
+}

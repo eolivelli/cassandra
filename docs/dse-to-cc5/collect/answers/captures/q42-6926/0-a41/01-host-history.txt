@@ -1,0 +1,2 @@
+# Host history for A41 morning commands
+# Empty or not captured due to host session crash / no history file entries for the A41 morning.

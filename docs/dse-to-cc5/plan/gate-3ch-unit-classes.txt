@@ -1,0 +1,85 @@
+# The unit test classes of the gate of decision 3ch (plan/stages.md, section 1), rebuilt on 2026-10-21 (decision 3cx)
+# from this work's own changes: the test classes changed in dse-to-cc5-integration against its merge base with
+# origin/main-5.0 (de679319333, CNDB-18499; tests changed only by the merge of origin/main-5.0 are not part of
+# the gate), those whose name contains Dse (case-sensitive), those of io.sstable.metadata and tools.dsepreflight,
+# ConnectionTest and ProxyHandlerConnectionsTest: 76 classes (the list of 2026-10-21, fork PR #64, had 152, the 76
+# more being test classes changed only upstream, the SAI vector tests among them). Since decision 3ex 75 classes:
+# DefaultMemtableConfigurationTest, which guarded the default-memtable pin, was removed with the pin.
+# Since decision 3fv (2026-12-04) 73 classes, counted again: DseViewHiddenColumnsTest and DseViewWireFormatTest were
+# removed with the view patches (materialized views are not supported), Dse6SaiVersionPinTest with the rework of P09
+# (decisions 3fq, 3fr).
+# Run with: ant testclasslist -Dtest.classlistfile=<absolute path of this file> (paths relative to test/unit;
+# these comment lines match no class).
+org/apache/cassandra/auth/AuthConfigDse6Test.java
+org/apache/cassandra/auth/CassandraAuthorizerDse6Test.java
+org/apache/cassandra/auth/CassandraAuthorizerDseNamesTest.java
+org/apache/cassandra/auth/CassandraAuthorizerDseRowsTest.java
+org/apache/cassandra/batchlog/BatchlogManagerInterceptorTest.java
+org/apache/cassandra/batchlog/DseBatchlogReplayTest.java
+org/apache/cassandra/config/DatabaseDescriptorRefTest.java
+org/apache/cassandra/config/Dse6TrieVersionInitialisedEarlyTest.java
+org/apache/cassandra/config/InternodeCompatibilityModeClientTest.java
+org/apache/cassandra/config/InternodeCompatibilityModeTest.java
+org/apache/cassandra/config/InternodeCompatibilityModeToolTest.java
+org/apache/cassandra/cql3/statements/schema/Dse6SchemaFreezeTest.java
+org/apache/cassandra/db/MutationVerbHandlerForwardingTest.java
+org/apache/cassandra/db/commitlog/CommitLogSegmentManagerCDCTest.java
+org/apache/cassandra/db/commitlog/DseReplayedSegmentTest.java
+org/apache/cassandra/db/filter/ColumnFilterTest.java
+org/apache/cassandra/db/filter/DataLimitsTest.java
+org/apache/cassandra/db/lifecycle/DseTransactionLogsTest.java
+org/apache/cassandra/dsecompat/DseCommitLogReplayTest.java
+org/apache/cassandra/dsecompat/DseFixturesTest.java
+org/apache/cassandra/gms/DseEchoRetryTest.java
+org/apache/cassandra/gms/DseGossipTest.java
+org/apache/cassandra/gms/DsePeerGossipTest.java
+org/apache/cassandra/gms/EndpointStateDeserializationEdgeCasesTest.java
+org/apache/cassandra/gms/EndpointStateIndexStatusTest.java
+org/apache/cassandra/gms/PendingRangeCalculatorServiceTest.java
+org/apache/cassandra/hints/DseHintsAcknowledgementTest.java
+org/apache/cassandra/hints/DseHintsContentTest.java
+org/apache/cassandra/hints/DseHintsConversionTest.java
+org/apache/cassandra/hints/DseHintsFileTest.java
+org/apache/cassandra/index/Dse6IndexClassesTest.java
+org/apache/cassandra/io/sstable/metadata/MetadataCollectorDse6Test.java
+org/apache/cassandra/io/sstable/metadata/MetadataCollectorTest.java
+org/apache/cassandra/io/sstable/metadata/MetadataSerializerTest.java
+org/apache/cassandra/net/ConnectionTest.java
+org/apache/cassandra/net/Dse6RefusedVerbTest.java
+org/apache/cassandra/net/DseCompatRefusalsTest.java
+org/apache/cassandra/net/DseDialectVersionsTest.java
+org/apache/cassandra/net/DseForwardFromCaptureTest.java
+org/apache/cassandra/net/DseForwardToCaptureTest.java
+org/apache/cassandra/net/DseHandshakeTest.java
+org/apache/cassandra/net/DseLegacyLZ4ConnectionTest.java
+org/apache/cassandra/net/DseTlsPortsTest.java
+org/apache/cassandra/net/ForwardingInfoTest.java
+org/apache/cassandra/net/FramingTest.java
+org/apache/cassandra/net/LegacyLZ4FramingTest.java
+org/apache/cassandra/net/MessageTest.java
+org/apache/cassandra/net/ProxyHandlerConnectionsTest.java
+org/apache/cassandra/net/V11SerializationAuditTest.java
+org/apache/cassandra/nodes/CC4NodesFileReaderDseTest.java
+org/apache/cassandra/nodes/CC4UpgradeNodesPersistenceTest.java
+org/apache/cassandra/nodes/Dse6UpgradeNodesPersistenceTest.java
+org/apache/cassandra/nodes/DseNodesFilesTest.java
+org/apache/cassandra/schema/Dse6SchemaExchangeTest.java
+org/apache/cassandra/schema/DseSchemaLoadTest.java
+org/apache/cassandra/schema/MigrationCoordinatorTest.java
+org/apache/cassandra/service/Dse6AccessControlCheckTest.java
+org/apache/cassandra/service/Dse6NonCoreTracesTest.java
+org/apache/cassandra/service/Dse6ReadGuardTest.java
+org/apache/cassandra/service/Dse6StartupChecksTest.java
+org/apache/cassandra/service/Dse6UpgradeGuardsTest.java
+org/apache/cassandra/service/DsePeersRecordTest.java
+org/apache/cassandra/service/PartitionDenylistTest.java
+org/apache/cassandra/service/StorageServiceDrainTest.java
+org/apache/cassandra/service/paxos/uncommitted/DsePaxosRowsTest.java
+org/apache/cassandra/service/reads/range/Dse6EndpointGroupingTest.java
+org/apache/cassandra/service/reads/repair/BlockingReadRepairTest.java
+org/apache/cassandra/tools/dsepreflight/ClusterAggregateTest.java
+org/apache/cassandra/tools/dsepreflight/DsePreflightTest.java
+org/apache/cassandra/tools/dsepreflight/DsePreflightToolTest.java
+org/apache/cassandra/tools/dsepreflight/PaxosRollbackTest.java
+org/apache/cassandra/tools/nodetool/CompatStatusTest.java
+org/apache/cassandra/tracing/TraceKeyspaceDse6Test.java

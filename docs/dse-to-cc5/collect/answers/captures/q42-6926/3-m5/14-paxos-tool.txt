@@ -1,0 +1,28 @@
+DSE 6 rollback: open Paxos rounds of this node (dsepreflight 5.0.7.0-SNAPSHOT)
+Precondition, not verified by the tool: HCD 2.0 stopped after a successful drain (nodetool drain exited 0, DRAINED in system.log), DSE not started.
+Host: dse-node-3.lab; data center: dc1 (/var/lib/cassandra/metadata/nodes/local); one data center in the nodes files
+Data directories: /var/lib/cassandra/data
+Snapshot: pre-cc5-20261006T050355Z; schema read from: data directories, snapshot pre-cc5-20261006T050355Z
+system.paxos directories read:
+  data directory: /var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d (1 sstable, 100 rows)
+  snapshot pre-cc5-20261006T050355Z: /var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/snapshots/pre-cc5-20261006T050355Z (1 sstable, 100 rows)
+  --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261006T050355Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d: /var/lib/cassandra/cc5-written-quarantine/20261006T050355Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d (1 sstable, 106 rows)
+system.paxos sstables read, each on its own (306 rows):
+  data directory: /var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-1-bti (bti bb, 100 rows, 0 open)
+  snapshot pre-cc5-20261006T050355Z: /var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/snapshots/pre-cc5-20261006T050355Z/bb-1-bti (bti bb, 100 rows, 0 open)
+  --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261006T050355Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d: /var/lib/cassandra/cc5-written-quarantine/20261006T050355Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-3-bti (bti bb, 106 rows, 3 open)
+
+Result: READS_LISTED (3 partitions with an open round; reads listed: 3 at SERIAL, 0 at LOCAL_SERIAL; 0 need no read, 0 cannot be protected, 0 need their serial consistency, 0 to check, 0 to handle by hand)
+
+Partitions with an open round, by table (what to do, then the open rows):
+  lab.scratch
+    READ at SERIAL: keyspace lab: NetworkTopologyStrategy {dc1=3}; every replica is in this node's data center, so SERIAL and LOCAL_SERIAL are the same quorum: total replication factor 3
+    id = 1764359000: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261006T050355Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-3-bti, written by HCD 2.0 (version 12): empty proposal 6b4ff632-c146-11f1-e892-8acaecbf20ed after commit 6b4aed20-c146-11f1-be2b-66f385e3b820
+    id = 1764359001: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261006T050355Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-3-bti, written by HCD 2.0 (version 12): empty proposal 6b512eb2-c146-11f1-bfd7-e15620db7f19 after commit 6b4ce8f0-c146-11f1-5589-c722dfbef5dd
+    id = 1764359002: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261006T050355Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-3-bti, written by HCD 2.0 (version 12): empty proposal 6b524022-c146-11f1-0b39-699341e46b1f after commit 6b4e6f90-c146-11f1-99cc-f28edd65a734
+
+cqlsh input written to /tmp/paxos-reads.cql (SERIAL, through any other node) and /tmp/paxos-reads-local-serial.cql (LOCAL_SERIAL, through another node of data center dc1): run them as their headers say, before DSE starts.
+exit=0

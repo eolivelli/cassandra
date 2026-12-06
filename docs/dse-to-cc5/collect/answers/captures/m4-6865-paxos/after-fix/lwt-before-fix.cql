@@ -1,0 +1,2 @@
+CONSISTENCY SERIAL;
+SELECT id, v FROM lab.lwt WHERE id = 0;

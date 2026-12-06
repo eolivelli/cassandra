@@ -1,0 +1,19 @@
+{"time": "2026-10-09T10:15:59Z", "kind": "start", "run_id": "5765b27c", "consistency": "LOCAL_QUORUM", "table": "lab.canary"}
+{"time": "2026-10-09T10:15:59Z", "kind": "dse_schema_baseline", "coordinator": "dse-node-1.lab", "schema": "2d69734f-7e4a-36be-8e0e-73c51dd0ad02"}
+{"time": "2026-10-09T10:17:56Z", "kind": "coordinator_down", "coordinator": "dse-node-5.lab"}
+{"time": "2026-10-09T10:20:28Z", "kind": "coordinator_up", "coordinator": "dse-node-5.lab"}
+{"time": "2026-10-09T10:20:32Z", "kind": "hcd_schema_seen", "coordinator": "dse-node-5.lab", "schema": "d326fb3b-eb32-3b03-9ef0-57e77acc6946", "release": "5.0.7.0-SNAPSHOT"}
+{"time": "2026-10-09T10:23:01Z", "kind": "coordinator_down", "coordinator": "dse-node-6.lab"}
+{"time": "2026-10-09T10:25:17Z", "kind": "coordinator_up", "coordinator": "dse-node-6.lab"}
+{"time": "2026-10-09T10:27:47Z", "kind": "coordinator_down", "coordinator": "dse-node-4.lab"}
+{"time": "2026-10-09T10:30:03Z", "kind": "coordinator_up", "coordinator": "dse-node-4.lab"}
+{"time": "2026-10-09T10:48:13Z", "kind": "coordinator_down", "coordinator": "dse-node-5.lab"}
+{"time": "2026-10-09T10:50:15Z", "kind": "coordinator_up", "coordinator": "dse-node-5.lab"}
+{"time": "2026-10-09T10:53:11Z", "kind": "coordinator_down", "coordinator": "dse-node-5.lab"}
+{"time": "2026-10-09T10:55:12Z", "kind": "coordinator_up", "coordinator": "dse-node-5.lab"}
+{"time": "2026-10-09T10:57:59Z", "kind": "coordinator_down", "coordinator": "dse-node-2.lab"}
+{"time": "2026-10-09T11:00:21Z", "kind": "coordinator_up", "coordinator": "dse-node-2.lab"}
+{"time": "2026-10-09T11:03:00Z", "kind": "coordinator_down", "coordinator": "dse-node-3.lab"}
+{"time": "2026-10-09T11:05:12Z", "kind": "coordinator_up", "coordinator": "dse-node-3.lab"}
+{"time": "2026-10-09T11:07:29Z", "kind": "coordinator_down", "coordinator": "dse-node-1.lab"}
+{"time": "2026-10-09T11:09:41Z", "kind": "coordinator_up", "coordinator": "dse-node-1.lab"}

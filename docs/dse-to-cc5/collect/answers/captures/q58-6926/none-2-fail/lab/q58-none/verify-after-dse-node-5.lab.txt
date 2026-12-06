@@ -1,0 +1,1156 @@
+
+PLAY [Ring and schema] *********************************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-5.lab]
+ok: [dse-node-6.lab]
+ok: [dse-node-4.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-3.lab]
+
+TASK [Gather service facts] ****************************************************
+ok: [dse-node-2.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-5.lab]
+ok: [dse-node-6.lab]
+ok: [dse-node-4.lab]
+
+TASK [Pick the nodetool of the product running on this node] *******************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-4.lab]
+ok: [dse-node-5.lab]
+ok: [dse-node-6.lab]
+
+TASK [Read the ring from every node] *******************************************
+ok: [dse-node-5.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-4.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-6.lab]
+
+TASK [Assert every node sees the whole ring Up/Normal] *************************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-4.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-6.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Read the schema versions] ************************************************
+ok: [dse-node-5.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-4.lab]
+ok: [dse-node-6.lab]
+
+TASK [Report the schema versions seen by this node] ****************************
+ok: [dse-node-1.lab] => {
+    "msg": [
+        "74a42035-c74a-30d6-8a3d-55c199f913b5: [192.168.57.11, 192.168.57.12, 192.168.57.13, 192.168.57.14, 192.168.57.16]",
+        "31e12f21-a94e-3bbe-ac5e-c3e637d329ac: [192.168.57.15]"
+    ]
+}
+ok: [dse-node-2.lab] => {
+    "msg": [
+        "74a42035-c74a-30d6-8a3d-55c199f913b5: [192.168.57.11, 192.168.57.12, 192.168.57.13, 192.168.57.14, 192.168.57.16]",
+        "31e12f21-a94e-3bbe-ac5e-c3e637d329ac: [192.168.57.15]"
+    ]
+}
+ok: [dse-node-3.lab] => {
+    "msg": [
+        "74a42035-c74a-30d6-8a3d-55c199f913b5: [192.168.57.11, 192.168.57.12, 192.168.57.13, 192.168.57.14, 192.168.57.16]",
+        "31e12f21-a94e-3bbe-ac5e-c3e637d329ac: [192.168.57.15]"
+    ]
+}
+ok: [dse-node-4.lab] => {
+    "msg": [
+        "74a42035-c74a-30d6-8a3d-55c199f913b5: [192.168.57.11, 192.168.57.12, 192.168.57.13, 192.168.57.14, 192.168.57.16]",
+        "31e12f21-a94e-3bbe-ac5e-c3e637d329ac: [192.168.57.15]"
+    ]
+}
+ok: [dse-node-5.lab] => {
+    "msg": [
+        "74a42035-c74a-30d6-8a3d-55c199f913b5: [192.168.57.16, 192.168.57.11, 192.168.57.12, 192.168.57.13, 192.168.57.14]",
+        "31e12f21-a94e-3bbe-ac5e-c3e637d329ac: [192.168.57.15]"
+    ]
+}
+ok: [dse-node-6.lab] => {
+    "msg": [
+        "74a42035-c74a-30d6-8a3d-55c199f913b5: [192.168.57.11, 192.168.57.12, 192.168.57.13, 192.168.57.14, 192.168.57.16]",
+        "31e12f21-a94e-3bbe-ac5e-c3e637d329ac: [192.168.57.15]"
+    ]
+}
+
+TASK [Assert one schema version per product population] ************************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "dse-node-1.lab: [['74a42035-c74a-30d6-8a3d-55c199f913b5', 'dse'], ['31e12f21-a94e-3bbe-ac5e-c3e637d329ac', 'cc5']]"
+}
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "dse-node-2.lab: [['74a42035-c74a-30d6-8a3d-55c199f913b5', 'dse'], ['31e12f21-a94e-3bbe-ac5e-c3e637d329ac', 'cc5']]"
+}
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "dse-node-3.lab: [['74a42035-c74a-30d6-8a3d-55c199f913b5', 'dse'], ['31e12f21-a94e-3bbe-ac5e-c3e637d329ac', 'cc5']]"
+}
+ok: [dse-node-6.lab] => {
+    "changed": false,
+    "msg": "dse-node-6.lab: [['74a42035-c74a-30d6-8a3d-55c199f913b5', 'dse'], ['31e12f21-a94e-3bbe-ac5e-c3e637d329ac', 'cc5']]"
+}
+ok: [dse-node-4.lab] => {
+    "changed": false,
+    "msg": "dse-node-4.lab: [['74a42035-c74a-30d6-8a3d-55c199f913b5', 'dse'], ['31e12f21-a94e-3bbe-ac5e-c3e637d329ac', 'cc5']]"
+}
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "dse-node-5.lab: [['74a42035-c74a-30d6-8a3d-55c199f913b5', 'dse'], ['31e12f21-a94e-3bbe-ac5e-c3e637d329ac', 'cc5']]"
+}
+
+PLAY [Data set integrity] ******************************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [tools-node-1.lab]
+
+TASK [Load the data set defaults] **********************************************
+ok: [tools-node-1.lab]
+
+TASK [Count and compare in each data center] ***********************************
+included: dataset for tools-node-1.lab => (item=dc1)
+included: dataset for tools-node-1.lab => (item=dc2)
+
+TASK [dataset : Count rows per table] ******************************************
+ok: [tools-node-1.lab] => (item=types_all)
+ok: [tools-node-1.lab] => (item=wide)
+ok: [tools-node-1.lab] => (item=wide_by_v)
+ok: [tools-node-1.lab] => (item=ttl_tomb)
+ok: [tools-node-1.lab] => (item=lwt)
+ok: [tools-node-1.lab] => (item=batched_a)
+ok: [tools-node-1.lab] => (item=batched_b)
+ok: [tools-node-1.lab] => (item=counters)
+
+TASK [dataset : Compare with the expected counts] ******************************
+ok: [tools-node-1.lab] => (item=types_all) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "ansible_loop_var": "item",
+        "changed": false,
+        "cmd": "/opt/dse/bin/cqlsh 192.168.57.11 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.types_all;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+        "delta": "0:00:01.471253",
+        "end": "2026-10-16 10:12:01.120828",
+        "failed": false,
+        "invocation": {
+            "module_args": {
+                "_raw_params": null,
+                "_uses_shell": true,
+                "argv": null,
+                "chdir": null,
+                "cmd": "/opt/dse/bin/cqlsh 192.168.57.11 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.types_all;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+                "creates": null,
+                "executable": null,
+                "expand_argument_vars": true,
+                "removes": null,
+                "stdin": null,
+                "stdin_add_newline": true,
+                "strip_empty_ends": true
+            }
+        },
+        "item": "types_all",
+        "msg": "",
+        "rc": 0,
+        "start": "2026-10-16 10:11:59.649575",
+        "stderr": "",
+        "stderr_lines": [],
+        "stdout": "300",
+        "stdout_lines": [
+            "300"
+        ]
+    },
+    "msg": "lab.types_all: 300 rows (LOCAL_QUORUM through 192.168.57.11)"
+}
+ok: [tools-node-1.lab] => (item=wide) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "ansible_loop_var": "item",
+        "changed": false,
+        "cmd": "/opt/dse/bin/cqlsh 192.168.57.11 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.wide;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+        "delta": "0:00:01.561462",
+        "end": "2026-10-16 10:12:03.245544",
+        "failed": false,
+        "invocation": {
+            "module_args": {
+                "_raw_params": null,
+                "_uses_shell": true,
+                "argv": null,
+                "chdir": null,
+                "cmd": "/opt/dse/bin/cqlsh 192.168.57.11 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.wide;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+                "creates": null,
+                "executable": null,
+                "expand_argument_vars": true,
+                "removes": null,
+                "stdin": null,
+                "stdin_add_newline": true,
+                "strip_empty_ends": true
+            }
+        },
+        "item": "wide",
+        "msg": "",
+        "rc": 0,
+        "start": "2026-10-16 10:12:01.684082",
+        "stderr": "",
+        "stderr_lines": [],
+        "stdout": "5000",
+        "stdout_lines": [
+            "5000"
+        ]
+    },
+    "msg": "lab.wide: 5000 rows (LOCAL_QUORUM through 192.168.57.11)"
+}
+ok: [tools-node-1.lab] => (item=wide_by_v) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "ansible_loop_var": "item",
+        "changed": false,
+        "cmd": "/opt/dse/bin/cqlsh 192.168.57.11 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.wide_by_v;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+        "delta": "0:00:01.175989",
+        "end": "2026-10-16 10:12:04.815081",
+        "failed": false,
+        "invocation": {
+            "module_args": {
+                "_raw_params": null,
+                "_uses_shell": true,
+                "argv": null,
+                "chdir": null,
+                "cmd": "/opt/dse/bin/cqlsh 192.168.57.11 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.wide_by_v;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+                "creates": null,
+                "executable": null,
+                "expand_argument_vars": true,
+                "removes": null,
+                "stdin": null,
+                "stdin_add_newline": true,
+                "strip_empty_ends": true
+            }
+        },
+        "item": "wide_by_v",
+        "msg": "",
+        "rc": 0,
+        "start": "2026-10-16 10:12:03.639092",
+        "stderr": "",
+        "stderr_lines": [],
+        "stdout": "5000",
+        "stdout_lines": [
+            "5000"
+        ]
+    },
+    "msg": "lab.wide_by_v: 5000 rows (LOCAL_QUORUM through 192.168.57.11)"
+}
+ok: [tools-node-1.lab] => (item=ttl_tomb) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "ansible_loop_var": "item",
+        "changed": false,
+        "cmd": "/opt/dse/bin/cqlsh 192.168.57.11 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.ttl_tomb;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+        "delta": "0:00:01.509321",
+        "end": "2026-10-16 10:12:06.688732",
+        "failed": false,
+        "invocation": {
+            "module_args": {
+                "_raw_params": null,
+                "_uses_shell": true,
+                "argv": null,
+                "chdir": null,
+                "cmd": "/opt/dse/bin/cqlsh 192.168.57.11 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.ttl_tomb;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+                "creates": null,
+                "executable": null,
+                "expand_argument_vars": true,
+                "removes": null,
+                "stdin": null,
+                "stdin_add_newline": true,
+                "strip_empty_ends": true
+            }
+        },
+        "item": "ttl_tomb",
+        "msg": "",
+        "rc": 0,
+        "start": "2026-10-16 10:12:05.179411",
+        "stderr": "",
+        "stderr_lines": [],
+        "stdout": "147",
+        "stdout_lines": [
+            "147"
+        ]
+    },
+    "msg": "lab.ttl_tomb: 147 rows (LOCAL_QUORUM through 192.168.57.11)"
+}
+ok: [tools-node-1.lab] => (item=lwt) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "ansible_loop_var": "item",
+        "changed": false,
+        "cmd": "/opt/dse/bin/cqlsh 192.168.57.11 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.lwt;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+        "delta": "0:00:01.429395",
+        "end": "2026-10-16 10:12:08.706836",
+        "failed": false,
+        "invocation": {
+            "module_args": {
+                "_raw_params": null,
+                "_uses_shell": true,
+                "argv": null,
+                "chdir": null,
+                "cmd": "/opt/dse/bin/cqlsh 192.168.57.11 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.lwt;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+                "creates": null,
+                "executable": null,
+                "expand_argument_vars": true,
+                "removes": null,
+                "stdin": null,
+                "stdin_add_newline": true,
+                "strip_empty_ends": true
+            }
+        },
+        "item": "lwt",
+        "msg": "",
+        "rc": 0,
+        "start": "2026-10-16 10:12:07.277441",
+        "stderr": "",
+        "stderr_lines": [],
+        "stdout": "100",
+        "stdout_lines": [
+            "100"
+        ]
+    },
+    "msg": "lab.lwt: 100 rows (LOCAL_QUORUM through 192.168.57.11)"
+}
+ok: [tools-node-1.lab] => (item=batched_a) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "ansible_loop_var": "item",
+        "changed": false,
+        "cmd": "/opt/dse/bin/cqlsh 192.168.57.11 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.batched_a;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+        "delta": "0:00:01.416594",
+        "end": "2026-10-16 10:12:10.681640",
+        "failed": false,
+        "invocation": {
+            "module_args": {
+                "_raw_params": null,
+                "_uses_shell": true,
+                "argv": null,
+                "chdir": null,
+                "cmd": "/opt/dse/bin/cqlsh 192.168.57.11 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.batched_a;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+                "creates": null,
+                "executable": null,
+                "expand_argument_vars": true,
+                "removes": null,
+                "stdin": null,
+                "stdin_add_newline": true,
+                "strip_empty_ends": true
+            }
+        },
+        "item": "batched_a",
+        "msg": "",
+        "rc": 0,
+        "start": "2026-10-16 10:12:09.265046",
+        "stderr": "",
+        "stderr_lines": [],
+        "stdout": "100",
+        "stdout_lines": [
+            "100"
+        ]
+    },
+    "msg": "lab.batched_a: 100 rows (LOCAL_QUORUM through 192.168.57.11)"
+}
+ok: [tools-node-1.lab] => (item=batched_b) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "ansible_loop_var": "item",
+        "changed": false,
+        "cmd": "/opt/dse/bin/cqlsh 192.168.57.11 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.batched_b;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+        "delta": "0:00:01.323024",
+        "end": "2026-10-16 10:12:12.456494",
+        "failed": false,
+        "invocation": {
+            "module_args": {
+                "_raw_params": null,
+                "_uses_shell": true,
+                "argv": null,
+                "chdir": null,
+                "cmd": "/opt/dse/bin/cqlsh 192.168.57.11 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.batched_b;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+                "creates": null,
+                "executable": null,
+                "expand_argument_vars": true,
+                "removes": null,
+                "stdin": null,
+                "stdin_add_newline": true,
+                "strip_empty_ends": true
+            }
+        },
+        "item": "batched_b",
+        "msg": "",
+        "rc": 0,
+        "start": "2026-10-16 10:12:11.133470",
+        "stderr": "",
+        "stderr_lines": [],
+        "stdout": "100",
+        "stdout_lines": [
+            "100"
+        ]
+    },
+    "msg": "lab.batched_b: 100 rows (LOCAL_QUORUM through 192.168.57.11)"
+}
+ok: [tools-node-1.lab] => (item=counters) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "ansible_loop_var": "item",
+        "changed": false,
+        "cmd": "/opt/dse/bin/cqlsh 192.168.57.11 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.counters;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+        "delta": "0:00:01.374312",
+        "end": "2026-10-16 10:12:14.311470",
+        "failed": false,
+        "invocation": {
+            "module_args": {
+                "_raw_params": null,
+                "_uses_shell": true,
+                "argv": null,
+                "chdir": null,
+                "cmd": "/opt/dse/bin/cqlsh 192.168.57.11 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.counters;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+                "creates": null,
+                "executable": null,
+                "expand_argument_vars": true,
+                "removes": null,
+                "stdin": null,
+                "stdin_add_newline": true,
+                "strip_empty_ends": true
+            }
+        },
+        "item": "counters",
+        "msg": "",
+        "rc": 0,
+        "start": "2026-10-16 10:12:12.937158",
+        "stderr": "",
+        "stderr_lines": [],
+        "stdout": "100",
+        "stdout_lines": [
+            "100"
+        ]
+    },
+    "msg": "lab.counters: 100 rows (LOCAL_QUORUM through 192.168.57.11)"
+}
+
+TASK [dataset : Read back the counter values] **********************************
+ok: [tools-node-1.lab]
+
+TASK [dataset : Assert every counter holds the expected value] *****************
+ok: [tools-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dataset : Count rows per table] ******************************************
+ok: [tools-node-1.lab] => (item=types_all)
+ok: [tools-node-1.lab] => (item=wide)
+ok: [tools-node-1.lab] => (item=wide_by_v)
+ok: [tools-node-1.lab] => (item=ttl_tomb)
+ok: [tools-node-1.lab] => (item=lwt)
+ok: [tools-node-1.lab] => (item=batched_a)
+ok: [tools-node-1.lab] => (item=batched_b)
+ok: [tools-node-1.lab] => (item=counters)
+
+TASK [dataset : Compare with the expected counts] ******************************
+ok: [tools-node-1.lab] => (item=types_all) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "ansible_loop_var": "item",
+        "changed": false,
+        "cmd": "/opt/dse/bin/cqlsh 192.168.57.14 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.types_all;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+        "delta": "0:00:01.334773",
+        "end": "2026-10-16 10:12:18.838304",
+        "failed": false,
+        "invocation": {
+            "module_args": {
+                "_raw_params": null,
+                "_uses_shell": true,
+                "argv": null,
+                "chdir": null,
+                "cmd": "/opt/dse/bin/cqlsh 192.168.57.14 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.types_all;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+                "creates": null,
+                "executable": null,
+                "expand_argument_vars": true,
+                "removes": null,
+                "stdin": null,
+                "stdin_add_newline": true,
+                "strip_empty_ends": true
+            }
+        },
+        "item": "types_all",
+        "msg": "",
+        "rc": 0,
+        "start": "2026-10-16 10:12:17.503531",
+        "stderr": "",
+        "stderr_lines": [],
+        "stdout": "300",
+        "stdout_lines": [
+            "300"
+        ]
+    },
+    "msg": "lab.types_all: 300 rows (LOCAL_QUORUM through 192.168.57.14)"
+}
+ok: [tools-node-1.lab] => (item=wide) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "ansible_loop_var": "item",
+        "changed": false,
+        "cmd": "/opt/dse/bin/cqlsh 192.168.57.14 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.wide;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+        "delta": "0:00:01.444470",
+        "end": "2026-10-16 10:12:20.807857",
+        "failed": false,
+        "invocation": {
+            "module_args": {
+                "_raw_params": null,
+                "_uses_shell": true,
+                "argv": null,
+                "chdir": null,
+                "cmd": "/opt/dse/bin/cqlsh 192.168.57.14 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.wide;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+                "creates": null,
+                "executable": null,
+                "expand_argument_vars": true,
+                "removes": null,
+                "stdin": null,
+                "stdin_add_newline": true,
+                "strip_empty_ends": true
+            }
+        },
+        "item": "wide",
+        "msg": "",
+        "rc": 0,
+        "start": "2026-10-16 10:12:19.363387",
+        "stderr": "",
+        "stderr_lines": [],
+        "stdout": "5000",
+        "stdout_lines": [
+            "5000"
+        ]
+    },
+    "msg": "lab.wide: 5000 rows (LOCAL_QUORUM through 192.168.57.14)"
+}
+ok: [tools-node-1.lab] => (item=wide_by_v) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "ansible_loop_var": "item",
+        "changed": false,
+        "cmd": "/opt/dse/bin/cqlsh 192.168.57.14 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.wide_by_v;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+        "delta": "0:00:01.321071",
+        "end": "2026-10-16 10:12:22.732226",
+        "failed": false,
+        "invocation": {
+            "module_args": {
+                "_raw_params": null,
+                "_uses_shell": true,
+                "argv": null,
+                "chdir": null,
+                "cmd": "/opt/dse/bin/cqlsh 192.168.57.14 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.wide_by_v;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+                "creates": null,
+                "executable": null,
+                "expand_argument_vars": true,
+                "removes": null,
+                "stdin": null,
+                "stdin_add_newline": true,
+                "strip_empty_ends": true
+            }
+        },
+        "item": "wide_by_v",
+        "msg": "",
+        "rc": 0,
+        "start": "2026-10-16 10:12:21.411155",
+        "stderr": "",
+        "stderr_lines": [],
+        "stdout": "5000",
+        "stdout_lines": [
+            "5000"
+        ]
+    },
+    "msg": "lab.wide_by_v: 5000 rows (LOCAL_QUORUM through 192.168.57.14)"
+}
+ok: [tools-node-1.lab] => (item=ttl_tomb) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "ansible_loop_var": "item",
+        "changed": false,
+        "cmd": "/opt/dse/bin/cqlsh 192.168.57.14 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.ttl_tomb;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+        "delta": "0:00:01.453858",
+        "end": "2026-10-16 10:12:24.705163",
+        "failed": false,
+        "invocation": {
+            "module_args": {
+                "_raw_params": null,
+                "_uses_shell": true,
+                "argv": null,
+                "chdir": null,
+                "cmd": "/opt/dse/bin/cqlsh 192.168.57.14 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.ttl_tomb;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+                "creates": null,
+                "executable": null,
+                "expand_argument_vars": true,
+                "removes": null,
+                "stdin": null,
+                "stdin_add_newline": true,
+                "strip_empty_ends": true
+            }
+        },
+        "item": "ttl_tomb",
+        "msg": "",
+        "rc": 0,
+        "start": "2026-10-16 10:12:23.251305",
+        "stderr": "",
+        "stderr_lines": [],
+        "stdout": "147",
+        "stdout_lines": [
+            "147"
+        ]
+    },
+    "msg": "lab.ttl_tomb: 147 rows (LOCAL_QUORUM through 192.168.57.14)"
+}
+ok: [tools-node-1.lab] => (item=lwt) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "ansible_loop_var": "item",
+        "changed": false,
+        "cmd": "/opt/dse/bin/cqlsh 192.168.57.14 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.lwt;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+        "delta": "0:00:01.313264",
+        "end": "2026-10-16 10:12:26.481140",
+        "failed": false,
+        "invocation": {
+            "module_args": {
+                "_raw_params": null,
+                "_uses_shell": true,
+                "argv": null,
+                "chdir": null,
+                "cmd": "/opt/dse/bin/cqlsh 192.168.57.14 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.lwt;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+                "creates": null,
+                "executable": null,
+                "expand_argument_vars": true,
+                "removes": null,
+                "stdin": null,
+                "stdin_add_newline": true,
+                "strip_empty_ends": true
+            }
+        },
+        "item": "lwt",
+        "msg": "",
+        "rc": 0,
+        "start": "2026-10-16 10:12:25.167876",
+        "stderr": "",
+        "stderr_lines": [],
+        "stdout": "100",
+        "stdout_lines": [
+            "100"
+        ]
+    },
+    "msg": "lab.lwt: 100 rows (LOCAL_QUORUM through 192.168.57.14)"
+}
+ok: [tools-node-1.lab] => (item=batched_a) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "ansible_loop_var": "item",
+        "changed": false,
+        "cmd": "/opt/dse/bin/cqlsh 192.168.57.14 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.batched_a;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+        "delta": "0:00:01.330436",
+        "end": "2026-10-16 10:12:28.403655",
+        "failed": false,
+        "invocation": {
+            "module_args": {
+                "_raw_params": null,
+                "_uses_shell": true,
+                "argv": null,
+                "chdir": null,
+                "cmd": "/opt/dse/bin/cqlsh 192.168.57.14 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.batched_a;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+                "creates": null,
+                "executable": null,
+                "expand_argument_vars": true,
+                "removes": null,
+                "stdin": null,
+                "stdin_add_newline": true,
+                "strip_empty_ends": true
+            }
+        },
+        "item": "batched_a",
+        "msg": "",
+        "rc": 0,
+        "start": "2026-10-16 10:12:27.073219",
+        "stderr": "",
+        "stderr_lines": [],
+        "stdout": "100",
+        "stdout_lines": [
+            "100"
+        ]
+    },
+    "msg": "lab.batched_a: 100 rows (LOCAL_QUORUM through 192.168.57.14)"
+}
+ok: [tools-node-1.lab] => (item=batched_b) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "ansible_loop_var": "item",
+        "changed": false,
+        "cmd": "/opt/dse/bin/cqlsh 192.168.57.14 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.batched_b;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+        "delta": "0:00:01.278739",
+        "end": "2026-10-16 10:12:30.136987",
+        "failed": false,
+        "invocation": {
+            "module_args": {
+                "_raw_params": null,
+                "_uses_shell": true,
+                "argv": null,
+                "chdir": null,
+                "cmd": "/opt/dse/bin/cqlsh 192.168.57.14 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.batched_b;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+                "creates": null,
+                "executable": null,
+                "expand_argument_vars": true,
+                "removes": null,
+                "stdin": null,
+                "stdin_add_newline": true,
+                "strip_empty_ends": true
+            }
+        },
+        "item": "batched_b",
+        "msg": "",
+        "rc": 0,
+        "start": "2026-10-16 10:12:28.858248",
+        "stderr": "",
+        "stderr_lines": [],
+        "stdout": "100",
+        "stdout_lines": [
+            "100"
+        ]
+    },
+    "msg": "lab.batched_b: 100 rows (LOCAL_QUORUM through 192.168.57.14)"
+}
+ok: [tools-node-1.lab] => (item=counters) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "ansible_loop_var": "item",
+        "changed": false,
+        "cmd": "/opt/dse/bin/cqlsh 192.168.57.14 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.counters;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+        "delta": "0:00:01.698454",
+        "end": "2026-10-16 10:12:32.340261",
+        "failed": false,
+        "invocation": {
+            "module_args": {
+                "_raw_params": null,
+                "_uses_shell": true,
+                "argv": null,
+                "chdir": null,
+                "cmd": "/opt/dse/bin/cqlsh 192.168.57.14 --request-timeout=120 --no-color -e \"CONSISTENCY LOCAL_QUORUM; SELECT COUNT(*) FROM lab.counters;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+                "creates": null,
+                "executable": null,
+                "expand_argument_vars": true,
+                "removes": null,
+                "stdin": null,
+                "stdin_add_newline": true,
+                "strip_empty_ends": true
+            }
+        },
+        "item": "counters",
+        "msg": "",
+        "rc": 0,
+        "start": "2026-10-16 10:12:30.641807",
+        "stderr": "",
+        "stderr_lines": [],
+        "stdout": "100",
+        "stdout_lines": [
+            "100"
+        ]
+    },
+    "msg": "lab.counters: 100 rows (LOCAL_QUORUM through 192.168.57.14)"
+}
+
+TASK [dataset : Read back the counter values] **********************************
+ok: [tools-node-1.lab]
+
+TASK [dataset : Assert every counter holds the expected value] *****************
+ok: [tools-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Count and compare] *******************************************************
+included: dataset for tools-node-1.lab
+
+TASK [dataset : Count rows per table] ******************************************
+ok: [tools-node-1.lab] => (item=types_all)
+ok: [tools-node-1.lab] => (item=wide)
+ok: [tools-node-1.lab] => (item=wide_by_v)
+ok: [tools-node-1.lab] => (item=ttl_tomb)
+ok: [tools-node-1.lab] => (item=lwt)
+ok: [tools-node-1.lab] => (item=batched_a)
+ok: [tools-node-1.lab] => (item=batched_b)
+ok: [tools-node-1.lab] => (item=counters)
+
+TASK [dataset : Compare with the expected counts] ******************************
+ok: [tools-node-1.lab] => (item=types_all) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "ansible_loop_var": "item",
+        "changed": false,
+        "cmd": "/opt/dse/bin/cqlsh  --request-timeout=120 --no-color -e \"CONSISTENCY ALL; SELECT COUNT(*) FROM lab.types_all;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+        "delta": "0:00:01.835082",
+        "end": "2026-10-16 10:12:38.087533",
+        "failed": false,
+        "invocation": {
+            "module_args": {
+                "_raw_params": null,
+                "_uses_shell": true,
+                "argv": null,
+                "chdir": null,
+                "cmd": "/opt/dse/bin/cqlsh  --request-timeout=120 --no-color -e \"CONSISTENCY ALL; SELECT COUNT(*) FROM lab.types_all;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+                "creates": null,
+                "executable": null,
+                "expand_argument_vars": true,
+                "removes": null,
+                "stdin": null,
+                "stdin_add_newline": true,
+                "strip_empty_ends": true
+            }
+        },
+        "item": "types_all",
+        "msg": "",
+        "rc": 0,
+        "start": "2026-10-16 10:12:36.252451",
+        "stderr": "",
+        "stderr_lines": [],
+        "stdout": "300",
+        "stdout_lines": [
+            "300"
+        ]
+    },
+    "msg": "lab.types_all: 300 rows"
+}
+ok: [tools-node-1.lab] => (item=wide) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "ansible_loop_var": "item",
+        "changed": false,
+        "cmd": "/opt/dse/bin/cqlsh  --request-timeout=120 --no-color -e \"CONSISTENCY ALL; SELECT COUNT(*) FROM lab.wide;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+        "delta": "0:00:01.602685",
+        "end": "2026-10-16 10:12:40.086422",
+        "failed": false,
+        "invocation": {
+            "module_args": {
+                "_raw_params": null,
+                "_uses_shell": true,
+                "argv": null,
+                "chdir": null,
+                "cmd": "/opt/dse/bin/cqlsh  --request-timeout=120 --no-color -e \"CONSISTENCY ALL; SELECT COUNT(*) FROM lab.wide;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+                "creates": null,
+                "executable": null,
+                "expand_argument_vars": true,
+                "removes": null,
+                "stdin": null,
+                "stdin_add_newline": true,
+                "strip_empty_ends": true
+            }
+        },
+        "item": "wide",
+        "msg": "",
+        "rc": 0,
+        "start": "2026-10-16 10:12:38.483737",
+        "stderr": "",
+        "stderr_lines": [],
+        "stdout": "5000",
+        "stdout_lines": [
+            "5000"
+        ]
+    },
+    "msg": "lab.wide: 5000 rows"
+}
+ok: [tools-node-1.lab] => (item=wide_by_v) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "ansible_loop_var": "item",
+        "changed": false,
+        "cmd": "/opt/dse/bin/cqlsh  --request-timeout=120 --no-color -e \"CONSISTENCY ALL; SELECT COUNT(*) FROM lab.wide_by_v;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+        "delta": "0:00:01.436168",
+        "end": "2026-10-16 10:12:42.071104",
+        "failed": false,
+        "invocation": {
+            "module_args": {
+                "_raw_params": null,
+                "_uses_shell": true,
+                "argv": null,
+                "chdir": null,
+                "cmd": "/opt/dse/bin/cqlsh  --request-timeout=120 --no-color -e \"CONSISTENCY ALL; SELECT COUNT(*) FROM lab.wide_by_v;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+                "creates": null,
+                "executable": null,
+                "expand_argument_vars": true,
+                "removes": null,
+                "stdin": null,
+                "stdin_add_newline": true,
+                "strip_empty_ends": true
+            }
+        },
+        "item": "wide_by_v",
+        "msg": "",
+        "rc": 0,
+        "start": "2026-10-16 10:12:40.634936",
+        "stderr": "",
+        "stderr_lines": [],
+        "stdout": "5000",
+        "stdout_lines": [
+            "5000"
+        ]
+    },
+    "msg": "lab.wide_by_v: 5000 rows"
+}
+ok: [tools-node-1.lab] => (item=ttl_tomb) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "ansible_loop_var": "item",
+        "changed": false,
+        "cmd": "/opt/dse/bin/cqlsh  --request-timeout=120 --no-color -e \"CONSISTENCY ALL; SELECT COUNT(*) FROM lab.ttl_tomb;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+        "delta": "0:00:01.331184",
+        "end": "2026-10-16 10:12:43.882725",
+        "failed": false,
+        "invocation": {
+            "module_args": {
+                "_raw_params": null,
+                "_uses_shell": true,
+                "argv": null,
+                "chdir": null,
+                "cmd": "/opt/dse/bin/cqlsh  --request-timeout=120 --no-color -e \"CONSISTENCY ALL; SELECT COUNT(*) FROM lab.ttl_tomb;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+                "creates": null,
+                "executable": null,
+                "expand_argument_vars": true,
+                "removes": null,
+                "stdin": null,
+                "stdin_add_newline": true,
+                "strip_empty_ends": true
+            }
+        },
+        "item": "ttl_tomb",
+        "msg": "",
+        "rc": 0,
+        "start": "2026-10-16 10:12:42.551541",
+        "stderr": "",
+        "stderr_lines": [],
+        "stdout": "147",
+        "stdout_lines": [
+            "147"
+        ]
+    },
+    "msg": "lab.ttl_tomb: 147 rows"
+}
+ok: [tools-node-1.lab] => (item=lwt) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "ansible_loop_var": "item",
+        "changed": false,
+        "cmd": "/opt/dse/bin/cqlsh  --request-timeout=120 --no-color -e \"CONSISTENCY ALL; SELECT COUNT(*) FROM lab.lwt;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+        "delta": "0:00:01.167042",
+        "end": "2026-10-16 10:12:45.510887",
+        "failed": false,
+        "invocation": {
+            "module_args": {
+                "_raw_params": null,
+                "_uses_shell": true,
+                "argv": null,
+                "chdir": null,
+                "cmd": "/opt/dse/bin/cqlsh  --request-timeout=120 --no-color -e \"CONSISTENCY ALL; SELECT COUNT(*) FROM lab.lwt;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+                "creates": null,
+                "executable": null,
+                "expand_argument_vars": true,
+                "removes": null,
+                "stdin": null,
+                "stdin_add_newline": true,
+                "strip_empty_ends": true
+            }
+        },
+        "item": "lwt",
+        "msg": "",
+        "rc": 0,
+        "start": "2026-10-16 10:12:44.343845",
+        "stderr": "",
+        "stderr_lines": [],
+        "stdout": "100",
+        "stdout_lines": [
+            "100"
+        ]
+    },
+    "msg": "lab.lwt: 100 rows"
+}
+ok: [tools-node-1.lab] => (item=batched_a) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "ansible_loop_var": "item",
+        "changed": false,
+        "cmd": "/opt/dse/bin/cqlsh  --request-timeout=120 --no-color -e \"CONSISTENCY ALL; SELECT COUNT(*) FROM lab.batched_a;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+        "delta": "0:00:01.325080",
+        "end": "2026-10-16 10:12:47.368845",
+        "failed": false,
+        "invocation": {
+            "module_args": {
+                "_raw_params": null,
+                "_uses_shell": true,
+                "argv": null,
+                "chdir": null,
+                "cmd": "/opt/dse/bin/cqlsh  --request-timeout=120 --no-color -e \"CONSISTENCY ALL; SELECT COUNT(*) FROM lab.batched_a;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+                "creates": null,
+                "executable": null,
+                "expand_argument_vars": true,
+                "removes": null,
+                "stdin": null,
+                "stdin_add_newline": true,
+                "strip_empty_ends": true
+            }
+        },
+        "item": "batched_a",
+        "msg": "",
+        "rc": 0,
+        "start": "2026-10-16 10:12:46.043765",
+        "stderr": "",
+        "stderr_lines": [],
+        "stdout": "100",
+        "stdout_lines": [
+            "100"
+        ]
+    },
+    "msg": "lab.batched_a: 100 rows"
+}
+ok: [tools-node-1.lab] => (item=batched_b) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "ansible_loop_var": "item",
+        "changed": false,
+        "cmd": "/opt/dse/bin/cqlsh  --request-timeout=120 --no-color -e \"CONSISTENCY ALL; SELECT COUNT(*) FROM lab.batched_b;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+        "delta": "0:00:01.171551",
+        "end": "2026-10-16 10:12:49.049631",
+        "failed": false,
+        "invocation": {
+            "module_args": {
+                "_raw_params": null,
+                "_uses_shell": true,
+                "argv": null,
+                "chdir": null,
+                "cmd": "/opt/dse/bin/cqlsh  --request-timeout=120 --no-color -e \"CONSISTENCY ALL; SELECT COUNT(*) FROM lab.batched_b;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+                "creates": null,
+                "executable": null,
+                "expand_argument_vars": true,
+                "removes": null,
+                "stdin": null,
+                "stdin_add_newline": true,
+                "strip_empty_ends": true
+            }
+        },
+        "item": "batched_b",
+        "msg": "",
+        "rc": 0,
+        "start": "2026-10-16 10:12:47.878080",
+        "stderr": "",
+        "stderr_lines": [],
+        "stdout": "100",
+        "stdout_lines": [
+            "100"
+        ]
+    },
+    "msg": "lab.batched_b: 100 rows"
+}
+ok: [tools-node-1.lab] => (item=counters) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "ansible_loop_var": "item",
+        "changed": false,
+        "cmd": "/opt/dse/bin/cqlsh  --request-timeout=120 --no-color -e \"CONSISTENCY ALL; SELECT COUNT(*) FROM lab.counters;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+        "delta": "0:00:01.331737",
+        "end": "2026-10-16 10:12:50.915749",
+        "failed": false,
+        "invocation": {
+            "module_args": {
+                "_raw_params": null,
+                "_uses_shell": true,
+                "argv": null,
+                "chdir": null,
+                "cmd": "/opt/dse/bin/cqlsh  --request-timeout=120 --no-color -e \"CONSISTENCY ALL; SELECT COUNT(*) FROM lab.counters;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
+                "creates": null,
+                "executable": null,
+                "expand_argument_vars": true,
+                "removes": null,
+                "stdin": null,
+                "stdin_add_newline": true,
+                "strip_empty_ends": true
+            }
+        },
+        "item": "counters",
+        "msg": "",
+        "rc": 0,
+        "start": "2026-10-16 10:12:49.584012",
+        "stderr": "",
+        "stderr_lines": [],
+        "stdout": "100",
+        "stdout_lines": [
+            "100"
+        ]
+    },
+    "msg": "lab.counters: 100 rows"
+}
+
+TASK [dataset : Read back the counter values] **********************************
+ok: [tools-node-1.lab]
+
+TASK [dataset : Assert every counter holds the expected value] *****************
+ok: [tools-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+PLAY RECAP *********************************************************************
+dse-node-1.lab             : ok=8    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+dse-node-2.lab             : ok=8    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+dse-node-3.lab             : ok=8    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+dse-node-4.lab             : ok=8    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+dse-node-5.lab             : ok=8    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+dse-node-6.lab             : ok=8    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+tools-node-1.lab           : ok=17   changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+

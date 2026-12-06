@@ -1,0 +1,62 @@
+# The stacked series as restack-series.sh reads it, bottom-up: a branch comes after its parent.
+#   remote <name>        the fork's remote in the checkout
+#   repo <owner/name>    the fork on GitHub (gh)
+#   origin-repo <o/n>    where the patches are merged (named in the comment that closes the merged PR)
+#   feature <branch>     the branch the patches are squash-merged into
+#   <branch> <parent> <fork PR> [merge <branch>...]   (- for a branch without a pull request)
+# A trailing backslash continues a line. A line with "merge" is rebuilt as its parent plus a --no-ff merge of each
+# listed branch, in that order, with the messages and identities of its old merges; a conflict is resolved with the
+# old merge's content of the conflicted paths. restack-series.sh --push drops the merged branch's line and moves its
+# children onto the feature branch. A branch listed after "merge" must come earlier in this file. A commit whose replay
+# differs from the old one by its context only is accepted when the branch's tree is the old one with the squash merged
+# in (a WARN line). Not a pure restack: the squash of dse6/p41-upgrading-deletion-time-cap. Its dry run stops with FAIL
+# at dse51/p34 (a conflict in CellData.getVersionedMaxDeletiontionTime) and at the full preview, which merges dse6/p41;
+# then, by hand: replay dse51/p34 onto the new dse51/p33, resolving the method as the full preview's merge does
+# (2106 only with NONE and not when writing for DSE 5.1), replay dse51/p35 to dse51/p38 onto it, drop dse6/p41 from the
+# full preview's merge line and its own line here, and rebuild the full preview as dse51/p38 plus the merges of
+# dse6/p21 and dse6/p40. Since decision 3fv (2026-12-04) dse6/p07, dse6/p20 and dse6/p26 are dropped (materialized
+# views are not supported): dse6/p13 is on dse6/p06, and the preview merges dse6/p19 in place of dse6/p26;
+# dse6/p43-fixtures-readme-views (the fixtures' README) is new, merged by the full preview.
+remote eolivelli
+repo eolivelli/cassandra
+origin-repo datastax/cassandra
+feature HCD-608-dse-to-hcd2-feat
+dse6/p09-sai-pin HCD-608-dse-to-hcd2-feat 85
+dse6/p41-upgrading-deletion-time-cap HCD-608-dse-to-hcd2-feat 154
+dse6/p08-commitlog-hints dse6/p09-sai-pin 84
+dse6/p10-codec dse6/p08-commitlog-hints 86
+dse6/p42-upgrading-texts dse6/p10-codec 155
+dse6/p11-handshake dse6/p42-upgrading-texts 88
+dse6/p12-gossip dse6/p11-handshake 89
+dse6/p18-tls-ports dse6/p11-handshake 90
+dse6/p06-auth-index dse6/p12-gossip 82
+dse6/p13-dtest-harness dse6/p06-auth-index 91
+dse6/p14-schema-exchange dse6/p13-dtest-harness 92
+dse6/p19-batchlog-paxos dse6/p13-dtest-harness 93
+dse6/p15-guards dse6/p14-schema-exchange 95
+dse6/p16-access-controls dse6/p15-guards 97
+dse6/p17-non-core dse6/p16-access-controls 98
+dse-to-hcd-server-side-preview HCD-608-dse-to-hcd2-feat 94 merge dse6/p17-non-core \
+  dse6/p18-tls-ports dse6/p19-batchlog-paxos
+dse6/p22-preflight-node dse-to-hcd-server-side-preview 99
+dse6/p21-multi-dc-tests dse-to-hcd-server-side-preview 103
+dse6/p40-sai-format-tests dse-to-hcd-server-side-preview 131
+dse6/p23-preflight-schema dse6/p22-preflight-node 100
+dse6/p24-preflight-aggregate dse6/p23-preflight-schema 101
+dse6/p25-preflight-paxos-rollback dse6/p24-preflight-aggregate 102
+dse51/p27-fixtures dse6/p25-preflight-paxos-rollback 114
+dse51/p28-mode-peer-identity dse51/p27-fixtures 112
+dse51/p29-startup-disk dse51/p28-mode-peer-identity 113
+dse51/p30-system-tables dse51/p29-startup-disk 115
+dse51/p31-messaging-peers-schema dse51/p30-system-tables 117
+dse51/p32-handshake-gossip-tls dse51/p31-messaging-peers-schema 118
+dse51/p33-grants-access-controls-indexes dse51/p32-handshake-gossip-tls 119
+dse51/p34-me-writer-storage-mode dse51/p33-grants-access-controls-indexes 120
+dse51/p35-preflight-node-inspection dse51/p34-me-writer-storage-mode 121
+dse51/p36-preflight-schema-inspection dse51/p35-preflight-node-inspection 122
+dse51/p37-preflight-paxos-rollback dse51/p36-preflight-schema-inspection 123
+dse51/p38-hints-v1-writer dse51/p37-preflight-paxos-rollback 129
+dse6/p39-operator-docs HCD-608-dse-to-hcd2-feat 130
+dse6/p43-fixtures-readme-views HCD-608-dse-to-hcd2-feat -
+dse-to-hcd-full-preview dse51/p38-hints-v1-writer - merge dse6/p21-multi-dc-tests \
+  dse6/p40-sai-format-tests dse6/p41-upgrading-deletion-time-cap dse6/p43-fixtures-readme-views

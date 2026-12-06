@@ -1,0 +1,6 @@
+node 1 (dse): 5 UN; DN: 192.168.57.16
+node 2 (dse): 5 UN; DN: 192.168.57.16
+node 3 (dse): 5 UN; DN: 192.168.57.16
+node 4 (dse): 5 UN; DN: 192.168.57.16
+node 5 (cc5): 5 UN; DN: 192.168.57.16
+node 6 (dse): 0 UN; DN: 

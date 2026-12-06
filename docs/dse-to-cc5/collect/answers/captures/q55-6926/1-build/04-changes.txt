@@ -1,0 +1,3 @@
+src/java/org/apache/cassandra/gms/DseEchoRetries.java
+src/java/org/apache/cassandra/gms/Gossiper.java
+test/unit/org/apache/cassandra/gms/DseEchoRetryTest.java

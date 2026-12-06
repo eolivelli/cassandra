@@ -1,0 +1,1440 @@
+{
+  "tool" : "dsepreflight",
+  "format_version" : 1,
+  "kind" : "paxos_rollback",
+  "software_version" : "5.0.7.0-SNAPSHOT",
+  "generated_at" : "2026-10-09T20:06:52.365Z",
+  "hostname" : "dse-node-5.lab",
+  "result" : "READS_LISTED",
+  "data_center" : "dc2",
+  "data_center_source" : "/var/lib/cassandra/metadata/nodes/local",
+  "single_data_center" : false,
+  "data_directories" : [ "/var/lib/cassandra/data" ],
+  "defaults_assumed" : [ ],
+  "snapshot" : "pre-cc5-20261009T194015Z",
+  "not_restored" : false,
+  "schemas" : [ "data directories", "snapshot pre-cc5-20261009T194015Z" ],
+  "directories" : [ {
+    "source" : "data directory",
+    "path" : "/var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d",
+    "sstables" : 2,
+    "other_table_sstables" : 0,
+    "rows" : 506
+  }, {
+    "source" : "snapshot pre-cc5-20261009T194015Z",
+    "path" : "/var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/snapshots/pre-cc5-20261009T194015Z",
+    "sstables" : 2,
+    "other_table_sstables" : 0,
+    "rows" : 337
+  } ],
+  "sstables" : [ {
+    "source" : "data directory",
+    "path" : "/var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-5-bti",
+    "format" : "bti bb",
+    "rows" : 301,
+    "open_rows" : 1
+  }, {
+    "source" : "data directory",
+    "path" : "/var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-6-bti",
+    "format" : "bti bb",
+    "rows" : 205,
+    "open_rows" : 62
+  }, {
+    "source" : "snapshot pre-cc5-20261009T194015Z",
+    "path" : "/var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/snapshots/pre-cc5-20261009T194015Z/bb-1-bti",
+    "format" : "bti bb",
+    "rows" : 301,
+    "open_rows" : 1
+  }, {
+    "source" : "snapshot pre-cc5-20261009T194015Z",
+    "path" : "/var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/snapshots/pre-cc5-20261009T194015Z/bb-2-bti",
+    "format" : "bti bb",
+    "rows" : 36,
+    "open_rows" : 0
+  } ],
+  "rows_read" : 843,
+  "partitions" : [ {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c7761",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500001",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500001 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "da120b21-c41c-11f1-bcd5-28f1db754a38",
+      "most_recent_commit_at" : "da1147d1-c41c-11f1-fa9b-cd01364a9cc1",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c7762",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500002",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500002 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "e2a6d9f1-c41c-11f1-b2b6-d9c4e7ffafea",
+      "most_recent_commit_at" : "e2a5a170-c41c-11f1-ca7a-6478ffa835de",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c7763",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500003",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500003 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "e0e0bff1-c41c-11f1-1661-ce860efe7ac8",
+      "most_recent_commit_at" : "e0df8770-c41c-11f1-e92f-c897ed52fbac",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c7764",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500004",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500004 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "eaa498e1-c41c-11f1-c224-4a16db2a1708",
+      "most_recent_commit_at" : "eaa3ae81-c41c-11f1-db24-fdf405a9ccba",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c7768",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500008",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500008 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "e566e451-c41c-11f1-2494-1314275b4151",
+      "most_recent_commit_at" : "e565abd1-c41c-11f1-356c-8dbe029c3364",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c776a",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500010",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500010 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "6a3c2151-c41c-11f1-4f4f-98bc353a336b",
+      "most_recent_commit_at" : "6a3b0fe1-c41c-11f1-d364-0e7cf53e7760",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c776c",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500012",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500012 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "ec64bf71-c41c-11f1-c6f2-d8cc82290c80",
+      "most_recent_commit_at" : "ec6386f1-c41c-11f1-8854-debdefaf3f11",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c776f",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500015",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500015 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "e1f58b51-c41c-11f1-4c7b-41e11b37dfc0",
+      "most_recent_commit_at" : "e1f4a0f1-c41c-11f1-3384-a362b6c3ac9b",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c7771",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500017",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500017 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "e45e26e1-c41c-11f1-1020-d8a93326c5dc",
+      "most_recent_commit_at" : "e45ca040-c41c-11f1-3e91-e03fa20bf195",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c7772",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500018",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500018 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "e02f7151-c41c-11f1-4f3a-6bdd2b8a43c0",
+      "most_recent_commit_at" : "e02e5fe1-c41c-11f1-225a-0d827a5e2ca0",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c7774",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500020",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500020 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "df16d561-c41c-11f1-59a8-ef8884932765",
+      "most_recent_commit_at" : "df15eb01-c41c-11f1-c66c-ae232acdc54f",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c7775",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500021",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500021 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "b377b051-c41c-11f1-61f4-86ee962f1f79",
+      "most_recent_commit_at" : "b376c5f1-c41c-11f1-452e-77fe9706c3e5",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c7777",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500023",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500023 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "93e36e01-c41c-11f1-73fe-25a2c214f8f5",
+      "most_recent_commit_at" : "93e25c90-c41c-11f1-a341-1fcc0a678974",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c777a",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500026",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500026 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "dd2a95c1-c41c-11f1-afe2-341ecd59b1a5",
+      "most_recent_commit_at" : "dd29ab61-c41c-11f1-0575-f7c2fb2526f0",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c777c",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500028",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500028 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "ce7182f1-c41c-11f1-0d5b-469d3ee59690",
+      "most_recent_commit_at" : "ce709891-c41c-11f1-cf45-1d6026a37e67",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c777d",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500029",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500029 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "e8d94ec1-c41c-11f1-0283-11696e8fa3f5",
+      "most_recent_commit_at" : "e8d77a01-c41c-11f1-0041-dbede5307d93",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c777e",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500030",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500030 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "ed165c31-c41c-11f1-b144-93bd18a489d5",
+      "most_recent_commit_at" : "ed14ae80-c41c-11f1-d877-03d19a352286",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c777f",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500031",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500031 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "de380e21-c41c-11f1-e466-a5bd53724d58",
+      "most_recent_commit_at" : "de36d5a1-c41c-11f1-fd03-3d01181297fa",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c7780",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500032",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500032 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "eed85781-c41c-11f1-d4b5-2b36b1cd5f50",
+      "most_recent_commit_at" : "eed6f7f0-c41c-11f1-dff3-f134bd03c16a",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c7782",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500034",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500034 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "ee207931-c41c-11f1-9539-b14660fde7ce",
+      "most_recent_commit_at" : "ee1f40b1-c41c-11f1-8268-3cca7a85168e",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c7784",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500036",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500036 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "c222b961-c41c-11f1-47ab-53e2cadb0770",
+      "most_recent_commit_at" : "c221cf01-c41c-11f1-c4ad-77714945bca3",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c7785",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500037",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500037 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "c2d36bc1-c41c-11f1-c042-a0bfb09e0de3",
+      "most_recent_commit_at" : "c2d1e520-c41c-11f1-45ef-7bdd31561160",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c7787",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500039",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500039 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "ce9d74f1-c41c-11f1-81a5-435cb10c426e",
+      "most_recent_commit_at" : "ce9c3c71-c41c-11f1-8895-73bcf7066676",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c7788",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500040",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500040 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "a917be71-c41c-11f1-cc79-40d3702c5363",
+      "most_recent_commit_at" : "a916ad01-c41c-11f1-4997-3e7a571f7897",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c778a",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500042",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500042 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "cf4ec391-c41c-11f1-8597-e56ce9a9da2c",
+      "most_recent_commit_at" : "cf4d8b10-c41c-11f1-63c7-9780ba2c82ba",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c778d",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500045",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500045 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "e71ecd81-c41c-11f1-b68e-a5e3a3b688a5",
+      "most_recent_commit_at" : "e71dbc11-c41c-11f1-131a-1c56fbcd02d8",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c778e",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500046",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500046 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "dbf68291-c41c-11f1-fb46-35172214c3db",
+      "most_recent_commit_at" : "dbf57121-c41c-11f1-1264-aaa9527777cf",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c778f",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500047",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500047 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "e7cdd231-c41c-11f1-c25a-a08b0e0c7b14",
+      "most_recent_commit_at" : "e7cc72a0-c41c-11f1-d6a1-38ea466aa3ac",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c7790",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500048",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500048 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "e9960f11-c41c-11f1-268f-078dcc750182",
+      "most_recent_commit_at" : "e994af80-c41c-11f1-b067-dd55a4878f82",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "3539c8a0-c416-11f1-9de5-ed113dc9b9e2",
+    "row_key" : "774c7791",
+    "keyspace" : "lab",
+    "table" : "canary",
+    "where" : "id = 2001500049",
+    "select" : "SELECT id FROM lab.canary WHERE id = 2001500049 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "eb57e351-c41c-11f1-001c-f97f68892140",
+      "most_recent_commit_at" : "eb56aad0-c41c-11f1-17d7-0949db62a5ad",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "717c6b62-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "0000000a",
+    "keyspace" : "paxos_local",
+    "table" : "px",
+    "where" : "id = 10",
+    "select" : "SELECT id FROM paxos_local.px WHERE id = 10 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_local: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_local=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "2098880e-c41c-11f1-bf1a-bb4e379cba9f",
+      "most_recent_commit_at" : "1ff75fb0-c41c-11f1-71b2-95d0a7f2af88",
+      "empty_proposal" : false
+    } ]
+  }, {
+    "cf_id" : "717c6b62-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "00000014",
+    "keyspace" : "paxos_local",
+    "table" : "px",
+    "where" : "id = 20",
+    "select" : "SELECT id FROM paxos_local.px WHERE id = 20 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_local: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_local=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "214d414a-c41c-11f1-bebe-12b4d3dcf6a8",
+      "most_recent_commit_at" : "20abbb90-c41c-11f1-ac4c-c8ea8e2eff44",
+      "empty_proposal" : false
+    } ]
+  }, {
+    "cf_id" : "717c6b62-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "0000001e",
+    "keyspace" : "paxos_local",
+    "table" : "px",
+    "where" : "id = 30",
+    "select" : "SELECT id FROM paxos_local.px WHERE id = 30 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "LOCAL_SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_local: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_local=LOCAL_SERIAL: replication factor in data center dc2 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-5-bti",
+      "written_by" : "DSE",
+      "version" : 1536,
+      "proposal_ballot" : "f21be6b8-c418-11f1-a9a8-64709d491a56",
+      "most_recent_commit_at" : "f17b39c0-c418-11f1-6166-4ecc0d88f168",
+      "empty_proposal" : false
+    }, {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "f0460dc1-c41b-11f1-5488-41d671d2369e",
+      "most_recent_commit_at" : "f044fc5b-c41b-11f1-6cef-725f1557b32b",
+      "empty_proposal" : true
+    }, {
+      "source" : "snapshot pre-cc5-20261009T194015Z",
+      "sstable" : "bb-1-bti",
+      "written_by" : "DSE",
+      "version" : 1536,
+      "proposal_ballot" : "f21be6b8-c418-11f1-a9a8-64709d491a56",
+      "most_recent_commit_at" : "f17b39c0-c418-11f1-6166-4ecc0d88f168",
+      "empty_proposal" : false
+    } ]
+  }, {
+    "cf_id" : "742ac280-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "77d5cba0",
+    "keyspace" : "paxos_serial",
+    "table" : "canary",
+    "where" : "id = 2010500000",
+    "select" : "SELECT id FROM paxos_serial.canary WHERE id = 2010500000 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "e822a8f2-c41c-11f1-16ab-1078a137c7ca",
+      "most_recent_commit_at" : "e8212250-c41c-11f1-65d2-3f4e6db70b9c",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "742ac280-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "77d5cba1",
+    "keyspace" : "paxos_serial",
+    "table" : "canary",
+    "where" : "id = 2010500001",
+    "select" : "SELECT id FROM paxos_serial.canary WHERE id = 2010500001 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "d9bc22f2-c41c-11f1-514e-30a97e23da60",
+      "most_recent_commit_at" : "d9ba2720-c41c-11f1-2c10-8cf1f27e46c1",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "742ac280-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "77d5cba3",
+    "keyspace" : "paxos_serial",
+    "table" : "canary",
+    "where" : "id = 2010500003",
+    "select" : "SELECT id FROM paxos_serial.canary WHERE id = 2010500003 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "dfef5b12-c41c-11f1-6cc0-30cc4f1240a2",
+      "most_recent_commit_at" : "dfedad60-c41c-11f1-2bd3-0cd2c06bcbde",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "742ac280-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "77d5cba4",
+    "keyspace" : "paxos_serial",
+    "table" : "canary",
+    "where" : "id = 2010500004",
+    "select" : "SELECT id FROM paxos_serial.canary WHERE id = 2010500004 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "e6d6a0f2-c41c-11f1-05e4-465c12bad836",
+      "most_recent_commit_at" : "e6d51a50-c41c-11f1-6885-206870e0016e",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "742ac280-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "77d5cba6",
+    "keyspace" : "paxos_serial",
+    "table" : "canary",
+    "where" : "id = 2010500006",
+    "select" : "SELECT id FROM paxos_serial.canary WHERE id = 2010500006 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "dd517eb2-c41c-11f1-1e8c-fa79eac146fa",
+      "most_recent_commit_at" : "dd509450-c41c-11f1-c29e-318ee269865d",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "742ac280-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "77d5cbac",
+    "keyspace" : "paxos_serial",
+    "table" : "canary",
+    "where" : "id = 2010500012",
+    "select" : "SELECT id FROM paxos_serial.canary WHERE id = 2010500012 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "e13b14f2-c41c-11f1-eebb-e1482b5fe88b",
+      "most_recent_commit_at" : "e139b560-c41c-11f1-cd81-0f5ac7f8d566",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "742ac280-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "77d5cbb6",
+    "keyspace" : "paxos_serial",
+    "table" : "canary",
+    "where" : "id = 2010500022",
+    "select" : "SELECT id FROM paxos_serial.canary WHERE id = 2010500022 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "edbfe2a2-c41c-11f1-f983-aa386bccf22c",
+      "most_recent_commit_at" : "edbeaa22-c41c-11f1-e006-aba75e7e1627",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "742ac280-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "77d5cbba",
+    "keyspace" : "paxos_serial",
+    "table" : "canary",
+    "where" : "id = 2010500026",
+    "select" : "SELECT id FROM paxos_serial.canary WHERE id = 2010500026 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "cf92d172-c41c-11f1-b6a6-e3cb74413666",
+      "most_recent_commit_at" : "cf9198f0-c41c-11f1-3c01-df1e3f348cda",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "742ac280-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "77d5cbbf",
+    "keyspace" : "paxos_serial",
+    "table" : "canary",
+    "where" : "id = 2010500031",
+    "select" : "SELECT id FROM paxos_serial.canary WHERE id = 2010500031 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "def4a762-c41c-11f1-3466-ee771c3fbada",
+      "most_recent_commit_at" : "def2f9b0-c41c-11f1-eae3-7cb077a9809a",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "742ac280-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "77d5cbc0",
+    "keyspace" : "paxos_serial",
+    "table" : "canary",
+    "where" : "id = 2010500032",
+    "select" : "SELECT id FROM paxos_serial.canary WHERE id = 2010500032 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "ef13b2d2-c41c-11f1-7854-58bca04192d6",
+      "most_recent_commit_at" : "ef122c30-c41c-11f1-195a-7dfd5ca456e1",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "742ac280-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "77d5cbc4",
+    "keyspace" : "paxos_serial",
+    "table" : "canary",
+    "where" : "id = 2010500036",
+    "select" : "SELECT id FROM paxos_serial.canary WHERE id = 2010500036 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "e977ffc2-c41c-11f1-7f9a-d353ace8943e",
+      "most_recent_commit_at" : "e976c740-c41c-11f1-514f-ad46638330ee",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "742ac280-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "77d5cbcc",
+    "keyspace" : "paxos_serial",
+    "table" : "canary",
+    "where" : "id = 2010500044",
+    "select" : "SELECT id FROM paxos_serial.canary WHERE id = 2010500044 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "e5893962-c41c-11f1-6c46-50016997e79f",
+      "most_recent_commit_at" : "e58800e2-c41c-11f1-5c11-48e63965147e",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "742ac280-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "77d5cbd0",
+    "keyspace" : "paxos_serial",
+    "table" : "canary",
+    "where" : "id = 2010500048",
+    "select" : "SELECT id FROM paxos_serial.canary WHERE id = 2010500048 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "cafa3682-c41c-11f1-c9f3-d13197b30e1f",
+      "most_recent_commit_at" : "caf94c22-c41c-11f1-860d-267b6aa60afd",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "742ac280-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "786e6221",
+    "keyspace" : "paxos_serial",
+    "table" : "canary",
+    "where" : "id = 2020500001",
+    "select" : "SELECT id FROM paxos_serial.canary WHERE id = 2020500001 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "b42afac2-c41c-11f1-91bc-58a7e72bfab0",
+      "most_recent_commit_at" : "b4294d10-c41c-11f1-04bf-42497da4af22",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "742ac280-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "786e6223",
+    "keyspace" : "paxos_serial",
+    "table" : "canary",
+    "where" : "id = 2020500003",
+    "select" : "SELECT id FROM paxos_serial.canary WHERE id = 2020500003 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "c86b2732-c41c-11f1-a469-ee6c9fe0fe04",
+      "most_recent_commit_at" : "c8697980-c41c-11f1-999a-97b0e49777ad",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "742ac280-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "786e6229",
+    "keyspace" : "paxos_serial",
+    "table" : "canary",
+    "where" : "id = 2020500009",
+    "select" : "SELECT id FROM paxos_serial.canary WHERE id = 2020500009 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "e1b15662-c41c-11f1-d6eb-35cd057cc811",
+      "most_recent_commit_at" : "e1adace0-c41c-11f1-965a-a654f7353797",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "742ac280-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "786e622d",
+    "keyspace" : "paxos_serial",
+    "table" : "canary",
+    "where" : "id = 2020500013",
+    "select" : "SELECT id FROM paxos_serial.canary WHERE id = 2020500013 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "ca0ffd92-c41c-11f1-c77e-22fd7485d1af",
+      "most_recent_commit_at" : "ca0e4fe0-c41c-11f1-cb4b-2b0039639382",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "742ac280-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "786e6236",
+    "keyspace" : "paxos_serial",
+    "table" : "canary",
+    "where" : "id = 2020500022",
+    "select" : "SELECT id FROM paxos_serial.canary WHERE id = 2020500022 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "e88896b2-c41c-11f1-ce49-191796c7863f",
+      "most_recent_commit_at" : "e8871010-c41c-11f1-bed3-fc768c34449a",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "742ac280-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "786e6237",
+    "keyspace" : "paxos_serial",
+    "table" : "canary",
+    "where" : "id = 2020500023",
+    "select" : "SELECT id FROM paxos_serial.canary WHERE id = 2020500023 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "e44cc1c2-c41c-11f1-ea08-b6cb83cfb5ea",
+      "most_recent_commit_at" : "e44b3b20-c41c-11f1-af5c-933322d67cae",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "742ac280-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "786e6238",
+    "keyspace" : "paxos_serial",
+    "table" : "canary",
+    "where" : "id = 2020500024",
+    "select" : "SELECT id FROM paxos_serial.canary WHERE id = 2020500024 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "8ba2b2a2-c41c-11f1-8253-419feb3a17c6",
+      "most_recent_commit_at" : "8ba17a20-c41c-11f1-cd51-a9d61269619d",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "742ac280-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "786e623b",
+    "keyspace" : "paxos_serial",
+    "table" : "canary",
+    "where" : "id = 2020500027",
+    "select" : "SELECT id FROM paxos_serial.canary WHERE id = 2020500027 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "d2e99d92-c41c-11f1-c47d-a84dd9eee0cb",
+      "most_recent_commit_at" : "d2e86512-c41c-11f1-a72a-dcc941188f33",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "742ac280-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "786e623c",
+    "keyspace" : "paxos_serial",
+    "table" : "canary",
+    "where" : "id = 2020500028",
+    "select" : "SELECT id FROM paxos_serial.canary WHERE id = 2020500028 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "e9df2602-c41c-11f1-cddb-8a1c2f3d0201",
+      "most_recent_commit_at" : "e9dded80-c41c-11f1-f624-3b6072fae822",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "742ac280-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "786e623f",
+    "keyspace" : "paxos_serial",
+    "table" : "canary",
+    "where" : "id = 2020500031",
+    "select" : "SELECT id FROM paxos_serial.canary WHERE id = 2020500031 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "dcc5b972-c41c-11f1-fa27-580ef061e758",
+      "most_recent_commit_at" : "dcc480f2-c41c-11f1-1da0-b37aad0b4270",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "742ac280-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "786e6241",
+    "keyspace" : "paxos_serial",
+    "table" : "canary",
+    "where" : "id = 2020500033",
+    "select" : "SELECT id FROM paxos_serial.canary WHERE id = 2020500033 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "d0f56eb2-c41c-11f1-9eea-06b8510f6d1b",
+      "most_recent_commit_at" : "d0f40f22-c41c-11f1-333e-be6da03d6bc0",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "742ac280-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "786e6244",
+    "keyspace" : "paxos_serial",
+    "table" : "canary",
+    "where" : "id = 2020500036",
+    "select" : "SELECT id FROM paxos_serial.canary WHERE id = 2020500036 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "eb305e22-c41c-11f1-48f7-21df605abb15",
+      "most_recent_commit_at" : "eb2ed780-c41c-11f1-cd13-9afc254ea69d",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "742ac280-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "786e6248",
+    "keyspace" : "paxos_serial",
+    "table" : "canary",
+    "where" : "id = 2020500040",
+    "select" : "SELECT id FROM paxos_serial.canary WHERE id = 2020500040 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "d5da06cc-c41c-11f1-c0dd-95a4f15d40d9",
+      "most_recent_commit_at" : "d5d747a0-c41c-11f1-d491-4183f8c181fe",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "742ac280-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "786e624a",
+    "keyspace" : "paxos_serial",
+    "table" : "canary",
+    "where" : "id = 2020500042",
+    "select" : "SELECT id FROM paxos_serial.canary WHERE id = 2020500042 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "e060e192-c41c-11f1-e4de-ab22a9b99163",
+      "most_recent_commit_at" : "e05f8200-c41c-11f1-c7a9-348e22e4ca26",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "73809fd0-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "0000000a",
+    "keyspace" : "paxos_serial",
+    "table" : "px",
+    "where" : "id = 10",
+    "select" : "SELECT id FROM paxos_serial.px WHERE id = 10 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "21feea94-c41c-11f1-9c2e-d08948e3cfa1",
+      "most_recent_commit_at" : "215e42b0-c41c-11f1-20b9-22c4ff691082",
+      "empty_proposal" : false
+    } ]
+  }, {
+    "cf_id" : "73809fd0-c416-11f1-8ec0-2dad2195aac1",
+    "row_key" : "00000014",
+    "keyspace" : "paxos_serial",
+    "table" : "px",
+    "where" : "id = 20",
+    "select" : "SELECT id FROM paxos_serial.px WHERE id = 20 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "data directory",
+      "sstable" : "bb-6-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "22aff56e-c41c-11f1-bf0e-1a9fb6bec681",
+      "most_recent_commit_at" : "220fb860-c41c-11f1-2cbc-c7301ebf5a51",
+      "empty_proposal" : false
+    } ]
+  } ],
+  "problems" : [ ],
+  "cql_file" : "/tmp/paxos-reads.cql",
+  "cql_local_serial_file" : "/tmp/paxos-reads-local-serial.cql"
+}

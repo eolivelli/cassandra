@@ -1,0 +1,5 @@
+[2026-10-05 15:59:09,932] Skipping anti-entropy repair on tables with NodeSync enabled: [system_distributed.backup_task_state, system_distributed.backups, system_distributed.nodesync_status, system_distributed.nodesync_user_validations, system_distributed.parent_repair_history, system_distributed.repair_history, system_distributed.restore_task_state, system_distributed.view_build_status].
+[2026-10-05 15:59:09,933] Starting repair command #21 (b39cc9c0-c0d5-11f1-8a15-9390c8237eee), repairing keyspace system_distributed with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: {}, dataCenters: {}, hosts: {}, previewKind: NONE, # of ranges: 8, pull repair: false, force repair: false)
+[2026-10-05 15:59:09,940] Repair completed successfully
+[2026-10-05 15:59:09,940] Repair command #21 finished in 0 seconds
+exit=0

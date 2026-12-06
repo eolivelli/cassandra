@@ -52,6 +52,7 @@ import org.apache.cassandra.db.guardrails.Threshold;
 import org.apache.cassandra.exceptions.QueryCancelledException;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.db.guardrails.Guardrails;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessageFlag;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.net.ParamType;
@@ -427,13 +428,18 @@ public abstract class ReadCommand extends AbstractReadQuery
 
     public ReadResponse createResponse(UnfilteredPartitionIterator iterator, RepairedDataInfo rdi)
     {
+        return createResponse(iterator, rdi, MessagingService.current_version);
+    }
+
+    ReadResponse createResponse(UnfilteredPartitionIterator iterator, RepairedDataInfo rdi, int version)
+    {
         // validate that the sequence of RT markers is correct: open is followed by close, deletion times for both
         // ends equal, and there are no dangling RT bound in any partition.
         iterator = RTBoundValidator.validate(iterator, Stage.PROCESSED, true);
 
         return isDigestQuery()
                ? ReadResponse.createDigestResponse(iterator, this)
-               : ReadResponse.createDataResponse(iterator, this, rdi);
+               : ReadResponse.createDataResponse(iterator, this, rdi, version);
     }
 
     public ReadResponse createEmptyResponse()
@@ -1304,11 +1310,15 @@ public abstract class ReadCommand extends AbstractReadQuery
         public void serialize(ReadCommand command, DataOutputPlus out, int version) throws IOException
         {
             out.writeByte(command.kind.ordinal());
+            // the pre-4.0 layout has no NEEDS_RECONCILIATION bit (a DSE 6 replica filters strictly, see
+            // CASSANDRA-19018: a filtered read above ONE can then miss a row built by partial updates on different
+            // replicas) and no ACCEPTS_TRANSIENT bit (DSE has no transient replication)
+            boolean pre40 = DseCompat.isPre40Layout(version);
             out.writeByte(
                     digestFlag(command.isDigestQuery())
                     | indexFlag(null != command.indexQueryPlan())
-                    | acceptsTransientFlag(command.acceptsTransient())
-                    | needsReconciliationFlag(command.rowFilter().needsReconciliation())
+                    | acceptsTransientFlag(!pre40 && command.acceptsTransient())
+                    | needsReconciliationFlag(!pre40 && command.rowFilter().needsReconciliation())
             );
             if (command.isDigestQuery())
                 out.writeUnsignedVInt32(command.digestVersion());
@@ -1332,6 +1342,8 @@ public abstract class ReadCommand extends AbstractReadQuery
             int flags = in.readByte();
             boolean isDigest = isDigest(flags);
             boolean acceptsTransient = acceptsTransient(flags);
+            if (version < MessagingService.VERSION_40 && isForThrift(flags) && DseCompat.isDse51())
+                throw DseCompat.refuseDse51ThriftRead("the Thrift flag");
             // Shouldn't happen or it's a user error (see comment above) but
             // better complain loudly than doing the wrong thing.
             if (isForThrift(flags))

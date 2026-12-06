@@ -1,0 +1,320 @@
+
+PLAY [Read the product of every node] ******************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-2.lab]
+ok: [dse-node-5.lab]
+ok: [dse-node-4.lab]
+ok: [dse-node-6.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-3.lab]
+
+TASK [Find the product and the nodetool] ***************************************
+included: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/tasks/node-facts.yml for dse-node-1.lab, dse-node-2.lab, dse-node-3.lab, dse-node-4.lab, dse-node-5.lab, dse-node-6.lab
+
+TASK [Gather service facts] ****************************************************
+ok: [dse-node-6.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-5.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-4.lab]
+
+TASK [Record the product this node runs] ***************************************
+ok: [dse-node-2.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-4.lab]
+ok: [dse-node-5.lab]
+ok: [dse-node-6.lab]
+
+TASK [Pick the nodetool of that product] ***************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-4.lab]
+ok: [dse-node-5.lab]
+ok: [dse-node-6.lab]
+
+PLAY [Fix the step, the target and the witness] ********************************
+
+TASK [Assert the step and the target] ******************************************
+ok: [localhost] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Assert the target runs HCD 2.0 (open step)] ******************************
+ok: [localhost] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Fix the witness of the open step] ****************************************
+ok: [localhost]
+
+TASK [Assert a witness was found] **********************************************
+ok: [localhost] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+PLAY [Run the step on the tools box] *******************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [tools-node-1.lab]
+
+TASK [Run open] ****************************************************************
+skipping: [tools-node-1.lab]
+
+TASK [Fetch the state] *********************************************************
+skipping: [tools-node-1.lab]
+
+PLAY [Check the state of the rounds before the witness stops] ******************
+
+TASK [Gathering Facts] *********************************************************
+ok: [tools-node-1.lab]
+
+TASK [Read canary_home (the canary role's default, through its instance check)] ***
+included: canary for tools-node-1.lab
+
+TASK [canary : Assert the canary instance is known] ****************************
+skipping: [tools-node-1.lab]
+
+TASK [Read the state] **********************************************************
+ok: [tools-node-1.lab]
+
+TASK [Assert the before step ran for this target and open-qm did not] **********
+ok: [tools-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Remember whether open-c already ran] *************************************
+ok: [tools-node-1.lab -> localhost]
+
+PLAY [Stop the witness] ********************************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-3.lab]
+ok: [dse-node-4.lab]
+ok: [dse-node-5.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-6.lab]
+ok: [dse-node-2.lab]
+
+TASK [Drain and stop DSE (role dse)] *******************************************
+skipping: [dse-node-1.lab]
+skipping: [dse-node-2.lab]
+skipping: [dse-node-3.lab]
+skipping: [dse-node-5.lab]
+skipping: [dse-node-6.lab]
+included: dse for dse-node-4.lab
+
+TASK [dse : Check whether DSE is running on dse-node-4.lab] ********************
+ok: [dse-node-4.lab]
+
+TASK [dse : Read the native transport status of dse-node-4.lab] ****************
+ok: [dse-node-4.lab]
+
+TASK [dse : Take client traffic off dse-node-4.lab] ****************************
+changed: [dse-node-4.lab]
+
+TASK [dse : Wait for the clients to move away from dse-node-4.lab] *************
+ok: [dse-node-4.lab]
+
+TASK [dse : Drain dse-node-4.lab] **********************************************
+changed: [dse-node-4.lab]
+
+TASK [dse : Stop DSE on dse-node-4.lab] ****************************************
+changed: [dse-node-4.lab]
+
+TASK [dse : Wait for the CQL port to close on dse-node-4.lab] ******************
+ok: [dse-node-4.lab]
+
+PLAY [Commit 2000 on C while the witness is down] ******************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [tools-node-1.lab]
+
+TASK [Run open-c] **************************************************************
+included: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/tasks/mixed-check.yml for tools-node-1.lab
+
+TASK [Install the canary configuration (coordinators, credentials)] ************
+included: canary for tools-node-1.lab
+
+TASK [canary : Create the canary directories] **********************************
+ok: [tools-node-1.lab] => (item=/opt/cluster-tools/canary)
+ok: [tools-node-1.lab] => (item=/opt/cluster-tools/canary/run)
+
+TASK [canary : Install the canary client] **************************************
+ok: [tools-node-1.lab]
+
+TASK [canary : Write the canary configuration (it holds the CQL credentials)] ***
+ok: [tools-node-1.lab]
+
+TASK [canary : Install the canary service] *************************************
+ok: [tools-node-1.lab]
+
+TASK [canary : Reload systemd] *************************************************
+skipping: [tools-node-1.lab]
+
+TASK [Copy the check scripts] **************************************************
+ok: [tools-node-1.lab] => (item=labcql.py)
+ok: [tools-node-1.lab] => (item=paxos_rounds.py)
+
+TASK [Mark the canary before the checks] ***************************************
+changed: [tools-node-1.lab]
+
+TASK [Run paxos_rounds.py] *****************************************************
+changed: [tools-node-1.lab]
+
+TASK [Report the canary over the checks] ***************************************
+ok: [tools-node-1.lab]
+
+TASK [Create the capture directory on the controller] **************************
+ok: [tools-node-1.lab -> localhost]
+
+TASK [Save the output on the controller] ***************************************
+changed: [tools-node-1.lab -> localhost]
+
+TASK [Report] ******************************************************************
+ok: [tools-node-1.lab] => {
+    "msg": [
+        "NOTE  dse-node-4.lab (192.168.57.14) not reachable, left out: NoHostAvailable",
+        "== C after 2000, dse-node-4.lab down: system.paxos of paxos_local.px id 30 (version, ballots as time UUIDs)",
+        "RESULT: 2 passed, 0 failure(s), 0 known issue(s)"
+    ]
+}
+
+TASK [Assert every check passed] ***********************************************
+ok: [tools-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+PLAY [Start the witness again] *************************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-3.lab]
+ok: [dse-node-4.lab]
+ok: [dse-node-5.lab]
+ok: [dse-node-6.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+
+TASK [Start DSE and wait for UN] ***********************************************
+skipping: [dse-node-1.lab]
+skipping: [dse-node-2.lab]
+skipping: [dse-node-3.lab]
+skipping: [dse-node-5.lab]
+skipping: [dse-node-6.lab]
+included: dse for dse-node-4.lab
+
+TASK [dse : Start DSE on dse-node-4.lab] ***************************************
+changed: [dse-node-4.lab]
+
+TASK [dse : Wait for DSE to accept CQL connections] ****************************
+ok: [dse-node-4.lab]
+
+TASK [dse : Wait for dse-node-4.lab to report Up/Normal] ***********************
+ok: [dse-node-4.lab]
+
+TASK [dse : Assert dse-node-4.lab joined the ring] *****************************
+ok: [dse-node-4.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Look for nodes of the ring that run HCD 2.0] ***********************
+ok: [dse-node-4.lab -> dse-node-1.lab(192.168.57.11)] => (item=dse-node-1.lab)
+ok: [dse-node-4.lab -> dse-node-2.lab(192.168.57.12)] => (item=dse-node-2.lab)
+ok: [dse-node-4.lab -> dse-node-3.lab(192.168.57.13)] => (item=dse-node-3.lab)
+ok: [dse-node-4.lab -> dse-node-5.lab(192.168.57.15)] => (item=dse-node-5.lab)
+ok: [dse-node-4.lab -> dse-node-6.lab(192.168.57.16)] => (item=dse-node-6.lab)
+
+TASK [dse : Wait for schema agreement] *****************************************
+ok: [dse-node-4.lab]
+
+PLAY [Open the rounds Q and M] *************************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [tools-node-1.lab]
+
+TASK [Stop after a failed stop of the witness] *********************************
+skipping: [tools-node-1.lab]
+
+TASK [Stop after a failed open-c] **********************************************
+skipping: [tools-node-1.lab]
+
+TASK [Run open-qm] *************************************************************
+included: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/tasks/mixed-check.yml for tools-node-1.lab
+
+TASK [Install the canary configuration (coordinators, credentials)] ************
+included: canary for tools-node-1.lab
+
+TASK [canary : Create the canary directories] **********************************
+ok: [tools-node-1.lab] => (item=/opt/cluster-tools/canary)
+ok: [tools-node-1.lab] => (item=/opt/cluster-tools/canary/run)
+
+TASK [canary : Install the canary client] **************************************
+ok: [tools-node-1.lab]
+
+TASK [canary : Write the canary configuration (it holds the CQL credentials)] ***
+ok: [tools-node-1.lab]
+
+TASK [canary : Install the canary service] *************************************
+ok: [tools-node-1.lab]
+
+TASK [canary : Reload systemd] *************************************************
+skipping: [tools-node-1.lab]
+
+TASK [Copy the check scripts] **************************************************
+ok: [tools-node-1.lab] => (item=labcql.py)
+ok: [tools-node-1.lab] => (item=paxos_rounds.py)
+
+TASK [Mark the canary before the checks] ***************************************
+changed: [tools-node-1.lab]
+
+TASK [Run paxos_rounds.py] *****************************************************
+changed: [tools-node-1.lab]
+
+TASK [Report the canary over the checks] ***************************************
+ok: [tools-node-1.lab]
+
+TASK [Create the capture directory on the controller] **************************
+ok: [tools-node-1.lab -> localhost]
+
+TASK [Save the output on the controller] ***************************************
+changed: [tools-node-1.lab -> localhost]
+
+TASK [Report] ******************************************************************
+ok: [tools-node-1.lab] => {
+    "msg": [
+        "== paxos_local Q: X accepted again on ['dse-node-5.lab', 'dse-node-4.lab'], never committed: system.paxos of paxos_local.px id 10 (version, ballots as time UUIDs)",
+        "== paxos_local M: X accepted again on ['dse-node-5.lab'], never committed: system.paxos of paxos_local.px id 20 (version, ballots as time UUIDs)",
+        "== paxos_serial Q: X accepted again on ['dse-node-5.lab', 'dse-node-4.lab', 'dse-node-1.lab', 'dse-node-2.lab'], never committed: system.paxos of paxos_serial.px id 10 (version, ballots as time UUIDs)",
+        "== paxos_serial M: X accepted again on ['dse-node-5.lab'], never committed: system.paxos of paxos_serial.px id 20 (version, ballots as time UUIDs)",
+        "RESULT: 8 passed, 0 failure(s), 0 known issue(s)"
+    ]
+}
+
+TASK [Assert every check passed] ***********************************************
+ok: [tools-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Fetch the state] *********************************************************
+changed: [tools-node-1.lab]
+
+PLAY RECAP *********************************************************************
+dse-node-1.lab             : ok=7    changed=0    unreachable=0    failed=0    skipped=2    rescued=0    ignored=0   
+dse-node-2.lab             : ok=7    changed=0    unreachable=0    failed=0    skipped=2    rescued=0    ignored=0   
+dse-node-3.lab             : ok=7    changed=0    unreachable=0    failed=0    skipped=2    rescued=0    ignored=0   
+dse-node-4.lab             : ok=22   changed=4    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+dse-node-5.lab             : ok=7    changed=0    unreachable=0    failed=0    skipped=2    rescued=0    ignored=0   
+dse-node-6.lab             : ok=7    changed=0    unreachable=0    failed=0    skipped=2    rescued=0    ignored=0   
+localhost                  : ok=4    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+tools-node-1.lab           : ok=37   changed=7    unreachable=0    failed=0    skipped=7    rescued=0    ignored=0   
+

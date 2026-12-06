@@ -1,0 +1,31 @@
+tools-node-1.lab | CHANGED | rc=0 >>
+      True
+      True
+      True
+id 240 node 11: commit of 555/X, version 1024, 120 hex chars
+id 240 node 12: commit of 555/X, version 1024, 120 hex chars
+id 240 node 13: commit of 555/X, version 12, 104 hex chars
+id 241 node 11: commit of 555/X, version 1024, 120 hex chars
+id 241 node 12: commit of 555/X, version 1024, 120 hex chars
+id 241 node 13: commit of 555/X, version 12, 104 hex chars
+id 242 node 11: commit of 555/X, version 1024, 120 hex chars
+id 242 node 12: commit of 555/X, version 1024, 120 hex chars
+id 242 node 13: commit of 555/X, version 12, 104 hex chars
+      True
+      True
+      True
+240 b7476b28-c014-11f1-924e-525400f1a2a9 holders 11 13
+241 b7ff871c-c014-11f1-9a25-525400f1a2a9 holders 13
+242 b85f73de-c014-11f1-baf1-525400f1a2a9 holders 12 13
+-- node 11: row_key | in_progress_ballot | proposal_ballot | proposal_version | most_recent_commit_at
+ 0x000000f0 | b7476b28-c014-11f1-924e-525400f1a2a9 | b7476b28-c014-11f1-924e-525400f1a2a9 |             1024 | b600ca20-c014-11f1-54d6-a15ff59bf884
+ 0x000000f1 | b6524580-c014-11f1-5adb-383937a2a698 |                                 null |             1024 | b6524580-c014-11f1-5adb-383937a2a698
+ 0x000000f2 | b6a595a0-c014-11f1-c401-de6bf48d2706 |                                 null |             1024 | b6a595a0-c014-11f1-c401-de6bf48d2706
+-- node 12: row_key | in_progress_ballot | proposal_ballot | proposal_version | most_recent_commit_at
+ 0x000000f0 | b600ca20-c014-11f1-54d6-a15ff59bf884 |                                 null |             1024 | b600ca20-c014-11f1-54d6-a15ff59bf884
+ 0x000000f1 | b6524580-c014-11f1-5adb-383937a2a698 |                                 null |             1024 | b6524580-c014-11f1-5adb-383937a2a698
+ 0x000000f2 | b85f73de-c014-11f1-baf1-525400f1a2a9 | b85f73de-c014-11f1-baf1-525400f1a2a9 |             1024 | b6a595a0-c014-11f1-c401-de6bf48d2706
+-- node 13: row_key | in_progress_ballot | proposal_ballot | proposal_version | most_recent_commit_at
+ 0x000000f0 | b7476b28-c014-11f1-924e-525400f1a2a9 | b7476b28-c014-11f1-924e-525400f1a2a9 |               12 | b600ca20-c014-11f1-54d6-a15ff59bf884
+ 0x000000f1 | b7ff871c-c014-11f1-9a25-525400f1a2a9 | b7ff871c-c014-11f1-9a25-525400f1a2a9 |               12 | b6524580-c014-11f1-5adb-383937a2a698
+ 0x000000f2 | b85f73de-c014-11f1-baf1-525400f1a2a9 | b85f73de-c014-11f1-baf1-525400f1a2a9 |               12 | b6a595a0-c014-11f1-c401-de6bf48d2706

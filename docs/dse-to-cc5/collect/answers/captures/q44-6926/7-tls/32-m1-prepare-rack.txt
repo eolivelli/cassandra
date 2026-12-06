@@ -1,0 +1,154 @@
+
+PLAY [Prepare the DSE nodes for M1] ********************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-1.lab]
+
+TASK [Gather service facts] ****************************************************
+ok: [dse-node-1.lab]
+
+TASK [Skip nodes that do not run DSE] ******************************************
+skipping: [dse-node-1.lab]
+
+TASK [Set internode_compression] ***********************************************
+ok: [dse-node-1.lab]
+
+TASK [Keep NodeSync off across restarts (nodesync.enabled false)] **************
+changed: [dse-node-1.lab]
+
+TASK [Assert the key is present exactly once] **********************************
+ok: [dse-node-1.lab]
+
+TASK [Take client traffic off the node before the drain] ***********************
+skipping: [dse-node-1.lab]
+
+TASK [Wait for the clients to move away] ***************************************
+skipping: [dse-node-1.lab]
+
+TASK [Drain before the restart] ************************************************
+skipping: [dse-node-1.lab]
+
+TASK [Restart DSE] *************************************************************
+skipping: [dse-node-1.lab]
+
+TASK [Wait for the native port] ************************************************
+skipping: [dse-node-1.lab]
+
+TASK [Wait until every node sees the whole ring Up/Normal] *********************
+[WARNING]: Module remote_tmp /var/lib/cassandra/.ansible/tmp did not exist and was created with a mode of 0700, this may cause issues when running as another user. To avoid this, create the remote_tmp dir with the correct permissions manually
+ok: [dse-node-1.lab]
+
+TASK [Disable NodeSync on this node] *******************************************
+changed: [dse-node-1.lab]
+
+TASK [Read the NodeSync status] ************************************************
+ok: [dse-node-1.lab]
+
+TASK [Report] ******************************************************************
+ok: [dse-node-1.lab] => {
+    "msg": "dse-node-1.lab: internode_compression all (unchanged), NodeSync: The NodeSync service is not running"
+}
+
+PLAY [Prepare the DSE nodes for M1] ********************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-2.lab]
+
+TASK [Gather service facts] ****************************************************
+ok: [dse-node-2.lab]
+
+TASK [Skip nodes that do not run DSE] ******************************************
+skipping: [dse-node-2.lab]
+
+TASK [Set internode_compression] ***********************************************
+ok: [dse-node-2.lab]
+
+TASK [Keep NodeSync off across restarts (nodesync.enabled false)] **************
+changed: [dse-node-2.lab]
+
+TASK [Assert the key is present exactly once] **********************************
+ok: [dse-node-2.lab]
+
+TASK [Take client traffic off the node before the drain] ***********************
+skipping: [dse-node-2.lab]
+
+TASK [Wait for the clients to move away] ***************************************
+skipping: [dse-node-2.lab]
+
+TASK [Drain before the restart] ************************************************
+skipping: [dse-node-2.lab]
+
+TASK [Restart DSE] *************************************************************
+skipping: [dse-node-2.lab]
+
+TASK [Wait for the native port] ************************************************
+skipping: [dse-node-2.lab]
+
+TASK [Wait until every node sees the whole ring Up/Normal] *********************
+ok: [dse-node-2.lab]
+
+TASK [Disable NodeSync on this node] *******************************************
+changed: [dse-node-2.lab]
+
+TASK [Read the NodeSync status] ************************************************
+ok: [dse-node-2.lab]
+
+TASK [Report] ******************************************************************
+ok: [dse-node-2.lab] => {
+    "msg": "dse-node-2.lab: internode_compression all (unchanged), NodeSync: The NodeSync service is not running"
+}
+
+PLAY [Prepare the DSE nodes for M1] ********************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-3.lab]
+
+TASK [Gather service facts] ****************************************************
+ok: [dse-node-3.lab]
+
+TASK [Skip nodes that do not run DSE] ******************************************
+skipping: [dse-node-3.lab]
+
+TASK [Set internode_compression] ***********************************************
+ok: [dse-node-3.lab]
+
+TASK [Keep NodeSync off across restarts (nodesync.enabled false)] **************
+changed: [dse-node-3.lab]
+
+TASK [Assert the key is present exactly once] **********************************
+ok: [dse-node-3.lab]
+
+TASK [Take client traffic off the node before the drain] ***********************
+skipping: [dse-node-3.lab]
+
+TASK [Wait for the clients to move away] ***************************************
+skipping: [dse-node-3.lab]
+
+TASK [Drain before the restart] ************************************************
+skipping: [dse-node-3.lab]
+
+TASK [Restart DSE] *************************************************************
+skipping: [dse-node-3.lab]
+
+TASK [Wait for the native port] ************************************************
+skipping: [dse-node-3.lab]
+
+TASK [Wait until every node sees the whole ring Up/Normal] *********************
+ok: [dse-node-3.lab]
+
+TASK [Disable NodeSync on this node] *******************************************
+changed: [dse-node-3.lab]
+
+TASK [Read the NodeSync status] ************************************************
+ok: [dse-node-3.lab]
+
+TASK [Report] ******************************************************************
+ok: [dse-node-3.lab] => {
+    "msg": "dse-node-3.lab: internode_compression all (unchanged), NodeSync: The NodeSync service is not running"
+}
+
+PLAY RECAP *********************************************************************
+dse-node-1.lab             : ok=9    changed=2    unreachable=0    failed=0    skipped=5    rescued=0    ignored=0   
+dse-node-2.lab             : ok=9    changed=2    unreachable=0    failed=0    skipped=5    rescued=0    ignored=0   
+dse-node-3.lab             : ok=9    changed=2    unreachable=0    failed=0    skipped=5    rescued=0    ignored=0   
+

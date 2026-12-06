@@ -1,0 +1,5 @@
+disablebinary exit 0
+drain exit 0
+DRAINED lines since the drain: 1
+restart 08:34:00
+node 6: 6 UN

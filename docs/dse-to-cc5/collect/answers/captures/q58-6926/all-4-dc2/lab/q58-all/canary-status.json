@@ -1,0 +1,606 @@
+{
+ "config": {
+  "_dc_aware": true,
+  "_lanes": {
+   "dc1": 0,
+   "dc2": 1
+  },
+  "_per_dc": true,
+  "abort_on_dse_schema_change": true,
+  "ck": "canary",
+  "consistency": "LOCAL_QUORUM",
+  "coordinators": [
+   {
+    "dc": "dc1",
+    "ip": "192.168.57.11",
+    "name": "dse-node-1.lab"
+   },
+   {
+    "dc": "dc1",
+    "ip": "192.168.57.12",
+    "name": "dse-node-2.lab"
+   },
+   {
+    "dc": "dc1",
+    "ip": "192.168.57.13",
+    "name": "dse-node-3.lab"
+   },
+   {
+    "dc": "dc2",
+    "ip": "192.168.57.14",
+    "name": "dse-node-4.lab"
+   },
+   {
+    "dc": "dc2",
+    "ip": "192.168.57.15",
+    "name": "dse-node-5.lab"
+   },
+   {
+    "dc": "dc2",
+    "ip": "192.168.57.16",
+    "name": "dse-node-6.lab"
+   }
+  ],
+  "id_base": 2000000000,
+  "interval_ms": 50,
+  "keys": 500,
+  "local_dc": "",
+  "lwt_every": 5,
+  "lwt_keys": 50,
+  "max_logged_events": 2000,
+  "request_timeout_s": 20,
+  "schema_poll_s": 10,
+  "serial_consistency": "LOCAL_SERIAL",
+  "status_dir": "/opt/cluster-tools/canary/run",
+  "status_every_s": 5,
+  "table": "lab.canary",
+  "username": "dseadmin"
+ },
+ "coordinators": {
+  "dse-node-1.lab": {
+   "dc": "dc1",
+   "ip": "192.168.57.11",
+   "product": "dse",
+   "release": "4.0.0.6926",
+   "schema": "122cd54f-d920-3552-981b-cb06026a0a30",
+   "up": true
+  },
+  "dse-node-2.lab": {
+   "dc": "dc1",
+   "ip": "192.168.57.12",
+   "product": "dse",
+   "release": "4.0.0.6926",
+   "schema": "122cd54f-d920-3552-981b-cb06026a0a30",
+   "up": true
+  },
+  "dse-node-3.lab": {
+   "dc": "dc1",
+   "ip": "192.168.57.13",
+   "product": "dse",
+   "release": "4.0.0.6926",
+   "schema": "122cd54f-d920-3552-981b-cb06026a0a30",
+   "up": true
+  },
+  "dse-node-4.lab": {
+   "dc": "dc2",
+   "ip": "192.168.57.14",
+   "product": "hcd",
+   "release": "5.0.7.0-SNAPSHOT",
+   "schema": "ca7547df-7d2a-3c0c-9dbc-94087f863660",
+   "up": true
+  },
+  "dse-node-5.lab": {
+   "dc": "dc2",
+   "ip": "192.168.57.15",
+   "product": "hcd",
+   "release": "5.0.7.0-SNAPSHOT",
+   "schema": "ca7547df-7d2a-3c0c-9dbc-94087f863660",
+   "up": true
+  },
+  "dse-node-6.lab": {
+   "dc": "dc2",
+   "ip": "192.168.57.16",
+   "product": "hcd",
+   "release": "5.0.7.0-SNAPSHOT",
+   "schema": "ca7547df-7d2a-3c0c-9dbc-94087f863660",
+   "up": true
+  }
+ },
+ "dse_schema_baseline": "122cd54f-d920-3552-981b-cb06026a0a30",
+ "dse_schema_changed": null,
+ "events_dropped": 0,
+ "events_logged": 9,
+ "hcd_schemas_seen": [
+  "ca7547df-7d2a-3c0c-9dbc-94087f863660"
+ ],
+ "pairs": {
+  "dse:dse-node-1.lab->dse:dse-node-1.lab": {
+   "cas_failures": 0,
+   "cas_writes": 283,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 1151,
+   "serial_reads": 298,
+   "write_failures": 0,
+   "writes": 1151,
+   "wrong_reads": 0
+  },
+  "dse:dse-node-1.lab->dse:dse-node-2.lab": {
+   "cas_failures": 0,
+   "cas_writes": 285,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 1153,
+   "serial_reads": 285,
+   "write_failures": 0,
+   "writes": 1153,
+   "wrong_reads": 0
+  },
+  "dse:dse-node-1.lab->dse:dse-node-3.lab": {
+   "cas_failures": 0,
+   "cas_writes": 281,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 1151,
+   "serial_reads": 281,
+   "write_failures": 0,
+   "writes": 1151,
+   "wrong_reads": 0
+  },
+  "dse:dse-node-2.lab->dse:dse-node-1.lab": {
+   "cas_failures": 0,
+   "cas_writes": 280,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 1151,
+   "serial_reads": 280,
+   "write_failures": 0,
+   "writes": 1151,
+   "wrong_reads": 0
+  },
+  "dse:dse-node-2.lab->dse:dse-node-2.lab": {
+   "cas_failures": 0,
+   "cas_writes": 280,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 1152,
+   "serial_reads": 301,
+   "write_failures": 0,
+   "writes": 1152,
+   "wrong_reads": 0
+  },
+  "dse:dse-node-2.lab->dse:dse-node-3.lab": {
+   "cas_failures": 0,
+   "cas_writes": 285,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 1153,
+   "serial_reads": 285,
+   "write_failures": 0,
+   "writes": 1153,
+   "wrong_reads": 0
+  },
+  "dse:dse-node-3.lab->dse:dse-node-1.lab": {
+   "cas_failures": 0,
+   "cas_writes": 285,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 1153,
+   "serial_reads": 285,
+   "write_failures": 0,
+   "writes": 1153,
+   "wrong_reads": 0
+  },
+  "dse:dse-node-3.lab->dse:dse-node-2.lab": {
+   "cas_failures": 0,
+   "cas_writes": 284,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 1151,
+   "serial_reads": 284,
+   "write_failures": 0,
+   "writes": 1151,
+   "wrong_reads": 0
+  },
+  "dse:dse-node-3.lab->dse:dse-node-3.lab": {
+   "cas_failures": 0,
+   "cas_writes": 281,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 1152,
+   "serial_reads": 295,
+   "write_failures": 0,
+   "writes": 1152,
+   "wrong_reads": 0
+  },
+  "dse:dse-node-4.lab->dse:dse-node-4.lab": {
+   "cas_failures": 0,
+   "cas_writes": 224,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 931,
+   "serial_reads": 243,
+   "write_failures": 0,
+   "writes": 931,
+   "wrong_reads": 0
+  },
+  "dse:dse-node-4.lab->dse:dse-node-5.lab": {
+   "cas_failures": 0,
+   "cas_writes": 62,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 270,
+   "serial_reads": 62,
+   "write_failures": 0,
+   "writes": 270,
+   "wrong_reads": 0
+  },
+  "dse:dse-node-4.lab->dse:dse-node-6.lab": {
+   "cas_failures": 0,
+   "cas_writes": 146,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 607,
+   "serial_reads": 146,
+   "write_failures": 0,
+   "writes": 607,
+   "wrong_reads": 0
+  },
+  "dse:dse-node-4.lab->hcd:dse-node-5.lab": {
+   "cas_failures": 0,
+   "cas_writes": 110,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 440,
+   "serial_reads": 110,
+   "write_failures": 0,
+   "writes": 440,
+   "wrong_reads": 0
+  },
+  "dse:dse-node-4.lab->hcd:dse-node-6.lab": {
+   "cas_failures": 0,
+   "cas_writes": 29,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 114,
+   "serial_reads": 29,
+   "write_failures": 0,
+   "writes": 114,
+   "wrong_reads": 0
+  },
+  "dse:dse-node-5.lab->dse:dse-node-4.lab": {
+   "cas_failures": 0,
+   "cas_writes": 61,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 270,
+   "serial_reads": 61,
+   "write_failures": 0,
+   "writes": 270,
+   "wrong_reads": 0
+  },
+  "dse:dse-node-5.lab->dse:dse-node-5.lab": {
+   "cas_failures": 0,
+   "cas_writes": 65,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 270,
+   "serial_reads": 80,
+   "write_failures": 0,
+   "writes": 270,
+   "wrong_reads": 0
+  },
+  "dse:dse-node-5.lab->dse:dse-node-6.lab": {
+   "cas_failures": 0,
+   "cas_writes": 61,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 270,
+   "serial_reads": 61,
+   "write_failures": 0,
+   "writes": 270,
+   "wrong_reads": 0
+  },
+  "dse:dse-node-6.lab->dse:dse-node-4.lab": {
+   "cas_failures": 0,
+   "cas_writes": 145,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 607,
+   "serial_reads": 145,
+   "write_failures": 0,
+   "writes": 607,
+   "wrong_reads": 0
+  },
+  "dse:dse-node-6.lab->dse:dse-node-5.lab": {
+   "cas_failures": 0,
+   "cas_writes": 62,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 270,
+   "serial_reads": 62,
+   "write_failures": 0,
+   "writes": 270,
+   "wrong_reads": 0
+  },
+  "dse:dse-node-6.lab->dse:dse-node-6.lab": {
+   "cas_failures": 0,
+   "cas_writes": 148,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 607,
+   "serial_reads": 164,
+   "write_failures": 0,
+   "writes": 607,
+   "wrong_reads": 0
+  },
+  "dse:dse-node-6.lab->hcd:dse-node-5.lab": {
+   "cas_failures": 0,
+   "cas_writes": 29,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 116,
+   "serial_reads": 29,
+   "write_failures": 0,
+   "writes": 116,
+   "wrong_reads": 0
+  },
+  "hcd:dse-node-4.lab->hcd:dse-node-4.lab": {
+   "cas_failures": 0,
+   "cas_writes": 59,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 236,
+   "serial_reads": 59,
+   "write_failures": 0,
+   "writes": 236,
+   "wrong_reads": 0
+  },
+  "hcd:dse-node-4.lab->hcd:dse-node-5.lab": {
+   "cas_failures": 0,
+   "cas_writes": 59,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 237,
+   "serial_reads": 59,
+   "write_failures": 0,
+   "writes": 237,
+   "wrong_reads": 0
+  },
+  "hcd:dse-node-4.lab->hcd:dse-node-6.lab": {
+   "cas_failures": 0,
+   "cas_writes": 59,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 237,
+   "serial_reads": 59,
+   "write_failures": 0,
+   "writes": 237,
+   "wrong_reads": 0
+  },
+  "hcd:dse-node-5.lab->dse:dse-node-4.lab": {
+   "cas_failures": 0,
+   "cas_writes": 110,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 437,
+   "serial_reads": 110,
+   "write_failures": 0,
+   "writes": 437,
+   "wrong_reads": 0
+  },
+  "hcd:dse-node-5.lab->dse:dse-node-6.lab": {
+   "cas_failures": 0,
+   "cas_writes": 29,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 117,
+   "serial_reads": 29,
+   "write_failures": 0,
+   "writes": 117,
+   "wrong_reads": 0
+  },
+  "hcd:dse-node-5.lab->hcd:dse-node-4.lab": {
+   "cas_failures": 0,
+   "cas_writes": 59,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 237,
+   "serial_reads": 59,
+   "write_failures": 0,
+   "writes": 237,
+   "wrong_reads": 0
+  },
+  "hcd:dse-node-5.lab->hcd:dse-node-5.lab": {
+   "cas_failures": 0,
+   "cas_writes": 216,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 867,
+   "serial_reads": 216,
+   "write_failures": 0,
+   "writes": 867,
+   "wrong_reads": 0
+  },
+  "hcd:dse-node-5.lab->hcd:dse-node-6.lab": {
+   "cas_failures": 0,
+   "cas_writes": 136,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 544,
+   "serial_reads": 136,
+   "write_failures": 0,
+   "writes": 544,
+   "wrong_reads": 0
+  },
+  "hcd:dse-node-6.lab->dse:dse-node-4.lab": {
+   "cas_failures": 0,
+   "cas_writes": 29,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 115,
+   "serial_reads": 29,
+   "write_failures": 0,
+   "writes": 115,
+   "wrong_reads": 0
+  },
+  "hcd:dse-node-6.lab->hcd:dse-node-4.lab": {
+   "cas_failures": 0,
+   "cas_writes": 60,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 237,
+   "serial_reads": 60,
+   "write_failures": 0,
+   "writes": 237,
+   "wrong_reads": 0
+  },
+  "hcd:dse-node-6.lab->hcd:dse-node-5.lab": {
+   "cas_failures": 0,
+   "cas_writes": 135,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 543,
+   "serial_reads": 135,
+   "write_failures": 0,
+   "writes": 543,
+   "wrong_reads": 0
+  },
+  "hcd:dse-node-6.lab->hcd:dse-node-6.lab": {
+   "cas_failures": 0,
+   "cas_writes": 136,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 543,
+   "serial_reads": 136,
+   "write_failures": 0,
+   "writes": 543,
+   "wrong_reads": 0
+  }
+ },
+ "per_coordinator": {
+  "dse-node-1.lab": {
+   "cas_failures": 0,
+   "cas_writes": 849,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 3455,
+   "serial_reads": 863,
+   "write_failures": 0,
+   "writes": 3455,
+   "wrong_reads": 0
+  },
+  "dse-node-2.lab": {
+   "cas_failures": 0,
+   "cas_writes": 845,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 3456,
+   "serial_reads": 870,
+   "write_failures": 0,
+   "writes": 3456,
+   "wrong_reads": 0
+  },
+  "dse-node-3.lab": {
+   "cas_failures": 0,
+   "cas_writes": 850,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 3456,
+   "serial_reads": 861,
+   "write_failures": 0,
+   "writes": 3456,
+   "wrong_reads": 0
+  },
+  "dse-node-4.lab": {
+   "cas_failures": 0,
+   "cas_writes": 748,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 1,
+   "read_failures": 0,
+   "reads": 3070,
+   "serial_reads": 766,
+   "write_failures": 0,
+   "writes": 3072,
+   "wrong_reads": 0
+  },
+  "dse-node-5.lab": {
+   "cas_failures": 0,
+   "cas_writes": 737,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 1,
+   "read_failures": 0,
+   "reads": 3013,
+   "serial_reads": 753,
+   "write_failures": 0,
+   "writes": 3012,
+   "wrong_reads": 0
+  },
+  "dse-node-6.lab": {
+   "cas_failures": 0,
+   "cas_writes": 744,
+   "cas_wrong": 0,
+   "coordinator_unavailable": 1,
+   "read_failures": 0,
+   "reads": 3039,
+   "serial_reads": 760,
+   "write_failures": 0,
+   "writes": 3038,
+   "wrong_reads": 0
+  }
+ },
+ "pid": 19133,
+ "run_id": "034c0b6d",
+ "started": "2026-10-16T11:10:05Z",
+ "state": "running",
+ "totals": {
+  "cas_failures": 0,
+  "cas_writes": 4773,
+  "cas_wrong": 0,
+  "coordinator_unavailable": 3,
+  "read_failures": 0,
+  "reads": 19489,
+  "serial_reads": 4873,
+  "write_failures": 0,
+  "writes": 19489,
+  "wrong_reads": 0
+ },
+ "updated": "2026-10-16T11:34:42Z",
+ "updated_epoch": 1792150482.3603215
+}

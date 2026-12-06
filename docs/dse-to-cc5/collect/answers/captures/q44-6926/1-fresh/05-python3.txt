@@ -1,0 +1,6 @@
+== node 1
+/usr/bin/python3
+== node 2
+/usr/bin/python3
+== node 3
+/usr/bin/python3

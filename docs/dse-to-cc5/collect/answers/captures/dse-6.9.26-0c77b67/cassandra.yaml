@@ -1,0 +1,23 @@
+cluster_name: 'Test Cluster'
+num_tokens: 8
+data_file_directories:
+    - /tmp/dse-node/data/data
+commitlog_directory: /tmp/dse-node/data/commitlog
+cdc_raw_directory: /tmp/dse-node/data/cdc_raw
+saved_caches_directory: /tmp/dse-node/data/saved_caches
+hints_directory: /tmp/dse-node/data/hints
+seed_provider:
+    - class_name: org.apache.cassandra.locator.SimpleSeedProvider
+      parameters:
+          - seeds: "127.0.0.1"
+listen_address: 127.0.0.1
+broadcast_address: 127.0.0.1
+rpc_address: 127.0.0.1
+native_transport_port: 9042
+storage_port: 7000
+ssl_storage_port: 7001
+metadata_directory: /tmp/dse-node/data/metadata
+endpoint_snitch: com.datastax.bdp.snitch.DseSimpleSnitch
+commitlog_sync: periodic
+commitlog_sync_period_in_ms: 10000
+partitioner: org.apache.cassandra.dht.Murmur3Partitioner

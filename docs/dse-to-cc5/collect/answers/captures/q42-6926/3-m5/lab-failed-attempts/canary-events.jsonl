@@ -1,0 +1,5 @@
+{"time": "2026-10-05T16:07:14Z", "kind": "start", "run_id": "36a8d213", "consistency": "QUORUM", "table": "lab.canary"}
+{"time": "2026-10-05T16:07:14Z", "kind": "dse_schema_baseline", "coordinator": "dse-node-1.lab", "schema": "6990ea2b-b2ec-3a26-8823-24b141bbfe7a"}
+{"time": "2026-10-05T16:08:12Z", "kind": "coordinator_down", "coordinator": "dse-node-3.lab"}
+{"time": "2026-10-05T16:11:07Z", "kind": "write_failure", "coordinator": "dse-node-1.lab", "product": "dse", "key": 298, "n": 3652, "error": "WriteTimeout('Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\\' responses] message=\"Operation timed out - received only 0 responses.\" info={\\'consistency\\': \\'QUORUM\\', \\'required_responses\\': 2, \\'received_responses\\': 0, \\'write_type\\': \\'SIMPLE\\'}')"}
+{"time": "2026-10-05T17:33:05Z", "kind": "coordinator_up", "coordinator": "dse-node-3.lab"}

@@ -1,0 +1,15 @@
+coordinators: dse-node-1.lab dc1 dse 4.0.0.6926, dse-node-2.lab dc1 dse 4.0.0.6926, dse-node-3.lab dc1 dse 4.0.0.6926, dse-node-4.lab dc2 dse 4.0.0.6926, dse-node-5.lab dc2 dse 4.0.0.6926, dse-node-6.lab dc2 dse 4.0.0.6926
+target dse-node-5.lab (dc2, dse); step schema
+PASS  keyspace paxos_local replication ({'class': 'org.apache.cassandra.locator.NetworkTopologyStrategy', 'dc1': '3', 'dc2': '3'})
+PASS  keyspace paxos_serial replication ({'class': 'org.apache.cassandra.locator.NetworkTopologyStrategy', 'dc1': '3', 'dc2': '3'})
+RESULT: 2 passed, 0 failure(s), 0 known issue(s)
+Exception in thread Task Scheduler:
+Traceback (most recent call last):
+  File "/usr/lib64/python3.9/threading.py", line 980, in _bootstrap_inner
+    self.run()
+  File "/opt/dse/resources/cassandra/lib/cassandra-driver-internal-only-3.29.3.zip/cassandra-driver-3.29.3/cassandra/cluster.py", line 4331, in run
+  File "/usr/lib64/python3.9/concurrent/futures/thread.py", line 169, in submit
+    raise RuntimeError('cannot schedule new futures after '
+RuntimeError: cannot schedule new futures after interpreter shutdown
+== canary over the checks (not judged)
+canary not running

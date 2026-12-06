@@ -1,0 +1,4 @@
+== node 1
+org.apache.cassandra                                   DEBUG
+== node 2
+org.apache.cassandra                                   DEBUG

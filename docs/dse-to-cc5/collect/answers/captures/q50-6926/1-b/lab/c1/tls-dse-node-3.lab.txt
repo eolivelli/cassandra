@@ -1,0 +1,46 @@
+== dse-node-3.lab cc5 2026-10-08T19:56:33Z
+== settings (cassandra.yaml; no password)
+dse_release: '-'
+internode_compatibility_mode: DSE_6
+internode_encryption: rack
+keystore: /opt/dse/resources/cassandra/conf/certs/node-keystore.p12
+legacy_port: 'false'
+product: cc5
+require_client_auth: 'true'
+require_endpoint_verification: 'true'
+ssl_storage_port: 7001
+storage_port: 7000
+store_type: PKCS12
+truststore: /opt/dse/resources/cassandra/conf/certs/node-truststore.p12
+
+== ss -ltnp (storage_port 7000, ssl_storage_port 7001)
+State  Recv-Q Send-Q Local Address:Port Peer Address:PortProcess                           
+LISTEN 0      512    192.168.57.13:7000      0.0.0.0:*    users:(("java",pid=30558,fd=172))
+LISTEN 0      512    192.168.57.13:7001      0.0.0.0:*    users:(("java",pid=30558,fd=166))
+== ss -tnp established (either end on 7000 or 7001)
+Recv-Q Send-Q Local Address:Port   Peer Address:Port Process                           
+0      0      192.168.57.13:7001  192.168.57.11:41149 users:(("java",pid=30558,fd=348))
+0      0      192.168.57.13:41208 192.168.57.12:7000  users:(("java",pid=30558,fd=352))
+0      0      192.168.57.13:58090 192.168.57.11:7000  users:(("java",pid=30558,fd=346))
+0      0      192.168.57.13:44278 192.168.57.11:7000  users:(("java",pid=30558,fd=122))
+0      0      192.168.57.13:7000  192.168.57.13:36412 users:(("java",pid=30558,fd=357))
+0      0      192.168.57.13:7000  192.168.57.12:35725 users:(("java",pid=30558,fd=347))
+0      0      192.168.57.13:41204 192.168.57.12:7000  users:(("java",pid=30558,fd=174))
+0      0      192.168.57.13:7001  192.168.57.12:44259 users:(("java",pid=30558,fd=349))
+0      0      192.168.57.13:58104 192.168.57.11:7000  users:(("java",pid=30558,fd=355))
+0      0      192.168.57.13:36412 192.168.57.13:7000  users:(("java",pid=30558,fd=356))
+0      0      192.168.57.13:7001  192.168.57.11:41417 users:(("java",pid=30558,fd=354))
+== nodetool status
+Datacenter: dc1
+===============
+Status=Up/Down
+|/ State=Normal/Leaving/Joining/Moving
+--  Address        Load        Tokens  Owns  Host ID                               Rack 
+UN  192.168.57.13  663.9 KiB   8       ?     93c30493-6dd7-48a5-a159-1357a36565ac  rack3
+UN  192.168.57.12  667.36 KiB  8       ?     8202a60a-2113-428a-8bbe-f319d33dcb02  rack2
+UN  192.168.57.11  694.91 KiB  8       ?     a88c03a9-0701-4f93-8649-893b88e207dd  rack1
+
+Note: Non-system keyspaces don't have the same replication settings, effective ownership information is meaningless
+== INFO "DSE 6 compatibility mode: also listening for TLS-only internode connections on" since the last start
+last start: INFO  [main] 2026-10-08T19:54:58,420 Config.java:1405 - Node
+INFO  [main] 2026-10-08T19:55:01,720 InboundSockets.java:229 - DSE 6 compatibility mode: also listening for TLS-only internode connections on /192.168.57.13:7001 (ssl_storage_port) although legacy_ssl_storage_port_enabled is false, because DSE 6 nodes connect to this node on ssl_storage_port whenever internode_encryption (rack) encrypts the connection

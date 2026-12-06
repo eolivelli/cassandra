@@ -1,0 +1,35 @@
+{
+  "tool" : "dsepreflight",
+  "format_version" : 1,
+  "kind" : "paxos_rollback",
+  "software_version" : "5.0.7.0-SNAPSHOT",
+  "generated_at" : "2026-10-04T17:00:52.930Z",
+  "hostname" : "dse-node-3.lab",
+  "result" : "NEEDS_ATTENTION",
+  "data_center" : "dc1",
+  "data_center_source" : "/var/lib/cassandra/metadata/nodes/local",
+  "single_data_center" : true,
+  "data_directories" : [ "/var/lib/cassandra/data" ],
+  "defaults_assumed" : [ ],
+  "snapshot" : "pre-cc5-20261003T163700Z",
+  "not_restored" : false,
+  "schemas" : [ "data directories", "snapshot pre-cc5-20261003T163700Z" ],
+  "sstables" : [ {
+    "source" : "data directory",
+    "path" : "/var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-5-bti",
+    "format" : "bti bb",
+    "rows" : 137,
+    "open_rows" : 0
+  }, {
+    "source" : "snapshot pre-cc5-20261003T163700Z",
+    "path" : "/var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/snapshots/pre-cc5-20261003T163700Z/bb-5-bti",
+    "format" : "bti bb",
+    "rows" : 137,
+    "open_rows" : 0
+  } ],
+  "rows_read" : 274,
+  "partitions" : [ ],
+  "problems" : [ "every system.paxos sstable of the data directories is also in the snapshot pre-cc5-20261003T163700Z (by name and size; also when the data directories hold none): system looks already restored, so the system.paxos sstables HCD 2.0 wrote would not be read. If the restore ran, pass --paxos-dir with each directory they were moved to (such as <quarantine>/system/paxos-<id>); if it did not (HCD 2.0 wrote no system.paxos sstable on this node: no LWT and no compaction of system.paxos), pass --not-restored" ],
+  "cql_file" : "/tmp/paxos-reads.cql",
+  "cql_local_serial_file" : "/tmp/paxos-reads-local-serial.cql"
+}

@@ -1,0 +1,56 @@
+{
+  "before": {
+    "at": "2026-10-09T19:38:04Z",
+    "p_old_ballot": "f21be6b8-c418-11f1-a9a8-64709d491a56",
+    "target": "dse-node-5.lab"
+  },
+  "checks": [
+    "2026-10-09T20:10:40Z"
+  ],
+  "expect": {
+    "paxos_local/10": [
+      558,
+      "X"
+    ],
+    "paxos_local/20": [
+      669,
+      "Y"
+    ],
+    "paxos_local/30": [
+      2003,
+      "new"
+    ],
+    "paxos_serial/10": [
+      561,
+      "X"
+    ],
+    "paxos_serial/20": [
+      672,
+      "Y"
+    ]
+  },
+  "open_c": {
+    "at": "2026-10-09T19:59:29Z",
+    "coordinator": "dse-node-6.lab",
+    "witness_down": "dse-node-4.lab"
+  },
+  "open_qm": {
+    "at": "2026-10-09T20:00:49Z",
+    "holders": {
+      "paxos_local": [
+        "dse-node-5.lab",
+        "dse-node-4.lab"
+      ],
+      "paxos_serial": [
+        "dse-node-5.lab",
+        "dse-node-4.lab",
+        "dse-node-1.lab",
+        "dse-node-2.lab"
+      ]
+    },
+    "paxos_local/10": "2098880e-c41c-11f1-bf1a-bb4e379cba9f",
+    "paxos_local/20": "214d414a-c41c-11f1-bebe-12b4d3dcf6a8",
+    "paxos_serial/10": "21feea94-c41c-11f1-9c2e-d08948e3cfa1",
+    "paxos_serial/20": "22aff56e-c41c-11f1-bf0e-1a9fb6bec681"
+  }
+}

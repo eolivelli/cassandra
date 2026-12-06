@@ -1,0 +1,204 @@
+
+PLAY [Roll dse-node-3.lab back to DSE] *****************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-3.lab]
+
+TASK [Read the latest rollback point] ******************************************
+ok: [dse-node-3.lab]
+
+TASK [Set the rollback directory] **********************************************
+ok: [dse-node-3.lab]
+
+TASK [Read the CC5 service state (waits while it is starting or stopping)] *****
+ok: [dse-node-3.lab]
+
+TASK [Read the DSE service state] **********************************************
+ok: [dse-node-3.lab]
+
+TASK [Read the drop-in that keeps DSE from starting on an upgraded node] *******
+ok: [dse-node-3.lab]
+
+TASK [Assert DSE has not been started since the upgrade] ***********************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Read the storage compatibility mode of HCD 2.0] **************************
+ok: [dse-node-3.lab]
+
+TASK [Assert HCD 2.0 writes commit log version 7] ******************************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Assert the CC5 service is settled and DSE does not run] ******************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Take client traffic off the node] ****************************************
+changed: [dse-node-3.lab]
+
+TASK [Wait for the hint buffers to be flushed] *********************************
+Pausing for 15 seconds
+ok: [dse-node-3.lab]
+
+TASK [Wait until no hint is pending and no HCD 2.0 hints file is left] *********
+ok: [dse-node-3.lab]
+
+TASK [Assert the hints were delivered (lab_rollback_discard_hints=true gives up the rest)] ***
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": [
+        "Hinted handoff is running",
+        "This node does not have any pending hints",
+        "== HCD 2.0 hints files left=0",
+        "== for nodes that are down=",
+        "== for host ids not in the ring=",
+        "== only undeliverable files left=no"
+    ]
+}
+
+TASK [List the commit log segments of a stopped HCD 2.0] ***********************
+skipping: [dse-node-3.lab]
+
+TASK [Refuse to delete the commit log of a stopped HCD 2.0 (lab_rollback_discard_commitlog=true)] ***
+skipping: [dse-node-3.lab]
+
+TASK [List the HCD 2.0 hints files of a stopped HCD 2.0] ***********************
+skipping: [dse-node-3.lab]
+
+TASK [Refuse to delete the hints files of a stopped HCD 2.0 (lab_rollback_discard_hints=true)] ***
+skipping: [dse-node-3.lab]
+
+TASK [Drain and stop CC5 (role cc5)] *******************************************
+included: cc5 for dse-node-3.lab
+
+TASK [cc5 : Check whether CC5 is running on dse-node-3.lab] ********************
+ok: [dse-node-3.lab]
+
+TASK [cc5 : Read the native transport status of dse-node-3.lab] ****************
+ok: [dse-node-3.lab]
+
+TASK [cc5 : Take client traffic off dse-node-3.lab] ****************************
+skipping: [dse-node-3.lab]
+
+TASK [cc5 : Wait for the clients to move away from dse-node-3.lab] *************
+skipping: [dse-node-3.lab]
+
+TASK [cc5 : Drain dse-node-3.lab] **********************************************
+changed: [dse-node-3.lab]
+
+TASK [cc5 : Stop CC5 on dse-node-3.lab] ****************************************
+changed: [dse-node-3.lab]
+
+TASK [cc5 : Wait for the CQL port to close on dse-node-3.lab] ******************
+ok: [dse-node-3.lab]
+
+TASK [Assert the drain succeeded] **********************************************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [List the HCD 2.0 hints files left after the stop] ************************
+ok: [dse-node-3.lab]
+
+TASK [Refuse to delete the hints files written after the drain check (lab_rollback_discard_hints=true)] ***
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Disable the CC5 service] *************************************************
+changed: [dse-node-3.lab]
+
+TASK [List the commit log segments left behind] ********************************
+ok: [dse-node-3.lab]
+
+TASK [Delete the commit log segments (drained; DSE cannot read CC5's version)] ***
+changed: [dse-node-3.lab] => (item=CommitLog-7-1791471624487.log)
+
+TASK [Delete the other files CC5 left] *****************************************
+changed: [dse-node-3.lab]
+
+TASK [Report the files removed] ************************************************
+ok: [dse-node-3.lab] => {
+    "msg": "removed 3: commitlog/CommitLog-680-1791471371669.log.replayed metadata/nodes/.imported-by-cc5-3bfa0347-4ea8-48c4-948d-ca3927552e27 metadata/dse-peers-seen"
+}
+
+TASK [Restore the nodes/ identity files if the importer moved them aside] ******
+ok: [dse-node-3.lab]
+
+TASK [Restore the system and system_schema keyspaces from the pre-upgrade snapshot] ***
+changed: [dse-node-3.lab]
+
+TASK [Report the restore] ******************************************************
+ok: [dse-node-3.lab] => {
+    "msg": "restored 30 table directories from pre-cc5-20261008T145858Z; the files they held are in /var/lib/cassandra/cc5-written-quarantine/20261008T145858Z"
+}
+
+TASK [Find the arguments of dsepreflight --paxos-rollback after the restore] ***
+skipping: [dse-node-3.lab]
+
+TASK [Report the dsepreflight --paxos-rollback command for this hold] **********
+[WARNING]: Encountered 1 template error.
+error 1 - 'lab_rollback_hold_file' is undefined
+Origin: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/rollback-node.yml:458:17
+
+456             msg: "{{ rb_paxos_cmd.stdout_lines }}"
+457
+458         - name: Wait for {{ lab_rollback_hold_file }}
+                    ^ column 17
+
+skipping: [dse-node-3.lab]
+
+TASK [Wait for << error 1 - 'lab_rollback_hold_file' is undefined >>] **********
+skipping: [dse-node-3.lab]
+
+TASK [Delete the hold file] ****************************************************
+skipping: [dse-node-3.lab]
+
+TASK [Restore the DSE configuration] *******************************************
+ok: [dse-node-3.lab] => (item=cassandra.yaml)
+ok: [dse-node-3.lab] => (item=dse.yaml)
+ok: [dse-node-3.lab] => (item=cassandra-rackdc.properties)
+
+TASK [Allow DSE to start again (remove the drop-in written by the upgrade)] ****
+changed: [dse-node-3.lab]
+
+TASK [Enable the DSE service] **************************************************
+changed: [dse-node-3.lab]
+
+TASK [Start DSE and wait for it to rejoin] *************************************
+included: dse for dse-node-3.lab
+
+TASK [dse : Start DSE on dse-node-3.lab] ***************************************
+changed: [dse-node-3.lab]
+
+TASK [dse : Wait for DSE to accept CQL connections] ****************************
+ok: [dse-node-3.lab]
+
+TASK [dse : Wait for dse-node-3.lab to report Up/Normal] ***********************
+ok: [dse-node-3.lab]
+
+TASK [dse : Assert dse-node-3.lab joined the ring] *****************************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Look for nodes of the ring that run HCD 2.0] ***********************
+ok: [dse-node-3.lab -> dse-node-1.lab(192.168.57.11)] => (item=dse-node-1.lab)
+ok: [dse-node-3.lab -> dse-node-2.lab(192.168.57.12)] => (item=dse-node-2.lab)
+
+TASK [dse : Wait for schema agreement] *****************************************
+ok: [dse-node-3.lab]
+
+PLAY RECAP *********************************************************************
+dse-node-3.lab             : ok=41   changed=10   unreachable=0    failed=0    skipped=10   rescued=0    ignored=0   
+

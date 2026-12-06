@@ -1,0 +1,222 @@
+
+PLAY [Roll dse-node-5.lab back to DSE] *****************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-5.lab]
+
+TASK [Fix this rollback's start and report directory] **************************
+ok: [dse-node-5.lab]
+
+TASK [Fix this rollback's report directory] ************************************
+ok: [dse-node-5.lab]
+
+TASK [Read the latest rollback point] ******************************************
+ok: [dse-node-5.lab]
+
+TASK [Set the rollback directory] **********************************************
+ok: [dse-node-5.lab]
+
+TASK [Read the CC5 service state (waits while it is starting or stopping)] *****
+ok: [dse-node-5.lab]
+
+TASK [Read the DSE service state] **********************************************
+ok: [dse-node-5.lab]
+
+TASK [Read the drop-in that keeps DSE from starting on an upgraded node] *******
+ok: [dse-node-5.lab]
+
+TASK [Assert lab_rollback_t2 comes with lab_rollback_client_port_closed] *******
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Assert lab_rollback_t2_mode is echo_reset or every_view] *****************
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Assert DSE has not been started since the upgrade] ***********************
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Read the storage compatibility mode of HCD 2.0] **************************
+ok: [dse-node-5.lab]
+
+TASK [Assert HCD 2.0 writes commit log version 7] ******************************
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Assert the CC5 service is settled and DSE does not run] ******************
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Take client traffic off the node] ****************************************
+changed: [dse-node-5.lab]
+
+TASK [Wait for the hint buffers to be flushed] *********************************
+Pausing for 15 seconds
+ok: [dse-node-5.lab]
+
+TASK [Wait until no hint is pending and no HCD 2.0 hints file is left] *********
+ok: [dse-node-5.lab]
+
+TASK [Assert the hints were delivered (lab_rollback_discard_hints=true gives up the rest)] ***
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": [
+        "Hinted handoff is running",
+        "This node does not have any pending hints",
+        "== HCD 2.0 hints files left=0",
+        "== for nodes that are down=",
+        "== for host ids not in the ring=",
+        "== only undeliverable files left=no"
+    ]
+}
+
+TASK [List the commit log segments of a stopped HCD 2.0] ***********************
+skipping: [dse-node-5.lab]
+
+TASK [Refuse to delete the commit log of a stopped HCD 2.0 (lab_rollback_discard_commitlog=true)] ***
+skipping: [dse-node-5.lab]
+
+TASK [List the HCD 2.0 hints files of a stopped HCD 2.0] ***********************
+skipping: [dse-node-5.lab]
+
+TASK [Refuse to delete the hints files of a stopped HCD 2.0 (lab_rollback_discard_hints=true)] ***
+skipping: [dse-node-5.lab]
+
+TASK [Drain and stop CC5 (role cc5)] *******************************************
+included: cc5 for dse-node-5.lab
+
+TASK [cc5 : Check whether CC5 is running on dse-node-5.lab] ********************
+ok: [dse-node-5.lab]
+
+TASK [cc5 : Read the native transport status of dse-node-5.lab] ****************
+ok: [dse-node-5.lab]
+
+TASK [cc5 : Take client traffic off dse-node-5.lab] ****************************
+skipping: [dse-node-5.lab]
+
+TASK [cc5 : Wait for the clients to move away from dse-node-5.lab] *************
+skipping: [dse-node-5.lab]
+
+TASK [cc5 : Drain dse-node-5.lab] **********************************************
+changed: [dse-node-5.lab]
+
+TASK [cc5 : Stop CC5 on dse-node-5.lab] ****************************************
+changed: [dse-node-5.lab]
+
+TASK [cc5 : Wait for the CQL port to close on dse-node-5.lab] ******************
+ok: [dse-node-5.lab]
+
+TASK [Assert the drain succeeded] **********************************************
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [List the HCD 2.0 hints files left after the stop] ************************
+ok: [dse-node-5.lab]
+
+TASK [Refuse to delete the hints files written after the drain check (lab_rollback_discard_hints=true)] ***
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Disable the CC5 service] *************************************************
+changed: [dse-node-5.lab]
+
+TASK [Assert the in-order path (no hold file, the restore not done)] ***********
+skipping: [dse-node-5.lab]
+
+TASK [Read whether the restore already ran] ************************************
+skipping: [dse-node-5.lab]
+
+TASK [Assert the restore did not run] ******************************************
+skipping: [dse-node-5.lab]
+
+TASK [Fix the directory of this run's captures] ********************************
+skipping: [dse-node-5.lab]
+
+TASK [Read the product of every node (the coordinators of step 6)] *************
+skipping: [dse-node-5.lab] => (item=dse-node-1.lab) 
+skipping: [dse-node-5.lab] => (item=dse-node-2.lab) 
+skipping: [dse-node-5.lab] => (item=dse-node-3.lab) 
+skipping: [dse-node-5.lab] => (item=dse-node-4.lab) 
+skipping: [dse-node-5.lab] => (item=dse-node-5.lab) 
+skipping: [dse-node-5.lab] => (item=dse-node-6.lab) 
+skipping: [dse-node-5.lab]
+
+TASK [Fix the coordinators of step 6] ******************************************
+skipping: [dse-node-5.lab]
+
+TASK [Assert the coordinators given are nodes of the dse group, other than this node] ***
+skipping: [dse-node-5.lab]
+
+TASK [Run dsepreflight --paxos-rollback (step 5)] ******************************
+skipping: [dse-node-5.lab]
+
+TASK [Create the capture directory] ********************************************
+skipping: [dse-node-5.lab]
+
+TASK [Save the report] *********************************************************
+skipping: [dse-node-5.lab]
+
+TASK [Fetch the JSON and the files of reads] ***********************************
+skipping: [dse-node-5.lab] => (item=/tmp/paxos-dse-node-5.lab.json) 
+skipping: [dse-node-5.lab] => (item=/tmp/paxos-reads.cql) 
+skipping: [dse-node-5.lab] => (item=/tmp/paxos-reads-local-serial.cql) 
+skipping: [dse-node-5.lab]
+
+TASK [Step 5: report] **********************************************************
+skipping: [dse-node-5.lab]
+
+TASK [Assert step 5 exited 0 (exit 1: decide from the report, then run again; exit 2: fix the usage)] ***
+skipping: [dse-node-5.lab]
+
+TASK [Read the files of reads] *************************************************
+skipping: [dse-node-5.lab] => (item=/tmp/paxos-reads.cql) 
+skipping: [dse-node-5.lab] => (item=/tmp/paxos-reads-local-serial.cql) 
+skipping: [dse-node-5.lab]
+
+TASK [Fix the reads of step 6] *************************************************
+skipping: [dse-node-5.lab]
+
+TASK [Assert a coordinator for each file of reads] *****************************
+skipping: [dse-node-5.lab]
+
+TASK [Step 6: every other node UN in each coordinator's view (every other replica up)] ***
+[ERROR]: Task failed: 'item' is undefined
+
+Task failed.
+Origin: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/rollback-node.yml:625:11
+
+623             label: "{{ item.file }}"
+624
+625         - name: "Step 6: every other node UN in each coordinator's view (every other replica up)"
+              ^ column 11
+
+<<< caused by >>>
+
+'item' is undefined
+Origin: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/rollback-node.yml:633:24
+
+631           args:
+632             executable: /bin/bash
+633           delegate_to: "{{ item }}"
+                           ^ column 24
+
+fatal: [dse-node-5.lab -> {{ item }}]: FAILED! => {"changed": false, "msg": "Task failed: 'item' is undefined"}
+
+PLAY RECAP *********************************************************************
+dse-node-5.lab             : ok=28   changed=4    unreachable=0    failed=1    skipped=22   rescued=0    ignored=0   
+

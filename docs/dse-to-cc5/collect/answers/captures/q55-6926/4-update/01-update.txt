@@ -1,0 +1,561 @@
+
+PLAY [Replace the CC5 build, one node at a time] *******************************
+
+TASK [Check that the inventory names a tarball (the vagrant lab's cc5_tarball_path)] ***
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Read whether the cc5 service is enabled and running on dse-node-1.lab] ***
+ok: [dse-node-1.lab]
+
+TASK [Leave {{ inventory_hostname }} alone (the cc5 service is not enabled there)] ***
+
+PLAY [Replace the CC5 build, one node at a time] *******************************
+
+TASK [Check that the inventory names a tarball (the vagrant lab's cc5_tarball_path)] ***
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Read whether the cc5 service is enabled and running on dse-node-1.lab] ***
+ok: [dse-node-2.lab]
+
+TASK [Leave {{ inventory_hostname }} alone (the cc5 service is not enabled there)] ***
+
+PLAY [Replace the CC5 build, one node at a time] *******************************
+
+TASK [Check that the inventory names a tarball (the vagrant lab's cc5_tarball_path)] ***
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Read whether the cc5 service is enabled and running on dse-node-1.lab] ***
+ok: [dse-node-3.lab]
+
+TASK [Leave {{ inventory_hostname }} alone (the cc5 service is not enabled there)] ***
+
+PLAY [Replace the CC5 build, one node at a time] *******************************
+
+TASK [Check that the inventory names a tarball (the vagrant lab's cc5_tarball_path)] ***
+ok: [dse-node-4.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Read whether the cc5 service is enabled and running on dse-node-1.lab] ***
+ok: [dse-node-4.lab]
+
+TASK [Leave {{ inventory_hostname }} alone (the cc5 service is not enabled there)] ***
+skipping: [dse-node-4.lab]
+
+TASK [Refuse a CC5 node that is not running] ***********************************
+ok: [dse-node-4.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Find the install directory /opt/cc5 points at] ***************************
+ok: [dse-node-4.lab]
+
+TASK [Assert /opt/cc5 links to /opt/cc5-<cc5_version>] *************************
+ok: [dse-node-4.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Checksum the new tarball] ************************************************
+ok: [dse-node-4.lab -> localhost]
+
+TASK [Assert the new tarball exists] *******************************************
+ok: [dse-node-4.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Read the checksum of the build installed on dse-node-4.lab] **************
+ok: [dse-node-4.lab]
+
+TASK [Fix the installed checksum and the time of this update] ******************
+ok: [dse-node-4.lab]
+
+TASK [Report a node already on this build] *************************************
+skipping: [dse-node-4.lab]
+
+TASK [Skip a node already on this build] ***************************************
+skipping: [dse-node-4.lab]
+
+TASK [Read whether an earlier run started this build on dse-node-4.lab already] ***
+ok: [dse-node-4.lab]
+
+TASK [Fix whether only the view checks are left] *******************************
+ok: [dse-node-4.lab]
+
+TASK [Report a node whose view checks are left] ********************************
+skipping: [dse-node-4.lab]
+
+TASK [Read the view of dse-node-4.lab] *****************************************
+ok: [dse-node-4.lab]
+
+TASK [Refuse unless dse-node-4.lab shows every node UN] ************************
+ok: [dse-node-4.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Make an empty /opt/cc5-5.0.7.0-SNAPSHOT.new beside the running build] ****
+changed: [dse-node-4.lab]
+
+TASK [Unpack the new tarball into /opt/cc5-5.0.7.0-SNAPSHOT.new] ***************
+changed: [dse-node-4.lab]
+
+TASK [Check the layout of the new build] ***************************************
+ok: [dse-node-4.lab] => (item=bin/cassandra)
+ok: [dse-node-4.lab] => (item=bin/nodetool)
+ok: [dse-node-4.lab] => (item=conf/cassandra.yaml)
+ok: [dse-node-4.lab] => (item=lib)
+
+TASK [Assert the new build has the expected layout] ****************************
+ok: [dse-node-4.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Copy the conf directory of dse-node-4.lab aside] *************************
+changed: [dse-node-4.lab]
+
+TASK [Client traffic off, drain and stop CC5] **********************************
+included: cc5 for dse-node-4.lab
+
+TASK [cc5 : Check whether CC5 is running on dse-node-4.lab] ********************
+ok: [dse-node-4.lab]
+
+TASK [cc5 : Read the native transport status of dse-node-4.lab] ****************
+ok: [dse-node-4.lab]
+
+TASK [cc5 : Take client traffic off dse-node-4.lab] ****************************
+changed: [dse-node-4.lab]
+
+TASK [cc5 : Wait for the clients to move away from dse-node-4.lab] *************
+ok: [dse-node-4.lab]
+
+TASK [cc5 : Drain dse-node-4.lab] **********************************************
+changed: [dse-node-4.lab]
+
+TASK [cc5 : Stop CC5 on dse-node-4.lab] ****************************************
+changed: [dse-node-4.lab]
+
+TASK [cc5 : Wait for the CQL port to close on dse-node-4.lab] ******************
+ok: [dse-node-4.lab]
+
+TASK [Move the old build aside and the new one into its place, with the saved conf directory] ***
+changed: [dse-node-4.lab]
+
+TASK [Start CC5 and wait for UN] ***********************************************
+included: cc5 for dse-node-4.lab
+
+TASK [cc5 : Start CC5 on dse-node-4.lab] ***************************************
+changed: [dse-node-4.lab]
+
+TASK [cc5 : Wait for CC5 to accept CQL connections] ****************************
+ok: [dse-node-4.lab]
+
+TASK [cc5 : Wait for dse-node-4.lab to report Up/Normal] ***********************
+ok: [dse-node-4.lab]
+
+TASK [cc5 : Assert dse-node-4.lab joined the ring] *****************************
+ok: [dse-node-4.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Mark the new build as started, its view checks pending] ******************
+changed: [dse-node-4.lab]
+
+TASK [Wait until dse-node-4.lab shows every node UN (at most 5 minutes)] *******
+ok: [dse-node-4.lab]
+
+TASK [Stop unless dse-node-4.lab shows every node UN] **************************
+ok: [dse-node-4.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Wait until every node shows dse-node-4.lab UN (at most 5 minutes for each node, in turn)] ***
+ok: [dse-node-4.lab -> dse-node-1.lab(192.168.57.11)] => (item=dse-node-1.lab)
+ok: [dse-node-4.lab -> dse-node-2.lab(192.168.57.12)] => (item=dse-node-2.lab)
+ok: [dse-node-4.lab -> dse-node-3.lab(192.168.57.13)] => (item=dse-node-3.lab)
+ok: [dse-node-4.lab] => (item=dse-node-4.lab)
+ok: [dse-node-4.lab -> dse-node-5.lab(192.168.57.15)] => (item=dse-node-5.lab)
+ok: [dse-node-4.lab -> dse-node-6.lab(192.168.57.16)] => (item=dse-node-6.lab)
+
+TASK [Stop unless every node shows dse-node-4.lab UN] **************************
+ok: [dse-node-4.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Record the checksum of the installed tarball] ****************************
+changed: [dse-node-4.lab]
+
+TASK [Remove the pending mark] *************************************************
+changed: [dse-node-4.lab]
+
+TASK [Report] ******************************************************************
+ok: [dse-node-4.lab] => {
+    "msg": "dse-node-4.lab: build e04ab52aa155d8cf55dc4e5a862790c7d413706bded5038ff417d294c25e8ae1 replaced by 7e42a50fb80aa9e949cb9cf3e3f814bc86c96b750846d68cf4e637083f3472b5; conf kept (saved in /var/lib/cassandra/build-update/20261014T084121Z/conf); the old build in /opt/cc5-5.0.7.0-SNAPSHOT.old-20261014T084121Z; shows every node UN and every node shows it UN"
+}
+
+PLAY [Replace the CC5 build, one node at a time] *******************************
+
+TASK [Check that the inventory names a tarball (the vagrant lab's cc5_tarball_path)] ***
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Read whether the cc5 service is enabled and running on dse-node-1.lab] ***
+ok: [dse-node-5.lab]
+
+TASK [Leave {{ inventory_hostname }} alone (the cc5 service is not enabled there)] ***
+skipping: [dse-node-5.lab]
+
+TASK [Refuse a CC5 node that is not running] ***********************************
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Find the install directory /opt/cc5 points at] ***************************
+ok: [dse-node-5.lab]
+
+TASK [Assert /opt/cc5 links to /opt/cc5-<cc5_version>] *************************
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Checksum the new tarball] ************************************************
+ok: [dse-node-5.lab -> localhost]
+
+TASK [Assert the new tarball exists] *******************************************
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Read the checksum of the build installed on dse-node-4.lab] **************
+ok: [dse-node-5.lab]
+
+TASK [Fix the installed checksum and the time of this update] ******************
+ok: [dse-node-5.lab]
+
+TASK [Report a node already on this build] *************************************
+skipping: [dse-node-5.lab]
+
+TASK [Skip a node already on this build] ***************************************
+skipping: [dse-node-5.lab]
+
+TASK [Read whether an earlier run started this build on dse-node-4.lab already] ***
+ok: [dse-node-5.lab]
+
+TASK [Fix whether only the view checks are left] *******************************
+ok: [dse-node-5.lab]
+
+TASK [Report a node whose view checks are left] ********************************
+skipping: [dse-node-5.lab]
+
+TASK [Read the view of dse-node-4.lab] *****************************************
+ok: [dse-node-5.lab]
+
+TASK [Refuse unless dse-node-4.lab shows every node UN] ************************
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Make an empty /opt/cc5-5.0.7.0-SNAPSHOT.new beside the running build] ****
+changed: [dse-node-5.lab]
+
+TASK [Unpack the new tarball into /opt/cc5-5.0.7.0-SNAPSHOT.new] ***************
+changed: [dse-node-5.lab]
+
+TASK [Check the layout of the new build] ***************************************
+ok: [dse-node-5.lab] => (item=bin/cassandra)
+ok: [dse-node-5.lab] => (item=bin/nodetool)
+ok: [dse-node-5.lab] => (item=conf/cassandra.yaml)
+ok: [dse-node-5.lab] => (item=lib)
+
+TASK [Assert the new build has the expected layout] ****************************
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Copy the conf directory of dse-node-4.lab aside] *************************
+changed: [dse-node-5.lab]
+
+TASK [Client traffic off, drain and stop CC5] **********************************
+included: cc5 for dse-node-5.lab
+
+TASK [cc5 : Check whether CC5 is running on dse-node-5.lab] ********************
+ok: [dse-node-5.lab]
+
+TASK [cc5 : Read the native transport status of dse-node-5.lab] ****************
+ok: [dse-node-5.lab]
+
+TASK [cc5 : Take client traffic off dse-node-5.lab] ****************************
+changed: [dse-node-5.lab]
+
+TASK [cc5 : Wait for the clients to move away from dse-node-5.lab] *************
+ok: [dse-node-5.lab]
+
+TASK [cc5 : Drain dse-node-5.lab] **********************************************
+changed: [dse-node-5.lab]
+
+TASK [cc5 : Stop CC5 on dse-node-5.lab] ****************************************
+changed: [dse-node-5.lab]
+
+TASK [cc5 : Wait for the CQL port to close on dse-node-5.lab] ******************
+ok: [dse-node-5.lab]
+
+TASK [Move the old build aside and the new one into its place, with the saved conf directory] ***
+changed: [dse-node-5.lab]
+
+TASK [Start CC5 and wait for UN] ***********************************************
+included: cc5 for dse-node-5.lab
+
+TASK [cc5 : Start CC5 on dse-node-5.lab] ***************************************
+changed: [dse-node-5.lab]
+
+TASK [cc5 : Wait for CC5 to accept CQL connections] ****************************
+ok: [dse-node-5.lab]
+
+TASK [cc5 : Wait for dse-node-5.lab to report Up/Normal] ***********************
+ok: [dse-node-5.lab]
+
+TASK [cc5 : Assert dse-node-5.lab joined the ring] *****************************
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Mark the new build as started, its view checks pending] ******************
+changed: [dse-node-5.lab]
+
+TASK [Wait until dse-node-4.lab shows every node UN (at most 5 minutes)] *******
+ok: [dse-node-5.lab]
+
+TASK [Stop unless dse-node-4.lab shows every node UN] **************************
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Wait until every node shows dse-node-4.lab UN (at most 5 minutes for each node, in turn)] ***
+ok: [dse-node-5.lab -> dse-node-1.lab(192.168.57.11)] => (item=dse-node-1.lab)
+ok: [dse-node-5.lab -> dse-node-2.lab(192.168.57.12)] => (item=dse-node-2.lab)
+ok: [dse-node-5.lab -> dse-node-3.lab(192.168.57.13)] => (item=dse-node-3.lab)
+ok: [dse-node-5.lab -> dse-node-4.lab(192.168.57.14)] => (item=dse-node-4.lab)
+ok: [dse-node-5.lab] => (item=dse-node-5.lab)
+ok: [dse-node-5.lab -> dse-node-6.lab(192.168.57.16)] => (item=dse-node-6.lab)
+
+TASK [Stop unless every node shows dse-node-4.lab UN] **************************
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Record the checksum of the installed tarball] ****************************
+changed: [dse-node-5.lab]
+
+TASK [Remove the pending mark] *************************************************
+changed: [dse-node-5.lab]
+
+TASK [Report] ******************************************************************
+ok: [dse-node-5.lab] => {
+    "msg": "dse-node-5.lab: build e04ab52aa155d8cf55dc4e5a862790c7d413706bded5038ff417d294c25e8ae1 replaced by 7e42a50fb80aa9e949cb9cf3e3f814bc86c96b750846d68cf4e637083f3472b5; conf kept (saved in /var/lib/cassandra/build-update/20261014T084304Z/conf); the old build in /opt/cc5-5.0.7.0-SNAPSHOT.old-20261014T084304Z; shows every node UN and every node shows it UN"
+}
+
+PLAY [Replace the CC5 build, one node at a time] *******************************
+
+TASK [Check that the inventory names a tarball (the vagrant lab's cc5_tarball_path)] ***
+ok: [dse-node-6.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Read whether the cc5 service is enabled and running on dse-node-1.lab] ***
+ok: [dse-node-6.lab]
+
+TASK [Leave {{ inventory_hostname }} alone (the cc5 service is not enabled there)] ***
+skipping: [dse-node-6.lab]
+
+TASK [Refuse a CC5 node that is not running] ***********************************
+ok: [dse-node-6.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Find the install directory /opt/cc5 points at] ***************************
+ok: [dse-node-6.lab]
+
+TASK [Assert /opt/cc5 links to /opt/cc5-<cc5_version>] *************************
+ok: [dse-node-6.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Checksum the new tarball] ************************************************
+ok: [dse-node-6.lab -> localhost]
+
+TASK [Assert the new tarball exists] *******************************************
+ok: [dse-node-6.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Read the checksum of the build installed on dse-node-4.lab] **************
+ok: [dse-node-6.lab]
+
+TASK [Fix the installed checksum and the time of this update] ******************
+ok: [dse-node-6.lab]
+
+TASK [Report a node already on this build] *************************************
+skipping: [dse-node-6.lab]
+
+TASK [Skip a node already on this build] ***************************************
+skipping: [dse-node-6.lab]
+
+TASK [Read whether an earlier run started this build on dse-node-4.lab already] ***
+ok: [dse-node-6.lab]
+
+TASK [Fix whether only the view checks are left] *******************************
+ok: [dse-node-6.lab]
+
+TASK [Report a node whose view checks are left] ********************************
+skipping: [dse-node-6.lab]
+
+TASK [Read the view of dse-node-4.lab] *****************************************
+ok: [dse-node-6.lab]
+
+TASK [Refuse unless dse-node-4.lab shows every node UN] ************************
+ok: [dse-node-6.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Make an empty /opt/cc5-5.0.7.0-SNAPSHOT.new beside the running build] ****
+changed: [dse-node-6.lab]
+
+TASK [Unpack the new tarball into /opt/cc5-5.0.7.0-SNAPSHOT.new] ***************
+changed: [dse-node-6.lab]
+
+TASK [Check the layout of the new build] ***************************************
+ok: [dse-node-6.lab] => (item=bin/cassandra)
+ok: [dse-node-6.lab] => (item=bin/nodetool)
+ok: [dse-node-6.lab] => (item=conf/cassandra.yaml)
+ok: [dse-node-6.lab] => (item=lib)
+
+TASK [Assert the new build has the expected layout] ****************************
+ok: [dse-node-6.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Copy the conf directory of dse-node-4.lab aside] *************************
+changed: [dse-node-6.lab]
+
+TASK [Client traffic off, drain and stop CC5] **********************************
+included: cc5 for dse-node-6.lab
+
+TASK [cc5 : Check whether CC5 is running on dse-node-6.lab] ********************
+ok: [dse-node-6.lab]
+
+TASK [cc5 : Read the native transport status of dse-node-6.lab] ****************
+ok: [dse-node-6.lab]
+
+TASK [cc5 : Take client traffic off dse-node-6.lab] ****************************
+changed: [dse-node-6.lab]
+
+TASK [cc5 : Wait for the clients to move away from dse-node-6.lab] *************
+ok: [dse-node-6.lab]
+
+TASK [cc5 : Drain dse-node-6.lab] **********************************************
+changed: [dse-node-6.lab]
+
+TASK [cc5 : Stop CC5 on dse-node-6.lab] ****************************************
+changed: [dse-node-6.lab]
+
+TASK [cc5 : Wait for the CQL port to close on dse-node-6.lab] ******************
+ok: [dse-node-6.lab]
+
+TASK [Move the old build aside and the new one into its place, with the saved conf directory] ***
+changed: [dse-node-6.lab]
+
+TASK [Start CC5 and wait for UN] ***********************************************
+included: cc5 for dse-node-6.lab
+
+TASK [cc5 : Start CC5 on dse-node-6.lab] ***************************************
+changed: [dse-node-6.lab]
+
+TASK [cc5 : Wait for CC5 to accept CQL connections] ****************************
+ok: [dse-node-6.lab]
+
+TASK [cc5 : Wait for dse-node-6.lab to report Up/Normal] ***********************
+ok: [dse-node-6.lab]
+
+TASK [cc5 : Assert dse-node-6.lab joined the ring] *****************************
+ok: [dse-node-6.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Mark the new build as started, its view checks pending] ******************
+changed: [dse-node-6.lab]
+
+TASK [Wait until dse-node-4.lab shows every node UN (at most 5 minutes)] *******
+ok: [dse-node-6.lab]
+
+TASK [Stop unless dse-node-4.lab shows every node UN] **************************
+ok: [dse-node-6.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Wait until every node shows dse-node-4.lab UN (at most 5 minutes for each node, in turn)] ***
+ok: [dse-node-6.lab -> dse-node-1.lab(192.168.57.11)] => (item=dse-node-1.lab)
+ok: [dse-node-6.lab -> dse-node-2.lab(192.168.57.12)] => (item=dse-node-2.lab)
+ok: [dse-node-6.lab -> dse-node-3.lab(192.168.57.13)] => (item=dse-node-3.lab)
+ok: [dse-node-6.lab -> dse-node-4.lab(192.168.57.14)] => (item=dse-node-4.lab)
+ok: [dse-node-6.lab -> dse-node-5.lab(192.168.57.15)] => (item=dse-node-5.lab)
+ok: [dse-node-6.lab] => (item=dse-node-6.lab)
+
+TASK [Stop unless every node shows dse-node-4.lab UN] **************************
+ok: [dse-node-6.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Record the checksum of the installed tarball] ****************************
+changed: [dse-node-6.lab]
+
+TASK [Remove the pending mark] *************************************************
+changed: [dse-node-6.lab]
+
+TASK [Report] ******************************************************************
+ok: [dse-node-6.lab] => {
+    "msg": "dse-node-6.lab: build e04ab52aa155d8cf55dc4e5a862790c7d413706bded5038ff417d294c25e8ae1 replaced by 7e42a50fb80aa9e949cb9cf3e3f814bc86c96b750846d68cf4e637083f3472b5; conf kept (saved in /var/lib/cassandra/build-update/20261014T084448Z/conf); the old build in /opt/cc5-5.0.7.0-SNAPSHOT.old-20261014T084448Z; shows every node UN and every node shows it UN"
+}
+
+PLAY RECAP *********************************************************************
+dse-node-1.lab             : ok=2    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+dse-node-2.lab             : ok=2    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+dse-node-3.lab             : ok=2    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+dse-node-4.lab             : ok=40   changed=11   unreachable=0    failed=0    skipped=2    rescued=0    ignored=0   
+dse-node-5.lab             : ok=40   changed=11   unreachable=0    failed=0    skipped=2    rescued=0    ignored=0   
+dse-node-6.lab             : ok=40   changed=11   unreachable=0    failed=0    skipped=2    rescued=0    ignored=0   
+

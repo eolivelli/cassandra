@@ -1,0 +1,57 @@
+INFO  [DSE main thread] 2026-09-24 15:24:05,252  SchemaTool.java:254 - All ring nodes are in the NORMAL state now.
+INFO  [DSE main thread] 2026-09-24 15:24:05,252  PluginManager.java:326 - Activating plugins which do not require native transport
+INFO  [DSE main thread] 2026-09-24 15:24:05,254  PluginManager.java:447 - Activating plugin: com.datastax.bdp.cassandra.metrics.PerformanceObjectsPlugin
+INFO  [DSE main thread] 2026-09-24 15:24:05,274  PluginManager.java:447 - Activating plugin: com.datastax.bdp.plugin.health.NodeHealthPlugin
+INFO  [DSE main thread] 2026-09-24 15:24:05,275  PluginManager.java:447 - Activating plugin: com.datastax.bdp.plugin.ThreadPoolPlugin
+INFO  [DSE main thread] 2026-09-24 15:24:05,275  ThreadPoolPlugin.java:106 - Starting pool with 4 core threads (32 max) with queue size: 32000
+INFO  [DSE main thread] 2026-09-24 15:24:05,277  PluginManager.java:447 - Activating plugin: com.datastax.bdp.cassandra.cql3.CqlSlowLogPlugin
+INFO  [DSE main thread] 2026-09-24 15:24:05,277  PerformanceObjectsKeyspace.java:781 - Using the existing table node_slow_log
+INFO  [DSE main thread] 2026-09-24 15:24:05,279  PluginManager.java:447 - Activating plugin: com.datastax.bdp.leasemanager.LeasePlugin
+INFO  [DSE main thread] 2026-09-24 15:24:05,283  LeasePlugin.java:185 - Lease service up and running.
+INFO  [DSE main thread] 2026-09-24 15:24:05,284  PluginManager.java:447 - Activating plugin: com.datastax.bdp.plugin.DseSystemPlugin
+INFO  [DSE main thread] 2026-09-24 15:24:05,287  PluginManager.java:447 - Activating plugin: com.datastax.bdp.plugin.DseClientToolPlugin
+INFO  [DSE main thread] 2026-09-24 15:24:05,288  PluginManager.java:447 - Activating plugin: com.datastax.bdp.insights.InsightsPlugin
+INFO  [DSE main thread] 2026-09-24 15:24:05,373  InsightsUnixSocketClient.java:458 - Connection to collectd established
+INFO  [DSE main thread] 2026-09-24 15:24:06,006  InsightsUnixSocketClient.java:646 - Starting metric reporting with 30 sec interval
+INFO  [DSE main thread] 2026-09-24 15:24:06,031  PluginManager.java:447 - Activating plugin: com.datastax.bdp.plugin.InternalQueryRouterPlugin
+INFO  [DSE main thread] 2026-09-24 15:24:06,031  PluginManager.java:333 - Activation of plugins which do not require native transport finished
+INFO  [DSE main thread] 2026-09-24 15:24:06,049  Server.java:218 - Using Netty Version: [netty-all=netty-all-4.1.137.1.dse.7af8d0c, netty-buffer=netty-buffer-4.1.137.1.dse.7af8d0c (repository: dirty), netty-codec=netty-codec-4.1.137.1.dse.7af8d0c (repository: dirty), netty-codec-dns=netty-codec-dns-4.1.137.1.dse.7af8d0c, netty-codec-haproxy=netty-codec-haproxy-4.1.137.1.dse.7af8d0c, netty-codec-http=netty-codec-http-4.1.137.1.dse.7af8d0c (repository: dirty), netty-codec-http2=netty-codec-http2-4.1.137.1.dse.7af8d0c, netty-codec-memcache=netty-codec-memcache-4.1.137.1.dse.7af8d0c, netty-codec-mqtt=netty-codec-mqtt-4.1.137.1.dse.7af8d0c, netty-codec-redis=netty-codec-redis-4.1.137.1.dse.7af8d0c, netty-codec-smtp=netty-codec-smtp-4.1.137.1.dse.7af8d0c, netty-codec-socks=netty-codec-socks-4.1.137.1.dse.7af8d0c, netty-codec-stomp=netty-codec-stomp-4.1.137.1.dse.7af8d0c, netty-codec-xml=netty-codec-xml-4.1.137.1.dse.7af8d0c, netty-common=netty-common-4.1.137.1.dse.7af8d0c (repository: dirty), netty-handler=netty-handler-4.1.137.1.dse.7af8d0c (repository: dirty), netty-handler-proxy=netty-handler-proxy-4.1.137.1.dse.7af8d0c, netty-handler-ssl-ocsp=netty-handler-ssl-ocsp-4.1.137.1.dse.337ff75, netty-resolver=netty-resolver-4.1.137.1.dse.7af8d0c (repository: dirty), netty-resolver-dns=netty-resolver-dns-4.1.137.1.dse.7af8d0c, netty-resolver-dns-classes-macos=netty-resolver-dns-classes-macos-4.1.137.1.dse.7af8d0c, netty-transport=netty-transport-4.1.137.1.dse.7af8d0c (repository: dirty), netty-transport-classes-epoll=netty-transport-classes-epoll-4.1.137.1.dse.7af8d0c (repository: dirty), netty-transport-classes-kqueue=netty-transport-classes-kqueue-4.1.137.1.dse.7af8d0c, netty-transport-native-epoll=netty-transport-native-epoll-4.1.137.1.dse.7af8d0c, netty-transport-native-kqueue=netty-transport-native-kqueue-4.1.137.1.dse.7af8d0c (repository: dirty), netty-transport-native-unix-common=netty-transport-native-unix-common-4.1.137.1.dse.7af8d0c, netty-transport-rxtx=netty-transport-rxtx-4.1.137.1.dse.7af8d0c, netty-transport-sctp=netty-transport-sctp-4.1.137.1.dse.7af8d0c (repository: dirty), netty-transport-udt=netty-transport-udt-4.1.137.1.dse.7af8d0c (repository: dirty)]
+INFO  [DSE main thread] 2026-09-24 15:24:06,050  Server.java:219 - Effective settings: Netty Epoll = true, AIO = true, data directories on SSD = true, system RAM = 30.771GiB, Max Direct Mem = 11.539GiB, file cache size = 5.770GiB
+INFO  [DSE main thread] 2026-09-24 15:24:06,050  Server.java:226 - Starting listening for CQL clients on /127.0.0.1:9042 (unencrypted)...
+INFO  [DSE main thread] 2026-09-24 15:24:06,051  PluginManager.java:326 - Activating plugins which require native transport
+INFO  [DSE main thread] 2026-09-24 15:24:06,051  PluginManager.java:333 - Activation of plugins which require native transport finished
+INFO  [DSE main thread] 2026-09-24 15:24:06,079  NodeSyncService.java:154 - Enabled NodeSync service (currently inactive as this is the only node in the cluster; will activate automatically once more nodes join)
+INFO  [DSE main thread] 2026-09-24 15:24:06,081  DseDaemon.java:828 - DSE startup complete.
+INFO  [OptionalTasks:1] 2026-09-24 15:24:24,801  StatusLogger.java:174 - 
+Pool Name                                       Active        Pending   Backpressure   Delayed      Shared      Stolen      Completed   Blocked  All Time Blocked
+AuthzStage                                           0              0            N/A       N/A         N/A         N/A              0         0                 0
+LwtStage                                             0              0            N/A       N/A         N/A         N/A              0         0                 0
+RequestResponseStage                                 0              0            N/A       N/A         N/A         N/A              0         0                 0
+AntiCompactionExecutor                               0              0            N/A       N/A         N/A         N/A              0         0                 0
+AntiEntropyStage                                     0              0            N/A       N/A         N/A         N/A              0         0                 0
+BackgroundIoStage                                    0              0            N/A       N/A         N/A         N/A              0         0                 0
+CacheCleanupExecutor                                 0              0            N/A       N/A         N/A         N/A              0         0                 0
+CompactionExecutor                                   0              0            N/A       N/A         N/A         N/A             70         0                 0
+GossipStage                                          0              0            N/A       N/A         N/A         N/A              0         0                 0
+HintsDispatcher                                      0              0            N/A       N/A         N/A         N/A              0         0                 0
+InternalResponseStage                                0              0            N/A       N/A         N/A         N/A              0         0                 0
+IoStage                                              0              0            N/A       N/A         N/A         N/A              0         0                 0
+MemtableFlushWriter                                  0              0            N/A       N/A         N/A         N/A             25         0                 0
+MemtablePostFlush                                    0              0            N/A       N/A         N/A         N/A            148         0                 0
+MemtableReclaimMemory                                0              0            N/A       N/A         N/A         N/A             25         0                 0
+MigrationStage                                       0              0            N/A       N/A         N/A         N/A              0         0                 0
+MiscStage                                            0              0            N/A       N/A         N/A         N/A              0         0                 0
+PendingRangeCalculator                               0              0            N/A       N/A         N/A         N/A              1         0                 0
+PerDiskMemtableFlushWriter_0                         0              0            N/A       N/A         N/A         N/A             17         0                 0
+Repair-Task                                          0              0            N/A       N/A         N/A         N/A              0         0                 0
+Sampler                                              0              0            N/A       N/A         N/A         N/A              0         0                 0
+SecondaryIndexManagement                             0              0            N/A       N/A         N/A         N/A              0         0                 0
+TPC/all                                            N/A            N/A            N/A       N/A         N/A         N/A            N/A       N/A               N/A
+TPC/all/AUTHENTICATION                               0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/AUTHORIZATION                                0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/BACKPRESSURED_MESSAGE_DECODE                 0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/BACKPRESSURE_RESCHEDULE                      0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/BACKUP_OPERATION                             0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/BATCH_REMOVE                                 0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/BATCH_REPLAY                                 0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/BATCH_STORE                                  0              0            N/A       N/A           0           0              0       N/A                 0

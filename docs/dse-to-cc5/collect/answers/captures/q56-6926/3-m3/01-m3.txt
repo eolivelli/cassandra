@@ -1,0 +1,78 @@
+
+PLAY [M3 checks] ***************************************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [tools-node-1.lab]
+
+TASK [Run the checks] **********************************************************
+included: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/tasks/mixed-check.yml for tools-node-1.lab
+
+TASK [Install the canary configuration (coordinators, credentials)] ************
+included: canary for tools-node-1.lab
+
+TASK [canary : Create the canary directories] **********************************
+ok: [tools-node-1.lab] => (item=/opt/cluster-tools/canary)
+ok: [tools-node-1.lab] => (item=/opt/cluster-tools/canary/run)
+
+TASK [canary : Install the canary client] **************************************
+ok: [tools-node-1.lab]
+
+TASK [canary : Write the canary configuration (it holds the CQL credentials)] ***
+ok: [tools-node-1.lab]
+
+TASK [canary : Install the canary service] *************************************
+ok: [tools-node-1.lab]
+
+TASK [canary : Reload systemd] *************************************************
+skipping: [tools-node-1.lab]
+
+TASK [Copy the check scripts] **************************************************
+ok: [tools-node-1.lab] => (item=labcql.py)
+changed: [tools-node-1.lab] => (item=m3_checks.py)
+
+TASK [Mark the canary before the checks] ***************************************
+changed: [tools-node-1.lab]
+
+TASK [Run m3_checks.py] ********************************************************
+changed: [tools-node-1.lab]
+
+TASK [Report the canary over the checks] ***************************************
+ok: [tools-node-1.lab]
+
+TASK [Create the capture directory on the controller] **************************
+ok: [tools-node-1.lab -> localhost]
+
+TASK [Save the output on the controller] ***************************************
+changed: [tools-node-1.lab -> localhost]
+
+TASK [Report] ******************************************************************
+ok: [tools-node-1.lab] => {
+    "msg": [
+        "== 1. LWT (Paxos v1) from both products on the same partitions",
+        "FAIL  LWT: no error other than an unknown outcome or a SERIAL read timeout under contention: got 4, expected 0",
+        "== 2. counters from both products",
+        "== 3. batches from both products",
+        "== clean-up",
+        "RESULT: 68 passed, 1 failure(s), 0 known issue(s)"
+    ]
+}
+
+TASK [Assert every check passed] ***********************************************
+[ERROR]: Task failed: Action failed: m3-checks: 1 failure line(s), see captures/q56-dc/m3-checks.txt
+Origin: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/tasks/mixed-check.yml:76:3
+
+74     msg: "{{ (mixed_run.stdout_lines | select('match', '^(FAIL|KNOWN|UNEXPECTED|NOTE|RESULT|==)') | list) + (mixed...
+75
+76 - name: Assert every check passed
+     ^ column 3
+
+fatal: [tools-node-1.lab]: FAILED! => {
+    "assertion": "mixed_run.rc == 0",
+    "changed": false,
+    "evaluated_to": false,
+    "msg": "m3-checks: 1 failure line(s), see captures/q56-dc/m3-checks.txt"
+}
+
+PLAY RECAP *********************************************************************
+tools-node-1.lab           : ok=14   changed=4    unreachable=0    failed=1    skipped=1    rescued=0    ignored=0   
+

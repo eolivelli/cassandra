@@ -1,0 +1,26 @@
+== dse-node-3.lab runs cc5, log window from 2026-10-07 17:25:55 UTC, 1347 lines
+handshake_errors=0
+seed_gossip_version_11_warnings=0
+nodesync_legacy_errors=0
+legacy_node_write_errors_by_verb=
+dse_schema_announcements=0
+== ERROR lines by message (count, first 160 characters after the source location)
+== DSE 6 compatibility lines
+INFO  [main] 2026-10-07T17:28:04,113 DseDialectVersions.java:150 - DSE 6 compatibility mode: [/192.168.57.12:7000, /192.168.57.11:7000] stored with a DSE 6 release (4.0.0.<build>); connecting to them with the pre-4.0 handshake at version 11
+INFO  [Messaging-EventLoop-3-1] 2026-10-07T17:28:04,342 DsePeers.java:135 - Identified /192.168.57.11:7000 as a DSE 6 node (DSE-flagged first handshake message): gossip with it uses DSE's application-state ordinals
+INFO  [Messaging-EventLoop-3-2] 2026-10-07T17:28:04,874 DsePeers.java:135 - Identified /192.168.57.12:7000 as a DSE 6 node (DSE-flagged first handshake message): gossip with it uses DSE's application-state ordinals
+== nodetool compatstatus
+Internode compatibility mode : NONE
+Storage compatibility mode   : HCD_1
+SSTable format written       : bti-bb
+Peers with a known version   : 3 (0 speaking the pre-4.0 dialect)
+  192.168.57.11:7000                            110
+  192.168.57.12:7000                            110
+  192.168.57.13:7000                            110
+DSE peers                    : not tracked (internode_compatibility_mode NONE)
+DSE 6 peers on record        : not maintained (internode_compatibility_mode NONE)
+SAI version pinned           : not checked (internode_compatibility_mode NONE)
+Non-core DSE traces          : not checked (internode_compatibility_mode NONE)
+DSE access controls ignored  : not checked (internode_compatibility_mode NONE)
+DSE UPDATE/TRUNCATE alone    : 0 dropped, as last read on this node (the rows read since startup; no startup check with internode_compatibility_mode NONE)
+Requests refused (upgrade)   : 0

@@ -1,0 +1,89 @@
+coordinators: dse-node-1.lab dc1 dse 4.0.0.6926, dse-node-2.lab dc1 dse 4.0.0.6926, dse-node-3.lab dc1 dse 4.0.0.6926, dse-node-4.lab dc2 dse 4.0.0.6926, dse-node-5.lab dc2 hcd 5.0.7.0-SNAPSHOT, dse-node-6.lab dc2 hcd 5.0.7.0-SNAPSHOT
+target dse-node-5.lab (dc2, hcd); step open-qm
+PASS  paxos_local Q: X inserted through dse-node-6.lab(hcd) (True)
+PASS  paxos_local Q: Y committed through dse-node-4.lab(dse) (True)
+== paxos_local Q: X accepted again on ['dse-node-5.lab', 'dse-node-4.lab'], never committed: system.paxos of paxos_local.px id 10 (version, ballots as time UUIDs)
+  dse-node-1.lab   dse  in_progress None proposal None (vNone, 0 bytes) commit_at 1ff75fb0-c41c-11f1-71b2-95d0a7f2af88 (v1536)
+  dse-node-2.lab   dse  in_progress None proposal None (vNone, 0 bytes) commit_at 1ff75fb0-c41c-11f1-71b2-95d0a7f2af88 (v1536)
+  dse-node-3.lab   dse  in_progress None proposal None (vNone, 0 bytes) commit_at 1ff75fb0-c41c-11f1-71b2-95d0a7f2af88 (v1536)
+  dse-node-4.lab   dse  in_progress 2098880e-c41c-11f1-bf1a-bb4e379cba9f proposal 2098880e-c41c-11f1-bf1a-bb4e379cba9f (v1536, 59 bytes) commit_at 1ff75fb0-c41c-11f1-71b2-95d0a7f2af88 (v1536)
+  dse-node-5.lab   hcd  in_progress 2098880e-c41c-11f1-bf1a-bb4e379cba9f proposal 2098880e-c41c-11f1-bf1a-bb4e379cba9f (v12, 51 bytes) commit_at 1ff75fb0-c41c-11f1-71b2-95d0a7f2af88 (v12)
+  dse-node-6.lab   hcd  in_progress 1ff75fb0-c41c-11f1-71b2-95d0a7f2af88 proposal None (vNone, 0 bytes) commit_at 1ff75fb0-c41c-11f1-71b2-95d0a7f2af88 (v12)
+PASS  paxos_local M: X inserted through dse-node-6.lab(hcd) (True)
+PASS  paxos_local M: Y committed through dse-node-4.lab(dse) (True)
+== paxos_local M: X accepted again on ['dse-node-5.lab'], never committed: system.paxos of paxos_local.px id 20 (version, ballots as time UUIDs)
+  dse-node-1.lab   dse  in_progress None proposal None (vNone, 0 bytes) commit_at 20abbb90-c41c-11f1-ac4c-c8ea8e2eff44 (v1536)
+  dse-node-2.lab   dse  in_progress None proposal None (vNone, 0 bytes) commit_at 20abbb90-c41c-11f1-ac4c-c8ea8e2eff44 (v1536)
+  dse-node-3.lab   dse  in_progress None proposal None (vNone, 0 bytes) commit_at 20abbb90-c41c-11f1-ac4c-c8ea8e2eff44 (v1536)
+  dse-node-4.lab   dse  in_progress 20abbb90-c41c-11f1-ac4c-c8ea8e2eff44 proposal None (v1536, 0 bytes) commit_at 20abbb90-c41c-11f1-ac4c-c8ea8e2eff44 (v1536)
+  dse-node-5.lab   hcd  in_progress 214d414a-c41c-11f1-bebe-12b4d3dcf6a8 proposal 214d414a-c41c-11f1-bebe-12b4d3dcf6a8 (v12, 51 bytes) commit_at 20abbb90-c41c-11f1-ac4c-c8ea8e2eff44 (v12)
+  dse-node-6.lab   hcd  in_progress 20abbb90-c41c-11f1-ac4c-c8ea8e2eff44 proposal None (vNone, 0 bytes) commit_at 20abbb90-c41c-11f1-ac4c-c8ea8e2eff44 (v12)
+PASS  paxos_serial Q: X inserted through dse-node-6.lab(hcd) (True)
+PASS  paxos_serial Q: Y committed through dse-node-1.lab(dse) (True)
+== paxos_serial Q: X accepted again on ['dse-node-5.lab', 'dse-node-4.lab', 'dse-node-1.lab', 'dse-node-2.lab'], never committed: system.paxos of paxos_serial.px id 10 (version, ballots as time UUIDs)
+  dse-node-1.lab   dse  in_progress 21feea94-c41c-11f1-9c2e-d08948e3cfa1 proposal 21feea94-c41c-11f1-9c2e-d08948e3cfa1 (v1536, 59 bytes) commit_at 215e42b0-c41c-11f1-20b9-22c4ff691082 (v1536)
+  dse-node-2.lab   dse  in_progress 21feea94-c41c-11f1-9c2e-d08948e3cfa1 proposal 21feea94-c41c-11f1-9c2e-d08948e3cfa1 (v1536, 59 bytes) commit_at 215e42b0-c41c-11f1-20b9-22c4ff691082 (v1536)
+  dse-node-3.lab   dse  in_progress 215e42b0-c41c-11f1-20b9-22c4ff691082 proposal None (v1536, 0 bytes) commit_at 215e42b0-c41c-11f1-20b9-22c4ff691082 (v1536)
+  dse-node-4.lab   dse  in_progress 21feea94-c41c-11f1-9c2e-d08948e3cfa1 proposal 21feea94-c41c-11f1-9c2e-d08948e3cfa1 (v1536, 59 bytes) commit_at 215e42b0-c41c-11f1-20b9-22c4ff691082 (v1536)
+  dse-node-5.lab   hcd  in_progress 21feea94-c41c-11f1-9c2e-d08948e3cfa1 proposal 21feea94-c41c-11f1-9c2e-d08948e3cfa1 (v12, 51 bytes) commit_at 215e42b0-c41c-11f1-20b9-22c4ff691082 (v12)
+  dse-node-6.lab   hcd  in_progress 215e42b0-c41c-11f1-20b9-22c4ff691082 proposal None (vNone, 0 bytes) commit_at 215e42b0-c41c-11f1-20b9-22c4ff691082 (v12)
+PASS  paxos_serial M: X inserted through dse-node-6.lab(hcd) (True)
+PASS  paxos_serial M: Y committed through dse-node-1.lab(dse) (True)
+== paxos_serial M: X accepted again on ['dse-node-5.lab'], never committed: system.paxos of paxos_serial.px id 20 (version, ballots as time UUIDs)
+  dse-node-1.lab   dse  in_progress 220fb860-c41c-11f1-2cbc-c7301ebf5a51 proposal None (v1536, 0 bytes) commit_at 220fb860-c41c-11f1-2cbc-c7301ebf5a51 (v1536)
+  dse-node-2.lab   dse  in_progress 220fb860-c41c-11f1-2cbc-c7301ebf5a51 proposal None (v1536, 0 bytes) commit_at 220fb860-c41c-11f1-2cbc-c7301ebf5a51 (v1536)
+  dse-node-3.lab   dse  in_progress 220fb860-c41c-11f1-2cbc-c7301ebf5a51 proposal None (v1536, 0 bytes) commit_at 220fb860-c41c-11f1-2cbc-c7301ebf5a51 (v1536)
+  dse-node-4.lab   dse  in_progress 220fb860-c41c-11f1-2cbc-c7301ebf5a51 proposal None (v1536, 0 bytes) commit_at 220fb860-c41c-11f1-2cbc-c7301ebf5a51 (v1536)
+  dse-node-5.lab   hcd  in_progress 22aff56e-c41c-11f1-bf0e-1a9fb6bec681 proposal 22aff56e-c41c-11f1-bf0e-1a9fb6bec681 (v12, 51 bytes) commit_at 220fb860-c41c-11f1-2cbc-c7301ebf5a51 (v12)
+  dse-node-6.lab   hcd  in_progress 220fb860-c41c-11f1-2cbc-c7301ebf5a51 proposal None (vNone, 0 bytes) commit_at 220fb860-c41c-11f1-2cbc-c7301ebf5a51 (v12)
+RESULT: 8 passed, 0 failure(s), 0 known issue(s)
+
+== canary over the checks (not judged)
+canary run ec1b3b73, state running, started 2026-10-09T19:35:41Z, last status 2026-10-09T20:00:52Z (3 s ago), counted since mark before-paxos-open-qm (2026-10-09T20:00:42Z)
+consistency LOCAL_QUORUM, table lab.canary, keys 500
+data centers dc1, dc2, pairs and keys per data center
+conditional updates: 50 keys per lane, one round in 5, serial consistency LOCAL_SERIAL
+totals: writes=133, reads=133, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=33, serial_reads=33, cas_failures=0, cas_wrong=0
+per coordinator (same window):
+  dse-node-1.lab     dse  4.0.0.6926         up=True  schema e8b38cd8-e4d3-3173-bf65-745de2dc5240  writes=22, reads=22, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=5, serial_reads=6, cas_failures=0, cas_wrong=0
+  dse-node-2.lab     dse  4.0.0.6926         up=True  schema e8b38cd8-e4d3-3173-bf65-745de2dc5240  writes=22, reads=23, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=5, serial_reads=5, cas_failures=0, cas_wrong=0
+  dse-node-3.lab     dse  4.0.0.6926         up=True  schema e8b38cd8-e4d3-3173-bf65-745de2dc5240  writes=23, reads=22, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=6, serial_reads=5, cas_failures=0, cas_wrong=0
+  dse-node-4.lab     dse  4.0.0.6926         up=True  schema e8b38cd8-e4d3-3173-bf65-745de2dc5240  writes=22, reads=22, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=6, serial_reads=6, cas_failures=0, cas_wrong=0
+  dse-node-5.lab     hcd  5.0.7.0-SNAPSHOT   up=True  schema 201b6c1a-1e22-3a7f-898c-a187fb8c2678  writes=22, reads=22, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=6, serial_reads=6, cas_failures=0, cas_wrong=0
+  dse-node-6.lab     hcd  5.0.7.0-SNAPSHOT   up=True  schema 201b6c1a-1e22-3a7f-898c-a187fb8c2678  writes=22, reads=22, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=5, serial_reads=5, cas_failures=0, cas_wrong=0
+per data center (same window):
+  dc1      dse-node-1.lab,dse-node-2.lab,dse-node-3.lab writes=67, reads=67, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=16, serial_reads=16, cas_failures=0, cas_wrong=0
+  dc2      dse-node-4.lab,dse-node-5.lab,dse-node-6.lab writes=66, reads=66, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=17, serial_reads=17, cas_failures=0, cas_wrong=0
+writer -> reader pairs (whole run):
+  dse:dse-node-1.lab->dse:dse-node-1.lab               writes=1186, reads=1186, cas_writes=292, serial_reads=308
+  dse:dse-node-1.lab->dse:dse-node-2.lab               writes=1184, reads=1184, cas_writes=287, serial_reads=287
+  dse:dse-node-1.lab->dse:dse-node-3.lab               writes=1184, reads=1184, cas_writes=293, serial_reads=293
+  dse:dse-node-2.lab->dse:dse-node-1.lab               writes=1183, reads=1183, cas_writes=293, serial_reads=293
+  dse:dse-node-2.lab->dse:dse-node-2.lab               writes=1187, reads=1187, cas_writes=289, serial_reads=305
+  dse:dse-node-2.lab->dse:dse-node-3.lab               writes=1183, reads=1183, cas_writes=289, serial_reads=289
+  dse:dse-node-3.lab->dse:dse-node-1.lab               writes=1184, reads=1184, cas_writes=290, serial_reads=290
+  dse:dse-node-3.lab->dse:dse-node-2.lab               writes=1184, reads=1184, cas_writes=292, serial_reads=292
+  dse:dse-node-3.lab->dse:dse-node-3.lab               writes=1187, reads=1187, cas_writes=288, serial_reads=306
+  dse:dse-node-4.lab->dse:dse-node-4.lab               writes=1220, reads=1220, cas_writes=297, serial_reads=316
+  dse:dse-node-4.lab->dse:dse-node-5.lab               writes=175, reads=175, cas_writes=36, serial_reads=36
+  dse:dse-node-4.lab->dse:dse-node-6.lab               writes=487, reads=487, cas_writes=120, serial_reads=120
+  dse:dse-node-4.lab->hcd:dse-node-5.lab               writes=840, reads=840, cas_writes=210, serial_reads=210
+  dse:dse-node-4.lab->hcd:dse-node-6.lab               writes=542, reads=542, cas_writes=135, serial_reads=135
+  dse:dse-node-5.lab->dse:dse-node-4.lab               writes=174, reads=174, cas_writes=36, serial_reads=36
+  dse:dse-node-5.lab->dse:dse-node-5.lab               writes=175, reads=175, cas_writes=38, serial_reads=55
+  dse:dse-node-5.lab->dse:dse-node-6.lab               writes=175, reads=175, cas_writes=40, serial_reads=40
+  dse:dse-node-6.lab->dse:dse-node-4.lab               writes=488, reads=488, cas_writes=116, serial_reads=116
+  dse:dse-node-6.lab->dse:dse-node-5.lab               writes=174, reads=174, cas_writes=41, serial_reads=41
+  dse:dse-node-6.lab->dse:dse-node-6.lab               writes=487, reads=487, cas_writes=116, serial_reads=130
+  dse:dse-node-6.lab->hcd:dse-node-5.lab               writes=112, reads=112, cas_writes=28, serial_reads=28
+  hcd:dse-node-5.lab->dse:dse-node-4.lab               writes=844, reads=844, cas_writes=210, serial_reads=210
+  hcd:dse-node-5.lab->dse:dse-node-6.lab               writes=111, reads=111, cas_writes=28, serial_reads=27
+  hcd:dse-node-5.lab->hcd:dse-node-5.lab               writes=988, reads=988, cas_writes=249, serial_reads=249
+  hcd:dse-node-5.lab->hcd:dse-node-6.lab               writes=684, reads=684, cas_writes=171, serial_reads=171
+  hcd:dse-node-6.lab->dse:dse-node-4.lab               writes=540, reads=540, cas_writes=135, serial_reads=135
+  hcd:dse-node-6.lab->hcd:dse-node-5.lab               writes=686, reads=686, cas_writes=172, serial_reads=172
+  hcd:dse-node-6.lab->hcd:dse-node-6.lab               writes=686, reads=686, cas_writes=171, serial_reads=171
+DSE schema baseline e8b38cd8-e4d3-3173-bf65-745de2dc5240; changed: None
+HCD 2.0 schema versions seen: ['201b6c1a-1e22-3a7f-898c-a187fb8c2678']
+events logged 9 (dropped 0) in /opt/cluster-tools/canary/run/events.jsonl
+RESULT: GREEN

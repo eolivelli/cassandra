@@ -1,0 +1,147 @@
+
+ parent_id                            | keyspace_name      | columnfamily_names | started_at                      | finished_at
+--------------------------------------+--------------------+--------------------+---------------------------------+---------------------------------
+ 03c4d5c0-c089-11f1-ab1e-4dbb7c2d123b |       dse_insights |               {''} | 2026-10-05 06:50:13.150000+0000 | 2026-10-05 06:50:13.163000+0000
+ 00125510-c089-11f1-93c9-65ab2711833f |                lab |      {'wide_by_v'} | 2026-10-05 06:50:06.949000+0000 | 2026-10-05 06:50:07.399000+0000
+ 0575e120-c089-11f1-ab1e-4dbb7c2d123b | system_distributed |               {''} | 2026-10-05 06:50:15.988000+0000 | 2026-10-05 06:50:15.994000+0000
+ 03df62a0-c089-11f1-ab1e-4dbb7c2d123b |         dse_leases |               {''} | 2026-10-05 06:50:13.328000+0000 | 2026-10-05 06:50:13.349000+0000
+ 07ab10a0-c089-11f1-b678-731b164c133e |         solr_admin |               {''} | 2026-10-05 06:50:19.692000+0000 | 2026-10-05 06:50:19.705000+0000
+ 92be77b0-c087-11f1-93c9-65ab2711833f |         dse_leases |               {''} | 2026-10-05 06:39:54.027000+0000 | 2026-10-05 06:39:54.051000+0000
+ 03e88a60-c089-11f1-ab1e-4dbb7c2d123b |                lab |      {'wide_by_v'} | 2026-10-05 06:50:13.393000+0000 | 2026-10-05 06:50:13.479000+0000
+ 03d4db50-c089-11f1-ab1e-4dbb7c2d123b |        system_auth |               {''} | 2026-10-05 06:50:13.269000+0000 | 2026-10-05 06:50:13.274000+0000
+ 8cd763c0-c087-11f1-93c9-65ab2711833f |        system_auth |               {''} | 2026-10-05 06:39:44.173000+0000 | 2026-10-05 06:39:44.257000+0000
+ 07b263a0-c089-11f1-b678-731b164c133e |        system_auth |               {''} | 2026-10-05 06:50:19.750000+0000 | 2026-10-05 06:50:19.768000+0000
+ 94353930-c087-11f1-93c9-65ab2711833f |           dse_perf |               {''} | 2026-10-05 06:39:56.490000+0000 | 2026-10-05 06:39:56.505000+0000
+ 03c91b80-c089-11f1-ab1e-4dbb7c2d123b |         dse_system |               {''} | 2026-10-05 06:50:13.188000+0000 | 2026-10-05 06:50:13.205000+0000
+ 9da28db0-c087-11f1-ab1e-4dbb7c2d123b |           dse_perf |               {''} | 2026-10-05 06:40:12.299000+0000 | 2026-10-05 06:40:12.317000+0000
+ 91571f80-c087-11f1-93c9-65ab2711833f |       dse_security |               {''} | 2026-10-05 06:39:51.675000+0000 | 2026-10-05 06:39:51.684000+0000
+ a6f925e0-c087-11f1-b678-731b164c133e |           dse_perf |               {''} | 2026-10-05 06:40:27.966000+0000 | 2026-10-05 06:40:27.991000+0000
+ 99084510-c087-11f1-ab1e-4dbb7c2d123b |      system_traces |               {''} | 2026-10-05 06:40:04.588000+0000 | 2026-10-05 06:40:04.610000+0000
+ 07931bd0-c089-11f1-b678-731b164c133e |       dse_insights |               {''} | 2026-10-05 06:50:19.533000+0000 | 2026-10-05 06:50:19.563000+0000
+ 00090640-c089-11f1-93c9-65ab2711833f |       dse_security |               {''} | 2026-10-05 06:50:06.886000+0000 | 2026-10-05 06:50:06.903000+0000
+ 07d554f0-c089-11f1-b678-731b164c133e |                lab |      {'wide_by_v'} | 2026-10-05 06:50:19.968000+0000 | 2026-10-05 06:50:20.049000+0000
+ fffe7ef0-c088-11f1-93c9-65ab2711833f |         solr_admin |               {''} | 2026-10-05 06:50:06.816000+0000 | 2026-10-05 06:50:06.825000+0000
+ 9c083ea0-c087-11f1-ab1e-4dbb7c2d123b |         dse_leases |               {''} | 2026-10-05 06:40:09.617000+0000 | 2026-10-05 06:40:09.638000+0000
+ 8e91e500-c087-11f1-93c9-65ab2711833f | system_distributed |               {''} | 2026-10-05 06:39:47.024000+0000 | 2026-10-05 06:39:47.048000+0000
+ 03d94820-c089-11f1-ab1e-4dbb7c2d123b |      system_traces |               {''} | 2026-10-05 06:50:13.289000+0000 | 2026-10-05 06:50:13.301000+0000
+ 9a7123e0-c087-11f1-ab1e-4dbb7c2d123b |       dse_security |               {''} | 2026-10-05 06:40:06.959000+0000 | 2026-10-05 06:40:06.973000+0000
+ 03cdaf60-c089-11f1-ab1e-4dbb7c2d123b |         solr_admin |               {''} | 2026-10-05 06:50:13.215000+0000 | 2026-10-05 06:50:13.225000+0000
+ a25c4530-c087-11f1-b678-731b164c133e |      system_traces |               {''} | 2026-10-05 06:40:20.227000+0000 | 2026-10-05 06:40:20.246000+0000
+ 00013e10-c089-11f1-93c9-65ab2711833f |        system_auth |               {''} | 2026-10-05 06:50:06.836000+0000 | 2026-10-05 06:50:06.854000+0000
+ 07aeba20-c089-11f1-b678-731b164c133e |     system_backups |               {''} | 2026-10-05 06:50:19.721000+0000 | 2026-10-05 06:50:19.731000+0000
+ 07d09a00-c089-11f1-b678-731b164c133e |           dse_perf |               {''} | 2026-10-05 06:50:19.939000+0000 | 2026-10-05 06:50:19.957000+0000
+ 07995d60-c089-11f1-b678-731b164c133e |         dse_system |               {''} | 2026-10-05 06:50:19.586000+0000 | 2026-10-05 06:50:19.600000+0000
+ 07bd6020-c089-11f1-b678-731b164c133e |       dse_security |               {''} | 2026-10-05 06:50:19.813000+0000 | 2026-10-05 06:50:19.820000+0000
+ 000f47d0-c089-11f1-93c9-65ab2711833f |           dse_perf |               {''} | 2026-10-05 06:50:06.929000+0000 | 2026-10-05 06:50:06.936000+0000
+ 9774d3d0-c087-11f1-ab1e-4dbb7c2d123b | system_distributed |               {''} | 2026-10-05 06:40:01.942000+0000 | 2026-10-05 06:40:01.965000+0000
+ 000583d0-c089-11f1-93c9-65ab2711833f |      system_traces |               {''} | 2026-10-05 06:50:06.866000+0000 | 2026-10-05 06:50:06.878000+0000
+ 8fe91090-c087-11f1-93c9-65ab2711833f |      system_traces |               {''} | 2026-10-05 06:39:49.278000+0000 | 2026-10-05 06:39:49.302000+0000
+ fff81650-c088-11f1-93c9-65ab2711833f |       dse_insights |               {''} | 2026-10-05 06:50:06.774000+0000 | 2026-10-05 06:50:06.784000+0000
+ fffbbfd0-c088-11f1-93c9-65ab2711833f |         dse_system |               {''} | 2026-10-05 06:50:06.799000+0000 | 2026-10-05 06:50:06.805000+0000
+ 9f349f60-c087-11f1-b678-731b164c133e |        system_auth |               {''} | 2026-10-05 06:40:14.998000+0000 | 2026-10-05 06:40:15.057000+0000
+ a5516950-c087-11f1-b678-731b164c133e |         dse_leases |               {''} | 2026-10-05 06:40:25.189000+0000 | 2026-10-05 06:40:25.219000+0000
+ fff493e0-c088-11f1-93c9-65ab2711833f |     system_backups |               {''} | 2026-10-05 06:50:06.752000+0000 | 2026-10-05 06:50:06.760000+0000
+ 000cafc0-c089-11f1-93c9-65ab2711833f |         dse_leases |               {''} | 2026-10-05 06:50:06.912000+0000 | 2026-10-05 06:50:06.919000+0000
+ 01e54050-c089-11f1-93c9-65ab2711833f | system_distributed |               {''} | 2026-10-05 06:50:10.008000+0000 | 2026-10-05 06:50:10.013000+0000
+ 03d1ce10-c089-11f1-ab1e-4dbb7c2d123b |     system_backups |               {''} | 2026-10-05 06:50:13.240000+0000 | 2026-10-05 06:50:13.250000+0000
+ 03e444a0-c089-11f1-ab1e-4dbb7c2d123b |           dse_perf |               {''} | 2026-10-05 06:50:13.359000+0000 | 2026-10-05 06:50:13.372000+0000
+ 03dc5560-c089-11f1-ab1e-4dbb7c2d123b |       dse_security |               {''} | 2026-10-05 06:50:13.307000+0000 | 2026-10-05 06:50:13.319000+0000
+ 0971edf0-c089-11f1-b678-731b164c133e | system_distributed |               {''} | 2026-10-05 06:50:22.671000+0000 | 2026-10-05 06:50:22.685000+0000
+ 07b71e90-c089-11f1-b678-731b164c133e |      system_traces |               {''} | 2026-10-05 06:50:19.778000+0000 | 2026-10-05 06:50:19.797000+0000
+ 07cd65b0-c089-11f1-b678-731b164c133e |         dse_leases |               {''} | 2026-10-05 06:50:19.915000+0000 | 2026-10-05 06:50:19.931000+0000
+ a0d297f0-c087-11f1-b678-731b164c133e | system_distributed |               {''} | 2026-10-05 06:40:17.647000+0000 | 2026-10-05 06:40:17.668000+0000
+ 95ea1520-c087-11f1-ab1e-4dbb7c2d123b |        system_auth |               {''} | 2026-10-05 06:39:59.414000+0000 | 2026-10-05 06:39:59.479000+0000
+ a3f50da0-c087-11f1-b678-731b164c133e |       dse_security |               {''} | 2026-10-05 06:40:22.909000+0000 | 2026-10-05 06:40:22.918000+0000
+
+(51 rows)
+
+ keyspace_name      | table_name                | gc_grace_seconds | nodesync
+--------------------+---------------------------+------------------+----------------------------------------------------
+        system_auth |              role_members |          7776000 |         {'enabled': 'true', 'incremental': 'true'}
+        system_auth |          role_permissions |          7776000 |         {'enabled': 'true', 'incremental': 'true'}
+        system_auth |                     roles |          7776000 |         {'enabled': 'true', 'incremental': 'true'}
+      system_schema |                aggregates |           604800 |         {'enabled': 'true', 'incremental': 'true'}
+      system_schema |                   columns |           604800 |         {'enabled': 'true', 'incremental': 'true'}
+      system_schema |           dropped_columns |           604800 |         {'enabled': 'true', 'incremental': 'true'}
+      system_schema |                     edges |           604800 |         {'enabled': 'true', 'incremental': 'true'}
+      system_schema |                 functions |           604800 |         {'enabled': 'true', 'incremental': 'true'}
+      system_schema |            hidden_columns |           604800 |         {'enabled': 'true', 'incremental': 'true'}
+      system_schema |                   indexes |           604800 |         {'enabled': 'true', 'incremental': 'true'}
+      system_schema |                 keyspaces |           604800 |         {'enabled': 'true', 'incremental': 'true'}
+      system_schema |                    tables |           604800 |         {'enabled': 'true', 'incremental': 'true'}
+      system_schema |                  triggers |           604800 |         {'enabled': 'true', 'incremental': 'true'}
+      system_schema |                     types |           604800 |         {'enabled': 'true', 'incremental': 'true'}
+      system_schema |                  vertices |           604800 |         {'enabled': 'true', 'incremental': 'true'}
+      system_schema |                     views |           604800 |         {'enabled': 'true', 'incremental': 'true'}
+   dse_system_local |            solr_resources |          7776000 |         {'enabled': 'true', 'incremental': 'true'}
+         dse_system |            encrypted_keys |          7776000 |         {'enabled': 'true', 'incremental': 'true'}
+         dse_leases |                    leases |          1209600 |         {'enabled': 'true', 'incremental': 'true'}
+         dse_leases |                      logs |          1209600 |         {'enabled': 'true', 'incremental': 'true'}
+         solr_admin |            solr_resources |          7776000 |         {'enabled': 'true', 'incremental': 'true'}
+       dse_insights |           insights_config |                0 | {'deadline_target_sec': '1200', 'enabled': 'true'}
+       dse_insights |                    tokens |                0 | {'deadline_target_sec': '1200', 'enabled': 'true'}
+ dse_insights_local |           insights_config |                0 |         {'enabled': 'true', 'incremental': 'true'}
+ system_distributed |         backup_task_state |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+ system_distributed |                   backups |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+ system_distributed |           nodesync_status |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+ system_distributed | nodesync_user_validations |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+ system_distributed |     parent_repair_history |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+ system_distributed |            repair_history |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+ system_distributed |        restore_task_state |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+ system_distributed |         view_build_status |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+     system_backups |     backup_configurations |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+     system_backups |             backup_stores |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+             system |                 IndexInfo |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |          available_ranges |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |                   batches |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |               built_views |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |        compaction_history |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |                     local |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |      nodesync_checkpoints |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |                     paxos |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |               peer_events |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |                     peers |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |       prepared_statements |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |               range_xfers |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |                   repairs |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |            size_estimates |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |          sstable_activity |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |        transferred_ranges |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |   view_builds_in_progress |                0 |         {'enabled': 'true', 'incremental': 'true'}
+                lab |                 batched_a |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+                lab |                 batched_b |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+                lab |                    canary |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+                lab |                  counters |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+                lab |                       lwt |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+                lab |                   scratch |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+                lab |                  ttl_tomb |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+                lab |                 types_all |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+                lab |                      wide |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+           dse_perf |             node_slow_log |               60 |         {'enabled': 'true', 'incremental': 'true'}
+      system_traces |                    events |                0 |         {'enabled': 'true', 'incremental': 'true'}
+      system_traces |                  sessions |                0 |         {'enabled': 'true', 'incremental': 'true'}
+       dse_security |             digest_tokens |          7776000 |         {'enabled': 'true', 'incremental': 'true'}
+       dse_security |              role_options |          7776000 |         {'enabled': 'true', 'incremental': 'true'}
+       dse_security |            spark_security |          7776000 |         {'enabled': 'true', 'incremental': 'true'}
+
+(66 rows)
+
+ keyspace_name      | replication
+--------------------+-------------------------------------------------------------------------------
+        system_auth | {'class': 'org.apache.cassandra.locator.NetworkTopologyStrategy', 'dc1': '3'}
+      system_schema |                       {'class': 'org.apache.cassandra.locator.LocalStrategy'}
+   dse_system_local |                       {'class': 'org.apache.cassandra.locator.LocalStrategy'}
+         dse_system |                  {'class': 'org.apache.cassandra.locator.EverywhereStrategy'}
+         dse_leases | {'class': 'org.apache.cassandra.locator.NetworkTopologyStrategy', 'dc1': '3'}
+         solr_admin |                  {'class': 'org.apache.cassandra.locator.EverywhereStrategy'}
+       dse_insights |                  {'class': 'org.apache.cassandra.locator.EverywhereStrategy'}
+ dse_insights_local |                       {'class': 'org.apache.cassandra.locator.LocalStrategy'}
+ system_distributed | {'class': 'org.apache.cassandra.locator.NetworkTopologyStrategy', 'dc1': '3'}
+     system_backups |                  {'class': 'org.apache.cassandra.locator.EverywhereStrategy'}
+             system |                       {'class': 'org.apache.cassandra.locator.LocalStrategy'}
+                lab | {'class': 'org.apache.cassandra.locator.NetworkTopologyStrategy', 'dc1': '3'}
+           dse_perf | {'class': 'org.apache.cassandra.locator.NetworkTopologyStrategy', 'dc1': '3'}
+      system_traces | {'class': 'org.apache.cassandra.locator.NetworkTopologyStrategy', 'dc1': '3'}
+       dse_security | {'class': 'org.apache.cassandra.locator.NetworkTopologyStrategy', 'dc1': '3'}
+
+(15 rows)

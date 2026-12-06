@@ -1,0 +1,202 @@
+
+PLAY [Refuse to restart an unhealthy cluster] **********************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-3.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-1.lab]
+
+TASK [Read the ring state] *****************************************************
+ok: [dse-node-1.lab]
+
+TASK [Assert every node is Up/Normal before starting] **************************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+PLAY [Rolling restart of the DSE cluster] **************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-1.lab]
+
+TASK [Repair this node's primary ranges] ***************************************
+skipping: [dse-node-1.lab]
+
+TASK [Upgrade this node's SSTables] ********************************************
+skipping: [dse-node-1.lab]
+
+TASK [Drain and stop this node] ************************************************
+included: dse for dse-node-1.lab
+
+TASK [dse : Check whether DSE is running on dse-node-1.lab] ********************
+ok: [dse-node-1.lab]
+
+TASK [dse : Read the native transport status of dse-node-1.lab] ****************
+ok: [dse-node-1.lab]
+
+TASK [dse : Take client traffic off dse-node-1.lab] ****************************
+changed: [dse-node-1.lab]
+
+TASK [dse : Wait for the clients to move away from dse-node-1.lab] *************
+ok: [dse-node-1.lab]
+
+TASK [dse : Drain dse-node-1.lab] **********************************************
+changed: [dse-node-1.lab]
+
+TASK [dse : Stop DSE on dse-node-1.lab] ****************************************
+changed: [dse-node-1.lab]
+
+TASK [dse : Wait for the CQL port to close on dse-node-1.lab] ******************
+ok: [dse-node-1.lab]
+
+TASK [Start this node again and wait for it to rejoin] *************************
+included: dse for dse-node-1.lab
+
+TASK [dse : Start DSE on dse-node-1.lab] ***************************************
+changed: [dse-node-1.lab]
+
+TASK [dse : Wait for DSE to accept CQL connections] ****************************
+ok: [dse-node-1.lab]
+
+TASK [dse : Wait for dse-node-1.lab to report Up/Normal] ***********************
+ok: [dse-node-1.lab]
+
+TASK [dse : Assert dse-node-1.lab joined the ring] *****************************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Look for nodes of the ring that run HCD 2.0] ***********************
+ok: [dse-node-1.lab -> dse-node-2.lab(192.168.57.12)] => (item=dse-node-2.lab)
+ok: [dse-node-1.lab -> dse-node-3.lab(192.168.57.13)] => (item=dse-node-3.lab)
+
+TASK [dse : Wait for schema agreement] *****************************************
+ok: [dse-node-1.lab]
+
+PLAY [Rolling restart of the DSE cluster] **************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-2.lab]
+
+TASK [Repair this node's primary ranges] ***************************************
+skipping: [dse-node-2.lab]
+
+TASK [Upgrade this node's SSTables] ********************************************
+skipping: [dse-node-2.lab]
+
+TASK [Drain and stop this node] ************************************************
+included: dse for dse-node-2.lab
+
+TASK [dse : Check whether DSE is running on dse-node-2.lab] ********************
+ok: [dse-node-2.lab]
+
+TASK [dse : Read the native transport status of dse-node-2.lab] ****************
+ok: [dse-node-2.lab]
+
+TASK [dse : Take client traffic off dse-node-2.lab] ****************************
+changed: [dse-node-2.lab]
+
+TASK [dse : Wait for the clients to move away from dse-node-2.lab] *************
+ok: [dse-node-2.lab]
+
+TASK [dse : Drain dse-node-2.lab] **********************************************
+changed: [dse-node-2.lab]
+
+TASK [dse : Stop DSE on dse-node-2.lab] ****************************************
+changed: [dse-node-2.lab]
+
+TASK [dse : Wait for the CQL port to close on dse-node-2.lab] ******************
+ok: [dse-node-2.lab]
+
+TASK [Start this node again and wait for it to rejoin] *************************
+included: dse for dse-node-2.lab
+
+TASK [dse : Start DSE on dse-node-2.lab] ***************************************
+changed: [dse-node-2.lab]
+
+TASK [dse : Wait for DSE to accept CQL connections] ****************************
+ok: [dse-node-2.lab]
+
+TASK [dse : Wait for dse-node-2.lab to report Up/Normal] ***********************
+ok: [dse-node-2.lab]
+
+TASK [dse : Assert dse-node-2.lab joined the ring] *****************************
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Look for nodes of the ring that run HCD 2.0] ***********************
+ok: [dse-node-2.lab -> dse-node-1.lab(192.168.57.11)] => (item=dse-node-1.lab)
+ok: [dse-node-2.lab -> dse-node-3.lab(192.168.57.13)] => (item=dse-node-3.lab)
+
+TASK [dse : Wait for schema agreement] *****************************************
+ok: [dse-node-2.lab]
+
+PLAY [Rolling restart of the DSE cluster] **************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-3.lab]
+
+TASK [Repair this node's primary ranges] ***************************************
+skipping: [dse-node-3.lab]
+
+TASK [Upgrade this node's SSTables] ********************************************
+skipping: [dse-node-3.lab]
+
+TASK [Drain and stop this node] ************************************************
+included: dse for dse-node-3.lab
+
+TASK [dse : Check whether DSE is running on dse-node-3.lab] ********************
+ok: [dse-node-3.lab]
+
+TASK [dse : Read the native transport status of dse-node-3.lab] ****************
+ok: [dse-node-3.lab]
+
+TASK [dse : Take client traffic off dse-node-3.lab] ****************************
+changed: [dse-node-3.lab]
+
+TASK [dse : Wait for the clients to move away from dse-node-3.lab] *************
+ok: [dse-node-3.lab]
+
+TASK [dse : Drain dse-node-3.lab] **********************************************
+changed: [dse-node-3.lab]
+
+TASK [dse : Stop DSE on dse-node-3.lab] ****************************************
+changed: [dse-node-3.lab]
+
+TASK [dse : Wait for the CQL port to close on dse-node-3.lab] ******************
+ok: [dse-node-3.lab]
+
+TASK [Start this node again and wait for it to rejoin] *************************
+included: dse for dse-node-3.lab
+
+TASK [dse : Start DSE on dse-node-3.lab] ***************************************
+changed: [dse-node-3.lab]
+
+TASK [dse : Wait for DSE to accept CQL connections] ****************************
+ok: [dse-node-3.lab]
+
+TASK [dse : Wait for dse-node-3.lab to report Up/Normal] ***********************
+ok: [dse-node-3.lab]
+
+TASK [dse : Assert dse-node-3.lab joined the ring] *****************************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Look for nodes of the ring that run HCD 2.0] ***********************
+ok: [dse-node-3.lab -> dse-node-1.lab(192.168.57.11)] => (item=dse-node-1.lab)
+ok: [dse-node-3.lab -> dse-node-2.lab(192.168.57.12)] => (item=dse-node-2.lab)
+
+TASK [dse : Wait for schema agreement] *****************************************
+ok: [dse-node-3.lab]
+
+PLAY RECAP *********************************************************************
+dse-node-1.lab             : ok=19   changed=4    unreachable=0    failed=0    skipped=2    rescued=0    ignored=0   
+dse-node-2.lab             : ok=17   changed=4    unreachable=0    failed=0    skipped=2    rescued=0    ignored=0   
+dse-node-3.lab             : ok=17   changed=4    unreachable=0    failed=0    skipped=2    rescued=0    ignored=0   
+

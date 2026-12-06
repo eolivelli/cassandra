@@ -1,0 +1,74 @@
+coordinators: dse-node-1.lab dse 4.0.0.6865, dse-node-2.lab dse 4.0.0.6865, dse-node-3.lab hcd 5.0.7.0-SNAPSHOT
+scratch bbtest.t from 1742180000, counters lab.counters from 1642180000
+== 1. LWT (Paxos v1) from both products on the same partitions
+PASS  LWT row 1742180000 created via dse-node-1.lab(dse) (True)
+PASS  LWT row 1742180001 created via dse-node-1.lab(dse) (True)
+PASS  LWT row 1742180002 created via dse-node-1.lab(dse) (True)
+  dse-node-1.lab: applied 55, not applied (lost the race) 5, unknown outcome 0, SERIAL read timeouts 0, errors 0 []
+  dse-node-2.lab: applied 49, not applied (lost the race) 9, unknown outcome 2, SERIAL read timeouts 0, errors 0 ['WriteTimeout: Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\' responses] message="CAS propose partially refused - received only 1 accepts out of 2 required" info={\'consistency\': \'SERIAL\', \'required_responses\': 2, \'received_responses\': 1, \'write_type\': \'CAS\'}', 'WriteTimeout: Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\' responses] message="CAS propose partially refused - received only 1 accepts out of 2 required" info={\'consistency\': \'SERIAL\', \'required_responses\': 2, \'received_responses\': 1, \'write_type\': \'CAS\'}']
+  dse-node-3.lab: applied 58, not applied (lost the race) 1, unknown outcome 1, SERIAL read timeouts 0, errors 0 ['WriteTimeout: Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\' responses] message="Operation timed out - received only 1 responses." info={\'consistency\': \'SERIAL\', \'required_responses\': 2, \'received_responses\': 1, \'write_type\': \'CAS\'}']
+  180 attempts in 1.7 s
+PASS  LWT: no error other than an unknown outcome or a SERIAL read timeout under contention (0)
+PASS  LWT: every coordinator applied at least one update (True)
+PASS  LWT: every coordinator reads the same total at SERIAL (1)
+  sum of the counters 162, applied 162, unknown 3
+PASS  LWT: no lost update (applied <= total <= applied + unknown) (True)
+PASS  LWT: total read at ALL via dse-node-1.lab(dse) equals the SERIAL total (162)
+PASS  LWT: total read at ALL via dse-node-2.lab(dse) equals the SERIAL total (162)
+PASS  LWT: total read at ALL via dse-node-3.lab(hcd) equals the SERIAL total (162)
+== 2. counters from both products
+  dse-node-1.lab: 100 increments acknowledged, 0 unknown, 0 errors []
+  dse-node-2.lab: 100 increments acknowledged, 0 unknown, 0 errors []
+  dse-node-3.lab: 100 increments acknowledged, 0 unknown, 0 errors []
+PASS  counters: no error other than a timeout (0)
+PASS  counters: total read via dse-node-1.lab(dse) at QUORUM within [acknowledged, acknowledged + unknown] (True)
+  total via dse-node-1.lab(dse) at QUORUM: 300 (acknowledged 300)
+PASS  counters: total read via dse-node-1.lab(dse) at ALL within [acknowledged, acknowledged + unknown] (True)
+  total via dse-node-1.lab(dse) at ALL: 300 (acknowledged 300)
+PASS  counters: total read via dse-node-2.lab(dse) at QUORUM within [acknowledged, acknowledged + unknown] (True)
+  total via dse-node-2.lab(dse) at QUORUM: 300 (acknowledged 300)
+PASS  counters: total read via dse-node-2.lab(dse) at ALL within [acknowledged, acknowledged + unknown] (True)
+  total via dse-node-2.lab(dse) at ALL: 300 (acknowledged 300)
+PASS  counters: total read via dse-node-3.lab(hcd) at QUORUM within [acknowledged, acknowledged + unknown] (True)
+  total via dse-node-3.lab(hcd) at QUORUM: 300 (acknowledged 300)
+PASS  counters: total read via dse-node-3.lab(hcd) at ALL within [acknowledged, acknowledged + unknown] (True)
+  total via dse-node-3.lab(hcd) at ALL: 300 (acknowledged 300)
+== 3. batches from both products
+PASS  conditional batch via dse-node-1.lab(dse) applied (True)
+PASS  batches via dse-node-1.lab(dse) read at ALL via dse-node-1.lab(dse) ([(1742180103, 'b', 'logged-dse-node-1.lab'), (1742180104, 'b', 'logged-dse-node-1.lab'), (1742180105, 'u1', 'cas-dse-node-1.lab'), (1742180105, 'u2', 'unlogg...)
+PASS  batches via dse-node-1.lab(dse) read at ALL via dse-node-2.lab(dse) ([(1742180103, 'b', 'logged-dse-node-1.lab'), (1742180104, 'b', 'logged-dse-node-1.lab'), (1742180105, 'u1', 'cas-dse-node-1.lab'), (1742180105, 'u2', 'unlogg...)
+PASS  batches via dse-node-1.lab(dse) read at ALL via dse-node-3.lab(hcd) ([(1742180103, 'b', 'logged-dse-node-1.lab'), (1742180104, 'b', 'logged-dse-node-1.lab'), (1742180105, 'u1', 'cas-dse-node-1.lab'), (1742180105, 'u2', 'unlogg...)
+PASS  conditional batch via dse-node-2.lab(dse) applied (True)
+PASS  batches via dse-node-2.lab(dse) read at ALL via dse-node-1.lab(dse) ([(1742180106, 'b', 'logged-dse-node-2.lab'), (1742180107, 'b', 'logged-dse-node-2.lab'), (1742180108, 'u1', 'cas-dse-node-2.lab'), (1742180108, 'u2', 'unlogg...)
+PASS  batches via dse-node-2.lab(dse) read at ALL via dse-node-2.lab(dse) ([(1742180106, 'b', 'logged-dse-node-2.lab'), (1742180107, 'b', 'logged-dse-node-2.lab'), (1742180108, 'u1', 'cas-dse-node-2.lab'), (1742180108, 'u2', 'unlogg...)
+PASS  batches via dse-node-2.lab(dse) read at ALL via dse-node-3.lab(hcd) ([(1742180106, 'b', 'logged-dse-node-2.lab'), (1742180107, 'b', 'logged-dse-node-2.lab'), (1742180108, 'u1', 'cas-dse-node-2.lab'), (1742180108, 'u2', 'unlogg...)
+PASS  conditional batch via dse-node-3.lab(hcd) applied (True)
+PASS  batches via dse-node-3.lab(hcd) read at ALL via dse-node-1.lab(dse) ([(1742180109, 'b', 'logged-dse-node-3.lab'), (1742180110, 'b', 'logged-dse-node-3.lab'), (1742180111, 'u1', 'cas-dse-node-3.lab'), (1742180111, 'u2', 'unlogg...)
+PASS  batches via dse-node-3.lab(hcd) read at ALL via dse-node-2.lab(dse) ([(1742180109, 'b', 'logged-dse-node-3.lab'), (1742180110, 'b', 'logged-dse-node-3.lab'), (1742180111, 'u1', 'cas-dse-node-3.lab'), (1742180111, 'u2', 'unlogg...)
+PASS  batches via dse-node-3.lab(hcd) read at ALL via dse-node-3.lab(hcd) ([(1742180109, 'b', 'logged-dse-node-3.lab'), (1742180110, 'b', 'logged-dse-node-3.lab'), (1742180111, 'u1', 'cas-dse-node-3.lab'), (1742180111, 'u2', 'unlogg...)
+== clean-up
+PASS  scratch and counter partitions deleted ((0, 0))
+RESULT: 30 passed, 0 failure(s), 0 known issue(s)
+
+== canary over the checks (not judged)
+canary run 9a4a8c3b, state running, started 2026-10-02T11:54:02Z, last status 2026-10-02T11:56:18Z (5 s ago), counted since mark before-m3-checks (2026-10-02T11:56:18Z)
+consistency QUORUM, table bbtest.t, keys 500
+totals: writes=0, reads=0, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
+per coordinator (same window):
+  dse-node-1.lab     dse  4.0.0.6865         up=True  schema 80a8cc51-a18e-3ea8-aeae-1e208b8f3150  writes=0, reads=0, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
+  dse-node-2.lab     dse  4.0.0.6865         up=True  schema 80a8cc51-a18e-3ea8-aeae-1e208b8f3150  writes=0, reads=0, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
+  dse-node-3.lab     hcd  5.0.7.0-SNAPSHOT   up=True  schema bee8fe9e-2f74-3c0c-aaa3-b4d15f0e1793  writes=0, reads=0, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
+writer -> reader pairs (whole run):
+  dse:dse-node-1.lab->dse:dse-node-1.lab               writes=272, reads=272
+  dse:dse-node-1.lab->dse:dse-node-2.lab               writes=272, reads=272
+  dse:dse-node-1.lab->hcd:dse-node-3.lab               writes=272, reads=272
+  dse:dse-node-2.lab->dse:dse-node-1.lab               writes=272, reads=272
+  dse:dse-node-2.lab->dse:dse-node-2.lab               writes=273, reads=273
+  dse:dse-node-2.lab->hcd:dse-node-3.lab               writes=272, reads=272
+  hcd:dse-node-3.lab->dse:dse-node-1.lab               writes=272, reads=272
+  hcd:dse-node-3.lab->dse:dse-node-2.lab               writes=272, reads=272
+  hcd:dse-node-3.lab->hcd:dse-node-3.lab               writes=272, reads=272
+DSE schema baseline 80a8cc51-a18e-3ea8-aeae-1e208b8f3150; changed: None
+HCD 2.0 schema versions seen: ['bee8fe9e-2f74-3c0c-aaa3-b4d15f0e1793']
+events logged 3 (dropped 0) in /opt/cluster-tools/canary/run/events.jsonl
+RESULT: RED: no successful request since the mark

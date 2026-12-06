@@ -1,0 +1,74 @@
+coordinators: dse-node-1.lab dse 4.0.0.6926, dse-node-2.lab dse 4.0.0.6926, dse-node-3.lab hcd 5.0.7.0-SNAPSHOT
+scratch lab.scratch from 1783917000, counters lab.counters from 1683917000
+== 1. LWT (Paxos v1) from both products on the same partitions
+PASS  LWT row 1783917000 created via dse-node-1.lab(dse) (True)
+PASS  LWT row 1783917001 created via dse-node-1.lab(dse) (True)
+PASS  LWT row 1783917002 created via dse-node-1.lab(dse) (True)
+  dse-node-1.lab: applied 49, not applied (lost the race) 10, unknown outcome 1, SERIAL read timeouts 0, errors 0 ['WriteTimeout: Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\' responses] message="CAS propose partially refused - received only 1 accepts out of 2 required" info={\'consistency\': \'SERIAL\', \'required_responses\': 2, \'received_responses\': 1, \'write_type\': \'CAS\'}']
+  dse-node-2.lab: applied 55, not applied (lost the race) 5, unknown outcome 0, SERIAL read timeouts 0, errors 0 []
+  dse-node-3.lab: applied 57, not applied (lost the race) 2, unknown outcome 0, SERIAL read timeouts 0, errors 1 ['WriteTimeout: Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\' responses] message="Operation timed out - received only 1 responses." info={\'consistency\': \'SERIAL\', \'required_responses\': 2, \'received_responses\': 1, \'write_type\': \'CAS\'}']
+  180 attempts in 2.0 s
+FAIL  LWT: no error other than an unknown outcome or a SERIAL read timeout under contention: got 1, expected 0
+PASS  LWT: every coordinator applied at least one update (True)
+PASS  LWT: every coordinator reads the same total at SERIAL (1)
+  sum of the counters 161, applied 161, unknown 1
+PASS  LWT: no lost update (applied <= total <= applied + unknown) (True)
+PASS  LWT: total read at ALL via dse-node-1.lab(dse) equals the SERIAL total (161)
+PASS  LWT: total read at ALL via dse-node-2.lab(dse) equals the SERIAL total (161)
+PASS  LWT: total read at ALL via dse-node-3.lab(hcd) equals the SERIAL total (161)
+== 2. counters from both products
+  dse-node-1.lab: 100 increments acknowledged, 0 unknown, 0 errors []
+  dse-node-2.lab: 100 increments acknowledged, 0 unknown, 0 errors []
+  dse-node-3.lab: 100 increments acknowledged, 0 unknown, 0 errors []
+PASS  counters: no error other than a timeout (0)
+PASS  counters: total read via dse-node-1.lab(dse) at QUORUM within [acknowledged, acknowledged + unknown] (True)
+  total via dse-node-1.lab(dse) at QUORUM: 300 (acknowledged 300)
+PASS  counters: total read via dse-node-1.lab(dse) at ALL within [acknowledged, acknowledged + unknown] (True)
+  total via dse-node-1.lab(dse) at ALL: 300 (acknowledged 300)
+PASS  counters: total read via dse-node-2.lab(dse) at QUORUM within [acknowledged, acknowledged + unknown] (True)
+  total via dse-node-2.lab(dse) at QUORUM: 300 (acknowledged 300)
+PASS  counters: total read via dse-node-2.lab(dse) at ALL within [acknowledged, acknowledged + unknown] (True)
+  total via dse-node-2.lab(dse) at ALL: 300 (acknowledged 300)
+PASS  counters: total read via dse-node-3.lab(hcd) at QUORUM within [acknowledged, acknowledged + unknown] (True)
+  total via dse-node-3.lab(hcd) at QUORUM: 300 (acknowledged 300)
+PASS  counters: total read via dse-node-3.lab(hcd) at ALL within [acknowledged, acknowledged + unknown] (True)
+  total via dse-node-3.lab(hcd) at ALL: 300 (acknowledged 300)
+== 3. batches from both products
+PASS  conditional batch via dse-node-1.lab(dse) applied (True)
+PASS  batches via dse-node-1.lab(dse) read at ALL via dse-node-1.lab(dse) ([(1783917103, 'b', 'logged-dse-node-1.lab'), (1783917104, 'b', 'logged-dse-node-1.lab'), (1783917105, 'u1', 'cas-dse-node-1.lab'), (1783917105, 'u2', 'unlogg...)
+PASS  batches via dse-node-1.lab(dse) read at ALL via dse-node-2.lab(dse) ([(1783917103, 'b', 'logged-dse-node-1.lab'), (1783917104, 'b', 'logged-dse-node-1.lab'), (1783917105, 'u1', 'cas-dse-node-1.lab'), (1783917105, 'u2', 'unlogg...)
+PASS  batches via dse-node-1.lab(dse) read at ALL via dse-node-3.lab(hcd) ([(1783917103, 'b', 'logged-dse-node-1.lab'), (1783917104, 'b', 'logged-dse-node-1.lab'), (1783917105, 'u1', 'cas-dse-node-1.lab'), (1783917105, 'u2', 'unlogg...)
+PASS  conditional batch via dse-node-2.lab(dse) applied (True)
+PASS  batches via dse-node-2.lab(dse) read at ALL via dse-node-1.lab(dse) ([(1783917106, 'b', 'logged-dse-node-2.lab'), (1783917107, 'b', 'logged-dse-node-2.lab'), (1783917108, 'u1', 'cas-dse-node-2.lab'), (1783917108, 'u2', 'unlogg...)
+PASS  batches via dse-node-2.lab(dse) read at ALL via dse-node-2.lab(dse) ([(1783917106, 'b', 'logged-dse-node-2.lab'), (1783917107, 'b', 'logged-dse-node-2.lab'), (1783917108, 'u1', 'cas-dse-node-2.lab'), (1783917108, 'u2', 'unlogg...)
+PASS  batches via dse-node-2.lab(dse) read at ALL via dse-node-3.lab(hcd) ([(1783917106, 'b', 'logged-dse-node-2.lab'), (1783917107, 'b', 'logged-dse-node-2.lab'), (1783917108, 'u1', 'cas-dse-node-2.lab'), (1783917108, 'u2', 'unlogg...)
+PASS  conditional batch via dse-node-3.lab(hcd) applied (True)
+PASS  batches via dse-node-3.lab(hcd) read at ALL via dse-node-1.lab(dse) ([(1783917109, 'b', 'logged-dse-node-3.lab'), (1783917110, 'b', 'logged-dse-node-3.lab'), (1783917111, 'u1', 'cas-dse-node-3.lab'), (1783917111, 'u2', 'unlogg...)
+PASS  batches via dse-node-3.lab(hcd) read at ALL via dse-node-2.lab(dse) ([(1783917109, 'b', 'logged-dse-node-3.lab'), (1783917110, 'b', 'logged-dse-node-3.lab'), (1783917111, 'u1', 'cas-dse-node-3.lab'), (1783917111, 'u2', 'unlogg...)
+PASS  batches via dse-node-3.lab(hcd) read at ALL via dse-node-3.lab(hcd) ([(1783917109, 'b', 'logged-dse-node-3.lab'), (1783917110, 'b', 'logged-dse-node-3.lab'), (1783917111, 'u1', 'cas-dse-node-3.lab'), (1783917111, 'u2', 'unlogg...)
+== clean-up
+PASS  scratch and counter partitions deleted ((0, 0))
+RESULT: 29 passed, 1 failure(s), 0 known issue(s)
+
+== canary over the checks (not judged)
+canary run b8c4ad80, state running, started 2026-10-05T07:04:26Z, last status 2026-10-05T07:05:17Z (4 s ago), counted since mark before-m3-checks (2026-10-05T07:05:12Z)
+consistency QUORUM, table lab.canary, keys 500
+totals: writes=88, reads=88, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
+per coordinator (same window):
+  dse-node-1.lab     dse  4.0.0.6926         up=True  schema 94f4527f-3d72-3a48-88cd-c9d27e40f1ba  writes=29, reads=29, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
+  dse-node-2.lab     dse  4.0.0.6926         up=True  schema 94f4527f-3d72-3a48-88cd-c9d27e40f1ba  writes=29, reads=30, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
+  dse-node-3.lab     hcd  5.0.7.0-SNAPSHOT   up=True  schema 4927fddd-6bf9-30d2-a946-30b8dc9c2444  writes=30, reads=29, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
+writer -> reader pairs (whole run):
+  dse:dse-node-1.lab->dse:dse-node-1.lab               writes=95, reads=95
+  dse:dse-node-1.lab->dse:dse-node-2.lab               writes=96, reads=96
+  dse:dse-node-1.lab->hcd:dse-node-3.lab               writes=95, reads=95
+  dse:dse-node-2.lab->dse:dse-node-1.lab               writes=95, reads=95
+  dse:dse-node-2.lab->dse:dse-node-2.lab               writes=96, reads=96
+  dse:dse-node-2.lab->hcd:dse-node-3.lab               writes=96, reads=96
+  hcd:dse-node-3.lab->dse:dse-node-1.lab               writes=96, reads=96
+  hcd:dse-node-3.lab->dse:dse-node-2.lab               writes=95, reads=95
+  hcd:dse-node-3.lab->hcd:dse-node-3.lab               writes=96, reads=96
+DSE schema baseline 94f4527f-3d72-3a48-88cd-c9d27e40f1ba; changed: None
+HCD 2.0 schema versions seen: ['4927fddd-6bf9-30d2-a946-30b8dc9c2444']
+events logged 3 (dropped 0) in /opt/cluster-tools/canary/run/events.jsonl
+RESULT: GREEN

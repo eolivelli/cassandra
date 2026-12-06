@@ -1,0 +1,6 @@
+node 1: kernel OOM kills ? (ssh failed)
+node 2: kernel OOM kills ? (ssh failed)
+node 3: kernel OOM kills ? (ssh failed)
+node 4: kernel OOM kills ? (ssh failed)
+node 5: kernel OOM kills ? (ssh failed)
+node 6: kernel OOM kills ? (ssh failed)

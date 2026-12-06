@@ -1,0 +1,10 @@
+dse-node-3.lab | CHANGED | rc=0 >>
+DSE lines (timestamp format YYYY-MM-DD HH:MM:SS) of /var/log/cassandra/system.log from 2026-10-04 17:02 (DSE start after the rollback): WARN/ERROR by message
+     18 DseAuthenticator.java:829 - Plain text authentication without client / server encryption is strongly discouraged
+      8 InsightsUnixSocketClient.java:696 - Error reporting: 
+      1 NoSpamLogger.java:98 - Cannot answer echo request because this node is not yet initialized.
+      1 FailureDetector.java:294 - Not marking nodes down due to local pause of 7430151525 > 5000000000
+      1 DatabaseDescriptor.java:864 - Only 13.379GiB free across all data volumes. Consider adding more capacity to your cluster or removing obsolete snapshots
+      1 DatabaseDescriptor.java:810 - Small cdc volume detected at /var/lib/cassandra/cdc_raw; setting cdc_total_space_in_mb to 2338.  You can override this in cassandra.yaml
+      1 DatabaseDescriptor.java:783 - Small commitlog volume detected at /var/lib/cassandra/commitlog; setting commitlog_total_space_in_mb to 4677.  You can override this in cassandra.yaml
+      1 DatabaseDescriptor.java:1555 - JMX is not enabled to receive remote connections. Please see cassandra-env.sh for more info.

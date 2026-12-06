@@ -178,6 +178,8 @@ import org.apache.cassandra.metrics.Sampler;
 import org.apache.cassandra.metrics.SamplingManager;
 import org.apache.cassandra.metrics.StorageMetrics;
 import org.apache.cassandra.net.AsyncOneResponse;
+import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.net.DseDialectVersions;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.repair.RepairCoordinator;
@@ -185,6 +187,7 @@ import org.apache.cassandra.repair.SharedContext;
 import org.apache.cassandra.nodes.Nodes;
 import org.apache.cassandra.repair.messages.RepairOption;
 import org.apache.cassandra.schema.CompactionParams.TombstoneOption;
+import org.apache.cassandra.schema.DseSystemKeyspaces;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Keyspaces;
 import org.apache.cassandra.schema.ReplicationParams;
@@ -762,6 +765,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         InetAddressAndPort replaceAddress = DatabaseDescriptor.getReplaceAddress();
         logger.info("Gathering node replacement information for {}", replaceAddress);
         Map<InetAddressAndPort, EndpointState> epStates = Gossiper.instance.doShadowRound();
+        DseUpgradeGuards.refuseJoinWithDsePeersInGossip(epStates, replaceAddress, "replacing a node");
         // as we've completed the shadow round of gossip, we should be able to find the node we're replacing
         EndpointState state = epStates.get(replaceAddress);
         if (state == null)
@@ -868,6 +872,10 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         return bootstrapTokens;
     }
 
+    /**
+     * Also refuses a new node whose shadow round shows a node gossiping a pre-4.0 {@code NET_VERSION} (see
+     * {@code DseUpgradeGuards}); like the collision check, skipped with {@code -Dcassandra.allow_unsafe_join=true}.
+     */
     public synchronized void checkForEndpointCollision(UUID localHostId, Set<InetAddressAndPort> peers) throws ConfigurationException
     {
         if (ALLOW_UNSAFE_JOIN.getBoolean())
@@ -878,6 +886,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
         logger.debug("Starting shadow gossip round to check for endpoint collision");
         Map<InetAddressAndPort, EndpointState> epStates = Gossiper.instance.doShadowRound(peers);
+        if (!SystemKeyspace.bootstrapComplete())
+            DseUpgradeGuards.refuseJoinWithDsePeersInGossip(epStates, null, "bootstrapping a new node");
 
         if (epStates.isEmpty() && DatabaseDescriptor.getSeeds().contains(FBUtilities.getBroadcastAddressAndPort()))
             logger.info("Unable to gossip with any peers but continuing anyway since node is in its own seed list. Broadcast address: {}, seeds: {}", FBUtilities.getBroadcastAddressAndPort(), DatabaseDescriptor.getSeeds());
@@ -1211,6 +1221,11 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             if (DatabaseDescriptor.getReplaceTokens().size() > 0 || DatabaseDescriptor.getReplaceNode() != null)
                 throw new RuntimeException("Replace method removed; use " + REPLACE_ADDRESS.getKey() + " system property instead.");
 
+            // a former DSE node restarts on its own data, imported with its bootstrap state COMPLETED
+            if (!SystemKeyspace.bootstrapComplete())
+                DseUpgradeGuards.refuseAtStartupWhileUpgrading(replacing ? "replacing a node"
+                                                                         : "bootstrapping a new node");
+
             DatabaseDescriptor.getInternodeAuthenticator().setupInternode();
             MessagingService.instance().listen();
 
@@ -1263,6 +1278,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             appStates.put(ApplicationState.RPC_ADDRESS, valueFactory.rpcaddress(FBUtilities.getJustBroadcastNativeAddress()));
             appStates.put(ApplicationState.RELEASE_VERSION, valueFactory.releaseVersion());
             appStates.put(ApplicationState.SSTABLE_VERSIONS, valueFactory.sstableVersions(sstablesTracker.versionsInUse()));
+            DseCompat.addDseState(appStates, valueFactory);
 
             logger.debug("Starting up server gossip");
             Gossiper.instance.register(this);
@@ -1425,6 +1441,10 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
     {
         if (!joined)
         {
+            // a node started without gossip skipped the startup refusal, and one without the mode may have seen no
+            // DSE peer then
+            if (!SystemKeyspace.bootstrapComplete())
+                DseUpgradeGuards.refuseWhileUpgrading("join");
             logger.info("Joining ring by operator request");
             try
             {
@@ -1486,7 +1506,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         {
             if (setUpSchema)
             {
-                Schema.instance.transform(SchemaTransformations.updateSystemKeyspace(AuthKeyspace.metadata(), AuthKeyspace.GENERATION));
+                setUpSystemKeyspace(AuthKeyspace.metadata(), AuthKeyspace.GENERATION);
             }
 
             DatabaseDescriptor.getRoleManager().setup();
@@ -1516,9 +1536,17 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
     @VisibleForTesting
     public void setUpDistributedSystemKeyspaces()
     {
-        Schema.instance.transform(SchemaTransformations.updateSystemKeyspace(TraceKeyspace.metadata(), TraceKeyspace.GENERATION));
-        Schema.instance.transform(SchemaTransformations.updateSystemKeyspace(SystemDistributedKeyspace.metadata(), SystemDistributedKeyspace.GENERATION));
-        Schema.instance.transform(SchemaTransformations.updateSystemKeyspace(AuthKeyspace.metadata(), AuthKeyspace.GENERATION));
+        setUpSystemKeyspace(TraceKeyspace.metadata(), TraceKeyspace.GENERATION);
+        setUpSystemKeyspace(SystemDistributedKeyspace.metadata(), SystemDistributedKeyspace.GENERATION);
+        setUpSystemKeyspace(AuthKeyspace.metadata(), AuthKeyspace.GENERATION);
+    }
+
+    /** Brings a replicated system keyspace to this software's definition, unless the DSE 6 mode keeps it as loaded. */
+    @VisibleForTesting
+    static void setUpSystemKeyspace(KeyspaceMetadata keyspace, long generation)
+    {
+        if (!DseSystemKeyspaces.keepsLoadedDefinition(keyspace))
+            Schema.instance.transform(SchemaTransformations.updateSystemKeyspace(keyspace, generation));
     }
 
     public boolean isJoined()
@@ -1538,6 +1566,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
     public void rebuild(String sourceDc, String keyspace, String tokens, String specificSources, boolean excludeLocalDatacenterNodes)
     {
+        DseUpgradeGuards.refuseWhileUpgrading("rebuild");
+
         // fail if source DC is local and --exclude-local-dc is set
         if (sourceDc != null && sourceDc.equals(DatabaseDescriptor.getLocalDataCenter()) && excludeLocalDatacenterNodes)
         {
@@ -2362,6 +2392,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
     public boolean resumeBootstrap()
     {
+        DseUpgradeGuards.refuseWhileUpgrading("bootstrap resume");
+
         if (isBootstrapMode && SystemKeyspace.bootstrapInProgress())
         {
             logger.info("Resuming bootstrap...");
@@ -2956,6 +2988,11 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
     private void updateNetVersion(InetAddressAndPort endpoint, VersionedValue value)
     {
+        if (DseCompat.enabled())
+        {
+            DseDialectVersions.recordGossipedNetVersion(endpoint, value.value);
+            return;
+        }
         try
         {
             MessagingService.instance().versions.set(endpoint, Integer.parseInt(value.value));
@@ -3846,6 +3883,14 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         // Then, the node may have been upgraded and changed its messaging protocol version. If so, we
         // want to update that before we mark the node live again to avoid problems like CASSANDRA-11128.
         VersionedValue netVersion = state.getApplicationState(ApplicationState.NET_VERSION);
+        // DSE mode: the state given is from before the restart, which may have changed the NET_VERSION (an upgrade or
+        // a rollback); the gossiper stored the new state already
+        if (DseCompat.enabled())
+        {
+            EndpointState current = Gossiper.instance.getEndpointStateForEndpoint(endpoint);
+            if (current != null && current != state)
+                netVersion = current.getApplicationState(ApplicationState.NET_VERSION);
+        }
         if (netVersion != null)
             updateNetVersion(endpoint, netVersion);
     }
@@ -4780,6 +4825,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
     public Pair<Integer, Future<?>> repair(String keyspace, RepairOption option, List<ProgressListener> listeners)
     {
+        DseUpgradeGuards.refuseWhileUpgrading("repair");
+
         // if ranges are not specified
         if (option.getRanges().isEmpty())
         {
@@ -5304,6 +5351,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
     public void decommission(boolean force) throws InterruptedException
     {
+        DseUpgradeGuards.refuseWhileUpgrading("decommission");
+
         if (operationMode == DECOMMISSIONED)
         {
             logger.info("This node was already decommissioned. There is no point in decommissioning it again.");
@@ -5746,6 +5795,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
     public void move(String newToken) throws IOException
     {
+        DseUpgradeGuards.refuseWhileUpgrading("move");
+
         try
         {
             getTokenFactory().validate(newToken);
@@ -5875,6 +5926,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
     {
         if (!replicatingNodes.isEmpty()  || getTokenMetadata().getSizeOfLeavingEndpoints() > 0)
         {
+            DseUpgradeGuards.warnIfUpgrading("removenode force", getTokenMetadata().getLeavingEndpoints());
             logger.warn("Removal not confirmed for for {}", StringUtils.join(this.replicatingNodes, ","));
             for (InetAddressAndPort endpoint : getTokenMetadata().getLeavingEndpoints())
             {
@@ -5906,6 +5958,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         UUID localHostId = getTokenMetadata().getHostId(myAddress);
         UUID hostId = UUID.fromString(hostIdString);
         InetAddressAndPort endpoint = getTokenMetadata().getEndpointForHostId(hostId);
+        DseUpgradeGuards.refuseWhileUpgrading("removenode");
 
         if (endpoint == null)
             throw new UnsupportedOperationException("Host ID not found.");
@@ -6126,12 +6179,12 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
             // count CFs first, since forceFlush could block for the flushWriter to get a queue slot empty
             totalCFs = 0;
-            for (Keyspace keyspace : Keyspace.nonLocalStrategy())
+            for (Keyspace keyspace : Keyspace.distributed())
                 totalCFs += keyspace.getColumnFamilyStores().size();
             remainingCFs = totalCFs;
             // flush
             List<Future<?>> flushes = new ArrayList<>();
-            for (Keyspace keyspace : Keyspace.nonLocalStrategy())
+            for (Keyspace keyspace : Keyspace.distributed())
             {
                 for (ColumnFamilyStore cfs : keyspace.getColumnFamilyStores())
                     flushes.add(cfs.forceFlush(ColumnFamilyStore.FlushReason.DRAIN));
@@ -6400,7 +6453,10 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         }
         else
         {
-            Collection<String> userKeyspaces = Schema.instance.getUserKeyspaces();
+            // the user keyspaces that own token ranges: a LocalStrategy keyspace left by DSE 6 owns none, and its
+            // settings would never match those of the others
+            Collection<String> userKeyspaces = Sets.difference(Schema.instance.distributedKeyspaces().names(),
+                                                               SchemaConstants.REPLICATED_SYSTEM_KEYSPACE_NAMES);
 
             if (!userKeyspaces.isEmpty())
             {
@@ -6476,7 +6532,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
     public List<String> getNonSystemKeyspaces()
     {
-        return Lists.newArrayList(Schema.instance.distributedKeyspaces().names());
+        return Lists.newArrayList(Schema.instance.distributedKeyspacesWithLocalStrategy().names());
     }
 
     public List<String> getNonLocalStrategyKeyspaces()
@@ -6855,6 +6911,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
     public void resetLocalSchema() throws IOException
     {
+        // the reset waits for schema pushed by peers, which DSE 6 peers never send to this software
+        DseUpgradeGuards.refuseWhileUpgrading("resetlocalschema");
         Schema.instance.resetLocalSchema();
     }
 

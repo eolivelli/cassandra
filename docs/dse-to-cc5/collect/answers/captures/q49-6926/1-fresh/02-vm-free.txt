@@ -1,0 +1,24 @@
+== node 1
+               total        used        free      shared  buff/cache   available
+Mem:            1963        1536         160           6         475         427
+Swap:              0           0           0
+== node 2
+               total        used        free      shared  buff/cache   available
+Mem:            1963        1462         228           6         480         500
+Swap:              0           0           0
+== node 3
+               total        used        free      shared  buff/cache   available
+Mem:            1963        1460         252           6         458         502
+Swap:              0           0           0
+== node 4
+               total        used        free      shared  buff/cache   available
+Mem:            1963        1535         110           6         525         427
+Swap:              0           0           0
+== node 5
+               total        used        free      shared  buff/cache   available
+Mem:            1963        1454         220           6         495         508
+Swap:              0           0           0
+== node 6
+               total        used        free      shared  buff/cache   available
+Mem:            1963        1448         203           6         519         514
+Swap:              0           0           0

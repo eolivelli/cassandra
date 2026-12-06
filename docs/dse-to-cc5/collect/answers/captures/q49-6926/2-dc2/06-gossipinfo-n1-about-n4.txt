@@ -1,0 +1,18 @@
+/192.168.57.14
+  generation:1791541789
+  heartbeat:578
+  STATUS:24:NORMAL,-225395794436443323
+  LOAD:527:707082.0
+  SCHEMA:18:d326fb3b-eb32-3b03-9ef0-57e77acc6946
+  DC:14:dc2
+  RACK:16:rack1
+  RELEASE_VERSION:6:5.0.7.0-SNAPSHOT
+  INTERNAL_IP:12:192.168.57.14
+  NATIVE_TRANSPORT_ADDRESS:5:192.168.57.14
+  DSE_GOSSIP_STATE:8:{"cluster_name":"dse-lab","dse_version":"6.8.1","graph":false,"workload":"Cassandra","workloads":"Cassandra","active":"true","partitioner_name":"org.apache.cassandra.dht.Murmur3Partitioner"}
+  NET_VERSION:2:12
+  HOST_ID:3:4edea6c5-e95e-49ea-8d05-ddf09fddc10f
+  NATIVE_TRANSPORT_READY:39:true
+  NATIVE_TRANSPORT_PORT:4:9042
+  STORAGE_PORT:10:7000
+  TOKENS:22:<hidden>

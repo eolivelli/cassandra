@@ -1,0 +1,30 @@
+{"time": "2026-10-15T12:02:36Z", "kind": "start", "run_id": "b6ac0236", "consistency": "QUORUM", "table": "paxos_serial.canary"}
+{"time": "2026-10-15T12:02:37Z", "kind": "dse_schema_baseline", "coordinator": "dse-node-1.lab", "schema": "3d63e32e-4b0b-3eaa-9f87-6356461b0db2"}
+{"time": "2026-10-15T12:10:55Z", "kind": "coordinator_down", "coordinator": "dse-node-5.lab"}
+{"time": "2026-10-15T12:13:42Z", "kind": "coordinator_up", "coordinator": "dse-node-5.lab"}
+{"time": "2026-10-15T12:13:42Z", "kind": "hcd_schema_seen", "coordinator": "dse-node-5.lab", "schema": "af5775b3-1da2-3ae8-a893-436664855e3c", "release": "5.0.7.0-SNAPSHOT"}
+{"time": "2026-10-15T12:16:24Z", "kind": "coordinator_down", "coordinator": "dse-node-6.lab"}
+{"time": "2026-10-15T12:19:03Z", "kind": "coordinator_up", "coordinator": "dse-node-6.lab"}
+{"time": "2026-10-15T12:21:39Z", "kind": "coordinator_down", "coordinator": "dse-node-4.lab"}
+{"time": "2026-10-15T12:24:06Z", "kind": "coordinator_up", "coordinator": "dse-node-4.lab"}
+{"time": "2026-10-15T12:30:59Z", "kind": "coordinator_down", "coordinator": "dse-node-2.lab"}
+{"time": "2026-10-15T12:33:31Z", "kind": "coordinator_up", "coordinator": "dse-node-2.lab"}
+{"time": "2026-10-15T12:35:58Z", "kind": "coordinator_down", "coordinator": "dse-node-3.lab"}
+{"time": "2026-10-15T12:38:20Z", "kind": "coordinator_up", "coordinator": "dse-node-3.lab"}
+{"time": "2026-10-15T12:55:41Z", "kind": "coordinator_down", "coordinator": "dse-node-1.lab"}
+{"time": "2026-10-15T12:57:58Z", "kind": "coordinator_up", "coordinator": "dse-node-1.lab"}
+{"time": "2026-10-15T13:03:34Z", "kind": "coordinator_down", "coordinator": "dse-node-1.lab"}
+{"time": "2026-10-15T13:04:18Z", "kind": "hcd_schema_changed", "coordinator": "dse-node-2.lab", "schema": "19213770-72b0-3412-8bd0-1e64b23e6135", "release": "5.0.7.0-SNAPSHOT"}
+{"time": "2026-10-15T13:04:26Z", "kind": "coordinator_up", "coordinator": "dse-node-1.lab"}
+{"time": "2026-10-15T13:06:39Z", "kind": "coordinator_down", "coordinator": "dse-node-2.lab"}
+{"time": "2026-10-15T13:07:31Z", "kind": "coordinator_up", "coordinator": "dse-node-2.lab"}
+{"time": "2026-10-15T13:08:54Z", "kind": "coordinator_refused", "coordinator": "dse-node-3.lab", "product": "hcd", "key": 2010000335, "n": 34884, "op": "write", "error": "<Error from server: code=1001 [Coordinator node overloaded] message=\"Server is shutting down\">"}
+{"time": "2026-10-15T13:08:54Z", "kind": "coordinator_down", "coordinator": "dse-node-3.lab"}
+{"time": "2026-10-15T13:09:46Z", "kind": "coordinator_up", "coordinator": "dse-node-3.lab"}
+{"time": "2026-10-15T13:11:10Z", "kind": "coordinator_down", "coordinator": "dse-node-4.lab"}
+{"time": "2026-10-15T13:12:02Z", "kind": "coordinator_up", "coordinator": "dse-node-4.lab"}
+{"time": "2026-10-15T13:13:28Z", "kind": "coordinator_down", "coordinator": "dse-node-5.lab"}
+{"time": "2026-10-15T13:14:15Z", "kind": "coordinator_up", "coordinator": "dse-node-5.lab"}
+{"time": "2026-10-15T13:15:42Z", "kind": "coordinator_down", "coordinator": "dse-node-6.lab"}
+{"time": "2026-10-15T13:16:34Z", "kind": "coordinator_up", "coordinator": "dse-node-6.lab"}
+{"time": "2026-10-15T13:22:06Z", "kind": "stop", "state": "stopped"}

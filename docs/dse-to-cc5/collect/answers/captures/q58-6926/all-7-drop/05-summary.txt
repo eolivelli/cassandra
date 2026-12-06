@@ -1,0 +1,6 @@
+node 1: connection lines: 135 (inbound 57, outbound 55, inbound streaming 23); unencrypted 0; LEGACY_MESSAGES 0
+node 2: connection lines: 143 (inbound 58, outbound 61, inbound streaming 24); unencrypted 0; LEGACY_MESSAGES 4
+node 3: connection lines: 157 (inbound 60, outbound 58, inbound streaming 39); unencrypted 0; LEGACY_MESSAGES 2
+node 4: connection lines: 146 (inbound 62, outbound 62, inbound streaming 22); unencrypted 0; LEGACY_MESSAGES 6
+node 5: connection lines: 183 (inbound 62, outbound 73, inbound streaming 48); unencrypted 0; LEGACY_MESSAGES 10
+node 6: connection lines: 159 (inbound 60, outbound 68, inbound streaming 31); unencrypted 0; LEGACY_MESSAGES 8

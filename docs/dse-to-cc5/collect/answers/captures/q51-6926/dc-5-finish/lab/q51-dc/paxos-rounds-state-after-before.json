@@ -1,0 +1,13 @@
+{
+  "before": {
+    "at": "2026-10-09T19:38:04Z",
+    "p_old_ballot": "f21be6b8-c418-11f1-a9a8-64709d491a56",
+    "target": "dse-node-5.lab"
+  },
+  "expect": {
+    "paxos_local/30": [
+      2000,
+      "new"
+    ]
+  }
+}

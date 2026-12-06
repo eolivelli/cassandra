@@ -1,0 +1,101 @@
+== dse-node-2.lab cc5 2026-10-16T12:00:37Z
+== settings (cassandra.yaml; no password)
+dse_release: '-'
+internode_compatibility_mode: DSE_6
+internode_encryption: all
+keystore: /opt/dse/resources/cassandra/conf/certs/node-keystore.p12
+legacy_port: 'false'
+product: cc5
+require_client_auth: 'true'
+require_endpoint_verification: 'true'
+ssl_storage_port: 7001
+storage_port: 7000
+store_type: PKCS12
+truststore: /opt/dse/resources/cassandra/conf/certs/node-truststore.p12
+
+== ss -ltnp (storage_port 7000, ssl_storage_port 7001)
+State  Recv-Q Send-Q Local Address:Port Peer Address:PortProcess                           
+LISTEN 0      512    192.168.57.12:7000      0.0.0.0:*    users:(("java",pid=39385,fd=337))
+LISTEN 0      512    192.168.57.12:7001      0.0.0.0:*    users:(("java",pid=39385,fd=163))
+== ss -tnp established (either end on 7000 or 7001)
+Recv-Q Send-Q Local Address:Port   Peer Address:Port Process                           
+0      0      192.168.57.12:38086 192.168.57.12:7000  users:(("java",pid=39385,fd=362))
+0      0      192.168.57.12:44816 192.168.57.11:7000  users:(("java",pid=39385,fd=342))
+0      0      192.168.57.12:44814 192.168.57.11:7000  users:(("java",pid=39385,fd=258))
+0      0      192.168.57.12:41012 192.168.57.14:7000  users:(("java",pid=39385,fd=340))
+0      0      192.168.57.12:7000  192.168.57.15:45156 users:(("java",pid=39385,fd=351))
+0      0      192.168.57.12:7000  192.168.57.16:58136 users:(("java",pid=39385,fd=357))
+0      0      192.168.57.12:39676 192.168.57.15:7000  users:(("java",pid=39385,fd=359))
+0      0      192.168.57.12:41738 192.168.57.16:7000  users:(("java",pid=39385,fd=354))
+0      0      192.168.57.12:49448 192.168.57.13:7000  users:(("java",pid=39385,fd=344))
+0      0      192.168.57.12:7000  192.168.57.16:56176 users:(("java",pid=39385,fd=373))
+0      0      192.168.57.12:7000  192.168.57.13:35348 users:(("java",pid=39385,fd=364))
+0      0      192.168.57.12:7000  192.168.57.15:45160 users:(("java",pid=39385,fd=360))
+0      0      192.168.57.12:7000  192.168.57.11:38676 users:(("java",pid=39385,fd=346))
+0      0      192.168.57.12:7000  192.168.57.14:48594 users:(("java",pid=39385,fd=371))
+0      0      192.168.57.12:7000  192.168.57.14:60354 users:(("java",pid=39385,fd=341))
+0      0      192.168.57.12:7000  192.168.57.12:38086 users:(("java",pid=39385,fd=363))
+0      0      192.168.57.12:57920 192.168.57.14:7000  users:(("java",pid=39385,fd=372))
+0      0      192.168.57.12:39666 192.168.57.15:7000  users:(("java",pid=39385,fd=353))
+0      0      192.168.57.12:36092 192.168.57.15:7000  users:(("java",pid=39385,fd=368))
+0      0      192.168.57.12:41754 192.168.57.16:7000  users:(("java",pid=39385,fd=361))
+0      0      192.168.57.12:41018 192.168.57.14:7000  users:(("java",pid=39385,fd=355))
+0      0      192.168.57.12:7000  192.168.57.11:47410 users:(("java",pid=39385,fd=257))
+0      0      192.168.57.12:57946 192.168.57.16:7000  users:(("java",pid=39385,fd=367))
+0      0      192.168.57.12:53912 192.168.57.13:7000  users:(("java",pid=39385,fd=365))
+0      0      192.168.57.12:7000  192.168.57.13:35336 users:(("java",pid=39385,fd=345))
+0      0      192.168.57.12:7000  192.168.57.14:60364 users:(("java",pid=39385,fd=352))
+0      0      192.168.57.12:7000  192.168.57.13:35364 users:(("java",pid=39385,fd=343))
+0      0      192.168.57.12:7000  192.168.57.16:56172 users:(("java",pid=39385,fd=349))
+0      0      192.168.57.12:49452 192.168.57.13:7000  users:(("java",pid=39385,fd=358))
+0      0      192.168.57.12:7000  192.168.57.11:38664 users:(("java",pid=39385,fd=339))
+0      0      192.168.57.12:7000  192.168.57.15:34288 users:(("java",pid=39385,fd=374))
+0      0      192.168.57.12:44830 192.168.57.11:7000  users:(("java",pid=39385,fd=350))
+== nodetool status
+Datacenter: dc1
+===============
+Status=Up/Down
+|/ State=Normal/Leaving/Joining/Moving
+--  Address        Load        Tokens  Owns  Host ID                               Rack 
+UN  192.168.57.13  831.62 KiB  8       ?     a64f18bc-df51-4712-af5e-a215d3606cec  rack2
+UN  192.168.57.12  842.17 KiB  8       ?     aafc3193-ee2a-4d64-94ff-60836afb48ab  rack1
+UN  192.168.57.11  848.31 KiB  8       ?     912643e6-6bcc-4486-881f-d7cf0cab7e1b  rack1
+
+Datacenter: dc2
+===============
+Status=Up/Down
+|/ State=Normal/Leaving/Joining/Moving
+--  Address        Load        Tokens  Owns  Host ID                               Rack 
+UN  192.168.57.16  779.03 KiB  8       ?     1c61464a-29ba-4f32-9802-36bbd92a4a0e  rack2
+UN  192.168.57.14  793.83 KiB  8       ?     6e23c0d3-0b7e-45ce-ae71-35713e7fb3fd  rack1
+UN  192.168.57.15  789.03 KiB  8       ?     19deaaba-ae75-4d42-91fb-2967563fe71f  rack1
+
+Note: Non-system keyspaces don't have the same replication settings, effective ownership information is meaningless
+== INFO "DSE 6 compatibility mode: also listening for TLS-only internode connections on" and the outbound connections since the last start
+last start: INFO  [main] 2026-10-16T11:38:56,975 Config.java:1405 - Node
+INFO  [main] 2026-10-16T11:39:00,915 InboundSockets.java:229 - DSE 6 compatibility mode: also listening for TLS-only internode connections on /192.168.57.12:7001 (ssl_storage_port) although legacy_ssl_storage_port_enabled is false, because DSE 6 nodes connect to this node on ssl_storage_port whenever internode_encryption (all) encrypts the connection
+== outbound connections since the last start
+INFO  [Messaging-EventLoop-3-1] 2026-10-16T11:39:06,632 OutboundConnection.java:1203 - /192.168.57.12:7000(/192.168.57.12:41012)->/192.168.57.14:7000-URGENT_MESSAGES-356f5382 successfully connected, version = 110, framing = LZ4, encryption = encrypted(factory=openssl;protocol=TLSv1.3;cipher=TLS_AES_128_GCM_SHA256)
+INFO  [Messaging-EventLoop-3-2] 2026-10-16T11:39:06,766 OutboundConnection.java:1203 - /192.168.57.12:7000(/192.168.57.12:50060)->/192.168.57.11:7000-URGENT_MESSAGES-ca2fcdd9 successfully connected, version = 11, framing = CRC, encryption = encrypted(factory=openssl;protocol=TLSv1.3;cipher=TLS_AES_256_GCM_SHA384)
+INFO  [Messaging-EventLoop-3-1] 2026-10-16T11:39:07,938 OutboundConnection.java:1203 - /192.168.57.12:7000(/192.168.57.12:39666)->/192.168.57.15:7000-URGENT_MESSAGES-d264010a successfully connected, version = 110, framing = LZ4, encryption = encrypted(factory=openssl;protocol=TLSv1.3;cipher=TLS_AES_128_GCM_SHA256)
+INFO  [Messaging-EventLoop-3-2] 2026-10-16T11:39:07,938 OutboundConnection.java:1203 - /192.168.57.12:7000(/192.168.57.12:34278)->/192.168.57.13:7000-URGENT_MESSAGES-e5b15a79 successfully connected, version = 11, framing = CRC, encryption = encrypted(factory=openssl;protocol=TLSv1.3;cipher=TLS_AES_256_GCM_SHA384)
+INFO  [Messaging-EventLoop-3-1] 2026-10-16T11:39:07,977 OutboundConnection.java:1203 - /192.168.57.12:7000(/192.168.57.12:41018)->/192.168.57.14:7000-SMALL_MESSAGES-2b949103 successfully connected, version = 110, framing = LZ4, encryption = encrypted(factory=openssl;protocol=TLSv1.3;cipher=TLS_AES_128_GCM_SHA256)
+INFO  [Messaging-EventLoop-3-2] 2026-10-16T11:39:08,008 OutboundConnection.java:1203 - /192.168.57.12:7000(/192.168.57.12:41738)->/192.168.57.16:7000-URGENT_MESSAGES-99eca570 successfully connected, version = 110, framing = LZ4, encryption = encrypted(factory=openssl;protocol=TLSv1.3;cipher=TLS_AES_128_GCM_SHA256)
+INFO  [Messaging-EventLoop-3-1] 2026-10-16T11:39:08,019 OutboundConnection.java:1203 - /192.168.57.12:7000(/192.168.57.12:50068)->/192.168.57.11:7000-SMALL_MESSAGES-bdd3d9db successfully connected, version = 11, framing = CRC, encryption = encrypted(factory=openssl;protocol=TLSv1.3;cipher=TLS_AES_256_GCM_SHA384)
+INFO  [Messaging-EventLoop-3-2] 2026-10-16T11:39:08,049 OutboundConnection.java:1203 - /192.168.57.12:7000(/192.168.57.12:34280)->/192.168.57.13:7000-SMALL_MESSAGES-5fea6101 successfully connected, version = 11, framing = CRC, encryption = encrypted(factory=openssl;protocol=TLSv1.3;cipher=TLS_AES_256_GCM_SHA384)
+INFO  [Messaging-EventLoop-3-1] 2026-10-16T11:39:08,208 OutboundConnection.java:1203 - /192.168.57.12:7000(/192.168.57.12:39676)->/192.168.57.15:7000-SMALL_MESSAGES-7ff4256f successfully connected, version = 110, framing = LZ4, encryption = encrypted(factory=openssl;protocol=TLSv1.3;cipher=TLS_AES_128_GCM_SHA256)
+INFO  [Messaging-EventLoop-3-2] 2026-10-16T11:39:08,934 OutboundConnection.java:1203 - /192.168.57.12:7000(/192.168.57.12:41754)->/192.168.57.16:7000-SMALL_MESSAGES-656cc36c successfully connected, version = 110, framing = LZ4, encryption = encrypted(factory=openssl;protocol=TLSv1.3;cipher=TLS_AES_128_GCM_SHA256)
+INFO  [Messaging-EventLoop-3-2] 2026-10-16T11:39:16,976 OutboundConnection.java:1203 - /192.168.57.12:7000(/192.168.57.12:38086)->/192.168.57.12:7000-SMALL_MESSAGES-96200df8 successfully connected, version = 110, framing = CRC, encryption = encrypted(factory=openssl;protocol=TLSv1.3;cipher=TLS_AES_128_GCM_SHA256)
+INFO  [Messaging-EventLoop-3-2] 2026-10-16T11:39:17,052 OutboundConnection.java:1203 - /192.168.57.12:7000(/192.168.57.12:36092)->/192.168.57.15:7000-LARGE_MESSAGES-4e6b1e09 successfully connected, version = 110, framing = LZ4, encryption = encrypted(factory=openssl;protocol=TLSv1.3;cipher=TLS_AES_128_GCM_SHA256)
+INFO  [Messaging-EventLoop-3-1] 2026-10-16T11:39:17,053 OutboundConnection.java:1203 - /192.168.57.12:7000(/192.168.57.12:57946)->/192.168.57.16:7000-LARGE_MESSAGES-0ee37ff5 successfully connected, version = 110, framing = LZ4, encryption = encrypted(factory=openssl;protocol=TLSv1.3;cipher=TLS_AES_128_GCM_SHA256)
+INFO  [Messaging-EventLoop-3-2] 2026-10-16T11:39:17,070 OutboundConnection.java:1203 - /192.168.57.12:7000(/192.168.57.12:57920)->/192.168.57.14:7000-LARGE_MESSAGES-962f2c91 successfully connected, version = 110, framing = LZ4, encryption = encrypted(factory=openssl;protocol=TLSv1.3;cipher=TLS_AES_128_GCM_SHA256)
+INFO  [Messaging-EventLoop-3-1] 2026-10-16T11:40:17,386 OutboundConnection.java:1203 - /192.168.57.12:7000(/192.168.57.12:36398)->/192.168.57.11:7000-LARGE_MESSAGES-566b4287 successfully connected, version = 11, framing = CRC, encryption = encrypted(factory=openssl;protocol=TLSv1.3;cipher=TLS_AES_256_GCM_SHA384)
+INFO  [Messaging-EventLoop-3-2] 2026-10-16T11:43:00,796 OutboundConnection.java:1203 - /192.168.57.12:7000(/192.168.57.12:48088)->/192.168.57.13:7000-URGENT_MESSAGES-6c766411 successfully connected, version = 11, framing = CRC, encryption = encrypted(factory=openssl;protocol=TLSv1.3;cipher=TLS_AES_256_GCM_SHA384)
+INFO  [Messaging-EventLoop-3-2] 2026-10-16T11:43:48,963 OutboundConnection.java:1203 - /192.168.57.12:7000(/192.168.57.12:49434)->/192.168.57.13:7000-URGENT_MESSAGES-d334ed02 successfully connected, version = 11, framing = CRC, encryption = encrypted(factory=openssl;protocol=TLSv1.3;cipher=TLS_AES_128_GCM_SHA256)
+INFO  [Messaging-EventLoop-3-2] 2026-10-16T11:43:49,880 OutboundConnection.java:1203 - /192.168.57.12:7000(/192.168.57.12:49448)->/192.168.57.13:7000-URGENT_MESSAGES-9eebba2d successfully connected, version = 110, framing = CRC, encryption = encrypted(factory=openssl;protocol=TLSv1.3;cipher=TLS_AES_128_GCM_SHA256)
+INFO  [Messaging-EventLoop-3-2] 2026-10-16T11:43:50,155 OutboundConnection.java:1203 - /192.168.57.12:7000(/192.168.57.12:49452)->/192.168.57.13:7000-SMALL_MESSAGES-c559ca5f successfully connected, version = 110, framing = CRC, encryption = encrypted(factory=openssl;protocol=TLSv1.3;cipher=TLS_AES_128_GCM_SHA256)
+INFO  [Messaging-EventLoop-3-1] 2026-10-16T11:43:58,560 OutboundConnection.java:1203 - /192.168.57.12:7000(/192.168.57.12:53912)->/192.168.57.13:7000-LARGE_MESSAGES-7f9eb1cf successfully connected, version = 110, framing = CRC, encryption = encrypted(factory=openssl;protocol=TLSv1.3;cipher=TLS_AES_128_GCM_SHA256)
+INFO  [Messaging-EventLoop-3-2] 2026-10-16T11:54:09,284 OutboundConnection.java:1203 - /192.168.57.12:7000(/192.168.57.12:45414)->/192.168.57.11:7000-URGENT_MESSAGES-fa659fd1 successfully connected, version = 11, framing = CRC, encryption = encrypted(factory=openssl;protocol=TLSv1.3;cipher=TLS_AES_128_GCM_SHA256)
+INFO  [Messaging-EventLoop-3-2] 2026-10-16T11:54:10,802 OutboundConnection.java:1203 - /192.168.57.12:7000(/192.168.57.12:44814)->/192.168.57.11:7000-URGENT_MESSAGES-e981f339 successfully connected, version = 110, framing = CRC, encryption = encrypted(factory=openssl;protocol=TLSv1.3;cipher=TLS_AES_128_GCM_SHA256)
+INFO  [Messaging-EventLoop-3-1] 2026-10-16T11:54:11,080 OutboundConnection.java:1203 - /192.168.57.12:7000(/192.168.57.12:44816)->/192.168.57.11:7000-SMALL_MESSAGES-d206e9e3 successfully connected, version = 110, framing = CRC, encryption = encrypted(factory=openssl;protocol=TLSv1.3;cipher=TLS_AES_128_GCM_SHA256)
+INFO  [Messaging-EventLoop-3-1] 2026-10-16T11:54:19,356 OutboundConnection.java:1203 - /192.168.57.12:7000(/192.168.57.12:44830)->/192.168.57.11:7000-LARGE_MESSAGES-bcaee2a7 successfully connected, version = 110, framing = CRC, encryption = encrypted(factory=openssl;protocol=TLSv1.3;cipher=TLS_AES_128_GCM_SHA256)

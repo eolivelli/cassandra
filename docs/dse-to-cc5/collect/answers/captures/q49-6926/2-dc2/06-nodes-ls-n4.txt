@@ -1,0 +1,16 @@
+/var/lib/cassandra/metadata:
+total 8
+drwxr-x---.  3 cassandra cassandra  72 Oct  9 10:29 .
+drwxr-x---. 13 cassandra cassandra 184 Oct  9 10:28 ..
+-rw-r--r--.  1 cassandra cassandra 154 Oct  9 10:29 dse-peers-seen
+-rw-r--r--.  1 cassandra cassandra 224 Oct  9 10:29 dse-upgrade-in-progress
+drwxr-xr-x.  3 cassandra cassandra 110 Oct  9 10:29 nodes
+
+/var/lib/cassandra/metadata/nodes:
+total 12
+drwxr-xr-x. 3 cassandra cassandra  110 Oct  9 10:29 .
+drwxr-x---. 3 cassandra cassandra   72 Oct  9 10:29 ..
+-rw-r--r--. 1 cassandra cassandra  220 Oct  9 10:29 .imported-by-cc5-4edea6c5-e95e-49ea-8d05-ddf09fddc10f
+-rw-r--r--. 1 cassandra cassandra  728 Oct  9 10:28 local
+-rw-r--r--. 2 cassandra cassandra 2391 Oct  9 10:25 peers
+drwxr-xr-x. 3 cassandra cassandra   38 Oct  9 10:28 snapshots

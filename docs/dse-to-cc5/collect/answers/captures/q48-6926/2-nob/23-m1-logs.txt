@@ -1,0 +1,100 @@
+
+PLAY [M1 log report] ***********************************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-2.lab]
+
+TASK [Assert m1_since is given] ************************************************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Gather service facts] ****************************************************
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-1.lab]
+
+TASK [Record the product this node runs] ***************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+
+TASK [Scan the log] ************************************************************
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-1.lab]
+
+TASK [Create the capture directory on the controller] **************************
+changed: [dse-node-1.lab -> localhost]
+
+TASK [Save the report on the controller] ***************************************
+changed: [dse-node-2.lab -> localhost]
+changed: [dse-node-3.lab -> localhost]
+changed: [dse-node-1.lab -> localhost]
+
+TASK [Report] ******************************************************************
+ok: [dse-node-1.lab] => {
+    "msg": [
+        "== dse-node-1.lab runs cc5, log window from 2026-10-08 15:32:03 UTC, 53 lines",
+        "handshake_errors=0",
+        "seed_gossip_version_11_warnings=0",
+        "nodesync_legacy_errors=0",
+        "legacy_node_write_errors_by_verb="
+    ]
+}
+ok: [dse-node-2.lab] => {
+    "msg": [
+        "== dse-node-2.lab runs dse, log window from 2026-10-08 15:32:03 UTC, 441 lines",
+        "handshake_errors=0",
+        "seed_gossip_version_11_warnings=0",
+        "nodesync_legacy_errors=0",
+        "legacy_node_write_errors_by_verb="
+    ]
+}
+ok: [dse-node-3.lab] => {
+    "msg": [
+        "== dse-node-3.lab runs dse, log window from 2026-10-08 15:32:03 UTC, 830 lines",
+        "handshake_errors=1",
+        "seed_gossip_version_11_warnings=0",
+        "nodesync_legacy_errors=0",
+        "legacy_node_write_errors_by_verb="
+    ]
+}
+
+TASK [Assert no DSE node logged a handshake error] *****************************
+skipping: [dse-node-1.lab]
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+[ERROR]: Task failed: Action failed: dse-node-3.lab logged handshake errors since 2026-10-08 15:32:03: see captures/q48-nob/logs-rollback/logs-dse-node-3.lab.txt
+Origin: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/m1-logs.yml:89:7
+
+87         msg: "{{ m1_log.stdout_lines[:5] }}"
+88
+89     - name: Assert no DSE node logged a handshake error
+         ^ column 7
+
+fatal: [dse-node-3.lab]: FAILED! => {
+    "assertion": "(m1_log.stdout | regex_search('handshake_errors=(\\\\d+)', '\\\\1') | first | int) == 0",
+    "changed": false,
+    "evaluated_to": false,
+    "msg": "dse-node-3.lab logged handshake errors since 2026-10-08 15:32:03: see captures/q48-nob/logs-rollback/logs-dse-node-3.lab.txt"
+}
+
+PLAY RECAP *********************************************************************
+dse-node-1.lab             : ok=8    changed=2    unreachable=0    failed=0    skipped=1    rescued=0    ignored=0   
+dse-node-2.lab             : ok=8    changed=1    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+dse-node-3.lab             : ok=7    changed=1    unreachable=0    failed=1    skipped=0    rescued=0    ignored=0   
+

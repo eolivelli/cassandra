@@ -1,0 +1,15 @@
+[2026-10-08 20:06:23,700] Starting repair command #1 (bc75e1a0-c353-11f1-b4bf-97c55b3aa5dc), repairing keyspace system_auth with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: {}, dataCenters: {}, hosts: {}, previewKind: NONE, # of ranges: 8, pull repair: false, force repair: false)
+[2026-10-08 20:06:23,730] Endpoint not alive: /192.168.57.13
+[2026-10-08 20:06:23,733] Repair command #1 finished with error
+2026-10-08 20:06:23,738: error: Repair job has failed with the error message: [2026-10-08 20:06:23,730] Endpoint not alive: /192.168.57.13
+-- StackTrace --
+java.lang.RuntimeException: Repair job has failed with the error message: [2026-10-08 20:06:23,730] Endpoint not alive: /192.168.57.13
+	at org.apache.cassandra.tools.RepairRunner.progress(RepairRunner.java:136)
+	at org.apache.cassandra.utils.progress.jmx.JMXNotificationProgressListener.handleNotification(JMXNotificationProgressListener.java:77)
+	at java.management/com.sun.jmx.remote.internal.ClientNotifForwarder$NotifFetcher.dispatchNotification(ClientNotifForwarder.java:633)
+	at java.management/com.sun.jmx.remote.internal.ClientNotifForwarder$NotifFetcher.doRun(ClientNotifForwarder.java:555)
+	at java.management/com.sun.jmx.remote.internal.ClientNotifForwarder$NotifFetcher.run(ClientNotifForwarder.java:474)
+	at java.management/com.sun.jmx.remote.internal.ClientNotifForwarder$LinearExecutor.lambda$execute$0(ClientNotifForwarder.java:108)
+	at java.base/java.lang.Thread.run(Thread.java:829)
+
+exit=2

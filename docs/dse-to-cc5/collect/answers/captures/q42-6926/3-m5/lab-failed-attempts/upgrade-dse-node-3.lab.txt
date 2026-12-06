@@ -1,0 +1,83 @@
+
+PLAY [Refuse to upgrade an unhealthy cluster] **********************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-3.lab]
+
+TASK [Read the ring state] *****************************************************
+ok: [dse-node-3.lab]
+
+TASK [Assert every node is Up/Normal] ******************************************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Read the schema versions] ************************************************
+ok: [dse-node-3.lab]
+
+TASK [Assert one schema version per product population] ************************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+PLAY [Upgrade dse-node-3.lab to CC5] *******************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-3.lab]
+
+TASK [Fix the upgrade timestamp for the whole play] ****************************
+ok: [dse-node-3.lab]
+
+TASK [Read the DSE release of this node] ***************************************
+ok: [dse-node-3.lab]
+
+TASK [Fix the SAI on-disk version DSE 6.9.26 writes] ***************************
+ok: [dse-node-3.lab]
+
+TASK [Flush every table] *******************************************************
+changed: [dse-node-3.lab]
+
+TASK [Snapshot every keyspace before the upgrade] ******************************
+changed: [dse-node-3.lab]
+
+TASK [Create the rollback directory] *******************************************
+changed: [dse-node-3.lab]
+
+TASK [Back up the DSE configuration and node metadata] *************************
+changed: [dse-node-3.lab] => (item=/opt/dse/resources/cassandra/conf/cassandra.yaml)
+changed: [dse-node-3.lab] => (item=/opt/dse/resources/dse/conf/dse.yaml)
+changed: [dse-node-3.lab] => (item=/opt/dse/resources/cassandra/conf/cassandra-rackdc.properties)
+changed: [dse-node-3.lab] => (item=/var/lib/cassandra/metadata/nodes/local)
+changed: [dse-node-3.lab] => (item=/var/lib/cassandra/metadata/nodes/peers)
+
+TASK [Record the pending hints and the ring as seen before the switch] *********
+changed: [dse-node-3.lab]
+
+TASK [Remember the latest rollback point] **************************************
+changed: [dse-node-3.lab]
+
+TASK [Drain and stop DSE] ******************************************************
+included: dse for dse-node-3.lab
+
+TASK [dse : Check whether DSE is running on dse-node-3.lab] ********************
+ok: [dse-node-3.lab]
+
+TASK [dse : Drain dse-node-3.lab] **********************************************
+changed: [dse-node-3.lab]
+
+TASK [dse : Stop DSE on dse-node-3.lab] ****************************************
+[ERROR]: Task failed: Timeout (12s) waiting for privilege escalation prompt:
+Origin: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/roles/dse/tasks/drain_stop.yml:20:3
+
+18   when: dse_service_state.status.ActiveState | default('') == 'active'
+19
+20 - name: Stop DSE on {{ inventory_hostname }}
+     ^ column 3
+
+fatal: [dse-node-3.lab]: UNREACHABLE! => {"changed": false, "msg": "Task failed: Timeout (12s) waiting for privilege escalation prompt:", "unreachable": true}
+
+PLAY RECAP *********************************************************************
+dse-node-3.lab             : ok=18   changed=7    unreachable=1    failed=0    skipped=0    rescued=0    ignored=0   
+

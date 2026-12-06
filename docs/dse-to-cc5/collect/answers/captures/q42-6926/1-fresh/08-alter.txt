@@ -1,0 +1,14 @@
+
+ table_name | nodesync
+------------+--------------------------------------------
+  batched_a | {'enabled': 'true', 'incremental': 'true'}
+  batched_b | {'enabled': 'true', 'incremental': 'true'}
+     canary | {'enabled': 'true', 'incremental': 'true'}
+   counters | {'enabled': 'true', 'incremental': 'true'}
+        lwt | {'enabled': 'true', 'incremental': 'true'}
+    scratch | {'enabled': 'true', 'incremental': 'true'}
+   ttl_tomb |                       {'enabled': 'false'}
+  types_all | {'enabled': 'true', 'incremental': 'true'}
+       wide | {'enabled': 'true', 'incremental': 'true'}
+
+(9 rows)

@@ -1,0 +1,8 @@
+== node 1
+total 0
+drwxr-x---.  2 cassandra cassandra   6 Oct  5 17:33 .
+drwxr-x---. 12 cassandra cassandra 168 Oct  5 15:25 ..
+== node 2
+total 0
+drwxr-x---.  2 cassandra cassandra   6 Oct  5 17:33 .
+drwxr-x---. 12 cassandra cassandra 168 Oct  5 15:25 ..
