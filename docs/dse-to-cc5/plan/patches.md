@@ -11158,3 +11158,17 @@ for byte those of the source, author and committer `Enrico Olivelli <enrico.oliv
    refresh of P39, is the owner's call. Until then the five documents do not change.
    *Answered (3es, 2026-11-17): the check ran locally on 2026-11-16 (P40's entry, "Not proven"), its result is in the
    reference's Validated list and its section 2, approved by the owner; no "Not validated" entry is needed.*
+
+### 10.3 The documents after the simplification round (2026-12-06)
+
+The six reader documents follow the simplified series (top: P38 `673f0404142`): every row of the round's docs ledger
+applied or recorded as nothing to change, every quoted text checked against that code, the remedies of every preflight
+finding (both profiles) in `PREFLIGHT.md` and of every refusal in the runbooks' appendix A, the DSE yaml -> HCD yaml
+mapping in `RUNBOOK.md` section 3b step 3 (the preflight no longer prints it). New operator rules: a lost node is
+assassinated (removenode refused), repair after the upgrade; role and permission statements frozen with the schema; no
+grant change between the preflight and the end of the upgrade; peers' workloads checked by the preflight only; DSE
+hints delivered in place; DSE 5.1: nodes added or replaced only after the permission index fill is logged,
+`nodetool upgradesstables` on every node before any rollback, `nodetool scrub --reinsert-overflowed-ttl` on DSE 5.1
+before the upgrade, a write at `ANY` whose hint is refused times out. `RUNBOOK.md` 2.6, `RUNBOOK-DSE51.md` 1.3.
+`tools/check-runbook-split.sh`: labels of `s6-paxos` and `s6-batch` follow the new headings. Working notes, checklist
+and open items: `~/hcd608-rework/simplify/wp17-docs/` (not committed). Lab: nothing of this round ran on real DSE.
