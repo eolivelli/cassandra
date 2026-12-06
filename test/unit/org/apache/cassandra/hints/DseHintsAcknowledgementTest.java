@@ -104,7 +104,7 @@ public class DseHintsAcknowledgementTest
     /** The id DSE maps {@code HINTS.HINT} to at the OSS dialect (an acked request). */
     private static final int DSE_HINT_VERB = 1;
     /** The WARN about a page a DSE 6 node did not acknowledge in full (HintsDispatcher): node, count, file. */
-    private static final String WARNING = "Hints not acknowledged by DSE 6 node %s: %d in file %s; " +
+    private static final String WARNING = "Hints not acknowledged by DSE node %s: %d in file %s; " +
                                           "see RUNBOOK-REFERENCE.md \"Hints to DSE nodes\"";
 
     /**
@@ -739,7 +739,7 @@ public class DseHintsAcknowledgementTest
     private List<String> dse6Warnings()
     {
         return dispatcherWarnings().stream()
-                                   .filter(m -> m.startsWith("Hints not acknowledged by DSE 6 node "))
+                                   .filter(m -> m.startsWith("Hints not acknowledged by DSE node "))
                                    .collect(Collectors.toList());
     }
 
