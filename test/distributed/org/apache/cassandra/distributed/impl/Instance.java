@@ -120,6 +120,7 @@ import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.net.NoPayload;
 import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.nodes.Nodes;
+import org.apache.cassandra.schema.Dse51ColumnTypes;
 import org.apache.cassandra.schema.Dse51Compressors;
 import org.apache.cassandra.schema.MigrationCoordinator;
 import org.apache.cassandra.schema.Schema;
@@ -686,6 +687,7 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
                 {
                     DseNonCoreTraces.verifyAtStartup();
                     Dse51Compressors.verifyAtStartup();
+                    Dse51ColumnTypes.verifyAtStartup();
                 }
                 catch (StartupException e)
                 {

@@ -159,9 +159,9 @@ public abstract class AlterSchemaStatement implements CQLStatement.SingleKeyspac
     /**
      * A schema statement under the schema freeze of a DSE mode, or in the DSE 5.1 mode, client or internal: applied
      * like the statement, by the same handler under the same lock, it refuses a frozen result that differs from the
-     * schema, so a statement that changes nothing runs, and a compressor DSE 5.1 does not read. The statement is
-     * applied in full first, so one that fails to apply fails with its own error. It holds no state: a handler may
-     * apply it more than once, and each application counts its refusal.
+     * schema, so a statement that changes nothing runs, and a compressor or column type DSE 5.1 does not read. The
+     * statement is applied in full first, so one that fails to apply fails with its own error. It holds no state: a
+     * handler may apply it more than once, and each application counts its refusal.
      */
     private static final class DseSchemaStatement implements SchemaTransformation
     {
@@ -179,6 +179,7 @@ public abstract class AlterSchemaStatement implements CQLStatement.SingleKeyspac
             if (DseUpgradeGuards.schemaChangesFrozen() && !Keyspaces.diff(schema, after).isEmpty())
                 DseUpgradeGuards.refuseSchemaChange();
             Dse51Compressors.checkSchemaChange(schema, after);
+            Dse51ColumnTypes.checkSchemaChange(schema, after);
             return after;
         }
 
