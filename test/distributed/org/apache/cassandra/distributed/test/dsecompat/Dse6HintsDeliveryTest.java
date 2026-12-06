@@ -83,8 +83,8 @@ public class Dse6HintsDeliveryTest extends DseDialectTestBase
             try
             {
                 startHintsDispatch(node);
-                awaitAsserted(60, () -> assertThat(cluster.get(node).logs().grep("Hints not acknowledged by DSE 6 node .*: \\d+ in file " +
-                                                                                 dseFile.getFileName())
+                String warn = "Hints not acknowledged by DSE node .*: \\d+ in file " + dseFile.getFileName();
+                awaitAsserted(60, () -> assertThat(cluster.get(node).logs().grep(warn)
                                                           .getResult()).isNotEmpty());
                 assertThat(cluster.get(DSE).executeInternal("SELECT count(*) FROM " + FIXTURE_TABLE)[0][0]).isEqualTo(0L);
                 assertUntouched(cluster, node, dseFiles);

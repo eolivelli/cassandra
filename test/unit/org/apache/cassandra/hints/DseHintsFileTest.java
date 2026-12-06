@@ -59,7 +59,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * What the hints catalog does with a hints file left behind by DataStax Enterprise 6 on a node upgraded in place
- * ({@code <host id>-<timestamp>-v1.hints}, descriptor version -1): with {@code NONE} nothing; in the DSE 6
+ * ({@code <host id>-<timestamp>-v1.hints}, descriptor version -1): outside the DSE 6 modes nothing; in the DSE 6
  * compatibility mode it loads the file as it is, for dispatch in place ({@link DseHintsInPlaceTest}).
  */
 public class DseHintsFileTest
@@ -153,17 +153,25 @@ public class DseHintsFileTest
         assertLeftInPlace(directory, dseFile, "java.lang.ClassCastException");
     }
 
-    /** Outside the mode a file named as this software names its files is loaded, whatever version its header has. */
+    /**
+     * Outside the DSE 6 modes (here NONE and DSE_5_1) a file named as this software names its files is loaded,
+     * whatever version its header has.
+     */
     @Test
-    public void noneModeLoadsAFileOfThisSoftwaresNameWithVersionMinusOne() throws IOException
+    public void nonDse6ModesLoadAFileOfThisSoftwaresNameWithVersionMinusOne() throws IOException
     {
-        File directory = new File(folder.newFolder());
-        Path dseFile = DseFixtures.writeDseHintsFile(DseVersion.DSE_6_8_65, directory.toPath(), UUID.randomUUID(),
-                                                     1L, 1L);
-        Files.move(dseFile, dseFile.resolveSibling(dseFile.getFileName().toString().replace("-v1.hints", "-2.hints")));
-        // the fixture writer writes no statistics companion: only its absence is logged
-        assertThat(loadAndCollectWarnings(directory, DatabaseDescriptor.getStorageCompatibilityMode(), 1))
-        .singleElement().asString().startsWith("Cannot find stats component ");
+        for (StorageCompatibilityMode mode : List.of(StorageCompatibilityMode.NONE, StorageCompatibilityMode.DSE_5_1))
+        {
+            File directory = new File(folder.newFolder());
+            Path dseFile = DseFixtures.writeDseHintsFile(DseVersion.DSE_6_8_65, directory.toPath(), UUID.randomUUID(),
+                                                         1L, 1L);
+            String name = dseFile.getFileName().toString().replace("-v1.hints", "-2.hints");
+            Files.move(dseFile, dseFile.resolveSibling(name));
+            // the fixture writer writes no statistics companion: only its absence is logged
+            assertThat(loadAndCollectWarnings(directory, mode, 1)).as("warnings in " + mode)
+                                                                  .singleElement().asString()
+                                                                  .startsWith("Cannot find stats component ");
+        }
     }
 
     /** Loads the catalog in the DSE 6 mode: the file is not loaded, stays as written, and one WARN gives the reason. */
@@ -178,6 +186,7 @@ public class DseHintsFileTest
         assertThat(list(directory)).contains(dseFile.getFileName().toString());
     }
 
+    /** A DSE 6 hints file is loaded only in the DSE 6 mode: DSE_5_1 leaves it as it is, as NONE does. */
     @Test
     public void dseHintsFileIsNeitherLoadedNorTouchedInDse51Mode() throws IOException
     {
