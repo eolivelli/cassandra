@@ -133,8 +133,9 @@ public final class DseDialectVersions
      * only DSE sends is recorded whatever gossip says: the peer was rolled back to DSE.
      *
      * @param requestedVersion the version the peer's first message requested
+     * @param type the connection type of the peer's first message
      */
-    static void recordHandshakeVersion(InetAddressAndPort peer, int version, int requestedVersion)
+    static void recordHandshakeVersion(InetAddressAndPort peer, int version, int requestedVersion, ConnectionType type)
     {
         EndpointMessagingVersions versions = MessagingService.instance().versions;
         boolean keep;
@@ -142,10 +143,12 @@ public final class DseDialectVersions
         Integer kept = null;
         synchronized (versions)
         {
-            // a 4.0-style first message also carries 12 in its legacy byte (acceptVersions.min of a node without the
-            // mode): only a pre-4.0 handshake, at the dialect, can be one only DSE sends
+            // only a pre-4.0 handshake can be DSE's (a 4.0-style one carries 12 in its legacy byte too); DSE leaves the
+            // connection type bits at 0, which this software's pre-4.0 first messages always set
             boolean onlyDseSendsIt = version < VERSION_40
-                                     && (requestedVersion == DseCompat.DSE_VERSION_BYTE || requestedVersion == DseCompat.NET_VERSION_PUBLISHED);
+                                     && (type == ConnectionType.LEGACY_MESSAGES
+                                         || requestedVersion == DseCompat.DSE_VERSION_BYTE
+                                         || requestedVersion == DseCompat.NET_VERSION_PUBLISHED);
             // a NET_VERSION of 12 or more but not a DSE one (256 or more) shows a node of this software
             int gossiped = DsePeers.gossipedNetVersion(Gossiper.instance.getEndpointStateForEndpoint(peer));
             keep = version < VERSION_40 && !onlyDseSendsIt

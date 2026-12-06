@@ -610,12 +610,13 @@ public class Dse6StartupChecksTest
     public void dse6RefusesADseVersionItMayNotGossip() throws Exception
     {
         dse6();
-        assertThat(new StartupChecks().withDefaultTests().getPreFlightChecks()).contains(DseStartupChecks.checkDse6GossipedDseVersion);
-        assertThat(logsOf(Level.WARN, () -> DseStartupChecks.checkDse6GossipedDseVersion.execute(OPTIONS))).isEmpty();
+        assertThat(new StartupChecks().withDefaultTests().getPreFlightChecks())
+        .contains(DseStartupChecks.checkGossipedDseVersion);
+        assertThat(logsOf(Level.WARN, () -> DseStartupChecks.checkGossipedDseVersion.execute(OPTIONS))).isEmpty();
         assertThat(DseCompat.gossipedDseVersion()).isEqualTo("6.8.1");
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_VERSION, "6.8.1"))
         {
-            DseStartupChecks.checkDse6GossipedDseVersion.execute(OPTIONS);
+            DseStartupChecks.checkGossipedDseVersion.execute(OPTIONS);
             assertThat(DseCompat.gossipedDseVersion()).isEqualTo("6.8.1");
         }
         for (String refused : new String[]{ "6.8.0", "6.8.2", "6.8.2-SNAPSHOT", "6.9.0", "7.0.0", "6.0.18", "6.8", "06.8.1", "6.8.1 ", "6.8.1+x",
@@ -623,7 +624,7 @@ public class Dse6StartupChecksTest
         {
             try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_VERSION, refused))
             {
-                assertThatThrownBy(() -> DseStartupChecks.checkDse6GossipedDseVersion.execute(OPTIONS))
+                assertThatThrownBy(() -> DseStartupChecks.checkGossipedDseVersion.execute(OPTIONS))
                 .as("'%s'", refused)
                 .isInstanceOf(StartupException.class)
                 .hasMessage(STORAGE_COMPATIBILITY_MODE_DSE_VERSION.getKey() + " is '" + refused + "': it must be '6.8.1' or 'none'");
@@ -631,7 +632,7 @@ public class Dse6StartupChecksTest
         }
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_VERSION, DseCompat.NO_DSE_VERSION))
         {
-            List<String> warnings = logsOf(Level.WARN, () -> DseStartupChecks.checkDse6GossipedDseVersion.execute(OPTIONS));
+            List<String> warnings = logsOf(Level.WARN, () -> DseStartupChecks.checkGossipedDseVersion.execute(OPTIONS));
             assertThat(warnings).containsExactly("This node gossips no DSE version (" + STORAGE_COMPATIBILITY_MODE_DSE_VERSION.getKey() +
                                                  "=none): the index range reads of DSE nodes to it fail unless they run with " +
                                                  "-Ddse.disable_endpoint_group_range_reads=true");
@@ -645,7 +646,7 @@ public class Dse6StartupChecksTest
         none();
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_VERSION, "6.9.0"))
         {
-            assertThat(logsOf(Level.WARN, () -> DseStartupChecks.checkDse6GossipedDseVersion.execute(OPTIONS))).isEmpty();
+            assertThat(logsOf(Level.WARN, () -> DseStartupChecks.checkGossipedDseVersion.execute(OPTIONS))).isEmpty();
             Map<ApplicationState, VersionedValue> states = new EnumMap<>(ApplicationState.class);
             DseCompat.addDseState(states, new VersionedValue.VersionedValueFactory(DatabaseDescriptor.getPartitioner()));
             assertThat(states).isEmpty();
