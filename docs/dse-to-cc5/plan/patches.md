@@ -11181,3 +11181,13 @@ DSE's automatic grants; the refused hint at `ANY` named as a hint too large; the
 re-upgrade, the `pre-scrub` snapshots. With them the docs ledger's last two rows: DSE 6 hints files in the DSE 6 modes
 only, and the `DSE peers` of `nodetool compatstatus` in every mode. Findings 1, 2, 4, 5, 6 and 11 are product or tool
 items, not applied here.
+
+Then the local DSE 6.9.26 lab of the simplified code (`~/hcd608-rework/simplify/lab-dse6/REPORT.md`, 2026-12-06), its
+document findings: `SSTABLE_WITHOUT_TOC` written as blocking (the tool change follows), remedy `nodetool
+upgradesstables -a` on DSE and the inspection again after the full repairs, and section 6 "The first start exits"
+(`s6-first-start`, new anchor, label added to `tools/check-runbook-split.sh`); the gossip pause of `assassinate`; the
+`No DSE6 peer metadata` WARN on every node (the reference still quoted an old text); the hints directory instead of
+`listpendinghints` (`error: null`, open file); A.2's import WARN not seen on a re-upgrade; a live seed needed to start;
+the handshake ERRORs caused by this software's tools on DSE nodes; the `REVOKE ALL` warning, `IF [NOT] EXISTS`
+statements that change nothing, the NodeSync reconnections, `describecluster` on an upgraded node, the
+`paxos-reads-local-serial.cql` name. `dse_security` on DSE 6 stays a check.

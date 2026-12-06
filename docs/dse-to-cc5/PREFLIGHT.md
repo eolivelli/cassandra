@@ -393,12 +393,13 @@ TLS settings is checked by the aggregate (section 4).
   directories once their data is safe.
 - **`OLDER_TRIE`**, info: `trie sstables older than bb: ...` (DSE 6.0 to 6.7), which HCD 2.0 reads as they are.
   Nothing to do.
-- **`SSTABLE_WITHOUT_TOC`**, warning: `sstables without a TOC.txt: <table>: <n> (<first name>, ...)`. HCD 2.0 writes
-  the missing one when it opens them. Find out why before the upgrade: right after a repair or another streaming
-  operation, DSE's zero-copy streaming is a likely cause for a `ba` or `bb` sstable; if DSE's `system.log` (or its
-  archives) has `ZeroCopySSTableWriter ... Writing partial component DATA to <the sstable's Data.db file>` (or
-  `Writing entire component DATA to ...`) for every such sstable of the table, accept the warning (list them all with
-  `ls` in the table directory); otherwise look for an incomplete copy or restore, or a damaged disk.
+- **`SSTABLE_WITHOUT_TOC`**, blocking: `sstables without a TOC.txt: <table>: <n> (<first name>, ...)`. Right after a
+  repair or another streaming operation, DSE's zero-copy streaming is the likely cause for a `ba` or `bb` sstable (DSE's
+  `system.log` or its archives have `ZeroCopySSTableWriter ... Writing partial component DATA to <the sstable's Data.db
+  file>`); HCD 2.0's first start can exit on such an sstable (troubleshooting: runbook section 6). On this DSE node run
+  `nodetool upgradesstables -a <keyspace> <table>` for each table named, then the inspection again, until the finding is
+  gone. Full repairs create such sstables: run the inspection after them. With another cause (an incomplete copy or
+  restore, a damaged disk), report to the upgrade owner.
 - **`TXN_LOG_UNREADABLE`**, warning: `transaction logs that cannot be read, every sstable of their directory checked:
   <list>`. HCD 2.0 refuses to start while such a log remains: run the tool again once DSE's operation is over; a log
   left after DSE's drain and stop must go (restart DSE) before the upgrade.
@@ -420,10 +421,10 @@ TLS settings is checked by the aggregate (section 4).
   <dir>: <error>`. Before the node is upgraded, wait until the files for DSE nodes are delivered and gone (section 3b
   step 0); the files for upgraded nodes are delivered by HCD 2.0 in place. Warning: `DSE hints files for host ids
   neither in nodes/local nor in nodes/peers: <list>[; nodes/peers is missing (NO_PEERS_FILE)]`: find out which nodes
-  they were for; HCD 2.0 keeps such files and lists them in `nodetool listpendinghints`: remove them with
-  `nodetool truncatehints` after the upgrade, or before it on DSE (with `NO_PEERS_FILE`, the peers file was probably
-  lost: report to the upgrade owner). Info: `DSE hints files for host ids not checked, nodes/local or nodes/peers not
-  read: <list>`: fix what keeps those files from being read, then run the tool again.
+  they were for; HCD 2.0 keeps such files (and `nodetool listpendinghints` fails with `error: null` while they are
+  there): remove them with `nodetool truncatehints` after the upgrade, or before it on DSE (with `NO_PEERS_FILE`, the
+  peers file was probably lost: report to the upgrade owner). Info: `DSE hints files for host ids not checked,
+  nodes/local or nodes/peers not read: <list>`: fix what keeps those files from being read, then run the tool again.
 - **`NON_DSE_HINTS`**, warning: `hints files DSE did not write: <list>` (left by an earlier run of HCD 2.0). Remove
   them as the rollback procedure says (section 4).
 - **`HINTS`**, info: `no hints directory at <dir>`. Nothing to do.
@@ -610,17 +611,18 @@ after the run (`Run the tool again if DSE does not start before <time>.`): if DS
 tool again, and run the reads of the new files.
 
 **The cqlsh files.** With `--cql <file>`, the tool writes the `SERIAL` reads to `<file>` and the `LOCAL_SERIAL` reads to
-`<file>-local-serial.cql` (`<file>` without its `.cql`), deleting both files of an earlier run first; without it, it
-prints both. Each file's header says how to run it (`-- Run it through another node, with every other replica of these
-partitions up: cqlsh <node> -f <this file>.` / `-- Run it through another node of data center <dc>, with every replica
-of that data center up: ...`): through a DSE node while one exists, as a role with `SELECT` on these tables, never the
-`LOCAL_SERIAL` file through a node of another data center. `-- Run it again until no statement fails. Do not start DSE
-before every read has succeeded.` (a statement fails with `Unavailable`, a timeout, `CasWriteUnknownResult`). With
-`NEEDS_ATTENTION`, each file starts with `-- INCOMPLETE: <n> partitions need a decision; the report lists <n>
-problems. See the report before running this file.` (what applies) or `-- NOTE: this file leaves nothing out; the
-other serial consistency needs attention.` The JSON report (`kind` `paxos_rollback`,
-`format_version` 1) has the data center and its source, the snapshot, `valid_until`, the directories and sstables
-read, the `partitions` with their reads, the `problems` and the cqlsh files written.
+`<file>-local-serial.cql` (`<file>` without its `.cql`: `--cql /tmp/paxos-reads.cql` writes
+`/tmp/paxos-reads-local-serial.cql`), deleting both files of an earlier run first; without it, it prints both. Each
+file's header says how to run it (`-- Run it through another node, with every other replica of these partitions up:
+cqlsh <node> -f <this file>.` / `-- Run it through another node of data center <dc>, with every replica of that data
+center up: ...`): through a DSE node while one exists, as a role with `SELECT` on these tables, never the `LOCAL_SERIAL`
+file through a node of another data center. `-- Run it again until no statement fails. Do not start DSE before every
+read has succeeded.` (a statement fails with `Unavailable`, a timeout, `CasWriteUnknownResult`). With `NEEDS_ATTENTION`,
+each file starts with `-- INCOMPLETE: <n> partitions need a decision; the report lists <n> problems. See the report
+before running this file.` (what applies) or `-- NOTE: this file leaves nothing out; the other serial consistency needs
+attention.` The JSON report (`kind` `paxos_rollback`, `format_version` 1) has the data center and its source, the
+snapshot, `valid_until`, the directories and sstables read, the `partitions` with their reads, the `problems` and the
+cqlsh files written.
 
 ## 6. What the tool does not check
 
