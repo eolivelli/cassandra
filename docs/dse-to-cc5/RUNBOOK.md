@@ -1399,10 +1399,9 @@ one more rolling restart sets `NONE` (below).
 - <a id="s5-f1"></a>F1. Refuse unless all of these hold: `systemctl is-active dse` is inactive on every node; P1 on
   every node of every data center and one schema version; on every node `compatstatus` shows
   `DSE peers                    : 0`; on every node no `<host id>-<ts>-v1.hints` file is left in the hints directory
-  (its `-Statistics.hints` and `.crc32` companions go with it; `ls <hints_dir>`, not `nodetool listpendinghints`,
-  section 4 step 2): a DSE file still there when the node leaves the DSE 6 mode is no longer loaded. A DSE
-  file for a host not in the ring stays on disk: `nodetool truncatehints` on that node removes it (F3 brings its
-  writes). Monitoring green.
+  (its `.crc32` companion goes with it; `ls <hints_dir>`, not `nodetool listpendinghints`, section 4 step 2): a DSE file
+  still there when the node leaves the DSE 6 mode is no longer loaded. A DSE file for a host not in the ring stays on
+  disk: `nodetool truncatehints` on that node removes it (F3 brings its writes). Monitoring green.
 - <a id="s5-f2"></a>F2. One node at a time (with several data centers, one data center after the other): set
   `storage_compatibility_mode: UPGRADING`, and remove any `-Dcassandra.trie_index_format_version` line from
   `conf/jvm-server.options` (left by an earlier version of this runbook; nothing else to change); `nodetool
@@ -1809,8 +1808,8 @@ same remedy.
 * WARN `Left DSE 6 hints file <path> in place, it cannot be dispatched: <reason>` (a compressed or encrypted file, a
   `-v1` name with another version, a header failing its checksum, a file cut short or with unreadable parameters) — the
   file is not loaded, and F1 fails while it is there. Stop the upgrade and report it: the upgrade owner decides between
-  a rollback of this node (DSE delivers its own file) and moving the file, with its `-Statistics.hints` and `.crc32`
-  companions, out of the hints directory, F3 then bringing its writes.
+  a rollback of this node (DSE delivers its own file) and moving the file, with its `.crc32` companion, out of the hints
+  directory, F3 then bringing its writes.
 * WARN `Marked DSE 6 hints file <file> as corrupt, left in place: <cause>` (a damaged record, a hint that does not
   decode) — never the disk failure policy; tried again at the next start. If it stays, report it;
   `nodetool truncatehints` deletes it, and F3 brings its writes.
