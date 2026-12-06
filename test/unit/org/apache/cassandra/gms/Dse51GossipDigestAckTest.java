@@ -25,7 +25,6 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.io.util.DataInputBuffer;
@@ -34,8 +33,8 @@ import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.net.Verb;
-import org.apache.cassandra.nodes.DseNodeWorkloads;
 import org.apache.cassandra.utils.JsonUtils;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -48,8 +47,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class Dse51GossipDigestAckTest
 {
     private static final Dse51Fixtures DSE51 = DseFixtures.dse51();
+    /** The last ordinal DSE 5.1 knows. */
+    private static final int DSE51_MAX_ORDINAL = 24;
 
-    private InternodeCompatibilityMode modeBefore;
+    private StorageCompatibilityMode modeBefore;
 
     @BeforeClass
     public static void init()
@@ -60,14 +61,14 @@ public class Dse51GossipDigestAckTest
     @Before
     public void dse51Mode()
     {
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
     }
 
     @After
     public void restore()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
     }
 
     @Test
@@ -83,7 +84,7 @@ public class Dse51GossipDigestAckTest
         }
         assertThat(message.verb()).isEqualTo(Verb.GOSSIP_DIGEST_ACK);
 
-        Map<InetAddressAndPort, EndpointState> states = message.payload.getEndpointStateMap(sender);
+        Map<InetAddressAndPort, EndpointState> states = message.payload.getEndpointStateMap();
         assertThat(states.keySet().stream().map(a -> a.getHostAddress(false)).collect(Collectors.toSet()))
         .containsExactlyInAnyOrder("127.0.51.11", "127.0.51.12", "127.0.51.13");
         for (Map.Entry<InetAddressAndPort, EndpointState> e : states.entrySet())
@@ -93,18 +94,17 @@ public class Dse51GossipDigestAckTest
             assertThat(value(state, ApplicationState.RELEASE_VERSION)).as(node)
                                                                       .isEqualTo(Dse51Fixtures.RELEASE_VERSION);
             assertThat(value(state, ApplicationState.NET_VERSION)).as(node).isEqualTo("11");
-            assertThat(DsePeers.gossipedDseRelease(state)).as(node).isEqualTo(Dse51Fixtures.DSE_VERSION);
-            assertThat(DsePeers.gossipsDseVersion(state)).as(node).isTrue();
+            assertThat(DsePeers.gossipedNetVersion(state)).as(node).isEqualTo(MessagingService.VERSION_3014);
+            assertThat(DsePeers.gossipedDseVersion(state)).as(node).isEqualTo(-1);
+            assertThat(value(state, ApplicationState.X_11_PADDING)).as(node).contains(Dse51Fixtures.DSE_VERSION);
+            // the capture: DSE 5.1's highest ordinal
+            assertThat(state.states()).as(node).allMatch(s -> s.getKey().ordinal() <= DSE51_MAX_ORDINAL);
         }
     }
 
-    /**
-     * The DSE state each of the three nodes gossips in the captured ack, at DSE 5.1's ordinal 9: the JSON with
-     * {@code active} a string ("true", or "false" for the node that had just restarted) and the {@code Cassandra}
-     * workload, read by {@link Dse51GossipStates}; the ack carries no state at an ordinal above DSE 5.1's last, 24.
-     */
+    /** The DSE state this node gossips in the mode has the entries of the captured ones but server id and health. */
     @Test
-    public void theCapturedAckCarriesTheDseStateOfEachNodeAtOrdinal9() throws Exception
+    public void thisNodeGossipsTheDseStateInDse51Form() throws Exception
     {
         Dse51Fixtures.Message captured = DSE51.messages("gossip-digest-ack").get(0);
         InetAddressAndPort sender = InetAddressAndPort.getByName(captured.from);
@@ -113,25 +113,16 @@ public class Dse51GossipDigestAckTest
         {
             message = Message.serializer.deserialize(in, sender, MessagingService.VERSION_3014);
         }
-        Map<InetAddressAndPort, EndpointState> states = message.payload.getEndpointStateMap(sender);
-        assertThat(states).hasSize(3);
-        // DSE 5.1 keeps its state at ordinal 9, this software's X_11_PADDING
-        assertThat(ApplicationState.X_11_PADDING.ordinal()).isEqualTo(9);
-        for (Map.Entry<InetAddressAndPort, EndpointState> e : states.entrySet())
+        VersionedValue.VersionedValueFactory factory =
+            new VersionedValue.VersionedValueFactory(DatabaseDescriptor.getPartitioner());
+        Map<String, Object> published = JsonUtils.fromJsonMap(factory.dseState(Dse51Fixtures.DSE_VERSION).value);
+        for (EndpointState state : message.payload.getEndpointStateMap().values())
         {
-            String node = e.getKey().toString();
-            EndpointState state = e.getValue();
-            assertThat(state.states()).as(node).allMatch(s -> s.getKey().ordinal() <= Dse51GossipStates.DSE51_MAX_ORDINAL);
             Map<String, Object> dseState = JsonUtils.fromJsonMap(value(state, ApplicationState.X_11_PADDING));
-            // active is a JSON string, "false" for node 3, which had just restarted when node 1 sent the ack
-            assertThat(dseState.get("active")).as(node).isEqualTo(e.getKey().getHostAddress(false).equals("127.0.51.13") ? "false" : "true");
-            assertThat(dseState).as(node).containsEntry("dse_version", Dse51Fixtures.DSE_VERSION)
-                                         .containsEntry("graph", false)
-                                         .containsEntry("workloads", "Cassandra");
-            DseNodeWorkloads workloads = Dse51GossipStates.gossipedWorkloads(e.getKey(), state);
-            assertThat(workloads.workloads).as(node).containsExactly("Cassandra");
-            assertThat(workloads.workload).as(node).isEqualTo("Cassandra");
-            assertThat(workloads.graph).as(node).isFalse();
+            dseState.remove("server_id");
+            dseState.remove("health");
+            dseState.put("active", "true"); // "false" for the node that had just restarted
+            assertThat(published).isEqualTo(dseState);
         }
     }
 

@@ -27,7 +27,6 @@ import org.junit.*;
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.Util;
 import org.apache.cassandra.Util.PartitionerSwitcher;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.db.partitions.Partition;
 import org.apache.cassandra.db.rows.CellData;
 import org.apache.cassandra.gms.IFailureDetector;
@@ -570,17 +569,15 @@ public class BatchlogManagerTest
                                                          CellData.MAX_DELETION_TIME_2038_LEGACY_CAP + 1000L,
                                                          ByteBufferUtil.bytes("refused"), "name");
         StorageCompatibilityMode storageBefore = DatabaseDescriptor.getStorageCompatibilityMode();
-        InternodeCompatibilityMode internodeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        long refusedBefore = DseCompatRefusals.count(Dse51Hints.REFUSED_HINT);
         long initialHints = StorageMetrics.totalHints.getCount();
         long initialReplayedBatches = BatchlogManager.instance.getTotalBatchesReplayed();
-        DseCompatRefusals.reset();
         try
         {
             metadata.updateNormalToken(mutation.key().getToken(), peer);
             metadata.updateHostId(peerHostId, peer);
             assertFalse(IFailureDetector.instance.isAlive(peer));
             DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
 
             long timestamp = currentTimeMillis() - BatchlogManager.getBatchlogTimeout();
             BatchlogManager.store(Batch.createLocal(atUnixMillis(timestamp, 0), timestamp * 1000,
@@ -588,7 +585,7 @@ public class BatchlogManagerTest
             BatchlogManager.instance.startBatchlogReplay().get();
 
             assertEquals(initialReplayedBatches + 1, BatchlogManager.instance.getTotalBatchesReplayed());
-            assertEquals(1, DseCompatRefusals.count(Dse51Hints.REFUSED_HINT));
+            assertEquals(refusedBefore + 1, DseCompatRefusals.count(Dse51Hints.REFUSED_HINT));
             assertEquals(initialHints, StorageMetrics.totalHints.getCount());
             assertEquals(0, HintsService.instance.getTotalHintsSize(peerHostId));
             // the batch is deleted
@@ -598,8 +595,6 @@ public class BatchlogManagerTest
         finally
         {
             DatabaseDescriptor.setStorageCompatibilityMode(storageBefore);
-            DatabaseDescriptor.setInternodeCompatibilityMode(internodeBefore);
-            DseCompatRefusals.reset();
             HintsService.instance.deleteAllHintsForEndpoint(peer);
             metadata.removeEndpoint(peer);
         }

@@ -16,8 +16,10 @@
 
 package org.apache.cassandra.config;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import org.junit.After;
@@ -32,6 +34,8 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.ConfigurationException;
+import org.apache.cassandra.io.sstable.format.SSTableFormat;
+import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.DefaultCompressionSelector;
@@ -42,25 +46,20 @@ import org.apache.cassandra.utils.StorageCompatibilityMode;
 import static org.apache.cassandra.config.CassandraRelevantProperties.SSTABLE_CHECKSUM_TYPE;
 import static org.apache.cassandra.config.CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
-import static org.apache.cassandra.config.InternodeCompatibilityMode.DSE_5_1;
-import static org.apache.cassandra.config.InternodeCompatibilityMode.DSE_6;
-import static org.apache.cassandra.config.InternodeCompatibilityMode.NONE;
+import static org.apache.cassandra.utils.StorageCompatibilityMode.DSE_5_1;
 import static org.apache.cassandra.utils.StorageCompatibilityMode.DSE_6_8;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * What {@code storage_compatibility_mode: DSE_5_1} requires and forces on the node: the big sstable format,
- * {@code paxos_variant: v1} at startup and at run time, the default compression selector and
- * {@code flush_compression} {@code fast} or {@code table}, the checksum type CRC32, no transient replication, numeric
- * sstable generations and a {@code hints_compression} DSE 5.1 can build, with the texts of the DSE 6 mode worded for
- * DSE 5.1. The tool and client paths are {@link Dse51ModeToolTest} and {@link Dse51ModeClientTest}.
+ * {@code paxos_variant: v1} at startup and at run time, the default compression selector,
+ * {@code flush_compression} {@code fast} or {@code table}, and numeric sstable generations. The tool and client paths
+ * are {@link Dse51ModeToolTest} and {@link Dse51ModeClientTest}.
  */
 public class Dse51ModeConfigTest
 {
     private StorageCompatibilityMode storageModeBefore;
-    private InternodeCompatibilityMode internodeModeBefore;
     private Config.PaxosVariant paxosVariantBefore;
     private WithProperties trieVersionProperty;
 
@@ -74,149 +73,92 @@ public class Dse51ModeConfigTest
     public void save()
     {
         storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
-        internodeModeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
         paxosVariantBefore = Paxos.getPaxosVariant();
         trieVersionProperty = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
+        DatabaseDescriptor.setStorageCompatibilityMode(DSE_5_1);
     }
 
     @After
     public void restore()
     {
         DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
-        DatabaseDescriptor.setInternodeCompatibilityMode(internodeModeBefore);
         Paxos.setPaxosVariant(paxosVariantBefore);
         trieVersionProperty.close();
     }
 
     /** A configuration the DSE_5_1 mode accepts as it is. */
-    private static Config dse51Config()
+    static Config dse51Config()
     {
         Config config = new Config();
-        config.storage_compatibility_mode = StorageCompatibilityMode.DSE_5_1;
+        config.storage_compatibility_mode = DSE_5_1;
         config.paxos_variant = Config.PaxosVariant.v1;
         config.uuid_sstable_identifiers_enabled = false;
         config.sstable.selected_format = "big";
         return config;
     }
 
-    private static Config dse6Config()
-    {
-        Config config = new Config();
-        config.storage_compatibility_mode = DSE_6_8;
-        config.paxos_variant = Config.PaxosVariant.v1;
-        config.uuid_sstable_identifiers_enabled = false;
-        return config;
-    }
-
-    private static void apply(Config config)
-    {
-        DatabaseDescriptor.applyInternodeCompatibilityMode(config);
-    }
-
-    private static InternodeCompatibilityMode mode()
-    {
-        return DatabaseDescriptor.getInternodeCompatibilityMode();
-    }
-
-    @Test
-    public void theModeValueAndItsGates()
-    {
-        assertThat(InternodeCompatibilityMode.valueOf("DSE_5_1")).isSameAs(DSE_5_1);
-        assertThat(DSE_5_1.isDse51()).isTrue();
-        assertThat(DSE_5_1.isDse()).isTrue();
-        assertThat(DSE_5_1.isDse6()).isFalse();
-        assertThat(DSE_6.isDse()).isTrue();
-        assertThat(DSE_6.isDse51()).isFalse();
-        assertThat(NONE.isDse()).isFalse();
-        assertThat(NONE.isDse51()).isFalse();
-        assertThat(DSE_5_1.source()).isEqualTo("DSE 5.1");
-        assertThat(DSE_6.source()).isEqualTo("DSE 6");
-        assertThat(NONE.source()).isNull();
-    }
-
     @Test
     public void dse51WithMatchingSettings()
     {
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
-        apply(dse51Config());
-        assertThat(mode()).isEqualTo(DSE_5_1);
-        assertThat(DatabaseDescriptor.isDse51CompatibilityMode()).isTrue();
-        assertThat(DatabaseDescriptor.isDseCompatibilityMode()).isTrue();
-        assertThat(DatabaseDescriptor.isDse6CompatibilityMode()).isFalse();
-        // nothing of the on-disk half of DSE_6 (no trie version); the transaction logs and histograms of DSE_5_1
-        assertThat(DatabaseDescriptor.isDse6SSTableOutput()).isFalse();
-        assertThat(DatabaseDescriptor.isDseSSTableOutput()).isTrue();
-        assertThat(DatabaseDescriptor.isDse51SSTableOutput()).isTrue();
+        Config config = dse51Config();
+        DseCompatibilityConfig.apply(config);
+        assertThat(DSE_5_1.isDse()).isTrue();
+        assertThat(DSE_5_1.isDse6()).isFalse();
+        // nothing of the DSE 6 mode but the pre-4.0 dialect: no trie version
         assertThat(TRIE_INDEX_FORMAT_VERSION.isPresent()).isFalse();
-        assertThatCode(DatabaseDescriptor::verifyDse6SSTableFormat).doesNotThrowAnyException();
-        // the pre-4.0 dialect of DSE 5.1: the gate of every pre-4.0 code path is open, those of DSE 6 only stay closed
         assertThat(DseCompat.enabled()).isTrue();
-        assertThat(DseCompat.isPre40Layout(MessagingService.VERSION_3014)).isTrue();
         assertThat(DseCompat.isDse6()).isFalse();
+        assertThat(DseCompat.isPre40Layout(MessagingService.VERSION_3014)).isTrue();
+        assertThat(DseCompat.writesForDse6()).isFalse();
+        // the transaction logs and histograms of DSE_5_1
+        assertThat(DseCompat.writesForDse()).isTrue();
+        assertThat(DseCompat.writesForDse51()).isTrue();
+        assertThat(config.sstable.selected_format).isEqualTo("big");
     }
 
-    /**
-     * The daemon announces the mode once the sstable formats are loaded, naming the format and version written, big
-     * me, which {@code verifyDse51SSTableFormat} has made sure of before, and not in the other modes.
-     */
+    /** This JVM loaded the big format outside the mode: the node refuses to start rather than write that version. */
     @Test
-    public void theModeIsAnnouncedWithTheVersionWritten()
+    public void aBigFormatLoadedBeforeTheModeIsRefused()
     {
-        Logger ddLogger = (Logger) LoggerFactory.getLogger(DatabaseDescriptor.class);
-        ListAppender<ILoggingEvent> appender = new ListAppender<>();
-        appender.start();
-        ddLogger.addAppender(appender);
+        SSTableFormat<?, ?> formatBefore = DatabaseDescriptor.getSelectedSSTableFormat();
+        SSTableFormat<?, ?> big = DatabaseDescriptor.getSSTableFormats().get(BigFormat.NAME);
+        String loaded = big.getLatestVersion().version;
+        assertThat(loaded).isNotEqualTo(DseCompatibilityConfig.DSE_51_BIG_VERSION);
+        DatabaseDescriptor.setSelectedSSTableFormat(big);
         try
         {
-            for (InternodeCompatibilityMode silent : new InternodeCompatibilityMode[]{ NONE, DSE_6 })
-            {
-                DatabaseDescriptor.setInternodeCompatibilityMode(silent);
-                DatabaseDescriptor.announceDse51Mode();
-            }
-            assertThat(appender.list).isEmpty();
-
-            DatabaseDescriptor.setInternodeCompatibilityMode(DSE_5_1);
-            DatabaseDescriptor.announceDse51Mode();
+            assertThatThrownBy(DseCompatibilityConfig::verifySSTableFormat)
+            .isInstanceOf(ConfigurationException.class)
+            .hasMessage("storage_compatibility_mode DSE_5_1 requires sstable version me, but the format was already " +
+                        "initialised with " + loaded);
         }
         finally
         {
-            ddLogger.detachAppender(appender);
+            DatabaseDescriptor.setSelectedSSTableFormat(formatBefore);
         }
-        String announcement = "Running in storage_compatibility_mode DSE_5_1: the node writes big me sstables, " +
-                              "which DSE 5.1 reads, with numeric generations, and requires paxos_variant v1; it " +
-                              "speaks the pre-4.0 dialect with DSE 5.1 nodes, with the schema frozen (unless " +
-                              "allow_ddl is set; a compressor DSE 5.1 does not read, or a column type this software " +
-                              "does not write for it, is refused even then) and repair and topology changes refused";
-        assertThat(appender.list).hasSize(1)
-                                 .allMatch(e -> e.getLevel() == Level.WARN &&
-                                                e.getFormattedMessage().equals(announcement));
     }
 
     /** The refusal of a checksum type other than CRC32, also asserted for tools by {@link Dse51ModeToolTest}. */
     static String checksumTypeRefusal(String found)
     {
-        return "storage_compatibility_mode DSE_5_1 requires the sstable checksum type CRC32, but " +
-               "cassandra.sstable.checksums.type=" + found + ": DSE 5.1 only reads the digest Digest.crc32; remove " +
-               "-Dcassandra.sstable.checksums.type from the JVM options (conf/jvm-server.options or JVM_EXTRA_OPTS " +
-               "for the node, conf/jvm-clients.options or JVM_OPTS for a tool), or set it to CRC32, then restart the " +
-               "node or run the tool again";
+        return "storage_compatibility_mode DSE_5_1 requires the sstable checksum type CRC32, found " + found +
+               ": DSE 5.1 only reads the digest Digest.crc32";
     }
 
     @Test
-    public void dse51RefusesAnotherChecksumType()
+    public void dse51RequiresTheChecksumTypeCrc32()
     {
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
-        for (String type : new String[]{ "CRC32C", "CRC64NVME", "ADLER32" })
+        for (String type : new String[]{ "CRC32C", "ADLER32" })
         {
             try (WithProperties properties = new WithProperties().set(SSTABLE_CHECKSUM_TYPE, type))
             {
                 Config config = dse51Config();
                 config.uuid_sstable_identifiers_enabled = true;
-                assertThatThrownBy(() -> apply(config))
+                assertThatThrownBy(() -> DseCompatibilityConfig.apply(config))
                 .as(type)
                 .isInstanceOf(ConfigurationException.class)
                 .hasMessage(checksumTypeRefusal(type));
-                assertThat(mode()).isEqualTo(internodeModeBefore);
+                // refused before anything of the configuration is changed
                 assertThat(config.uuid_sstable_identifiers_enabled).isTrue();
             }
         }
@@ -225,185 +167,98 @@ public class Dse51ModeConfigTest
         {
             try (WithProperties properties = new WithProperties().set(SSTABLE_CHECKSUM_TYPE, type))
             {
-                apply(dse51Config());
-                assertThat(mode()).isEqualTo(DSE_5_1);
+                DseCompatibilityConfig.apply(dse51Config());
             }
-        }
-        // the other modes do not check it
-        try (WithProperties properties = new WithProperties().set(SSTABLE_CHECKSUM_TYPE, "CRC32C"))
-        {
-            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
-            Config none = dse51Config();
-            none.storage_compatibility_mode = StorageCompatibilityMode.HCD_1;
-            apply(none);
-            assertThat(mode()).isEqualTo(NONE);
         }
     }
 
     @Test
     public void dse51RefusesTransientReplication()
     {
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
         Config config = dse51Config();
         config.transient_replication_enabled = true;
-        assertThatThrownBy(() -> apply(config))
+        assertThatThrownBy(() -> DseCompatibilityConfig.apply(config))
         .isInstanceOf(ConfigurationException.class)
-        .hasMessage("storage_compatibility_mode DSE_5_1 refuses transient_replication_enabled: the big me " +
-                    "sstables written for DSE 5.1 cannot mark an sstable transient; set " +
-                    "transient_replication_enabled: false in conf/cassandra.yaml, then restart the node");
-        assertThat(mode()).isEqualTo(internodeModeBefore);
-    }
-
-    /**
-     * The big format of this JVM was loaded before the mode (its version is that of the test storage mode): a node,
-     * tool or client in the mode refuses to go on rather than write a version DSE 5.1 does not read. The in-JVM
-     * {@code Dse51ModeSmokeTest} checks that a node in the mode writes me.
-     */
-    @Test
-    public void aBigFormatLoadedBeforeTheModeIsRefused()
-    {
-        String loaded = DatabaseDescriptor.getSSTableFormats().get("big").getLatestVersion().version;
-        assertThat(loaded).isNotEqualTo(InternodeCompatibilityMode.DSE_51_BIG_VERSION);
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
-        apply(dse51Config());
-        assertThatThrownBy(DatabaseDescriptor::verifyDse51SSTableFormat)
-        .isInstanceOf(ConfigurationException.class)
-        .hasMessage("storage_compatibility_mode DSE_5_1 requires the big sstable version me, but the format was " +
-                    "already initialised with " + loaded + ", before the mode was applied: the code that started " +
-                    "loaded the sstable formats too early, an initialisation order to report; a client sets " +
-                    "-Dcassandra.client.storage_compatibility_mode=DSE_5_1 before it starts");
-        // the other modes do not check it
-        DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
-        apply(dse6Config());
-        assertThat(mode()).isEqualTo(DSE_6);
-        assertThatCode(DatabaseDescriptor::verifyDse51SSTableFormat).doesNotThrowAnyException();
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
-        apply(dse6Config());
-        assertThat(mode()).isEqualTo(NONE);
-        assertThatCode(DatabaseDescriptor::verifyDse51SSTableFormat).doesNotThrowAnyException();
+        .hasMessage("storage_compatibility_mode DSE_5_1 refuses transient_replication_enabled: DSE could not read " +
+                    "what it writes after a rollback");
     }
 
     @Test
     public void dse51RequiresTheBigFormat()
     {
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
         // bti, also when it is the default of an sstable section that does not name a format
         for (String format : new String[]{ "bti", null, "" })
         {
             Config config = dse51Config();
             config.sstable.selected_format = format;
-            config.uuid_sstable_identifiers_enabled = true;
-            assertThatThrownBy(() -> apply(config))
+            assertThatThrownBy(() -> DseCompatibilityConfig.apply(config))
             .as("%s", format)
             .isInstanceOf(ConfigurationException.class)
             .hasMessage(bigFormatRefusal("bti"));
-            // refused before anything is set or forced
-            assertThat(mode()).isEqualTo(internodeModeBefore);
-            assertThat(config.uuid_sstable_identifiers_enabled).isTrue();
         }
-        // a configuration that has none
-        assertThatThrownBy(() -> apply(null)).isInstanceOf(ConfigurationException.class)
-                                             .hasMessage(bigFormatRefusal("bti"));
+        assertThatThrownBy(() -> DseCompatibilityConfig.apply(null)).hasMessage(bigFormatRefusal("bti"));
     }
 
     /** The refusal of another format than big, also asserted for tools by {@link Dse51ModeToolTest}. */
     static String bigFormatRefusal(String found)
     {
         return "storage_compatibility_mode DSE_5_1 requires sstable.selected_format big, found " + found +
-               ": DSE 5.1 only reads the big format; set selected_format: big in the sstable section of " +
-               "conf/cassandra.yaml, then restart the node or run the tool again";
+               ": DSE 5.1 only reads the big format";
     }
 
-    /** The refusal of a Paxos variant other than v1 in {@code mode}, at startup and at run time. */
+    @Test
+    public void dse51RequiresPaxosV1AtStartupAndAtRuntime()
+    {
+        Paxos.setPaxosVariant(Config.PaxosVariant.v1);
+        for (Config.PaxosVariant variant : Config.PaxosVariant.values())
+        {
+            if (variant == Config.PaxosVariant.v1)
+                continue;
+            String refusal = paxosVariantRefusal(DSE_5_1, variant);
+            Config config = dse51Config();
+            config.paxos_variant = variant;
+            assertThatThrownBy(() -> DseCompatibilityConfig.apply(config)).hasMessage(refusal);
+            assertThatThrownBy(() -> Paxos.setPaxosVariant(variant)).hasMessage(refusal);
+            // the MBean operation: the guards of the upgrade refuse the Paxos v2 variants first
+            String mbeanRefusal = variant.name().startsWith("v2")
+                                  ? "storage_compatibility_mode DSE_5_1 refuses changing paxos_variant to " + variant +
+                                    ": it is not available while the upgrade from DSE is in progress"
+                                  : refusal;
+            assertThatThrownBy(() -> StorageProxy.instance.setPaxosVariant(variant.name())).hasMessage(mbeanRefusal);
+            assertThat(Paxos.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v1);
+        }
+        StorageProxy.instance.setPaxosVariant(Config.PaxosVariant.v1.name());
+
+        // the same check names DSE 6 in the DSE 6 mode
+        DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
+        assertThatThrownBy(() -> Paxos.setPaxosVariant(Config.PaxosVariant.v2))
+        .hasMessage(paxosVariantRefusal(DSE_6_8, Config.PaxosVariant.v2));
+    }
+
     private static String paxosVariantRefusal(StorageCompatibilityMode mode, Config.PaxosVariant variant)
     {
         String reason = variant == Config.PaxosVariant.v1_without_linearizable_reads_or_rejected_writes
                         ? "with it SERIAL and LOCAL_SERIAL reads propose nothing, which breaks the linearizability " +
                           "of LWTs against the DSE nodes"
                         : (mode.isDse6() ? "DSE 6" : "DSE 5.1") + " has no Paxos v2";
-        return "storage_compatibility_mode " + mode.name() + " requires paxos_variant v1, found " + variant +
-               ": " + reason;
-    }
-
-    @Test
-    public void dse51RequiresPaxosV1AtStartup()
-    {
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
-        int refused = 0;
-        for (Config.PaxosVariant variant : Config.PaxosVariant.values())
-        {
-            if (variant == Config.PaxosVariant.v1)
-                continue;
-            Config config = dse51Config();
-            config.paxos_variant = variant;
-            assertThatThrownBy(() -> apply(config))
-            .isInstanceOf(ConfigurationException.class)
-            .hasMessage(paxosVariantRefusal(StorageCompatibilityMode.DSE_5_1, variant));
-            assertThat(mode()).isEqualTo(internodeModeBefore);
-            refused++;
-        }
-        // v1_without_linearizable_reads_or_rejected_writes and the three v2 variants
-        assertThat(refused).isEqualTo(Config.PaxosVariant.values().length - 1).isEqualTo(4);
-    }
-
-    @Test
-    public void dse51RefusesAnotherPaxosVariantAtRuntime()
-    {
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
-        Paxos.setPaxosVariant(Config.PaxosVariant.v1);
-        apply(dse51Config());
-        for (Config.PaxosVariant variant : Config.PaxosVariant.values())
-        {
-            if (variant == Config.PaxosVariant.v1)
-                continue;
-            String refusal = paxosVariantRefusal(StorageCompatibilityMode.DSE_5_1, variant);
-            assertThatThrownBy(() -> Paxos.setPaxosVariant(variant))
-            .isInstanceOf(IllegalArgumentException.class)
-            .hasMessage(refusal);
-            assertThatThrownBy(() -> DatabaseDescriptor.setPaxosVariant(variant))
-            .isInstanceOf(IllegalArgumentException.class)
-            .hasMessage(refusal);
-            // the MBean operation: refused by the guards of the upgrade, as in DSE_6
-            assertThatThrownBy(() -> StorageProxy.instance.setPaxosVariant(variant.name()))
-            .isInstanceOf(UnsupportedOperationException.class)
-            .hasMessageStartingWith("changing paxos_variant to " + variant + " is refused while the DSE 5.1 " +
-                                    "upgrade is in progress (storage_compatibility_mode: DSE_5_1");
-            assertThat(Paxos.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v1);
-            assertThat(DatabaseDescriptor.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v1);
-        }
-        // v1 itself is accepted
-        StorageProxy.instance.setPaxosVariant(Config.PaxosVariant.v1.name());
-        assertThat(Paxos.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v1);
-
-        // the same check names DSE 6 in DSE_6 mode
-        DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
-        DatabaseDescriptor.setInternodeCompatibilityMode(DSE_6);
-        assertThatThrownBy(() -> Paxos.setPaxosVariant(Config.PaxosVariant.v2))
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage(paxosVariantRefusal(DSE_6_8, Config.PaxosVariant.v2));
+        return "storage_compatibility_mode " + mode + " requires paxos_variant v1, found " + variant + ": " + reason;
     }
 
     @Test
     public void dse51RefusesACustomCompressionSelector()
     {
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
         String custom = "org.example.CustomSelector";
         try (WithProperties properties = new WithProperties().set(SSTABLE_COMPRESSION_SELECTOR_CLASS, custom))
         {
-            Config config = dse51Config();
-            config.uuid_sstable_identifiers_enabled = true;
-            assertThatThrownBy(() -> apply(config))
+            assertThatThrownBy(() -> DseCompatibilityConfig.apply(dse51Config()))
             .isInstanceOf(ConfigurationException.class)
             .hasMessage(compressionSelectorRefusal(custom));
-            assertThat(mode()).isEqualTo(internodeModeBefore);
-            assertThat(config.uuid_sstable_identifiers_enabled).isTrue();
         }
         for (String selector : new String[]{ "", DefaultCompressionSelector.class.getName() })
         {
             try (WithProperties properties = new WithProperties().set(SSTABLE_COMPRESSION_SELECTOR_CLASS, selector))
             {
-                apply(dse51Config());
-                assertThat(mode()).isEqualTo(DSE_5_1);
+                DseCompatibilityConfig.apply(dse51Config());
             }
         }
     }
@@ -419,10 +274,7 @@ public class Dse51ModeConfigTest
                "node or run the tool again";
     }
 
-    /**
-     * The refusal of a flush compression other than fast and table, also asserted for tools by
-     * {@link Dse51ModeToolTest}.
-     */
+    /** The refusal of a flush compression other than fast and table, also asserted by {@link Dse51ModeToolTest}. */
     static String flushCompressionRefusal(Config.FlushCompression flushCompression, String compressor)
     {
         return "storage_compatibility_mode DSE_5_1 requires flush_compression fast or table, found " +
@@ -434,75 +286,36 @@ public class Dse51ModeConfigTest
     @Test
     public void dse51RefusesAdaptiveAndNoFlushCompression()
     {
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
         Map<Config.FlushCompression, String> refused = Map.of(Config.FlushCompression.adaptive, "AdaptiveCompressor",
                                                               Config.FlushCompression.none, "NoopCompressor");
         for (Map.Entry<Config.FlushCompression, String> flushCompression : refused.entrySet())
         {
             Config config = dse51Config();
             config.flush_compression = flushCompression.getKey();
-            config.uuid_sstable_identifiers_enabled = true;
-            assertThatThrownBy(() -> apply(config))
+            assertThatThrownBy(() -> DseCompatibilityConfig.apply(config))
             .isInstanceOf(ConfigurationException.class)
             .hasMessage(flushCompressionRefusal(flushCompression.getKey(), flushCompression.getValue()));
-            assertThat(mode()).isEqualTo(internodeModeBefore);
-            assertThat(config.uuid_sstable_identifiers_enabled).isTrue();
         }
-        Config.FlushCompression[] accepted = { null, Config.FlushCompression.fast, Config.FlushCompression.table };
-        for (Config.FlushCompression flushCompression : accepted)
+        for (Config.FlushCompression accepted : new Config.FlushCompression[]{ null, Config.FlushCompression.fast,
+                                                                              Config.FlushCompression.table })
         {
             Config config = dse51Config();
-            config.flush_compression = flushCompression;
-            apply(config);
-            assertThat(mode()).isEqualTo(DSE_5_1);
+            config.flush_compression = accepted;
+            DseCompatibilityConfig.apply(config);
         }
     }
 
-    /** The WARN of the forced generations, in the words of each source. */
     @Test
-    public void bothSourcesWarnWhenForcingNumericGenerations()
+    public void dse51ForcesNumericGenerations()
     {
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
-        Logger ddLogger = (Logger) LoggerFactory.getLogger(DatabaseDescriptor.class);
-        ListAppender<ILoggingEvent> appender = new ListAppender<>();
-        appender.start();
-        ddLogger.addAppender(appender);
-        String trieVersion = InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION;
-        try (WithProperties properties = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, trieVersion))
-        {
-            Config dse51 = dse51Config();
-            dse51.uuid_sstable_identifiers_enabled = true;
-            apply(dse51);
-            assertThat(dse51.uuid_sstable_identifiers_enabled).isFalse();
-            String dse51Warning = uuidWarning(StorageCompatibilityMode.DSE_5_1, "DSE 5.1");
-            assertThat(appender.list).anyMatch(e -> e.getLevel() == Level.WARN &&
-                                                    e.getFormattedMessage().equals(dse51Warning));
-
-            appender.list.clear();
-            DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
-            Config dse6 = dse6Config();
-            dse6.uuid_sstable_identifiers_enabled = true;
-            apply(dse6);
-            assertThat(dse6.uuid_sstable_identifiers_enabled).isFalse();
-            assertThat(appender.list).anyMatch(e -> e.getLevel() == Level.WARN &&
-                                                    e.getFormattedMessage().equals(uuidWarning(DSE_6_8, "DSE 6")));
-
-            // already off: nothing to warn about
-            appender.list.clear();
-            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
-            apply(dse51Config());
-            assertThat(appender.list).noneMatch(e -> e.getFormattedMessage().contains("uuid_sstable_identifiers"));
-        }
-        finally
-        {
-            ddLogger.detachAppender(appender);
-        }
-    }
-
-    private static String uuidWarning(StorageCompatibilityMode mode, String source)
-    {
-        return "storage_compatibility_mode " + mode.name() + " forces uuid_sstable_identifiers_enabled off: " +
-               source + " only parses numeric sstable generations";
+        Config config = dse51Config();
+        config.uuid_sstable_identifiers_enabled = true;
+        assertThat(logs(() -> DseCompatibilityConfig.apply(config)))
+        .containsExactly("WARN storage_compatibility_mode DSE_5_1 forces uuid_sstable_identifiers_enabled off: " +
+                         "DSE 5.1 only parses numeric sstable generations");
+        assertThat(config.uuid_sstable_identifiers_enabled).isFalse();
+        // already off: nothing to warn about
+        assertThat(logs(() -> DseCompatibilityConfig.apply(dse51Config()))).isEmpty();
     }
 
     @Test
@@ -518,13 +331,33 @@ public class Dse51ModeConfigTest
             bti.sstable.selected_format = "bti";
             bti.paxos_variant = Config.PaxosVariant.v2;
             bti.uuid_sstable_identifiers_enabled = true;
-            apply(bti);
-            assertThat(mode()).isEqualTo(NONE);
-            assertThat(DatabaseDescriptor.isDseCompatibilityMode()).isFalse();
-            // and nothing is forced
+            DseCompatibilityConfig.apply(bti);
+            assertThat(DseCompat.isDse51()).isFalse();
             assertThat(bti.sstable.selected_format).isEqualTo("bti");
             assertThat(bti.uuid_sstable_identifiers_enabled).isTrue();
         }
+    }
+
+    /** The WARN and INFO lines of {@link DseCompatibilityConfig} while {@code action} runs, as "LEVEL message". */
+    private static List<String> logs(Runnable action)
+    {
+        Logger logger = (Logger) LoggerFactory.getLogger(DseCompatibilityConfig.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try
+        {
+            action.run();
+        }
+        finally
+        {
+            logger.detachAppender(appender);
+        }
+        List<String> lines = new ArrayList<>();
+        for (ILoggingEvent event : appender.list)
+            if (event.getLevel().isGreaterOrEqual(Level.INFO))
+                lines.add(event.getLevel() + " " + event.getFormattedMessage());
+        return lines;
     }
 
     private static Config dse51ConfigWithHintsCompression(String className, Map<String, String> options)
@@ -534,48 +367,44 @@ public class Dse51ModeConfigTest
         return config;
     }
 
-    private static final String HINTS_COMPRESSION_REMEDY =
-    ", so DSE 5.1 could not build the compressor of the hints files written with it, and a node rolled back to " +
-    "DSE 5.1 would never deliver them; set hints_compression to LZ4Compressor (with no option but " +
-    "lz4_compressor_type fast or high and lz4_high_compressor_level from 1 to 17), SnappyCompressor or " +
-    "DeflateCompressor (with no option), by the short name or under org.apache.cassandra.io.compress, or remove it, " +
-    "in conf/cassandra.yaml, then restart the node";
+    private static String hintsCompressionRefusal(String shown, String problem)
+    {
+        return "storage_compatibility_mode DSE_5_1 refuses hints_compression: DSE could not read what it writes " +
+               "after a rollback; found: " + shown + ": " + problem;
+    }
+
+    private static void assertHintsCompressionRefused(String className, Map<String, String> options, String problem)
+    {
+        String shown = className + (options == null || options.isEmpty() ? "" : " " + options);
+        assertThatThrownBy(() -> DseCompatibilityConfig.apply(dse51ConfigWithHintsCompression(className, options)))
+        .as(problem)
+        .isInstanceOf(ConfigurationException.class)
+        .hasMessage(hintsCompressionRefusal(shown, problem));
+    }
 
     /**
-     * {@code hints_compression} in the mode: the compressors DSE 5.1 builds a hints compressor with, by the short name
-     * or under {@code org.apache.cassandra.io.compress}, with the options it supports, are accepted; another class, a
-     * class under another package, an option the class does not support ({@code chunk_length_in_kb} among them), a
-     * value out of range, an option without a name, and an option of the class without a value, which the node cannot
-     * build, are refused; {@code crc_check_chance}, which DSE 5.1 removes, is refused with a text of its own.
+     * {@code hints_compression} in the mode: the compressors DSE 5.1 builds, by the short name or under
+     * {@code org.apache.cassandra.io.compress}, with the options it supports, are accepted; any other class, option or
+     * value, an option without a name or a value, and {@code crc_check_chance} are refused.
      */
     @Test
     public void dse51RefusesAHintsCompressionDse51CannotBuild()
     {
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
-        apply(dse51Config());
-        apply(dse51ConfigWithHintsCompression("LZ4Compressor", null));
-        apply(dse51ConfigWithHintsCompression("LZ4Compressor", Map.of()));
-        apply(dse51ConfigWithHintsCompression("org.apache.cassandra.io.compress.LZ4Compressor",
-                                              Map.of("lz4_compressor_type", "high",
-                                                     "lz4_high_compressor_level", "17")));
-        apply(dse51ConfigWithHintsCompression("LZ4Compressor", Map.of("lz4_compressor_type", "fast",
-                                                                      "lz4_high_compressor_level", "1")));
-        apply(dse51ConfigWithHintsCompression("SnappyCompressor", Map.of()));
-        apply(dse51ConfigWithHintsCompression("org.apache.cassandra.io.compress.DeflateCompressor", null));
-        assertThat(mode()).isEqualTo(DSE_5_1);
-        // an option without a value is its default in DSE 5.1, but the node cannot build such a compressor
-        Map<String, String> nullType = new HashMap<>();
-        nullType.put("lz4_compressor_type", null);
-        assertThatThrownBy(() -> apply(dse51ConfigWithHintsCompression("LZ4Compressor", nullType)))
-        .isInstanceOf(ConfigurationException.class)
-        .hasMessage("storage_compatibility_mode DSE_5_1 refuses hints_compression LZ4Compressor with " +
-                    "{lz4_compressor_type=null}: the option lz4_compressor_type has no value, and the node cannot " +
-                    "build the compressor of its hints files with it; give the option a value or remove it, in " +
-                    "conf/cassandra.yaml, then restart the node");
+        DseCompatibilityConfig.apply(dse51Config());
+        DseCompatibilityConfig.apply(dse51ConfigWithHintsCompression("LZ4Compressor", null));
+        DseCompatibilityConfig.apply(dse51ConfigWithHintsCompression("LZ4Compressor", Map.of()));
+        DseCompatibilityConfig.apply(dse51ConfigWithHintsCompression("org.apache.cassandra.io.compress.LZ4Compressor",
+                                                                     Map.of("lz4_compressor_type", "high",
+                                                                            "lz4_high_compressor_level", "17")));
+        DseCompatibilityConfig.apply(dse51ConfigWithHintsCompression("LZ4Compressor",
+                                                                     Map.of("lz4_compressor_type", "fast",
+                                                                            "lz4_high_compressor_level", "1")));
+        DseCompatibilityConfig.apply(dse51ConfigWithHintsCompression("SnappyCompressor", Map.of()));
+        String deflate = "org.apache.cassandra.io.compress.DeflateCompressor";
+        DseCompatibilityConfig.apply(dse51ConfigWithHintsCompression(deflate, null));
 
         Map<String, String[]> refused = new LinkedHashMap<>();
-        refused.put("the class ZstdCompressor is not one DSE 5.1 builds",
-                    new String[]{ "ZstdCompressor" });
+        refused.put("the class ZstdCompressor is not one DSE 5.1 builds", new String[]{ "ZstdCompressor" });
         refused.put("the class com.example.LZ4Compressor is not one DSE 5.1 builds",
                     new String[]{ "com.example.LZ4Compressor" });
         refused.put("the class org.apache.cassandra.io.compress.sub.LZ4Compressor is not one DSE 5.1 builds",
@@ -584,8 +413,6 @@ public class Dse51ModeConfigTest
         refused.put("it names no class", new String[]{ "" });
         refused.put("the option chunk_length_in_kb is not one LZ4Compressor supports in DSE 5.1",
                     new String[]{ "LZ4Compressor", "chunk_length_in_kb", "64" });
-        refused.put("the option unknown is not one LZ4Compressor supports in DSE 5.1",
-                    new String[]{ "LZ4Compressor", "unknown", "x" });
         refused.put("the option lz4_compressor_type is not one SnappyCompressor supports in DSE 5.1",
                     new String[]{ "SnappyCompressor", "lz4_compressor_type", "fast" });
         refused.put("the option chunk_length_in_kb is not one DeflateCompressor supports in DSE 5.1",
@@ -598,78 +425,44 @@ public class Dse51ModeConfigTest
                     new String[]{ "LZ4Compressor", "lz4_high_compressor_level", "18" });
         refused.put("the value nine of lz4_high_compressor_level is not a number from 1 to 17",
                     new String[]{ "LZ4Compressor", "lz4_high_compressor_level", "nine" });
+        refused.put("the option crc_check_chance has no use in a hints file",
+                    new String[]{ "LZ4Compressor", "crc_check_chance", "1.0" });
         for (Map.Entry<String, String[]> e : refused.entrySet())
         {
             String[] setting = e.getValue();
             Map<String, String> options = setting.length == 1 ? Map.of() : Map.of(setting[1], setting[2]);
-            String shown = setting[0] + (options.isEmpty() ? "" : " with " + options);
-            assertThatThrownBy(() -> apply(dse51ConfigWithHintsCompression(setting[0], options)))
-            .as(e.getKey())
-            .isInstanceOf(ConfigurationException.class)
-            .hasMessage("storage_compatibility_mode DSE_5_1 refuses hints_compression " + shown + ": " + e.getKey() +
-                        HINTS_COMPRESSION_REMEDY);
+            assertHintsCompressionRefused(setting[0], options, e.getKey());
         }
-        // crc_check_chance, which DSE 5.1 removes with a warning, with a text of its own
-        assertThatThrownBy(() -> apply(dse51ConfigWithHintsCompression("LZ4Compressor",
-                                                                       Map.of("crc_check_chance", "1.0"))))
-        .isInstanceOf(ConfigurationException.class)
-        .hasMessage("storage_compatibility_mode DSE_5_1 refuses hints_compression LZ4Compressor with " +
-                    "{crc_check_chance=1.0}: the option crc_check_chance has no use in a hints file (DSE 5.1 removes " +
-                    "it with a warning); remove it from hints_compression in conf/cassandra.yaml, then restart the " +
-                    "node");
-        // crc_check_chance before an option of the class without a value
-        Map<String, String> crcAndNoValue = new HashMap<>();
-        crcAndNoValue.put("crc_check_chance", "1.0");
-        crcAndNoValue.put("lz4_compressor_type", null);
-        assertThatThrownBy(() -> apply(dse51ConfigWithHintsCompression("LZ4Compressor", crcAndNoValue)))
-        .isInstanceOf(ConfigurationException.class)
-        .hasMessage("storage_compatibility_mode DSE_5_1 refuses hints_compression LZ4Compressor with " +
-                    crcAndNoValue + ": the option crc_check_chance has no use in a hints file (DSE 5.1 removes it " +
-                    "with a warning); remove it from hints_compression in conf/cassandra.yaml, then restart the " +
-                    "node");
-        // an option the class does not support, or a class DSE 5.1 does not build, refused whatever the values
+
+        // an option of the class without a value: its default in DSE 5.1, but the node cannot build the compressor
+        Map<String, String> noValue = new HashMap<>();
+        noValue.put("lz4_compressor_type", null);
+        assertHintsCompressionRefused("LZ4Compressor", noValue, "the option lz4_compressor_type has no value");
+        noValue.put("crc_check_chance", "1.0");
+        assertHintsCompressionRefused("LZ4Compressor", noValue,
+                                      "the option crc_check_chance has no use in a hints file");
         Map<String, String> unsupportedWithoutValue = new HashMap<>();
         unsupportedWithoutValue.put("chunk_length_in_kb", null);
-        assertThatThrownBy(() -> apply(dse51ConfigWithHintsCompression("SnappyCompressor", unsupportedWithoutValue)))
-        .isInstanceOf(ConfigurationException.class)
-        .hasMessage("storage_compatibility_mode DSE_5_1 refuses hints_compression SnappyCompressor with " +
-                    "{chunk_length_in_kb=null}: the option chunk_length_in_kb is not one SnappyCompressor supports " +
-                    "in DSE 5.1" + HINTS_COMPRESSION_REMEDY);
-        Map<String, String> levelWithoutValue = new HashMap<>();
-        levelWithoutValue.put("level", null);
-        assertThatThrownBy(() -> apply(dse51ConfigWithHintsCompression("ZstdCompressor", levelWithoutValue)))
-        .isInstanceOf(ConfigurationException.class)
-        .hasMessage("storage_compatibility_mode DSE_5_1 refuses hints_compression ZstdCompressor with " +
-                    "{level=null}: the class ZstdCompressor is not one DSE 5.1 builds" + HINTS_COMPRESSION_REMEDY);
-        // an option without a name
+        assertHintsCompressionRefused("SnappyCompressor", unsupportedWithoutValue,
+                                      "the option chunk_length_in_kb is not one SnappyCompressor supports in DSE 5.1");
         Map<String, String> noName = new HashMap<>();
         noName.put(null, "x");
-        assertThatThrownBy(() -> apply(dse51ConfigWithHintsCompression("LZ4Compressor", noName)))
-        .isInstanceOf(ConfigurationException.class)
-        .hasMessage("storage_compatibility_mode DSE_5_1 refuses hints_compression LZ4Compressor with {null=x}: an " +
-                    "option has no name" + HINTS_COMPRESSION_REMEDY);
-        // the first option refused by name, when several are
-        assertThatThrownBy(() -> apply(dse51ConfigWithHintsCompression("LZ4Compressor",
-                                                                       Map.of("lz4_compressor_type", "fast",
-                                                                              "chunk_length_in_kb", "64",
-                                                                              "crc_check_chance", "0.5"))))
-        .isInstanceOf(ConfigurationException.class)
-        .hasMessageContaining(": the option chunk_length_in_kb is not one LZ4Compressor supports in DSE 5.1, so ");
+        assertHintsCompressionRefused("LZ4Compressor", noName, "an option has no name");
     }
 
-    /** The other modes keep {@code hints_compression} as they had it: a chunk length is not refused. */
+    /** The other modes keep {@code hints_compression} as they had it. */
     @Test
     public void theOtherModesStartWithAnyHintsCompression()
     {
-        Config none = new Config();
-        none.hints_compression = new ParameterizedClass("LZ4Compressor", Map.of("chunk_length_in_kb", "64"));
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
-        apply(none);
-        assertThat(mode()).isEqualTo(NONE);
-        DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
-        Config dse6 = dse6Config();
-        dse6.hints_compression = new ParameterizedClass("ZstdCompressor", Map.of("chunk_length_in_kb", "64"));
-        apply(dse6);
-        assertThat(mode()).isEqualTo(DSE_6);
+        for (StorageCompatibilityMode mode : List.of(StorageCompatibilityMode.HCD_1, DSE_6_8))
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            Config config = new Config();
+            config.storage_compatibility_mode = mode;
+            config.paxos_variant = Config.PaxosVariant.v1;
+            config.uuid_sstable_identifiers_enabled = false;
+            config.hints_compression = new ParameterizedClass("ZstdCompressor", Map.of("chunk_length_in_kb", "64"));
+            DseCompatibilityConfig.apply(config);
+        }
     }
 }

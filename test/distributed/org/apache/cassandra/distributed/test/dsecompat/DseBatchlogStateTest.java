@@ -26,8 +26,7 @@ import org.junit.After;
 import org.junit.Test;
 
 import org.apache.cassandra.batchlog.BatchlogManager;
-import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
+import org.apache.cassandra.config.DseCompatibilityConfig;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.IInstanceConfig;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
@@ -37,7 +36,7 @@ import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.metrics.StorageMetrics;
-import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.utils.FBUtilities;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
@@ -50,11 +49,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Two nodes of this software, the first holding in {@code system.batches} the batches DSE 6 left there before the upgrade
- * (the mutations of the DSE 6.8.65 and 6.9.26 hints fixtures, tagged with DSE's messaging versions 1024 and 1536) behind
- * a batch that cannot be decoded: the batchlog replay of the first node applies DSE's batches on both replicas, removes
- * them, and keeps the undecodable one with its ERROR, in {@code DSE_6} and in {@code NONE}. In {@code DSE_6} the nodes enter
- * the mode on a restart, as on an upgrade, after the schema is created: the guards of the mode refuse a fresh start in
- * it, and DDL.
+ * (the mutations of the DSE 6.8.65 and 6.9.26 hints fixtures, tagged with DSE's messaging versions 1024 and 1536): the
+ * batchlog replay of the first node applies DSE's batches on both replicas and removes them, in {@code DSE_6} and in
+ * {@code NONE}. In {@code DSE_6} the nodes enter the mode on a restart, as on an upgrade, after the schema is created.
  */
 public class DseBatchlogStateTest extends TestBaseImpl
 {
@@ -70,7 +67,7 @@ public class DseBatchlogStateTest extends TestBaseImpl
     @Test
     public void replayInDse6() throws Throwable
     {
-        // the nodes enter the mode on a restart, as on an upgrade: the guards of the mode refuse a fresh start in it
+        // the nodes enter the mode on a restart, as on an upgrade
         replayDseBatches(true, c -> c.set("storage_compatibility_mode", "HCD_1").set("uuid_sstable_identifiers_enabled", false));
     }
 
@@ -85,9 +82,8 @@ public class DseBatchlogStateTest extends TestBaseImpl
         List<ByteBuffer> dse68 = DseFixtures.fixtureHintMutations(DseVersion.DSE_6_8_65);
         List<ByteBuffer> dse69 = DseFixtures.fixtureHintMutations(DseVersion.DSE_6_9_26);
         long hourAgo = FBUtilities.now().toEpochMilli() - TimeUnit.HOURS.toMillis(1);
-        UUID undecodable = atUnixMillis(hourAgo, 0).asUUID();
-        UUID batch68 = atUnixMillis(hourAgo + 1, 0).asUUID();
-        UUID batch69 = atUnixMillis(hourAgo + 2, 0).asUUID();
+        UUID batch68 = atUnixMillis(hourAgo, 0).asUUID();
+        UUID batch69 = atUnixMillis(hourAgo + 1, 0).asUUID();
 
         WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
         try (properties;
@@ -96,7 +92,7 @@ public class DseBatchlogStateTest extends TestBaseImpl
             if (dse6)
             {
                 // first started on DSE-readable storage settings, as the DSE nodes the cluster comes from
-                try (WithProperties bb = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION))
+                try (WithProperties bb = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION))
                 {
                     cluster.startup();
                 }
@@ -112,13 +108,13 @@ public class DseBatchlogStateTest extends TestBaseImpl
                                  DseFixtures.fixtureTableId(DseVersion.DSE_6_9_26));
             if (dse6)
             {
-                // the schema is in place (the mode freezes it): every node enters the mode on a restart
+                // the schema is in place: every node enters the mode on a restart
                 for (IInvokableInstance node : cluster)
                 {
                     node.shutdown().get();
                     node.config().set("storage_compatibility_mode", "DSE_6_8");
                     node.startup();
-                    assertThat(node.callOnInstance(() -> DatabaseDescriptor.isDse6CompatibilityMode())).describedAs("node " + node.config().num()).isTrue();
+                    assertThat(node.callOnInstance(() -> DseCompat.enabled())).describedAs("node " + node.config().num()).isTrue();
                 }
                 // a restart only waits for its own node's view of gossip to settle: every node must see the other up again, or
                 // the replay below would hint the mutations instead of delivering them to the second replica
@@ -129,11 +125,7 @@ public class DseBatchlogStateTest extends TestBaseImpl
             IInvokableInstance first = cluster.get(1);
             stopBatchlogReplay(first);
             long hintsBefore = first.callOnInstance(() -> StorageMetrics.totalHints.getCount());
-            int ownVersion = first.callOnInstance(() -> MessagingService.current_version);
             String insert = "INSERT INTO system.batches (id, mutations, version) VALUES (?, ?, ?)";
-            // DSE's bytes tagged with this software's version: decoded with this software's own layout, as the replay decoded
-            // DSE's batches before this change
-            first.executeInternal(insert, undecodable, dse68, ownVersion);
             first.executeInternal(insert, batch68, dse68, DseVersion.DSE_6_8_65.relativeMessagingVersion << 8);
             first.executeInternal(insert, batch69, dse69, DseVersion.DSE_6_9_26.relativeMessagingVersion << 8);
 
@@ -141,9 +133,7 @@ public class DseBatchlogStateTest extends TestBaseImpl
             // the second replica acknowledged the replayed mutations: none was hinted
             assertThat(first.callOnInstance(() -> StorageMetrics.totalHints.getCount())).isEqualTo(hintsBefore);
 
-            // only the undecodable batch is left (looked up by its id: the id column read back does not compare equal to a UUID)
-            assertRows(first.executeInternal("SELECT version FROM system.batches"), row(ownVersion));
-            assertRows(first.executeInternal("SELECT version FROM system.batches WHERE id = ?", undecodable), row(ownVersion));
+            assertRows(first.executeInternal("SELECT count(*) FROM system.batches"), row(0L));
             for (String table : new String[]{ "t", "t69" })
             {
                 // what the fixture data set wrote (test/data/dse-compat/README.md), on the first replica and on the second, which
@@ -156,8 +146,6 @@ public class DseBatchlogStateTest extends TestBaseImpl
                 Object[][] applied = first.executeInternal("SELECT * FROM " + KS + '.' + table);
                 assertRows(cluster.get(2).executeInternal("SELECT * FROM " + KS + '.' + table), applied);
             }
-            assertThat(first.logs().grep("Batch " + undecodable + " of system.batches, stored with messaging version " + ownVersion +
-                                         ", cannot be decoded: ").getResult()).hasSize(1);
             for (IInvokableInstance node : cluster)
                 assertThat(node.logs().grep("Exception in thread Thread\\[node\\d+_BatchlogTasks").getResult()).describedAs("node " + node.config().num()).isEmpty();
         }

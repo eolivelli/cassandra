@@ -98,13 +98,8 @@ public class OutboundConnectionInitiator<SuccessType extends OutboundConnectionI
     private final ConnectionType type;
     private final SslFallbackConnectionType sslConnectionType;
     private final OutboundConnectionSettings settings;
-    /**
-     * The version we request. Only the DSE modes put it on the wire: below 4.0 (a peer known to speak the
-     * 3.0.14 dialect) the first message is the pre-4.0 one and the handshake has three messages; otherwise it goes,
-     * raised to at least 13 ({@code VERSION_50}, since DSE echoes 12, as the source of DSE 6.9 has it), in the legacy
-     * version byte of the 4.0-style first message. With {@code NONE} that byte keeps carrying {@code acceptVersions.min}.
-     * In the DSE 5.1 compatibility mode a pre-4.0 version below 11 is requested as 11 ({@link #dse51RequestedVersion}).
-     */
+    // the version we request, on the wire in a DSE mode only (pre-4.0 below 4.0, else at least 13 in the legacy
+    // byte); DSE_5_1 requests 11 for 10, so that a DSE 5.1 node forced to the 3.0 protocol is refused
     private final int requestMessagingVersion;
     private final Promise<Result<SuccessType>> resultPromise;
     private boolean isClosed;
@@ -115,22 +110,9 @@ public class OutboundConnectionInitiator<SuccessType extends OutboundConnectionI
         this.type = type;
         this.sslConnectionType = sslConnectionType;
         this.settings = settings;
-        this.requestMessagingVersion = dse51RequestedVersion(requestMessagingVersion);
+        this.requestMessagingVersion = DseCompat.isDse51() && requestMessagingVersion < DseCompat.DSE_DIALECT
+                                       ? DseCompat.DSE_DIALECT : requestMessagingVersion;
         this.resultPromise = resultPromise;
-    }
-
-    /**
-     * The version requested instead of {@code requestMessagingVersion}: in the DSE 5.1 compatibility mode a pre-4.0
-     * version below the dialect, 10, which a DSE 5.1 node started with
-     * {@code -Dcassandra.force_3_0_protocol_version=true} gossips, is requested as 11, the only version this software
-     * speaks with DSE 5.1 nodes, so that such a node answers 10 and is refused as incompatible, as it is refused
-     * inbound; in every other case {@code requestMessagingVersion} itself.
-     */
-    @VisibleForTesting
-    static int dse51RequestedVersion(int requestMessagingVersion)
-    {
-        return DseCompat.isDse51() && requestMessagingVersion < DseCompat.DSE_DIALECT ? DseCompat.DSE_DIALECT
-                                                                                       : requestMessagingVersion;
     }
 
     /**
@@ -161,7 +143,7 @@ public class OutboundConnectionInitiator<SuccessType extends OutboundConnectionI
     }
 
     /**
-     * @param requestMessagingVersion the version to request; below 4.0 the pre-4.0 handshake is used (DSE modes)
+     * @param requestMessagingVersion the version to request; below 4.0 the pre-4.0 handshake (DSE modes)
      */
     static Future<Result<MessagingSuccess>> initiateMessaging(EventLoop eventLoop, ConnectionType type, SslFallbackConnectionType sslConnectionType,
                                                               OutboundConnectionSettings settings, int requestMessagingVersion, Promise<Result<MessagingSuccess>> result)
@@ -343,18 +325,13 @@ public class OutboundConnectionInitiator<SuccessType extends OutboundConnectionI
             Initiate msg;
             if (DseCompat.enabled() && requestMessagingVersion < VERSION_40 && type.isMessaging())
             {
-                // DSE modes, a peer known to speak the 3.0.14 dialect: the 8-byte pre-4.0 first message
+                // DSE compatibility mode, a peer known to speak the 3.0.14 dialect: the 8-byte pre-4.0 first message
                 msg = new Initiate(requestMessagingVersion, null, type, settings.framing, settings.from);
             }
             else if (DseCompat.enabled() && requestMessagingVersion >= VERSION_40)
             {
-                // DSE modes: the 4.0-style first message with the requested version (the current version
-                // for an unknown peer) in the legacy version byte, which DSE answers with its own version (relative << 8)
-                // so that we reconnect in the dialect; 4.0+ peers only check that byte is 4.0 or later.
-                // Never 12 there: DSE would echo a 4-byte 12 (as the source of DSE 6.9 has it), which cannot be told from
-                // the start of a 12-byte Accept.
-                // Streaming too: a DSE peer then answers with its own version, refused at once as incompatible, instead
-                // of echoing acceptVersions.min (12) and leaving the handshake to time out
+                // at least 13 in the legacy version byte: DSE answers 12 with a 4-byte 12 that reads as half an Accept;
+                // streaming too, so that DSE answers its own version, refused at once, instead of timing out
                 msg = new Initiate(Math.max(requestMessagingVersion, VERSION_50), settings.acceptVersions, type, settings.framing, settings.from);
             }
             else
@@ -411,7 +388,7 @@ public class OutboundConnectionInitiator<SuccessType extends OutboundConnectionI
                 assert useMessagingVersion > 0 || DseCompat.enabled();
                 if (useMessagingVersion == 0 && DseCompat.enabled())
                 {
-                    // a pre-4.0 reply (only decoded in the DSE modes): 4 bytes carrying the peer's version, or
+                    // a pre-4.0 reply (only decoded in DSE compatibility mode): 4 bytes carrying the peer's version, or
                     // the dialect a DSE version (relative << 8) maps to.
                     if (!type.isMessaging())
                     {
@@ -420,19 +397,10 @@ public class OutboundConnectionInitiator<SuccessType extends OutboundConnectionI
                     }
                     else if (requestMessagingVersion < VERSION_40)
                     {
-                        // we sent the pre-4.0 first message: the peer must echo the version we requested or, at the
-                        // dialect, answer with a DSE messaging version (DSE 6.9.26 echoes 11, DSE 6.8.65 answers 1024, as
-                        // observed with both; HCD 1.2 accepts any answer it maps to the version it requested, or above
-                        // its maximum for its tests), and we conclude with the third message; any other answer is final
-                        // (never retried, so no ping-pong), reported with the version the peer sent
-                        // (in the DSE 5.1 compatibility mode a DSE version is not accepted: no DSE 6 node can be in the
-                        // cluster, and a DSE 5.1 node echoes 11)
+                        // the peer echoes our version or, at the dialect, answers a DSE version; others are final
                         int answer = msg.pre40PeerVersion;
-                        if (answer == requestMessagingVersion
-                            || (requestMessagingVersion == DseCompat.DSE_DIALECT && !DseCompat.isDse51() && DseCompat.isDseHandshakeVersion(answer)))
+                        if (answer == requestMessagingVersion || (requestMessagingVersion == DseCompat.DSE_DIALECT && DseCompat.isDseHandshakeVersion(answer)))
                         {
-                            // a DSE version identifies a DSE node (DsePeers), which its plain first messages at 11 do not
-                            DsePeers.fromPre40Reply(settings.to, answer, true);
                             // pre-4.0 peers never CRC their frames: legacy encoders for CRC and UNPROTECTED alike
                             frameEncoder = settings.framing == OutboundConnectionSettings.Framing.LZ4 ? FrameEncoderLegacyLZ4.instance : FrameEncoderLegacy.instance;
                             result = (Result<SuccessType>) messagingSuccess(ctx.channel(), requestMessagingVersion, frameEncoder.allocator());
@@ -450,18 +418,10 @@ public class OutboundConnectionInitiator<SuccessType extends OutboundConnectionI
                     {
                         result = incompatible(-1, peerMessagingVersion);
                     }
-                    else if (DseCompat.isDse51() && DseCompat.isDseHandshakeVersion(msg.pre40PeerVersion))
-                    {
-                        // the DSE 5.1 compatibility mode: a DSE 6 node's own version, which no peer of a cluster under
-                        // the DSE 5.1 upgrade answers (a DSE 5.1 node answers 11)
-                        result = incompatible(-1, msg.pre40PeerVersion);
-                    }
                     else
                     {
                         // our 4.0-style first message was answered by a pre-4.0 peer: reconnect with the pre-4.0 first
-                        // message in the only dialect we speak with such peers; a DSE version in the answer tells a DSE
-                        // node from HCD 1.2 at the dialect, for the ordinals of gossip (DsePeers)
-                        DsePeers.fromPre40Reply(settings.to, msg.pre40PeerVersion, false);
+                        // message in the only dialect we speak with such peers
                         result = retry(DseCompat.DSE_DIALECT);
                     }
                 }

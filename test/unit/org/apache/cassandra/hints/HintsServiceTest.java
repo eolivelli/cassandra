@@ -54,7 +54,6 @@ import com.datastax.driver.core.utils.MoreFutures;
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.DurationSpec;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.RowUpdateBuilder;
@@ -869,9 +868,8 @@ public class HintsServiceTest
                                                          CellData.MAX_DELETION_TIME_2038_LEGACY_CAP + 1000L,
                                                          "refused", "name");
         StorageCompatibilityMode storageBefore = DatabaseDescriptor.getStorageCompatibilityMode();
-        InternodeCompatibilityMode internodeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        long refusedBefore = DseCompatRefusals.count(Dse51Hints.REFUSED_HINT);
         long initialHints = StorageMetrics.totalHints.getCount();
-        DseCompatRefusals.reset();
         // the hint stored outside the mode stays on disk
         HintsService.instance.pauseDispatch();
         try
@@ -879,24 +877,20 @@ public class HintsServiceTest
             tokens.updateNormalToken(mutation.key().getToken(), peer);
             tokens.updateHostId(peerHostId, peer);
             DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
             HintsService.instance.writeForAllReplicas(Hint.create(mutation, FBUtilities.now().toEpochMilli()));
-            assertEquals(1, DseCompatRefusals.count(Dse51Hints.REFUSED_HINT));
+            assertEquals(refusedBefore + 1, DseCompatRefusals.count(Dse51Hints.REFUSED_HINT));
             assertEquals(initialHints, StorageMetrics.totalHints.getCount());
             assertEquals(0, HintsService.instance.getTotalHintsSize(peerHostId));
 
             // the same hint outside the mode is stored for the replica
             DatabaseDescriptor.setStorageCompatibilityMode(storageBefore);
-            DatabaseDescriptor.setInternodeCompatibilityMode(internodeBefore);
             HintsService.instance.writeForAllReplicas(Hint.create(mutation, FBUtilities.now().toEpochMilli()));
             assertEquals(initialHints + 1, StorageMetrics.totalHints.getCount());
-            assertEquals(1, DseCompatRefusals.count(Dse51Hints.REFUSED_HINT));
+            assertEquals(refusedBefore + 1, DseCompatRefusals.count(Dse51Hints.REFUSED_HINT));
         }
         finally
         {
             DatabaseDescriptor.setStorageCompatibilityMode(storageBefore);
-            DatabaseDescriptor.setInternodeCompatibilityMode(internodeBefore);
-            DseCompatRefusals.reset();
             HintsService.instance.deleteAllHintsForEndpoint(peer);
             tokens.removeEndpoint(peer);
         }
@@ -920,8 +914,7 @@ public class HintsServiceTest
         Counter created = CassandraMetricsRegistry.Metrics.counter(new DefaultNameFactory("HintsService")
                                                                    .createMetricName(createdName));
         StorageCompatibilityMode storageBefore = DatabaseDescriptor.getStorageCompatibilityMode();
-        InternodeCompatibilityMode internodeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
-        DseCompatRefusals.reset();
+        long refusedBefore = DseCompatRefusals.count(Dse51Hints.REFUSED_HINT);
         HintsService.instance.pauseDispatch();
         try
         {
@@ -929,25 +922,21 @@ public class HintsServiceTest
             tokens.updateNormalToken(token, peer);
             tokens.updateHostId(peerHostId, peer);
             DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
             long createdBefore = created.getCount();
             AbstractWriteResponseHandler<IMutation> refused = submitHintAtAny(mutation, peer, token);
-            assertEquals(1, DseCompatRefusals.count(Dse51Hints.REFUSED_HINT));
+            assertEquals(refusedBefore + 1, DseCompatRefusals.count(Dse51Hints.REFUSED_HINT));
             assertEquals(0, refused.ackCount());
             assertEquals(createdBefore, created.getCount());
 
             DatabaseDescriptor.setStorageCompatibilityMode(storageBefore);
-            DatabaseDescriptor.setInternodeCompatibilityMode(internodeBefore);
             AbstractWriteResponseHandler<IMutation> stored = submitHintAtAny(mutation, peer, token);
             assertEquals(1, stored.ackCount());
             assertEquals(createdBefore + 1, created.getCount());
-            assertEquals(1, DseCompatRefusals.count(Dse51Hints.REFUSED_HINT));
+            assertEquals(refusedBefore + 1, DseCompatRefusals.count(Dse51Hints.REFUSED_HINT));
         }
         finally
         {
             DatabaseDescriptor.setStorageCompatibilityMode(storageBefore);
-            DatabaseDescriptor.setInternodeCompatibilityMode(internodeBefore);
-            DseCompatRefusals.reset();
             HintsService.instance.deleteAllHintsForEndpoint(peer);
             tokens.removeEndpoint(peer);
         }

@@ -35,7 +35,6 @@ import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
 import org.slf4j.LoggerFactory;
-import org.slf4j.helpers.MessageFormatter;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
@@ -44,7 +43,6 @@ import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.DurationSpec;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
@@ -63,6 +61,7 @@ import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.Clock;
 import org.apache.cassandra.utils.NoSpamLogger;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.hints.HintsTestUtil.writeAndFlushHints;
 import static org.apache.cassandra.net.MessagingService.VERSION_3014;
@@ -83,7 +82,7 @@ import static org.junit.Assert.assertTrue;
  * payload, matched to the hint by its message id; a hint it drops (unknown table, marshal error, range no longer owned
  * when configured to reject such hints) gets no answer (DSE 6.8 was not checked). A hint file is therefore removed
  * only once every hint in it was acknowledged; without an acknowledgement, or with a failure response, the file stays
- * and is sent again, and a WARN tells the operator that DSE may have dropped the hints.
+ * and is sent again, and a WARN names the node, the count and the file.
  * <p>
  * The responses are built byte by byte in DSE's layout at version 11 (the Cassandra 3.0 header), read with the pre-4.0
  * codec ({@code Message.Serializer.deserialize} at version 11; the header-first path of the inbound handler reads the
@@ -104,19 +103,9 @@ public class DseHintsAcknowledgementTest
     private static final int DSE_INTERNAL_RESPONSE = 23;
     /** The id DSE maps {@code HINTS.HINT} to at the OSS dialect (an acked request). */
     private static final int DSE_HINT_VERB = 1;
-    /** The WARN about a page a DSE 6 node did not acknowledge in full (HintsDispatcher): node, count, file, node. */
-    private static final String WARNING = "DSE 6 compatibility mode: hints not acknowledged by DSE 6 node %s: %d in file %s; the " +
-                                          "file stays and is sent again from that page. The node may be down or " +
-                                          "overloaded, it may have answered with a failure, the hints may not have " +
-                                          "been sent (see the messaging log), or it dropped them: DSE 6 does not " +
-                                          "acknowledge a hint it drops (unknown table, invalid data, range no longer " +
-                                          "owned if configured to reject such hints), and such a hint holds back " +
-                                          "this file and the later ones for that node until it expires (the smallest " +
-                                          "gc_grace_seconds of its tables, capped by cassandra.maxHintTTL) or the " +
-                                          "node is upgraded. If this repeats for the same file, nodetool " +
-                                          "truncatehints %s deletes all the pending hints for that node, and the " +
-                                          "repair after the switch to storage_compatibility_mode UPGRADING brings " +
-                                          "their writes to it.";
+    /** The WARN about a page a DSE 6 node did not acknowledge in full (HintsDispatcher): node, count, file. */
+    private static final String WARNING = "Hints not acknowledged by DSE node %s: %d in file %s; " +
+                                          "see RUNBOOK-REFERENCE.md \"Hints to DSE nodes\"";
 
     /**
      * How far the clock of the rate-limited WARN (once every ten minutes per node) is ahead: twenty more minutes for
@@ -125,7 +114,7 @@ public class DseHintsAcknowledgementTest
     private static final AtomicLong noSpamClockShift = new AtomicLong();
 
     private static TableMetadata metadata;
-    private static InternodeCompatibilityMode modeBefore;
+    private static StorageCompatibilityMode modeBefore;
     private static DurationSpec.LongMillisecondsBound hintsTimeoutBefore;
     private static Integer targetVersionBefore;
     private static InetAddressAndPort target;
@@ -148,8 +137,8 @@ public class DseHintsAcknowledgementTest
         target = HintsEndpointProvider.instance.endpointForHost(targetHostId);
         targetVersionBefore = MessagingService.instance().versions.knows(target) ? MessagingService.instance().versions.getRaw(target) : null;
         hintsTimeoutBefore = DatabaseDescriptor.getRawConfig().hints_request_timeout;
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
     }
 
     @AfterClass
@@ -157,7 +146,7 @@ public class DseHintsAcknowledgementTest
     {
         HintsService.instance.shutdownBlocking();
         HintsService.instance.deleteAllHints();
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         DatabaseDescriptor.getRawConfig().hints_request_timeout = hintsTimeoutBefore;
         if (targetVersionBefore == null)
             MessagingService.instance().versions.reset(target);
@@ -480,68 +469,6 @@ public class DseHintsAcknowledgementTest
         assertEquals(0, hintsFilesOnDisk().size());
     }
 
-    /**
-     * The WARN names the DSE release of the mode: DSE 6 in {@code DSE_6}, with the text the tests above read; DSE 5.1
-     * in {@code DSE_5_1}, which by its source acknowledges the hints it drops and leaves unanswered a hint it fails to
-     * apply.
-     */
-    @Test
-    public void theWarningNamesTheDseReleaseOfTheMode()
-    {
-        Object[] args = { "/127.0.0.2:7000", 3L, "f-1-2.hints", "127.0.0.2" };
-        String dse6 = HintsDispatcher.unacknowledgedHintsWarning(false);
-        assertEquals(String.format(WARNING, args), MessageFormatter.arrayFormat(dse6, args).getMessage());
-        assertEquals("DSE 5.1 compatibility mode: hints not acknowledged by DSE 5.1 node /127.0.0.2:7000: 3 in file " +
-                     "f-1-2.hints; the file stays and is sent again from that page. The node may be down or " +
-                     "overloaded, it may have answered with a failure, the hints may not have been sent (see the " +
-                     "messaging log), or it failed to apply them: DSE 5.1 acknowledges a hint it drops (unknown " +
-                     "table, invalid data, range no longer owned) but not one it fails to apply, and such a hint " +
-                     "holds back this file and the later ones for that node until it expires (the smallest " +
-                     "gc_grace_seconds of its tables, capped by cassandra.maxHintTTL) or the node is upgraded. If " +
-                     "this repeats for the same file, nodetool truncatehints 127.0.0.2 deletes all the pending hints " +
-                     "for that node, and the repair after the switch to storage_compatibility_mode UPGRADING brings " +
-                     "their writes to it.",
-                     MessageFormatter.arrayFormat(HintsDispatcher.unacknowledgedHintsWarning(true), args).getMessage());
-    }
-
-    /**
-     * In {@code DSE_5_1} the hints go to a DSE 5.1 node at version 11 too: a page it does not acknowledge keeps the
-     * file, and the WARN names DSE 5.1, not DSE 6.
-     */
-    @Test
-    public void theDse51WarningIsLoggedOnTheDispatchToADse51Node() throws Throwable
-    {
-        hintsTimeout("2s");
-        HintsStore store = writeAndFlushHints(metadata, targetHostId, HINTS);
-        String file = onlyHintsFile();
-        long notDelivered = notDelivered();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
-        try
-        {
-            MockMessagingSpy silent = MockMessagingService.when(verb(HINT_REQ)).dontReply();
-            dispatchAndWait(store);
-
-            assertEquals(HINTS, silent.messagesIntercepted());
-            assertEquals(notDelivered + HINTS, notDelivered());
-            assertEquals(1, hintsFilesOnDisk().size());
-            assertEquals(0, dse6Warnings().size());
-            Object[] args = { target, (long) HINTS, file, target.getHostAddress(false) };
-            String expected = MessageFormatter.arrayFormat(HintsDispatcher.unacknowledgedHintsWarning(true), args)
-                                              .getMessage();
-            String prefix = "DSE 5.1 compatibility mode: ";
-            List<String> dse51 = warnings.list.stream()
-                                              .filter(e -> e.getLevel() == Level.WARN &&
-                                                           e.getFormattedMessage().startsWith(prefix))
-                                              .map(ILoggingEvent::getFormattedMessage)
-                                              .collect(Collectors.toList());
-            assertEquals(Collections.singletonList(expected), dse51);
-        }
-        finally
-        {
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-        }
-    }
-
     /** No WARN with the mode off: a peer at a pre-4.0 version is not a DSE 6 node then. */
     @Test
     public void noDse6WarningWithTheModeOff() throws Throwable
@@ -549,7 +476,7 @@ public class DseHintsAcknowledgementTest
         hintsTimeout("2s");
         HintsStore store = writeAndFlushHints(metadata, targetHostId, HINTS);
         long notDelivered = notDelivered();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         try
         {
             MockMessagingSpy silent = MockMessagingService.when(verb(HINT_REQ)).dontReply();
@@ -558,15 +485,15 @@ public class DseHintsAcknowledgementTest
             assertEquals(HINTS, silent.messagesIntercepted());
             assertEquals(notDelivered + HINTS, notDelivered());
             assertEquals(1, hintsFilesOnDisk().size());
-            assertEquals(0, dse6Warnings().size());
+            assertEquals(Collections.emptyList(), dispatcherWarnings());
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         }
     }
 
-    /** The WARN is about DSE 6 nodes only: a failure from a peer at 4.0 or later keeps the file as before, silently. */
+    /** A failed acknowledgement at 4.0 or later keeps the file without a warning. */
     @Test
     public void noDse6WarningForAPeerAt40OrLater() throws Throwable
     {
@@ -596,7 +523,7 @@ public class DseHintsAcknowledgementTest
         awaitAnswers(answered);
         assertEquals(failed + HINTS, HintsServiceMetrics.hintsFailed.getCount());
         assertEquals(1, hintsFilesOnDisk().size());
-        assertEquals(0, dse6Warnings().size());
+        assertEquals(Collections.emptyList(), dispatcherWarnings());
     }
 
     private interface DseResponse
@@ -805,14 +732,22 @@ public class DseHintsAcknowledgementTest
 
     private static String warning(int unacknowledged, String file)
     {
-        return String.format(WARNING, target, unacknowledged, file, target.getHostAddress(false));
+        return String.format(WARNING, target, unacknowledged, file);
     }
 
     /** The DSE 6 WARNs the dispatcher logged during the test. */
     private List<String> dse6Warnings()
     {
+        return dispatcherWarnings().stream()
+                                   .filter(m -> m.startsWith("Hints not acknowledged by DSE node "))
+                                   .collect(Collectors.toList());
+    }
+
+    /** Every WARN the dispatcher logged during the test. */
+    private List<String> dispatcherWarnings()
+    {
         return warnings.list.stream()
-                            .filter(e -> e.getLevel() == Level.WARN && e.getFormattedMessage().startsWith("DSE 6 compatibility mode: "))
+                            .filter(e -> e.getLevel() == Level.WARN)
                             .map(ILoggingEvent::getFormattedMessage)
                             .collect(Collectors.toList());
     }

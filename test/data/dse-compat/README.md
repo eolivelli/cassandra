@@ -117,14 +117,13 @@ The static row of partition 3 (`s = 30`) survives the range deletion, so `SELECT
 answers 197 (`COLLECTION_TABLE_COUNT_STAR`: one extra row for the one static-only partition,
 `COLLECTION_TABLE_STATIC_ONLY_PARTITIONS`). Trie format `bb`, numeric generation 1, with the SAI
 components in the `aa` naming (6.8.65, `SAI_…`) and the `ca` naming (6.9.26, `SAI+ca+…`). The 6.8.65
-set was produced by the lab playbook `dse-write-t-sstable.yml` with the statements above, and
-`WHERE v = 'val50'` returns (25, ck2) there. The 6.9.26 set was produced by the collector (A29) with
-the same deletions and the same live rows, but other values: in partitions 4 to 100, `v` is
-`'val<2 * i + j>'` and `n` is 100 times that number (so `WHERE v = 'val50'` returns (24, ck2) there),
-and the lists and static values differ from the statements above too (the static row of partition 3
-holds `s = 30` in both sets); partition 2 has `v = 'val4'` for `ck2`, and the cell `v` of `ck1`
-(`'val3'`) deleted, as listed. Both sets were read by this tree in the lab, cold, with the index
-served in place (plan §6.17); `DseSaiFormatCompatibilityTest` reads them in the tests.
+set was produced with the statements above, and `WHERE v = 'val50'` returns (25, ck2) there. The
+6.9.26 set was produced with the same deletions and the same live rows, but other values: in
+partitions 4 to 100, `v` is `'val<2 * i + j>'` and `n` is 100 times that number (so
+`WHERE v = 'val50'` returns (24, ck2) there), and the lists and static values differ from the
+statements above too (the static row of partition 3 holds `s = 30` in both sets); partition 2 has
+`v = 'val4'` for `ck2`, and the cell `v` of `ck1` (`'val3'`) deleted, as listed.
+`DseSaiFormatCompatibilityTest` reads both sets with the index served in place.
 
 ## `sstables/dse-6.8.65-mv/`
 
@@ -250,9 +249,9 @@ records that follow are framed as Cassandra frames its own: the size of the hint
 size, the hint (creation time, gc grace seconds, then the mutation), the CRC32 of the size and the
 hint. Both files hold hints of `test_ks_fixture.t` and of `system_auth.role_permissions` (the
 permissions DSE grants on the new keyspace and table); the 6.8.65 file also holds hints of DSE's
-`system_distributed.nodesync_status`. The hints catalog never opens a DSE hints file, in either mode
-(`DseHintsFileTest`); in `DSE_6` the start of hints dispatch converts it into hints files of this
-software and delivers them (`DseHintsConversionTest`, `Dse6HintsConversionTest`). `DseHintsContentTest`
+`system_distributed.nodesync_status`. In `DSE_6` the hints catalog loads a DSE hints file as it is
+and dispatches it in place, skipping the hints of tables or columns unknown here (`DseHintsFileTest`,
+`DseHintsInPlaceTest`); with `NONE` it never opens one. `DseHintsContentTest`
 shows what one holds: every hint of a table this software knows decodes with the mutation layout of
 the DSE 6.8 messaging version (and not with its own), and those of the fixture table, applied, give
 back the data set.

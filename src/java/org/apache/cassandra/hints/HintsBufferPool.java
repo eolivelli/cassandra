@@ -64,10 +64,7 @@ final class HintsBufferPool implements Closeable
         }
     }
 
-    /**
-     * The largest hint, serialized, the buffers of this pool take: {@link HintsBuffer#allocate} refuses an entry, the
-     * hint with its size and checksums, above half of a buffer.
-     */
+    /** The largest hint, serialized, the buffers take: {@link HintsBuffer#allocate} refuses more than half a buffer. */
     int maxHintSize()
     {
         return bufferSize / 2 - HintsBuffer.ENTRY_OVERHEAD_SIZE;

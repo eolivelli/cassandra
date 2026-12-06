@@ -23,7 +23,9 @@ import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.commitlog.CommitLog;
 import org.apache.cassandra.db.commitlog.CommitLogDescriptor;
 import org.apache.cassandra.db.compaction.CompactionManager;
@@ -33,9 +35,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * The rule of the rollback check on the commit log ({@link Dse51RollbackInspection#countEntries}), on segments this
- * software writes: they hold an entry per mutation written, counted without being decoded, and none once the tables
- * are flushed and the segments recycled and the commit log shut down, as {@code nodetool drain} does. The commit log
- * of this software's version is the same in every mode, so the test runs with the defaults of the unit tests.
+ * software writes: an entry per mutation but for those of the tables a refused start writes, and none once the tables
+ * are flushed, the segments recycled and the commit log shut down, the steps of a drain, here in the storage mode
+ * {@code NONE}.
  */
 public class Dse51RollbackCommitLogTest extends CQLTester
 {
@@ -48,6 +50,42 @@ public class Dse51RollbackCommitLogTest extends CQLTester
         for (File segment : segments)
             entries += Dse51RollbackInspection.countEntries(segment, errors);
         return entries;
+    }
+
+    /**
+     * The writes of a start refused after the migration of system (system.local, the tables the migration fills) are
+     * not counted; those of system.paxos, system.batches, of a table of another keyspace, and a mutation of a replaced
+     * table with another one are.
+     */
+    @Test
+    public void theWritesOfARefusedStartAreNotCounted() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        CommitLog.instance.sync(true);
+        List<String> errors = new ArrayList<>();
+        int before = entries(errors);
+
+        SystemKeyspace.persistLocalMetadata();
+        QueryProcessor.executeInternal("INSERT INTO system.peers_v2 (peer, peer_port, data_center) " +
+                                       "VALUES ('127.0.0.99', 7000, 'dc1')");
+        QueryProcessor.executeInternal("INSERT INTO system.peers (peer, data_center) VALUES ('127.0.0.99', 'dc1')");
+        QueryProcessor.executeInternal("INSERT INTO system.compaction_history (id, keyspace_name) " +
+                                       "VALUES (now(), 'ks')");
+        CommitLog.instance.sync(true);
+        assertThat(entries(errors)).as("after the writes of a start").isEqualTo(before);
+
+        QueryProcessor.executeInternal("INSERT INTO system.paxos (row_key, cf_id, in_progress_ballot) " +
+                                       "VALUES (0x01, uuid(), now())");
+        QueryProcessor.executeInternal("INSERT INTO system.batches (id, mutations, version) VALUES (now(), [], 12)");
+        execute("INSERT INTO %s (k, v) VALUES (1, 1)");
+        QueryProcessor.executeInternal("BEGIN UNLOGGED BATCH " +
+                                       "INSERT INTO system.available_ranges_v2 (keyspace_name) VALUES ('ks'); " +
+                                       "INSERT INTO system.built_views (keyspace_name, view_name) VALUES ('ks', 'v'); " +
+                                       "APPLY BATCH");
+        CommitLog.instance.sync(true);
+        assertThat(entries(errors)).as("after a Paxos, a batchlog, a table and a two-table write")
+                                   .isEqualTo(before + 4);
+        assertThat(errors).isEmpty();
     }
 
     @Test

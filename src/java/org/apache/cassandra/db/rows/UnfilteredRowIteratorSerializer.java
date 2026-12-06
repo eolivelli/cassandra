@@ -34,7 +34,6 @@ import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.io.sstable.format.big.BigFormatPartitionWriter;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
-import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
 
@@ -92,10 +91,8 @@ public class UnfilteredRowIteratorSerializer
     public void serialize(UnfilteredRowIterator iterator, ColumnFilter selection, DataOutputPlus out, int version, int rowEstimate) throws IOException
     {
 
-        SerializationHeader header = new SerializationHeader(false,
-                                                             iterator.metadata(),
-                                                             iterator.columns(),
-                                                             iterator.stats());
+        SerializationHeader header = SerializationHeader.forMessaging(iterator.metadata(), iterator.columns(),
+                                                                      iterator.stats(), version);
 
         try
         {
@@ -141,11 +138,7 @@ public class UnfilteredRowIteratorSerializer
         SerializationHelper helper = new SerializationHelper(header);
 
         if (!partitionDeletion.isLive())
-        {
-            if (DseCompat.isPre40Layout(version))
-                UnfilteredSerializer.checkPre40DeletionTime(partitionDeletion.localDeletionTime(), version);
-            header.writeDeletionTime(partitionDeletion, out, version);
-        }
+            header.writeDeletionTime(partitionDeletion, out);
 
         if (hasStatic)
             UnfilteredSerializer.serializer.serialize(staticRow, helper, out, version);
@@ -184,7 +177,7 @@ public class UnfilteredRowIteratorSerializer
         size += SerializationHeader.serializer.serializedSizeForMessaging(header, selection, hasStatic);
 
         if (!partitionDeletion.isLive())
-            size += header.deletionTimeSerializedSize(partitionDeletion, version);
+            size += header.deletionTimeSerializedSize(partitionDeletion);
 
         if (hasStatic)
             size += UnfilteredSerializer.serializer.serializedSize(staticRow, helper, version);
@@ -214,7 +207,7 @@ public class UnfilteredRowIteratorSerializer
         boolean hasStatic = (flags & HAS_STATIC_ROW) != 0;
         boolean hasRowEstimate = (flags & HAS_ROW_ESTIMATE) != 0;
 
-        SerializationHeader header = SerializationHeader.serializer.deserializeForMessaging(in, metadata, selection, hasStatic, version);
+        SerializationHeader header = SerializationHeader.serializer.deserializeForMessaging(in, metadata, selection, hasStatic);
 
         DeletionTime partitionDeletion = hasPartitionDeletion ? header.readDeletionTime(in) : DeletionTime.LIVE;
 

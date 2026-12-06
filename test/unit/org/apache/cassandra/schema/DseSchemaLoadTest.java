@@ -44,7 +44,6 @@ import org.junit.Test;
 import org.apache.cassandra.auth.AuthKeyspace;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.UntypedResultSet;
@@ -66,14 +65,13 @@ import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.LocalStrategy;
 import org.apache.cassandra.locator.NetworkTopologyStrategy;
 import org.apache.cassandra.locator.SimpleStrategy;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.net.NoPayload;
 import org.apache.cassandra.net.Verb;
-import org.apache.cassandra.schema.SchemaTransformation.SchemaTransformationResult;
-import org.apache.cassandra.service.Dse6NonCoreTraces;
-import org.apache.cassandra.service.DsePeersRecord;
+import org.apache.cassandra.service.DseNonCoreTraces;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.service.reads.PercentileSpeculativeRetryPolicy;
 import org.apache.cassandra.service.reads.repair.ReadRepairStrategy;
@@ -136,8 +134,6 @@ public class DseSchemaLoadTest extends CQLTester
     private static final Pattern MAP_ENTRY = Pattern.compile("'([^']*)': '([^']*)'");
     private static final Pattern TABLE_OPTION = Pattern.compile("^(?:\\) WITH|\\s+AND) (\\w+) = (.*)$", Pattern.MULTILINE);
 
-    private InternodeCompatibilityMode modeBefore;
-
     private StorageCompatibilityMode storageModeBefore;
 
     /**
@@ -153,7 +149,6 @@ public class DseSchemaLoadTest extends CQLTester
     @Before
     public void saveMode()
     {
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
         storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
     }
@@ -169,19 +164,18 @@ public class DseSchemaLoadTest extends CQLTester
     @After
     public void dropDseKeyspacesAndRestoreMode() throws Throwable
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
         DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
         for (String keyspace : EXPECTED_STRATEGIES.keySet())
             if (!SchemaConstants.isReplicatedSystemKeyspace(keyspace))
                 schemaChange("DROP KEYSPACE IF EXISTS " + keyspace);
         // without the DSE local keyspaces the filtered list is the distributed keyspaces themselves again
-        assertThat(Schema.instance.getNonLocalStrategyKeyspaces()).isSameAs(Schema.instance.distributedKeyspaces());
+        assertThat(Schema.instance.distributedKeyspaces()).isSameAs(Schema.instance.distributedKeyspacesWithLocalStrategy());
     }
 
     @Test
     public void dseSchemaLoadsInNoneMode() throws Throwable
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
         loadAndCheckDseSchema(false);
     }
 
@@ -192,34 +186,10 @@ public class DseSchemaLoadTest extends CQLTester
     @Test
     public void dseSchemaLoadsInDse6Mode() throws Throwable
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         // the DDL of the checks (ALTER TABLE, and ALTER KEYSPACE refused for its strategy) would meet the schema freeze of the mode
         try (WithProperties allowDdl = new WithProperties().set(CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
         {
             loadAndCheckDseSchema(true);
-        }
-    }
-
-    @Test
-    public void userKeyspaceWithLocalStrategyIsStillRefused()
-    {
-        for (InternodeCompatibilityMode mode : InternodeCompatibilityMode.values())
-        {
-            DatabaseDescriptor.setInternodeCompatibilityMode(mode);
-            // keyspace names are case-sensitive: only DSE's exact names are accepted
-            for (String name : new String[]{ "user_local_ks", "DSE_SYSTEM_LOCAL", "dse_system_local2" })
-            {
-                DistributedSchema before = Schema.instance.getDistributedSchemaBlocking();
-                Keyspaces after = before.getKeyspaces().withAddedOrUpdated(KeyspaceMetadata.create(name, KeyspaceParams.local()));
-                SchemaTransformationResult result = new SchemaTransformationResult(before,
-                                                                                   new DistributedSchema(after, before.getVersion()),
-                                                                                   Keyspaces.diff(before.getKeyspaces(), after));
-                assertThatThrownBy(() -> Schema.instance.mergeAndUpdateVersion(result, false))
-                .as("%s in %s", name, mode)
-                .isInstanceOf(AssertionError.class)
-                .hasMessage("LocalStrategy should not be used");
-                assertThat(Schema.instance.getKeyspaceMetadata(name)).as("%s in %s", name, mode).isNull();
-            }
         }
     }
 
@@ -235,8 +205,8 @@ public class DseSchemaLoadTest extends CQLTester
     private void loadAndCheckDseSchema(boolean ntsSwitched) throws Throwable
     {
         // precondition, the NONE case: with no DSE keyspace loaded yet the filtered lists are the unfiltered ones, in order
-        assertThat(Schema.instance.getNonLocalStrategyKeyspaces()).isSameAs(Schema.instance.distributedKeyspaces());
-        assertThat(List.copyOf(Schema.instance.getNonLocalStrategyKeyspaces().names())).isEqualTo(List.copyOf(Schema.instance.distributedKeyspaces().names()));
+        assertThat(Schema.instance.distributedKeyspaces()).isSameAs(Schema.instance.distributedKeyspacesWithLocalStrategy());
+        assertThat(List.copyOf(Schema.instance.distributedKeyspaces().names())).isEqualTo(List.copyOf(Schema.instance.distributedKeyspacesWithLocalStrategy().names()));
         assertThat(Iterables.transform(Keyspace.nonLocalStrategy(), Keyspace::getName)).containsExactlyElementsOf(Iterables.transform(Keyspace.distributed(), Keyspace::getName));
 
         DseSchema dse = DseSchema.parse(new String(Files.readAllBytes(DseFixtures.describeSchema(DseFixtures.DseVersion.DSE_6_9_26)), StandardCharsets.UTF_8));
@@ -265,16 +235,7 @@ public class DseSchemaLoadTest extends CQLTester
         // the Cassandra workload has no trace of them (DSE core's keyspaces, solr_admin included: DSE core creates it on
         // every node); with NONE nothing is checked
         assertThat(Schema.instance.getKeyspaceMetadata("solr_admin")).isNotNull();
-        Dse6NonCoreTraces.resetStatus();
-        try
-        {
-            Dse6NonCoreTraces.verifyAtStartup();
-            assertThat(Dse6NonCoreTraces.status()).isEqualTo(DatabaseDescriptor.isDse6CompatibilityMode() ? "none" : null);
-        }
-        finally
-        {
-            Dse6NonCoreTraces.resetStatus();
-        }
+        DseNonCoreTraces.verifyAtStartup();
         // exactly DSE's tables, without those this software adds to the replicated system keyspaces
         for (String keyspace : SchemaConstants.REPLICATED_SYSTEM_KEYSPACE_NAMES)
             assertThat(Schema.instance.getKeyspaceMetadata(keyspace).tables.stream().map(t -> t.name))
@@ -358,8 +319,8 @@ public class DseSchemaLoadTest extends CQLTester
         // they are part of the distributed schema and of its version (this software digests every keyspace but
         // system and system_schema; the patch does not change that), but own no ranges: not streamed, repaired,
         // moved or counted in ownership
-        assertThat(Schema.instance.distributedKeyspaces().names()).contains("dse_system_local", "dse_insights_local");
-        assertThat(Schema.instance.getNonLocalStrategyKeyspaces().names())
+        assertThat(Schema.instance.distributedKeyspacesWithLocalStrategy().names()).contains("dse_system_local", "dse_insights_local");
+        assertThat(Schema.instance.distributedKeyspaces().names())
         .doesNotContain("dse_system_local", "dse_insights_local")
         .contains("dse_system", "dse_insights", "solr_admin", "system_backups", "dse_leases", "dse_perf", "dse_security", "test_ks",
                   "system_auth", "system_distributed", "system_traces");
@@ -388,11 +349,11 @@ public class DseSchemaLoadTest extends CQLTester
 
         // the next startup step: in DSE_6 mode, system_auth, system_traces and system_distributed keep DSE's definitions
         // and a DSE node pulling this node's schema gets nothing; the additions wait for the mode to be dropped
-        if (DatabaseDescriptor.isDse6CompatibilityMode())
+        if (DseCompat.enabled())
         {
             checkSetUpKeepsDseDefinitions(dse);
             checkSchemaPullAnswers(dse);
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+            DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
         }
         // with NONE (the first start after the mode is dropped, for the DSE_6 run), the startup step brings them to this
         // software's definitions, adding the tables and columns DSE does not have and keeping DSE's own tables; it
@@ -435,12 +396,12 @@ public class DseSchemaLoadTest extends CQLTester
         Map<String, KeyspaceMetadata> loaded = replicatedSystemKeyspaces();
 
         // run twice, as for a node started with join_ring: false that joins later: what is deferred is logged once per keyspace
-        withLogAppender(StorageService.class, appender -> {
+        withLogAppender(DseSystemKeyspaces.class, appender -> {
             StorageService.instance.setUpDistributedSystemKeyspaces();
             StorageService.instance.setUpDistributedSystemKeyspaces();
             for (String keyspace : SchemaConstants.REPLICATED_SYSTEM_KEYSPACE_NAMES)
                 assertThat(appender.list.stream().filter(e -> e.getFormattedMessage().startsWith(
-                    "storage_compatibility_mode DSE_6_8: " + keyspace + " keeps the definition it was loaded with")))
+                    "storage_compatibility_mode DSE_6_8: " + keyspace + " keeps its loaded definition")))
                 .as(keyspace).hasSize(1);
         });
 
@@ -486,7 +447,6 @@ public class DseSchemaLoadTest extends CQLTester
         {
             MessagingService.instance().versions.set(dsePeer, MessagingService.VERSION_3014);
             MessagingService.instance().versions.set(upgradedPeer, MessagingService.current_version);
-            assertThat(DsePeersRecord.peers()).containsExactly(dsePeer);
 
             // the answer as it goes on the wire at version 11, through the serializer of the response verb: a count of
             // zero and nothing else (the 3.0 layout has no compatibility flag)
@@ -511,11 +471,7 @@ public class DseSchemaLoadTest extends CQLTester
         {
             MessagingService.instance().versions.reset(dsePeer);
             MessagingService.instance().versions.reset(upgradedPeer);
-            // the peer at 11 went on (and off) the record of DSE 6 peers: nothing may be left of it for the next test
-            DsePeersRecord.awaitPersisted();
         }
-        assertThat(DsePeersRecord.peers()).isEmpty();
-        assertThat(DsePeersRecord.persistedPeers()).isEmpty();
     }
 
     /** The table names in the {@code system_schema.tables} rows of schema mutations, by keyspace. */

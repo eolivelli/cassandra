@@ -46,7 +46,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Logged batches and counter writes across two data centers, between HCD 1.2 nodes at messaging version 11 (standing in
- * for DSE 6) and nodes of this software in {@code DSE_6} mode, in the layout of {@link TwoDataCenters}: one rack per
+ * for DSE 6) and nodes of this software in the DSE 6 mode, in the layout of {@link TwoDataCenters}: one rack per
  * data center, three replicas in each. A logged batch stores its batchlog on the two other nodes of the coordinator's
  * data center (both products choose them in the local data center, with no regard to their version), at least one of
  * them of the other version for every coordinator in this layout, then writes to both data centers and removes the
@@ -61,15 +61,15 @@ public class MixedModeMultiDcBatchlogCounterTest extends DseDialectTestBase
     private static final String KS_DC2 = "ks_dc2";
     private static final int KEYS = 10;
     /**
-     * Counter writes per coordinator and level: 30 per level, 60 per coordinator, each led by one of three candidates at
-     * random, so a candidate of the other version is picked with certainty but for (2/3)^60 at worst.
+     * Counter writes per coordinator and level: 30 per level, 60 per coordinator, each led by one of three candidates
+     * at random, so a candidate of the other version is picked with certainty but for (2/3)^60 at worst.
      */
     private static final int COUNTER_WRITES = 30;
     /**
-     * Counter writes per coordinator to the keyspace of datacenter2 only. Each leads on the first replica of datacenter2
-     * in ring order (node 4 for about two thirds of the keys, nodes 5 and 6 for a sixth each); the keys and the tokens of
-     * the layout are fixed, so the leaders are too, and they include a node of the other version for both coordinators,
-     * as asserted.
+     * Counter writes per coordinator to the keyspace of datacenter2 only. Each leads on the first replica of
+     * datacenter2 in ring order (node 4 for about two thirds of the keys, nodes 5 and 6 for a sixth each); the keys and
+     * the tokens of the layout are fixed, so the leaders are too, and they include a node of the other version for both
+     * coordinators, as asserted.
      */
     private static final int REMOTE_COUNTER_WRITES = 100;
 
@@ -78,10 +78,12 @@ public class MixedModeMultiDcBatchlogCounterTest extends DseDialectTestBase
     {
         TwoDataCenters.testCase(config -> config.set("dynamic_snitch", false))
                       .setup(cluster -> {
-                          cluster.schemaChange("CREATE KEYSPACE " + KS + " WITH replication = " + networkTopology(3, 3));
+                          cluster.schemaChange("CREATE KEYSPACE " + KS + " WITH replication = " +
+                                               networkTopology(3, 3));
                           cluster.schemaChange("CREATE TABLE " + KS + ".t (k int PRIMARY KEY, v int)");
                           cluster.schemaChange("CREATE TABLE " + KS + ".cnt (k int PRIMARY KEY, c counter)");
-                          cluster.schemaChange("CREATE KEYSPACE " + KS_DC2 + " WITH replication = {'class': 'NetworkTopologyStrategy', '" + DC2 + "': 3}");
+                          cluster.schemaChange("CREATE KEYSPACE " + KS_DC2 + " WITH replication = " +
+                                               "{'class': 'NetworkTopologyStrategy', '" + DC2 + "': 3}");
                           cluster.schemaChange("CREATE TABLE " + KS_DC2 + ".cnt (k int PRIMARY KEY, c counter)");
                       })
                       .runAfterClusterUpgrade(cluster -> {
@@ -95,9 +97,10 @@ public class MixedModeMultiDcBatchlogCounterTest extends DseDialectTestBase
                           for (int node = 1; node <= cluster.size(); node++)
                           {
                               int n = node;
-                              awaitAsserted(() -> assertRows(cluster.get(n).executeInternal("SELECT count(*) FROM system.batches"), row(0L)));
+                              String batches = "SELECT count(*) FROM system.batches";
+                              awaitAsserted(() -> assertRows(cluster.get(n).executeInternal(batches), row(0L)));
                           }
-                          // node 1 (this software) and node 2 (HCD 1.2) each lead on a remote replica of the other version
+                          // nodes 1 (this software) and 2 (HCD 1.2) each lead on a remote replica of the other version
                           for (int coordinator : new int[]{ 1, 2 })
                               assertThat(remoteCounterLeaders(cluster, coordinator, 200_000 + 1_000 * coordinator))
                               .as("remote leaders of node %s", coordinator)
@@ -107,8 +110,8 @@ public class MixedModeMultiDcBatchlogCounterTest extends DseDialectTestBase
     }
 
     /**
-     * Logged batches at {@code QUORUM} and {@code LOCAL_QUORUM} through one node: the batchlog goes to the two other nodes
-     * of its data center, the rows to every replica of both data centers.
+     * Logged batches at {@code QUORUM} and {@code LOCAL_QUORUM} through one node: the batchlog goes to the two other
+     * nodes of its data center, the rows to every replica of both data centers.
      */
     private static void loggedBatches(UpgradeableCluster cluster, int coordinator, int base)
     {
@@ -141,9 +144,9 @@ public class MixedModeMultiDcBatchlogCounterTest extends DseDialectTestBase
     }
 
     /**
-     * Counter increments at {@code LOCAL_QUORUM} and {@code QUORUM} through one node: some lead on a replica of the other
-     * version in its data center (the routes of the counter writes the coordinator forwards show which), and every
-     * replica of both data centers ends with the same values.
+     * Counter increments at {@code LOCAL_QUORUM} and {@code QUORUM} through one node: some lead on a replica of the
+     * other version in its data center (the routes of the counter writes the coordinator forwards show which), and
+     * every replica of both data centers ends with the same values.
      */
     private static void counters(UpgradeableCluster cluster, int coordinator, int base)
     {
@@ -153,23 +156,25 @@ public class MixedModeMultiDcBatchlogCounterTest extends DseDialectTestBase
         {
             for (ConsistencyLevel level : new ConsistencyLevel[]{ LOCAL_QUORUM, QUORUM })
                 for (int i = 0; i < COUNTER_WRITES; i++)
-                    cluster.coordinator(coordinator).execute("UPDATE " + KS + ".cnt SET c = c + ? WHERE k = ?", level, (long) i + 1, base + i);
+                    cluster.coordinator(coordinator).execute("UPDATE " + KS + ".cnt SET c = c + ? WHERE k = ?",
+                                                             level, (long) i + 1, base + i);
         }
         finally
         {
             recorder.off();
         }
         assertThat(leaders).as("leaders of the counter writes of node %s", coordinator)
-                           .allMatch(r -> r.startsWith(coordinator + "->") && localPeers(coordinator).contains(target(r)))
+                           .allMatch(r -> r.startsWith(coordinator + "->") &&
+                                          localPeers(coordinator).contains(target(r)))
                            .anyMatch(r -> isUpgraded(target(r)) != isUpgraded(coordinator));
         for (int i = 0; i < COUNTER_WRITES; i++)
             assertOnEveryReplica(cluster, "SELECT c FROM " + KS + ".cnt WHERE k = " + (base + i), row(2L * (i + 1)));
     }
 
     /**
-     * A counter of a keyspace replicated in {@code datacenter2} only, written through a node of {@code datacenter1}: the
-     * leader is a replica of {@code datacenter2}, and {@code LOCAL_QUORUM} is unavailable, through both versions. Returns
-     * the routes of the counter writes to their leaders.
+     * A counter of a keyspace replicated in {@code datacenter2} only, written through a node of {@code datacenter1}:
+     * the leader is a replica of {@code datacenter2}, and {@code LOCAL_QUORUM} is unavailable, through both versions.
+     * Returns the routes of the counter writes to their leaders.
      */
     private static Set<String> remoteCounterLeaders(UpgradeableCluster cluster, int coordinator, int base)
     {
@@ -178,7 +183,8 @@ public class MixedModeMultiDcBatchlogCounterTest extends DseDialectTestBase
         try
         {
             for (int i = 0; i < REMOTE_COUNTER_WRITES; i++)
-                cluster.coordinator(coordinator).execute("UPDATE " + KS_DC2 + ".cnt SET c = c + 1 WHERE k = ?", QUORUM, base + i);
+                cluster.coordinator(coordinator).execute("UPDATE " + KS_DC2 + ".cnt SET c = c + 1 WHERE k = ?",
+                                                         QUORUM, base + i);
         }
         finally
         {
@@ -186,17 +192,21 @@ public class MixedModeMultiDcBatchlogCounterTest extends DseDialectTestBase
         }
         assertThat(leaders).as("remote leaders of the counter writes of node %s", coordinator)
                            .isNotEmpty()
-                           .allMatch(r -> r.startsWith(coordinator + "->") && remoteNodes(coordinator).contains(target(r)));
+                           .allMatch(r -> r.startsWith(coordinator + "->") &&
+                                          remoteNodes(coordinator).contains(target(r)));
         for (int i = 0; i < REMOTE_COUNTER_WRITES; i++)
             for (int node = 1; node <= cluster.size(); node++)
                 if (dataCenter(node).equals(DC2))
                 {
                     int n = node;
                     int k = base + i;
-                    awaitAsserted(() -> assertRows(cluster.get(n).executeInternal("SELECT c FROM " + KS_DC2 + ".cnt WHERE k = ?", k), row(1L)));
+                    awaitAsserted(() -> assertRows(cluster.get(n).executeInternal("SELECT c FROM " + KS_DC2 +
+                                                                                  ".cnt WHERE k = ?", k),
+                                                   row(1L)));
                 }
 
-        assertThatThrownBy(() -> cluster.coordinator(coordinator).execute("UPDATE " + KS_DC2 + ".cnt SET c = c + 1 WHERE k = ?", LOCAL_QUORUM, base))
+        String update = "UPDATE " + KS_DC2 + ".cnt SET c = c + 1 WHERE k = ?";
+        assertThatThrownBy(() -> cluster.coordinator(coordinator).execute(update, LOCAL_QUORUM, base))
         .as("LOCAL_QUORUM counter write through node %s with no replica in its data center", coordinator)
         .satisfies(t -> assertThat(t.getClass().getSimpleName()).isEqualTo("UnavailableException"));
         return leaders;

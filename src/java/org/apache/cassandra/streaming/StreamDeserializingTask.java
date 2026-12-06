@@ -108,11 +108,9 @@ public class StreamDeserializingTask implements Runnable
     }
 
     /**
-     * Refuses the start of a bulk load (sstableloader) while a DSE upgrade (from DSE 6 or DSE 5.1) is in progress
+     * True when {@code message} starts a bulk load (sstableloader) refused while the DSE upgrade is in progress
      * ({@link DseUpgradeGuards#refusalWhileUpgrading}): no session is created, and the sender is told its session
      * failed.
-     *
-     * @return true when {@code message} starts a bulk load that is refused
      */
     @VisibleForTesting
     boolean refusedBulkLoad(StreamMessage message) throws IOException

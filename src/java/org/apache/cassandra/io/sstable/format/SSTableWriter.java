@@ -111,9 +111,7 @@ public abstract class SSTableWriter extends SSTable implements Transactional, SS
         this.isTransient = builder.isTransientSSTable();
         this.metadataCollector = builder.getMetadataCollector();
         this.header = builder.getSerializationHeader();
-        // the 3.x versions (big me, for DSE 5.1) have neither a pending repair nor a transient flag, which only an
-        // sstable pending repair has (validateRepairedMetadata), and would lose them: incremental repair,
-        // anticompaction and transient replication are refused in that mode before they get here
+        // big me (DSE 5.1) cannot hold a pending repair or the transient flag, which only such an sstable has
         checkState(!descriptor.version.hasPre40Encoding() || pendingRepair == ActiveRepairService.NO_PENDING_REPAIR,
                    "sstable version %s cannot hold the pending repair session %s", descriptor.version, pendingRepair);
         this.mmappedRegionsCache = builder.getMmappedRegionsCache();
@@ -562,8 +560,7 @@ public abstract class SSTableWriter extends SSTable implements Transactional, SS
 
         public B setSerializationHeader(SerializationHeader serializationHeader)
         {
-            // The version decides how a LIVE deletion time is written: for big me (DSE 5.1), as Cassandra 3.x writes
-            // it; the writer, its partition writer and its row index all take this header.
+            // the version decides how a LIVE deletion time is written; the writer and its row index take this header
             this.serializationHeader = serializationHeader == null
                                        ? null
                                        : serializationHeader.forSSTableVersion(descriptor.version);

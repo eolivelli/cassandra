@@ -107,7 +107,7 @@ final class DseNodeFixture
     }
 
     /** As {@link #create(Path, Path)}, keeping the materialized view of the fixture with {@code withView}. */
-    static DseNodeFixture create(Path root, Path nodesSource, boolean withView) throws IOException
+    private static DseNodeFixture create(Path root, Path nodesSource, boolean withView) throws IOException
     {
         DseNodeFixture node = new DseNodeFixture(root);
         Files.createDirectories(node.conf);
@@ -365,7 +365,7 @@ final class DseNodeFixture
         return fingerprint(root);
     }
 
-    /** {@link #fingerprint()} of the files under {@code root}; also for the DSE 5.1 node ({@link Dse51NodeFixture}). */
+    /** {@link #fingerprint()} of the files under {@code root}. */
     static Map<String, String> fingerprint(Path root) throws IOException
     {
         Map<String, String> files = new TreeMap<>();

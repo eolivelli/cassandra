@@ -27,6 +27,7 @@ import org.apache.cassandra.db.rows.CellData;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.io.sstable.format.big.BigFormat;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.CONFIG_ALLOW_SYSTEM_PROPERTIES;
@@ -38,11 +39,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Offline tools reading a cassandra.yaml that says {@code storage_compatibility_mode: DSE_5_1} run with the internode
- * mode {@code NONE} and inherit the checks of its on-disk settings: the big format, the compression selector,
- * {@code flush_compression} and the checksum type, and numeric generations, and the big version of the mode,
- * {@code me}, which they write without the storage mode. In a class of its own: {@code toolInitialization} happens
- * once per JVM.
+ * Offline tools reading a cassandra.yaml that says {@code storage_compatibility_mode: DSE_5_1} run with the storage
+ * mode {@code NONE} and inherit the checks of its on-disk settings: the big format, the compression selector (when
+ * they write) and {@code flush_compression}, and numeric generations. In a class of its own:
+ * {@code toolInitialization} happens once per JVM.
  */
 public class Dse51ModeToolTest
 {
@@ -53,92 +53,76 @@ public class Dse51ModeToolTest
     {
         try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION)
                                                              .set(CONFIG_ALLOW_SYSTEM_PROPERTIES, true)
-                                                             .with(SETTINGS + "storage_compatibility_mode",
-                                                                   "DSE_5_1",
+                                                             .with(SETTINGS + "storage_compatibility_mode", "DSE_5_1",
                                                                    SETTINGS + "uuid_sstable_identifiers_enabled",
                                                                    "true",
                                                                    SETTINGS + "sstable.selected_format", "big",
                                                                    // the daemon would refuse it; a tool does not
-                                                                   // check it
                                                                    SETTINGS + "paxos_variant", "v2"))
         {
-            Logger ddLogger = (Logger) LoggerFactory.getLogger(DatabaseDescriptor.class);
+            Logger logger = (Logger) LoggerFactory.getLogger(DseCompatibilityConfig.class);
             ListAppender<ILoggingEvent> appender = new ListAppender<>();
             appender.start();
-            ddLogger.addAppender(appender);
+            logger.addAppender(appender);
             try
             {
                 DatabaseDescriptor.toolInitialization();
             }
             finally
             {
-                ddLogger.detachAppender(appender);
+                logger.detachAppender(appender);
             }
             String warning = "storage_compatibility_mode DSE_5_1 forces uuid_sstable_identifiers_enabled off: " +
                              "DSE 5.1 only parses numeric sstable generations";
             assertThat(appender.list).anyMatch(e -> e.getLevel() == Level.WARN &&
                                                     e.getFormattedMessage().equals(warning));
             // the mode is announced by a node only
-            assertThat(appender.list).noneMatch(e -> e.getFormattedMessage()
-                                                      .startsWith("Running in storage_compatibility_mode DSE_5_1"));
+            assertThat(appender.list).noneMatch(e -> e.getFormattedMessage().startsWith("Running in"));
 
-            assertThat(DatabaseDescriptor.getInternodeCompatibilityMode()).isEqualTo(InternodeCompatibilityMode.NONE);
-            assertThat(DatabaseDescriptor.isDseCompatibilityMode()).isFalse();
-            assertThat(DatabaseDescriptor.isDse51CompatibilityMode()).isFalse();
-            // nothing of DSE 6's on-disk half
-            assertThat(DatabaseDescriptor.isDse6SSTableOutput()).isFalse();
-            // the transaction logs and the statistics of DSE_5_1
-            assertThat(DatabaseDescriptor.isDseSSTableOutput()).isTrue();
-            assertThat(DatabaseDescriptor.isDse51SSTableOutput()).isTrue();
+            assertThat(DseCompat.isDse51()).isFalse();
+            // the transaction logs and histograms of DSE_5_1
+            assertThat(DseCompat.writesForDse()).isTrue();
+            assertThat(DseCompat.writesForDse51()).isTrue();
             assertThat(TRIE_INDEX_FORMAT_VERSION.isPresent()).isFalse();
             assertThat(DatabaseDescriptor.getSelectedSSTableFormat().name()).isEqualTo(BigFormat.NAME);
-            // the version the tool writes, without the storage mode, which a tool runs without
-            assertThat(DatabaseDescriptor.getStorageCompatibilityMode()).isEqualTo(StorageCompatibilityMode.NONE);
-            assertThat(DatabaseDescriptor.getSelectedSSTableFormat().getLatestVersion().version)
-            .isEqualTo(InternodeCompatibilityMode.DSE_51_BIG_VERSION);
-            // and its deletion times, 32-bit in me, capped in 2038 without the storage mode too
-            assertThat(CellData.getVersionedMaxDeletiontionTime())
-            .isEqualTo((long) CellData.MAX_DELETION_TIME_2038_LEGACY_CAP);
             assertThat(DatabaseDescriptor.isUUIDSSTableIdentifiersEnabled()).isFalse();
             assertThat(DatabaseDescriptor.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v2);
+            // the version a tool writes, with the storage mode NONE, and its deletion times, capped in 2038
+            assertThat(DatabaseDescriptor.getStorageCompatibilityMode()).isEqualTo(StorageCompatibilityMode.NONE);
+            assertThat(DatabaseDescriptor.getSelectedSSTableFormat().getLatestVersion().version)
+            .isEqualTo(DseCompatibilityConfig.DSE_51_BIG_VERSION);
+            assertThat(CellData.getVersionedMaxDeletiontionTime())
+            .isEqualTo((long) CellData.MAX_DELETION_TIME_2038_LEGACY_CAP);
 
-            // a tool refuses the format and the compressors the daemon refuses
+            // a tool refuses the format and the flush compressors the daemon refuses
             Config bti = new Config();
             bti.storage_compatibility_mode = DSE_5_1;
-            bti.uuid_sstable_identifiers_enabled = true;
-            assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(bti))
+            assertThatThrownBy(() -> DseCompatibilityConfig.apply(bti))
             .isInstanceOf(ConfigurationException.class)
             .hasMessage(Dse51ModeConfigTest.bigFormatRefusal("bti"));
-            assertThat(bti.uuid_sstable_identifiers_enabled).isTrue();
-            Config.FlushCompression[] refused = { Config.FlushCompression.adaptive, Config.FlushCompression.none };
-            for (Config.FlushCompression flushCompression : refused)
-            {
-                Config config = new Config();
-                config.storage_compatibility_mode = DSE_5_1;
-                config.sstable.selected_format = BigFormat.NAME;
-                config.flush_compression = flushCompression;
-                String compressor = flushCompression == Config.FlushCompression.adaptive ? "AdaptiveCompressor"
-                                                                                         : "NoopCompressor";
-                assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(config))
-                .isInstanceOf(ConfigurationException.class)
-                .hasMessage(Dse51ModeConfigTest.flushCompressionRefusal(flushCompression, compressor));
-            }
+            Config adaptive = new Config();
+            adaptive.storage_compatibility_mode = DSE_5_1;
+            adaptive.sstable.selected_format = BigFormat.NAME;
+            adaptive.flush_compression = Config.FlushCompression.adaptive;
+            assertThatThrownBy(() -> DseCompatibilityConfig.apply(adaptive))
+            .isInstanceOf(ConfigurationException.class)
+            .hasMessage(Dse51ModeConfigTest.flushCompressionRefusal(Config.FlushCompression.adaptive,
+                                                                     "AdaptiveCompressor"));
             try (WithProperties checksum = new WithProperties().set(SSTABLE_CHECKSUM_TYPE, "CRC32C"))
             {
                 Config config = new Config();
                 config.storage_compatibility_mode = DSE_5_1;
                 config.sstable.selected_format = BigFormat.NAME;
-                assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(config))
+                assertThatThrownBy(() -> DseCompatibilityConfig.apply(config))
                 .isInstanceOf(ConfigurationException.class)
                 .hasMessage(Dse51ModeConfigTest.checksumTypeRefusal("CRC32C"));
             }
+            // and the compression selector when it builds the writer of a data file
+            DseCompatibilityConfig.checkToolSSTableOutput();
             String custom = "org.example.CustomSelector";
             try (WithProperties selector = new WithProperties().set(SSTABLE_COMPRESSION_SELECTOR_CLASS, custom))
             {
-                Config config = new Config();
-                config.storage_compatibility_mode = DSE_5_1;
-                config.sstable.selected_format = BigFormat.NAME;
-                assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(config))
+                assertThatThrownBy(DseCompatibilityConfig::checkToolSSTableOutput)
                 .isInstanceOf(ConfigurationException.class)
                 .hasMessage(Dse51ModeConfigTest.compressionSelectorRefusal(custom));
             }

@@ -34,7 +34,7 @@ import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.cache.KeyCacheKey;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
+import org.apache.cassandra.config.DseCompatibilityConfig;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.lifecycle.LifecycleTransaction;
@@ -56,13 +56,13 @@ import org.apache.cassandra.io.sstable.indexsummary.IndexSummaryMetrics;
 import org.apache.cassandra.io.sstable.keycache.KeyCacheMetrics;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.TableMetadataRef;
 import org.apache.cassandra.service.CacheService;
 import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.OutputHandler;
 import org.apache.cassandra.utils.Pair;
-import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 
 import static org.apache.cassandra.io.sstable.format.SSTableFormat.Components.DATA;
@@ -358,27 +358,16 @@ public class BigFormat extends AbstractSSTableFormat<BigTableReader, BigTableWri
         public static final String current_version = currentVersion();
         public static final String earliest_supported_version = "ma";
 
-        /**
-         * The family of the newest version read: that of the version written, or {@code o} while {@code me} is
-         * written, so that the {@code nb} and {@code oa} sstables of this software stay readable.
-         */
+        /** While {@code me} is written, the {@code nb} and {@code oa} sstables of this software stay readable. */
         private static final char newest_readable_version_family = current_version.charAt(0) == 'm'
                                                                     ? 'o' : current_version.charAt(0);
 
-        /**
-         * The version written, chosen once, when this class loads: {@code me}, the version DSE 5.1 writes and reads, in
-         * the DSE 5.1 compatibility mode: on the node {@code storage_compatibility_mode: DSE_5_1} (of major 3); for an
-         * offline tool or a client configured with it, which runs with the storage mode NONE,
-         * {@code DatabaseDescriptor.isDse51SSTableOutput()}; {@code nb} under any other storage mode before 5.0;
-         * {@code oa} otherwise. {@code DatabaseDescriptor} applies the mode before it loads the sstable formats, and
-         * refuses to go on if this class was loaded earlier with another version.
-         */
+        /** Chosen when this class loads: {@code me} in the DSE 5.1 mode, by the node, a tool or a client. */
         private static String currentVersion()
         {
-            StorageCompatibilityMode storageMode = DatabaseDescriptor.getStorageCompatibilityMode();
-            if (storageMode.isBefore(4) || DatabaseDescriptor.isDse51SSTableOutput())
-                return InternodeCompatibilityMode.DSE_51_BIG_VERSION;
-            return storageMode.isBefore(5) ? "nb" : "oa";
+            if (DseCompat.writesForDse51())
+                return DseCompatibilityConfig.DSE_51_BIG_VERSION;
+            return DatabaseDescriptor.getStorageCompatibilityMode().isBefore(5) ? "nb" : "oa";
         }
 
         // ma (3.0.0): swap bf hash order
@@ -423,7 +412,6 @@ public class BigFormat extends AbstractSSTableFormat<BigTableReader, BigTableWri
          */
         private final boolean hasOldBfFormat;
 
-        /** A version of the 4.0 line or later; false for the 3.x line ({@code m*}), see {@link #hasPre40Encoding()}. */
         private final boolean nOrLater;
 
         BigVersion(BigFormat format, String version)

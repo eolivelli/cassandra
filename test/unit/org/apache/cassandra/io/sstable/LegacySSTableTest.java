@@ -53,7 +53,6 @@ import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.crypto.IKeyProvider;
@@ -105,6 +104,7 @@ import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.OutputHandler;
 import org.apache.cassandra.utils.Pair;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.Throwables;
 import org.apache.cassandra.utils.TimeUUID;
 import org.assertj.core.api.SoftAssertions;
@@ -117,6 +117,7 @@ import static org.apache.cassandra.service.ActiveRepairService.UNREPAIRED_SSTABL
 import static org.apache.cassandra.utils.TimeUUID.Generator.nextTimeUUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -215,7 +216,7 @@ public class LegacySSTableTest
     {
         Version me = BigFormat.getInstance().getVersion("me");
         createMeTablesIfMissing();
-        InternodeCompatibilityMode before = DatabaseDescriptor.getInternodeCompatibilityMode();
+        StorageCompatibilityMode before = DatabaseDescriptor.getStorageCompatibilityMode();
         try
         {
             int rewritten = 0;
@@ -223,10 +224,10 @@ public class LegacySSTableTest
             {
                 String table = "legacy_me_" + suffix;
                 // loaded without the mode, whose guards refuse a refresh
-                DatabaseDescriptor.setInternodeCompatibilityMode(before);
+                DatabaseDescriptor.setStorageCompatibilityMode(before);
                 loadLegacyTable("me", suffix);
                 // the header names the types as DSE 5.1 does in the mode
-                DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
+                DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
                 ColumnFamilyStore cfs = Keyspace.open(LEGACY_TABLES_KEYSPACE).getColumnFamilyStore(table);
                 for (SSTableReader source : cfs.getLiveSSTables())
                 {
@@ -275,7 +276,7 @@ public class LegacySSTableTest
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(before);
+            DatabaseDescriptor.setStorageCompatibilityMode(before);
         }
     }
 
@@ -337,7 +338,7 @@ public class LegacySSTableTest
 
     private void rebuiltFilterIsSavedInItsLayout(String version) throws Exception
     {
-        assertEquals(InternodeCompatibilityMode.NONE, DatabaseDescriptor.getInternodeCompatibilityMode());
+        assertFalse(DatabaseDescriptor.getStorageCompatibilityMode().isDse());
         createTablesIfMissing(version);
         String table = "legacy_" + version + "_simple";
         ColumnFamilyStore cfs = Keyspace.open(LEGACY_TABLES_KEYSPACE).getColumnFamilyStore(table);

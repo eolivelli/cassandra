@@ -22,7 +22,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -33,9 +32,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.zip.CRC32;
 
-import com.google.common.collect.Sets;
 import org.junit.After;
-import org.junit.Assume;
 import org.junit.BeforeClass;
 import org.junit.Test;
 import org.slf4j.LoggerFactory;
@@ -45,7 +42,6 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.commitlog.CommitLog;
 import org.apache.cassandra.db.compaction.OperationType;
@@ -53,6 +49,7 @@ import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.io.sstable.Component;
 import org.apache.cassandra.io.sstable.Descriptor;
+import org.apache.cassandra.io.sstable.format.SSTableFormat;
 import org.apache.cassandra.io.sstable.format.SSTableFormat.Components;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.sstable.format.Version;
@@ -60,16 +57,18 @@ import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.schema.MockSchema;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
 
-import static org.apache.cassandra.config.InternodeCompatibilityMode.DSE_5_1;
+import static org.apache.cassandra.utils.StorageCompatibilityMode.DSE_5_1;
+import static org.apache.cassandra.utils.StorageCompatibilityMode.DSE_6_8;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * In the DSE 6 compatibility mode the transaction logs carry the name, and the remove records the update
  * time, that DSE 6 completes at its start after a rollback ({@link DseTransactionLogs}), and this software still
  * reads them back, in that mode and once the node has left it; outside the mode both are unchanged. In the DSE 5.1
- * mode the same holds with the types DSE 5.1 knows, and the logs DSE 5.1.51 wrote
+ * mode the same holds, and the logs DSE 5.1.51 wrote
  * ({@link Dse51Fixtures#transactionLog}), moved into a directory of the test, are completed or rolled back.
  */
 public class DseTransactionLogsTest
@@ -78,7 +77,7 @@ public class DseTransactionLogsTest
     /** The trie version DSE 6 reads, and that the node writes in DSE_6 mode. */
     private static final Version BTI_BB = new BtiFormat(null).getVersion("bb");
     /** The big version the node writes in DSE_5_1 mode. */
-    private static final Version BIG_ME = new BigFormat(null).getVersion(InternodeCompatibilityMode.DSE_51_BIG_VERSION);
+    private static final Version BIG_ME = new BigFormat(null).getVersion("me");
     private static final long SECOND = 1000;
     private static final int STATS_WRITTEN_AGAIN = 1;
     private static final int OTHER_FILES_RESTORED = 2;
@@ -86,10 +85,8 @@ public class DseTransactionLogsTest
     private static final int STATS_OLDER = 4;
     private static final int DATA_NEWEST = 5;
     private static final int DATA_NEWER = 6;
-    private static final String AS_DSE_6_MODE_WRITES_IT = "with updateTime based on the stats file, as DSE 6, and this software in DSE 6 " +
-                                                          "compatibility mode, write it";
-    private static final String AS_DSE_51_MODE_WRITES_IT = "with updateTime based on the stats file, as DSE 5.1, and " +
-                                                           "this software in DSE 5.1 compatibility mode, write it";
+    private static final String AS_DSE_MODE_WRITES_IT = "with updateTime based on the stats file, as DSE and this " +
+                                                        "software in a DSE mode write it";
     /** A record of a log DSE 5.1.51 wrote: its type, path, update time, number of files and checksum. */
     private static final Pattern DSE_51_RECORD =
         Pattern.compile("(ADD|REMOVE|COMMIT):\\[(.*),(\\d+),(\\d+)\\]\\[(\\d+)\\]");
@@ -98,11 +95,15 @@ public class DseTransactionLogsTest
                                                               "Filter.db", "Index.db", "Statistics.db", "Summary.db",
                                                               "TOC.txt");
     private static final String WRITTEN_AGAIN_SINCE = "with updateTime based on the stats file, which was written again since";
+    private static StorageCompatibilityMode modeBefore;
+    private static SSTableFormat<?, ?> formatBefore;
 
     @BeforeClass
     public static void setUp()
     {
         DatabaseDescriptor.daemonInitialization();
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        formatBefore = DatabaseDescriptor.getSelectedSSTableFormat();
         CommitLog.instance.start();
         MockSchema.cleanup();
     }
@@ -110,83 +111,42 @@ public class DseTransactionLogsTest
     @After
     public void resetMode()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setSelectedSSTableFormat(formatBefore);
+    }
+
+    /** DSE_5_1 with the big format the mode requires. */
+    private static void setDse51Mode()
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(DSE_5_1);
+        DatabaseDescriptor.setSelectedSSTableFormat(BigFormat.getInstance());
     }
 
     @Test
-    public void theNameHasNoFormatAndATypeDse6KnowsOnlyInDse6Mode()
+    public void theNameHasNoFormatAndTheTypeCompactionInDse6Mode()
     {
         TimeUUID id = TimeUUID.Generator.nextTimeUUID();
         assertThat(LogFile.fileName(BTI_BB, OperationType.MAJOR_COMPACTION, id)).isEqualTo("bti-bb_txn_majorcompaction_" + id + ".log");
         assertThat(LogFile.fileName(BTI_BB, OperationType.FLUSH, id)).isEqualTo("bti-bb_txn_flush_" + id + ".log");
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-        assertThat(LogFile.fileName(BTI_BB, OperationType.FLUSH, id)).isEqualTo("bb_txn_flush_" + id + ".log");
-        assertThat(LogFile.fileName(BTI_BB, OperationType.COMPACTION, id)).isEqualTo("bb_txn_compaction_" + id + ".log");
-        // types DSE 6 refuses to start on are written as compaction
-        assertThat(LogFile.fileName(BTI_BB, OperationType.MAJOR_COMPACTION, id)).isEqualTo("bb_txn_compaction_" + id + ".log");
-        assertThat(LogFile.fileName(BTI_BB, OperationType.TRUNCATE_TABLE, id)).isEqualTo("bb_txn_compaction_" + id + ".log");
-    }
-
-    @Test
-    public void everyOperationTypeGetsANameDse6AcceptsAndThisSoftwareReadsBack()
-    {
-        // the types DSE 6.9.26 and DSE 6.8.65 accept in a log name, and those they refuse to start on
-        assertThat(DseTransactionLogs.DSE_OPERATION_TYPES)
-        .containsExactlyInAnyOrder("anticompactionafterrepair", "cleanup", "compaction", "countercachesave", "flush",
-                                   "indexsummaryredistribution", "keycachesave", "relocatesstablestocorrectdisk",
-                                   "removedeleteddata", "restore", "rowcachesave", "scrub", "secondaryindexbuild", "stream",
-                                   "tombstonecompaction", "unknowncompactiontype", "upgradesstables", "validation", "verify",
-                                   "viewbuild", "write");
-        Set<String> refusedByDse = Set.of("cancelalloperations", "local-onlysstablediscard",
-                                          "local-onlysstableloadingduringnodeinitialization", "majorcompaction",
-                                          "regionbootstrap", "regiondecommission", "regionrepair", "remotecompaction",
-                                          "remotereload", "remotereloadforrepair", "removeunreadablesstables", "tabledropped",
-                                          "tabletruncated");
-        // every type of this software is one or the other
-        Set<String> fileNames = Arrays.stream(OperationType.values()).map(type -> type.fileName).collect(Collectors.toSet());
-        assertThat(Sets.union(DseTransactionLogs.DSE_OPERATION_TYPES, refusedByDse)).isEqualTo(fileNames);
-        assertThat(Sets.intersection(DseTransactionLogs.DSE_OPERATION_TYPES, refusedByDse)).isEmpty();
-
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-        TimeUUID id = TimeUUID.Generator.nextTimeUUID();
+        DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
         for (OperationType type : OperationType.values())
         {
             String name = LogFile.fileName(BTI_BB, type, id);
+            assertThat(name).isEqualTo("bb_txn_compaction_" + id + ".log");
             Matcher matcher = LogFile.FILE_REGEX.matcher(name);
             assertThat(matcher.matches()).as(name).isTrue();
-            assertThat(matcher.group(1)).as(name).isEqualTo("bb_");
-            assertThat(matcher.group(2)).as(name).isEqualTo(refusedByDse.contains(type.fileName) ? "compaction" : type.fileName);
-            assertThat(OperationType.fromFileName(matcher.group(2))).as(name)
-                                                                     .isEqualTo(refusedByDse.contains(type.fileName) ? OperationType.COMPACTION : type);
+            assertThat(OperationType.fromFileName(matcher.group(2))).as(name).isEqualTo(OperationType.COMPACTION);
         }
     }
 
-    /** The types DSE 5.1.51 knows are those DSE 6 knows but {@code restore}, which DSE_5_1 writes as compaction. */
     @Test
-    public void theNameHasNoFormatAndATypeDse51KnowsInDse51Mode()
+    public void theNameHasNoFormatAndTheTypeCompactionInDse51Mode()
     {
-        assertThat(Sets.difference(DseTransactionLogs.DSE_OPERATION_TYPES, DseTransactionLogs.DSE_51_OPERATION_TYPES))
-        .containsExactly("restore");
-        assertThat(DseTransactionLogs.DSE_51_OPERATION_TYPES).hasSize(20)
-                                                              .isSubsetOf(DseTransactionLogs.DSE_OPERATION_TYPES);
-
         TimeUUID id = TimeUUID.Generator.nextTimeUUID();
-        DatabaseDescriptor.setInternodeCompatibilityMode(DSE_5_1);
-        assertThat(LogFile.fileName(BIG_ME, OperationType.FLUSH, id)).isEqualTo("me_txn_flush_" + id + ".log");
-        assertThat(LogFile.fileName(BTI_BB, OperationType.FLUSH, id)).isEqualTo("bb_txn_flush_" + id + ".log");
-        assertThat(LogFile.fileName(BIG_ME, OperationType.RESTORE, id)).isEqualTo("me_txn_compaction_" + id + ".log");
-        assertThat(LogFile.fileName(BIG_ME, OperationType.MAJOR_COMPACTION, id)).isEqualTo("me_txn_compaction_" + id +
-                                                                                           ".log");
+        DatabaseDescriptor.setStorageCompatibilityMode(DSE_5_1);
         for (OperationType type : OperationType.values())
-        {
-            Matcher matcher = LogFile.FILE_REGEX.matcher(LogFile.fileName(BIG_ME, type, id));
-            assertThat(matcher.matches()).isTrue();
-            assertThat(DseTransactionLogs.DSE_51_OPERATION_TYPES).contains(matcher.group(2));
-        }
-
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-        assertThat(LogFile.fileName(BTI_BB, OperationType.RESTORE, id)).isEqualTo("bb_txn_restore_" + id + ".log");
+            assertThat(LogFile.fileName(BIG_ME, type, id)).isEqualTo("me_txn_compaction_" + id + ".log");
     }
 
     @Test
@@ -194,7 +154,7 @@ public class DseTransactionLogsTest
     {
         List<ILoggingEvent> logged = startOnACommittedMajorCompactionWrittenInDse51(DSE_5_1, 0, true);
         assertThat(logged).anyMatch(e -> e.getLevel() == Level.DEBUG &&
-                                         e.getFormattedMessage().contains(AS_DSE_51_MODE_WRITES_IT));
+                                         e.getFormattedMessage().contains(AS_DSE_MODE_WRITES_IT));
         assertThat(logged).noneMatch(e -> e.getLevel() == Level.WARN);
     }
 
@@ -266,7 +226,7 @@ public class DseTransactionLogsTest
     @Test
     public void theRemoveRecordsTheModeWritesCarryTheCapturedTimes() throws IOException
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(DSE_5_1);
+        setDse51Mode();
         ColumnFamilyStore cfs = MockSchema.newCFS(KEYSPACE);
         int generation = 1;
         for (long time : dse51RemoveTimes())
@@ -328,7 +288,7 @@ public class DseTransactionLogsTest
         List<ILoggingEvent> logged = startOnTheLogDse51Wrote(true, 0, DSE_5_1, true);
         // read as a record of the mode, not through the legacy branch, which takes it too with a WARN
         assertThat(logged).filteredOn(e -> e.getLevel() == Level.DEBUG &&
-                                           e.getFormattedMessage().contains(AS_DSE_51_MODE_WRITES_IT))
+                                           e.getFormattedMessage().contains(AS_DSE_MODE_WRITES_IT))
                           .hasSize(4);
         assertThat(logged).noneMatch(e -> e.getLevel() == Level.WARN);
     }
@@ -378,12 +338,13 @@ public class DseTransactionLogsTest
 
     /**
      * Without {@code DSE_5_1} the records of the same log, which name absolute paths, are not matched to their files:
-     * the log is completed without the check of their update time, its files changed or not, as before this mode.
+     * the log is completed without the check of their update time, its files changed or not, as before this mode. A
+     * node leaves the mode drained, after a start in the mode has completed any log left by a crash.
      */
     @Test
     public void aLogDse51WroteIsCompletedUncheckedInTheOtherModes() throws IOException
     {
-        for (InternodeCompatibilityMode mode : InternodeCompatibilityMode.values())
+        for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
         {
             if (mode.isDse51())
                 continue;
@@ -402,7 +363,7 @@ public class DseTransactionLogsTest
     @Test
     public void aLogDse51LeftWhileItsCompactionRanIsRolledBackInEveryMode() throws IOException
     {
-        for (InternodeCompatibilityMode mode : InternodeCompatibilityMode.values())
+        for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
             assertThat(startOnTheLogDse51Wrote(false, 0, mode, true)).as("%s", mode)
                                                                        .noneMatch(e -> e.getLevel() == Level.WARN);
     }
@@ -418,9 +379,9 @@ public class DseTransactionLogsTest
         SSTableReader sstable = MockSchema.sstable(1, 128, cfs);
         String uri = sstable.descriptor.baseFileUri() + Component.SEPARATOR;
         assertThat(uri).startsWith("file:");
-        for (InternodeCompatibilityMode mode : InternodeCompatibilityMode.values())
+        for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
             String expected = mode.isDse51() ? sstable.descriptor.baseFile().absolutePath() : uri;
             for (LogRecord.Type type : List.of(LogRecord.Type.ADD, LogRecord.Type.REMOVE))
                 assertThat(LogRecord.make(type, sstable).absolutePath()).as("%s %s", mode, type).isEqualTo(expected);
@@ -434,7 +395,7 @@ public class DseTransactionLogsTest
     @Test
     public void aCommittedTransactionWrittenInDse51ModeIsCompletedAtTheNextStartAfterTheFlagDrop() throws IOException
     {
-        InternodeCompatibilityMode none = InternodeCompatibilityMode.NONE;
+        StorageCompatibilityMode none = StorageCompatibilityMode.NONE;
         List<ILoggingEvent> logged = startOnACommittedMajorCompactionWrittenInDse51(none, 0, true);
         assertThat(logged).noneMatch(e -> e.getLevel() == Level.WARN);
     }
@@ -455,7 +416,7 @@ public class DseTransactionLogsTest
      * {@link #loggedWhile} collects.
      */
     private static List<ILoggingEvent> startOnTheLogDse51Wrote(boolean committed, int change,
-                                                                InternodeCompatibilityMode startMode,
+                                                                StorageCompatibilityMode startMode,
                                                                 boolean completes) throws IOException
     {
         File directory = new File(Files.createTempDirectory("dse51txn"));
@@ -510,7 +471,7 @@ public class DseTransactionLogsTest
                     if (!file.name().endsWith("-Statistics.db"))
                         setLastModified(file, file.lastModified() + 11 * SECOND);
 
-            DatabaseDescriptor.setInternodeCompatibilityMode(startMode);
+            DatabaseDescriptor.setStorageCompatibilityMode(startMode);
             List<File> directories = List.of(directory);
             List<ILoggingEvent> logged = loggedWhile(() -> {
                 assertThat(LogTransaction.removeUnfinishedLeftovers(directories)).isEqualTo(completes);
@@ -538,7 +499,8 @@ public class DseTransactionLogsTest
     private static void setLastModified(File file, long time)
     {
         assertThat(file.trySetLastModified(time)).isTrue();
-        Assume.assumeTrue("the file system keeps the milliseconds of a modification time", file.lastModified() == time);
+        assertThat(file.lastModified()).as("the file system keeps the milliseconds of a modification time")
+                                       .isEqualTo(time);
     }
 
     /**
@@ -611,7 +573,7 @@ public class DseTransactionLogsTest
         File log = txn.logFiles().get(0);
         assertThat(log.name()).contains("_txn_majorcompaction_");
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
         try (LogFile readBack = LogFile.make(log))
         {
             assertThat(readBack.toString()).startsWith('[' + log.name() + " in ");
@@ -637,7 +599,7 @@ public class DseTransactionLogsTest
         LogRecord noneAdd = LogRecord.make(LogRecord.Type.ADD, input);
         assertThat(noneRemove.updateTime).isEqualTo(others);
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
         LogRecord remove = LogRecord.make(LogRecord.Type.REMOVE, input);
         // the stats file's time, not the temporary file's, which counts in the files no more than without the mode
         assertThat(remove.updateTime).isEqualTo(stats.lastModified());
@@ -650,20 +612,21 @@ public class DseTransactionLogsTest
     public void aCommittedTransactionWrittenInDse6ModeIsCompletedAtTheNextStart() throws IOException
     {
         // the input's stats file written again after its other files, before the transaction (as a level change does)
-        List<ILoggingEvent> logged = startOnACommittedMajorCompaction(InternodeCompatibilityMode.DSE_6, InternodeCompatibilityMode.DSE_6, 0, true);
-        assertThat(logged).anyMatch(e -> e.getLevel() == Level.DEBUG && e.getFormattedMessage().contains(AS_DSE_6_MODE_WRITES_IT));
+        List<ILoggingEvent> logged = startOnACommittedMajorCompaction(DSE_6_8, DSE_6_8, 0, true);
+        assertThat(logged).anyMatch(e -> e.getLevel() == Level.DEBUG &&
+                                         e.getFormattedMessage().contains(AS_DSE_MODE_WRITES_IT));
         assertThat(logged).noneMatch(e -> e.getLevel() == Level.WARN);
     }
 
     @Test
     public void aCommittedTransactionWrittenInDse6ModeIsCompletedAtTheNextStartAfterTheFlagDrop() throws IOException
     {
-        List<ILoggingEvent> logged = startOnACommittedMajorCompaction(InternodeCompatibilityMode.DSE_6, InternodeCompatibilityMode.NONE, 0, true);
+        List<ILoggingEvent> logged = startOnACommittedMajorCompaction(DSE_6_8, modeBefore, 0, true);
         // the warning this software has always given for a record with the stats file's time, and no DSE 6 line
         assertThat(logged).anyMatch(e -> e.getLevel() == Level.WARN &&
                                          e.getFormattedMessage().startsWith("Found a legacy log record ") &&
                                          e.getFormattedMessage().endsWith(" with updateTime based on the stats file, ignoring to allow startup to continue"));
-        assertThat(logged).noneMatch(e -> e.getFormattedMessage().contains(AS_DSE_6_MODE_WRITES_IT) ||
+        assertThat(logged).noneMatch(e -> e.getFormattedMessage().contains(AS_DSE_MODE_WRITES_IT) ||
                                           e.getFormattedMessage().contains(WRITTEN_AGAIN_SINCE));
     }
 
@@ -671,7 +634,15 @@ public class DseTransactionLogsTest
     public void aCommittedTransactionWrittenWithoutTheModeIsCompletedInDse6Mode() throws IOException
     {
         // written without the stats file's time (NONE, or a build before DSE 6 compatibility mode wrote it)
-        List<ILoggingEvent> logged = startOnACommittedMajorCompaction(InternodeCompatibilityMode.NONE, InternodeCompatibilityMode.DSE_6, 0, true);
+        List<ILoggingEvent> logged = startOnACommittedMajorCompaction(modeBefore, DSE_6_8, 0, true);
+        assertThat(logged).noneMatch(e -> e.getFormattedMessage().contains("with updateTime based on the stats file"));
+    }
+
+    /** A transaction written without the mode, whose records name URIs, is completed by a start in DSE_5_1. */
+    @Test
+    public void aCommittedTransactionWrittenWithoutTheModeIsCompletedInDse51Mode() throws IOException
+    {
+        List<ILoggingEvent> logged = startOnACommittedMajorCompaction(modeBefore, DSE_5_1, 0, true);
         assertThat(logged).noneMatch(e -> e.getFormattedMessage().contains("with updateTime based on the stats file"));
     }
 
@@ -679,7 +650,7 @@ public class DseTransactionLogsTest
     public void aStatsFileWrittenAgainAfterTheRecordDoesNotStopTheStartInDse6Mode() throws IOException
     {
         // the stats file was the newest file when the record took its time, and is written again before the start
-        List<ILoggingEvent> logged = startOnACommittedMajorCompaction(InternodeCompatibilityMode.DSE_6, InternodeCompatibilityMode.DSE_6,
+        List<ILoggingEvent> logged = startOnACommittedMajorCompaction(DSE_6_8, DSE_6_8,
                                                                       STATS_WRITTEN_AGAIN, true);
         assertThat(logged).anyMatch(e -> e.getLevel() == Level.DEBUG && e.getFormattedMessage().contains(WRITTEN_AGAIN_SINCE));
         assertThat(logged).noneMatch(e -> e.getLevel() == Level.WARN);
@@ -690,30 +661,31 @@ public class DseTransactionLogsTest
     {
         // the trade-off of the stats file's time: this software's check without the mode is unchanged, and refuses the
         // record, as DSE 6 does; started again in DSE_6, the node accepts and completes it
-        startOnACommittedMajorCompaction(InternodeCompatibilityMode.DSE_6, InternodeCompatibilityMode.NONE, STATS_WRITTEN_AGAIN, false);
+        startOnACommittedMajorCompaction(DSE_6_8, modeBefore, STATS_WRITTEN_AGAIN, false);
     }
 
     @Test
     public void filesRestoredAfterTheRecordStillStopTheStartInDse6Mode() throws IOException
     {
         // the check against files restored from a backup holds: the input's other files are newer than the record
-        startOnACommittedMajorCompaction(InternodeCompatibilityMode.DSE_6, InternodeCompatibilityMode.DSE_6, OTHER_FILES_RESTORED, false);
+        startOnACommittedMajorCompaction(DSE_6_8, DSE_6_8, OTHER_FILES_RESTORED, false);
     }
 
     @Test
     public void aStatsFileOlderThanTheRecordStopsTheStartInDse6Mode() throws IOException
     {
         // a record newer than every file of the sstable, the stats file included (an older copy of it put back)
-        startOnACommittedMajorCompaction(InternodeCompatibilityMode.DSE_6, InternodeCompatibilityMode.DSE_6, STATS_OLDER, false);
+        startOnACommittedMajorCompaction(DSE_6_8, DSE_6_8, STATS_OLDER, false);
     }
 
     @Test
     public void aTemporaryFileNewerThanTheRecordDoesNotStopTheStartInDse6Mode() throws IOException
     {
         // a temporary stats file left by a crash, newer than the record: left out, as when the record was written
-        List<ILoggingEvent> logged = startOnACommittedMajorCompaction(InternodeCompatibilityMode.DSE_6, InternodeCompatibilityMode.DSE_6,
+        List<ILoggingEvent> logged = startOnACommittedMajorCompaction(DSE_6_8, DSE_6_8,
                                                                       TEMPORARY_FILE_NEWER, true);
-        assertThat(logged).anyMatch(e -> e.getLevel() == Level.DEBUG && e.getFormattedMessage().contains(AS_DSE_6_MODE_WRITES_IT));
+        assertThat(logged).anyMatch(e -> e.getLevel() == Level.DEBUG &&
+                                         e.getFormattedMessage().contains(AS_DSE_MODE_WRITES_IT));
         assertThat(logged).noneMatch(e -> e.getFormattedMessage().contains(WRITTEN_AGAIN_SINCE));
     }
 
@@ -729,10 +701,11 @@ public class DseTransactionLogsTest
      *
      * @return what {@link LogFile} and {@link DseTransactionLogs} logged during the start
      */
-    private static List<ILoggingEvent> startOnACommittedMajorCompaction(InternodeCompatibilityMode writeMode, InternodeCompatibilityMode startMode,
+    private static List<ILoggingEvent> startOnACommittedMajorCompaction(StorageCompatibilityMode writeMode,
+                                                                       StorageCompatibilityMode startMode,
                                                                        int change, boolean completes) throws IOException
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(writeMode);
+        DatabaseDescriptor.setStorageCompatibilityMode(writeMode);
         ColumnFamilyStore cfs = MockSchema.newCFS(KEYSPACE);
         // MockSchema has already released the readers' own references
         SSTableReader input = MockSchema.sstable(1, 128, cfs);
@@ -780,7 +753,7 @@ public class DseTransactionLogsTest
             assertThat(stats.trySetLastModified(others + 2 * SECOND)).isTrue();
 
         // what the start of this software does in each table directory
-        DatabaseDescriptor.setInternodeCompatibilityMode(startMode);
+        DatabaseDescriptor.setStorageCompatibilityMode(startMode);
         List<Logger> loggers = List.of((Logger) LoggerFactory.getLogger(LogFile.class), (Logger) LoggerFactory.getLogger(DseTransactionLogs.class));
         List<Level> levels = loggers.stream().map(Logger::getLevel).collect(Collectors.toList());
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
@@ -822,11 +795,11 @@ public class DseTransactionLogsTest
      * update time is the stats file's, to the millisecond. Only the changes {@link #STATS_WRITTEN_AGAIN} and
      * {@link #OTHER_FILES_RESTORED} are made here.
      */
-    private static List<ILoggingEvent> startOnACommittedMajorCompactionWrittenInDse51(InternodeCompatibilityMode start,
+    private static List<ILoggingEvent> startOnACommittedMajorCompactionWrittenInDse51(StorageCompatibilityMode start,
                                                                                     int change, boolean completes)
     throws IOException
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(DSE_5_1);
+        setDse51Mode();
         ColumnFamilyStore cfs = MockSchema.newCFS(KEYSPACE);
         SSTableReader input = MockSchema.sstable(1, 128, cfs);
         SSTableReader output = MockSchema.sstable(2, 128, cfs);
@@ -878,7 +851,7 @@ public class DseTransactionLogsTest
                 if (!file.equals(stats))
                     assertThat(file.trySetLastModified(others + 15 * SECOND)).isTrue();
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(start);
+        DatabaseDescriptor.setStorageCompatibilityMode(start);
         List<ILoggingEvent> logged = loggedWhile(() -> {
             assertThat(LogTransaction.removeUnfinishedLeftovers(List.of(directory))).isEqualTo(completes);
         });

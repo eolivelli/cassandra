@@ -38,11 +38,11 @@ import org.junit.Test;
 
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.db.lifecycle.LifecycleTransaction;
 import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.BooleanType;
 import org.apache.cassandra.db.marshal.FloatType;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.ListType;
@@ -77,6 +77,7 @@ import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.TableMetadataRef;
 import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -334,10 +335,10 @@ public class SerializationHeaderTest
     }
 
     /**
-     * A LIVE deletion time sent to a pre-4.0 peer (a DSE 6 node, in DSE 6 compatibility mode) is written with the local
-     * deletion time delta that a 32-bit reader, as DSE 6 and Cassandra 3.x have, decodes to {@code Integer.MAX_VALUE},
-     * and is sized so. At the other versions, in sstables and without the mode, LIVE is written as without a version;
-     * other deletion times are written as without a version at every version.
+     * A LIVE deletion time sent to a pre-4.0 peer (a DSE 6 node, in DSE 6 compatibility mode) or written in an sstable
+     * in that mode is written with the local deletion time delta that a 32-bit reader, as DSE 6 and Cassandra 3.x
+     * have, decodes to {@code Integer.MAX_VALUE}, and is sized so. In messages from 4.0 on and without the mode, LIVE
+     * is written as without a version; other deletion times are written as without a version at every version.
      */
     @Test
     public void testLiveDeletionTimeForPre40Peers() throws IOException
@@ -354,34 +355,33 @@ public class SerializationHeaderTest
         DeletionTime deletion = DeletionTime.build(stats.minTimestamp + 10, minLocalDeletionTime + 10);
         int[] pre40 = { MessagingService.VERSION_30, MessagingService.VERSION_3014 };
 
-        InternodeCompatibilityMode previous = DatabaseDescriptor.getInternodeCompatibilityMode();
+        StorageCompatibilityMode previous = DatabaseDescriptor.getStorageCompatibilityMode();
         try
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-            for (int version : pre40)
-            {
-                byte[] live = written(forMessaging, DeletionTime.LIVE, version);
-                try (DataInputBuffer in = new DataInputBuffer(live))
-                {
-                    assertThat(forMessaging.readTimestamp(in)).isEqualTo(Long.MIN_VALUE);
-                    assertThat((int) in.readUnsignedVInt() + (int) minLocalDeletionTime).isEqualTo(Integer.MAX_VALUE);
-                    assertThat(in.available()).isZero();
-                }
-                // and this software reads it back as LIVE
-                try (DataInputBuffer in = new DataInputBuffer(live))
-                {
-                    assertThat(forMessaging.readDeletionTime(in)).isEqualTo(DeletionTime.LIVE);
-                }
-                assertThat(live).isNotEqualTo(written(forMessaging, DeletionTime.LIVE));
-            }
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
             for (MessagingService.Version version : MessagingService.Version.values())
             {
                 for (SerializationHeader header : new SerializationHeader[]{ forMessaging, forSSTable })
                 {
-                    if (header == forMessaging && version.value < MessagingService.VERSION_40)
+                    byte[] live = written(header, DeletionTime.LIVE, version.value);
+                    if (header == forMessaging && version.value >= MessagingService.VERSION_40)
+                    {
+                        assertThat(live).isEqualTo(written(header, DeletionTime.LIVE));
                         continue;
-                    assertThat(written(header, DeletionTime.LIVE, version.value))
-                        .isEqualTo(written(header, DeletionTime.LIVE));
+                    }
+                    try (DataInputBuffer in = new DataInputBuffer(live))
+                    {
+                        assertThat(header.readTimestamp(in)).isEqualTo(Long.MIN_VALUE);
+                        assertThat((int) in.readUnsignedVInt() + (int) minLocalDeletionTime)
+                            .isEqualTo(Integer.MAX_VALUE);
+                        assertThat(in.available()).isZero();
+                    }
+                    // and this software reads it back as LIVE
+                    try (DataInputBuffer in = new DataInputBuffer(live))
+                    {
+                        assertThat(header.readDeletionTime(in)).isEqualTo(DeletionTime.LIVE);
+                    }
+                    assertThat(live).isNotEqualTo(written(header, DeletionTime.LIVE));
                 }
             }
             for (MessagingService.Version version : MessagingService.Version.values())
@@ -395,7 +395,7 @@ public class SerializationHeaderTest
             EncodingStats pastCap = new EncodingStats(stats.minTimestamp, past2038, 0);
             SerializationHeader pastCapForMessaging = new SerializationHeader(false, metadata, columns, pastCap);
             SerializationHeader pastCapForSSTable = new SerializationHeader(true, metadata, columns, pastCap);
-            String refusal = "DSE 6 compatibility mode: local deletion time " + past2038 +
+            String refusal = "DSE compatibility mode: local deletion time " + past2038 +
                              " is past 2038 and cannot be sent at messaging version %d," +
                              " whose deletion times are 32-bit";
             for (int version : pre40)
@@ -409,20 +409,28 @@ public class SerializationHeaderTest
                 assertThatThrownBy(() -> pastCapForMessaging.deletionTimeSerializedSize(DeletionTime.LIVE, version))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessage(String.format(refusal, version));
-                assertThat(written(pastCapForSSTable, DeletionTime.LIVE, version))
-                    .isEqualTo(written(pastCapForSSTable, DeletionTime.LIVE));
             }
+            assertThatThrownBy(() -> written(pastCapForSSTable, DeletionTime.LIVE, MessagingService.VERSION_50))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("DSE 6 compatibility mode: local deletion time " + past2038 +
+                            " is past 2038 and cannot be written in an sstable that DSE 6 reads," +
+                            " whose deletion times are 32-bit");
             assertThat(written(pastCapForMessaging, DeletionTime.LIVE, MessagingService.VERSION_40))
                 .isEqualTo(written(pastCapForMessaging, DeletionTime.LIVE));
 
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+            DatabaseDescriptor.setStorageCompatibilityMode(previous);
             for (int version : pre40)
                 assertThat(written(forMessaging, DeletionTime.LIVE, version))
                     .isEqualTo(written(forMessaging, DeletionTime.LIVE));
+            for (MessagingService.Version version : MessagingService.Version.values())
+                assertThat(written(forSSTable, DeletionTime.LIVE, version.value))
+                    .isEqualTo(written(forSSTable, DeletionTime.LIVE));
+            assertThat(written(pastCapForSSTable, DeletionTime.LIVE, MessagingService.VERSION_50))
+                .isEqualTo(written(pastCapForSSTable, DeletionTime.LIVE));
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(previous);
+            DatabaseDescriptor.setStorageCompatibilityMode(previous);
         }
     }
 
@@ -570,10 +578,10 @@ public class SerializationHeaderTest
         String frozenTuple = MARSHAL + "FrozenType(" + tupleName + ')';
         assertThat(tuple.toString()).isEqualTo(frozenTuple);
 
-        InternodeCompatibilityMode before = DatabaseDescriptor.getInternodeCompatibilityMode();
+        StorageCompatibilityMode before = DatabaseDescriptor.getStorageCompatibilityMode();
         try
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
             assertThat(typeNames(header, me)).contains(tupleName)
                                              .doesNotContain("FrozenType")
                                              .contains(MARSHAL + "ListType(" + tupleName + ')')
@@ -581,12 +589,12 @@ public class SerializationHeaderTest
             // the other versions keep the names of this software
             assertThat(typeNames(header, BigFormat.getInstance().getVersion("nb"))).contains(frozenTuple);
 
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
             assertThat(typeNames(header, me)).contains(frozenTuple);
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(before);
+            DatabaseDescriptor.setStorageCompatibilityMode(before);
         }
     }
 
@@ -601,23 +609,21 @@ public class SerializationHeaderTest
         SerializationHeader header = new SerializationHeader(true, metadata, metadata.regularAndStaticColumns(),
                                                              EncodingStats.NO_STATS);
         Version me = BigFormat.getInstance().getVersion("me");
-        InternodeCompatibilityMode before = DatabaseDescriptor.getInternodeCompatibilityMode();
+        StorageCompatibilityMode before = DatabaseDescriptor.getStorageCompatibilityMode();
         try
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
             assertThatThrownBy(() -> typeNames(header, me))
             .isInstanceOf(IllegalStateException.class)
             .hasMessageStartingWith("A big me sstable for DSE 5.1 cannot hold a column of type " +
                                     "org.apache.cassandra.db.marshal.VectorType(")
-            .hasMessageContaining(": org.apache.cassandra.db.marshal.VectorType(")
-            .hasMessageEndingWith(") is outside the types this software writes for DSE 5.1 (those of Cassandra 3.11 " +
-                                  "and DSE's geometric and date range types)");
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+            .hasMessageContaining(": DSE 5.1 does not read org.apache.cassandra.db.marshal.VectorType(");
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
             assertThat(typeNames(header, me)).contains("VectorType");
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(before);
+            DatabaseDescriptor.setStorageCompatibilityMode(before);
         }
     }
 
@@ -639,9 +645,8 @@ public class SerializationHeaderTest
 
     /**
      * The header of an sstable of {@code system.peers} or {@code system.local} that names the five columns DSE 5.1
-     * adds to those tables (a compacted one names all five) is read in every mode, the five as dropped regular columns
-     * of their types; any other unknown column of those tables is refused. The same names are refused for another
-     * table, which has no record of them, as before this software read them.
+     * adds is read, the five as dropped regular columns of their types; another unknown column is refused, and so are
+     * the five for a table without their record.
      */
     @Test
     public void theColumnsDse51AddsToTheLocalAndPeersTablesAreReadAsDropped() throws UnknownColumnException
@@ -649,7 +654,7 @@ public class SerializationHeaderTest
         Version version = BigFormat.getInstance().getLatestVersion();
         for (TableMetadata table : Arrays.asList(SystemKeyspace.LegacyPeers, SystemKeyspace.Local))
         {
-            TableMetadata withDse51Columns = Dse51SystemTables.withDse51Columns(table);
+            TableMetadata withDse51Columns = withDse51Columns(table);
             SerializationHeader.Component written = SerializationHeader.makeWithoutStats(withDse51Columns)
                                                                        .toComponent();
             SerializationHeader read = written.toHeader("dse51", table, version, false);
@@ -662,78 +667,49 @@ public class SerializationHeaderTest
             }
             assertThat(read.columns().regulars.size()).isEqualTo(withDse51Columns.regularColumns().size());
 
-            TableMetadata other = userTable(withDse51Columns);
-            TableMetadata otherWithoutDseColumns = userTable(table);
-            SerializationHeader.Component otherWritten = SerializationHeader.makeWithoutStats(other).toComponent();
-            assertThatThrownBy(() -> otherWritten.toHeader("other", otherWithoutDseColumns, version, false))
+            SerializationHeader.Component other = SerializationHeader.makeWithoutStats(userTable(withDse51Columns))
+                                                                     .toComponent();
+            assertThatThrownBy(() -> other.toHeader("other", userTable(table), version, false))
             .isInstanceOf(UnknownColumnException.class)
             .hasMessageMatching("Unknown column (workload|workloads|graph|dse_version|server_id) " +
                                 "during deserialization");
 
-            TableMetadata withUnknown = withColumnFoo(table);
-            SerializationHeader.Component unknownWritten = SerializationHeader.makeWithoutStats(withUnknown)
-                                                                              .toComponent();
-            assertThatThrownBy(() -> unknownWritten.toHeader("unknown", table, version, false))
+            SerializationHeader.Component unknown = SerializationHeader.makeWithoutStats(withColumnFoo(table))
+                                                                       .toComponent();
+            assertThatThrownBy(() -> unknown.toHeader("unknown", table, version, false))
             .isInstanceOf(UnknownColumnException.class)
             .hasMessage("Unknown column foo during deserialization");
         }
     }
 
     /**
-     * The columns of an update of {@code system.peers} naming a column DSE 5.1 adds are read at messaging version
-     * 10 in {@code DSE_5_1} only, the version of the commit log segments of DSE 5.1: in the other modes, and at
-     * versions 11 and 12 in the mode, the name is refused as an unknown column, as before. Any other unknown column is
-     * refused in every mode.
+     * The columns of an update of {@code system.peers} naming a column DSE 5.1 adds are read, that column as dropped;
+     * another unknown column is refused. {@code DseCommitLogReplayTest} replays the updates DSE 5.1.51 wrote.
      */
     @Test
-    public void anUpdateNamingAColumnDse51AddsIsReadInDse51ModeOnly() throws IOException
+    public void anUpdateNamingAColumnDse51AddsIsRead() throws IOException
     {
         TableMetadata peers = SystemKeyspace.LegacyPeers;
-        TableMetadata withDse51Columns = Dse51SystemTables.withDse51Columns(peers);
+        TableMetadata withDse51Columns = withDse51Columns(peers);
         ByteBuffer dataCenter = UTF8Type.instance.decompose("data_center");
-        ByteBuffer dseVersion = UTF8Type.instance.decompose(Dse51SystemTables.DSE_VERSION);
         Columns written = Columns.from(Arrays.asList(withDse51Columns.getColumn(dataCenter),
-                                                     withDse51Columns.getColumn(dseVersion)));
-        TableMetadata withUnknown = withColumnFoo(peers);
-        Columns unknown = Columns.of(withUnknown.getColumn(UTF8Type.instance.decompose("foo")));
-        int[] versions = { MessagingService.VERSION_30, MessagingService.VERSION_3014, MessagingService.VERSION_40 };
-        InternodeCompatibilityMode previous = DatabaseDescriptor.getInternodeCompatibilityMode();
-        try
-        {
-            for (InternodeCompatibilityMode mode : InternodeCompatibilityMode.values())
-            {
-                DatabaseDescriptor.setInternodeCompatibilityMode(mode);
-                for (int version : versions)
-                {
-                    boolean reads = mode == InternodeCompatibilityMode.DSE_5_1
-                                    && version == MessagingService.VERSION_30;
-                    assertThat(Dse51SystemTables.readsStoredDse51Columns(peers, version))
-                    .as("%s at %s", mode, version)
-                    .isEqualTo(reads);
-                    if (reads)
-                    {
-                        Columns read = deserializeColumns(written, peers, version);
-                        assertThat(named(read, "data_center")).isEqualTo(peers.getColumn(dataCenter));
-                        assertThat(named(read, Dse51SystemTables.DSE_VERSION).isDropped()).isTrue();
-                    }
-                    else
-                    {
-                        assertThatThrownBy(() -> deserializeColumns(written, peers, version))
-                        .hasMessage("Unknown column dse_version during deserialization of system.peers");
-                    }
-                    assertThatThrownBy(() -> deserializeColumns(unknown, peers, version))
-                    .hasMessage("Unknown column foo during deserialization of system.peers");
-                }
-                assertThat(Dse51SystemTables.readsStoredDse51Columns(SystemKeyspace.Local, MessagingService.VERSION_30))
-                .isEqualTo(mode == InternodeCompatibilityMode.DSE_5_1);
-                assertThat(Dse51SystemTables.readsStoredDse51Columns(userTable(peers), MessagingService.VERSION_30))
-                .isFalse();
-            }
-        }
-        finally
-        {
-            DatabaseDescriptor.setInternodeCompatibilityMode(previous);
-        }
+                                                     withDse51Columns.getColumn(UTF8Type.instance.decompose("graph"))));
+        Columns unknown = Columns.of(withColumnFoo(peers).getColumn(UTF8Type.instance.decompose("foo")));
+        Columns read = deserializeColumns(written, peers);
+        assertThat(named(read, "data_center")).isEqualTo(peers.getColumn(dataCenter));
+        assertThat(named(read, "graph").isDropped()).isTrue();
+        assertThat(named(read, "graph").type).isEqualTo(BooleanType.instance);
+        assertThatThrownBy(() -> deserializeColumns(unknown, peers))
+        .hasMessage("Unknown column foo during deserialization of system.peers");
+    }
+
+    /** {@code table} with the five columns DSE 5.1 adds as regular columns, as DSE 5.1 defines it. */
+    private static TableMetadata withDse51Columns(TableMetadata table)
+    {
+        TableMetadata.Builder builder = table.unbuild().droppedColumns(Collections.emptyMap());
+        for (Map.Entry<String, AbstractType<?>> column : Dse51SystemTables.COLUMNS.entrySet())
+            builder.addRegularColumn(column.getKey(), column.getValue());
+        return builder.build();
     }
 
     /** The column named {@code name} in {@code columns}, null if none. */
@@ -769,16 +745,15 @@ public class SerializationHeaderTest
                     .build();
     }
 
-    /** {@code columns} written as an update writes them, read back with {@code metadata} at {@code version}. */
-    private static Columns deserializeColumns(Columns columns, TableMetadata metadata, int version) throws IOException
+    /** {@code columns} written as an update writes them, read back with {@code metadata}. */
+    private static Columns deserializeColumns(Columns columns, TableMetadata metadata) throws IOException
     {
         try (DataOutputBuffer out = new DataOutputBuffer())
         {
             Columns.serializer.serialize(columns, out);
             try (DataInputBuffer in = new DataInputBuffer(out.getData(), 0, out.getLength()))
             {
-                boolean storedByDse51 = Dse51SystemTables.readsStoredDse51Columns(metadata, version);
-                return Columns.serializer.deserialize(in, metadata, storedByDse51);
+                return Columns.serializer.deserialize(in, metadata);
             }
         }
     }

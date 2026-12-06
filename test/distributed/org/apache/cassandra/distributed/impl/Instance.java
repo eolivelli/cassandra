@@ -71,7 +71,6 @@ import org.apache.cassandra.cql3.QueryHandler;
 import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.db.ColumnFamilyStore;
-import org.apache.cassandra.db.Dse51SystemTables;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.SystemKeyspaceMigrator41;
@@ -132,8 +131,8 @@ import org.apache.cassandra.service.CassandraDaemon;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.ClientWarn;
 import org.apache.cassandra.service.DefaultFSErrorHandler;
-import org.apache.cassandra.service.Dse6AccessControlCheck;
-import org.apache.cassandra.service.Dse6NonCoreTraces;
+import org.apache.cassandra.service.DseAccessControlCheck;
+import org.apache.cassandra.service.DseNonCoreTraces;
 import org.apache.cassandra.service.NodeToolServerExtensions;
 import org.apache.cassandra.service.PendingRangeCalculatorService;
 import org.apache.cassandra.service.QueryState;
@@ -661,29 +660,6 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
 
                 CassandraDaemon.getInstanceForTesting().runStartupChecks();
 
-                // as CassandraDaemon.setup: the values DSE 5.1 wrote to its columns of system.local and
-                // system.peers, read before the first write to system.local
-                try
-                {
-                    Dse51SystemTables.loadOrReadAtStart();
-                }
-                catch (StartupException e)
-                {
-                    throw new RuntimeException(e.getMessage(), e);
-                }
-
-                // as CassandraDaemon.setup: the DSE 5.1 checks of the row a failed UNRESTRICT ROWS on a view leaves,
-                // then of the materialized views and the DSE features this software does not support, on the rows of
-                // system_schema before the schema is loaded
-                try
-                {
-                    Dse6NonCoreTraces.verifyDse51BeforeSchemaLoad();
-                }
-                catch (StartupException e)
-                {
-                    throw new RuntimeException(e.getMessage(), e);
-                }
-
                 // We need to persist this as soon as possible after startup checks.
                 // This should be the first write to SystemKeyspace (CASSANDRA-11742)
                 SystemKeyspace.persistLocalMetadata(config::hostId);
@@ -706,28 +682,16 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
                     throw e;
                 }
 
-                // as CassandraDaemon.setup: the DSE 6 check of the DSE features this software does not support
+                // as CassandraDaemon.setup
                 try
                 {
-                    Dse6NonCoreTraces.verifyAtStartup();
+                    DseNonCoreTraces.verifyAtStartup();
+                    Dse51Compressors.verifyAtStartup();
+                    Dse51ColumnTypes.verifyAtStartup();
                 }
                 catch (StartupException e)
                 {
                     throw new RuntimeException(e.getMessage(), e);
-                }
-
-                // as CassandraDaemon.setup: the DSE 5.1 checks of the column types and the compressors of the tables
-                if (DatabaseDescriptor.isDse51CompatibilityMode())
-                {
-                    try
-                    {
-                        Dse51ColumnTypes.verifyAtStartup();
-                        Dse51Compressors.verifyAtStartup();
-                    }
-                    catch (StartupException e)
-                    {
-                        throw new RuntimeException(e.getMessage(), e);
-                    }
                 }
 
                 // Start up virtual table support
@@ -735,19 +699,6 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
 
                 // clean up debris in data directories
                 CassandraDaemon.getInstanceForTesting().scrubDataDirectories();
-
-                // as CassandraDaemon.setup: the DSE 5.1 check of the sstables on disk
-                if (DatabaseDescriptor.isDse51CompatibilityMode())
-                {
-                    try
-                    {
-                        Dse51Compressors.verifySSTablesAtStartup();
-                    }
-                    catch (StartupException e)
-                    {
-                        throw new RuntimeException(e.getMessage(), e);
-                    }
-                }
 
                 Keyspace.setInitialized();
 
@@ -777,12 +728,10 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
 
                 Verb.HINT_REQ.unsafeSetSerializer(DTestSerializer::new);
 
-                // as CassandraDaemon.setup: the first pass of the DSE 6 access-control check, on this node's replica, before
-                // the node joins the ring; the cluster-wide pass follows once gossip has settled (with the GOSSIP feature; the
-                // instances of the HCD 1.2 harness run without it, and Dse6AccessControlMixedTest calls that pass explicitly)
+                // as CassandraDaemon.setup, before the node joins the ring
                 try
                 {
-                    Dse6AccessControlCheck.verifyAtStartup();
+                    DseAccessControlCheck.verifyAtStartup();
                 }
                 catch (StartupException e)
                 {
@@ -819,27 +768,6 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
                     JVMStabilityInspector.removeShutdownHooks();
 
                     Gossiper.waitToSettle();
-
-                    // as CassandraDaemon.setup: the DSE 5.1 check of the workloads the DSE 5.1 peers gossip
-                    try
-                    {
-                        Dse6NonCoreTraces.verifyDse51GossipedWorkloads();
-                    }
-                    catch (StartupException e)
-                    {
-                        throw new RuntimeException(e.getMessage(), e);
-                    }
-
-                    // as CassandraDaemon.setup: the cluster-wide pass of the DSE 6 access-control check, after the node joined (here
-                    // before the auth setup of postStartup, which the daemon runs first: the pass reads system_auth without it)
-                    try
-                    {
-                        Dse6AccessControlCheck.verifyAfterJoin();
-                    }
-                    catch (StartupException e)
-                    {
-                        throw new RuntimeException(e.getMessage(), e);
-                    }
                 }
                 else
                 {

@@ -25,8 +25,7 @@ import org.junit.Before;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
-import org.apache.cassandra.schema.Dse51Compressors;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -36,7 +35,7 @@ public class DseCompatRefusalsTest
     @After
     public void reset()
     {
-        DseCompatRefusals.reset();
+        DseCompatRefusalsCounters.clear();
     }
 
     @Test
@@ -70,37 +69,6 @@ public class DseCompatRefusalsTest
         assertThat(DseCompatRefusals.snapshot().get("decommission")).isEqualTo(2L);
     }
 
-    /**
-     * The refusals of the DSE 5.1 compatibility mode, counted under reasons of their own, which {@code nodetool
-     * compatstatus} lists with the others: the repair messages and the Thrift reads of DSE 5.1 peers, the schema
-     * changes with a compressor DSE 5.1 does not read, and the verbs the dialect lacks, named with DSE 5.1.
-     */
-    @Test
-    public void theReasonsOfTheDse51ModeAreCountedApart()
-    {
-        DatabaseDescriptor.daemonInitialization();
-        InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
-        try
-        {
-            DseCompatRefusals.refused(DseCompat.REFUSED_DSE51_REPAIR_MESSAGE);
-            DseCompatRefusals.refused(DseCompat.REFUSED_DSE51_REPAIR_MESSAGE);
-            DseCompatRefusals.refused(DseCompat.REFUSED_DSE51_THRIFT_READ);
-            DseCompatRefusals.refused(Dse51Compressors.REFUSED_SCHEMA_CHANGE);
-            DseCompatRefusals.refused(DseCompat.refusedVerb(Verb.PAXOS2_PREPARE_REQ));
-            assertThat(DseCompatRefusals.snapshot())
-            .containsExactly(Map.entry("Thrift read from a DSE 5.1 peer", 1L),
-                             Map.entry("repair message from a DSE 5.1 peer", 2L),
-                             Map.entry("schema change with a compressor DSE 5.1 does not read", 1L),
-                             Map.entry("verb PAXOS2_PREPARE_REQ to a DSE 5.1 peer", 1L));
-            assertThat(DseCompatRefusals.total()).isEqualTo(5);
-        }
-        finally
-        {
-            DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
-        }
-    }
-
     @Test
     public void concurrentIncrementsAreNotLost() throws InterruptedException
     {
@@ -119,5 +87,29 @@ public class DseCompatRefusalsTest
         for (Thread worker : workers)
             worker.join();
         assertThat(DseCompatRefusals.count("concurrent")).isEqualTo((long) threads * perThread);
+    }
+
+    @Test
+    public void refuseCountsAndNamesTheModeWhatAndReason()
+    {
+        StorageCompatibilityMode modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
+        try
+        {
+            assertThat(DseCompatRefusals.refuse("repair", DseCompatRefusals.Reason.DSE_PEERS_CANNOT_PARSE))
+            .isEqualTo("storage_compatibility_mode DSE_6_8 refuses repair: DSE peers cannot parse it");
+            assertThat(DseCompatRefusals.refuse("repair", DseCompatRefusals.Reason.UPGRADE_IN_PROGRESS))
+            .isEqualTo("storage_compatibility_mode DSE_6_8 refuses repair: " +
+                       "it is not available while the upgrade from DSE is in progress");
+            assertThat(DseCompatRefusals.refuse("sstable upgrade", DseCompatRefusals.Reason.ROLLBACK_UNREADABLE))
+            .isEqualTo("storage_compatibility_mode DSE_6_8 refuses sstable upgrade: " +
+                       "DSE could not read what it writes after a rollback");
+            assertThat(DseCompatRefusals.count("repair")).isEqualTo(2);
+            assertThat(DseCompatRefusals.total()).isEqualTo(3);
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
+        }
     }
 }

@@ -31,7 +31,6 @@ import org.junit.Test;
 
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.RowUpdateBuilder;
 import org.apache.cassandra.dsecompat.DseFixtures;
@@ -208,9 +207,7 @@ public class HintsDispatcherTest
     public void inTheDse51ModeAFileOfVersion1IsSentAsStoredAt11AndDecodedFor12() throws Exception
     {
         StorageCompatibilityMode storageBefore = DatabaseDescriptor.getStorageCompatibilityMode();
-        InternodeCompatibilityMode internodeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
         File directory = new File(Files.createTempDirectory(null));
         try
         {
@@ -257,7 +254,6 @@ public class HintsDispatcherTest
         finally
         {
             DatabaseDescriptor.setStorageCompatibilityMode(storageBefore);
-            DatabaseDescriptor.setInternodeCompatibilityMode(internodeBefore);
             directory.deleteRecursive();
         }
     }

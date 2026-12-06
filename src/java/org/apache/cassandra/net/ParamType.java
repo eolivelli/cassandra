@@ -44,10 +44,7 @@ import static org.apache.cassandra.locator.InetAddressAndPort.FwdFrmSerializer.f
  *
  * Do not re-use old, nor fill gaps in the sequence of, ids.  New IDs must be higher.
  *
- * Peers speaking the pre-4.0 dialect (a DSE compatibility mode, messaging version 11) name params by their
- * legacy alias string instead of the id; a param without an alias is not sent to such a peer and is unknown to it.
- * The deprecated ids 2, 3, 4 and 7 exist only for that dialect: pre-4.0 encoded the message flags and failure
- * responses as params.
+ * Pre-4.0 peers (DSE 6 mode) name params by alias; params without one are not sent to them.
  */
 public enum ParamType
 {
@@ -131,6 +128,11 @@ public enum ParamType
                 throw new RuntimeException("Two ParamType-s that map to the same legacy alias: " + type.legacyAlias);
         }
 
+        // the pre-4.0-only params are never sent from 4.0 on: a value under one of their ids is skipped
+        for (ParamType type : types)
+            if (type.isPre40Only())
+                idMap[type.id] = null;
+
         idToTypeMap = idMap;
         aliasToTypeMap = aliasMap;
     }
@@ -141,9 +143,7 @@ public enum ParamType
         if (id < 0)
             throw new IllegalArgumentException("ParamType id must be non-negative (got " + id + ')');
 
-        ParamType type = id < idToTypeMap.length ? idToTypeMap[id] : null;
-        // the pre-4.0-only params are never sent from 4.0 on: a value under one of their ids is skipped, as before they existed
-        return type == null || type.isPre40Only() ? null : type;
+        return id < idToTypeMap.length ? idToTypeMap[id] : null;
     }
 
     /** True for the params that exist only in the pre-4.0 dialect: the message flags and the failure responses of 3.0. */

@@ -27,7 +27,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
-import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -100,32 +99,32 @@ import org.apache.cassandra.utils.bytecomparable.ByteSourceInverse;
 import org.apache.lucene.codecs.CodecUtil;
 import org.apache.lucene.store.IndexInput;
 
-import static org.apache.cassandra.config.InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION;
+import static org.apache.cassandra.config.DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.inject.InvokePointBuilder.newInvokePoint;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The SAI on-disk formats of DSE 6.8 ({@code aa}) and DSE 6.9 ({@code ca}), which a node upgraded from DSE writes
- * in {@code storage_compatibility_mode} {@code DSE_6_8} or {@code DSE_6_9} (called the pin here), against the index
- * files DSE wrote: the {@code <version>-t} fixtures of {@link DseFixtures#sstableDirectory}, the collection table
+ * in {@code storage_compatibility_mode} {@code DSE_6_8} or {@code DSE_6_9}, against the index files DSE
+ * wrote: the {@code <version>-t} fixtures of {@link DseFixtures#sstableDirectory}, the collection table
  * {@code test_ks.t} and its index {@code t_v_sai} on {@code v text}.
  * <p>
  * Reading: the fixture sstable is placed in the table directory and opened the way a node opens the sstables it
  * finds at start, then the index is registered the way the table registers it at start; the index must serve DSE's
- * files as they are, without building anything, with the pin and without it.
+ * files as they are, without building anything, at the version of the DSE release and at the default one.
  * <p>
- * Writing: with the pin, this tree writes the rows of the fixture and flushes; its index files must carry the
- * components, file names, headers, footers and decoded metadata of DSE's files of the same version, and answer the
- * same queries. Their postings differ from DSE's in two known ways, asserted as such: an {@code aa} flush writes one
- * posting per partition ({@link #assertAaPostings}), and DSE's {@code ca} files keep a posting for a cell deleted
- * after it was indexed ({@link #assertCaPostings}).
+ * Writing: at the version of the DSE release, this tree writes the rows of the fixture and flushes; its index files
+ * must carry the components, file names, headers, footers and decoded metadata of DSE's files of the same version, and
+ * answer the same queries. Their postings differ from DSE's in two known ways, asserted as such: an {@code aa} flush
+ * writes one posting per partition ({@link #assertAaPostings}), and DSE's {@code ca} files keep a posting for a cell
+ * deleted after it was indexed ({@link #assertCaPostings}).
  * <p>
- * The node is not run in DSE 6 compatibility mode: the pin is set ({@link SAIUtil#setCurrentVersion}) to the version
- * that the storage mode of the release of the fixture selects ({@link #pinOf}), the trie version {@code bb} that the
- * mode sets is set by {@link #TRIE_VERSION}, and the sstables flushed here keep the identifiers of the test
- * configuration, not the numeric generations of the mode; SAI file names are compared without the sstable's own
- * prefix. No SAI code but the default version selector reads the mode.
+ * The node is not run in DSE 6 compatibility mode: the SAI version is the one the storage mode of the release of the
+ * fixture selects, set with {@link SAIUtil#setCurrentVersion}, the trie version {@code bb} that the mode sets is set by
+ * {@link #TRIE_VERSION}, and the sstables flushed here keep the identifiers of the test configuration, not the numeric
+ * generations of the mode; SAI file names are compared without the sstable's own prefix. Of the SAI code only the
+ * default version selector reads the storage mode, which the node of the test does not run in.
  * <p>
  * Whether DSE reads the files this tree writes needs a DSE binary and is not tested here.
  */
@@ -150,11 +149,8 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
                   .add(newInvokePoint().onClass(CompactionManager.class).onMethod("submitIndexBuild"))
                   .build();
 
-    /** The pin of each fixture ({@link #pinOf}). */
-    private static final Map<DseVersion, Version> PINS = new EnumMap<>(DseVersion.class);
-
-    /** The SAI version a node writes without the pin: the default of {@code cassandra.sai.latest.version}. */
-    private static final Version UNPINNED =
+    /** The SAI version a node writes outside the DSE 6 storage modes: the default of cassandra.sai.latest.version. */
+    private static final Version DEFAULT_SAI_VERSION =
         Version.parse(CassandraRelevantProperties.SAI_CURRENT_VERSION.getDefaultValue());
 
     /** The header SAI writes at the start of each component file but the completion markers: magic and version. */
@@ -197,16 +193,13 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
 
     /**
      * Hides {@link CQLTester#setUpClass()}, so that the trie version that {@link #TRIE_VERSION} sets when this class is
-     * initialised is checked before the server starts, and the version the server writes after; the pins are read
-     * before the server starts too.
+     * initialised is checked before the server starts, and the version the server writes after.
      */
     @BeforeClass
     public static void setUpClass()
     {
         assertThat(CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.getString())
         .isEqualTo(DSE_6_TRIE_INDEX_FORMAT_VERSION);
-        for (DseVersion fixture : DseVersion.values())
-            PINS.put(fixture, selectedVersionOf(fixture));
         CQLTester.setUpClass();
         assertThat(BtiFormat.getInstance().getLatestVersion().version).isEqualTo(DSE_6_TRIE_INDEX_FORMAT_VERSION);
     }
@@ -238,45 +231,45 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
     }
 
     /**
-     * With the pin, DSE's files are served as they are, without a build; then a rebuild of the index, which the
-     * observables of the first part must see, writes it at DSE's version again
+     * At the version of the DSE release, DSE's files are served as they are, without a build; then a rebuild of the
+     * index, which the observables of the first part must see, writes it at DSE's version again
      * ({@link #rebuildWritesOnePostingPerRow}).
      */
     @Test
     public void readsDse68IndexWithoutRebuildThenRebuilds() throws Throwable
     {
-        readsWithThePinThenRebuilds(DseVersion.DSE_6_8_65);
+        readsAtTheReleaseVersionThenRebuilds(DseVersion.DSE_6_8_65);
     }
 
     @Test
     public void readsDse69IndexWithoutRebuildThenRebuilds() throws Throwable
     {
-        readsWithThePinThenRebuilds(DseVersion.DSE_6_9_26);
+        readsAtTheReleaseVersionThenRebuilds(DseVersion.DSE_6_9_26);
     }
 
-    private void readsWithThePinThenRebuilds(DseVersion fixture) throws Throwable
+    private void readsAtTheReleaseVersionThenRebuilds(DseVersion fixture) throws Throwable
     {
-        ColumnFamilyStore cfs = readsDseIndexWithoutRebuild(fixture, pinOf(fixture));
+        ColumnFamilyStore cfs = readsDseIndexWithoutRebuild(fixture, releaseVersionOf(fixture));
         SSTableReader dseSSTable = Iterables.getOnlyElement(cfs.getLiveSSTables());
         IndexFiles dse = describe(cfs, dseSSTable);
         rebuildWritesOnePostingPerRow(cfs, fixture, dseSSTable, dse);
     }
 
     /**
-     * Without the pin the node writes {@link #UNPINNED}, but it reads each sstable's index at the version its file
-     * names carry: DSE's files are served as they are, and a flush adds an sstable with an index at the unpinned
-     * version. A rebuild of the index of DSE's sstable writes it at DSE's version again.
+     * Outside the DSE 6 storage modes the node writes {@link #DEFAULT_SAI_VERSION}, but it reads each sstable's index
+     * at the version its file names carry: DSE's files are served as they are, and a flush adds an sstable with an
+     * index at the default version. A rebuild of the index of DSE's sstable writes it at DSE's version again.
      */
     @Test
-    public void readsDse68IndexWithThePinOff() throws Throwable
+    public void readsDse68IndexAtTheDefaultVersion() throws Throwable
     {
-        readsDseIndexWithThePinOff(DseVersion.DSE_6_8_65);
+        readsDseIndexAtTheDefaultVersion(DseVersion.DSE_6_8_65);
     }
 
     @Test
-    public void readsDse69IndexWithThePinOff() throws Throwable
+    public void readsDse69IndexAtTheDefaultVersion() throws Throwable
     {
-        readsDseIndexWithThePinOff(DseVersion.DSE_6_9_26);
+        readsDseIndexAtTheDefaultVersion(DseVersion.DSE_6_9_26);
     }
 
     /**
@@ -307,11 +300,11 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
         writesDseIndexFormat(DseVersion.DSE_6_9_26);
     }
 
-    private void readsDseIndexWithThePinOff(DseVersion fixture) throws Throwable
+    private void readsDseIndexAtTheDefaultVersion(DseVersion fixture) throws Throwable
     {
-        Version dse = pinOf(fixture);
-        assertThat(UNPINNED).isNotEqualTo(dse);
-        ColumnFamilyStore cfs = readsDseIndexWithoutRebuild(fixture, UNPINNED);
+        Version dse = releaseVersionOf(fixture);
+        assertThat(DEFAULT_SAI_VERSION).isNotEqualTo(dse);
+        ColumnFamilyStore cfs = readsDseIndexWithoutRebuild(fixture, DEFAULT_SAI_VERSION);
 
         SSTableReader dseSSTable = Iterables.getOnlyElement(cfs.getLiveSSTables());
         execute("INSERT INTO test_ks.t (id, ck, v) VALUES (101, 'ck1', 'val300')");
@@ -322,10 +315,12 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
                                                             .collect(Collectors.toList()));
         IndexContext context = index(cfs).getIndexContext();
         assertThat(context.getView().getSSTableIndex(dseSSTable.descriptor).getVersion()).isEqualTo(dse);
-        assertThat(context.getView().getSSTableIndex(flushed.descriptor).getVersion()).isEqualTo(UNPINNED);
-        assertThat(IndexDescriptor.load(flushed, Set.of(context)).perSSTableComponents().version()).isEqualTo(UNPINNED);
+        assertThat(context.getView().getSSTableIndex(flushed.descriptor).getVersion()).isEqualTo(DEFAULT_SAI_VERSION);
+        assertThat(IndexDescriptor.load(flushed, Set.of(context)).perSSTableComponents().version())
+        .isEqualTo(DEFAULT_SAI_VERSION);
         assertThat(saiFileNames(flushed.descriptor))
-        .contains(UNPINNED.fileNameFormatter().format(IndexComponentType.GROUP_COMPLETION_MARKER, (String) null, 0));
+        .contains(DEFAULT_SAI_VERSION.fileNameFormatter()
+                                     .format(IndexComponentType.GROUP_COMPLETION_MARKER, (String) null, 0));
         assertThat(saiFileNames(dseSSTable.descriptor))
         .isEqualTo(saiFileNames(DseFixtures.sstableDirectory(fixture), FIXTURE_PREFIX));
         assertThat(rows("SELECT id, ck FROM test_ks.t WHERE v = 'val50'"))
@@ -335,12 +330,12 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
         assertThat(digests(dseSSTable.descriptor)).isEqualTo(fixtureSaiDigests(fixture));
 
         rebuildWritesOnePostingPerRow(cfs, fixture, dseSSTable, describe(cfs, dseSSTable));
-        assertThat(context.getView().getSSTableIndex(flushed.descriptor).getVersion()).isEqualTo(UNPINNED);
+        assertThat(context.getView().getSSTableIndex(flushed.descriptor).getVersion()).isEqualTo(DEFAULT_SAI_VERSION);
     }
 
     private void rebuildsCorruptDseIndexAtStart(DseVersion fixture) throws Throwable
     {
-        Version dse = pinOf(fixture);
+        Version dse = releaseVersionOf(fixture);
         SAIUtil.setCurrentVersion(dse);
         String tokens = dse.fileNameFormatter().format(IndexComponentType.TOKEN_VALUES, (String) null, 0);
         List<String> builds = new ArrayList<>();
@@ -378,7 +373,7 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
     private ColumnFamilyStore readsDseIndexWithoutRebuild(DseVersion fixture, Version current) throws Throwable
     {
         SAIUtil.setCurrentVersion(current);
-        Version dse = pinOf(fixture);
+        Version dse = releaseVersionOf(fixture);
         Map<String, String> before = digests(DseFixtures.sstableDirectory(fixture));
 
         List<String> builds = new ArrayList<>();
@@ -426,7 +421,7 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
         assertThat(INDEX_BUILDS.get()).as("index builds submitted by a rebuild").isGreaterThan(buildsBefore);
 
         IndexFiles rebuilt = assertBuiltFromTheData(cfs, fixture, dseSSTable);
-        Version version = pinOf(fixture);
+        Version version = releaseVersionOf(fixture);
 
         // the per-sstable keys of DSE's flush, and partition 1, so the per-sstable components are not DSE's bytes
         assertThat(dse.keys).doesNotContain("1");
@@ -450,7 +445,7 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
     private static IndexFiles assertBuiltFromTheData(ColumnFamilyStore cfs, DseVersion fixture, SSTableReader sstable)
     throws IOException
     {
-        Version version = pinOf(fixture);
+        Version version = releaseVersionOf(fixture);
         assertThat(index(cfs).getIndexContext().getView().getSSTableIndex(sstable.descriptor).getVersion())
         .isEqualTo(version);
         assertThat(saiFileNames(sstable.descriptor)).isEqualTo(fixtureSaiDigests(fixture).keySet());
@@ -484,13 +479,13 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
     }
 
     /**
-     * Serves DSE's files of {@code fixture} and reads its rows; then writes the same rows with the pin of the
-     * fixture, flushes, checks that both index files answer the same and compares them.
+     * Serves DSE's files of {@code fixture} and reads its rows; then writes the same rows at the SAI version of the
+     * fixture's release, flushes, checks that both index files answer the same and compares them.
      */
     private void writesDseIndexFormat(DseVersion fixture) throws Throwable
     {
-        Version pin = pinOf(fixture);
-        SAIUtil.setCurrentVersion(pin);
+        Version release = releaseVersionOf(fixture);
+        SAIUtil.setCurrentVersion(release);
         List<String> builds = new ArrayList<>();
         ColumnFamilyStore dseCfs = startWithFixture(fixture, builds);
         SSTableReader dseSSTable = Iterables.getOnlyElement(dseCfs.getLiveSSTables());
@@ -511,7 +506,7 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
         }
 
         dropFixtureKeyspace();
-        SAIUtil.setCurrentVersion(pin);
+        SAIUtil.setCurrentVersion(release);
         ColumnFamilyStore cfs = createFixtureSchema();
         writeFixtureRows(rows);
         flush(KEYSPACE_NAME, TABLE_NAME);
@@ -519,7 +514,7 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
         assertThat(written.descriptor.version.format.name()).isEqualTo(BtiFormat.NAME);
         assertThat(written.descriptor.version.version).isEqualTo(dseSSTable.descriptor.version.version);
         assertThat(index(cfs).getIndexContext().getView().getSSTableIndex(written.descriptor).getVersion())
-        .isEqualTo(pin);
+        .isEqualTo(release);
         IndexFiles ours = describe(cfs, written);
         Map<String, String> ourDigests = digests(written.descriptor);
 
@@ -530,21 +525,21 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
             if (digest.equals(dseDigests.get(name)))
                 identical.add(name);
         });
-        assertThat(identical).as("SAI components byte for byte identical to DSE's").isEqualTo(IDENTICAL.get(pin));
+        assertThat(identical).as("SAI components byte for byte identical to DSE's").isEqualTo(IDENTICAL.get(release));
 
         // our files answer as DSE's do, with the data of the fixture
         assertThat(answers()).as("answers of our index against DSE's").isEqualTo(dseAnswers);
         assertFixtureRows(fixture);
 
         // everything else is equal, but for what the postings decide (see assertAaPostings and assertCaPostings)
-        Set<String> relaxed = pin == Version.AA ? AA_RELAXED : CA_RELAXED;
-        assertThat(ours.facts.get("version")).isEqualTo(pin.toString());
+        Set<String> relaxed = release == Version.AA ? AA_RELAXED : CA_RELAXED;
+        assertThat(ours.facts.get("version")).isEqualTo(release.toString());
         assertThat(differences(strict(ours.facts, relaxed), strict(dse.facts, relaxed)))
-        .as("index files written with the pin " + pin + " against DSE's")
+        .as("index files written at version " + release + " against DSE's")
         .isEmpty();
         assertBoundsFollowPostings(ours);
         assertBoundsFollowPostings(dse);
-        if (pin == Version.AA)
+        if (release == Version.AA)
             assertAaPostings(ours, dse, documentedRows(fixture));
         else
             assertCaPostings(ours, dse, documentedRows(fixture));
@@ -1313,39 +1308,23 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
 
     // ---------------------------------------------------------------------------------------------------------------
 
-    private static Version pinOf(DseVersion fixture)
-    {
-        return PINS.get(fixture);
-    }
-
     /**
-     * The SAI version that the default selector picks in the storage mode of a node upgraded from the DSE release of
-     * {@code fixture}, {@code DSE_6_8} or {@code DSE_6_9}; read before the server starts ({@link #setUpClass()}).
+     * The SAI version a node upgraded from the DSE release of {@code fixture} writes: the one the default selector
+     * takes from its storage mode, {@code DSE_6_8} or {@code DSE_6_9}.
      */
-    private static Version selectedVersionOf(DseVersion fixture)
+    private static Version releaseVersionOf(DseVersion fixture)
     {
-        int[] minorAndPatch = DseCompat.dse6MinorAndPatch(new CassandraVersion(fixture.releaseVersion));
-        StorageCompatibilityMode mode;
-        switch (minorAndPatch == null ? -1 : minorAndPatch[0])
-        {
-            case 8:
-                mode = StorageCompatibilityMode.DSE_6_8;
-                break;
-            case 9:
-                mode = StorageCompatibilityMode.DSE_6_9;
-                break;
-            default:
-                throw new AssertionError("no DSE 6 storage compatibility mode for " + fixture);
-        }
-        StorageCompatibilityMode previous = DatabaseDescriptor.getStorageCompatibilityMode();
-        DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        int minor = DseCompat.dse6MinorAndPatch(new CassandraVersion(fixture.releaseVersion))[0];
+        StorageCompatibilityMode before = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(minor == 8 ? StorageCompatibilityMode.DSE_6_8
+                                                                  : StorageCompatibilityMode.DSE_6_9);
         try
         {
             return Version.Selector.DEFAULT.select(KEYSPACE_NAME);
         }
         finally
         {
-            DatabaseDescriptor.setStorageCompatibilityMode(previous);
+            DatabaseDescriptor.setStorageCompatibilityMode(before);
         }
     }
 

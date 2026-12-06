@@ -20,7 +20,7 @@ import java.util.concurrent.TimeUnit;
 
 import org.junit.Test;
 
-import org.apache.cassandra.config.InternodeCompatibilityMode;
+import org.apache.cassandra.config.DseCompatibilityConfig;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.Feature;
@@ -55,7 +55,7 @@ public class Dse6ViewRefusalTest extends TestBaseImpl
             IInvokableInstance node = cluster.get(1);
             // the node first runs without the mode on the storage settings the mode requires (trie sstables of version
             // bb, numeric generations), as Dse6ModeSmokeTest does; the view stands for one DSE created
-            String bbVersion = InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION;
+            String bbVersion = DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION;
             try (WithProperties bb = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, bbVersion))
             {
                 cluster.startup();
@@ -77,25 +77,15 @@ public class Dse6ViewRefusalTest extends TestBaseImpl
 
             Throwable failure = catchThrowable(node::startup);
             assertThat(failure).isNotNull();
-            assertThat(messages(failure))
-            .contains("storage_compatibility_mode DSE_6_8 refused: the schema holds materialized views, which the " +
-                      "in-place upgrade from DSE does not support: " + KEYSPACE + ".t_by_v (base table " + KEYSPACE +
-                      ".t). Roll this node back to DSE, remove them there (drop the materialized views with DROP " +
-                      "MATERIALIZED VIEW <keyspace>.<view> (their base tables keep their data)) and upgrade it again");
+            assertThat(Dse6GuardsTest.messages(failure))
+            .contains("storage_compatibility_mode DSE_6_8 refuses starting with DSE features: this software does " +
+                      "not support them; remove them on DSE as the preflight report says; found: [materialized view " +
+                      KEYSPACE + ".t_by_v]");
             // no sstable of the view, nor of its base table, was opened; those of system.local, written by the first
             // run, were
             assertThat(node.logs().grep("Opening .*/" + KEYSPACE + "/t(_by_v)?-").getResult()).isEmpty();
             assertThat(node.logs().grep("Opening .*/system/local-").getResult()).isNotEmpty();
-            if (!node.isShutdown())
-                node.shutdown().get();
+            Dse6GuardsTest.shutdownIfRunning(node);
         }
-    }
-
-    private static String messages(Throwable t)
-    {
-        StringBuilder messages = new StringBuilder();
-        for (Throwable cause = t; cause != null; cause = cause.getCause())
-            messages.append(cause.getMessage()).append('\n');
-        return messages.toString();
     }
 }

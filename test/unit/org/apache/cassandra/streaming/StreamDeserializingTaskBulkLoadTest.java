@@ -34,8 +34,8 @@ import ch.qos.logback.core.read.ListAppender;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.net.DseCompatRefusals;
+import org.apache.cassandra.net.DseCompatRefusalsCounters;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.net.TestChannel;
 import org.apache.cassandra.service.DseUpgradeGuards;
@@ -58,8 +58,7 @@ public class StreamDeserializingTaskBulkLoadTest
 {
     private static final int VERSION = MessagingService.current_version;
 
-    private InternodeCompatibilityMode modeBefore;
-    private StorageCompatibilityMode storageModeBefore;
+    private StorageCompatibilityMode modeBefore;
     private TestChannel channel;
     private NettyStreamingChannel streamingChannel;
 
@@ -72,10 +71,9 @@ public class StreamDeserializingTaskBulkLoadTest
     @Before
     public void setUp()
     {
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
-        storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
-        DseCompatRefusals.reset();
+        DseCompatRefusalsCounters.clear();
         channel = new TestChannel();
         streamingChannel = new NettyStreamingChannel(channel, StreamingChannel.Kind.CONTROL);
         channel.pipeline().addLast("stream", streamingChannel);
@@ -84,16 +82,14 @@ public class StreamDeserializingTaskBulkLoadTest
     @After
     public void tearDown()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
-        DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
-        DseCompatRefusals.reset();
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
+        DseCompatRefusalsCounters.clear();
         channel.close();
     }
 
     @Test
     public void aBulkLoadIsRefusedInDse6Mode() throws IOException
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         TimeUUID planId = nextTimeUUID();
         // the prepare message the sender writes right after the init one is never read
         channel.writeInbound(serialize(init(planId, StreamOperation.BULK_LOAD)), serialize(new PrepareSynMessage()));
@@ -117,9 +113,8 @@ public class StreamDeserializingTaskBulkLoadTest
         assertThat(logged).extracting(ILoggingEvent::getLevel).containsExactly(Level.WARN);
         assertThat(logged.get(0).getFormattedMessage())
         .contains("Refusing the stream #" + planId + " from ")
-        .endsWith("bulk load is refused while the DSE 6 upgrade is in progress (storage_compatibility_mode: " +
-                  "DSE_6_8); finish the upgrade of every node and switch to storage_compatibility_mode UPGRADING " +
-                  "first");
+        .endsWith("storage_compatibility_mode DSE_6_8 refuses bulk load: it is not available while the upgrade " +
+                  "from DSE is in progress");
         ByteBuf sent = channel.readOutbound();
         try
         {
@@ -140,10 +135,10 @@ public class StreamDeserializingTaskBulkLoadTest
     public void otherStreamsAndABulkLoadOutsideTheUpgradeAreNotRefused() throws IOException
     {
         StreamDeserializingTask task = new StreamDeserializingTask(null, streamingChannel, VERSION);
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         assertThat(task.refusedBulkLoad(init(nextTimeUUID(), StreamOperation.REPAIR))).isFalse();
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
         assertThat(task.refusedBulkLoad(init(nextTimeUUID(), StreamOperation.BULK_LOAD))).isFalse();
 
         assertThat((Object) channel.readOutbound()).isNull();

@@ -30,7 +30,6 @@ import org.junit.Test;
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.concurrent.NamedThreadFactory;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.RowUpdateBuilder;
 import org.apache.cassandra.db.marshal.ValueAccessors;
@@ -173,9 +172,7 @@ public class HintsBufferTest
     public void inTheDse51ModeAHintIsSizedAndWrittenAtVersion11() throws IOException
     {
         StorageCompatibilityMode storageBefore = DatabaseDescriptor.getStorageCompatibilityMode();
-        InternodeCompatibilityMode internodeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
         HintsBufferPool pool = new HintsBufferPool(1 << 20, (buffer, p) -> {});
         try
         {
@@ -201,7 +198,6 @@ public class HintsBufferTest
         {
             pool.close();
             DatabaseDescriptor.setStorageCompatibilityMode(storageBefore);
-            DatabaseDescriptor.setInternodeCompatibilityMode(internodeBefore);
         }
     }
 

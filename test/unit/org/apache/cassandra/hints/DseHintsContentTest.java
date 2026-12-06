@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 import com.google.common.collect.ImmutableMap;
 import org.junit.After;
@@ -56,14 +57,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * The content of the hints files DataStax Enterprise 6 left in the fixtures: the hints catalog never loads them (see
- * {@link DseHintsFileTest}), and in {@code DSE_6} mode {@link DseHintsConverter} reads them (see
- * {@link DseHintsConversionTest}). Their hints are made of what this software can read. Past DSE's descriptor (version -1), the
- * records are framed as this software frames its own (see {@link DseFixtures#hintsRecords}), every hint starts with
- * its creation time and gc grace seconds, and every hint of a table this software knows deserializes with the mutation
- * layout of the DSE 6.8 messaging version, the one the commit log replay uses for DSE's segments; the others stop at
- * the unknown table id. Applied, the hints of the fixture table give back the data set the fixture workload wrote. How
- * many hints a file holds is not pinned: the 6.9.26 file holds those of two runs of the workload.
+ * The content of the hints files DataStax Enterprise 6 left in the fixtures, which in {@code DSE_6} mode the hints
+ * catalog loads and dispatches in place (see {@link DseHintsFileTest}, {@link DseHintsInPlaceTest}). Past DSE's
+ * descriptor (version -1), the records are framed as this software frames its own (see
+ * {@link DseFixtures#hintsRecords}), every hint starts with its creation time and gc grace seconds, and every hint of a
+ * table this software knows deserializes with the mutation layout of the DSE 6.8 messaging version, the one the commit
+ * log replay uses for DSE's segments; the others stop at the unknown table id. Applied, the hints of the fixture table
+ * give back the data set the fixture workload wrote. How many hints a file holds is not pinned: the 6.9.26 file holds
+ * those of two runs of the workload.
  * <p>
  * The hints files of DSE 5.1 are plain files of version 1, as this software's: their hints are read at messaging
  * version 10 as the dispatcher reads them, those of a file generated here and those of the file DSE 5.1.51 wrote.
@@ -243,17 +244,19 @@ public class DseHintsContentTest extends CQLTester
 
     /**
      * The hints of the captured DSE 5.1.51 file are past their gc grace seconds ten days after DSE wrote them, and the
-     * reader skips them: none is read at the current time.
+     * reader skips them: none is read a day after that.
      */
     @Test
-    public void theHintsDse51WroteAreNoLongerLive() throws IOException
+    public void theHintsDse51WroteAreNoLongerLiveAfterTheirGcGraceSeconds() throws IOException
     {
         int pages = 0;
         try (HintsReader reader = HintsReader.open(new File(DseFixtures.dse51().hintsFile())))
         {
+            long expired = reader.descriptor().timestamp + TimeUnit.SECONDS.toMillis(FIXTURE_GC_GRACE_SECONDS) +
+                           TimeUnit.DAYS.toMillis(1);
             for (HintsReader.Page page : reader)
             {
-                assertThat(page.buffersIterator().hasNext()).isFalse();
+                assertThat(buffersAt(page, expired).hasNext()).isFalse();
                 pages++;
             }
         }

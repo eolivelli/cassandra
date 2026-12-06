@@ -96,7 +96,6 @@ import org.apache.cassandra.audit.AuditLogOptions;
 import org.apache.cassandra.auth.AuthCacheService;
 import org.apache.cassandra.auth.AuthKeyspace;
 import org.apache.cassandra.auth.AuthSchemaChangeListener;
-import org.apache.cassandra.auth.CassandraAuthorizer;
 import org.apache.cassandra.batchlog.BatchlogManager;
 import org.apache.cassandra.concurrent.ExecutorLocals;
 import org.apache.cassandra.concurrent.FutureTask;
@@ -181,7 +180,6 @@ import org.apache.cassandra.metrics.StorageMetrics;
 import org.apache.cassandra.net.AsyncOneResponse;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.DseDialectVersions;
-import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.repair.RepairCoordinator;
@@ -293,9 +291,6 @@ import static org.apache.cassandra.utils.FBUtilities.now;
 public class StorageService extends NotificationBroadcasterSupport implements IEndpointStateChangeSubscriber, StorageServiceMBean
 {
     private static final Logger logger = LoggerFactory.getLogger(StorageService.class);
-
-    /** The replicated system keyspaces whose deferred additions were logged in a DSE compatibility mode. */
-    private static final Set<String> DSE_DEFERRED_ADDITIONS_LOGGED = ConcurrentHashMap.newKeySet();
 
     public static final int INDEFINITE = -1;
     public static final int RING_DELAY_MILLIS = getRingDelay(); // delay after which we assume ring has stablized
@@ -878,8 +873,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
     }
 
     /**
-     * Also refuses a new node whose shadow round shows DSE 6 nodes (see {@code DseUpgradeGuards}); like the collision
-     * check itself, that check is skipped with {@code -Dcassandra.allow_unsafe_join=true}, which skips the shadow round.
+     * Also refuses a new node whose shadow round shows a node gossiping a pre-4.0 {@code NET_VERSION} (see
+     * {@code DseUpgradeGuards}); like the collision check, skipped with {@code -Dcassandra.allow_unsafe_join=true}.
      */
     public synchronized void checkForEndpointCollision(UUID localHostId, Set<InetAddressAndPort> peers) throws ConfigurationException
     {
@@ -1226,17 +1221,10 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             if (DatabaseDescriptor.getReplaceTokens().size() > 0 || DatabaseDescriptor.getReplaceNode() != null)
                 throw new RuntimeException("Replace method removed; use " + REPLACE_ADDRESS.getKey() + " system property instead.");
 
-            // a former DSE 6 node restarts on its own data (its bootstrap state is COMPLETED, imported from the DSE node
-            // files); a new node, whether it would stream (auto_bootstrap) or not (a seed, auto_bootstrap: false), and a
-            // replacement node cannot join a cluster that still has DSE 6 peers. The shadow rounds below check the gossip
-            // states too, for a node that does not run the mode.
-            if (DseUpgradeGuards.upgradeInProgress())
-            {
-                if (replacing)
-                    DseUpgradeGuards.refuseReplacementWhileUpgrading();
-                else if (!SystemKeyspace.bootstrapComplete())
-                    DseUpgradeGuards.refuseAtStartupWhileUpgrading("bootstrapping a new node (bootstrap state " + SystemKeyspace.getBootstrapState() + ')');
-            }
+            // a former DSE node restarts on its own data, imported with its bootstrap state COMPLETED
+            if (!SystemKeyspace.bootstrapComplete())
+                DseUpgradeGuards.refuseAtStartupWhileUpgrading(replacing ? "replacing a node"
+                                                                         : "bootstrapping a new node");
 
             DatabaseDescriptor.getInternodeAuthenticator().setupInternode();
             MessagingService.instance().listen();
@@ -1290,7 +1278,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             appStates.put(ApplicationState.RPC_ADDRESS, valueFactory.rpcaddress(FBUtilities.getJustBroadcastNativeAddress()));
             appStates.put(ApplicationState.RELEASE_VERSION, valueFactory.releaseVersion());
             appStates.put(ApplicationState.SSTABLE_VERSIONS, valueFactory.sstableVersions(sstablesTracker.versionsInUse()));
-            addDseState(appStates, valueFactory);
+            DseCompat.addDseState(appStates, valueFactory);
 
             logger.debug("Starting up server gossip");
             Gossiper.instance.register(this);
@@ -1316,30 +1304,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             HintsService.instance.startDispatch();
             BatchlogManager.instance.start();
             startSnapshotManager();
-            DseUpgradeGuards.startStatusLog();
         }
-    }
-
-    /**
-     * DSE 6 compatibility mode: adds to the states this node starts gossiping with DSE's {@code DSE_GOSSIP_STATE}, at
-     * the ordinal of {@code X_11_PADDING}, which this software never uses, unless the gossiped DSE version is
-     * {@link DseCompat#NO_DSE_VERSION} (see {@link DseCompat#gossipedDseVersion}). In the DSE 5.1 compatibility mode
-     * the DSE state in the form DSE 5.1 writes it, with the DSE version 5.1.51
-     * ({@code Dse51GossipStates.publishedState}). Outside the modes nothing is added and the property is not read.
-     */
-    @VisibleForTesting
-    static void addDseState(Map<ApplicationState, VersionedValue> appStates, VersionedValue.VersionedValueFactory valueFactory)
-    {
-        if (DseCompat.isDse51())
-        {
-            appStates.put(ApplicationState.X_11_PADDING, valueFactory.dse51State(DseCompat.gossipedDseVersion()));
-            return;
-        }
-        if (!DseCompat.isDse6())
-            return;
-        String dseVersion = DseCompat.gossipedDseVersion();
-        if (dseVersion != null)
-            appStates.put(ApplicationState.X_11_PADDING, valueFactory.dseState(dseVersion));
     }
 
     @VisibleForTesting
@@ -1476,9 +1441,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
     {
         if (!joined)
         {
-            // a node started without gossip has not been through the startup refusal of the DSE 6 upgrade, and one
-            // without the mode may have seen no DSE 6 peer at its start: a node that has not completed a bootstrap
-            // cannot join the ring while the upgrade is in progress either
+            // a node started without gossip skipped the startup refusal, and one without the mode may have seen no
+            // DSE peer then
             if (!SystemKeyspace.bootstrapComplete())
                 DseUpgradeGuards.refuseWhileUpgrading("join");
             logger.info("Joining ring by operator request");
@@ -1544,9 +1508,6 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             {
                 setUpSystemKeyspace(AuthKeyspace.metadata(), AuthKeyspace.GENERATION);
             }
-            // with a system_auth of DSE 5.1, whatever the authorizer: the reverse permissions index is owed a fill
-            if (DatabaseDescriptor.isDse51CompatibilityMode())
-                CassandraAuthorizer.recordResourceIndexFillOwed();
 
             DatabaseDescriptor.getRoleManager().setup();
             DatabaseDescriptor.getAuthenticator().setup();
@@ -1580,40 +1541,12 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         setUpSystemKeyspace(AuthKeyspace.metadata(), AuthKeyspace.GENERATION);
     }
 
-    /**
-     * Brings a replicated system keyspace to this software's definition, at the fixed timestamp of its generation.
-     * <p>
-     * In the DSE 6 and DSE 5.1 compatibility modes a keyspace that exists keeps the definition it was loaded with,
-     * DSE's on an upgraded node: this software's additions would reach the DSE nodes, which pull and merge the schema
-     * of a peer whose schema version differs from theirs, and would break the schema freeze of the upgrade (see
-     * {@link DseSystemKeyspaces}). They are made at the first start with {@code NONE}, where this method runs as it
-     * always did. A keyspace that does not exist at all (a node that never ran DSE) is created as without the mode:
-     * there is no DSE definition to keep, and this node never sends its schema to a DSE peer, though the upgraded peers
-     * that pull it then hold this software's definition too. What is deferred is logged once per keyspace (the auth
-     * keyspace step runs again when a node started with {@code join_ring: false} joins).
-     */
+    /** Brings a replicated system keyspace to this software's definition, unless the DSE 6 mode keeps it as loaded. */
     @VisibleForTesting
     static void setUpSystemKeyspace(KeyspaceMetadata keyspace, long generation)
     {
-        if (DseCompat.enabled())
-        {
-            KeyspaceMetadata loaded = Schema.instance.getKeyspaceMetadata(keyspace.name);
-            if (loaded != null)
-            {
-                if (DSE_DEFERRED_ADDITIONS_LOGGED.add(keyspace.name))
-                {
-                    List<String> deferred = DseSystemKeyspaces.deferredAdditions(keyspace, loaded);
-                    logger.info("storage_compatibility_mode {}: {} keeps the definition it was loaded with (DSE's " +
-                                "on an upgraded node); this software's additions to it are made at the first start " +
-                                "with storage_compatibility_mode UPGRADING (or a later mode){}",
-                                DatabaseDescriptor.getStorageCompatibilityMode(), keyspace.name,
-                                deferred.isEmpty() ? " (no table or column is missing, table options aside)"
-                                                   : ", among them: " + deferred);
-                }
-                return;
-            }
-        }
-        Schema.instance.transform(SchemaTransformations.updateSystemKeyspace(keyspace, generation));
+        if (!DseSystemKeyspaces.keepsLoadedDefinition(keyspace))
+            Schema.instance.transform(SchemaTransformations.updateSystemKeyspace(keyspace, generation));
     }
 
     public boolean isJoined()
@@ -1688,7 +1621,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
             if (keyspace == null)
             {
-                for (String keyspaceName : Schema.instance.getNonLocalStrategyKeyspaces().names())
+                for (String keyspaceName : Schema.instance.distributedKeyspaces().names())
                     streamer.addRanges(keyspaceName, getLocalReplicas(keyspaceName));
             }
             else if (tokens == null)
@@ -2688,7 +2621,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         // some people just want to get a visual representation of things. Allow null and set it to the first
         // non-system keyspace.
         if (keyspace == null)
-            keyspace = Schema.instance.getNonLocalStrategyKeyspaces().iterator().next().name;
+            keyspace = Schema.instance.distributedKeyspaces().iterator().next().name;
 
         Map<List<String>, List<String>> map = new HashMap<>();
         for (Map.Entry<Range<Token>, EndpointsForRange> entry : getTokenMetadata().getPendingRangesMM(keyspace).asMap().entrySet())
@@ -2742,7 +2675,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         // some people just want to get a visual representation of things. Allow null and set it to the first
         // non-system keyspace.
         if (keyspace == null)
-            keyspace = Schema.instance.getNonLocalStrategyKeyspaces().iterator().next().name;
+            keyspace = Schema.instance.distributedKeyspaces().iterator().next().name;
 
         List<Range<Token>> ranges = getAllRanges(sortedTokens);
         return constructRangeToEndpointMap(keyspace, ranges);
@@ -3019,12 +2952,6 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
                 return;
             }
 
-            // DSE 5.1 compatibility mode: a DSE 5.1 peer of another release than 5.1.51, told by its release or its DSE
-            // state (X_11_PADDING) arriving after its NET_VERSION
-            if (DseCompat.isDse51() &&
-                (state == ApplicationState.RELEASE_VERSION || state == ApplicationState.X_11_PADDING))
-                DsePeers.dse51ReleaseChanged(endpoint, epState);
-
             if (getTokenMetadata().isMember(endpoint))
             {
                 switch (state)
@@ -3061,59 +2988,19 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
     private void updateNetVersion(InetAddressAndPort endpoint, VersionedValue value)
     {
-        int version;
+        if (DseCompat.enabled())
+        {
+            DseDialectVersions.recordGossipedNetVersion(endpoint, value.value);
+            return;
+        }
         try
         {
-            version = Integer.parseInt(value.value);
+            MessagingService.instance().versions.set(endpoint, Integer.parseInt(value.value));
         }
         catch (NumberFormatException e)
         {
-            // DSE 6 and DSE 5.1 compatibility modes: a value this software cannot parse must not break the gossip stage
-            if (DseCompat.enabled())
-            {
-                logger.warn("Ignoring the NET_VERSION {} gossiped by {}: not a number; the messaging version of the peer stays {}",
-                            value.value, endpoint, MessagingService.instance().versions.knows(endpoint) ? MessagingService.instance().versions.getRaw(endpoint) : "unknown");
-                return;
-            }
             throw new AssertionError("Got invalid value for NET_VERSION application state: " + value.value);
         }
-        if (DseCompat.enabled())
-        {
-            // whether the peer is a DSE node of the mode's release: in DSE_6 it decides the ordinals of the gossip
-            // states exchanged with it, in DSE_5_1 (10 or 11) it is what the guards of the upgrade read
-            DsePeers.fromGossipedNetVersion(endpoint, version);
-            // A DSE 6 peer gossips its own messaging version (256 or more); we speak the pre-4.0 dialect with it.
-            int dialect = DseCompat.messagingVersionFromGossip(version);
-            if (dialect != version)
-            {
-                // DsePeers logged the peer as a DSE node at INFO the first time
-                logger.debug("Peer {} gossips the DSE messaging version {}; recording the DSE 6 dialect {} for it", endpoint, version, dialect);
-                version = dialect;
-            }
-            boolean wasPre40;
-            // under the lock of the inbound handshakes' recording (DseDialectVersions.recordHandshakeVersion), which reads
-            // the gossip state this version was stored in
-            synchronized (MessagingService.instance().versions)
-            {
-                // A peer of this software in DSE_6 mode gossips 12 for DSE's sake: it must not lower the version a handshake
-                // with it negotiated, which schema pulls, read digests and hints rely on.
-                if (version == DseCompat.NET_VERSION_PUBLISHED && MessagingService.instance().versions.knows(endpoint))
-                {
-                    int negotiated = MessagingService.instance().versions.getRaw(endpoint);
-                    if (negotiated > version)
-                    {
-                        logger.debug("Peer {} gossips NET_VERSION {}; keeping the messaging version {} negotiated with it", endpoint, version, negotiated);
-                        return;
-                    }
-                }
-                wasPre40 = DseDialectVersions.isPre40(MessagingService.instance().versions, endpoint);
-                MessagingService.instance().versions.set(endpoint, version);
-            }
-            // a peer taken for a pre-4.0 node (a stale stored release, or it was upgraded meanwhile): reconnect to it
-            DseDialectVersions.versionRaised(endpoint, wasPre40, version);
-            return;
-        }
-        MessagingService.instance().versions.set(endpoint, version);
     }
 
     public void updateTopology(InetAddressAndPort endpoint)
@@ -3806,7 +3693,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
         InetAddressAndPort myAddress = FBUtilities.getBroadcastAddressAndPort();
 
-        for (String keyspaceName : Schema.instance.getNonLocalStrategyKeyspaces().names())
+        for (String keyspaceName : Schema.instance.distributedKeyspaces().names())
         {
             logger.debug("Restoring replica count for keyspace {}", keyspaceName);
             EndpointsByReplica changedReplicas = getChangedReplicasForLeaving(keyspaceName, endpoint, getTokenMetadata(), Keyspace.open(keyspaceName).getReplicationStrategy());
@@ -3996,9 +3883,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         // Then, the node may have been upgraded and changed its messaging protocol version. If so, we
         // want to update that before we mark the node live again to avoid problems like CASSANDRA-11128.
         VersionedValue netVersion = state.getApplicationState(ApplicationState.NET_VERSION);
-        // DSE modes: the state given is the one from before the restart, and a DSE node upgraded to this
-        // software (or one of its nodes rolled back to DSE) changed its NET_VERSION with it; the gossiper has stored the
-        // new state already, so its NET_VERSION is the one to record
+        // DSE mode: the state given is from before the restart, which may have changed the NET_VERSION (an upgrade or
+        // a rollback); the gossiper stored the new state already
         if (DseCompat.enabled())
         {
             EndpointState current = Gossiper.instance.getEndpointStateForEndpoint(endpoint);
@@ -4388,7 +4274,6 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
                                int jobs,
                                String... tableNames) throws IOException, ExecutionException, InterruptedException
     {
-        refuseSSTableRewriteWhileUpgrading("upgradesstables");
         return rewriteSSTables(keyspaceName, skipIfCurrentVersion, skipIfNewerThanTimestamp, false, jobs, tableNames);
     }
 
@@ -4396,35 +4281,9 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
                                   int jobs,
                                   String... tableNames) throws IOException, ExecutionException, InterruptedException
     {
-        refuseSSTableRewriteWhileUpgrading("recompress_sstables");
         return rewriteSSTables(keyspaceName, false, Long.MAX_VALUE, true, jobs, tableNames);
     }
 
-    /**
-     * Refuses upgradesstables while a DSE upgrade is in progress: it is the maintenance step of a finished upgrade, and
-     * nothing in the mixed cluster needs it; recompress_sstables is the same rewrite. In
-     * {@code storage_compatibility_mode: DSE_5_1} both run: every rewrite writes big {@code me}, the version DSE 5.1
-     * reads, and they rewrite the sstables of a table whose compression was changed to one DSE 5.1 reads, those of its
-     * secondary indexes included, the remedy the compressor refusals of the mode name. The other rewrites (scrub,
-     * garbagecollect, relocatesstables, cleanup) repair or reclaim and stay allowed: like compaction they write trie
-     * {@code bb} sstables in the DSE 6 mode, with their storage-attached index components at the SAI on-disk version
-     * of the DSE release the storage mode names ({@code aa} or {@code ca}), and big {@code me} in the DSE 5.1 mode.
-     * The refusal is a checked exception: nodetool upgradesstables retries and then swallows a RuntimeException
-     * (CASSANDRA-18635), and the operator must see it.
-     */
-    private static void refuseSSTableRewriteWhileUpgrading(String operation) throws IOException
-    {
-        if (DatabaseDescriptor.isDse51CompatibilityMode())
-            return;
-        try
-        {
-            DseUpgradeGuards.refuseWhileUpgrading(operation);
-        }
-        catch (UnsupportedOperationException e)
-        {
-            throw new IOException(e.getMessage(), e);
-        }
-    }
 
     public int rewriteSSTables(String keyspaceName,
                                final boolean skipIfCurrentVersion,
@@ -5127,7 +4986,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
         List<Future<?>> futures = new ArrayList<>();
 
-        Keyspaces keyspaces = Schema.instance.getNonLocalStrategyKeyspaces();
+        Keyspaces keyspaces = Schema.instance.distributedKeyspaces();
         for (String ksName : keyspaces.names())
         {
             if (SchemaConstants.REPLICATED_SYSTEM_KEYSPACE_NAMES.contains(ksName))
@@ -5847,7 +5706,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
     {
         Map<String, EndpointsByReplica> rangesToStream = new HashMap<>();
 
-        for (String keyspaceName : Schema.instance.getNonLocalStrategyKeyspaces().names())
+        for (String keyspaceName : Schema.instance.distributedKeyspaces().names())
         {
             EndpointsByReplica rangesMM = getChangedReplicasForLeaving(keyspaceName, FBUtilities.getBroadcastAddressAndPort(), getTokenMetadata(), Keyspace.open(keyspaceName).getReplicationStrategy());
 
@@ -5974,7 +5833,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             throw new UnsupportedOperationException("This node has more than one token and cannot be moved thusly.");
         }
 
-        List<String> keyspacesToProcess = ImmutableList.copyOf(Schema.instance.getNonLocalStrategyKeyspaces().names());
+        List<String> keyspacesToProcess = ImmutableList.copyOf(Schema.instance.distributedKeyspaces().names());
 
         PendingRangeCalculatorService.instance.blockUntilFinished();
         // checking if data is moving to this node
@@ -6065,10 +5924,9 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
      */
     public void forceRemoveCompletion()
     {
-        DseUpgradeGuards.refuseForcedRemovalWhileUpgrading(getTokenMetadata().getLeavingEndpoints());
-
         if (!replicatingNodes.isEmpty()  || getTokenMetadata().getSizeOfLeavingEndpoints() > 0)
         {
+            DseUpgradeGuards.warnIfUpgrading("removenode force", getTokenMetadata().getLeavingEndpoints());
             logger.warn("Removal not confirmed for for {}", StringUtils.join(this.replicatingNodes, ","));
             for (InetAddressAndPort endpoint : getTokenMetadata().getLeavingEndpoints())
             {
@@ -6100,7 +5958,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         UUID localHostId = getTokenMetadata().getHostId(myAddress);
         UUID hostId = UUID.fromString(hostIdString);
         InetAddressAndPort endpoint = getTokenMetadata().getEndpointForHostId(hostId);
-        DseUpgradeGuards.refuseRemoveNodeWhileUpgrading(endpoint);
+        DseUpgradeGuards.refuseWhileUpgrading("removenode");
 
         if (endpoint == null)
             throw new UnsupportedOperationException("Host ID not found.");
@@ -6124,7 +5982,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         Collection<Token> tokens = getTokenMetadata().getTokens(endpoint);
 
         // Find the endpoints that are going to become responsible for data
-        for (String keyspaceName : Schema.instance.getNonLocalStrategyKeyspaces().names())
+        for (String keyspaceName : Schema.instance.distributedKeyspaces().names())
         {
             // if the replication factor is 1 the data is lost so we shouldn't wait for confirmation
             if (Keyspace.open(keyspaceName).getReplicationStrategy().getReplicationFactor().allReplicas == 1)
@@ -6311,9 +6169,6 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
                 // drain process; otherwise drain and/or shutdown might throw
                 logger.error("Messaging service timed out shutting down", t);
             }
-            // gossip and messaging, which record the peers' versions, have stopped: the last state of the record of DSE 6
-            // peers reaches its file before the executor of its writes is shut down (a no-op without the DSE 6 mode)
-            DsePeersRecord.persistAtDrain();
 
             logger.info("DRAINING: flushing column families");
             if (!isFinalShutdown)
@@ -6600,7 +6455,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         {
             // the user keyspaces that own token ranges: a LocalStrategy keyspace left by DSE 6 owns none, and its
             // settings would never match those of the others
-            Collection<String> userKeyspaces = Sets.difference(Schema.instance.getNonLocalStrategyKeyspaces().names(),
+            Collection<String> userKeyspaces = Sets.difference(Schema.instance.distributedKeyspaces().names(),
                                                                SchemaConstants.REPLICATED_SYSTEM_KEYSPACE_NAMES);
 
             if (!userKeyspaces.isEmpty())
@@ -6677,12 +6532,12 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
     public List<String> getNonSystemKeyspaces()
     {
-        return Lists.newArrayList(Schema.instance.distributedKeyspaces().names());
+        return Lists.newArrayList(Schema.instance.distributedKeyspacesWithLocalStrategy().names());
     }
 
     public List<String> getNonLocalStrategyKeyspaces()
     {
-        return Lists.newArrayList(Schema.instance.getNonLocalStrategyKeyspaces().names());
+        return Lists.newArrayList(Schema.instance.distributedKeyspaces().names());
     }
 
     public Map<String, String> getViewBuildStatuses(String keyspace, String view, boolean withPort)
@@ -6938,7 +6793,6 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
     @Deprecated(since = "4.0")
     public void loadNewSSTables(String ksName, String cfName)
     {
-        DseUpgradeGuards.refuseWhileUpgrading("refresh");
         if (!isInitialized())
             throw new RuntimeException("Not yet initialized, can't load new sstables");
         verifyKeyspaceIsValid(ksName);

@@ -184,12 +184,7 @@ public class BlockingPartitionRepair
         }
     }
 
-    /**
-     * The lowest messaging version a replica may be at, where the per-version repair mutations start:
-     * {@link MessagingService#minimum_version}, except in the DSE 6 and DSE 5.1 compatibility modes, where a DSE
-     * replica is at the pre-4.0 version {@link MessagingService#VERSION_3014} and the lowest version is the oldest one
-     * a pre-4.0 peer may request, {@link DseCompat#OLDEST_PRE40_VERSION}.
-     */
+    /** The lowest version of a replica: {@link DseCompat#OLDEST_PRE40_VERSION} in a DSE mode, else the minimum. */
     private static int lowestVersion()
     {
         return DseCompat.enabled() ? DseCompat.OLDEST_PRE40_VERSION : MessagingService.minimum_version;

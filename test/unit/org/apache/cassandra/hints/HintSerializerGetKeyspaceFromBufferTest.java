@@ -25,7 +25,6 @@ import org.junit.Test;
 
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.RowUpdateBuilder;
 import org.apache.cassandra.io.util.DataOutputBuffer;
@@ -34,6 +33,7 @@ import org.apache.cassandra.schema.KeyspaceParams;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.utils.ByteBufferUtil.bytes;
 import static org.junit.Assert.assertEquals;
@@ -79,8 +79,8 @@ public class HintSerializerGetKeyspaceFromBufferTest
     @Test
     public void testReturnsCorrectKeyspaceAtVersion11() throws IOException
     {
-        InternodeCompatibilityMode before = DatabaseDescriptor.getInternodeCompatibilityMode();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
+        StorageCompatibilityMode before = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
         try
         {
             Hint hint = createHint("key11");
@@ -94,7 +94,7 @@ public class HintSerializerGetKeyspaceFromBufferTest
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(before);
+            DatabaseDescriptor.setStorageCompatibilityMode(before);
         }
     }
 

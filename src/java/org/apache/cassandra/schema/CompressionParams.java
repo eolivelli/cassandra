@@ -446,11 +446,7 @@ public final class CompressionParams
         return maxCompressedLength;
     }
 
-    /**
-     * These parameters with every chunk compressed, whatever its ratio: no {@link #MIN_COMPRESS_RATIO}, so no chunk
-     * is stored uncompressed. For the sstable versions before 4.0 (big {@code m*}), whose readers decompress every
-     * chunk and whose compression info has no maximum compressed length.
-     */
+    /** These parameters without {@link #MIN_COMPRESS_RATIO}: for big {@code m*}, whose readers decompress all. */
     public CompressionParams withEveryChunkCompressed()
     {
         if (maxCompressedLength == Integer.MAX_VALUE)

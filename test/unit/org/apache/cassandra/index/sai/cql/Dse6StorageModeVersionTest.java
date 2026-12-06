@@ -19,7 +19,9 @@ package org.apache.cassandra.index.sai.cql;
 import java.util.Set;
 
 import org.junit.After;
+import org.junit.AfterClass;
 import org.junit.Before;
+import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -30,6 +32,7 @@ import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_VERSION_SELECTOR_CLASS;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -37,7 +40,22 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class Dse6StorageModeVersionTest extends SAITester
 {
+    // the DSE 6 mode freezes the schema: the tests create theirs in it
+    private static WithProperties allowDdl;
+
     private StorageCompatibilityMode storageModeBefore;
+
+    @BeforeClass
+    public static void allowDdl()
+    {
+        allowDdl = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true);
+    }
+
+    @AfterClass
+    public static void restoreDdlFreeze()
+    {
+        allowDdl.close();
+    }
 
     @Before
     public void save()
@@ -77,11 +95,20 @@ public class Dse6StorageModeVersionTest extends SAITester
     @Test
     public void configuredSelectorClassWins()
     {
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         try (WithProperties selector = new WithProperties().set(SAI_VERSION_SELECTOR_CLASS, DbSelector.class.getName()))
         {
-            assertThat(Version.Selector.fromProperty().select(KEYSPACE)).isEqualTo(Version.DB);
+            // installed as at startup, when Version reads the property
+            SAIUtil.setCurrentVersion(Version.Selector.fromProperty());
+            for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.DSE_6_8,
+                                                                                 StorageCompatibilityMode.DSE_6_9 })
+            {
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
+                assertThat(Version.current(KEYSPACE)).as(mode.name()).isEqualTo(Version.DB);
+            }
         }
+        // the default selector again: the version of the mode, DSE_6_9
+        SAIUtil.resetCurrentVersion();
+        assertThat(Version.current(KEYSPACE)).isEqualTo(Version.CA);
     }
 
     public static class DbSelector implements Version.Selector

@@ -39,9 +39,8 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.EncryptionOptions.ServerEncryptionOptions;
 import org.apache.cassandra.config.EncryptionOptions.ServerEncryptionOptions.InternodeEncryption;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
+import org.apache.cassandra.config.EncryptionOptions.ServerEncryptionOptions;
 import org.apache.cassandra.config.ParameterizedClass;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.gms.GossipDigestSyn;
@@ -54,6 +53,9 @@ import org.apache.cassandra.security.DefaultSslContextFactory;
 import org.apache.cassandra.streaming.StreamingChannel;
 import org.apache.cassandra.streaming.async.NettyStreamingChannel;
 import org.apache.cassandra.streaming.async.NettyStreamingConnectionFactory;
+import org.apache.cassandra.utils.Clock;
+import org.apache.cassandra.utils.NoSpamLogger;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.GOSSIP_DISABLE_THREAD_VALIDATION;
 import static org.apache.cassandra.net.MessagingService.VERSION_30;
@@ -84,10 +86,12 @@ public class DseTlsFallbackTest
     private static final int DSE_GOSSIPED = DseCompat.DSE_681_VERSION;
     /** The values of {@code optional}: unset, false and true. */
     private static final Boolean[] OPTIONAL = { null, false, true };
-    private static final String WARN_PREFIX = "DSE 6 compatibility mode: refusing the unencrypted fallback of the internode connections to ";
+    private static final String WARN_PREFIX =
+    "DSE compatibility mode: not retrying the encrypted internode connections to ";
     private static final String FALLING_BACK_TO_NO_SSL = "is falling back to NO_SSL reconnect strategy for retry";
 
-    private InternodeCompatibilityMode modeBefore;
+    private static long clockShift;
+    private StorageCompatibilityMode modeBefore;
 
     @BeforeClass
     public static void startup()
@@ -103,19 +107,22 @@ public class DseTlsFallbackTest
     @Before
     public void saveMode()
     {
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
-        DseTlsPorts.resetPlainFallbackRefusalLog();
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        // the refusal WARN is rate-limited per peer: each test starts past the interval
+        clockShift += TimeUnit.MINUTES.toNanos(2);
+        NoSpamLogger.unsafeSetClock(() -> Clock.Global.nanoTime() + clockShift);
     }
 
     @After
     public void restoreMode()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
+        NoSpamLogger.unsafeSetClock(Clock.Global::nanoTime);
     }
 
-    private static void mode(InternodeCompatibilityMode mode)
+    private static void mode(StorageCompatibilityMode mode)
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+        DatabaseDescriptor.setStorageCompatibilityMode(mode);
     }
 
     /** With {@code optional} null the setting is left unset (then true for dc and rack). */
@@ -165,7 +172,7 @@ public class DseTlsFallbackTest
                     return endpoint.equals(otherDc) ? "dc2" : "dc1";
                 }
             });
-            for (InternodeCompatibilityMode mode : new InternodeCompatibilityMode[]{ InternodeCompatibilityMode.NONE, InternodeCompatibilityMode.DSE_6 })
+            for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ modeBefore, StorageCompatibilityMode.DSE_6_8 })
             {
                 mode(mode);
                 for (InternodeEncryption internodeEncryption : InternodeEncryption.values())
@@ -187,7 +194,7 @@ public class DseTlsFallbackTest
                                 boolean expectOptional = internodeEncryption != InternodeEncryption.all || Boolean.TRUE.equals(optional);
                                 assertThat(settings.encryption.getOptional()).as(as).isEqualTo(expectOptional);
                             }
-                            boolean refused = mode == InternodeCompatibilityMode.DSE_6 && encrypted;
+                            boolean refused = mode == StorageCompatibilityMode.DSE_6_8 && encrypted;
                             // known nowhere
                             assertDecision(settings, current_version, null, null, refused, as + ", unknown version");
                             // known at 4.0 or later by the connection or by the node (a copy taken before the node learnt it)
@@ -224,16 +231,17 @@ public class DseTlsFallbackTest
         EndpointMessagingVersions nodeVersions = new EndpointMessagingVersions();
         if (nodeVersion != null)
             nodeVersions.set(settings.to, nodeVersion);
-        String refusal = DseTlsPorts.plainFallbackRefusal(settings, messagingVersion, connectionVersions, nodeVersions);
-        assertThat(refusal != null).as(as).isEqualTo(refused);
+        assertThat(DseTlsPorts.refusesPlainFallback(settings, messagingVersion, connectionVersions, nodeVersions))
+        .as(as).isEqualTo(refused);
     }
 
     /**
-     * Only NO_SSL changes, to SERVER_CONFIG, and only when refused; the refusal is logged at WARN once per peer, saying
-     * why; nothing is logged when the fallback is not refused. Here the connection's versions are the node's.
+     * Only NO_SSL changes, to SERVER_CONFIG, and only when refused; the refusal is logged at WARN once a minute per
+     * peer, and again after the minute; nothing is logged when the fallback is not refused. Here the connection's
+     * versions are the node's.
      */
     @Test
-    public void onlyNoSslIsReplacedAndTheRefusalIsLoggedOncePerPeer() throws Exception
+    public void onlyNoSslIsReplacedAndTheRefusalIsLoggedOnceAMinutePerPeer() throws Exception
     {
         int storage = DatabaseDescriptor.getStoragePort();
         InetAddressAndPort unknown = InetAddressAndPort.getByName("127.0.0.34:" + storage);
@@ -250,13 +258,13 @@ public class DseTlsFallbackTest
             nodeVersion(upgraded, current_version);
             nodeVersion(dseGossiped, DSE_GOSSIPED);
             ServerEncryptionOptions all = encryption(InternodeEncryption.all, true);
-            mode(InternodeCompatibilityMode.NONE);
+            mode(modeBefore);
             for (InetAddressAndPort peer : List.of(unknown, atTheDialect, upgraded, dseGossiped))
                 for (SslFallbackConnectionType strategy : SslFallbackConnectionType.values())
                     assertThat(DseTlsPorts.sslFallback(settings(peer, all), DSE_DIALECT, strategy)).isEqualTo(strategy);
             assertThat(warnings(appender)).isEmpty();
 
-            mode(InternodeCompatibilityMode.DSE_6);
+            mode(StorageCompatibilityMode.DSE_6_8);
             // the encrypted strategies, a peer at 4.0 or later and an unencrypted connection are left alone
             for (InetAddressAndPort peer : List.of(unknown, atTheDialect, upgraded, dseGossiped))
                 for (SslFallbackConnectionType strategy : List.of(SslFallbackConnectionType.SERVER_CONFIG, SslFallbackConnectionType.MTLS, SslFallbackConnectionType.SSL))
@@ -275,9 +283,15 @@ public class DseTlsFallbackTest
             List<ILoggingEvent> logged = warnings(appender);
             assertThat(logged).hasSize(3);
             assertThat(logged).allMatch(e -> e.getLevel() == Level.WARN);
-            assertThat(logged.get(0).getFormattedMessage()).isEqualTo(warning(unknown, "its messaging version is not known yet (it may be a DSE 6 node)"));
-            assertThat(logged.get(1).getFormattedMessage()).isEqualTo(warning(atTheDialect, "it is at messaging version 11, below 4.0 (DSE 6 nodes are at 11)"));
-            assertThat(logged.get(2).getFormattedMessage()).isEqualTo(warning(dseGossiped, "it is at messaging version 11, below 4.0 (DSE 6 nodes are at 11)"));
+            assertThat(logged.get(0).getFormattedMessage()).isEqualTo(warning(unknown));
+            assertThat(logged.get(1).getFormattedMessage()).isEqualTo(warning(atTheDialect));
+            assertThat(logged.get(2).getFormattedMessage()).isEqualTo(warning(dseGossiped));
+
+            clockShift += TimeUnit.SECONDS.toNanos(61);
+            assertThat(DseTlsPorts.sslFallback(settings(unknown, all), current_version, SslFallbackConnectionType.NO_SSL))
+            .isEqualTo(SslFallbackConnectionType.SERVER_CONFIG);
+            assertThat(warnings(appender)).hasSize(4);
+            assertThat(warnings(appender).get(3).getFormattedMessage()).isEqualTo(warning(unknown));
         }
         finally
         {
@@ -287,11 +301,9 @@ public class DseTlsFallbackTest
         }
     }
 
-    private static String warning(InetAddressAndPort peer, String reason)
+    private static String warning(InetAddressAndPort peer)
     {
-        return WARN_PREFIX + peer + ": internode_encryption (all) encrypts the connections to this peer and " + reason + ", so a failed TLS " +
-               "connection is not retried in plain text: the connections to it keep failing while the peer does not accept TLS on port " +
-               peer.getPort() + "; check the peer's internode_encryption and ssl_storage_port, and the certificates and truststores of both nodes";
+        return WARN_PREFIX + peer + " in plain text; check that it accepts TLS on port " + peer.getPort();
     }
 
     /**
@@ -307,7 +319,7 @@ public class DseTlsFallbackTest
     {
         try
         {
-            mode(InternodeCompatibilityMode.DSE_6);
+            mode(StorageCompatibilityMode.DSE_6_8);
             connect(peer(41), null, false, false);
             connect(peer(42), DSE_DIALECT, false, false);
             connect(peer(43), DSE_GOSSIPED, false, false);
@@ -315,7 +327,7 @@ public class DseTlsFallbackTest
             connect(peer(45), VERSION_40, false, true);
             connect(peer(46), current_version, true, true);
 
-            mode(InternodeCompatibilityMode.NONE);
+            mode(modeBefore);
             connect(peer(47), null, false, true);
         }
         finally
@@ -336,13 +348,13 @@ public class DseTlsFallbackTest
     {
         try
         {
-            mode(InternodeCompatibilityMode.DSE_6);
+            mode(StorageCompatibilityMode.DSE_6_8);
             stream(peer(51), null, false);
             stream(peer(52), DSE_GOSSIPED, false);
             stream(peer(53), DSE_DIALECT, false);
             stream(peer(54), current_version, true);
 
-            mode(InternodeCompatibilityMode.NONE);
+            mode(modeBefore);
             stream(peer(55), null, true);
         }
         finally
@@ -384,7 +396,7 @@ public class DseTlsFallbackTest
                 assertThatThrownBy(() -> NettyStreamingConnectionFactory.connect(template, current_version, StreamingChannel.Kind.CONTROL))
                 .as(as).isInstanceOf(IOException.class).hasMessage("failed to connect to " + peer + " for streaming data");
                 assertThat(warnings(appender)).as(as).hasSize(1);
-                assertThat(warnings(appender).get(0).getFormattedMessage()).as(as).startsWith(WARN_PREFIX + peer + ": ");
+                assertThat(warnings(appender).get(0).getFormattedMessage()).as(as).startsWith(WARN_PREFIX + peer + " ");
             }
         }
         finally
@@ -425,7 +437,8 @@ public class DseTlsFallbackTest
                     Thread.sleep(100);
                 String as = "peer " + peer + " at version " + version + (learntAfter ? " learnt after" : "");
                 List<String> warnings = appender.list.stream().map(ILoggingEvent::getFormattedMessage)
-                                                     .filter(m -> m.startsWith(WARN_PREFIX + peer + ": ")).collect(Collectors.toList());
+                                                     .filter(m -> m.startsWith(WARN_PREFIX + peer + " "))
+                                                     .collect(Collectors.toList());
                 if (reached)
                 {
                     assertThat(connection.isConnected()).as(as).isTrue();

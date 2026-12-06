@@ -28,11 +28,11 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.utils.TimeUUID.Generator.nextTimeUUID;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -40,13 +40,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * In the DSE 6 compatibility mode the trace rows leave out the port columns ({@code coordinator_port},
  * {@code source_port}): {@code system_traces} keeps DSE 6's definition, which has neither, until the mode is dropped.
- * Without the mode they are written as before.
+ * Without the mode they are written.
  */
 public class TraceKeyspaceDse6Test
 {
     private static final ByteBuffer SESSION = nextTimeUUID().toBytes();
 
-    private InternodeCompatibilityMode modeBefore;
+    private StorageCompatibilityMode modeBefore;
 
     @BeforeClass
     public static void setUpClass()
@@ -57,19 +57,19 @@ public class TraceKeyspaceDse6Test
     @Before
     public void saveMode()
     {
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
     }
 
     @After
     public void restoreMode()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
     }
 
     @Test
     public void portColumnsWrittenWithNone()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
         // precondition: no node older than 4.0 is known, the other reason to leave the ports out
         assertThat(Gossiper.instance.hasMajorVersion3OrUnknownNodes()).isFalse();
         assertThat(columns(startSession())).contains("coordinator", "coordinator_port");
@@ -79,7 +79,7 @@ public class TraceKeyspaceDse6Test
     @Test
     public void portColumnsLeftOutInDse6Mode()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         assertThat(columns(startSession())).contains("coordinator").doesNotContain("coordinator_port");
         assertThat(columns(event())).contains("source").doesNotContain("source_port");
     }
@@ -88,7 +88,7 @@ public class TraceKeyspaceDse6Test
     @Test
     public void portColumnsLeftOutInDse51Mode()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
         assertThat(columns(startSession())).contains("coordinator").doesNotContain("coordinator_port");
         assertThat(columns(event())).contains("source").doesNotContain("source_port");
     }

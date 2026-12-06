@@ -30,7 +30,6 @@ import org.apache.cassandra.db.LivenessInfo;
 import org.apache.cassandra.db.SerializationHeader;
 import org.apache.cassandra.db.TypeSizes;
 import org.apache.cassandra.db.marshal.ByteArrayAccessor;
-import org.apache.cassandra.io.sstable.format.Version;
 import org.apache.cassandra.io.util.TrackedDataInputPlus;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.db.rows.Row.Deletion;
@@ -161,14 +160,14 @@ public class UnfilteredSerializer
     private void serialize(Row row, SerializationHelper helper, DataOutputPlus out, long previousUnfilteredSize, int version)
     throws IOException
     {
-        if (DseCompat.isPre40Layout(version) && !helper.header.isForSSTable())
-            checkPre40DeletionTimes(row, version);
+        SerializationHeader header = helper.header;
+        if (!header.isForSSTable() && DseCompat.isPre40Layout(version))
+            header = header.withPre40DeletionTimeCheck(version);
 
         int flags = 0;
         int extendedFlags = 0;
 
         boolean isStatic = row.isStatic();
-        SerializationHeader header = helper.header;
         LivenessInfo pkLiveness = row.primaryKeyLivenessInfo();
         Row.Deletion deletion = row.deletion();
         boolean hasComplexDeletion = row.hasComplexDeletion();
@@ -207,7 +206,7 @@ public class UnfilteredSerializer
         {
             try (DataOutputBuffer dob = DataOutputBuffer.scratchBuffer.get())
             {
-                serializeRowBody(row, flags, helper, dob, version);
+                serializeRowBody(row, flags, helper, header, dob, version);
 
                 out.writeUnsignedVInt(dob.position() + TypeSizes.sizeofUnsignedVInt(previousUnfilteredSize));
                 // We write the size of the previous unfiltered to make reverse queries more efficient (and simpler).
@@ -218,17 +217,20 @@ public class UnfilteredSerializer
         }
         else
         {
-            serializeRowBody(row, flags, helper, out, version);
+            serializeRowBody(row, flags, helper, header, out, version);
         }
     }
 
     @Inline
-    private void serializeRowBody(Row row, int flags, SerializationHelper helper, DataOutputPlus out, int version)
+    private void serializeRowBody(Row row,
+                                  int flags,
+                                  SerializationHelper helper,
+                                  SerializationHeader header,
+                                  DataOutputPlus out,
+                                  int version)
     throws IOException
     {
         boolean isStatic = row.isStatic();
-
-        SerializationHeader header = helper.header;
         Columns headerColumns = header.columns(isStatic);
         LivenessInfo pkLiveness = row.primaryKeyLivenessInfo();
         Row.Deletion deletion = row.deletion();
@@ -241,7 +243,7 @@ public class UnfilteredSerializer
             header.writeLocalDeletionTime(pkLiveness.localExpirationTime(), out);
         }
         if ((flags & HAS_DELETION) != 0)
-            header.writeDeletionTime(deletion.time(), out, version);
+            header.writeDeletionTime(deletion.time(), out);
 
         if ((flags & HAS_ALL_COLUMNS) == 0)
             Columns.serializer.serializeSubset(row.columns(), headerColumns, out);
@@ -303,8 +305,8 @@ public class UnfilteredSerializer
     throws IOException
     {
         SerializationHeader header = helper.header;
-        if (DseCompat.isPre40Layout(version) && !header.isForSSTable())
-            checkPre40DeletionTimes(marker, version);
+        if (!header.isForSSTable() && DseCompat.isPre40Layout(version))
+            header = header.withPre40DeletionTimeCheck(version);
         out.writeByte((byte)IS_MARKER);
         ClusteringBoundOrBoundary.serializer.serialize(marker.clustering(), out, version, header.clusteringTypes());
 
@@ -327,146 +329,21 @@ public class UnfilteredSerializer
     }
 
     /**
-     * DSE 6 and DSE 5.1 compatibility modes: the pre-4.0 dialect has 32-bit local deletion times, the last one early in
-     * 2038, and a DSE peer would read a later one as a negative, invalid, time. The text names the DSE release of the
-     * mode ({@link DseCompat#source()}). The storage modes of the modes stay before 5.0 ({@code DSE_6_8} and
-     * {@code DSE_6_9} as {@code HCD_1}, {@code DSE_5_1} of major 3), under which no deletion time goes past that cap
-     * (in {@code DSE_5_1} for the tools and clients too, see {@code CellData.getVersionedMaxDeletiontionTime}), so this
-     * never fires; it fails fast, before anything is written, if one ever does. {@link Cell#NO_DELETION_TIME} (live) is
-     * never written as a deletion time. It covers what is serialized at the peer's version: mutations, hints, batches,
-     * Paxos commits, and the data of a read response, which the replica builds at the current version and serializes
-     * again at the peer's.
+     * DSE 6 compatibility mode: the pre-4.0 dialect has 32-bit local deletion times, the last one early in 2038, and a
+     * DSE 6 peer would read a later one as a negative, invalid, time. {@code DSE_6_8} and {@code DSE_6_9} behave as
+     * {@code HCD_1}, under which no deletion time goes past that cap, so this never fires; if one ever does, the
+     * message fails to serialize and is not sent (the data of a read response built for a DSE 6 coordinator fails the
+     * read on the replica). {@link Cell#NO_DELETION_TIME} (live) is never written as a deletion time. It covers what
+     * is serialized at the peer's version: mutations, hints, batches, Paxos commits, and the data of a read response.
+     * Sstables written for DSE 6 have their own check of the header's minimum
+     * ({@link SerializationHeader#writeDeletionTime(DeletionTime, DataOutputPlus, int)}).
      */
     public static void checkPre40DeletionTime(long localDeletionTime, int version)
     {
-        checkPre40DeletionTime(localDeletionTime, version, null);
-    }
-
-    /**
-     * The DSE 5.1 compatibility mode: big {@code me} ({@code version}, a version with
-     * {@link Version#hasPre40Encoding()}, which this software writes in that mode only, by the node or by a tool) holds
-     * 32-bit local deletion times, as DSE 5.1 reads them, and a deletion or expiration time past 2038 written there is
-     * one DSE 5.1 reads wrong (a cell's or a row's as a delta that wraps in its 32-bit arithmetic, a partition deletion
-     * capped). An {@code oa} sstable written outside the storage mode can hold one (up to 2106), which
-     * {@code sstableupgrade}, run with the node's configuration, would rewrite at {@code me}: {@code Upgrader} calls
-     * this for the static row and each row and marker of such a rewrite, and {@link #checkPre40SSTableDeletionTime} for
-     * its partition deletions, before they are written, so that the rewrite fails ({@code sstableupgrade} prints "Error
-     * upgrading" for the sstable and keeps it). Not called for anything else written at {@code me}: what the node
-     * computes in the mode never goes past the cap ({@code CellData.getVersionedMaxDeletiontionTime}), while the 3.x
-     * sstables DSE 5.1 wrote can hold the overflowed expiration times of CASSANDRA-14092, which this software reads as
-     * times past the cap and the writer of {@code me} writes back as it reads them.
-     */
-    public static void checkPre40SSTableDeletionTimes(Unfiltered unfiltered, Version version)
-    {
-        // the messaging version is not in the text of an sstable's refusal, which names the sstable version
-        checkPre40DeletionTimes(unfiltered, version.correspondingMessagingVersion(), version);
-    }
-
-    /** The partition deletion of {@link #checkPre40SSTableDeletionTimes}. */
-    public static void checkPre40SSTableDeletionTime(DeletionTime partitionDeletion, Version version)
-    {
-        // the messaging version is not in the text of an sstable's refusal, which names the sstable version
-        checkPre40DeletionTime(partitionDeletion.localDeletionTime(), version.correspondingMessagingVersion(),
-                               version);
-    }
-
-    private static void checkPre40DeletionTimes(Unfiltered unfiltered, int version, Version sstableVersion)
-    {
-        if (unfiltered.isRow())
-        {
-            checkPre40DeletionTimes((Row) unfiltered, version, sstableVersion);
-        }
-        else if (((RangeTombstoneMarker) unfiltered).isBoundary())
-        {
-            RangeTombstoneBoundaryMarker marker = (RangeTombstoneBoundaryMarker) unfiltered;
-            checkPre40DeletionTime(marker.endDeletionTime().localDeletionTime(), version, sstableVersion);
-            checkPre40DeletionTime(marker.startDeletionTime().localDeletionTime(), version, sstableVersion);
-        }
-        else
-        {
-            RangeTombstoneBoundMarker marker = (RangeTombstoneBoundMarker) unfiltered;
-            checkPre40DeletionTime(marker.deletionTime().localDeletionTime(), version, sstableVersion);
-        }
-    }
-
-    /**
-     * {@code sstableVersion} null: a message at messaging version {@code version}; otherwise the sstable of that
-     * version that is written.
-     */
-    private static void checkPre40DeletionTime(long localDeletionTime, int version, Version sstableVersion)
-    {
         if (localDeletionTime > CellData.MAX_DELETION_TIME_2038_LEGACY_CAP && localDeletionTime != Cell.NO_DELETION_TIME)
-            throw new Pre40DeletionTimeException(localDeletionTime, version, sstableVersion);
-    }
-
-    /**
-     * The refusal of {@link #checkPre40DeletionTime(long, int)} and of a rewrite at big {@code me}
-     * ({@link #checkPre40SSTableDeletionTimes}, {@link #checkPre40SSTableDeletionTime}), with the time refused.
-     */
-    public static final class Pre40DeletionTimeException extends IllegalStateException
-    {
-        /** the local deletion or expiration time past 2038 */
-        public final long localDeletionTime;
-
-        Pre40DeletionTimeException(long localDeletionTime, int version, Version sstableVersion)
-        {
-            super(DseCompat.source() + " compatibility mode: local deletion time " + localDeletionTime + " is past " +
-                  "2038 and cannot be " + (sstableVersion == null
-                                           ? "sent at messaging version " + version
-                                           : "written to an sstable of version " + sstableVersion) +
-                  ", whose deletion times are 32-bit");
-            this.localDeletionTime = localDeletionTime;
-        }
-    }
-
-    /**
-     * The checks of {@link #checkPre40DeletionTime(long, int)} the pre-4.0 codec makes while it writes
-     * {@code unfiltered} for messaging, made without writing it: those of a row (its liveness, its deletion, its cells
-     * and complex deletions) or of a range tombstone marker (its deletion times): the codec's own check of a marker,
-     * and the one of a caller that must know before it writes (the hints of the DSE 5.1 compatibility mode,
-     * {@code org.apache.cassandra.hints.Dse51Hints}).
-     *
-     * @throws Pre40DeletionTimeException (an {@link IllegalStateException}) with the text of the codec, for a time
-     *                                     past 2038
-     */
-    public static void checkPre40DeletionTimes(Unfiltered unfiltered, int version)
-    {
-        checkPre40DeletionTimes(unfiltered, version, null);
-    }
-
-    private static void checkPre40DeletionTimes(Row row, int version)
-    {
-        checkPre40DeletionTimes(row, version, null);
-    }
-
-    private static void checkPre40DeletionTimes(Row row, int version, Version sstableVersion)
-    {
-        LivenessInfo pkLiveness = row.primaryKeyLivenessInfo();
-        if (pkLiveness.isExpiring())
-            checkPre40DeletionTime(pkLiveness.localExpirationTime(), version, sstableVersion);
-        if (!row.deletion().isLive())
-            checkPre40DeletionTime(row.deletion().time().localDeletionTime(), version, sstableVersion);
-        for (ColumnData data : row)
-        {
-            if (data.column().isSimple())
-            {
-                checkPre40DeletionTime((Cell<?>) data, version, sstableVersion);
-            }
-            else
-            {
-                ComplexColumnData complex = (ComplexColumnData) data;
-                if (!complex.complexDeletion().isLive())
-                    checkPre40DeletionTime(complex.complexDeletion().localDeletionTime(), version, sstableVersion);
-                for (Cell<?> cell : complex)
-                    checkPre40DeletionTime(cell, version, sstableVersion);
-            }
-        }
-    }
-
-    private static void checkPre40DeletionTime(Cell<?> cell, int version, Version sstableVersion)
-    {
-        if (cell.isExpiring() || cell.isTombstone())
-            checkPre40DeletionTime(cell.localDeletionTime(), version, sstableVersion);
+            throw new IllegalStateException("DSE compatibility mode: local deletion time " + localDeletionTime +
+                                            " is past 2038 and cannot be sent at messaging version " + version +
+                                            ", whose deletion times are 32-bit");
     }
 
     public long serializedSize(Unfiltered unfiltered, SerializationHelper helper, int version)
@@ -517,7 +394,7 @@ public class UnfilteredSerializer
             size += header.localDeletionTimeSerializedSize(pkLiveness.localExpirationTime());
         }
         if (!deletion.isLive())
-            size += header.deletionTimeSerializedSize(deletion.time(), version);
+            size += header.deletionTimeSerializedSize(deletion.time());
 
         if (!hasAllColumns)
             size += Columns.serializer.serializedSubsetSize(row.columns(), header.columns(isStatic));

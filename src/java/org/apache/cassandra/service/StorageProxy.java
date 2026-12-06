@@ -3474,8 +3474,7 @@ public class StorageProxy implements StorageProxyMBean
                     creationTime -= TimeUnit.MILLISECONDS.convert(Math.max(0, approxTime.now() - mutationCreationTimeNanos), NANOSECONDS);
                 }
                 logger.trace("Adding hints for {} with creation time {} ms", validTargets, creationTime);
-                // false only for a hint the DSE 5.1 mode's hints files cannot hold: not stored, so neither counted
-                // nor taken as a write at ANY, which then times out as no write took place
+                // refused in DSE_5_1 only: not counted, and a write at ANY times out
                 if (!HintsService.instance.tryWrite(hostIds, Hint.create(mutation,  creationTime)))
                     return;
                 validTargets.forEach(HintsService.instance.metrics::incrCreatedHints);
@@ -3922,14 +3921,8 @@ public class StorageProxy implements StorageProxyMBean
     {
         Preconditions.checkNotNull(variant);
         Config.PaxosVariant newVariant = Config.PaxosVariant.valueOf(variant);
-        // the DSE_6 and DSE_5_1 modes accept exactly paxos_variant v1 at startup and refuse any other, and so does
-        // a change at run time (counted and worded as the other upgrade guards while they are active; the check of
-        // Paxos.setPaxosVariant stays, and refuses it in both modes); a NONE node that still sees DSE peers refuses
-        // the v2 variants only, as before the DSE_6 mode required exactly v1
-        boolean refused = DatabaseDescriptor.isDseCompatibilityMode()
-                          ? !DatabaseDescriptor.isDsePaxosVariant(newVariant)
-                          : isPaxosV2Variant(newVariant);
-        if (refused)
+        // DSE peers do not speak Paxos v2; in the DSE 6 mode Paxos.setPaxosVariant also refuses any variant but v1
+        if (isPaxosV2Variant(newVariant))
             DseUpgradeGuards.refuseWhileUpgrading("changing paxos_variant to " + newVariant);
         Paxos.setPaxosVariant(newVariant);
     }

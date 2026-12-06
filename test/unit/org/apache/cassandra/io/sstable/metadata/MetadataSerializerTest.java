@@ -37,7 +37,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.SerializationHeader;
 import org.apache.cassandra.db.commitlog.CommitLogPosition;
@@ -68,6 +67,7 @@ import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.schema.CompressionParams;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ActiveRepairService;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.Throwables;
 import org.apache.cassandra.utils.streamhist.StreamingTombstoneHistogramBuilder;
 import org.apache.cassandra.utils.streamhist.TombstoneHistogram;
@@ -359,10 +359,10 @@ public class MetadataSerializerTest
         assertFalse(me.hasIsTransient());
         assertFalse(me.hasMetadataChecksum());
         assertTrue(me.hasOriginatingHostId());
-        InternodeCompatibilityMode before = DatabaseDescriptor.getInternodeCompatibilityMode();
+        StorageCompatibilityMode before = DatabaseDescriptor.getStorageCompatibilityMode();
         try
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
             Map<MetadataType, MetadataComponent> originalMetadata = constructMetadata(false, me);
             MetadataSerializer serializer = new MetadataSerializer();
             Descriptor desc = new Descriptor(me, FileUtils.getTempDir(), "test", "test_me",
@@ -389,13 +389,13 @@ public class MetadataSerializerTest
 
             TombstoneHistogram histogram = histogramOfTwoBins();
             assertEquals(SSTable.TOMBSTONE_HISTOGRAM_BIN_SIZE, firstIntOf(histogram, me));
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
             assertEquals(2, firstIntOf(histogram, me));
             assertEquals(2, firstIntOf(histogram, BigFormat.getInstance().getVersion("nb")));
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(before);
+            DatabaseDescriptor.setStorageCompatibilityMode(before);
         }
     }
 

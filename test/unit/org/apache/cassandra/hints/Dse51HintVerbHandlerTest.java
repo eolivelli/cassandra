@@ -28,7 +28,6 @@ import org.junit.Test;
 
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.RowUpdateBuilder;
 import org.apache.cassandra.db.rows.CellData;
@@ -58,7 +57,6 @@ public class Dse51HintVerbHandlerTest
     private static final String TABLE = "table";
 
     private StorageCompatibilityMode storageBefore;
-    private InternodeCompatibilityMode internodeBefore;
     private final List<Message<?>> sent = new ArrayList<>();
 
     @BeforeClass
@@ -73,8 +71,6 @@ public class Dse51HintVerbHandlerTest
     public void save()
     {
         storageBefore = DatabaseDescriptor.getStorageCompatibilityMode();
-        internodeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
-        DseCompatRefusals.reset();
         MessagingService.instance().outboundSink.add((message, to) -> {
             sent.add(message);
             return false;
@@ -86,8 +82,6 @@ public class Dse51HintVerbHandlerTest
     {
         MessagingService.instance().outboundSink.clear();
         DatabaseDescriptor.setStorageCompatibilityMode(storageBefore);
-        DatabaseDescriptor.setInternodeCompatibilityMode(internodeBefore);
-        DseCompatRefusals.reset();
     }
 
     @Test
@@ -106,12 +100,12 @@ public class Dse51HintVerbHandlerTest
                                                .from(sender)
                                                .build();
         long hints = StorageMetrics.totalHints.getCount();
+        long refusedBefore = DseCompatRefusals.count(Dse51Hints.REFUSED_HINT);
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
 
         HintVerbHandler.instance.doVerb(received);
 
-        assertThat(DseCompatRefusals.count(Dse51Hints.REFUSED_HINT)).isEqualTo(1);
+        assertThat(DseCompatRefusals.count(Dse51Hints.REFUSED_HINT)).isEqualTo(refusedBefore + 1);
         assertThat(StorageMetrics.totalHints.getCount()).isEqualTo(hints);
         assertThat(HintsService.instance.getTotalHintsSize(otherHost)).isZero();
         assertThat(sent).singleElement()

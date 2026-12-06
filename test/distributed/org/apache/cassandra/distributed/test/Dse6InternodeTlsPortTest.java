@@ -27,7 +27,7 @@ import java.net.SocketException;
 import com.google.common.collect.ImmutableMap;
 import org.junit.Test;
 
-import org.apache.cassandra.config.InternodeCompatibilityMode;
+import org.apache.cassandra.config.DseCompatibilityConfig;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.Feature;
@@ -50,17 +50,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * <p>
  * Only the inbound side is tested here. No DSE node takes part, and no in-JVM node chooses its port the way DSE does:
  * the two nodes of this software talk at a 4.0 or later version, so the port this node dials a DSE node on
- * ({@code DseTlsPorts.dialsSslStoragePort}) is covered by {@code DseTlsPortsTest}. The node enters the mode on a
+ * ({@code DseTlsPorts.withDsePort}) is covered by {@code DseTlsPortsTest}. The node enters the mode on a
  * restart, as an upgraded DSE node does, after a first start without it on the storage settings DSE reads.
  */
 public class Dse6InternodeTlsPortTest extends AbstractEncryptionOptionsImpl
 {
     private static final int SSL_STORAGE_PORT = 7013;
-    private static final String EXTRA_SOCKET_LOG = "DSE 6 compatibility mode: also listening for TLS-only internode connections on .*:" +
-                                                   SSL_STORAGE_PORT + " \\(ssl_storage_port\\) although legacy_ssl_storage_port_enabled is false, " +
-                                                   "because DSE 6 nodes connect to this node on ssl_storage_port for the connections " +
-                                                   "internode_encryption \\(all\\) encrypts: DSE 6\\.8 and 6\\.9 before 6\\.9\\.7 always, " +
-                                                   "DSE 6\\.9\\.7\\+ once it has stored a messaging version below DSE 6\\.9\\.7's for this node";
+    private static final String EXTRA_SOCKET_LOG = "DSE compatibility mode: also listening with TLS only on .*:" +
+                                                   SSL_STORAGE_PORT + " \\(ssl_storage_port\\) for DSE nodes";
 
     @Test
     public void aDse6NodeListensWithTlsOnSslStoragePort() throws Throwable
@@ -81,7 +78,7 @@ public class Dse6InternodeTlsPortTest extends AbstractEncryptionOptionsImpl
                                    .build());
              }).createWithoutStarting())
         {
-            try (WithProperties bb = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION))
+            try (WithProperties bb = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION))
             {
                 cluster.startup();
                 init(cluster);

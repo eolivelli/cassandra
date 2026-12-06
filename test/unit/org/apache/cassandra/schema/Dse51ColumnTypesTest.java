@@ -16,19 +16,15 @@
 
 package org.apache.cassandra.schema;
 
-import java.util.Collection;
 import java.util.List;
 
-import ch.qos.logback.classic.spi.ILoggingEvent;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.FieldIdentifier;
-import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.CounterColumnType;
 import org.apache.cassandra.db.marshal.DateRangeType;
@@ -52,12 +48,7 @@ import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.StartupException;
-import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DseCompatRefusals;
-import org.apache.cassandra.net.Message;
-import org.apache.cassandra.net.MessagingService;
-import org.apache.cassandra.net.Verb;
-import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
@@ -67,8 +58,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The column types of the big me sstables written for DSE 5.1: the types DSE 5.1.51 reads, their names as Cassandra
- * 3.x writes them, and the refusal, in {@code storage_compatibility_mode: DSE_5_1}, of a schema statement that would
- * give a table a type this software does not write for DSE 5.1.
+ * 3.x writes them, and the refusals, in {@code storage_compatibility_mode: DSE_5_1}, of a schema statement and a start
+ * with a type DSE 5.1 does not read.
  */
 public class Dse51ColumnTypesTest extends CQLTester
 {
@@ -76,18 +67,21 @@ public class Dse51ColumnTypesTest extends CQLTester
     private static final TupleType TUPLE = new TupleType(List.of(Int32Type.instance, UTF8Type.instance));
     private static final String TUPLE_NAME = MARSHAL + "TupleType(" + MARSHAL + "Int32Type," + MARSHAL + "UTF8Type)";
 
-    private InternodeCompatibilityMode modeBefore;
+    private static final String REFUSED = "storage_compatibility_mode DSE_5_1 refuses column types DSE 5.1 does " +
+                                          "not read: DSE could not read what it writes after a rollback; found: ";
+
+    private StorageCompatibilityMode modeBefore;
 
     @Before
     public void saveMode()
     {
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
     }
 
     @After
     public void restoreMode()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
     }
 
     @Test
@@ -120,9 +114,8 @@ public class Dse51ColumnTypesTest extends CQLTester
         assertThat(Dse51ColumnTypes.unreadable(nonFrozen)).isEqualTo("non-frozen " + nonFrozen.asCQL3Type());
         assertThatThrownBy(() -> Dse51ColumnTypes.sstableTypeName(vector))
         .isInstanceOf(IllegalStateException.class)
-        .hasMessage("A big me sstable for DSE 5.1 cannot hold a column of type " + vector + ": " + vector + " is " +
-                    "outside the types this software writes for DSE 5.1 (those of Cassandra 3.11 and DSE's " +
-                    "geometric and date range types)");
+        .hasMessage("A big me sstable for DSE 5.1 cannot hold a column of type " + vector + ": DSE 5.1 does not " +
+                    "read " + vector);
     }
 
     @Test
@@ -183,43 +176,28 @@ public class Dse51ColumnTypesTest extends CQLTester
     public void aStatementGivingATableAVectorIsRefusedInDse51Mode() throws Throwable
     {
         String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
         {
-            long before = DseCompatRefusals.count(Dse51ColumnTypes.REFUSED_SCHEMA_CHANGE);
+            String what = "column types DSE 5.1 does not read";
+            long before = DseCompatRefusals.count(what);
             VectorType<Float> vector = VectorType.getInstance(FloatType.instance, 2);
             assertThatThrownBy(() -> execute("CREATE TABLE " + KEYSPACE + ".vectors (k int PRIMARY KEY, " +
                                              "e vector<float, 2>)"))
             .isInstanceOf(InvalidRequestException.class)
-            .hasMessage("storage_compatibility_mode DSE_5_1 refuses the statement: " + KEYSPACE + ".vectors.e (" +
-                        vector + ") is of a type this software does not write for DSE 5.1, so this node could " +
-                        "write no sstable a DSE 5.1 node reads for it");
+            .hasMessage(REFUSED + "[" + KEYSPACE + ".vectors.e (" + vector + ")]");
             assertThatThrownBy(() -> execute("ALTER TABLE " + KEYSPACE + '.' + table + " ADD e vector<float, 2>"))
             .isInstanceOf(InvalidRequestException.class)
-            .hasMessageContaining(KEYSPACE + '.' + table + ".e (" + vector + ") is of a type this software does " +
-                                  "not write for DSE 5.1");
+            .hasMessage(REFUSED + "[" + KEYSPACE + '.' + table + ".e (" + vector + ")]");
             assertThat(Schema.instance.getTableMetadata(KEYSPACE, "vectors")).isNull();
             assertThat(Schema.instance.getTableMetadata(KEYSPACE, table).getColumn(UTF8Type.instance.decompose("e")))
             .isNull();
-            assertThat(DseCompatRefusals.count(Dse51ColumnTypes.REFUSED_SCHEMA_CHANGE)).isEqualTo(before + 2);
-
-            // refused for its compression too, the statement names both
-            assertThatThrownBy(() -> execute("CREATE TABLE " + KEYSPACE + ".both (k int PRIMARY KEY, " +
-                                             "e vector<float, 2>) WITH compression = {'class': 'ZstdCompressor'}"))
-            .isInstanceOf(InvalidRequestException.class)
-            .hasMessageStartingWith("storage_compatibility_mode DSE_5_1 refuses the statement: " + KEYSPACE +
-                                    ".both (ZstdCompressor)")
-            .hasMessageEndingWith("compression; " + KEYSPACE + ".both.e (" + vector + ") is of a type this software " +
-                                  "does not write for DSE 5.1, so this node could write no sstable a DSE 5.1 node " +
-                                  "reads for it")
-            .satisfies(e -> assertThat(e.getMessage().split("refuses the statement", -1)).hasSize(2));
-            assertThat(Schema.instance.getTableMetadata(KEYSPACE, "both")).isNull();
-            assertThat(DseCompatRefusals.count(Dse51ColumnTypes.REFUSED_SCHEMA_CHANGE)).isEqualTo(before + 3);
+            assertThat(DseCompatRefusals.count(what)).isEqualTo(before + 2);
 
             execute("ALTER TABLE " + KEYSPACE + '.' + table + " ADD t frozen<tuple<int, text>>");
-            assertThat(DseCompatRefusals.count(Dse51ColumnTypes.REFUSED_SCHEMA_CHANGE)).isEqualTo(before + 3);
+            assertThat(DseCompatRefusals.count(what)).isEqualTo(before + 2);
         }
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
         execute("ALTER TABLE " + KEYSPACE + '.' + table + " ADD e vector<float, 2>");
         assertThat(Schema.instance.getTableMetadata(KEYSPACE, table).getColumn(UTF8Type.instance.decompose("e")))
         .isNotNull();
@@ -231,144 +209,17 @@ public class Dse51ColumnTypesTest extends CQLTester
     {
         String type = createType("CREATE TYPE %s (a int)");
         String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, u frozen<" + type + ">)");
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
         {
             assertThatThrownBy(() -> execute("ALTER TYPE " + KEYSPACE + '.' + type + " ADD e vector<float, 2>"))
             .isInstanceOf(InvalidRequestException.class)
-            .hasMessageStartingWith("storage_compatibility_mode DSE_5_1 refuses the statement: " + KEYSPACE + '.' +
-                                    table + ".u (")
+            .hasMessageStartingWith(REFUSED + "[" + KEYSPACE + '.' + table + ".u (")
             .hasMessageContaining("VectorType");
         }
         UserType unchanged = Schema.instance.getKeyspaceMetadata(KEYSPACE).types
                                            .getNullable(UTF8Type.instance.decompose(type));
         assertThat(unchanged.fieldPosition(FieldIdentifier.forUnquoted("e"))).isNegative();
-    }
-
-    /**
-     * In {@code DSE_5_1}, with {@code allow_ddl}, a user type created with a field of a vector is refused, used by a
-     * table or not, since the other nodes in the mode would not apply the schema change that carries it.
-     */
-    @Test
-    public void aUserTypeWithAVectorIsRefusedInDse51Mode() throws Throwable
-    {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
-        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
-        {
-            assertThatThrownBy(() -> execute("CREATE TYPE " + KEYSPACE + ".vt (a int, e vector<float, 2>)"))
-            .isInstanceOf(InvalidRequestException.class)
-            .hasMessage("storage_compatibility_mode DSE_5_1 refuses the statement: " + KEYSPACE + ".vt.e (" +
-                        VectorType.getInstance(FloatType.instance, 2) + ") is of a type this software does not " +
-                        "write for DSE 5.1, so this node could write no sstable a DSE 5.1 node reads for it");
-        }
-        Types types = Schema.instance.getKeyspaceMetadata(KEYSPACE).types;
-        assertThat(types.getNullable(UTF8Type.instance.decompose("vt"))).isNull();
-    }
-
-    /**
-     * In {@code DSE_5_1} a push of a schema change that gives a table a column of a vector, from a node of this
-     * software not in the mode, is not applied, counted and logged at WARN.
-     */
-    @Test
-    public void aPushedSchemaChangeWithAVectorIsNotAppliedInDse51Mode() throws Throwable
-    {
-        InetAddressAndPort sender = InetAddressAndPort.getByName("127.0.0.241");
-        MessagingService.instance().versions.set(sender, MessagingService.current_version);
-        try
-        {
-            pushVectorTableFrom(sender);
-        }
-        finally
-        {
-            MessagingService.instance().versions.reset(sender);
-        }
-    }
-
-    private void pushVectorTableFrom(InetAddressAndPort sender) throws Throwable
-    {
-        TableMetadata vectors = TableMetadata.builder(KEYSPACE, "pushed_vectors_handler")
-                                             .addPartitionKeyColumn("k", Int32Type.instance)
-                                             .addRegularColumn("e", VectorType.getInstance(FloatType.instance, 2))
-                                             .build();
-        KeyspaceMetadata keyspace = Schema.instance.getKeyspaceMetadata(KEYSPACE);
-        long timestamp = FBUtilities.timestampMicros();
-        Mutation push = SchemaKeyspace.makeCreateTableMutation(keyspace, vectors, timestamp).build();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
-        long before = DseCompatRefusals.count(Dse51ColumnTypes.REFUSED_SCHEMA_CHANGE);
-        withLogAppender(DefaultSchemaUpdateHandler.class, appender -> {
-            Collection<Mutation> pushed = List.of(push);
-            SchemaPushVerbHandler.instance.doVerb(Message.builder(Verb.SCHEMA_PUSH_REQ, pushed).from(sender).build());
-            assertThat(appender.list.stream().map(ILoggingEvent::getFormattedMessage))
-            .contains("Not applying a schema change from " + sender + " in storage_compatibility_mode DSE_5_1: it " +
-                      "gives [" + KEYSPACE + ".pushed_vectors_handler.e (vector<float, 2>)] a type this software " +
-                      "does not write for DSE 5.1. Only a node not in the mode sends such a change: this node's " +
-                      "schema disagrees with that node's, and the schema this node pulls from it is not applied " +
-                      "either, until the change is reverted there");
-        });
-        assertThat(Schema.instance.getTableMetadata(KEYSPACE, "pushed_vectors_handler")).isNull();
-        assertThat(DseCompatRefusals.count(Dse51ColumnTypes.REFUSED_SCHEMA_CHANGE)).isEqualTo(before + 1);
-    }
-
-    /**
-     * In {@code DSE_5_1} a schema change from a node not in the mode that gives a table a column, or a user type a
-     * field, of a vector is named, so that the update handler does not apply it; with {@code NONE} nothing is named.
-     */
-    @Test
-    public void aSchemaChangeWithAVectorIsNamedInDse51Mode()
-    {
-        KeyspaceMetadata keyspace = Schema.instance.getKeyspaceMetadata(KEYSPACE);
-        TableMetadata vectors = TableMetadata.builder(KEYSPACE, "pushed_vectors")
-                                             .addPartitionKeyColumn("k", Int32Type.instance)
-                                             .addRegularColumn("e", VectorType.getInstance(FloatType.instance, 2))
-                                             .build();
-        UserType withVector = new UserType("vks", UTF8Type.instance.decompose("vt"),
-                                           List.of(FieldIdentifier.forUnquoted("e")),
-                                           List.of(VectorType.getInstance(FloatType.instance, 2)), true);
-        KeyspaceMetadata newKeyspace = KeyspaceMetadata.create("vks", KeyspaceParams.simple(1),
-                                                               Tables.none(), Views.none(), Types.of(withVector),
-                                                               UserFunctions.none());
-        long timestamp = FBUtilities.timestampMicros();
-        List<Mutation> mutations = List.of(SchemaKeyspace.makeCreateTableMutation(keyspace, vectors, timestamp).build(),
-                                           SchemaKeyspace.makeCreateKeyspaceMutation(newKeyspace, timestamp).build());
-        assertThat(Dse51ColumnTypes.refusedSchemaMutations(mutations)).isEmpty();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
-        assertThat(Dse51ColumnTypes.refusedSchemaMutations(mutations))
-        .containsExactly(KEYSPACE + ".pushed_vectors.e (vector<float, 2>)", "vks.vt.e (vector<float, 2>)");
-        // a table without one is not named
-        TableMetadata plain = TableMetadata.builder(KEYSPACE, "plain").addPartitionKeyColumn("k", Int32Type.instance)
-                                           .build();
-        Mutation plainTable = SchemaKeyspace.makeCreateTableMutation(keyspace, plain, timestamp).build();
-        assertThat(Dse51ColumnTypes.refusedSchemaMutations(List.of(plainTable))).isEmpty();
-    }
-
-    /**
-     * A type of a schema change naming a user type the change itself creates does not parse against this node's
-     * schema: in {@code DSE_5_1} it is named when it is a non-frozen tuple, and not when the tuple is frozen.
-     */
-    @Test
-    public void aNonFrozenTupleOfAUserTypeCreatedByTheSameChangeIsNamedInDse51Mode()
-    {
-        UserType u = new UserType("tks", UTF8Type.instance.decompose("u"), List.of(FieldIdentifier.forUnquoted("a")),
-                                  List.of(Int32Type.instance), true);
-        AbstractType<?> frozenTuple = new TupleType(List.of(Int32Type.instance, u.freeze()), false);
-        UserType w = new UserType("tks", UTF8Type.instance.decompose("w"), List.of(FieldIdentifier.forUnquoted("f")),
-                                  List.of(frozenTuple), true);
-        AbstractType<?> tuple = new TupleType(List.of(Int32Type.instance, u.freeze()), true);
-        TableMetadata table = TableMetadata.builder("tks", "tuples")
-                                           .addPartitionKeyColumn("k", Int32Type.instance)
-                                           .addRegularColumn("frozen_tuple", frozenTuple)
-                                           .addRegularColumn("tuple", tuple)
-                                           .build();
-        KeyspaceMetadata newKeyspace = KeyspaceMetadata.create("tks", KeyspaceParams.simple(1), Tables.of(table),
-                                                               Views.none(), Types.of(u, w), UserFunctions.none());
-        long timestamp = FBUtilities.timestampMicros();
-        List<Mutation> mutations = List.of(SchemaKeyspace.makeCreateKeyspaceMutation(newKeyspace, timestamp).build());
-        assertThat(Schema.instance.getKeyspaceMetadata("tks")).isNull();
-        assertThat(Dse51ColumnTypes.refusedSchemaMutations(mutations)).isEmpty();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
-        assertThat(Dse51ColumnTypes.refusedSchemaMutations(mutations))
-        .containsExactly("tks.tuples.tuple (" + tuple.asCQL3Type() + ')');
-        assertThat(tuple.asCQL3Type().toString()).startsWith("tuple<");
     }
 
     /** A schema holding a column of a vector refuses the start in {@code DSE_5_1}, and in that mode only. */
@@ -380,26 +231,11 @@ public class Dse51ColumnTypesTest extends CQLTester
         assertThat(Dse51ColumnTypes.unreadableColumns(List.of(Schema.instance.getKeyspaceMetadata(KEYSPACE))))
         .containsExactly(column);
         assertThatCode(Dse51ColumnTypes::verifyAtStartup).doesNotThrowAnyException();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
         assertThatThrownBy(Dse51ColumnTypes::verifyAtStartup)
         .isInstanceOf(StartupException.class)
-        .hasMessage("storage_compatibility_mode DSE_5_1 refused: " + column + " is of a type this software does " +
-                    "not write for DSE 5.1, so this node cannot write the sstables DSE 5.1 reads for it. Such a " +
-                    "column comes with the schema of DSE 5.1 (a type of a class both load, such as a custom type, " +
-                    "which the preflight inspection of a DSE 5.1 node blocks on as COLUMN_TYPE), or from a run of " +
-                    "this node outside the mode. From DSE 5.1's schema: do not end the mode on this node, which it " +
-                    "needs to reach the DSE 5.1 nodes; roll it back to DSE 5.1, then, before the first node is " +
-                    "upgraded, drop it there and upgrade the node again, or, in the mixed phase (a schema change " +
-                    "made on DSE 5.1 since the upgrade began), upgrade no further node and report to the upgrade " +
-                    "owner. From a run of this node outside the mode: once no node runs DSE 5.1, end the mode on " +
-                    "this node again (stop the node, delete the files of the DSE 5.1 upgrade of its metadata " +
-                    "directory and start it with storage_compatibility_mode UPGRADING); while DSE 5.1 nodes remain, " +
-                    "upgrade no further node and report to the upgrade owner");
-        assertThat(Dse51ColumnTypes.startRefusal(List.of("ks.t.a (x)", "ks.t.b (y)")))
-        .startsWith("storage_compatibility_mode DSE_5_1 refused: ks.t.a (x), ks.t.b (y) are of a type this " +
-                    "software does not write for DSE 5.1, so this node cannot write the sstables DSE 5.1 reads for " +
-                    "them. ")
-        .contains("; roll it back to DSE 5.1, then, before the first node is upgraded, drop them there and upgrade " +
-                  "the node again, ");
+        .hasMessage("storage_compatibility_mode DSE_5_1 refuses starting with column types DSE 5.1 does not read: " +
+                    "DSE could not read what it writes after a rollback; found: [" + column + ']')
+        .satisfies(e -> assertThat(((StartupException) e).returnCode).isEqualTo(StartupException.ERR_WRONG_CONFIG));
     }
 }

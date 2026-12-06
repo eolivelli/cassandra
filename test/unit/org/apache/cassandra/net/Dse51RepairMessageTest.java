@@ -33,15 +33,22 @@ import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
+import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.metrics.MessagingMetrics;
+import org.apache.cassandra.schema.KeyspaceParams;
+import org.apache.cassandra.schema.TableId;
+import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.Pair;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.net.MessagingService.VERSION_3014;
 import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
@@ -50,23 +57,21 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * In DSE 5.1 compatibility mode the repair messages a DSE 5.1.51 coordinator sends ({@code REPAIR_MESSAGE}, the verb id
- * 32 of Apache Cassandra 3.x, which this software does not have) are skipped by the inbound handler, which keeps the
- * connection open and reads the next message: those that ask for a failure response ({@code CAL_BAC}: the
- * {@code ANTICOMPACTION_REQUEST}, {@code PREPARE_MESSAGE} and {@code SNAPSHOT} of the fixtures) get one, an
- * {@code INTERNAL_RESPONSE} with the request's id and the {@code FAIL} param, with which the DSE 5.1 coordinator stops
- * the repair at once; the others get none. The messages are those of the incremental repair and of the full sequential
- * one captured between DSE 5.1.51 nodes ({@link Dse51Fixtures#messages}); the inputs no capture holds are made from
- * captured messages: a {@code CLEANUP} (type 7), which DSE 5.1.51 never sent, by changing the type of a one-way
- * message; a message of type 9, one with an empty payload and one split over the frames of a large message, from a
- * {@code PREPARE_MESSAGE}. The same handler answers the read of a Thrift client a DSE 5.1 coordinator
- * forwards with a failure response; that read is the captured read of the fixtures with Apache Cassandra 3.x's Thrift
- * flag set, which no capture holds.
+ * 32 of Apache Cassandra 3.x, which this software does not have) are refused when their payload is read: the inbound
+ * handler keeps the connection open and reads the next message; those that ask for a failure response
+ * ({@code CAL_BAC}) get one, an {@code INTERNAL_RESPONSE} with the request's id and the {@code FAIL} param, with which
+ * the DSE 5.1 coordinator stops the repair at once; the others get none. The messages are those of the incremental
+ * repair and of the full sequential one captured between DSE 5.1.51 nodes ({@link Dse51Fixtures#messages}); one split
+ * over the frames of a large message is made from a captured {@code PREPARE_MESSAGE}. The same handler answers the read
+ * of a Thrift client a DSE 5.1 coordinator forwards with a failure response; that read is the captured read of the
+ * fixtures with Apache Cassandra 3.x's Thrift flag set, which no capture holds, and the captured reads of a table
+ * restricted to rows, which carry DSE 5.1's row-level access control.
  */
 public class Dse51RepairMessageTest
 {
     private static final Dse51Fixtures DSE51 = DseFixtures.dse51();
 
-    private InternodeCompatibilityMode modeBefore;
+    private StorageCompatibilityMode modeBefore;
     private final List<Pair<Message<?>, InetAddressAndPort>> sent = new CopyOnWriteArrayList<>();
     private final List<Message<?>> received = new CopyOnWriteArrayList<>();
     private final BiPredicate<Message<?>, InetAddressAndPort> outbound = (message, to) -> {
@@ -81,15 +86,22 @@ public class Dse51RepairMessageTest
     @BeforeClass
     public static void init()
     {
-        DatabaseDescriptor.daemonInitialization();
+        SchemaLoader.prepareServer();
+        // test_ks.rlac as DSE 5.1.51 defined it, so that the captured reads find their table
+        TableId id = TableId.fromUUID(Dse51Fixtures.RLAC_TABLE_ID);
+        SchemaLoader.createKeyspace("test_ks", KeyspaceParams.simple(1),
+                                    TableMetadata.builder("test_ks", "rlac", id)
+                                                 .addPartitionKeyColumn("region", UTF8Type.instance)
+                                                 .addClusteringColumn("id", Int32Type.instance)
+                                                 .addRegularColumn("v", UTF8Type.instance));
     }
 
     @Before
     public void dse51Mode()
     {
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
-        DseCompatRefusals.reset();
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        DseCompatRefusalsCounters.clear();
         MessagingService.instance().outboundSink.add(outbound);
         MessagingService.instance().inboundSink.add(inbound);
     }
@@ -99,8 +111,8 @@ public class Dse51RepairMessageTest
     {
         MessagingService.instance().outboundSink.remove(outbound);
         MessagingService.instance().inboundSink.remove(inbound);
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
-        DseCompatRefusals.reset();
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
+        DseCompatRefusalsCounters.clear();
     }
 
     @Test
@@ -123,30 +135,24 @@ public class Dse51RepairMessageTest
     private void theRepairIsAnsweredWithFailures(String file) throws Throwable
     {
         List<Dse51Fixtures.Message> repair = DSE51.messages(file);
+        InetAddressAndPort coordinator = InetAddressAndPort.getByName(repair.get(0).from);
         List<byte[]> frame = new ArrayList<>();
         List<Long> expectingFailure = new ArrayList<>();
         for (Dse51Fixtures.Message message : repair)
         {
             assertThat(message.verb).isEqualTo("REPAIR_MESSAGE");
             frame.add(message.bytes);
+            Message.Header header = header(message.bytes, coordinator);
+            assertThat(header.verb).as(message.name).isEqualTo(Verb._DSE51_REPAIR);
             boolean callBack = message.name.equals("ANTICOMPACTION_REQUEST") || message.name.equals("PREPARE_MESSAGE")
                                || message.name.equals("SNAPSHOT");
-            Message.Pre40RepairMessage parsed = parse(message.bytes, VERSION_3014);
-            assertThat(parsed).as(message.name).isNotNull();
-            assertThat(parsed.typeName()).isEqualTo(message.name);
-            assertThat(parsed.callBackOnFailure).as(message.name).isEqualTo(callBack);
-            assertThat(parsed.size).isEqualTo(message.bytes.length);
-            // the id is the 4 bytes after the magic
-            long id = ByteBuffer.wrap(message.bytes).getInt(4);
-            assertThat(parsed.id).as(message.name).isEqualTo(id);
+            assertThat(header.callBackOnFailure()).as(message.name).isEqualTo(callBack);
             if (callBack)
-                expectingFailure.add(id);
+                expectingFailure.add(header.id);
         }
         assertThat(expectingFailure).isNotEmpty();
-        Dse51Fixtures.Message ack = DSE51.messages("gossip-digest-ack").get(0);
-        frame.add(ack.bytes);
+        frame.add(DSE51.messages("gossip-digest-ack").get(0).bytes);
 
-        InetAddressAndPort coordinator = InetAddressAndPort.getByName(repair.get(0).from);
         process(coordinator, frame);
 
         List<Long> answered = new ArrayList<>();
@@ -157,122 +163,37 @@ public class Dse51RepairMessageTest
             answered.add(response.left.id());
         }
         assertThat(answered).containsExactlyElementsOf(expectingFailure);
-        assertThat(DseCompatRefusals.count(DseCompat.REFUSED_DSE51_REPAIR_MESSAGE))
-        .isEqualTo(repair.size());
+        assertThat(DseCompatRefusals.count(DseCompat.REFUSED_DSE51_REPAIR_MESSAGE)).isEqualTo(repair.size());
         awaitReceived(1);
         assertThat(received.get(0).verb()).isEqualTo(Verb.GOSSIP_DIGEST_ACK);
     }
 
-    /** A {@code CLEANUP}, type 7, which DSE 5.1.51 never sent: one-way, so skipped with no answer, and counted. */
-    @Test
-    public void aCleanupIsSkippedWithoutAnAnswer() throws Throwable
-    {
-        Dse51Fixtures.Message validation = DSE51.messages("repair-full-sequential").stream()
-                                                .filter(m -> m.name.equals("VALIDATION_REQUEST"))
-                                                .findFirst().orElseThrow();
-        byte[] cleanup = Arrays.copyOf(validation.bytes, validation.bytes.length);
-        Message.Pre40RepairMessage parsed = parse(cleanup, VERSION_3014);
-        assertThat(parsed.typeName()).isEqualTo("VALIDATION_REQUEST");
-        assertThat(parsed.callBackOnFailure).isFalse();
-        // the type is the first byte of the payload, which the message ends with
-        int typeIndex = cleanup.length - payloadSize(cleanup);
-        assertThat(cleanup[typeIndex]).isEqualTo((byte) 0);
-        cleanup[typeIndex] = 7;
-        assertThat(parse(cleanup, VERSION_3014).typeName()).isEqualTo("CLEANUP");
-
-        byte[] ack = DSE51.messages("gossip-digest-ack").get(0).bytes;
-        process(InetAddressAndPort.getByName(validation.from), List.of(cleanup, ack));
-        awaitReceived(1);
-        assertThat(sent).isEmpty();
-        assertThat(DseCompatRefusals.count(DseCompat.REFUSED_DSE51_REPAIR_MESSAGE)).isEqualTo(1);
-    }
-
     /**
-     * A captured message with {@code CAL_BAC} whose type is changed to 9, which neither Apache Cassandra 3.x nor DSE
-     * 5.1 defines: skipped all the same, answered with a failure, as it asks for one, and counted.
-     */
-    @Test
-    public void aRepairMessageOfAnUnknownTypeIsAnsweredWithAFailure() throws Throwable
-    {
-        Dse51Fixtures.Message prepare = prepareMessage();
-        byte[] unknown = Arrays.copyOf(prepare.bytes, prepare.bytes.length);
-        int typeIndex = unknown.length - payloadSize(unknown);
-        assertThat(unknown[typeIndex]).isEqualTo((byte) 5);
-        unknown[typeIndex] = 9;
-        Message.Pre40RepairMessage parsed = parse(unknown, VERSION_3014);
-        assertThat(parsed.typeName()).isEqualTo("type 9");
-        assertThat(parsed.callBackOnFailure).isTrue();
-
-        InetAddressAndPort coordinator = InetAddressAndPort.getByName(prepare.from);
-        process(coordinator, List.of(unknown, DSE51.messages("gossip-digest-ack").get(0).bytes));
-        awaitReceived(1);
-        assertThat(sent).hasSize(1);
-        assertThat(sent.get(0).left.id()).isEqualTo(parsed.id);
-        assertFailureResponse(sent.get(0).left);
-        assertThat(DseCompatRefusals.count(DseCompat.REFUSED_DSE51_REPAIR_MESSAGE)).isEqualTo(1);
-    }
-
-    /**
-     * A captured message with {@code CAL_BAC} cut to an empty payload, which no repair message has: its type is not
-     * read, and it is skipped, answered with a failure and counted all the same.
-     */
-    @Test
-    public void aRepairMessageWithAnEmptyPayloadIsAnsweredWithAFailure() throws Throwable
-    {
-        Dse51Fixtures.Message prepare = prepareMessage();
-        int payloadStart = prepare.bytes.length - payloadSize(prepare.bytes);
-        byte[] empty = Arrays.copyOf(prepare.bytes, payloadStart);
-        ByteBuffer.wrap(empty).putInt(payloadStart - 4, 0);
-        assertThat(payloadSize(empty)).isZero();
-        Message.Pre40RepairMessage parsed = parse(empty, VERSION_3014);
-        assertThat(parsed.type).isEqualTo(-1);
-        assertThat(parsed.typeName()).isEqualTo("of unknown type");
-        assertThat(parsed.size).isEqualTo(empty.length);
-
-        InetAddressAndPort coordinator = InetAddressAndPort.getByName(prepare.from);
-        process(coordinator, List.of(empty, DSE51.messages("gossip-digest-ack").get(0).bytes));
-        awaitReceived(1);
-        assertThat(sent).hasSize(1);
-        assertThat(sent.get(0).left.id()).isEqualTo(parsed.id);
-        assertFailureResponse(sent.get(0).left);
-        assertThat(DseCompatRefusals.count(DseCompat.REFUSED_DSE51_REPAIR_MESSAGE)).isEqualTo(1);
-    }
-
-    /**
-     * A repair message too large for one frame (the frames of a large message, which do not hold it whole) is refused
-     * on its first frame, answered with a failure, as it asks for one, and counted; the bytes of its other frames are
-     * skipped, and the connection reads the next message. The type is told when the first frame holds the first byte of
-     * the payload, and not otherwise; the failure response, which the header asks for, is sent either way.
+     * A repair message too large for one frame (the frames of a large message, which do not hold it whole) is refused,
+     * answered with a failure, as it asks for one, and counted; the connection reads the next message.
      */
     @Test
     public void aRepairMessageInSeveralFramesIsAnsweredWithAFailure() throws Throwable
     {
-        Dse51Fixtures.Message prepare = prepareMessage();
+        Dse51Fixtures.Message prepare = DSE51.messages("repair-incremental").stream()
+                                             .filter(m -> m.name.equals("PREPARE_MESSAGE"))
+                                             .findFirst().orElseThrow();
         InetAddressAndPort coordinator = InetAddressAndPort.getByName(prepare.from);
-        long id = ByteBuffer.wrap(prepare.bytes).getInt(4);
+        long id = header(prepare.bytes, coordinator).id;
         int payloadStart = prepare.bytes.length - payloadSize(prepare.bytes);
+        byte[] first = Arrays.copyOfRange(prepare.bytes, 0, payloadStart + 1);
+        byte[] rest = Arrays.copyOfRange(prepare.bytes, payloadStart + 1, prepare.bytes.length);
         byte[] ack = DSE51.messages("gossip-digest-ack").get(0).bytes;
-        // the first frame ends after the type, or right before it
-        for (int firstFrame : new int[]{ payloadStart + 1, payloadStart })
-        {
-            sent.clear();
-            received.clear();
-            DseCompatRefusals.reset();
-            byte[] first = Arrays.copyOfRange(prepare.bytes, 0, firstFrame);
-            byte[] rest = Arrays.copyOfRange(prepare.bytes, firstFrame, prepare.bytes.length);
-            assertThat(parse(first, VERSION_3014).typeName()).isEqualTo(firstFrame > payloadStart ? "PREPARE_MESSAGE"
-                                                                                                  : "of unknown type");
-            processFrames(coordinator, new FrameDecoder.IntactFrame(false, ShareableBytes.wrap(ByteBuffer.wrap(first))),
-                          new FrameDecoder.IntactFrame(false, ShareableBytes.wrap(ByteBuffer.wrap(rest))),
-                          new FrameDecoder.IntactFrame(true, ShareableBytes.wrap(ByteBuffer.wrap(ack))));
-            awaitReceived(1);
-            assertThat(received.get(0).verb()).isEqualTo(Verb.GOSSIP_DIGEST_ACK);
-            assertThat(sent).hasSize(1);
-            assertThat(sent.get(0).right).isEqualTo(coordinator);
-            assertThat(sent.get(0).left.id()).isEqualTo(id);
-            assertFailureResponse(sent.get(0).left);
-            assertThat(DseCompatRefusals.count(DseCompat.REFUSED_DSE51_REPAIR_MESSAGE)).isEqualTo(1);
-        }
+        processFrames(coordinator, new FrameDecoder.IntactFrame(false, ShareableBytes.wrap(ByteBuffer.wrap(first))),
+                      new FrameDecoder.IntactFrame(false, ShareableBytes.wrap(ByteBuffer.wrap(rest))),
+                      new FrameDecoder.IntactFrame(true, ShareableBytes.wrap(ByteBuffer.wrap(ack))));
+        awaitReceived(1);
+        assertThat(received.get(0).verb()).isEqualTo(Verb.GOSSIP_DIGEST_ACK);
+        assertThat(sent).hasSize(1);
+        assertThat(sent.get(0).right).isEqualTo(coordinator);
+        assertThat(sent.get(0).left.id()).isEqualTo(id);
+        assertFailureResponse(sent.get(0).left);
+        assertThat(DseCompatRefusals.count(DseCompat.REFUSED_DSE51_REPAIR_MESSAGE)).isEqualTo(1);
     }
 
     /**
@@ -285,8 +206,7 @@ public class Dse51RepairMessageTest
         Dse51Fixtures.Message read = DSE51.messages("rlac-read").get(0);
         byte[] thrift = Arrays.copyOf(read.bytes, read.bytes.length);
         InetAddressAndPort coordinator = InetAddressAndPort.getByName(read.from);
-        Message.Header header = Message.serializer.extractHeader(ByteBuffer.wrap(thrift), coordinator, approxTime.now(),
-                                                                 VERSION_3014);
+        Message.Header header = header(thrift, coordinator);
         assertThat(header.verb).isIn(Verb.READ_REQ, Verb.RANGE_REQ);
         assertThat(header.callBackOnFailure()).isTrue();
         // the payload: the kind of the command, then its flags
@@ -302,23 +222,72 @@ public class Dse51RepairMessageTest
         assertThat(DseCompatRefusals.count(DseCompat.REFUSED_DSE51_THRIFT_READ)).isEqualTo(1);
     }
 
-    /** Outside DSE_5_1 the parsing gives nothing: the verb id refuses the message, as before. */
+    /**
+     * The captured reads of a table restricted to rows (RESTRICT ROWS), whose row filter holds DSE 5.1's row-level
+     * access control as a user expression: refused when read, never served without it, answered with a failure
+     * response each, as they ask for one, and counted; the connection reads the next message.
+     */
+    @Test
+    public void theReadsWithRowLevelAccessControlAreAnsweredWithFailures() throws Throwable
+    {
+        List<Dse51Fixtures.Message> reads = DSE51.messages("rlac-read");
+        InetAddressAndPort coordinator = InetAddressAndPort.getByName(reads.get(0).from);
+        List<byte[]> frame = new ArrayList<>();
+        List<Long> ids = new ArrayList<>();
+        for (Dse51Fixtures.Message read : reads)
+        {
+            frame.add(read.bytes);
+            ids.add(header(read.bytes, coordinator).id);
+        }
+        frame.add(DSE51.messages("gossip-digest-ack").get(0).bytes);
+
+        process(coordinator, frame);
+        awaitReceived(1);
+        List<Long> answered = new ArrayList<>();
+        for (Pair<Message<?>, InetAddressAndPort> response : sent)
+        {
+            assertThat(response.right).isEqualTo(coordinator);
+            assertFailureResponse(response.left);
+            answered.add(response.left.id());
+        }
+        assertThat(answered).containsExactlyElementsOf(ids);
+        assertThat(DseCompatRefusals.count(DseCompat.REFUSED_DSE51_RLAC_READ)).isEqualTo(reads.size());
+    }
+
+    /** Outside DSE_5_1 the verb id 32 is not one of the pre-4.0 dialect: the header fails, as before. */
     @Test
     public void outsideTheModeTheVerbIdIsRefused() throws Throwable
     {
         byte[] prepare = DSE51.messages("repair-incremental").get(0).bytes;
-        // in DSE_6, where the dialect is open too, the verb id fails the header, which closes the connection, as before
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-        assertThat(parse(prepare, VERSION_3014)).isNull();
         InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.1");
-        assertThatThrownBy(() -> Message.serializer.extractHeader(ByteBuffer.wrap(prepare), peer, 0, VERSION_3014))
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage("Unknown verb id 32");
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
-        assertThat(parse(prepare, VERSION_3014)).isNull();
-        // at 4.0 or later there is no pre-4.0 message to parse
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
-        assertThat(parse(prepare, MessagingService.VERSION_40)).isNull();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
+        assertThatThrownBy(() -> header(prepare, peer))
+        .isInstanceOf(Message.InvalidPre40MessageException.class)
+        .hasMessageContaining("verb id 32, not a verb of the pre-4.0 dialect");
+        assertThat(DseCompatRefusals.count(DseCompat.REFUSED_DSE51_REPAIR_MESSAGE)).isZero();
+    }
+
+    /** Outside DSE_5_1 the verb id 32 is unknown at 4.0 and later too, as before; the stub verb has no metrics. */
+    @Test
+    public void outsideTheModeVerbId32IsUnknown()
+    {
+        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.NONE,
+                                                                             StorageCompatibilityMode.DSE_6_8 })
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            assertThatThrownBy(() -> Verb.fromId(32)).as(mode.name())
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("Unknown verb id 32");
+        }
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        assertThat(Verb.fromId(32)).isSameAs(Verb._DSE51_REPAIR);
+        // a refused message records its wait latency, so only a fresh instance tells
+        assertThat(new MessagingMetrics().internalLatency).doesNotContainKey(Verb._DSE51_REPAIR);
+    }
+
+    private static Message.Header header(byte[] message, InetAddressAndPort from) throws Exception
+    {
+        return Message.serializer.extractHeader(ByteBuffer.wrap(message), from, approxTime.now(), VERSION_3014);
     }
 
     /**
@@ -424,19 +393,6 @@ public class Dse51RepairMessageTest
         {
             channel.finishAndReleaseAll();
         }
-    }
-
-    /** The captured {@code PREPARE_MESSAGE} of the incremental repair, which asks for a failure response. */
-    private static Dse51Fixtures.Message prepareMessage() throws Exception
-    {
-        return DSE51.messages("repair-incremental").stream()
-                    .filter(m -> m.name.equals("PREPARE_MESSAGE"))
-                    .findFirst().orElseThrow();
-    }
-
-    private static Message.Pre40RepairMessage parse(byte[] message, int version) throws Exception
-    {
-        return Message.serializer.pre40RepairMessage(ByteBuffer.wrap(message), version);
     }
 
     private void awaitReceived(int count)

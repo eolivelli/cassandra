@@ -19,6 +19,7 @@ package org.apache.cassandra.net;
 
 import com.google.common.base.Preconditions;
 import com.google.common.primitives.Ints;
+import com.google.common.primitives.Longs;
 import org.apache.cassandra.db.TypeSizes;
 import org.apache.cassandra.io.IVersionedSerializer;
 import org.apache.cassandra.io.util.DataInputPlus;
@@ -53,10 +54,7 @@ public final class ForwardingInfo implements Serializable
     }
 
     /**
-     * @return {@code true} if all host are to use the same message id, {@code false} otherwise. Starting with 4.0 and
-     * above, we should be reusing the same id, always, but it won't always be true until 3.0/3.11 are phased out.
-     * In a DSE compatibility mode, a DSE 6 or DSE 5.1 coordinator lists an id of its own for each target, as
-     * Cassandra 3.0 did.
+     * @return {@code true} if all the targets get the message under {@code id} (never from a DSE 6 coordinator)
      */
     public boolean useSameMessageID(long id)
     {
@@ -76,11 +74,7 @@ public final class ForwardingInfo implements Serializable
             biConsumer.accept(messageIds[i], targets.get(i));
     }
 
-    /**
-     * Serializer; below {@link MessagingService#VERSION_40} (the pre-4.0 dialect of the DSE compatibility modes)
-     * the count and the message ids are 4-byte ints and the addresses carry no port, the {@code FWD_TO} layout of
-     * Cassandra 3.0.
-     */
+    /** Below 4.0 (DSE 6 mode), the Cassandra 3.0 {@code FWD_TO} layout: int count and ids, addresses without port. */
     static final IVersionedSerializer<ForwardingInfo> serializer = new IVersionedSerializer<ForwardingInfo>()
     {
         public void serialize(ForwardingInfo forwardTo, DataOutputPlus out, int version) throws IOException
@@ -127,9 +121,10 @@ public final class ForwardingInfo implements Serializable
 
         public ForwardingInfo deserialize(DataInputPlus in, int version) throws IOException
         {
-            boolean pre40 = DseCompat.isPre40Layout(version);
-            assert pre40 || version >= VERSION_40;
-            int count = pre40 ? in.readInt() : in.readUnsignedVInt32();
+            if (DseCompat.isPre40Layout(version))
+                return deserializePre40(in, version);
+            assert version >= VERSION_40;
+            int count = in.readUnsignedVInt32();
 
             long[] ids = new long[count];
             List<InetAddressAndPort> targets = new ArrayList<>(count);
@@ -137,10 +132,32 @@ public final class ForwardingInfo implements Serializable
             for (int i = 0; i < count; i++)
             {
                 targets.add(inetAddressAndPortSerializer.deserialize(in, version));
-                ids[i] = pre40 ? in.readInt() : in.readUnsignedVInt32();
+                ids[i] = in.readUnsignedVInt32();
             }
 
             return new ForwardingInfo(targets, ids);
+        }
+
+        /**
+         * Nothing is sized from the count the peer sent: a count larger than the targets that follow fails at the end
+         * of the value, which the reader of pre-4.0 params bounds by its declared length.
+         */
+        private ForwardingInfo deserializePre40(DataInputPlus in, int version) throws IOException
+        {
+            int count = in.readInt();
+            if (count < 0)
+                throw new IOException("The pre-4.0 param FWD_TO has a negative count of targets: " + count);
+
+            List<Long> ids = new ArrayList<>();
+            List<InetAddressAndPort> targets = new ArrayList<>();
+
+            for (int i = 0; i < count; i++)
+            {
+                targets.add(inetAddressAndPortSerializer.deserialize(in, version));
+                ids.add((long) in.readInt());
+            }
+
+            return new ForwardingInfo(targets, Longs.toArray(ids));
         }
     };
 }

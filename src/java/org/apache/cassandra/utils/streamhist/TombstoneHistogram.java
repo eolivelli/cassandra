@@ -19,7 +19,6 @@ package org.apache.cassandra.utils.streamhist;
 
 import java.io.IOException;
 
-import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.TypeSizes;
 import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.io.ISerializer;
@@ -27,6 +26,7 @@ import org.apache.cassandra.io.sstable.SSTable;
 import org.apache.cassandra.io.sstable.format.Version;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.utils.streamhist.StreamingTombstoneHistogramBuilder.DataHolder;
 
 /**
@@ -75,8 +75,7 @@ public class TombstoneHistogram
     {
         if (version.hasUIntDeletionTime())
             return HistogramSerializer.instance;
-        // the 3.x sstables written for DSE 5.1 (big me) carry the maximum bin size as Cassandra 3.x writes it
-        if (version.hasPre40Encoding() && DatabaseDescriptor.isDse51SSTableOutput())
+        if (version.hasPre40Encoding() && DseCompat.writesForDse51())
             return Pre40HistogramSerializer.instance;
         return LegacyHistogramSerializer.instance;
     }
@@ -202,10 +201,8 @@ public class TombstoneHistogram
     }
 
     /**
-     * The serializer of the 3.x sstables written in the DSE 5.1 compatibility mode (big {@code me}): the layout of
-     * {@link LegacyHistogramSerializer}, with the maximum bin size Cassandra 3.x and DSE 5.1 write, that of the builder
-     * ({@link SSTable#TOMBSTONE_HISTOGRAM_BIN_SIZE}), in place of the number of bins, which DSE 5.1 would take for the
-     * maximum of the histogram it reads.
+     * Big {@code me} in the DSE 5.1 mode: the legacy layout with the maximum bin size first, as Cassandra 3.x writes
+     * it, not the number of bins, which DSE 5.1 would take for that maximum.
      */
     public static class Pre40HistogramSerializer extends LegacyHistogramSerializer
     {

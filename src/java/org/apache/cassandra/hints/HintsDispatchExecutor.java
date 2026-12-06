@@ -390,6 +390,17 @@ final class HintsDispatchExecutor
                 }
                 catch (FSReadError e)
                 {
+                    // DSE's file (version -1, loaded only in the DSE 6 mode) stays as written, read again at the next
+                    // start, never sent to the disk failure policy
+                    if (descriptor.version == HintsDescriptor.VERSION_DSE_6)
+                    {
+                        logger.warn("Marked DSE 6 hints file {} as corrupt, left in place: {}", descriptor.fileName(),
+                                    String.valueOf(e.getCause()));
+                        logger.debug("Read error on DSE 6 hints file {}", descriptor.fileName(), e);
+                        store.cleanUp(descriptor);
+                        store.markCorrupted(descriptor);
+                        continue;
+                    }
                     logger.error(String.format("Failed to dispatch hints file %s: file is corrupted", descriptor.fileName()), e);
                     store.cleanUp(descriptor);
                     store.markCorrupted(descriptor);
@@ -454,6 +465,9 @@ final class HintsDispatchExecutor
 
         private void dropOrConvert(HintsDescriptor descriptor)
         {
+            // a DSE 6 file for a host not in the ring stays as DSE wrote it
+            if (descriptor.version == HintsDescriptor.VERSION_DSE_6)
+                return;
             if (SKIP_REWRITING_HINTS_ON_HOST_LEFT.getBoolean())
             {
                 logger.debug("Host {} is no longer a member of cluster, dropping hints", descriptor.hostId);
@@ -484,9 +498,7 @@ final class HintsDispatchExecutor
 
             // Use the minimum of peer's messaging version and storage compatibility mode's version.
             // This ensures hints written with the storage-compatible version can be dispatched using the
-            // encoded path without deserialization, as long as the peer supports that version. With
-            // storage_compatibility_mode DSE_5_1 the hints are written at 11: a DSE 5.1 peer, at 11, gets them as
-            // stored, a peer of this software, capped at 12, decoded and encoded again.
+            // encoded path without deserialization, as long as the peer supports that version.
             int dispatchVersion = Math.min(optVersion.get(), StorageCompatibilityMode.current().storageMessagingVersion());
 
             try (HintsDispatcher dispatcher = HintsDispatcher.create(file, rateLimiter, address, descriptor.hostId, dispatchVersion, shouldAbort))

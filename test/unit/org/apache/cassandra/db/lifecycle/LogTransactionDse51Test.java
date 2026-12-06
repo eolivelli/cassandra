@@ -26,46 +26,47 @@ import org.junit.Before;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.io.sstable.format.SSTableFormat;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.sstable.format.big.BigFormat;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.MockSchema;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * The transaction log tests of {@link LogTransactionTest}, every one of them, with
- * {@code storage_compatibility_mode: DSE_5_1} and the {@code big} format the mode writes: the records then name the
- * sstables by their path without the trailing component separator, with the remove records' update time taken over
- * every file, in milliseconds ({@link DseTransactionLogs}), and every path of a transaction (tracking new and obsolete
- * sstables, untracking, commit, abort, the listing of temporary files, the clean-up at start) works on them as on the
- * records written without the mode.
+ * {@code storage_compatibility_mode: DSE_5_1} and the {@code big} format (version {@code oa} here, as tools write
+ * in the mode; the node writes {@code nb}): the records then name the sstables by their path without the trailing
+ * component separator, with the remove records' update time taken over every file, in milliseconds
+ * ({@link DseTransactionLogs}), and every path of a transaction (tracking new and obsolete sstables, untracking,
+ * commit, abort, the listing of temporary files, the clean-up at start) works on them as without the mode.
  */
 public class LogTransactionDse51Test extends LogTransactionTest
 {
     private static final String KEYSPACE_DSE51 = "TransactionLogsDse51Test";
 
-    private InternodeCompatibilityMode modeBefore;
+    private StorageCompatibilityMode modeBefore;
     private SSTableFormat<?, ?> formatBefore;
 
     @Before
     public void dse51Mode()
     {
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         formatBefore = DatabaseDescriptor.getSelectedSSTableFormat();
         DatabaseDescriptor.setSelectedSSTableFormat(DatabaseDescriptor.getSSTableFormats().get(BigFormat.NAME));
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
-        assertThat(DatabaseDescriptor.isDse51SSTableOutput()).isTrue();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        assertThat(DseCompat.writesForDse51()).isTrue();
         assertThat(BigFormat.isSelected()).isTrue();
     }
 
     @After
     public void restoreMode()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         DatabaseDescriptor.setSelectedSSTableFormat(formatBefore);
     }
 

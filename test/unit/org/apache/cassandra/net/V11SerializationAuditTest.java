@@ -27,7 +27,6 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.regex.Pattern;
 
 import org.junit.After;
 import org.junit.Before;
@@ -35,7 +34,6 @@ import org.junit.Test;
 
 import org.apache.cassandra.batchlog.Batch;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.Operator;
@@ -118,6 +116,7 @@ import static org.apache.cassandra.locator.InetAddressAndPort.Serializer.inetAdd
 import static org.apache.cassandra.net.MessagingService.VERSION_3014;
 import static org.apache.cassandra.net.NoPayload.noPayload;
 import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
+import static org.apache.cassandra.utils.StorageCompatibilityMode.DSE_6_8;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -149,7 +148,7 @@ public class V11SerializationAuditTest extends CQLTester
     /** Where the address starts in a pre-4.0 message: after the magic, the id and the creation time. */
     private static final int ADDRESS_OFFSET = 12;
 
-    private InternodeCompatibilityMode modeBefore;
+    private StorageCompatibilityMode modeBefore;
     private WithProperties allowDdl;
 
     private static InetAddressAndPort peer(String address)
@@ -167,9 +166,8 @@ public class V11SerializationAuditTest extends CQLTester
     @Before
     public void dse6Mode()
     {
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-        // the tables of these tests are created in DSE_6 mode, whose schema freeze the property lifts
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
         allowDdl = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true);
     }
 
@@ -177,7 +175,44 @@ public class V11SerializationAuditTest extends CQLTester
     public void restoreMode()
     {
         allowDdl.close();
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
+    }
+
+    /**
+     * In DSE 5.1 compatibility mode the same verbs and payloads round trip at version 11, the pre-4.0 layout DSE 5.1
+     * speaks (Apache Cassandra 3.11's), and the same verbs are refused, as in the DSE 6 compatibility mode.
+     */
+    @Test
+    public void everyPayloadRoundTripsAtVersion11InDse51Mode() throws Throwable
+    {
+        Audit[] audits = { this::everyVerbEitherMapsToThe30DialectOrIsRefused,
+                           this::refusedVerbsAreNotSerialized,
+                           this::requestsRoundTripAtVersion11,
+                           this::responsesRoundTripAtVersion11,
+                           this::headerAndFlagParamBytes,
+                           this::failureResponseBytes,
+                           this::forwardingParamBytes,
+                           this::columnFilterAtVersion11,
+                           this::readResponseAtVersion11,
+                           this::reconciliationFlagIsNotSentAtVersion11,
+                           this::optimizerOptionsAreNotSentAtVersion11,
+                           this::responseReadAtVersion11SerializesAtVersion11,
+                           this::pre40ResponseExpiresWithItsCallback,
+                           this::pre40PayloadWithoutCallbackIsSkipped,
+                           this::hintAcknowledgementAtVersion11,
+                           this::headerParamsRoundTripAtVersion11,
+                           this::extendedDeletionTimesAreNeverSentAtVersion11 };
+        for (Audit audit : audits)
+        {
+            // each in the mode: some end with another mode
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+            audit.run();
+        }
+    }
+
+    private interface Audit
+    {
+        void run() throws Throwable;
     }
 
     @Test
@@ -363,55 +398,6 @@ public class V11SerializationAuditTest extends CQLTester
     }
 
     /**
-     * In DSE 5.1 compatibility mode the same verbs and payloads round trip at version 11, the pre-4.0 layout DSE 5.1
-     * speaks (Apache Cassandra 3.11's), and the same verbs are refused; the params, the read commands, responses and
-     * filters, the optimizer options, the response expiry, the hint acknowledgements, the refusal of deletion times
-     * past 2038 (naming DSE 5.1) and the encoding of a LIVE complex deletion, LIVE for DSE 5.1's 32-bit reader too, are
-     * those of the DSE 6 compatibility mode.
-     */
-    @Test
-    public void everyPayloadRoundTripsAtVersion11InDse51Mode() throws Throwable
-    {
-        Audit[] audits = { this::everyVerbEitherMapsToThe30DialectOrIsRefused,
-                           this::refusedVerbsAreNotSerialized,
-                           this::requestsRoundTripAtVersion11,
-                           this::responsesRoundTripAtVersion11,
-                           this::headerAndFlagParamBytes,
-                           this::failureResponseBytes,
-                           this::forwardingParamBytes,
-                           this::columnFilterAtVersion11,
-                           this::readResponseAtVersion11,
-                           this::reconciliationFlagIsNotSentAtVersion11,
-                           this::optimizerOptionsAreNotSentAtVersion11,
-                           this::responseReadAtVersion11SerializesAtEveryVersion,
-                           this::pre40ResponseExpiresWithItsCallback,
-                           this::pre40PayloadWithoutCallbackIsSkipped,
-                           this::hintAcknowledgementAtVersion11,
-                           this::headerParamsRoundTripAtVersion11,
-                           this::extendedDeletionTimesAreNeverSentAtVersion11,
-                           // a LIVE complex deletion sent to a DSE 5.1 node is LIVE for it, as for a DSE 6 node
-                           this::liveComplexDeletionIsLiveForA32BitReader };
-        for (Audit audit : audits)
-        {
-            // each in the mode: some end with the mode off
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
-            audit.run();
-        }
-    }
-
-    private interface Audit
-    {
-        void run() throws Throwable;
-    }
-
-    /** The DSE release the texts of the mode the test runs in name. */
-    private static String expectedSource()
-    {
-        return DatabaseDescriptor.getInternodeCompatibilityMode() == InternodeCompatibilityMode.DSE_5_1 ? "DSE 5.1"
-                                                                                                        : "DSE 6";
-    }
-
-    /**
      * The header: magic, int id, int creation time, the sender's address with a 1-byte length and
      * no port, int verb id, int param count, then each param as its UTF-8 alias, an int length and the value, and the
      * payload as an int length and the bytes. A flag travels as a param with the single byte 0 as value.
@@ -553,7 +539,7 @@ public class V11SerializationAuditTest extends CQLTester
     /**
      * A filtered read above CL ONE carries the NEEDS_RECONCILIATION flag (CASSANDRA-19018), bit 4 of the flags byte. The
      * 3.0 layout has only the digest, thrift and index bits: at version 11 the bit is left out, and the
-     * DSE replica filters strictly as before; from 4.0 on it is sent as usual.
+     * DSE replica filters strictly; from 4.0 on it is sent.
      */
     @Test
     public void reconciliationFlagIsNotSentAtVersion11() throws Throwable
@@ -600,8 +586,8 @@ public class V11SerializationAuditTest extends CQLTester
         assertEquals(0, readCommandFlags(transientRead, VERSION_3014));
         assertEquals(ACCEPTS_TRANSIENT_BIT, readCommandFlags(transientRead, MessagingService.VERSION_40));
 
-        // with the mode off version 10 keeps the flags it had before the mode existed (the DSE <-> CC migration path)
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        // With the mode off, version 10 keeps the migration layout's flags.
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         assertEquals(RECONCILIATION_BIT, readCommandFlags(read, MessagingService.VERSION_30));
         assertEquals(ACCEPTS_TRANSIENT_BIT, readCommandFlags(transientRead, MessagingService.VERSION_30));
     }
@@ -609,7 +595,7 @@ public class V11SerializationAuditTest extends CQLTester
     /**
      * The SAI optimizer options of a row filter (CNDB-19234) are on the wire from {@code VERSION_DS_20} only. A read
      * without them ({@link OptimizerOptions#NONE}, every read without a {@code WITH optimizer_options} clause) is
-     * written at version 11 as before: nothing is written for the options, so the filter's bytes are those it has at
+     * written at version 11 with nothing for the options, so the filter's bytes are those it has at
      * {@code VERSION_40}, where neither options nor index hints exist, and the read round-trips with no byte left over.
      * A read with options cannot be written at 11 (in {@code DSE_6} the coordinator refuses it first).
      */
@@ -706,10 +692,11 @@ public class V11SerializationAuditTest extends CQLTester
 
     /**
      * A response read at 11 carries the generic REQUEST_RSP verb. While its callback is registered it can be sized and
-     * serialized again at any version, both through the serializer of the request's response verb (as in HCD 1.2).
+     * serialized again at 10 and 11 through the serializer of the request's response verb (as in HCD 1.2). From 4.0 on
+     * a verb without a serializer has none, with the mode or without it.
      */
     @Test
-    public void responseReadAtVersion11SerializesAtEveryVersion() throws Throwable
+    public void responseReadAtVersion11SerializesAtVersion11() throws Throwable
     {
         createTable("CREATE TABLE %s (k int, c int, v text, PRIMARY KEY (k, c))");
         TableMetadata metadata = currentTableMetadata();
@@ -721,12 +708,24 @@ public class V11SerializationAuditTest extends CQLTester
             Message<?> response = request.responseWith(ReadResponse.createDigestResponse(EmptyIterators.unfilteredPartition(metadata), read));
             Message<?> received = roundTrip(response, Verb.REQUEST_RSP.id);
             assertSame(Verb.REQUEST_RSP, received.verb());
-            for (int version : new int[]{ MessagingService.VERSION_40, MessagingService.current_version })
+            for (int version : new int[]{ MessagingService.VERSION_30, VERSION_3014 })
             {
                 try (DataOutputBuffer out = new DataOutputBuffer())
                 {
                     Message.serializer.serialize(received, out, version);
                     assertEquals("version " + version, received.serializedSize(version), out.getLength());
+                }
+            }
+            for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ modeBefore, DSE_6_8 })
+            {
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
+                for (int version : new int[]{ MessagingService.VERSION_40, MessagingService.current_version })
+                {
+                    try (DataOutputBuffer out = new DataOutputBuffer())
+                    {
+                        assertThrows(mode + ", version " + version, NullPointerException.class,
+                                     () -> Message.serializer.serialize(received, out, version));
+                    }
                 }
             }
         }
@@ -785,7 +784,7 @@ public class V11SerializationAuditTest extends CQLTester
         }
     }
 
-    /** The payload of a pre-4.0 response nobody waits for is skipped, and counted. */
+    /** The payload of a pre-4.0 response nobody waits for is skipped. */
     @Test
     public void pre40PayloadWithoutCallbackIsSkipped() throws Throwable
     {
@@ -794,14 +793,12 @@ public class V11SerializationAuditTest extends CQLTester
                                                     .from(PEER)
                                                     .build();
         byte[] bytes = serialize(response);
-        long skippedBefore = Message.Serializer.skippedPayloadsPre40();
         try (DataInputBuffer in = new DataInputBuffer(bytes))
         {
             Message<?> received = Message.serializer.deserialize(in, PEER, VERSION_3014);
             assertEquals(0, in.available());
             assertNull(received.payload);
         }
-        assertEquals(skippedBefore + 1, Message.Serializer.skippedPayloadsPre40());
     }
 
     /**
@@ -900,7 +897,8 @@ public class V11SerializationAuditTest extends CQLTester
 
     /**
      * The dialect has 32-bit deletion times (the last one early in 2038). The DSE 6 storage modes behave as HCD_1,
-     * under which no cell or tombstone carries a later one; if one ever did, sending it at 11 fails before anything is written.
+     * under which no cell or tombstone carries a later one; if one ever did, the message fails to serialize at 11 and
+     * is not sent.
      */
     @Test
     public void extendedDeletionTimesAreNeverSentAtVersion11() throws Throwable
@@ -909,7 +907,7 @@ public class V11SerializationAuditTest extends CQLTester
         StorageCompatibilityMode previous = DatabaseDescriptor.getStorageCompatibilityMode();
         try
         {
-            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
+            DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
             assertEquals(CellData.MAX_DELETION_TIME_2038_LEGACY_CAP, CellData.getVersionedMaxDeletiontionTime());
         }
         finally
@@ -950,9 +948,8 @@ public class V11SerializationAuditTest extends CQLTester
             {
                 IllegalStateException refused = assertThrows(e.getKey(), IllegalStateException.class, () -> Mutation.serializer.serialize(mutation, out, VERSION_3014));
                 assertTrue(e.getKey() + ": " + refused.getMessage(),
-                           refused.getMessage().matches(Pattern.quote(expectedSource()) +
-                                                        " compatibility mode: local deletion time \\d+ is past 2038 " +
-                                                        "and cannot be sent at messaging version " + VERSION_3014 +
+                           refused.getMessage().matches("DSE compatibility mode: local deletion time \\d+ is past " +
+                                                        "2038 and cannot be sent at messaging version " + VERSION_3014 +
                                                         ", whose deletion times are 32-bit"));
             }
             try (DataOutputBuffer out = new DataOutputBuffer())
@@ -973,10 +970,9 @@ public class V11SerializationAuditTest extends CQLTester
             {
                 IllegalStateException refused = assertThrows(marker.toString(), IllegalStateException.class,
                                                               () -> UnfilteredSerializer.serializer.serialize(marker, helper, out, VERSION_3014));
-                assertEquals(expectedSource() + " compatibility mode: local deletion time " + past2038 +
-                             " is past 2038 and cannot be sent at messaging version " + VERSION_3014 +
-                             ", whose deletion times are 32-bit", refused.getMessage());
-                assertEquals("nothing is written before the refusal", 0, out.getLength());
+                assertEquals("DSE compatibility mode: local deletion time " + past2038 + " is past 2038 and cannot " +
+                             "be sent at messaging version " + VERSION_3014 + ", whose deletion times are 32-bit",
+                             refused.getMessage());
             }
         }
         // within the cap on both sides, the boundary is sent and read back with both deletion times
@@ -1000,11 +996,11 @@ public class V11SerializationAuditTest extends CQLTester
         try (DataOutputBuffer out = new DataOutputBuffer())
         {
             IllegalStateException refused = assertThrows(IllegalStateException.class, () -> Mutation.serializer.serialize(pastCap.get("cell tombstone"), out, VERSION_3014));
-            assertEquals(expectedSource() + " compatibility mode: local deletion time " + past2038 +
-                         " is past 2038 and cannot be sent at messaging version " + VERSION_3014 +
-                         ", whose deletion times are 32-bit", refused.getMessage());
+            assertEquals("DSE compatibility mode: local deletion time " + past2038 + " is past 2038 and cannot be " +
+                         "sent at messaging version " + VERSION_3014 + ", whose deletion times are 32-bit",
+                         refused.getMessage());
         }
-        // the data of a read response is serialized again at 11 for a DSE coordinator, and refused there too
+        // the data of a read response built at the current version is serialized again at 11, and refused there too
         long nowInSec = FBUtilities.nowInSeconds();
         SinglePartitionReadCommand read = SinglePartitionReadCommand.fullPartitionRead(metadata, nowInSec, key);
         PartitionUpdate tombstone = pastCap.get("cell tombstone").getPartitionUpdate(metadata);
@@ -1015,7 +1011,7 @@ public class V11SerializationAuditTest extends CQLTester
         IllegalStateException refusedResponse =
             assertThrows(IllegalStateException.class,
                          () -> ReadResponse.serializer.serializedSize(pastCapResponse, VERSION_3014));
-        assertEquals(expectedSource() + " compatibility mode: local deletion time " + past2038 +
+        assertEquals("DSE compatibility mode: local deletion time " + past2038 +
                      " is past 2038 and cannot be sent at messaging version " + VERSION_3014 +
                      ", whose deletion times are 32-bit",
                      refusedResponse.getMessage());
@@ -1029,8 +1025,8 @@ public class V11SerializationAuditTest extends CQLTester
         Mutation within = new Mutation(PartitionUpdate.singleRowUpdate(metadata, key, BTreeRow.singleCellRow(clustering, BufferCell.tombstone(v, 1000, CellData.MAX_DELETION_TIME_2038_LEGACY_CAP))));
         roundTrip(Message.out(Verb.MUTATION_REQ, within), Verb.MUTATION_REQ.id);
 
-        // with the mode off the guard is not there, as before the mode existed
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        // With the mode off, a deletion time past 2038 is not refused.
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         try (DataOutputBuffer out = new DataOutputBuffer())
         {
             Mutation.serializer.serialize(pastCap.get("cell tombstone"), out, VERSION_3014);
@@ -1042,10 +1038,9 @@ public class V11SerializationAuditTest extends CQLTester
      * deletion for the first and none (LIVE) for the second, and the row layout then writes a deletion time for every
      * collection of the row. DSE 6 reads a deletion time as a timestamp and a 32-bit local deletion time, and takes it
      * for LIVE only when that time is {@code Integer.MAX_VALUE}: at 10 and 11 the LIVE one is encoded as Cassandra 3.0
-     * encodes it, so that a DSE 6 replica stores no deletion for the appended collection. From 4.0 on, in sstables
-     * (those of this test; the big me sstables of the DSE 5.1 mode are the exception) and with the mode off the bytes
-     * are unchanged: the local deletion time of LIVE is written as the header's minimum. DSE 5.1 (Cassandra 3.11's
-     * layout) reads it the same way: the audit of the DSE 5.1 mode runs this one too.
+     * encodes it, so that a DSE 6 replica stores no deletion for the appended collection, and so are the sstables the
+     * mode writes. From 4.0 on and with the mode off the bytes are unchanged: the local deletion time of LIVE is
+     * written as the header's minimum.
      */
     @Test
     public void liveComplexDeletionIsLiveForA32BitReader() throws Throwable
@@ -1074,20 +1069,19 @@ public class V11SerializationAuditTest extends CQLTester
 
         for (int version : new int[]{ MessagingService.VERSION_30, VERSION_3014 })
         {
-            Dse6DeletionTimeReader reader32 = new Dse6DeletionTimeReader(forMessaging, metadata);
-            Row read = writeAndRead(row, forMessaging, reader32, metadata, version);
+            Dse6DeletionTimeReader dse6 = new Dse6DeletionTimeReader(forMessaging, metadata);
+            Row read = writeAndRead(row, forMessaging, dse6, metadata, version);
             // the deletion times in column order: l1's, then l2's
-            assertEquals(version + ": " + reader32.localDeletionTimes,
-                         Arrays.asList((int) nowInSec, Integer.MAX_VALUE), reader32.localDeletionTimes);
-            assertEquals(Integer.MAX_VALUE - minLocalDeletionTime, (long) reader32.deltas.get(1));
+            assertEquals(version + ": " + dse6.localDeletionTimes,
+                         Arrays.asList((int) nowInSec, Integer.MAX_VALUE), dse6.localDeletionTimes);
+            assertEquals(Integer.MAX_VALUE - minLocalDeletionTime, (long) dse6.deltas.get(1));
             assertEquals(assigned, read.getComplexColumnData(l1).complexDeletion());
-            assertTrue(version + ": LIVE for " + expectedSource(),
-                       read.getComplexColumnData(l2).complexDeletion().isLive());
+            assertTrue(version + ": LIVE for DSE 6", read.getComplexColumnData(l2).complexDeletion().isLive());
             // and this software reads it back as it was
             assertEquals(row, writeAndRead(row, forMessaging, forMessaging, metadata, version));
         }
 
-        // a mutation carries the same row: sized as written, and LIVE for the 32-bit reader too
+        // a mutation carries the same row: sized as written, and LIVE for DSE 6 too
         Mutation mutation = new Mutation(update);
         for (int version : new int[]{ MessagingService.VERSION_30, VERSION_3014 })
         {
@@ -1113,36 +1107,38 @@ public class V11SerializationAuditTest extends CQLTester
                     DeserializationHelper.Flag flag = DeserializationHelper.Flag.FROM_REMOTE;
                     UnfilteredRowIteratorSerializer.Header partition =
                         UnfilteredRowIteratorSerializer.serializer.deserializeHeader(metadata, null, in, version, flag);
-                    Dse6DeletionTimeReader reader32 = new Dse6DeletionTimeReader(partition.sHeader, metadata);
+                    Dse6DeletionTimeReader dse6 = new Dse6DeletionTimeReader(partition.sHeader, metadata);
                     DeserializationHelper helper = new DeserializationHelper(metadata, version, flag);
-                    Row read = (Row) UnfilteredSerializer.serializer.deserialize(in, reader32, helper,
+                    Row read = (Row) UnfilteredSerializer.serializer.deserialize(in, dse6, helper,
                                                                                  BTreeRow.sortedBuilder());
-                    assertEquals(version + ": " + reader32.localDeletionTimes,
-                                 Arrays.asList((int) nowInSec, Integer.MAX_VALUE), reader32.localDeletionTimes);
-                    assertTrue(version + ": LIVE for " + expectedSource(),
-                               read.getComplexColumnData(l2).complexDeletion().isLive());
+                    assertEquals(version + ": " + dse6.localDeletionTimes,
+                                 Arrays.asList((int) nowInSec, Integer.MAX_VALUE), dse6.localDeletionTimes);
+                    assertTrue(version + ": LIVE for DSE 6", read.getComplexColumnData(l2).complexDeletion().isLive());
                 }
             }
         }
         roundTrip(Message.out(Verb.MUTATION_REQ, mutation), Verb.MUTATION_REQ.id);
 
-        // from 4.0 on the local deletion time of LIVE is the header's minimum (a zero delta), as before
+        // The 4.0 layout encodes LIVE with a zero delta from the header minimum.
         for (MessagingService.Version version : MessagingService.Version.values())
         {
             if (version.value < MessagingService.VERSION_40)
                 continue;
-            Dse6DeletionTimeReader reader32 = new Dse6DeletionTimeReader(forMessaging, metadata);
-            assertEquals(row, writeAndRead(row, forMessaging, reader32, metadata, version.value));
-            assertEquals(version + ": " + reader32.deltas, Arrays.asList(0L, 0L), reader32.deltas);
+            Dse6DeletionTimeReader dse6 = new Dse6DeletionTimeReader(forMessaging, metadata);
+            assertEquals(row, writeAndRead(row, forMessaging, dse6, metadata, version.value));
+            assertEquals(version + ": " + dse6.deltas, Arrays.asList(0L, 0L), dse6.deltas);
         }
-        // in sstables too, at the versions of the nb (VERSION_30) and oa/bti (VERSION_50) formats
+        // the bti sstables written in the mode, which DSE 6 reads after a rollback, encode it as at 10 and 11
         SerializationHeader forSSTable = new SerializationHeader(true, metadata, update.columns(), update.stats());
-        for (int version : new int[]{ MessagingService.VERSION_30, MessagingService.VERSION_50 })
-        {
-            Dse6DeletionTimeReader reader32 = new Dse6DeletionTimeReader(forSSTable, metadata);
-            assertEquals(row, writeAndRead(row, forSSTable, reader32, metadata, version));
-            assertEquals(version + ": " + reader32.deltas, Arrays.asList(0L, 0L), reader32.deltas);
-        }
+        Dse6DeletionTimeReader dse6SSTable = new Dse6DeletionTimeReader(forSSTable, metadata);
+        Row readSSTable = writeAndRead(row, forSSTable, dse6SSTable, metadata, MessagingService.VERSION_50);
+        assertEquals(dse6SSTable.localDeletionTimes.toString(),
+                     Arrays.asList((int) nowInSec, Integer.MAX_VALUE), dse6SSTable.localDeletionTimes);
+        assertTrue("LIVE for DSE 6", readSSTable.getComplexColumnData(l2).complexDeletion().isLive());
+        assertEquals(row, writeAndRead(row, forSSTable, forSSTable, metadata, MessagingService.VERSION_50));
+        execute("UPDATE %s SET l1 = [1], l2 = l2 + [2] WHERE k = 1 AND c = 1");
+        flush();
+        assertRows(execute("SELECT l1, l2 FROM %s WHERE k = 1 AND c = 1"), row(list(1), list(2)));
 
         // a read response carries the data at 10 and 11 as serialized at that version, and from 4.0 on as built
         SinglePartitionReadCommand command = SinglePartitionReadCommand.fullPartitionRead(metadata, nowInSec,
@@ -1191,16 +1187,24 @@ public class V11SerializationAuditTest extends CQLTester
             }
         }
 
-        // with the mode off nothing changes at 10 and 11 either, and a read response is not sent there, as before
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        // With the mode off, versions 10 and 11 keep the default encoding and refuse a read response.
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         UnfilteredPartitionIterator withoutMode = new SingletonUnfilteredPartitionIterator(update.unfilteredIterator());
         ReadResponse responseWithoutMode = ReadResponse.createDataResponse(withoutMode, command,
                                                                            RepairedDataInfo.NO_OP_REPAIRED_DATA_INFO);
+        // and sstables keep the default encoding, at the versions of the nb (VERSION_30) and oa/bti (VERSION_50)
+        // formats
+        for (int version : new int[]{ MessagingService.VERSION_30, MessagingService.VERSION_50 })
+        {
+            Dse6DeletionTimeReader dse6 = new Dse6DeletionTimeReader(forSSTable, metadata);
+            assertEquals(row, writeAndRead(row, forSSTable, dse6, metadata, version));
+            assertEquals(version + ": " + dse6.deltas, Arrays.asList(0L, 0L), dse6.deltas);
+        }
         for (int version : new int[]{ MessagingService.VERSION_30, VERSION_3014 })
         {
-            Dse6DeletionTimeReader reader32 = new Dse6DeletionTimeReader(forMessaging, metadata);
-            writeAndRead(row, forMessaging, reader32, metadata, version);
-            assertEquals(version + ": " + reader32.deltas, Arrays.asList(0L, 0L), reader32.deltas);
+            Dse6DeletionTimeReader dse6 = new Dse6DeletionTimeReader(forMessaging, metadata);
+            writeAndRead(row, forMessaging, dse6, metadata, version);
+            assertEquals(version + ": " + dse6.deltas, Arrays.asList(0L, 0L), dse6.deltas);
             try (DataOutputBuffer out = new DataOutputBuffer())
             {
                 assertThrows(AssertionError.class,
@@ -1212,9 +1216,9 @@ public class V11SerializationAuditTest extends CQLTester
     }
 
     /**
-     * With the mode off versions 10 and 11 keep what they did before the mode existed: the payload serializers that
-     * asserted 4.0 assert it, the size caches have no entry for them, and a 4.0 peer's value under a pre-4.0-only param
-     * id is skipped.
+     * With the mode off the pre-4.0 layouts are not used at versions 10 and 11: the payload serializers that assert 4.0
+     * assert it, the size caches have no entry for them, and a 4.0 peer's value under a pre-4.0-only param id is
+     * skipped.
      */
     @Test
     public void pre40LayoutsAreNotUsedWithTheModeOff() throws Throwable
@@ -1227,7 +1231,7 @@ public class V11SerializationAuditTest extends CQLTester
                                                                   PartitionRangeReadCommand.allDataRead(metadata, FBUtilities.nowInSeconds()));
         ForwardingInfo forwarding = new ForwardingInfo(Collections.singletonList(PEER), new long[]{ 1 });
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         for (int version : new int[]{ MessagingService.VERSION_30, VERSION_3014 })
         {
             try (DataOutputBuffer out = new DataOutputBuffer())
@@ -1251,7 +1255,7 @@ public class V11SerializationAuditTest extends CQLTester
             assertThrows(AssertionError.class, () -> ForwardingInfo.serializer.deserialize(new DataInputBuffer(anyBytes), version));
             assertThrows(AssertionError.class, () -> RequestFailureReason.serializer.deserialize(new DataInputBuffer(anyBytes), version));
             assertThrows(AssertionError.class, () -> InetAddressAndPort.FwdFrmSerializer.fwdFrmSerializer.pre40DeserializeWithLength(new DataInputBuffer(anyBytes), version, 4));
-            // the address-only layout (a 4- or 16-byte address, no port) is refused whatever the version, as before
+            // Address-only values are refused regardless of the version.
             for (byte[] addressOnly : new byte[][]{ { 4, 127, 0, 0, 42 }, ByteBuffer.allocate(17).put(0, (byte) 16).array() })
             {
                 assertEquals("pre-4.0 serialization size " + addressOnly[0],
@@ -1263,8 +1267,8 @@ public class V11SerializationAuditTest extends CQLTester
             assertEquals("Unknown serialization version: " + version, assertThrows(IllegalStateException.class, () -> counterMutation.serializedSize(version)).getMessage());
         }
 
-        // the ids of the pre-4.0-only params (2, 3, 4, 7): from a 4.0 peer their value is skipped, as before they existed,
-        // and the params after them are read as usual
+        // the ids of the pre-4.0-only params (2, 3, 4, 7): from a 4.0 peer their value is skipped, and the params after
+        // them are read
         Map<ParamType, Object> pre40Only = new HashMap<>();
         pre40Only.put(ParamType.FAILURE_RESPONSE, LegacyFlag.instance);
         pre40Only.put(ParamType.FAILURE_REASON, RequestFailureReason.READ_TOO_MANY_TOMBSTONES);

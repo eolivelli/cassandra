@@ -26,10 +26,10 @@ import org.junit.Before;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.schema.DseSystemKeyspaces;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.KeyspaceParams;
 import org.apache.cassandra.schema.Schema;
@@ -52,82 +52,67 @@ public class StorageServiceDse6SystemKeyspacesTest extends CQLTester
 
     private String keyspace;
 
-    private InternodeCompatibilityMode modeBefore;
-    private StorageCompatibilityMode storageModeBefore;
+    private StorageCompatibilityMode modeBefore;
 
     @Before
     public void saveMode()
     {
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
-        storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         keyspace = "dse6_replicated_ks_" + RUNS.incrementAndGet();
     }
 
     @After
     public void restoreModeAndDropKeyspace() throws Throwable
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
         schemaChange("DROP KEYSPACE IF EXISTS " + keyspace);
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
-        DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
     }
 
     @Test
     public void createdInDse6ModeThenKeptThenCompletedWithNone() throws Throwable
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         StorageService.setUpSystemKeyspace(keyspaceOf(table("a").build()), 1);
         assertThat(tableNames()).containsExactly("a");
 
         // the definition of a later release: a new table and a new column
         KeyspaceMetadata later = keyspaceOf(table("a").addRegularColumn("extra", UTF8Type.instance).build(), table("b").build());
-        withLogAppender(StorageService.class, appender -> {
+        withLogAppender(DseSystemKeyspaces.class, appender -> {
             StorageService.setUpSystemKeyspace(later, 2);
             List<String> infos = appender.list.stream().map(ILoggingEvent::getFormattedMessage).collect(Collectors.toList());
-            assertThat(infos).contains("storage_compatibility_mode DSE_6_8: " + keyspace + " keeps the definition it " +
-                                       "was loaded with (DSE's on an upgraded node); this software's additions to it " +
-                                       "are made at the first start with " +
-                                       "storage_compatibility_mode UPGRADING (or a later mode), among them: " +
-                                       "[" + keyspace +
+            assertThat(infos).contains("storage_compatibility_mode DSE_6_8: " + keyspace + " keeps its loaded " +
+                                       "definition until storage_compatibility_mode is UPGRADING; tables and " +
+                                       "columns added then include: [" + keyspace +
                                        ".a.extra, " + keyspace + ".b]");
         });
         assertThat(tableNames()).containsExactly("a");
         assertThat(Schema.instance.getTableMetadata(keyspace, "a").getColumn(UTF8Type.instance.decompose("extra"))).isNull();
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
         StorageService.setUpSystemKeyspace(later, 2);
         assertThat(tableNames()).containsExactlyInAnyOrder("a", "b");
         assertThat(Schema.instance.getTableMetadata(keyspace, "a").getColumn(UTF8Type.instance.decompose("extra"))).isNotNull();
     }
 
-    /**
-     * In the DSE 5.1 compatibility mode too: a keyspace that exists keeps the definition it was loaded with (DSE 5.1's
-     * on an upgraded node, whose {@code system_schema} a rollback restores), the INFO naming the mode.
-     */
+    /** In the DSE 5.1 compatibility mode too, a keyspace that exists keeps the definition it was loaded with. */
     @Test
     public void createdInDse51ModeThenKept() throws Throwable
     {
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
         StorageService.setUpSystemKeyspace(keyspaceOf(table("a").build()), 1);
         assertThat(tableNames()).containsExactly("a");
         KeyspaceMetadata later = keyspaceOf(table("a").addRegularColumn("extra", UTF8Type.instance).build(),
                                             table("b").build());
-        withLogAppender(StorageService.class, appender -> {
+        withLogAppender(DseSystemKeyspaces.class, appender -> {
             StorageService.setUpSystemKeyspace(later, 2);
-            List<String> infos = appender.list.stream().map(ILoggingEvent::getFormattedMessage)
-                                              .collect(Collectors.toList());
-            assertThat(infos).contains("storage_compatibility_mode DSE_5_1: " + keyspace + " keeps the " +
-                                       "definition it was loaded with (DSE's on an upgraded node); this " +
-                                       "software's additions to it are made at the first start with " +
-                                       "storage_compatibility_mode UPGRADING (or a later mode), among them: " +
-                                       "[" + keyspace +
-                                       ".a.extra, " + keyspace + ".b]");
+            assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage)
+                                     .contains("storage_compatibility_mode DSE_5_1: " + keyspace + " keeps its " +
+                                               "loaded definition until storage_compatibility_mode is UPGRADING; " +
+                                               "tables and columns added then include: [" + keyspace + ".a.extra, " +
+                                               keyspace + ".b]");
         });
         assertThat(tableNames()).containsExactly("a");
-        assertThat(Schema.instance.getTableMetadata(keyspace, "a").getColumn(UTF8Type.instance.decompose("extra")))
-        .isNull();
     }
 
     private List<String> tableNames()

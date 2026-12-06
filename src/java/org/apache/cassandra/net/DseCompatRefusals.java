@@ -22,37 +22,70 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.LongAdder;
 
-import com.google.common.annotations.VisibleForTesting;
+import org.apache.cassandra.config.DatabaseDescriptor;
 
 /**
- * Counts the requests this node refused because of the DSE 6 or DSE 5.1 compatibility mode, by reason: the message
- * features that cannot be sent to a DSE peer (verbs and reads the pre-4.0 dialect lacks), the messages of a DSE 5.1
- * peer this software does not serve (its repair messages, the reads of its Thrift clients and those with row-level
- * access control, its schema changes), the SAI indexes not created in the DSE 5.1 one and the upgrade's operational
- * guards (topology changes, repair, sstable rewrites, the schema freeze). The counters are
- * shown by {@code nodetool compatstatus} and in the periodic status line of the upgrade, so that an operator sees what
- * the upgrade window is holding back.
+ * Counts what this node refused because of the DSE compatibility modes, by what was refused: the message
+ * features that cannot be sent to a DSE peer, the statements DSE cannot follow and a refused start. The
+ * counters are shown by {@code nodetool compatstatus}, so that an operator sees what the upgrade window is holding
+ * back.
  * <p>
- * The reasons are free-form names chosen by the callers; a counter is created on first use.
+ * The counters are keyed by free-form names chosen by the callers; a counter is created on first use. New refusals
+ * take their text from {@link #refuse}.
  */
 public final class DseCompatRefusals
 {
     private static final ConcurrentMap<String, LongAdder> COUNTERS = new ConcurrentHashMap<>();
 
+    /** Why the storage compatibility mode refuses a request, as the refusal text says it. */
+    public enum Reason
+    {
+        DSE_PEERS_CANNOT_PARSE("DSE peers cannot parse it"),
+        UPGRADE_IN_PROGRESS("it is not available while the upgrade from DSE is in progress"),
+        ROLLBACK_UNREADABLE("DSE could not read what it writes after a rollback"),
+        NOT_ENFORCED("this software does not enforce them"),
+        NOT_SUPPORTED("this software does not support them; remove them on DSE as the preflight report says"),
+        THRIFT("this software does not serve Thrift clients; set start_rpc: false on the DSE 5.1 nodes");
+
+        public final String text;
+
+        Reason(String text)
+        {
+            this.text = text;
+        }
+    }
+
     private DseCompatRefusals()
     {
     }
 
-    /** Counts one refused request under the given reason. */
-    public static void refused(String reason)
+    /**
+     * Counts one refusal of {@code what} and returns its text:
+     * {@code storage_compatibility_mode <mode> refuses <what>: <reason>}.
+     */
+    public static String refuse(String what, Reason reason)
     {
-        COUNTERS.computeIfAbsent(reason, r -> new LongAdder()).increment();
+        refused(what);
+        return "storage_compatibility_mode " + DatabaseDescriptor.getStorageCompatibilityMode() + " refuses " + what +
+               ": " + reason.text;
     }
 
-    /** The number of requests refused so far under the given reason, zero if it never happened. */
-    public static long count(String reason)
+    /** {@link #refuse(String, Reason)} followed by {@code ; found: <found>}. */
+    public static String refuse(String what, Reason reason, Object found)
     {
-        LongAdder adder = COUNTERS.get(reason);
+        return refuse(what, reason) + "; found: " + found;
+    }
+
+    /** Counts one refusal of {@code what}. */
+    public static void refused(String what)
+    {
+        COUNTERS.computeIfAbsent(what, r -> new LongAdder()).increment();
+    }
+
+    /** The number of refusals of {@code what} so far, zero if it never happened. */
+    public static long count(String what)
+    {
+        LongAdder adder = COUNTERS.get(what);
         return adder == null ? 0 : adder.sum();
     }
 
@@ -65,18 +98,12 @@ public final class DseCompatRefusals
         return total;
     }
 
-    /** A sorted, detached copy of the counters: reason to count. */
+    /** A sorted, detached copy of the counters: what was refused to count. */
     public static Map<String, Long> snapshot()
     {
         Map<String, Long> result = new TreeMap<>();
         for (Map.Entry<String, LongAdder> e : COUNTERS.entrySet())
             result.put(e.getKey(), e.getValue().sum());
         return result;
-    }
-
-    @VisibleForTesting
-    public static void reset()
-    {
-        COUNTERS.clear();
     }
 }

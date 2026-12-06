@@ -16,11 +16,13 @@
 
 package org.apache.cassandra.hints;
 
+import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -38,7 +40,6 @@ import org.junit.rules.TemporaryFolder;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.RowUpdateBuilder;
 import org.apache.cassandra.db.marshal.Int32Type;
@@ -55,15 +56,11 @@ import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * What the hints catalog does with a hints file left behind by DataStax Enterprise 6 on a node upgraded in place:
- * nothing. DSE names its files {@code <host id>-<timestamp>-v<version>.hints}, which the catalog's file-name filter
- * does not match, so the catalog never opens, delivers or moves the file aside as corrupt, in either mode, and logs
- * nothing about it. Its descriptor has the 3.0 layout but DSE's own version (-1), which this software does not know.
- * In the DSE 6 compatibility mode the file is converted when hints dispatch starts, not when the catalog
- * loads (see {@link DseHintsConversionTest}); with {@code NONE} it is left alone for good.
+ * What the hints catalog does with a hints file left behind by DataStax Enterprise 6 on a node upgraded in place
+ * ({@code <host id>-<timestamp>-v1.hints}, descriptor version -1): outside the DSE 6 modes nothing; in the DSE 6
+ * compatibility mode it loads the file as it is, for dispatch in place ({@link DseHintsInPlaceTest}).
  */
 public class DseHintsFileTest
 {
@@ -82,44 +79,130 @@ public class DseHintsFileTest
     @Test
     public void dseHintsFileIsNeitherLoadedNorTouchedWithNone() throws IOException
     {
-        assertDseFileUntouched(InternodeCompatibilityMode.NONE, DseVersion.DSE_6_8_65);
+        assertDseFileUntouched(DatabaseDescriptor.getStorageCompatibilityMode(), DseVersion.DSE_6_8_65);
     }
 
     @Test
-    public void dseHintsFileIsNeitherLoadedNorTouchedByTheCatalogInDse6Mode() throws IOException
+    public void dseHintsFileIsLoadedInDse6Mode() throws IOException
     {
-        assertDseFileUntouched(InternodeCompatibilityMode.DSE_6, DseVersion.DSE_6_8_65);
+        assertDseFileLoaded(DseVersion.DSE_6_8_65);
     }
 
     @Test
     public void dse6926HintsFileIsNeitherLoadedNorTouchedWithNone() throws IOException
     {
-        assertDseFileUntouched(InternodeCompatibilityMode.NONE, DseVersion.DSE_6_9_26);
+        assertDseFileUntouched(DatabaseDescriptor.getStorageCompatibilityMode(), DseVersion.DSE_6_9_26);
     }
 
     @Test
-    public void dse6926HintsFileIsNeitherLoadedNorTouchedByTheCatalogInDse6Mode() throws IOException
+    public void dse6926HintsFileIsLoadedInDse6Mode() throws IOException
     {
-        assertDseFileUntouched(InternodeCompatibilityMode.DSE_6, DseVersion.DSE_6_9_26);
+        assertDseFileLoaded(DseVersion.DSE_6_9_26);
     }
 
+    /** A compressed DSE file (DSE encrypts through its compressor too) is not read here: left in place with a WARN. */
+    @Test
+    public void compressedDseFileIsLeftInPlace() throws IOException
+    {
+        File directory = new File(folder.newFolder());
+        String compression = "{\"compression\":{\"class_name\":\"LZ4Compressor\"}}";
+        Path dseFile = DseFixtures.writeDseHintsFile(DseVersion.DSE_6_8_65, directory.toPath(), UUID.randomUUID(),
+                                                     1L, 1L, -1, compression);
+        assertLeftInPlace(directory, dseFile, "version -1, parameters {compression=");
+    }
+
+    /** A file named as DSE names its files but of another version is not DSE's: left in place with a WARN. */
+    @Test
+    public void dseNamedFileOfAnotherVersionIsLeftInPlace() throws IOException
+    {
+        File directory = new File(folder.newFolder());
+        Path dseFile = DseFixtures.writeDseHintsFile(DseVersion.DSE_6_8_65, directory.toPath(), UUID.randomUUID(),
+                                                     1L, 1L, HintsDescriptor.VERSION_40, "{}");
+        assertLeftInPlace(directory, dseFile, "version 2, parameters {}");
+    }
+
+    /** A DSE file whose header fails its checksum is left in place with a WARN, without an FSReadError. */
+    @Test
+    public void dseFileWithADamagedHeaderIsLeftInPlace() throws IOException
+    {
+        File directory = new File(folder.newFolder());
+        Path dseFile = install(directory, DseVersion.DSE_6_8_65);
+        byte[] bytes = Files.readAllBytes(dseFile);
+        bytes[4] ^= 1; // the first byte of the timestamp
+        Files.write(dseFile, bytes);
+        assertLeftInPlace(directory, dseFile, "Hints Descriptor CRC Mismatch");
+    }
+
+    /** A DSE file cut inside its header stays as written, not renamed as corrupt as a file of this software is. */
+    @Test
+    public void dseFileCutInItsHeaderIsLeftInPlace() throws IOException
+    {
+        File directory = new File(folder.newFolder());
+        Path dseFile = install(directory, DseVersion.DSE_6_8_65);
+        Files.write(dseFile, Arrays.copyOf(Files.readAllBytes(dseFile), 20));
+        assertLeftInPlace(directory, dseFile, "java.io.EOFException");
+    }
+
+    /** A header whose parameters fail the descriptor's constructor does not stop the catalog load. */
+    @Test
+    public void dseFileWithUnreadableEncryptionParametersIsLeftInPlace() throws IOException
+    {
+        File directory = new File(folder.newFolder());
+        Path dseFile = DseFixtures.writeDseHintsFile(DseVersion.DSE_6_8_65, directory.toPath(), UUID.randomUUID(),
+                                                     1L, 1L, -1, "{\"encryption\":\"x\"}");
+        assertLeftInPlace(directory, dseFile, "java.lang.ClassCastException");
+    }
+
+    /**
+     * Outside the DSE 6 modes (here NONE and DSE_5_1) a file named as this software names its files is loaded,
+     * whatever version its header has.
+     */
+    @Test
+    public void nonDse6ModesLoadAFileOfThisSoftwaresNameWithVersionMinusOne() throws IOException
+    {
+        for (StorageCompatibilityMode mode : List.of(StorageCompatibilityMode.NONE, StorageCompatibilityMode.DSE_5_1))
+        {
+            File directory = new File(folder.newFolder());
+            Path dseFile = DseFixtures.writeDseHintsFile(DseVersion.DSE_6_8_65, directory.toPath(), UUID.randomUUID(),
+                                                         1L, 1L);
+            String name = dseFile.getFileName().toString().replace("-v1.hints", "-2.hints");
+            Files.move(dseFile, dseFile.resolveSibling(name));
+            // the fixture writer writes no statistics companion: only its absence is logged
+            assertThat(loadAndCollectWarnings(directory, mode, 1)).as("warnings in " + mode)
+                                                                  .singleElement().asString()
+                                                                  .startsWith("Cannot find stats component ");
+        }
+    }
+
+    /** Loads the catalog in the DSE 6 mode: the file is not loaded, stays as written, and one WARN gives the reason. */
+    private static void assertLeftInPlace(File directory, Path dseFile, String reason) throws IOException
+    {
+        byte[] before = Files.readAllBytes(dseFile);
+        List<String> warnings = loadAndCollectWarnings(directory, StorageCompatibilityMode.DSE_6_8, 0);
+        assertThat(warnings).hasSize(1);
+        assertThat(warnings.get(0)).startsWith("Left DSE 6 hints file " + dseFile +
+                                               " in place, it cannot be dispatched: " + reason);
+        assertThat(Files.readAllBytes(dseFile)).isEqualTo(before);
+        assertThat(list(directory)).contains(dseFile.getFileName().toString());
+    }
+
+    /** A DSE 6 hints file is loaded only in the DSE 6 mode: DSE_5_1 leaves it as it is, as NONE does. */
     @Test
     public void dseHintsFileIsNeitherLoadedNorTouchedInDse51Mode() throws IOException
     {
-        assertDseFileUntouched(InternodeCompatibilityMode.DSE_5_1, DseVersion.DSE_6_8_65);
+        assertDseFileUntouched(StorageCompatibilityMode.DSE_5_1, DseVersion.DSE_6_8_65);
     }
 
     /**
      * A hints file DSE 5.1 writes (version 1, the Cassandra 3.0 layout, generated here as DSE 5.1.51 writes it by its
      * source) is a hints file of this software: the catalog loads it in every mode, logs nothing about it and leaves it
-     * as it is, and nothing takes it for a DSE 6 file to convert; its hints are read at messaging version 10, and at
-     * 11, the version DSE 5.1 writes them at, in {@code DSE_5_1} mode with its storage mode
-     * ({@code DseHintsContentTest} decodes them at 10, {@code Dse51HintsWriterTest} at 11).
+     * as it is; its hints are read at messaging version 10
+     * ({@code DseHintsContentTest} decodes them).
      */
     @Test
     public void dse51HintsFileIsLoadedAsAHintsFileOfThisSoftwareInEveryMode() throws IOException
     {
-        for (InternodeCompatibilityMode mode : InternodeCompatibilityMode.values())
+        for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
         {
             File directory = new File(folder.newFolder());
             UUID hostId = UUID.randomUUID();
@@ -130,31 +213,16 @@ public class DseHintsFileTest
 
             assertThat(file.getFileName().toString()).isEqualTo(hostId + "-" + timestamp + "-1.hints");
             assertThat(HintsDescriptor.isHintFileName(file)).isTrue();
-            assertThat(DseHintsConverter.dseHintsFiles(directory)).isEmpty();
             HintsDescriptor descriptor = HintsDescriptor.readFromFileQuietly(file).orElseThrow();
             assertThat(descriptor.version).isEqualTo(HintsDescriptor.VERSION_30);
-            assertThat(messagingVersionIn(mode, descriptor)).isEqualTo(mode.isDse51() ? MessagingService.VERSION_3014
-                                                                                      : MessagingService.VERSION_30);
+            assertThat(descriptor.messagingVersion()).isEqualTo(MessagingService.VERSION_30);
             assertThat(descriptor.hostId).isEqualTo(hostId);
             assertThat(descriptor.parameters).isEmpty();
             // the statistics companion, read: the number of hints
             assertThat(descriptor.statistics().totalCount()).isEqualTo(hints.size());
 
             // nothing logged by the catalog, nor by the descriptor, which reads the statistics file too
-            Logger descriptorLogger = (Logger) LoggerFactory.getLogger(HintsDescriptor.class);
-            ListAppender<ILoggingEvent> descriptorEvents = new ListAppender<>();
-            descriptorEvents.start();
-            descriptorLogger.addAppender(descriptorEvents);
-            try
-            {
-                assertThat(loadAndCollectEvents(directory, mode, 1)).as("log of the catalog load in " + mode).isEmpty();
-            }
-            finally
-            {
-                descriptorLogger.detachAppender(descriptorEvents);
-            }
-            assertThat(descriptorEvents.list).filteredOn(e -> e.getLevel().isGreaterOrEqual(Level.WARN))
-                                             .as("WARN and ERROR of the descriptors in " + mode).isEmpty();
+            assertThat(loadAndCollectEvents(directory, mode, 1)).as("log of the catalog load in " + mode).isEmpty();
             assertThat(Files.readAllBytes(file)).isEqualTo(before);
             assertThat(DseFixtures.hintsRecords(file)).hasSize(1);
             assertThat(list(directory)).containsExactlyInAnyOrder(file.getFileName().toString(),
@@ -168,8 +236,8 @@ public class DseHintsFileTest
      * timestamp and its hints, byte for byte, and a hints file of this software, which the catalog loads in every mode
      * and leaves as it is. It was copied while DSE still had it open, so it comes without the {@code .crc32} and
      * {@code -Statistics.hints} companions, as a file DSE 5.1 left open when it was killed would: the copy here is
-     * loaded alone. The catalog logs nothing; the descriptor logs the WARN of an absent statistics companion, and no
-     * ERROR, in every mode. The generated file, with both companions, is
+     * loaded alone. The descriptor logs the WARN of an absent statistics companion, and nothing else is logged, in
+     * every mode. The generated file, with both companions, is
      * {@link #dse51HintsFileIsLoadedAsAHintsFileOfThisSoftwareInEveryMode}'s.
      */
     @Test
@@ -186,39 +254,24 @@ public class DseHintsFileTest
         assertThat(generated.getFileName().toString()).isEqualTo(name);
         assertThat(Files.readAllBytes(generated)).isEqualTo(Files.readAllBytes(captured));
 
-        for (InternodeCompatibilityMode mode : InternodeCompatibilityMode.values())
+        for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
         {
             File directory = new File(folder.newFolder());
             Path file = Files.copy(captured, directory.toPath().resolve(name));
             byte[] before = Files.readAllBytes(file);
 
             assertThat(HintsDescriptor.isHintFileName(file)).isTrue();
-            assertThat(DseHintsConverter.dseHintsFiles(directory)).isEmpty();
             HintsDescriptor descriptor = HintsDescriptor.readFromFileQuietly(file).orElseThrow();
             assertThat(descriptor.version).isEqualTo(Dse51Fixtures.HINTS_VERSION);
-            assertThat(messagingVersionIn(mode, descriptor)).isEqualTo(mode.isDse51() ? MessagingService.VERSION_3014
-                                                                                      : MessagingService.VERSION_30);
+            assertThat(descriptor.messagingVersion()).isEqualTo(MessagingService.VERSION_30);
             assertThat(descriptor.hostId).isEqualTo(hostId);
             assertThat(descriptor.timestamp).isEqualTo(timestamp);
             assertThat(descriptor.parameters).isEmpty();
 
-            Logger descriptorLogger = (Logger) LoggerFactory.getLogger(HintsDescriptor.class);
-            ListAppender<ILoggingEvent> descriptorEvents = new ListAppender<>();
-            descriptorEvents.start();
-            descriptorLogger.addAppender(descriptorEvents);
-            try
-            {
-                assertThat(loadAndCollectEvents(directory, mode, 1)).as("log of the catalog load in " + mode).isEmpty();
-            }
-            finally
-            {
-                descriptorLogger.detachAppender(descriptorEvents);
-            }
             // without its statistics companion the descriptor logs, as for any hints file of this software without it,
-            // the WARN of an absent companion, and starts with empty statistics, which only metrics read; counted
-            // during the catalog load only (the readFromFileQuietly above logs the same WARN)
+            // the WARN of an absent companion, and starts with empty statistics, which only metrics read
             Path statistics = directory.toPath().resolve(name.replaceFirst("\\.hints$", "-Statistics.hints"));
-            assertAbsentStatisticsWarning(descriptorEvents.list, statistics, mode);
+            assertAbsentStatisticsWarning(loadAndCollectEvents(directory, mode, 1), statistics, mode);
             assertThat(descriptor.statistics()).isSameAs(HintsDescriptor.EMPTY_STATS);
             assertThat(Files.readAllBytes(file)).isEqualTo(before);
             assertThat(list(directory)).containsExactly(name);
@@ -249,30 +302,19 @@ public class DseHintsFileTest
         Files.delete(statistics);
         assertThat(list(directory)).containsExactlyInAnyOrder(own.fileName(), own.checksumFileName());
 
-        Logger descriptorLogger = (Logger) LoggerFactory.getLogger(HintsDescriptor.class);
-        ListAppender<ILoggingEvent> descriptorEvents = new ListAppender<>();
-        descriptorEvents.start();
-        descriptorLogger.addAppender(descriptorEvents);
-        try
-        {
-            assertThat(loadAndCollectEvents(directory, InternodeCompatibilityMode.NONE, 1)).isEmpty();
-        }
-        finally
-        {
-            descriptorLogger.detachAppender(descriptorEvents);
-        }
-        assertAbsentStatisticsWarning(descriptorEvents.list, statistics, InternodeCompatibilityMode.NONE);
+        assertAbsentStatisticsWarning(loadAndCollectEvents(directory, StorageCompatibilityMode.NONE, 1), statistics,
+                                      StorageCompatibilityMode.NONE);
         assertThat(list(directory)).containsExactlyInAnyOrder(own.fileName(), own.checksumFileName());
         assertThat(HintsDescriptor.readFromFileQuietly(file).orElseThrow().statistics())
         .isSameAs(HintsDescriptor.EMPTY_STATS);
     }
 
-    /** The descriptor logged one WARN or ERROR: the WARN of the absent statistics companion, with no stack trace. */
+    /** One WARN or ERROR was logged: the WARN of the absent statistics companion, with no stack trace. */
     private static void assertAbsentStatisticsWarning(List<ILoggingEvent> events, Path statistics,
-                                                      InternodeCompatibilityMode mode)
+                                                      StorageCompatibilityMode mode)
     {
         assertThat(events).filteredOn(e -> e.getLevel().isGreaterOrEqual(Level.WARN))
-                          .as("WARN and ERROR of the descriptors in " + mode)
+                          .as("WARN and ERROR of the catalog load in " + mode)
                           .singleElement()
                           .satisfies(e -> {
                               assertThat(e.getLevel()).isEqualTo(Level.WARN);
@@ -311,18 +353,24 @@ public class DseHintsFileTest
         assertDescriptorIsDsesOwn(DseVersion.DSE_6_9_26);
     }
 
-    /** The catalog load logs nothing about DSE files in either mode: in DSE_6 the dispatch start converts them. */
+    /** The catalog load logs nothing about DSE files in either mode. */
     @Test
     public void catalogLoadIsSilentInBothModes() throws IOException
     {
-        for (InternodeCompatibilityMode mode : new InternodeCompatibilityMode[]{ InternodeCompatibilityMode.NONE, InternodeCompatibilityMode.DSE_6 })
+        StorageCompatibilityMode modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ modeBefore, StorageCompatibilityMode.DSE_6_8 })
         {
             File directory = new File(folder.newFolder());
             Path dseFile = install(directory, DseVersion.DSE_6_8_65);
             Path second = install(directory, DseVersion.DSE_6_9_26);
 
-            assertThat(loadAndCollectEvents(directory, mode, 0)).as("log of the catalog load in " + mode).isEmpty();
-            assertThat(list(directory)).containsExactlyInAnyOrder(dseFile.getFileName().toString(), second.getFileName().toString());
+            int stores = mode == StorageCompatibilityMode.DSE_6_8 ? 2 : 0;
+            assertThat(loadAndCollectEvents(directory, mode, stores)).as("log of the catalog load in " + mode)
+                                                                     .isEmpty();
+            assertThat(list(directory)).containsExactlyInAnyOrder(dseFile.getFileName().toString(),
+                                                                  statistics(dseFile).getFileName().toString(),
+                                                                  second.getFileName().toString(),
+                                                                  statistics(second).getFileName().toString());
         }
     }
 
@@ -335,25 +383,49 @@ public class DseHintsFileTest
         Files.createFile(directory.toPath().resolve(dseBase + "-Statistics.hints"));
         Files.createFile(directory.toPath().resolve(dseBase + ".crc32"));
         // a hints file of this software, version 2 as written with storage_compatibility_mode HCD_1
-        HintsDescriptor own = new HintsDescriptor(UUID.randomUUID(), HintsDescriptor.VERSION_40, Clock.Global.currentTimeMillis(), ImmutableMap.of());
+        HintsDescriptor own = new HintsDescriptor(UUID.randomUUID(), HintsDescriptor.VERSION_40,
+                                                  Clock.Global.currentTimeMillis(), ImmutableMap.of());
         HintsWriter.create(directory, own).close();
 
-        assertThat(loadAndCollectWarnings(directory, InternodeCompatibilityMode.DSE_6, 1)).isEmpty();
+        assertThat(loadAndCollectWarnings(directory, StorageCompatibilityMode.DSE_6_8, 1)).isEmpty();
     }
 
-    private void assertDseFileUntouched(InternodeCompatibilityMode mode, DseVersion version) throws IOException
+    private void assertDseFileUntouched(StorageCompatibilityMode mode, DseVersion version) throws IOException
     {
         File directory = new File(folder.newFolder());
         Path dseFile = install(directory, version);
         byte[] before = Files.readAllBytes(dseFile);
 
-        assertThat(HintsDescriptor.isHintFileName(dseFile)).isFalse();
-        assertThat(DseHintsConverter.dseHintsFiles(directory)).containsExactly(dseFile);
-
         loadAndCollectWarnings(directory, mode, 0);
 
         assertThat(Files.readAllBytes(dseFile)).isEqualTo(before);
-        assertThat(list(directory)).containsExactly(dseFile.getFileName().toString());
+        assertThat(list(directory)).containsExactlyInAnyOrder(dseFile.getFileName().toString(),
+                                                              statistics(dseFile).getFileName().toString());
+    }
+
+    private void assertDseFileLoaded(DseVersion version) throws IOException
+    {
+        File directory = new File(folder.newFolder());
+        Path dseFile = install(directory, version);
+        byte[] before = Files.readAllBytes(dseFile);
+        StorageCompatibilityMode previous = DatabaseDescriptor.getStorageCompatibilityMode();
+        try
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
+            assertThat(HintsDescriptor.isHintFileName(dseFile)).isTrue();
+            HintsCatalog catalog = HintsCatalog.load(directory, ImmutableMap.of());
+            HintsDescriptor descriptor = catalog.stores().findFirst().get().poll();
+            assertThat(descriptor.fileName()).isEqualTo(dseFile.getFileName().toString());
+            String name = dseFile.getFileName().toString();
+            assertThat(descriptor.checksumFileName()).isEqualTo(name.replace(".hints", ".crc32"));
+            assertThat(descriptor.statisticsFileName()).isEqualTo(name.replace(".hints", "-Statistics.hints"));
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(previous);
+        }
+        assertThat(HintsDescriptor.isHintFileName(dseFile)).isFalse();
+        assertThat(Files.readAllBytes(dseFile)).isEqualTo(before);
     }
 
     private static void assertDescriptorIsDsesOwn(DseVersion version) throws IOException
@@ -369,19 +441,30 @@ public class DseHintsFileTest
         {
             descriptor = HintsDescriptor.deserialize(in);
         }
-        // the header layout is the 3.0 one (version, timestamp, host id, parameters, checksums), but DSE writes -1
-        // as the version, which maps to no messaging version here
+        // the header layout is the 3.0 one (version, timestamp, host id, parameters, checksums); DSE writes -1 as the
+        // version, whose hints decode at the DSE 6.8 messaging version
         assertThat(descriptor.hostId).isEqualTo(hostId);
         assertThat(descriptor.timestamp).isEqualTo(timestamp);
         assertThat(descriptor.version).isEqualTo(-1);
         assertThat(descriptor.parameters).isEmpty();
-        assertThatThrownBy(descriptor::messagingVersion).isInstanceOf(AssertionError.class);
+        assertThat(descriptor.messagingVersion()).isEqualTo(MessagingService.VERSION_DSE_68);
     }
 
+    /** Copies the fixture file of a version, with the statistics companion DSE writes when it closes a file. */
     private static Path install(File directory, DseVersion version) throws IOException
     {
         Path source = DseFixtures.hintsFile(version);
-        return Files.copy(source, directory.toPath().resolve(source.getFileName().toString()));
+        Path file = Files.copy(source, directory.toPath().resolve(source.getFileName().toString()));
+        try (DataOutputStream out = new DataOutputStream(Files.newOutputStream(statistics(file))))
+        {
+            out.writeLong(DseFixtures.hintsRecords(file).size());
+        }
+        return file;
+    }
+
+    private static Path statistics(Path dseFile)
+    {
+        return dseFile.resolveSibling(dseFile.getFileName().toString().replace(".hints", "-Statistics.hints"));
     }
 
     private static List<String> list(File directory) throws IOException
@@ -393,7 +476,8 @@ public class DseHintsFileTest
     }
 
     /** Loads the catalog in the given mode, asserts the number of stores it found, returns its WARN messages. */
-    private static List<String> loadAndCollectWarnings(File directory, InternodeCompatibilityMode mode, int expectedStores)
+    private static List<String> loadAndCollectWarnings(File directory, StorageCompatibilityMode mode,
+                                                       int expectedStores)
     {
         return messages(loadAndCollectEvents(directory, mode, expectedStores), Level.WARN);
     }
@@ -406,36 +490,20 @@ public class DseHintsFileTest
                      .collect(Collectors.toList());
     }
 
-    /**
-     * The messaging version the hints of {@code descriptor} are read at in {@code mode} with the storage mode it
-     * requires: {@code DSE_5_1}'s for {@code DSE_5_1}, the configured one otherwise.
-     */
-    private static int messagingVersionIn(InternodeCompatibilityMode mode, HintsDescriptor descriptor)
+    /** Loads the catalog in the given mode, asserts the number of stores it found, returns what it logged. */
+    private static List<ILoggingEvent> loadAndCollectEvents(File directory, StorageCompatibilityMode mode,
+                                                            int expectedStores)
     {
+        Logger catalogLogger = (Logger) LoggerFactory.getLogger(HintsCatalog.class);
+        Logger descriptorLogger = (Logger) LoggerFactory.getLogger(HintsDescriptor.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        catalogLogger.addAppender(appender);
+        descriptorLogger.addAppender(appender);
         StorageCompatibilityMode previous = DatabaseDescriptor.getStorageCompatibilityMode();
         try
         {
-            if (mode.isDse51())
-                DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
-            return descriptor.messagingVersion();
-        }
-        finally
-        {
-            DatabaseDescriptor.setStorageCompatibilityMode(previous);
-        }
-    }
-
-    /** Loads the catalog in the given mode, asserts the number of stores it found, returns what it logged. */
-    private static List<ILoggingEvent> loadAndCollectEvents(File directory, InternodeCompatibilityMode mode, int expectedStores)
-    {
-        Logger logger = (Logger) LoggerFactory.getLogger(HintsCatalog.class);
-        ListAppender<ILoggingEvent> appender = new ListAppender<>();
-        appender.start();
-        logger.addAppender(appender);
-        InternodeCompatibilityMode previous = DatabaseDescriptor.getInternodeCompatibilityMode();
-        try
-        {
-            DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
             HintsCatalog catalog = HintsCatalog.load(directory, ImmutableMap.of());
             assertThat(catalog.stores().count()).isEqualTo(expectedStores);
             assertThat(catalog.hasFiles()).isEqualTo(expectedStores > 0);
@@ -443,8 +511,9 @@ public class DseHintsFileTest
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(previous);
-            logger.detachAppender(appender);
+            DatabaseDescriptor.setStorageCompatibilityMode(previous);
+            catalogLogger.detachAppender(appender);
+            descriptorLogger.detachAppender(appender);
             appender.stop();
         }
     }

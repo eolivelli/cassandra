@@ -43,7 +43,6 @@ import org.slf4j.LoggerFactory;
 import org.apache.cassandra.concurrent.ScheduledExecutors;
 import org.apache.cassandra.concurrent.Stage;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.EndpointState;
@@ -514,12 +513,12 @@ public class MigrationCoordinatorTest
     @Test
     public void noSchemaPushToDsePeersInEitherMode() throws UnknownHostException
     {
-        InternodeCompatibilityMode original = DatabaseDescriptor.getInternodeCompatibilityMode();
+        StorageCompatibilityMode original = DatabaseDescriptor.getStorageCompatibilityMode();
         try
         {
-            for (InternodeCompatibilityMode mode : InternodeCompatibilityMode.values())
+            for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
             {
-                DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
                 Wrapper wrapper = new Wrapper();
                 EndpointState state = mock(EndpointState.class);
                 InetAddressAndPort dseNode = wrapper.configureMocksForEndpoint("10.0.0.2:8000", state, MessagingService.VERSION_3014, false);
@@ -536,7 +535,7 @@ public class MigrationCoordinatorTest
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(original);
+            DatabaseDescriptor.setStorageCompatibilityMode(original);
         }
     }
 }

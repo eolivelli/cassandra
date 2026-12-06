@@ -40,7 +40,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * The additional writes of a blocking read repair across two data centers, between HCD 1.2 nodes at messaging
- * version 11 (standing in for DSE 6, which sends them too) and nodes of this software in {@code DSE_6} mode, in the
+ * version 11 (standing in for DSE 6, which sends them too) and nodes of this software in the DSE 6 mode, in the
  * layout of {@link TwoDataCenters}, three replicas in each data center. A {@code QUORUM} read (four replicas of six)
  * contacts the coordinator's data center and one replica of the other; when the repair of a stale contacted replica is
  * not acknowledged in time, the coordinator sends the merged repair to the replicas it did not contact, all in the
@@ -52,6 +52,7 @@ public class MixedModeMultiDcReadRepairTest extends DseDialectTestBase
 {
     private static final String KS = "ks_rr";
     private static final String TABLE = KS + ".t";
+    private static final String SELECT = "SELECT c, v FROM " + TABLE + " WHERE k = ?";
 
     @Test
     public void additionalRepairWritesToUncontactedReplicasOfTheOtherDataCenter() throws Throwable
@@ -59,19 +60,20 @@ public class MixedModeMultiDcReadRepairTest extends DseDialectTestBase
         // no dynamic snitch: a read contacts the replicas by proximity, the coordinator's data center first
         TwoDataCenters.testCase(config -> config.set("dynamic_snitch", false))
                       .setup(cluster -> {
-                          cluster.schemaChange("CREATE KEYSPACE " + KS + " WITH replication = " + networkTopology(3, 3));
-                          // no speculative read, so that the read contacts four replicas only; the repair write speculates after 100ms
+                          cluster.schemaChange("CREATE KEYSPACE " + KS + " WITH replication = " +
+                                               networkTopology(3, 3));
+                          // no speculative read: the read contacts four replicas; repair writes speculate at 100ms
                           cluster.schemaChange("CREATE TABLE " + TABLE + " (k int, c int, v int, PRIMARY KEY (k, c)) " +
                                                "WITH speculative_retry = 'NONE' AND additional_write_policy = '100ms'");
                       })
                       .runAfterClusterUpgrade(cluster -> {
                           TwoDataCenters.assertMixed(cluster);
-                          // a coordinator of each version in each data center: 2 and 6 run HCD 1.2, 1 and 4 this software
+                          // a coordinator of each version per data center: 2 and 6 run HCD 1.2, 1 and 4 this software
                           for (int coordinator : new int[]{ 2, 1, 6, 4 })
                           {
                               Set<Integer> additional = additionalWrites(cluster, coordinator, 100 * coordinator);
-                              // two of the three nodes of the other data center: for node 2 an upgraded one is always among
-                              // them (4 or 5), for node 4 an HCD 1.2 one (2 or 3)
+                              // two of the three nodes of the other data center: for node 2 an upgraded one is always
+                              // among them (4 or 5), for node 4 an HCD 1.2 one (2 or 3)
                               if (coordinator == 2 || coordinator == 4)
                                   assertThat(additional).as("additional writes of node %s", coordinator)
                                                         .anyMatch(node -> isUpgraded(node) != isUpgraded(coordinator));
@@ -94,10 +96,11 @@ public class MixedModeMultiDcReadRepairTest extends DseDialectTestBase
         Set<String> repairs = ConcurrentHashMap.newKeySet();
         IMessageFilters.Filter readRecorder = recordRoutes(cluster, READ_REQ, reads);
         IMessageFilters.Filter repairRecorder = recordRoutes(cluster, READ_REPAIR_REQ, repairs);
-        IMessageFilters.Filter lostRepair = cluster.filters().outbound().verbs(READ_REPAIR_REQ.id).from(coordinator).to(stale).drop();
+        IMessageFilters.Filter lostRepair = cluster.filters().outbound().verbs(READ_REPAIR_REQ.id)
+                                                   .from(coordinator).to(stale).drop();
         try
         {
-            assertRows(cluster.coordinator(coordinator).execute("SELECT c, v FROM " + TABLE + " WHERE k = ?", QUORUM, k), row(1, 1));
+            assertRows(cluster.coordinator(coordinator).execute(SELECT, QUORUM, k), row(1, 1));
         }
         finally
         {
@@ -116,11 +119,11 @@ public class MixedModeMultiDcReadRepairTest extends DseDialectTestBase
         for (int node : uncontacted)
         {
             assertThat(repairs).as("additional writes of node %s", coordinator).contains(route(coordinator, node));
-            // the read returned on the first acknowledgement it needed: the other additional write may still be applying
-            awaitAsserted(() -> assertRows(cluster.get(node).executeInternal("SELECT c, v FROM " + TABLE + " WHERE k = ?", k), row(1, 1)));
+            // the read returned on the first acknowledgement it needed: the other additional write may still apply
+            awaitAsserted(() -> assertRows(cluster.get(node).executeInternal(SELECT, k), row(1, 1)));
         }
         // the lost repair never reached the stale replica: the additional writes made up for it
-        assertRows(cluster.get(stale).executeInternal("SELECT c, v FROM " + TABLE + " WHERE k = ?", k));
+        assertRows(cluster.get(stale).executeInternal(SELECT, k));
         return uncontacted;
     }
 }

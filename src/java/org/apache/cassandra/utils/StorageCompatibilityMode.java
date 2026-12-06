@@ -47,41 +47,19 @@ public enum StorageCompatibilityMode
      */
     HCD_1(4),
 
-    /**
-     * As {@link #HCD_1}, for a node upgraded in place from DSE 6.8: the DSE 6 compatibility mode
-     * ({@link org.apache.cassandra.config.InternodeCompatibilityMode#DSE_6}), with SAI indexes written in the on-disk
-     * version DSE 6.8 writes, {@code aa} (the default SAI version selector).
-     */
+    /** As {@link #HCD_1}, for a node upgraded in place from DSE 6.8: SAI indexes in DSE 6.8's version {@code aa}. */
     DSE_6_8(4),
 
-    /**
-     * As {@link #HCD_1}, for a node upgraded in place from DSE 6.9: the DSE 6 compatibility mode
-     * ({@link org.apache.cassandra.config.InternodeCompatibilityMode#DSE_6}), with SAI indexes written in the on-disk
-     * version DSE 6.9 writes, {@code ca} (the default SAI version selector).
-     */
+    /** As {@link #HCD_1}, for a node upgraded in place from DSE 6.9: SAI indexes in DSE 6.9's version {@code ca}. */
     DSE_6_9(4),
 
-    /**
-     * The storage formats DSE 5.1 reads back, for a node upgraded in place from DSE 5.1.51: the DSE 5.1 compatibility
-     * mode ({@link org.apache.cassandra.config.InternodeCompatibilityMode#DSE_5_1}). Sstables are written in the big
-     * format at version {@code me}, the version DSE 5.1 writes, while the code reads every big version up to {@code oa}
-     * (a start in the mode refuses those newer than {@code me}, an entire-sstable stream of any version but the big 3.x
-     * ones is refused, and the guards of the mode refuse every import, refresh and bulk load); the hints files are
-     * written at hints version 1, their mutations at messaging version 11, the files DSE 5.1 reads
-     * ({@code HintsDescriptor.currentWriteMessagingVersion()}); the other on-disk formats written at a messaging
-     * version ({@link #storageMessagingVersion()}: the commit log, the batch log) take that of {@link #HCD_1}, which
-     * DSE 5.1 does not read back. Of major 3, so every rule of a storage mode before 5.0 applies as it does for
-     * {@link #HCD_1}, and a rule of a mode before 4.0, which no other mode is, applies to it alone; the {@code bti}
-     * format is refused, as for {@link #CASSANDRA_4} ({@link #validateSstableFormat}).
-     */
-    DSE_5_1(3),
+    /** As {@link #HCD_1}, for a node upgraded in place from DSE 5.1.51: sstables, compressors, hints DSE 5.1 reads. */
+    DSE_5_1(4),
 
     /**
      * Use the storage formats of the current version, but disabling features that are not compatible with any
      * not-upgraded nodes in the cluster. Use this during rolling upgrades to a new major Cassandra version. Once all
      * nodes have been upgraded, you can set the compatibility to {@link #NONE}.
-     * Deletion times stay limited to 2038, as with {@link #HCD_1}: a peer still in that mode cannot store later ones
-     * (see {@link org.apache.cassandra.db.rows.CellData#getVersionedMaxDeletiontionTime()}).
      */
     UPGRADING(Integer.MAX_VALUE - 1),
 
@@ -115,24 +93,31 @@ public enum StorageCompatibilityMode
     }
 
     /**
-     * Whether this is the mode of a node upgraded in place from DSE 6: {@link #DSE_6_8} or {@link #DSE_6_9}.
+     * Whether this is the mode of a node upgraded in place from DSE 6: {@link #DSE_6_8} or {@link #DSE_6_9}. The node
+     * keeps what it writes readable by DSE 6 (trie sstables at version {@code bb} with numeric generations), requires
+     * {@code paxos_variant: v1} and speaks the pre-4.0 dialect with DSE 6 peers; tools and clients run with the mode
+     * {@code NONE} and inherit the on-disk half only.
      */
     public boolean isDse6()
     {
         return this == DSE_6_8 || this == DSE_6_9;
     }
 
-    /**
-     * Whether this is the mode of a node upgraded in place from DSE 5.1: {@link #DSE_5_1}.
-     */
+    /** Whether this is the mode of a node upgraded in place from DSE 5.1: {@link #DSE_5_1}. */
     public boolean isDse51()
     {
         return this == DSE_5_1;
     }
 
+    /** Whether this is the mode of a node upgraded in place from DSE: {@link #isDse6()} or {@link #isDse51()}. */
+    public boolean isDse()
+    {
+        return isDse6() || isDse51();
+    }
+
     public void validateSstableFormat(SSTableFormat<?, ?> selectedFormat)
     {
-        if (selectedFormat.name().equals(BtiFormat.NAME) && (this == CASSANDRA_4 || this == DSE_5_1))
+        if (selectedFormat.name().equals(BtiFormat.NAME) && this == StorageCompatibilityMode.CASSANDRA_4)
             throw new ConfigurationException(String.format("Selected sstable format '%s' is not available when in storage compatibility mode '%s'.",
                                                            selectedFormat.name(),
                                                            this));
@@ -141,8 +126,7 @@ public enum StorageCompatibilityMode
     /**
      * Returns the messaging version to use for on-disk storage formats (commit log, hints, batch logs).
      * When a compatibility mode is set (e.g., HCD_1), this ensures that on-disk formats are written
-     * in a way that older versions can read. With {@link #DSE_5_1} the hints are written at messaging version 11
-     * instead ({@code HintsDescriptor.currentWriteMessagingVersion()}).
+     * in a way that older versions can read.
      *
      * @return the messaging version appropriate for storage serialization
      */

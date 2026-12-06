@@ -162,13 +162,8 @@ public final class HintsService implements HintsServiceMBean
     }
 
     /**
-     * Write a hint for a iterable of nodes, as {@link #write(Collection, Hint)}, telling whether it was stored.
-     *
-     * @param hostIds host ids of the hint's target nodes
-     * @param hint the hint to store
-     * @return false when the hint was refused, counted and logged, because the hints files of
-     * {@code storage_compatibility_mode: DSE_5_1} cannot hold it ({@link Dse51Hints}); true otherwise, with no target
-     * too
+     * As {@link #write(Collection, Hint)}; false when {@code DSE_5_1} refused the hint ({@link Dse51Hints}), which is
+     * not stored.
      */
     public boolean tryWrite(Collection<UUID> hostIds, Hint hint)
     {
@@ -178,7 +173,6 @@ public final class HintsService implements HintsServiceMBean
         if (hostIds.isEmpty())
             return true;
 
-        // in the DSE 5.1 mode, before the buffer sizes the hint: what the pre-4.0 codec would refuse inside the buffer
         if (Dse51Hints.refuse(hostIds, hint, bufferPool.maxHintSize()))
             return false;
 
@@ -204,8 +198,6 @@ public final class HintsService implements HintsServiceMBean
 
     /**
      * Write a hint for all replicas. Used to re-dispatch hints whose destination is either missing or no longer correct.
-     * In {@code storage_compatibility_mode: DSE_5_1} a hint the mode's hints files cannot hold is refused, counted and
-     * logged by {@link #tryWrite(Collection, Hint)}, for all of them.
      */
     void writeForAllReplicas(Hint hint)
     {
@@ -240,10 +232,6 @@ public final class HintsService implements HintsServiceMBean
     {
         if (isShutDown)
             throw new IllegalStateException("HintsService is shut down and cannot be restarted");
-
-        // DSE 6 compatibility mode only, a no-op otherwise; converts DSE's hints files on this thread, before
-        // the dispatch starts, and stops the start only for an error the stability inspector deems fatal
-        DseHintsConverter.convertAtDispatchStart(catalog);
 
         isDispatchPaused.set(false);
 

@@ -54,6 +54,7 @@ import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.FileInputStreamPlus;
 import org.apache.cassandra.io.util.FileUtils;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.CompressionParams;
 import org.apache.cassandra.security.EncryptionContext;
@@ -82,6 +83,8 @@ final class HintsDescriptor
     static final int VERSION_DS_12 = MessagingService.VERSION_DS_12;
     static final int VERSION_DS_20 = MessagingService.VERSION_DS_20;
     static final int CURRENT_VERSION = MessagingService.current_version;
+    /** The version of DSE 6.8 and 6.9 hints files: read in place in the DSE 6 compatibility mode, never written. */
+    static final int VERSION_DSE_6 = -1;
 
     static final String COMPRESSION = "compression";
     static final String ENCRYPTION = "encryption";
@@ -92,6 +95,8 @@ final class HintsDescriptor
 
     static final Pattern pattern =
         Pattern.compile("^" + HOST_ID_REGEX + "\\-(\\d+)\\-(\\d+)\\.hints$");
+
+    private static final Pattern DSE_6_PATTERN = Pattern.compile("^" + HOST_ID_REGEX + "\\-\\d+\\-v1\\.hints$");
 
     final UUID hostId;
     final int version;
@@ -116,8 +121,8 @@ final class HintsDescriptor
         this.hostId = hostId;
         this.version = version;
         this.timestamp = timestamp;
-        hintsFileName = hostId + "-" + timestamp + '-' + version + ".hints";
-        crc32FileName = hostId + "-" + timestamp + '-' + version + ".crc32";
+        hintsFileName = hostId + "-" + timestamp + '-' + fileNameVersion(version) + ".hints";
+        crc32FileName = hostId + "-" + timestamp + '-' + fileNameVersion(version) + ".crc32";
         compressionConfig = createCompressionConfig(parameters);
 
         EncryptionData encryption = createEncryption(parameters);
@@ -152,26 +157,17 @@ final class HintsDescriptor
      * Returns the hints version to use for new hints files, respecting storage compatibility mode.
      * When compatibility mode is set (e.g., HCD_1), this ensures hints are written in a format
      * that older versions can read.
-     * <p>
-     * With {@code storage_compatibility_mode: DSE_5_1} it is {@link #VERSION_30}, the only version DSE 5.1 reads, for
-     * every target, so that a node rolled back to DSE 5.1 delivers the hints it stored in the mode; the commit log, the
-     * batchlog and the Paxos rows keep {@link StorageCompatibilityMode#storageMessagingVersion()}.
      *
      * @return the hints version appropriate for the current storage compatibility mode
      */
     static int currentStorageVersion()
     {
-        StorageCompatibilityMode mode = StorageCompatibilityMode.current();
-        if (mode == StorageCompatibilityMode.DSE_5_1)
-            return VERSION_30;
-        return hintsVersionFromMessagingVersion(mode.storageMessagingVersion());
+        return hintsVersionFromMessagingVersion(currentWriteMessagingVersion());
     }
 
     /**
-     * The messaging version of the hints this node writes, in its hints buffers and in the files of
-     * {@link #currentStorageVersion()}: {@link StorageCompatibilityMode#storageMessagingVersion()}, but
-     * {@link MessagingService#VERSION_3014} with {@code storage_compatibility_mode: DSE_5_1}, the version DSE 5.1 reads
-     * the mutations of a hints file of version 1 at ({@link #messagingVersion(int)}).
+     * The messaging version this node writes hints at: the storage one, but 11 in {@code DSE_5_1}, so that files are of
+     * hints version 1, which a node rolled back to DSE 5.1 delivers.
      */
     static int currentWriteMessagingVersion()
     {
@@ -306,7 +302,12 @@ final class HintsDescriptor
 
     static String statisticsFileName(UUID hostId, long timestamp, int version)
     {
-        return String.format("%s-%s-%s-Statistics.hints", hostId, timestamp, version);
+        return String.format("%s-%s-%s-Statistics.hints", hostId, timestamp, fileNameVersion(version));
+    }
+
+    private static String fileNameVersion(int version)
+    {
+        return version == VERSION_DSE_6 ? "v1" : Integer.toString(version);
     }
 
     private static final class EncryptionData
@@ -364,18 +365,12 @@ final class HintsDescriptor
         return messagingVersion(version);
     }
 
-    /**
-     * The messaging version the hints of a file of the given hints version are serialized at. For
-     * {@link #VERSION_30}, {@link MessagingService#VERSION_30}, but {@link MessagingService#VERSION_3014} with
-     * {@code storage_compatibility_mode: DSE_5_1}: DSE 5.1 writes and reads the mutations of such a file at 11, and in
-     * that mode this node writes its own at 11 too ({@link #currentWriteMessagingVersion()}). A mutation has the same
-     * bytes at 10 and 11, so the files of either reader decode alike.
-     */
     static int messagingVersion(int hintsVersion)
     {
         switch (hintsVersion)
         {
             case VERSION_30:
+                // the bytes of a mutation are the same at 10 and 11; 11 lets the dispatch to DSE 5.1 skip decoding
                 return StorageCompatibilityMode.current() == StorageCompatibilityMode.DSE_5_1
                        ? MessagingService.VERSION_3014
                        : MessagingService.VERSION_30;
@@ -391,6 +386,8 @@ final class HintsDescriptor
                 return MessagingService.VERSION_DS_12;
             case VERSION_DS_20:
                 return MessagingService.Version.VERSION_DS_20.value;
+            case VERSION_DSE_6:
+                return MessagingService.VERSION_DSE_68;
             default:
                 throw new AssertionError();
         }
@@ -398,7 +395,14 @@ final class HintsDescriptor
 
     static boolean isHintFileName(Path path)
     {
-        return pattern.matcher(path.getFileName().toString()).matches();
+        return pattern.matcher(path.getFileName().toString()).matches() || isDse6FileName(path);
+    }
+
+    /** A DSE 6 hints file name, recognised only in the DSE 6 compatibility mode. */
+    private static boolean isDse6FileName(Path path)
+    {
+        return DseCompat.isDse6()
+               && DSE_6_PATTERN.matcher(path.getFileName().toString()).matches();
     }
 
     static Optional<HintsDescriptor> readFromFileQuietly(Path path)
@@ -406,19 +410,45 @@ final class HintsDescriptor
         try (FileInputStreamPlus raf = new FileInputStreamPlus(path))
         {
             HintsDescriptor descriptor = deserialize(raf);
+            if (DseCompat.isDse6() && !isDispatchable(descriptor, path))
+                return skipDse6File(path, "version " + descriptor.version + ", parameters " + descriptor.parameters);
             descriptor.setDataSize(FileUtils.size(path));
             descriptor.loadStatsComponent(path.getParent());
             return Optional.of(descriptor);
         }
         catch (ChecksumMismatchException e)
         {
+            if (isDse6FileName(path))
+                return skipDse6File(path, e.getMessage());
             throw new FSReadError(e, path);
         }
         catch (IOException e)
         {
+            if (isDse6FileName(path) && new File(path).length() > 0)
+                return skipDse6File(path, String.valueOf(e));
             handleDescriptorIOE(e, path);
             return Optional.empty();
         }
+        catch (RuntimeException e)
+        {
+            if (isDse6FileName(path))
+                return skipDse6File(path, String.valueOf(e));
+            throw e;
+        }
+    }
+
+    /** Only DSE 6 files named {@code -v1}, of version -1 and neither compressed nor encrypted, are dispatched. */
+    private static boolean isDispatchable(HintsDescriptor descriptor, Path path)
+    {
+        boolean dse6 = descriptor.version == VERSION_DSE_6;
+        return isDse6FileName(path) == dse6 && (!dse6 || descriptor.parameters.isEmpty());
+    }
+
+    /** A DSE 6 file that cannot be dispatched stays as DSE wrote it, never moved or deleted. */
+    private static Optional<HintsDescriptor> skipDse6File(Path path, String reason)
+    {
+        logger.warn("Left DSE 6 hints file {} in place, it cannot be dispatched: {}", path, reason);
+        return Optional.empty();
     }
 
     @VisibleForTesting
@@ -625,10 +655,8 @@ final class HintsDescriptor
         }
         catch (FileNotFoundException | NoSuchFileException e)
         {
-            // Statistics are only used for metrics; it's ok to ignore an absent component during upgrades, or that of
-            // a file whose writer was killed before it wrote it. Files.newInputStream throws NoSuchFileException for an
-            // absent file; FileNotFoundException, caught since the component was added, is kept in case another reader
-            // throws it
+            // Statistics are only used for metrics; it's ok to ignore an absent component during upgrades.
+            // Files.newInputStream throws NoSuchFileException for an absent file
             logger.warn("Cannot find stats component `{}` for hints descriptor, initialising with empty statistics.", file);
             this.statistics = EMPTY_STATS;
         }

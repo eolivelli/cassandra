@@ -30,13 +30,13 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.config.StartupChecksOptions;
 import org.apache.cassandra.db.commitlog.CommitLogDescriptor;
 import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
+import static org.apache.cassandra.utils.StorageCompatibilityMode.DSE_6_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -56,24 +56,21 @@ public class Dse6StartupRefusalTest
 {
     private static final StartupChecksOptions OPTIONS = new StartupChecksOptions();
 
-    private static InternodeCompatibilityMode modeBefore;
     private static StorageCompatibilityMode storageModeBefore;
 
     @BeforeClass
     public static void init()
     {
         DatabaseDescriptor.daemonInitialization();
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
         storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
     }
 
     @After
     public void tearDown() throws IOException
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
         DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
         // the test build does not empty the metadata directory after the tests
-        DseUpgradeMarker.delete();
+        Files.deleteIfExists(DseUpgradeMarker.path());
     }
 
     /** The node's directories: data, commit log, metadata, hints, saved caches and, when set, CDC. */
@@ -118,34 +115,31 @@ public class Dse6StartupRefusalTest
             directory.createDirectoriesIfNotExists();
         }
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
         // a storage mode whose commit log segments the start in DSE_6 refuses: had the commit log started before the
         // refusal, its first segment would have been one of them
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
         String segmentOfThisMode = new CommitLogDescriptor(1, null, null).fileName();
-        assertThat(StartupChecks.isCommitLogSegmentWrittenWithoutDse6Mode(segmentOfThisMode)).isTrue();
+        assertThat(DseStartupChecks.isCommitLogSegmentRefused(segmentOfThisMode, DSE_6_8)).isTrue();
 
-        assertThat(DseUpgradeMarker.writeIfAbsent()).isTrue();
+        assertThat(DseUpgradeMarker.writeIfAbsent("DSE 6")).isTrue();
         Map<String, String> before = content();
 
         // the check itself refuses, so that setup below stops at it rather than going through a whole start
-        assertThatThrownBy(() -> StartupChecks.verifyBeforeCommitLogStart(OPTIONS))
+        assertThatThrownBy(() -> DseStartupChecks.beforeCommitLogStart(OPTIONS))
         .isInstanceOf(StartupException.class)
         .satisfies(e -> assertThat(((StartupException) e).returnCode).isEqualTo(StartupException.ERR_WRONG_CONFIG));
 
         assertThatThrownBy(() -> new CassandraDaemon(true).setup())
         .isExactlyInstanceOf(RuntimeException.class)
         .hasNoCause()
-        .hasMessageStartingWith("storage_compatibility_mode is NONE but the DSE 6 upgrade marker " +
-                                DseUpgradeMarker.path() + " is present");
+        .hasMessageStartingWith("storage_compatibility_mode is NONE but the DSE upgrade marker " +
+                                DseUpgradeMarker.path() + " exists");
 
         assertThat(content()).isEqualTo(before);
         assertThat(DatabaseDescriptor.getCommitLogLocation().toPath()).isEmptyDirectory();
 
-        // the same in the operator's terms: the remedy the refusal names, storage_compatibility_mode DSE_6_8, finds
-        // nothing to refuse
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        // a start in the DSE 6 mode finds nothing to refuse
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
-        StartupChecks.checkDse6Artefacts.execute(OPTIONS);
+        DseStartupChecks.checkDseArtefacts.execute(OPTIONS);
     }
 }

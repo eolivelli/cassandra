@@ -27,7 +27,6 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.exceptions.UnknownTableException;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
@@ -35,10 +34,12 @@ import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.Hex;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
 
 import static org.apache.cassandra.net.MessagingService.VERSION_3014;
 import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
+import static org.apache.cassandra.utils.StorageCompatibilityMode.DSE_6_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -105,7 +106,7 @@ public class DseForwardToCaptureTest
     /** The table of the captured mutations, the first thing in their payload. */
     private static final TableId CANARY_TABLE = TableId.fromString("c4834b13-c800-11f1-a253-61ddf55403e5");
 
-    private static InternodeCompatibilityMode modeBefore;
+    private static StorageCompatibilityMode modeBefore;
     private static InetAddressAndPort peer;
 
     @BeforeClass
@@ -113,14 +114,14 @@ public class DseForwardToCaptureTest
     {
         DatabaseDescriptor.daemonInitialization();
         peer = InetAddressAndPort.getByName("127.0.0.42");
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
     }
 
     @AfterClass
     public static void restoreMode()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
     }
 
     /** DSE's padded value read by the version-11 deserializer: two targets, an id each, then 106 zeros left unread. */
@@ -290,7 +291,80 @@ public class DseForwardToCaptureTest
         }
     }
 
-    /** From version 4.0 on the params are read as before, in mode NONE and DSE_6: FWD_TO, FWD_FRM and the trace session. */
+    /**
+     * A FWD_TO count larger than the targets of its value fails at the declared length, before anything is sized from
+     * it.
+     */
+    @Test
+    public void forwardToCountLargerThanItsValue() throws Exception
+    {
+        InetAddressAndPort target = InetAddressAndPort.getByName("127.0.0.43");
+        byte[] message = pre40Message(1, out -> {
+            out.writeUTF("FWD_TO");
+            out.writeInt(4 + 1 + 4 + 4);
+            out.writeInt(Integer.MAX_VALUE);
+            out.writeByte(4);
+            out.write(target.getAddress().getAddress());
+            out.writeInt(18);
+        });
+        assertThatThrownBy(() -> Message.serializer.extractHeader(ByteBuffer.wrap(message), peer, approxTime.now(),
+                                                                  VERSION_3014))
+        .isInstanceOf(EOFException.class)
+        .hasMessage("The serializer of the pre-4.0 param FWD_TO needs more than its declared length of 13 bytes");
+    }
+
+    @Test
+    public void negativeForwardToCount() throws Exception
+    {
+        byte[] message = pre40Message(1, out -> {
+            out.writeUTF("FWD_TO");
+            out.writeInt(4);
+            out.writeInt(-1);
+        });
+        assertThatThrownBy(() -> Message.serializer.extractHeader(ByteBuffer.wrap(message), peer, approxTime.now(),
+                                                                  VERSION_3014))
+        .isInstanceOf(IOException.class)
+        .hasMessage("The pre-4.0 param FWD_TO has a negative count of targets: -1");
+    }
+
+    /**
+     * A verb id the pre-4.0 dialect does not send fails the message as invalid, whether this software gives it to a
+     * verb of its own (a multi-range read, a ping, Paxos v2, a response of its own), to none (DSE's repair verb 32), or
+     * knows no verb with it: the message is not taken for one of this software's verbs. So does an address of the
+     * sender of neither 4 nor 16 bytes.
+     */
+    @Test
+    public void verbsOutsideTheDialectAreRefused() throws Exception
+    {
+        int[] ids = { Verb.MULTI_RANGE_REQ.id, 32, Verb.PING_REQ.id, Verb.PAXOS2_PREPARE_REQ.id, Verb.READ_RSP.id,
+                      Verb.FAILURE_RSP.id, Integer.MAX_VALUE };
+        for (int id : ids)
+        {
+            byte[] message = pre40Message(id, 0, out -> {});
+            String refusal = "Invalid pre-4.0 message: verb id " + id + ", not a verb of the pre-4.0 dialect";
+            assertThatThrownBy(() -> Message.serializer.extractHeader(ByteBuffer.wrap(message), peer,
+                                                                      approxTime.now(), VERSION_3014))
+            .as("verb id %d", id)
+            .isInstanceOf(Message.InvalidPre40MessageException.class)
+            .hasMessage(refusal);
+            try (DataInputBuffer in = new DataInputBuffer(message))
+            {
+                assertThatThrownBy(() -> Message.serializer.deserialize(in, peer, VERSION_3014))
+                .as("verb id %d", id)
+                .isInstanceOf(Message.InvalidPre40MessageException.class)
+                .hasMessage(refusal);
+            }
+        }
+
+        byte[] fiveByteAddress = pre40Message(0, out -> {});
+        fiveByteAddress[ADDRESS_OFFSET] = 5;
+        assertThatThrownBy(() -> Message.serializer.extractHeader(ByteBuffer.wrap(fiveByteAddress), peer,
+                                                                  approxTime.now(), VERSION_3014))
+        .isInstanceOf(Message.InvalidPre40MessageException.class)
+        .hasMessage("Invalid pre-4.0 message: address length 5, neither 4 nor 16");
+    }
+
+    /** Round-trips 4.0 forwarding and tracing params in both compatibility modes. */
     @Test
     public void paramsFromVersion40Unchanged() throws Exception
     {
@@ -306,9 +380,9 @@ public class DseForwardToCaptureTest
                                             .build();
         try
         {
-            for (InternodeCompatibilityMode mode : new InternodeCompatibilityMode[]{ InternodeCompatibilityMode.NONE, InternodeCompatibilityMode.DSE_6 })
+            for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ modeBefore, DSE_6_8 })
             {
-                DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
                 for (int version : new int[]{ MessagingService.VERSION_40, MessagingService.current_version })
                 {
                     try (DataOutputBuffer out = new DataOutputBuffer())
@@ -329,7 +403,7 @@ public class DseForwardToCaptureTest
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+            DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
         }
     }
 
@@ -365,7 +439,7 @@ public class DseForwardToCaptureTest
         }
     }
 
-    /** A serializer that reads more than the declared length fails the message rather than misframe the next param. */
+    /** A serializer that needs more than the declared length fails the message rather than read the next param. */
     @Test
     public void valueLongerThanItsDeclaredLength() throws Exception
     {
@@ -378,14 +452,11 @@ public class DseForwardToCaptureTest
             out.writeByte(0);
         });
         assertThatThrownBy(() -> Message.serializer.extractHeader(ByteBuffer.wrap(message), peer, approxTime.now(), VERSION_3014))
-        .isInstanceOf(IOException.class)
-        .hasMessage("The serializer of the pre-4.0 param TraceSession read 16 bytes, more than its declared length of 8 bytes");
+        .isInstanceOf(EOFException.class)
+        .hasMessage("The serializer of the pre-4.0 param TraceSession needs more than its declared length of 8 bytes");
     }
 
-    /**
-     * A serializer that needs more than the declared length and finds the end of the input says so, whether it stopped
-     * at the declared length or after it.
-     */
+    /** A serializer that needs more than the declared length says so, also where the input ends at or after it. */
     @Test
     public void valueLongerThanItsDeclaredLengthAtTheEndOfTheInput() throws Exception
     {
@@ -398,9 +469,9 @@ public class DseForwardToCaptureTest
         assertThat(Message.serializer.inferMessageSize(ByteBuffer.wrap(atTheLength), 0, atTheLength.length, VERSION_3014)).as("message size").isEqualTo(atTheLength.length);
         assertThatThrownBy(() -> Message.serializer.extractHeader(ByteBuffer.wrap(atTheLength), peer, approxTime.now(), VERSION_3014))
         .isInstanceOf(EOFException.class)
-        .hasMessage("The serializer of the pre-4.0 param TraceSession needs more than its declared length of 8 bytes: it read 8 bytes, then reached the end of the input");
+        .hasMessage("The serializer of the pre-4.0 param TraceSession needs more than its declared length of 8 bytes");
 
-        // the first long takes the 4 bytes of the value and the 4 of the payload size; the second finds nothing
+        // the first long would take the 4 bytes of the value and the 4 of the payload size
         byte[] pastTheLength = pre40Message(1, out -> {
             out.writeUTF("TraceSession");
             out.writeInt(4);
@@ -408,13 +479,10 @@ public class DseForwardToCaptureTest
         });
         assertThatThrownBy(() -> Message.serializer.extractHeader(ByteBuffer.wrap(pastTheLength), peer, approxTime.now(), VERSION_3014))
         .isInstanceOf(EOFException.class)
-        .hasMessage("The serializer of the pre-4.0 param TraceSession needs more than its declared length of 4 bytes: it read 8 bytes, then reached the end of the input");
+        .hasMessage("The serializer of the pre-4.0 param TraceSession needs more than its declared length of 4 bytes");
     }
 
-    /**
-     * The input ends inside a value: while the serializer reads it, whether the failed read wanted bytes of the value or
-     * bytes past it, or while the padding after it is skipped.
-     */
+    /** The input ends inside a value: while the serializer reads it, or while the padding after it is skipped. */
     @Test
     public void valueCutShortByTheEndOfTheInput() throws Exception
     {
@@ -427,16 +495,6 @@ public class DseForwardToCaptureTest
         assertThatThrownBy(() -> Message.serializer.extractHeader(ByteBuffer.wrap(inTheValue), peer, approxTime.now(), VERSION_3014))
         .isInstanceOf(EOFException.class)
         .hasMessage("The input ended while the serializer of the pre-4.0 param TraceSession was reading its value: it had read 8 of the 20 declared bytes");
-
-        // the 12 declared bytes are all there, the payload size included: the second long of the session wants 4 more
-        byte[] pastTheValue = pre40Message(1, out -> {
-            out.writeUTF("TraceSession");
-            out.writeInt(12);
-            out.write(new byte[8]);
-        });
-        assertThatThrownBy(() -> Message.serializer.extractHeader(ByteBuffer.wrap(pastTheValue), peer, approxTime.now(), VERSION_3014))
-        .isInstanceOf(EOFException.class)
-        .hasMessage("The input ended while the serializer of the pre-4.0 param TraceSession was reading its value: it had read 8 of the 12 declared bytes");
 
         // the session is whole; the 8 bytes of padding to skip find only the 4 of the payload size
         byte[] inThePadding = pre40Message(1, out -> {
@@ -481,6 +539,11 @@ public class DseForwardToCaptureTest
     /** A pre-4.0 echo request of {@link #peer} with no payload and the given params, written by {@code params}. */
     private static byte[] pre40Message(int paramCount, ParamsWriter params) throws IOException
     {
+        return pre40Message(Verb.ECHO_REQ.toPre40Verb().id, paramCount, params);
+    }
+
+    private static byte[] pre40Message(int verbId, int paramCount, ParamsWriter params) throws IOException
+    {
         try (DataOutputBuffer out = new DataOutputBuffer())
         {
             out.writeInt(Message.PROTOCOL_MAGIC);
@@ -489,7 +552,7 @@ public class DseForwardToCaptureTest
             byte[] address = peer.getAddress().getAddress();
             out.writeByte(address.length);
             out.write(address);
-            out.writeInt(Verb.ECHO_REQ.toPre40Verb().id);
+            out.writeInt(verbId);
             out.writeInt(paramCount);
             params.write(out);
             out.writeInt(0);

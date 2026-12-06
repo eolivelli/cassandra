@@ -53,8 +53,6 @@ import org.apache.cassandra.exceptions.QueryCancelledException;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.net.DseCompat;
-import org.apache.cassandra.net.DseCompatRefusals;
-import org.apache.cassandra.net.DseRefusedMessageException;
 import org.apache.cassandra.net.MessageFlag;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.net.ParamType;
@@ -430,13 +428,18 @@ public abstract class ReadCommand extends AbstractReadQuery
 
     public ReadResponse createResponse(UnfilteredPartitionIterator iterator, RepairedDataInfo rdi)
     {
+        return createResponse(iterator, rdi, MessagingService.current_version);
+    }
+
+    ReadResponse createResponse(UnfilteredPartitionIterator iterator, RepairedDataInfo rdi, int version)
+    {
         // validate that the sequence of RT markers is correct: open is followed by close, deletion times for both
         // ends equal, and there are no dangling RT bound in any partition.
         iterator = RTBoundValidator.validate(iterator, Stage.PROCESSED, true);
 
         return isDigestQuery()
                ? ReadResponse.createDigestResponse(iterator, this)
-               : ReadResponse.createDataResponse(iterator, this, rdi);
+               : ReadResponse.createDataResponse(iterator, this, rdi, version);
     }
 
     public ReadResponse createEmptyResponse()
@@ -1292,14 +1295,9 @@ public abstract class ReadCommand extends AbstractReadQuery
         public void serialize(ReadCommand command, DataOutputPlus out, int version) throws IOException
         {
             out.writeByte(command.kind.ordinal());
-            // The pre-4.0 layout a DSE peer reads (DSE modes) has no NEEDS_RECONCILIATION bit (its flags are digest,
-            // thrift and index only). Such a replica filters strictly, as every replica did before CASSANDRA-19018. Replica
-            // filtering protection still runs at the coordinator and fixes a stale match on one replica that another replica
-            // has overwritten, but it cannot recover a row whose matching values were written to different replicas by
-            // separate partial updates: no replica returns that row, so a filtered read above CL ONE that involves a DSE 6
-            // replica can miss it, as the same read does on DSE 6 itself.
-            // Nor has it the ACCEPTS_TRANSIENT bit: a DSE 6 node is never a transient replica (DSE has no transient
-            // replication, so no keyspace of a cluster with DSE 6 nodes has transient replicas).
+            // the pre-4.0 layout has no NEEDS_RECONCILIATION bit (a DSE 6 replica filters strictly, see
+            // CASSANDRA-19018: a filtered read above ONE can then miss a row built by partial updates on different
+            // replicas) and no ACCEPTS_TRANSIENT bit (DSE has no transient replication)
             boolean pre40 = DseCompat.isPre40Layout(version);
             out.writeByte(
                     digestFlag(command.isDigestQuery())
@@ -1329,26 +1327,15 @@ public abstract class ReadCommand extends AbstractReadQuery
             int flags = in.readByte();
             boolean isDigest = isDigest(flags);
             boolean acceptsTransient = acceptsTransient(flags);
+            if (version < MessagingService.VERSION_40 && isForThrift(flags) && DseCompat.isDse51())
+                throw DseCompat.refuseDse51ThriftRead("the Thrift flag");
             // Shouldn't happen or it's a user error (see comment above) but
             // better complain loudly than doing the wrong thing.
             if (isForThrift(flags))
-            {
-                String refusal = "Received a command with the thrift flag set. "
-                                 + "This means thrift is in use in a mixed 3.0/3.X and 4.0+ cluster, "
-                                 + "which is unsupported. Make sure to stop using thrift before "
-                                 + "upgrading to 4.0";
-                // the DSE 5.1 compatibility mode counts it at the pre-4.0 versions, and refuses it as expected, with
-                // the remedy of the other Thrift refusals: a DSE 5.1 coordinator forwards the reads of its Thrift
-                // clients
-                if (DseCompat.isDse51() && DseCompat.isPre40Layout(version))
-                {
-                    DseCompatRefusals.refused(DseCompat.REFUSED_DSE51_THRIFT_READ);
-                    throw new DseRefusedMessageException(refusal + ": a DSE 5.1 node forwards a query of a Thrift " +
-                                                         "client, which this software does not serve; stop the " +
-                                                         "Thrift clients (start_rpc: false on the DSE 5.1 nodes)");
-                }
-                throw new IllegalStateException(refusal);
-            }
+                throw new IllegalStateException("Received a command with the thrift flag set. "
+                                               + "This means thrift is in use in a mixed 3.0/3.X and 4.0+ cluster, "
+                                               + "which is unsupported. Make sure to stop using thrift before "
+                                               + "upgrading to 4.0");
 
             boolean hasIndex = hasIndex(flags);
             int digestVersion = isDigest ? in.readUnsignedVInt32() : 0;

@@ -41,7 +41,6 @@ import com.datastax.driver.core.ResultSet;
 import com.datastax.driver.core.SimpleStatement;
 import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.UntypedResultSet;
@@ -78,7 +77,6 @@ import org.apache.cassandra.utils.CloseableIterator;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
-import static org.apache.cassandra.net.DseCompat.isUnknownStoredDseVersion;
 import static org.apache.cassandra.net.DseCompat.storedDecodingVersion;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -108,7 +106,7 @@ public class DsePaxosRowsTest extends CQLTester
     /** The gc_grace_seconds of that table here: not DSE's TTL, so that the test tells which of the two expires a commit. */
     private static final int DSE_6_9_26_GC_GRACE_SECONDS = 432000;
 
-    private InternodeCompatibilityMode modeBefore;
+    private StorageCompatibilityMode modeBefore;
     private Config.PaxosVariant variantBefore;
 
     @BeforeClass
@@ -120,7 +118,7 @@ public class DsePaxosRowsTest extends CQLTester
     @Before
     public void createDseTables() throws Throwable
     {
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         variantBefore = DatabaseDescriptor.getPaxosVariant();
         for (String statement : DseFixtures.paxosSchema(1))
             schemaChange(statement.replaceFirst("^CREATE (KEYSPACE|TYPE|TABLE) ", "CREATE $1 IF NOT EXISTS "));
@@ -134,7 +132,7 @@ public class DsePaxosRowsTest extends CQLTester
     @After
     public void restore()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         DatabaseDescriptor.setPaxosVariant(variantBefore);
         PaxosState.unsafeReset();
     }
@@ -147,28 +145,21 @@ public class DsePaxosRowsTest extends CQLTester
         // with NONE; DseCompatTest checks every mode)
         for (MessagingService.Version version : MessagingService.Version.values())
         {
-            assertFalse(isUnknownStoredDseVersion(version.value));
             boolean pre40 = version.value == MessagingService.VERSION_30
                             || version.value == MessagingService.VERSION_3014;
             assertEquals(pre40 ? MessagingService.VERSION_40 : version.value, storedDecodingVersion(version.value));
         }
         for (int version : new int[]{ Integer.MIN_VALUE, -1, 0, 255 })
-        {
-            assertFalse(isUnknownStoredDseVersion(version));
             assertEquals(version, storedDecodingVersion(version));
-        }
         // DSE 6.0 and 6.0.3 (WRITES at OSS_30), then 6.8.0 to 6.9.7 and later (WRITES at DSE_68)
         assertEquals(MessagingService.VERSION_40, storedDecodingVersion(256));
         assertEquals(MessagingService.VERSION_40, storedDecodingVersion(512));
         for (int version : new int[]{ 768, 1024, 1280, 1536 })
             assertEquals(MessagingService.VERSION_DSE_68, storedDecodingVersion(version));
-        for (int version : new int[]{ 256, 512, 768, 1024, 1280, 1536 })
-            assertFalse(isUnknownStoredDseVersion(version));
         assertEquals(DseFixtures.PAXOS_DSE_6_8_65_VERSION, DseCompat.DSE_681_VERSION);
         assertEquals(DseFixtures.PAXOS_DSE_6_9_26_VERSION, DseCompat.DSE_697_VERSION);
         for (int version : new int[]{ 257, 1025, 1792, DseFixtures.PAXOS_UNKNOWN_DSE_VERSION, Integer.MAX_VALUE })
         {
-            assertTrue(isUnknownStoredDseVersion(version));
             try
             {
                 storedDecodingVersion(version);
@@ -202,8 +193,7 @@ public class DsePaxosRowsTest extends CQLTester
         withTimestamp.putLong(16, Ballot.fromUuid(emptyRound.mostRecentCommitAt).unixMicros()).flip();
         assertTrue(PartitionUpdate.PartitionUpdateSerializer.isEmpty(withTimestamp, local, emptyKey, dse68));
         assertTrue(PartitionUpdate.fromBytes(withTimestamp.duplicate(), dse68).isEmpty());
-        // read as this software's own layout, the empty DSE update looks non-empty: the failure observed with DSE 6.8.65
-        // before the fix
+        // read as this software's own layout, the empty DSE update looks non-empty
         assertFalse(PartitionUpdate.PartitionUpdateSerializer.isEmpty(emptyRound.proposal.duplicate(), local, emptyKey, MessagingService.current_version));
         // the table id and the maximum timestamp only
         ByteBuffer truncated = lwt.mostRecentCommit.duplicate().limit(24);
@@ -248,13 +238,13 @@ public class DsePaxosRowsTest extends CQLTester
     @Test
     public void loadsDse68PaxosStateInNone() throws Throwable
     {
-        loadsDsePaxosState(InternodeCompatibilityMode.NONE, DseCompat.DSE_681_VERSION, false);
+        loadsDsePaxosState(StorageCompatibilityMode.NONE, DseCompat.DSE_681_VERSION, false);
     }
 
     @Test
     public void loadsDse68PaxosStateInDse6() throws Throwable
     {
-        loadsDsePaxosState(InternodeCompatibilityMode.DSE_6, DseCompat.DSE_681_VERSION, false);
+        loadsDsePaxosState(StorageCompatibilityMode.DSE_6_8, DseCompat.DSE_681_VERSION, false);
     }
 
     /**
@@ -265,26 +255,26 @@ public class DsePaxosRowsTest extends CQLTester
     @Test
     public void loadsDse697TaggedPaxosState() throws Throwable
     {
-        loadsDsePaxosState(InternodeCompatibilityMode.NONE, DseCompat.DSE_697_VERSION, false);
+        loadsDsePaxosState(StorageCompatibilityMode.NONE, DseCompat.DSE_697_VERSION, false);
     }
 
     /** DSE 6.0 stores 256 and writes the update at OSS_30: the same bytes without the maximum timestamp. */
     @Test
     public void loadsDse60TaggedPaxosState() throws Throwable
     {
-        loadsDsePaxosState(InternodeCompatibilityMode.NONE, DseCompat.DSE_60_VERSION, true);
+        loadsDsePaxosState(StorageCompatibilityMode.NONE, DseCompat.DSE_60_VERSION, true);
     }
 
     @Test
     public void loadsDse6926PaxosSSTableInNone() throws Throwable
     {
-        loadsDse6926PaxosSSTable(InternodeCompatibilityMode.NONE);
+        loadsDse6926PaxosSSTable(StorageCompatibilityMode.NONE);
     }
 
     @Test
     public void loadsDse6926PaxosSSTableInDse6() throws Throwable
     {
-        loadsDse6926PaxosSSTable(InternodeCompatibilityMode.DSE_6);
+        loadsDse6926PaxosSSTable(StorageCompatibilityMode.DSE_6_8);
     }
 
     /**
@@ -296,9 +286,9 @@ public class DsePaxosRowsTest extends CQLTester
      * {@code gc_grace_seconds} is set to {@link #DSE_6_9_26_GC_GRACE_SECONDS}, apart from DSE's TTL, to tell the TTL of
      * DSE's cells from the expiry this software derives for a commit.
      */
-    private void loadsDse6926PaxosSSTable(InternodeCompatibilityMode mode) throws Throwable
+    private void loadsDse6926PaxosSSTable(StorageCompatibilityMode mode) throws Throwable
     {
-        // the schema and the import first, then the mode, as on a node upgraded in place: DSE_6 refuses DDL and import
+        // the schema and the import first, then the mode, as on a node upgraded in place
         schemaChange("CREATE KEYSPACE IF NOT EXISTS " + DSE_6_9_26_KEYSPACE + " WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}");
         schemaChange("CREATE TABLE IF NOT EXISTS " + DSE_6_9_26_KEYSPACE + ".lwt (id int PRIMARY KEY, v int) WITH ID = " +
                      DseFixtures.PAXOS_DSE_6_9_26_LWT_TABLE_ID + " AND gc_grace_seconds = " + DSE_6_9_26_GC_GRACE_SECONDS);
@@ -314,7 +304,7 @@ public class DsePaxosRowsTest extends CQLTester
         try
         {
             importDse6926PaxosSSTable(paxos);
-            DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
 
             List<Integer> ids = new ArrayList<>();
             for (UntypedResultSet.Row row : QueryProcessor.executeInternalWithNowInSec("SELECT * FROM system.paxos", DSE_6_9_26_READ_AT))
@@ -381,7 +371,7 @@ public class DsePaxosRowsTest extends CQLTester
                 assertEquals(Ballot.none(), state.committed.ballot);
                 assertNull(state.accepted);
             }
-            // the 100 rows of the test cluster's data set and the three keys of the capture
+            // the 100 rows of the test cluster's data set and three more keys
             List<Integer> expected = new ArrayList<>();
             for (int id = 0; id < DseFixtures.PAXOS_DSE_6_9_26_ROWS - 3; id++)
                 expected.add(id);
@@ -432,13 +422,13 @@ public class DsePaxosRowsTest extends CQLTester
     @Test
     public void loadsDse5151PaxosSSTableInDse51() throws Throwable
     {
-        loadsDse5151PaxosSSTable(InternodeCompatibilityMode.DSE_5_1);
+        loadsDse5151PaxosSSTable(StorageCompatibilityMode.DSE_5_1);
     }
 
     @Test
     public void loadsDse5151PaxosSSTableAfterTheFlagDrop() throws Throwable
     {
-        loadsDse5151PaxosSSTable(InternodeCompatibilityMode.NONE);
+        loadsDse5151PaxosSSTable(StorageCompatibilityMode.NONE);
     }
 
     /**
@@ -448,7 +438,7 @@ public class DsePaxosRowsTest extends CQLTester
      * {@code DSE_5_1} and after the flag drop ({@code NONE}). Read at {@link #DSE_5_1_51_READ_AT}, before DSE's TTL
      * ends.
      */
-    private void loadsDse5151PaxosSSTable(InternodeCompatibilityMode mode) throws Throwable
+    private void loadsDse5151PaxosSSTable(StorageCompatibilityMode mode) throws Throwable
     {
         schemaChange("CREATE KEYSPACE IF NOT EXISTS test_ks WITH replication = " +
                      "{'class': 'SimpleStrategy', 'replication_factor': 1}");
@@ -463,7 +453,7 @@ public class DsePaxosRowsTest extends CQLTester
         {
             Dse51Fixtures dse51 = DseFixtures.dse51();
             importPaxosSSTable(paxos, "dse-5.1.51-paxos", dse51.sstableComponents(dse51.paxosSSTableDirectory()));
-            DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
             // INSERT (1, 1) IF NOT EXISTS, then UPDATE SET v = 2 WHERE id = 1 IF v = 1, and INSERT (2, 1) IF NOT EXISTS
             int[] committed = { 0, 2, 1 };
             List<Integer> ids = new ArrayList<>();
@@ -513,9 +503,9 @@ public class DsePaxosRowsTest extends CQLTester
         return "=" + (id < 100 ? 2 : id - 9000);
     }
 
-    private void loadsDsePaxosState(InternodeCompatibilityMode mode, int storedVersion, boolean withoutMaxTimestamp) throws Throwable
+    private void loadsDsePaxosState(StorageCompatibilityMode mode, int storedVersion, boolean withoutMaxTimestamp) throws Throwable
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+        DatabaseDescriptor.setStorageCompatibilityMode(mode);
         List<PaxosRow> rows = DseFixtures.paxosRows();
         assertEquals(118, rows.size());
         int lwtRows = 0, committedValues = 0, emptyProposals = 0;
@@ -567,21 +557,13 @@ public class DsePaxosRowsTest extends CQLTester
         assertEquals(9, emptyProposals);
     }
 
+    /**
+     * A row of a DSE version none of DSE 6 has fails to decode; once a superuser deletes it, the row has no state to
+     * track and the lightweight transactions of its partition work again.
+     */
     @Test
-    public void unknownDseVersionIsRefusedInNone() throws Throwable
+    public void unknownDseVersionIsRefused() throws Throwable
     {
-        unknownDseVersionIsRefused(InternodeCompatibilityMode.NONE);
-    }
-
-    @Test
-    public void unknownDseVersionIsRefusedInDse6() throws Throwable
-    {
-        unknownDseVersionIsRefused(InternodeCompatibilityMode.DSE_6);
-    }
-
-    private void unknownDseVersionIsRefused(InternodeCompatibilityMode mode) throws Throwable
-    {
-        DatabaseDescriptor.setInternodeCompatibilityMode(mode);
         PaxosRow lwt = firstRecentRow(r -> r.cfId.equals(DseFixtures.PAXOS_LWT_TABLE_ID));
         PaxosRow emptyRound = firstRecentRow(r -> r.proposalBallot != null);
         for (PaxosRow row : new PaxosRow[]{ lwt, emptyRound })
@@ -593,43 +575,25 @@ public class DsePaxosRowsTest extends CQLTester
                 SystemKeyspace.loadPaxosState(decorate(row), metadata, FBUtilities.nowInSeconds());
                 fail("decoded a Paxos row of messaging version " + DseFixtures.PAXOS_UNKNOWN_DSE_VERSION);
             }
-            catch (IllegalStateException e)
+            catch (IllegalArgumentException e)
             {
-                // the proposal is decoded first, when there is one
-                String column = row.proposalBallot == null ? "most_recent_commit" : "proposal";
-                assertEquals("Cannot decode system.paxos." + column + " of table " + row.cfId + ", row_key 0x" +
-                             ByteBufferUtil.bytesToHex(row.rowKey) + ": it was stored with messaging version " +
-                             DseFixtures.PAXOS_UNKNOWN_DSE_VERSION + ", which is not a " +
-                             "DSE 6 version (256, 512, 768, 1024, 1280 or 1536). The lightweight transactions of that partition, " +
-                             "and its Paxos repair for a round with a serial consistency, fail until the row expires, with the TTL " +
-                             "DSE gave it from the table's gc_grace_seconds, or a superuser deletes it from system.paxos on each replica",
-                             e.getMessage());
+                assertEquals("Not a DSE 6 messaging version: " + DseFixtures.PAXOS_UNKNOWN_DSE_VERSION, e.getMessage());
             }
         }
-        // the form without the partition key, for the projects built on it, refuses the proposal the same way
-        DecoratedKey emptyRoundKey = decorate(emptyRound);
+
+        // the uncommitted state of a proposal is read the same way
+        DecoratedKey key = decorate(emptyRound);
         try
         {
-            PaxosRows.getAccepted(paxosRow(emptyRoundKey, emptyRound.cfId), 0, 0);
-            fail("decoded a Paxos proposal of messaging version " + DseFixtures.PAXOS_UNKNOWN_DSE_VERSION);
+            PaxosRows.getCommitState(key, paxosRow(key, emptyRound.cfId), null);
+            fail("read the state of a Paxos proposal of messaging version " + DseFixtures.PAXOS_UNKNOWN_DSE_VERSION);
         }
-        catch (IllegalStateException e)
+        catch (IllegalArgumentException e)
         {
-            assertTrue(e.getMessage(), e.getMessage().startsWith("Cannot decode system.paxos.proposal of table " + emptyRound.cfId +
-                                                                 ", row_key (not known here): it was stored with messaging version " +
-                                                                 DseFixtures.PAXOS_UNKNOWN_DSE_VERSION + ", "));
+            assertEquals("Not a DSE 6 messaging version: " + DseFixtures.PAXOS_UNKNOWN_DSE_VERSION, e.getMessage());
         }
-        // a proposal of an unknown version counts as in progress, so that it is repaired, and refused there
-        DecoratedKey key = decorate(emptyRound);
-        PaxosKeyState keyState = PaxosRows.getCommitState(key, paxosRow(key, emptyRound.cfId), null);
-        assertNotNull(keyState);
-        assertFalse(keyState.committed);
-        assertEquals(Ballot.fromUuid(emptyRound.proposalBallot), keyState.ballot);
 
-        // the remedy of the error text, on rows already flushed as DSE left them: an operator deletes each row above the
-        // timestamps of its cells; the deleted row has no state to track (the flush of system.paxos that used to fail on it
-        // is covered by DsePaxosStateTest: this test does not start the uncommitted tracker), and lightweight transactions
-        // work again
+        // on rows already flushed as DSE left them (the uncommitted tracker is not started here)
         ColumnFamilyStore paxos = Keyspace.open(SchemaConstants.SYSTEM_KEYSPACE_NAME).getColumnFamilyStore(SystemKeyspace.PAXOS);
         paxos.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
         for (PaxosRow row : new PaxosRow[]{ lwt, emptyRound })
@@ -649,24 +613,24 @@ public class DsePaxosRowsTest extends CQLTester
     @Test
     public void lwtOnDsePaxosStatePaxosV1InNone() throws Throwable
     {
-        lwtOnDsePaxosState(InternodeCompatibilityMode.NONE, Config.PaxosVariant.v1);
+        lwtOnDsePaxosState(StorageCompatibilityMode.NONE, Config.PaxosVariant.v1);
     }
 
     @Test
     public void lwtOnDsePaxosStatePaxosV1InDse6() throws Throwable
     {
-        lwtOnDsePaxosState(InternodeCompatibilityMode.DSE_6, Config.PaxosVariant.v1);
+        lwtOnDsePaxosState(StorageCompatibilityMode.DSE_6_8, Config.PaxosVariant.v1);
     }
 
     @Test
     public void lwtOnDsePaxosStatePaxosV2InNone() throws Throwable
     {
-        lwtOnDsePaxosState(InternodeCompatibilityMode.NONE, Config.PaxosVariant.v2);
+        lwtOnDsePaxosState(StorageCompatibilityMode.NONE, Config.PaxosVariant.v2);
     }
 
-    private void lwtOnDsePaxosState(InternodeCompatibilityMode mode, Config.PaxosVariant variant) throws Throwable
+    private void lwtOnDsePaxosState(StorageCompatibilityMode mode, Config.PaxosVariant variant) throws Throwable
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+        DatabaseDescriptor.setStorageCompatibilityMode(mode);
         DatabaseDescriptor.setPaxosVariant(variant);
         PaxosRow lwt = firstRecentRow(r -> r.cfId.equals(DseFixtures.PAXOS_LWT_TABLE_ID));
         PaxosRow emptyRound = firstRecentRow(r -> r.proposalBallot != null);
@@ -697,19 +661,19 @@ public class DsePaxosRowsTest extends CQLTester
     @Test
     public void inProgressDseProposalPaxosV1InNone() throws Throwable
     {
-        inProgressDseProposal(InternodeCompatibilityMode.NONE, Config.PaxosVariant.v1);
+        inProgressDseProposal(StorageCompatibilityMode.NONE, Config.PaxosVariant.v1);
     }
 
     @Test
     public void inProgressDseProposalPaxosV1InDse6() throws Throwable
     {
-        inProgressDseProposal(InternodeCompatibilityMode.DSE_6, Config.PaxosVariant.v1);
+        inProgressDseProposal(StorageCompatibilityMode.DSE_6_8, Config.PaxosVariant.v1);
     }
 
     @Test
     public void inProgressDseProposalPaxosV2InNone() throws Throwable
     {
-        inProgressDseProposal(InternodeCompatibilityMode.NONE, Config.PaxosVariant.v2);
+        inProgressDseProposal(StorageCompatibilityMode.NONE, Config.PaxosVariant.v2);
     }
 
     /**
@@ -717,9 +681,9 @@ public class DsePaxosRowsTest extends CQLTester
      * a committed update of the fixture saved as a proposal): it is in progress for the uncommitted tracker, and a serial
      * read completes the round with DSE's update.
      */
-    private void inProgressDseProposal(InternodeCompatibilityMode mode, Config.PaxosVariant variant) throws Throwable
+    private void inProgressDseProposal(StorageCompatibilityMode mode, Config.PaxosVariant variant) throws Throwable
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+        DatabaseDescriptor.setStorageCompatibilityMode(mode);
         DatabaseDescriptor.setPaxosVariant(variant);
         PaxosRow committed = firstRecentRow(r -> r.cfId.equals(DseFixtures.PAXOS_COLLECTION_TABLE_ID) && !isEmptyUpdate(r.mostRecentCommit, r.key()));
         DseFixtures.Statement proposal = committed.saveCommitAsAcceptedProposal(DseCompat.DSE_681_VERSION);
@@ -749,7 +713,7 @@ public class DsePaxosRowsTest extends CQLTester
         assertEquals(values(committed).size(), execute("SELECT * FROM bbtest.t WHERE id = ?", committed.key()).size());
     }
 
-    /** The write timestamps of the cells of a row of system.paxos, as the remedy reads them first. */
+    /** The write timestamps of the cells of a row of system.paxos. */
     private long[] writetimes(PaxosRow row) throws Throwable
     {
         UntypedResultSet.Row stored = execute("SELECT writetime(in_progress_ballot) AS a, writetime(in_progress_read_ballot) AS b, " +

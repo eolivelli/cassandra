@@ -31,7 +31,6 @@ import org.junit.Test;
 
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.ReadCommand;
@@ -43,12 +42,14 @@ import org.apache.cassandra.locator.EndpointsForRange;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.Replica;
 import org.apache.cassandra.locator.ReplicaPlan;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.EndpointMessagingVersions;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.service.reads.ReadCallback;
 import org.apache.cassandra.transport.Dispatcher;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
@@ -204,7 +205,7 @@ public class BlockingReadRepairTest extends AbstractReadRepairTest
     @Test
     public void additionalMutationToDse51Replica() throws Exception
     {
-        additionalMutationToReplicaAtVersion(InternodeCompatibilityMode.DSE_5_1, MessagingService.VERSION_3014);
+        additionalMutationToReplicaAtVersion(StorageCompatibilityMode.DSE_5_1, MessagingService.VERSION_3014);
     }
 
     /** As {@link #additionalMutationToDse6Replica()}, to a replica of this software in a cluster in DSE 6 compatibility mode. */
@@ -215,14 +216,14 @@ public class BlockingReadRepairTest extends AbstractReadRepairTest
     }
 
     /**
-     * Without DSE 6 compatibility mode the per-version mutations still start at {@code MessagingService.minimum_version}
-     * as before the mode existed: a replica stored below it (only possible through a gossiped version, the handshake
-     * refuses such a peer) still fails the speculation as it did.
+     * Without DSE 6 compatibility mode the per-version mutations start at {@code MessagingService.minimum_version}: a
+     * replica stored below it (only possible through a gossiped version, the handshake refuses such a peer) fails the
+     * speculation.
      */
     @Test
     public void pre40ReplicaWithoutDse6ModeKeepsTheIndexing()
     {
-        Assert.assertFalse(DatabaseDescriptor.isDse6CompatibilityMode());
+        Assert.assertFalse(DseCompat.enabled());
         EndpointMessagingVersions versions = MessagingService.instance().versions;
         int minClusterVersionBefore = versions.minClusterVersion;
         Integer target3VersionBefore = versions.knows(target3) ? versions.getRaw(target3) : null;
@@ -237,7 +238,6 @@ public class BlockingReadRepairTest extends AbstractReadRepairTest
             handler.sendInitialRepairs();
             handler.mutationsSent.clear();
 
-            // deliberate NONE-invariance pin: without the mode the indexing stays as it was before the mode existed
             Assert.assertThrows("NONE mode keeps the minimum_version indexing", ArrayIndexOutOfBoundsException.class,
                                 () -> handler.maybeSendAdditionalWrites(0, TimeUnit.NANOSECONDS));
             Assert.assertTrue(handler.mutationsSent.isEmpty());
@@ -259,19 +259,19 @@ public class BlockingReadRepairTest extends AbstractReadRepairTest
 
     private void additionalMutationToReplicaAtVersion(int target3Version) throws Exception
     {
-        additionalMutationToReplicaAtVersion(InternodeCompatibilityMode.DSE_6, target3Version);
+        additionalMutationToReplicaAtVersion(StorageCompatibilityMode.DSE_6_8, target3Version);
     }
 
-    private void additionalMutationToReplicaAtVersion(InternodeCompatibilityMode mode, int target3Version)
+    private void additionalMutationToReplicaAtVersion(StorageCompatibilityMode mode, int target3Version)
     throws Exception
     {
-        InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        StorageCompatibilityMode modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         EndpointMessagingVersions versions = MessagingService.instance().versions;
         int minClusterVersionBefore = versions.minClusterVersion;
         Integer target3VersionBefore = versions.knows(target3) ? versions.getRaw(target3) : null;
         try
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
             versions.set(target3, target3Version);
 
             Map<Replica, Mutation> repairs = new HashMap<>();
@@ -311,7 +311,7 @@ public class BlockingReadRepairTest extends AbstractReadRepairTest
         finally
         {
             restoreVersion(versions, target3VersionBefore, minClusterVersionBefore);
-            DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+            DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         }
     }
 

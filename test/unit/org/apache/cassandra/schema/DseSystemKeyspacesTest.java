@@ -20,7 +20,6 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.UTF8Type;
 
@@ -29,7 +28,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * {@link DseSystemKeyspaces#deferredAdditions}: the tables and columns of this software's definition that a loaded
  * keyspace lacks, in the order of the desired definition; table options and the loaded keyspace's own tables are not
- * compared. And the text of {@link DseSystemKeyspaces#deferredTable}.
+ * compared.
  */
 public class DseSystemKeyspacesTest
 {
@@ -66,40 +65,6 @@ public class DseSystemKeyspacesTest
         KeyspaceMetadata loaded = keyspace(table("a").comment("written by DSE").gcGraceSeconds(1).build(),
                                            table("dse_only").build());
         assertThat(DseSystemKeyspaces.deferredAdditions(desired, loaded)).isEmpty();
-    }
-
-    @Test
-    public void theRefusalTextNamesTheTable()
-    {
-        assertThat(DseSystemKeyspaces.deferredTable("system_distributed.partition_denylist"))
-        .isEqualTo("table system_distributed.partition_denylist is missing in the DSE 6 compatibility mode (DSE 6 " +
-                   "does not have it): the replicated system keyspaces keep DSE 6's definitions during the upgrade, " +
-                   "and this software creates its own tables in them at the first start with " +
-                   "storage_compatibility_mode UPGRADING (or a later mode)");
-    }
-
-    /** In DSE 5.1 compatibility mode the text names that mode and DSE 5.1, whose definitions the keyspaces keep. */
-    @Test
-    public void theRefusalTextNamesDse51InItsMode()
-    {
-        InternodeCompatibilityMode before = DatabaseDescriptor.getInternodeCompatibilityMode();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
-        try
-        {
-            assertThat(DseSystemKeyspaces.deferredTable("system_distributed.partition_denylist"))
-            .isEqualTo("table system_distributed.partition_denylist is missing in the DSE 5.1 compatibility " +
-                       "mode (DSE 5.1 does not have it): the replicated system keyspaces keep DSE 5.1's definitions " +
-                       "during the upgrade, and this software creates its own tables in them at the first start " +
-                       "with storage_compatibility_mode UPGRADING (or a later mode)");
-            // the DSE 6 text, which the DSE 6 refusals read, does not depend on the mode
-            assertThat(DseSystemKeyspaces.DEFERRED).isEqualTo(DseSystemKeyspaces.deferred("DSE 6"));
-            assertThat(DseSystemKeyspaces.deferredTable("ks.t", InternodeCompatibilityMode.DSE_6))
-            .startsWith("table ks.t is missing in the DSE 6 compatibility mode (DSE 6 does not have it)");
-        }
-        finally
-        {
-            DatabaseDescriptor.setInternodeCompatibilityMode(before);
-        }
     }
 
     private static TableMetadata.Builder table(String name)

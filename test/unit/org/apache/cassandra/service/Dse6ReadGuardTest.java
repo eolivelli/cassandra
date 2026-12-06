@@ -31,7 +31,6 @@ import org.junit.Test;
 
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.db.ConsistencyLevel;
@@ -56,6 +55,7 @@ import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.TokenMetadata;
 import org.apache.cassandra.net.DseCompatRefusals;
+import org.apache.cassandra.net.DseCompatRefusalsCounters;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.net.NoPayload;
@@ -67,6 +67,7 @@ import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
 import static org.junit.Assert.assertEquals;
@@ -84,11 +85,10 @@ import static org.junit.Assert.assertTrue;
  */
 public class Dse6ReadGuardTest extends CQLTester
 {
-    private static final String REFUSAL_SUFFIX = " is not available while the upgrade from DSE 6 is in progress; " +
-                                                 "run the query once storage_compatibility_mode is UPGRADING (or a " +
-                                                 "later mode) on every node";
+    private static final String REFUSED = "storage_compatibility_mode DSE_6_8 refuses read with ";
+    private static final String REFUSAL_SUFFIX = ": it is not available while the upgrade from DSE is in progress";
 
-    private InternodeCompatibilityMode modeBefore;
+    private StorageCompatibilityMode modeBefore;
 
     @BeforeClass
     public static void setUpNetwork()
@@ -99,15 +99,15 @@ public class Dse6ReadGuardTest extends CQLTester
     @Before
     public void saveMode()
     {
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
-        DseCompatRefusals.reset();
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        DseCompatRefusalsCounters.clear();
     }
 
     @After
     public void restoreMode()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
-        DseCompatRefusals.reset();
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
+        DseCompatRefusalsCounters.clear();
     }
 
     @Test
@@ -209,9 +209,9 @@ public class Dse6ReadGuardTest extends CQLTester
         DseReadGuard.checkReadCommand(notIn); // NONE: nothing happens
         assertEquals(0, DseCompatRefusals.total());
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         InvalidRequestException refused = assertThrows(InvalidRequestException.class, () -> DseReadGuard.checkReadCommand(notIn));
-        assertEquals("DSE 6 compatibility mode: the " + Operator.NOT_IN + " operator" + REFUSAL_SUFFIX, refused.getMessage());
+        assertEquals(REFUSED + "the " + Operator.NOT_IN + " operator" + REFUSAL_SUFFIX, refused.getMessage());
         assertEquals(1, DseCompatRefusals.count("read with the " + Operator.NOT_IN + " operator"));
         DseReadGuard.checkReadCommand(read(metadata, RowFilter.none())); // a plain read is fine
         assertEquals(1, DseCompatRefusals.total());
@@ -219,7 +219,7 @@ public class Dse6ReadGuardTest extends CQLTester
 
     /**
      * In DSE 5.1 compatibility mode the same rules apply, DSE 5.1 speaking the same pre-4.0 layout: no ANN, no operator
-     * above 14, no index hint, no disjunction; the refusal names DSE 5.1, and is counted under the same reasons.
+     * above 14, no index hint, no disjunction, counted under the same reasons.
      */
     @Test
     public void refusesInDse51ModeNamingDse51() throws Throwable
@@ -232,15 +232,14 @@ public class Dse6ReadGuardTest extends CQLTester
         ann.addANNExpression(column(metadata, "vec"), text, ANNOptions.NONE);
         ReadCommand annRead = read(metadata, ann.build());
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
-        String suffix = " is not available while the upgrade from DSE 5.1 is in progress; run the query once " +
-                        "storage_compatibility_mode is UPGRADING (or a later mode) on every node";
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        String refusedIn51 = REFUSED.replace("DSE_6_8", "DSE_5_1");
         InvalidRequestException refused = assertThrows(InvalidRequestException.class,
                                                        () -> DseReadGuard.checkReadCommand(notIn));
-        assertEquals("DSE 5.1 compatibility mode: the " + Operator.NOT_IN + " operator" + suffix, refused.getMessage());
+        assertEquals(refusedIn51 + "the " + Operator.NOT_IN + " operator" + REFUSAL_SUFFIX, refused.getMessage());
         refused = assertThrows(InvalidRequestException.class,
                                () -> DseReadGuard.checkReadCommands(Arrays.asList(annRead)));
-        assertEquals("DSE 5.1 compatibility mode: the " + Operator.ANN + " operator" + suffix, refused.getMessage());
+        assertEquals(refusedIn51 + "the " + Operator.ANN + " operator" + REFUSAL_SUFFIX, refused.getMessage());
         assertEquals(1, DseCompatRefusals.count("read with the " + Operator.NOT_IN + " operator"));
         assertEquals(1, DseCompatRefusals.count("read with the " + Operator.ANN + " operator"));
         DseReadGuard.checkReadCommand(read(metadata, RowFilter.none()));
@@ -253,11 +252,11 @@ public class Dse6ReadGuardTest extends CQLTester
         createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
         String index = createIndex("CREATE INDEX ON %s(v) USING 'sai'");
         execute("INSERT INTO %s (k, v) VALUES (1, 'one')");
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
-        assertInvalidMessageNet("DSE 5.1 compatibility mode: a disjunction (OR) in the WHERE clause is not " +
-                                "available while the upgrade from DSE 5.1 is in progress",
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        String refusedIn51 = REFUSED.replace("DSE_6_8", "DSE_5_1");
+        assertInvalidMessageNet(refusedIn51 + "a disjunction (OR) in the WHERE clause" + REFUSAL_SUFFIX,
                                 "SELECT k FROM %s WHERE v = 'one' OR v = 'two' ALLOW FILTERING");
-        assertInvalidMessageNet("DSE 5.1 compatibility mode: an index hint is not available",
+        assertInvalidMessageNet(refusedIn51 + "an index hint" + REFUSAL_SUFFIX,
                                 "SELECT k FROM %s WHERE v = 'one' WITH included_indexes = {" + index + '}');
         assertRowsNet(executeNet("SELECT k FROM %s WHERE v = 'one'"), row(1));
         assertEquals(2, DseCompatRefusals.total());
@@ -272,12 +271,12 @@ public class Dse6ReadGuardTest extends CQLTester
         ReadCommand notIn = read(metadata, filter(column(metadata, "v"), Operator.NOT_IN, UTF8Type.instance.decompose("x")));
         SinglePartitionReadCommand.Group group = SinglePartitionReadCommand.Group.one((SinglePartitionReadCommand) notIn);
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         for (ConsistencyLevel cl : new ConsistencyLevel[]{ ConsistencyLevel.ONE, ConsistencyLevel.SERIAL, ConsistencyLevel.LOCAL_SERIAL })
         {
             InvalidRequestException refused = assertThrows(cl.toString(), InvalidRequestException.class,
                                                            () -> StorageProxy.read(group, cl, ClientState.forInternalCalls(), Dispatcher.RequestTime.forImmediateExecution()));
-            assertEquals("DSE 6 compatibility mode: the " + Operator.NOT_IN + " operator" + REFUSAL_SUFFIX, refused.getMessage());
+            assertEquals(REFUSED + "the " + Operator.NOT_IN + " operator" + REFUSAL_SUFFIX, refused.getMessage());
         }
         assertEquals(3, DseCompatRefusals.count("read with the " + Operator.NOT_IN + " operator"));
     }
@@ -290,9 +289,9 @@ public class Dse6ReadGuardTest extends CQLTester
         // with the mode off the DS-only disjunction is served
         assertRowsNet(executeNet("SELECT k FROM %s WHERE v = 'one' OR v = 'two' ALLOW FILTERING"), row(1));
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         // a client read goes through the coordinator (StorageProxy), where the guard sits
-        assertInvalidMessageNet("DSE 6 compatibility mode: a disjunction (OR) in the WHERE clause is not available",
+        assertInvalidMessageNet(REFUSED + "a disjunction (OR) in the WHERE clause: it is not available",
                                 "SELECT k FROM %s WHERE v = 'one' OR v = 'two' ALLOW FILTERING");
         // NOT IN is sent as NEQ expressions, which Cassandra 3.0 knows: it is not refused
         assertRowsNet(executeNet("SELECT k FROM %s WHERE v NOT IN ('two') ALLOW FILTERING"), row(1));
@@ -308,8 +307,9 @@ public class Dse6ReadGuardTest extends CQLTester
         execute("INSERT INTO %s (k, m) VALUES (1, {'a': 2})");
         assertRowsNet(executeNet("SELECT k FROM %s WHERE m['a'] > 1 ALLOW FILTERING"), row(1));
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-        assertInvalidMessageNet("DSE 6 compatibility mode: a map entry compared with > is not available", "SELECT k FROM %s WHERE m['a'] > 1 ALLOW FILTERING");
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
+        assertInvalidMessageNet(REFUSED + "a map entry compared with >: it is not available",
+                                "SELECT k FROM %s WHERE m['a'] > 1 ALLOW FILTERING");
         assertRowsNet(executeNet("SELECT k FROM %s WHERE m['a'] = 2 ALLOW FILTERING"), row(1));
         assertEquals(1, DseCompatRefusals.count("read with a map entry compared with >"));
     }
@@ -323,8 +323,8 @@ public class Dse6ReadGuardTest extends CQLTester
         String hinted = "SELECT k FROM %s WHERE v = 'one' WITH included_indexes = {" + index + '}';
         assertRowsNet(executeNet(hinted), row(1));
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-        assertInvalidMessageNet("DSE 6 compatibility mode: an index hint is not available", hinted);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
+        assertInvalidMessageNet(REFUSED + "an index hint: it is not available", hinted);
         assertRowsNet(executeNet("SELECT k FROM %s WHERE v = 'one'"), row(1));
         assertEquals(1, DseCompatRefusals.count("read with an index hint"));
     }
@@ -343,11 +343,11 @@ public class Dse6ReadGuardTest extends CQLTester
         createIndex("CREATE INDEX ON %s(v) USING 'sai'");
         execute("INSERT INTO %s (k, v) VALUES (1, 'one')");
         String optimized = "SELECT k FROM %s WHERE v = 'one' WITH optimizer_options = {'query_optimization_level': '0'}";
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         assertRowsNet(executeNet(optimized), row(1));
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-        assertInvalidMessageNet("DSE 6 compatibility mode: an SAI optimizer option" + REFUSAL_SUFFIX, optimized);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
+        assertInvalidMessageNet(REFUSED + "an SAI optimizer option" + REFUSAL_SUFFIX, optimized);
         assertRowsNet(executeNet("SELECT k FROM %s WHERE v = 'one'"), row(1));
         // an empty clause gives no option (NONE): served, not counted
         assertRowsNet(executeNet("SELECT k FROM %s WHERE v = 'one' WITH optimizer_options = {}"), row(1));
@@ -359,9 +359,7 @@ public class Dse6ReadGuardTest extends CQLTester
      * The common case in a mixed cluster: this node has a connection pool to a DSE 6 peer of the ring, recorded at
      * version 11 (here the pool's connections are never established, as nothing listens at the peer's address, port
      * 1, so their version is the recorded one). CNDB-19234's own check refuses the read first, in its generic words:
-     * the guard is not reached, and nothing is counted. In {@code DSE_6} recording the peer at version 11 also enters
-     * it in the record of DSE 6 peers ({@code DsePeersRecord}), and forgetting it leaves it; the test checks that it is
-     * gone from the record and its file at the end.
+     * the guard is not reached, and nothing is counted.
      */
     @Test
     public void optimizerOptionsCheckRefusesFirstWithAPoolToADsePeer() throws Throwable
@@ -371,7 +369,7 @@ public class Dse6ReadGuardTest extends CQLTester
         execute("INSERT INTO %s (k, v) VALUES (1, 'one')");
         String optimized = "SELECT k FROM %s WHERE v = 'one' WITH optimizer_options = {'query_optimization_level': '0'}";
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         InetAddressAndPort dsePeer = InetAddressAndPort.getByName("127.0.0.77:1");
         MessagingService messaging = MessagingService.instance();
         TokenMetadata ring = StorageService.instance.getTokenMetadata();
@@ -404,9 +402,6 @@ public class Dse6ReadGuardTest extends CQLTester
                 try
                 {
                     messaging.versions.reset(dsePeer);
-                    DsePeersRecord.awaitPersisted();
-                    assertFalse(DsePeersRecord.peers().contains(dsePeer));
-                    assertFalse(DsePeersRecord.persistedPeers().contains(dsePeer.getHostAddressAndPort()));
                     assertEquals(minClusterVersionBefore, messaging.versions.minClusterVersion);
                 }
                 finally
@@ -425,7 +420,7 @@ public class Dse6ReadGuardTest extends CQLTester
      * compared with a range, GROUP BY with a selector function). Each empty read that carries a refused feature is
      * paired with a control, the same read with a range the row satisfies, which reaches the guard and is refused and
      * counted. Once its empty branches are dropped, an OR left with a single bracketed group is that group, a plain
-     * conjunction, and is served; an OR that keeps a bare condition beside them is refused as before.
+     * conjunction, and is served; an OR that keeps a bare condition beside them is refused.
      */
     @Test
     public void unsatisfiableReadIsAnsweredBeforeTheGuard() throws Throwable
@@ -436,33 +431,33 @@ public class Dse6ReadGuardTest extends CQLTester
         String mapEntryRange = "read with a map entry compared with >";
         String disjunction = "read with a disjunction (OR) in the WHERE clause";
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         // an empty range read with GROUP BY and a selector function, which the guard refuses
         // (refusesGroupByWithASelectorFunction)
         assertRowsNet(executeNet(groupedByAFunction("v > 5 AND v < 3")));
         assertEquals(0, DseCompatRefusals.total());
-        assertInvalidMessageNet("DSE 6 compatibility mode: GROUP BY with a selector function is not available",
+        assertInvalidMessageNet(REFUSED + "GROUP BY with a selector function: it is not available",
                                 groupedByAFunction("v > 3 AND v < 5"));
         assertEquals(1, DseCompatRefusals.count(groupByFunction));
 
         // a single value excluded from a range of that value alone: empty too
         assertRowsNet(executeNet(groupedByAFunction("v >= 4 AND v <= 4 AND v != 4")));
         assertEquals(1, DseCompatRefusals.total());
-        assertInvalidMessageNet("DSE 6 compatibility mode: GROUP BY with a selector function is not available",
+        assertInvalidMessageNet(REFUSED + "GROUP BY with a selector function: it is not available",
                                 groupedByAFunction("v >= 4 AND v <= 4 AND v != 3"));
         assertEquals(2, DseCompatRefusals.count(groupByFunction));
 
         // a map entry compared with > or < (refusesMapEntryComparisonsAtTheCoordinator)
         assertRowsNet(executeNet("SELECT k FROM %s WHERE m['a'] > 5 AND m['a'] < 3 ALLOW FILTERING"));
         assertEquals(2, DseCompatRefusals.total());
-        assertInvalidMessageNet("DSE 6 compatibility mode: a map entry compared with > is not available",
+        assertInvalidMessageNet(REFUSED + "a map entry compared with >: it is not available",
                                 "SELECT k FROM %s WHERE m['a'] > 3 AND m['a'] < 5 ALLOW FILTERING");
         assertEquals(1, DseCompatRefusals.count(mapEntryRange));
 
         // an OR whose every branch is empty
         assertRowsNet(executeNet("SELECT k FROM %s WHERE (v > 5 AND v < 3) OR (v > 7 AND v < 6) ALLOW FILTERING"));
         assertEquals(3, DseCompatRefusals.total());
-        assertInvalidMessageNet("DSE 6 compatibility mode: a disjunction (OR) in the WHERE clause is not available",
+        assertInvalidMessageNet(REFUSED + "a disjunction (OR) in the WHERE clause: it is not available",
                                 "SELECT k FROM %s WHERE (v > 3 AND v < 5) OR (v > 7 AND v < 9) ALLOW FILTERING");
         assertEquals(1, DseCompatRefusals.count(disjunction));
 
@@ -470,7 +465,7 @@ public class Dse6ReadGuardTest extends CQLTester
         assertRowsNet(executeNet("SELECT k FROM %s WHERE (v > 5 AND v < 3) OR (v > 3 AND v < 5) ALLOW FILTERING"), row(1));
         assertRowsNet(executeNet("SELECT k FROM %s WHERE v > 3 AND v < 5 ALLOW FILTERING"), row(1));
         assertEquals(4, DseCompatRefusals.total());
-        assertInvalidMessageNet("DSE 6 compatibility mode: a disjunction (OR) in the WHERE clause is not available",
+        assertInvalidMessageNet(REFUSED + "a disjunction (OR) in the WHERE clause: it is not available",
                                 "SELECT k FROM %s WHERE (v > 5 AND v < 3) OR v = 4 ALLOW FILTERING");
         assertEquals(2, DseCompatRefusals.count(disjunction));
         assertEquals(5, DseCompatRefusals.total());
@@ -492,8 +487,8 @@ public class Dse6ReadGuardTest extends CQLTester
         String byFunction = "SELECT pk, floor(time, 5m), count(v) FROM %s GROUP BY pk, floor(time, 5m)";
         assertRowsNet(executeNet(byFunction), row(1, new Date(1474992600000L), 2L));
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-        assertInvalidMessageNet("DSE 6 compatibility mode: GROUP BY with a selector function is not available", byFunction);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
+        assertInvalidMessageNet(REFUSED + "GROUP BY with a selector function: it is not available", byFunction);
         assertRowsNet(executeNet("SELECT pk, count(v) FROM %s GROUP BY pk"), row(1, 2L));
         assertEquals(1, DseCompatRefusals.count("read with GROUP BY with a selector function"));
     }

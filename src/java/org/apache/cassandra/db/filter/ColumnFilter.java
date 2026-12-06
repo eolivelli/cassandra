@@ -884,11 +884,7 @@ public abstract class ColumnFilter
         // to return static data for empty partitions
         private static final int FETCH_ALL_STATICS_MASK = 0x08;
 
-        /**
-         * The bits the pre-4.0 layout defines (DSE modes, messaging version 11): the 3.0.14 header
-         * has no FETCH_ALL_STATICS bit, and in that dialect FETCH_ALL already means all regular and all static
-         * columns.
-         */
+        /** The header bits of the pre-4.0 layout: no FETCH_ALL_STATICS, FETCH_ALL already covers the statics. */
         private static final int PRE40_HEADER_MASK = FETCH_ALL_REGULARS_MASK | HAS_QUERIED_MASK | HAS_SUB_SELECTIONS_MASK;
 
         private static int makeHeaderByte(ColumnFilter selection, boolean pre40)
@@ -903,7 +899,7 @@ public abstract class ColumnFilter
         /**
          * Whether the fetched columns are sent: always, except in the pre-4.0 layout of Cassandra 3.0.0-3.0.13 (messaging
          * version 10), where the receiver fetches all the columns of the table, as HCD 1.2 does. Only in DSE 6
-         * compatibility mode: with the mode off version 10 keeps the layout it had before the mode existed.
+         * compatibility mode: with the mode off version 10 sends them.
          */
         private static boolean hasFetchedColumns(int version)
         {

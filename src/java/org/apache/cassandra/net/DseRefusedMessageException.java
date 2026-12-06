@@ -17,11 +17,8 @@
 package org.apache.cassandra.net;
 
 /**
- * A message of a DSE peer that this software refuses on purpose while reading it, in a DSE compatibility mode: the
- * reads of a Thrift client that a DSE 5.1 coordinator forwards. The inbound handler answers it with a failure response,
- * as any message it cannot read, when the sender asked for one, and logs it at WARN at most once a minute rather than
- * with a stack trace at ERROR each time: such reads are expected for as long as a Thrift client runs, and each is
- * counted in {@code nodetool compatstatus}.
+ * A message of a DSE peer refused on purpose while it is read: the inbound handler answers it with a failure response
+ * when the sender asked for one, and logs it at WARN at most once a minute instead of an ERROR with a stack trace.
  */
 public final class DseRefusedMessageException extends IllegalStateException
 {

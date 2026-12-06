@@ -17,13 +17,15 @@
 package org.apache.cassandra.distributed.test.dsecompat;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.nio.ByteBuffer;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -31,13 +33,11 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
+import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.db.Dse51SystemTables;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
@@ -53,33 +53,27 @@ import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.hints.HintsService;
 import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.service.DseUpgradeMarker;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.FBUtilities;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
-import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS;
 import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
-import static org.apache.cassandra.distributed.api.Feature.NATIVE_PROTOCOL;
 import static org.apache.cassandra.distributed.api.Feature.NETWORK;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * A cluster of nodes of this software in {@code storage_compatibility_mode: DSE_5_1}, on the storage settings the
- * mode requires, from their first start on, as upgraded DSE 5.1 nodes ({@link Dse51NewNodes}), writes, flushes and
- * restarts: each node writes big {@code me} sstables with numeric generations, on flush and on compaction, writes the
- * DSE 5.1 upgrade marker once, at its first start in the mode, and is not refused by it when it starts again in the
- * mode, reads and records the values of DSE 5.1's columns of {@code system.local} and {@code system.peers} at its first
- * start in the mode and loads them from that record at the restart, and replays its own commit log segments at the
- * restarts, not as DSE 5.1's. Its saved definitions of {@code system.local} and {@code system.peers} list the
- * columns DSE 5.1 adds as dropped columns. The nodes talk to each other as nodes of this software, at their own
+ * mode requires, started without the mode first and restarted in it, as upgraded DSE 5.1 nodes, writes, flushes and
+ * restarts: each node writes big {@code me} sstables with numeric generations, writes the upgrade marker once, at its
+ * first start in the mode, and is not refused by it when it starts again in the mode, and replays its own commit log
+ * segments at the restarts, not as DSE 5.1's. The nodes talk to each other as nodes of this software, at their own
  * messaging version: GROUP BY queries with paging, logged batches and lightweight transactions run between them, while
- * the schema is frozen as in {@code DSE_6} and the property lifts the freeze. A node in the mode also starts on the
- * {@code system.local} and {@code system.peers} sstables a DSE 5.1.51 node wrote, and reads and records their values.
- * Each node publishes in gossip what DSE 5.1 nodes read of it: the states drivers learn a node by, at DSE 5.1's
- * ordinals, and its DSE state in DSE 5.1's form.
+ * the schema is frozen and the property lifts the freeze. A node in the mode also starts on the {@code system.local}
+ * and {@code system.peers} sstables DSE 5.1.51 wrote, and gossips its DSE state in DSE 5.1's form.
  */
 public class Dse51ModeSmokeTest extends TestBaseImpl
 {
@@ -100,23 +94,12 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
             {
                 IInvokableInstance instance = cluster.get(node);
                 instance.flush(KEYSPACE);
-                assertThat(instance.callOnInstance(DatabaseDescriptor::isDse51CompatibilityMode)).isTrue();
+                assertThat(instance.callOnInstance(DseCompat::isDse51)).isTrue();
                 List<String> dataFiles = dataFiles(instance);
                 assertThat(dataFiles).isNotEmpty()
                                      .allMatch(f -> f.matches("me-[0-9]+-big-Data\\.db"),
                                                "big me, numeric generation: " + dataFiles);
-                assertMarkers(instance);
-                // the definitions of the local system keyspaces saved at the start list the columns DSE 5.1 adds to
-                // system.local and system.peers as dropped columns, as in every mode
-                for (String table : List.of("local", "peers"))
-                {
-                    Object[][] rows = instance.executeInternal("SELECT column_name FROM " +
-                                                               "system_schema.dropped_columns WHERE " +
-                                                               "keyspace_name = 'system' AND table_name = ?", table);
-                    assertThat(Arrays.stream(rows).map(row -> (String) row[0]))
-                    .as("dropped columns of system.%s", table)
-                    .contains("workload", "workloads", "graph", "dse_version", "server_id");
-                }
+                assertMarker(instance);
             }
 
             for (int node = 1; node <= NODES; node++)
@@ -124,24 +107,11 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
                 IInvokableInstance instance = cluster.get(node);
                 instance.shutdown().get();
                 instance.startup();
-                assertMarkers(instance);
+                assertMarker(instance);
                 // written at the first start only
                 assertThat(instance.logs().grep("Wrote the DSE 5.1 upgrade marker ").getResult()).hasSize(1);
-                // the values of DSE 5.1's columns of system.local and system.peers read and recorded at the first
-                // start only (these nodes never ran DSE 5.1, so none is found), loaded from the record at the restart
-                assertThat(instance.logs().grep("DSE 5.1 compatibility mode: recorded the values of DSE 5.1's " +
-                                                "columns of system.local and system.peers in ").getResult())
-                .hasSize(1);
-                String summary = "DSE 5.1 compatibility mode: values of DSE 5.1's columns " +
-                                 "\\[workload, workloads, graph, dse_version\\] of system.local and " +
-                                 "system.peers ";
-                assertThat(instance.logs().grep(summary + "read from their sstables; rows holding a value: 0")
-                                   .getResult())
-                .hasSize(1);
-                assertThat(instance.logs().grep(summary + "loaded from .*; rows holding a value: 0").getResult())
-                .hasSize(1);
                 // the segments the node wrote in the mode (version 7) are replayed as its own, not as DSE 5.1's
-                assertThat(instance.logs().grep("was written by DataStax Enterprise").getResult()).isEmpty();
+                assertThat(instance.logs().grep("Deleted DataStax Enterprise").getResult()).isEmpty();
             }
             // the nodes see each other up before the read at ALL
             ClusterUtils.awaitRingStatus(cluster.get(2), cluster.get(1), "Up");
@@ -149,97 +119,28 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
             assertThat(cluster.coordinator(2).execute(withKeyspace("SELECT count(*) FROM %s.t"), ConsistencyLevel.ALL))
             .isDeepEqualTo(new Object[][]{ { (long) ROWS } });
 
-            // what node 1 publishes in gossip (its own state; the nodes of this software drop the legacy states of each
-            // other's while no node of major version 3 is in gossip): the states DSE 5.1 nodes announce a node to
-            // drivers with, STATUS normal, RPC_ADDRESS (the broadcast native address, not the any-address) and
-            // RPC_READY true, at DSE 5.1's ordinals 0, 8 and 14; its DSE state in DSE 5.1's form at 9; no ordinal above
-            // DSE 5.1's last, 24
-            String rpcAddress = "127.0.0.101"; // the broadcast_rpc_address of node 1 (upgradedNodes)
-            String dseState = cluster.get(1).callOnInstance(() -> new VersionedValue.VersionedValueFactory(DatabaseDescriptor.getPartitioner())
-                                                                  .dse51State(Dse51Fixtures.DSE_VERSION).value);
-            Map<Integer, String> gossiped = Map.of();
-            for (int attempt = 0; attempt < 60 && !"true".equals(gossiped.get(ApplicationState.RPC_READY.ordinal())); attempt++)
-            {
-                if (attempt > 0)
-                    Thread.sleep(500);
-                gossiped = cluster.get(1).callOnInstance(() -> {
-                    EndpointState state = Gossiper.instance.getEndpointStateForEndpoint(FBUtilities.getBroadcastAddressAndPort());
-                    Map<Integer, String> byOrdinal = new HashMap<>();
-                    for (Map.Entry<ApplicationState, VersionedValue> e : state.states())
-                        byOrdinal.put(e.getKey().ordinal(), e.getValue().value);
-                    return byOrdinal;
-                });
-            }
-            assertThat(ApplicationState.STATUS.ordinal()).isZero();
-            assertThat(ApplicationState.RPC_ADDRESS.ordinal()).isEqualTo(8);
+            // node 1 gossips its DSE state in DSE 5.1's form at ordinal 9, and no state above INDEX_STATUS (DSE 5.1
+            // knows up to 24)
+            Map<Integer, String> gossiped = cluster.get(1).callOnInstance(() -> {
+                EndpointState state =
+                    Gossiper.instance.getEndpointStateForEndpoint(FBUtilities.getBroadcastAddressAndPort());
+                Map<Integer, String> byOrdinal = new HashMap<>();
+                for (Map.Entry<ApplicationState, VersionedValue> e : state.states())
+                    byOrdinal.put(e.getKey().ordinal(), e.getValue().value);
+                return byOrdinal;
+            });
             assertThat(ApplicationState.X_11_PADDING.ordinal()).isEqualTo(9);
-            assertThat(ApplicationState.RPC_READY.ordinal()).isEqualTo(14);
-            assertThat(gossiped.get(0)).startsWith("NORMAL,");
-            assertThat(gossiped).containsEntry(8, rpcAddress)
-                                .containsEntry(9, dseState)
-                                .containsEntry(14, "true");
-            assertThat(cluster.get(1).config().getString("rpc_address")).isEqualTo("0.0.0.0");
+            assertThat(gossiped).containsEntry(9, "{\"dse_version\":\"5.1.51\",\"graph\":false," +
+                                                  "\"workload\":\"Cassandra\",\"workloads\":\"Cassandra\"," +
+                                                  "\"active\":\"true\"}");
             assertThat(gossiped.keySet()).allMatch(ordinal -> ordinal <= ApplicationState.INDEX_STATUS.ordinal());
-        }
-    }
-
-    /**
-     * A node in the mode compacts into big {@code me} too, refuses a repair (the guards of the mode refuse every
-     * repair; the refusal of an incremental one by the storage mode is {@code RepairMessageVerbHandlerDse51Test}'s),
-     * and after the flag drop (
-     * {@code storage_compatibility_mode: UPGRADING}) writes big {@code oa}, while it still reads the {@code me}
-     * sstables it wrote in the mode.
-     */
-    @Test
-    public void aNodeInTheModeCompactsIntoMeAndWritesOaAfterTheFlagDrop() throws Throwable
-    {
-        try (Cluster cluster = upgradedNodes(1, "CREATE TABLE %s.t (id int PRIMARY KEY, v text)"))
-        {
-            IInvokableInstance instance = cluster.get(1);
-            for (int flush = 0; flush < 2; flush++)
-            {
-                for (int i = 0; i < ROWS; i++)
-                    cluster.coordinator(1).execute(withKeyspace("INSERT INTO %s.t (id, v) VALUES (?, ?)"),
-                                                   ConsistencyLevel.ALL, flush * ROWS + i, "v" + i);
-                instance.flush(KEYSPACE);
-            }
-            List<String> flushed = dataFiles(instance);
-            instance.forceCompact(KEYSPACE, "t");
-            // the compaction writes new sstables, big me as every other
-            List<String> compacted = dataFiles(instance);
-            assertThat(compacted).isNotEqualTo(flushed)
-                                 .anyMatch(f -> !flushed.contains(f))
-                                 .allMatch(f -> f.matches("me-[0-9]+-big-Data\\.db"), "big me");
-
-            // the guards of the mode refuse every repair
-            Dse6GuardsTest.assertRefused(instance.nodetoolResult("repair", KEYSPACE),
-                                         "repair is refused while the DSE 5.1 upgrade is in progress");
-
-            // the flag drop
-            instance.shutdown().get();
-            instance.config().set("storage_compatibility_mode", "UPGRADING");
-            try (WithProperties ignore = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS, true))
-            {
-                instance.startup();
-            }
-            assertThat(instance.callOnInstance(DatabaseDescriptor::isDse51CompatibilityMode)).isFalse();
-            cluster.coordinator(1).execute(withKeyspace("INSERT INTO %s.t (id, v) VALUES (?, ?)"),
-                                           ConsistencyLevel.ALL, 1000, "after");
-            instance.flush(KEYSPACE);
-            List<String> after = dataFiles(instance);
-            // the me sstables of the mode stay, beside the oa one of the flush
-            assertThat(after).anyMatch(f -> f.matches("me-[0-9]+-big-Data\\.db"))
-                             .anyMatch(f -> f.matches("oa-[0-9]+-big-Data\\.db"));
-            assertThat(cluster.coordinator(1).execute(withKeyspace("SELECT count(*) FROM %s.t"), ConsistencyLevel.ALL))
-            .isDeepEqualTo(new Object[][]{ { (long) 2 * ROWS + 1 } });
         }
     }
 
     /**
      * The messaging between nodes of this software in the mode, which opens the pre-4.0 code paths only below 4.0:
      * GROUP BY queries, paged, logged batches and lightweight transactions (Paxos v1, the variant of the mode) run at
-     * ALL and SERIAL; a schema change is refused, with the text of the mode, and the property lifts the freeze, but
-     * for an SAI index, which is refused even then.
+     * ALL and SERIAL; a schema change is refused, with the text of the mode, and the property lifts the freeze.
      */
     @Test
     public void theNodesInTheModeServeGroupByBatchesAndLightweightTransactions() throws Throwable
@@ -279,49 +180,42 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
             // the schema is frozen
             String alter = withKeyspace("ALTER TABLE %s.g ADD w int");
             assertThatThrownBy(() -> cluster.coordinator(1).execute(alter, ConsistencyLevel.ALL))
-            .hasMessageContaining("schema changes are frozen during the DSE 5.1 upgrade; run them after the switch " +
-                                  "to storage_compatibility_mode UPGRADING");
+            .hasMessageContaining("storage_compatibility_mode DSE_5_1 refuses schema change: it is not available " +
+                                  "while the upgrade from DSE is in progress");
             try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 cluster.coordinator(1).execute(withKeyspace("ALTER TABLE %s.g ADD w int"), ConsistencyLevel.ALL);
-                // but no SAI index is created, the freeze lifted or not
-                String sai = withKeyspace("CREATE CUSTOM INDEX g_v_sai ON %s.g (v) USING 'sai'");
-                assertThatThrownBy(() -> cluster.coordinator(1).execute(sai, ConsistencyLevel.ALL))
-                .hasMessageContaining("Index g_v_sai was not created: with storage_compatibility_mode DSE_5_1 no " +
-                                      "Storage Attached Index (SAI) is created, even with " +
-                                      "-Dcassandra.storage_compatibility_mode.allow_ddl=true");
             }
-            assertThat(cluster.get(1).executeInternal("SELECT index_name FROM system_schema.indexes WHERE " +
-                                                      "keyspace_name = ?",
-                                                      KEYSPACE)).isEmpty();
         }
     }
 
     /**
-     * Nodes of this software in {@code DSE_5_1} from their first start on ({@link Dse51NewNodes}), with the test
-     * keyspace and the tables of {@code schema} created with {@code allow_ddl}: the nodes of an upgraded DSE 5.1
-     * cluster, whose sstables are all big {@code me}, whose ring is joined (a node in the mode does not bootstrap, the
-     * guards refuse it) and whose schema is frozen in the mode.
+     * Nodes of this software, started without the mode on the storage settings it requires, with the test keyspace and
+     * the tables of {@code schema} created then, and restarted in {@code DSE_5_1}: the restart of an upgraded DSE 5.1
+     * node, which has joined its ring (a node in the mode does not bootstrap, the guards refuse it) and whose schema is
+     * frozen in the mode.
      */
     private static Cluster upgradedNodes(int nodes, String... schema) throws Throwable
     {
         Cluster cluster = Cluster.build(nodes)
                                  .withDynamicPortAllocation(true)
-                                 .withInstanceInitializer(Dse51NewNodes::install)
-                                 .withConfig(c -> {
-                                     c.with(NETWORK, GOSSIP, NATIVE_PROTOCOL)
-                                      // the any-address, so that the broadcast one is what gossip carries
-                                      .set("rpc_address", "0.0.0.0")
-                                      // advertised only, distinct from the internode address
-                                      .set("broadcast_rpc_address", "127.0.0." + (100 + c.num()));
-                                     Dse51NewNodes.configure(c);
-                                 })
+                                 .withConfig(c -> c.with(NETWORK, GOSSIP)
+                                                   .set("storage_compatibility_mode", "HCD_1")
+                                                   .set("uuid_sstable_identifiers_enabled", false)
+                                                   .set("sstable", Map.of("selected_format", "big")))
                                  .start();
-        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        try
         {
             init(cluster, nodes);
             for (String statement : schema)
                 cluster.schemaChange(withKeyspace(statement));
+            for (int node = 1; node <= nodes; node++)
+            {
+                IInvokableInstance instance = cluster.get(node);
+                instance.shutdown().get();
+                instance.config().set("storage_compatibility_mode", "DSE_5_1");
+                instance.startup();
+            }
             return cluster;
         }
         catch (Throwable t)
@@ -339,12 +233,9 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
     }
 
     /**
-     * A node in the mode started on the {@code system.local} and {@code system.peers} sstables a DSE 5.1.51 node wrote
-     * (the compacted ones of node 1 of the three-node cluster of the DSE 5.1.51 fixtures): copied into its data
-     * directory while it is down, its DSE 5.1 upgrade marker and the record of the values deleted so that it starts as
-     * at a first start in the mode, the start reads them with the five columns skipped, logs the values of DSE 5.1's
-     * columns of its own row and of both peers' rows, and records them. As at the first start of node 1 of a real
-     * upgrade, the start also migrates both peers to {@code peers_v2}, with their tokens.
+     * A node in the mode starts on the {@code system.local} and {@code system.peers} sstables a DSE 5.1.51 node wrote
+     * (the compacted ones of node 1 of the DSE 5.1.51 fixtures), copied into its data directory while it is down: the
+     * start reads them with the five columns DSE 5.1 adds skipped and migrates both peers to {@code peers_v2}.
      */
     @Test
     public void aNodeInTheModeStartsOnTheSystemSSTablesDse51Wrote() throws Throwable
@@ -354,9 +245,6 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
             IInvokableInstance instance = cluster.get(1);
             String dataDirectory = instance.callOnInstance(() -> DatabaseDescriptor.getAllDataFileLocations()[0]
                                                                                    .absolutePath());
-            String marker = instance.callOnInstance(() -> DseUpgradeMarker.path(InternodeCompatibilityMode.DSE_5_1)
-                                                                          .toString());
-            String record = instance.callOnInstance(() -> Dse51SystemTables.recordPath().toString());
             instance.shutdown().get();
 
             Path captured = DseFixtures.dse51().systemSSTables(true);
@@ -375,44 +263,19 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
                     Files.copy(file, to.resolve(name));
                 }
             }
-            Files.delete(Path.of(marker));
-            Files.delete(Path.of(record));
 
-            // the node now has two DSE 5.1 peers on record, which never come up, so the cluster-wide read of the check
-            // of the DSE access controls cannot be made: after the wait, lowered here, only this node's replica is
-            // checked and the node starts, with a WARN
-            try (WithProperties wait = new WithProperties()
-                                       .set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, 6))
+            instance.startup();
+            assertMarker(instance);
+            for (String table : List.of("system.local", "system.peers"))
             {
-                instance.startup();
+                List<String> columns = instance.callOnInstance(() -> {
+                    List<String> names = new ArrayList<>();
+                    QueryProcessor.executeInternal("SELECT * FROM " + table).metadata()
+                                  .forEach(c -> names.add(c.name.toString()));
+                    return names;
+                });
+                assertThat(columns).as(table).doesNotContainAnyElementsOf(Dse51SystemTables.COLUMNS.keySet());
             }
-            assertMarkers(instance);
-            // a single attempt when the first read takes longer than the wait less the pause
-            String fallback = "The startup check of the DSE access controls could not read " +
-                              "system_auth.role_permissions at LOCAL_QUORUM \\(.*\\)( after [0-9]+ attempts in " +
-                              "[0-9]+ s)?; with storage_compatibility_mode DSE_5_1 only this node's replica was " +
-                              "checked, since DSE 5.1 has no RESTRICT and no delegation and the restrictions DSE 5.1 " +
-                              "applies on this node are in the schema this node checked; the periodic check reads " +
-                              "the whole table again every 10 minutes";
-            assertThat(instance.logs().grep(fallback).getResult()).hasSize(1);
-            String row = "DSE 5.1 compatibility mode: DSE 5.1's columns of system.local and system.peers for %s " +
-                         "\\(workloads \\[Cassandra\\], workload Cassandra, graph false, dse_version 5.1.51\\)";
-            for (String node : List.of("local", "127.0.51.12", "127.0.51.13"))
-                assertThat(instance.logs().grep(String.format(row, Pattern.quote(node))).getResult()).as(node)
-                                                                                               .hasSize(1);
-            assertThat(instance.logs().grep("DSE 5.1 compatibility mode: values of DSE 5.1's columns " +
-                                            "\\[workload, workloads, graph, dse_version\\] of system.local and " +
-                                            "system.peers read from their sstables; rows holding a value: 3")
-                               .getResult())
-            .hasSize(1);
-            assertThat(Files.readAllLines(Path.of(record)))
-            .containsExactly("# values of DSE 5.1's columns of system.local and system.peers, read at the first " +
-                             "start in DSE_5_1 mode; one row per line: node, dse_version, workload, graph, " +
-                             "workloads; - when absent",
-                             "local\t5.1.51\tCassandra\tfalse\tCassandra",
-                             "127.0.51.12\t5.1.51\tCassandra\tfalse\tCassandra",
-                             "127.0.51.13\t5.1.51\tCassandra\tfalse\tCassandra");
-            // the rows of the peers are read with the five columns skipped
             Map<String, Set<String>> tokens = Map.of("127.0.51.12", Set.of("-1824726619835567993"),
                                                      "127.0.51.13", Set.of("-2751153962405162262"));
             for (String table : List.of("system.peers", "system.peers_v2"))
@@ -422,21 +285,20 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
                 {
                     assertThat(peer[1]).as("release of %s in %s", peer[0], table)
                                        .isEqualTo(Dse51Fixtures.RELEASE_VERSION);
-                    Set<String> peerTokens = ((Set<?>) peer[2]).stream().map(Object::toString)
-                                                               .collect(Collectors.toSet());
+                    Set<String> peerTokens = new HashSet<>();
+                    for (Object token : (Set<?>) peer[2])
+                        peerTokens.add(token.toString());
                     found.put(((InetAddress) peer[0]).getHostAddress(), peerTokens);
                 }
-                // in peers_v2, migrated at the start, with their tokens
                 assertThat(found).as(table).isEqualTo(tokens);
             }
         }
     }
 
     /**
-     * The hints of a node in the mode: with a replica down, the writes at ONE are stored in hints files of version 1
-     * (named {@code <host id>-<timestamp>-1.hints}, the version 1 DSE 5.1 reads at the start of each), and delivered
-     * once the replica is back. After the flag drop of both nodes (internode mode NONE, storage_compatibility_mode
-     * UPGRADING), the hints file of version 1 the node wrote in the mode before it stopped is delivered too.
+     * With a replica down, the writes at ONE are stored in hints files of version 1, named and started as DSE 5.1
+     * reads them, and delivered once the replica is back. After the switch of both nodes to
+     * {@code storage_compatibility_mode: HCD_1}, the file of version 1 left is delivered too.
      */
     @Test
     public void theHintsOfTheModeAreOfVersion1AndDeliveredInTheModeAndAfterTheFlagDrop() throws Throwable
@@ -461,8 +323,7 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
             replica.startup();
             awaitHintsDelivered(coordinator, replica, ROWS);
 
-            // the flag drop, with a hints file of version 1 left on the coordinator: written in the mode, closed when
-            // the coordinator stops
+            // the flag drop, with a file of version 1 the coordinator closed when it stopped
             replica.shutdown().get();
             ClusterUtils.awaitRingStatus(coordinator, replica, "Down");
             writeAtOne(cluster, ROWS);
@@ -470,13 +331,13 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
             assertHintsFilesOfVersion1(hints, replicaHostId);
             for (IInvokableInstance instance : List.of(coordinator, replica))
             {
-                instance.config().set("storage_compatibility_mode", "UPGRADING");
+                instance.config().set("storage_compatibility_mode", "HCD_1");
                 try (WithProperties ignore = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS,
                                                                       true))
                 {
                     instance.startup();
                 }
-                assertThat(instance.callOnInstance(DatabaseDescriptor::isDse51CompatibilityMode)).isFalse();
+                assertThat(instance.callOnInstance(DseCompat::isDse51)).isFalse();
             }
             awaitHintsDelivered(coordinator, replica, 2 * ROWS);
         }
@@ -494,9 +355,9 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
     private static void assertHintsFilesOfVersion1(Path directory, String hostId) throws IOException
     {
         List<String> descriptors = new ArrayList<>();
-        try (Stream<Path> files = Files.list(directory))
+        try (DirectoryStream<Path> files = Files.newDirectoryStream(directory))
         {
-            for (Path file : (Iterable<Path>) files::iterator)
+            for (Path file : files)
             {
                 String name = file.getFileName().toString();
                 if (name.startsWith(hostId) && name.endsWith(".hints") && !name.endsWith("-Statistics.hints"))
@@ -508,7 +369,7 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
                                          "named and started as version 1");
     }
 
-    /** Waits for the instance to have no hints file left for the replica, and for the replica to hold the rows. */
+    /** Waits for the replica to hold the rows, and for the instance to have no hints left for it. */
     private static void awaitHintsDelivered(IInvokableInstance instance, IInvokableInstance replica, int rows)
     throws InterruptedException
     {
@@ -533,11 +394,19 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
         assertThat(pending).as("targets with hints pending").isZero();
     }
 
-    /** The node has the marker of the upgrade from DSE 5.1, and not the one of the upgrade from DSE 6. */
-    private static void assertMarkers(IInvokableInstance instance)
+    /** The node has the upgrade marker, naming DSE 5.1. */
+    private static void assertMarker(IInvokableInstance instance)
     {
-        assertThat(instance.callOnInstance(() -> DseUpgradeMarker.exists(InternodeCompatibilityMode.DSE_5_1))).isTrue();
-        assertThat(instance.callOnInstance(() -> DseUpgradeMarker.exists())).isFalse();
+        assertThat(instance.callOnInstance(() -> {
+            try
+            {
+                return Files.readString(DseUpgradeMarker.path());
+            }
+            catch (IOException e)
+            {
+                throw new UncheckedIOException(e);
+            }
+        })).startsWith("DSE 5.1 in-place upgrade in progress");
     }
 
     /** The names of the data files of the test keyspace on the instance. */

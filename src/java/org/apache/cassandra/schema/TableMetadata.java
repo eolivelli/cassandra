@@ -1273,10 +1273,7 @@ public class TableMetadata implements SchemaElement
             return this;
         }
 
-        /**
-         * Records deprecated columns for a system table, as {@link #recordDeprecatedSystemColumn}, in the order of
-         * {@code columns}, a map from their names to their types.
-         */
+        /** Records {@code columns}, names to types, as {@link #recordDeprecatedSystemColumn} does. */
         public Builder recordDeprecatedSystemColumns(Map<String, AbstractType<?>> columns)
         {
             for (Map.Entry<String, AbstractType<?>> column : columns.entrySet())

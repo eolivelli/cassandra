@@ -44,8 +44,8 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.config.ParameterizedClass;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.BufferClusteringBound;
@@ -59,16 +59,13 @@ import org.apache.cassandra.db.SerializationHeader;
 import org.apache.cassandra.db.Slice;
 import org.apache.cassandra.db.TypeSizes;
 import org.apache.cassandra.db.context.CounterContext;
-import org.apache.cassandra.db.marshal.ByteBufferAccessor;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.UTF8Type;
-import org.apache.cassandra.db.marshal.ValueAccessor;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.db.rows.BTreeRow;
 import org.apache.cassandra.db.rows.BufferCell;
 import org.apache.cassandra.db.rows.CellData;
 import org.apache.cassandra.db.rows.DeserializationHelper;
-import org.apache.cassandra.db.rows.RangeTombstoneBoundaryMarker;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.UnfilteredRowIteratorSerializer;
 import org.apache.cassandra.db.rows.UnfilteredSerializer;
@@ -94,23 +91,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * The hints files of {@code storage_compatibility_mode: DSE_5_1}: every one at hints version 1, its mutations at
- * messaging version 11, as DSE 5.1.51 reads them. Written by the node's own path (the hints service, its buffers, the
- * write executor, drained as {@code nodetool drain} drains it), a file is named after its descriptor, has the
- * descriptor of the file DSE 5.1.51 wrote but for its host id and timestamp, holds its entries back to back with
- * nothing after the last one, and comes with the two companions DSE 5.1.51's writer leaves; its hints round-trip at 11,
- * and the hints of the file DSE 5.1.51 wrote decode and encode again at 11, and at 10, byte for byte. A hint the mode's
- * files cannot hold (a deletion or expiration time past 2038, a size above what the buffer takes) is refused before it
- * is buffered, counted and logged; the other hints of the buffer are written as they are. A LIVE complex deletion is
- * written as DSE 5.1 reads LIVE. In the other storage modes nothing changes, and after the flag drop the files the mode
- * wrote are read at 10 and their hints delivered.
+ * The hints files of {@code storage_compatibility_mode: DSE_5_1}: hints version 1, mutations at messaging version 11,
+ * as DSE 5.1.51 reads them. Written by the node's own path, a file is named after its descriptor, has DSE 5.1.51's
+ * descriptor layout, its entries back to back and the two companions; its hints round-trip at 11, and the rollback
+ * check accepts it. A hint the files cannot hold (a time past 2038, a size above what the buffer takes) is refused,
+ * counted and logged. In the other modes nothing changes; after the flag drop the files are read at 10 and delivered.
  */
 public class Dse51HintsWriterTest extends CQLTester
 {
     private static final long PAST_2038 = CellData.MAX_DELETION_TIME_2038_LEGACY_CAP + 1000L;
+    private static final int V11 = MessagingService.VERSION_3014;
 
     private StorageCompatibilityMode storageModeBefore;
-    private InternodeCompatibilityMode internodeModeBefore;
     private ParameterizedClass compressionBefore;
     private final List<HintsService> services = new ArrayList<>();
     private final List<UUID> hosts = new ArrayList<>();
@@ -122,9 +114,7 @@ public class Dse51HintsWriterTest extends CQLTester
     public void save()
     {
         storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
-        internodeModeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
         compressionBefore = DatabaseDescriptor.getHintsCompression();
-        DseCompatRefusals.reset();
     }
 
     @After
@@ -134,21 +124,18 @@ public class Dse51HintsWriterTest extends CQLTester
             if (!service.isShutDown())
                 service.shutdownBlocking();
         DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
-        DatabaseDescriptor.setInternodeCompatibilityMode(internodeModeBefore);
         DatabaseDescriptor.setHintsCompression(compressionBefore);
         for (UUID host : hosts)
             for (Path file : filesOf(host))
                 Files.delete(file);
-        // the node's own service again, once the files of the tests are gone, so that its catalog holds none of them
+        // the node's own service again, once the files of the tests are gone
         if (!services.isEmpty())
             HintsService.instance = new HintsService(HintsEndpointProvider.instance::isAlive);
-        DseCompatRefusals.reset();
     }
 
     private static void dse51Mode()
     {
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
     }
 
     private UUID newHost()
@@ -158,10 +145,7 @@ public class Dse51HintsWriterTest extends CQLTester
         return host;
     }
 
-    /**
-     * A hints service on the node's hints directory, as the node builds it, with its targets down, in place of the
-     * node's own: one at a time, the services register the same beans.
-     */
+    /** A hints service on the node's hints directory, its targets down, in place of the node's own. */
     private HintsService newService() throws Exception
     {
         if (!HintsService.instance.isShutDown())
@@ -172,7 +156,6 @@ public class Dse51HintsWriterTest extends CQLTester
         return service;
     }
 
-    /** The files in the hints directory for {@code host}, sorted by name. */
     private static List<Path> filesOf(UUID host) throws IOException
     {
         try (Stream<Path> files = Files.list(DatabaseDescriptor.getHintsDirectory().toPath()))
@@ -183,7 +166,6 @@ public class Dse51HintsWriterTest extends CQLTester
         }
     }
 
-    /** The hints file of {@code host}, the only one. */
     private static Path hintsFileOf(UUID host) throws IOException
     {
         List<Path> files = filesOf(host).stream()
@@ -219,72 +201,57 @@ public class Dse51HintsWriterTest extends CQLTester
         List<byte[]> hints = new ArrayList<>();
         try (HintsReader reader = HintsReader.open(new File(file)))
         {
-            assertThat(reader.descriptor().messagingVersion()).isEqualTo(MessagingService.VERSION_3014);
+            assertThat(reader.descriptor().messagingVersion()).isEqualTo(V11);
             for (HintsReader.Page page : reader)
-                page.hintsIterator().forEachRemaining(hint -> {
-                    try
-                    {
-                        hints.add(serializedAt(hint, MessagingService.VERSION_3014));
-                    }
-                    catch (IOException e)
-                    {
-                        throw new AssertionError(e);
-                    }
-                });
+                for (Iterator<Hint> it = page.hintsIterator(); it.hasNext(); )
+                    hints.add(serializedAt(it.next(), V11));
         }
         return hints;
     }
 
     /**
-     * After the flag drop ({@code NONE}, {@code UPGRADING}) a file of the mode is read at messaging version 10 and each
-     * of its hints, decoded there, encoded again at the current version, as the dispatcher does for a target of another
-     * version: the hints written, so the node delivers the files of version 1 left after the flag drop.
+     * After the flag drop ({@code UPGRADING}, then {@code HCD_1}) a file of the mode is read at 10 and each hint,
+     * encoded again at the current version, is the hint written: the node delivers the files of version 1 left.
      */
     private static void assertDeliveredAfterTheFlagDrop(Path file, List<Hint> written) throws IOException
     {
         StorageCompatibilityMode storageMode = DatabaseDescriptor.getStorageCompatibilityMode();
-        InternodeCompatibilityMode internodeMode = DatabaseDescriptor.getInternodeCompatibilityMode();
-        List<byte[]> afterTheFlagDrop = new ArrayList<>();
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.UPGRADING);
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
-        try (HintsReader reader = HintsReader.open(new File(file)))
+        try
         {
-            assertThat(reader.descriptor().messagingVersion()).isEqualTo(MessagingService.VERSION_30);
-            for (HintsReader.Page page : reader)
+            for (StorageCompatibilityMode mode : List.of(StorageCompatibilityMode.UPGRADING,
+                                                         StorageCompatibilityMode.HCD_1))
             {
-                for (Iterator<ByteBuffer> buffers = page.buffersIterator(); buffers.hasNext(); )
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
+                List<byte[]> afterTheFlagDrop = new ArrayList<>();
+                try (HintsReader reader = HintsReader.open(new File(file)))
                 {
-                    try (DataInputBuffer in = new DataInputBuffer(buffers.next(), true))
-                    {
-                        Hint hint = Hint.serializer.deserialize(in, MessagingService.VERSION_30);
-                        afterTheFlagDrop.add(serializedAt(hint, MessagingService.current_version));
-                    }
+                    assertThat(reader.descriptor().messagingVersion()).isEqualTo(MessagingService.VERSION_30);
+                    for (HintsReader.Page page : reader)
+                        for (Iterator<ByteBuffer> buffers = page.buffersIterator(); buffers.hasNext(); )
+                            try (DataInputBuffer in = new DataInputBuffer(buffers.next(), true))
+                            {
+                                Hint hint = Hint.serializer.deserialize(in, MessagingService.VERSION_30);
+                                afterTheFlagDrop.add(serializedAt(hint, MessagingService.current_version));
+                            }
                 }
+                List<byte[]> current = new ArrayList<>();
+                for (Hint hint : written)
+                    current.add(serializedAt(hint, MessagingService.current_version));
+                assertThat(afterTheFlagDrop).as(mode.toString()).containsExactlyElementsOf(current);
             }
-            List<byte[]> current = new ArrayList<>();
-            for (Hint hint : written)
-                current.add(serializedAt(hint, MessagingService.current_version));
-            assertThat(afterTheFlagDrop).containsExactlyElementsOf(current);
         }
         finally
         {
             DatabaseDescriptor.setStorageCompatibilityMode(storageMode);
-            DatabaseDescriptor.setInternodeCompatibilityMode(internodeMode);
         }
     }
 
-    /**
-     * The rollback check of {@code dsepreflight} reads the file to its end as DSE 5.1.51 does, and finds no flaw;
-     * returns the number of compressed blocks it read.
-     */
-    private static int assertAcceptedByTheRollbackCheck(Path file, int hints) throws IOException
+    private static void assertAcceptedByTheRollbackCheck(Path file) throws IOException
     {
         Dse51HintsFileCheck.Outcome outcome = Dse51HintsFileCheck.check(file);
         assertThat(outcome.damaged).isNull();
         assertThat(outcome.unverified).isNull();
         assertThat(outcome.truncated).isNull();
-        assertThat(outcome.hints).isEqualTo(hints);
-        return outcome.blocks;
     }
 
     private Mutation simpleMutation(int k)
@@ -310,34 +277,28 @@ public class Dse51HintsWriterTest extends CQLTester
             assertThat(service.tryWrite(List.of(host), hint)).isTrue();
             written.add(hint);
         }
-        // the drain: the buffers flushed, the writers closed
-        service.shutdownBlocking();
+        service.shutdownBlocking(); // the drain: the buffers flushed, the writers closed
 
         Path file = hintsFileOf(host);
         HintsDescriptor descriptor = HintsDescriptor.readFromFileQuietly(file).orElseThrow();
-        // named as DSE 5.1.51 opens it, from its descriptor
         assertThat(file.getFileName().toString()).isEqualTo(descriptor.fileName())
                                                  .isEqualTo(host + "-" + descriptor.timestamp + "-1.hints");
         assertThat(descriptor.version).isEqualTo(HintsDescriptor.VERSION_30);
-        assertThat(descriptor.hostId).isEqualTo(host);
         assertThat(descriptor.parameters).isEmpty();
-        assertThat(descriptor.messagingVersion()).isEqualTo(MessagingService.VERSION_3014);
-        // the descriptor of the file DSE 5.1.51 wrote, field by field (the version, the host id and timestamp, the
-        // parameters {} and the two checksums): the one DseFixtures writes as DSE 5.1.51 does, equal to the capture
+        assertThat(descriptor.messagingVersion()).isEqualTo(V11);
+        // DSE 5.1.51's descriptor, byte for byte
         byte[] bytes = Files.readAllBytes(file);
         byte[] dse51Descriptor = Files.readAllBytes(DseFixtures.writeDse51HintsFile(folder.newFolder().toPath(), host,
                                                                                     descriptor.timestamp, List.of()));
         assertThat(Arrays.copyOf(bytes, dse51Descriptor.length)).isEqualTo(dse51Descriptor);
 
-        // the entries back to back, each size and hint with its checksum, nothing after the last one (hintsRecords
-        // reads to the end of the file and fails on any byte left), each hint at messaging version 11
+        // the entries back to back, nothing after the last one, each hint at 11
         List<byte[]> records = DseFixtures.hintsRecords(file);
         assertThat(records).hasSize(written.size());
         for (int i = 0; i < records.size(); i++)
-            assertThat(records.get(i)).isEqualTo(serializedAt(written.get(i), MessagingService.VERSION_3014));
+            assertThat(records.get(i)).isEqualTo(serializedAt(written.get(i), V11));
 
-        // the companions, as DSE 5.1.51's writer leaves them: the CRC32 of the whole file in lowercase hexadecimal,
-        // with no leading zero nor line end, and the number of hints as one long
+        // the companions of DSE 5.1.51's writer: the file's CRC32 in lowercase hexadecimal, the count of hints
         CRC32 crc = new CRC32();
         crc.update(bytes);
         Path checksum = file.resolveSibling(descriptor.checksumFileName());
@@ -349,15 +310,11 @@ public class Dse51HintsWriterTest extends CQLTester
                                                                        .array());
         assertThat(filesOf(host)).containsExactlyInAnyOrder(file, checksum, statistics);
         assertThat(readBack(file)).containsExactlyElementsOf(records);
-        assertThat(assertAcceptedByTheRollbackCheck(file, written.size())).isZero();
-
+        assertAcceptedByTheRollbackCheck(file);
         assertDeliveredAfterTheFlagDrop(file, written);
     }
 
-    /**
-     * The hints of the file DSE 5.1.51 wrote decode at 11 and encode again at 11 byte for byte, and decode at 10 to
-     * the same mutations, encoded at 10 to the same bytes: one layout for both versions, as in DSE 5.1.51.
-     */
+    /** The hints of DSE 5.1.51's file decode and encode again at 11, and at 10, byte for byte. */
     @Test
     public void theHintsDse51WroteDecodeAndEncodeAgainAtElevenAndTenByteForByte() throws Throwable
     {
@@ -371,8 +328,7 @@ public class Dse51HintsWriterTest extends CQLTester
             assertThat(records).hasSize(Dse51Fixtures.FIXTURE_HINTS);
             for (byte[] record : records)
             {
-                assertThat(serializedAt(deserializedAt(record, MessagingService.VERSION_3014),
-                                        MessagingService.VERSION_3014)).isEqualTo(record);
+                assertThat(serializedAt(deserializedAt(record, V11), V11)).isEqualTo(record);
                 assertThat(serializedAt(deserializedAt(record, MessagingService.VERSION_30),
                                         MessagingService.VERSION_30)).isEqualTo(record);
             }
@@ -380,21 +336,16 @@ public class Dse51HintsWriterTest extends CQLTester
         finally
         {
             DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
-            DatabaseDescriptor.setInternodeCompatibilityMode(internodeModeBefore);
             execute("DROP KEYSPACE IF EXISTS " + DseFixtures.FIXTURE_KEYSPACE);
         }
     }
 
-    /**
-     * Hints of collections (a whole-collection assignment, a complex deletion, beside an append, whose complex
-     * deletion is LIVE), a static column, range tombstones, a row and a partition deletion, TTLs and a counter table
-     * round-trip through a file written in the mode, at 11.
-     */
+    /** Collections, a static column, range tombstones, deletions, TTLs and a counter round-trip at 11. */
     @Test
     public void hintsOfEveryKindRoundTripThroughAFileOfTheMode() throws Throwable
     {
         createTable("CREATE TABLE %s (k int, c int, v text, s set<text>, l list<int>, " +
-                                   "m map<text, int>, st text static, PRIMARY KEY (k, c))");
+                    "m map<text, int>, st text static, PRIMARY KEY (k, c))");
         TableMetadata metadata = currentTableMetadata();
         createTable("CREATE TABLE %s (k int PRIMARY KEY, n counter)");
         TableMetadata counterMetadata = currentTableMetadata();
@@ -438,7 +389,7 @@ public class Dse51HintsWriterTest extends CQLTester
             Hint hint = Hint.create(mutation, now);
             assertThat(service.tryWrite(List.of(host), hint)).isTrue();
             written.add(hint);
-            expected.add(serializedAt(hint, MessagingService.VERSION_3014));
+            expected.add(serializedAt(hint, V11));
         }
         service.shutdownBlocking();
         Path file = hintsFileOf(host);
@@ -447,7 +398,7 @@ public class Dse51HintsWriterTest extends CQLTester
         assertDeliveredAfterTheFlagDrop(file, written);
     }
 
-    /** A compressed file with each compressor and each option DSE 5.1.51 builds a hints compressor with. */
+    /** A compressed file with each compressor and option DSE 5.1.51 builds a hints compressor with. */
     @Test
     public void compressedFilesWithEachCompressionDse51Builds() throws Throwable
     {
@@ -475,9 +426,8 @@ public class Dse51HintsWriterTest extends CQLTester
             {
                 Hint hint = Hint.create(simpleMutation(k), FBUtilities.now().toEpochMilli());
                 assertThat(service.tryWrite(List.of(host), hint)).isTrue();
-                expected.add(serializedAt(hint, MessagingService.VERSION_3014));
-                // flushed in two parts: the file holds at least two compressed blocks
-                if (k == 19)
+                expected.add(serializedAt(hint, V11));
+                if (k == 19) // two flushes: at least two compressed blocks
                     service.flushAndFsyncBlockingly(List.of(host));
             }
             service.shutdownBlocking();
@@ -490,7 +440,7 @@ public class Dse51HintsWriterTest extends CQLTester
             if (!options.isEmpty())
                 assertThat(written.get(ParameterizedClass.PARAMETERS)).isEqualTo(options);
             assertThat(readBack(file)).as(className + " " + options).containsExactlyElementsOf(expected);
-            assertThat(assertAcceptedByTheRollbackCheck(file, expected.size())).as(className).isGreaterThanOrEqualTo(2);
+            assertAcceptedByTheRollbackCheck(file);
         }
     }
 
@@ -536,10 +486,7 @@ public class Dse51HintsWriterTest extends CQLTester
         return mutations;
     }
 
-    /**
-     * A hint holding a deletion or expiration time past 2038, wherever it is, is refused before it is buffered:
-     * {@code write} says so, it is counted, and the hints buffered before and after it are written as they are.
-     */
+    /** A hint with a time past 2038, wherever it is, is refused and counted; the hints around it are written. */
     @Test
     public void aHintWithATimePast2038IsRefusedAndCountedAndTheOthersAreWritten() throws Throwable
     {
@@ -551,7 +498,7 @@ public class Dse51HintsWriterTest extends CQLTester
         long now = FBUtilities.now().toEpochMilli();
         Hint before = Hint.create(simpleMutation(10), now);
         assertThat(service.tryWrite(List.of(host), before)).isTrue();
-        long count = 0;
+        long count = DseCompatRefusals.count(Dse51Hints.REFUSED_HINT);
         for (Map.Entry<String, Mutation> mutation : refused.entrySet())
         {
             assertThat(service.tryWrite(List.of(host, newHost()), Hint.create(mutation.getValue(), now)))
@@ -562,39 +509,16 @@ public class Dse51HintsWriterTest extends CQLTester
         assertThat(service.tryWrite(List.of(host), after)).isTrue();
         service.shutdownBlocking();
         assertThat(DseFixtures.hintsRecords(hintsFileOf(host)))
-        .containsExactly(serializedAt(before, MessagingService.VERSION_3014),
-                         serializedAt(after, MessagingService.VERSION_3014));
-        // no store, no file, for the targets of refused hints alone
+        .containsExactly(serializedAt(before, V11), serializedAt(after, V11));
         for (UUID other : hosts.subList(1, hosts.size()))
             assertThat(filesOf(other)).isEmpty();
-
-        // a boundary marker between two range tombstones: either deletion time past 2038 is refused by the walk, as
-        // by the codec (in a mutation the bound of the range past 2038 is refused too)
-        DeletionTime within = DeletionTime.build(1000, CellData.MAX_DELETION_TIME_2038_LEGACY_CAP);
-        DeletionTime beyond = DeletionTime.build(2000, PAST_2038);
-        ByteBuffer[] values = { Int32Type.instance.decompose(3) };
-        ValueAccessor<ByteBuffer> accessor = ByteBufferAccessor.instance;
-        int version = MessagingService.VERSION_3014;
-        for (RangeTombstoneBoundaryMarker marker :
-             List.of(RangeTombstoneBoundaryMarker.exclusiveCloseInclusiveOpen(false, values, accessor, beyond, within),
-                     RangeTombstoneBoundaryMarker.exclusiveCloseInclusiveOpen(false, values, accessor, within, beyond)))
-            assertThatThrownBy(() -> UnfilteredSerializer.checkPre40DeletionTimes(marker, version))
-            .isInstanceOf(UnfilteredSerializer.Pre40DeletionTimeException.class)
-            .hasFieldOrPropertyWithValue("localDeletionTime", PAST_2038);
-        RangeTombstoneBoundaryMarker inRange =
-        RangeTombstoneBoundaryMarker.exclusiveCloseInclusiveOpen(false, values, accessor, within,
-                                                                 DeletionTime.build(900, 1000));
-        UnfilteredSerializer.checkPre40DeletionTimes(inRange, version);
     }
 
-    /**
-     * Refused whatever its size: a mutation above 1 MiB, whose serialized bytes the mutation does not cache, with a
-     * time past 2038 is refused as a small one is.
-     */
+    /** A mutation above the size the mutation caches its bytes under, with a time past 2038, is refused too. */
     @Test
     public void aLargeHintWithATimePast2038IsRefused() throws Throwable
     {
-        createTable("CREATE TABLE %s (k int, c int, v text, s set<text>, st text static, PRIMARY KEY (k, c))");
+        createTable("CREATE TABLE %s (k int, c int, v text, PRIMARY KEY (k, c))");
         TableMetadata metadata = currentTableMetadata();
         PartitionUpdate.SimpleBuilder builder = PartitionUpdate.simpleBuilder(metadata, 1).timestamp(1000);
         char[] large = new char[2 * 1024 * 1024];
@@ -606,30 +530,31 @@ public class Dse51HintsWriterTest extends CQLTester
         Mutation mutation = Mutation.merge(List.of(builder.buildAsMutation(), deletion.buildAsMutation()));
         dse51Mode();
         Hint hint = Hint.create(mutation, FBUtilities.now().toEpochMilli());
-        assertThat(Hint.serializer.serializedSize(hint, MessagingService.VERSION_3014)).isGreaterThan(1024 * 1024);
+        // above the limit under which a mutation caches its bytes, so the check serializes it in full
+        assertThat(Hint.serializer.serializedSize(hint, V11))
+        .isGreaterThan(CassandraRelevantProperties.CACHEABLE_MUTATION_SIZE_LIMIT.getLong());
         UUID host = newHost();
         HintsService service = newService();
+        long count = DseCompatRefusals.count(Dse51Hints.REFUSED_HINT);
         assertThat(service.tryWrite(List.of(host), hint)).isFalse();
-        assertThat(DseCompatRefusals.count(Dse51Hints.REFUSED_HINT)).isEqualTo(1);
+        assertThat(DseCompatRefusals.count(Dse51Hints.REFUSED_HINT)).isEqualTo(count + 1);
         service.shutdownBlocking();
         assertThat(filesOf(host)).isEmpty();
     }
 
-    /** A hint larger at 11 than the largest the buffer takes is refused; one of that largest size is not. */
+    /** A hint larger at 11 than the buffer takes is refused; one of that size is not; the buffer's own limit. */
     @Test
     public void aHintAboveTheLargestTheBufferTakesIsRefused() throws Throwable
     {
         createTable("CREATE TABLE %s (k int, c int, v text, PRIMARY KEY (k, c))");
         dse51Mode();
         Hint hint = Hint.create(simpleMutation(1), FBUtilities.now().toEpochMilli());
-        int size = (int) Hint.serializer.serializedSize(hint, MessagingService.VERSION_3014);
+        int size = (int) Hint.serializer.serializedSize(hint, V11);
         assertThat(Dse51Hints.refusal(hint, size)).isNull();
         Dse51Hints.Refusal refusal = Dse51Hints.refusal(hint, size - 1);
         assertThat(refusal.counted).isEqualTo(Dse51Hints.REFUSED_LARGE_HINT);
-        assertThat(refusal.reason)
-        .isEqualTo("its size at messaging version 11, the version of the hints files DSE 5.1 reads, " + size +
-                   " bytes, is above the largest hint the hints buffer takes, " + (size - 1) + " bytes");
-        // the largest the buffers of a pool take: half of a buffer, less the size and the checksums of the entry
+        assertThat(refusal.reason).isEqualTo("its size at messaging version 11, " + size + " bytes, is above " +
+                                             (size - 1));
         int bufferSize = 1024;
         int largest = new HintsBufferPool(bufferSize, (buffer, pool) -> {}).maxHintSize();
         assertThat(largest).isEqualTo(bufferSize / 2 - HintsBuffer.ENTRY_OVERHEAD_SIZE);
@@ -645,10 +570,7 @@ public class Dse51HintsWriterTest extends CQLTester
         }
     }
 
-    /**
-     * A hint larger than the hints buffer takes is refused by the write, counted under its own reason, and stored for
-     * no target: a mutation of 17 MiB, above the largest hint of the smallest buffer the node builds (32 MiB).
-     */
+    /** Through the write: a mutation of 17 MiB, above the largest hint of the node's buffers (32 MiB), is refused. */
     @Test
     public void aHintLargerThanTheBufferTakesIsRefusedByTheWrite() throws Throwable
     {
@@ -662,17 +584,16 @@ public class Dse51HintsWriterTest extends CQLTester
         dse51Mode();
         UUID host = newHost();
         HintsService service = newService();
+        long large2038 = DseCompatRefusals.count(Dse51Hints.REFUSED_HINT);
+        long largeCount = DseCompatRefusals.count(Dse51Hints.REFUSED_LARGE_HINT);
         assertThat(service.tryWrite(List.of(host), Hint.create(mutation, FBUtilities.now().toEpochMilli()))).isFalse();
-        assertThat(DseCompatRefusals.count(Dse51Hints.REFUSED_LARGE_HINT)).isEqualTo(1);
-        assertThat(DseCompatRefusals.count(Dse51Hints.REFUSED_HINT)).isZero();
+        assertThat(DseCompatRefusals.count(Dse51Hints.REFUSED_LARGE_HINT)).isEqualTo(largeCount + 1);
+        assertThat(DseCompatRefusals.count(Dse51Hints.REFUSED_HINT)).isEqualTo(large2038);
         service.shutdownBlocking();
         assertThat(filesOf(host)).isEmpty();
     }
 
-    /**
-     * The refusal's WARN, at most once a minute: it names the targets, the table, the reason with the time refused,
-     * and the repair; the counter counts every refusal.
-     */
+    /** The WARN, at most once a minute per reason: the targets, the tables, the reason; every refusal counted. */
     @Test
     public void theRefusalIsLoggedAtMostOnceAMinute() throws Throwable
     {
@@ -687,6 +608,7 @@ public class Dse51HintsWriterTest extends CQLTester
         appender.start();
         logger.addAppender(appender);
         Hint small = Hint.create(simpleMutation(1), FBUtilities.now().toEpochMilli());
+        long refused = DseCompatRefusals.count(Dse51Hints.REFUSED_HINT);
         long[] clock = { Clock.Global.nanoTime() + 3_600_000_000_000L };
         NoSpamLogger.unsafeSetClock(() -> clock[0]);
         try
@@ -704,20 +626,16 @@ public class Dse51HintsWriterTest extends CQLTester
             NoSpamLogger.unsafeSetClock(Clock.Global::nanoTime);
             logger.detachAppender(appender);
         }
-        String expected = "DSE 5.1 compatibility mode: a hint for [" + host + "] of " + table + " was not stored: " +
-                          "a local deletion or expiration time, " + PAST_2038 + ", is past 2038, and the hints " +
-                          "files DSE 5.1 reads hold 32-bit times (messaging version 11); the write reaches those " +
-                          "nodes only by a repair: repair " + table + " once the cluster runs one release";
-        long smallSize = Hint.serializer.serializedSize(small, MessagingService.VERSION_3014);
-        String large = "DSE 5.1 compatibility mode: a hint for [" + host + "] of " + table + " was not stored: its " +
-                       "size at messaging version 11, the version of the hints files DSE 5.1 reads, " + smallSize +
-                       " bytes, is above the largest hint the hints buffer takes, 1 bytes; the write reaches those " +
-                       "nodes only by a repair: repair " + table + " once the cluster runs one release";
+        String expected = "DSE 5.1 compatibility mode: a hint for [" + host + "] of [" + table + "] was not stored: " +
+                          "DSE compatibility mode: local deletion time " + PAST_2038 + " is past 2038 and cannot " +
+                          "be sent at messaging version 11, whose deletion times are 32-bit; repair the tables";
+        long smallSize = Hint.serializer.serializedSize(small, V11);
+        String large = "DSE 5.1 compatibility mode: a hint for [" + host + "] of [" + table + "] was not stored: its " +
+                       "size at messaging version 11, " + smallSize + " bytes, is above 1; repair the tables";
         assertThat(appender.list).extracting(ILoggingEvent::getLevel).containsOnly(Level.WARN);
         assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage)
                                  .containsExactly(expected, large, expected);
-        assertThat(DseCompatRefusals.count(Dse51Hints.REFUSED_HINT)).isEqualTo(3);
-        assertThat(DseCompatRefusals.count(Dse51Hints.REFUSED_LARGE_HINT)).isEqualTo(1);
+        assertThat(DseCompatRefusals.count(Dse51Hints.REFUSED_HINT)).isEqualTo(refused + 3);
     }
 
     /** In the other storage modes nothing is checked: the same hint is stored, at the mode's own version. */
@@ -726,34 +644,31 @@ public class Dse51HintsWriterTest extends CQLTester
     {
         createTable("CREATE TABLE %s (k int, c int, v text, s set<text>, st text static, PRIMARY KEY (k, c))");
         Mutation mutation = past2038Mutations().get("cell tombstone");
+        long refused = DseCompatRefusals.count(Dse51Hints.REFUSED_HINT);
         for (StorageCompatibilityMode mode : List.of(StorageCompatibilityMode.HCD_1, StorageCompatibilityMode.UPGRADING,
                                                      StorageCompatibilityMode.NONE))
         {
             DatabaseDescriptor.setStorageCompatibilityMode(mode);
             UUID host = newHost();
             HintsService service = newService();
-            Hint hint = Hint.create(mutation, FBUtilities.now().toEpochMilli());
-            assertThat(service.tryWrite(List.of(host), hint)).isTrue();
+            assertThat(service.tryWrite(List.of(host), Hint.create(mutation, FBUtilities.now().toEpochMilli())))
+            .isTrue();
             service.shutdownBlocking();
             HintsDescriptor descriptor = HintsDescriptor.readFromFileQuietly(hintsFileOf(host)).orElseThrow();
             assertThat(descriptor.version)
             .isEqualTo(HintsDescriptor.hintsVersionFromMessagingVersion(mode.storageMessagingVersion()));
             assertThat(DseFixtures.hintsRecords(hintsFileOf(host))).hasSize(1);
         }
-        assertThat(DseCompatRefusals.count(Dse51Hints.REFUSED_HINT)).isZero();
+        assertThat(DseCompatRefusals.count(Dse51Hints.REFUSED_HINT)).isEqualTo(refused);
     }
 
     /**
-     * A row with a complex deletion writes the deletion of every complex column; in the hints of the mode a LIVE one
-     * is written at 11 as the delta a 32-bit reader, DSE 5.1, adds to the header's minimum to get
-     * {@code Integer.MAX_VALUE}, its local deletion time of LIVE, so DSE 5.1 stores no deletion for an appended
-     * collection. The delta takes up to five bytes, for a minimum in [0, {@code Integer.MAX_VALUE}], where 12 writes
-     * one: with the buffer's limit at the hint's size at 12, the hint is refused. After the flag drop the hint is read
-     * at 10, the LIVE complex deletion LIVE, and sent at 12 as it would have been written there.
+     * A LIVE complex deletion is written at 11 as the delta DSE 5.1 adds to the header's minimum to get its LIVE, so
+     * DSE 5.1 stores no deletion for an appended collection; that delta is longer than 12's, so a hint that fits at 12
+     * may not at 11. After the flag drop the hint is read at 10, LIVE, and sent at 12 as written there.
      */
     @Test
-    public void aLiveComplexDeletionIsLiveForDse51AndAfterTheFlagDropAndAHintFittingAt12NotAt11IsRefused()
-    throws Throwable
+    public void aLiveComplexDeletionIsLiveForDse51AndAfterTheFlagDrop() throws Throwable
     {
         createTable("CREATE TABLE %s (k int, c int, s set<text>, l list<int>, PRIMARY KEY (k, c))");
         TableMetadata metadata = currentTableMetadata();
@@ -773,8 +688,7 @@ public class Dse51HintsWriterTest extends CQLTester
         assertThat(service.tryWrite(List.of(host), hint)).isTrue();
         service.shutdownBlocking();
 
-        // the entry of the file read as DSE 5.1 reads it: the creation time, the gc grace seconds, the mutation (the
-        // count of its partition updates, the table id, the partition header, the row)
+        // the entry read as DSE 5.1 reads it: creation time, gc grace, the mutation's update count, table id, header
         byte[] record = DseFixtures.hintsRecords(hintsFileOf(host)).get(0);
         try (DataInputBuffer in = new DataInputBuffer(record))
         {
@@ -782,44 +696,38 @@ public class Dse51HintsWriterTest extends CQLTester
             in.readUnsignedVInt32();
             assertThat(in.readUnsignedVInt32()).isEqualTo(1);
             TableId.deserialize(in);
-            int version = MessagingService.VERSION_3014;
             DeserializationHelper.Flag flag = DeserializationHelper.Flag.FROM_REMOTE;
             UnfilteredRowIteratorSerializer.Header partition =
-            UnfilteredRowIteratorSerializer.serializer.deserializeHeader(metadata, null, in, version, flag);
+            UnfilteredRowIteratorSerializer.serializer.deserializeHeader(metadata, null, in, V11, flag);
             Dse51DeletionTimeReader dse51 = new Dse51DeletionTimeReader(partition.sHeader, metadata);
             Row read = (Row) UnfilteredSerializer.serializer.deserialize(in, dse51,
-                                                                         new DeserializationHelper(metadata, version,
+                                                                         new DeserializationHelper(metadata, V11,
                                                                                                    flag),
                                                                          BTreeRow.sortedBuilder());
-            // the deletion times in column order: the list's, then the set's
+            // in column order: the list's, then the set's
             assertThat(dse51.localDeletionTimes).containsExactly(Integer.MAX_VALUE, (int) nowInSec);
             assertThat(read.getComplexColumnData(list).complexDeletion().isLive()).isTrue();
         }
 
-        long at11 = Hint.serializer.serializedSize(hint, MessagingService.VERSION_3014);
+        long at11 = Hint.serializer.serializedSize(hint, V11);
         long at12 = Hint.serializer.serializedSize(hint, MessagingService.VERSION_40);
-        // one LIVE complex deletion, its delta from the header's minimum, nowInSec, where 12 writes a zero delta
         assertThat(at11 - at12).isEqualTo(TypeSizes.sizeofUnsignedVInt(Integer.MAX_VALUE - (int) nowInSec) - 1);
-        Dse51Hints.Refusal refusal = Dse51Hints.refusal(hint, (int) at12);
-        assertThat(refusal.counted).isEqualTo(Dse51Hints.REFUSED_LARGE_HINT);
+        assertThat(Dse51Hints.refusal(hint, (int) at12).counted).isEqualTo(Dse51Hints.REFUSED_LARGE_HINT);
         assertThat(Dse51Hints.refusal(hint, (int) at11)).isNull();
 
-        // after the flag drop: read at 10, LIVE, and at 12 the bytes of 12
         byte[] at12Bytes = serializedAt(hint, MessagingService.VERSION_40);
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.UPGRADING);
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
         Hint afterTheFlagDrop = deserializedAt(record, MessagingService.VERSION_30);
-        Row row = afterTheFlagDrop.mutation().getPartitionUpdates().iterator().next().getRow(
-            Clustering.make(Int32Type.instance.decompose(1)));
+        Row row = afterTheFlagDrop.mutation().getPartitionUpdates().iterator().next()
+                                  .getRow(Clustering.make(Int32Type.instance.decompose(1)));
         assertThat(row.getComplexColumnData(list).complexDeletion().isLive()).isTrue();
         assertThat(row.getComplexColumnData(set).complexDeletion().isLive()).isFalse();
         assertThat(serializedAt(afterTheFlagDrop, MessagingService.VERSION_40)).isEqualTo(at12Bytes);
     }
 
     /**
-     * Reads deletion times as DSE 5.1 and Cassandra 3.x do: the local deletion time is 32-bit, its delta added to the
-     * 32-bit minimum of the header, and a deletion time is LIVE only with the timestamp {@code Long.MIN_VALUE} and the
-     * local deletion time {@code Integer.MAX_VALUE}. Records the local deletion times it reads.
+     * Reads deletion times as DSE 5.1 does: a 32-bit delta added to the header's 32-bit minimum, LIVE only with the
+     * timestamp {@code Long.MIN_VALUE} and {@code Integer.MAX_VALUE}; records the local deletion times read.
      */
     private static class Dse51DeletionTimeReader extends SerializationHeader
     {

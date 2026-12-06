@@ -20,9 +20,10 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
+import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.utils.MBeanWrapper;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.net.MessagingServiceMBeanImpl.MBEAN_NAME;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -42,15 +43,14 @@ public class DseUpgradeGuardsWithoutMessagingTest
     @Test
     public void theGuardsDoNotCreateTheMessagingServiceInATool()
     {
-        InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        StorageCompatibilityMode modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         try
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
             assertThat(DseUpgradeGuards.upgradeInProgress()).isFalse();
-            assertThat(DseUpgradeGuards.knownDsePeers()).isEmpty();
             DseUpgradeGuards.refuseWhileUpgrading("decommission");
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-            assertThat(DseUpgradeGuards.pre40Peers()).isEmpty();
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
+            assertThat(DsePeers.knownDsePeers()).isEmpty();
             assertThat(MBeanWrapper.instance.isRegistered(MBEAN_NAME)).isFalse();
 
             // the check above sees the messaging service once it exists
@@ -59,7 +59,7 @@ public class DseUpgradeGuardsWithoutMessagingTest
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+            DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         }
     }
 }

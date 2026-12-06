@@ -25,7 +25,6 @@ import org.junit.Test;
 
 import org.apache.cassandra.ServerTestUtils;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.cql3.statements.schema.CreateTableStatement;
@@ -37,9 +36,9 @@ import org.apache.cassandra.schema.KeyspaceParams;
 import org.apache.cassandra.schema.PartitionDenylist;
 import org.apache.cassandra.schema.SchemaTestUtil;
 import org.apache.cassandra.schema.Tables;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.cql3.QueryProcessor.process;
-import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 public class PartitionDenylistTest
@@ -153,16 +152,14 @@ public class PartitionDenylistTest
     @Test
     public void testDenylistOffInDse6Mode()
     {
-        String unavailable = "the partition denylist is unavailable: table system_distributed.partition_denylist is missing in " +
-                             "the DSE 6 compatibility mode (DSE 6 does not have it): the replicated system keyspaces " +
-                             "keep DSE 6's definitions during the upgrade, and this software creates its own tables " +
-                             "in them at the first start with storage_compatibility_mode UPGRADING (or a later mode)";
-        InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
-        long refusedBefore = DseCompatRefusals.count(PartitionDenylist.REFUSED_IN_DSE6);
+        String unavailable = "storage_compatibility_mode DSE_6_8 refuses partition denylist: it is not available " +
+                             "while the upgrade from DSE is in progress";
+        StorageCompatibilityMode modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        long refusedBefore = DseCompatRefusals.count(PartitionDenylist.REFUSED_IN_DSE_MODES);
         int attemptsBefore = StorageProxy.instance.getPartitionDenylistLoadAttempts();
         try
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
             // the key denylisted by setup() is not denied in the mode
             process("SELECT * FROM " + ks_cql + ".table1 WHERE keyone='bbb' and keytwo='ccc'", ConsistencyLevel.ONE);
             Assert.assertFalse(StorageProxy.instance.isKeyDenylisted(ks_cql, "table1", "bbb:ccc"));
@@ -170,7 +167,7 @@ public class PartitionDenylistTest
             assertThatThrownBy(() -> denylist("table1", "aaa:bbb")).isInstanceOf(IllegalStateException.class).hasMessage(unavailable);
             assertThatThrownBy(() -> removeDenylist(ks_cql, "table1", "bbb:ccc")).isInstanceOf(IllegalStateException.class).hasMessage(unavailable);
             assertThatThrownBy(PartitionDenylistTest::refreshList).isInstanceOf(IllegalStateException.class).hasMessage(unavailable);
-            Assert.assertEquals(refusedBefore + 3, DseCompatRefusals.count(PartitionDenylist.REFUSED_IN_DSE6));
+            Assert.assertEquals(refusedBefore + 3, DseCompatRefusals.count(PartitionDenylist.REFUSED_IN_DSE_MODES));
 
             // the start-up load is skipped, not retried
             StorageProxy.instance.initialLoadPartitionDenylist();
@@ -178,40 +175,33 @@ public class PartitionDenylistTest
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+            DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         }
         // without the mode the key is denied again
         testReadDenylisted();
     }
 
-    /** In the DSE 5.1 compatibility mode too, the refusal naming that mode and DSE 5.1. */
+    /** In the DSE 5.1 compatibility mode too. */
     @Test
     public void testDenylistOffInDse51Mode()
     {
-        String unavailable = "the partition denylist is unavailable: table system_distributed.partition_denylist " +
-                             "is missing in the DSE 5.1 compatibility mode (DSE 5.1 does not have it): the " +
-                             "replicated system keyspaces keep DSE 5.1's definitions during the upgrade, and this " +
-                             "software creates its own tables in them at the first start with " +
-                             "storage_compatibility_mode UPGRADING (or a later mode)";
-        assertThat(PartitionDenylist.unavailable(InternodeCompatibilityMode.DSE_5_1)).isEqualTo(unavailable);
-        InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
-        long refusedBefore = DseCompatRefusals.count(PartitionDenylist.REFUSED_IN_DSE6);
+        String unavailable = "storage_compatibility_mode DSE_5_1 refuses partition denylist: it is not available " +
+                             "while the upgrade from DSE is in progress";
+        StorageCompatibilityMode modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        long refusedBefore = DseCompatRefusals.count(PartitionDenylist.REFUSED_IN_DSE_MODES);
         try
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
             process("SELECT * FROM " + ks_cql + ".table1 WHERE keyone='bbb' and keytwo='ccc'", ConsistencyLevel.ONE);
             Assert.assertFalse(StorageProxy.instance.isKeyDenylisted(ks_cql, "table1", "bbb:ccc"));
             assertThatThrownBy(() -> denylist("table1", "aaa:bbb")).isInstanceOf(IllegalStateException.class)
                                                                    .hasMessage(unavailable);
-            Assert.assertEquals(refusedBefore + 1, DseCompatRefusals.count(PartitionDenylist.REFUSED_IN_DSE6));
+            Assert.assertEquals(refusedBefore + 1, DseCompatRefusals.count(PartitionDenylist.REFUSED_IN_DSE_MODES));
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+            DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         }
-        // the DSE 6 text does not depend on the mode
-        assertThat(PartitionDenylist.UNAVAILABLE_IN_DSE6)
-        .isEqualTo(PartitionDenylist.unavailable(InternodeCompatibilityMode.DSE_6));
     }
 
     @Test

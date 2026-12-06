@@ -35,7 +35,6 @@ import org.slf4j.LoggerFactory;
 import org.apache.cassandra.audit.AuditLogContext;
 import org.apache.cassandra.audit.AuditLogEntryType;
 import org.apache.cassandra.auth.Permission;
-import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.QualifiedName;
@@ -49,8 +48,6 @@ import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.internal.CassandraIndex;
-import org.apache.cassandra.index.sai.StorageAttachedIndex;
-import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
@@ -89,8 +86,9 @@ public final class CreateIndexStatement extends AlterSchemaStatement
     public static final String UDTS_WITH_DURATIONS_NOT_SUPPORTED = "Secondary indexes are not supported on UDTs containing durations";
     public static final String PRIMARY_KEY_IN_COMPACT_STORAGE = "Secondary indexes are not supported on PRIMARY KEY columns in COMPACT STORAGE tables";
     public static final String COMPACT_COLUMN_IN_COMPACT_STORAGE = "Secondary indexes are not supported on compact value column of COMPACT STORAGE tables";
-    public static final String DSE_STORAGE_ATTACHED_INDEX_CLASS = "Index class '%s' is the DataStax Enterprise name of the storage-attached index, " +
-                                                                  "accepted only in a schema loaded from DSE; use 'StorageAttachedIndex' instead";
+    public static final String DSE_STORAGE_ATTACHED_INDEX_CLASS =
+        "Index class '%s' is the DataStax Enterprise name of the storage-attached index, accepted only in a schema " +
+        "loaded from DSE; use 'StorageAttachedIndex' instead";
     public static final String ONLY_PARTITION_KEY = "Cannot create secondary index on the only partition key column %s";
     public static final String CREATE_ON_FROZEN_COLUMN = "Cannot create %s() index on frozen column %s. Frozen collections are immutable and must be fully " +
                                                          "indexed by using the 'full(%s)' modifier";
@@ -117,9 +115,6 @@ public final class CreateIndexStatement extends AlterSchemaStatement
     private static final String UNKNOWN_INDEX_WARNING = "Index %s was not created. Unknown custom index (%s) is not " +
                                                     "supported. Consult the docs on alternatives (SAI indexes, " +
                                                     "Secondary Indexes).";
-
-    /** The {@code compatstatus} refusal reason of an SAI index refused in {@code DSE_5_1}. */
-    public static final String DSE51_SAI_INDEX = "SAI index with DSE 5.1 nodes";
 
     @VisibleForTesting
     public static final Set<String> DSE_INDEXES = ImmutableSet.of(
@@ -235,20 +230,6 @@ public final class CreateIndexStatement extends AlterSchemaStatement
             logger.error("Cannot find index type {}, but '{}' is true so ignoring index {} creation",
                          className, INDEX_UNKNOWN_IGNORE.getKey(), indexName);
             return schema;
-        }
-
-        // DSE 5.1 has no SAI, and this node sends no schema to DSE 5.1 nodes: an SAI index created here would be in the
-        // schema of the nodes of this software only, until the last node is upgraded; refused with allow_ddl too
-        if (DatabaseDescriptor.isDse51CompatibilityMode() && StorageAttachedIndex.class.getName().equals(className))
-        {
-            DseCompatRefusals.refused(DSE51_SAI_INDEX);
-            throw ire("Index %s was not created: with storage_compatibility_mode DSE_5_1 no Storage Attached Index " +
-                      "(SAI) is created, even with -D%s=true, since DSE 5.1 has no SAI and this node sends its " +
-                      "schema to no DSE 5.1 node, so the index would be in the schema of the nodes of this software " +
-                      "only; create it once the upgrade is complete (storage_compatibility_mode UPGRADING, or a " +
-                      "later mode, on every node). A CREATE INDEX without USING creates an SAI index when " +
-                      "default_secondary_index is sai",
-                      name, CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL.getKey());
         }
 
         IndexGuardrails guardRails = IndexGuardrails.forClassName(className);

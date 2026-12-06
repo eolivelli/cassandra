@@ -64,7 +64,7 @@ public final class DseFixtures
 {
     public static final Path ROOT = Paths.get("test", "data", "dse-compat");
 
-    /** The size of DSE's hints file header without its parameters: version, timestamp, host id, parameters length, two CRC32s. */
+    /** The size of DSE's hints file header without parameters: version, timestamp, host id, length, two CRC32s. */
     private static final int HINTS_HEADER_SIZE = 4 + 8 + 16 + 4 + 4 + 4;
 
     /** The two DSE versions the fixtures were produced with. */
@@ -633,12 +633,13 @@ public final class DseFixtures
     }
 
     /**
-     * A hint as DSE serializes it in its hints files: its creation time (8 bytes), its gc grace seconds (unsigned vint),
-     * then its mutation ({@link #mutation40} for DSE 5.1, or {@link #hintMutation} of a fixture hint).
+     * A hint as DSE serializes it in its hints files: its creation time (8 bytes), its gc grace seconds (unsigned
+     * vint), then its mutation ({@link #mutation40} for DSE 5.1, or {@link #hintMutation} of a fixture hint).
      */
     public static byte[] dseHint(long creationTime, int gcgs, ByteBuffer mutation)
     {
-        ByteBuffer hint = ByteBuffer.allocate(Long.BYTES + VIntCoding.computeUnsignedVIntSize(gcgs) + mutation.remaining());
+        int size = Long.BYTES + VIntCoding.computeUnsignedVIntSize(gcgs) + mutation.remaining();
+        ByteBuffer hint = ByteBuffer.allocate(size);
         hint.putLong(creationTime);
         VIntCoding.writeUnsignedVInt32(gcgs, hint);
         hint.put(mutation.duplicate());

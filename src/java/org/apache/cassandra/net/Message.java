@@ -27,7 +27,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -336,17 +335,6 @@ public class Message<T>
     static Message<RequestFailureReason> failureResponse(long id, long expiresAtNanos, RequestFailureReason reason, Verb requestVerb)
     {
         return outWithParam(id, Verb.FAILURE_RSP, expiresAtNanos, reason, ParamType.REQUEST_VERB_NAME, requestVerb.name()).build();
-    }
-
-    /**
-     * The failure response to a pre-4.0 request of {@code id} whose verb this software does not have (a repair message
-     * of DSE 5.1, {@link Serializer#pre40RepairMessage}): written in the pre-4.0 layout as a failure response is, the
-     * generic {@link Verb#INTERNAL_RSP} with the request's id, the {@code FAIL} and {@code FAIL_REASON} params and no
-     * payload, and no other param.
-     */
-    static Message<RequestFailureReason> pre40FailureResponse(long id, long expiresAtNanos)
-    {
-        return outWithParam(id, Verb.FAILURE_RSP, expiresAtNanos, RequestFailureReason.UNKNOWN, null, null).build();
     }
 
     public <V> Message<V> withPayload(V newPayload)
@@ -814,9 +802,6 @@ public class Message<T>
     {
         private static final int CREATION_TIME_SIZE = 4;
 
-        /** Payloads of pre-4.0 responses skipped because no callback was registered for them (DSE modes). */
-        private static final AtomicLong skippedPayloadsPre40 = new AtomicLong();
-
         private Serializer()
         {
         }
@@ -866,8 +851,7 @@ public class Message<T>
         /**
          * Size of the next message in the stream. Returns -1 if there aren't sufficient bytes read yet to determine size.
          *
-         * @param version the messaging version of the connection; below {@link MessagingService#VERSION_40} the
-         *                pre-4.0 layout applies (a DSE compatibility mode)
+         * @param version the messaging version of the connection; the pre-4.0 layout below 4.0 (DSE 6 mode)
          */
         int inferMessageSize(ByteBuffer buf, int readerIndex, int readerLimit, int version) throws InvalidLegacyProtocolMagic
         {
@@ -980,9 +964,7 @@ public class Message<T>
         {
             serializeHeader(message.header, out, version);
             out.writeUnsignedVInt32(message.payloadSize(version));
-            // as payloadSize: a response read from a peer at the pre-4.0 dialect carries the generic REQUEST_RSP or
-            // INTERNAL_RSP verb, whose payload serializer is the one of the pending request's response verb
-            message.getPayloadSerializer().serialize(message.payload, out, version);
+            message.verb().serializer().serialize(message.payload, out, version);
         }
 
         private <T> Message<T> deserializePost40(DataInputPlus in, InetAddressAndPort peer, int version) throws IOException
@@ -1057,16 +1039,8 @@ public class Message<T>
             return Ints.checkedCast(size);
         }
 
-        /*
-         * Pre-4.0 ser/deser: the Cassandra 3.0 message layout, spoken with DSE 6 peers at messaging version 11
-         * (a DSE compatibility mode).
-         * The header is: protocol magic, int id, int creation time (low 32 bits of the millis), the sender address
-         * without port (1-byte length + address), int verb id, int param count, params (UTF-8 alias, int length,
-         * value), int payload size, payload. There are no flags and no expiration: the flags travel as params
-         * ({@link ParamType#FAILURE_CALLBACK}, {@link ParamType#TRACK_REPAIRED_DATA}) and the expiration is the
-         * verb's timeout. A failure response is a regular response with the {@link ParamType#FAILURE_RESPONSE}
-         * and {@link ParamType#FAILURE_REASON} params and an empty payload.
-         */
+        // Pre-4.0 (Cassandra 3.0) layout, DSE 6 mode: magic, id, creation time, sender address, verb id, params,
+        // payload size, payload; no flags (they travel as params) and no expiration (the verb's timeout).
 
         private void serializeHeaderPre40(Header header, DataOutputPlus out, int version) throws IOException
         {
@@ -1077,7 +1051,7 @@ public class Message<T>
             out.writeInt((int) approxTime.translate().toMillisSinceEpoch(header.createdAtNanos));
             inetAddressAndPortSerializer.serialize(header.from, out, version);
             out.writeInt(header.verb.toPre40Verb().id);
-            serializeParams(addFlagsToLegacyParams(header.params, header.flags), out, version);
+            serializeParamsPre40(addFlagsToLegacyParams(header.params, header.flags), out, version);
         }
 
         private Header deserializeHeaderPre40(DataInputPlus in, InetAddressAndPort peer, int version) throws IOException
@@ -1089,10 +1063,30 @@ public class Message<T>
             long creationTimeNanos = calculateCreationTimeNanos(in.readInt(), timeSnapshot, currentTimeNanos);
             // skip from field
             inetAddressAndPortSerializer.deserialize(in, version);
-            Verb verb = Verb.fromId(in.readInt());
-            Map<ParamType, Object> params = deserializeParams(in, version);
+            Verb verb = pre40VerbFromId(in.readInt());
+            Map<ParamType, Object> params = deserializeParamsPre40(in, version);
             int flags = removeFlagsFromLegacyParams(params);
             return new Header(id, verb, peer, creationTimeNanos, expiresAtNanosPre40(verb, id, peer, creationTimeNanos), flags, params);
+        }
+
+        /**
+         * The verb of a pre-4.0 message: one the dialect sends ({@link Verb#isSentInPre40Dialect()}); any other id is
+         * invalid, even one this software gives to a verb of its own.
+         */
+        private static Verb pre40VerbFromId(int id)
+        {
+            Verb verb;
+            try
+            {
+                verb = Verb.fromId(id);
+            }
+            catch (IllegalArgumentException e)
+            {
+                verb = null;
+            }
+            if (verb == null || !verb.isSentInPre40Dialect())
+                throw new InvalidPre40MessageException("verb id " + id + ", not a verb of the pre-4.0 dialect");
+            return verb;
         }
 
         private static final int PRE_40_MESSAGE_PREFIX_SIZE = 12; // protocol magic + id + createdAt
@@ -1111,42 +1105,8 @@ public class Message<T>
             size += PRE_40_MESSAGE_PREFIX_SIZE;
             size += inetAddressAndPortSerializer.serializedSize(header.from, version);
             size += sizeof(header.verb.toPre40Verb().id); // refuses a verb the dialect cannot carry, as serialization does
-            size += serializedParamsSize(addFlagsToLegacyParams(header.params, header.flags), version);
+            size += serializedParamsSizePre40(addFlagsToLegacyParams(header.params, header.flags), version);
             return Ints.checkedCast(size);
-        }
-
-        /**
-         * In the DSE 5.1 compatibility mode, the pre-4.0 message at the position of {@code buf}, held whole by the
-         * buffer or, for a message too large for one frame, its first part up to the size of its payload at least, when
-         * its verb is Apache Cassandra 3.x's {@code REPAIR_MESSAGE} ({@link Verb#PRE40_REPAIR_MESSAGE_ID}), which a DSE
-         * 5.1 repair coordinator sends and this software does not have: its id, whether it asks for a failure response
-         * ({@code CAL_BAC}), its repair message type (the first byte of its payload; -1 for an empty payload, or one
-         * whose first byte is not in the buffer) and its whole size. Null for any other verb, at 4.0 or later, or
-         * outside the mode; {@link #extractHeader} would refuse the verb id, which closes the connection.
-         */
-        @Nullable
-        Pre40RepairMessage pre40RepairMessage(ByteBuffer buf, int version) throws IOException
-        {
-            if (version >= VERSION_40 || !DseCompat.isDse51())
-                return null;
-            int start = buf.position();
-            int index = start + PRE_40_MESSAGE_PREFIX_SIZE;
-            if (index + 1 > buf.limit())
-                return null;
-            index += 1 + (buf.get(index) & 0xFF); // the sender's address, after its length
-            if (index + 4 > buf.limit() || buf.getInt(index) != Verb.PRE40_REPAIR_MESSAGE_ID)
-                return null;
-            int size = inferMessageSizePre40(buf, start, buf.limit());
-            if (size < 0)
-                return null;
-            index += 4;
-            long id = buf.getInt(start + 4);
-            Map<ParamType, Object> params = extractParams(buf, index, version);
-            boolean callBackOnFailure = params.containsKey(ParamType.FAILURE_CALLBACK);
-            index += (int) extractParamsSizePre40(buf, index, buf.limit(), start);
-            int payloadSize = buf.getInt(index);
-            int type = payloadSize > 0 && index + 4 < buf.limit() ? buf.get(index + 4) & 0xFF : -1;
-            return new Pre40RepairMessage(id, callBackOnFailure, type, size);
         }
 
         private Header extractHeaderPre40(ByteBuffer buf, InetAddressAndPort peer, long currentTimeNanos, int version) throws IOException
@@ -1165,13 +1125,15 @@ public class Message<T>
             index += 4;
 
             // skip 'from' field and use the provided one instead
-            inetAddressAndPortSerializer.extract(buf, index);
-            index += 1 + buf.get(index);
+            int fromLength = buf.get(index) & 0xFF;
+            if (fromLength != 4 && fromLength != 16)
+                throw new InvalidPre40MessageException("address length " + fromLength + ", neither 4 nor 16");
+            index += 1 + fromLength;
 
-            Verb verb = Verb.fromId(buf.getInt(index));
+            Verb verb = pre40VerbFromId(buf.getInt(index));
             index += 4;
 
-            Map<ParamType, Object> params = extractParams(buf, index, version);
+            Map<ParamType, Object> params = extractParamsPre40(buf, index, version);
             int flags = removeFlagsFromLegacyParams(params);
 
             long createdAtNanos = calculateCreationTimeNanos(createdAtMillis, timeSnapshot, currentTimeNanos);
@@ -1181,9 +1143,8 @@ public class Message<T>
         }
 
         /**
-         * A pre-4.0 message has no expiration of its own: a request expires with its verb's timeout, a response (always
-         * one of the generic response verbs in that dialect) with the callback of the request it answers, see
-         * {@link RequestCallbacks#pre40ResponseExpiresAtNanos}.
+         * A pre-4.0 request expires with its verb's timeout, a response with the callback of its request
+         * ({@link RequestCallbacks#pre40ResponseExpiresAtNanos}).
          */
         private static long expiresAtNanosPre40(Verb verb, long id, InetAddressAndPort peer, long createdAtNanos)
         {
@@ -1203,7 +1164,7 @@ public class Message<T>
             {
                 int payloadSize = message.payloadSize(version);
                 out.writeInt(payloadSize);
-                message.getPayloadSerializer().serialize(message.payload, out, version);
+                message.getPayloadSerializerPre40().serialize(message.payload, out, version);
             }
             else
             {
@@ -1228,7 +1189,9 @@ public class Message<T>
                 skipHeaderPre40(in);
 
             int payloadSize = in.readInt();
-            T payload = deserializePayloadPre40(in, header, version, getPayloadSerializer(header.verb, header.id, header.from), payloadSize);
+            T payload = deserializePayloadPre40(in, header, version,
+                                                getPayloadSerializerPre40(header.verb, header.id, header.from),
+                                                payloadSize);
 
             Message<T> message = new Message<>(header, payload);
 
@@ -1243,8 +1206,9 @@ public class Message<T>
             {
                 // if there's no deserializer for the verb, skip the payload bytes to leave
                 // the stream in a clean state (for the next message)
-                if (payloadSize > 0)
-                    onSkippedPayloadPre40(header, payloadSize);
+                if (payloadSize > 0 && logger.isTraceEnabled())
+                    logger.trace("Skipping the {}-byte payload of {} {} from {}: no callback is registered for it",
+                                 payloadSize, header.verb, header.id, header.from);
                 in.skipBytesFully(payloadSize);
                 return null;
             }
@@ -1252,44 +1216,20 @@ public class Message<T>
             return serializer.deserialize(in, version);
         }
 
-        /**
-         * A response from a pre-4.0 peer names no verb of its own: its payload can only be read while the callback of
-         * its request is registered. One that arrives after the callback expired (or was never registered, like the
-         * acknowledgement of a one-way message) is skipped, logged at TRACE; a test-visible counter records it.
-         */
-        private static void onSkippedPayloadPre40(Header header, int payloadSize)
-        {
-            skippedPayloadsPre40.incrementAndGet();
-            if (logger.isTraceEnabled())
-                logger.trace("Skipping the {}-byte payload of {} {} from {}: no callback is registered for it",
-                             payloadSize, header.verb, header.id, header.from);
-        }
-
-        @VisibleForTesting
-        static long skippedPayloadsPre40()
-        {
-            return skippedPayloadsPre40.get();
-        }
-
         private <T> int serializedSizePre40(Message<T> message, int version)
         {
             if (message.isFailureResponse())
                 message = toPre40FailureResponse(message);
 
-            long size = 0;
-            size += serializedHeaderSizePre40(message.header, version);
-            int payloadSize = message.payloadSize(version);
-            size += sizeof(payloadSize);
-            size += payloadSize;
+            long size = (long) serializedHeaderSizePre40(message.header, version) + Integer.BYTES;
+            if (message.payload != null && message.payload != NoPayload.noPayload)
+                size += message.payloadSize(version);
             return Ints.checkedCast(size);
         }
 
         /**
-         * The size of the next pre-4.0 message, or -1 when the buffer does not hold enough of it to tell. The lengths and
-         * counts it reads come from the peer: one that no valid message has (a negative one, an address that is neither
-         * IPv4 nor IPv6) fails with {@link InvalidPre40MessageException}, and a message whose lengths already add up to
-         * more than the maximum message size with {@link OversizedMessageException}, before its end is reached; the
-         * sums are made on longs, so that they cannot overflow.
+         * The size of the next pre-4.0 message, or -1 when unknown yet; invalid lengths throw
+         * {@link InvalidPre40MessageException}, a size over the maximum {@link OversizedMessageException}.
          */
         private int inferMessageSizePre40(ByteBuffer buf, int readerIndex, int readerLimit) throws InvalidLegacyProtocolMagic
         {
@@ -1415,16 +1355,18 @@ public class Message<T>
 
         private Map<ParamType, Object> addFlagsToLegacyParams(Map<ParamType, Object> params, int flags)
         {
-            if (flags == 0)
+            boolean failureCallback = MessageFlag.CALL_BACK_ON_FAILURE.isIn(flags);
+            boolean trackRepaired = MessageFlag.TRACK_REPAIRED_DATA.isIn(flags);
+            if (!failureCallback && !trackRepaired)
                 return params;
 
             Map<ParamType, Object> extended = new EnumMap<>(ParamType.class);
             extended.putAll(params);
 
-            if (MessageFlag.CALL_BACK_ON_FAILURE.isIn(flags))
+            if (failureCallback)
                 extended.put(ParamType.FAILURE_CALLBACK, LegacyFlag.instance);
 
-            if (MessageFlag.TRACK_REPAIRED_DATA.isIn(flags))
+            if (trackRepaired)
                 extended.put(ParamType.TRACK_REPAIRED_DATA, LegacyFlag.instance);
 
             return extended;
@@ -1455,33 +1397,18 @@ public class Message<T>
 
         private void serializeParams(Map<ParamType, Object> params, DataOutputPlus out, int version) throws IOException
         {
-            if (version >= VERSION_40)
-                out.writeUnsignedVInt32(params.size());
-            else
-                out.writeInt(countParamsPre40(params));
+            out.writeUnsignedVInt32(params.size());
 
             for (Map.Entry<ParamType, Object> kv : params.entrySet())
             {
                 ParamType type = kv.getKey();
-                if (version >= VERSION_40)
-                {
-                    out.writeUnsignedVInt32(type.id);
-                }
-                else
-                {
-                    if (type.legacyAlias == null)
-                        continue;
-                    out.writeUTF(type.legacyAlias);
-                }
+                out.writeUnsignedVInt32(type.id);
 
                 IVersionedSerializer serializer = type.serializer;
                 Object value = kv.getValue();
 
                 int length = Ints.checkedCast(serializer.serializedSize(value, version));
-                if (version >= VERSION_40)
-                    out.writeUnsignedVInt32(length);
-                else
-                    out.writeInt(length);
+                out.writeUnsignedVInt32(length);
 
                 serializer.serialize(value, out, version);
             }
@@ -1489,7 +1416,7 @@ public class Message<T>
 
         private Map<ParamType, Object> deserializeParams(DataInputPlus in, int version) throws IOException
         {
-            int count = version >= VERSION_40 ? in.readUnsignedVInt32() : in.readInt();
+            int count = in.readUnsignedVInt32();
 
             if (count == 0)
                 return NO_PARAMS;
@@ -1498,24 +1425,13 @@ public class Message<T>
 
             for (int i = 0; i < count; i++)
             {
-                String alias = version >= VERSION_40 ? null : in.readUTF();
-                ParamType type = version >= VERSION_40
-                               ? ParamType.lookUpById(in.readUnsignedVInt32())
-                               : ParamType.lookUpByAlias(alias);
+                ParamType type = ParamType.lookUpById(in.readUnsignedVInt32());
 
-                int length = version >= VERSION_40 ? in.readUnsignedVInt32() : in.readInt();
-                if (version < VERSION_40 && length < 0)
-                    throw new IOException(String.format("The pre-4.0 param %s has a negative declared length of %d bytes", abbreviatedPre40Alias(alias), length));
+                int length = in.readUnsignedVInt32();
 
                 if (null != type)
                 {
-                    // the pre-4.0 FWD_FRM value is a raw address whose length is only known from the param length
-                    if (version < VERSION_40 && type == ParamType.RESPOND_TO)
-                        params.put(type, InetAddressAndPort.FwdFrmSerializer.fwdFrmSerializer.pre40DeserializeWithLength(in, version, length));
-                    else if (version < VERSION_40)
-                        params.put(type, deserializeParamPre40(type, in, version, length));
-                    else
-                        params.put(type, type.serializer.deserialize(in, version));
+                    params.put(type, type.serializer.deserialize(in, version));
                 }
                 else
                 {
@@ -1526,19 +1442,92 @@ public class Message<T>
             return params;
         }
 
+        private void serializeParamsPre40(Map<ParamType, Object> params, DataOutputPlus out, int version)
+        throws IOException
+        {
+            out.writeInt(countParamsPre40(params));
+            for (Map.Entry<ParamType, Object> entry : params.entrySet())
+            {
+                ParamType type = entry.getKey();
+                if (type.legacyAlias == null)
+                    continue;
+                Object value = entry.getValue();
+                out.writeUTF(type.legacyAlias);
+                out.writeInt(Ints.checkedCast(type.serializer.serializedSize(value, version)));
+                type.serializer.serialize(value, out, version);
+            }
+        }
+
+        private long serializedParamsSizePre40(Map<ParamType, Object> params, int version)
+        {
+            long size = Integer.BYTES;
+            for (Map.Entry<ParamType, Object> entry : params.entrySet())
+            {
+                ParamType type = entry.getKey();
+                if (type.legacyAlias != null)
+                    size += sizeof(type.legacyAlias) + Integer.BYTES
+                            + type.serializer.serializedSize(entry.getValue(), version);
+            }
+            return size;
+        }
+
+        private Map<ParamType, Object> extractParamsPre40(ByteBuffer buf, int readerIndex, int version)
+        throws IOException
+        {
+            if (buf.getInt(readerIndex) == 0)
+                return NO_PARAMS;
+
+            int position = buf.position();
+            buf.position(readerIndex);
+            try (DataInputBuffer in = new DataInputBuffer(buf, false))
+            {
+                return deserializeParamsPre40(in, version);
+            }
+            finally
+            {
+                buf.position(position);
+            }
+        }
+
+        private Map<ParamType, Object> deserializeParamsPre40(DataInputPlus in, int version) throws IOException
+        {
+            int count = in.readInt();
+            if (count == 0)
+                return NO_PARAMS;
+
+            Map<ParamType, Object> params = new EnumMap<>(ParamType.class);
+            for (int i = 0; i < count; i++)
+            {
+                String alias = in.readUTF();
+                ParamType type = ParamType.lookUpByAlias(alias);
+                int length = in.readInt();
+                if (length < 0)
+                    throw new IOException(String.format("The pre-4.0 param %s has a negative declared length of %d bytes", abbreviatedPre40Alias(alias), length));
+
+                if (type == null)
+                    in.skipBytesFully(length);
+                else if (type == ParamType.RESPOND_TO)
+                    params.put(type, InetAddressAndPort.FwdFrmSerializer.fwdFrmSerializer
+                                     .pre40DeserializeWithLength(in, version, length));
+                else
+                    params.put(type, deserializeParamPre40(type, in, version, length));
+            }
+            return params;
+        }
+
         /**
          * Reads the value of a pre-4.0 param within its declared length: a DSE 6 peer may write a value longer than
          * what its content needs (the {@code FWD_TO} of a DSE 6.9.26 coordinator is a 128-byte value of which the
          * targets use only the first bytes, the rest are zeros), so the bytes the serializer
          * leaves unread are skipped. Cassandra 4.0 and HCD 1.2 read the value with no regard for its length, and so
-         * misread the params after a longer one; this reader does not. A serializer that reads more than the declared
-         * length, or a value cut short by the end of the input, fails the message with an exception naming the param
-         * and the lengths, rather than misframe the params after it; the inbound handler then closes the connection, as
-         * for any message it cannot read.
+         * misread the params after a longer one; this reader does not. The serializer reads at most the declared
+         * length: one that needs more, or a value cut short by the end of the input, fails the message with an
+         * exception naming the param and the lengths, rather than misframe the params after it; the inbound handler
+         * then closes the connection, as for any message it cannot read.
          */
         private static Object deserializeParamPre40(ParamType type, DataInputPlus in, int version, int length) throws IOException
         {
-            TrackedDataInputPlus tracked = new TrackedDataInputPlus(in);
+            TrackedDataInputPlus tracked = new TrackedDataInputPlus(in, length);
             Object value;
             try
             {
@@ -1546,20 +1535,19 @@ public class Message<T>
             }
             catch (EOFException e)
             {
-                // the count holds only the reads that succeeded: from the declared length on, the serializer wanted more;
-                // below it, the failed read may have wanted bytes of the value, or bytes past it
+                // a read past the declared length skips to it first, so the count stops below it only at the end of
+                // the input
                 long read = tracked.getBytesRead();
                 throw paramEndOfInput(read >= length
-                                      ? String.format("The serializer of the pre-4.0 param %s needs more than its declared length of %d bytes: it read %d bytes, then reached the end of the input",
-                                                      type.legacyAlias, length, read)
-                                      : String.format("The input ended while the serializer of the pre-4.0 param %s was reading its value: it had read %d of the %d declared bytes",
+                                      ? String.format("The serializer of the pre-4.0 param %s needs more than its " +
+                                                      "declared length of %d bytes",
+                                                      type.legacyAlias, length)
+                                      : String.format("The input ended while the serializer of the pre-4.0 param %s " +
+                                                      "was reading its value: it had read %d of the %d declared bytes",
                                                       type.legacyAlias, read, length), e);
             }
 
             long read = tracked.getBytesRead();
-            if (read > length)
-                throw new IOException(String.format("The serializer of the pre-4.0 param %s read %d bytes, more than its declared length of %d bytes",
-                                                    type.legacyAlias, read, length));
             if (read < length)
             {
                 try
@@ -1590,7 +1578,7 @@ public class Message<T>
 
         private Map<ParamType, Object> extractParams(ByteBuffer buf, int readerIndex, int version) throws IOException
         {
-            long count = version >= VERSION_40 ? getUnsignedVInt(buf, readerIndex) : buf.getInt(readerIndex);
+            long count = getUnsignedVInt(buf, readerIndex);
 
             if (count == 0)
                 return NO_PARAMS;
@@ -1632,23 +1620,16 @@ public class Message<T>
 
         private long serializedParamsSize(Map<ParamType, Object> params, int version)
         {
-            long size = version >= VERSION_40
-                      ? computeUnsignedVIntSize(params.size())
-                      : sizeof(countParamsPre40(params));
+            long size = computeUnsignedVIntSize(params.size());
 
             for (Map.Entry<ParamType, Object> kv : params.entrySet())
             {
                 ParamType type = kv.getKey();
-                if (version < VERSION_40 && type.legacyAlias == null)
-                    continue;
                 Object value = kv.getValue();
 
                 long valueLength = type.serializer.serializedSize(value, version);
 
-                if (version >= VERSION_40)
-                    size += sizeofUnsignedVInt(type.id) + sizeofUnsignedVInt(valueLength);
-                else
-                    size += sizeof(type.legacyAlias) + 4;
+                size += sizeofUnsignedVInt(type.id) + sizeofUnsignedVInt(valueLength);
 
                 size += valueLength;
             }
@@ -1657,9 +1638,8 @@ public class Message<T>
         }
 
         /**
-         * The size of the params of a pre-4.0 message, or -1 when the buffer does not hold all of them; see
-         * {@link #inferMessageSizePre40} for the lengths it refuses. {@code messageStart} is where the message starts, for
-         * the maximum message size.
+         * The size of the params of a pre-4.0 message starting at {@code messageStart}, or -1 when unknown yet; refuses
+         * lengths as {@link #inferMessageSizePre40} does.
          */
         private long extractParamsSizePre40(ByteBuffer buf, int readerIndex, int readerLimit, int messageStart)
         {
@@ -1730,17 +1710,30 @@ public class Message<T>
                              : 0;
             return Ints.checkedCast(payloadSize);
         }
+
+        private <T> int payloadSizePre40(Message<T> message, int version)
+        {
+            long payloadSize = message.payload != null && message.payload != NoPayload.noPayload
+                             ? message.getPayloadSerializerPre40().serializedSize(message.payload, version)
+                             : 0;
+            return Ints.checkedCast(payloadSize);
+        }
     }
 
     private IVersionedAsymmetricSerializer<T, ?> getPayloadSerializer()
     {
-        return getPayloadSerializer(verb(), id(), from());
+        return verb().serializer();
     }
 
-    // Verb#serializer() is null for the generic pre-4.0 response verbs REQUEST_RSP and INTERNAL_RSP, which a DSE 6
-    // peer uses for every response: the payload serializer is then the one of the response verb
-    // of the request the callback was registered for.
-    private static <In, Out> IVersionedAsymmetricSerializer<In, Out> getPayloadSerializer(Verb verb, long id, InetAddressAndPort from)
+    private IVersionedAsymmetricSerializer<T, ?> getPayloadSerializerPre40()
+    {
+        return getPayloadSerializerPre40(verb(), id(), from());
+    }
+
+    // the generic pre-4.0 response verbs have no serializer: the response verb of the request's callback gives it
+    private static <In, Out> IVersionedAsymmetricSerializer<In, Out> getPayloadSerializerPre40(Verb verb,
+                                                                                               long id,
+                                                                                               InetAddressAndPort from)
     {
         IVersionedAsymmetricSerializer<In, Out> serializer = verb.serializer();
         return null != serializer
@@ -1748,10 +1741,7 @@ public class Message<T>
              : instance().callbacks.responseSerializer(id, from);
     }
 
-    /**
-     * The sizes at the pre-4.0 versions 10 and 11, used in a DSE compatibility mode only: allocated on first use, so
-     * that the mode costs a message a single reference when it is off.
-     */
+    /** The sizes at the pre-4.0 versions 10 and 11, used in a DSE mode only: allocated on first use. */
     private Pre40Sizes pre40Sizes;
 
     private static final class Pre40Sizes
@@ -1763,7 +1753,7 @@ public class Message<T>
     private Pre40Sizes pre40Sizes(int version)
     {
         if (!DseCompat.enabled())
-            throw new IllegalStateException("Unkown serialization version " + version);
+            throw new IllegalStateException("Unknown serialization version " + version);
         Pre40Sizes sizes = pre40Sizes;
         if (sizes == null)
             pre40Sizes = sizes = new Pre40Sizes();
@@ -1845,7 +1835,7 @@ public class Message<T>
                 int[] sizes = pre40Sizes(version).payloadSizes;
                 int index = version - VERSION_30;
                 if (sizes[index] < 0)
-                    sizes[index] = serializer.payloadSize(this, version);
+                    sizes[index] = serializer.payloadSizePre40(this, version);
                 return sizes[index];
             }
             case VERSION_40:
@@ -1921,41 +1911,8 @@ public class Message<T>
         }
     }
 
-    /** A repair message of Apache Cassandra 3.x, from a DSE 5.1 node ({@link Serializer#pre40RepairMessage}). */
-    static final class Pre40RepairMessage
-    {
-        /** The names of the repair message types of Apache Cassandra 3.x and DSE 5.1, by type. */
-        private static final String[] TYPES = { "VALIDATION_REQUEST", "VALIDATION_COMPLETE", "SYNC_REQUEST",
-                                                "SYNC_COMPLETE", "ANTICOMPACTION_REQUEST", "PREPARE_MESSAGE",
-                                                "SNAPSHOT", "CLEANUP" };
-
-        final long id;
-        final boolean callBackOnFailure;
-        final int type;
-        final int size;
-
-        Pre40RepairMessage(long id, boolean callBackOnFailure, int type, int size)
-        {
-            this.id = id;
-            this.callBackOnFailure = callBackOnFailure;
-            this.type = type;
-            this.size = size;
-        }
-
-        /**
-         * The name of the type, as DSE 5.1 has it, {@code type <n>} for a type it does not define, or
-         * {@code of unknown type} when the type was not read.
-         */
-        String typeName()
-        {
-            if (type < 0)
-                return "of unknown type";
-            return type < TYPES.length ? TYPES[type] : "type " + type;
-        }
-    }
-
     /**
-     * A pre-4.0 message (a DSE compatibility mode) with a length or count that no valid message has: the stream cannot
+     * A pre-4.0 message (DSE 6 compatibility mode) with a length or count that no valid message has: the stream cannot
      * be framed any further, and the connection is closed.
      */
     static class InvalidPre40MessageException extends RuntimeException

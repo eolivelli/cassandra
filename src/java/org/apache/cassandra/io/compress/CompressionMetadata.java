@@ -602,7 +602,6 @@ public class CompressionMetadata extends WrappedSharedCloseable
         private SafeMemory offsets;
         private int count = 0;
 
-        /** Whether the header stores the maximum compressed length, see {@code open}. */
         private final boolean hasMaxCompressedLength;
 
         // provided by user when setDescriptor
@@ -622,15 +621,10 @@ public class CompressionMetadata extends WrappedSharedCloseable
             return open(parameters, file, true);
         }
 
-        /**
-         * @param hasMaxCompressedLength whether the header stores the maximum compressed length: false for the big
-         *                               {@code m*} versions (written as Cassandra 3.x writes them,
-         *                               {@code Version.hasPre40Encoding()}), whose chunks are all compressed, so
-         *                               {@code parameters} must then have no maximum
-         *                               ({@link CompressionParams#withEveryChunkCompressed})
-         */
+        /** @param hasMaxCompressedLength false for big {@code m*}, whose chunks are all compressed */
         public static Writer open(CompressionParams parameters, File file, boolean hasMaxCompressedLength)
         {
+            // the one check that every chunk is compressed: a chunk stored uncompressed would be unreadable
             Preconditions.checkArgument(hasMaxCompressedLength || parameters.maxCompressedLength() == Integer.MAX_VALUE,
                                         "a compression info without a maximum compressed length requires every " +
                                         "chunk compressed, found a maximum of %s", parameters.maxCompressedLength());

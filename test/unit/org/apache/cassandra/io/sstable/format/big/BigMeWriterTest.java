@@ -29,9 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
-import java.util.stream.Collectors;
 
-import com.google.common.collect.Iterables;
 import net.jpountz.lz4.LZ4Factory;
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
@@ -41,8 +39,7 @@ import org.junit.rules.TemporaryFolder;
 
 import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
-import org.apache.cassandra.config.StartupChecksOptions;
+import org.apache.cassandra.config.DseCompatibilityConfig;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.db.BufferClusteringBound;
@@ -50,33 +47,32 @@ import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.DeletionTime;
-import org.apache.cassandra.db.Directories;
 import org.apache.cassandra.db.LivenessInfo;
+import org.apache.cassandra.db.PartitionRangeReadCommand;
 import org.apache.cassandra.db.RangeTombstone;
+import org.apache.cassandra.db.ReadCommand;
+import org.apache.cassandra.db.ReadExecutionController;
+import org.apache.cassandra.db.ReadResponse;
 import org.apache.cassandra.db.SerializationHeader;
 import org.apache.cassandra.db.Slice;
 import org.apache.cassandra.db.compaction.CompactionManager;
 import org.apache.cassandra.db.compaction.OperationType;
-import org.apache.cassandra.db.compaction.Upgrader;
 import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.db.lifecycle.LifecycleTransaction;
-import org.apache.cassandra.db.marshal.ByteBufferAccessor;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.db.rows.BTreeRow;
 import org.apache.cassandra.db.rows.BufferCell;
 import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.CellData;
 import org.apache.cassandra.db.rows.ComplexColumnData;
 import org.apache.cassandra.db.rows.EncodingStats;
-import org.apache.cassandra.db.rows.RangeTombstoneBoundaryMarker;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
-import org.apache.cassandra.db.rows.UnfilteredSerializer;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
-import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.io.sstable.Component;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.ISSTableScanner;
@@ -91,13 +87,13 @@ import org.apache.cassandra.io.sstable.metadata.StatsMetadata;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.FileUtils;
+import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.ColumnMetadata;
-import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ActiveRepairService;
-import org.apache.cassandra.service.StartupChecks;
 import org.apache.cassandra.service.StorageService;
-import org.apache.cassandra.utils.OutputHandler;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.Throwables;
 import org.apache.cassandra.utils.TimeUUID;
@@ -107,15 +103,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * The writer of big {@code me} sstables of a node in {@code storage_compatibility_mode: DSE_5_1} and
- * {@code storage_compatibility_mode: DSE_5_1}, which this JVM is initialised in: the node writes {@code me} on flush,
+ * The writer of big {@code me} sstables of a node in {@code storage_compatibility_mode: DSE_5_1}, which this JVM is
+ * initialised in: the node writes {@code me} on flush,
  * compaction, scrub and upgradesstables, and the sstables DSE 5.1.51 wrote (the user sstables of the DSE 5.1.51
  * fixtures), rewritten here from the rows this software reads in them, come out with the very bytes DSE 5.1.51 wrote,
  * component by component, but for the order of the lines of {@code TOC.txt}; the host id and the commit log intervals
  * of the statistics, the only fields that depend on the node and its commit log rather than on the rows, are given
- * DSE's values. The big {@code nb} and {@code oa} sstables stay readable while {@code me} is written; sstableupgrade
- * ({@code Upgrader}) refuses to rewrite at {@code me} an {@code oa} sstable holding a deletion or expiration time past
- * 2038, which {@code me} cannot hold; the writer of {@code me} itself does not refuse one.
+ * DSE's values. The big {@code nb} and {@code oa} sstables stay readable while {@code me} is written.
  */
 public class BigMeWriterTest extends CQLTester
 {
@@ -166,9 +160,9 @@ public class BigMeWriterTest extends CQLTester
     @Test
     public void theNodeWritesBigMeOnEveryRewrite() throws Throwable
     {
-        assertThat(DatabaseDescriptor.isDse51CompatibilityMode()).isTrue();
+        assertThat(DseCompat.isDse51()).isTrue();
         Version latest = BigFormat.getInstance().getLatestVersion();
-        assertThat(latest.version).isEqualTo(InternodeCompatibilityMode.DSE_51_BIG_VERSION);
+        assertThat(latest.version).isEqualTo(DseCompatibilityConfig.DSE_51_BIG_VERSION);
         assertThat(DatabaseDescriptor.getSelectedSSTableFormat().getLatestVersion()).isEqualTo(latest);
 
         createTable("CREATE TABLE %s (k int, c int, v text, l list<int>, PRIMARY KEY (k, c))");
@@ -221,6 +215,10 @@ public class BigMeWriterTest extends CQLTester
         ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
         SSTableReader me = cfs.getLiveSSTables().iterator().next();
         assertThat(me.descriptor.version.version).isEqualTo("me");
+        assertThat(me.components()).containsExactlyInAnyOrder(Components.DATA, Components.CRC, Components.DIGEST,
+                                                               Components.FILTER, BigFormat.Components.PRIMARY_INDEX,
+                                                               BigFormat.Components.SUMMARY, Components.STATS,
+                                                               Components.TOC);
         assertLiveAppendedList(me);
         assertRows(execute("SELECT l1, l2 FROM %s WHERE k = 0"), row(List.of(1), List.of(2)));
 
@@ -393,207 +391,9 @@ public class BigMeWriterTest extends CQLTester
     }
 
     /**
-     * The first remedy of the start refusal of an {@code nb} sstable in the mode: sstableupgrade, run with the node's
-     * configuration, rewrites it at me, after which the start check accepts the node. The steps are the tools' own
-     * code, run in this JVM, which has the node's configuration: {@code Upgrader} as sstableupgrade runs it, on an
-     * sstable it selects (its version is not the latest of the selected format, me), and the metadata change of
-     * {@code sstablerepairedset --really-set --is-unrepaired}. Not their entry points: this JVM is initialised as a
-     * daemon, which {@code sstablerepairedset}'s tool initialisation refuses, and {@code sstableupgrade}'s reloads the
-     * schema from disk and shuts the compaction manager down, which the other tests of this class need. An nb sstable
-     * still pending repair is not rewritten, me holding no pending repair session, until that change clears it.
-     */
-    @Test
-    public void anNbSSTableRewrittenAtMeBySstableupgradeLetsTheNodeStart() throws Throwable
-    {
-        createTable("CREATE TABLE %s (pk int, ck int, v text, PRIMARY KEY (pk, ck))");
-        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
-        cfs.disableAutoCompaction();
-        for (int pk = 0; pk < 4; pk++)
-            for (int ck = 0; ck < 2; ck++)
-                execute("INSERT INTO %s (pk, ck, v) VALUES (?, ?, ?)", pk, ck, "v" + ck);
-        flush();
-        SSTableReader flushed = cfs.getLiveSSTables().iterator().next();
-        assertWrittenForDse51(flushed);
-        List<Object> rows = contentOf(flushed);
-        // what a run without the mode leaves: the same rows in an nb sstable of the table's directory
-        Descriptor nb = cfs.newSSTableDescriptor(cfs.getDirectories().getDirectoryForNewSSTables(),
-                                                 BigFormat.getInstance().getVersion("nb"));
-        rewrite(cfs, flushed, nb, 4);
-        // sstableupgrade selects the sstables whose version is not the latest of the selected format, me here
-        Version latest = DatabaseDescriptor.getSelectedSSTableFormat().getLatestVersion();
-        assertThat(latest.version).isEqualTo("me");
-        assertThat(nb.version).isNotEqualTo(latest);
-        StartupChecksOptions options = new StartupChecksOptions();
-        assertThatThrownBy(() -> StartupChecks.checkDse6Artefacts.execute(options))
-        .isInstanceOf(StartupException.class)
-        .hasMessageContaining(nb.fileFor(Components.DATA).name())
-        .hasMessageContaining(". Rewrite the big sstables of a version newer than me among them at me, the node " +
-                              "stopped: sstableupgrade <keyspace> <table>, run with this node's cassandra.yaml")
-        .hasMessageContaining("Otherwise, restore the node from its pre-upgrade snapshot.");
-
-        // still pending repair: not rewritten
-        nb.getMetadataSerializer().mutateRepairMetadata(nb, 0, TimeUUID.Generator.nextTimeUUID(), false);
-        assertThatThrownBy(() -> upgradeAsSstableupgrade(cfs, nb))
-        .isInstanceOf(IllegalStateException.class)
-        .hasMessageStartingWith("sstable version me cannot hold the pending repair session ");
-        assertThat(nb.fileFor(Components.DATA).exists()).isTrue();
-        assertThatThrownBy(() -> StartupChecks.checkDse6Artefacts.execute(options))
-        .isInstanceOf(StartupException.class)
-        .hasMessageContaining(nb.fileFor(Components.DATA).name());
-
-        // cleared as sstablerepairedset --really-set --is-unrepaired clears it, then rewritten at me
-        nb.getMetadataSerializer().mutateRepairMetadata(nb, ActiveRepairService.UNREPAIRED_SSTABLE, null, false);
-        upgradeAsSstableupgrade(cfs, nb);
-        assertThat(nb.fileFor(Components.DATA).exists()).isFalse();
-        Descriptor rewritten = Iterables.getOnlyElement(
-            cfs.getDirectories().sstableLister(Directories.OnTxnErr.THROW).list().keySet().stream()
-               .filter(d -> !d.id.equals(flushed.descriptor.id))
-               .collect(Collectors.toList()));
-        SSTableReader me = SSTableReader.open(cfs, rewritten, cfs.metadata);
-        try
-        {
-            assertWrittenForDse51(me);
-            assertThat(contentOf(me)).isEqualTo(rows);
-        }
-        finally
-        {
-            me.selfRef().release();
-        }
-        StartupChecks.checkDse6Artefacts.execute(options);
-    }
-
-    /**
-     * sstableupgrade, run with the node's configuration, refuses to rewrite at me an oa sstable (one a node run outside
-     * the storage mode can leave) holding a deletion or expiration time past 2038, which the 32-bit deletion times of
-     * me cannot hold, wherever the partition holds it: {@code Upgrader}, as sstableupgrade runs it, fails with the
-     * message (sstableupgrade prints it after "Error upgrading"), the oa sstable is kept and nothing of me is left, and
-     * the start check still refuses the oa sstable, with the remedy that says so. Each case has a time of its own, so
-     * that the message shows which time was refused. The same partitions with their times at the cap are rewritten.
-     */
-    @Test
-    public void anOaSSTableWithATimePast2038IsNotRewrittenAtMeBySstableupgrade() throws Throwable
-    {
-        createTable("CREATE TABLE %s (k int, c int, v text, s set<text>, st text static, PRIMARY KEY (k, c))");
-        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
-        cfs.disableAutoCompaction();
-        long cap = CellData.MAX_DELETION_TIME_2038_LEGACY_CAP;
-        StartupChecksOptions options = new StartupChecksOptions();
-        Map<String, Function<Long, PartitionUpdate>> cases = timeCases(cfs.metadata());
-        long past2038 = cap;
-        for (Map.Entry<String, Function<Long, PartitionUpdate>> e : cases.entrySet())
-        {
-            past2038 += 1000;
-            Descriptor oa = cfs.newSSTableDescriptor(cfs.getDirectories().getDirectoryForNewSSTables(),
-                                                     BigFormat.getInstance().getVersion("oa"));
-            write(cfs, oa, e.getValue().apply(past2038));
-            try
-            {
-                assertThatThrownBy(() -> StartupChecks.checkDse6Artefacts.execute(options))
-                .as(e.getKey())
-                .isInstanceOf(StartupException.class)
-                .hasMessageContaining(oa.fileFor(Components.DATA).name())
-                .hasMessageContaining("Nor does it rewrite an oa sstable with a deletion or expiration time after " +
-                                      "2038-01-19T03:14:06Z, which me cannot hold");
-
-                assertThatThrownBy(() -> upgradeAsSstableupgrade(cfs, oa))
-                .as(e.getKey())
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessage("DSE 5.1 compatibility mode: local deletion time " + past2038 + " is past 2038 and " +
-                            "cannot be written to an sstable of version me, whose deletion times are 32-bit");
-                assertThat(oa.fileFor(Components.DATA).exists()).as(e.getKey()).isTrue();
-                assertThat(cfs.getDirectories().sstableLister(Directories.OnTxnErr.THROW).list().keySet())
-                .as(e.getKey())
-                .containsExactly(oa);
-                assertThat(oa.directory.list()).as(e.getKey()).noneMatch(f -> f.name().contains("_txn_"));
-                assertThatThrownBy(() -> StartupChecks.checkDse6Artefacts.execute(options))
-                .as(e.getKey())
-                .isInstanceOf(StartupException.class)
-                .hasMessageContaining(oa.fileFor(Components.DATA).name());
-            }
-            finally
-            {
-                deleteComponents(oa);
-            }
-        }
-
-        // at the cap: rewritten at me, with the same rows
-        for (Map.Entry<String, Function<Long, PartitionUpdate>> e : cases.entrySet())
-        {
-            Descriptor oa = cfs.newSSTableDescriptor(cfs.getDirectories().getDirectoryForNewSSTables(),
-                                                     BigFormat.getInstance().getVersion("oa"));
-            write(cfs, oa, e.getValue().apply(cap));
-            try
-            {
-                SSTableReader source = SSTableReader.open(cfs, oa, cfs.metadata);
-                List<Object> rows;
-                try
-                {
-                    rows = contentOf(source);
-                }
-                finally
-                {
-                    source.selfRef().release();
-                }
-                upgradeAsSstableupgrade(cfs, oa);
-                Descriptor me = Iterables.getOnlyElement(
-                    cfs.getDirectories().sstableLister(Directories.OnTxnErr.THROW).list().keySet());
-                assertThat(me.version.version).as(e.getKey()).isEqualTo("me");
-                SSTableReader rewritten = SSTableReader.open(cfs, me, cfs.metadata);
-                try
-                {
-                    assertThat(contentOf(rewritten)).as(e.getKey()).isEqualTo(rows);
-                }
-                finally
-                {
-                    rewritten.selfRef().release();
-                    deleteComponents(me);
-                }
-            }
-            finally
-            {
-                // left by a failed rewrite, it would fail the start checks of the other tests
-                deleteComponents(oa);
-            }
-        }
-    }
-
-    /**
-     * The walk of the refusal reaches both deletion times of a range tombstone boundary: one closing past the cap (in
-     * a partition, the bound that opened it is refused first) and one opening past it.
-     */
-    @Test
-    public void bothDeletionTimesOfABoundaryAreChecked()
-    {
-        long cap = CellData.MAX_DELETION_TIME_2038_LEGACY_CAP;
-        Version me = BigFormat.getInstance().getVersion("me");
-        ByteBuffer[] three = { Int32Type.instance.decompose(3) };
-        DeletionTime withinCap = DeletionTime.build(1000, cap);
-        DeletionTime closing = DeletionTime.build(2000, cap + 1);
-        DeletionTime opening = DeletionTime.build(2000, cap + 2);
-        assertThatThrownBy(() -> UnfilteredSerializer.checkPre40SSTableDeletionTimes(
-            RangeTombstoneBoundaryMarker.exclusiveCloseInclusiveOpen(false, three, ByteBufferAccessor.instance,
-                                                                     closing, withinCap), me))
-        .isInstanceOf(IllegalStateException.class)
-        .hasMessage("DSE 5.1 compatibility mode: local deletion time " + (cap + 1) + " is past 2038 and cannot be " +
-                    "written to an sstable of version me, whose deletion times are 32-bit");
-        assertThatThrownBy(() -> UnfilteredSerializer.checkPre40SSTableDeletionTimes(
-            RangeTombstoneBoundaryMarker.exclusiveCloseInclusiveOpen(false, three, ByteBufferAccessor.instance,
-                                                                     withinCap, opening), me))
-        .isInstanceOf(IllegalStateException.class)
-        .hasMessage("DSE 5.1 compatibility mode: local deletion time " + (cap + 2) + " is past 2038 and cannot be " +
-                    "written to an sstable of version me, whose deletion times are 32-bit");
-        UnfilteredSerializer.checkPre40SSTableDeletionTimes(
-            RangeTombstoneBoundaryMarker.exclusiveCloseInclusiveOpen(false, three, ByteBufferAccessor.instance,
-                                                                     withinCap, withinCap), me);
-    }
-
-    /**
-     * Nothing but the rewrite of an oa sstable refuses a time past the cap: the 3.x sstables DSE 5.1 wrote can hold
-     * the overflowed expiration times of CASSANDRA-14092, which this software reads as times past the cap (but for
-     * the negative ones, read as {@link CellData#INVALID_DELETION_TIME}, which the read validation takes for a
-     * damaged sstable and scrub repairs), and the node in the mode keeps writing and compacting them at me, as it
-     * reads them (here a me sstable, written by this software, holding an expiring cell past the cap, compacted with
-     * another one; no fixture holds such a cell written by DSE 5.1).
+     * The 3.x sstables DSE 5.1 wrote can hold the overflowed expiration times of CASSANDRA-14092, which this software
+     * reads as times past the cap: the node in the mode compacts them at me as it reads them (here a me sstable,
+     * written by this software, holding an expiring cell past the cap; no fixture holds one written by DSE 5.1).
      */
     @Test
     public void aTimePastTheCapInMeIsStillCompacted() throws Throwable
@@ -625,6 +425,39 @@ public class BigMeWriterTest extends CQLTester
             assertThat(after.localDeletionTime()).as("time %d", time).isEqualTo(before.localDeletionTime());
             assertThat(after.ttl()).isEqualTo(before.ttl());
             assertThat(after.timestamp()).isEqualTo(before.timestamp());
+        }
+    }
+
+    /**
+     * A cell of a me sstable read with an expiration time past the cap, as the CASSANDRA-14092 overflowed times of
+     * the 3.x sstables of DSE 5.1 are read, fails the read of a DSE 5.1 coordinator (version 11) on this replica: the
+     * time cannot be sent in 32 bits.
+     */
+    @Test
+    public void aTimePastTheCapFailsTheReadOfADse51Coordinator() throws Throwable
+    {
+        long time = CellData.MAX_DELETION_TIME_2038_LEGACY_CAP + 1000L;
+        createTable("CREATE TABLE %s (k int, c int, v text, s set<text>, st text static, PRIMARY KEY (k, c))");
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        cfs.disableAutoCompaction();
+        Descriptor me = cfs.newSSTableDescriptor(cfs.getDirectories().getDirectoryForNewSSTables(),
+                                                 BigFormat.getInstance().getVersion("me"));
+        write(cfs, me, timeCases(cfs.metadata()).get("expiring cell").apply(time));
+        cfs.addSSTable(SSTableReader.open(cfs, me, cfs.metadata));
+        ReadCommand read = PartitionRangeReadCommand.allDataRead(cfs.metadata(), FBUtilities.nowInSeconds());
+        ReadResponse response;
+        try (ReadExecutionController controller = read.executionController();
+             UnfilteredPartitionIterator data = read.executeLocally(controller))
+        {
+            // serialized again at the coordinator's version, as the data built for it is
+            response = ReadResponse.createSimpleDataResponse(data, read.columnFilter());
+        }
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            assertThatThrownBy(() -> ReadResponse.serializer.serialize(response, out, MessagingService.VERSION_3014))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessage("DSE compatibility mode: local deletion time " + time + " is past 2038 and cannot be sent " +
+                        "at messaging version 11, whose deletion times are 32-bit");
         }
     }
 
@@ -701,106 +534,6 @@ public class BigMeWriterTest extends CQLTester
                            .addRangeTombstone(new RangeTombstone(threeToFive, DeletionTime.build(2000, time)))
                            .build());
         return cases;
-    }
-
-    /**
-     * The sstables of a legacy secondary index are not rewritten at me by sstableupgrade: {@code sstableupgrade
-     * <keyspace> <table>} selects the sstables of the table's own directory only (its lister, as the tool builds it,
-     * lists the table's nb sstable, not the index's), and takes no index's table (the schema it looks the name up in
-     * has none), so the start check, which refused the table's and the index's nb sstables with the rewrite as the
-     * first remedy, still refuses the index's after the rewrite of what the tool selects (by {@code Upgrader} as
-     * sstableupgrade runs it), with the snapshot restore alone. The selection mirrors the one of
-     * {@code StandaloneUpgrader.main} (its lister, then the sstables with their primary components and not at the
-     * latest version), whose entry point is not run here: it loads the schema from disk and shuts the compaction
-     * manager down, which the other tests of this class need (the tool's own run is left to the lab).
-     */
-    @Test
-    public void theSSTablesOfASecondaryIndexAreNotRewrittenAtMeBySstableupgrade() throws Throwable
-    {
-        createTable("CREATE TABLE %s (pk int, ck int, v text, PRIMARY KEY (pk, ck))");
-        String index = createIndex("CREATE INDEX ON %s (v)");
-        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
-        cfs.disableAutoCompaction();
-        ColumnFamilyStore indexCfs = cfs.indexManager.getIndexByName(index).getBackingTable().orElseThrow();
-        indexCfs.disableAutoCompaction();
-        for (int pk = 0; pk < 4; pk++)
-            execute("INSERT INTO %s (pk, ck, v) VALUES (?, 0, ?)", pk, "v" + pk);
-        flush();
-        SSTableReader table = Iterables.getOnlyElement(cfs.getLiveSSTables());
-        SSTableReader indexTable = Iterables.getOnlyElement(indexCfs.getLiveSSTables());
-        assertWrittenForDse51(table);
-        assertWrittenForDse51(indexTable);
-        // what a run without the mode leaves: the same rows in nb sstables of the table's and the index's directories
-        Version nb = BigFormat.getInstance().getVersion("nb");
-        Descriptor nbTable = cfs.newSSTableDescriptor(cfs.getDirectories().getDirectoryForNewSSTables(), nb);
-        Descriptor nbIndex = indexCfs.newSSTableDescriptor(indexCfs.getDirectories().getDirectoryForNewSSTables(), nb);
-        rewrite(cfs, table, nbTable, partitionsOf(table));
-        rewrite(indexCfs, indexTable, nbIndex, partitionsOf(indexTable));
-        assertThat(nbIndex.directory.name()).startsWith(Directories.SECONDARY_INDEX_NAME_SEPARATOR);
-        try
-        {
-            StartupChecksOptions options = new StartupChecksOptions();
-            assertThatThrownBy(() -> StartupChecks.checkDse6Artefacts.execute(options))
-            .isInstanceOf(StartupException.class)
-            .hasMessageContaining(nbTable.directory.name() + '/' + nbTable.fileFor(Components.DATA).name())
-            .hasMessageContaining(nbIndex.directory.name() + '/' + nbIndex.fileFor(Components.DATA).name())
-            .hasMessageContaining(". Rewrite the big sstables of a version newer than me among them at me")
-            .hasMessageContaining("Otherwise, and for the other files, restore the node from its pre-upgrade " +
-                                  "snapshot.");
-
-            // the sstables sstableupgrade <keyspace> <table> selects, listed as it lists them: the table's, not the
-            // index's
-            Version latest = DatabaseDescriptor.getSelectedSSTableFormat().getLatestVersion();
-            List<Descriptor> selected = cfs.getDirectories().sstableLister(Directories.OnTxnErr.THROW)
-                                           .includeBackups(false).sortedList().stream()
-                                           .filter(e -> e.getValue().containsAll(
-                                               e.getKey().getFormat().primaryComponents()))
-                                           .map(Map.Entry::getKey)
-                                           .filter(d -> !d.version.equals(latest))
-                                           .collect(Collectors.toList());
-            assertThat(selected).containsExactly(nbTable);
-            for (Descriptor descriptor : selected)
-                upgradeAsSstableupgrade(cfs, descriptor);
-            assertThat(nbTable.fileFor(Components.DATA).exists()).isFalse();
-            // the index's sstable is kept, and the name of the index's table is not one sstableupgrade takes
-            assertThat(nbIndex.fileFor(Components.DATA).exists()).isTrue();
-            assertThat(indexCfs.name).isEqualTo(cfs.name + '.' + index);
-            assertThat(Schema.instance.getTableMetadataRef(KEYSPACE, indexCfs.name)).isNull();
-            assertThatThrownBy(() -> StartupChecks.checkDse6Artefacts.execute(options))
-            .isInstanceOf(StartupException.class)
-            .hasMessageContaining(nbIndex.directory.name() + '/' + nbIndex.fileFor(Components.DATA).name())
-            .hasMessageContaining(". Restore the node from its pre-upgrade snapshot.")
-            .hasMessageNotContaining(". Rewrite the big sstables")
-            .hasMessageNotContaining(nbTable.directory.name() + '/' + nbTable.fileFor(Components.DATA).name());
-        }
-        finally
-        {
-            deleteComponents(nbTable);
-            deleteComponents(nbIndex);
-            // the rewrite of the table's nb sstable at me
-            for (Descriptor descriptor : cfs.getDirectories().sstableLister(Directories.OnTxnErr.THROW).list().keySet())
-                if (!descriptor.id.equals(table.descriptor.id))
-                    deleteComponents(descriptor);
-        }
-    }
-
-    /**
-     * Rewrites the sstable of {@code descriptor} as sstableupgrade does: opened without validation, then
-     * {@code Upgrader} in an offline transaction of {@code UPGRADE_SSTABLES}, the source removed.
-     */
-    private static void upgradeAsSstableupgrade(ColumnFamilyStore cfs, Descriptor descriptor)
-    {
-        SSTableReader sstable = SSTableReader.openNoValidation(descriptor, descriptor.discoverComponents(), cfs);
-        try (LifecycleTransaction txn = LifecycleTransaction.offline(OperationType.UPGRADE_SSTABLES, sstable))
-        {
-            new Upgrader(cfs, txn, new OutputHandler.LogOutput()).upgrade(false);
-        }
-        finally
-        {
-            sstable.selfRef().ensureReleased();
-            // the source is removed once released, as sstableupgrade waits for it
-            LifecycleTransaction.waitForDeletions();
-        }
     }
 
     /**
@@ -1020,13 +753,6 @@ public class BigMeWriterTest extends CQLTester
                 Throwables.maybeFail(writer.commit(txn.commit(null)));
             }
         }
-    }
-
-    /** Deletes the components of {@code descriptor} that exist, so that the start checks of the other tests pass. */
-    private static void deleteComponents(Descriptor descriptor)
-    {
-        for (Component component : descriptor.discoverComponents())
-            descriptor.fileFor(component).tryDelete();
     }
 
     private static int partitionsOf(SSTableReader sstable)

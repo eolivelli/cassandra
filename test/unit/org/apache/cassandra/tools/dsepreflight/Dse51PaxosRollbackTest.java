@@ -19,6 +19,7 @@ package org.apache.cassandra.tools.dsepreflight;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.net.InetAddress;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -39,15 +40,13 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import com.fasterxml.jackson.databind.ObjectReader;
-import org.junit.After;
-import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
+import org.apache.cassandra.config.DseCompatibilityConfig;
 import org.apache.cassandra.db.SerializationHeader;
 import org.apache.cassandra.db.marshal.BytesType;
 import org.apache.cassandra.db.marshal.Int32Type;
@@ -73,21 +72,18 @@ import org.apache.cassandra.schema.TableMetadataRef;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JsonUtils;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.CLIENT_STORAGE_COMPATIBILITY_MODE;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The Paxos rollback mode of {@code dsepreflight} ({@code --paxos-rollback}) on a node to roll back to DSE 5.1: node 1
- * of the DSE 5.1.51 cluster of the fixtures ({@link Dse51NodeFixture}), with a {@code pre-hcd-<timestamp>} snapshot of
- * its {@code system.local}, {@code system.peers}, {@code system_schema} and {@code system.paxos}, the last the sstable
- * DSE 5.1.51 wrote ({@link Dse51Fixtures#paxosSSTableDirectory()}). That sstable holds two committed rounds only, so
- * the open rounds are written by this JVM, a client in the DSE 5.1 compatibility mode, as big {@code me} sstables: in
- * the snapshot, proposals DSE 5.1 left at messaging version 11 (one with the update of DSE 5.1.51's captured commit,
- * {@link Dse51Fixtures#paxosSelect()}) and at 10, and in the data directory a proposal of HCD 2.0 at
- * {@link MessagingService#VERSION_40}, the version it stores in {@code DSE_5_1} mode. The table is
- * {@code test_ks.lwt} of the captured schema.
+ * The Paxos rollback mode ({@code --paxos-rollback}) on a node to roll back to DSE 5.1: node 1 of the DSE 5.1.51
+ * fixtures, with a {@code pre-hcd-*} snapshot of {@code system}, {@code system_schema} and DSE 5.1.51's
+ * {@code system.paxos} sstable, which holds committed rounds only. The open rounds are written here as big {@code me}
+ * sstables: in the snapshot, proposals DSE 5.1 left at messaging version 11 and 10, in the data directory proposals of
+ * HCD 2.0 at {@link MessagingService#VERSION_40}, the version it stores in {@code DSE_5_1} mode.
  */
 public class Dse51PaxosRollbackTest
 {
@@ -115,19 +111,7 @@ public class Dse51PaxosRollbackTest
             DatabaseDescriptor.clientInitialization();
         }
         assertThat(BigFormat.getInstance().getLatestVersion().version)
-        .isEqualTo(InternodeCompatibilityMode.DSE_51_BIG_VERSION);
-    }
-
-    @Before
-    public void scratchInAFolderOfTheTest() throws IOException
-    {
-        DseTableReader.scratchParent = temporaryFolder.newFolder("scratch").toPath();
-    }
-
-    @After
-    public void scratchInTheTemporaryDirectory()
-    {
-        DseTableReader.scratchParent = null;
+        .isEqualTo(DseCompatibilityConfig.DSE_51_BIG_VERSION);
     }
 
     /** One run of the tool. */
@@ -192,8 +176,8 @@ public class Dse51PaxosRollbackTest
     // ---- the node ----
 
     /**
-     * Node 1 with the snapshot of its system tables, of system_schema and of DSE 5.1.51's system.paxos sstable, and a
-     * data directory of system.paxos without sstables.
+     * Node 1 with the snapshot of its system tables, of system_schema and of DSE 5.1.51's system.paxos sstable, a data
+     * directory of system.paxos without sstables, and a system.local sstable HCD 2.0 wrote after the snapshot.
      */
     private Dse51NodeFixture node() throws IOException
     {
@@ -208,6 +192,8 @@ public class Dse51PaxosRollbackTest
         }
         for (String keyspace : List.of("system", "system_schema"))
             snapshotKeyspace(node.data.resolve(keyspace), TAG);
+        node.writeRows("system", "local", List.of("key"), List.of(),
+                       DseNodeFixture.row("local").with("data_center", "Cassandra"));
         return node;
     }
 
@@ -341,8 +327,7 @@ public class Dse51PaxosRollbackTest
 
     /**
      * The rows DSE 5.1 stored at 11 and 10 are decoded through the stored-version mapping, HCD 2.0's at its own
-     * version; the data centers come from system.local and system.peers of the snapshot, and the serial reads are
-     * listed as for DSE 6.
+     * version; the data centers come from the snapshot's system.local and system.peers.
      */
     @Test
     public void decodesTheRowsDse51StoredAndReadsTheSnapshotsSystemTables() throws IOException
@@ -358,12 +343,13 @@ public class Dse51PaxosRollbackTest
                      List.of(accept(hcd, 13, timeUuid(base + 30), emptyUpdate(13), MessagingService.VERSION_40),
                              accept(hcd, 14, timeUuid(base + 40), emptyUpdate(14), DseCompat.DSE_68_VERSION)));
         Map<String, String> before = node.fingerprint();
+        Set<String> scratchBefore = Dse51PreflightTest.scratchDirectories();
 
         Run run = run(node);
         assertThat(run.exitCode).as("%s%s", run.out, run.err).isEqualTo(DsePreflight.EXIT_READY);
         assertThat(node.fingerprint()).as("the node's files after the run").isEqualTo(before);
-        assertThat(DseTableReader.scratchParent.toFile().list()).as("scratch copies left").isEmpty();
-        assertThat(run.report.rollbackTo).isEqualTo(PaxosRollback.DSE_51);
+        assertThat(Dse51PreflightTest.scratchDirectories()).isEqualTo(scratchBefore);
+        assertThat(run.report.rollbackTo).isEqualTo(NodeReport.DSE_51);
         assertThat(run.report.problems).isEmpty();
         assertThat(run.report.result).isEqualTo(PaxosRollbackReport.READS_LISTED);
         assertThat(run.report.dataCenter).isEqualTo("Cassandra");
@@ -399,9 +385,8 @@ public class Dse51PaxosRollbackTest
         PaxosRollbackReport.OpenRow ofDse6 = run.open(ByteBufferUtil.bytes(14));
         assertThat(ofDse6.writtenBy).isEqualTo("unknown");
         assertThat(ofDse6.emptyProposal).isNull();
-        assertThat(ofDse6.note).isEqualTo("proposal_version " + DseCompat.DSE_68_VERSION + " is a DSE 6 version, " +
-                                          "which neither DSE 5.1 nor HCD 2.0 in DSE_5_1 mode writes: whether the " +
-                                          "proposal is empty is unknown");
+        assertThat(ofDse6.note).isEqualTo("proposal_version " + DseCompat.DSE_68_VERSION + " is not a known DSE 5.1 " +
+                                          "or HCD 2.0 version: whether the proposal is empty is unknown");
 
         assertThat(run.report.partitions).hasSize(5).allSatisfy(p -> {
             assertThat(p.keyspace).isEqualTo("test_ks");
@@ -420,7 +405,7 @@ public class Dse51PaxosRollbackTest
                   "SELECT id FROM test_ks.lwt WHERE id = 14 LIMIT 1;\n");
         assertThat(run.out).startsWith("DSE 5.1 rollback: open Paxos rounds of this node")
                            .contains("; data center: Cassandra (system.local of the snapshot " + TAG + "); one data " +
-                                     "center in system.local and system.peers of the snapshot")
+                                     "center in the system tables of the snapshot")
                            .contains(", written by DSE 5.1 (version 11): proposal ")
                            .contains(", written by HCD 2.0 (version 12): empty proposal ");
     }
@@ -440,34 +425,97 @@ public class Dse51PaxosRollbackTest
                     deleteTree(table.resolve("snapshots"));
         }
 
-        // the data directory holds no system.paxos sstable: HCD 2.0 wrote none, and system is not restored yet
-        Run run = run(node, "--not-restored");
+        Run run = run(node);
         assertThat(run.exitCode).as("%s%s", run.out, run.err).isEqualTo(DsePreflight.EXIT_BLOCKED);
         assertThat(run.report.problems).containsExactly("no directory of system.peers of the snapshot " + TAG +
-                                                        ": the data centers of the cluster are unknown, so the reads " +
-                                                        "of the keyspaces whose replicas may span data centers are " +
-                                                        "left to choose: name their consistency with " +
-                                                        "--serial-consistency <keyspace>=<level>; do not start DSE " +
-                                                        "before every read has succeeded");
+                                                        ": the data centers are unknown");
         assertThat(run.report.singleDataCenter).isNull();
         // the data center of this node is still known, from the snapshot's system.local
         assertThat(run.report.dataCenter).isEqualTo("Cassandra");
-        assertThat(run.out).contains("system.local and system.peers of the snapshot do not tell whether the cluster " +
-                                     "has one data center");
+        assertThat(run.out).contains("the system tables of the snapshot do not tell whether the cluster has one " +
+                                     "data center");
         PaxosRollbackReport.Partition partition = run.report.partitions.get(0);
         assertThat(run.report.partitions).hasSize(1);
         assertThat(partition.reads).extracting(r -> r.action).containsExactly(PaxosRollbackReport.Action.CHOOSE);
         assertThat(partition.reads.get(0).reason)
-        .startsWith("keyspace test_ks: SimpleStrategy, replication factor 3: SERIAL and LOCAL_SERIAL may be " +
-                    "different quorums (system.local and system.peers of the snapshot do not say that the cluster " +
-                    "has a single data center, and SimpleStrategy places replicas regardless of data centers, so " +
-                    "the replicas in data center Cassandra are unknown)");
+        .isEqualTo("keyspace test_ks: SimpleStrategy, replication factor 3: SERIAL and LOCAL_SERIAL may be " +
+                   "different quorums (the system tables of the snapshot do not show a single data center)");
+    }
+
+    /** A peer of the snapshot without a data center leaves them unknown; a damaged system.local is a problem. */
+    @Test
+    public void aPeerWithoutDataCenterOrADamagedLocalTableLeavesTheDataCentersUnknown() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        TableMetadata dse = paxosMetadata(false);
+        writeSSTable(paxosSnapshot(node), dse,
+                     List.of(accept(dse, 10, timeUuid(base), capturedCommit(), MessagingService.VERSION_3014)));
+        node.writeRows("system", "peers", List.of("peer"), List.of(),
+                       DseNodeFixture.row(InetAddress.getByName("127.0.0.9")).with("data_center", null));
+        snapshotKeyspace(node.data.resolve("system"), TAG);
+        // the guard: a system sstable outside the snapshot, so that the restore has not happened
+        node.writeRows("system", "local", List.of("key"), List.of(),
+                       DseNodeFixture.row("local").with("data_center", "Cassandra"));
+        Run noDataCenter = run(node);
+        assertThat(noDataCenter.report.problems).isEmpty();
+        assertThat(noDataCenter.report.dataCenter).isEqualTo("Cassandra");
+        assertThat(noDataCenter.report.singleDataCenter).isNull();
+
+        try (Stream<Path> tables = Files.list(node.data.resolve("system")))
+        {
+            for (Path table : (Iterable<Path>) tables::iterator)
+                if (table.getFileName().toString().startsWith("local-"))
+                    try (Stream<Path> files = Files.list(table.resolve("snapshots").resolve(TAG)))
+                    {
+                        for (Path file : (Iterable<Path>) files::iterator)
+                            if (file.getFileName().toString().endsWith("-Data.db"))
+                                Files.write(file, new byte[]{ 1, 2, 3 });
+                    }
+        }
+        Run damaged = run(node);
+        assertThat(damaged.exitCode).as("%s%s", damaged.out, damaged.err).isEqualTo(DsePreflight.EXIT_BLOCKED);
+        assertThat(damaged.report.problems).hasSize(1);
+        assertThat(damaged.report.problems.get(0)).startsWith("cannot read system.local of the snapshot " + TAG + ": ")
+                                                  .endsWith(": the data centers are unknown");
+    }
+
+    /**
+     * The tool runs in the storage mode NONE, where the pre-4.0 codec is off: the proposals DSE 5.1 stored at 10 and
+     * 11 decode at 4.0 as in the DSE 5.1 mode the sstables were written in.
+     */
+    @Test
+    public void decodesTheProposalsInTheStorageModeOfTheTool() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        TableMetadata dse = paxosMetadata(false);
+        writeSSTable(paxosSnapshot(node), dse,
+                     List.of(accept(dse, 10, timeUuid(base), capturedCommit(), MessagingService.VERSION_3014),
+                             accept(dse, 12, timeUuid(base + 20), emptyUpdate(12), MessagingService.VERSION_30)));
+        StorageCompatibilityMode before = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+        Run run;
+        try
+        {
+            assertThat(DseCompat.enabled()).isFalse();
+            run = run(node);
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(before);
+        }
+        assertThat(run.exitCode).as("%s%s", run.out, run.err).isEqualTo(DsePreflight.EXIT_READY);
+        PaxosRollbackReport.OpenRow captured = run.open(ByteBufferUtil.bytes(10));
+        assertThat(captured.writtenBy).isEqualTo("DSE 5.1");
+        assertThat(captured.emptyProposal).isFalse();
+        assertThat(captured.note).isNull();
+        PaxosRollbackReport.OpenRow atTen = run.open(ByteBufferUtil.bytes(12));
+        assertThat(atTen.emptyProposal).isTrue();
+        assertThat(atTen.note).isNull();
     }
 
     /**
      * The data center given with --dc is checked against the snapshot's system.local; without that table it comes
-     * from cassandra-rackdc.properties, with the problem of the table not read; a proposal below 3.0 is listed with
-     * its note.
+     * from cassandra-rackdc.properties; a proposal below 3.0 is listed with its note.
      */
     @Test
     public void takesTheDataCenterFromTheOptionsOrTheRackdcFile() throws IOException
@@ -476,16 +524,16 @@ public class Dse51PaxosRollbackTest
         TableMetadata dse = paxosMetadata(false);
         int belowThree = MessagingService.VERSION_30 - 1;
         writeSSTable(paxosSnapshot(node), dse, List.of(accept(dse, 10, timeUuid(base), emptyUpdate(10), belowThree)));
-        Run other = run(node, "--not-restored", "--dc", "dc9");
+        Run other = run(node, "--dc", "dc9");
         assertThat(other.exitCode).as("%s%s", other.out, other.err).isEqualTo(DsePreflight.EXIT_BLOCKED);
         assertThat(other.report.dataCenter).isEqualTo("dc9");
         assertThat(other.report.problems)
-        .contains("--dc dc9 but system.local of the snapshot " + TAG + " records data center Cassandra: check --dc");
+        .contains("--dc dc9 but system.local of the snapshot " + TAG + " records data center Cassandra");
         PaxosRollbackReport.OpenRow old = other.open(ByteBufferUtil.bytes(10));
         assertThat(old.writtenBy).isEqualTo("unknown");
         assertThat(old.emptyProposal).isNull();
-        assertThat(old.note).isEqualTo("proposal_version " + belowThree + " is below 3.0, neither DSE 5.1 nor HCD " +
-                                       "2.0: whether the proposal is empty is unknown");
+        assertThat(old.note).isEqualTo("proposal_version " + belowThree + " is not a known DSE 5.1 or HCD 2.0 " +
+                                       "version: whether the proposal is empty is unknown");
 
         try (Stream<Path> tables = Files.list(node.data.resolve("system")))
         {
@@ -493,22 +541,16 @@ public class Dse51PaxosRollbackTest
                 if (table.getFileName().toString().startsWith("local-"))
                     deleteTree(table.resolve("snapshots"));
         }
-        Run rackdc = run(node, "--not-restored");
+        Run rackdc = run(node);
         assertThat(rackdc.exitCode).as("%s%s", rackdc.out, rackdc.err).isEqualTo(DsePreflight.EXIT_BLOCKED);
         assertThat(rackdc.report.dataCenter).isEqualTo("dc1");
         assertThat(rackdc.report.dataCenterSource).isEqualTo("cassandra-rackdc.properties");
         assertThat(rackdc.report.problems)
-        .contains("no row in system.local of the snapshot " + TAG + " (it has no directory): the data centers of " +
-                  "the cluster are unknown, so the reads of the keyspaces whose replicas may span data centers are " +
-                  "left to choose: name their consistency with --serial-consistency <keyspace>=<level>; do not start " +
-                  "DSE before every read has succeeded");
+        .contains("no row in system.local of the snapshot " + TAG + ": the data centers are unknown");
         assertThat(rackdc.report.singleDataCenter).isNull();
     }
 
-    /**
-     * A keyspace on DSE's EverywhereStrategy: as many replicas as the snapshot's system.local and system.peers list
-     * nodes, named as the source of the count.
-     */
+    /** A keyspace on DSE's EverywhereStrategy: as many replicas as the snapshot's system tables list nodes. */
     @Test
     public void countsTheReplicasOfEverywhereStrategyFromTheSnapshot() throws IOException
     {
@@ -544,22 +586,36 @@ public class Dse51PaxosRollbackTest
         assertThat(partition.keyspace).isEqualTo("everywhere");
         assertThat(partition.reads).singleElement().satisfies(r -> {
             assertThat(r.action).isEqualTo(PaxosRollbackReport.Action.READ);
-            assertThat(r.reason).startsWith("keyspace everywhere: EverywhereStrategy (3 nodes in system.local and " +
-                                            "system.peers of the snapshot, 3 in data center Cassandra)");
+            assertThat(r.reason).startsWith("keyspace everywhere: EverywhereStrategy (3 nodes in the system tables " +
+                                            "of the snapshot, 3 in data center Cassandra)");
         });
     }
 
-    /**
-     * A node rolled back to DSE 6 keeps the DSE 6 path: its DSE installation is DSE 6's, even when its nodes/local is
-     * missing (the rollback puts it back before this mode runs), and its report has no rollback_to.
-     */
+    /** After a complete restore of system, every system sstable is the snapshot's: the run is refused. */
+    @Test
+    public void refusesARunAfterTheRestore() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        snapshotKeyspace(node.data.resolve("system"), TAG);
+        Run run = run(node);
+        assertThat(run.exitCode).isEqualTo(DsePreflight.EXIT_ERROR);
+        assertThat(run.err).isEqualTo("no system sstable of the data directories [" + node.data + "] lies outside " +
+                                      "the snapshot " + TAG + '\n');
+        assertThat(run.report).isNull();
+    }
+
+    /** A node rolled back to DSE 6 keeps the DSE 6 path, even without its nodes/local, and has no rollback_to. */
     @Test
     public void aDse6NodeKeepsTheDse6Path() throws IOException
     {
         DseNodeFixture node = DseNodeFixture.create(temporaryFolder.newFolder().toPath().toRealPath());
         snapshotKeyspace(node.data.resolve("system_schema"), TAG);
+        // a system sstable outside the snapshot, as HCD 2.0 leaves it
+        Path local = Files.createDirectories(node.data.resolve("system")
+                                                      .resolve("local-7ad54392bcdd35a684174e047860b377"));
+        Files.write(local.resolve("bb-1-bti-Data.db"), new byte[0]);
         Files.delete(node.metadata.resolve("nodes").resolve("local"));
-        Run run = run(node.args("--paxos-rollback"), "--not-restored");
+        Run run = run(node.args("--paxos-rollback"));
         assertThat(run.report).as("%s%s", run.out, run.err).isNotNull();
         assertThat(run.report.rollbackTo).isNull();
         // the data centers are looked for in the nodes files, never in the snapshot's system tables

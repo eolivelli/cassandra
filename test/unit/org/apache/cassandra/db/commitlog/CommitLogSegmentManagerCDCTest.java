@@ -33,11 +33,12 @@ import com.google.common.util.concurrent.Uninterruptibles;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.BeforeClass;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 import org.apache.cassandra.ServerTestUtils;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Keyspace;
@@ -50,10 +51,14 @@ import org.apache.cassandra.io.util.FileReader;
 import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.security.EncryptionContext;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 public class CommitLogSegmentManagerCDCTest extends CQLTester
 {
     private static final Random random = new Random();
+
+    @Rule
+    public TemporaryFolder folder = new TemporaryFolder();
 
     @BeforeClass
     public static void setUpClass()
@@ -82,8 +87,8 @@ public class CommitLogSegmentManagerCDCTest extends CQLTester
     @Test
     public void testStartupReplayInDse6ModeDeletesTheDseSegmentAndItsCdcLink() throws Throwable
     {
-        InternodeCompatibilityMode previous = DatabaseDescriptor.getInternodeCompatibilityMode();
-        Path directory = Files.createTempDirectory("dse-segment");
+        StorageCompatibilityMode previous = DatabaseDescriptor.getStorageCompatibilityMode();
+        Path directory = folder.newFolder("dse-segment").toPath();
         CommitLogDescriptor descriptor = new CommitLogDescriptor(CommitLogDescriptor.VERSION_DSE_68, 1790248906233L,
                                                                  null, new EncryptionContext());
         Path segment = directory.resolve(descriptor.fileName());
@@ -95,7 +100,7 @@ public class CommitLogSegmentManagerCDCTest extends CQLTester
             header.putInt(0).putInt(0); // no sync marker: the end of the log
             Files.write(segment, Arrays.copyOf(header.array(), header.position()));
             Files.createFile(link);
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
             CommitLog.instance.recoverSegmentsOnDiskNoArchive(ColumnFamilyStore.FlushReason.STARTUP,
                                                               new File[]{ new File(segment) });
 
@@ -104,10 +109,9 @@ public class CommitLogSegmentManagerCDCTest extends CQLTester
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(previous);
+            DatabaseDescriptor.setStorageCompatibilityMode(previous);
             Files.deleteIfExists(link);
             Files.deleteIfExists(segment);
-            Files.deleteIfExists(directory);
         }
     }
 

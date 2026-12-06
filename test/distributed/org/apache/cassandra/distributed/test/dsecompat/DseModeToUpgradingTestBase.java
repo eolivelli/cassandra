@@ -27,7 +27,6 @@ import java.util.concurrent.TimeUnit;
 import com.google.common.util.concurrent.Uninterruptibles;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.config.StartupChecksOptions;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
@@ -36,7 +35,7 @@ import org.apache.cassandra.distributed.api.IIsolatedExecutor.SerializableCallab
 import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.schema.Schema;
-import org.apache.cassandra.service.StartupChecks;
+import org.apache.cassandra.service.DseStartupChecks;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
@@ -66,10 +65,10 @@ public abstract class DseModeToUpgradingTestBase extends TestBaseImpl
      * Rolls the nodes of {@code cluster}, all in {@code dseMode}, to UPGRADING (each stopped, its files of the upgrade
      * named by {@code upgradeFiles} deleted, started in UPGRADING), then to NONE. Once node 1 runs UPGRADING, before
      * the other nodes move, the startup check of {@code dseMode} refuses the files of node 1: a commit log segment of
-     * version 110 and a {@code system.local} data file matching {@code systemLocalData}.
+     * version 110 and, unless null, a {@code system.local} data file matching {@code systemLocalData}.
      */
     static void rollToUpgradingThenNone(Cluster cluster, SerializableCallable<List<String>> upgradeFiles,
-                                        String dseMode, String internodeMode, String systemLocalData)
+                                        String dseMode, String systemLocalData)
     throws Exception
     {
         int[] key = { 0 };
@@ -83,7 +82,7 @@ public abstract class DseModeToUpgradingTestBase extends TestBaseImpl
                 Files.deleteIfExists(Paths.get(file));
             restartStopped(instance, "UPGRADING");
             if (node == 1)
-                assertReturnToTheModeRefused(instance, dseMode, internodeMode, systemLocalData);
+                assertReturnToTheModeRefused(instance, dseMode, systemLocalData);
             check(cluster, key);
             if (node == 1)
                 createTableThrough(cluster, 1);
@@ -118,17 +117,15 @@ public abstract class DseModeToUpgradingTestBase extends TestBaseImpl
      * Once the node has run outside the mode, the startup check of the mode {@code storage} refuses its files: run here
      * on the running node, with the modes set for the check only, as a refused start would end the JVM of the test.
      */
-    private static void assertReturnToTheModeRefused(IInvokableInstance instance, String storage, String internode,
+    private static void assertReturnToTheModeRefused(IInvokableInstance instance, String storage,
                                                      String systemLocalData)
     {
         String refusal = instance.callOnInstance(() -> {
             StorageCompatibilityMode storageBefore = DatabaseDescriptor.getStorageCompatibilityMode();
-            InternodeCompatibilityMode internodeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
             DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.valueOf(storage));
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.valueOf(internode));
             try
             {
-                StartupChecks.checkDse6Artefacts.execute(new StartupChecksOptions());
+                DseStartupChecks.checkDseArtefacts.execute(new StartupChecksOptions());
                 return null;
             }
             catch (StartupException e)
@@ -138,13 +135,13 @@ public abstract class DseModeToUpgradingTestBase extends TestBaseImpl
             finally
             {
                 DatabaseDescriptor.setStorageCompatibilityMode(storageBefore);
-                DatabaseDescriptor.setInternodeCompatibilityMode(internodeBefore);
             }
         });
         assertThat(refusal).startsWith("cannot enter storage_compatibility_mode " + storage + ": the node already " +
                                        "ran without it")
-                           .contains("/CommitLog-110-")
-                           .containsPattern("/system/local-[0-9a-f]+/" + systemLocalData);
+                           .contains("/CommitLog-110-");
+        if (systemLocalData != null)
+            assertThat(refusal).containsPattern("/system/local-[0-9a-f]+/" + systemLocalData);
     }
 
     /** Writes and reads at ALL and lightweight transactions through every node, once the schema agrees. */

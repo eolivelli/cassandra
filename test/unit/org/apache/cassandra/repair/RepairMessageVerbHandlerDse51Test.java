@@ -106,7 +106,7 @@ public class RepairMessageVerbHandlerDse51Test
     public void anIncrementalRepairIsRefusedInTheDse51StorageMode() throws Exception
     {
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
-        long before = DseCompatRefusals.count("repair");
+        long before = refusals();
         Logger logger = (Logger) LoggerFactory.getLogger(RepairMessageVerbHandler.class);
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start();
@@ -124,27 +124,21 @@ public class RepairMessageVerbHandlerDse51Test
         }
         assertThat(response.message.verb()).isEqualTo(Verb.FAILURE_RSP);
         assertThat(response.message.payload).isInstanceOf(RequestFailureReason.class);
-        assertThat(DseCompatRefusals.count("repair")).isEqualTo(before + 1);
+        assertThat(refusals()).isEqualTo(before + 1);
         // no parent session is left, and the reason is logged here, with the session and the coordinator
         assertThatThrownBy(() -> ActiveRepairService.instance().getParentRepairSession(session))
         .isInstanceOf(NoSuchRepairSessionException.class);
         assertThat(appender.list).filteredOn(event -> event.getLevel().isGreaterOrEqual(Level.WARN))
                                  .extracting(ILoggingEvent::getFormattedMessage)
                                  .containsExactly("Refused the prepare of the repair session " + session + " from " +
-                                                  node1 + ": incremental repair is refused in " +
-                                                  "storage_compatibility_mode DSE_5_1: the big me sstables this node " +
-                                                  "writes for DSE 5.1 cannot be marked pending repair, so they " +
-                                                  "cannot be anticompacted; use a full repair (nodetool repair " +
-                                                  "-full, coordinated by a node without the mode, with " +
-                                                  "stream_entire_sstables: false on every node without the " +
-                                                  "mode) until the switch to storage_compatibility_mode UPGRADING " +
-                                                  "and the big me sstables of this " +
-                                                  "node are rewritten (nodetool upgradesstables)");
+                                                  node1 + ": storage_compatibility_mode DSE_5_1 refuses " +
+                                                  "incremental repair: it is not available while the upgrade from " +
+                                                  "DSE is in progress");
 
         // a full repair and a preview of an incremental one take place
         assertPrepared(false, PreviewKind.NONE);
         assertPrepared(true, PreviewKind.UNREPAIRED);
-        assertThat(DseCompatRefusals.count("repair")).isEqualTo(before + 1);
+        assertThat(refusals()).isEqualTo(before + 1);
     }
 
     /** The refusal comes before the check of the pending compactions, which would give another reason. */
@@ -179,9 +173,9 @@ public class RepairMessageVerbHandlerDse51Test
                                                                                     "repair session " + session));
             // without the storage mode the same prepare is refused for the pending compactions, not by the mode
             DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
-            long refusals = DseCompatRefusals.count("repair");
+            long refusals = refusals();
             assertThat(prepare(uuid(), true, PreviewKind.NONE).message.verb()).isEqualTo(Verb.FAILURE_RSP);
-            assertThat(DseCompatRefusals.count("repair")).isEqualTo(refusals);
+            assertThat(refusals()).isEqualTo(refusals);
         }
         finally
         {
@@ -192,7 +186,7 @@ public class RepairMessageVerbHandlerDse51Test
     @Test
     public void anIncrementalRepairIsPreparedInTheOtherStorageModes() throws Exception
     {
-        long before = DseCompatRefusals.count("repair");
+        long before = refusals();
         for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
         {
             if (mode == StorageCompatibilityMode.DSE_5_1)
@@ -200,7 +194,7 @@ public class RepairMessageVerbHandlerDse51Test
             DatabaseDescriptor.setStorageCompatibilityMode(mode);
             assertPrepared(true, PreviewKind.NONE);
         }
-        assertThat(DseCompatRefusals.count("repair")).isEqualTo(before);
+        assertThat(refusals()).isEqualTo(before);
     }
 
     /** Prepares a repair session, asserts that it is prepared, and removes it. */
@@ -226,5 +220,10 @@ public class RepairMessageVerbHandlerDse51Test
                                                 .withId(randomInt()).build();
         new RepairMessageVerbHandler().doVerb(message);
         return sink.get(1, TimeUnit.SECONDS);
+    }
+
+    private static long refusals()
+    {
+        return DseCompatRefusals.count(RepairMessageVerbHandler.REFUSED_DSE51_INCREMENTAL_REPAIR);
     }
 }

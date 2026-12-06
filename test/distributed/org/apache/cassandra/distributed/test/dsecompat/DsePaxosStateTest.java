@@ -16,9 +16,7 @@
 
 package org.apache.cassandra.distributed.test.dsecompat;
 
-import java.util.Arrays;
 import java.util.List;
-import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -27,17 +25,15 @@ import org.awaitility.Awaitility;
 import org.junit.After;
 import org.junit.Test;
 
-import org.apache.cassandra.config.InternodeCompatibilityMode;
+import org.apache.cassandra.config.DseCompatibilityConfig;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.IInstanceConfig;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
-import org.apache.cassandra.distributed.api.NodeToolResult;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.PaxosRow;
 import org.apache.cassandra.dsecompat.DseFixtures.Statement;
-import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.service.paxos.Ballot;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
@@ -56,17 +52,15 @@ import static org.assertj.core.api.Assertions.assertThat;
  * ({@link DseFixtures#paxosRows()}, the replicas of a DSE 6.8.65 test cluster being upgraded in place, with their ballots
  * moved to an hour ago). In {@code NONE}, Paxos repair completes without errors, commits an accepted proposal of an
  * upgraded coordinator and leaves those DSE proposed to the next lightweight transaction (Paxos v1) or loses them (Paxos
- * v2). In {@code DSE_6}, which the nodes enter on a restart as on an upgrade, the guards of the mode refuse the
- * repairs: serial reads complete the rounds instead, and only Paxos v1 runs, the only variant DSE 6 peers have. In both
- * modes a row of a DSE version this software does not know, deleted on every replica as its error says and flushed,
- * leaves the lightweight transactions of its partition (and in {@code NONE} the repairs) working, lightweight
+ * v2). In {@code DSE_6}, which the nodes enter on a restart as on an upgrade, the test runs no repair: serial reads
+ * complete the rounds instead, and only Paxos v1 runs, the only variant DSE 6 peers have. In both modes lightweight
  * transactions on those partitions work through every coordinator, and no node logs a decoding error.
  */
 public class DsePaxosStateTest extends TestBaseImpl
 {
-    /** What a node logged on every LWT or Paxos repair of such a partition before the fix, as observed with DSE 6.8.65. */
+    /** What a node logs on an LWT or Paxos repair of such a partition when DSE's layout is not decoded. */
     private static final String DECODING_ERRORS = "AssertionError|VIntOutOfRangeException|Failed paxos prepare locally|" +
-                                                  "Failing paxos cleanup|Cannot decode system.paxos";
+                                                  "Failing paxos cleanup";
 
     @After
     public void clearTrieVersion()
@@ -78,7 +72,7 @@ public class DsePaxosStateTest extends TestBaseImpl
     @Test
     public void paxosV1InDse6() throws Throwable
     {
-        // the nodes enter the mode on a restart, as on an upgrade: the guards of the mode refuse a fresh start in it
+        // the nodes enter the mode on a restart, as on an upgrade
         repairAndLwtOnDsePaxosState(false, true, c -> c.set("storage_compatibility_mode", "HCD_1")
                                                        .set("uuid_sstable_identifiers_enabled", false)
                                                        .set("paxos_variant", "v1"));
@@ -109,9 +103,6 @@ public class DsePaxosStateTest extends TestBaseImpl
         List<PaxosRow> batches = rows.stream()
                                      .filter(r -> r.cfId.equals(DseFixtures.PAXOS_COLLECTION_TABLE_ID) && r.proposalBallot == null)
                                      .collect(Collectors.toList());
-        // a row stored with a DSE version this software does not know, not one of the rows the coordinators use below
-        assertThat(emptyRounds.size()).isGreaterThan(4);
-        PaxosRow unknown = emptyRounds.get(emptyRounds.size() - 1);
         PaxosRow fromUpgraded = batches.stream().filter(r -> r.casBatchValue().equals("cas-dse-node-3.lab")).findFirst().orElseThrow(AssertionError::new);
         PaxosRow fromDse = batches.stream().filter(r -> r.casBatchValue().equals("cas-dse-node-1.lab")).findFirst().orElseThrow(AssertionError::new);
         assertThat(Ballot.fromUuid(fromUpgraded.mostRecentCommitAt).flag()).isEqualTo(Ballot.Flag.GLOBAL);
@@ -123,7 +114,7 @@ public class DsePaxosStateTest extends TestBaseImpl
             if (dse6)
             {
                 // first started on DSE-readable storage settings, as the DSE nodes the cluster comes from
-                try (WithProperties bb = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION))
+                try (WithProperties bb = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION))
                 {
                     cluster.startup();
                 }
@@ -139,7 +130,7 @@ public class DsePaxosStateTest extends TestBaseImpl
             for (IInvokableInstance node : cluster)
                 for (PaxosRow row : rows)
                     if (row != fromUpgraded && row != fromDse)
-                        for (Statement statement : row.saveStatements(row == unknown ? DseFixtures.PAXOS_UNKNOWN_DSE_VERSION : row.mostRecentCommitVersion))
+                        for (Statement statement : row.saveStatements(row.mostRecentCommitVersion))
                             node.executeInternal(statement.cql, statement.values);
             for (PaxosRow accepted : new PaxosRow[]{ fromUpgraded, fromDse })
             {
@@ -151,24 +142,9 @@ public class DsePaxosStateTest extends TestBaseImpl
             for (IInvokableInstance node : cluster)
                 node.nodetoolResult("flush", "system", "paxos").asserts().success();
 
-            // the remedy its error names for the row of a DSE version this software does not know, on every replica: delete it
-            // above the timestamps of its cells, then flush (the flush failed on such a deleted row before the fix)
-            for (IInvokableInstance node : cluster)
-            {
-                Object[][] writetimes = node.executeInternal("SELECT writetime(in_progress_ballot), writetime(in_progress_read_ballot), " +
-                                                             "writetime(proposal_ballot), writetime(proposal_version), " +
-                                                             "writetime(most_recent_commit_at) " +
-                                                             "FROM system.paxos WHERE row_key = ? AND cf_id = ?", unknown.rowKey, unknown.cfId);
-                assertThat(writetimes.length).isEqualTo(1);
-                long[] cells = Arrays.stream(writetimes[0]).filter(Objects::nonNull).mapToLong(w -> (Long) w).toArray();
-                Statement deletion = DseFixtures.paxosRowDeletion(unknown, cells);
-                node.executeInternal(deletion.cql, deletion.values);
-                node.nodetoolResult("flush", "system", "paxos").asserts().success();
-            }
-
             if (dse6)
             {
-                // the schema is in place (the mode freezes it): every node enters the mode on a restart, on the state above
+                // the schema is in place: every node enters the mode on a restart, on the state above
                 // (each start waits for gossip to settle, so every node sees the others up before the reads below)
                 for (IInvokableInstance node : cluster)
                 {
@@ -178,9 +154,8 @@ public class DsePaxosStateTest extends TestBaseImpl
                 }
             }
 
-            // Paxos repair of every key, then the other repairs with their Paxos step, which flooded the logs with
-            // AssertionErrors before the fix (in DSE_6 the guards of the mode refuse repairs, and the rounds are completed by
-            // serial reads below)
+            // Paxos repair of every key, then the other repairs with their Paxos step (in DSE_6 the test runs no
+            // repair, and the rounds are completed by serial reads below)
             repairAndCheckLogs(cluster, dse6);
             Object[][] dseBatch = { row("u1", fromDse.casBatchValue()), row("u3", fromDse.casBatchValue()) };
             Object[][] upgradedBatch = { row("u1", fromUpgraded.casBatchValue()), row("u3", fromUpgraded.casBatchValue()) };
@@ -233,10 +208,6 @@ public class DsePaxosStateTest extends TestBaseImpl
                            row(true));
             }
 
-            // the partition of the deleted row takes lightweight transactions again
-            assertRows(cluster.coordinator(1).execute("INSERT INTO bbtest.t (id, ck, v) VALUES (?, 'u1', 'x') IF NOT EXISTS", QUORUM, unknown.key()),
-                       row(true));
-
             // and again over the state this software wrote back next to DSE's
             repairAndCheckLogs(cluster, dse6);
         }
@@ -247,38 +218,12 @@ public class DsePaxosStateTest extends TestBaseImpl
         for (String keyspace : new String[]{ "lab", "bbtest" })
         {
             if (dse6)
-            {
-                long[] refusedBefore = refusedRepairs(cluster);
-                for (NodeToolResult refused : new NodeToolResult[]{ cluster.get(1).nodetoolResult("repair", "--paxos-only", keyspace),
-                                                                    cluster.get(2).nodetoolResult("repair", "-full", keyspace),
-                                                                    cluster.get(3).nodetoolResult("repair", keyspace) })
-                {
-                    refused.asserts().failure();
-                    assertThat(refused.getStderr()).contains("repair is refused while the DSE 6 upgrade is in progress " +
-                                                             "(storage_compatibility_mode: DSE_6_8")
-                                                   .contains("finish the upgrade of every node and switch to " +
-                                                             "storage_compatibility_mode UPGRADING first");
-                }
-                // each node refused and counted its own repair
-                long[] refusedAfter = refusedRepairs(cluster);
-                for (int i = 0; i < refusedAfter.length; i++)
-                    assertThat(refusedAfter[i]).describedAs("node " + (i + 1)).isEqualTo(refusedBefore[i] + 1);
-                continue;
-            }
+                continue; // no repair: serial reads complete the rounds, only the logs are checked
             cluster.get(1).nodetoolResult("repair", "--paxos-only", keyspace).asserts().success();
             cluster.get(2).nodetoolResult("repair", "-full", keyspace).asserts().success();
             cluster.get(3).nodetoolResult("repair", keyspace).asserts().success(); // incremental
         }
         for (IInvokableInstance node : cluster)
             assertThat(node.logs().grep(DECODING_ERRORS).getResult()).describedAs("node " + node.config().num()).isEmpty();
-    }
-
-    /** The repairs each node refused, as counted for {@code nodetool compatstatus}, in node order. */
-    private static long[] refusedRepairs(Cluster cluster)
-    {
-        long[] refused = new long[cluster.size()];
-        for (int i = 0; i < refused.length; i++)
-            refused[i] = cluster.get(i + 1).callOnInstance(() -> DseCompatRefusals.count("repair"));
-        return refused;
     }
 }

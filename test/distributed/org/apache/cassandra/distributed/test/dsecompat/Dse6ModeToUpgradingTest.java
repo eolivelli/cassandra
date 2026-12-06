@@ -20,14 +20,12 @@ import java.util.List;
 
 import org.junit.Test;
 
-import org.apache.cassandra.config.InternodeCompatibilityMode;
+import org.apache.cassandra.config.DseCompatibilityConfig;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.shared.WithProperties;
-import org.apache.cassandra.service.DsePeersRecord;
 import org.apache.cassandra.service.DseUpgradeMarker;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
 import static org.apache.cassandra.distributed.api.Feature.NETWORK;
@@ -41,9 +39,7 @@ public class Dse6ModeToUpgradingTest extends DseModeToUpgradingTestBase
     @Test
     public void dse69ToUpgradingThenNone() throws Throwable
     {
-        try (WithProperties properties = new WithProperties()
-                                         .set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true)
-                                         .clear(TRIE_INDEX_FORMAT_VERSION);
+        try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
              Cluster cluster = Cluster.build(NODES)
                                       .withDynamicPortAllocation(true)
                                       .withConfig(c -> c.with(NETWORK, GOSSIP)
@@ -54,7 +50,7 @@ public class Dse6ModeToUpgradingTest extends DseModeToUpgradingTestBase
         {
             // nodes that stand for upgraded DSE 6.9 nodes: a first start without the mode on the trie version DSE
             // reads, then a restart in the mode, which refuses a node that has not joined its ring
-            String bbVersion = InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION;
+            String bbVersion = DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION;
             try (WithProperties bb = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, bbVersion))
             {
                 cluster.startup();
@@ -64,10 +60,8 @@ public class Dse6ModeToUpgradingTest extends DseModeToUpgradingTestBase
                     restart(instance, "DSE_6_9");
             }
 
-            rollToUpgradingThenNone(cluster, () -> List.of(DseUpgradeMarker.path().toString(),
-                                                           DsePeersRecord.path().toString(),
-                                                           DsePeersRecord.path() + ".tmp"),
-                                    "DSE_6_9", "DSE_6", "cc-[0-9]+-bti-Data\\.db");
+            rollToUpgradingThenNone(cluster, () -> List.of(DseUpgradeMarker.path().toString()),
+                                    "DSE_6_9", "cc-[0-9]+-bti-Data\\.db");
         }
     }
 }

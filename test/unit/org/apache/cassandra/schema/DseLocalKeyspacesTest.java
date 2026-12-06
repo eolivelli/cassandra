@@ -33,11 +33,7 @@ import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.marshal.BytesType;
-import org.apache.cassandra.db.marshal.MapType;
 import org.apache.cassandra.db.marshal.UTF8Type;
-import org.apache.cassandra.db.partitions.PartitionUpdate;
-import org.apache.cassandra.db.rows.Cell;
-import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.locator.InetAddressAndPort;
@@ -45,7 +41,6 @@ import org.apache.cassandra.locator.TokenMetadata;
 import org.apache.cassandra.repair.consistent.admin.SchemaArgsParser;
 import org.apache.cassandra.schema.SchemaTransformation.SchemaTransformationResult;
 import org.apache.cassandra.service.StorageService;
-import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.TEST_ALLOW_LOCAL_STRATEGY;
@@ -63,7 +58,7 @@ import static org.mockito.Mockito.mock;
  * The two keyspaces a DataStax Enterprise 6 node creates with {@code LocalStrategy}, {@code dse_system_local} and
  * {@code dse_insights_local}, are rows of {@code system_schema} on a node upgraded in place: {@link Schema} loads
  * them with the rest of the distributed schema, keeps them out of the keyspaces that own token ranges, and still
- * refuses {@code LocalStrategy} for any other distributed keyspace. DSE 5.1.51 creates the second only.
+ * refuses {@code LocalStrategy} for any other distributed keyspace.
  */
 public class DseLocalKeyspacesTest
 {
@@ -110,15 +105,18 @@ public class DseLocalKeyspacesTest
                                                                                    .build()));
             saveKeyspaces(ring);
             Schema.instance.reloadSchemaAndAnnounceVersion();
-            assertThat(Schema.instance.distributedKeyspaces().iterator().next().name).isIn(SchemaConstants.DSE_LOCAL_STRATEGY_KEYSPACE_NAMES);
+            assertThat(Schema.instance.distributedKeyspacesWithLocalStrategy().iterator().next().name)
+            .isIn(SchemaConstants.DSE_LOCAL_STRATEGY_KEYSPACE_NAMES);
 
-            assertThat(Schema.instance.distributedKeyspaces().names()).contains(RING_KEYSPACE, DSE_SYSTEM_LOCAL, DSE_INSIGHTS_LOCAL);
-            assertThat(Schema.instance.getNonLocalStrategyKeyspaces().names()).contains(RING_KEYSPACE)
-                                                                             .doesNotContain(DSE_SYSTEM_LOCAL, DSE_INSIGHTS_LOCAL);
+            assertThat(Schema.instance.distributedKeyspacesWithLocalStrategy().names())
+            .contains(RING_KEYSPACE, DSE_SYSTEM_LOCAL, DSE_INSIGHTS_LOCAL);
+            assertThat(Schema.instance.distributedKeyspaces().names())
+            .contains(RING_KEYSPACE)
+            .doesNotContain(DSE_SYSTEM_LOCAL, DSE_INSIGHTS_LOCAL);
             // nothing else is filtered out
-            List<String> expected = new ArrayList<>(Schema.instance.distributedKeyspaces().names());
+            List<String> expected = new ArrayList<>(Schema.instance.distributedKeyspacesWithLocalStrategy().names());
             expected.removeAll(SchemaConstants.DSE_LOCAL_STRATEGY_KEYSPACE_NAMES);
-            assertThat(Schema.instance.getNonLocalStrategyKeyspaces().names()).containsExactlyInAnyOrderElementsOf(expected);
+            assertThat(Schema.instance.distributedKeyspaces().names()).containsExactlyInAnyOrderElementsOf(expected);
 
             assertThat(names(Keyspace.distributed())).contains(RING_KEYSPACE, DSE_SYSTEM_LOCAL, DSE_INSIGHTS_LOCAL);
             assertThat(names(Keyspace.nonLocalStrategy())).contains(RING_KEYSPACE)
@@ -156,7 +154,7 @@ public class DseLocalKeyspacesTest
             Schema.instance.transform(keyspaces -> keyspaces.without(Arrays.asList(DSE_SYSTEM_LOCAL, DSE_INSIGHTS_LOCAL)));
             assertNull(Schema.instance.getKeyspaceMetadata(DSE_SYSTEM_LOCAL));
             assertNotNull(Schema.instance.getKeyspaceMetadata(RING_KEYSPACE));
-            assertSame(Schema.instance.distributedKeyspaces(), Schema.instance.getNonLocalStrategyKeyspaces());
+            assertSame(Schema.instance.distributedKeyspacesWithLocalStrategy(), Schema.instance.distributedKeyspaces());
         }
         finally
         {
@@ -182,7 +180,7 @@ public class DseLocalKeyspacesTest
                   KeyspaceMetadata.create(DSE_INSIGHTS_LOCAL, KeyspaceParams.local()));
             assertNotNull(schema.getKeyspaceMetadata(DSE_SYSTEM_LOCAL));
             assertNotNull(schema.getKeyspaceMetadata(DSE_INSIGHTS_LOCAL));
-            assertThat(schema.getNonLocalStrategyKeyspaces().names()).containsExactly(RING_KEYSPACE);
+            assertThat(schema.distributedKeyspaces().names()).containsExactly(RING_KEYSPACE);
 
             // any other name, the DSE names in another case included (keyspace names are case-sensitive)
             for (String name : Arrays.asList("other_local", "DSE_SYSTEM_LOCAL", "dse_system"))
@@ -192,7 +190,7 @@ public class DseLocalKeyspacesTest
                 .hasMessage("LocalStrategy should not be used");
                 assertNull(schema.getKeyspaceMetadata(name));
             }
-            assertThat(schema.getNonLocalStrategyKeyspaces().names()).containsExactly(RING_KEYSPACE);
+            assertThat(schema.distributedKeyspaces().names()).containsExactly(RING_KEYSPACE);
         }
         finally
         {
@@ -210,40 +208,6 @@ public class DseLocalKeyspacesTest
         assertFalse(SchemaConstants.isDseLocalStrategyKeyspace(SchemaConstants.SYSTEM_KEYSPACE_NAME));
     }
 
-    /**
-     * DSE 5.1.51 creates one distributed keyspace with {@code LocalStrategy}, {@code dse_insights_local}, which this
-     * software accepts, and no {@code dse_system_local}: the keyspaces of {@code LocalStrategy} of the DSE 5.1.51
-     * schema fixture, read from its {@code system_schema.keyspaces}, are that one and the local system keyspaces, and
-     * each of them is accepted, so no change is needed for DSE 5.1.
-     */
-    @Test
-    public void theOnlyDseLocalKeyspaceOfDse51IsAccepted() throws Exception
-    {
-        List<String> local = new ArrayList<>();
-        ColumnMetadata replication = Schema.instance.getTableMetadata(SchemaConstants.SCHEMA_KEYSPACE_NAME,
-                                                                      SchemaKeyspaceTables.KEYSPACES)
-                                                    .getColumn(ByteBufferUtil.bytes("replication"));
-        MapType<String, String> type = MapType.getInstance(UTF8Type.instance, UTF8Type.instance, false);
-        for (List<PartitionUpdate> sstable : Dse51SchemaRows.partitions(SchemaKeyspaceTables.KEYSPACES))
-        {
-            for (PartitionUpdate partition : sstable)
-            {
-                for (Row row : partition.rows())
-                {
-                    Cell<?> cell = row.getCell(replication);
-                    if (cell != null && type.compose(cell.buffer()).get("class").endsWith(".LocalStrategy"))
-                        local.add(Dse51SchemaRows.keyspaceOf(partition));
-                }
-            }
-        }
-        assertThat(local).containsExactlyInAnyOrder(SchemaConstants.SYSTEM_KEYSPACE_NAME,
-                                                    SchemaConstants.SCHEMA_KEYSPACE_NAME,
-                                                    DSE_INSIGHTS_LOCAL);
-        for (String keyspace : local)
-            assertTrue(keyspace, SchemaConstants.isLocalSystemKeyspace(keyspace) ||
-                                 SchemaConstants.isDseLocalStrategyKeyspace(keyspace));
-    }
-
     private static void saveKeyspaces(KeyspaceMetadata... keyspaces)
     {
         List<Mutation> mutations = new ArrayList<>();
@@ -254,8 +218,10 @@ public class DseLocalKeyspacesTest
 
     private static void merge(Schema schema, KeyspaceMetadata... added)
     {
-        DistributedSchema before = new DistributedSchema(schema.distributedKeyspaces(), schema.getVersion());
-        DistributedSchema after = new DistributedSchema(schema.distributedKeyspaces().withAddedOrUpdated(Keyspaces.of(added)), UUID.randomUUID());
+        Keyspaces keyspaces = schema.distributedKeyspacesWithLocalStrategy();
+        DistributedSchema before = new DistributedSchema(keyspaces, schema.getVersion());
+        DistributedSchema after = new DistributedSchema(keyspaces.withAddedOrUpdated(Keyspaces.of(added)),
+                                                        UUID.randomUUID());
         schema.mergeAndUpdateVersion(new SchemaTransformationResult(before, after, Keyspaces.diff(before.getKeyspaces(), after.getKeyspaces())), true);
     }
 

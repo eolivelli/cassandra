@@ -51,6 +51,7 @@ import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.sstable.format.Version;
 import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.utils.Throwables;
 import org.apache.cassandra.utils.TimeUUID;
 
@@ -211,9 +212,8 @@ final class LogFile implements AutoCloseable
             {
                 String key = record.absolutePath.get();
                 existingFiles = recordFiles.getOrDefault(key, Collections.emptyList());
-                // DSE 5.1 compatibility: DSE 5.1 records the absolute path of an sstable, its files are found by its
-                // URI (DseTransactionLogs)
-                if (existingFiles.isEmpty() && DatabaseDescriptor.isDse51SSTableOutput())
+                // DSE 5.1 compatibility: a record naming a path finds its files by the URI (DseTransactionLogs)
+                if (existingFiles.isEmpty() && !key.startsWith("file:") && DseCompat.writesForDse51())
                     existingFiles = recordFiles.getOrDefault(DseTransactionLogs.uriOfRecordPath(key),
                                                              Collections.emptyList());
             }
@@ -284,9 +284,8 @@ final class LogFile implements AutoCloseable
         // we can have transaction files with mismatching updateTime resolutions due to switching between jdk8 and jdk11, truncate both to be consistent:
         if (truncateMillis(record.updateTime) != truncateMillis(record.status.onDiskRecord.updateTime) && record.status.onDiskRecord.updateTime > 0)
         {
-            // DSE compatibility: the remove records written in DSE_6 or DSE_5_1 take the stats file's time
-            // (DseTransactionLogs)
-            if (DatabaseDescriptor.isDseSSTableOutput() && DseTransactionLogs.isDseRemoveRecord(record, existingFiles))
+            // DSE compatibility: remove records written in a DSE mode take the stats file's time (DseTransactionLogs)
+            if (DseCompat.writesForDse() && DseTransactionLogs.isDseRemoveRecord(record, existingFiles))
                 return;
 
             // handle the case where we have existing broken transaction file on disk, where the update time is
@@ -523,7 +522,7 @@ final class LogFile implements AutoCloseable
         StringBuilder str = new StringBuilder();
         str.append('[');
         // DSE compatibility: the name on disk, which differs from getFileName() for a log written in another mode
-        str.append(DatabaseDescriptor.isDseSSTableOutput() ? nameOnDisk() : getFileName());
+        str.append(DseCompat.writesForDse() ? nameOnDisk() : getFileName());
         str.append(" in ");
         str.append(replicas.getDirectories());
         str.append(']');
@@ -564,9 +563,9 @@ final class LogFile implements AutoCloseable
     @VisibleForTesting
     static String fileName(Version version, OperationType type, TimeUUID id)
     {
-        // DSE compatibility: in DSE_6 or DSE_5_1, for the node or a tool, the name the DSE release of the mode reads
-        if (DatabaseDescriptor.isDseSSTableOutput())
-            return DseTransactionLogs.fileName(version, type, id);
+        // DSE compatibility: while the node, or a tool, writes the sstables DSE reads, the name DSE reads too
+        if (DseCompat.writesForDse())
+            return DseTransactionLogs.fileName(version, id);
 
         // For pre-5.0 versions, only BigFormat is supported, and the file name includes only the version string.
         // To retain the ability to downgrade to 4.x, we keep the old file naming scheme for BigFormat sstables

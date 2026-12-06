@@ -16,21 +16,19 @@
 
 package org.apache.cassandra.net;
 
-import java.net.InetAddress;
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
-import java.util.stream.Stream;
 
 import org.junit.After;
 import org.junit.Before;
@@ -42,55 +40,58 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
-import org.apache.cassandra.db.Dse51SystemTables;
-import org.apache.cassandra.db.Dse51SystemTablesRecords;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.Dse51Fixtures;
+import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.gms.HeartBeatState;
 import org.apache.cassandra.gms.VersionedValue;
-import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.inject.ActionBuilder;
+import org.apache.cassandra.inject.Expression;
+import org.apache.cassandra.inject.Injection;
+import org.apache.cassandra.inject.Injections;
+import org.apache.cassandra.inject.InvokePointBuilder;
 import org.apache.cassandra.locator.InetAddressAndPort;
-import org.apache.cassandra.nodes.IPeerInfo;
+import org.apache.cassandra.net.OutboundConnectionSettings.Framing;
 import org.apache.cassandra.nodes.Nodes;
-import org.apache.cassandra.nodes.PeerInfo;
-import org.apache.cassandra.service.DsePeersRecord;
 import org.apache.cassandra.service.DseUpgradeMarker;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.GOSSIP_DISABLE_THREAD_VALIDATION;
+import static org.apache.cassandra.net.ConnectionType.LEGACY_MESSAGES;
+import static org.apache.cassandra.net.ConnectionType.URGENT_MESSAGES;
 import static org.apache.cassandra.net.MessagingService.VERSION_40;
 import static org.apache.cassandra.net.MessagingService.current_version;
 import static org.apache.cassandra.net.NoPayload.noPayload;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.InstanceOfAssertFactories.STRING;
 
 /**
- * DSE 6 compatibility mode: the saved peers stored with a DSE 6 release are recorded at the pre-4.0 dialect, and
- * presumed to be DSE nodes, before the first connection, so that they get the pre-4.0 first handshake message and never
+ * DSE 6 compatibility mode: the saved peers stored with a DSE 6 release are recorded at the pre-4.0 dialect before
+ * the first connection, so that they get the pre-4.0 first handshake message and never
  * the 4.0-style probe; a peer taken for a DSE node by mistake (a stale stored release) goes back to the 4.0-style
  * handshake as soon as its version of 4.0 or later is known, whichever way; a pre-4.0 handshake from a peer gossiping 4.0
  * or later does not lower its version, unless its first message is one only DSE sends. With the mode off nothing is
  * seeded and no connection corrects its version. The bytes of the first messages, and the retries, are asserted over
- * sockets in {@link DseHandshakeTest}. In DSE 5.1 compatibility mode the saved peers stored with a DSE 5.1 release or
- * dse_version are recorded at the dialect the same way, without a presumption.
+ * sockets in {@link DseHandshakeTest}.
  */
 public class DseDialectVersionsTest
 {
     private static final int DSE_DIALECT = DseCompat.DSE_DIALECT;
     private static final String DSE_RELEASE = DseVersion.DSE_6_9_26.releaseVersion;
+    /** Set to make the injected rule raise the version once, see {@link #raiseVersionOnce}. */
+    private static final AtomicBoolean raiseVersion = new AtomicBoolean();
 
-    private InternodeCompatibilityMode modeBefore;
-    private StorageCompatibilityMode storageModeBefore;
+    private static StorageCompatibilityMode storageModeBefore;
     private int minClusterVersionBefore;
 
     @BeforeClass
@@ -107,7 +108,6 @@ public class DseDialectVersionsTest
     @Before
     public void saveState()
     {
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
         storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         // resetting a version does not recompute the minimum when the map becomes empty: restored after each test
         minClusterVersionBefore = MessagingService.instance().versions.minClusterVersion;
@@ -116,27 +116,18 @@ public class DseDialectVersionsTest
     @After
     public void restoreState()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
         DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
-        DsePeers.reset();
         MessagingService.instance().versions.minClusterVersion = minClusterVersionBefore;
     }
 
     private static void dse6()
     {
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
     }
 
     private static void none()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
-    }
-
-    static IPeerInfo peer(InetAddressAndPort address, String releaseVersion)
-    {
-        PeerInfo peer = new PeerInfo().setPeerAddressAndPort(address);
-        return releaseVersion == null ? peer : peer.setReleaseVersion(new CassandraVersion(releaseVersion));
+        DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
     }
 
     private static EndpointState stateWithNetVersion(String netVersion)
@@ -148,236 +139,145 @@ public class DseDialectVersionsTest
         return state;
     }
 
+    /**
+     * In DSE_6 mode, not with NONE, the saved peers (system.peers) stored with a DSE 6 release and not known yet are
+     * seeded at the dialect.
+     */
     @Test
-    public void onlyPeersStoredWithADseReleaseAndNotKnownYetAreSeeded() throws Exception
+    public void onlySavedPeersStoredWithADseReleaseAndNotKnownYetAreSeeded() throws Exception
     {
-        dse6();
         InetAddressAndPort dse = InetAddressAndPort.getByName("127.0.0.211:7000");
         InetAddressAndPort dseKnown = InetAddressAndPort.getByName("127.0.0.212:7000");
         InetAddressAndPort upgraded = InetAddressAndPort.getByName("127.0.0.213:7000");
         InetAddressAndPort hcd = InetAddressAndPort.getByName("127.0.0.214:7000");
         InetAddressAndPort noRelease = InetAddressAndPort.getByName("127.0.0.215:7000");
-        EndpointMessagingVersions versions = new EndpointMessagingVersions();
-        // a handshake or gossip already spoke for this one
-        versions.set(dseKnown, current_version);
-
-        assertThat(DseDialectVersions.seed(Stream.of(peer(dse, DseVersion.DSE_6_8_65.releaseVersion), peer(dseKnown, DSE_RELEASE), peer(upgraded, "5.0.7.0"),
-                                                     peer(hcd, "4.0.11.0"), peer(noRelease, null)), versions))
-        .containsExactly(dse);
-        assertThat(versions.getRaw(dse)).isEqualTo(DSE_DIALECT);
-        assertThat(versions.getRaw(dseKnown)).isEqualTo(current_version);
-        assertThat(versions.knows(upgraded)).isFalse();
-        assertThat(versions.knows(hcd)).isFalse();
-        assertThat(versions.knows(noRelease)).isFalse();
-        // presumed, not identified: the gossip acks sent to it carry no endpoint state until its gossip settles it
-        assertThat(DsePeers.isPresumed(dse)).isTrue();
-        assertThat(DsePeers.isDse(dse)).isFalse();
-        assertThat(DsePeers.isPresumed(dseKnown)).isFalse();
-    }
-
-    /**
-     * DSE_5_1 mode: a saved peer stored with a DSE 5.1 release (3.11.3.&lt;build&gt;), or stored without a release and
-     * with a DSE 5.1 dse_version in DSE 5.1's system.peers, is assumed at the dialect, so that its first connection is
-     * the pre-4.0 one, which DSE 5.1 answers with 11, and not the 4.0-style probe it answers and then closes; it is not
-     * presumed to be a DSE node. A DSE 6 release, a release of this software (whatever dse_version DSE 5.1 stored for
-     * the peer before it was upgraded), a peer known already and a peer with neither value are not seeded; nor is a
-     * peer by the dse_version stored for another address.
-     */
-    @Test
-    public void dse51PeersStoredWithADse51ReleaseOrDseVersionAreSeededInDse51Mode() throws Exception
-    {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
-        InetAddressAndPort byRelease = InetAddressAndPort.getByName("127.0.51.11:7000");
-        InetAddressAndPort byDseVersion = InetAddressAndPort.getByName("127.0.51.12:7000");
-        InetAddressAndPort otherPatch = InetAddressAndPort.getByName("127.0.51.13:7000");
-        InetAddressAndPort known = InetAddressAndPort.getByName("127.0.51.14:7000");
-        InetAddressAndPort dse6 = InetAddressAndPort.getByName("127.0.51.15:7000");
-        InetAddressAndPort upgraded = InetAddressAndPort.getByName("127.0.51.16:7000");
-        InetAddressAndPort neither = InetAddressAndPort.getByName("127.0.51.17:7000");
-        EndpointMessagingVersions versions = new EndpointMessagingVersions();
-        versions.set(known, current_version);
-        InetAddress elsewhere = InetAddressAndPort.getByName("127.0.51.99").getAddress();
-        Map<InetAddress, String> storedDseVersions = Map.of(byDseVersion.getAddress(), Dse51Fixtures.DSE_VERSION,
-                                                            neither.getAddress(), "6.8.1",
-                                                            // upgraded since DSE 5.1 stored it: the release decides
-                                                            upgraded.getAddress(), Dse51Fixtures.DSE_VERSION,
-                                                            elsewhere, Dse51Fixtures.DSE_VERSION);
-
-        assertThat(DseDialectVersions.seedDse51(Stream.of(peer(byRelease, Dse51Fixtures.RELEASE_VERSION), peer(byDseVersion, null),
-                                                          peer(otherPatch, "3.11.3.5118"), peer(known, Dse51Fixtures.RELEASE_VERSION),
-                                                          peer(dse6, DSE_RELEASE), peer(upgraded, "5.0.7.0"), peer(neither, null)),
-                                                storedDseVersions, versions))
-        .containsExactly(byRelease, byDseVersion, otherPatch);
-        for (InetAddressAndPort seeded : List.of(byRelease, byDseVersion, otherPatch))
-        {
-            assertThat(versions.getRaw(seeded)).isEqualTo(DSE_DIALECT);
-            assertThat(DsePeers.isPresumed(seeded)).isFalse();
-        }
-        assertThat(versions.getRaw(known)).isEqualTo(current_version);
-        assertThat(versions.knows(dse6)).isFalse();
-        assertThat(versions.knows(upgraded)).isFalse();
-        assertThat(versions.knows(neither)).isFalse();
-
-        // a DSE 5.1 release is not seeded in DSE_6 mode, whose rule is DSE 6's
-        dse6();
-        EndpointMessagingVersions inDse6 = new EndpointMessagingVersions();
-        assertThat(DseDialectVersions.seed(Stream.of(peer(byRelease, Dse51Fixtures.RELEASE_VERSION)), inDse6)).isEmpty();
-        assertThat(inDse6.knows(byRelease)).isFalse();
-    }
-
-    /**
-     * The messaging service seeds the saved peers (system.peers) when it starts listening in DSE_5_1 mode too, with the
-     * DSE 5.1 rule, and logs them: a peer saved with a DSE 5.1 release, and one saved without a release, of which the
-     * record of the values DSE 5.1 stored (the one the first start in the mode writes) holds a DSE 5.1 dse_version;
-     * the record's row of the node itself names no peer.
-     */
-    @Test
-    public void theSavedDse51PeersAreSeededInDse51Mode() throws Exception
-    {
-        InetAddressAndPort dse51 = InetAddressAndPort.getByName("127.0.51.18:7000");
-        InetAddressAndPort dse6 = InetAddressAndPort.getByName("127.0.51.19:7000");
-        InetAddressAndPort noRelease = InetAddressAndPort.getByName("127.0.51.20:7000");
-        Nodes.peers().update(dse51, p -> p.setReleaseVersion(new CassandraVersion(Dse51Fixtures.RELEASE_VERSION)), true);
-        Nodes.peers().update(dse6, p -> p.setReleaseVersion(new CassandraVersion(DSE_RELEASE)), true);
-        Nodes.peers().update(noRelease, p -> p.setRack("rack1"), true);
-        // the record of the values DSE 5.1 stored in system.local and system.peers, as the first start in the mode
-        // writes it (Dse51SystemTables): the node's own row, and a dse_version for the peer saved without a release
-        File metadataBefore = DatabaseDescriptor.getMetadataDirectory();
-        Path metadata = Files.createTempDirectory("dse51-seeding");
-        DatabaseDescriptor.setMetadataDirectory(new File(metadata));
-        Dse51SystemTablesRecords.writeDseVersions(Dse51Fixtures.DSE_VERSION, Map.of(noRelease.getAddress(), Dse51Fixtures.DSE_VERSION));
-        Logger dialectLogger = (Logger) LoggerFactory.getLogger(DseDialectVersions.class);
-        ListAppender<ILoggingEvent> appender = new ListAppender<>();
-        appender.start();
-        dialectLogger.addAppender(appender);
-        try
-        {
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
-            Dse51SystemTables.loadOrReadAtStart();
-            assertThat(Dse51SystemTables.stored()).hasSize(2);
-            MessagingService withDse51 = new MessagingService(true);
-            withDse51.seedDseDialectPeers();
-            assertThat(withDse51.versions.getRaw(dse51)).isEqualTo(DSE_DIALECT);
-            assertThat(withDse51.versions.getRaw(noRelease)).isEqualTo(DSE_DIALECT);
-            assertThat(withDse51.versions.knows(dse6)).isFalse();
-            assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage)
-                                     .singleElement(STRING)
-                                     .startsWith("DSE 5.1 compatibility mode: [")
-                                     .endsWith("] stored with a DSE 5.1 release (3.11.3.<build>) or dse_version (5.1.<patch>); " +
-                                               "connecting to them with the pre-4.0 handshake at version 11")
-                                     .contains(dse51.toString(), noRelease.toString());
-        }
-        finally
-        {
-            dialectLogger.detachAppender(appender);
-            // the values are kept in DSE_5_1 only: emptied for the other tests of the JVM
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
-            Dse51SystemTables.loadOrReadAtStart();
-            DatabaseDescriptor.setMetadataDirectory(metadataBefore);
-            new File(metadata).deleteRecursive();
-            Nodes.peers().remove(dse51, true, true);
-            Nodes.peers().remove(dse6, true, true);
-            Nodes.peers().remove(noRelease, true, true);
-        }
-    }
-
-    /**
-     * The messaging service seeds the saved peers (system.peers) when it starts listening: nothing with NONE, the DSE 6
-     * peers in DSE_6 mode (DSE_5_1 mode, by the DSE 5.1 rule: {@link #theSavedDse51PeersAreSeededInDse51Mode}).
-     */
-    @Test
-    public void theSavedDsePeersAreSeededOnlyInDse6Mode() throws Exception
-    {
-        InetAddressAndPort dse = InetAddressAndPort.getByName("127.0.0.216:7000");
-        InetAddressAndPort upgraded = InetAddressAndPort.getByName("127.0.0.217:7000");
-        Nodes.peers().update(dse, p -> p.setReleaseVersion(new CassandraVersion(DSE_RELEASE)), true);
-        Nodes.peers().update(upgraded, p -> p.setReleaseVersion(new CassandraVersion("5.0.7.0")), true);
+        savePeer(dse, DseVersion.DSE_6_8_65.releaseVersion);
+        savePeer(dseKnown, DSE_RELEASE);
+        savePeer(upgraded, "5.0.7.0");
+        savePeer(hcd, "4.0.11.0");
+        savePeer(noRelease, null);
         try
         {
             none();
-            MessagingService withModeOff = new MessagingService(true);
-            withModeOff.seedDseDialectPeers();
-            assertThat(withModeOff.versions.knows(dse)).isFalse();
-            assertThat(withModeOff.versions.knows(upgraded)).isFalse();
-            assertThat(DsePeers.isPresumed(dse)).isFalse();
+            EndpointMessagingVersions withModeOff = new EndpointMessagingVersions();
+            DseDialectVersions.seedFromSavedPeers(withModeOff);
+            assertThat(withModeOff.knows(dse)).isFalse();
 
             dse6();
-            MessagingService withDse6 = new MessagingService(true);
-            withDse6.seedDseDialectPeers();
-            assertThat(withDse6.versions.getRaw(dse)).isEqualTo(DSE_DIALECT);
-            assertThat(withDse6.versions.knows(upgraded)).isFalse();
+            EndpointMessagingVersions versions = new EndpointMessagingVersions();
+            // a handshake or gossip already spoke for this one
+            versions.set(dseKnown, current_version);
+            DseDialectVersions.seedFromSavedPeers(versions);
+            assertThat(versions.getRaw(dse)).isEqualTo(DSE_DIALECT);
+            assertThat(versions.getRaw(dseKnown)).isEqualTo(current_version);
+            assertThat(versions.knows(upgraded)).isFalse();
+            assertThat(versions.knows(hcd)).isFalse();
+            assertThat(versions.knows(noRelease)).isFalse();
+            assertThat(versions.minClusterVersion).isEqualTo(DSE_DIALECT);
         }
         finally
         {
-            Nodes.peers().remove(dse, true, true);
-            Nodes.peers().remove(upgraded, true, true);
+            for (InetAddressAndPort peer : new InetAddressAndPort[]{ dse, dseKnown, upgraded, hcd, noRelease })
+                Nodes.peers().remove(peer, true, true);
         }
     }
 
-    /** The seeding runs when the messaging service starts listening, before its inbound sockets listen. */
+    /** In DSE_5_1 mode the saved peers stored with a DSE 5.1 release are seeded at the dialect, those of DSE 6 not. */
     @Test
-    public void listeningSeedsFirst() throws Exception
+    public void theSavedDse51PeersAreSeededInDse51Mode() throws Exception
     {
-        List<Boolean> listeningWhenSeeded = new ArrayList<>();
-        MessagingService messaging = new MessagingService(true)
-        {
-            @Override
-            void seedDseDialectPeers()
-            {
-                listeningWhenSeeded.add(inboundSockets().isListening());
-            }
-        };
+        InetAddressAndPort dse51 = InetAddressAndPort.getByName("127.0.0.216:7000");
+        InetAddressAndPort dse6 = InetAddressAndPort.getByName("127.0.0.217:7000");
+        InetAddressAndPort apache311 = InetAddressAndPort.getByName("127.0.0.218:7000");
+        savePeer(dse51, Dse51Fixtures.RELEASE_VERSION);
+        savePeer(dse6, DseVersion.DSE_6_8_65.releaseVersion);
+        savePeer(apache311, "3.11.17");
         try
         {
-            messaging.listen();
-            assertThat(listeningWhenSeeded).containsExactly(false);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+            EndpointMessagingVersions versions = new EndpointMessagingVersions();
+            DseDialectVersions.seedFromSavedPeers(versions);
+            assertThat(versions.getRaw(dse51)).isEqualTo(DSE_DIALECT);
+            assertThat(versions.knows(dse6)).isFalse();
+            assertThat(versions.knows(apache311)).isFalse();
         }
         finally
         {
-            messaging.inboundSockets().close().get(30, TimeUnit.SECONDS);
+            for (InetAddressAndPort peer : new InetAddressAndPort[]{ dse51, dse6, apache311 })
+                Nodes.peers().remove(peer, true, true);
         }
     }
+
+    private static void savePeer(InetAddressAndPort address, String releaseVersion)
+    {
+        Nodes.peers().update(address,
+                             p -> releaseVersion == null ? p : p.setReleaseVersion(new CassandraVersion(releaseVersion)),
+                             true);
+    }
+
+    /** The thread {@link #unreadableSavedPeersSeedNothing} fails the reads of the saved peers on. */
+    public static volatile Thread UNREADABLE_ON;
 
     /** Saved peers that cannot be read leave every peer unknown, with a warning: each then gets the 4.0-style probe. */
     @Test
-    public void unreadableSavedPeersSeedNothing()
+    public void unreadableSavedPeersSeedNothing() throws Throwable
     {
         dse6();
         Logger dialectLogger = (Logger) LoggerFactory.getLogger(DseDialectVersions.class);
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start();
         dialectLogger.addAppender(appender);
+        // only on this thread: other threads may read the saved peers meanwhile
+        UNREADABLE_ON = Thread.currentThread();
+        Injection unreadable = Injections.newCustom("unreadable_saved_peers")
+                                         .add(InvokePointBuilder.newInvokePoint()
+                                                                .onClass(Nodes.Peers.class)
+                                                                .onMethod("get()")
+                                                                .atEntry())
+                                         .add(ActionBuilder.newActionBuilder()
+                                                           .conditions()
+                                                           .when(DseDialectVersionsTest.class.getName() +
+                                                                 ".UNREADABLE_ON == Thread.currentThread()")
+                                                           .actions()
+                                                           .doThrow(IllegalStateException.class,
+                                                                    Expression.quote("unreadable")))
+                                         .build();
         try
         {
+            Injections.inject(unreadable);
             EndpointMessagingVersions versions = new EndpointMessagingVersions();
-            DseDialectVersions.seedFromSavedPeers(() -> { throw new IllegalStateException("unreadable"); }, versions);
+            DseDialectVersions.seedFromSavedPeers(versions);
             // nothing assumed: the minimum is still the current version
             assertThat(versions.minClusterVersion).isEqualTo(current_version);
-            assertThat(appender.list).singleElement()
+            // the debug lines of connections other tests left reconnecting may be collected too
+            assertThat(appender.list).filteredOn(e -> e.getLevel().isGreaterOrEqual(Level.WARN))
+                                     .singleElement()
                                      .satisfies(e -> {
                                          assertThat(e.getLevel()).isEqualTo(Level.WARN);
-                                         assertThat(e.getFormattedMessage()).startsWith("DSE 6 compatibility mode: could not read the saved peers");
+                                         assertThat(e.getFormattedMessage())
+                                         .startsWith("DSE compatibility mode: could not read the saved peers");
                                          assertThat(e.getThrowableProxy().getMessage()).isEqualTo("unreadable");
                                      });
         }
         finally
         {
+            Injections.deleteAll();
+            UNREADABLE_ON = null;
             dialectLogger.detachAppender(appender);
         }
     }
 
+    /** Events of {@link #listeningSeedsFirst}, recorded by its injections. */
+    public static final List<String> LISTEN_EVENTS = new CopyOnWriteArrayList<>();
+
     /**
-     * At startup, after the wait for gossip to settle, a node in DSE_6 mode that knows no DSE 6 peer is told that the
-     * switch to UPGRADING can be made. Each source of a DSE 6 peer keeps it quiet: a peer at the dialect, a presumed or
-     * identified DSE node, a gossiped DSE NET_VERSION, an entry of the record (an address or not); a node of this
-     * software and a DSE node that left the ring do not. Nothing is logged without the mode.
+     * At startup, after the wait for gossip to settle, a node in DSE_6 mode that knows no DSE 6 peer warns. A gossip
+     * endpoint at the dialect or one gossiping a DSE NET_VERSION keeps it quiet; a node of this software and a DSE node
+     * that left the ring do not. Nothing is logged without the mode.
      */
     @Test
     public void aNodeThatKnowsNoDsePeerAtStartupIsToldTheModeCanBeDropped() throws Exception
     {
-        File metadataBefore = DatabaseDescriptor.getMetadataDirectory();
-        Path metadata = Files.createTempDirectory("dse-peers-known");
-        DatabaseDescriptor.setMetadataDirectory(new File(metadata));
         Logger peersLogger = (Logger) LoggerFactory.getLogger(DsePeers.class);
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start();
@@ -389,27 +289,20 @@ public class DseDialectVersionsTest
         InetAddressAndPort left = InetAddressAndPort.getByName("127.0.0.233:7000");
         try
         {
-            DsePeersRecord.clear();
             none();
             DsePeers.warnIfNoneKnownAtStartup();
-            assertThat(DsePeers.knownAtStartup()).isEmpty();
             assertThat(appender.list).isEmpty();
 
             dse6();
             DsePeers.warnIfNoneKnownAtStartup();
             assertThat(appender.list).singleElement().satisfies(e -> {
                 assertThat(e.getLevel()).isEqualTo(Level.WARN);
-                assertThat(e.getFormattedMessage()).isEqualTo("No DSE peers found, the switch to " +
-                                                              "storage_compatibility_mode UPGRADING can be made " +
-                                                              "(storage_compatibility_mode DSE_6_8: " +
-                                                              "no peer speaks the pre-4.0 dialect or gossips a DSE messaging version, and none is " +
-                                                              "known or on record as a DSE 6 node): once every node runs this software, delete " +
-                                                              "the DSE 6 upgrade marker " + DseUpgradeMarker.path() +
-                                                              " and restart the node with " +
-                                                              "storage_compatibility_mode UPGRADING");
+                assertThat(e.getFormattedMessage())
+                .isEqualTo("No DSE peers found: once every node runs this software, delete the DSE upgrade marker " +
+                           DseUpgradeMarker.path() + " and restart the node with storage_compatibility_mode UPGRADING");
             });
 
-            // a node of this software, and a DSE node identified before it left the ring, are not DSE peers
+            // a node of this software, and a DSE node that left the ring, are not DSE peers
             Gossiper.instance.initializeNodeUnsafe(upgraded, UUID.randomUUID(), VERSION_40, 1);
             versions.set(upgraded, current_version);
             Gossiper.instance.initializeNodeUnsafe(left, UUID.randomUUID(), 1536, 1);
@@ -417,32 +310,19 @@ public class DseDialectVersionsTest
                                               .addApplicationState(ApplicationState.STATUS_WITH_PORT,
                                                                    StorageService.instance.valueFactory.left(Collections.singleton(DatabaseDescriptor.getPartitioner().getRandomToken()),
                                                                                                              Long.MAX_VALUE));
-            DsePeers.identify(left, "DSE-flagged first handshake message");
-            assertThat(DsePeers.knownAtStartup()).isEmpty();
+            assertThat(DsePeers.knownDsePeers()).isEmpty();
 
-            // a peer at the dialect, which is also on record
+            // a gossip endpoint at the dialect
+            Gossiper.instance.initializeNodeUnsafe(dsePeer, UUID.randomUUID(), 1);
             versions.set(dsePeer, DSE_DIALECT);
-            assertThat(DsePeers.knownAtStartup()).containsExactly("127.0.0.230:7000");
+            assertThat(DsePeers.knownDsePeers()).containsExactly(dsePeer);
             versions.reset(dsePeer);
-            DsePeersRecord.awaitPersisted();
-            assertThat(DsePeers.knownAtStartup()).isEmpty();
-
-            // presumed, then identified
-            DsePeers.presume(dsePeer, "stored release " + DSE_RELEASE);
-            assertThat(DsePeers.knownAtStartup()).containsExactly("127.0.0.230:7000");
-            DsePeers.identify(dsePeer, "DSE-flagged first handshake message");
-            assertThat(DsePeers.knownAtStartup()).containsExactly("127.0.0.230:7000");
-            DsePeers.reset();
+            Gossiper.instance.unsafeAnnulEndpoint(dsePeer);
+            assertThat(DsePeers.knownDsePeers()).isEmpty();
 
             // a gossiped DSE NET_VERSION
             Gossiper.instance.initializeNodeUnsafe(gossipingDse, UUID.randomUUID(), 1536, 1);
-            assertThat(DsePeers.knownAtStartup()).containsExactly("127.0.0.231:7000");
-            Gossiper.instance.unsafeAnnulEndpoint(gossipingDse);
-
-            // the record of an earlier run, whose entries that are not addresses count too
-            Files.write(DsePeersRecord.path(), List.of("127.0.0.234:7000", "not-an-address"));
-            DsePeersRecord.loadAtStartup();
-            assertThat(DsePeers.knownAtStartup()).containsExactly("127.0.0.234:7000", "not-an-address");
+            assertThat(DsePeers.knownDsePeers()).containsExactly(gossipingDse);
 
             appender.list.clear();
             DsePeers.warnIfNoneKnownAtStartup();
@@ -456,22 +336,65 @@ public class DseDialectVersionsTest
             Gossiper.instance.unsafeAnnulEndpoint(gossipingDse);
             versions.reset(upgraded);
             versions.reset(dsePeer);
-            DsePeersRecord.clear();
-            DatabaseDescriptor.setMetadataDirectory(metadataBefore);
-            new File(metadata).deleteRecursive();
+        }
+    }
+
+    /** The seeding runs when the messaging service starts listening, before its inbound sockets are opened. */
+    @Test
+    public void listeningSeedsFirst() throws Throwable
+    {
+        String events = DseDialectVersionsTest.class.getName() + ".LISTEN_EVENTS";
+        Injection order = Injections.newCustom("listening_seeds_first")
+                                    .add(InvokePointBuilder.newInvokePoint()
+                                                           .onClass(DseDialectVersions.class)
+                                                           .onMethod("seedFromSavedPeers")
+                                                           .atEntry())
+                                    .add(ActionBuilder.newActionBuilder().actions()
+                                                      .doAction(events + ".add(\"seed\")")
+                                                      .toActionBuilder())
+                                    .build();
+        // the sockets are never opened: nothing to close afterwards
+        Injection noSockets = Injections.newCustom("listening_opens_no_socket")
+                                        .add(InvokePointBuilder.newInvokePoint()
+                                                               .onClass(InboundSockets.class)
+                                                               .onMethod("open()")
+                                                               .atEntry())
+                                        .add(ActionBuilder.newActionBuilder().actions()
+                                                          .doAction(events + ".add(\"open\")")
+                                                          .doThrow(IllegalStateException.class,
+                                                                   Expression.quote("not opened")))
+                                        .build();
+        LISTEN_EVENTS.clear();
+        try
+        {
+            Injections.inject(order, noSockets);
+            MessagingService messaging = new MessagingService(true);
+            try
+            {
+                messaging.listen();
+            }
+            catch (IllegalStateException e)
+            {
+                assertThat(e).hasMessage("not opened");
+            }
+            assertThat(LISTEN_EVENTS).containsExactly("seed", "open");
+        }
+        finally
+        {
+            Injections.deleteAll();
         }
     }
 
     @Test
-    public void nodesOfThisSoftwareAreTheOnesGossipingVersion40OrLaterButNoDseVersion()
+    public void gossipedVersions()
     {
-        assertThat(DseDialectVersions.gossipedVersion40OrLater(stateWithNetVersion("12"))).isEqualTo(12);
-        assertThat(DseDialectVersions.gossipedVersion40OrLater(stateWithNetVersion(String.valueOf(current_version)))).isEqualTo(current_version);
-        assertThat(DseDialectVersions.gossipedVersion40OrLater(stateWithNetVersion("11"))).as("HCD 1.2 at the dialect").isEqualTo(-1);
-        assertThat(DseDialectVersions.gossipedVersion40OrLater(stateWithNetVersion("1536"))).as("DSE 6.9.7+").isEqualTo(-1);
-        assertThat(DseDialectVersions.gossipedVersion40OrLater(stateWithNetVersion("6.9.26"))).isEqualTo(-1);
-        assertThat(DseDialectVersions.gossipedVersion40OrLater(new EndpointState(new HeartBeatState(1, 1)))).isEqualTo(-1);
-        assertThat(DseDialectVersions.gossipedVersion40OrLater(null)).isEqualTo(-1);
+        assertThat(DsePeers.gossipedNetVersion(stateWithNetVersion("12"))).isEqualTo(12);
+        assertThat(DsePeers.gossipedNetVersion(stateWithNetVersion("11"))).isEqualTo(11);
+        assertThat(DsePeers.gossipedNetVersion(stateWithNetVersion("6.9.26"))).isEqualTo(-1);
+        assertThat(DsePeers.gossipedNetVersion(new EndpointState(new HeartBeatState(1, 1)))).isEqualTo(-1);
+        assertThat(DsePeers.gossipedNetVersion(null)).isEqualTo(-1);
+        assertThat(DsePeers.gossipedDseVersion(stateWithNetVersion("1536"))).isEqualTo(1536);
+        assertThat(DsePeers.gossipedDseVersion(stateWithNetVersion(String.valueOf(current_version)))).isEqualTo(-1);
     }
 
     @Test
@@ -495,43 +418,21 @@ public class DseDialectVersionsTest
         assertThat(DseDialectVersions.connectionVersion(peer, DSE_DIALECT, connection, node)).isEqualTo(VERSION_40);
         assertThat(connection.getRaw(peer)).isEqualTo(VERSION_40);
 
-        // a connection at 4.0 or later is left alone while the peer is not identified as a DSE node
+        // a connection at 4.0 or later, or one whose copy knows nothing, of a peer the node knows at the dialect
+        // (another connection type was answered in it) goes straight to the dialect
         node.set(peer, DSE_DIALECT);
-        assertThat(DseDialectVersions.connectionVersion(peer, current_version, connection, node)).isEqualTo(current_version);
-        assertThat(connection.getRaw(peer)).isEqualTo(VERSION_40);
-    }
-
-    /**
-     * Another connection type of a DSE node answered the probe in the dialect: a connection whose copy has 4.0 or later,
-     * or nothing, goes straight to the dialect, without probing DSE again; only for a peer identified as a DSE node.
-     */
-    @Test
-    public void theOtherConnectionTypesOfADseNodeAnsweringInTheDialectDoNotProbeIt() throws Exception
-    {
-        dse6();
-        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.225:7000");
-        EndpointMessagingVersions node = new EndpointMessagingVersions();
-        EndpointMessagingVersions connection = new EndpointMessagingVersions();
-        node.set(peer, DSE_DIALECT);
-        // HCD 1.2 at the dialect is not identified: each connection type makes its own 4.0-style handshake, as before
-        assertThat(DseDialectVersions.connectionVersion(peer, current_version, connection, node)).isEqualTo(current_version);
-        assertThat(connection.knows(peer)).isFalse();
-
-        DsePeers.identify(peer, "handshake reply with the DSE messaging version 1536");
         assertThat(DseDialectVersions.connectionVersion(peer, current_version, connection, node)).isEqualTo(DSE_DIALECT);
         assertThat(connection.getRaw(peer)).isEqualTo(DSE_DIALECT);
-        // with the mode off, nothing changes
         EndpointMessagingVersions another = new EndpointMessagingVersions();
-        none();
-        assertThat(DsePeers.isDse(peer)).isFalse();
-        assertThat(DseDialectVersions.connectionVersion(peer, current_version, another, node)).isEqualTo(current_version);
+        assertThat(DseDialectVersions.connectionVersion(peer, current_version, another, node)).isEqualTo(DSE_DIALECT);
+        assertThat(another.getRaw(peer)).isEqualTo(DSE_DIALECT);
     }
 
     /**
      * The gossiper calls onRestart with the state from before the restart, after storing the new one: in DSE_6 mode the
      * NET_VERSION recorded is the new one. A DSE node upgraded to this software keeps the version its new handshake
      * negotiated (the old 1536 must not lower it, nor the raise that would follow interrupt its connections); a node
-     * rolled back to DSE stays at the dialect and identified (the old 12 must neither raise it nor clear it).
+     * rolled back to DSE stays at the dialect (the old 12 must not raise it).
      */
     @Test
     public void aRestartRecordsTheNewNetVersionNotTheOldOne() throws Exception
@@ -547,23 +448,18 @@ public class DseDialectVersionsTest
             Gossiper.instance.initializeNodeUnsafe(upgraded, UUID.randomUUID(), VERSION_40, 2);
             StorageService.instance.onRestart(upgraded, stateWithNetVersion("1536"));
             assertThat(versions.getRaw(upgraded)).isEqualTo(current_version);
-            assertThat(DsePeers.isDse(upgraded)).isFalse();
 
             versions.set(rolledBack, DSE_DIALECT);
-            DsePeers.identify(rolledBack, "DSE-flagged first handshake message");
             Gossiper.instance.initializeNodeUnsafe(rolledBack, UUID.randomUUID(), 1536, 2);
             StorageService.instance.onRestart(rolledBack, stateWithNetVersion(String.valueOf(VERSION_40)));
             assertThat(versions.getRaw(rolledBack)).isEqualTo(DSE_DIALECT);
-            assertThat(DsePeers.isDse(rolledBack)).isTrue();
 
-            // a DSE node upgraded before any new handshake with it: its new 12 raises it out of the dialect and clears its
-            // identification (the old 1536 would have left both)
+            // a DSE node upgraded before any new handshake with it: its new 12 raises it out of the dialect (the old 1536
+            // would have left it there)
             versions.set(upgradedEarly, DSE_DIALECT);
-            DsePeers.identify(upgradedEarly, "handshake reply with the DSE messaging version 1536");
             Gossiper.instance.initializeNodeUnsafe(upgradedEarly, UUID.randomUUID(), VERSION_40, 2);
             StorageService.instance.onRestart(upgradedEarly, stateWithNetVersion("1536"));
             assertThat(versions.getRaw(upgradedEarly)).isEqualTo(VERSION_40);
-            assertThat(DsePeers.isDse(upgradedEarly)).isFalse();
         }
         finally
         {
@@ -589,6 +485,8 @@ public class DseDialectVersionsTest
         node.set(peer, VERSION_40);
         assertThat(DseDialectVersions.supersededDialect(peer, DSE_DIALECT, node)).isTrue();
         assertThat(DseDialectVersions.supersededDialect(peer, current_version, node)).as("a connection at 4.0 or later").isFalse();
+        node.reset(peer);
+        assertThat(DseDialectVersions.supersededDialect(peer, DSE_DIALECT, node)).as("forgotten").isFalse();
     }
 
     @Test
@@ -622,28 +520,31 @@ public class DseDialectVersionsTest
         try
         {
             versions.set(upgraded, current_version);
-            DseDialectVersions.recordHandshakeVersion(upgraded, DSE_DIALECT, DSE_DIALECT);
+            DseDialectVersions.recordHandshakeVersion(upgraded, DSE_DIALECT, DSE_DIALECT, URGENT_MESSAGES);
             assertThat(versions.getRaw(upgraded)).isEqualTo(current_version);
             versions.reset(upgraded);
-            DseDialectVersions.recordHandshakeVersion(upgraded, DSE_DIALECT, DSE_DIALECT);
+            DseDialectVersions.recordHandshakeVersion(upgraded, DSE_DIALECT, DSE_DIALECT, URGENT_MESSAGES);
             assertThat(versions.knows(upgraded)).isFalse();
 
             // a first message only DSE sends means the node was rolled back to DSE, whatever its stale gossip state says
             for (int onlyDse : new int[]{ DseCompat.DSE_VERSION_BYTE, DseCompat.NET_VERSION_PUBLISHED })
             {
                 versions.set(upgraded, current_version);
-                DseDialectVersions.recordHandshakeVersion(upgraded, DSE_DIALECT, onlyDse);
+                DseDialectVersions.recordHandshakeVersion(upgraded, DSE_DIALECT, onlyDse, URGENT_MESSAGES);
                 assertThat(versions.getRaw(upgraded)).as("requested " + onlyDse).isEqualTo(DSE_DIALECT);
             }
+            versions.set(upgraded, current_version);
+            DseDialectVersions.recordHandshakeVersion(upgraded, DSE_DIALECT, DSE_DIALECT, LEGACY_MESSAGES);
+            assertThat(versions.getRaw(upgraded)).as("connection type bits at 0").isEqualTo(DSE_DIALECT);
 
-            // a DSE node, and a node whose gossip state is not known yet, are recorded at the dialect as always
-            DseDialectVersions.recordHandshakeVersion(dse, DSE_DIALECT, DSE_DIALECT);
+            // a DSE node, and a node whose gossip state is not known yet, are recorded at the dialect
+            DseDialectVersions.recordHandshakeVersion(dse, DSE_DIALECT, DSE_DIALECT, URGENT_MESSAGES);
             assertThat(versions.getRaw(dse)).isEqualTo(DSE_DIALECT);
-            DseDialectVersions.recordHandshakeVersion(unknown, DSE_DIALECT, DSE_DIALECT);
+            DseDialectVersions.recordHandshakeVersion(unknown, DSE_DIALECT, DSE_DIALECT, URGENT_MESSAGES);
             assertThat(versions.getRaw(unknown)).isEqualTo(DSE_DIALECT);
 
-            // a 4.0-style handshake is recorded as always, and raises a peer out of the dialect
-            DseDialectVersions.recordHandshakeVersion(unknown, current_version, current_version);
+            // a 4.0-style handshake is recorded, and raises a peer out of the dialect
+            DseDialectVersions.recordHandshakeVersion(unknown, current_version, current_version, URGENT_MESSAGES);
             assertThat(versions.getRaw(unknown)).isEqualTo(current_version);
         }
         finally
@@ -653,6 +554,56 @@ public class DseDialectVersionsTest
             versions.reset(upgraded);
             versions.reset(dse);
             versions.reset(unknown);
+        }
+    }
+
+    /**
+     * DSE_5_1 mode, a node rolled back to DSE 5.1 while its stale gossip state still shows this software: its first
+     * message (the captured one, at 11 as this software's pre-4.0 ones, but with the connection type bits at 0) records
+     * it at the dialect, so that the answers go to it in the dialect, on the port it listens on; this software's
+     * pre-4.0 first message, sent to an upgraded peer stored with a DSE 5.1 release, keeps the version of 4.0 or later.
+     */
+    @Test
+    public void aPeerRolledBackToDse51IsRecordedAtTheDialectWhateverItsStaleGossipState() throws Exception
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.229:7000");
+        EndpointMessagingVersions versions = MessagingService.instance().versions;
+        Gossiper.instance.initializeNodeUnsafe(peer, UUID.randomUUID(), current_version, 1);
+        try
+        {
+            for (ConnectionType type : ConnectionType.MESSAGING_TYPES)
+            {
+                HandshakeProtocol.Initiate ours = decode(new HandshakeProtocol.Initiate(DSE_DIALECT, null, type,
+                                                                                        Framing.CRC, peer).encode());
+                versions.set(peer, current_version);
+                DseDialectVersions.recordHandshakeVersion(peer, DSE_DIALECT, ours.requestMessagingVersion, ours.type);
+                assertThat(versions.getRaw(peer)).as(type.toString()).isEqualTo(current_version);
+            }
+
+            byte[] msg1 = DseFixtures.dse51().handshakes().get(0).msg1;
+            HandshakeProtocol.Initiate dse51 = decode(Unpooled.wrappedBuffer(msg1));
+            DseDialectVersions.recordHandshakeVersion(peer, DSE_DIALECT, dse51.requestMessagingVersion, dse51.type);
+            assertThat(versions.getRaw(peer)).isEqualTo(DSE_DIALECT);
+        }
+        finally
+        {
+            Gossiper.instance.unsafeAnnulEndpoint(peer);
+            versions.reset(peer);
+        }
+    }
+
+    private static HandshakeProtocol.Initiate decode(ByteBuf buf) throws IOException
+    {
+        try
+        {
+            HandshakeProtocol.Initiate initiate = HandshakeProtocol.Initiate.maybeDecode(buf);
+            assertThat(initiate.isPre40()).isTrue();
+            return initiate;
+        }
+        finally
+        {
+            buf.release();
         }
     }
 
@@ -669,7 +620,9 @@ public class DseDialectVersionsTest
         // its gossiped NET_VERSION
         reconnectedAtTheCurrentVersion(endpoint -> StorageService.instance.onRestart(endpoint, stateWithNetVersion(String.valueOf(VERSION_40))));
         // a 4.0-style handshake it makes with this node
-        reconnectedAtTheCurrentVersion(endpoint -> DseDialectVersions.recordHandshakeVersion(endpoint, current_version, current_version));
+        reconnectedAtTheCurrentVersion(endpoint -> {
+            DseDialectVersions.recordHandshakeVersion(endpoint, current_version, current_version, URGENT_MESSAGES);
+        });
     }
 
     private interface VersionRaise
@@ -689,7 +642,7 @@ public class DseDialectVersionsTest
         {
             // the inbound handshakes of other tests record this node's own address, which the inbound sockets bind to
             messaging.versions.reset(endpoint);
-            assertThat(DseDialectVersions.seed(Stream.of(peer(endpoint, DSE_RELEASE)), messaging.versions)).containsExactly(endpoint);
+            assertThat(messaging.versions.assume(endpoint, DSE_DIALECT)).isTrue();
             messaging.send(Message.out(Verb.ECHO_REQ, noPayload), endpoint);
             assertThat(delivered.tryAcquire(30, TimeUnit.SECONDS)).isTrue();
             OutboundConnection connection = messaging.channelManagers.get(endpoint).connectionFor(Message.out(Verb.ECHO_REQ, noPayload));
@@ -707,12 +660,89 @@ public class DseDialectVersionsTest
         }
         finally
         {
-            messaging.closeOutboundNow(endpoint);
+            closeOutbound(messaging, endpoint);
             inbound.close().get(30, TimeUnit.SECONDS);
             Verb.ECHO_REQ.unsafeSetHandler(echoHandler);
             messaging.versions.reset(endpoint);
-            DsePeers.reset();
         }
+    }
+
+    /**
+     * The peer's version rises after the outbound handshake completed in the dialect was checked and before the
+     * connection is established, so the interrupt of its outbound connections finds this one still connecting: the
+     * connection is made again at the current version once it is established.
+     */
+    @Test
+    public void versionRaisedWhileADialectConnectionIsEstablishedReconnectsIt() throws Throwable
+    {
+        dse6();
+        InboundSockets inbound = new InboundSockets(new InboundConnectionSettings().withAcceptMessaging(null));
+        inbound.open().sync();
+        InetAddressAndPort endpoint = inbound.sockets().stream().map(s -> s.settings.bindAddress).findFirst().get();
+        MessagingService messaging = MessagingService.instance();
+        Semaphore delivered = new Semaphore(0);
+        Supplier<? extends IVerbHandler<?>> echoHandler =
+            Verb.ECHO_REQ.unsafeSetHandler(() -> message -> delivered.release());
+        Injection raise = Injections.newCustom("raise_version_after_superseded_dialect_check")
+                                    .add(InvokePointBuilder.newInvokePoint()
+                                                           .onClass(DseDialectVersions.class)
+                                                           .onMethod("supersededDialect")
+                                                           .atExit())
+                                    .add(ActionBuilder.newActionBuilder().actions()
+                                                      .doAction(Expression.expr(DseDialectVersionsTest.class.getName())
+                                                                          .method("raiseVersionOnce")
+                                                                          .args(Expression.arg(1))))
+                                    .build();
+        try
+        {
+            // the peer gossips 4.0, as an upgraded peer does, so that the inbound side of this node (the peer here)
+            // does not record the dialect from the third message, racing with the raise
+            assertThat(Gossiper.instance.getEndpointStateForEndpoint(endpoint)).isNull();
+            Gossiper.instance.initializeNodeUnsafe(endpoint, UUID.randomUUID(), VERSION_40, 1);
+            messaging.versions.reset(endpoint);
+            assertThat(messaging.versions.assume(endpoint, DSE_DIALECT)).isTrue();
+            Injections.inject(raise);
+            raiseVersion.set(true);
+            messaging.send(Message.out(Verb.ECHO_REQ, noPayload), endpoint);
+            assertThat(delivered.tryAcquire(30, TimeUnit.SECONDS)).isTrue();
+            assertThat(raiseVersion.get()).as("raised").isFalse();
+
+            OutboundConnections connections = messaging.channelManagers.get(endpoint);
+            OutboundConnection connection = connections.connectionFor(Message.out(Verb.ECHO_REQ, noPayload));
+            messaging.send(Message.out(Verb.ECHO_REQ, noPayload), endpoint);
+            assertThat(delivered.tryAcquire(30, TimeUnit.SECONDS)).isTrue();
+            Util.spinAssertEquals(current_version, connection::messagingVersion, 10);
+            assertThat(connection.successfulConnections()).isEqualTo(2);
+        }
+        finally
+        {
+            raiseVersion.set(false);
+            Injections.deleteAll();
+            closeOutbound(messaging, endpoint);
+            inbound.close().get(30, TimeUnit.SECONDS);
+            Gossiper.instance.unsafeAnnulEndpoint(endpoint);
+            Verb.ECHO_REQ.unsafeSetHandler(echoHandler);
+            messaging.versions.reset(endpoint);
+        }
+    }
+
+    /**
+     * Called by the injected rule: records the peer at the current version once, as a 4.0-style handshake it makes
+     * would.
+     */
+    @SuppressWarnings("unused")
+    public static void raiseVersionOnce(InetAddressAndPort peer)
+    {
+        if (raiseVersion.compareAndSet(true, false))
+            DseDialectVersions.recordHandshakeVersion(peer, current_version, current_version, URGENT_MESSAGES);
+    }
+
+    /** Closes the outbound connections to {@code endpoint} and waits, so that none reconnects during the next test. */
+    private static void closeOutbound(MessagingService messaging, InetAddressAndPort endpoint) throws Exception
+    {
+        OutboundConnections connections = messaging.channelManagers.remove(endpoint);
+        if (connections != null)
+            connections.close(false).get(30, TimeUnit.SECONDS);
     }
 
     /**
@@ -771,47 +801,7 @@ public class DseDialectVersionsTest
         }
     }
 
-    /**
-     * A peer seeded at the dialect is assumed, not seen, at it: it does not enter the record of DSE peers the startup
-     * checks read (in memory nor in the persisted file), which a handshake, its gossip or its answer in the dialect to the
-     * probe fill as before; a peer already on record stays there.
-     */
-    @Test
-    public void seededPeersStayOutOfTheRecordOfDsePeers() throws Exception
-    {
-        dse6();
-        InetAddressAndPort dse = InetAddressAndPort.getByName("127.0.0.222:7000");
-        InetAddressAndPort onRecord = InetAddressAndPort.getByName("127.0.0.229:7000");
-        EndpointMessagingVersions versions = MessagingService.instance().versions;
-        DsePeersRecord.clear();
-        try
-        {
-            // a peer on the record loaded at startup, whose version this node does not know yet
-            DsePeersRecord.versionRecorded(onRecord, DSE_DIALECT);
-            assertThat(DseDialectVersions.seed(Stream.of(peer(dse, DSE_RELEASE), peer(onRecord, DSE_RELEASE)), versions)).containsExactly(dse, onRecord);
-            assertThat(versions.getRaw(dse)).isEqualTo(DSE_DIALECT);
-            DsePeersRecord.awaitPersisted();
-            assertThat(DsePeersRecord.peers()).doesNotContain(dse).contains(onRecord);
-            assertThat(DsePeersRecord.persistedPeers()).doesNotContain(dse.getHostAddressAndPort()).contains(onRecord.getHostAddressAndPort());
-
-            // what an inbound handshake or gossip does (EndpointMessagingVersions.set) records it
-            versions.set(dse, DSE_DIALECT);
-            assertThat(DsePeersRecord.peers()).contains(dse);
-            versions.reset(dse);
-            assertThat(DsePeersRecord.peers()).doesNotContain(dse);
-            // and so does its answer in the dialect to the 4.0-style probe
-            DseDialectVersions.answeredInTheDialect(dse, DSE_DIALECT);
-            assertThat(DsePeersRecord.peers()).contains(dse);
-        }
-        finally
-        {
-            versions.reset(dse);
-            versions.reset(onRecord);
-            DsePeersRecord.clear();
-        }
-    }
-
-    /** Assuming a version never replaces a known one, lowers the minimum like any version, and records nothing. */
+    /** Assuming a version never replaces a known one and lowers the minimum like any version. */
     @Test
     public void assumingAVersion() throws Exception
     {
@@ -819,7 +809,6 @@ public class DseDialectVersionsTest
         InetAddressAndPort known = InetAddressAndPort.getByName("127.0.0.230:7000");
         InetAddressAndPort unknown = InetAddressAndPort.getByName("127.0.0.231:7000");
         EndpointMessagingVersions versions = MessagingService.instance().versions;
-        DsePeersRecord.clear();
         try
         {
             versions.set(known, VERSION_40);
@@ -829,20 +818,11 @@ public class DseDialectVersionsTest
             assertThat(versions.assume(unknown, DSE_DIALECT)).isTrue();
             assertThat(versions.getRaw(unknown)).isEqualTo(DSE_DIALECT);
             assertThat(versions.minClusterVersion).isEqualTo(DSE_DIALECT);
-            DsePeersRecord.awaitPersisted();
-            assertThat(DsePeersRecord.peers()).doesNotContain(unknown);
-            assertThat(DsePeersRecord.persistedPeers()).doesNotContain(unknown.getHostAddressAndPort());
-            // the record follows this map: setting the same version is a sighting, recorded and persisted
-            versions.set(unknown, DSE_DIALECT);
-            DsePeersRecord.awaitPersisted();
-            assertThat(DsePeersRecord.peers()).contains(unknown);
-            assertThat(DsePeersRecord.persistedPeers()).contains(unknown.getHostAddressAndPort());
         }
         finally
         {
             versions.reset(known);
             versions.reset(unknown);
-            DsePeersRecord.clear();
         }
     }
 }

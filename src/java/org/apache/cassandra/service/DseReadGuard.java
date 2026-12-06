@@ -30,30 +30,10 @@ import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.DseCompatRefusals;
 
 /**
- * The never-send guard of the reads in DSE 6 compatibility mode: a read that only this software can serve is refused
- * at the coordinator, because a DSE 6 replica cannot read it at the pre-4.0 dialect. That dialect has the operator
- * codes of Cassandra 3.0.14 (none above 14, {@code LIKE}), its row-filter expression kinds (none from 100, and kind 1
- * is an equality on a map entry) and its read-command layout (no disjunction, no index hints); the row filter's SAI
- * optimizer options ({@code WITH optimizer_options}), which this software sends only from {@code VERSION_DS_20}, are
- * not in that layout either. Their own check, {@code OptimizerOptions.validate}, refuses them earlier, uncounted, when
- * this node has a connection pool, established or not, below that version to a node of the keyspace's ring; the guard
- * covers a DSE 6 peer with no pool yet, and every such read once no DSE 6 peer is left while the mode is still on. Two
- * more are refused because DSE has no way to evaluate them: a user-defined expression names a class registered on
- * this node only, and GROUP BY with a selector function is an aggregation kind DSE 6 does not define. The refusal
- * happens before any replica is chosen, whichever replicas would have been selected: an application is not expected to
- * adopt new features during an upgrade, and a silent replica exclusion would hide the mistake. Every refusal is
- * counted in {@code nodetool compatstatus}.
- * <p>
- * Multi-range reads are not checked here: they are never built in the mode ({@code RangeCommandIterator} queries
- * every range on its own), and their verb is refused on the way to a DSE 6 peer like any other verb the dialect lacks.
- * <p>
- * The DSE 5.1 compatibility mode applies the same rules, with the texts naming DSE 5.1: DSE 5.1 speaks the same pre-4.0
- * layout at messaging version 11 (Apache Cassandra 3.11's), whose operators also end with {@code LIKE} (so no
- * {@code ANN}, code 15), whose expression kinds end with 4 and whose read command has no disjunction, no index hints
- * and no SAI optimizer option; it has no GROUP BY with a selector function either, and no multi-range read verb.
- * <p>
- * Kept apart from {@link DseCompat}, which the messaging code loads, so that messaging does not initialise the CQL and
- * read classes.
+ * DSE 6 mode: refuses at the coordinator, before any replica is chosen, and counts a read a DSE 6 replica cannot read
+ * at the pre-4.0 dialect: operators above 3.0.14's, newer expression kinds, disjunctions, index hints, SAI optimizer
+ * options, user-defined expressions and GROUP BY with a selector function. Multi-range reads are never built in the
+ * mode. Kept apart from {@link DseCompat} so that messaging does not load the CQL and read classes.
  */
 public final class DseReadGuard
 {
@@ -71,24 +51,23 @@ public final class DseReadGuard
     }
 
     /**
-     * Refuses, in the DSE 6 or DSE 5.1 compatibility mode, a read that a DSE replica cannot parse; a no-op when the
-     * mode is off.
+     * Refuses, in DSE 6 compatibility mode, a read that a DSE 6 replica cannot parse; a no-op when the mode is off.
      *
      * @throws InvalidRequestException when the mode is on and the command uses a feature the dialect cannot carry
      */
     public static void checkReadCommand(ReadCommand command)
     {
-        if (!DseCompat.enabled())
-            return;
+        if (DseCompat.enabled())
+            checkSupportedRead(command);
+    }
+
+    private static void checkSupportedRead(ReadCommand command)
+    {
         String feature = unsupportedReadFeature(command);
         if (feature != null)
         {
-            DseCompatRefusals.refused("read with " + feature);
-            String source = DseCompat.source();
-            throw new InvalidRequestException(source + " compatibility mode: " + feature + " is not available while " +
-                                              "the upgrade from " + source + " is in progress; run the query once " +
-                                              "storage_compatibility_mode is UPGRADING (or a later mode) on every " +
-                                              "node");
+            throw new InvalidRequestException(DseCompatRefusals.refuse("read with " + feature,
+                                                                       DseCompatRefusals.Reason.UPGRADE_IN_PROGRESS));
         }
     }
 
@@ -98,26 +77,25 @@ public final class DseReadGuard
         if (!DseCompat.enabled())
             return;
         for (ReadCommand command : commands)
-            checkReadCommand(command);
+            checkSupportedRead(command);
     }
 
     /** The first DS-only read feature the command uses, or null when the dialect can carry it. */
     @VisibleForTesting
     static String unsupportedReadFeature(ReadCommand command)
     {
-        // A filter that needs reconciliation (every filtered read above CL ONE) is not refused: the flag is left out at
-        // the dialect (ReadCommand.Serializer) and the DSE replica filters strictly, as before CASSANDRA-19018.
+        // a filter that needs reconciliation is served: the dialect drops the flag (see ReadCommand.Serializer)
         RowFilter filter = command.rowFilter();
         if (filter.indexHints != null && !(filter.indexHints.included.isEmpty() && filter.indexHints.excluded.isEmpty()))
             return "an index hint";
         if (filter.optimizerOptions != null && filter.optimizerOptions != OptimizerOptions.NONE)
             return "an SAI optimizer option";
-        if (hasDisjunction(filter.root()))
+        if (filter.containsDisjunctions())
             return "a disjunction (OR) in the WHERE clause";
         // the 3.0 layout has a flat list of expressions only
         if (!filter.root().children().isEmpty())
             return "a nested group of conditions in the WHERE clause";
-        for (RowFilter.Expression expression : filter.expressions())
+        for (RowFilter.Expression expression : filter.root().expressions())
         {
             if (expression.kindCode() >= FIRST_DS_ONLY_EXPRESSION_KIND)
                 return "a row-filter expression of kind " + expression.kindCode();
@@ -134,15 +112,5 @@ public final class DseReadGuard
         if (groupBy != null && groupBy.kind() == AggregationSpecification.Kind.AGGREGATE_BY_PK_PREFIX_WITH_SELECTOR)
             return "GROUP BY with a selector function";
         return null;
-    }
-
-    private static boolean hasDisjunction(RowFilter.FilterElement element)
-    {
-        if (element.isDisjunction())
-            return true;
-        for (RowFilter.FilterElement child : element.children())
-            if (hasDisjunction(child))
-                return true;
-        return false;
     }
 }

@@ -28,7 +28,6 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.filter.DataLimits;
 import org.apache.cassandra.db.filter.RowFilter;
@@ -45,6 +44,7 @@ import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -78,7 +78,8 @@ public class ReadResponseTest
     /**
      * In DSE 6 compatibility mode the data of a local response is serialized again for a pre-4.0 peer, once for its
      * size and its write: for a row with a LIVE complex deletion (an assigned and an appended list) the same bytes at
-     * 10 and 11, which differ from the data as built; without the mode it is never serialized again.
+     * 10 and 11, which differ from the data as built; without the mode it is never serialized again. A response built
+     * at 11 carries those bytes as built, at every version.
      */
     @Test
     public void pre40DataIsSerializedOncePerVersion() throws IOException
@@ -106,10 +107,10 @@ public class ReadResponseTest
             asBuilt = out.asNewBuffer();
         }
 
-        InternodeCompatibilityMode previous = DatabaseDescriptor.getInternodeCompatibilityMode();
+        StorageCompatibilityMode previous = DatabaseDescriptor.getStorageCompatibilityMode();
         try
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
             ReadResponse.DataResponse response = dataResponse(command, update);
             ByteBuffer at11 = response.pre40Data(MessagingService.VERSION_3014);
             assertSame(at11, response.pre40Data(MessagingService.VERSION_3014));
@@ -119,7 +120,29 @@ public class ReadResponseTest
             assertSame(at10, response.pre40Data(MessagingService.VERSION_30));
             assertNotEquals(asBuilt, at11);
 
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+            UnfilteredPartitionIterator partitions =
+                new SingletonUnfilteredPartitionIterator(update.unfilteredIterator());
+            ReadResponse.DataResponse forPeer =
+                (ReadResponse.DataResponse) command.createResponse(partitions,
+                                                                  RepairedDataInfo.NO_OP_REPAIRED_DATA_INFO,
+                                                                  MessagingService.VERSION_3014);
+            assertEquals(at11, forPeer.pre40Data(MessagingService.VERSION_3014));
+            assertSame(forPeer.pre40Data(MessagingService.VERSION_3014),
+                       forPeer.pre40Data(MessagingService.VERSION_30));
+            assertEquals(response.digest(command), forPeer.digest(command));
+            try (DataOutputBuffer out = new DataOutputBuffer())
+            {
+                ReadResponse.serializer.serialize(forPeer, out, MessagingService.current_version);
+                assertEquals(ReadResponse.serializer.serializedSize(forPeer, MessagingService.current_version),
+                             out.getLength());
+                try (DataInputBuffer in = new DataInputBuffer(out.buffer(), false))
+                {
+                    ReadResponse received = ReadResponse.serializer.deserialize(in, MessagingService.current_version);
+                    assertEquals(response.digest(command), received.digest(command));
+                }
+            }
+
+            DatabaseDescriptor.setStorageCompatibilityMode(previous);
             ReadResponse.DataResponse withoutMode = dataResponse(command, update);
             assertEquals(asBuilt, withoutMode.pre40Data(MessagingService.VERSION_3014));
             assertSame(withoutMode.pre40Data(MessagingService.VERSION_3014),
@@ -127,7 +150,7 @@ public class ReadResponseTest
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(previous);
+            DatabaseDescriptor.setStorageCompatibilityMode(previous);
         }
     }
 

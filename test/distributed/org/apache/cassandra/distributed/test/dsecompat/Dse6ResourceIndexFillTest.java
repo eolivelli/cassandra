@@ -35,7 +35,6 @@ import org.apache.cassandra.auth.DataResource;
 import org.apache.cassandra.auth.Permission;
 import org.apache.cassandra.auth.RoleResource;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.marshal.SetType;
@@ -52,9 +51,9 @@ import org.apache.cassandra.utils.Shared;
 
 import static net.bytebuddy.matcher.ElementMatchers.named;
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
-import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY;
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
+import static org.apache.cassandra.config.DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
 import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
 import static org.apache.cassandra.distributed.api.Feature.NETWORK;
@@ -67,9 +66,9 @@ import static org.awaitility.Awaitility.await;
  * The reverse permissions index of a {@code system_auth} that came from DataStax Enterprise (role_permissions with
  * DSE's {@code grantables} column, grants without an index entry) is filled by each node after a start without the
  * mode, again until the fill succeeds; until a node has filled it, a dropped table finds its roles in the permissions.
- * After an upgrade from DSE 5.1, which has no {@code grantables} column, the nodes that ran in the mode fill it.
  * <p>
- * The nodes are of this software only: a node in {@code DSE_6} mode needs no DSE peer to keep DSE's {@code system_auth}.
+ * The nodes are of this software only: a node in {@code DSE_6} mode needs no DSE peer to keep DSE's
+ * {@code system_auth}.
  */
 public class Dse6ResourceIndexFillTest extends TestBaseImpl
 {
@@ -151,7 +150,7 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
             // reads, and fills nothing. It is made without the mode, which refuses the bootstrap of a new node
             DseSystemAuth.State.enabled = true;
             try (WithProperties bb = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION,
-                                                              InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION))
+                                                              DSE_6_TRIE_INDEX_FORMAT_VERSION))
             {
                 cluster.startup();
             }
@@ -165,14 +164,8 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
             for (String table : new String[]{ "t1", "t2", "t3" })
                 cluster.schemaChange(withKeyspace("CREATE TABLE %s." + table + " (k int PRIMARY KEY)"));
 
-            // a restart in the mode, with this software's definition, keeps DSE's tables and columns. The nodes start
-            // one by one: the first ones, whose cluster-wide read of the DSE access controls cannot reach LOCAL_QUORUM,
-            // check their own replica
-            try (WithProperties localCheck = new WithProperties()
-                                             .set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
-            {
-                restart(cluster, InternodeCompatibilityMode.DSE_6);
-            }
+            // a restart in the mode, with this software's definition, keeps DSE's tables and columns
+            restart(cluster, "DSE_6_8");
             for (IInvokableInstance instance : cluster)
             {
                 assertThat(instance.callOnInstance(Dse6ResourceIndexFillTest::tablesDseLacks)).isEmpty();
@@ -203,7 +196,7 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
             try (WithProperties none = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION)
                                                            .set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS, true))
             {
-                restart(cluster, InternodeCompatibilityMode.NONE);
+                restart(cluster, "UPGRADING");
                 await().atMost(2, TimeUnit.MINUTES)
                        .until(() -> cluster.stream().allMatch(Dse6ResourceIndexFillTest::filled));
             }
@@ -230,128 +223,13 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
         }
     }
 
-    /**
-     * After an upgrade from DSE 5.1, whose role_permissions has no {@code grantables} column: each node records in the
-     * mode that it owes the fill, and fills the index at its first start without the mode.
-     */
-    @Test
-    public void indexIsFilledAtTheFirstStartWithoutTheModeAfterAnUpgradeFromDse51() throws Throwable
-    {
-        // the schema freeze of the mode is lifted for the DDL; node 3 runs in the mode with another authorizer, and
-        // owes the fill all the same
-        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true);
-             Cluster cluster = Cluster.build(3)
-                                      .withInstanceInitializer((classLoader, node) -> {
-                                          DseSystemAuth.install(classLoader, node);
-                                          Dse51NewNodes.install(classLoader, node);
-                                      })
-                                      .withConfig(c -> {
-                                          c.with(NETWORK, GOSSIP)
-                                           .set("authenticator", "PasswordAuthenticator")
-                                           .set("authorizer", c.num() == 3 ? "AllowAllAuthorizer"
-                                                                           : "CassandraAuthorizer");
-                                          Dse51NewNodes.configure(c);
-                                      })
-                                      .createWithoutStarting())
-        {
-            // the nodes stand for upgraded DSE 5.1 nodes, in the mode from their first start on (the mode refuses the
-            // sstables a first start without it would write): system_auth with DSE 5.1's tables, nothing filled. The
-            // first ones to start, whose cluster-wide read of the DSE access controls cannot reach LOCAL_QUORUM,
-            // check their own replica
-            DseSystemAuth.State.enabled = true;
-            DseSystemAuth.State.dse51 = true;
-            try (WithProperties localCheck = new WithProperties()
-                                             .set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
-            {
-                cluster.startup();
-            }
-            finally
-            {
-                DseSystemAuth.State.enabled = false;
-                DseSystemAuth.State.dse51 = false;
-            }
-            init(cluster);
-            cluster.schemaChange("ALTER KEYSPACE system_auth WITH replication = " +
-                                 "{'class': 'SimpleStrategy', 'replication_factor': 3}");
-            for (String table : new String[]{ "t1", "t2", "t3" })
-                cluster.schemaChange(withKeyspace("CREATE TABLE %s." + table + " (k int PRIMARY KEY)"));
-
-            // a restart in the mode keeps the record, written once
-            try (WithProperties localCheck = new WithProperties()
-                                             .set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
-            {
-                restart(cluster, InternodeCompatibilityMode.DSE_5_1);
-            }
-            String authorizer = cluster.get(3).callOnInstance(() -> DatabaseDescriptor.getAuthorizer()
-                                                                                      .getClass()
-                                                                                      .getSimpleName());
-            assertThat(authorizer).isEqualTo("AllowAllAuthorizer");
-            for (IInvokableInstance instance : cluster)
-            {
-                assertThat(instance.callOnInstance(Dse6ResourceIndexFillTest::tablesDseLacks)).isEmpty();
-                assertThat(instance.callOnInstance(Dse6ResourceIndexFillTest::anyDseColumn)).isFalse();
-                assertThat(fillOwed(instance)).isTrue();
-                assertThat(instance.logs().grep("system_auth.resource_role_permissons_index may lack grants DSE " +
-                                                "5.1 made: this node fills it once it runs with " +
-                                                "storage_compatibility_mode UPGRADING \\(or a later " +
-                                                "mode\\)").getResult())
-                .hasSize(1);
-            }
-
-            // grants made in the mode through the authorizer, and one written as DSE 5.1 writes it
-            cluster.get(1).runOnInstance(() -> grant("SELECT", "t1"));
-            cluster.get(2).runOnInstance(() -> grant("MODIFY", "t2"));
-            cluster.coordinator(1).execute(withKeyspace("INSERT INTO system_auth.role_permissions (role, resource, " +
-                                                        "permissions) VALUES ('r', 'data/%s/t3', {'SELECT'})"), ALL);
-
-            // in the mode nothing is filled, and a dropped table finds its roles in the permissions
-            cluster.schemaChange(withKeyspace("DROP TABLE %s.t1"));
-            assertThat(permissionRows(cluster, "t1")).isZero();
-            for (IInvokableInstance instance : cluster)
-                assertThat(filled(instance)).isFalse();
-
-            // the first start without the mode creates the index and fills it, node 3 back on CassandraAuthorizer; the
-            // record survived the restart
-            cluster.get(3).config().set("authorizer", "CassandraAuthorizer");
-            try (WithProperties none = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS, true))
-            {
-                restart(cluster, InternodeCompatibilityMode.NONE);
-                await().atMost(2, TimeUnit.MINUTES)
-                       .until(() -> cluster.stream().allMatch(Dse6ResourceIndexFillTest::filled));
-            }
-            for (IInvokableInstance instance : cluster)
-            {
-                assertThat(instance.callOnInstance(Dse6ResourceIndexFillTest::tablesDseLacks))
-                .contains(AuthKeyspace.RESOURCE_ROLE_INDEX);
-                assertThat(instance.callOnInstance(Dse6ResourceIndexFillTest::anyDseColumn)).isFalse();
-                // the record is kept once the fill is recorded
-                assertThat(fillOwed(instance)).isTrue();
-            }
-            // the fill runs once on each node, logged before its thread ends
-            await().atMost(1, TimeUnit.MINUTES).until(() -> !fillThreadAlive());
-            for (IInvokableInstance instance : cluster)
-                assertThat(instance.logs().grep("Filled system_auth.resource_role_permissons_index").getResult())
-                .hasSize(1);
-            for (String table : new String[]{ "t2", "t3" })
-                assertRows(cluster.coordinator(1).execute(indexedRoles(table), ALL), row("r"));
-
-            // once filled, the index finds the roles of a dropped table, granted in the mode or by DSE 5.1
-            for (String table : new String[]{ "t2", "t3" })
-            {
-                cluster.schemaChange(withKeyspace("DROP TABLE %s." + table));
-                assertThat(permissionRows(cluster, table)).isZero();
-            }
-        }
-    }
-
-    private static void restart(Cluster cluster, InternodeCompatibilityMode mode) throws Exception
+    private static void restart(Cluster cluster, String mode) throws Exception
     {
         for (int i = 3; i >= 1; i--)
             cluster.get(i).shutdown().get();
         for (IInvokableInstance instance : cluster)
         {
-            instance.config().set("storage_compatibility_mode",
-                                  mode.isDse6() ? "DSE_6_8" : mode.isDse51() ? "DSE_5_1" : "UPGRADING");
+            instance.config().set("storage_compatibility_mode", mode);
             instance.startup();
         }
     }
@@ -383,15 +261,6 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
                permissions.getColumn(ColumnIdentifier.getInterned("restricted", true)) != null;
     }
 
-    /** Whether role_permissions has any of the columns only DSE 6 defines. */
-    private static boolean anyDseColumn()
-    {
-        TableMetadata permissions = Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME,
-                                                                     AuthKeyspace.ROLE_PERMISSIONS);
-        return permissions.getColumn(ColumnIdentifier.getInterned("grantables", true)) != null ||
-               permissions.getColumn(ColumnIdentifier.getInterned("restricted", true)) != null;
-    }
-
     /** Whether a thread of the fill is alive in any instance of this JVM. */
     private static boolean fillThreadAlive()
     {
@@ -413,8 +282,7 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
     /**
      * While enabled, makes {@link AuthKeyspace#metadata()} return the tables and columns of DSE 6.9.26's system_auth
      * (roles, role_members and role_permissions with grantables and restricted; table parameters are this software's),
-     * or with {@code dse51} those of DSE 5.1.51's (role_permissions without them), and {@code CassandraAuthorizer}
-     * schedule no fill.
+     * and {@code CassandraAuthorizer} schedule no fill.
      */
     public static class DseSystemAuth
     {
@@ -443,9 +311,11 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
             if (!State.enabled)
                 return auth;
             SetType<String> names = SetType.getInstance(UTF8Type.instance, true);
-            TableMetadata dse = auth.tables.getNullable(AuthKeyspace.ROLE_PERMISSIONS);
-            if (!State.dse51)
-                dse = dse.unbuild().addRegularColumn("grantables", names).addRegularColumn("restricted", names).build();
+            TableMetadata dse = auth.tables.getNullable(AuthKeyspace.ROLE_PERMISSIONS)
+                                           .unbuild()
+                                           .addRegularColumn("grantables", names)
+                                           .addRegularColumn("restricted", names)
+                                           .build();
             return auth.withSwapped(auth.tables.without(AuthKeyspace.RESOURCE_ROLE_INDEX)
                                                .without(AuthKeyspace.NETWORK_PERMISSIONS)
                                                .withSwapped(dse));
@@ -455,7 +325,6 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
         public static class State
         {
             public static volatile boolean enabled;
-            public static volatile boolean dse51;
         }
     }
 
@@ -463,12 +332,6 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
     {
         return cluster.coordinator(1).execute(String.format("SELECT * FROM system_auth.role_permissions WHERE role = 'r' AND resource = 'data/%s/%s'",
                                                             KEYSPACE, table), ALL).length;
-    }
-
-    private static boolean fillOwed(IInvokableInstance instance)
-    {
-        return instance.callOnInstance(() -> SystemKeyspace.isIndexBuilt(SchemaConstants.AUTH_KEYSPACE_NAME,
-                                                                         CassandraAuthorizer.RESOURCE_INDEX_FILL_OWED));
     }
 
     private static boolean filled(IInvokableInstance instance)

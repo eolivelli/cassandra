@@ -30,6 +30,7 @@ import org.slf4j.LoggerFactory;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.net.IVerbHandler;
 import org.apache.cassandra.net.Message;
@@ -52,9 +53,9 @@ import org.apache.cassandra.service.ActiveRepairService;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.streaming.PreviewKind;
 import org.apache.cassandra.utils.JVMStabilityInspector;
-import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
 
+import static org.apache.cassandra.net.DseCompatRefusals.Reason.UPGRADE_IN_PROGRESS;
 import static org.apache.cassandra.net.Verb.CLEANUP_MSG;
 import static org.apache.cassandra.net.Verb.FAILED_SESSION_MSG;
 import static org.apache.cassandra.net.Verb.FINALIZE_COMMIT_MSG;
@@ -101,15 +102,9 @@ public class RepairMessageVerbHandler implements IVerbHandler<RepairMessage>
 
     private static final Logger logger = LoggerFactory.getLogger(RepairMessageVerbHandler.class);
 
-    /** The refusal of an incremental repair in {@code storage_compatibility_mode: DSE_5_1}. */
+    /** Big me sstables cannot be marked pending repair, so they cannot be anticompacted. */
     @VisibleForTesting
-    static final String INCREMENTAL_REPAIR_IN_DSE51_STORAGE_MODE =
-        "incremental repair is refused in storage_compatibility_mode DSE_5_1: the big me sstables this node writes " +
-        "for DSE 5.1 cannot be marked pending repair, so they cannot be anticompacted; use a full repair (nodetool " +
-        "repair -full, coordinated by a node without the mode, with stream_entire_sstables: false on every node " +
-        "without the mode) until the switch to storage_compatibility_mode UPGRADING and the big me sstables of this " +
-        "node are rewritten (nodetool " +
-        "upgradesstables)";
+    static final String REFUSED_DSE51_INCREMENTAL_REPAIR = "incremental repair";
 
     private boolean isIncremental(TimeUUID sessionID)
     {
@@ -139,19 +134,13 @@ public class RepairMessageVerbHandler implements IVerbHandler<RepairMessage>
                     replyDedup(ctx.repair().participate(state.id), message);
                     return;
                 }
-                // the sstables of the DSE 5.1 storage mode (big me) cannot be marked pending repair: incremental
-                // repair, which anticompacts, is refused there, whoever coordinates it, before any other check, so
-                // that the operator gets the reason that holds
-                if (prepareMessage.isIncremental && !prepareMessage.previewKind.isPreview()
-                    && DatabaseDescriptor.getStorageCompatibilityMode() == StorageCompatibilityMode.DSE_5_1)
+                // whoever coordinates it, before any other check
+                if (prepareMessage.isIncremental && !prepareMessage.previewKind.isPreview() && DseCompat.isDse51())
                 {
-                    DseCompatRefusals.refused("repair");
-                    state.phase.fail(INCREMENTAL_REPAIR_IN_DSE51_STORAGE_MODE);
-                    // refused by policy, not failed: the coordinator gets a failure response, the reason is logged
-                    // here, once per repair session
+                    String refusal = DseCompatRefusals.refuse(REFUSED_DSE51_INCREMENTAL_REPAIR, UPGRADE_IN_PROGRESS);
+                    state.phase.fail(refusal);
                     logger.warn("Refused the prepare of the repair session {} from {}: {}",
-                                prepareMessage.parentRepairSession, message.from(),
-                                INCREMENTAL_REPAIR_IN_DSE51_STORAGE_MODE);
+                                prepareMessage.parentRepairSession, message.from(), refusal);
                     sendFailureResponse(message);
                     return;
                 }
