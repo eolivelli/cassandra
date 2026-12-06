@@ -84,7 +84,7 @@ usage: dsepreflight [options]   inspect this DSE 6 or DSE 5.1 node
 Typical command lines:
 
 ```
-JAVA_HOME=<jdk17> <hcd>/tools/bin/dsepreflight --json /tmp/preflight-$(hostname).json
+JAVA_HOME=<jdk17> <hcd>/tools/bin/dsepreflight --json /tmp/preflight-<broadcast address>.json
 dsepreflight --aggregate <directory> [--json <file>]
 JAVA_HOME=<jdk17> <hcd>/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos-reads.cql \
     --json /tmp/paxos-$(hostname).json
@@ -466,8 +466,23 @@ no running node. Its result is `READY` (exit 0) when it has no blocking finding,
 `READY` needs all of these: every file is a node report of this tool and of format 2; every node report is `READY`;
 every node runs the same DSE release, with one schema version and one cluster name; no node is reported twice; every
 DSE peer a report lists has a report of its own (a peer already on HCD 2.0 needs none); every DSE node has the same
-`storage_port`. Run the aggregate right after the node reports: it does not check their age, nor that they come from
-the same release of the tool.
+`storage_port`. It checks neither the age of the reports nor the release of the tool that wrote them.
+
+**Collecting the reports of a large cluster.** There is no time limit: on a cluster of hundreds of nodes the collection
+can take days. What matters instead:
+- One release of the tool, that of the HCD 2.0 tarball to be installed, for every report and for the aggregate. Each
+  JSON report records it as `software_version` (the screen report names it in its first line); `grep -ho
+  '"software_version" *: *"[^"]*"' <directory>/*.json | sort | uniq -c` must print one line.
+- The reports are taken once the change freeze has begun: from the first report to the end of the upgrade, no schema,
+  role or permission, topology or configuration change.
+- A node's report is taken again if the node was restarted with a changed configuration, or if the schema, the
+  permissions or the topology changed after its report (the freeze was broken: take the reports again).
+- One file per node in one directory, named by the node's address or host id (for example
+  `preflight-<broadcast address>.json`); a node's new report replaces its file (two reports of one node are
+  `DUPLICATE_REPORT`). Each report records when it was written, `generated_at` (UTC), in its JSON.
+- The aggregate can run on the partial directory at any time to track the collection: `MISSING_REPORT` lists, by
+  address and host id, every DSE node the `nodes/peers` of the reports so far name without a report of its own.
+- The gate is the aggregate run on the complete set just before the first node is upgraded: `READY`.
 
 - **`NODE_BLOCKED`**, blocking: `nodes not ready: <node> [<codes>], ...`. Resolve the blocking findings of each node
   report, then run the tool on those nodes again.
@@ -809,8 +824,9 @@ node`.
   runs as (or root), or point it at the data directories (`--data-dir`).
 - **`DEFAULTS_ASSUMED`**, info: check that the defaults are this node's directories; otherwise pass them.
 - **`SSTABLE_FORMAT`**, blocking: HCD 2.0 in the DSE 5.1 mode writes big `me` sstables with numeric identifiers,
-  but accepts big sstables newer than `me` at its start (`big sstables newer than me`). Run `nodetool upgradesstables`
-  on every node in `DSE_5_1` before any rollback: it rewrites them at `me`. For other files (trie, non-numeric ids):
+  but accepts big sstables newer than `me` at its start (`big sstables newer than me`). `nodetool upgradesstables` on
+  the node to roll back, in `DSE_5_1`, before its drain rewrites them at `me`: start HCD 2.0 again on this node, run it,
+  drain, and run the check again. For other files (trie, non-numeric ids):
   find out what wrote them; move them out of the data directories once their data is safe (their writes come back to
   this node with a repair on DSE 5.1), then run the check again.
 - **`SSTABLE_WITHOUT_TOC`**, warning: find out why (HCD 2.0 writes one for every sstable): an incomplete copy or

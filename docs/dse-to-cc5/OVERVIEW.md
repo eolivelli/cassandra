@@ -191,8 +191,8 @@ The same design, for DSE 5.1.51 (the Cassandra 3.11 based release), with its own
   DSE 6, with DSE 5.1's own gossip states; it gossips the DSE version 5.1.51, the release the other nodes run.
 - **What it writes for DSE 5.1.** Big sstables of version `me` (the newest DSE 5.1 reads, with numeric generations),
   hints files of version 1, and the transaction logs and sstable statistics DSE 5.1 reads; Paxos v1 only. So the cluster
-  starts with every sstable at `me` (`nodetool upgradesstables` on DSE 5.1 first), and every node runs `nodetool
-  upgradesstables` in the mode before any rollback, which rewrites at `me` the newer big sstables a node may hold. The
+  starts with every sstable at `me` (`nodetool upgradesstables` on DSE 5.1 first), and a node runs `nodetool
+  upgradesstables` in the mode before its rollback, which rewrites at `me` the newer big sstables a node may hold. The
   cells whose expiration time an earlier release overflowed (a TTL set past 2038) are rewritten on DSE 5.1 before the
   upgrade (`nodetool scrub --reinsert-overflowed-ttl`). A hint those files cannot hold (a time after 2038, or one larger than the hints buffer)
   is not stored, with a WARN, and its table is repaired after the switch to `UPGRADING`; a write at `ANY` whose hint is
@@ -260,8 +260,7 @@ RUNBOOK-DSE51.md](RUNBOOK-DSE51.md#s0), with the differences of section 5 above.
 
 - **Runbook version 2.6**, **not for production**: [RUNBOOK.md](RUNBOOK.md), the short operator runbook, and
   [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md), its reference with the same section numbers: the full procedure, the
-  rationale, the edge cases and what was validated. What each version changed is in the reference's
-  [header history](RUNBOOK-REFERENCE.md#history).
+  rationale, the edge cases and what was validated.
 - **Validated on DSE 6.9.26**: one data center of three nodes, and two data centers of three nodes each, with internode
   TLS off and with `internode_encryption` set to `dc`, `rack` and `all`. The full rolling upgrade, rollbacks and the end
   of the mode all ran. Also, with `system_auth` at DSE's default of one replica, a single node upgraded as it is, the
@@ -355,7 +354,7 @@ peers they change nothing.
 | An operator upgrading from DSE 5.1 | [SECURITY.md](SECURITY.md) (section 5 for DSE 5.1), then [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md) from the top; [PREFLIGHT.md](PREFLIGHT.md) section 7 for the checks of the preflight tool. |
 | An operator upgrading from DSE 6.8 or 6.9 | [SECURITY.md](SECURITY.md), then [RUNBOOK.md](RUNBOOK.md) from the top, with the "Details" links of each section to [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md); [PREFLIGHT.md](PREFLIGHT.md) for the checks of the preflight tool. |
 | An engineer | Section 9 above for the code areas; [PREFLIGHT.md](PREFLIGHT.md) for what the preflight tool checks. |
-| Curious about the history | Section 7 above (status) and the [header history](RUNBOOK-REFERENCE.md#history) of the runbook. |
+| Curious about the history | Section 7 above (status). |
 
 ## 11. Glossary
 

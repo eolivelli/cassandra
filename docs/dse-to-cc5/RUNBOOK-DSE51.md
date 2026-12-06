@@ -288,7 +288,7 @@ tool only, never in place of DSE's Java 8. The tool reads `system.local`, `syste
 `system_auth` from their sstables, so on the running node first flush them, one keyspace per command:
    ```
    nodetool flush system && nodetool flush system_schema && nodetool flush system_auth
-   JAVA_HOME=<jdk17> /tmp/hcd/tools/bin/dsepreflight --json /tmp/preflight-$(hostname).json
+   JAVA_HOME=<jdk17> /tmp/hcd/tools/bin/dsepreflight --json /tmp/preflight-<broadcast address>.json
    ```
 Run it as root or as DSE's OS user, with JDK 17; pass `--conf-dir`, `--dse-yaml`, `--dse-home`, `--jvm-options` (when
 `jvm.options` is not next to `cassandra.yaml`) or the directory options if the tool does not find DSE's files. Exit 0 is
@@ -301,9 +301,16 @@ reads `cassandra.yaml` and `jvm.options` only: check by hand on the command line
 `-Dcassandra.force_3_0_protocol_version=true`, no `-Denable-old-dse-state=true`, and each `-Dcassandra.storage_port=` or
 `-Dcassandra.ssl_storage_port=` equal to the file's value. Collect every node's report into one directory and run
 `dsepreflight --aggregate <directory>` with the same release of the tool: it exits 1 unless every report is ready, with
-one release (5.1.51), one schema version, and a report for every node of `system.peers`. Write down that schema
-version. Do not start the upgrade while any node or the aggregate reports a blocking finding: resolve each as
-[PREFLIGHT.md](PREFLIGHT.md) section 7 says for its code (the tool prints the code and the values found, no remedy).
+one release (5.1.51), one schema version, and a report for every node of `system.peers`.
+The aggregate checks neither the age of the reports nor the tool release that wrote them; there is no time limit
+(collection may take days): use one release of the tool for every report and the aggregate, take the reports once the
+change freeze has begun (no schema, role or permission, topology or configuration change from the first report to the
+end of the upgrade), take a node's report again if it was restarted with a changed configuration or if the schema,
+permissions or topology changed after it, keep one file per node named by its address, and run the aggregate on the
+complete set just before the first node is upgraded ([PREFLIGHT.md](PREFLIGHT.md), "Collecting the reports of a large
+cluster"; the aggregate on a partial set lists the nodes still missing as `MISSING_REPORT`).
+Write down that schema version. Do not start the upgrade while any node or the aggregate reports a blocking finding:
+resolve each as [PREFLIGHT.md](PREFLIGHT.md) section 7 says for its code (the tool prints the code and the values found, no remedy).
 The report names the setting to use (`storage_compatibility_mode to set: DSE_5_1`); the other settings to carry into
 HCD 2.0 are those of section 3b step 3.
 
@@ -578,10 +585,10 @@ the files, another node for the Paxos reads) before step 1. A node refused at it
 "A node refused at its start" below.
 
 <a id="s4-me"></a>**Every sstable at `me` first.** A node in the DSE 5.1 mode starts on big sstables up to `oa`, which
-DSE 5.1 does not read (written by an earlier build of this work, or by a tool run without the mode). Before any
-rollback of the upgrade, run `nodetool upgradesstables` on every upgraded node, one at a time (allowed in the mode): it
-rewrites them at `me`. Then, on the node to roll back, the check of P4 prints nothing; the rollback check of step 4
-blocks on any other sstable (`SSTABLE_FORMAT`).
+DSE 5.1 does not read (written by an earlier build of this work, or by a tool run without the mode). Before the rollback
+of a node, run `nodetool upgradesstables` on that node, still in the mode (allowed there): it rewrites them at `me`. The
+other upgraded nodes need it only when they are rolled back in turn. Then, on the node to roll back, the check of P4
+prints nothing; the rollback check of step 4 blocks on any other sstable (`SSTABLE_FORMAT`).
 
 <a id="s4-step0"></a>**0.** Before closing the client port, with cqlsh on this node:
 `SELECT id, toTimestamp(id), version FROM system.batches;` shows no row older than about two minutes (else
@@ -902,8 +909,8 @@ needs nothing.
   upgrade no further node and report. `-Dcassandra.storage_compatibility_mode.ignore_dse_restrictions=true` drops them
   knowingly, which opens access ([SECURITY.md](SECURITY.md) section 5); the node then logs the WARN `Dropping DSE access
   controls this software does not enforce (cassandra.storage_compatibility_mode.ignore_dse_restrictions=true): […]`.
-* WARN `No system_auth.role_permissions in the schema: no DSE grant to check`: nothing was checked; with authorization
-  on, the node does not read DSE's grants: report it.
+* WARN `No system_auth.role_permissions in the schema: no DSE grant to check`: nothing was checked, and a node DSE 5.1
+  ran always has that table: stop the node and report it.
 * `storage_compatibility_mode DSE_5_1 refuses starting with DSE features: this software does not support them; remove
   them on DSE as the preflight report says; found: [keyspace <keyspace>, graph keyspace <keyspace>, search index
   <keyspace>.<table>.<index>, materialized view <keyspace>.<view>, directory <data directory>/solr.data, …]`: roll the

@@ -20,7 +20,6 @@ limitations under the License.
 > The validated runs used earlier builds of this work: the texts and the behaviour this version describes that
 > those builds did not have (the refusals and logs as quoted here, the checks the preflight no longer makes) were not
 > run on real DSE.
-> The versions and what each changed are in the reference's [Header history](RUNBOOK-REFERENCE.md#history).
 > This is the operator's text: what to do, how to check it, and when to stop. Each section ends with a "Details" link
 > to [`RUNBOOK-REFERENCE.md`](RUNBOOK-REFERENCE.md), the reference: the rationale, the edge cases and the detail of
 > what was validated. Section, item, step and check numbers are the same in both files.
@@ -467,16 +466,22 @@ Unpack the HCD 2.0 tarball anywhere on the node (for example `/tmp/hcd`) without
 tool only if the node has none. On a running node first run `nodetool flush system_schema && nodetool flush system_auth`
 (one keyspace per command): the tool reads the sstables, not what DSE has not flushed. Then, as root or as the DSE user:
    ```
-   JAVA_HOME=<jdk17> /tmp/hcd/tools/bin/dsepreflight --json /tmp/preflight-$(hostname).json
+   JAVA_HOME=<jdk17> /tmp/hcd/tools/bin/dsepreflight --json /tmp/preflight-<broadcast address>.json
    ```
 Pass `--conf-dir`, `--dse-yaml`, `--dse-home` or the directory options if the tool does not find DSE's files. Exit 1 is
 a blocking finding, 0 ready (warnings included), 2 not inspected (fix it and run the tool again). The tool reads the
 node's files only: the live state is checked by hand, on every node, with P1, P2, P4 and P6 of section 3a. Collect
 every node's report into one directory and run `dsepreflight --aggregate <directory>` with the same release of the tool:
 it exits 1 unless every report is ready, with one DSE release, one schema version, one cluster name, one `storage_port`,
-and a report for every DSE node of every `nodes/peers`, one per node. It checks neither the age of the reports nor the
-release of the tool that wrote them: run every node's tool of one release and the aggregate within one day, and again
-after any change. Write down that schema version (each JSON report's `node.schema_version`, or the single version
+and a report for every DSE node of every `nodes/peers`, one per node.
+The aggregate checks neither the age of the reports nor the tool release that wrote them; there is no time limit
+(collection may take days): use one release of the tool for every report and the aggregate, take the reports once the
+change freeze has begun (no schema, role or permission, topology or configuration change from the first report to the
+end of the upgrade), take a node's report again if it was restarted with a changed configuration or if the schema,
+permissions or topology changed after it, keep one file per node named by its address, and run the aggregate on the
+complete set just before the first node is upgraded ([PREFLIGHT.md](PREFLIGHT.md), "Collecting the reports of a large
+cluster"; the aggregate on a partial set lists the nodes still missing as `MISSING_REPORT`).
+Write down that schema version (each JSON report's `node.schema_version`, or the single version
 `nodetool describecluster` shows; P9 compares against it). Do not start the upgrade while any node or the aggregate
 reports a blocking finding: each finding prints its code and the values found, and
 [PREFLIGHT.md](PREFLIGHT.md) gives what to do for each code. Read every warning (lone UPDATE/TRUNCATE grants, proxy
@@ -1639,8 +1644,8 @@ recorded by <marker>: importing DSE's files again. …` — expected at the star
   decision, access opening up accordingly.
 
 Logged, nothing refused: WARN `Dropping DSE AUTHORIZE FOR delegations this software does not have: [<entries>]`
-("Security first", rule 2). WARN `No system_auth.role_permissions in the schema: no DSE grant to check` — report it if
-DSE ran with authorization. At the first reads of the grants: WARN `Ignoring the unknown permission '<p>' granted to
+("Security first", rule 2). WARN `No system_auth.role_permissions in the schema: no DSE grant to check` — a node DSE ran
+always has that table: stop the node and report it. At the first reads of the grants: WARN `Ignoring the unknown permission '<p>' granted to
 role '<role>' on '<resource>' in system_auth.role_permissions; grant an equivalent if one exists (logged once per
 permission name)`, WARN `Ignoring the permission '<UPDATE or TRUNCATE>' granted alone to role '<role>' on '<resource>'
 in system_auth.role_permissions: MODIFY would also grant <the other>; GRANT MODIFY if both are needed (logged once per
