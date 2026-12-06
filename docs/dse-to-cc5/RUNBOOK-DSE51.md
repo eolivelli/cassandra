@@ -27,8 +27,9 @@ limitations under the License.
 | Build required | The tarball of the HCD 2.0 release that contains the whole DSE compatibility work, its DSE 5.1 part included, run on JDK 17 (section 1, "Build requirement"). No validation run has used that release yet: the validated runs below used earlier development builds of this work. |
 | Scope | One or more data centers (one validated), single-node clusters and data centers of one node included. Clusters without encrypted tables (appendix B). |
 
-<a id="validated"></a>**Validated** (earlier development builds of this work, whose texts, checks and end of the
-upgrade differ from this version's: what this version changed has not been run on real DSE 5.1 nodes):
+<a id="validated"></a>**Validated** (earlier development builds of this work but for the item "With this version",
+whose texts, checks and end of the upgrade differ from this version's: what this version changed has otherwise not been
+run on real DSE 5.1 nodes):
 - The whole procedure, run end to end three times, each time on a test cluster of three DSE 5.1.51 nodes in one data
   center, on a small data set, twice without internode TLS and once with `internode_encryption: all`: the preflight
   `READY` on every node and in the aggregate; the first node upgraded, and the mixed phase checked through both products
@@ -55,28 +56,29 @@ upgrade differ from this version's: what this version changed has not been run o
   layout.
 - On a three-node DSE 5.1.51 cluster, on DSE alone: the repair of the row that a failed `UNRESTRICT ROWS` on a view
   leaves, for a node still running and for a node already down (section 6).
+- With this version, on a test cluster of three DSE 5.1.51 nodes with `internode_encryption: all`: the rollback of a
+  node while the two other nodes, seed included, ran HCD 2.0 (the rollback check warning `HINTS_FOR_HCD`, DSE 5.1
+  rejoining the cluster).
 - HCD 2.0 alone, in the DSE 5.1 mode: unit tests and in-JVM tests of the mode, of its refusals at startup, of the
   writers of `me` sstables and of hints version 1, of the preflight tool's checks on DSE 5.1 files, and of the rollback
   checks.
 
-<a id="not-validated"></a>**Not validated**: everything this version changed against the builds of the validated
-runs, among it the texts of appendix A, the preflight without its `nodetool` checks (section 1 item 0), the hints
-written at version 1 and the refusal of a hint DSE 5.1 cannot read (section 3b), the `assassinate` of a lost node
-(section 6), the `nodetool scrub --reinsert-overflowed-ttl` of section 1 item 2 on DSE 5.1.51 and the
-`nodetool upgradesstables` before a rollback (section 4); several data centers; more than three nodes, and data sets
-larger than the test cluster's; internode TLS `dc` and `rack`, client TLS, and internode compression between the two
-products; the hints HCD 2.0 writes for DSE 5.1 nodes, delivered while the cluster is mixed or after a rollback; the
-rollback of a node while other nodes run HCD 2.0 (with the hints of section 4 step 2 for them, and the rollback check's
-`HINTS_FOR_HCD`), of a single-node cluster, of a node refused at its start, and the way back after a failed step of
-section 3b (the cases of section 4 are marked there); the check of `system.batches` of section 4 step 0, and the serial
-reads of step 5 after DSE 5.1's start; the access controls and DSE features refused at the start of an upgraded node;
-drivers other than the DSE Python driver of the test clients, and `cqlsh`, during the mixed phase; the fill of the
-permissions index by the nodes (F4): unit and in-JVM tests only; the preflight's `MATERIALIZED_VIEW` and the refusal of
-`CREATE MATERIALIZED VIEW` in the DSE 5.1 mode: unit tests only; the deletion of each DSE 5.1 commit log segment read at
-the first start, after the flush of what it replayed: unit tests only; the end of the upgrade, the switch to
-`UPGRADING` (the first start in `UPGRADING`, big `oa` sstables after it, the refusal of a return to the DSE 5.1 mode)
-and the later switch to `NONE`, with the limit of TTLs to 2038 until `NONE`: in-JVM tests only. Each step below is the
-procedure as the code requires it.
+<a id="not-validated"></a>**Not validated**: everything this version changed against the builds of the validated runs,
+among it the texts of appendix A, the preflight without its `nodetool` checks (section 1 item 0), the hints written at
+version 1 and the refusal of a hint DSE 5.1 cannot read (section 3b), the `assassinate` of a lost node (section 6), the
+`nodetool scrub --reinsert-overflowed-ttl` of section 1 item 2 on DSE 5.1.51 and the `nodetool upgradesstables` before a
+rollback (section 4); several data centers; more than three nodes, and data sets larger than the test cluster's;
+internode TLS `dc` and `rack`, client TLS, and internode compression between the two products; the hints HCD 2.0 writes
+for DSE 5.1 nodes, delivered while the cluster is mixed or after a rollback; the rollback of a single-node cluster, of a
+node refused at its start, and the way back after a failed step of section 3b (the cases of section 4 are marked there);
+the check of `system.batches` of section 4 step 0, and the serial reads of step 5 after DSE 5.1's start; the access
+controls and DSE features refused at the start of an upgraded node; drivers other than the DSE Python driver of the test
+clients, and `cqlsh`, during the mixed phase; the fill of the permissions index by the nodes (F4): unit and in-JVM tests
+only; the preflight's `MATERIALIZED_VIEW` and the refusal of `CREATE MATERIALIZED VIEW` in the DSE 5.1 mode: unit tests
+only; the deletion of each DSE 5.1 commit log segment read at the first start, after the flush of what it replayed: unit
+tests only; the end of the upgrade, the switch to `UPGRADING` (the first start in `UPGRADING`, big `oa` sstables after
+it, the refusal of a return to the DSE 5.1 mode) and the later switch to `NONE`, with the limit of TTLs to 2038 until
+`NONE`: in-JVM tests only. Each step below is the procedure as the code requires it.
 
 ## <a id="brief"></a>The procedure in brief
 
@@ -648,17 +650,18 @@ and DSE 5.1 not started, run the two rollback modes of the tool, from `<hcd>`, a
      [PREFLIGHT.md](PREFLIGHT.md) section 7 says for its code; never start DSE 5.1 while one remains (the one exception:
      `MARKER_NOT_FOUND`, below). The findings to expect: `TRANSACTION_LOG` or `COMMITLOG_UNFLUSHED` (the node was not
      drained cleanly: `systemctl start hcd`, then repeat from step 1); `SSTABLE_FORMAT` (see "Every sstable at `me`
-     first"); `HINTS_VERSION`, `HINTS_DAMAGED` and `HINTS_UNVERIFIED` block, `HINTS_TRUNCATED`, `HINTS_FOR_HCD` and
-     `HINTS_FOR_UNKNOWN_TARGET` warn; `SNAPSHOT_MISSING` or `SNAPSHOT_AMBIGUOUS` (`--snapshot`); `SAI_FILES` warns;
-     `MARKER_NOT_FOUND` (`no dse-upgrade-in-progress in the metadata directory <dir>`, or `the metadata directory <dir>
-     does not exist`): pass `--metadata-dir` with the `metadata_directory` of HCD 2.0's `cassandra.yaml` (the directory
-     of the path a line `Wrote the DSE 5.1 upgrade marker <path>` of HCD 2.0's logs since the drain of section 3b step 2
-     names). If it is that directory: when those logs show `Unable to write the DSE 5.1 upgrade marker` or
-     `Failed to run startup check post-action on`, create the marker by hand there (an empty file
-     `dse-upgrade-in-progress`, owned by HCD 2.0's user) and check again; it may remain, alone among the blocking
-     findings, only when those logs show the start of HCD 2.0 refused (the ERROR that ended it, "A node refused at its
-     start", below) and none of those lines, nor `Wrote the DSE 5.1 upgrade marker`, before it; otherwise stop and
-     report.
+     first") and `SSTABLE_WITHOUT_TOC` (`systemctl start hcd`, `nodetool upgradesstables -a <keyspace> <table>` for each
+     table named, then repeat from step 1); `HINTS_VERSION`, `HINTS_DAMAGED` and `HINTS_UNVERIFIED` block,
+     `HINTS_TRUNCATED`, `HINTS_FOR_HCD` and `HINTS_FOR_UNKNOWN_TARGET` warn; `SNAPSHOT_MISSING` or `SNAPSHOT_AMBIGUOUS`
+     (`--snapshot`); `SAI_FILES` warns; `MARKER_NOT_FOUND` (`no dse-upgrade-in-progress in the metadata directory
+     <dir>`, or `the metadata directory <dir> does not exist`): pass `--metadata-dir` with the `metadata_directory` of
+     HCD 2.0's `cassandra.yaml` (the directory of the path a line `Wrote the DSE 5.1 upgrade marker <path>` of HCD 2.0's
+     logs since the drain of section 3b step 2 names). If it is that directory: when those logs show `Unable to write
+     the DSE 5.1 upgrade marker` or `Failed to run startup check post-action on`, create the marker by hand there (an
+     empty file `dse-upgrade-in-progress`, owned by HCD 2.0's user) and check again; it may remain, alone among the
+     blocking findings, only when those logs show the start of HCD 2.0 refused (the ERROR that ended it, "A node refused
+     at its start", below) and none of those lines, nor `Wrote the DSE 5.1 upgrade marker`, before it; otherwise stop
+     and report.
 
 <a id="s4-step5"></a>**5.** Run the reads of step 4 through another node, as [RUNBOOK.md section 4 step
 6](RUNBOOK.md#s4-step6) says, until every read has succeeded; do not start DSE 5.1 before.
@@ -688,17 +691,20 @@ no ERROR in its `system.log` (a DSE 6 node rolled back logs at most one handshak
 section 4](RUNBOOK.md#s4-logs); on the test cluster, where no other node ran HCD 2.0, DSE 5.1 logged no ERROR after
 its start: report every ERROR). The node can be upgraded again later with section 3 (a new snapshot). *(Validated on
 the test cluster of the header for the first node upgraded, while no other node ran HCD 2.0, but for the drop-in
-`rolled-back.conf` and the serial reads after DSE 5.1's start; with several data centers, or with other nodes on HCD
-2.0: not validated.)*
+`rolled-back.conf` and the serial reads after DSE 5.1's start, and with internode TLS while the two other nodes, seed
+included, ran HCD 2.0; with several data centers: not validated.)*
 
 <a id="s4-refused"></a>**A node refused at its start.** HCD 2.0 exits at a refusal of appendix A, so steps 0 to 3 do not
 apply: the last drain is DSE 5.1's of section 3b step 2. Fix the cause where appendix A says it can be fixed with the
 node upgraded, and start it again. To roll it back instead: `systemctl disable hcd`, then step 4 (if the refusal came
 before HCD 2.0 wrote its upgrade marker, the rollback check reports `MARKER_NOT_FOUND`, which may remain only as step 4
-says), steps 5 and 6. When the rollback check reports `COMMITLOG_UNFLUSHED` or `TRANSACTION_LOG` for such a node (a
-refusal after its commit log replay), it needs a start that succeeds and a drain: remove the cause first where the mixed
-phase allows it, then start it and go on from step 0. If no start can succeed (a refusal appendix A gives no remedy for
-in the mode), stop and report: the way back is the upgrade owner's decision. *(Not validated.)*
+says), steps 5 and 6: a node refused at a schema, compression or access-control check (A.3, A.4) goes back this way,
+step 6 removing the `CommitLog-7-*.log` segments of its start, whose writes to the local system tables the restore
+replaces and the rollback check does not count. When the rollback check reports `COMMITLOG_UNFLUSHED` (`commit log
+segments holding mutations the restore does not replace (count), so the node was not drained after they were written:
+<list>`) or `TRANSACTION_LOG` for such a node, it needs a start that succeeds and a drain: remove the cause first where
+the mixed phase allows it, then start it and go on from step 0. If no start can succeed (a refusal appendix A gives no
+remedy for in the mode), stop and report: the way back is the upgrade owner's decision. *(Not validated.)*
 
 <a id="s4-wayback"></a>**A failure after the drain, before HCD 2.0's first start.** If a step of section 3b fails after
 the drain and HCD 2.0 has not started on the node since it, DSE 5.1 can start again on its own files. First, if DSE 5.1

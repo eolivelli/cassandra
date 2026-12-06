@@ -1621,10 +1621,7 @@ from the staging (section 3), then 3a.
    chooses the port again). If the node refuses to start, look its text up in
    appendix A.
 
-   Also expected, at this start or at every start, with nothing to do (all WARNs): `Timed out after <n> milliseconds,
-   was waiting for remaining peers to connect: {<dc>=[<DSE nodes>]}`, while two or more other nodes of its data center
-   run DSE: the start's wait for the peers of its data center (code of the HCD 2.0 base, not of the compatibility mode)
-   ends at its timeout, 10 s, so the client port opens about 10 s later than otherwise; `Guardrails value "" for
+   Also expected, at this start or at every start, with nothing to do (all WARNs): `Guardrails value "" for
    write_consistency_levels_disallowed does not contain "ANY". …` (the guardrail setting of the shipped configuration,
    harmless); `Found unknown system directory system.range_xfers …` and `… system.nodesync_checkpoints …` (DSE's tables
    HCD 2.0 does not have); `Ignoring incremental node sync metadata … as it is not supported`; `Origin of <n> sstables

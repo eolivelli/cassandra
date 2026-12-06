@@ -11191,3 +11191,12 @@ upgradesstables -a` on DSE and the inspection again after the full repairs, and 
 the handshake ERRORs caused by this software's tools on DSE nodes; the `REVOKE ALL` warning, `IF [NOT] EXISTS`
 statements that change nothing, the NodeSync reconnections, `describecluster` on an upgraded node, the
 `paxos-reads-local-serial.cql` name. `dse_security` on DSE 6 stays a check.
+
+Then the document rows of the code fixes for the two labs (`~/hcd608-rework/simplify/wp18-labfix/docs-rows.md`, code at
+`278f2db89b8`): the DSE 5.1 rollback with internode TLS while the other nodes run HCD 2.0, validated; the rollback of a
+node refused at its start with the new `COMMITLOG_UNFLUSHED` text; `ROLLBACK_REMOVES`/`ROLLBACK_KEEPS` as section 4
+step 6; `SSTABLE_WITHOUT_TOC` blocking in the DSE 5.1 rollback check; the launcher's `DSE_HOME` not passed to
+`--aggregate`; the 10 s connectivity WARN out of the expected lists. No note: `repair_history` without
+`coordinator_port`/`participants_v2` (repairs are refused in the mode, so nobody sees it). The two `main` fixes (partial
+bti sstables, `listpendinghints` of an unknown host) are not in this code: the documents keep the rewrite and the
+hints-directory checks. The split check passes against `278f2db89b8`.

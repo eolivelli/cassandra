@@ -94,7 +94,7 @@ JAVA_HOME=<jdk17> <hcd>/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos
 
 | Option | Mode | Meaning |
 |---|---|---|
-| `--dse-home <dir>` | all but aggregate | DSE's installation (`ds_version.txt`); the launcher passes `DSE_HOME` |
+| `--dse-home <dir>` | all but aggregate | DSE's installation (`ds_version.txt`); the launcher passes `DSE_HOME`, but not to `--aggregate` |
 | `--conf-dir <dir>`, `--cassandra-yaml <file>` | all but aggregate | Where DSE's `cassandra.yaml` is |
 | `--dse-yaml <file>`, `--rackdc <file>` | node, Paxos rollback | DSE's `dse.yaml`, `cassandra-rackdc.properties` |
 | `--data-dir <dir>` (repeatable), `--metadata-dir <dir>` | all but aggregate | Instead of those of `cassandra.yaml` |
@@ -832,8 +832,10 @@ node`.
   drain, and run the check again. For other files (trie, non-numeric ids):
   find out what wrote them; move them out of the data directories once their data is safe (their writes come back to
   this node with a repair on DSE 5.1), then run the check again.
-- **`SSTABLE_WITHOUT_TOC`**, warning: find out why (HCD 2.0 writes one for every sstable): an incomplete copy or
-  restore, a damaged disk.
+- **`SSTABLE_WITHOUT_TOC`**, blocking: `sstables without a TOC.txt: <table>: <n> (<first name>, ...)`. On this node,
+  still in the `DSE_5_1` mode and before its drain, run `nodetool upgradesstables -a <keyspace> <table>` for each table
+  named, then drain it and run the check again; if they come back, look for an incomplete copy or restore, or a damaged
+  disk.
 - **`TRANSACTION_LOG`**, blocking: `transaction logs of an operation HCD 2.0 did not finish, which DSE 5.1.51 would
   replay: <list>`. Start HCD 2.0 again on this node, in the `DSE_5_1` mode, which completes or undoes the operation at
   its start, then drain it (`nodetool drain` exits 0 and logs `DRAINED`), stop it, and run the check again.
@@ -854,9 +856,12 @@ node`.
 - **`COMMITLOG_UNREADABLE`**, blocking: `cannot list the commit log directory <dir>`: run the tool as the user HCD
   2.0 runs as (or root), or pass `--commitlog-dir`. `commit log segments that cannot be read to their end: <list>`:
   as `COMMITLOG_UNFLUSHED`; a segment that stays unreadable is investigated before the rollback.
-- **`COMMITLOG_UNFLUSHED`**, blocking: `commit log segments holding mutations (count), so the node was not drained
-  after they were written: <seg> (<n>)`. The rollback removes the commit log: start HCD 2.0 again on this node in the
-  `DSE_5_1` mode, drain it (`nodetool drain` exits 0 and logs `DRAINED`), stop it, and run the check again.
+- **`COMMITLOG_UNFLUSHED`**, blocking: `commit log segments holding mutations the restore does not replace (count), so
+  the node was not drained after they were written: <seg> (<n>)`. Not counted: DSE 5.1's own segments
+  (`CommitLog-6-*.log`), and the writes to the local system tables the restore replaces or DSE 5.1 does not have, such
+  as those of a start refused at a schema or access-control check (`system.paxos` and `system.batches` count). The
+  rollback removes HCD 2.0's segments: start HCD 2.0 again on this node in the `DSE_5_1` mode, drain it (`nodetool
+  drain` exits 0 and logs `DRAINED`), stop it, and run the check again.
 - **`HINTS_UNREADABLE`**, blocking: `cannot list the hints directory <dir>`. Run the tool as the user HCD 2.0 runs as
   (or root), or pass `--hints-dir`.
 - **`HINTS_DESCRIPTOR_UNREADABLE`**, blocking: `hints files whose descriptor is empty or cannot be read: <list>`. Move
@@ -906,10 +911,11 @@ node`.
   none of those lines before it; otherwise never start DSE 5.1 and report to the upgrade owner.
 - **`MIXED_PHASE_MARKER`**, info: `the upgrade marker <path>, kept by the rollback`. Keep it while any node runs HCD
   2.0 and while this node may be upgraded again; DSE 5.1 does not read it.
-- **`ROLLBACK_REMOVES`**, info: `files the rollback removes before DSE 5.1 starts: <list>` (the commit log segments,
-  the saved caches). Remove them before DSE 5.1 starts.
-- **`ROLLBACK_KEEPS`**, info: `kept by the rollback: <list>` (the snapshot, which the restore takes, the version-1
-  hints with their companions, the marker). Keep them.
+- **`ROLLBACK_REMOVES`**, info: `files the rollback removes before DSE 5.1 starts: <list>` (HCD 2.0's commit log
+  segments, `CommitLog-7-*.log`, the saved caches). Remove them before DSE 5.1 starts.
+- **`ROLLBACK_KEEPS`**, info: `kept by the rollback: <list>` (the snapshot, which the restore takes, DSE 5.1's own
+  commit log segments, `CommitLog-6-*.log`, which DSE 5.1 replays, the version-1 hints with their companions, the
+  marker, `dse51-resource-index-fill-owed`). Keep them.
 - **`INSPECTION_ERROR`**, blocking: `the check of <part> failed: <error>`. Report the error with the output of the
   tool; the node is not ready for its rollback until the check completes.
 

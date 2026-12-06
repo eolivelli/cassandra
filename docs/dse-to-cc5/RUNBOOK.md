@@ -956,18 +956,16 @@ peers` (P7). With internode TLS, an INFO per listening address `DSE compatibilit
 connections to a DSE 6.8 node whose version the node does not know yet are harmless (each attempt chooses the port
 again, until that node's gossip arrives). If the node refuses to start, look its text up in appendix A.
 
-   Also expected, at this start or at every start, with nothing to do: the WARN `Timed out after <n> milliseconds, was
-   waiting for remaining peers to connect: {<dc>=[<DSE nodes>]}` while two or more other nodes of its data center run
-   DSE (the start waits 10 s for them, so the client port opens about 10 s later than otherwise), and the WARNs
-   `Guardrails value "" for write_consistency_levels_disallowed does not contain "ANY". …` (the shipped guardrail),
-   `Found unknown system directory system.range_xfers …` and `… system.nodesync_checkpoints …`, `Ignoring incremental
-   node sync metadata … as it is not supported`, `Origin of <n> sstables is unknown or doesn't match the local node;
-   commitLogIntervals for them were ignored` (the sstables of DSE's zero-copy streaming), `Unable to determine block
-   size for commit log directory: …`, `JMX is not enabled to receive remote connections. …` (local JMX, which `nodetool`
-   uses), `No DSE peers found: once every node runs this software, delete the DSE upgrade marker <path> and restart the
-   node with storage_compatibility_mode UPGRADING` at the start of a node with no DSE node left (a single node, or the
-   last node of the cluster: the switch to `UPGRADING` of section 5 then follows) and, for proxy grants, the WARN of
-   "Security first", rule 2.
+   Also expected, at this start or at every start, with nothing to do: the WARNs `Guardrails value "" for
+   write_consistency_levels_disallowed does not contain "ANY". …` (the shipped guardrail), `Found unknown system
+   directory system.range_xfers …` and `… system.nodesync_checkpoints …`, `Ignoring incremental node sync metadata … as
+   it is not supported`, `Origin of <n> sstables is unknown or doesn't match the local node; commitLogIntervals for them
+   were ignored` (the sstables of DSE's zero-copy streaming), `Unable to determine block size for commit log directory:
+   …`, `JMX is not enabled to receive remote connections. …` (local JMX, which `nodetool` uses), `No DSE peers found:
+   once every node runs this software, delete the DSE upgrade marker <path> and restart the node with
+   storage_compatibility_mode UPGRADING` at the start of a node with no DSE node left (a single node, or the last node
+   of the cluster: the switch to `UPGRADING` of section 5 then follows) and, for proxy grants, the WARN of "Security
+   first", rule 2.
 
 <a id="s3b-step5"></a>**5.** Expected on the DSE nodes whose seed list names the upgraded node, once per reconnection:
 `WARN ... Seed gossip version is 11; will not connect with that version`. Not expected: `ERROR ... Unexpected error
