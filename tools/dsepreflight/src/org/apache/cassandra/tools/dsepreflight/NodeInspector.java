@@ -139,8 +139,6 @@ final class NodeInspector
     @Nullable
     private CassandraVersion localRelease;
     private final Map<String, Long> liveBytesByDataDirectory = new LinkedHashMap<>();
-    /** the table directories whose transaction logs could not be read */
-    private final List<String> unreadableTransactionLogs = new ArrayList<>();
 
     NodeInspector(NodeLayout layout, boolean dse51)
     {
@@ -155,7 +153,7 @@ final class NodeInspector
         report.softwareVersion = FBUtilities.getReleaseVersionString();
         report.generatedAt = FBUtilities.now().toString();
         report.hostname = hostname;
-        report.source = dse51 ? "DSE 5.1" : "DSE 6";
+        report.source = dse51 ? NodeReport.DSE_51 : "DSE 6";
         guarded("the inputs", this::recordInputs);
         String snitch = dseSnitch();
         boolean rackdcUsed = snitch != null && (snitch.endsWith(GOSSIPING_PROPERTY_FILE_SNITCH) || isEc2Snitch(snitch));
@@ -337,7 +335,7 @@ final class NodeInspector
     {
         try
         {
-            List<NodesEntry> rows = NodesEntry.readSystemTable(layout.dataDirectories, false);
+            List<NodesEntry> rows = NodesEntry.readSystemTable(layout.dataDirectories, null, false);
             local = rows.isEmpty() ? null : rows.get(0);
             if (local == null)
                 findings.add(blocking("NOT_A_DSE_NODE", "no row of system.local in " + layout.dataDirectories));
@@ -348,7 +346,7 @@ final class NodeInspector
         }
         try
         {
-            peers = NodesEntry.readSystemTable(layout.dataDirectories, true);
+            peers = NodesEntry.readSystemTable(layout.dataDirectories, null, true);
             peersRead = true;
             if (peers.isEmpty() && local != null)
                 findings.add(info("NO_PEERS", "system.peers records no peer: this node is counted as a single node"));
@@ -427,8 +425,12 @@ final class NodeInspector
     /** Whether a recorded release is of the source release: DSE 6's {@code 4.0.0.x}, DSE 5.1's {@code 3.11.3.x}. */
     private boolean isSourceRelease(CassandraVersion release)
     {
-        if (!dse51)
-            return DseCompat.isDse6ReleaseVersion(release);
+        return dse51 ? isDse51Release(release) : DseCompat.isDse6ReleaseVersion(release);
+    }
+
+    /** Whether a recorded release is DSE 5.1's {@code 3.11.3.x}. */
+    static boolean isDse51Release(CassandraVersion release)
+    {
         return release.major == 3 && release.minor == 11 && release.patch == 3 && release.hotfix >= 0;
     }
 
@@ -959,8 +961,22 @@ final class NodeInspector
 
     private void inspectDataDirectories()
     {
+        liveBytesByDataDirectory.putAll(scanDataDirectories(layout.dataDirectories, dse51, true, findings));
+        report.inputs.put("live_sstable_bytes", new LinkedHashMap<>(liveBytesByDataDirectory));
+        checkDiskSpace();
+    }
+
+    /**
+     * Checks the names of the sstables of the data directories, and with {@code solr} that no DSE Search data is left;
+     * returns their size in bytes by data directory.
+     */
+    static Map<String, Long> scanDataDirectories(List<File> dataDirectories, boolean dse51, boolean solr,
+                                                 List<Finding> findings)
+    {
+        Map<String, Long> liveBytesByDataDirectory = new LinkedHashMap<>();
+        List<String> unreadableTransactionLogs = new ArrayList<>();
         Map<String, Map<String, List<String>>> formatProblemsFound = new TreeMap<>();
-        for (File dataDirectory : layout.dataDirectories)
+        for (File dataDirectory : dataDirectories)
         {
             if (!dataDirectory.isDirectory())
             {
@@ -969,7 +985,7 @@ final class NodeInspector
                 continue;
             }
             File solrData = new File(dataDirectory, DseNonCoreTraces.SOLR_DATA);
-            if (solrData.exists())
+            if (solr && solrData.exists())
                 findings.add(blocking("SOLR_DATA", "the DSE Search data directory " + solrData + " exists"));
             long bytes = 0;
             try
@@ -984,7 +1000,8 @@ final class NodeInspector
                     {
                         try
                         {
-                            bytes += inspectTableDirectory(keyspace.name() + '.' + tableName(table.name()), table, formatProblemsFound);
+                            bytes += inspectTableDirectory(keyspace.name() + '.' + tableName(table.name()), table,
+                                                           dse51, formatProblemsFound, unreadableTransactionLogs);
                         }
                         catch (RuntimeException e)
                         {
@@ -1020,8 +1037,7 @@ final class NodeInspector
             findings.add(warning("TXN_LOG_UNREADABLE",
                                  "transaction logs that cannot be read, every sstable of their directory checked: " +
                                  list(unreadableTransactionLogs)));
-        report.inputs.put("live_sstable_bytes", new LinkedHashMap<>(liveBytesByDataDirectory));
-        checkDiskSpace();
+        return liveBytesByDataDirectory;
     }
 
     /** The table of a table directory: {@code <table>} of {@code <table>-<id>}, or the name of a directory without an id. */
@@ -1033,7 +1049,9 @@ final class NodeInspector
     }
 
     /** Checks the sstables of a table directory (and of its secondary index directories); returns their size in bytes. */
-    private long inspectTableDirectory(String table, File directory, Map<String, Map<String, List<String>>> problems)
+    private static long inspectTableDirectory(String table, File directory, boolean dse51,
+                                              Map<String, Map<String, List<String>>> problems,
+                                              List<String> unreadableTransactionLogs)
     {
         long bytes = 0;
         for (File file : directory.listUnchecked(f -> true))
@@ -1042,7 +1060,8 @@ final class NodeInspector
             {
                 // .<index name> holds the sstables of a legacy secondary index; snapshots and backups are not live
                 if (file.name().startsWith("."))
-                    bytes += inspectTableDirectory(table + " (index " + file.name().substring(1) + ')', file, problems);
+                    bytes += inspectTableDirectory(table + " (index " + file.name().substring(1) + ')', file, dse51,
+                                                   problems, unreadableTransactionLogs);
                 continue;
             }
             bytes += file.length();
@@ -1226,9 +1245,10 @@ final class NodeInspector
                 try
                 {
                     // the names of the parameters only: the values of an encryption may hold key material
-                    Map<String, Object> parameters = hintsFileParameters(file.toPath());
-                    if (!parameters.isEmpty())
-                        compressed.add(file.name() + " (" + String.join(", ", new TreeSet<>(parameters.keySet())) + ')');
+                    HintsFileHeader header = hintsFileHeader(file.toPath());
+                    if (header != null && !header.parameters.isEmpty())
+                        compressed.add(file.name() + " (" +
+                                       String.join(", ", new TreeSet<>(header.parameters.keySet())) + ')');
                 }
                 catch (IOException | RuntimeException e)
                 {
@@ -1281,26 +1301,43 @@ final class NodeInspector
             findings.add(dse51 ? blocking("NON_DSE_HINTS", notDseFiles) : warning("NON_DSE_HINTS", notDseFiles));
     }
 
+    /** The descriptor of a hints file: its version, its target and its parameters (compression or encryption). */
+    static final class HintsFileHeader
+    {
+        final int version;
+        final UUID hostId;
+        final Map<String, Object> parameters;
+
+        HintsFileHeader(int version, UUID hostId, Map<String, Object> parameters)
+        {
+            this.version = version;
+            this.hostId = hostId;
+            this.parameters = parameters;
+        }
+    }
+
     /**
-     * The parameters (compression or encryption) of a DSE hints file's descriptor, read as {@code HintsDescriptor}
-     * lays it out, whose reader is not public; empty for an empty file.
+     * The descriptor of a DSE hints file, read as {@code HintsDescriptor} lays it out, whose reader is not public; null
+     * for an empty file.
      * @throws IOException when the descriptor is cut short or fails a checksum
      */
-    @VisibleForTesting
-    static Map<String, Object> hintsFileParameters(Path file) throws IOException
+    @Nullable
+    static HintsFileHeader hintsFileHeader(Path file) throws IOException
     {
         if (Files.size(file) == 0)
-            return Map.of();
+            return null;
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(file, StandardOpenOption.READ))))
         {
             CRC32 crc = new CRC32();
-            FBUtilities.updateChecksumInt(crc, in.readInt());
+            int version = in.readInt();
+            FBUtilities.updateChecksumInt(crc, version);
+            long[] values = new long[3];
             for (int i = 0; i < 3; i++)
             {
                 // the timestamp and the two halves of the host id, each checksummed low half first
-                long value = in.readLong();
-                FBUtilities.updateChecksumInt(crc, (int) (value & 0xFFFFFFFFL));
-                FBUtilities.updateChecksumInt(crc, (int) (value >>> 32));
+                values[i] = in.readLong();
+                FBUtilities.updateChecksumInt(crc, (int) (values[i] & 0xFFFFFFFFL));
+                FBUtilities.updateChecksumInt(crc, (int) (values[i] >>> 32));
             }
             int length = in.readInt();
             FBUtilities.updateChecksumInt(crc, length);
@@ -1313,7 +1350,7 @@ final class NodeInspector
             crc.update(parameters, 0, length);
             if (in.readInt() != (int) crc.getValue())
                 throw new IOException("the checksum of its parameters does not match");
-            return JsonUtils.fromJsonMap(parameters);
+            return new HintsFileHeader(version, new UUID(values[1], values[2]), JsonUtils.fromJsonMap(parameters));
         }
     }
 
@@ -1433,7 +1470,7 @@ final class NodeInspector
     }
 
     /** The message of the innermost cause of an error, which names what went wrong rather than what failed with it. */
-    private static String rootCause(Throwable e)
+    static String rootCause(Throwable e)
     {
         Throwable root = Throwables.getRootCause(e);
         return root.getClass().getSimpleName() + ": " + root.getMessage();
