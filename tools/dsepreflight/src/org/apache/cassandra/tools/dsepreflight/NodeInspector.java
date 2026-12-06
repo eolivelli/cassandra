@@ -54,6 +54,8 @@ import org.apache.cassandra.config.DseCompatibilityConfig;
 import org.apache.cassandra.db.Directories;
 import org.apache.cassandra.db.commitlog.CommitLogDescriptor;
 import org.apache.cassandra.db.lifecycle.LifecycleTransaction;
+import org.apache.cassandra.dht.IPartitioner;
+import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.io.sstable.SSTableIdFactory;
 import org.apache.cassandra.io.sstable.SequenceBasedSSTableId;
@@ -80,7 +82,8 @@ import static org.apache.cassandra.tools.dsepreflight.NodeLayout.isTrue;
 
 /**
  * The preflight inspection of one DSE node: reads its files ({@link NodeLayout}), runs every check and fills the
- * {@link NodeReport}. Nothing is written: the files are opened for reading only, and the directories are only listed.
+ * {@link NodeReport}. Nothing is written: the files are opened for reading only, the sstables without validation (see
+ * {@link DseTableReader}), and the directories are only listed.
  */
 final class NodeInspector
 {
@@ -111,6 +114,10 @@ final class NodeInspector
     @Nullable
     private NodesEntry local;
     private List<NodesEntry> peers = List.of();
+    /** whether nodes/peers could be read, a missing file read as no peer */
+    private boolean peersRead;
+    /** whether nodes/peers is missing, read as a single node with a data center */
+    private boolean peersFileMissing;
     @Nullable
     private CassandraVersion localRelease;
     private final Map<String, Long> liveBytesByDataDirectory = new LinkedHashMap<>();
@@ -151,9 +158,28 @@ final class NodeInspector
 
         guarded("nodes/local and nodes/peers", this::inspectNodesFiles);
         guarded("cassandra.yaml and dse.yaml", this::inspectConfiguration);
+        SchemaInspector schema = new SchemaInspector(layout.dataDirectories, dsefsKeyspace(), partitioner(),
+                                                     isTrue(get(layout.dseConf, "system_info_encryption", "enabled")),
+                                                     nodesByDataCenter(),
+                                                     nodesWithoutDataCenter(), local != null && peersRead, findings);
+        guarded("the schema", schema::inspect);
+        guarded("the access controls", schema::checkAccessControls);
+        if (schema.schemaRead)
+        {
+            Map<String, Object> summary = new LinkedHashMap<>();
+            summary.put("keyspaces", schema.keyspaceCount);
+            summary.put("tables", schema.tableCount);
+            summary.put("views", schema.viewCount);
+            summary.put("keyspace_names", schema.keyspaceNames());
+            report.inputs.put("schema", summary);
+        }
+
         guarded("the data directories", this::inspectDataDirectories);
         guarded("the hints directory", this::inspectHints);
         guarded("the commit log directory", this::inspectCommitLog);
+        findings.add(info("SSTABLES_ONLY",
+                          "system_schema and system_auth are read from their sstables, without what DSE has not " +
+                          "flushed"));
         guarded("the metadata directory", this::inspectMetadataDirectory);
 
         findings.sort(Comparator.comparing(f -> f.severity));
@@ -218,6 +244,12 @@ final class NodeInspector
         try
         {
             peers = NodesEntry.readPeers(nodes);
+            peersRead = true;
+            // a DSE 6.9.26 node that never had a peer writes no nodes/peers; uncounted without a local data center
+            peersFileMissing = !Files.exists(nodes.resolve("peers")) && local != null && local.dataCenter != null;
+            if (peersFileMissing)
+                findings.add(info("NO_PEERS_FILE",
+                                  "no nodes/peers in " + nodes + ": this node is counted as a single node"));
         }
         catch (RuntimeException e)
         {
@@ -368,6 +400,31 @@ final class NodeInspector
                                                          "is not a version: " + list(unknown)));
     }
 
+    /**
+     * The nodes of each data center, this node included, as {@code nodes/local} and {@code nodes/peers} record them; a
+     * node whose data center is not recorded is not counted.
+     */
+    private Map<String, Integer> nodesByDataCenter()
+    {
+        Map<String, Integer> nodes = new TreeMap<>();
+        if (local != null && local.dataCenter != null)
+            nodes.merge(local.dataCenter, 1, Integer::sum);
+        for (NodesEntry peer : peers)
+            if (peer.dataCenter != null)
+                nodes.merge(peer.dataCenter, 1, Integer::sum);
+        return nodes;
+    }
+
+    /** The nodes of {@code nodes/local} and {@code nodes/peers} without a data center. */
+    private int nodesWithoutDataCenter()
+    {
+        int nodes = local != null && local.dataCenter == null ? 1 : 0;
+        for (NodesEntry peer : peers)
+            if (peer.dataCenter == null)
+                nodes++;
+        return nodes;
+    }
+
     // ---- cassandra.yaml and dse.yaml ----
 
     private void inspectConfiguration()
@@ -438,6 +495,29 @@ final class NodeInspector
         if (solrDataDir != null && Files.exists(Path.of(solrDataDir)))
             findings.add(blocking("SOLR_DATA", "the DSE Search data directory " + solrDataDir +
                                                " (solr_data_dir in dse.yaml) exists"));
+    }
+
+    /** DSE's partitioner, {@code Murmur3Partitioner} when unset or not in this build (reported by the config check). */
+    private IPartitioner partitioner()
+    {
+        String name = getString(layout.cassandraConf, "partitioner");
+        try
+        {
+            return name == null ? Murmur3Partitioner.instance : FBUtilities.newPartitioner(name);
+        }
+        catch (RuntimeException e)
+        {
+            return Murmur3Partitioner.instance;
+        }
+    }
+
+
+    /** The DSEFS keyspace named in {@code dse.yaml} when it is not DSE's default, else null. */
+    @Nullable
+    private String dsefsKeyspace()
+    {
+        String name = getString(layout.dseConf, "dsefs_options", "keyspace_name");
+        return name == null || name.equals("dsefs") ? null : name;
     }
 
     private void checkAuthentication(Map<String, Object> yaml, Map<String, Object> dse)
@@ -975,9 +1055,16 @@ final class NodeInspector
         {
             List<String> items = new ArrayList<>();
             notInRing.forEach((hostId, files) -> items.add(hostId + ": " + files + " file(s)"));
-            findings.add(warning("PENDING_HINTS",
-                                 "DSE hints files for host ids neither in nodes/local nor in nodes/peers: " +
-                                 list(items)));
+            // without nodes/local and nodes/peers a host id may be of a peer or of this node: an info, not a warning
+            if (local != null && peersRead)
+                findings.add(warning("PENDING_HINTS",
+                                     "DSE hints files for host ids neither in nodes/local nor in nodes/peers: " +
+                                     list(items) +
+                                     (peersFileMissing ? "; nodes/peers is missing (NO_PEERS_FILE)" : "")));
+            else
+                findings.add(info("PENDING_HINTS",
+                                  "DSE hints files for host ids not checked, nodes/local or nodes/peers not read: " +
+                                  list(items)));
         }
         if (!compressed.isEmpty())
             findings.add(blocking("HINTS_COMPRESSION", "DSE hints files compressed or encrypted: " + list(compressed)));
