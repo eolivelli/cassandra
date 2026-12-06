@@ -3206,10 +3206,9 @@ This text is version 2.6 of the runbook; `RUNBOOK-DSE51.md` is version 1.3.
 
 ## <a id="r"></a>Appendix R. Where each step went
 
-Made when the runbook was split into `RUNBOOK.md` and this file (version 2.0), and kept up to date since. One row per
-numbered item, step or check of the text above, per bold-titled paragraph that tells the operator to do something, per
-section heading, and per paragraph of rationale or of validation detail, so that every part of the text has a
-destination; several rows share the anchor of the item, step or paragraph they belong to.
+The map from this file to `RUNBOOK.md`: one row per numbered item, step or check of the text above, per bold-titled
+paragraph that tells the operator to do something, per section heading, and per paragraph of rationale or of
+validation detail; several rows share the anchor of the item, step or paragraph they belong to.
 
 Columns:
 - **Anchor**: the id of the explicit anchor (`<a id="…">`) of the row's text in this file; `RUNBOOK.md` uses the same

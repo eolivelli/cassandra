@@ -495,8 +495,8 @@ can take days. What matters instead:
   node.
 - **`MIXED_RELEASES`**, blocking: `the nodes record different release_version: <v> on <nodes>; ...`. Bring every node
   to the same release, 6.9 preferred (P3).
-- **`SCHEMA_DISAGREEMENT`**, blocking: `the nodes record different schema versions: ...`. Wait for schema agreement
-  (`nodetool describecluster` shows one version), then run the tool on every node again.
+- **`SCHEMA_DISAGREEMENT`**, blocking: `the nodes record different schema versions: <v> on <nodes>; ...`. Wait for
+  schema agreement (`nodetool describecluster` shows one version), then run the tool on every node again.
 - **`CLUSTER_NAMES`**, blocking: `the reports come from more than one cluster: ...`. Aggregate the reports of one
   cluster at a time.
 - **`MIXED_STORAGE_PORTS`**, blocking: `the DSE nodes differ in their storage_port: 7000 on <nodes>; 7010 on
