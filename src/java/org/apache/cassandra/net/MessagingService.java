@@ -391,7 +391,7 @@ public class MessagingService extends MessagingServiceMBeanImpl implements Messa
     @VisibleForTesting
     MessagingService(boolean testOnly)
     {
-        this(testOnly, new EndpointMessagingVersions(!testOnly),
+        this(testOnly, new EndpointMessagingVersions(),
              CUSTOM_MESSAGING_METRICS_PROVIDER_PROPERTY.isPresent() ?
                 FBUtilities.construct(CUSTOM_MESSAGING_METRICS_PROVIDER_PROPERTY.getString(), "Messaging Metrics Provider") :
                 new MessagingMetrics());
@@ -781,6 +781,8 @@ public class MessagingService extends MessagingServiceMBeanImpl implements Messa
 
     public void listen()
     {
+        // before any connection: the DSE 6 peers are not sent the 4.0-style first message DSE fails to parse
+        DseDialectVersions.seedFromSavedPeers(versions);
         inboundSockets.open();
     }
 

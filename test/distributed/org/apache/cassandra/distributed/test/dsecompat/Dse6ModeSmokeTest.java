@@ -29,7 +29,6 @@ import org.junit.Test;
 import org.junit.runners.MethodSorters;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
@@ -42,6 +41,7 @@ import org.awaitility.Awaitility;
 import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_CURRENT_VERSION;
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
+import static org.apache.cassandra.config.DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -51,7 +51,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * version {@code ca}.
  * <p>
  * As on a real upgrade, the node enters the mode on a restart, on data it wrote before (first started without the
- * mode on DSE-readable storage settings).
+ * mode on DSE-readable storage settings), and the schema freeze of the mode is lifted by its property for the table.
  * <p>
  * The mode sets {@code cassandra.trie_index_format_version} as a system property, which the in-JVM
  * instances share: every test restores it, so that the order of the tests does not matter. The tests run
@@ -80,7 +80,6 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
             NodeToolResult status = cluster.get(1).nodetoolResult("compatstatus");
             status.asserts().success();
             assertThat(status.getStdout()).contains("Storage compatibility mode   : DSE_6_9");
-            assertThat(status.getStdout()).contains("SSTable format written       : bti-bb");
             String announced = "Running in storage_compatibility_mode DSE_6_9: the node writes trie bb sstables";
             assertThat(cluster.get(1).logs().grep(announced).getResult()).hasSize(1);
         }
@@ -112,12 +111,10 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
             status.asserts().success();
             String out = status.getStdout();
             assertThat(out).contains("Storage compatibility mode   : DSE_6_8");
-            assertThat(out).contains("SSTable format written       : bti-bb");
 
             // announced once the written version is verified, with that version: once, at the start in the mode
             String announced = "Running in storage_compatibility_mode DSE_6_8: the node writes trie bb sstables with " +
-                               "numeric generations and requires paxos_variant v1, until " +
-                               "storage_compatibility_mode is changed";
+                               "numeric generations and speaks the pre-4.0 dialect with DSE 6 peers";
             assertThat(cluster.get(1).logs().grep(announced).getResult()).hasSize(1);
         }
     }
@@ -133,11 +130,9 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
         {
             NodeToolResult status = cluster.get(1).nodetoolResult("compatstatus");
             status.asserts().success();
-            assertThat(status.getStdout()).contains("Storage compatibility mode   : HCD_1");
-            assertThat(status.getStdout()).contains("SSTable format written       : bti-cc");
+            assertThat(status.getStdout()).contains("Storage compatibility mode   : HCD_1")
+                                          .contains("DSE peers                    : 0");
             assertThat(cluster.get(1).logs().grep("Running in storage_compatibility_mode").getResult()).isEmpty();
-            List<String> lines = Arrays.stream(status.getStdout().split("\n")).map(String::trim).collect(Collectors.toList());
-            assertThat(lines).anyMatch(l -> l.startsWith("Peers with a known version"));
 
             List<String> dataFiles = writeAndFlush(cluster, true);
             // the default trie version, cc, and uuid sstable identifiers (enabled by the in-JVM default configuration)
@@ -165,7 +160,7 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
                                  .createWithoutStarting();
         try
         {
-            String bbVersion = InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION;
+            String bbVersion = DSE_6_TRIE_INDEX_FORMAT_VERSION;
             try (WithProperties bb = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, bbVersion))
             {
                 cluster.startup();
