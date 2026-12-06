@@ -40,6 +40,7 @@ import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.StartupChecksOptions;
 import org.apache.cassandra.distributed.shared.WithProperties;
+import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.gms.ApplicationState;
@@ -63,8 +64,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The startup checks of the DSE 6 compatibility mode: what {@code DSE_6} refuses to find on disk, the upgrade marker
- * it writes once every check has passed, the refusal of {@code NONE} while the marker exists, and the DSE version
- * {@code DSE_6} gossips to DSE nodes (with the state it starts gossiping with).
+ * it writes once every check has passed, the refusal of {@code NONE} (and {@code DSE_5_1}) while the marker exists,
+ * and the DSE version {@code DSE_6} gossips to DSE nodes (with the state it starts gossiping with).
  * <p>
  * The JVM of this class (unit tests fork per class) initialises the trie format at version {@code bb}, as
  * {@code DSE_6} does on a real node, so that {@link StartupChecks#checkSSTablesFormat} rejects newer trie files the
@@ -337,7 +338,11 @@ public class Dse6StartupChecksTest
         assertThat(DseStartupChecks.isSSTableUnreadableByDse6("ca-1-bti-Data.db")).isTrue();
     }
 
-    /** The names of the files DSE 6.8.65 and 6.9.26 wrote: none of them is taken for one written without the mode. */
+    /**
+     * The names of the files DSE 6.8.65 and 6.9.26 wrote: none of them is taken for one written without the mode. The
+     * fixtures of DSE 5.1.51 (the files and directories named {@code dse-5.1.51*}), which {@code DSE_6} does not
+     * read, are left out.
+     */
     @Test
     public void theFilesDseWroteAreNotFlagged() throws IOException
     {
@@ -345,7 +350,9 @@ public class Dse6StartupChecksTest
         List<String> segments;
         try (Stream<Path> files = Files.walk(DseFixtures.ROOT))
         {
-            List<String> names = files.filter(Files::isRegularFile).map(p -> p.getFileName().toString()).collect(Collectors.toList());
+            List<String> names = files.filter(Files::isRegularFile)
+                                      .filter(p -> !Dse51Fixtures.isDse51Fixture(p))
+                                      .map(p -> p.getFileName().toString()).collect(Collectors.toList());
             sstables = names.stream().filter(n -> Descriptor.isValidFile(new File(n))).collect(Collectors.toList());
             // the fixtures keep the segments compressed
             segments = names.stream().filter(n -> n.startsWith("CommitLog-")).map(n -> n.replaceFirst("\\.gz$", "")).collect(Collectors.toList());
@@ -488,6 +495,17 @@ public class Dse6StartupChecksTest
                     " exists or cannot be checked: check or delete it once every node runs this software, or set -D" +
                     STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey() + "=true")
         .satisfies(e -> assertThat(((StartupException) e).returnCode).isEqualTo(StartupException.ERR_WRONG_CONFIG));
+    }
+
+    /** DSE_5_1 does not talk to DSE 6 peers either. */
+    @Test
+    public void dse51IsRefusedWhileTheMarkerExists() throws Exception
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        assertThat(DseUpgradeMarker.writeIfAbsent()).isTrue();
+        assertThatThrownBy(() -> checkDsePeersWithoutFlag.execute(OPTIONS))
+        .isInstanceOf(StartupException.class)
+        .hasMessageStartingWith("storage_compatibility_mode is DSE_5_1 but the DSE 6 upgrade marker ");
     }
 
     @Test
