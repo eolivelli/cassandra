@@ -354,6 +354,52 @@ public class Verb
         return handler.get() == ResponseVerbHandler.instance;
     }
 
+    /** The Cassandra 3.0 request ids a DSE 6 peer maps to a verb of its own at version 11; no other is sent or read. */
+    private static final int[] PRE40_REQUEST_IDS = { 0, 1, 2, 3, 5, 6, 9, 14, 15, 16, 18, 19, 20, 22, 24, 27, 28, 29, 31, 33, 34, 35 };
+
+    /**
+     * True when a peer speaking the pre-4.0 dialect (DSE 6 compatibility mode) can receive this verb: every response,
+     * and the requests whose id is one of {@link #PRE40_REQUEST_IDS}. A request without a 3.0 id (Paxos v2, repair
+     * sessions, ping, multi-range and other DS-only reads, custom verbs) must never reach such a peer.
+     */
+    public boolean existsInPre40Dialect()
+    {
+        if (this == REQUEST_RSP || this == INTERNAL_RSP || this == FAILURE_RSP || isResponse())
+            return true;
+        return kind != CUSTOM && Arrays.binarySearch(PRE40_REQUEST_IDS, id) >= 0;
+    }
+
+    /**
+     * True for a verb a peer speaking the pre-4.0 dialect (DSE 6 compatibility mode) sends: the generic responses
+     * {@link #REQUEST_RSP} and {@link #INTERNAL_RSP}, and the requests whose id is one of {@link #PRE40_REQUEST_IDS}.
+     * {@link #toPre40Verb()} gives no other verb.
+     */
+    boolean isSentInPre40Dialect()
+    {
+        if (this == REQUEST_RSP || this == INTERNAL_RSP)
+            return true;
+        return kind != CUSTOM && !isResponse() && Arrays.binarySearch(PRE40_REQUEST_IDS, id) >= 0;
+    }
+
+    /**
+     * The verb a pre-4.0 peer (DSE 6 mode) sees: a request keeps its 3.0 id, a response becomes {@link #REQUEST_RSP},
+     * or {@link #INTERNAL_RSP} when urgent or a failure, as the peer routes responses by message id.
+     *
+     * @throws UnsupportedOperationException for a request the dialect lacks, before anything is written
+     */
+    Verb toPre40Verb()
+    {
+        if (this == REQUEST_RSP || this == INTERNAL_RSP)
+            return this;
+        if (this == FAILURE_RSP)
+            return INTERNAL_RSP;
+        if (isResponse())
+            return priority == P0 ? INTERNAL_RSP : REQUEST_RSP;
+        if (!existsInPre40Dialect())
+            throw new UnsupportedOperationException("Verb " + name + " (id " + id + ") does not exist in the pre-4.0 dialect and cannot be sent to a DSE 6 peer");
+        return this;
+    }
+
     @VisibleForTesting
     Supplier<? extends IVerbHandler<?>> unsafeSetHandler(Supplier<? extends IVerbHandler<?>> handler) throws NoSuchFieldException, IllegalAccessException
     {

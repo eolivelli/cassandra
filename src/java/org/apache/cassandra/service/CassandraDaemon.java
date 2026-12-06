@@ -61,6 +61,7 @@ import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.metrics.CassandraMetricsRegistry;
 import org.apache.cassandra.metrics.DefaultNameFactory;
+import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.StartupClusterConnectivityChecker;
 import org.apache.cassandra.nodes.Nodes;
 import org.apache.cassandra.schema.Schema;
@@ -302,6 +303,16 @@ public class CassandraDaemon
             throw e;
         }
 
+        // before the keyspaces are opened, so that no sstable of a DSE feature is read
+        try
+        {
+            DseNonCoreTraces.verifyAtStartup();
+        }
+        catch (StartupException e)
+        {
+            exitOrFail(e.returnCode, e.getMessage(), e.getCause());
+        }
+
         setupVirtualKeyspaces();
 
         try
@@ -392,6 +403,16 @@ public class CassandraDaemon
         // Prepared statements
         QueryProcessor.instance.preloadPreparedStatements();
 
+        // reads system_auth: after the schema load and the commit log replay, before the node joins the ring
+        try
+        {
+            DseAccessControlCheck.verifyAtStartup();
+        }
+        catch (StartupException e)
+        {
+            exitOrFail(e.returnCode, e.getMessage(), e.getCause());
+        }
+
         // Server-side half of the nodetool extensions (see NodeToolServerExtension): typically registers the MBeans
         // that the commands contributed through NodeToolExtension talk to. Runs before the node joins the ring, so
         // that those commands are available while it bootstraps, like the built-in ones.
@@ -423,6 +444,8 @@ public class CassandraDaemon
 
         if (!FBUtilities.getBroadcastAddressAndPort().equals(InetAddressAndPort.getLoopbackAddress()))
             Gossiper.waitToSettle();
+        // DSE 6 mode: warns when no DSE peer is left (a no-op otherwise)
+        DsePeers.warnIfNoneKnownAtStartup();
 
         StorageService.instance.doAuthSetup(false);
 
@@ -476,19 +499,19 @@ public class CassandraDaemon
     }
 
     /**
-     * Runs {@link StartupChecks#verifyBeforeCommitLogStart}; a refusal exits, or throws when the daemon runs managed,
+     * Runs {@link DseStartupChecks#beforeCommitLogStart}; a refusal exits, or throws when the daemon runs managed,
      * as with {@link #runStartupChecks}.
      * <p>
      * DSE compatibility: the refusal of a start while DSE peers may remain comes before the commit log starts and
      * creates its first segments, which, written with {@code storage_compatibility_mode} {@code NONE} or
      * {@code UPGRADING}, the start in the mode of the DSE upgrade would then refuse
-     * ({@link StartupChecks#verifyBeforeCommitLogStart}).
+     * ({@link DseStartupChecks#beforeCommitLogStart}).
      */
     public void runStartupChecksBeforeCommitLogStart()
     {
         try
         {
-            StartupChecks.verifyBeforeCommitLogStart(DatabaseDescriptor.getStartupChecksOptions());
+            DseStartupChecks.beforeCommitLogStart(DatabaseDescriptor.getStartupChecksOptions());
         }
         catch (StartupException e)
         {
