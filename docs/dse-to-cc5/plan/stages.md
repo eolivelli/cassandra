@@ -1753,6 +1753,10 @@ is accepted; (3) the code's wording goes to the next code round, a queued item (
 round"), with no change to the runbook. The status wording of `RUNBOOK.md` (its status block), `RUNBOOK-REFERENCE.md`
 (the paragraph "The split" of Header history), `OVERVIEW.md` (section 6) and `README.md` now says approved;
 `tools/check-runbook-split.sh` still passes. Stage 14b is done.
+
+After the simplification round (2026-12-06) the six documents were brought in line with the simplified code
+(`plan/patches.md` section 10.3); the split check passes on the documents (its two remaining failures are runbook
+mentions in test comments of the code).
 *Update (2026-10-21, decision 3cv):* the reference is no longer version 1.2's text word for word: it carries the
 approved corrections and no ids, so check (g) of `tools/check-runbook-split.sh` now checks that the five user-facing
 documents hold no id of the project (questions, answers, decisions, local runs, milestones, stages, test classes,

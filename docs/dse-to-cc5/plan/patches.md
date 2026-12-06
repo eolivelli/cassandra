@@ -11158,3 +11158,45 @@ for byte those of the source, author and committer `Enrico Olivelli <enrico.oliv
    refresh of P39, is the owner's call. Until then the five documents do not change.
    *Answered (3es, 2026-11-17): the check ran locally on 2026-11-16 (P40's entry, "Not proven"), its result is in the
    reference's Validated list and its section 2, approved by the owner; no "Not validated" entry is needed.*
+
+### 10.3 The documents after the simplification round (2026-12-06)
+
+The six reader documents follow the simplified series (top: P38 `673f0404142`): every row of the round's docs ledger
+applied or recorded as nothing to change, every quoted text checked against that code, the remedies of every preflight
+finding (both profiles) in `PREFLIGHT.md` and of every refusal in the runbooks' appendix A, the DSE yaml -> HCD yaml
+mapping in `RUNBOOK.md` section 3b step 3 (the preflight no longer prints it). New operator rules: a lost node is
+assassinated (removenode refused), repair after the upgrade; role and permission statements frozen with the schema; no
+grant change between the preflight and the end of the upgrade; peers' workloads checked by the preflight only; DSE
+hints delivered in place; DSE 5.1: nodes added or replaced only after the permission index fill is logged,
+`nodetool upgradesstables` on every node before any rollback, `nodetool scrub --reinsert-overflowed-ttl` on DSE 5.1
+before the upgrade, a write at `ANY` whose hint is refused times out. `RUNBOOK.md` 2.6, `RUNBOOK-DSE51.md` 1.3.
+`tools/check-runbook-split.sh`: labels of `s6-paxos` and `s6-batch` follow the new headings. Working notes, checklist
+and open items: `~/hcd608-rework/simplify/wp17-docs/` (not committed). Lab: nothing of this round ran on real DSE.
+
+Then the local DSE 5.1.51 lab of the simplified code (`~/hcd608-rework/simplify/lab-dse51/REPORT.md`, 2026-12-06),
+its document findings 3, 7, 8, 9, 10 and 12: `dse_security` in DSE 5.1's section 1 item 7 (logins of DSE 5.1 read it),
+a check of it in DSE 6's item 7; section 4 step 2 of `RUNBOOK-DSE51.md` counts the hints files by host id
+(`listpendinghints` omits an open file); the PKCS12 truststore recipe in `SECURITY.md` section 5; `PROXY_GRANT` as
+DSE's automatic grants; the refused hint at `ANY` named as a hint too large; the harmless log lines, no marker line on a
+re-upgrade, the `pre-scrub` snapshots. With them the docs ledger's last two rows: DSE 6 hints files in the DSE 6 modes
+only, and the `DSE peers` of `nodetool compatstatus` in every mode. Findings 1, 2, 4, 5, 6 and 11 are product or tool
+items, not applied here.
+
+Then the local DSE 6.9.26 lab of the simplified code (`~/hcd608-rework/simplify/lab-dse6/REPORT.md`, 2026-12-06), its
+document findings: `SSTABLE_WITHOUT_TOC` written as blocking (the tool change follows), remedy `nodetool
+upgradesstables -a` on DSE and the inspection again after the full repairs, and section 6 "The first start exits"
+(`s6-first-start`, new anchor, label added to `tools/check-runbook-split.sh`); the gossip pause of `assassinate`; the
+`No DSE6 peer metadata` WARN on every node (the reference still quoted an old text); the hints directory instead of
+`listpendinghints` (`error: null`, open file); A.2's import WARN not seen on a re-upgrade; a live seed needed to start;
+the handshake ERRORs caused by this software's tools on DSE nodes; the `REVOKE ALL` warning, `IF [NOT] EXISTS`
+statements that change nothing, the NodeSync reconnections, `describecluster` on an upgraded node, the
+`paxos-reads-local-serial.cql` name. `dse_security` on DSE 6 stays a check.
+
+Then the document rows of the code fixes for the two labs (`~/hcd608-rework/simplify/wp18-labfix/docs-rows.md`, code at
+`278f2db89b8`): the DSE 5.1 rollback with internode TLS while the other nodes run HCD 2.0, validated; the rollback of a
+node refused at its start with the new `COMMITLOG_UNFLUSHED` text; `ROLLBACK_REMOVES`/`ROLLBACK_KEEPS` as section 4
+step 6; `SSTABLE_WITHOUT_TOC` blocking in the DSE 5.1 rollback check; the launcher's `DSE_HOME` not passed to
+`--aggregate`; the 10 s connectivity WARN out of the expected lists. No note: `repair_history` without
+`coordinator_port`/`participants_v2` (repairs are refused in the mode, so nobody sees it). The two `main` fixes (partial
+bti sstables, `listpendinghints` of an unknown host) are not in this code: the documents keep the rewrite and the
+hints-directory checks. The split check passes against `278f2db89b8`.

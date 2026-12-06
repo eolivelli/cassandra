@@ -213,11 +213,12 @@ s5-f2|F2.|scheme|s5
 s5-f3|F3.|scheme|s5
 s5-f4|F4.|scheme|s5
 s6|6. Troubleshooting|scheme|-
-s6-paxos|Cannot decode system.paxos|accepted|s6
+s6-paxos|Not a DSE 6 messaging version|accepted|s6
 s6-variant|requires paxos_variant v1|accepted|s6
-s6-batch|of system.batches|accepted|s6
+s6-batch|that cannot be decoded|accepted|s6
 s6-txn|Unexpected files detected|accepted|s6
 s6-tls-dn|After a rollback with internode TLS|accepted|s6
+s6-first-start|The first start exits|accepted|s6
 s6-lost-node|A node lost for good during the upgrade|accepted|s6
 a|Appendix A|accepted|-
 a1|A.1 |scheme|a
