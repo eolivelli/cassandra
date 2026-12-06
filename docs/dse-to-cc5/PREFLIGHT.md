@@ -245,9 +245,10 @@ change between the preflight and the end of the upgrade.
   HCD 2.0, in HCD 2.0's `lib` directory, or use `PasswordAuthenticator`.
 - **`TRANSITIONAL_MODE`**, warning: `authentication_options.transitional_mode is <m> in dse.yaml`. Make every client
   log in with valid credentials, then `transitional_mode: disabled`.
-- **`PROXY_GRANT`**, warning: `DSE proxy authentication grants: <list>` (DSE gives them to the creator of every role,
-  so most clusters have them). Make every application that uses proxy login or execution log in as the role it needs
-  before the upgrade; the grants can stay.
+- **`PROXY_GRANT`**, warning: `DSE proxy authentication grants: <list>`. DSE, 5.1 included, grants `PROXY.EXECUTE`
+  and `PROXY.LOGIN` to the creator of every role, so nearly every cluster has them: harmless unless applications use
+  proxy login or execution. Make every application that does log in as the role it needs before the upgrade; the
+  grants can stay.
 - **`DELEGATION`**, warning: `DSE AUTHORIZE FOR delegations (grantables): <list>`, which HCD 2.0 drops. Grant
   `AUTHORIZE` to the roles that must keep granting, once the upgrade is complete.
 - **`LONE_WRITE_GRANT`**, warning: `DSE UPDATE or TRUNCATE granted alone: <list>`. HCD 2.0 has only `MODIFY` (both),
@@ -860,9 +861,9 @@ node`.
   them, with their companions, out of the hints directory before DSE 5.1 starts, and repair the tables they may hold
   once the cluster runs one release.
 - **`HINTS_VERSION`**, blocking: `hints files of a version DSE 5.1.51 never delivers: <file> (version <v> by its
-  name)|(version N by its descriptor)`. Start HCD 2.0 again on this node and let it deliver them (`nodetool
-  listpendinghints`, the targets up), or remove them with their companions and repair the tables they hold once the
-  cluster runs one release; then drain the node and run the check again.
+  name)|(version N by its descriptor)`. Start HCD 2.0 again on this node and let it deliver them (the targets up, until
+  the files are gone from the hints directory), or remove them with their companions and repair the tables they hold
+  once the cluster runs one release; then drain the node and run the check again.
 - **`HINTS_DAMAGED`**, blocking: `hints files of version 1 DSE 5.1.51 would set aside as corrupt or never deliver:
   <file> (<reason>)`. DSE 5.1.51 would apply its disk failure policy (`stop` in the `cassandra.yaml` it ships, which
   stops the node's transports): move them, with their companions, out of the hints directory before DSE 5.1 starts,
@@ -877,12 +878,12 @@ node`.
   the tables of their targets once the cluster runs one release.
 - **`HINTS`**, info: `hints files of version 1, kept: <host> (<address>, release <r>): n file(s)`. DSE 5.1.51
   delivers them.
-- **`HINTS_FOR_HCD`**, warning: `hints files for targets system.peers does not show running DSE 5.1, which DSE
-  5.1.51 does not deliver to: <list>`. DSE 5.1.51 delivers only to a peer that gossips its own schema version, which
-  HCD 2.0 does not: before the drain, let HCD 2.0 deliver them (`nodetool listpendinghints`, the target up);
-  otherwise the rollback goes on and they wait for the target's own rollback, or remove them and repair the tables
-  they hold once the cluster runs one release. DSE 5.1.51 drops at delivery, with no log, a hint older than the
-  smallest `gc_grace_seconds` of its tables: repair those tables if they wait longer.
+- **`HINTS_FOR_HCD`**, warning: `hints files for targets system.peers does not show running DSE 5.1, which DSE 5.1.51
+  does not deliver to: <list>`. DSE 5.1.51 delivers only to a peer that gossips its own schema version, which HCD 2.0
+  does not: before the drain, let HCD 2.0 deliver them (the target up, until the hints directory holds no file for it:
+  `RUNBOOK-DSE51.md` section 4 step 2); otherwise the rollback goes on and they wait for the target's own rollback, or
+  remove them and repair the tables they hold once the cluster runs one release. DSE 5.1.51 drops at delivery, with no
+  log, a hint older than the smallest `gc_grace_seconds` of its tables: repair those tables if they wait longer.
 - **`HINTS_FOR_UNKNOWN_TARGET`**, warning: `hints files for host ids in neither system.local nor system.peers, which
   DSE 5.1.51 never delivers nor removes: <list>`. Find out which node each host id was (`nodetool status` on another
   node); remove the files of a node that left for good, and repair the tables they hold.

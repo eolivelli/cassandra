@@ -632,9 +632,11 @@ small development clusters can be upgraded as they are. With several data center
 many as it has nodes if fewer), keeping a higher replication factor up to the nodes of the data center. The preflight
 (item 0, run after this item) blocks on `system_auth` where a data center has no replica or `LOCAL_QUORUM` cannot be met
 with every node up (`SYSTEM_AUTH_REPLICATION`) *(not validated, unit tests only)*; it does not check the other
-keyspaces, nor the recommended three replicas: check them by hand in `keyspaces.txt`. If no keyspace is to change, write
-it down and go on. Otherwise, in this order *(with one data center or several: not validated on a cluster that already
-holds roles and data)*:
+keyspaces, nor the recommended three replicas: check them by hand in `keyspaces.txt`. With one data center too, check
+`dse_security` there: DSE 5.1 reads a role's options from it at each new login, and a DSE 6 node may do the same; with
+one replica, bring it to the rule of `system_auth` with the steps below, so that new logins through a DSE node do not
+depend on one node. If no keyspace is to change, write it down and go on. Otherwise, in this order *(with one data
+center or several: not validated on a cluster that already holds roles and data)*:
    1. the NodeSync flag is off on these keyspaces' tables (item 6's first part, its check printed `0`);
    2. through one DSE node, per keyspace:
       `ALTER KEYSPACE <keyspace> WITH replication = {'class': 'NetworkTopologyStrategy', '<dc1>': 3, '<dc2>': 3};`

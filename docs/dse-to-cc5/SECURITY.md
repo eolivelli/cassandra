@@ -167,6 +167,17 @@ does not check the TLS settings; check that the two negotiate before the first n
 sides: DSE 5.1.51 on Java 8 and HCD 2.0 on JDK 17 negotiated TLSv1.3, every internode connection was encrypted, none
 fell back to plain text. Not validated: `dc`, `rack`, client TLS.)*
 
+**The truststore for DSE 5.1.** DSE 5.1 opens the truststore without its password, HCD 2.0 opens the same file with
+it, so the certificates in it must be unencrypted; otherwise DSE 5.1 fails with `No trusted certificate found`. A PKCS12
+truststore from a recent `keytool` encrypts them by default; write it this way (or use JKS stores, `store_type: JKS`
+for both):
+```
+keytool -importcert -noprompt -alias <alias> -file <CA certificate> -keystore truststore.p12 -storetype PKCS12 \
+  -storepass <password> -J-Dkeystore.pkcs12.certProtectionAlgorithm=NONE -J-Dkeystore.pkcs12.macAlgorithm=NONE
+```
+Check it: `openssl pkcs12 -in truststore.p12 -info -nokeys -noout -passin pass:` prints `PKCS7 Data` and `Certificate
+bag`, and no `PKCS7 Encrypted data` line.
+
 ## Open items
 
 - Known: `RESTRICT` lives only in `role_permissions.restricted`; RLAC is the `DSE_RLACA` table extension plus

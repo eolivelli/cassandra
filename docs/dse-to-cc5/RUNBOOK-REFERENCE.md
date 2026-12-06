@@ -1135,8 +1135,11 @@ Then section 3 for the first node.
    by hand in `keyspaces.txt`. An upgraded node needs none of them to start or to work (HCD 2.0 writes the traces of
    queries to `system_traces` at `ANY`, does not use DSE's keyspaces, and refuses repairs during the upgrade;
    afterwards it writes the repair history at `ANY`), but logins and permission checks at the local consistency levels,
-   and F3's repair of `system_distributed`, one data center after the other, need replicas in every data center. If no
-   keyspace is to change, write it down and go on. Otherwise, as DSE's own guidance for several data centers says, in
+   and F3's repair of `system_distributed`, one data center after the other, need replicas in every data center. With
+   one data center too, check `dse_security` there: DSE 5.1 reads a role's options from it at each new login (a login
+   through a DSE 5.1 node fails while the only replica of the role's row is down, sessions already open go on), and a
+   DSE 6 node may do the same; with one replica, bring it to the rule of `system_auth` with the steps of this item. If
+   no keyspace is to change, write it down and go on. Otherwise, as DSE's own guidance for several data centers says, in
    this order:
    1. the NodeSync flag is off on every table of these keyspaces: item 6's first part did it (its check printed `0`):
       DSE's repair skips a table whose flag is on;
@@ -1571,7 +1574,7 @@ from the staging (section 3), then 3a.
    unknown tables were skipped` (appendix A.10). Read `system.log` and any `system.log.*.zip` rotated since the upgrade
    started (HCD 2.0 logs in UTC).
 
-   **DSE's hints files.** HCD 2.0 dispatches DSE's hints files
+   **DSE's hints files.** In the DSE 6 modes only, HCD 2.0 dispatches DSE's hints files
    (`<host id>-<ts>-v1.hints`) in place, as it dispatches its own (`<host id>-<ts>-2.hints`), to DSE and upgraded nodes
    alike: a delivered file logs the standard `Finished hinted handoff of file <host id>-<ts>-v1.hints to endpoint
    /<peer>: <host id>` and `Deleted hint file <host id>-<ts>-v1.hints`, within about a minute for each target that is
@@ -2682,9 +2685,11 @@ lines that need no action, and the WARNs of rare file-system failures (they name
 Every refusal of an operation, a request or a DSE trace has one form, `storage_compatibility_mode <mode> refuses
 <what>: <reason>[; found: <list>]`, and is counted under `<what>` by `nodetool compatstatus` (`Requests refused
 (upgrade)`); the configuration refusals of A.1 and A.2 keep their own texts. `<mode>` is the node's
-`storage_compatibility_mode`: `DSE_6_8` or `DSE_6_9`, or `UPGRADING` (or `NONE`) on a node that still knows a DSE peer (a peer at a pre-4.0 messaging version or gossiping DSE's own `NET_VERSION`, unless it left the ring). The
-refusals name no DSE peer: `nodetool compatstatus` lists them (`DSE peers`, one line per peer with its release, its
-`NET_VERSION` or `NET_VERSION unknown`, and its DSE version when gossiped). The reasons: `it is not available while the
+`storage_compatibility_mode`: `DSE_6_8` or `DSE_6_9`, or `UPGRADING` (or `NONE`) on a node that still knows a DSE
+peer (a peer at a pre-4.0 messaging version or gossiping DSE's own `NET_VERSION`, unless it left the ring). The
+refusals name no DSE peer: `nodetool compatstatus` lists the same peers, in every mode, whatever pre-4.0 `NET_VERSION`
+they gossip (`DSE peers`, one line per peer with its release, its `NET_VERSION` or `NET_VERSION unknown`, and its DSE
+version when gossiped). The reasons: `it is not available while the
 upgrade from DSE is in progress` (wait for the switch to `UPGRADING` on every node, section 5), `DSE could not read
 what it writes after a rollback`, `this software does not enforce them` and `this software does not support them;
 remove them on DSE as the preflight report says`.

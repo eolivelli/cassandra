@@ -11172,3 +11172,12 @@ hints delivered in place; DSE 5.1: nodes added or replaced only after the permis
 before the upgrade, a write at `ANY` whose hint is refused times out. `RUNBOOK.md` 2.6, `RUNBOOK-DSE51.md` 1.3.
 `tools/check-runbook-split.sh`: labels of `s6-paxos` and `s6-batch` follow the new headings. Working notes, checklist
 and open items: `~/hcd608-rework/simplify/wp17-docs/` (not committed). Lab: nothing of this round ran on real DSE.
+
+Then the local DSE 5.1.51 lab of the simplified code (`~/hcd608-rework/simplify/lab-dse51/REPORT.md`, 2026-12-06),
+its document findings 3, 7, 8, 9, 10 and 12: `dse_security` in DSE 5.1's section 1 item 7 (logins of DSE 5.1 read it),
+a check of it in DSE 6's item 7; section 4 step 2 of `RUNBOOK-DSE51.md` counts the hints files by host id
+(`listpendinghints` omits an open file); the PKCS12 truststore recipe in `SECURITY.md` section 5; `PROXY_GRANT` as
+DSE's automatic grants; the refused hint at `ANY` named as a hint too large; the harmless log lines, no marker line on a
+re-upgrade, the `pre-scrub` snapshots. With them the docs ledger's last two rows: DSE 6 hints files in the DSE 6 modes
+only, and the `DSE peers` of `nodetool compatstatus` in every mode. Findings 1, 2, 4, 5, 6 and 11 are product or tool
+items, not applied here.
