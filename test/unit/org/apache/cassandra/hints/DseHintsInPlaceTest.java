@@ -223,7 +223,7 @@ public class DseHintsInPlaceTest extends CQLTester
         }
 
         assertThat(warnings()).filteredOn(w -> w.startsWith("Skipped ")).hasSize(2);
-        assertThat(warnings()).filteredOn(w -> w.startsWith("Hints not acknowledged by DSE 6 node " + peer + ": "))
+        assertThat(warnings()).filteredOn(w -> w.startsWith("Hints not acknowledged by DSE node " + peer + ": "))
                               .hasSize(1);
     }
 
@@ -250,7 +250,7 @@ public class DseHintsInPlaceTest extends CQLTester
 
         assertThat(spy.messagesIntercepted()).isPositive();
         assertThat(store.hasFiles()).isTrue();
-        assertThat(warnings()).filteredOn(w -> w.startsWith("Hints not acknowledged by DSE 6 node " + peer + ": "))
+        assertThat(warnings()).filteredOn(w -> w.startsWith("Hints not acknowledged by DSE node " + peer + ": "))
                               .hasSize(1);
     }
 

@@ -95,7 +95,7 @@ public class MixedModeHintsTest extends DseDialectTestBase
                              hintsSucceeded(cluster));
                 assertTrue("the hints file stays", pendingHintsFiles(cluster) > 0);
                 // HCD 1.2 is at version 11: the upgraded node takes it for a DSE 6 node and warns
-                String warn = "Hints not acknowledged by DSE 6 node .*: \\d+ in file .*\\.hints; " +
+                String warn = "Hints not acknowledged by DSE node .*: \\d+ in file .*\\.hints; " +
                               "see RUNBOOK-REFERENCE.md";
                 awaitAsserted(() -> assertFalse("the upgraded node logs the DSE 6 WARN",
                                                 upgraded(cluster).logs().grep(warn).getResult().isEmpty()));
