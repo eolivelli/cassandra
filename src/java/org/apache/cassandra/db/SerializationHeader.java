@@ -54,6 +54,7 @@ import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.ColumnMetadata;
+import org.apache.cassandra.schema.Dse51ColumnTypes;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.serializers.AbstractTypeSerializer;
 import org.apache.cassandra.utils.ByteBufferUtil;
@@ -74,6 +75,9 @@ public class SerializationHeader
 
     private final Map<ByteBuffer, AbstractType<?>> typeMap;
 
+    /** LIVE is written as Cassandra 3.x writes it, for an sstable of a 3.x version ({@link #forSSTableVersion}). */
+    private final boolean pre40LiveDeletionTime;
+
     private SerializationHeader(boolean isForSSTable,
                                 AbstractType<?> keyType,
                                 List<AbstractType<?>> clusteringTypes,
@@ -81,12 +85,24 @@ public class SerializationHeader
                                 EncodingStats stats,
                                 Map<ByteBuffer, AbstractType<?>> typeMap)
     {
+        this(isForSSTable, keyType, clusteringTypes, columns, stats, typeMap, false);
+    }
+
+    private SerializationHeader(boolean isForSSTable,
+                                AbstractType<?> keyType,
+                                List<AbstractType<?>> clusteringTypes,
+                                RegularAndStaticColumns columns,
+                                EncodingStats stats,
+                                Map<ByteBuffer, AbstractType<?>> typeMap,
+                                boolean pre40LiveDeletionTime)
+    {
         this.isForSSTable = isForSSTable;
         this.keyType = keyType;
         this.clusteringTypes = clusteringTypes;
         this.columns = columns;
         this.stats = stats;
         this.typeMap = typeMap;
+        this.pre40LiveDeletionTime = pre40LiveDeletionTime;
     }
 
     public static SerializationHeader makeWithoutStats(TableMetadata metadata)
@@ -160,6 +176,19 @@ public class SerializationHeader
     public RegularAndStaticColumns columns()
     {
         return columns;
+    }
+
+    /**
+     * This header for the rows of an sstable of {@code version}: for a 3.x version (big {@code me}, DSE 5.1), one
+     * that writes LIVE with the local deletion time {@code Integer.MAX_VALUE} its 32-bit readers take for LIVE.
+     */
+    public SerializationHeader forSSTableVersion(Version version)
+    {
+        // a header of another version's writer (a scrub, a stream) does not carry its encoding over
+        boolean pre40 = isForSSTable && version.hasPre40Encoding();
+        if (pre40 == pre40LiveDeletionTime)
+            return this;
+        return new SerializationHeader(isForSSTable, keyType, clusteringTypes, columns, stats, typeMap, pre40);
     }
 
     public boolean hasStatic()
@@ -253,7 +282,9 @@ public class SerializationHeader
         // LIVE DeletionTime has localDeletionTime=Long.MAX_VALUE which overflows the 32-bit delta encoding
         // (Long.MAX_VALUE - minLocalDeletionTime doesn't fit in an int). Write a zero delta instead;
         // the read side recognizes LIVE by markedForDeleteAt == Long.MIN_VALUE.
-        if (dt.isLive())
+        if (dt.isLive() && pre40LiveDeletionTime)
+            out.writeUnsignedVInt32(pre40LiveLocalDeletionTimeDelta());
+        else if (dt.isLive())
             writeLocalDeletionTime(stats.minLocalDeletionTime, out);
         else
             writeLocalDeletionTime(dt.localDeletionTime(), out);
@@ -309,6 +340,15 @@ public class SerializationHeader
             checkDse6SSTableDeletionTime(stats.minLocalDeletionTime);
         else
             UnfilteredSerializer.checkPre40DeletionTime(stats.minLocalDeletionTime, version);
+        return pre40LiveLocalDeletionTimeDelta();
+    }
+
+    /**
+     * For big {@code me}: computed in 32 bits as its reader adds it, so a minimum outside
+     * {@code [0, Integer.MAX_VALUE]} (CASSANDRA-14092 data) wraps as the reader's sum does.
+     */
+    private int pre40LiveLocalDeletionTimeDelta()
+    {
         return Integer.MAX_VALUE - (int) stats.minLocalDeletionTime;
     }
 
@@ -369,6 +409,9 @@ public class SerializationHeader
 
     public long deletionTimeSerializedSize(DeletionTime dt)
     {
+        if (dt.isLive() && pre40LiveDeletionTime)
+            return timestampSerializedSize(dt.markedForDeleteAt())
+                   + TypeSizes.sizeofUnsignedVInt(pre40LiveLocalDeletionTimeDelta());
         return timestampSerializedSize(dt.markedForDeleteAt())
                + localDeletionTimeSerializedSize(dt.isLive() ? stats.minLocalDeletionTime : dt.localDeletionTime());
     }
@@ -829,11 +872,58 @@ public class SerializationHeader
         {
             EncodingStats.serializer.serialize(header.stats, out);
 
+            if (hasPre40TypeNames(version))
+            {
+                writePre40Type(header.keyType, out);
+                out.writeUnsignedVInt32(header.clusteringTypes.size());
+                for (AbstractType<?> type : header.clusteringTypes)
+                    writePre40Type(type, out);
+                writePre40ColumnsWithTypes(header.staticColumns, out);
+                writePre40ColumnsWithTypes(header.regularColumns, out);
+                return;
+            }
+
             typeSerializer.serialize(header.keyType, out);
             typeSerializer.serializeList(header.clusteringTypes, out);
 
             writeColumnsWithTypes(header.staticColumns, out);
             writeColumnsWithTypes(header.regularColumns, out);
+        }
+
+        /** Big {@code me} written in the DSE 5.1 mode names the types as DSE 5.1 parses them. */
+        private static boolean hasPre40TypeNames(Version version)
+        {
+            return version.hasPre40Encoding() && DseCompat.writesForDse51();
+        }
+
+        private static ByteBuffer pre40TypeName(AbstractType<?> type)
+        {
+            return UTF8Type.instance.decompose(Dse51ColumnTypes.sstableTypeName(type));
+        }
+
+        private static void writePre40Type(AbstractType<?> type, DataOutputPlus out) throws IOException
+        {
+            ByteBufferUtil.writeWithVIntLength(pre40TypeName(type), out);
+        }
+
+        private static void writePre40ColumnsWithTypes(Map<ByteBuffer, AbstractType<?>> columns, DataOutputPlus out)
+        throws IOException
+        {
+            out.writeUnsignedVInt32(columns.size());
+            for (Map.Entry<ByteBuffer, AbstractType<?>> entry : columns.entrySet())
+            {
+                ByteBufferUtil.writeWithVIntLength(entry.getKey(), out);
+                writePre40Type(entry.getValue(), out);
+            }
+        }
+
+        private static long sizeofPre40ColumnsWithTypes(Map<ByteBuffer, AbstractType<?>> columns)
+        {
+            long size = TypeSizes.sizeofUnsignedVInt(columns.size());
+            for (Map.Entry<ByteBuffer, AbstractType<?>> entry : columns.entrySet())
+                size += ByteBufferUtil.serializedSizeWithVIntLength(entry.getKey()) +
+                        ByteBufferUtil.serializedSizeWithVIntLength(pre40TypeName(entry.getValue()));
+            return size;
         }
 
         // For SSTables
@@ -854,6 +944,17 @@ public class SerializationHeader
         public int serializedSize(Version version, Component header)
         {
             int size = EncodingStats.serializer.serializedSize(header.stats);
+
+            if (hasPre40TypeNames(version))
+            {
+                long pre40 = ByteBufferUtil.serializedSizeWithVIntLength(pre40TypeName(header.keyType));
+                pre40 += TypeSizes.sizeofUnsignedVInt(header.clusteringTypes.size());
+                for (AbstractType<?> type : header.clusteringTypes)
+                    pre40 += ByteBufferUtil.serializedSizeWithVIntLength(pre40TypeName(type));
+                pre40 += sizeofPre40ColumnsWithTypes(header.staticColumns);
+                pre40 += sizeofPre40ColumnsWithTypes(header.regularColumns);
+                return Math.toIntExact(size + pre40);
+            }
 
             size += typeSerializer.serializedSize(header.keyType);
             size += typeSerializer.serializedListSize(header.clusteringTypes);
