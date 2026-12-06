@@ -125,7 +125,8 @@ and the raw `storage_port`, `ssl_storage_port` and `internode_encryption` of DSE
 `peers`, `findings` (each with `severity`, `code` and `message`), `storage_compatibility_mode` (the value to set,
 absent for a release the upgrade does not take) and `inputs` (the files and directories read, the schema summary, the
 sstable bytes, the free space, the commit log segments by version). The aggregate report (`kind` `aggregate`) and the
-Paxos rollback report (`kind` `paxos_rollback`, `format_version` 1) are described in "4. Aggregate mode" and "5. Paxos rollback mode".
+Paxos rollback report (`kind` `paxos_rollback`, `format_version` 1) are described in "4. Aggregate mode" and "5. Paxos
+rollback mode".
 
 **The screen report** of a node prints a header (node, `DSE release: DSE 6.9.26 (release 4.0.0.6926, installation
 6.9.26)` or `unknown`, and `Peers in nodes/peers: <n>`, `none (no nodes/peers file, see NO_PEERS_FILE)` or
@@ -314,10 +315,10 @@ fail to load shows here first.
   SAI once the upgrade is complete, if needed.
 - **`COMPACT_STORAGE`**, blocking: `tables with COMPACT STORAGE: <list>`. `ALTER TABLE ... DROP COMPACT STORAGE` on
   DSE for each before the upgrade.
-- **`VECTOR_COLUMN`**, blocking: `the table <ks>.<t> has the vector column(s) <columns>[; the indexes on it/them:
-  ...]`. Remove these columns or tables, or move that data by other means, before the upgrade: drop the indexes on a
+- **`VECTOR_COLUMN`**, blocking: `the table <ks>.<t> has the vector column[s] <columns>[; the indexes on it/them: …][;
+  its dropped vector column[s]: …][; its indexes whose target does not parse: …]`. Remove these columns or tables, or move that data by other means, before the upgrade: drop the indexes on a
   column before the column (a vector in the primary key goes only with its table), then `nodetool upgradesstables -a
-  <keyspace> <table>` on every DSE node. Warning: `the table <ks>.<t> has the dropped vector column(s) <columns>`:
+  <keyspace> <table>` on every DSE node. Warning: `the table <ks>.<t> has the dropped vector column[s] <columns>`:
   the same rewrite, unless every sstable of the table was rewritten since the drop. In the mixed phase: report to the
   upgrade owner. DSE 6.8 and DSE 5.1 have no vector type.
 - **`TDE_TABLE`**, blocking: `encrypted (TDE) tables: <list>`: decrypt them on DSE (`ALTER TABLE ... WITH compression

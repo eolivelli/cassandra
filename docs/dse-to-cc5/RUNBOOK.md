@@ -1035,16 +1035,17 @@ rolling restart; not validated).
 every 10 minutes per node). DSE does not acknowledge a hint it drops, so the file is sent again from that page. Once is
 harmless. If that DSE node logs `Cannot write message READS.NODESYNC ... to legacy node`, NodeSync runs there: turn it
 off on every DSE node as section 1 item 3 says, and the file finishes; do not truncate its hints. Otherwise, repeating
-across 10-minute periods for the same file: run `nodetool truncatehints <ip>` on the upgraded node (it deletes every
+across 10-minute periods for the same file: run `nodetool truncatehints <address>` on the upgraded node (it deletes every
 pending hint for that node); F3 brings the writes.
 
 <a id="s3b-tools"></a>**Offline sstable tools** on an upgraded node (`sstabledump`, `sstablemetadata` and the others of
 `<hcd>/tools/bin`): run them with HCD 2.0's `conf/cassandra.yaml`, the one of the DSE 6 mode, so that the transaction
 logs they write are named for DSE.
 
-Some reads are refused while DSE replicas remain (map-entry range predicates and the other features of appendix A.8),
-although DSE accepts them. A filtered read above CL ONE that involves a DSE replica can miss a row whose values were
-written by separate partial updates, as on DSE. Serial reads under contention: section 0.
+Some reads are refused by an upgraded coordinator in the DSE 6 mode, until the switch to `UPGRADING` (map-entry range
+predicates and the other features of appendix A.8), although DSE accepts them. A filtered read above CL ONE that
+involves a DSE replica can miss a row whose values were written by separate partial updates, as on DSE. Serial reads
+under contention: section 0.
 
 Details: [reference, section 3b](RUNBOOK-REFERENCE.md#s3b).
 
@@ -1482,17 +1483,21 @@ switch to `UPGRADING` run `nodetool repair --paxos-only <keyspace> <table>`.
 
 ### <a id="s6-variant"></a>`storage_compatibility_mode <mode> requires paxos_variant v1, found <variant>`
 
-Set `paxos_variant: v1` (or remove the line) and start again. In the DSE 6 mode a runtime change to another variant is
-refused with the same text; a change to a v2 variant is refused with `storage_compatibility_mode <mode> refuses changing
+Set `paxos_variant: v1` (or remove the line) and start again. In the DSE 6 mode a runtime change to
+`v1_without_linearizable_reads_or_rejected_writes` is refused with the same text (not counted); a change to a v2
+variant is refused with `storage_compatibility_mode <mode> refuses changing
 paxos_variant to <variant>: it is not available while the upgrade from DSE is in progress`, also outside the mode while
 DSE nodes are still in gossip.
 
 ### <a id="s6-batch"></a>A batch of `system.batches` that cannot be decoded
 
-No text of its own: the replay of the batchlog fails at each attempt with the decoding error in `system.log`, and the
-batches after it in that replay wait. As a superuser on that node: save it (`SELECT mutations, version FROM
+A batch stored at a messaging version HCD 2.0 does not know (or whose decoding fails with an error other than an I/O
+error) has no text of its own: the replay of the batchlog fails at each attempt with that error in `system.log`, and
+the batches after it in that replay wait. As a superuser on that node: save it (`SELECT mutations, version FROM
 system.batches WHERE id = <id>`), delete it (`DELETE FROM system.batches WHERE id = <id>`), and repair the tables it
-names after the switch to `UPGRADING`.
+names after the switch to `UPGRADING`. A batch whose bytes fail with an I/O error (a cut or damaged mutation, a table
+HCD 2.0 does not have) is skipped and deleted with the WARN `Skipped batch replay of <id> due to <reason>` (appendix
+A.10).
 
 ### <a id="s6-txn"></a>`Unexpected files detected for sstable [<name>]: last update time [...] should have been [...]`
 
@@ -1573,6 +1578,9 @@ decision: `cassandra.storage_compatibility_mode.allow_ddl` (lifts the freeze of 
   start with -Dcassandra.trie_index_format_version=bb` — do what it says.
 * `cassandra.storage_compatibility_mode.dse_version is '<value>': it must be '6.8.1' or 'none'` — remove the property
   (default `6.8.1`) or set `none` (section 3b step 6b).
+* `cassandra.client.storage_compatibility_mode: <value> is not accepted, expected DSE_6_8, DSE_6_9 or DSE_5_1` (a
+  client that reads no `cassandra.yaml`, such as `CQLSSTableWriter`) — set the property to the node's mode, or remove
+  it (section 3b, "Offline sstable tools").
 
 Logged at every start in the DSE 6 mode, expected: WARN `Running in storage_compatibility_mode <mode>: the node writes
 trie bb sstables with numeric generations and speaks the pre-4.0 dialect with DSE 6 peers`; INFO
@@ -1617,7 +1625,7 @@ DSE 6 upgrade marker <path>: create it by hand, or a later start without the DSE
 empty file by hand, owned by HCD 2.0's user. WARN `The DSE node metadata files in <dir> changed since the import
 recorded by <marker>: importing DSE's files again. …` — expected at the start of a node upgraded again after a rollback.
 
-### <a id="a3"></a>A.3 DSE access controls, refused at startup
+### <a id="a3"></a>A.3 DSE access controls ([SECURITY.md](SECURITY.md)), refused at startup
 
 * `storage_compatibility_mode <mode> refuses starting with DSE access controls: this software does not enforce them;
   found: [<entries>]` (each entry `RESTRICT role '<role>' on <resource>: [<permissions>]`, `row-level grant role
@@ -1660,7 +1668,7 @@ MODIFY (logged once)` — "Security first", rule 2; grant what is needed once ev
   the cluster to get past it: that node loads the index as one that does nothing, and the upgraded nodes without the
   property that take its schema cannot load it.
 
-### <a id="a5"></a>A.5 SAI on-disk version
+### <a id="a5"></a>A.5 SAI on-disk version: nothing refused
 
 No text: the storage mode selects the SAI on-disk version and nothing checks it at startup (section 2).
 
@@ -1763,8 +1771,9 @@ same remedy.
   section 3b, "Hints to DSE nodes".
 * `Not a DSE 6 messaging version: <n>` on a read of `system.paxos` — section 6.
 * The batchlog replay failing on a batch that cannot be decoded — section 6.
-* WARN `Skipped batch replay of <id> due to <reason>` — a batch for a DSE-only table or one dropped before the upgrade:
-  the batch is deleted and its writes are dropped; nothing to do.
+* WARN `Skipped batch replay of <id> due to <reason>` — the batch is deleted and its writes are dropped. A table HCD
+  2.0 does not have (a DSE-only table, or one dropped before the upgrade) in the reason: nothing to do; any other reason
+  (a cut or damaged mutation): repair the tables of the batch after the switch to `UPGRADING`.
 
 ### <a id="a11"></a>A.11 The preflight tool (`dsepreflight`)
 

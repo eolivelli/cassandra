@@ -924,9 +924,11 @@ needs nothing.
 * `storage_compatibility_mode DSE_5_1 refuses <operation>: it is not available while the upgrade from DSE is in
   progress`, `<operation>` one of `repair`, `decommission`, `move`, `removenode`, `rebuild`, `join`,
   `bootstrap resume`, `import`, `refresh`, `resetlocalschema`, `changing paxos_variant to <variant>`,
-  `bootstrapping a new node`, `replacing a node`, `partition denylist`: wait for the switch to `UPGRADING` (section 1
-  item 5); a node lost for good is assassinated (section 6); a new or replacement node only after F4. A node outside
-  the mode that still knows DSE 5.1 peers refuses the same, with its own mode in the text.
+  `bootstrapping a new node`, `replacing a node`: wait for the switch to `UPGRADING` (section 1 item 5); a node lost
+  for good is assassinated (section 6); a new or replacement node only after F4. A node outside the mode that still
+  knows DSE 5.1 peers refuses the same, with its own mode in the text.
+* `storage_compatibility_mode DSE_5_1 refuses partition denylist: …` (in the DSE 5.1 mode only): use the denylist after
+  the switch to `UPGRADING`.
 * WARN `<tag> Refusing the stream #<plan> from <peer>: storage_compatibility_mode DSE_5_1 refuses bulk load: …` (an
   incoming `sstableloader` stream; its sender sees the stream fail): load data after the switch to `UPGRADING`.
 * `storage_compatibility_mode DSE_5_1 refuses schema change: …` and `storage_compatibility_mode DSE_5_1 refuses role or
@@ -940,8 +942,10 @@ needs nothing.
 * WARN `Refused the prepare of the repair session <id> from <peer>: storage_compatibility_mode DSE_5_1 refuses
   incremental repair: …`: an incremental repair started during the upgrade; use full repairs only, after the switch to
   `UPGRADING` (section 5, F3).
+* The three WARNs `<connection> refused a message of <peer>: …` below share one limit: at most one of them a minute per
+  peer, whichever kind; `nodetool compatstatus` counts each refusal.
 * WARN `<connection> refused a message of <peer>: storage_compatibility_mode DSE_5_1 refuses repair message from a DSE
-  5.1 peer: …` (at most once a minute per peer): a repair started on a DSE 5.1 node (section 0); report it.
+  5.1 peer: …`: a repair started on a DSE 5.1 node (section 0); report it.
 * WARN `<connection> refused a message of <peer>: storage_compatibility_mode DSE_5_1 refuses Thrift read from a DSE 5.1
   peer: this software does not serve Thrift clients; set start_rpc: false on the DSE 5.1 nodes; found: the Thrift
   flag`: a Thrift client is left on a DSE 5.1 node: move it to CQL and stop Thrift there (section 1 item 3); report it.

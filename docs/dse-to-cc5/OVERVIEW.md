@@ -192,9 +192,9 @@ The same design, for DSE 5.1.51 (the Cassandra 3.11 based release), with its own
 - **What it writes for DSE 5.1.** Big sstables of version `me` (the newest DSE 5.1 reads, with numeric generations),
   hints files of version 1, and the transaction logs and sstable statistics DSE 5.1 reads; Paxos v1 only. So the cluster
   starts with every sstable at `me` (`nodetool upgradesstables` on DSE 5.1 first), and every node runs `nodetool
-  upgradesstables` in the mode before any rollback, which rewrites at `me` the newer big sstables a node may hold. An
-  expiration time past 2038 is rewritten on DSE 5.1 before the upgrade (`nodetool scrub
-  --reinsert-overflowed-ttl`). A hint those files cannot hold (a time after 2038, or one larger than the hints buffer)
+  upgradesstables` in the mode before any rollback, which rewrites at `me` the newer big sstables a node may hold. The
+  cells whose expiration time an earlier release overflowed (a TTL set past 2038) are rewritten on DSE 5.1 before the
+  upgrade (`nodetool scrub --reinsert-overflowed-ttl`). A hint those files cannot hold (a time after 2038, or one larger than the hints buffer)
   is not stored, with a WARN, and its table is repaired after the switch to `UPGRADING`; a write at `ANY` whose hint is
   refused times out. No SAI: DSE 5.1 has none, so no SAI index is created before the switch to `UPGRADING`.
 - **What it reads of DSE 5.1.** DSE 5.1's sstables, `system.local` and `system.peers` (DSE 5.1 has no node metadata
@@ -202,8 +202,8 @@ The same design, for DSE 5.1.51 (the Cassandra 3.11 based release), with its own
 - **More to remove first, on DSE 5.1.** Beyond what section 4 lists in its step 1: row-level access control on tables (a
   view is dropped like every view; never `UNRESTRICT ROWS` on it), SASI indexes, `COMPACT STORAGE`,
   `DateTieredCompactionStrategy`, compressors other than LZ4, Snappy and Deflate, columns of a type the mode does not
-  write for DSE 5.1 (a custom type), Thrift (`start_rpc`, on as installed), a second native port, and incremental
-  repair, which the `me` sstables cannot take until they are rewritten after the switch to `UPGRADING`. Nodes are
+  write for DSE 5.1 (a custom type), Thrift (`start_rpc`, on as installed), and a second native port. Repairs are full
+  repairs only until the `me` sstables are rewritten after the switch to `UPGRADING` (no incremental repair). Nodes are
   added or replaced only once a node of the upgrade has logged the fill of the reverse index of the permissions, at its
   first start in `UPGRADING` ([SECURITY.md](SECURITY.md) section 5).
 - **The way back.** Any upgraded node goes back to DSE 5.1, a single-node cluster included, keeping its data. Before it,

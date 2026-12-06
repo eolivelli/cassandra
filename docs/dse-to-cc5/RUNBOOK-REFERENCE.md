@@ -1756,7 +1756,7 @@ Causes, in order:
   they expire (the smallest `gc_grace_seconds` of their tables, capped by `-Dcassandra.maxHintTTL`) or that DSE node is
   upgraded (HCD 2.0 acknowledges the hints it drops).
 
-Remedy when the WARN repeats for the same file and NodeSync is off: `nodetool truncatehints <address of the DSE node>`
+Remedy when the WARN repeats for the same file and NodeSync is off: `nodetool truncatehints <address>`
 on the upgraded node deletes all the hints pending for that node; the repair after the switch to `UPGRADING` (F3) brings
 their writes to it.
 
@@ -1769,8 +1769,8 @@ A client that reads no `cassandra.yaml` (`CQLSSTableWriter`, `sstableloader`) wr
 `-Dcassandra.client.storage_compatibility_mode=DSE_6_8` (or `DSE_6_9`); bulk loads are refused during the upgrade anyway
 (section 1 item 5).
 
-**Map-entry range predicates** (`map_col['key'] > ...`) are refused while DSE replicas remain, although DSE accepts
-them; `=` on map entries works. So are the other read features the pre-4.0 dialect cannot carry (appendix A,
+**Map-entry range predicates** (`map_col['key'] > ...`) are refused by an upgraded coordinator in the DSE 6 mode, until the switch to
+`UPGRADING`, although DSE accepts them; `=` on map entries works. So are the other read features the pre-4.0 dialect cannot carry (appendix A,
 "Reads").
 
 **Reads during the mixed phase.** A filtered read above CL ONE that involves a DSE replica can miss a row whose
@@ -2536,16 +2536,18 @@ In the DSE 6 mode the node starts only with exactly `paxos_variant: v1`. The tex
 `storage_compatibility_mode <mode> requires paxos_variant v1, found v1_without_linearizable_reads_or_rejected_writes:
 with it SERIAL and LOCAL_SERIAL reads propose nothing, which breaks the linearizability of LWTs against the DSE nodes`
 (`<mode>`: `DSE_6_8` or `DSE_6_9`). Set `paxos_variant: v1` (or remove the line: `v1` is the default) and start again. A
-change at runtime (JMX) gets the same text; a change to a v2 variant is also refused, in every mode while a DSE peer is
-known, with `storage_compatibility_mode <mode> refuses changing paxos_variant to <variant>: it is not available while
+change at runtime (JMX) to `v1_without_linearizable_reads_or_rejected_writes` gets the same text, not counted; a change
+to a v2 variant is refused first, in every mode while the upgrade is in progress, with `storage_compatibility_mode <mode> refuses changing paxos_variant to <variant>: it is not available while
 the upgrade from DSE is in progress`, counted by `nodetool compatstatus`.
 
 ### <a id="s6-batch"></a>A batch of `system.batches` that cannot be decoded
 
 HCD 2.0 replays the batches DSE left in `system.batches` (versions 768, 1024, 1280 and 1536 with DSE's 6.8 layout, 256
-and 512 with the 3.0 layout). A batch it cannot decode (an unknown version, or bytes that do not decode) fails the
-replay cycle with the decoding exception, logged as any batchlog replay failure, at every replay, and the batches behind
-it in that cycle wait. The batch's mutations may be missing on some replicas. To drop it, as a superuser: list the
+and 512 with the 3.0 layout). A batch stored at a version it does not know, or whose decoding fails with an error other
+than an I/O error, fails the replay cycle with that exception, logged as any batchlog replay failure, at every replay,
+and the batches behind it in that cycle wait. A batch whose decoding fails with an I/O error (a cut or damaged mutation,
+a table this software does not have) is not this case: it is deleted with the WARN `Skipped batch replay of <id> due to
+<reason>` and its writes are dropped (appendix A.10). The batch's mutations may be missing on some replicas. To drop it, as a superuser: list the
 batches (`SELECT id, version FROM system.batches` with cqlsh connected to that node), save the one that fails (`SELECT
 mutations, version FROM system.batches WHERE id = <id>`), delete it on that node (`DELETE FROM system.batches WHERE id =
 <id>`), and repair the tables it writes to once the upgrade is finished (repair is refused during the mixed phase). A
@@ -2670,10 +2672,10 @@ brackets mark a part present only in some cases. "Refused at startup" texts end 
 and exits. The texts name no remedy: what to do in this procedure is given below for each. Left out: DEBUG and INFO
 lines that need no action, and the WARNs of rare file-system failures (they name the file).
 
-Every refusal of the upgrade has one form, `storage_compatibility_mode <mode> refuses <what>: <reason>[; found:
-<list>]`, and is counted under `<what>` by `nodetool compatstatus` (`Requests refused (upgrade)`). `<mode>` is the
-node's `storage_compatibility_mode`: `DSE_6_8` or `DSE_6_9`, or `UPGRADING` (or `NONE`) on a node that still knows a
-DSE peer (a peer at a pre-4.0 messaging version or gossiping DSE's own `NET_VERSION`, unless it left the ring). The
+Every refusal of an operation, a request or a DSE trace has one form, `storage_compatibility_mode <mode> refuses
+<what>: <reason>[; found: <list>]`, and is counted under `<what>` by `nodetool compatstatus` (`Requests refused
+(upgrade)`); the configuration refusals of A.1 and A.2 keep their own texts. `<mode>` is the node's
+`storage_compatibility_mode`: `DSE_6_8` or `DSE_6_9`, or `UPGRADING` (or `NONE`) on a node that still knows a DSE peer (a peer at a pre-4.0 messaging version or gossiping DSE's own `NET_VERSION`, unless it left the ring). The
 refusals name no DSE peer: `nodetool compatstatus` lists them (`DSE peers`, one line per peer with its release, its
 `NET_VERSION` or `NET_VERSION unknown`, and its DSE version when gossiped). The reasons: `it is not available while the
 upgrade from DSE is in progress` (wait for the switch to `UPGRADING` on every node, section 5), `DSE could not read
@@ -2694,8 +2696,9 @@ without the upgrade owner's decision. `cassandra.storage_compatibility_mode.allo
   to the node's `storage_compatibility_mode`, or remove it (section 3b, "Offline sstable tools").
 * `storage_compatibility_mode <mode> requires paxos_variant v1, found <variant>: DSE 6 has no Paxos v2`, and, for
   `v1_without_linearizable_reads_or_rejected_writes`, `…: with it SERIAL and LOCAL_SERIAL reads propose nothing, which
-  breaks the linearizability of LWTs against the DSE nodes` — set `paxos_variant: v1` (section 6). The same text
-  refuses a change of the variant at runtime (through JMX); it is not counted.
+  breaks the linearizability of LWTs against the DSE nodes` — set `paxos_variant: v1` (section 6). The second
+  text also refuses a runtime change (through JMX) to that variant, not counted; a runtime change to a v2 variant gets
+  the refusal of appendix A.7 instead.
 * `storage_compatibility_mode <mode> requires sstable.selected_format bti, found <format>: DSE 6 only reads its own
   trie format` — set `sstable: selected_format: bti`.
 * `storage_compatibility_mode <mode> requires the default compression selector, but
@@ -2851,8 +2854,8 @@ section 2): no check, no refusal and no override. `-Dcassandra.sai.latest.versio
 on a node in the DSE 6 mode and on a node outside it that still knows a DSE peer; counted under `<operation>`. The
 operations: `repair`, `decommission`, `move`, `removenode`, `rebuild`, `bootstrap resume`, `join` (`nodetool join` of a
 node started without joining the ring that has not completed its bootstrap), `import`, `refresh`, `resetlocalschema`
-and `changing paxos_variant to <variant>` (a Paxos v2 variant; in the DSE 6 mode any variant but `v1` gets the text of
-appendix A.1 instead), and `bulk load`: an incoming `sstableloader` stream (any bulk-load stream), the same rule as
+and `changing paxos_variant to <variant>` (a Paxos v2 variant; a change to `v1_without_linearizable_reads_or_rejected_writes` in
+the DSE 6 mode gets the text of appendix A.1 instead), and `bulk load`: an incoming `sstableloader` stream (any bulk-load stream), the same rule as
 `import` and `refresh`. The receiving node logs `<stream log tag> Refusing the stream #<plan id> from <sender>:
 storage_compatibility_mode <mode> refuses bulk load: it is not available while the upgrade from DSE is in progress` at
 WARN and counts it once per stream session (a load with several connections per host is counted several times), and
@@ -2864,10 +2867,11 @@ lacks (appendix A.9).
 
 A node lost for good, a DSE node or an HCD 2.0 node: `removenode` is refused (it streams data between the other
 replicas, which DSE nodes cannot do with this software). `nodetool assassinate` and `nodetool removenode force` stream
-nothing and are allowed on any node, in any mode, with the WARN `<assassinate|removenode force> of <nodes> during the
+nothing and stay allowed; while the upgrade is in progress each logs the WARN `<assassinate|removenode force> of <nodes> during the
 DSE upgrade: nothing is streamed, so their ranges keep fewer replicas until a repair after the upgrade` — expected:
 remove the lost node with `nodetool assassinate <address>` and repair after the switch to `UPGRADING` (F3), as section
-6, "A node lost for good during the upgrade", says.
+6, "A node lost for good during the upgrade", says. `nodetool removenode force` only completes a removal already
+under way, which `removenode` cannot start during the upgrade: use `nodetool assassinate`.
 
 At startup, a new or replacing node is refused: `storage_compatibility_mode <mode> refuses bootstrapping a new node: it
 is not available while the upgrade from DSE is in progress` or `… refuses replacing a node: …`, in the DSE 6 mode, and,
@@ -2914,8 +2918,7 @@ from DSE is in progress`, where `<feature>` is `an index hint`, `an SAI optimize
 since the options have no effect on it), `a disjunction (OR) in the WHERE clause`, `a nested group of conditions in the
 WHERE clause`, `a row-filter expression of kind <n>`, `a user-defined row-filter expression`, `a map entry compared with
 <operator>`, `the <operator> operator` or `GROUP BY with a selector function`; counted as `read with <feature>`. These
-features cannot cross the pre-4.0 dialect; they did not exist on DSE, but for the `ANN` operator of DSE 6.9, whose
-workloads this upgrade does not support (section 0): change the query or wait for the switch to `UPGRADING` on every
+features cannot cross the pre-4.0 dialect; they did not exist on DSE: change the query or wait for the switch to `UPGRADING` on every
 node.
 
 An SAI optimizer option has a check of its own, which runs before this one: while the coordinator has a connection (open
@@ -3002,10 +3005,13 @@ loaded).
 * `Not a DSE 6 messaging version: <n>` (in the error of a read of `system.paxos`) — a row of `system.paxos` stored with
   a messaging version that is not DSE 6's: the lightweight transactions and Paxos repair of that partition fail, and so
   do the flush, rebuild and repair reads of `system.paxos`: section 6.
-* A batch of `system.batches` whose mutations cannot be decoded has no log line of its own: the batchlog replay fails at
-  that batch with the decoding exception, at every replay cycle, and the batches after it wait: section 6.
-* WARN `Skipped batch replay of <id> due to <reason>` — a DSE batch for a table this software does not have (a DSE-only
-  table, or a view dropped before the upgrade): its writes are dropped, as for a dropped table.
+* A batch of `system.batches` stored at an unknown version, or whose decoding fails with an error other than an I/O
+  error, has no log line of its own: the batchlog replay fails at that batch, at every replay cycle, and the batches
+  after it wait: section 6.
+* WARN `Skipped batch replay of <id> due to <reason>` — a batch whose decoding failed with an I/O error: it is deleted
+  and its writes are dropped. A table this software does not have in the reason (a DSE-only table, or one dropped before
+  the upgrade): nothing to do, as for a dropped table; any other reason (a cut or damaged mutation, `EOFException`):
+  repair the tables of the batch after the switch to `UPGRADING`, since its writes may be missing on some replicas.
 
 ### <a id="a11"></a>A.11 The preflight tool (`dsepreflight`)
 
@@ -3031,7 +3037,8 @@ header that cannot be read) *(`HINTS_COMPRESSION` on `hints_compression` and `HI
 tests only; `HINTS_COMPRESSION` on encrypted files, run on DSE 6.8.65 and 6.9.26)*.
 
 Aggregate mode (`--aggregate <directory>`): exit 0 = ready, 1 = not ready, 2 = usage error. It blocks unless every
-report is ready (`NODE_BLOCKED`, `nodes not ready: …`), with one DSE release (`MIXED_RELEASES`), one schema version
+report is ready (`NODE_BLOCKED`, `nodes not ready: …`), with at least one report (`NO_REPORT`, `no report in
+<directory>`), with one DSE release (`MIXED_RELEASES`), one schema version
 (`SCHEMA_DISAGREEMENT`), one cluster (`CLUSTER_NAMES`), one report per node (`DUPLICATE_REPORT`, by host id, also
 catching two reports at one broadcast address) and a report for every DSE node of every `nodes/peers`
 (`MISSING_REPORT`); `UPGRADED_PEERS` notes the nodes already on HCD 2.0. It reads the files named `*.json` (or `*.JSON`)
@@ -3493,21 +3500,22 @@ findings, the rebuild of the views at a rollback, the view advice of section 6 a
 A.10. `RUNBOOK-DSE51.md`, version 1.2: every view dropped in section 1 item 2 (`RESTRICTED_VIEW` is gone), the row a
 failed `UNRESTRICT ROWS` on a view leaves repaired first, its repair in section 6 ending with the drop of the view.
 
-**Version 2.6**: shorter texts and fewer mechanisms in HCD 2.0 and in the preflight tool. Every refusal of the upgrade
-has one form, `storage_compatibility_mode <mode> refuses <what>: <reason>[; found: <list>]`, with no remedy and no list
-of DSE peers: appendix A gives what to do for each, and `nodetool compatstatus` lists the mode, the DSE peers and the
-refusals only. The access controls are checked once, at startup, on the node's own replica (no second pass at
-`LOCAL_QUORUM`, no periodic check, no properties for them), so no grant changes between the preflight and the end of the
-upgrade, and role and permission statements are frozen with the schema. The workloads of the other nodes are checked by
-the preflight only. A node lost for good is assassinated (`removenode` is refused), and repaired after the upgrade;
-`upgradesstables` and `recompress_sstables` are allowed. DSE's hints files are delivered in place, not converted, a file
-cut short up to the cut. The record of DSE peers, the periodic status line and the special handling of a batch that
-cannot be decoded are gone. The preflight's findings are one line each, their remedies in `PREFLIGHT.md`; its live
-checks (`--nodetool`), exit code 3 and several aggregate codes are gone; the settings to carry are a table of section 3b
-step 3. The validated runs used earlier builds: the texts and behaviour new in this version are not validated on DSE.
-`RUNBOOK-DSE51.md`, version 1.3, follows, with its own rules: nodes added or replaced only once the fill of the reverse
-index of the permissions is logged, `nodetool upgradesstables` on every node before any rollback, and `nodetool scrub
---reinsert-overflowed-ttl` on DSE 5.1 before the upgrade for expiration times past 2038.
+**Version 2.6**: shorter texts and fewer mechanisms in HCD 2.0 and in the preflight tool. Every refusal of an operation,
+a request or a DSE trace has one form, `storage_compatibility_mode <mode> refuses <what>: <reason>[; found: <list>]`,
+with no remedy and no list of DSE peers: appendix A gives what to do for each, and `nodetool compatstatus` lists the
+mode, the DSE peers and the refusals only. The access controls are checked once, at startup, on the node's own replica
+(no second pass at `LOCAL_QUORUM`, no periodic check, no properties for them), so no grant changes between the preflight
+and the end of the upgrade, and role and permission statements are frozen with the schema. The workloads of the other
+nodes are checked by the preflight only. A node lost for good is assassinated (`removenode` is refused), and repaired
+after the upgrade; `upgradesstables` and `recompress_sstables` are allowed. DSE's hints files are delivered in place,
+not converted, a file cut short up to the cut. The record of DSE peers, the periodic status line and the special
+handling of a batch that cannot be decoded are gone. The preflight's findings are one line each, their remedies in
+`PREFLIGHT.md`; its live checks (`--nodetool`), exit code 3 and several aggregate codes are gone, and `--paxos-rollback`
+loses `--paxos-dir` and `--not-restored` (it runs between the drain and the restore); the settings to carry are a table
+of section 3b step 3. The validated runs used earlier builds: the texts and behaviour new in this version are not
+validated on DSE. `RUNBOOK-DSE51.md`, version 1.3, follows, with its own rules: nodes added or replaced only once the
+fill of the reverse index of the permissions is logged, `nodetool upgradesstables` on every node before any rollback,
+and `nodetool scrub --reinsert-overflowed-ttl` on DSE 5.1 before the upgrade for expiration times past 2038.
 
 ## <a id="r"></a>Appendix R. Where each step went
 
