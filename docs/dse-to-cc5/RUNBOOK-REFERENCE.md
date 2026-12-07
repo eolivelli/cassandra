@@ -1892,13 +1892,16 @@ then be delivered twice, which is harmless).
    `systemctl show -p RefuseManualStart hcd` must print `RefuseManualStart=yes` (check it that way, not by starting HCD
    2.0). The time limit above runs from the stop.
 
-<a id="s4-paxos"></a>**Then complete the node's open Paxos rounds, before DSE starts.** The restore below replaces
+<a id="s4-paxos"></a>**Then protect the node's Paxos rounds and commits, before DSE starts.** The restore below replaces
 `system.paxos` with the pre-upgrade snapshot. Two LWT anomalies follow if a round is left open: a value accepted by a
 quorum that included this node, but not committed, can be lost; and a proposal accepted before the upgrade by this node
 but never by a quorum can come back and overwrite a newer committed value, once a quorum forms from this node and a
-replica that missed the later commits. A serial read through another node completes or supersedes such a round. A serial
-read before the stop is not enough: it does not cover the snapshot, and new rounds can still reach the node until it is
-drained.
+replica that missed the later commits. A serial read through another node completes or supersedes such a round. The
+restore also drops every commit the node recorded since the upgrade, and Paxos v1 relies on those commits to keep
+another replica's older proposal from replaying: a serial read through another node sends the latest commit of the
+replicas that answer it to those of them that miss it, so it keeps a commit only where another replica of that quorum
+holds it, and a commit only this node holds is lost. A serial read before the stop is not enough: it does not cover the
+snapshot, and new rounds can still reach the node until it is drained.
 
 5. <a id="s4-step5"></a>With HCD 2.0 stopped after a successful drain and DSE not yet started, as root: if
    `<metadata_directory>/nodes/local` is missing, HCD 2.0 started on this node outside the DSE 6 mode (section 3b step
@@ -1961,34 +1964,43 @@ drained.
    It finds DSE's files as in section 1 item 0 (package under `/etc/dse`, tarball under `DSE_HOME`, `/opt/dse` or
    `/usr/share/dse`); otherwise pass `--conf-dir`, `--cassandra-yaml`, `--dse-home`, `--dse-yaml`, `--rackdc`,
    `--data-dir` or `--metadata-dir` (`--commitlog-dir` and `--hints-dir` are refused in this mode). Run it after the
-   drain and before the restore of `system` below: a run after a complete restore exits 2 with `no system sstable of the
-   data directories [<dirs>] lies outside the snapshot <tag>` (undo the restore, as the block of the restore says, then
-   run the tool again); a partial (interrupted) restore is not seen by the tool: undo it before the run. It reads, each
-   sstable on its own, the `system.paxos` sstables of the data directories and of the `pre-hcd-<timestamp>` snapshot (if
-   there are several, pass `--snapshot pre-hcd-<timestamp>` with the full name of the snapshot taken at this node's last
-   upgrade, the newest, which is the one the restore below uses; there are always several after an earlier rollback and
-   re-upgrade of the node, because the restore keeps the snapshot), and lists the partitions with an open round:
-   `proposal_ballot` set, and `most_recent_commit_at` absent or older (compared by time-UUID timestamp), empty proposals
-   included. HCD 2.0's serial reads and LWTs that did not apply leave empty proposals that are never committed, so most
-   LWT partitions the node served in the last `gc_grace_seconds` are listed; they are read too: one of them may be all
-   that keeps a future quorum from replaying a proposal a minority accepted earlier, which would make a
-   never-acknowledged write appear after a serial read reported it absent. Validated: this step before the restore, in
-   two data centers, on DSE 6.8.65 and DSE 6.9.26, every read of step 6 through a DSE node of the rolled-back node's
-   data center, the value a quorum accepted kept and the proposals of the node alone and of its snapshot not back (by a
-   build whose rollback mode also ran after the restore). `--snapshot` takes the tag of the snapshot, never a path. The
-   tool opens sstables offline, without validation, and only in the trie format: it refuses a `big` sstable before
-   opening it, since opening one offline can delete its `Summary.db` or rewrite its `TOC.txt`, and reports it as a
-   problem (the last bullet below). A proposal no later than its commit is listed too when the commit expires before the
-   proposal within 24 hours of the run, since DSE would then read the proposal alone. Exit 2 is a usage error, no
+   drain and before the restore of `system` below: a run after a complete restore exits 2 with
+   `no system sstable of the data directories [<dirs>] lies outside the snapshot <tag>` (undo the restore, as the block
+   of the restore says, then run the tool again); a partial (interrupted) restore is not seen by the tool: undo it
+   before the run. It reads, each sstable on its own, the `system.paxos` sstables of the data directories and of the
+   `pre-hcd-<timestamp>` snapshot (if there are several, pass `--snapshot pre-hcd-<timestamp>` with the full name of the
+   snapshot taken at this node's last upgrade, the newest, which is the one the restore below uses; there are always
+   several after an earlier rollback and re-upgrade of the node, because the restore keeps the snapshot), and lists the
+   partitions with an open round: `proposal_ballot` set, and `most_recent_commit_at` absent or older (compared by
+   time-UUID timestamp), empty proposals included. HCD 2.0's serial reads and LWTs that did not apply leave empty
+   proposals that are never committed, so most LWT partitions the node served in the last `gc_grace_seconds` are listed;
+   they are read too: one of them may be all that keeps a future quorum from replaying a proposal a minority accepted
+   earlier, which would make a never-acknowledged write appear after a serial read reported it absent. Validated for
+   these open rounds: this step before the restore, in two data centers, on DSE 6.8.65 and DSE 6.9.26, every read of
+   step 6 through a DSE node of the rolled-back node's data center, the value a quorum accepted kept and the proposals
+   of the node alone and of its snapshot not back (by a build whose rollback mode also ran after the restore). It also
+   lists every partition whose commit in the live sstables of the data directories the snapshot does not hold, or holds
+   at an earlier ballot (`commit_not_in_snapshot` in the JSON for a row not already listed as open): a live LWT commit
+   at a later ballot than the snapshot holds for the partition, within the TTL of `system.paxos`, and, to be safe, one
+   it cannot compare with the snapshot (PREFLIGHT.md section 5), with one serial read each; such a read keeps a commit
+   only where another replica of the quorum that answers it holds it, and a commit only this node holds is lost *(not
+   validated with DSE; in-JVM tests of the tool's reads only)*. With `--cql <file>` it writes three files: the `SERIAL`
+   reads to `<file>`, the `LOCAL_SERIAL` reads to `<file>-local-serial.cql` and the reads to run after DSE starts to
+   `<file>-after-start.cql` (`<file>` without its `.cql`; step 6). `--snapshot` takes the tag of the snapshot, never a
+   path. The tool opens sstables offline, without validation, and only in the trie format: it refuses a `big` sstable
+   before opening it, since opening one offline can delete its `Summary.db` or rewrite its `TOC.txt`, and reports it as
+   a problem (the last bullet below). A proposal no later than its commit is listed too when the commit expires before
+   the proposal within 24 hours of the run, since DSE would then read the proposal alone. Exit 2 is a usage error, no
    snapshot or several snapshots without `--snapshot` (the error adds the problems found before it), a run after the
    restore, no readable schema, or an inspection failure: fix and run again. Exit 0: go to step 6. Exit 1: read the
    report, then run the tool again with the options it names, until only entries that need a decision are left; each run
-   rewrites both files, so step 6 uses the files of the last run:
+   rewrites the three files, so step 6 uses the files of the last run:
    * a keyspace with replicas outside this node's data center gets no read until you pass
      `--serial-consistency <keyspace>=SERIAL` or `--serial-consistency <keyspace>=LOCAL_SERIAL` (`*=<level>` for every
      keyspace not named), the level the application uses; never read at the other level: a serial read at the wrong
      level can itself replay an old proposal over a newer committed value (validated with one keyspace written at
-     `SERIAL` and one at `LOCAL_SERIAL`, each passed with its own level);
+     `SERIAL` and one at `LOCAL_SERIAL`, each passed with its own level). A `NetworkTopologyStrategy` keyspace whose
+     replication names a data center without nodes counts as having replicas outside this node's data center;
    * `this node's data center is unknown: neither --dc, nor the nodes files, nor cassandra-rackdc.properties name it`:
      pass `--dc <name>`, or `--rackdc <file>`; `--dc <dc> but <nodes/local> records data center <dc'>`: check `--dc`; a
      keyspace with no replica in this node's data center (or none at all) although the node holds its Paxos state means
@@ -2007,8 +2019,19 @@ drained.
    * an sstable of `system.paxos` that cannot be read or listed: check it by hand with `sstabledump` on a copy of its
      files (last bullet); the snapshot without `system/paxos-<id>/snapshots/<tag>`: check that the snapshot is complete
      before the restore;
-   * a round that cannot be protected (replication factor 1, below) keeps exit 1: accept that its Paxos state is lost
-     at the rollback, or do not roll back;
+   * an open proposal that cannot be protected (replication factor 1, step 6) keeps exit 1: accept that its Paxos state
+     is lost at the rollback, or do not roll back;
+   * a partition to handle by hand because the quorum of the schema's replication factor is above the replicas a read
+     can reach: a serial read commits a proposal it replays, and reads the data, at `QUORUM` (`LOCAL_QUORUM` at
+     `LOCAL_SERIAL`) of the factor in the schema, not of the replicas that exist, so a factor above the number of nodes
+     needs more replicas than the cluster has without this node (the report: `<factor> <f> on <n> replicas: QUORUM
+     needs <q>, and <m> are up without this node`, or `…, and 2 exist` with 2 replicas). For `EverywhereStrategy` at
+     `LOCAL_SERIAL`, `LOCAL_QUORUM` counts every replica of the keyspace and must be met by the replicas of this data
+     center (`… LOCAL_QUORUM counts all <n> replicas and needs <q> in data center <dc>, …`). Where the quorum is no
+     more than the replicas that exist (at `LOCAL_SERIAL`, those of this data center), run the partition's read
+     (`select` in the JSON) at its serial consistency through this node once DSE runs on it, with every other replica
+     up, as for `<file>-after-start.cql` (step 6); where it is above them, the read cannot succeed at its serial
+     consistency through this node, and nothing is to read. Or do not roll back *(not validated)*;
    * an sstable the tool cannot read (a `big` one included), or a partition to handle by hand (the report says why; a
      table in no schema was dropped and needs no read): use HCD 2.0's `tools/bin/sstabledump` on a copy of that
      sstable's files. A row is open when
@@ -2026,18 +2049,27 @@ drained.
    center, an upgraded node of it *(not validated)*): `cqlsh <node> -f <file>`, as a role with `SELECT` on the tables,
    with every other replica up. `cqlsh -f` goes on after a failed statement: check its output for errors (Unavailable,
    timeouts, `CasWriteUnknownResult`) and run the failed reads again until every read has succeeded; do not start DSE
-   before. The tool reads the Paxos state as of its run, so its reads hold for 24 hours: both files
+   before. The tool reads the Paxos state as of its run, so its reads hold for 24 hours: each file
    (`-- Run the tool again if DSE does not start before <time>.`), its screen output and its JSON (`valid_until`) give
    that time; if DSE does not start before it, run step 5 again and the reads of its new files. A file starting with
    `-- INCOMPLETE:` (partitions that need a decision, or problems; see the report) or `-- NOTE:` (nothing left out
-   here; the other file or the report needs attention) belongs to a run that exited 1: handle the report as in step 5;
+   here; another file or the report needs attention) belongs to a run that exited 1: handle the report as in step 5;
    after an exit 1 accepted in step 5, run the files of that run. A read that returns `(0 rows)` has succeeded:
-   partitions without a row (empty proposals) are listed too. The replication rules the tool applies: no read is needed
-   where every quorum used on the table includes all the other replicas (a total replication factor of 2 for tables
-   written at `SERIAL`, a local one of 2 for tables written at `LOCAL_SERIAL`; with several data centers these rules are
-   covered by unit tests only, the validated runs having three replicas in each data center); a total replication factor
-   of 1, or a local one of 1 for tables written at `LOCAL_SERIAL`, cannot be protected: the node is the whole quorum, so
-   the Paxos state of its upgrade is lost at the rollback and an open snapshot proposal can replay over newer data.
+   partitions without a row (empty proposals) are listed too. The replication rules the tool applies, a replication
+   factor above the number of nodes in the nodes files counting as that number (in each data center for
+   `NetworkTopologyStrategy`; with several data centers these rules are covered by unit tests only, the validated runs
+   having three replicas in each data center):
+   * a total replication factor of 2 for tables written at `SERIAL`, or a local one of 2 for tables written at
+     `LOCAL_SERIAL`, unless the quorum of the schema's factor is above 2 (a partition to handle by hand, step 5): no
+     quorum can be formed while this node is down, so the reads go to `/tmp/paxos-reads-after-start.cql`, to run through
+     this node once DSE runs on it and before another replica of the keyspace is rolled back ("The reads after DSE
+     starts", below). Until then a round on the partition reaches the other replica, sees its later commit and repairs
+     this node; if that replica is rolled back before these reads, both have lost the commit, and an older proposal can
+     replay over the committed value;
+   * a total replication factor of 1, or a local one of 1 for tables written at `LOCAL_SERIAL`: the node is the whole
+     quorum. A partition listed only for a commit the snapshot lacks needs no read (no other replica holds a proposal
+     that commit kept from replaying); an open proposal cannot be protected: the Paxos state of the node's upgrade is
+     lost at the rollback and an open snapshot proposal can replay over newer data.
 
 <a id="s4-restore"></a>**Then restore and start DSE.** Restore the `system` and `system_schema` tables of each data
 directory from the `pre-hcd-<timestamp>` snapshot taken at this node's last upgrade (the newest; the one step 5 read),
@@ -2166,15 +2198,27 @@ expected when no other node runs HCD 2.0 (the rollback of the only upgraded node
 any other ERROR, more than one of these lines per upgraded node at each DSE start of this node, or these lines on
 another DSE node.
 
+<a id="s4-after-start"></a>**The reads after DSE starts.** Once DSE runs on this node (with internode TLS, after T3,
+when its client port is open and the other nodes see it `UN`), run `/tmp/paxos-reads-after-start.cql`, the reads of the
+partitions with a replication factor of 2 at their serial consistency (step 6), through this node:
+`cqlsh <this node> -f /tmp/paxos-reads-after-start.cql`, as a role with `SELECT` on these tables, with every other
+replica of these partitions up. `cqlsh -f` goes on after a failed statement: run the failed reads again until every
+read has succeeded. Do this before the next node holding a replica of those keyspaces is rolled back. With 2 replicas
+no quorum exists while this node is down; once it runs, each read finds the later commit of the other replica and sends
+it to this node, which the rollback of the other replica would otherwise lose. The file holds the reads of both
+consistencies, and holds `-- No read is needed after DSE starts.` when there are none *(not validated with DSE; in-JVM
+tests of the tool's reads only)*.
+
 SAI: nothing to do when the node ran with the `storage_compatibility_mode` of the cluster's DSE release (section 2); a
 DSE 6.8 node that ran with `DSE_6_9` is expected to rebuild, at its start, the indexes of the sstables HCD 2.0 wrote
 (`ca` files, a version DSE 6.8 is not known to read; not run), and its SAI queries are incomplete until the build
 finishes. Batchlog entries left at the stop are lost to DSE (step 0 makes sure there are none), and LWT rounds that
 never reached a quorum are lost. Restoring `system` also restores `system.paxos`, completely: no row HCD 2.0 wrote
-survives, and DSE reads the rest without error; steps 5 and 6 above prevent the two anomalies of "Then complete the
-node's open Paxos rounds", validated on one data center and on two (not tested: lost promises, an HCD 2.0 coordinator
-for the reads; the open rounds of real client traffic were read in a validated rollback, and no client read was wrong).
-Keep `metadata/dse-upgrade-in-progress`: DSE does not read it, and while it exists HCD 2.0 refuses to start on the node
+survives, and DSE reads the rest without error; steps 5 and 6 above, with the reads after DSE starts, prevent the
+anomalies of "Then protect the node's Paxos rounds and commits", validated for open rounds on one data center and on two
+(lost commits: in-JVM tests only; not tested: lost promises, an HCD 2.0 coordinator for the reads; the open rounds of
+real client traffic were read in a validated rollback, and no client read was wrong). Keep
+`metadata/dse-upgrade-in-progress`: DSE does not read it, and while it exists HCD 2.0 refuses to start on the node
 outside the DSE 6 mode (appendix A.2), the guard against starting HCD 2.0 outside the mode on files DSE may still need.
 Keep it while any node runs HCD 2.0 and, after the last rollback, while the node may be upgraded again; delete it only
 when the upgrade is abandoned for good (section 1 item 6). Expect DSE to deliver the hints it held for the node as soon
@@ -3124,31 +3168,33 @@ tests only; `HINTS_COMPRESSION` on encrypted files, run on DSE 6.8.65 and 6.9.26
 
 Aggregate mode (`--aggregate <directory>`): exit 0 = ready, 1 = not ready, 2 = usage error. It blocks unless every
 report is ready (`NODE_BLOCKED`, `nodes not ready: …`), with at least one report (`NO_REPORT`, `no report in
-<directory>`), with one DSE release (`MIXED_RELEASES`), one schema version
-(`SCHEMA_DISAGREEMENT`), one cluster (`CLUSTER_NAMES`), one report per node (`DUPLICATE_REPORT`, by host id, also
-catching two reports at one broadcast address) and a report for every DSE node of every `nodes/peers`
-(`MISSING_REPORT`); `UPGRADED_PEERS` notes the nodes already on HCD 2.0. It reads the files named `*.json` (or `*.JSON`)
-of the directory given, links followed, not its subdirectories; any of them that is not a node report of format 2 (an
-aggregate, Paxos rollback or rollback-check report among them) is `UNREADABLE_REPORT` (blocking: `<file> (not a node
-report of format 2)`, `<file> (a null section or entry, or a finding without code or severity)` or `<file> (<exception>:
-<message>)`): keep only the node reports in the directory, written with the same release of the tool. It warns
+<directory>`), with one DSE release (`MIXED_RELEASES`), one schema version (`SCHEMA_DISAGREEMENT`), one cluster
+(`CLUSTER_NAMES`), one report per node (`DUPLICATE_REPORT`, by host id, also catching two reports at one broadcast
+address) and a report for every DSE node of every `nodes/peers` (`MISSING_REPORT`); `UPGRADED_PEERS` notes the nodes
+already on HCD 2.0. It reads the files named `*.json` (or `*.JSON`) of the directory given, links followed, not its
+subdirectories; any of them that is not a node report of format 2 (an aggregate, Paxos rollback or rollback-check report
+among them) is `UNREADABLE_REPORT` (blocking: `<file> (not a node report of format 2)`, `<file> (a null section or
+entry, or a finding without code or severity)` or `<file> (<exception>: <message>)`, such as `MismatchedInputException:
+Trailing token …` for a file with more than whitespace after its report, a second report appended to it for example):
+keep only the node reports in the directory, one per file, written with the same release of the tool. It warns
 `INTERNODE_TLS`, `the DSE nodes differ in their internode TLS settings: …`, when DSE nodes differ in
 `internode_encryption` or, with encryption, in `ssl_storage_port`: give every DSE node the same `internode_encryption`
 and `ssl_storage_port` before the upgrade (section 0). It blocks `MIXED_STORAGE_PORTS` when the DSE nodes differ in
 `storage_port` *(not validated, unit tests only)*: `the DSE nodes differ in their storage_port: <port> on <nodes>; …`. A
-report whose `cassandra.yaml` sets no `storage_port` counts as 7000, the default of both products. The tool reads a port
-as a typed YAML loader reads an integer setting (as HCD 2.0, DSE 6.8.65 and DSE 6.9.26 do): `07000`, quoted or not, is
-octal, 3584, and `0x1B62` hexadecimal, 7010; a value that is no integer is shown as written, in double quotes, and
-differs from every port. The remedy: make the `cassandra.yaml` of every DSE node set the `storage_port` DSE runs with,
-the same on every node, check DSE's JVM options for a `-Dcassandra.storage_port`, which must be absent or give that same
-port (required, not a precaution: DSE listens on that option's port over `storage_port` of `cassandra.yaml`, and its
-`Node configuration:` line prints the file's value), and, with internode encryption, for a
-`-Dcassandra.ssl_storage_port`, which must be absent or give the `ssl_storage_port` of the node's `cassandra.yaml`, the
-port HCD 2.0 carries (DSE honours it over `cassandra.yaml` too, read in DSE's code, not validated); run the tool again
-on those nodes; then carry that `storage_port` into HCD 2.0 unchanged (section 3b step 3): DSE's pre-4.0 messages give
-their addresses without a port, the coordinator of a forwarded write included, and HCD 2.0 gives each of them its own
-`storage_port`. A report whose `cassandra.yaml` the tool could not read (its blocking `UNREADABLE_INPUT` already shows
-in `NODE_BLOCKED`) is compared neither on `storage_port` nor in the `INTERNODE_TLS` comparison.
+report whose `cassandra.yaml` sets no `storage_port` counts as 7000, the default of both products. The node report
+records each port as a YAML loader reads `cassandra.yaml` (an unquoted `0x1B58` is 7000), and the aggregate compares
+those values as text, trimmed (`ssl_storage_port` likewise, 7001 when unset): a value quoted in another form, such as
+`"0x1B58"`, differs from 7000, and blocks with both values shown. The remedy: make the `cassandra.yaml` of every DSE
+node set the `storage_port` DSE runs with, the same on every node, check DSE's JVM options for a
+`-Dcassandra.storage_port`, which must be absent or give that same port (required, not a precaution: DSE listens on that
+option's port over `storage_port` of `cassandra.yaml`, and its `Node configuration:` line prints the file's value), and,
+with internode encryption, for a `-Dcassandra.ssl_storage_port`, which must be absent or give the `ssl_storage_port` of
+the node's `cassandra.yaml`, the port HCD 2.0 carries (DSE honours it over `cassandra.yaml` too, read in DSE's code, not
+validated); run the tool again on those nodes; then carry that `storage_port` into HCD 2.0 unchanged (section 3b step
+3): DSE's pre-4.0 messages give their addresses without a port, the coordinator of a forwarded write included, and HCD
+2.0 gives each of them its own `storage_port`. A report whose `cassandra.yaml` the tool could not read (its blocking
+`UNREADABLE_INPUT` already shows in `NODE_BLOCKED`) is compared neither on `storage_port` nor in the `INTERNODE_TLS`
+comparison.
 
 The tool cannot see what DSE runs with, only its `cassandra.yaml`: so, before the first upgrade, check by hand on every
 DSE node, while DSE runs on it, (1) that DSE's command line sets no other `storage_port` or `ssl_storage_port`: as root,

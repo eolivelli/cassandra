@@ -221,8 +221,10 @@ As [RUNBOOK.md, "Stopping a node"](RUNBOOK.md#stop): `nodetool disablebinary`, w
 * **No SAI during the upgrade.** DSE 5.1 has no SAI. An upgraded node refuses a `CREATE INDEX` as a schema change;
   started with `allow_ddl` it does not refuse an SAI index, which no DSE 5.1 node receives: create none. SAI indexes are
   created after the switch to `UPGRADING`.
-* **No encrypted tables.** The preflight blocks on them and on the encryption settings of appendix B; an upgraded node
-  refuses to start while the schema encrypts a table (appendix A.3).
+* **No encrypted tables.** The preflight blocks on them, on the encryption settings of appendix B and, with
+  `system_info_encryption` off, on sstables of `system.batches` and `system.paxos` that still name an encrypting
+  compressor (`TDE_TABLE`); an upgraded node refuses to start while the schema encrypts a table (appendix A.3), and
+  leaves such an sstable out.
 * **No incremental repair, no transient replication** while the storage mode is `DSE_5_1`, and after the switch to
   `UPGRADING` until the `me` sstables are rewritten (section 5): use full repairs.
 * **A schema change or a repair run through a DSE 5.1 node during the mixed phase is not prevented.** A DDL run on a DSE
@@ -588,7 +590,10 @@ practice only a hint too large is refused: the coordinator caps or refuses a TTL
 when, serialized for DSE 5.1, it is above the larger of `max_mutation_size` and 16 MiB, less a few bytes, so a mutation
 near that size. A write at consistency `ANY` whose only hint is refused this way is not acknowledged: the client sees a
 write timeout. So a write timeout at `ANY` during the upgrade can mean a refused hint: look for that WARN in the
-coordinator's `system.log`.
+coordinator's `system.log`. A replayed batch with such a hint writes no hint: it stays in the batchlog and is replayed
+until its mutations reach their replicas or it expires, with the WARN (at most once a minute) `DSE 5.1 compatibility
+mode: batch <id> is kept in the batchlog and replayed again until its mutations reach their replicas or it expires: a
+replica was not reached and no hint of the batch is written, as one of them would not be stored: <reason>`.
 
 <a id="s3b-tools"></a>**Offline sstable tools** on an upgraded node (`sstableupgrade`, `sstabledump`, `sstablemetadata`,
 …): run them with HCD 2.0's `conf/cassandra.yaml` of the DSE 5.1 mode (they follow its `storage_compatibility_mode`), so
@@ -639,52 +644,65 @@ starting comes at step 6, once the checks of step 4 pass: they may need HCD 2.0 
 <a id="s4-step4"></a>**4.** With HCD 2.0 stopped after a successful drain, `system` and `system_schema` not restored yet
 and DSE 5.1 not started, run the two rollback modes of the tool, from `<hcd>`, as root or as DSE's OS user:
    ```
-   JAVA_HOME=<jdk17> <hcd>/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos-reads.cql \
+   JAVA_HOME=<jdk17> <hcd>/tools/bin/dsepreflight --paxos-rollback --snapshot <tag> --cql /tmp/paxos-reads.cql \
        --json /tmp/paxos-$(hostname).json
-   JAVA_HOME=<jdk17> <hcd>/tools/bin/dsepreflight --rollback-check --json /tmp/rollback-check-$(hostname).json
+   JAVA_HOME=<jdk17> <hcd>/tools/bin/dsepreflight --rollback-check --snapshot <tag> \
+       --json /tmp/rollback-check-$(hostname).json
    ```
-   * `--paxos-rollback` lists the node's open Paxos rounds and writes the serial reads that complete them, as
-     [RUNBOOK.md section 4 steps 5 and 6](RUNBOOK.md#s4-step5) say, its options and its exits the same; on this node it
-     reads the data centers from the system tables of the `pre-hcd-<timestamp>` snapshot. It runs after the drain and
+   Both take the same `<tag>`, the one of the snapshot of section 3b step 1 (`pre-hcd-<UTC timestamp>`), which the
+   restore of step 6 takes. Use the reads only from a `--paxos-rollback` run that exited 0, or 1 with only entries
+   accepted as [PREFLIGHT.md](PREFLIGHT.md) section 5 says, and whose `Snapshot: <tag>` line names that tag: an exit 2
+   can leave the files of an earlier run, or a part of this run's. Whenever a remedy below starts HCD 2.0 again, run
+   both again after its next drain and stop: the Paxos files list the rounds of the earlier stop.
+   * `--paxos-rollback` lists the node's open Paxos rounds and the partitions whose commit the snapshot lacks, and
+     writes their serial reads to `/tmp/paxos-reads.cql`, `/tmp/paxos-reads-local-serial.cql` and
+     `/tmp/paxos-reads-after-start.cql`, as [RUNBOOK.md section 4 steps 5 and 6](RUNBOOK.md#s4-step5) say, its options,
+     its replication rules and its exits the same; on this node it reads the data centers, and the nodes that cap the
+     replication factor, from the system tables of the `pre-hcd-<timestamp>` snapshot. It runs after the drain and
      before the restore: a run after a complete restore of `system` exits 2 with `no system sstable of the data
      directories [<dirs>] lies outside the snapshot <tag>`; undo the restore, then run it again. A partial (interrupted)
-     restore is not detected: undo it before the run. Run the reads it writes through another node (step 5). On a
-     single-node cluster, or for a keyspace with one replica, the rounds cannot be protected (the report says so, and
-     keeps exit 1): the Paxos state of the upgrade of those partitions is lost at the rollback, and an open proposal of
-     the snapshot can replay over newer data; accept that, or do not roll back. The remedy of each problem it reports is
-     in [PREFLIGHT.md](PREFLIGHT.md) section 7.
+     restore is not detected: undo it before the run. Run the reads of the first two files through another node (step
+     5), and those of the after-start file through this node once DSE 5.1 runs on it (step 6). On a single-node cluster,
+     or for a keyspace with one replica, the open rounds cannot be protected (the report says so, and keeps exit 1): the
+     Paxos state of the upgrade of those partitions is lost at the rollback, and an open proposal of the snapshot can
+     replay over newer data; accept that, or do not roll back. The remedy of each problem it reports is in
+     [PREFLIGHT.md](PREFLIGHT.md) section 7.
    * `--rollback-check` exits 0 when DSE 5.1.51 can start on the files left without losing what they hold (warnings
      allowed), 1 on a blocking finding, 2 on a usage or inspection error. It reads DSE's `cassandra.yaml`; pass
      `--commitlog-dir`, `--hints-dir`, `--metadata-dir` or `--saved-caches-dir` when HCD 2.0's `cassandra.yaml` sets
-     other directories than DSE's, and `--snapshot <tag>` when the node has several `pre-hcd-*` snapshots or the
-     snapshot of section 3b step 1 has another tag. Its `ROLLBACK_REMOVES` and `ROLLBACK_KEEPS` notes list what the
-     rollback removes and what it keeps. The findings carry no remedy: resolve every blocking finding as
-     [PREFLIGHT.md](PREFLIGHT.md) section 7 says for its code; never start DSE 5.1 while one remains (the one exception:
-     `MARKER_NOT_FOUND`, below). The findings to expect: `TRANSACTION_LOG` or `COMMITLOG_UNFLUSHED` (the node was not
-     drained cleanly: `systemctl start hcd`, then repeat from step 1); `SSTABLE_FORMAT` (see "Every sstable at `me`
-     first") and `SSTABLE_WITHOUT_TOC` (`systemctl start hcd`, `nodetool upgradesstables -a <keyspace> <table>` for each
-     table named, then repeat from step 1); `HINTS_VERSION`, `HINTS_DAMAGED` and `HINTS_UNVERIFIED` block,
-     `HINTS_TRUNCATED`, `HINTS_FOR_HCD` and `HINTS_FOR_UNKNOWN_TARGET` warn; `SNAPSHOT_MISSING` or `SNAPSHOT_AMBIGUOUS`
-     (`--snapshot`); `SAI_FILES` warns; `MARKER_NOT_FOUND` (`no dse-upgrade-in-progress in the metadata directory
-     <dir>`, or `the metadata directory <dir> does not exist`): pass `--metadata-dir` with the `metadata_directory` of
-     HCD 2.0's `cassandra.yaml` (the directory of the path a line `Wrote the DSE 5.1 upgrade marker <path>` of HCD 2.0's
-     logs since the drain of section 3b step 2 names). If it is that directory: when those logs show `Unable to write
-     the DSE 5.1 upgrade marker` or `Failed to run startup check post-action on`, create the marker by hand there (an
-     empty file `dse-upgrade-in-progress`, owned by HCD 2.0's user) and check again; it may remain, alone among the
-     blocking findings, only when those logs show the start of HCD 2.0 refused (the ERROR that ended it, "A node refused
-     at its start", below) and none of those lines, nor `Wrote the DSE 5.1 upgrade marker`, before it; otherwise stop
-     and report.
+     other directories than DSE's, and `--snapshot <tag>` (without it the check takes the only `pre-hcd-*` snapshot, as
+     `--paxos-rollback` does). Its `ROLLBACK_REMOVES` and `ROLLBACK_KEEPS` notes list what the rollback removes and what
+     it keeps. The findings carry no remedy: resolve every blocking finding as [PREFLIGHT.md](PREFLIGHT.md) section 7
+     says for its code; never start DSE 5.1 while one remains (the one exception: `MARKER_NOT_FOUND`, below). The
+     findings to expect: `TRANSACTION_LOG` or `COMMITLOG_UNFLUSHED` (the node was not drained cleanly: `systemctl start
+     hcd`, then repeat from step 1); `SSTABLE_FORMAT` (see "Every sstable at `me` first") and `SSTABLE_WITHOUT_TOC`
+     (`systemctl start hcd`, `nodetool upgradesstables -a <keyspace> <table>` for each table named, then repeat from
+     step 1); `HINTS_VERSION`, `HINTS_DAMAGED` and `HINTS_UNVERIFIED` block, `HINTS_TRUNCATED`, `HINTS_FOR_HCD` and
+     `HINTS_FOR_UNKNOWN_TARGET` warn; `SNAPSHOT_MISSING` or `SNAPSHOT_AMBIGUOUS` (`--snapshot`); `PENDING_BATCHES` or
+     `BATCHES_UNREADABLE` (batches left, or `system.batches` unreadable: start HCD 2.0 again, `nodetool replaybatchlog`,
+     drain and stop it, run both modes again; if the table stays unreadable, find out why and report);
+     `COMMITLOG_DIRECTORY_MISSING` or `HINTS_DIRECTORY_MISSING` (`--commitlog-dir`, `--hints-dir`); `SAI_FILES` warns;
+     `MARKER_NOT_FOUND` (`no dse-upgrade-in-progress in the metadata directory <dir>`, or `the metadata directory <dir>
+     does not exist`): pass `--metadata-dir` with the `metadata_directory` of HCD 2.0's `cassandra.yaml` (the directory
+     of the path a line `Wrote the DSE 5.1 upgrade marker <path>` of HCD 2.0's logs since the drain of section 3b step 2
+     names). If it is that directory: when those logs show `Unable to write the DSE 5.1 upgrade marker` or `Failed to
+     run startup check post-action on`, create the marker by hand there (an empty file `dse-upgrade-in-progress`, owned
+     by HCD 2.0's user) and check again; it may remain, alone among the blocking findings, only when those logs show the
+     start of HCD 2.0 refused (the ERROR that ended it, "A node refused at its start", below) and none of those lines,
+     nor `Wrote the DSE 5.1 upgrade marker`, before it; otherwise stop and report.
 
-<a id="s4-step5"></a>**5.** Run the reads of step 4 through another node, as [RUNBOOK.md section 4 step
-6](RUNBOOK.md#s4-step6) says, until every read has succeeded; do not start DSE 5.1 before.
+<a id="s4-step5"></a>**5.** Run the reads of `/tmp/paxos-reads.cql` and `/tmp/paxos-reads-local-serial.cql` through
+another node, as [RUNBOOK.md section 4 step 6](RUNBOOK.md#s4-step6) says for these two files, until every read has
+succeeded; do not start DSE 5.1 before. `/tmp/paxos-reads-after-start.cql` runs in step 6, once DSE 5.1 runs.
 
 <a id="s4-restore"></a>**6. Restore and start DSE 5.1.** Restore the `system` and `system_schema` tables of each data
 directory from the snapshot the rollback check verified, table by table, with the block of [RUNBOOK.md, "Then restore
 and start DSE"](RUNBOOK.md#s4-restore) and its checks, as written there (`<DSE's OS user>` `cassandra` for a package
 install), with `snap` set to the tag of the check's `SNAPSHOT` line (`the restore of system and system_schema takes the
-snapshot <tag>`). If the block stops with `STOP: the newest snapshot is '<other tag>'`, do not change `snap`: stop
-and report (the block restores only the newest snapshot, and a snapshot the check did not verify may lack tables, which
-the restore would leave empty, `system.local` among them). Then, as the rollback check's report lists them:
+snapshot <tag>`), the `<tag>` of step 4 and of the Paxos report's `Snapshot:` line. If the block stops with `STOP: the
+newest snapshot is '<other tag>'`, do not change `snap`: stop and report (the block restores only the newest snapshot,
+and a snapshot the check did not verify may lack tables, which the restore would leave empty, `system.local` among
+them). Then, as the rollback check's report lists them:
    * remove the commit log segments HCD 2.0 left (`CommitLog-7-*.log`): the `me` sstables carry the node's commit log
      intervals, and DSE 5.1 does not read version 7;
    * remove HCD 2.0's saved caches (`saved_caches/*`);
@@ -701,13 +719,15 @@ again on this node), `systemctl daemon-reload`; `systemctl show -p RefuseManualS
 `RefuseManualStart=yes` (never check by starting it). Restore DSE's configuration, remove
 `/etc/systemd/system/dse.service.d/hcd-upgraded.conf`, `systemctl daemon-reload && systemctl enable dse`, check that DSE
 runs with its Java 8, and start DSE 5.1. With several data centers, finish this node's data center before any other
-(section 3). Then check P1 and P2, table counts at `ALL`, serial reads of a few LWT partitions through every node, and
-no ERROR in its `system.log` (a DSE 6 node rolled back logs at most one handshake ERROR per upgraded node, [RUNBOOK.md
-section 4](RUNBOOK.md#s4-logs); on the test cluster, where no other node ran HCD 2.0, DSE 5.1 logged no ERROR after
-its start: report every ERROR). The node can be upgraded again later with section 3 (a new snapshot). *(Validated on
-the test cluster of the header for the first node upgraded, while no other node ran HCD 2.0, but for the drop-in
-`rolled-back.conf` and the serial reads after DSE 5.1's start, and with internode TLS while the two other nodes, seed
-included, ran HCD 2.0; with several data centers: not validated.)*
+(section 3). Then run `/tmp/paxos-reads-after-start.cql` through this node, as [RUNBOOK.md section
+4](RUNBOOK.md#s4-after-start) says, before another replica of its keyspaces is rolled back. Then check P1 and P2, table
+counts at `ALL`, serial reads of a few LWT partitions through every node, and no ERROR in its `system.log` (a DSE 6 node
+rolled back logs at most one handshake ERROR per upgraded node, [RUNBOOK.md section 4](RUNBOOK.md#s4-logs); on the test
+cluster, where no other node ran HCD 2.0, DSE 5.1 logged no ERROR after its start: report every ERROR). The node can be
+upgraded again later with section 3 (a new snapshot). *(Validated on the test cluster of the header for the first node
+upgraded, while no other node ran HCD 2.0, but for the drop-in `rolled-back.conf` and the serial reads after DSE 5.1's
+start, and with internode TLS while the two other nodes, seed included, ran HCD 2.0; with several data centers: not
+validated.)*
 
 <a id="s4-refused"></a>**A node refused at its start.** HCD 2.0 exits at a refusal of appendix A, so steps 0 to 3 do not
 apply: the last drain is DSE 5.1's of section 3b step 2. Fix the cause where appendix A says it can be fixed with the
@@ -876,7 +896,9 @@ without the upgrade owner's decision.
   `DeflateCompressor` (no option), by the short name or under `org.apache.cassandra.io.compress`, or remove it; remove
   `crc_check_chance`; give an option without a value a value or remove it; then start the node again.
 * `storage_compatibility_mode DSE_5_1 requires the sstable checksum type CRC32, found <type>: DSE 5.1 only reads the
-  digest Digest.crc32`: remove `-Dcassandra.sstable.checksums.type` from the JVM options.
+  digest Digest.crc32`: remove `-Dcassandra.sstable.checksums.type` from the JVM options. The node refuses it at its
+  start; an offline tool or a client (`CQLSSTableWriter`) refuses it where it writes an sstable, not at its own start,
+  so tools that only read run with it.
 * `storage_compatibility_mode DSE_5_1 requires the default compression selector, but …` and
   `storage_compatibility_mode DSE_5_1 requires flush_compression fast or table, found <value>: …`: remove the property,
   or set `flush_compression: fast`, as the text says.
@@ -1006,6 +1028,9 @@ needs nothing.
   removed on DSE 5.1 only once every upgraded node is rolled back (section 4), as section 1 item 1 says.
 * WARN `DSE 5.1 compatibility mode: a hint for <host ids> of <tables> was not stored: <reason>; repair the tables`:
   section 3b, "Hints during the mixed phase".
+* WARN `DSE 5.1 compatibility mode: batch <id> is kept in the batchlog and replayed again until its mutations reach
+  their replicas or it expires: …`: section 3b, "Hints during the mixed phase"; nothing to do, F3 repairs what it
+  misses.
 * WARN `Hints not acknowledged by DSE node <peer>: <n> in file <file>; see RUNBOOK-REFERENCE.md "Hints to DSE nodes"`:
   that section of [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md), reading DSE 5.1 for DSE 6.
 * In every mode: `Index class '<class>' is the DataStax Enterprise name of the storage-attached index, accepted only in
