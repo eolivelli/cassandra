@@ -904,13 +904,15 @@ uuid_sstable_identifiers_enabled off: DSE 5.1 only parses numeric sstable genera
   restore of the node from the snapshot of section 3b step 1 is the upgrade owner's decision. After a start in
   `UPGRADING` (commit log segments `CommitLog-110-…` in the list): the return to the DSE 5.1 mode is not offered; set
   `storage_compatibility_mode: UPGRADING` again and start the node (section 5).
-* `storage_compatibility_mode is <mode> but the DSE upgrade marker <path> exists or cannot be checked: check or delete
-  it once every node runs this software, or set -Dcassandra.storage_compatibility_mode.ignore_dse_peers=true` (a start
-  outside the DSE modes; the refusal comes before the node writes anything): before the switch to `UPGRADING`, set
-  `storage_compatibility_mode: DSE_5_1` (with `sstable: selected_format: big`) again and start the node; at the switch,
-  check F1 and delete the marker as F2 says. With the override the node logs the WARN `Ignoring the DSE upgrade marker
-  <path> (cassandra.storage_compatibility_mode.ignore_dse_peers=true): DSE peers, if any, are unreachable`: never set it
-  while a DSE 5.1 node runs.
+* `storage_compatibility_mode is <mode> but the DSE upgrade marker <path> exists: delete it once every node runs this
+  software, or set -Dcassandra.storage_compatibility_mode.ignore_dse_peers=true` (a start outside the DSE modes; the
+  refusal comes before the node writes anything): before the switch to `UPGRADING`, set `storage_compatibility_mode:
+  DSE_5_1` (with `sstable: selected_format: big`) again and start the node; at the switch, check F1 and delete the
+  marker as F2 says. With the override the node logs the WARN `Ignoring the DSE upgrade marker <path>
+  (cassandra.storage_compatibility_mode.ignore_dse_peers=true): DSE peers, if any, are unreachable`: never set it while
+  a DSE 5.1 node runs. When the metadata directory cannot be searched, the start outside the modes is not refused and
+  logs the WARN `Unable to check for the DSE upgrade marker <path>: the start with storage_compatibility_mode <mode> is
+  not refused by it`: make the directory readable by HCD 2.0's user.
 * `Unable to write <path>, which makes the node fill resource_role_permissons_index with the grants of DSE 5.1`: give
   HCD 2.0's OS user write access to `metadata_directory`, and free space on its disk, then start the node again.
 
@@ -933,6 +935,9 @@ needs nothing.
   read: …; found: […]` and `storage_compatibility_mode DSE_5_1 refuses column types DSE 5.1 does not read: …; found:
   […]`: the statement would make a table DSE 5.1 reads unreadable to it; do not run it before the switch to
   `UPGRADING`.
+* Not refused: a change of a table's compression over JMX (`setCompressionParameters` or
+  `setCompressionParametersJson` of the table's MBean). Do not use it in `DSE_5_1`: with a compressor DSE 5.1 does not
+  read, the node writes sstables DSE 5.1 cannot read after a rollback.
 * A start that fails while it loads the schema, on a leftover row of a view (section 6) or on a table compacted by a
   class HCD 2.0 does not have (section 1 item 1b): roll the node back (section 4) and fix it on DSE 5.1 as those
   sections say.

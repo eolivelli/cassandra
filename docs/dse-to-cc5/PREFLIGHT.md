@@ -337,7 +337,12 @@ fail to load shows here first.
   written before and resets their compression itself; then run `nodetool upgradesstables -a system batches paxos` and
   `nodetool upgradesstables -a system_backups` on every node; keep that directory until the rewrite is done and DSE
   has delivered the hints files written before (`HINTS_COMPRESSION`). If every node already runs with the setting
-  off, `nodetool flush system_schema` and a new run. The tool does not check that the rewrite is done.
+  off, `nodetool flush system_schema` and a new run. With the setting off (or `dse.yaml` unreadable), the tool checks
+  the rewrite of `system.batches` and `system.paxos`: `sstables of system.batches and system.paxos still encrypted by
+  system_info_encryption, which is off in dse.yaml (or dse.yaml could not be read): <table>: <CompressionInfo.db>
+  (<compressor>), ...` (a live sstable whose `CompressionInfo.db` names an encrypting compressor, which HCD 2.0 lacks:
+  it leaves such an sstable out at its start). Run the rewrite of that table on this node, with the key directory
+  still in place, then the tool again. It does not check the rewrite of `system_backups`.
 - **`MATERIALIZED_VIEW`**, blocking: `materialized views: <ks>.<view> (base table <ks>.<t>), ...`. Drop them on DSE
   before the upgrade (`DROP MATERIALIZED VIEW <keyspace>.<view>`; the base tables keep their data); the applications
   read the base table or a table they maintain instead.
@@ -447,17 +452,19 @@ TLS settings is checked by the aggregate (section 4).
 - **`UNREADABLE_INPUT`**, blocking: `cannot read <input>: <why>` for `cassandra.yaml`, `dse.yaml`, `nodes/local`,
   `nodes/peers` (for example `cannot decode <file>: java.nio.file.AccessDeniedException: <file>`), `the data directory
   <dir> does not exist or is not a directory`, `cannot list the data directory <dir>: ...`, `cannot list the table
-  directory <dir>: ...`. The checks that depend on it are not made. Run the tool as root or as the DSE user, or point
-  it at the file or directory (`--cassandra-yaml`, `--dse-yaml`, `--conf-dir`, `--dse-home`, `--data-dir`,
+  directory <dir>: ...`. The checks that depend on it are not made. Run the tool as root or as the DSE user, or point it
+  at the file or directory (`--cassandra-yaml`, `--dse-yaml`, `--conf-dir`, `--dse-home`, `--data-dir`,
   `--metadata-dir`). A `nodes/peers` DSE was rewriting: run the tool again; if it persists with DSE stopped, start DSE
   once and wait until `nodetool status` shows its peers, then run the tool again; a damaged one is repaired on DSE
-  first. `cassandra-rackdc.properties`: warning `..., which the snitch <X> reads` (fix it as for a blocking input);
-  info `..., which the snitch <X> does not read` or `..., the snitch DSE runs with is not known` (nothing to do).
+  first. `cannot read nodes/peers: a nodes/peers.old is left in <dir>: an interrupted rewrite`: start DSE once (it
+  recovers the file), then run the tool again. `cassandra-rackdc.properties`: warning `..., which the snitch <X> reads`
+  (fix it as for a blocking input); info `..., which the snitch <X> does not read` or `..., the snitch DSE runs with is
+  not known` (nothing to do).
 - **`NO_PEERS_FILE`**, info: `no nodes/peers in <dir>: this node is counted as a single node` (DSE 6.9.26 writes none
-  on a node that never had a peer; a missing file with a `peers.txn` left is read the same way). If `nodetool status`
-  lists other nodes, the file is lost: apply no remedy that changes the replication, restart DSE on this node and wait
-  until `nodetool status` shows its peers (DSE writes the file anew), run the tool again, and if it is still missing
-  report to the upgrade owner.
+  on a node that never had a peer; a missing file with a `peers.txn` left is read the same way, one with a `peers.old`
+  left is `UNREADABLE_INPUT`). If `nodetool status` lists other nodes, the file is lost: apply no remedy that changes
+  the replication, restart DSE on this node and wait until `nodetool status` shows its peers (DSE writes the file
+  anew), run the tool again, and if it is still missing report to the upgrade owner.
 - **`NOT_A_DSE_NODE`**, blocking: `no nodes/local in <dir>`, or `... but a nodes/local.old: an interrupted rewrite`.
   Point the tool at DSE's metadata directory (`--metadata-dir`); with `local.old`, start DSE once (it recovers the
   file), then run the tool again.
