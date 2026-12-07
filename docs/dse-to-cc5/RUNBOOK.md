@@ -1122,8 +1122,9 @@ from step 1. Then create `/etc/systemd/system/hcd.service.d/rolled-back.conf` (`
 two lines), then run `systemctl daemon-reload`; `systemctl show -p RefuseManualStart hcd` must print
 `RefuseManualStart=yes` (never check by starting it). The time limit runs from the stop.
 
-<a id="s4-paxos"></a>**Then complete the node's open Paxos rounds, before DSE starts:** the restore replaces
-`system.paxos` with the snapshot's, which can lose a value a quorum accepted or bring back an old proposal.
+<a id="s4-paxos"></a>**Then protect the node's Paxos rounds and commits, before DSE starts:** the restore replaces
+`system.paxos` with the snapshot's, which can lose a value a quorum accepted, bring back an old proposal, or drop a
+commit that keeps another replica's older proposal from replaying.
 
 <a id="s4-step5"></a>**5.** With HCD 2.0 stopped after a successful drain and DSE not started, as root: if
 `<metadata_directory>/nodes/local` is missing, HCD 2.0 started on this node outside the mode (section 3b step 3) and
@@ -1155,15 +1156,21 @@ preflight tool of the required build in its rollback mode:
    ```
    JAVA_HOME=<jdk17> <hcd>/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos-reads.cql --json /tmp/paxos-$(hostname).json
    ```
-It finds DSE's files as in section 1 item 0, or pass `--conf-dir`, `--cassandra-yaml`, `--dse-home`, `--dse-yaml`,
-`--rackdc`, `--data-dir` or `--metadata-dir`. With several `pre-hcd-<timestamp>` snapshots (always after an earlier
-rollback and re-upgrade), pass `--snapshot pre-hcd-<timestamp>`, the newest, which the restore uses. A run after the
-restore exits 2 with `no system sstable of the data directories [<dirs>] lies outside the snapshot <tag>`: undo the
-restore (below), then run the tool again; it does not see a partial (interrupted) restore: undo that before the run.
-Exit 2 otherwise: fix and run again. Exit 0: go to step 6. Exit 1: read the report and run again with the options its
-problems call for, until only entries that need a decision are left (each run rewrites both files):
-   * a keyspace with replicas outside this node's data center: pass `--serial-consistency <keyspace>=SERIAL` or
-     `=LOCAL_SERIAL` (`*=<level>` for the others), the level the application uses, never the other;
+It lists the partitions with an open round, and every partition whose commit the snapshot lacks (a live LWT commit at a
+later ballot than the snapshot holds for the partition, within the TTL of `system.paxos`, and, to be safe, one it cannot
+compare with the snapshot; a read keeps such a commit only where another replica of the quorum that answers it holds
+it), with one serial read each, and writes three files: `/tmp/paxos-reads.cql`, `/tmp/paxos-reads-local-serial.cql` and
+`/tmp/paxos-reads-after-start.cql` (step 6). It finds DSE's files as in section 1 item 0, or pass `--conf-dir`,
+`--cassandra-yaml`, `--dse-home`, `--dse-yaml`, `--rackdc`, `--data-dir` or `--metadata-dir`. With several
+`pre-hcd-<timestamp>` snapshots (always after an earlier rollback and re-upgrade), pass
+`--snapshot pre-hcd-<timestamp>`, the newest, which the restore uses. A run after the restore exits 2 with
+`no system sstable of the data directories [<dirs>] lies outside the snapshot <tag>`: undo the restore (below), then run
+the tool again; it does not see a partial (interrupted) restore: undo that before the run. Exit 2 otherwise: fix and run
+again. Exit 0: go to step 6. Exit 1: read the report and run again with the options its problems call for, until only
+entries that need a decision are left (each run rewrites the three files):
+   * a keyspace with replicas outside this node's data center (also one whose replication names a data center without
+     nodes): pass `--serial-consistency <keyspace>=SERIAL` or `=LOCAL_SERIAL` (`*=<level>` for the others), the level
+     the application uses, never the other;
    * `this node's data center is unknown: …`: pass `--dc <name>`; `--dc <dc> but … records data center <dc'>`: check
      `--dc`; a keyspace with no replica here although the node holds its Paxos state: check the replication and the
      data center;
@@ -1173,8 +1180,13 @@ problems call for, until only entries that need a decision are left (each run re
      to step 6, and do not start DSE before every read has succeeded *(not validated)*;
    * `cannot read cassandra.yaml …` (DSE's default directories assumed): pass `--conf-dir` or `--cassandra-yaml`, or
      `--data-dir` and `--metadata-dir`; `no system/paxos-<id> in the data directories …`: check `--data-dir`;
-   * a round that cannot be protected (replication factor 1, step 6) keeps exit 1: accept that its Paxos state is lost
-     at the rollback, or do not roll back;
+   * an open proposal that cannot be protected (replication factor 1, step 6) keeps exit 1: accept that its Paxos state
+     is lost at the rollback, or do not roll back;
+   * a partition to handle by hand because the quorum of the keyspace's replication factor is above the replicas a read
+     can reach (a factor above the number of nodes, for example): `… QUORUM needs <q>, and <m> are up without this
+     node` (`LOCAL_QUORUM` at `LOCAL_SERIAL`; with 2 replicas `…, and 2 exist`; for `EverywhereStrategy` at
+     `LOCAL_SERIAL`, `… LOCAL_QUORUM counts all <n> replicas and needs <q> in data center <dc>, …`): handle it as [the
+     reference's step 5](RUNBOOK-REFERENCE.md#s4-step5) says, or do not roll back;
    * an sstable the tool cannot read, or a partition to handle by hand: stop and follow [the reference's section 4 step
      5](RUNBOOK-REFERENCE.md#s4-step5) (`sstabledump`), edge cases kept there.
 
@@ -1184,13 +1196,16 @@ exists (an upgraded node otherwise *(not validated; only reads through DSE nodes
 `cqlsh <node> -f <file>`, as a role with `SELECT` on the tables, with every other replica up. Check the output for
 errors (Unavailable, timeouts, `CasWriteUnknownResult`) and run the failed reads again until every read has succeeded;
 do not start DSE before. The reads hold for 24 hours from step 5's run
-(`-- Run the tool again if DSE does not start before <time> …` in both files): if DSE does not start before that time,
+(`-- Run the tool again if DSE does not start before <time> …` in each file): if DSE does not start before that time,
 run step 5 again and the reads of its new files. A file starting with `-- INCOMPLETE:` or `-- NOTE:` belongs to a run
 that exited 1: handle it as in step 5 (after an exit 1 accepted there, run the files of that run). `(0 rows)` is a
-success. The replication rules the tool applies: no read where every quorum used on the table includes all the other
-replicas (a total replication factor of 2 for tables written at `SERIAL`, a local one of 2 for `LOCAL_SERIAL`); a total
-replication factor of 1, or a local one of 1 for `LOCAL_SERIAL`, cannot be protected: the Paxos state of the node's
-upgrade is lost at the rollback.
+success. The replication rules the tool applies, a replication factor above the number of nodes counting as that
+number: with a total replication factor of 2 for tables written at `SERIAL`, or a local one of 2 for `LOCAL_SERIAL`
+(unless the quorum of the schema's factor is above 2: step 5's partition to handle by hand), no quorum can be formed
+while this node is down, so those reads go to `/tmp/paxos-reads-after-start.cql`, which runs through this node once
+DSE runs on it (after "Then restore and start DSE"); with a total replication factor of 1, or a local one of 1 for
+`LOCAL_SERIAL`, this node is the whole quorum: a partition listed only for a commit the snapshot lacks needs no read,
+and an open proposal cannot be protected (its Paxos state is lost at the rollback).
 
 <a id="s4-restore"></a>**Then restore and start DSE.** Restore the `system` and `system_schema` tables of each data
 directory from the newest `pre-hcd-<timestamp>` snapshot, table by table: in each table directory, move the files HCD
@@ -1302,6 +1317,13 @@ operation (the end of this section).
 `Unexpected error while negotiating internode protocol handshake` per upgraded node; none when no other node runs HCD
 2.0, and none on the other DSE nodes. Report any other ERROR, more than one such line per upgraded node at each DSE
 start of this node, or such lines on another DSE node.
+
+<a id="s4-after-start"></a>Then, once DSE runs on this node (with internode TLS, after T3), run the reads of
+`/tmp/paxos-reads-after-start.cql` through this node: `cqlsh <this node> -f /tmp/paxos-reads-after-start.cql`, as a role
+with `SELECT` on the tables, with every other replica up, again until every read has succeeded. Do this before the next
+node holding a replica of those keyspaces is rolled back: each read finds the later commit of the other replica and
+sends it to this node; if that replica is rolled back before these reads, both have lost it and an older proposal can
+replay over the committed value. A file with `-- No read is needed after DSE starts.` needs nothing.
 
 Then (SAI: nothing to do if the storage mode was the one of the DSE release, section 2; otherwise DSE is expected to
 rebuild those indexes at its start, SAI queries on the node incomplete until it finishes); keep
