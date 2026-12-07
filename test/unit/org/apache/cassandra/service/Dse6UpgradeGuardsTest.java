@@ -362,9 +362,7 @@ public class Dse6UpgradeGuardsTest
         dse6();
         assertThatThrownBy(() -> DseUpgradeGuards.refuseJoinWithDsePeersInGossip(states, null, "replacing a node"))
         .hasMessage(REFUSED + "replacing a node" + REASON);
-        // a node gossiping the dialect itself (HCD 1.2 at 11, the stand-in of the test harness) counts too: a new node
-        // cannot speak it either, and unlike the listing of DSE peers the refusal does not tell it from a DSE node
-        withoutTheMode();
+        // in the mode a node gossiping the dialect itself (HCD 1.2 at 11, the stand-in of the test harness) counts too
         InetAddressAndPort atTheDialect = InetAddressAndPort.getByName("127.0.0.58:7000");
         Map<InetAddressAndPort, EndpointState> dialectOnly = new HashMap<>();
         dialectOnly.put(atTheDialect, stateWithNetVersion(MessagingService.VERSION_3014));
