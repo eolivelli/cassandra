@@ -293,17 +293,18 @@ fail to load shows here first.
   keyspace`. The data centers are those of `nodes/local` and `nodes/peers`. Why it blocks: HCD 2.0 reads roles and
   permissions at `auth_read_consistency_level`, `LOCAL_QUORUM` by default, so a data center without enough replicas
   of `system_auth` cannot log clients in. What to do, before the first node of the cluster is upgraded: with the
-  NodeSync flag off on the tables of `system_auth`, run through one DSE node
-  `ALTER KEYSPACE system_auth WITH replication = {'class': 'NetworkTopologyStrategy', '<dc1>': 3, ...};` listing every
-  data center `nodetool status` shows, with three replicas or as many as its nodes if fewer (a higher number kept up
-  to its nodes); `DESCRIBE KEYSPACE system_auth` then shows the new map and `nodetool describecluster` one schema
-  version; right after, run `nodetool repair -full system_auth` on every node, one at a time, each exiting 0 with no
-  `Skipping anti-entropy repair` line; then `nodetool flush system_schema` and a new run (section 1 item 7). In a data
-  center of one or two nodes no replication lets an upgraded node start while another node of it is down. With no
-  `system_auth` keyspace: `nodetool flush system_schema` and a new run, else point the tool at the right data
-  directories. With `NO_PEERS_FILE`, change the replication only if `nodetool status` lists no other node, otherwise
-  report to the upgrade owner. In the mixed phase: no change; upgrade no further node and report to the upgrade
-  owner. The replication of the other replicated system keyspaces is checked by hand (section 1 item 7).
+  NodeSync flag off on the tables of `system_auth`, run through one DSE node, as a superuser, `ALTER KEYSPACE
+  system_auth WITH replication = {'class': 'NetworkTopologyStrategy', '<dc1>': 3, ...};` listing every data center
+  `nodetool status` shows, with three replicas or as many as its nodes if fewer (a higher number kept up to its nodes);
+  `DESCRIBE KEYSPACE system_auth` then shows the new map and `nodetool describecluster` one schema version; right after,
+  run `nodetool repair -full system_auth` on every node, one at a time, each exiting 0 with no `Skipping anti-entropy
+  repair` line (until then a role can be refused: runbook section 1 item 7 gives the errors and the remedy); then
+  `nodetool flush system_schema` and a new run (section 1 item 7). In a data center of one or two nodes no replication
+  lets an upgraded node start while another node of it is down. With no `system_auth` keyspace: `nodetool flush
+  system_schema` and a new run, else point the tool at the right data directories. With `NO_PEERS_FILE`, change the
+  replication only if `nodetool status` lists no other node, otherwise report to the upgrade owner. In the mixed phase:
+  no change; upgrade no further node and report to the upgrade owner. The replication of the other replicated system
+  keyspaces is checked by hand (section 1 item 7).
 - **`UNLOADABLE_TYPE`**, blocking: `user types HCD 2.0 cannot load: <list>`. Change or drop them on DSE, with the
   tables that use them; a DSE-only field type has no counterpart in HCD 2.0.
 - **`UNLOADABLE_TABLE`**, blocking: `tables HCD 2.0 cannot load: <list>`: change or drop these tables on DSE. `dropped
@@ -394,12 +395,14 @@ TLS settings is checked by the aggregate (section 4).
 - **`OLDER_TRIE`**, info: `trie sstables older than bb: ...` (DSE 6.0 to 6.7), which HCD 2.0 reads as they are.
   Nothing to do.
 - **`SSTABLE_WITHOUT_TOC`**, blocking: `sstables without a TOC.txt: <table>: <n> (<first name>, ...)`. Right after a
-  repair or another streaming operation, DSE's zero-copy streaming is the likely cause for a `ba` or `bb` sstable (DSE's
-  `system.log` or its archives have `ZeroCopySSTableWriter ... Writing partial component DATA to <the sstable's Data.db
-  file>`); HCD 2.0's first start can exit on such an sstable (troubleshooting: runbook section 6). On this DSE node run
-  `nodetool upgradesstables -a <keyspace> <table>` for each table named, then the inspection again, until the finding is
-  gone. Full repairs create such sstables: run the inspection after them. With another cause (an incomplete copy or
-  restore, a damaged disk), report to the upgrade owner.
+  repair or another streaming operation, DSE's zero-copy streaming is the likely cause for a `ba` or `bb` sstable: DSE's
+  `system.log` or its archives name the sstable's `Data.db` file in `ZeroCopySSTableWriter ... Writing entire component
+  Data.db to <file>` (streamed whole: only `TOC.txt` is missing) or in `ZeroCopySSTableWriter ... Writing partial
+  component DATA to <file>` (streamed in part: `Digest.crc32` is missing too, `Filter.db` when DSE could not build it,
+  and HCD 2.0's first start can exit on such an sstable; troubleshooting: runbook section 6). In both cases, on this DSE
+  node run `nodetool upgradesstables -a <keyspace> <table>` for each table named, then the inspection again, until the
+  finding is gone. Full repairs create such sstables: run the inspection after them. With neither line for the file (an
+  incomplete copy or restore, a damaged disk), report to the upgrade owner.
 - **`TXN_LOG_UNREADABLE`**, warning: `transaction logs that cannot be read, every sstable of their directory checked:
   <list>`. HCD 2.0 refuses to start while such a log remains: run the tool again once DSE's operation is over; a log
   left after DSE's drain and stop must go (restart DSE) before the upgrade.
@@ -630,7 +633,7 @@ The tool sees DSE's files, not the running process, and only one node at a time.
 
 | Not checked | Where the runbook covers it |
 |---|---|
-| The live state: every node `UN` (`nodetool status`), one schema version (`describecluster`) | P1, P2 |
+| The live state: every node `UN` (`nodetool status`), the schema versions P2 expects (`describecluster`) | P1, P2 |
 | NodeSync stopped (`nodetool nodesyncservice status`), no compaction or repair running (`compactionstats`) | P4, P6 |
 | No streams (`nodetool netstats`), the DSE hints delivered (the hints directory) | P6, 3b step 0 |
 | DSE's JVM options overriding `storage_port`/`ssl_storage_port`, and the port DSE listens on | Appendix A.11 |
@@ -778,7 +781,7 @@ Schema inspection on DSE 5.1 (every change runs on DSE 5.1, before the first nod
   (`system.graph('<g>').drop()`).
 - **`SYSTEM_AUTH_REPLICATION`**, blocking: as in section 3, counted against the data centers of `system.local` and
   `system.peers` (DSE 5.1's default is `SimpleStrategy` with one replica); DSE 5.1 has no NodeSync step; run
-  `nodetool repair system_auth` after the change.
+  `nodetool repair -full system_auth` on every node after the change.
 - **`UNREADABLE_SCHEMA`**, blocking: also a damaged big sstable of `system_schema` or `role_permissions`: run the tool
   again (DSE may have been compacting); if it persists, `nodetool scrub` that table on DSE 5.1, or restore it from a
   snapshot, before the upgrade.

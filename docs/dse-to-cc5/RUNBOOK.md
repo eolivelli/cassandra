@@ -487,16 +487,18 @@ Write down that schema version (each JSON report's `node.schema_version`, or the
 reports a blocking finding: each finding prints its code and the values found, and
 [PREFLIGHT.md](PREFLIGHT.md) gives what to do for each code. Read every warning (lone UPDATE/TRUNCATE grants, proxy
 grants, pending hints, the snitch and security classes to carry). A table whose sstables lack a `TOC.txt` file blocks
-(`SSTABLE_WITHOUT_TOC`; the finding names one sstable per table,
-`for f in <table directory>/*-Data.db; do [ -e "${f%Data.db}TOC.txt" ] || echo "$f"; done` lists them all). The usual
-cause is DSE's zero-copy streaming during a repair or another streaming operation (DSE's `system.log` or its archives
-have `ZeroCopySSTableWriter … Writing partial component DATA to <that sstable's Data.db file>`): HCD 2.0 can fail its
-first start on such an sstable (section 6, "The first start exits"). On that DSE node run
+(`SSTABLE_WITHOUT_TOC`; the finding names one sstable per table, `for f in <table directory>/*-Data.db; do [ -e
+"${f%Data.db}TOC.txt" ] || echo "$f"; done` lists them all). The usual cause is DSE's zero-copy streaming during a
+repair or another streaming operation, which writes no `TOC.txt`. DSE's `system.log` or its archives then name that
+sstable's `Data.db` file in one of two lines: `ZeroCopySSTableWriter … Writing entire component Data.db to <file>` (the
+whole sstable was streamed, with every other component), or `ZeroCopySSTableWriter … Writing partial component DATA to
+<file>` (part of it was streamed, without `Digest.crc32`, and without `Filter.db` when DSE could not build it: HCD 2.0
+can fail its first start on such an sstable, section 6, "The first start exits"). In both cases, on that DSE node run
 `nodetool upgradesstables -a <keyspace> <table>` for each table named, then the inspection again, until the finding is
-gone; with another cause (an incomplete copy or restore, a damaged disk), report it. The full repairs of items 6 and 7
-create such sstables, so the inspection runs after them: again at step 8, and at P0 before every node. Keep each
-report: its `storage_compatibility_mode to set` feeds section 2; the settings to carry into HCD 2.0 are the table of
-section 3b step 3. The tool checks the replication of `system_auth` against item 7 (`SYSTEM_AUTH_REPLICATION`,
+gone; with neither line for that file (an incomplete copy or restore, a damaged disk), report it. The full repairs of
+items 6 and 7 create such sstables, so the inspection runs after them: again at step 8, and at P0 before every node.
+Keep each report: its `storage_compatibility_mode to set` feeds section 2; the settings to carry into HCD 2.0 are the
+table of section 3b step 3. The tool checks the replication of `system_auth` against item 7 (`SYSTEM_AUTH_REPLICATION`,
 blocking): a data center with nodes and no replica, `SimpleStrategy` with several data centers, more replicas than the
 nodes of a data center can make a `LOCAL_QUORUM` of, a replication HCD 2.0 cannot use (HCD 2.0 reads roles and
 permissions at `auth_read_consistency_level`, `LOCAL_QUORUM` by default); in the mixed phase, when the replication can
@@ -639,16 +641,21 @@ one replica, bring it to the rule of `system_auth` with the steps below, so that
 depend on one node. If no keyspace is to change, write it down and go on. Otherwise, in this order *(with one data
 center or several: not validated on a cluster that already holds roles and data)*:
    1. the NodeSync flag is off on these keyspaces' tables (item 6's first part, its check printed `0`);
-   2. through one DSE node, per keyspace:
+   2. through one DSE node, as a superuser, per keyspace, `system_auth` last:
       `ALTER KEYSPACE <keyspace> WITH replication = {'class': 'NetworkTopologyStrategy', '<dc1>': 3, '<dc2>': 3};`
       (every data center, its exact name as `nodetool status` shows it, three replicas, or as many as its nodes if
       fewer, a higher replication factor kept up to its nodes; with one data center,
       `ALTER KEYSPACE system_auth WITH replication = {'class': 'NetworkTopologyStrategy', '<dc1>': 3};`);
       `DESCRIBE KEYSPACE <keyspace>` shows the new map, `nodetool describecluster` one schema version;
-   3. right after, on every node of every data center, one at a time: `nodetool repair -full <keyspace>` for each
-      altered keyspace, `system_auth` first, saving each output. Every command must exit 0 and print no
-      `Skipping anti-entropy repair` line; a failed one is run again, whole, on its node, with P1 on every node. Do the
-      `ALTER`s and this repair in a quiet period, without a pause between them;
+   3. right after, on every node of every data center, one at a time, `nodetool repair -full system_auth`; then, the
+      same way, `nodetool repair -full <keyspace>` for each other altered keyspace; saving each output. Every command
+      must exit 0 and print no `Skipping anti-entropy repair` line; a failed one is run again, whole, on its node, with
+      P1 on every node. Do the `ALTER`s and this repair in a quiet period, without a pause between them. From the
+      `ALTER` of `system_auth` until its repair on every node, a role other than `cassandra` can be refused through a
+      node, in sessions already open too (seen on DSE 5.1, not on DSE 6.9): `User <role> has no <permission>
+      permission on <resource> or any of its parents` (for these statements, `ALTER` on `<keyspace <keyspace>>`), or
+      `Failed to login. Please re-try.` at a new login. If one appears, finish `nodetool repair -full system_auth` on
+      every node, then retry what was refused;
    4. then the order of work goes on (step 4).
 
 Details: [reference, section 1](RUNBOOK-REFERENCE.md#s1).
@@ -709,9 +716,10 @@ Details: [reference, section 3](RUNBOOK-REFERENCE.md#s3).
   hints files held for upgraded nodes (3b step 0 leaves them for HCD 2.0 to deliver) and the `UPGRADED_PEERS` note are
   expected.
 - <a id="s3a-p1"></a>P1. `nodetool status` on every node of every data center: every node `UN` in every node's view.
-- <a id="s3a-p2"></a>P2. `nodetool describecluster` on every node of every data center: one schema version before the
-  first upgrade; in the mixed phase, on a DSE node, exactly two, one listing only DSE nodes and one listing only
-  upgraded nodes (an upgraded node lists only the upgraded nodes under `Schema versions`).
+- <a id="s3a-p2"></a>P2. `nodetool describecluster` on every node of every data center, DSE and upgraded alike, under
+  `Schema versions`: before the first upgrade one version, listing every node; in the mixed phase the same two on every
+  node, the one written down at section 1 item 0 listing exactly the DSE nodes and another listing exactly the upgraded
+  nodes; no `UNREACHABLE` line (a node down, or that did not answer in time): stop on one.
 - <a id="s3a-p3"></a>P3. `dse -v` gives the same release on every DSE node of every data center, the required one
   ([section 1](#s1-release)). With internode TLS on DSE 6.9: on every DSE node, the check by hand of section 1,
   "Internode TLS on DSE 6.9" (in the mixed phase the only check of the key on the DSE nodes other than the next one).
@@ -730,7 +738,7 @@ Details: [reference, section 3](RUNBOOK-REFERENCE.md#s3).
 - <a id="s3a-p9"></a>P9. Monitoring green (no failed request, no wrong read); DSE's schema version
   (`nodetool describecluster` on a DSE node) is the one written down at section 1 item 0; no upgraded node shows a
   `schema push (ignored)` line in `nodetool compatstatus` (section 0).
-- A DSE node restarted during the mixed phase sees two schema versions: expected.
+- A DSE node restarted during the mixed phase shows the same two schema versions as the other nodes.
 
 Details: [reference, section 3a](RUNBOOK-REFERENCE.md#s3a).
 
