@@ -1551,8 +1551,8 @@ from the staging (section 3), then 3a.
    checks, so also when the start fails later); DSE, after a rollback, does not find its node metadata there, and
    section 4 step 5 puts back the copy of step
    1. Nothing refuses such a start unless the upgrade marker exists (made by hand, or left by an earlier upgrade): then
-   it is refused with `storage_compatibility_mode is HCD_1 but the DSE upgrade marker <path> exists or cannot be
-   checked: …` (appendix A.2) before it imports or moves anything. Otherwise the next start in the DSE 6 mode is refused
+   it is refused with `storage_compatibility_mode is HCD_1 but the DSE upgrade marker <path> exists: …` (appendix
+   A.2) before it imports or moves anything. Otherwise the next start in the DSE 6 mode is refused
    once that start wrote files DSE cannot read (appendix A.2). Do not change the seed list (section 3, "Seeds"). With
    several data centers: the node keeps the data center and rack DSE recorded in its `nodes/local`
    (`cassandra-rackdc.properties` as DSE had it, `prefer_local` included, with `GossipingPropertyFileSnitch`: the snitch
@@ -1615,8 +1615,9 @@ from the staging (section 3), then 3a.
    (`<host id>-<ts>-v1.hints`) in place, as it dispatches its own (`<host id>-<ts>-2.hints`), to DSE and upgraded nodes
    alike: a delivered file logs the standard `Finished hinted handoff of file <host id>-<ts>-v1.hints to endpoint
    /<peer>: <host id>` and `Deleted hint file <host id>-<ts>-v1.hints`, within about a minute for each target that is
-   up. A DSE file is never rewritten, so after a rollback one not (fully) delivered is still there for DSE, and its
-   delivered hints may be delivered twice (section 4). What can happen to a DSE file:
+   up. DSE 6 writes no `-Statistics.hints` companion: none is read for a DSE file, and its hints are not counted in the
+   `HintsOnDisk` metric. A DSE file is never rewritten, so after a rollback one not (fully) delivered is still there for
+   DSE, and its delivered hints may be delivered twice (section 4). What can happen to a DSE file:
    - a file cut short in its last record (DSE stopped while writing it) is delivered up to the cut, with the standard
      WARN `Unexpected EOF replaying hints …`, then deleted;
    - hints of a table or a column this node does not know (a DSE-only table, such as
@@ -2830,14 +2831,16 @@ release (`DSE_6_8` or `DSE_6_9`): section 3b step 3 sets it, and section 2 says 
   5).
 * `Unable to verify commit log segments on disk: cannot list <directory>` — make the commit log directory readable by
   the user HCD 2.0 runs as.
-* `storage_compatibility_mode is <value> but the DSE upgrade marker <metadata_directory>/dse-upgrade-in-progress exists
-  or cannot be checked: check or delete it once every node runs this software, or set
+* `storage_compatibility_mode is <value> but the DSE upgrade marker <metadata_directory>/dse-upgrade-in-progress
+  exists: delete it once every node runs this software, or set
   -Dcassandra.storage_compatibility_mode.ignore_dse_peers=true` — `<value>` is the node's storage mode (`UPGRADING` at
   the switch). A node started outside the DSE 6 mode before the switch to `UPGRADING`, or a switch with the marker left.
   The check runs before the commit log starts, so the refused start wrote nothing. Before the switch: set
   `storage_compatibility_mode` back to the value of the cluster's DSE release. At the switch: check F1, then delete the
-  marker as F2 says. The marker is the only evidence of the upgrade on disk; the override is for a lost or unreadable
-  marker only, once F1 holds.
+  marker as F2 says. The marker is the only evidence of the upgrade on disk; the override is for a lost marker only,
+  once F1 holds. A marker that cannot be looked up (the metadata directory cannot be searched) refuses nothing: the
+  node starts with the WARN `Unable to check for the DSE upgrade marker <path>: the start with
+  storage_compatibility_mode <value> is not refused by it`; make the directory readable by the user HCD 2.0 runs as.
 
 Logged (not refusals): INFO `Wrote the DSE 6 upgrade marker <path>` at the first start in the DSE 6 mode; WARN `Unable
 to write the content of the DSE 6 upgrade marker <path>; the file exists, which is all that matters` — nothing to do;
@@ -2953,8 +2956,8 @@ under way, which `removenode` cannot start during the upgrade: use `nodetool ass
 
 At startup, a new or replacing node is refused: `storage_compatibility_mode <mode> refuses bootstrapping a new node: it
 is not available while the upgrade from DSE is in progress` or `… refuses replacing a node: …`, in the DSE 6 mode, and,
-for a node without the mode, when its shadow round shows a node that has not left the ring and gossips a `NET_VERSION`
-below 4.0 (the node being replaced not counted). Remedy: no topology change until after the switch to `UPGRADING`; a
+for a node without the mode, when its shadow round shows a node that has not left the ring and gossips the
+`NET_VERSION` of a DSE node. Remedy: no topology change until after the switch to `UPGRADING`; a
 node lost for good is assassinated (section 6), and a new node is added once the upgrade is finished.
 
 Schema changes, to the client: `storage_compatibility_mode <mode> refuses schema change: it is not available while the

@@ -952,21 +952,24 @@ start: the WARN `Running in storage_compatibility_mode DSE_6_8: the node writes 
 generations and speaks the pre-4.0 dialect with DSE 6 peers` (or `DSE_6_9`, appendix A.1) and, per DSE commit log
 segment, the INFO `Deleted DataStax Enterprise 6 commit log segment <file>, read at the start; any mutations of unknown
 tables were skipped`. DSE's hints files are delivered as they are: for each, `Finished hinted handoff of file <host
-id>-<ts>-v1.hints to endpoint /<peer>: <host id>` and `Deleted hint file <host id>-<ts>-v1.hints` once its target is
-up; a file cut in its last record is delivered up to the cut (WARN `Unexpected EOF replaying hints (…)`), then
-deleted. A DSE file that cannot be delivered stays in place with a WARN (`Left DSE 6 hints file …`, `Marked DSE 6 hints
-file … as corrupt, left in place: …`, `Skipped <t> hints of unknown tables and <c> of unknown columns in DSE 6 hints
-file …`: appendix A.10). A DSE mutation or hint that also writes a DSE-only table of the same keyspace and partition
-(a batch over both) is skipped whole, its writes to the known tables included: a mutation at the commit log replay of
-this start, the segment still deleted; a hint at its delivery, the hints file still deleted once delivered. Those writes
-are for F3 too. Then `DSE compatibility mode: connecting to the DSE peers [<peers>] with the
-pre-4.0 handshake`; `nodetool status` all `UN` here and on a DSE node, `nodetool compatstatus` listing the DSE nodes
-under `DSE peers` (P7). With internode TLS, an INFO per listening address `DSE compatibility mode: also listening with
-TLS only on <address> (ssl_storage_port) for DSE nodes` (when `ssl_storage_port` differs from `storage_port`), and with
-`rack` or `dc` and `require_client_auth: true` the upstream WARN `Setting require_client_auth is incompatible with
-'rack' and 'dc' internode_encryption values. …`: keep the settings carried from DSE. With internode TLS, a few seconds
-of refused connections to a DSE 6.8 node whose version the node does not know yet are harmless (each attempt chooses the
-port again, until that node's gossip arrives). If the node refuses to start, look its text up in appendix A.
+id>-<ts>-v1.hints to endpoint /<peer>: <host id>` and `Deleted hint file <host id>-<ts>-v1.hints` once its target is up;
+a file cut in its last record is delivered up to the cut (WARN `Unexpected EOF replaying hints (…)`), then deleted. A
+DSE file has no `-Statistics.hints` companion (DSE 6 writes none): none is read for it, and its hints are not counted in
+the `HintsOnDisk` metric. A DSE file that cannot be delivered stays in place with a WARN (`Left DSE 6 hints file …`,
+`Marked DSE 6 hints file … as corrupt, left in place: …`: appendix A.10). Hints of tables or columns the node does not
+know are skipped with the WARN `Skipped <t> hints of unknown tables and <c> of unknown columns in DSE 6 hints file …`
+(appendix A.10), and the file is deleted once the rest of it is delivered. A DSE mutation or hint that also writes a
+DSE-only table of the same keyspace and partition (a batch over both) is skipped whole, its writes to the known tables
+included: a mutation at the commit log replay of this start, the segment still deleted; a hint at its delivery, the
+hints file still deleted once delivered. Those writes are for F3 too. Then `DSE compatibility mode: connecting to the
+DSE peers [<peers>] with the pre-4.0 handshake`; `nodetool status` all `UN` here and on a DSE node, `nodetool
+compatstatus` listing the DSE nodes under `DSE peers` (P7). With internode TLS, an INFO per listening address `DSE
+compatibility mode: also listening with TLS only on <address> (ssl_storage_port) for DSE nodes` (when `ssl_storage_port`
+differs from `storage_port`), and with `rack` or `dc` and `require_client_auth: true` the upstream WARN `Setting
+require_client_auth is incompatible with 'rack' and 'dc' internode_encryption values. …`: keep the settings carried from
+DSE. With internode TLS, a few seconds of refused connections to a DSE 6.8 node whose version the node does not know yet
+are harmless (each attempt chooses the port again, until that node's gossip arrives). If the node refuses to start, look
+its text up in appendix A.
 
    Also expected, at this start or at every start, with nothing to do: the WARNs `Guardrails value "" for
    write_consistency_levels_disallowed does not contain "ANY". …` (the shipped guardrail), `Found unknown system
@@ -1652,13 +1655,14 @@ expected only with the fallback of section 3b step 6b. With `partition_denylist_
   metadata to `nodes.migrated`; section 4 step 5 puts back the copy of section 3b step 1. A node set back to the DSE 6
   mode after its start in `UPGRADING` (section 5) gets this refusal, its list holding commit log segments
   `CommitLog-110-…` and/or `cc` sstables: start it in `UPGRADING` again; the way back is closed (F2).
-* `storage_compatibility_mode is <value> but the DSE upgrade marker <path> exists or cannot be checked: check or delete
-  it once every node runs this software, or set -Dcassandra.storage_compatibility_mode.ignore_dse_peers=true` — the node
-  refuses before it writes anything: before the switch to `UPGRADING`, set the DSE 6 mode back; at the switch to
-  `UPGRADING`, check F1 and delete the marker as F2 says; if it cannot be checked, make the metadata directory readable
-  by HCD 2.0's user. The override logs `Ignoring the DSE upgrade marker <path>
+* `storage_compatibility_mode is <value> but the DSE upgrade marker <path> exists: delete it once every node runs this
+  software, or set -Dcassandra.storage_compatibility_mode.ignore_dse_peers=true` — the node refuses before it writes
+  anything: before the switch to `UPGRADING`, set the DSE 6 mode back; at the switch to `UPGRADING`, check F1 and delete
+  the marker as F2 says. The override logs `Ignoring the DSE upgrade marker <path>
   (cassandra.storage_compatibility_mode.ignore_dse_peers=true): DSE peers, if any, are unreachable` at every start: only
-  on the upgrade owner's decision.
+  on the upgrade owner's decision. When the metadata directory cannot be searched, the node starts with the WARN `Unable
+  to check for the DSE upgrade marker <path>: the start with storage_compatibility_mode <value> is not refused by it`:
+  make the directory readable by HCD 2.0's user.
 * `Unable to verify commit log segments on disk: cannot list <directory>` or `Unable to verify sstable files on disk` —
   make the commit log and data directories readable by HCD 2.0's user.
 * `Cannot start node if snitch's data center (<dc>) differs from previous data center (<dc>). …` (or `rack`) — with an
