@@ -953,10 +953,11 @@ needs nothing.
   back ("A node refused at its start", section 4); before the first node is upgraded, change the compression (`ALTER
   TABLE`, then `nodetool upgradesstables -a <keyspace> <table>` on every node) or drop the columns on DSE 5.1, as
   section 1 item 2 says, and upgrade the node again; in the mixed phase, upgrade no further node and report.
-* At DDL time, with `allow_ddl` or without: `storage_compatibility_mode DSE_5_1 refuses compressors DSE 5.1 does not
-  read: …; found: […]` and `storage_compatibility_mode DSE_5_1 refuses column types DSE 5.1 does not read: …; found:
-  […]`: the statement would make a table DSE 5.1 reads unreadable to it; do not run it before the switch to
-  `UPGRADING`.
+* At DDL time with `allow_ddl` (without it, a statement that changes the schema is refused by the freeze first, A.5):
+  `storage_compatibility_mode DSE_5_1 refuses compressors DSE 5.1 does not read: …; found: […]` when after the
+  statement any table of the schema, not only the one it changes, would have a compressor DSE 5.1 does not read, or be
+  encrypted; `storage_compatibility_mode DSE_5_1 refuses column types DSE 5.1 does not read: …; found: […]` when the
+  statement gives a column a type DSE 5.1 does not read. Do not run such a statement before the switch to `UPGRADING`.
 * Not refused: a change of a table's compression over JMX (`setCompressionParameters` or
   `setCompressionParametersJson` of the table's MBean). Do not use it in `DSE_5_1`: with a compressor DSE 5.1 does not
   read, the node writes sstables DSE 5.1 cannot read after a rollback.
