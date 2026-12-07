@@ -79,6 +79,7 @@ import org.apache.cassandra.metrics.CQLMetrics;
 import org.apache.cassandra.metrics.ClientRequestMetrics;
 import org.apache.cassandra.metrics.ClientRequestsMetrics;
 import org.apache.cassandra.metrics.ClientRequestsMetricsProvider;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.KeyspaceMetadata;
@@ -212,7 +213,7 @@ public class QueryProcessor implements QueryHandler
                 preparedStatements.put(id, prepared);
 
                 // Preload `null` statement for non-fully qualified statements, since it can't be parsed if loaded from cache and will be dropped
-                if (!prepared.fullyQualified && !DatabaseDescriptor.getStorageCompatibilityMode().isDse6())
+                if (!prepared.fullyQualified && !DseCompat.enabled())
                     preparedStatements.get(computeId(query, null), (ignored_) -> prepared);
                 return prepared;
             }
@@ -805,11 +806,11 @@ public class QueryProcessor implements QueryHandler
      *   clients, but they will be able to continue using the old prepared statement id after that exception since we
      *   store the query both with and without keyspace.
      * <p>
-     * In storage_compatibility_mode DSE_6_8 and DSE_6_9 we prepare as DSE does, see {@link #prepareAsDse}.
+     * In storage_compatibility_mode DSE_6_8, DSE_6_9 and DSE_5_1 we prepare as DSE does, see {@link #prepareAsDse}.
      */
     public ResultMessage.Prepared prepare(String queryString, ClientState clientState)
     {
-        if (DatabaseDescriptor.getStorageCompatibilityMode().isDse6())
+        if (DseCompat.enabled())
             return prepareAsDse(queryString, clientState);
 
         boolean useNewPreparedStatementBehaviour = useNewPreparedStatementBehaviour();
@@ -869,8 +870,8 @@ public class QueryProcessor implements QueryHandler
     }
 
     /**
-     * As DSE 6.8 and 6.9 do, looks up, stores and returns only hash 1/3 (2 without a keyspace), whatever the versions of
-     * the other nodes, and refuses an unqualified statement prepared without a keyspace.
+     * As DSE 6.8, 6.9 and 5.1 do, looks up, stores and returns only hash 1/3 (2 without a keyspace), whatever the
+     * versions of the other nodes, and refuses an unqualified statement prepared without a keyspace.
      */
     private static ResultMessage.Prepared prepareAsDse(String queryString, ClientState clientState)
     {

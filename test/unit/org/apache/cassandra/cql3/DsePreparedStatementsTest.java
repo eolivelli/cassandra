@@ -107,7 +107,7 @@ public class DsePreparedStatementsTest extends CQLTester
             for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
             {
                 DatabaseDescriptor.setStorageCompatibilityMode(mode);
-                boolean dseIds = mode.isDse6();
+                boolean dseIds = mode.isDse();
                 assertId(mode, unqualified, KEYSPACE, dseIds || newIds ? KEYSPACE + unqualified : unqualified);
                 assertId(mode, qualified, KEYSPACE, dseIds || !newIds ? KEYSPACE + qualified : qualified);
                 assertId(mode, qualified, null, qualified);
@@ -129,7 +129,7 @@ public class DsePreparedStatementsTest extends CQLTester
             QueryProcessor.instance.preloadPreparedStatements();
 
             assertNotNull(mode.name(), QueryProcessor.instance.getPrepared(MD5Digest.compute(KEYSPACE + unqualified)));
-            if (mode.isDse6())
+            if (mode.isDse())
                 assertNull(mode.name(), QueryProcessor.instance.getPrepared(MD5Digest.compute(unqualified)));
             else
                 assertNotNull(mode.name(), QueryProcessor.instance.getPrepared(MD5Digest.compute(unqualified)));
@@ -154,7 +154,7 @@ public class DsePreparedStatementsTest extends CQLTester
 
                 DatabaseDescriptor.setStorageCompatibilityMode(mode);
                 ClientState noKeyspace = ClientState.forInternalCalls();
-                if (mode.isDse6() || newIds)
+                if (mode.isDse() || newIds)
                     assertThatThrownBy(() -> QueryProcessor.instance.prepare(unqualified, noKeyspace))
                     .isInstanceOf(InvalidRequestException.class)
                     .hasMessageContaining("No keyspace has been specified");
@@ -179,7 +179,7 @@ public class DsePreparedStatementsTest extends CQLTester
         ClientState state = keyspace == null ? ClientState.forInternalCalls() : ClientState.forInternalCalls(keyspace);
         MD5Digest expected = MD5Digest.compute(hashed);
         assertEquals(mode.name(), expected, QueryProcessor.instance.prepare(query, state).statementId);
-        if (mode.isDse6())
+        if (mode.isDse())
         {
             assertEquals(mode.name(), 1, QueryProcessor.preparedStatementsCount());
             // DSE returns the same ID for a statement already prepared
