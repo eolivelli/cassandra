@@ -2548,8 +2548,8 @@ in `UPGRADING` on, no node goes back to DSE.
   past 2038 was accepted (`NONE` keeps no limit), and the replicas still in the DSE 6 mode cannot store it: until they
   have gone through F2, any of them that stops without a successful drain may fail the replay of its commit log with `A
   local deletion time should not be a legacy overflowed value` (a drained node has no segment to replay). From DSE 5.1,
-  such a TTL is written wrapped into the big `me` sstables of the replicas in the DSE 5.1 mode (`RUNBOOK-DSE51.md`
-  section 5).
+  such a TTL is written into the big `me` sstables of the replicas in the DSE 5.1 mode, where DSE 5.1 cannot read it
+  after a rollback (`RUNBOOK-DSE51.md` sections 4 and 5).
 - **TTLs past 2038.** A node in `UPGRADING` keeps the limit of 2038-01-19T03:14:06Z on the expiration and deletion times
   it creates, as in the 4.x modes, so that a replica still in a 4.x mode (`HCD_1`, or a DSE mode) never receives a later
   one; only a node in `NONE` creates later times (up to 2106). A TTL that would expire after the limit (above about 11

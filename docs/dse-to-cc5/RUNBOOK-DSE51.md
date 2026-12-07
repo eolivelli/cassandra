@@ -599,14 +599,18 @@ replica was not reached and no hint of the batch is written, as one of them woul
 …): run them with HCD 2.0's `conf/cassandra.yaml` of the DSE 5.1 mode (they follow its `storage_compatibility_mode`), so
 that what they write is `me` with DSE 5.1's transaction logs; a client that reads no `cassandra.yaml`
 (`CQLSSTableWriter`) writes `me` only with `-Dcassandra.client.storage_compatibility_mode=DSE_5_1`. Do not run
-`sstablescrub` or `sstablesplit` on `oa` data (big sstables of a node run outside the mode) in the mode: they would
-write a deletion or expiration time after 2038 wrong, without a failure. No `sstableloader` into the cluster during the
+`sstablescrub` or `sstablesplit` on `oa` data (big sstables of a node run outside the mode) in the mode: they rewrite a
+deletion or expiration time after 2038 without a failure, and DSE 5.1 cannot read it after a rollback (section 4, "Every
+sstable at `me` first"). No `sstableloader` into the cluster during the
 upgrade: an upgraded node refuses a bulk load while the upgrade is in progress (appendix A.5); load data only after the
 switch to `UPGRADING`, and data with expiration or deletion times past 2038 only once every node runs `NONE` (section
 5). During the upgrade no stream reaches a node in the mode: the guards of an upgraded node refuse the streaming
 operations, section 1 item 5 forbids them on DSE 5.1 nodes, and a node lost for good is assassinated, which streams
-nothing (section 6). Nodes in the mode and nodes without it run together only during the switch to `UPGRADING`, which
-streams nothing between them (no repair and no topology change until every node runs `UPGRADING`, F3).
+nothing (section 6). The mode refuses no deletion or expiration time past 2038 in a stream or in an `oa` sstable
+rewritten at `me`; such a time comes only from data written outside the mode, and matters for a rollback (section 4,
+"Every sstable at `me` first"). Nodes in the mode and nodes without it run together only during the switch to
+`UPGRADING`, which streams nothing between them (no repair and no topology change until every node runs `UPGRADING`,
+F3).
 
 ## <a id="s4"></a>4. Rolling a node back to DSE 5.1
 
@@ -619,8 +623,12 @@ the files, another node for the Paxos reads) before step 1. A node refused at it
 <a id="s4-me"></a>**Every sstable at `me` first.** A node in the DSE 5.1 mode starts on big sstables up to `oa`, which
 DSE 5.1 does not read (written by an earlier build of this work, or by a tool run without the mode). Before the rollback
 of a node, run `nodetool upgradesstables` on that node, still in the mode (allowed there): it rewrites them at `me`. The
-other upgraded nodes need it only when they are rolled back in turn. Then, on the node to roll back, the check of P4
-prints nothing; the rollback check of step 4 blocks on any other sstable (`SSTABLE_FORMAT`).
+other upgraded nodes need it only when they are rolled back in turn. A deletion or expiration time past 2038 in such an
+sstable (data written outside the mode) is rewritten without a refusal, as in a stream received in the mode: HCD 2.0
+reads the cell times back unchanged, but the partition deletion and statistics times are capped at 2038, and DSE 5.1
+cannot read the cell times past 2038 after the rollback. An entire-sstable stream copies the data without re-encoding
+its cells. Then, on the node to roll back, the check of P4 prints nothing; the rollback check of step 4 blocks on any
+other sstable (`SSTABLE_FORMAT`).
 
 <a id="s4-step0"></a>**0.** Before closing the client port, with cqlsh on this node:
 `SELECT id, toTimestamp(id), version FROM system.batches;` shows no row older than about two minutes (else
@@ -808,11 +816,11 @@ one more rolling restart sets `NONE` (below).
 - **The switch to `NONE`** and **TTLs past 2038**: as [RUNBOOK.md section 5](RUNBOOK.md#s5) says, with
   `storage_compatibility_mode: NONE` (keep `sstable: selected_format: big`; the nodes go on writing big `oa`). Until
   every node runs `NONE`, no TTL expiring after 2038 and no bulk load of data with such times; never `NONE` while a node
-  is still in the DSE 5.1 mode, whose `me` sstables cannot hold such a time. A node started in `NONE` by mistake during
-  F2: as RUNBOOK.md says (drain it, set `UPGRADING`, start it again, nothing to delete; report how long it ran in
-  `NONE`); a TTL past 2038 written through it can be stored wrapped in the big `me` sstables of the replicas still in
-  the DSE 5.1 mode (a wrong expiration time, no error), and a replica of those that stops without a successful drain may
-  fail its commit log replay: report it and repair the affected tables after F3.
+  is still in the DSE 5.1 mode. A node started in `NONE` by mistake during F2: as RUNBOOK.md says (drain it, set
+  `UPGRADING`, start it again, nothing to delete; report how long it ran in `NONE`); a TTL past 2038 written through it
+  can be stored in the big `me` sstables of the replicas still in the DSE 5.1 mode, without an error, where DSE 5.1
+  cannot read it after a rollback (section 4), and a replica of those that stops without a successful drain may fail its
+  commit log replay: report it and repair the affected tables after F3.
 - Settings that stay (to change later, one rolling restart each, outside this procedure): `paxos_variant: v1` (at least
   as long as [RUNBOOK.md section 5](RUNBOOK.md#s5) says), `uuid_sstable_identifiers_enabled: false`, `sstable:
   selected_format: big`.
