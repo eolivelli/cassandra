@@ -1,0 +1,26 @@
+== dse-node-3.lab runs cc5, log window from 2026-10-05 06:55:07 UTC, 252 lines
+handshake_errors=0
+seed_gossip_version_11_warnings=0
+nodesync_legacy_errors=0
+legacy_node_write_errors_by_verb=
+dse_schema_announcements=0
+== ERROR lines by message (count, first 160 characters after the source location)
+== DSE 6 compatibility lines
+INFO  [main] 2026-10-05T06:56:52,283 DseDialectVersions.java:131 - DSE 6 compatibility mode: [/192.168.57.12:7000] stored with a DSE 6 release (4.0.0.<build>); connecting to them with the pre-4.0 handshake at version 11
+INFO  [Messaging-EventLoop-3-2] 2026-10-05T06:56:53,334 DsePeers.java:135 - Identified /192.168.57.12:7000 as a DSE 6 node (DSE-flagged first handshake message): gossip with it uses DSE's application-state ordinals
+== nodetool compatstatus
+Internode compatibility mode : DSE_6
+Storage compatibility mode   : HCD_1
+SSTable format written       : bti-bb
+Peers with a known version   : 3 (1 speaking the pre-4.0 dialect)
+  192.168.57.11:7000                            110
+  192.168.57.12:7000                            11  (pre-4.0 dialect)
+  192.168.57.13:7000                            110
+DSE peers                    : 1
+  192.168.57.12:7000                            release 4.0.0.6926, NET_VERSION 1536, DSE 6.9.26, gossip ordinals: DSE's (DSE-flagged first handshake message)
+DSE 6 peers on record        : 1 [192.168.57.12:7000]
+SAI version pinned           : ca, derived from DSE 6.9 (4.0.0.6926 of this node in nodes/local, 4.0.0.6926 of peer 192.168.57.12:7000)
+Non-core DSE traces          : none
+DSE access controls ignored  : 0 (found by a LOCAL_QUORUM read)
+DSE UPDATE/TRUNCATE alone    : 0 dropped, as last read on this node (the startup check (a LOCAL_QUORUM read), then the rows read since)
+Requests refused (upgrade)   : 0

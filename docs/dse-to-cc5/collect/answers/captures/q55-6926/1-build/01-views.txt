@@ -1,0 +1,6 @@
+node 1 (dse): 6 UN; DN: 
+node 2 (dse): 6 UN; DN: 
+node 3 (dse): 6 UN; DN: 
+node 4 (cc5): 6 UN; DN: 
+node 5 (cc5): 6 UN; DN: 
+node 6 (cc5): 6 UN; DN: 

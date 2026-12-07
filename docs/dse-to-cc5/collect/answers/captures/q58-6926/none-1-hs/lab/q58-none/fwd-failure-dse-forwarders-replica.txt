@@ -1,0 +1,17 @@
+== dse-node-6.lab (dc2, dse) 2026-10-16T10:03:55Z
+maximum mutation size: 1024 (1024 KiB); value written: 1536 KiB
+== bytes the replica 192.168.57.16 (dc2) received on its internode connections during the writes: 30 socket(s) before, 30 after, 0 opened and 0 closed meanwhile (the bytes of a closed one are not counted)
+from 192.168.57.11 (dc1): 3186617 bytes, 2.0 value(s) of 1536 KiB
+from 192.168.57.12 (dc1): 1605692 bytes, 1.0 value(s) of 1536 KiB
+from 192.168.57.13 (dc1): 1610483 bytes, 1.0 value(s) of 1536 KiB
+from 192.168.57.14 (dc2): 6350797 bytes, 4.0 value(s) of 1536 KiB
+from 192.168.57.15 (dc2): 6358656 bytes, 4.0 value(s) of 1536 KiB
+to itself (not counted): 0 bytes
+values received from another data center (the replica the forwarder): 4.1; from its own data center (the replica a target): 8.1
+== system.log lines: 2206
+== log lines about refused mutations since the writes started: 12
+java.lang.IllegalArgumentException: Mutation (keyspace lab, tables [669fdd90-c947-11f1-a01f-d591e7a9eec8], partition key DecoratedKey(7438383250446528295, 4d82a7ec)) with size 1.500MiB is too large for the maximum size of 1.000MiB
+java.lang.IllegalArgumentException: Mutation (keyspace lab, tables [669fdd90-c947-11f1-a01f-d591e7a9eec8], partition key DecoratedKey(-6716286532185062555, 4d82a7ed)) with size 1.500MiB is too large for the maximum size of 1.000MiB
+java.lang.IllegalArgumentException: Mutation (keyspace lab, tables [669fdd90-c947-11f1-a01f-d591e7a9eec8], partition key DecoratedKey(4827635550120420861, 4d82a7ee)) with size 1.500MiB is too large for the maximum size of 1.000MiB
+java.lang.IllegalArgumentException: Mutation (keyspace lab, tables [669fdd90-c947-11f1-a01f-d591e7a9eec8], partition key DecoratedKey(5206454798911258338, 4d82a7ef)) with size 1.500MiB is too large for the maximum size of 1.000MiB
+java.lang.IllegalArgumentException: Mutation (keyspace lab, tables [669fdd90-c947-11f1-a01f-d591e7a9eec8], partition key DecoratedKey(-5824850171746797004, 4d82a7f0)) with size 1.500MiB is too large for the maximum size of 1.000MiB

@@ -1,0 +1,5 @@
+{"time": "2026-10-16T07:53:34Z", "kind": "start", "run_id": "832f982f", "consistency": "EACH_QUORUM", "table": "paxos_serial.canary"}
+{"time": "2026-10-16T07:53:35Z", "kind": "dse_schema_baseline", "coordinator": "dse-node-1.lab", "schema": "122b16c9-404f-3460-a95d-c359c406d0f8"}
+{"time": "2026-10-16T08:03:41Z", "kind": "coordinator_down", "coordinator": "dse-node-5.lab"}
+{"time": "2026-10-16T08:06:29Z", "kind": "coordinator_up", "coordinator": "dse-node-5.lab"}
+{"time": "2026-10-16T08:06:31Z", "kind": "hcd_schema_seen", "coordinator": "dse-node-5.lab", "schema": "37b769bb-1d10-31ad-9daf-4d5e46ad38e3", "release": "5.0.7.0-SNAPSHOT"}

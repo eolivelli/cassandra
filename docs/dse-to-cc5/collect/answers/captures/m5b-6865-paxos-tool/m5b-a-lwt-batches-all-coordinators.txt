@@ -1,0 +1,56 @@
+tools-node-1.lab | CHANGED | rc=0 >>
+== M5b-a: chained CAS rounds on m5.px ids 200..219, round r via dse-node-((r mod 3)+1) (node 3 = HCD 2.0), CL QUORUM, SERIAL
+round 0 via dse-node-1.lab: 20 applied of 20; errors: 0
+round 1 via dse-node-2.lab: 20 applied of 20; errors: 0
+round 2 via dse-node-3.lab: 20 applied of 20; errors: 0
+round 3 via dse-node-1.lab: 20 applied of 20; errors: 0
+round 4 via dse-node-2.lab: 20 applied of 20; errors: 0
+round 5 via dse-node-3.lab: 20 applied of 20; errors: 0
+round 6 via dse-node-1.lab: 20 applied of 20; errors: 0
+round 7 via dse-node-2.lab: 20 applied of 20; errors: 0
+round 8 via dse-node-3.lab: 20 applied of 20; errors: 0
+== M5b-b: LWTs that do not apply (IF v = -1) on ids 200..209 via every node (empty proposals)
+via dse-node-1.lab: 10 not applied of 10; errors: 0
+via dse-node-2.lab: 10 not applied of 10; errors: 0
+via dse-node-3.lab: 10 not applied of 10; errors: 0
+== M5b-c: logged batches via every coordinator (m5.px ids 250..252 + bbtest.t id 9000+i)
+via dse-node-1.lab: rc-output='Consistency level set to QUORUM.'
+via dse-node-2.lab: rc-output='Consistency level set to QUORUM.'
+via dse-node-3.lab: rc-output='Consistency level set to QUORUM.'
+== SERIAL reads via every node of m5.px 200..219 and 250..252, value -> count
+-- via dse-node-1.lab
+      1  250   batch2
+      1  251   batch2
+      1  252   batch2
+     20    9      m5b
+-- via dse-node-2.lab
+      1  250   batch2
+      1  251   batch2
+      1  252   batch2
+     20    9      m5b
+-- via dse-node-3.lab
+      1  250   batch2
+      1  251   batch2
+      1  252   batch2
+     20    9      m5b
+-- QUORUM read of bbtest.t ids 9000..9002 via dse-node-1.lab
+ 9000 |  b | batch-dse-node-1.lab | 0
+ 9000 |  c |               batch2 | 0
+ 9001 |  b | batch-dse-node-2.lab | 1
+ 9001 |  c |               batch2 | 1
+ 9002 |  b | batch-dse-node-3.lab | 2
+ 9002 |  c |               batch2 | 2
+-- QUORUM read of bbtest.t ids 9000..9002 via dse-node-2.lab
+ 9000 |  b | batch-dse-node-1.lab | 0
+ 9000 |  c |               batch2 | 0
+ 9001 |  b | batch-dse-node-2.lab | 1
+ 9001 |  c |               batch2 | 1
+ 9002 |  b | batch-dse-node-3.lab | 2
+ 9002 |  c |               batch2 | 2
+-- QUORUM read of bbtest.t ids 9000..9002 via dse-node-3.lab
+ 9000 |  b | batch-dse-node-1.lab | 0
+ 9000 |  c |               batch2 | 0
+ 9001 |  b | batch-dse-node-2.lab | 1
+ 9001 |  c |               batch2 | 1
+ 9002 |  b | batch-dse-node-3.lab | 2
+ 9002 |  c |               batch2 | 2

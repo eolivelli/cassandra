@@ -1,0 +1,20 @@
+DSE coordinator 192.168.57.11, CC5 coordinator 192.168.57.13
+PASS  view count at ALL, DSE coordinator equals CC5 coordinator (5000)
+--- [192.168.57.13] INSERT INTO lab.wide (pk, ck, v) VALUES (932736, 1, 'm1-via-cc5-932736');
+PASS  write through CC5, view row seen through DSE (1)
+--- [192.168.57.13] DELETE v FROM lab.wide WHERE pk = 932736 AND ck = 1;
+PASS  delete of v through CC5, view row gone on DSE (0)
+--- [192.168.57.13] INSERT INTO lab.wide (pk, ck, v) VALUES (932737, 1, 'm1-ttl-932736') USING TTL 20;
+PASS  TTL'd v through CC5, visible on DSE (1)
+PASS  TTL'd v expired on DSE (0)
+PASS  TTL'd v expired on CC5 (0)
+--- [192.168.57.11] INSERT INTO lab.wide (pk, ck, v) VALUES (932738, 1, 'm1-via-dse-932736');
+PASS  write through DSE, view row seen through CC5 (1)
+--- [192.168.57.11] UPDATE lab.wide SET v = 'm1-changed-932736' WHERE pk = 932738 AND ck = 1;
+PASS  change of v through DSE, old view row gone on CC5 (0)
+PASS  change of v through DSE, new view row on CC5 (1)
+PASS  change of v through DSE, new view row on DSE (1)
+--- [192.168.57.13] DELETE FROM lab.wide WHERE pk IN (932736, 932737, 932738);
+PASS  view count back to the start, DSE coordinator (5000)
+PASS  view count back to the start, CC5 coordinator (5000)
+RESULT: 0 failure(s)

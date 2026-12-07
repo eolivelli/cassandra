@@ -1,0 +1,156 @@
+rm -f /tmp/paxos-reads.cql /tmp/paxos-reads-local-serial.cql /tmp/paxos-dse-node-5.lab.json; JAVA_HOME=/usr/lib/jvm/jre-17-openjdk MAX_HEAP_SIZE=256M /opt/cc5/tools/bin/dsepreflight --paxos-rollback --snapshot pre-cc5-20261009T194015Z --cql /tmp/paxos-reads.cql --json /tmp/paxos-dse-node-5.lab.json  --serial-consistency lab=LOCAL_SERIAL --serial-consistency paxos_local=LOCAL_SERIAL --serial-consistency paxos_serial=SERIAL
+DSE 6 rollback: open Paxos rounds of this node (dsepreflight 5.0.7.0-SNAPSHOT)
+Precondition, not verified by the tool: HCD 2.0 stopped after a successful drain (nodetool drain exited 0, DRAINED in system.log), DSE not started.
+Host: dse-node-5.lab; data center: dc2 (/var/lib/cassandra/metadata/nodes/local); several data centers in the nodes files
+Data directories: /var/lib/cassandra/data
+Snapshot: pre-cc5-20261009T194015Z; schema read from: data directories, snapshot pre-cc5-20261009T194015Z
+system.paxos directories read:
+  data directory: /var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d (2 sstables, 506 rows)
+  snapshot pre-cc5-20261009T194015Z: /var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/snapshots/pre-cc5-20261009T194015Z (2 sstables, 337 rows)
+system.paxos sstables read, each on its own (843 rows):
+  data directory: /var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-5-bti (bti bb, 301 rows, 1 open)
+  data directory: /var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-6-bti (bti bb, 205 rows, 62 open)
+  snapshot pre-cc5-20261009T194015Z: /var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/snapshots/pre-cc5-20261009T194015Z/bb-1-bti (bti bb, 301 rows, 1 open)
+  snapshot pre-cc5-20261009T194015Z: /var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/snapshots/pre-cc5-20261009T194015Z/bb-2-bti (bti bb, 36 rows, 0 open)
+
+Result: READS_LISTED (62 partitions with an open round; reads listed: 29 at SERIAL, 33 at LOCAL_SERIAL; 0 need no read, 0 cannot be protected, 0 need their serial consistency, 0 to check, 0 to handle by hand)
+
+Partitions with an open round, by table (what to do, then the open rows):
+  lab.canary
+    READ at LOCAL_SERIAL: keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3
+    id = 2001500001: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal da120b21-c41c-11f1-bcd5-28f1db754a38 after commit da1147d1-c41c-11f1-fa9b-cd01364a9cc1
+    id = 2001500002: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal e2a6d9f1-c41c-11f1-b2b6-d9c4e7ffafea after commit e2a5a170-c41c-11f1-ca7a-6478ffa835de
+    id = 2001500003: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal e0e0bff1-c41c-11f1-1661-ce860efe7ac8 after commit e0df8770-c41c-11f1-e92f-c897ed52fbac
+    id = 2001500004: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal eaa498e1-c41c-11f1-c224-4a16db2a1708 after commit eaa3ae81-c41c-11f1-db24-fdf405a9ccba
+    id = 2001500008: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal e566e451-c41c-11f1-2494-1314275b4151 after commit e565abd1-c41c-11f1-356c-8dbe029c3364
+    id = 2001500010: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal 6a3c2151-c41c-11f1-4f4f-98bc353a336b after commit 6a3b0fe1-c41c-11f1-d364-0e7cf53e7760
+    id = 2001500012: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal ec64bf71-c41c-11f1-c6f2-d8cc82290c80 after commit ec6386f1-c41c-11f1-8854-debdefaf3f11
+    id = 2001500015: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal e1f58b51-c41c-11f1-4c7b-41e11b37dfc0 after commit e1f4a0f1-c41c-11f1-3384-a362b6c3ac9b
+    id = 2001500017: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal e45e26e1-c41c-11f1-1020-d8a93326c5dc after commit e45ca040-c41c-11f1-3e91-e03fa20bf195
+    id = 2001500018: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal e02f7151-c41c-11f1-4f3a-6bdd2b8a43c0 after commit e02e5fe1-c41c-11f1-225a-0d827a5e2ca0
+    id = 2001500020: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal df16d561-c41c-11f1-59a8-ef8884932765 after commit df15eb01-c41c-11f1-c66c-ae232acdc54f
+    id = 2001500021: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal b377b051-c41c-11f1-61f4-86ee962f1f79 after commit b376c5f1-c41c-11f1-452e-77fe9706c3e5
+    id = 2001500023: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal 93e36e01-c41c-11f1-73fe-25a2c214f8f5 after commit 93e25c90-c41c-11f1-a341-1fcc0a678974
+    id = 2001500026: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal dd2a95c1-c41c-11f1-afe2-341ecd59b1a5 after commit dd29ab61-c41c-11f1-0575-f7c2fb2526f0
+    id = 2001500028: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal ce7182f1-c41c-11f1-0d5b-469d3ee59690 after commit ce709891-c41c-11f1-cf45-1d6026a37e67
+    id = 2001500029: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal e8d94ec1-c41c-11f1-0283-11696e8fa3f5 after commit e8d77a01-c41c-11f1-0041-dbede5307d93
+    id = 2001500030: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal ed165c31-c41c-11f1-b144-93bd18a489d5 after commit ed14ae80-c41c-11f1-d877-03d19a352286
+    id = 2001500031: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal de380e21-c41c-11f1-e466-a5bd53724d58 after commit de36d5a1-c41c-11f1-fd03-3d01181297fa
+    id = 2001500032: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal eed85781-c41c-11f1-d4b5-2b36b1cd5f50 after commit eed6f7f0-c41c-11f1-dff3-f134bd03c16a
+    id = 2001500034: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal ee207931-c41c-11f1-9539-b14660fde7ce after commit ee1f40b1-c41c-11f1-8268-3cca7a85168e
+    id = 2001500036: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal c222b961-c41c-11f1-47ab-53e2cadb0770 after commit c221cf01-c41c-11f1-c4ad-77714945bca3
+    id = 2001500037: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal c2d36bc1-c41c-11f1-c042-a0bfb09e0de3 after commit c2d1e520-c41c-11f1-45ef-7bdd31561160
+    id = 2001500039: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal ce9d74f1-c41c-11f1-81a5-435cb10c426e after commit ce9c3c71-c41c-11f1-8895-73bcf7066676
+    id = 2001500040: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal a917be71-c41c-11f1-cc79-40d3702c5363 after commit a916ad01-c41c-11f1-4997-3e7a571f7897
+    id = 2001500042: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal cf4ec391-c41c-11f1-8597-e56ce9a9da2c after commit cf4d8b10-c41c-11f1-63c7-9780ba2c82ba
+    id = 2001500045: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal e71ecd81-c41c-11f1-b68e-a5e3a3b688a5 after commit e71dbc11-c41c-11f1-131a-1c56fbcd02d8
+    id = 2001500046: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal dbf68291-c41c-11f1-fb46-35172214c3db after commit dbf57121-c41c-11f1-1264-aaa9527777cf
+    id = 2001500047: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal e7cdd231-c41c-11f1-c25a-a08b0e0c7b14 after commit e7cc72a0-c41c-11f1-d6a1-38ea466aa3ac
+    id = 2001500048: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal e9960f11-c41c-11f1-268f-078dcc750182 after commit e994af80-c41c-11f1-b067-dd55a4878f82
+    id = 2001500049: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal eb57e351-c41c-11f1-001c-f97f68892140 after commit eb56aad0-c41c-11f1-17d7-0949db62a5ad
+  paxos_local.px
+    READ at LOCAL_SERIAL: keyspace paxos_local: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_local=LOCAL_SERIAL: replication factor in data center dc2 3
+    id = 10: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): proposal 2098880e-c41c-11f1-bf1a-bb4e379cba9f after commit 1ff75fb0-c41c-11f1-71b2-95d0a7f2af88
+    id = 20: READ at LOCAL_SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): proposal 214d414a-c41c-11f1-bebe-12b4d3dcf6a8 after commit 20abbb90-c41c-11f1-ac4c-c8ea8e2eff44
+    id = 30: READ at LOCAL_SERIAL
+      open in data directory, bb-5-bti, written by DSE (version 1536): proposal f21be6b8-c418-11f1-a9a8-64709d491a56 after commit f17b39c0-c418-11f1-6166-4ecc0d88f168
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal f0460dc1-c41b-11f1-5488-41d671d2369e after commit f044fc5b-c41b-11f1-6cef-725f1557b32b
+      open in snapshot pre-cc5-20261009T194015Z, bb-1-bti, written by DSE (version 1536): proposal f21be6b8-c418-11f1-a9a8-64709d491a56 after commit f17b39c0-c418-11f1-6166-4ecc0d88f168
+  paxos_serial.canary
+    READ at SERIAL: keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6
+    id = 2010500000: READ at SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal e822a8f2-c41c-11f1-16ab-1078a137c7ca after commit e8212250-c41c-11f1-65d2-3f4e6db70b9c
+    id = 2010500001: READ at SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal d9bc22f2-c41c-11f1-514e-30a97e23da60 after commit d9ba2720-c41c-11f1-2c10-8cf1f27e46c1
+    id = 2010500003: READ at SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal dfef5b12-c41c-11f1-6cc0-30cc4f1240a2 after commit dfedad60-c41c-11f1-2bd3-0cd2c06bcbde
+    id = 2010500004: READ at SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal e6d6a0f2-c41c-11f1-05e4-465c12bad836 after commit e6d51a50-c41c-11f1-6885-206870e0016e
+    id = 2010500006: READ at SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal dd517eb2-c41c-11f1-1e8c-fa79eac146fa after commit dd509450-c41c-11f1-c29e-318ee269865d
+    id = 2010500012: READ at SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal e13b14f2-c41c-11f1-eebb-e1482b5fe88b after commit e139b560-c41c-11f1-cd81-0f5ac7f8d566
+    id = 2010500022: READ at SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal edbfe2a2-c41c-11f1-f983-aa386bccf22c after commit edbeaa22-c41c-11f1-e006-aba75e7e1627
+    id = 2010500026: READ at SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal cf92d172-c41c-11f1-b6a6-e3cb74413666 after commit cf9198f0-c41c-11f1-3c01-df1e3f348cda
+    id = 2010500031: READ at SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal def4a762-c41c-11f1-3466-ee771c3fbada after commit def2f9b0-c41c-11f1-eae3-7cb077a9809a
+    id = 2010500032: READ at SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal ef13b2d2-c41c-11f1-7854-58bca04192d6 after commit ef122c30-c41c-11f1-195a-7dfd5ca456e1
+    id = 2010500036: READ at SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal e977ffc2-c41c-11f1-7f9a-d353ace8943e after commit e976c740-c41c-11f1-514f-ad46638330ee
+    id = 2010500044: READ at SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal e5893962-c41c-11f1-6c46-50016997e79f after commit e58800e2-c41c-11f1-5c11-48e63965147e
+    id = 2010500048: READ at SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal cafa3682-c41c-11f1-c9f3-d13197b30e1f after commit caf94c22-c41c-11f1-860d-267b6aa60afd
+    id = 2020500001: READ at SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal b42afac2-c41c-11f1-91bc-58a7e72bfab0 after commit b4294d10-c41c-11f1-04bf-42497da4af22
+    id = 2020500003: READ at SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal c86b2732-c41c-11f1-a469-ee6c9fe0fe04 after commit c8697980-c41c-11f1-999a-97b0e49777ad
+    id = 2020500009: READ at SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal e1b15662-c41c-11f1-d6eb-35cd057cc811 after commit e1adace0-c41c-11f1-965a-a654f7353797
+    id = 2020500013: READ at SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal ca0ffd92-c41c-11f1-c77e-22fd7485d1af after commit ca0e4fe0-c41c-11f1-cb4b-2b0039639382
+    id = 2020500022: READ at SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal e88896b2-c41c-11f1-ce49-191796c7863f after commit e8871010-c41c-11f1-bed3-fc768c34449a
+    id = 2020500023: READ at SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal e44cc1c2-c41c-11f1-ea08-b6cb83cfb5ea after commit e44b3b20-c41c-11f1-af5c-933322d67cae
+    id = 2020500024: READ at SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal 8ba2b2a2-c41c-11f1-8253-419feb3a17c6 after commit 8ba17a20-c41c-11f1-cd51-a9d61269619d
+    id = 2020500027: READ at SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal d2e99d92-c41c-11f1-c47d-a84dd9eee0cb after commit d2e86512-c41c-11f1-a72a-dcc941188f33
+    id = 2020500028: READ at SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal e9df2602-c41c-11f1-cddb-8a1c2f3d0201 after commit e9dded80-c41c-11f1-f624-3b6072fae822
+    id = 2020500031: READ at SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal dcc5b972-c41c-11f1-fa27-580ef061e758 after commit dcc480f2-c41c-11f1-1da0-b37aad0b4270
+    id = 2020500033: READ at SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal d0f56eb2-c41c-11f1-9eea-06b8510f6d1b after commit d0f40f22-c41c-11f1-333e-be6da03d6bc0
+    id = 2020500036: READ at SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal eb305e22-c41c-11f1-48f7-21df605abb15 after commit eb2ed780-c41c-11f1-cd13-9afc254ea69d
+    id = 2020500040: READ at SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal d5da06cc-c41c-11f1-c0dd-95a4f15d40d9 after commit d5d747a0-c41c-11f1-d491-4183f8c181fe
+    id = 2020500042: READ at SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal e060e192-c41c-11f1-e4de-ab22a9b99163 after commit e05f8200-c41c-11f1-c7a9-348e22e4ca26
+  paxos_serial.px
+    READ at SERIAL: keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6
+    id = 10: READ at SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): proposal 21feea94-c41c-11f1-9c2e-d08948e3cfa1 after commit 215e42b0-c41c-11f1-20b9-22c4ff691082
+    id = 20: READ at SERIAL
+      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): proposal 22aff56e-c41c-11f1-bf0e-1a9fb6bec681 after commit 220fb860-c41c-11f1-2cbc-c7301ebf5a51
+
+cqlsh input written to /tmp/paxos-reads.cql (SERIAL, through any other node) and /tmp/paxos-reads-local-serial.cql (LOCAL_SERIAL, through another node of data center dc2): run them as their headers say, before DSE starts.
+
+exit=0

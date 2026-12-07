@@ -1,0 +1,11 @@
+echo-loss on dse-node-4.lab viewing dse-node-5.lab (pause 30 s, delay 20000 ms to port 7000 held 60 s; builds 7e42a50fb80a and 7e42a50fb80a, mode DSE_6): stopped 2026-10-14T09:09:43.059Z, delay on 2026-10-14T09:10:13.073Z, resumed 2026-10-14T09:10:13.083Z, delay removed 2026-10-14T09:11:13.091Z [peer]; the viewer's view of the peer: UN 2026-10-14T09:09:44.983Z, DN 2026-10-14T09:10:04.843Z, UN 2026-10-14T09:11:35.614Z [viewer]; the viewer's log: 7 "ECHO_RSP messages were dropped" report(s) from the resume to 5 s after the end of the delay (peer clock), and in the whole log window, about the peer 0 "Interrupted outbound connections", 2 "sending it again", 1 "answered the echo request sent again", 1 "is now UP" line(s); every node's view of the peer now: dse-node-1.lab dse UN, dse-node-2.lab dse UN, dse-node-3.lab dse UN, dse-node-4.lab cc5 UN, dse-node-5.lab cc5 UN, dse-node-6.lab cc5 UN; log windows: dse-node-4.lab: system.log 1408 lines, debug.log 1454 lines; dse-node-5.lab: system.log 146 lines, debug.log 602 lines; outcome: UN 22.5 s after the delay was removed (viewer clock minus peer clock)
+device=eth1 process=85226
+stopped=2026-10-14T09:09:43.059Z 1791968983.059
+delay_on=2026-10-14T09:10:13.073Z 1791969013.073
+resumed=2026-10-14T09:10:13.083Z 1791969013.083
+delay_off=2026-10-14T09:11:13.091Z 1791969073.091
+removed=2026-10-14T09:11:38.099Z 1791969098.099
+view=2026-10-14T09:09:44.983Z 1791968984.983 UN
+view=2026-10-14T09:10:04.843Z 1791969004.843 DN
+view=2026-10-14T09:11:35.614Z 1791969095.614 UN
+end=2026-10-14T09:11:35.616Z 1791969095.616 UN

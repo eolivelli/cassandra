@@ -1,0 +1,13 @@
+/var/lib/cassandra/metadata:
+total 0
+drwxr-xr-x.  3 cassandra cassandra  19 Oct  9 09:52 .
+drwxr-x---. 12 cassandra cassandra 168 Oct  9 10:06 ..
+drwxr-xr-x.  3 cassandra cassandra  49 Oct  9 10:06 nodes
+
+/var/lib/cassandra/metadata/nodes:
+total 8
+drwxr-xr-x. 3 cassandra cassandra   49 Oct  9 10:06 .
+drwxr-xr-x. 3 cassandra cassandra   19 Oct  9 09:52 ..
+-rw-r--r--. 1 cassandra cassandra  728 Oct  9 10:06 local
+-rw-r--r--. 1 cassandra cassandra 2381 Oct  9 10:05 peers
+drwxr-xr-x. 2 cassandra cassandra    6 Oct  9 09:52 snapshots

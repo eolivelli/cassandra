@@ -1,0 +1,131 @@
+== 1. upgraded node dse-node-3.lab -> DSE dse-node-2.lab (host id bbdca0fd-8a54-474c-ae81-6b1b730ef7ad), baseline DSE dse-node-1.lab -> DSE
+NOTE  dse-node-2.lab (192.168.57.12) not reachable, left out: NoHostAvailable
+PASS  to-dse: rows written at ONE via dse-node-3.lab(hcd), dse-node-1.lab(dse) (200)
+RESULT: 1 passed, 0 failure(s), 0 known issue(s)
+-- hints kept while dse-node-2.lab was down:
+dse-node-3.lab: -rw-r--r--.  1 cassandra cassandra 9142 09:33:02 bbdca0fd-8a54-474c-ae81-6b1b730ef7ad-1791192782726-2.hints
+-rw-r--r--.  1 cassandra cassandra    8 09:33:02 bbdca0fd-8a54-474c-ae81-6b1b730ef7ad-1791192782726-2-Statistics.hints
+dse-node-1.lab: none
+-- hints files left for it after the restart (0 = delivered):
+dse-node-3.lab: 0
+dse-node-1.lab: 0
+-- rows dse-node-2.lab holds by itself:
+to-dse on dse-node-2.lab(dse): 200 reads answered by the replica alone (0 of them without the row), 0 never answered alone, after 6 pass(es); other replicas seen answering: ['192.168.57.11', '192.168.57.13']
+RESULT-ROWS to-dse present=200 missing=0 unverified=0
+RESULT: 0 passed, 0 failure(s), 0 known issue(s)
+-- log lines:
+[dse-node-3.lab]
+INFO  [HintsDispatcher:1] 2026-10-05T09:33:53,838 HintsStore.java:245 - Deleted hint file bbdca0fd-8a54-474c-ae81-6b1b730ef7ad-1791192782726-2.hints
+INFO  [HintsDispatcher:1] 2026-10-05T09:33:53,839 HintsDispatchExecutor.java:312 - Finished hinted handoff of file bbdca0fd-8a54-474c-ae81-6b1b730ef7ad-1791192782726-2.hints to endpoint /192.168.57.12:7000: bbdca0fd-8a54-474c-ae81-6b1b730ef7ad
+[dse-node-1.lab]
+HintsDispatcher                                      0              0            N/A       N/A         N/A         N/A              1         0                 0
+TPC/all/HINT_DISPATCH                                0              0            N/A       N/A           0           0           1262       N/A                 0
+TPC/all/HINT_RESPONSE                                0            N/A            N/A       N/A           0           0          33778       N/A               N/A
+HintsDispatcher                                      0              0            N/A       N/A         N/A         N/A              1         0                 0
+TPC/all/HINT_DISPATCH                                0              0            N/A       N/A           0           0           1262       N/A                 0
+TPC/all/HINT_RESPONSE                                0            N/A            N/A       N/A           0           0          33778       N/A               N/A
+INFO  [HintsDispatcher:4] 2026-10-05 09:33:56,688  HintsStore.java:257 - Deleted hint file bbdca0fd-8a54-474c-ae81-6b1b730ef7ad-1791192786099-v1.hints
+INFO  [HintsDispatcher:4] 2026-10-05 09:33:56,688  HintsDispatchExecutor.java:297 - Finished hinted handoff of file bbdca0fd-8a54-474c-ae81-6b1b730ef7ad-1791192786099-v1.hints to endpoint /192.168.57.12: bbdca0fd-8a54-474c-ae81-6b1b730ef7ad
+HintsDispatcher                                      0              0            N/A       N/A         N/A         N/A              2         0                 0
+TPC/all/HINT_DISPATCH                                0              0            N/A       N/A           0           0           1262       N/A                 0
+TPC/all/HINT_RESPONSE                                0            N/A            N/A       N/A           0           0          33878       N/A               N/A
+[dse-node-2.lab]
+HintsDispatcher                                      0              0            N/A       N/A         N/A         N/A              2         0                 0
+TPC/all/HINT_DISPATCH                                0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/HINT_RESPONSE                                0            N/A            N/A       N/A           0           0          35029       N/A               N/A
+HintsDispatcher                                      0              0            N/A       N/A         N/A         N/A              2         0                 0
+TPC/all/HINT_DISPATCH                                0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/HINT_RESPONSE                                0            N/A            N/A       N/A           0           0          35029       N/A               N/A
+INFO  [RMI TCP Connection(143)-127.0.0.1] 2026-10-05 09:32:46,887  HintsService.java:232 - Paused hints dispatch
+INFO  [RMI TCP Connection(143)-127.0.0.1] 2026-10-05 09:32:53,840  HintsService.java:232 - Paused hints dispatch
+INFO  [main] 2026-10-05 09:33:09,202  Config.java:726 - Node configuration:[aggregated_request_timeout_in_ms=120000; aggregation_subpage_size_in_kb=2048; allocate_tokens_for_keyspace=null; allocate_tokens_for_local_replication_factor=3; allow_extra_insecure_udfs=false; allow_insecure_udfs=false; aud
+HintsDispatcher                                      0              0            N/A       N/A         N/A         N/A              0         0                 0
+TPC/all/HINT_DISPATCH                                0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/HINT_RESPONSE                                0            N/A            N/A       N/A           0           0              0       N/A               N/A
+
+== 2. DSE dse-node-1.lab, dse-node-2.lab -> upgraded node dse-node-3.lab (host id 60bb6b59-83e6-448d-9394-4c5b621e5b97)
+NOTE  dse-node-3.lab (192.168.57.13) not reachable, left out: NoHostAvailable
+PASS  to-hcd: rows written at ONE via dse-node-1.lab(dse), dse-node-2.lab(dse) (200)
+RESULT: 1 passed, 0 failure(s), 0 known issue(s)
+-- hints kept while dse-node-3.lab was down:
+dse-node-1.lab: -rw-r--r--.  1 cassandra cassandra 37482 08:13:55 60bb6b59-83e6-448d-9394-4c5b621e5b97-1791187995680-v1.hints
+dse-node-2.lab: -rw-r--r--.  1 cassandra cassandra     8 09:32:53 60bb6b59-83e6-448d-9394-4c5b621e5b97-1791187998515-v1.crc32
+-rw-r--r--.  1 cassandra cassandra 38210 08:13:58 60bb6b59-83e6-448d-9394-4c5b621e5b97-1791187998515-v1.hints
+-rw-r--r--.  1 cassandra cassandra     8 09:32:53 60bb6b59-83e6-448d-9394-4c5b621e5b97-1791187998515-v1-Statistics.hints
+-- hints files for it 300 s after its restart:
+dse-node-1.lab: -rw-r--r--.  1 cassandra cassandra 47382 09:36:06 60bb6b59-83e6-448d-9394-4c5b621e5b97-1791187995680-v1.hints
+dse-node-2.lab: -rw-r--r--.  1 cassandra cassandra     8 09:32:53 60bb6b59-83e6-448d-9394-4c5b621e5b97-1791187998515-v1.crc32
+-rw-r--r--.  1 cassandra cassandra 38210 08:13:58 60bb6b59-83e6-448d-9394-4c5b621e5b97-1791187998515-v1.hints
+-rw-r--r--.  1 cassandra cassandra     8 09:32:53 60bb6b59-83e6-448d-9394-4c5b621e5b97-1791187998515-v1-Statistics.hints
+-rw-r--r--.  1 cassandra cassandra  9942 09:36:09 60bb6b59-83e6-448d-9394-4c5b621e5b97-1791192969197-v1.hints
+-- rows dse-node-3.lab holds by itself:
+to-hcd on dse-node-3.lab(hcd): 199 reads answered by the replica alone (199 of them without the row), 1 never answered alone, after 10 pass(es); other replicas seen answering: ['192.168.57.11', '192.168.57.12']
+RESULT-ROWS to-hcd present=0 missing=199 unverified=1
+RESULT: 0 passed, 0 failure(s), 0 known issue(s)
+-- debug.log hint lines:
+[dse-node-1.lab]
+HintsDispatcher                                      0              0            N/A       N/A         N/A         N/A              2         0                 0
+HintsDispatcher                                      0              0            N/A       N/A         N/A         N/A              2         0                 0
+TPC/0/HINT_DISPATCH                                  0              0            N/A       N/A           0           0           1262       N/A                 0
+TPC/0/HINT_RESPONSE                                  0            N/A            N/A       N/A           0           0          33878       N/A               N/A
+TPC/other/HINT_DISPATCH                              0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/other/HINT_RESPONSE                              0            N/A            N/A       N/A           0           0              0       N/A               N/A
+HintsDispatcher                                      0              0            N/A       N/A         N/A         N/A              2         0                 0
+HintsDispatcher                                      0              0            N/A       N/A         N/A         N/A              2         0                 0
+TPC/0/HINT_DISPATCH                                  0              0            N/A       N/A           0           0           1262       N/A                 0
+TPC/0/HINT_RESPONSE                                  0            N/A            N/A       N/A           0           0          33878       N/A               N/A
+TPC/other/HINT_DISPATCH                              0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/other/HINT_RESPONSE                              0            N/A            N/A       N/A           0           0              0       N/A               N/A
+[dse-node-2.lab]
+HintsDispatcher                                      0              0            N/A       N/A         N/A         N/A              0         0                 0
+HintsDispatcher                                      0              0            N/A       N/A         N/A         N/A              0         0                 0
+TPC/0/HINT_DISPATCH                                  0              0            N/A       N/A           0           0            200       N/A                 0
+TPC/0/HINT_RESPONSE                                  0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/other/HINT_DISPATCH                              0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/other/HINT_RESPONSE                              0            N/A            N/A       N/A           0           0              0       N/A               N/A
+HintsDispatcher                                      0              0            N/A       N/A         N/A         N/A              0         0                 0
+HintsDispatcher                                      0              0            N/A       N/A         N/A         N/A              0         0                 0
+TPC/0/HINT_DISPATCH                                  0              0            N/A       N/A           0           0            200       N/A                 0
+TPC/0/HINT_RESPONSE                                  0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/other/HINT_DISPATCH                              0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/other/HINT_RESPONSE                              0            N/A            N/A       N/A           0           0              0       N/A               N/A
+[dse-node-3.lab]
+INFO  [RMI TCP Connection(30)-127.0.0.1] 2026-10-05T09:35:49,232 HintsService.java:239 - Paused hints dispatch
+INFO  [RMI TCP Connection(30)-127.0.0.1] 2026-10-05T09:35:53,766 HintsService.java:239 - Paused hints dispatch
+INFO  [main] 2026-10-05T09:36:07,003 Config.java:1405 - Node configuration:[aggregation_request_timeout=120000ms; aggregation_subpage_size_in_kb=2048; allocate_tokens_for_keyspace=null; allocate_tokens_for_local_replication_factor=3; allow_extra_insecure_udfs=false; allow_filtering_enabled=true; all
+DEBUG [main] 2026-10-05T09:36:08,769 StartupChecks.java:553 - Checking directory /var/lib/cassandra/hints
+
+== clean-up
+PASS  to-dse: rows deleted (0)
+RESULT: 1 passed, 0 failure(s), 0 known issue(s)
+PASS  to-hcd: rows deleted (0)
+RESULT: 1 passed, 0 failure(s), 0 known issue(s)
+PASS  purge: 400 partitions with hint rows deleted (0)
+RESULT: 1 passed, 0 failure(s), 0 known issue(s)
+== canary since before-m3-hints
+canary run 7453964a, state stopped, started 2026-10-05T08:11:43Z, last status 2026-10-05T08:15:01Z (5358 s ago), counted since mark before-m3-hints (2026-10-05T08:15:01Z)
+consistency QUORUM, table lab.canary, keys 500
+totals: writes=0, reads=0, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
+per coordinator (same window):
+  dse-node-1.lab     dse  4.0.0.6926         up=True  schema 94f4527f-3d72-3a48-88cd-c9d27e40f1ba  writes=0, reads=0, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
+  dse-node-2.lab     dse  4.0.0.6926         up=True  schema 94f4527f-3d72-3a48-88cd-c9d27e40f1ba  writes=0, reads=0, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
+  dse-node-3.lab     hcd  5.0.7.0-SNAPSHOT   up=True  schema 4927fddd-6bf9-30d2-a946-30b8dc9c2444  writes=0, reads=0, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
+writer -> reader pairs (whole run):
+  dse:dse-node-1.lab->dse:dse-node-1.lab               writes=669, reads=669
+  dse:dse-node-1.lab->dse:dse-node-2.lab               writes=669, reads=669
+  dse:dse-node-1.lab->dse:dse-node-3.lab               writes=69, reads=69
+  dse:dse-node-1.lab->hcd:dse-node-3.lab               writes=84, reads=84
+  dse:dse-node-2.lab->dse:dse-node-1.lab               writes=669, reads=669
+  dse:dse-node-2.lab->dse:dse-node-2.lab               writes=670, reads=670
+  dse:dse-node-2.lab->dse:dse-node-3.lab               writes=69, reads=69
+  dse:dse-node-2.lab->hcd:dse-node-3.lab               writes=84, reads=84
+  dse:dse-node-3.lab->dse:dse-node-1.lab               writes=69, reads=69
+  dse:dse-node-3.lab->dse:dse-node-2.lab               writes=69, reads=69
+  dse:dse-node-3.lab->dse:dse-node-3.lab               writes=69, reads=69
+  hcd:dse-node-3.lab->dse:dse-node-1.lab               writes=84, reads=84
+  hcd:dse-node-3.lab->dse:dse-node-2.lab               writes=84, reads=84
+  hcd:dse-node-3.lab->hcd:dse-node-3.lab               writes=84, reads=84
+DSE schema baseline 94f4527f-3d72-3a48-88cd-c9d27e40f1ba; changed: None
+HCD 2.0 schema versions seen: ['4927fddd-6bf9-30d2-a946-30b8dc9c2444']
+events logged 6 (dropped 0) in /opt/cluster-tools/canary/run/events.jsonl
+RESULT: RED: the canary is not running (state stopped); no successful request since the mark

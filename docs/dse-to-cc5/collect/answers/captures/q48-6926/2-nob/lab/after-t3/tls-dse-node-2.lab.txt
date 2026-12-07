@@ -1,0 +1,40 @@
+== dse-node-2.lab dse 2026-10-08T15:41:53Z
+== settings (cassandra.yaml; no password)
+dse_release: 6.9.26
+internode_compatibility_mode: none
+internode_encryption: rack
+keystore: /opt/dse/resources/cassandra/conf/certs/node-keystore.p12
+legacy_port: 'false'
+product: dse
+require_client_auth: 'true'
+require_endpoint_verification: 'true'
+ssl_storage_port: 7001
+storage_port: 7000
+store_type: PKCS12/PKCS12
+truststore: /opt/dse/resources/cassandra/conf/certs/node-truststore.p12
+
+== ss -ltnp (storage_port 7000, ssl_storage_port 7001)
+State  Recv-Q Send-Q Local Address:Port Peer Address:PortProcess                           
+LISTEN 0      500    192.168.57.12:7000      0.0.0.0:*    users:(("java",pid=9349,fd=1013))
+== ss -tnp established (either end on 7000 or 7001)
+Recv-Q Send-Q Local Address:Port   Peer Address:Port Process                           
+0      0      192.168.57.12:7000  192.168.57.13:39269 users:(("java",pid=9349,fd=1111))
+0      0      192.168.57.12:7000  192.168.57.13:36353 users:(("java",pid=9349,fd=1110))
+0      0      192.168.57.12:34849 192.168.57.11:7000  users:(("java",pid=9349,fd=1014))
+0      0      192.168.57.12:44821 192.168.57.11:7001  users:(("java",pid=9349,fd=1020))
+0      0      192.168.57.12:43579 192.168.57.11:7001  users:(("java",pid=9349,fd=1026))
+0      0      192.168.57.12:38825 192.168.57.13:7000  users:(("java",pid=9349,fd=1113))
+0      0      192.168.57.12:40387 192.168.57.13:7000  users:(("java",pid=9349,fd=1115))
+0      0      192.168.57.12:7000  192.168.57.11:35514 users:(("java",pid=9349,fd=1023))
+0      0      192.168.57.12:41529 192.168.57.13:7000  users:(("java",pid=9349,fd=1167))
+0      0      192.168.57.12:7000  192.168.57.13:37535 users:(("java",pid=9349,fd=1109))
+0      0      192.168.57.12:7000  192.168.57.11:35502 users:(("java",pid=9349,fd=1017))
+== nodetool status
+Datacenter: dc1
+===============
+Status=Up/Down
+|/ State=Normal/Leaving/Joining/Moving/Stopped
+--  Address        Load       Tokens       Owns (effective)  Host ID                               Rack
+UN  192.168.57.11  552.59 KiB  8            100.0%            df9a374a-d246-45fe-bf27-4c8eeb34b32c  rack1
+UN  192.168.57.12  155.51 KiB  8            100.0%            6241ce41-8e0a-4e01-9d7d-699b42389e41  rack2
+UN  192.168.57.13  602.65 KiB  8            100.0%            73ad14fd-0709-4526-a4c3-7e6b76762508  rack3

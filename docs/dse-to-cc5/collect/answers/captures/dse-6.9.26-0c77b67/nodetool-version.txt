@@ -1,0 +1,2 @@
+DSE version: 6.9.26
+ReleaseVersion: 4.0.0.6926

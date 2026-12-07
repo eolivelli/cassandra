@@ -1,0 +1,137 @@
+coordinators: dse-node-1.lab dc1 dse 4.0.0.6926, dse-node-2.lab dc1 dse 4.0.0.6926, dse-node-3.lab dc1 dse 4.0.0.6926, dse-node-4.lab dc2 dse 4.0.0.6926, dse-node-5.lab dc2 dse 4.0.0.6926, dse-node-6.lab dc2 hcd 5.0.7.0-SNAPSHOT
+target dse-node-5.lab (dc2, dse); step check
+== paxos_local Q (accepted by a quorum: not lost) before the reads: system.paxos of paxos_local.px id 10 (version, ballots as time UUIDs)
+  dse-node-1.lab   dse  in_progress None proposal None (vNone, 0 bytes) commit_at 7f8a6cf1-c41d-11f1-538f-4b18bb64cd28 (v1536)
+  dse-node-2.lab   dse  in_progress None proposal None (vNone, 0 bytes) commit_at 7f8a6cf1-c41d-11f1-538f-4b18bb64cd28 (v1536)
+  dse-node-3.lab   dse  in_progress None proposal None (vNone, 0 bytes) commit_at 7f8a6cf1-c41d-11f1-538f-4b18bb64cd28 (v1536)
+  dse-node-4.lab   dse  in_progress 7f8a6cf1-c41d-11f1-538f-4b18bb64cd28 proposal None (v1536, 0 bytes) commit_at 7f8a6cf1-c41d-11f1-538f-4b18bb64cd28 (v1536)
+  dse-node-5.lab   dse  in_progress 7f8a6cf1-c41d-11f1-538f-4b18bb64cd28 proposal None (v1536, 0 bytes) commit_at 7f8a6cf1-c41d-11f1-538f-4b18bb64cd28 (v1536)
+  dse-node-6.lab   hcd  in_progress 7f8a6cf1-c41d-11f1-538f-4b18bb64cd28 proposal None (vNone, 0 bytes) commit_at 7f8a6cf1-c41d-11f1-538f-4b18bb64cd28 (v12)
+PASS  paxos_local Q (accepted by a quorum: not lost) at LOCAL_SERIAL through dse-node-4.lab(dse) (dc2) ((558, 'X'))
+PASS  paxos_local Q (accepted by a quorum: not lost) at LOCAL_SERIAL through dse-node-5.lab(dse) (dc2) ((558, 'X'))
+PASS  paxos_local Q (accepted by a quorum: not lost) at LOCAL_SERIAL through dse-node-6.lab(hcd) (dc2) ((558, 'X'))
+PASS  paxos_local id 10: v 558 -> 559 through dse-node-4.lab(dse) (True)
+PASS  paxos_local id 10: v 559 -> 560 through dse-node-5.lab(dse) (True)
+PASS  paxos_local id 10: v 560 -> 561 through dse-node-6.lab(hcd) (True)
+PASS  paxos_local id 10 at ALL through dse-node-5.lab(dse) ((561, 'X'))
+== paxos_local M (accepted by the target alone: gone) before the reads: system.paxos of paxos_local.px id 20 (version, ballots as time UUIDs)
+  dse-node-1.lab   dse  in_progress None proposal None (vNone, 0 bytes) commit_at 7f973e31-c41d-11f1-7d9c-c245816381ef (v1536)
+  dse-node-2.lab   dse  in_progress None proposal None (vNone, 0 bytes) commit_at 7f973e31-c41d-11f1-7d9c-c245816381ef (v1536)
+  dse-node-3.lab   dse  in_progress None proposal None (vNone, 0 bytes) commit_at 7f973e31-c41d-11f1-7d9c-c245816381ef (v1536)
+  dse-node-4.lab   dse  in_progress 7f973e31-c41d-11f1-7d9c-c245816381ef proposal None (v1536, 0 bytes) commit_at 7f973e31-c41d-11f1-7d9c-c245816381ef (v1536)
+  dse-node-5.lab   dse  in_progress 7f973e31-c41d-11f1-7d9c-c245816381ef proposal None (v1536, 0 bytes) commit_at 7f973e31-c41d-11f1-7d9c-c245816381ef (v1536)
+  dse-node-6.lab   hcd  in_progress 7f973e31-c41d-11f1-7d9c-c245816381ef proposal None (vNone, 0 bytes) commit_at 7f973e31-c41d-11f1-7d9c-c245816381ef (v12)
+PASS  paxos_local M (accepted by the target alone: gone) at LOCAL_SERIAL through dse-node-4.lab(dse) (dc2) ((669, 'Y'))
+PASS  paxos_local M (accepted by the target alone: gone) at LOCAL_SERIAL through dse-node-5.lab(dse) (dc2) ((669, 'Y'))
+PASS  paxos_local M (accepted by the target alone: gone) at LOCAL_SERIAL through dse-node-6.lab(hcd) (dc2) ((669, 'Y'))
+PASS  paxos_local id 20: v 669 -> 670 through dse-node-4.lab(dse) (True)
+PASS  paxos_local id 20: v 670 -> 671 through dse-node-5.lab(dse) (True)
+PASS  paxos_local id 20: v 671 -> 672 through dse-node-6.lab(hcd) (True)
+PASS  paxos_local id 20 at ALL through dse-node-5.lab(dse) ((672, 'Y'))
+== paxos_local C (P_old of the snapshot: not back) before the reads: system.paxos of paxos_local.px id 30 (version, ballots as time UUIDs)
+  dse-node-1.lab   dse  in_progress None proposal None (vNone, 0 bytes) commit_at 7fa45d9b-c41d-11f1-5fdf-e0b6bdcf24d4 (v1536)
+  dse-node-2.lab   dse  in_progress None proposal None (vNone, 0 bytes) commit_at 7fa45d9b-c41d-11f1-5fdf-e0b6bdcf24d4 (v1536)
+  dse-node-3.lab   dse  in_progress None proposal None (vNone, 0 bytes) commit_at 7fa45d9b-c41d-11f1-5fdf-e0b6bdcf24d4 (v1536)
+  dse-node-4.lab   dse  in_progress 7fa45d9b-c41d-11f1-5fdf-e0b6bdcf24d4 proposal None (v1536, 0 bytes) commit_at 7fa45d9b-c41d-11f1-5fdf-e0b6bdcf24d4 (v1536)
+  dse-node-5.lab   dse  in_progress 7fa45d9b-c41d-11f1-5fdf-e0b6bdcf24d4 proposal None (v1536, 0 bytes) commit_at 7fa45d9b-c41d-11f1-5fdf-e0b6bdcf24d4 (v1536)
+  dse-node-6.lab   hcd  in_progress 7fa45d9b-c41d-11f1-5fdf-e0b6bdcf24d4 proposal None (vNone, 0 bytes) commit_at 7fa45d9b-c41d-11f1-5fdf-e0b6bdcf24d4 (v12)
+PASS  paxos_local C (P_old of the snapshot: not back) at LOCAL_SERIAL through dse-node-4.lab(dse) (dc2) ((2003, 'new'))
+PASS  paxos_local C (P_old of the snapshot: not back) at LOCAL_SERIAL through dse-node-5.lab(dse) (dc2) ((2003, 'new'))
+PASS  paxos_local C (P_old of the snapshot: not back) at LOCAL_SERIAL through dse-node-6.lab(hcd) (dc2) ((2003, 'new'))
+PASS  paxos_local id 30: v 2003 -> 2004 through dse-node-4.lab(dse) (True)
+PASS  paxos_local id 30: v 2004 -> 2005 through dse-node-5.lab(dse) (True)
+PASS  paxos_local id 30: v 2005 -> 2006 through dse-node-6.lab(hcd) (True)
+PASS  paxos_local id 30 at ALL through dse-node-5.lab(dse) ((2006, 'new'))
+== paxos_serial Q (accepted by a quorum: not lost) before the reads: system.paxos of paxos_serial.px id 10 (version, ballots as time UUIDs)
+  dse-node-1.lab   dse  in_progress 7fbf3892-c41d-11f1-c196-7aa8ee6a6b16 proposal None (v1536, 0 bytes) commit_at 7fbf3892-c41d-11f1-c196-7aa8ee6a6b16 (v1536)
+  dse-node-2.lab   dse  in_progress 7fbf3892-c41d-11f1-c196-7aa8ee6a6b16 proposal None (v1536, 0 bytes) commit_at 7fbf3892-c41d-11f1-c196-7aa8ee6a6b16 (v1536)
+  dse-node-3.lab   dse  in_progress 7fbf3892-c41d-11f1-c196-7aa8ee6a6b16 proposal None (v1536, 0 bytes) commit_at 7fbf3892-c41d-11f1-c196-7aa8ee6a6b16 (v1536)
+  dse-node-4.lab   dse  in_progress 7fbf3892-c41d-11f1-c196-7aa8ee6a6b16 proposal None (v1536, 0 bytes) commit_at 7fbf3892-c41d-11f1-c196-7aa8ee6a6b16 (v1536)
+  dse-node-5.lab   dse  in_progress 7fbf3892-c41d-11f1-c196-7aa8ee6a6b16 proposal None (v1536, 0 bytes) commit_at 7fbf3892-c41d-11f1-c196-7aa8ee6a6b16 (v1536)
+  dse-node-6.lab   hcd  in_progress 7fbf3892-c41d-11f1-c196-7aa8ee6a6b16 proposal None (vNone, 0 bytes) commit_at 7fbf3892-c41d-11f1-c196-7aa8ee6a6b16 (v12)
+PASS  paxos_serial Q (accepted by a quorum: not lost) at SERIAL through dse-node-1.lab(dse) (dc1) ((561, 'X'))
+PASS  paxos_serial Q (accepted by a quorum: not lost) at SERIAL through dse-node-2.lab(dse) (dc1) ((561, 'X'))
+PASS  paxos_serial Q (accepted by a quorum: not lost) at SERIAL through dse-node-3.lab(dse) (dc1) ((561, 'X'))
+PASS  paxos_serial Q (accepted by a quorum: not lost) at SERIAL through dse-node-4.lab(dse) (dc2) ((561, 'X'))
+PASS  paxos_serial Q (accepted by a quorum: not lost) at SERIAL through dse-node-5.lab(dse) (dc2) ((561, 'X'))
+PASS  paxos_serial Q (accepted by a quorum: not lost) at SERIAL through dse-node-6.lab(hcd) (dc2) ((561, 'X'))
+PASS  paxos_serial id 10: v 561 -> 562 through dse-node-1.lab(dse) (True)
+PASS  paxos_serial id 10: v 562 -> 563 through dse-node-2.lab(dse) (True)
+PASS  paxos_serial id 10: v 563 -> 564 through dse-node-3.lab(dse) (True)
+PASS  paxos_serial id 10: v 564 -> 565 through dse-node-4.lab(dse) (True)
+PASS  paxos_serial id 10: v 565 -> 566 through dse-node-5.lab(dse) (True)
+PASS  paxos_serial id 10: v 566 -> 567 through dse-node-6.lab(hcd) (True)
+PASS  paxos_serial id 10 at ALL through dse-node-5.lab(dse) ((567, 'X'))
+== paxos_serial M (accepted by the target alone: gone) before the reads: system.paxos of paxos_serial.px id 20 (version, ballots as time UUIDs)
+  dse-node-1.lab   dse  in_progress 7fd7f0b2-c41d-11f1-f9c6-daeb5fa96dff proposal None (v1536, 0 bytes) commit_at 7fd7f0b2-c41d-11f1-f9c6-daeb5fa96dff (v1536)
+  dse-node-2.lab   dse  in_progress 7fd7f0b2-c41d-11f1-f9c6-daeb5fa96dff proposal None (v1536, 0 bytes) commit_at 7fd7f0b2-c41d-11f1-f9c6-daeb5fa96dff (v1536)
+  dse-node-3.lab   dse  in_progress 7fd7f0b2-c41d-11f1-f9c6-daeb5fa96dff proposal None (v1536, 0 bytes) commit_at 7fd7f0b2-c41d-11f1-f9c6-daeb5fa96dff (v1536)
+  dse-node-4.lab   dse  in_progress 7fd7f0b2-c41d-11f1-f9c6-daeb5fa96dff proposal None (v1536, 0 bytes) commit_at 7fd7f0b2-c41d-11f1-f9c6-daeb5fa96dff (v1536)
+  dse-node-5.lab   dse  in_progress 7fd7f0b2-c41d-11f1-f9c6-daeb5fa96dff proposal None (v1536, 0 bytes) commit_at 7fd7f0b2-c41d-11f1-f9c6-daeb5fa96dff (v1536)
+  dse-node-6.lab   hcd  in_progress 7fd7f0b2-c41d-11f1-f9c6-daeb5fa96dff proposal None (vNone, 0 bytes) commit_at 7fd7f0b2-c41d-11f1-f9c6-daeb5fa96dff (v12)
+PASS  paxos_serial M (accepted by the target alone: gone) at SERIAL through dse-node-1.lab(dse) (dc1) ((672, 'Y'))
+PASS  paxos_serial M (accepted by the target alone: gone) at SERIAL through dse-node-2.lab(dse) (dc1) ((672, 'Y'))
+PASS  paxos_serial M (accepted by the target alone: gone) at SERIAL through dse-node-3.lab(dse) (dc1) ((672, 'Y'))
+PASS  paxos_serial M (accepted by the target alone: gone) at SERIAL through dse-node-4.lab(dse) (dc2) ((672, 'Y'))
+PASS  paxos_serial M (accepted by the target alone: gone) at SERIAL through dse-node-5.lab(dse) (dc2) ((672, 'Y'))
+PASS  paxos_serial M (accepted by the target alone: gone) at SERIAL through dse-node-6.lab(hcd) (dc2) ((672, 'Y'))
+PASS  paxos_serial id 20: v 672 -> 673 through dse-node-1.lab(dse) (True)
+PASS  paxos_serial id 20: v 673 -> 674 through dse-node-2.lab(dse) (True)
+PASS  paxos_serial id 20: v 674 -> 675 through dse-node-3.lab(dse) (True)
+PASS  paxos_serial id 20: v 675 -> 676 through dse-node-4.lab(dse) (True)
+PASS  paxos_serial id 20: v 676 -> 677 through dse-node-5.lab(dse) (True)
+PASS  paxos_serial id 20: v 677 -> 678 through dse-node-6.lab(hcd) (True)
+PASS  paxos_serial id 20 at ALL through dse-node-5.lab(dse) ((678, 'Y'))
+RESULT: 47 passed, 0 failure(s), 0 known issue(s)
+
+== canary over the checks (not judged)
+canary run ec1b3b73, state running, started 2026-10-09T19:35:41Z, last status 2026-10-09T20:54:49Z (4 s ago), counted since mark before-paxos-check (2026-10-09T20:54:44Z)
+consistency LOCAL_QUORUM, table lab.canary, keys 500
+data centers dc1, dc2, pairs and keys per data center
+conditional updates: 50 keys per lane, one round in 5, serial consistency LOCAL_SERIAL
+totals: writes=69, reads=69, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=17, serial_reads=17, cas_failures=0, cas_wrong=0
+per coordinator (same window):
+  dse-node-1.lab     dse  4.0.0.6926         up=True  schema e8b38cd8-e4d3-3173-bf65-745de2dc5240  writes=11, reads=12, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=3, serial_reads=3, cas_failures=0, cas_wrong=0
+  dse-node-2.lab     dse  4.0.0.6926         up=True  schema e8b38cd8-e4d3-3173-bf65-745de2dc5240  writes=12, reads=12, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=2, serial_reads=3, cas_failures=0, cas_wrong=0
+  dse-node-3.lab     dse  4.0.0.6926         up=True  schema e8b38cd8-e4d3-3173-bf65-745de2dc5240  writes=12, reads=11, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=3, serial_reads=2, cas_failures=0, cas_wrong=0
+  dse-node-4.lab     dse  4.0.0.6926         up=True  schema e8b38cd8-e4d3-3173-bf65-745de2dc5240  writes=12, reads=11, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=3, serial_reads=3, cas_failures=0, cas_wrong=0
+  dse-node-5.lab     dse  4.0.0.6926         up=True  schema e8b38cd8-e4d3-3173-bf65-745de2dc5240  writes=11, reads=12, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=3, serial_reads=3, cas_failures=0, cas_wrong=0
+  dse-node-6.lab     hcd  5.0.7.0-SNAPSHOT   up=True  schema 201b6c1a-1e22-3a7f-898c-a187fb8c2678  writes=11, reads=11, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=3, serial_reads=3, cas_failures=0, cas_wrong=0
+per data center (same window):
+  dc1      dse-node-1.lab,dse-node-2.lab,dse-node-3.lab writes=35, reads=35, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=8, serial_reads=8, cas_failures=0, cas_wrong=0
+  dc2      dse-node-4.lab,dse-node-5.lab,dse-node-6.lab writes=34, reads=34, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=9, serial_reads=9, cas_failures=0, cas_wrong=0
+writer -> reader pairs (whole run):
+  dse:dse-node-1.lab->dse:dse-node-1.lab               writes=3689, reads=3689, cas_writes=917, serial_reads=933
+  dse:dse-node-1.lab->dse:dse-node-2.lab               writes=3561, reads=3561, cas_writes=882, serial_reads=882
+  dse:dse-node-1.lab->dse:dse-node-3.lab               writes=3543, reads=3543, cas_writes=881, serial_reads=881
+  dse:dse-node-2.lab->dse:dse-node-1.lab               writes=3554, reads=3555, cas_writes=883, serial_reads=883
+  dse:dse-node-2.lab->dse:dse-node-2.lab               writes=3847, reads=3847, cas_writes=954, serial_reads=970
+  dse:dse-node-2.lab->dse:dse-node-3.lab               writes=3705, reads=3704, cas_writes=921, serial_reads=921
+  dse:dse-node-3.lab->dse:dse-node-1.lab               writes=3546, reads=3546, cas_writes=882, serial_reads=882
+  dse:dse-node-3.lab->dse:dse-node-2.lab               writes=3701, reads=3701, cas_writes=919, serial_reads=919
+  dse:dse-node-3.lab->dse:dse-node-3.lab               writes=3835, reads=3835, cas_writes=951, serial_reads=969
+  dse:dse-node-4.lab->dse:dse-node-4.lab               writes=4040, reads=4042, cas_writes=1003, serial_reads=1022
+  dse:dse-node-4.lab->dse:dse-node-5.lab               writes=1641, reads=1640, cas_writes=404, serial_reads=404
+  dse:dse-node-4.lab->dse:dse-node-6.lab               writes=487, reads=487, cas_writes=120, serial_reads=120
+  dse:dse-node-4.lab->hcd:dse-node-5.lab               writes=1294, reads=1293, cas_writes=324, serial_reads=324
+  dse:dse-node-4.lab->hcd:dse-node-6.lab               writes=3363, reads=3363, cas_writes=838, serial_reads=838
+  dse:dse-node-5.lab->dse:dse-node-4.lab               writes=1639, reads=1639, cas_writes=402, serial_reads=402
+  dse:dse-node-5.lab->dse:dse-node-5.lab               writes=1769, reads=1769, cas_writes=437, serial_reads=454
+  dse:dse-node-5.lab->dse:dse-node-6.lab               writes=175, reads=175, cas_writes=40, serial_reads=40
+  dse:dse-node-5.lab->hcd:dse-node-6.lab               writes=1594, reads=1594, cas_writes=400, serial_reads=400
+  dse:dse-node-6.lab->dse:dse-node-4.lab               writes=488, reads=488, cas_writes=116, serial_reads=116
+  dse:dse-node-6.lab->dse:dse-node-5.lab               writes=174, reads=174, cas_writes=41, serial_reads=41
+  dse:dse-node-6.lab->dse:dse-node-6.lab               writes=487, reads=487, cas_writes=116, serial_reads=130
+  dse:dse-node-6.lab->hcd:dse-node-5.lab               writes=112, reads=112, cas_writes=28, serial_reads=28
+  hcd:dse-node-5.lab->dse:dse-node-4.lab               writes=1297, reads=1297, cas_writes=323, serial_reads=323
+  hcd:dse-node-5.lab->dse:dse-node-6.lab               writes=111, reads=111, cas_writes=28, serial_reads=27
+  hcd:dse-node-5.lab->hcd:dse-node-5.lab               writes=1442, reads=1442, cas_writes=362, serial_reads=362
+  hcd:dse-node-5.lab->hcd:dse-node-6.lab               writes=1137, reads=1137, cas_writes=285, serial_reads=285
+  hcd:dse-node-6.lab->dse:dse-node-4.lab               writes=3362, reads=3363, cas_writes=840, serial_reads=840
+  hcd:dse-node-6.lab->dse:dse-node-5.lab               writes=1592, reads=1591, cas_writes=397, serial_reads=397
+  hcd:dse-node-6.lab->hcd:dse-node-5.lab               writes=1139, reads=1139, cas_writes=285, serial_reads=285
+  hcd:dse-node-6.lab->hcd:dse-node-6.lab               writes=3632, reads=3632, cas_writes=911, serial_reads=911
+DSE schema baseline e8b38cd8-e4d3-3173-bf65-745de2dc5240; changed: None
+HCD 2.0 schema versions seen: ['201b6c1a-1e22-3a7f-898c-a187fb8c2678']
+events logged 28 (dropped 0) in /opt/cluster-tools/canary/run/events.jsonl
+RESULT: GREEN

@@ -1,0 +1,13 @@
+Oct 12 07:12:53 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com systemd[1]: Starting systemd-oomd.service - Userspace Out-Of-Memory (OOM) Killer...
+Oct 12 07:12:53 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com systemd[1]: Started systemd-oomd.service - Userspace Out-Of-Memory (OOM) Killer.
+Oct 12 10:26:36 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com systemd-oomd[1475]: Considered 76 cgroups for killing, top candidates were:
+Oct 12 10:26:36 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com systemd-oomd[1475]:         Path: /user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-jetbrains\x2didea\x2d2862bbfa\x2d4648\x2d4533\x2d8daf\x2ddea17a887645-22938.scope
+Oct 12 10:26:36 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com systemd-oomd[1475]:                 Memory Pressure Limit: 0.00%
+Oct 12 10:26:36 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com systemd-oomd[1475]:                 Memory Pressure Duration: 0
+Oct 12 10:26:36 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com systemd-oomd[1475]:                 Pressure: Avg10: 57.03, Avg60: 37.03, Avg300: 11.39, Total: 39s
+Oct 12 10:26:36 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com systemd-oomd[1475]:                 Current Memory Usage: 2.2G
+Oct 12 10:26:36 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com systemd-oomd[1475]:                 Memory Min: 0B
+Oct 12 10:26:36 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com systemd-oomd[1475]:                 Memory Low: 0B
+Oct 12 10:26:36 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com systemd-oomd[1475]:                 Pgscan: 50745503
+Oct 12 10:26:36 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com systemd-oomd[1475]:                 Last Pgscan: 45598897
+Oct 12 10:26:36 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com systemd-oomd[1475]: Killed /user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-jetbrains\x2didea\x2d2862bbfa\x2d4648\x2d4533\x2d8daf\x2ddea17a887645-22938.scope due to memory pressure for /user.slice/user-1000.slice/user@1000.service/app.slice being 83.50% > 80.00% for > 20s with reclaim activity

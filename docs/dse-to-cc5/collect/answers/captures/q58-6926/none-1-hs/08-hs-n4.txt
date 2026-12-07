@@ -1,0 +1,6 @@
+2026-10-16 10:11:07.235  192.168.57.15:32910 -> 192.168.57.14:7000  magic, word 0x00000b11: version 11, no range, compression bit clear [within dc2]
+2026-10-16 10:11:07.302  192.168.57.14:39305 -> 192.168.57.15:7000  magic, word 0x0600ff00: version 255, range 0..6, compression bit clear [within dc2]
+2026-10-16 10:11:09.675  192.168.57.15:50012 -> 192.168.57.14:7000  magic, word 0x00000b12: version 11, no range, compression bit clear [within dc2]
+2026-10-16 10:11:09.731  192.168.57.14:46665 -> 192.168.57.15:7000  magic, word 0x0600ff00: version 255, range 0..6, compression bit clear [within dc2]
+magic lines across data centers: 0, compression bit set in 0; within a data center: 4, compression bit set in 0
+connections: 4; magic, word 0x00000b11 1, magic, word 0x00000b12 1, magic, word 0x0600ff00 2

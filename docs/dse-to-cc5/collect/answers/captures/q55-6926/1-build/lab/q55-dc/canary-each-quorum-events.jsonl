@@ -1,0 +1,3 @@
+{"time": "2026-10-14T08:10:11Z", "kind": "start", "run_id": "44e8a01c", "consistency": "EACH_QUORUM", "table": "paxos_serial.canary"}
+{"time": "2026-10-14T08:10:11Z", "kind": "dse_schema_baseline", "coordinator": "dse-node-1.lab", "schema": "e8b38cd8-e4d3-3173-bf65-745de2dc5240"}
+{"time": "2026-10-14T08:10:12Z", "kind": "hcd_schema_seen", "coordinator": "dse-node-4.lab", "schema": "201b6c1a-1e22-3a7f-898c-a187fb8c2678", "release": "5.0.7.0-SNAPSHOT"}

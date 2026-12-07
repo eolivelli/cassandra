@@ -1,0 +1,31 @@
+== node 1
+
+ row_key    | in_progress_ballot                   | proposal_ballot                      | proposal_version | most_recent_commit_at                | most_recent_commit_version | writetime(most_recent_commit_at) | ttl(most_recent_commit_at)
+------------+--------------------------------------+--------------------------------------+------------------+--------------------------------------+----------------------------+----------------------------------+----------------------------
+ 0x00000000 | 726f0772-c0a2-11f1-2bfc-de8b9b43180d | 726f0772-c0a2-11f1-2bfc-de8b9b43180d |             1536 | 6d7f72e0-c0a2-11f1-1957-ea06d38d92ca |                       1536 |                 1791193927950000 |                     854146
+ 0x00000001 | 6e1cc450-c0a2-11f1-ec34-e8c4a9bf1cf8 |                                 null |             1536 | 6e1cc450-c0a2-11f1-ec34-e8c4a9bf1cf8 |                       1536 |                 1791193928981000 |                     854147
+ 0x00002329 | 6ea86280-c0a2-11f1-bda1-da22770eeb31 |                                 null |             1536 | 6ea86280-c0a2-11f1-bda1-da22770eeb31 |                       1536 |                 1791193929896000 |                     854148
+
+(3 rows)
+== node 2
+
+ row_key    | in_progress_ballot                   | proposal_ballot                      | proposal_version | most_recent_commit_at                | most_recent_commit_version | writetime(most_recent_commit_at) | ttl(most_recent_commit_at)
+------------+--------------------------------------+--------------------------------------+------------------+--------------------------------------+----------------------------+----------------------------------+----------------------------
+ 0x00000000 | 726f0772-c0a2-11f1-2bfc-de8b9b43180d | 726f0772-c0a2-11f1-2bfc-de8b9b43180d |             1536 | 6d7f72e0-c0a2-11f1-1957-ea06d38d92ca |                       1536 |                 1791193927950000 |                     854144
+ 0x00000001 | 6e1cc450-c0a2-11f1-ec34-e8c4a9bf1cf8 |                                 null |             1536 | 6e1cc450-c0a2-11f1-ec34-e8c4a9bf1cf8 |                       1536 |                 1791193928981000 |                     854145
+ 0x00002329 | 6ea86280-c0a2-11f1-bda1-da22770eeb31 |                                 null |             1536 | 6ea86280-c0a2-11f1-bda1-da22770eeb31 |                       1536 |                 1791193929896000 |                     854146
+
+(3 rows)
+== node 3
+
+Notice: Credentials in the cqlshrc file is deprecated and will be ignored in the future.
+Please use a credentials file to specify the username and password.
+
+
+ row_key    | in_progress_ballot                   | proposal_ballot                      | proposal_version | most_recent_commit_at                | most_recent_commit_version | writetime(most_recent_commit_at) | ttl(most_recent_commit_at)
+------------+--------------------------------------+--------------------------------------+------------------+--------------------------------------+----------------------------+----------------------------------+----------------------------
+ 0x00000000 | 726f0772-c0a2-11f1-2bfc-de8b9b43180d | 726f0772-c0a2-11f1-2bfc-de8b9b43180d |               12 | 6d7f72e0-c0a2-11f1-1957-ea06d38d92ca |                         12 |                 1791193927950000 |                     854143
+ 0x00000001 | 6e1cc450-c0a2-11f1-ec34-e8c4a9bf1cf8 |                                 null |             null | 6e1cc450-c0a2-11f1-ec34-e8c4a9bf1cf8 |                         12 |                 1791193928981000 |                     854144
+ 0x00002329 | 6ea86280-c0a2-11f1-bda1-da22770eeb31 |                                 null |             null | 6ea86280-c0a2-11f1-bda1-da22770eeb31 |                         12 |                 1791193929896000 |                     854145
+
+(3 rows)

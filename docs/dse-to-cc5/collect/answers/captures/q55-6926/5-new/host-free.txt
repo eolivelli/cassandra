@@ -1,0 +1,4 @@
+               total        used        free      shared  buff/cache   available
+Mem:           31510       23870        1538        2062        8651        7640
+Swap:           8191        5368        2823
+containers: 0 (docker processes), 0 (podman processes)

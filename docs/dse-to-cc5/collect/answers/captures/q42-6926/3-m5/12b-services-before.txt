@@ -1,0 +1,9 @@
+== node 1
+active
+inactive
+== node 2
+active
+inactive
+== node 3
+inactive
+inactive

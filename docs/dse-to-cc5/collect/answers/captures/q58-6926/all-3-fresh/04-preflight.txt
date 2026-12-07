@@ -1,0 +1,304 @@
+
+PLAY [Fix the capture directory] ***********************************************
+
+TASK [Fix the capture directory as a fact (read by every play through hostvars['localhost'])] ***
+ok: [localhost]
+
+TASK [Create the capture directory] ********************************************
+changed: [localhost]
+
+PLAY [Preflight on every DSE node] *********************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-6.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-4.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-5.lab]
+
+TASK [Find the product] ********************************************************
+included: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/tasks/node-facts.yml for dse-node-1.lab, dse-node-2.lab, dse-node-3.lab, dse-node-4.lab, dse-node-5.lab, dse-node-6.lab
+
+TASK [Gather service facts] ****************************************************
+ok: [dse-node-4.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-6.lab]
+ok: [dse-node-5.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-1.lab]
+
+TASK [Record the product this node runs] ***************************************
+ok: [dse-node-2.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-4.lab]
+ok: [dse-node-5.lab]
+ok: [dse-node-6.lab]
+
+TASK [Pick the nodetool of that product] ***************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-4.lab]
+ok: [dse-node-5.lab]
+ok: [dse-node-6.lab]
+
+TASK [Leave out a node that does not run DSE] **********************************
+skipping: [dse-node-1.lab]
+
+TASK [Leave out a node that does not run DSE] **********************************
+skipping: [dse-node-2.lab]
+
+TASK [Leave out a node that does not run DSE] **********************************
+skipping: [dse-node-3.lab]
+
+TASK [Leave out a node that does not run DSE] **********************************
+skipping: [dse-node-4.lab]
+
+TASK [Leave out a node that does not run DSE] **********************************
+skipping: [dse-node-5.lab]
+
+TASK [Leave out a node that does not run DSE] **********************************
+skipping: [dse-node-6.lab]
+
+TASK [Install a JDK 17 for the tool] *******************************************
+changed: [dse-node-2.lab]
+changed: [dse-node-6.lab]
+changed: [dse-node-5.lab]
+changed: [dse-node-1.lab]
+changed: [dse-node-4.lab]
+changed: [dse-node-3.lab]
+
+TASK [Empty /tmp/hcd] **********************************************************
+ok: [dse-node-1.lab] => (item=absent)
+ok: [dse-node-3.lab] => (item=absent)
+ok: [dse-node-2.lab] => (item=absent)
+ok: [dse-node-5.lab] => (item=absent)
+ok: [dse-node-4.lab] => (item=absent)
+ok: [dse-node-6.lab] => (item=absent)
+changed: [dse-node-1.lab] => (item=directory)
+changed: [dse-node-5.lab] => (item=directory)
+changed: [dse-node-6.lab] => (item=directory)
+changed: [dse-node-3.lab] => (item=directory)
+changed: [dse-node-4.lab] => (item=directory)
+changed: [dse-node-2.lab] => (item=directory)
+
+TASK [Unpack the HCD 2.0 tarball into /tmp/hcd] ********************************
+changed: [dse-node-1.lab]
+changed: [dse-node-6.lab]
+changed: [dse-node-3.lab]
+changed: [dse-node-4.lab]
+changed: [dse-node-5.lab]
+changed: [dse-node-2.lab]
+
+TASK [Flush system_schema and system_auth] *************************************
+ok: [dse-node-6.lab] => (item=system_schema)
+ok: [dse-node-5.lab] => (item=system_schema)
+ok: [dse-node-2.lab] => (item=system_schema)
+ok: [dse-node-4.lab] => (item=system_schema)
+ok: [dse-node-1.lab] => (item=system_schema)
+ok: [dse-node-3.lab] => (item=system_schema)
+ok: [dse-node-6.lab] => (item=system_auth)
+ok: [dse-node-5.lab] => (item=system_auth)
+ok: [dse-node-2.lab] => (item=system_auth)
+ok: [dse-node-4.lab] => (item=system_auth)
+ok: [dse-node-3.lab] => (item=system_auth)
+ok: [dse-node-1.lab] => (item=system_auth)
+
+TASK [Run dsepreflight] ********************************************************
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-4.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-6.lab]
+ok: [dse-node-5.lab]
+
+TASK [Save the report text] ****************************************************
+changed: [dse-node-1.lab -> localhost]
+changed: [dse-node-4.lab -> localhost]
+changed: [dse-node-5.lab -> localhost]
+changed: [dse-node-3.lab -> localhost]
+changed: [dse-node-2.lab -> localhost]
+changed: [dse-node-6.lab -> localhost]
+
+TASK [Fetch the JSON report] ***************************************************
+changed: [dse-node-6.lab]
+changed: [dse-node-5.lab]
+changed: [dse-node-2.lab]
+changed: [dse-node-3.lab]
+changed: [dse-node-4.lab]
+changed: [dse-node-1.lab]
+
+TASK [Report] ******************************************************************
+ok: [dse-node-1.lab] => {
+    "msg": "dse-node-1.lab (dc1/rack1): exit=0; ['Result: READY (0 blocking, 3 warnings, 4 notes)']"
+}
+ok: [dse-node-2.lab] => {
+    "msg": "dse-node-2.lab (dc1/rack1): exit=0; ['Result: READY (0 blocking, 4 warnings, 4 notes)']"
+}
+ok: [dse-node-3.lab] => {
+    "msg": "dse-node-3.lab (dc1/rack2): exit=0; ['Result: READY (0 blocking, 3 warnings, 4 notes)']"
+}
+ok: [dse-node-5.lab] => {
+    "msg": "dse-node-5.lab (dc2/rack1): exit=0; ['Result: READY (0 blocking, 3 warnings, 4 notes)']"
+}
+ok: [dse-node-4.lab] => {
+    "msg": "dse-node-4.lab (dc2/rack1): exit=0; ['Result: READY (0 blocking, 3 warnings, 4 notes)']"
+}
+ok: [dse-node-6.lab] => {
+    "msg": "dse-node-6.lab (dc2/rack2): exit=0; ['Result: READY (0 blocking, 3 warnings, 4 notes)']"
+}
+
+PLAY [Aggregate on the first DSE node] *****************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-3.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-5.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-6.lab]
+ok: [dse-node-4.lab]
+
+TASK [Assert some node ran the preflight] **************************************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Empty /tmp/pf] ***********************************************************
+skipping: [dse-node-2.lab] => (item=absent) 
+skipping: [dse-node-4.lab] => (item=absent) 
+skipping: [dse-node-3.lab] => (item=absent) 
+skipping: [dse-node-5.lab] => (item=absent) 
+skipping: [dse-node-4.lab] => (item=directory) 
+skipping: [dse-node-4.lab]
+skipping: [dse-node-2.lab] => (item=directory) 
+skipping: [dse-node-2.lab]
+skipping: [dse-node-3.lab] => (item=directory) 
+skipping: [dse-node-3.lab]
+skipping: [dse-node-6.lab] => (item=absent) 
+skipping: [dse-node-5.lab] => (item=directory) 
+skipping: [dse-node-5.lab]
+skipping: [dse-node-6.lab] => (item=directory) 
+skipping: [dse-node-6.lab]
+ok: [dse-node-1.lab] => (item=absent)
+changed: [dse-node-1.lab] => (item=directory)
+
+TASK [Copy the reports there] **************************************************
+skipping: [dse-node-2.lab] => (item=dse-node-1.lab) 
+skipping: [dse-node-4.lab] => (item=dse-node-1.lab) 
+skipping: [dse-node-3.lab] => (item=dse-node-1.lab) 
+skipping: [dse-node-5.lab] => (item=dse-node-1.lab) 
+skipping: [dse-node-4.lab] => (item=dse-node-2.lab) 
+skipping: [dse-node-2.lab] => (item=dse-node-2.lab) 
+skipping: [dse-node-5.lab] => (item=dse-node-2.lab) 
+skipping: [dse-node-3.lab] => (item=dse-node-2.lab) 
+skipping: [dse-node-6.lab] => (item=dse-node-1.lab) 
+skipping: [dse-node-4.lab] => (item=dse-node-3.lab) 
+skipping: [dse-node-5.lab] => (item=dse-node-3.lab) 
+skipping: [dse-node-2.lab] => (item=dse-node-3.lab) 
+skipping: [dse-node-4.lab] => (item=dse-node-4.lab) 
+skipping: [dse-node-3.lab] => (item=dse-node-3.lab) 
+skipping: [dse-node-6.lab] => (item=dse-node-2.lab) 
+skipping: [dse-node-5.lab] => (item=dse-node-4.lab) 
+skipping: [dse-node-4.lab] => (item=dse-node-5.lab) 
+skipping: [dse-node-2.lab] => (item=dse-node-4.lab) 
+skipping: [dse-node-3.lab] => (item=dse-node-4.lab) 
+skipping: [dse-node-5.lab] => (item=dse-node-5.lab) 
+skipping: [dse-node-4.lab] => (item=dse-node-6.lab) 
+skipping: [dse-node-6.lab] => (item=dse-node-3.lab) 
+skipping: [dse-node-4.lab]
+skipping: [dse-node-5.lab] => (item=dse-node-6.lab) 
+skipping: [dse-node-5.lab]
+skipping: [dse-node-2.lab] => (item=dse-node-5.lab) 
+skipping: [dse-node-3.lab] => (item=dse-node-5.lab) 
+skipping: [dse-node-6.lab] => (item=dse-node-4.lab) 
+skipping: [dse-node-3.lab] => (item=dse-node-6.lab) 
+skipping: [dse-node-2.lab] => (item=dse-node-6.lab) 
+skipping: [dse-node-3.lab]
+skipping: [dse-node-2.lab]
+skipping: [dse-node-6.lab] => (item=dse-node-5.lab) 
+skipping: [dse-node-6.lab] => (item=dse-node-6.lab) 
+skipping: [dse-node-6.lab]
+changed: [dse-node-1.lab] => (item=dse-node-1.lab)
+changed: [dse-node-1.lab] => (item=dse-node-2.lab)
+changed: [dse-node-1.lab] => (item=dse-node-3.lab)
+changed: [dse-node-1.lab] => (item=dse-node-4.lab)
+changed: [dse-node-1.lab] => (item=dse-node-5.lab)
+changed: [dse-node-1.lab] => (item=dse-node-6.lab)
+
+TASK [Run dsepreflight --aggregate] ********************************************
+skipping: [dse-node-2.lab]
+skipping: [dse-node-3.lab]
+skipping: [dse-node-5.lab]
+skipping: [dse-node-6.lab]
+skipping: [dse-node-4.lab]
+ok: [dse-node-1.lab]
+
+TASK [Save the aggregate] ******************************************************
+skipping: [dse-node-2.lab]
+skipping: [dse-node-3.lab]
+skipping: [dse-node-4.lab]
+skipping: [dse-node-5.lab]
+skipping: [dse-node-6.lab]
+changed: [dse-node-1.lab -> localhost]
+
+TASK [Fetch the aggregate JSON] ************************************************
+skipping: [dse-node-2.lab]
+skipping: [dse-node-4.lab]
+skipping: [dse-node-3.lab]
+skipping: [dse-node-5.lab]
+skipping: [dse-node-6.lab]
+changed: [dse-node-1.lab]
+
+TASK [Report the aggregate] ****************************************************
+ok: [dse-node-1.lab] => {
+    "msg": [
+        "DSE 6 preflight inspection, cluster aggregate (dsepreflight 5.0.7.0-SNAPSHOT)",
+        "Reports read: 6, in 2 data centers",
+        "  Data center dc1:",
+        "    192.168.57.11 (dse-node-1.lab.json), rack rack1: READY, 0 blocking, 3 warnings",
+        "    192.168.57.12 (dse-node-2.lab.json), rack rack1: READY, 0 blocking, 4 warnings",
+        "    192.168.57.13 (dse-node-3.lab.json), rack rack2: READY, 0 blocking, 3 warnings",
+        "  Data center dc2:",
+        "    192.168.57.14 (dse-node-4.lab.json), rack rack1: READY, 0 blocking, 3 warnings",
+        "    192.168.57.15 (dse-node-5.lab.json), rack rack1: READY, 0 blocking, 3 warnings",
+        "    192.168.57.16 (dse-node-6.lab.json), rack rack2: READY, 0 blocking, 3 warnings",
+        "",
+        "Result: READY",
+        "",
+        "Warnings of the node reports, by code:",
+        "  AUTH_CONFIG_CHANGE: 192.168.57.11, 192.168.57.12, 192.168.57.13, 192.168.57.14, 192.168.57.15, 192.168.57.16",
+        "  INTERNODE_TLS: 192.168.57.11, 192.168.57.12, 192.168.57.13, 192.168.57.14, 192.168.57.15, 192.168.57.16",
+        "  PROXY_GRANT: 192.168.57.11, 192.168.57.12, 192.168.57.13, 192.168.57.14, 192.168.57.15, 192.168.57.16",
+        "  SSTABLE_WITHOUT_TOC: 192.168.57.12",
+        "exit=0"
+    ]
+}
+skipping: [dse-node-2.lab]
+skipping: [dse-node-3.lab]
+skipping: [dse-node-4.lab]
+skipping: [dse-node-5.lab]
+skipping: [dse-node-6.lab]
+
+TASK [Assert every report and the aggregate are ready] *************************
+skipping: [dse-node-2.lab]
+skipping: [dse-node-4.lab]
+skipping: [dse-node-3.lab]
+skipping: [dse-node-5.lab]
+skipping: [dse-node-6.lab]
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+PLAY RECAP *********************************************************************
+dse-node-1.lab             : ok=22   changed=9    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+dse-node-2.lab             : ok=14   changed=5    unreachable=0    failed=0    skipped=7    rescued=0    ignored=0   
+dse-node-3.lab             : ok=14   changed=5    unreachable=0    failed=0    skipped=7    rescued=0    ignored=0   
+dse-node-4.lab             : ok=14   changed=5    unreachable=0    failed=0    skipped=7    rescued=0    ignored=0   
+dse-node-5.lab             : ok=14   changed=5    unreachable=0    failed=0    skipped=7    rescued=0    ignored=0   
+dse-node-6.lab             : ok=14   changed=5    unreachable=0    failed=0    skipped=7    rescued=0    ignored=0   
+localhost                  : ok=2    changed=1    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+

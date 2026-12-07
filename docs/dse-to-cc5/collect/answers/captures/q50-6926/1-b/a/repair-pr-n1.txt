@@ -1,0 +1,39 @@
+[2026-10-08 19:59:30,875] Starting repair command #12 (c665a200-c352-11f1-9fe3-093b2bbe2eae), repairing keyspace system_auth with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: {}, dataCenters: {}, hosts: {}, previewKind: NONE, # of ranges: 8, pull repair: false, force repair: false)
+[2026-10-08 19:59:31,083] Repair session c66d6a30-c352-11f1-9fe3-093b2bbe2eae for range [(534096306969907174,1295750915248345446], (8086634717936370844,8534087480229814145], (-8597780336460043817,-7701772344720609999], (-4637170268072688221,-3514599043993553988], (-1146118282353992615,-639922842935028570], (2836563372586667781,3807519761490961497], (4824004995137462572,5643043098845739307], (-6759896004434686199,-6111767792206711361]] finished (progress: 8%)
+[2026-10-08 19:59:31,089] Repair completed successfully
+[2026-10-08 19:59:31,091] Repair command #12 finished in 0 seconds
+[2026-10-08 19:59:31,103] Starting repair command #13 (c68beeb0-c352-11f1-9fe3-093b2bbe2eae), repairing keyspace dse_system with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: {}, dataCenters: {}, hosts: {}, previewKind: NONE, # of ranges: 8, pull repair: false, force repair: false)
+[2026-10-08 19:59:31,349] Repair session c6a08820-c352-11f1-9fe3-093b2bbe2eae for range [(534096306969907174,1295750915248345446], (8086634717936370844,8534087480229814145], (-8597780336460043817,-7701772344720609999], (-4637170268072688221,-3514599043993553988], (-1146118282353992615,-639922842935028570], (2836563372586667781,3807519761490961497], (4824004995137462572,5643043098845739307], (-6759896004434686199,-6111767792206711361]] finished (progress: 8%)
+[2026-10-08 19:59:31,352] Repair completed successfully
+[2026-10-08 19:59:31,352] Repair command #13 finished in 0 seconds
+[2026-10-08 19:59:31,359] Starting repair command #14 (c6b34cd0-c352-11f1-9fe3-093b2bbe2eae), repairing keyspace dse_leases with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: {}, dataCenters: {}, hosts: {}, previewKind: NONE, # of ranges: 8, pull repair: false, force repair: false)
+[2026-10-08 19:59:31,632] Repair session c6c83460-c352-11f1-9fe3-093b2bbe2eae for range [(534096306969907174,1295750915248345446], (8086634717936370844,8534087480229814145], (-8597780336460043817,-7701772344720609999], (-4637170268072688221,-3514599043993553988], (-1146118282353992615,-639922842935028570], (2836563372586667781,3807519761490961497], (4824004995137462572,5643043098845739307], (-6759896004434686199,-6111767792206711361]] finished (progress: 8%)
+[2026-10-08 19:59:31,634] Repair completed successfully
+[2026-10-08 19:59:31,636] Repair command #14 finished in 0 seconds
+[2026-10-08 19:59:31,754] Starting repair command #15 (c6e00220-c352-11f1-9fe3-093b2bbe2eae), repairing keyspace solr_admin with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: {}, dataCenters: {}, hosts: {}, previewKind: NONE, # of ranges: 8, pull repair: false, force repair: false)
+[2026-10-08 19:59:31,910] Repair session c6f314f0-c352-11f1-9fe3-093b2bbe2eae for range [(534096306969907174,1295750915248345446], (8086634717936370844,8534087480229814145], (-8597780336460043817,-7701772344720609999], (-4637170268072688221,-3514599043993553988], (-1146118282353992615,-639922842935028570], (2836563372586667781,3807519761490961497], (4824004995137462572,5643043098845739307], (-6759896004434686199,-6111767792206711361]] finished (progress: 8%)
+[2026-10-08 19:59:31,910] Repair completed successfully
+[2026-10-08 19:59:31,910] Repair command #15 finished in 0 seconds
+[2026-10-08 19:59:31,920] Starting repair command #16 (c708bfd0-c352-11f1-9fe3-093b2bbe2eae), repairing keyspace dse_insights with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: {}, dataCenters: {}, hosts: {}, previewKind: NONE, # of ranges: 8, pull repair: false, force repair: false)
+[2026-10-08 19:59:32,196] Repair session c71da760-c352-11f1-9fe3-093b2bbe2eae for range [(534096306969907174,1295750915248345446], (8086634717936370844,8534087480229814145], (-8597780336460043817,-7701772344720609999], (-4637170268072688221,-3514599043993553988], (-1146118282353992615,-639922842935028570], (2836563372586667781,3807519761490961497], (4824004995137462572,5643043098845739307], (-6759896004434686199,-6111767792206711361]] finished (progress: 8%)
+[2026-10-08 19:59:32,198] Repair completed successfully
+[2026-10-08 19:59:32,198] Repair command #16 finished in 0 seconds
+[2026-10-08 19:59:32,210] Starting repair command #17 (c73463b0-c352-11f1-9fe3-093b2bbe2eae), repairing keyspace system_backups with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: {}, dataCenters: {}, hosts: {}, previewKind: NONE, # of ranges: 8, pull repair: false, force repair: false)
+[2026-10-08 19:59:32,464] Repair session c747c4a0-c352-11f1-9fe3-093b2bbe2eae for range [(534096306969907174,1295750915248345446], (8086634717936370844,8534087480229814145], (-8597780336460043817,-7701772344720609999], (-4637170268072688221,-3514599043993553988], (-1146118282353992615,-639922842935028570], (2836563372586667781,3807519761490961497], (4824004995137462572,5643043098845739307], (-6759896004434686199,-6111767792206711361]] finished (progress: 8%)
+[2026-10-08 19:59:32,468] Repair completed successfully
+[2026-10-08 19:59:32,469] Repair command #17 finished in 0 seconds
+[2026-10-08 19:59:32,477] Starting repair command #18 (c75e32d0-c352-11f1-9fe3-093b2bbe2eae), repairing keyspace lab with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: {}, dataCenters: {}, hosts: {}, previewKind: NONE, # of ranges: 8, pull repair: false, force repair: false)
+[2026-10-08 19:59:42,494] Did not get replies from all endpoints.
+[2026-10-08 19:59:42,498] Repair command #18 finished with error
+2026-10-08 19:59:42,503: error: Repair job has failed with the error message: [2026-10-08 19:59:42,494] Did not get replies from all endpoints.
+-- StackTrace --
+java.lang.RuntimeException: Repair job has failed with the error message: [2026-10-08 19:59:42,494] Did not get replies from all endpoints.
+	at org.apache.cassandra.tools.RepairRunner.progress(RepairRunner.java:136)
+	at org.apache.cassandra.utils.progress.jmx.JMXNotificationProgressListener.handleNotification(JMXNotificationProgressListener.java:77)
+	at java.management/com.sun.jmx.remote.internal.ClientNotifForwarder$NotifFetcher.dispatchNotification(ClientNotifForwarder.java:633)
+	at java.management/com.sun.jmx.remote.internal.ClientNotifForwarder$NotifFetcher.doRun(ClientNotifForwarder.java:555)
+	at java.management/com.sun.jmx.remote.internal.ClientNotifForwarder$NotifFetcher.run(ClientNotifForwarder.java:474)
+	at java.management/com.sun.jmx.remote.internal.ClientNotifForwarder$LinearExecutor.lambda$execute$0(ClientNotifForwarder.java:108)
+	at java.base/java.lang.Thread.run(Thread.java:829)
+
+exit=2

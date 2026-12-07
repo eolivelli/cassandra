@@ -1,0 +1,78 @@
+
+PLAY [Read the product of every node] ******************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-3.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+
+TASK [Find the product and the nodetool] ***************************************
+included: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/tasks/node-facts.yml for dse-node-1.lab, dse-node-2.lab, dse-node-3.lab
+
+TASK [Gather service facts] ****************************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+
+TASK [Record the product this node runs] ***************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+
+TASK [Pick the nodetool of that product] ***************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+
+PLAY [Load the data set] *******************************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [tools-node-1.lab]
+
+TASK [List the nodes that do not run DSE] **************************************
+skipping: [tools-node-1.lab] => (item=dse-node-1.lab) 
+skipping: [tools-node-1.lab] => (item=dse-node-2.lab) 
+skipping: [tools-node-1.lab] => (item=dse-node-3.lab) 
+skipping: [tools-node-1.lab]
+
+TASK [Refuse unless every node runs DSE (-e dataset_allow_mixed=true overrides)] ***
+ok: [tools-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dataset : Create the data set working directory] *************************
+changed: [tools-node-1.lab]
+
+TASK [dataset : Read the counters the data set loads] **************************
+ok: [tools-node-1.lab]
+
+TASK [dataset : Judge the counters already loaded] *****************************
+ok: [tools-node-1.lab]
+
+TASK [dataset : Refuse counters loaded in part or with other values] ***********
+ok: [tools-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dataset : Remember it for the template] **********************************
+ok: [tools-node-1.lab]
+
+TASK [dataset : Render the data set] *******************************************
+changed: [tools-node-1.lab]
+
+TASK [dataset : Load the data set] *********************************************
+changed: [tools-node-1.lab]
+
+TASK [dataset : Show loader messages] ******************************************
+ok: [tools-node-1.lab] => {
+    "msg": []
+}
+
+PLAY RECAP *********************************************************************
+dse-node-1.lab             : ok=5    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+dse-node-2.lab             : ok=5    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+dse-node-3.lab             : ok=5    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+tools-node-1.lab           : ok=10   changed=3    unreachable=0    failed=0    skipped=1    rescued=0    ignored=0   
+

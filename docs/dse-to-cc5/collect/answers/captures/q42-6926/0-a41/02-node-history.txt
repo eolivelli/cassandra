@@ -1,0 +1,4 @@
+== node 1
+# No bash history found for /root/.bash_history or /home/vagrant/.bash_history
+== node 3
+# No bash history found for /root/.bash_history or /home/vagrant/.bash_history

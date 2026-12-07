@@ -1,0 +1,34 @@
+dse-node-3.lab | CHANGED | rc=0 >>
+/opt/cc5-5.0.7.0-SNAPSHOT
+f8f054cbc676b011b0ce57d8f2ea2a019c51adc48c6035bd6714a355c35acf10  /opt/cc5/lib/dse-db-5.0.7.0-SNAPSHOT.jar
+== HCD 2.0 start at line 3388 of system.log:
+INFO  [main] 2026-10-04T17:08:04,148 StorageService.java:981 - Cassandra version: 5.0.7.0-SNAPSHOT
+== §3b step 4 lines since that start
+INFO  [main] 2026-10-04T17:08:04,192 DseDialectVersions.java:131 - DSE 6 compatibility mode: [/192.168.57.12:7000, /192.168.57.11:7000] stored with a DSE 6 release (4.0.0.<build>); connecting to them with the pre-4.0 handshake at version 11
+INFO  [GossipStage:1] 2026-10-04T17:08:04,485 DsePeers.java:135 - Identified /192.168.57.11:7000 as a DSE 6 node (gossiped NET_VERSION 1024): gossip with it uses DSE's application-state ordinals
+INFO  [main] 2026-10-04T17:08:05,612 BatchlogManager.java:157 - Batchlog interceptor: org.apache.cassandra.batchlog.BatchlogManagerInterceptor$Noop
+INFO  [GossipStage:1] 2026-10-04T17:08:05,728 DsePeers.java:135 - Identified /192.168.57.12:7000 as a DSE 6 node (gossiped NET_VERSION 1024): gossip with it uses DSE's application-state ordinals
+== ERROR lines since start: 0
+== WARN lines since start by message
+      1 StartupClusterConnectivityChecker.java:183 - Timed out after 10001 milliseconds, was waiting for remaining peers to connect: {dc1=[192.168.57.11:7000, 192.168.57.12:7000]}
+Internode compatibility mode : DSE_6
+Storage compatibility mode   : HCD_1
+SSTable format written       : bti-bb
+Peers with a known version   : 3 (2 speaking the pre-4.0 dialect)
+  192.168.57.11:7000                            11  (pre-4.0 dialect)
+  192.168.57.12:7000                            11  (pre-4.0 dialect)
+  192.168.57.13:7000                            110
+DSE peers                    : 2
+  192.168.57.11:7000                            release 4.0.0.6865, NET_VERSION 1024, DSE 6.8.65, gossip ordinals: DSE's (gossiped NET_VERSION 1024)
+  192.168.57.12:7000                            release 4.0.0.6865, NET_VERSION 1024, DSE 6.8.65, gossip ordinals: DSE's (gossiped NET_VERSION 1024)
+DSE 6 peers on record        : 2 [192.168.57.11:7000, 192.168.57.12:7000]
+SAI version pinned           : aa, derived from DSE 6.8 (4.0.0.6865 of this node in nodes/local, 4.0.0.6865 of peer 192.168.57.12:7000, 4.0.0.6865 of peer 192.168.57.11:7000)
+Non-core DSE traces          : none
+DSE access controls ignored  : 0 (found by a LOCAL_QUORUM read)
+DSE UPDATE/TRUNCATE alone    : 0 dropped, as last read on this node (the startup check (a LOCAL_QUORUM read), then the rows read since)
+Requests refused (upgrade)   : 6
+  schema pull (answered with no schema)         6
+Datacenter: dc1
+UN  192.168.57.13  722.76 KiB  8       ?     e08b3cc6-ec5d-4106-b611-0ccb8e73746b  rack3
+UN  192.168.57.12  695.7 KiB   8       ?     d3a15d39-e36d-4fe5-8bee-9f9e6f9538cc  rack2
+UN  192.168.57.11  677.01 KiB  8       ?     51e01682-bf38-4266-a0a1-6d4b7975ead9  rack1

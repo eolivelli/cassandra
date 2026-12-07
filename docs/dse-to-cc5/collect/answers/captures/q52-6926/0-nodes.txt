@@ -1,0 +1,6 @@
+node 1: dse
+node 2: dse
+node 3: dse
+node 4: cc5
+node 5: cc5
+node 6: cc5

@@ -1,0 +1,8 @@
+DSE hints files before the switch: ['a1880c88-4fc4-48a8-adc5-bfe7d1cefe30-1791183143437-v1.hints']
+INFO  [main] 2026-10-05T06:56:53,815 DseHintsConverter.java:270 - DSE 6 compatibility mode: converting 1 hints file(s) written by DataStax Enterprise 6 in /var/lib/cassandra/hints (43202 bytes) before the hints dispatch starts
+INFO  [main] 2026-10-05T06:56:53,956 DseHintsConverter.java:408 - DSE 6 compatibility mode: converted the hints file a1880c88-4fc4-48a8-adc5-bfe7d1cefe30-1791183143437-v1.hints written by DataStax Enterprise 6 for host a1880c88-4fc4-48a8-adc5-bfe7d1cefe30 (/192.168.57.11:7000): 415 hint(s) written to a1880c88-4fc4-48a8-adc5-bfe7d1cefe30-1791183143437-2.hints, 0 dropped (0 for a host not in the ring, 0 for an unknown table, 0 expired); deleted it and its companion files
+INFO  [main] 2026-10-05T06:56:53,957 DseHintsConverter.java:283 - DSE 6 compatibility mode: 1 hints file(s) written by DataStax Enterprise 6 found in /var/lib/cassandra/hints, 1 converted and deleted, 0 left in place after a failure; 415 hint(s) converted, 0 dropped (0 for a host not in the ring, 0 for an unknown table, 0 expired)
+== hints directory
+total 0
+== DSE hints files left=0
+== DSE statistics companions left (no hint in them)=0

@@ -1,0 +1,2 @@
+INFO  [GossipStage:1] 2026-10-14T08:17:22,297 Gossiper.java:1739 - InetAddress /192.168.57.14:7000 is now DOWN
+INFO  [ScheduledTasks:1] 2026-10-14T08:17:58,379 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 20924 ms

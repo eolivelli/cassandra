@@ -1,0 +1,41 @@
+== dse-node-3.lab dse 2026-10-08T09:43:00Z
+== settings (cassandra.yaml; no password)
+dse_release: 6.9.26
+internode_compatibility_mode: none
+internode_encryption: rack
+keystore: /opt/dse/resources/cassandra/conf/certs/node-keystore.p12
+legacy_port: 'false'
+product: dse
+require_client_auth: 'true'
+require_endpoint_verification: 'true'
+ssl_storage_port: 7001
+storage_port: 7000
+store_type: PKCS12/PKCS12
+truststore: /opt/dse/resources/cassandra/conf/certs/node-truststore.p12
+
+== ss -ltnp (storage_port 7000, ssl_storage_port 7001)
+State  Recv-Q Send-Q Local Address:Port Peer Address:PortProcess                            
+LISTEN 0      500    192.168.57.13:7000      0.0.0.0:*    users:(("java",pid=28996,fd=1343))
+== ss -tnp established (either end on 7000 or 7001)
+Recv-Q Send-Q Local Address:Port   Peer Address:Port Process                            
+0      0      192.168.57.13:7000  192.168.57.12:38885 users:(("java",pid=28996,fd=1043))
+0      0      192.168.57.13:34943 192.168.57.12:7000  users:(("java",pid=28996,fd=1046))
+0      0      192.168.57.13:7000  192.168.57.11:39951 users:(("java",pid=28996,fd=1020))
+0      0      192.168.57.13:33617 192.168.57.11:7000  users:(("java",pid=28996,fd=1029))
+0      0      192.168.57.13:7000  192.168.57.12:46465 users:(("java",pid=28996,fd=1044))
+0      0      192.168.57.13:7000  192.168.57.11:45831 users:(("java",pid=28996,fd=1025))
+0      0      192.168.57.13:38557 192.168.57.11:7000  users:(("java",pid=28996,fd=1018))
+0      0      192.168.57.13:39221 192.168.57.11:7000  users:(("java",pid=28996,fd=1041))
+0      0      192.168.57.13:7000  192.168.57.12:45895 users:(("java",pid=28996,fd=1047))
+0      0      192.168.57.13:7000  192.168.57.11:41647 users:(("java",pid=28996,fd=1040))
+0      0      192.168.57.13:35789 192.168.57.12:7000  users:(("java",pid=28996,fd=1045))
+0      0      192.168.57.13:36581 192.168.57.12:7000  users:(("java",pid=28996,fd=1048))
+== nodetool status
+Datacenter: dc1
+===============
+Status=Up/Down
+|/ State=Normal/Leaving/Joining/Moving/Stopped
+--  Address        Load       Tokens       Owns (effective)  Host ID                               Rack
+UN  192.168.57.11  652.48 KiB  8            100.0%            9d730dbd-f132-474e-b4d0-baf175c92483  rack1
+UN  192.168.57.12  609.9 KiB  8            100.0%            f1018972-e673-47c3-8fa4-a19ae5087300  rack2
+UN  192.168.57.13  623.51 KiB  8            100.0%            967b2705-0502-4b50-ab40-79786e2fa7e1  rack3

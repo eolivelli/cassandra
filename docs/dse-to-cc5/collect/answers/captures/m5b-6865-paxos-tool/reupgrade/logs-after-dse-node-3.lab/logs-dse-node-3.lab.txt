@@ -1,0 +1,28 @@
+== dse-node-3.lab runs cc5, log window from 2026-10-04 17:06:36 UTC, 288 lines
+handshake_errors=0
+seed_gossip_version_11_warnings=0
+nodesync_legacy_errors=0
+legacy_node_write_errors_by_verb=
+dse_schema_announcements=0
+== ERROR lines by message (count, first 160 characters after the source location)
+== DSE 6 compatibility lines
+INFO  [main] 2026-10-04T17:08:04,192 DseDialectVersions.java:131 - DSE 6 compatibility mode: [/192.168.57.12:7000, /192.168.57.11:7000] stored with a DSE 6 release (4.0.0.<build>); connecting to them with the pre-4.0 handshake at version 11
+INFO  [GossipStage:1] 2026-10-04T17:08:04,485 DsePeers.java:135 - Identified /192.168.57.11:7000 as a DSE 6 node (gossiped NET_VERSION 1024): gossip with it uses DSE's application-state ordinals
+INFO  [GossipStage:1] 2026-10-04T17:08:05,728 DsePeers.java:135 - Identified /192.168.57.12:7000 as a DSE 6 node (gossiped NET_VERSION 1024): gossip with it uses DSE's application-state ordinals
+== nodetool compatstatus
+Internode compatibility mode : DSE_6
+Storage compatibility mode   : HCD_1
+SSTable format written       : bti-bb
+Peers with a known version   : 3 (2 speaking the pre-4.0 dialect)
+  192.168.57.11:7000                            11  (pre-4.0 dialect)
+  192.168.57.12:7000                            11  (pre-4.0 dialect)
+  192.168.57.13:7000                            110
+DSE peers                    : 2
+  192.168.57.11:7000                            release 4.0.0.6865, NET_VERSION 1024, DSE 6.8.65, gossip ordinals: DSE's (gossiped NET_VERSION 1024)
+  192.168.57.12:7000                            release 4.0.0.6865, NET_VERSION 1024, DSE 6.8.65, gossip ordinals: DSE's (gossiped NET_VERSION 1024)
+DSE 6 peers on record        : 2 [192.168.57.11:7000, 192.168.57.12:7000]
+SAI version pinned           : aa, derived from DSE 6.8 (4.0.0.6865 of this node in nodes/local, 4.0.0.6865 of peer 192.168.57.12:7000, 4.0.0.6865 of peer 192.168.57.11:7000)
+Non-core DSE traces          : none
+DSE access controls ignored  : 0 (found by a LOCAL_QUORUM read)
+DSE UPDATE/TRUNCATE alone    : 0 dropped, as last read on this node (the startup check (a LOCAL_QUORUM read), then the rows read since)
+Requests refused (upgrade)   : 0

@@ -1,0 +1,35 @@
+{
+  "tool" : "dsepreflight",
+  "format_version" : 1,
+  "kind" : "paxos_rollback",
+  "software_version" : "5.0.7.0-SNAPSHOT",
+  "generated_at" : "2026-10-04T17:11:00.977Z",
+  "hostname" : "dse-node-3.lab",
+  "result" : "NOTHING_TO_READ",
+  "data_center" : "dc1",
+  "data_center_source" : "/tmp/m5b-demo/metadata/nodes/local",
+  "single_data_center" : true,
+  "data_directories" : [ "/tmp/m5b-demo/data" ],
+  "defaults_assumed" : [ ],
+  "snapshot" : "pre-cc5-20261003T163700Z",
+  "not_restored" : false,
+  "schemas" : [ "data directories" ],
+  "sstables" : [ {
+    "source" : "data directory",
+    "path" : "/tmp/m5b-demo/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-5-bti",
+    "format" : "bti bb",
+    "rows" : 137,
+    "open_rows" : 0
+  }, {
+    "source" : "snapshot pre-cc5-20261003T163700Z",
+    "path" : "/tmp/m5b-demo/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/snapshots/pre-cc5-20261003T163700Z/bb-5-bti",
+    "format" : "bti bb",
+    "rows" : 137,
+    "open_rows" : 0
+  } ],
+  "rows_read" : 274,
+  "partitions" : [ ],
+  "problems" : [ ],
+  "cql_file" : "/tmp/paxos-reads.cql",
+  "cql_local_serial_file" : "/tmp/paxos-reads-local-serial.cql"
+}

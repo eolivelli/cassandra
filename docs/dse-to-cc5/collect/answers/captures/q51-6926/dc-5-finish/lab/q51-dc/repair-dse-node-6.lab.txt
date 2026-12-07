@@ -1,0 +1,57 @@
+== nodetool repair -full -pr  on dse-node-6.lab (dc2): start 2026-10-09 19:26:11.691873, end 2026-10-09 19:26:15.025430 (node clock), exit=0
+[2026-10-09 19:26:14,494] Skipping anti-entropy repair on tables with NodeSync enabled: [dse_insights.insights_config, dse_insights.tokens].
+[2026-10-09 19:26:14,495] Starting repair command #7 (4ae24230-c417-11f1-9222-d7bfa6477994), repairing keyspace dse_insights with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: {}, dataCenters: {}, hosts: {}, previewKind: NONE, # of ranges: 8, pull repair: false, force repair: false)
+[2026-10-09 19:26:14,506] Repair completed successfully
+[2026-10-09 19:26:14,511] Repair command #7 finished in 0 seconds
+[2026-10-09 19:26:14,531] Skipping anti-entropy repair on tables with NodeSync enabled: [dse_system.encrypted_keys].
+[2026-10-09 19:26:14,531] Starting repair command #8 (4ae883c0-c417-11f1-9222-d7bfa6477994), repairing keyspace dse_system with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: {}, dataCenters: {}, hosts: {}, previewKind: NONE, # of ranges: 8, pull repair: false, force repair: false)
+[2026-10-09 19:26:14,553] Repair completed successfully
+[2026-10-09 19:26:14,555] Repair command #8 finished in 0 seconds
+[2026-10-09 19:26:14,581] Skipping anti-entropy repair on tables with NodeSync enabled: [solr_admin.solr_resources].
+[2026-10-09 19:26:14,587] Starting repair command #9 (4af0e830-c417-11f1-9222-d7bfa6477994), repairing keyspace solr_admin with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: {}, dataCenters: {}, hosts: {}, previewKind: NONE, # of ranges: 8, pull repair: false, force repair: false)
+[2026-10-09 19:26:14,605] Repair completed successfully
+[2026-10-09 19:26:14,609] Repair command #9 finished in 0 seconds
+[2026-10-09 19:26:14,622] Skipping anti-entropy repair on tables with NodeSync enabled: [system_backups.backup_configurations, system_backups.backup_stores].
+[2026-10-09 19:26:14,623] Starting repair command #10 (4af68d80-c417-11f1-9222-d7bfa6477994), repairing keyspace system_backups with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: {}, dataCenters: {}, hosts: {}, previewKind: NONE, # of ranges: 8, pull repair: false, force repair: false)
+[2026-10-09 19:26:14,636] Repair completed successfully
+[2026-10-09 19:26:14,640] Repair command #10 finished in 0 seconds
+[2026-10-09 19:26:14,658] Skipping anti-entropy repair on tables with NodeSync enabled: [system_auth.role_members, system_auth.role_permissions, system_auth.roles].
+[2026-10-09 19:26:14,661] Starting repair command #11 (4afc32d0-c417-11f1-9222-d7bfa6477994), repairing keyspace system_auth with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: {}, dataCenters: {}, hosts: {}, previewKind: NONE, # of ranges: 8, pull repair: false, force repair: false)
+[2026-10-09 19:26:14,675] Repair completed successfully
+[2026-10-09 19:26:14,686] Repair command #11 finished in 0 seconds
+[2026-10-09 19:26:14,696] Skipping anti-entropy repair on tables with NodeSync enabled: [system_traces.events, system_traces.sessions].
+[2026-10-09 19:26:14,697] Starting repair command #12 (4b022640-c417-11f1-9222-d7bfa6477994), repairing keyspace system_traces with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: {}, dataCenters: {}, hosts: {}, previewKind: NONE, # of ranges: 8, pull repair: false, force repair: false)
+[2026-10-09 19:26:14,711] Repair completed successfully
+[2026-10-09 19:26:14,714] Repair command #12 finished in 0 seconds
+[2026-10-09 19:26:14,730] Skipping anti-entropy repair on tables with NodeSync enabled: [dse_security.digest_tokens, dse_security.role_options, dse_security.spark_security].
+[2026-10-09 19:26:14,737] Starting repair command #13 (4b07cb90-c417-11f1-9222-d7bfa6477994), repairing keyspace dse_security with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: {}, dataCenters: {}, hosts: {}, previewKind: NONE, # of ranges: 8, pull repair: false, force repair: false)
+[2026-10-09 19:26:14,748] Repair completed successfully
+[2026-10-09 19:26:14,750] Repair command #13 finished in 0 seconds
+[2026-10-09 19:26:14,763] Skipping anti-entropy repair on tables with NodeSync enabled: [dse_leases.leases, dse_leases.logs].
+[2026-10-09 19:26:14,764] Starting repair command #14 (4b0cd4a0-c417-11f1-9222-d7bfa6477994), repairing keyspace dse_leases with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: {}, dataCenters: {}, hosts: {}, previewKind: NONE, # of ranges: 8, pull repair: false, force repair: false)
+[2026-10-09 19:26:14,779] Repair completed successfully
+[2026-10-09 19:26:14,781] Repair command #14 finished in 0 seconds
+[2026-10-09 19:26:14,787] Skipping anti-entropy repair on tables with NodeSync enabled: [dse_perf.node_slow_log].
+[2026-10-09 19:26:14,789] Starting repair command #15 (4b10a530-c417-11f1-9222-d7bfa6477994), repairing keyspace dse_perf with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: {}, dataCenters: {}, hosts: {}, previewKind: NONE, # of ranges: 8, pull repair: false, force repair: false)
+[2026-10-09 19:26:14,798] Repair completed successfully
+[2026-10-09 19:26:14,799] Repair command #15 finished in 0 seconds
+[2026-10-09 19:26:14,805] Skipping anti-entropy repair on tables with NodeSync enabled: [lab.batched_a, lab.batched_b, lab.canary, lab.counters, lab.lwt, lab.scratch, lab.ttl_tomb, lab.types_all, lab.wide].
+[2026-10-09 19:26:14,807] Starting repair command #16 (4b136450-c417-11f1-9222-d7bfa6477994), repairing keyspace lab with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: {}, dataCenters: {}, hosts: {}, previewKind: NONE, # of ranges: 8, pull repair: false, force repair: false)
+[2026-10-09 19:26:14,945] Repair session 4b15ae40-c417-11f1-9222-d7bfa6477994 for range [(6346333916328068228,6997042504727436141], (-8175110026492437422,-8096848875250751255], (-1329599714712810639,-976165803740935874], (-2452170938791944872,-2216948568691752012], (1038881046926750732,1383264782646742558], (7828042428126482655,8202130653897814584], (2719095636250650522,2850285860107246755], (5021562701867411129,5672480211206205895]] finished (progress: 8%)
+[2026-10-09 19:26:14,954] Repair completed successfully
+[2026-10-09 19:26:14,956] Repair command #16 finished in 0 seconds
+[2026-10-09 19:26:14,963] Skipping anti-entropy repair on tables with NodeSync enabled: [paxos_local.px].
+[2026-10-09 19:26:14,964] Starting repair command #17 (4b2b5920-c417-11f1-9222-d7bfa6477994), repairing keyspace paxos_local with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: {}, dataCenters: {}, hosts: {}, previewKind: NONE, # of ranges: 8, pull repair: false, force repair: false)
+[2026-10-09 19:26:14,976] Repair completed successfully
+[2026-10-09 19:26:14,979] Repair command #17 finished in 0 seconds
+[2026-10-09 19:26:14,985] Skipping anti-entropy repair on tables with NodeSync enabled: [paxos_serial.canary, paxos_serial.px].
+[2026-10-09 19:26:14,987] Starting repair command #18 (4b2eb480-c417-11f1-9222-d7bfa6477994), repairing keyspace paxos_serial with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: {}, dataCenters: {}, hosts: {}, previewKind: NONE, # of ranges: 8, pull repair: false, force repair: false)
+[2026-10-09 19:26:14,995] Repair completed successfully
+[2026-10-09 19:26:14,998] Repair command #18 finished in 0 seconds
+
+== nodetool repair -full -pr system_distributed on dse-node-6.lab (dc2): start 2026-10-09 19:26:15.416444, end 2026-10-09 19:26:17.594167 (node clock), exit=0
+[2026-10-09 19:26:17,564] Skipping anti-entropy repair on tables with NodeSync enabled: [system_distributed.backup_task_state, system_distributed.backups, system_distributed.nodesync_status, system_distributed.nodesync_user_validations, system_distributed.parent_repair_history, system_distributed.repair_history, system_distributed.restore_task_state, system_distributed.view_build_status].
+[2026-10-09 19:26:17,565] Starting repair command #19 (4cb2e380-c417-11f1-9222-d7bfa6477994), repairing keyspace system_distributed with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: {}, dataCenters: {}, hosts: {}, previewKind: NONE, # of ranges: 8, pull repair: false, force repair: false)
+[2026-10-09 19:26:17,565] Repair completed successfully
+[2026-10-09 19:26:17,565] Repair command #19 finished in 0 seconds
+

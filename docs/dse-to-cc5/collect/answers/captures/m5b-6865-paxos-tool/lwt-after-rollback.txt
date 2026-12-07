@@ -1,0 +1,59 @@
+tools-node-1.lab | CHANGED | rc=0 >>
+== after-rollback: SERIAL reads of m5.px (10,11,12,20,21,22,100,101,102,103,104,105,106,107,108,109,200,201,202,203,204,205,206,207,208,209,210,211,212,213,214,215,216,217,218,219,240,241,242,250,251,252) through every node: md5 of the (id, v, note) rows, then value -> count
+-- via dse-node-1.lab: 42 rows, md5 5d1125224c27, errors 0
+      10 | 777 |  old
+      11 | 2000 |    C
+      12 | 777 |  old
+      20 | 555 |    X
+      21 | 666 |    Y
+      22 | 555 |    X
+      100 | 9 |    a
+      101 | 9 |    a
+      102 | 9 |    a
+      103 | 9 |    a
+      104 | 9 |    a
+      105 | 9 |    a
+      106 | 9 |    a
+      107 | 9 |    a
+      108 | 9 |    a
+      109 | 9 |    a
+      200 | 12 |  m5b
+      201 | 12 |  m5b
+      202 | 12 |  m5b
+      203 | 9 |  m5b
+      204 | 9 |  m5b
+      205 | 9 |  m5b
+      206 | 9 |  m5b
+      207 | 9 |  m5b
+      208 | 9 |  m5b
+      209 | 9 |  m5b
+      210 | 9 |  m5b
+      211 | 9 |  m5b
+      212 | 9 |  m5b
+      213 | 9 |  m5b
+      214 | 9 |  m5b
+      215 | 9 |  m5b
+      216 | 9 |  m5b
+      217 | 9 |  m5b
+      218 | 9 |  m5b
+      219 | 9 |  m5b
+      240 | 555 |    X
+      241 | 666 |    Y
+      242 | 555 |    X
+      250 | 250 | batch2
+      251 | 251 | batch2
+      252 | 252 | batch2
+-- via dse-node-2.lab: 42 rows, md5 5d1125224c27, errors 0
+-- via dse-node-3.lab: 42 rows, md5 5d1125224c27, errors 0
+== after-rollback: SERIAL reads of lab.lwt ids 0..39 and 100..109 through every node: md5
+-- via dse-node-1.lab: 40 rows, md5 ff7605ff808a, errors 0
+-- via dse-node-2.lab: 40 rows, md5 ff7605ff808a, errors 0
+-- via dse-node-3.lab: 40 rows, md5 ff7605ff808a, errors 0
+== after-rollback: CAS through every node on the touched partitions (m5.px 240..242: note -> note||'-<node>' IF note = current) and new chained rounds on ids 270..279
+via dse-node-1.lab: applied 13, not applied 3 (expected 13 applied, 3 not applied); errors: 0
+via dse-node-2.lab: applied 13, not applied 3 (expected 13 applied, 3 not applied); errors: 0
+via dse-node-3.lab: applied 13, not applied 3 (expected 13 applied, 3 not applied); errors: 0
+== after-rollback: SERIAL read of the CAS rows through every node
+-- via dse-node-1.lab: 270=3 271=3 272=3 273=3 274=3 275=3 276=3 277=3 278=3 279=3 200=15 201=15 202=15 240=555 241=666 242=555 
+-- via dse-node-2.lab: 270=3 271=3 272=3 273=3 274=3 275=3 276=3 277=3 278=3 279=3 200=15 201=15 202=15 240=555 241=666 242=555 
+-- via dse-node-3.lab: 270=3 271=3 272=3 273=3 274=3 275=3 276=3 277=3 278=3 279=3 200=15 201=15 202=15 240=555 241=666 242=555 

@@ -1,0 +1,237 @@
+
+PLAY [Make an echo answer arrive late between two HCD 2.0 nodes] ***************
+
+TASK [Check the two nodes and the times] ***************************************
+ok: [dse-node-6.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Read the product, the mode, the storage port and the build of both nodes] ***
+ok: [dse-node-6.lab] => (item=dse-node-6.lab)
+ok: [dse-node-6.lab -> dse-node-4.lab(192.168.57.14)] => (item=dse-node-4.lab)
+
+TASK [Fix what was read] *******************************************************
+ok: [dse-node-6.lab]
+
+TASK [Assert both run CC5 in DSE_6 mode] ***************************************
+ok: [dse-node-6.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Read the views of both nodes] ********************************************
+ok: [dse-node-6.lab] => (item=dse-node-6.lab)
+ok: [dse-node-6.lab -> dse-node-4.lab(192.168.57.14)] => (item=dse-node-4.lab)
+
+TASK [Assert both show every node UN] ******************************************
+ok: [dse-node-6.lab] => (item=dse-node-6.lab) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "ansible_loop_var": "item",
+        "changed": false,
+        "cmd": [
+            "/opt/cc5/bin/nodetool",
+            "status"
+        ],
+        "delta": "0:00:01.907142",
+        "end": "2026-10-14 08:58:28.839760",
+        "failed": false,
+        "invocation": {
+            "module_args": {
+                "_raw_params": "/opt/cc5/bin/nodetool status",
+                "_uses_shell": false,
+                "argv": null,
+                "chdir": null,
+                "cmd": null,
+                "creates": null,
+                "executable": null,
+                "expand_argument_vars": true,
+                "removes": null,
+                "stdin": null,
+                "stdin_add_newline": true,
+                "strip_empty_ends": true
+            }
+        },
+        "item": "dse-node-6.lab",
+        "msg": "",
+        "rc": 0,
+        "start": "2026-10-14 08:58:26.932618",
+        "stderr": "",
+        "stderr_lines": [],
+        "stdout": "Datacenter: dc1\n===============\nStatus=Up/Down\n|/ State=Normal/Leaving/Joining/Moving\n--  Address        Load        Tokens  Owns  Host ID                               Rack \nUN  192.168.57.13  911.66 KiB  8       ?     482bc3b4-48ab-4f3e-835f-564b4ead876a  rack2\nUN  192.168.57.12  989.69 KiB  8       ?     416bcee2-78d5-43e1-9195-7265f92219b0  rack1\nUN  192.168.57.11  930.95 KiB  8       ?     77b2f1c8-2775-48e4-a985-3d4425a5c216  rack1\n\nDatacenter: dc2\n===============\nStatus=Up/Down\n|/ State=Normal/Leaving/Joining/Moving\n--  Address        Load        Tokens  Owns  Host ID                               Rack \nUN  192.168.57.16  986.63 KiB  8       ?     4e65d39b-d8b2-4ff1-bc1b-97dfa6fe78c2  rack2\nUN  192.168.57.14  949.15 KiB  8       ?     19252e97-13a8-4222-ac50-1e3ace1bf42f  rack1\nUN  192.168.57.15  1.05 MiB    8       ?     769c0fca-0f4b-429e-ba1c-cb608c0fe0f8  rack1\n\nNote: Non-system keyspaces don't have the same replication settings, effective ownership information is meaningless",
+        "stdout_lines": [
+            "Datacenter: dc1",
+            "===============",
+            "Status=Up/Down",
+            "|/ State=Normal/Leaving/Joining/Moving",
+            "--  Address        Load        Tokens  Owns  Host ID                               Rack ",
+            "UN  192.168.57.13  911.66 KiB  8       ?     482bc3b4-48ab-4f3e-835f-564b4ead876a  rack2",
+            "UN  192.168.57.12  989.69 KiB  8       ?     416bcee2-78d5-43e1-9195-7265f92219b0  rack1",
+            "UN  192.168.57.11  930.95 KiB  8       ?     77b2f1c8-2775-48e4-a985-3d4425a5c216  rack1",
+            "",
+            "Datacenter: dc2",
+            "===============",
+            "Status=Up/Down",
+            "|/ State=Normal/Leaving/Joining/Moving",
+            "--  Address        Load        Tokens  Owns  Host ID                               Rack ",
+            "UN  192.168.57.16  986.63 KiB  8       ?     4e65d39b-d8b2-4ff1-bc1b-97dfa6fe78c2  rack2",
+            "UN  192.168.57.14  949.15 KiB  8       ?     19252e97-13a8-4222-ac50-1e3ace1bf42f  rack1",
+            "UN  192.168.57.15  1.05 MiB    8       ?     769c0fca-0f4b-429e-ba1c-cb608c0fe0f8  rack1",
+            "",
+            "Note: Non-system keyspaces don't have the same replication settings, effective ownership information is meaningless"
+        ]
+    },
+    "msg": "All assertions passed"
+}
+ok: [dse-node-6.lab] => (item=dse-node-4.lab) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "ansible_loop_var": "item",
+        "changed": false,
+        "cmd": [
+            "/opt/cc5/bin/nodetool",
+            "status"
+        ],
+        "delta": "0:00:02.135685",
+        "end": "2026-10-14 08:58:31.591185",
+        "failed": false,
+        "invocation": {
+            "module_args": {
+                "_raw_params": "/opt/cc5/bin/nodetool status",
+                "_uses_shell": false,
+                "argv": null,
+                "chdir": null,
+                "cmd": null,
+                "creates": null,
+                "executable": null,
+                "expand_argument_vars": true,
+                "removes": null,
+                "stdin": null,
+                "stdin_add_newline": true,
+                "strip_empty_ends": true
+            }
+        },
+        "item": "dse-node-4.lab",
+        "msg": "",
+        "rc": 0,
+        "start": "2026-10-14 08:58:29.455500",
+        "stderr": "",
+        "stderr_lines": [],
+        "stdout": "Datacenter: dc1\n===============\nStatus=Up/Down\n|/ State=Normal/Leaving/Joining/Moving\n--  Address        Load        Tokens  Owns  Host ID                               Rack \nUN  192.168.57.13  911.66 KiB  8       ?     482bc3b4-48ab-4f3e-835f-564b4ead876a  rack2\nUN  192.168.57.12  989.69 KiB  8       ?     416bcee2-78d5-43e1-9195-7265f92219b0  rack1\nUN  192.168.57.11  930.95 KiB  8       ?     77b2f1c8-2775-48e4-a985-3d4425a5c216  rack1\n\nDatacenter: dc2\n===============\nStatus=Up/Down\n|/ State=Normal/Leaving/Joining/Moving\n--  Address        Load        Tokens  Owns  Host ID                               Rack \nUN  192.168.57.16  986.63 KiB  8       ?     4e65d39b-d8b2-4ff1-bc1b-97dfa6fe78c2  rack2\nUN  192.168.57.14  949.15 KiB  8       ?     19252e97-13a8-4222-ac50-1e3ace1bf42f  rack1\nUN  192.168.57.15  1.05 MiB    8       ?     769c0fca-0f4b-429e-ba1c-cb608c0fe0f8  rack1\n\nNote: Non-system keyspaces don't have the same replication settings, effective ownership information is meaningless",
+        "stdout_lines": [
+            "Datacenter: dc1",
+            "===============",
+            "Status=Up/Down",
+            "|/ State=Normal/Leaving/Joining/Moving",
+            "--  Address        Load        Tokens  Owns  Host ID                               Rack ",
+            "UN  192.168.57.13  911.66 KiB  8       ?     482bc3b4-48ab-4f3e-835f-564b4ead876a  rack2",
+            "UN  192.168.57.12  989.69 KiB  8       ?     416bcee2-78d5-43e1-9195-7265f92219b0  rack1",
+            "UN  192.168.57.11  930.95 KiB  8       ?     77b2f1c8-2775-48e4-a985-3d4425a5c216  rack1",
+            "",
+            "Datacenter: dc2",
+            "===============",
+            "Status=Up/Down",
+            "|/ State=Normal/Leaving/Joining/Moving",
+            "--  Address        Load        Tokens  Owns  Host ID                               Rack ",
+            "UN  192.168.57.16  986.63 KiB  8       ?     4e65d39b-d8b2-4ff1-bc1b-97dfa6fe78c2  rack2",
+            "UN  192.168.57.14  949.15 KiB  8       ?     19252e97-13a8-4222-ac50-1e3ace1bf42f  rack1",
+            "UN  192.168.57.15  1.05 MiB    8       ?     769c0fca-0f4b-429e-ba1c-cb608c0fe0f8  rack1",
+            "",
+            "Note: Non-system keyspaces don't have the same replication settings, effective ownership information is meaningless"
+        ]
+    },
+    "msg": "All assertions passed"
+}
+
+TASK [Check that the peer can delay its packets to the viewer (modules, tc, no queueing discipline of its own)] ***
+ok: [dse-node-6.lab -> dse-node-4.lab(192.168.57.14)]
+
+TASK [Assert it can] ***********************************************************
+ok: [dse-node-6.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Fix the start of the run (the controller's clock) and its report directory] ***
+ok: [dse-node-6.lab]
+
+TASK [Create the report directory] *********************************************
+changed: [dse-node-6.lab -> localhost]
+
+TASK [On the peer: stop CC5, delay its packets to the viewer's storage_port, resume it, end the delay] ***
+changed: [dse-node-6.lab -> dse-node-4.lab(192.168.57.14)]
+
+TASK [On the viewer: its view of the peer about every 5 s until UN after the pause, or the end of the watch] ***
+ok: [dse-node-6.lab]
+
+TASK [Wait for the peer's shell to end] ****************************************
+FAILED - RETRYING: [dse-node-6.lab -> dse-node-4.lab]: Wait for the peer's shell to end (82 retries left).
+changed: [dse-node-6.lab -> dse-node-4.lab(192.168.57.14)]
+
+TASK [Every node's view of the peer] *******************************************
+ok: [dse-node-6.lab -> dse-node-1.lab(192.168.57.11)] => (item=dse-node-1.lab)
+ok: [dse-node-6.lab -> dse-node-2.lab(192.168.57.12)] => (item=dse-node-2.lab)
+ok: [dse-node-6.lab -> dse-node-3.lab(192.168.57.13)] => (item=dse-node-3.lab)
+ok: [dse-node-6.lab -> dse-node-4.lab(192.168.57.14)] => (item=dse-node-4.lab)
+ok: [dse-node-6.lab -> dse-node-5.lab(192.168.57.15)] => (item=dse-node-5.lab)
+ok: [dse-node-6.lab] => (item=dse-node-6.lab)
+
+TASK [Logs: remove an earlier copy on the nodes] *******************************
+ok: [dse-node-6.lab] => (item=dse-node-6.lab)
+ok: [dse-node-6.lab -> dse-node-4.lab(192.168.57.14)] => (item=dse-node-4.lab)
+
+TASK [Logs: the window of system.log and debug.log of the viewer and the peer] ***
+ok: [dse-node-6.lab] => (item=dse-node-6.lab)
+ok: [dse-node-6.lab -> dse-node-4.lab(192.168.57.14)] => (item=dse-node-4.lab)
+
+TASK [Logs: fetch them] ********************************************************
+changed: [dse-node-6.lab] => (item=dse-node-6.lab system.log)
+changed: [dse-node-6.lab] => (item=dse-node-6.lab debug.log)
+changed: [dse-node-6.lab -> dse-node-4.lab(192.168.57.14)] => (item=dse-node-4.lab system.log)
+changed: [dse-node-6.lab -> dse-node-4.lab(192.168.57.14)] => (item=dse-node-4.lab debug.log)
+
+TASK [Logs: remove the copies on the nodes] ************************************
+changed: [dse-node-6.lab] => (item=dse-node-6.lab)
+changed: [dse-node-6.lab -> dse-node-4.lab(192.168.57.14)] => (item=dse-node-4.lab)
+
+TASK [Logs: the viewer's lines about the peer, and its ECHO_RSP drop reports] ***
+ok: [dse-node-6.lab -> localhost]
+
+TASK [Summary] *****************************************************************
+ok: [dse-node-6.lab]
+
+TASK [Save the summary] ********************************************************
+changed: [dse-node-6.lab -> localhost]
+
+TASK [Report] ******************************************************************
+ok: [dse-node-6.lab] => {
+    "msg": "echo-loss on dse-node-6.lab viewing dse-node-4.lab (pause 30 s, delay 20000 ms to port 7000 held 60 s; builds 7e42a50fb80a and 7e42a50fb80a, mode DSE_6): stopped 2026-10-14T08:58:34.370Z, delay on 2026-10-14T08:59:04.387Z, resumed 2026-10-14T08:59:04.391Z, delay removed 2026-10-14T09:00:04.401Z [peer]; the viewer's view of the peer: UN 2026-10-14T08:58:35.970Z, DN 2026-10-14T08:58:56.399Z, UN 2026-10-14T09:00:26.646Z [viewer]; the viewer's log: 7 \"ECHO_RSP messages were dropped\" report(s) from the resume to 5 s after the end of the delay (peer clock), and in the whole log window, about the peer 0 \"Interrupted outbound connections\", 2 \"sending it again\", 1 \"answered the echo request sent again\", 1 \"is now UP\" line(s); every node's view of the peer now: dse-node-1.lab dse UN, dse-node-2.lab dse UN, dse-node-3.lab dse UN, dse-node-4.lab cc5 UN, dse-node-5.lab cc5 UN, dse-node-6.lab cc5 UN; log windows: dse-node-6.lab: system.log 1293 lines, debug.log 1340 lines; dse-node-4.lab: system.log 144 lines, debug.log 594 lines; outcome: UN 22.2 s after the delay was removed (viewer clock minus peer clock)"
+}
+
+TASK [The viewer's lines (echo-lines.txt)] *************************************
+ok: [dse-node-6.lab] => {
+    "msg": [
+        "INFO  [GossipStage:1] 2026-10-14T08:58:52,755 Gossiper.java:1737 - InetAddress /192.168.57.14:7000 is now DOWN",
+        "DEBUG [GossipStage:1] 2026-10-14T08:59:14,774 DseEchoRetries.java:150 - DSE 6 compatibility mode: peer /192.168.57.14:7000 did not answer the echo request sent 10004 ms ago; sending it again (attempt 2), since it stays down until one is answered",
+        "DEBUG [GossipStage:1] 2026-10-14T08:59:24,778 DseEchoRetries.java:150 - DSE 6 compatibility mode: peer /192.168.57.14:7000 did not answer the echo request sent 10003 ms ago; sending it again (attempt 3), since it stays down until one is answered",
+        "INFO  [ScheduledTasks:1] 2026-10-14T08:59:26,234 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 20924 ms",
+        "INFO  [ScheduledTasks:1] 2026-10-14T08:59:41,303 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 23016 ms",
+        "INFO  [ScheduledTasks:1] 2026-10-14T08:59:46,312 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 22319 ms",
+        "INFO  [ScheduledTasks:1] 2026-10-14T08:59:56,336 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 21970 ms",
+        "INFO  [ScheduledTasks:1] 2026-10-14T09:00:06,383 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 21970 ms",
+        "INFO  [ScheduledTasks:1] 2026-10-14T09:00:16,440 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 21761 ms",
+        "INFO  [GossipStage:1] 2026-10-14T09:00:22,413 DseEchoRetries.java:187 - DSE 6 compatibility mode: peer /192.168.57.14:7000 answered the echo request sent again (attempt 8); marking it up",
+        "INFO  [GossipStage:1] 2026-10-14T09:00:22,413 Gossiper.java:1721 - InetAddress /192.168.57.14:7000 is now UP",
+        "INFO  [ScheduledTasks:1] 2026-10-14T09:00:26,464 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 21063 ms"
+    ]
+}
+
+TASK [Fail when the peer's shell ended with an error] **************************
+skipping: [dse-node-6.lab]
+
+PLAY RECAP *********************************************************************
+dse-node-6.lab             : ok=23   changed=6    unreachable=0    failed=0    skipped=1    rescued=0    ignored=0   
+

@@ -1,0 +1,14 @@
+== M5-a: chained CAS rounds on m5.px ids 100..109, round r through dse-node-((r mod 3)+1) (node 3 = HCD 2.0), SERIAL consistency SERIAL, CL QUORUM
+round 0 via dse-node-3.lab: 10 applied of 10
+round 1 via dse-node-1.lab: 10 applied of 10
+round 2 via dse-node-2.lab: 10 applied of 10
+round 3 via dse-node-3.lab: 10 applied of 10
+round 4 via dse-node-1.lab: 10 applied of 10
+round 5 via dse-node-2.lab: 10 applied of 10
+round 6 via dse-node-3.lab: 10 applied of 10
+round 7 via dse-node-1.lab: 10 applied of 10
+round 8 via dse-node-2.lab: 10 applied of 10
+round 9 via dse-node-3.lab: 10 applied of 10
+SERIAL reads via dse-node-1.lab: values  10 9 
+SERIAL reads via dse-node-2.lab: values  10 9 
+SERIAL reads via dse-node-3.lab: values  10 9 

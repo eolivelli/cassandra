@@ -1,0 +1,11 @@
+total 40536
+drwxr-xr-x. 2 cassandra cassandra       49 2026-10-09 19:06:24.801698883 +0000 audit
+-rw-r--r--. 1 cassandra cassandra 17245195 2026-10-10 12:34:06.074255127 +0000 debug.log
+-rw-r--r--. 1 cassandra cassandra     4233 2026-10-09 20:31:03.707719571 +0000 dse-collectd.log
+-rw-r--r--. 1 cassandra cassandra        6 2026-10-09 20:31:03.694719507 +0000 dse-collectd.pid
+-rw-r--r--. 1 cassandra cassandra  2090594 2026-10-10 12:33:24.242096784 +0000 gc.log
+-rw-r--r--. 1 cassandra cassandra   589361 2026-10-09 20:29:57.460393627 +0000 gc.log.0
+-rw-r--r--. 1 cassandra cassandra 16857633 2026-10-10 12:34:06.074255127 +0000 gremlin.log
+-rw-r--r--. 1 cassandra cassandra    31775 2026-10-10 04:30:14.909905462 +0000 jvm.log
+-rw-r--r--. 1 cassandra cassandra    31765 2026-10-09 20:29:56.558389108 +0000 jvm.log.0
+-rw-r--r--. 1 cassandra cassandra  4618435 2026-10-10 12:30:52.270521464 +0000 system.log

@@ -1,0 +1,98 @@
+
+PLAY [Start the canary] ********************************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [tools-node-1.lab]
+
+TASK [Start] *******************************************************************
+included: canary for tools-node-1.lab
+
+TASK [canary : Read the canary service state] **********************************
+ok: [tools-node-1.lab]
+
+TASK [canary : Read the last status] *******************************************
+ok: [tools-node-1.lab]
+
+TASK [canary : Refuse to restart after an abort or a crash (canary_reset=true starts afresh)] ***
+ok: [tools-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [canary : Forget the DSE schema baseline and the marks (canary_reset)] ****
+changed: [tools-node-1.lab]
+
+TASK [canary : Install the canary] *********************************************
+included: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/roles/canary/tasks/install.yml for tools-node-1.lab
+
+TASK [canary : Create the canary directories] **********************************
+changed: [tools-node-1.lab] => (item=/opt/cluster-tools/canary)
+changed: [tools-node-1.lab] => (item=/opt/cluster-tools/canary/run)
+
+TASK [canary : Install the canary client] **************************************
+changed: [tools-node-1.lab]
+
+TASK [canary : Write the canary configuration (it holds the CQL credentials)] ***
+changed: [tools-node-1.lab]
+
+TASK [canary : Install the canary service] *************************************
+changed: [tools-node-1.lab]
+
+TASK [canary : Reload systemd] *************************************************
+ok: [tools-node-1.lab]
+
+TASK [canary : Check every coordinator and the table] **************************
+ok: [tools-node-1.lab]
+
+TASK [canary : Report the coordinators] ****************************************
+ok: [tools-node-1.lab] => {
+    "msg": [
+        "dse-node-1.lab       192.168.57.11   dse  release 4.0.0.6926         schema b8e0da61-f6c4-3949-a3d2-8fd357a09ca6  table lab.canary ok",
+        "dse-node-2.lab       192.168.57.12   dse  release 4.0.0.6926         schema b8e0da61-f6c4-3949-a3d2-8fd357a09ca6  table lab.canary ok",
+        "dse-node-3.lab       192.168.57.13   dse  release 4.0.0.6926         schema b8e0da61-f6c4-3949-a3d2-8fd357a09ca6  table lab.canary ok"
+    ]
+}
+
+TASK [canary : Start the canary] ***********************************************
+changed: [tools-node-1.lab]
+
+TASK [canary : Wait for the first successful rounds] ***************************
+FAILED - RETRYING: [tools-node-1.lab]: Wait for the first successful rounds (12 retries left).
+ok: [tools-node-1.lab]
+
+TASK [canary : Report] *********************************************************
+ok: [tools-node-1.lab] => {
+    "msg": [
+        "canary run 1a623e7c, state running, started 2026-10-07T17:25:33Z, last status 2026-10-07T17:25:38Z (0 s ago), counted since the start",
+        "consistency QUORUM, table lab.canary, keys 500",
+        "totals: writes=79, reads=79, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0",
+        "per coordinator (same window):",
+        "  dse-node-1.lab     dse  4.0.0.6926         up=True  schema b8e0da61-f6c4-3949-a3d2-8fd357a09ca6  writes=26, reads=26, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0",
+        "  dse-node-2.lab     dse  4.0.0.6926         up=True  schema b8e0da61-f6c4-3949-a3d2-8fd357a09ca6  writes=27, reads=26, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0",
+        "  dse-node-3.lab     dse  4.0.0.6926         up=True  schema b8e0da61-f6c4-3949-a3d2-8fd357a09ca6  writes=26, reads=27, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0",
+        "writer -> reader pairs (whole run):",
+        "  dse:dse-node-1.lab->dse:dse-node-1.lab               writes=8, reads=8",
+        "  dse:dse-node-1.lab->dse:dse-node-2.lab               writes=9, reads=9",
+        "  dse:dse-node-1.lab->dse:dse-node-3.lab               writes=9, reads=9",
+        "  dse:dse-node-2.lab->dse:dse-node-1.lab               writes=9, reads=9",
+        "  dse:dse-node-2.lab->dse:dse-node-2.lab               writes=9, reads=9",
+        "  dse:dse-node-2.lab->dse:dse-node-3.lab               writes=9, reads=9",
+        "  dse:dse-node-3.lab->dse:dse-node-1.lab               writes=9, reads=9",
+        "  dse:dse-node-3.lab->dse:dse-node-2.lab               writes=8, reads=8",
+        "  dse:dse-node-3.lab->dse:dse-node-3.lab               writes=9, reads=9",
+        "DSE schema baseline b8e0da61-f6c4-3949-a3d2-8fd357a09ca6; changed: None",
+        "HCD 2.0 schema versions seen: []",
+        "events logged 2 (dropped 0) in /opt/cluster-tools/canary/run/events.jsonl",
+        "RESULT: GREEN"
+    ]
+}
+
+TASK [canary : Assert the canary is green] *************************************
+ok: [tools-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+PLAY RECAP *********************************************************************
+tools-node-1.lab           : ok=18   changed=6    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+

@@ -1,0 +1,10 @@
+Cluster Information:
+	Name: dse-lab
+	Snitch: org.apache.cassandra.locator.GossipingPropertyFileSnitch
+	DynamicEndPointSnitch: enabled
+	Partitioner: org.apache.cassandra.dht.Murmur3Partitioner
+	Schema versions:
+		fc258416-10da-383c-9dcf-67ff1e981a53: [192.168.57.13]
+
+		b8e0da61-f6c4-3949-a3d2-8fd357a09ca6: [192.168.57.11, 192.168.57.12]
+

@@ -1,0 +1,16 @@
+Consistency level set to SERIAL.
+
+ id
+----
+
+(0 rows)
+
+ id
+----
+
+(0 rows)
+
+ id
+----
+
+(0 rows)
