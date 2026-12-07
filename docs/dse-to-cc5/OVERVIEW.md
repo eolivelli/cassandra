@@ -354,8 +354,9 @@ node knows. These changes apply outside the modes, by area of the table above:
 - Batchlog and Paxos: rows stored with DSE 6's messaging versions are decoded at the layout DSE wrote; a Paxos row with
   no ballot gives no commit state.
 - Schema and system tables: every DDL, role and permission statement evaluates the freeze test; the guards act while a
-  DSE peer is known; the new keyspace list; DSE 5.1's five columns of `system.local` and `system.peers` are read as
-  dropped where an sstable or a commit log segment names them.
+  DSE peer is known (outside the DSE modes, a peer at messaging version 10 or 11 counts as one only when its gossip
+  shows a DSE 5.1 release, so a node of this software run at 10 or 11 does not); the new keyspace list; DSE 5.1's five
+  columns of `system.local` and `system.peers` are read as dropped where an sstable or a commit log segment names them.
 - Sstables and hints: the rebuilt bloom filter of a legacy-format sstable is saved in the layout its version reads; a
   hints file without its statistics companion logs a WARN; a transaction log record that names its sstable by a path,
   as DSE 5.1 writes it, is looked up by that path.
