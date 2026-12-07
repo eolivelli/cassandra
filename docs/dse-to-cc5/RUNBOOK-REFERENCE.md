@@ -2619,19 +2619,32 @@ in `UPGRADING` on, no node goes back to DSE.
 ### <a id="s6-paxos"></a>`Not a DSE 6 messaging version: <n>` (reading `system.paxos`)
 
 HCD 2.0 reads the Paxos state DSE wrote (messaging versions 256, 512, 768, 1024, 1280 and 1536). A row stored with any
-other version of 256 or more fails the LWTs of its partition with this error (an `IllegalArgumentException`), and also
-the flushes, rebuilds and Paxos repairs that read that row of `system.paxos`, until the row expires (DSE wrote it with
-the TTL of the table's `gc_grace_seconds`). To remove it sooner, as a superuser connected to each replica in turn
-(`system.paxos` is local to each node):
+other version of 256 or more in `proposal_version` or `most_recent_commit_version` fails with this error (an
+`IllegalArgumentException`) each read that decodes it. Such a row comes only from the `system.paxos` sstables DSE wrote
+before the upgrade, with the TTL of the table's `gc_grace_seconds`, and the reads treat its expiration differently:
+
+- LWTs and Paxos repairs of its partition load the Paxos state with a read time of zero, which takes expired cells as
+  live, and decode both the proposal and the commit: they fail until the row has expired and a compaction of
+  `system.paxos` has rewritten the sstable that holds it.
+- The rebuild of the uncommitted Paxos data at a start (the first start of HCD 2.0) reads at the current time and
+  decodes a proposal only to check whether it is empty: it can fail on a proposal of an unknown version until that
+  proposal expires.
+
+To remove the row sooner, while step 1 returns a write time for the column with the unknown version (`proposal_version`
+or `most_recent_commit_version`; `writetime` reads at the current time and returns none for an expired cell), as a
+superuser connected to each replica in turn (`system.paxos` is local to each node):
 
 1. Read the write times of the row: `SELECT writetime(in_progress_ballot), writetime(in_progress_read_ballot),
-   writetime(proposal_ballot), writetime(proposal_version), writetime(most_recent_commit_at) FROM system.paxos WHERE
-   row_key = <key> AND cf_id = <table id>;`
+   writetime(proposal_ballot), writetime(proposal_version), writetime(most_recent_commit_at),
+   writetime(most_recent_commit_version) FROM system.paxos WHERE row_key = <key> AND cf_id = <table id>;`
 2. Delete that one row above the largest of them: `DELETE FROM system.paxos USING TIMESTAMP <largest + 1> WHERE
    row_key = <key> AND cf_id = <table id>;`. One row per statement; never delete a range of `cf_id` (not supported,
    not tested).
 3. During the mixed phase repair is refused: the next serial read or LWT of the partition completes the round. After
    the switch to `UPGRADING`, run `nodetool repair --paxos-only <keyspace> <table>`.
+
+Once the cell with the unknown version has expired, run `nodetool compact system paxos` instead, on each upgraded
+replica that logs the error.
 
 Each failed load of Paxos state also logs a suppressed `AssertionError` from `PaxosState.close`; it is a known side
 effect of the failure (a double close), not a separate problem.
@@ -3133,8 +3146,7 @@ longer loaded).
 * WARN `Hints not acknowledged by DSE node <node>: <n> in file <file>; see RUNBOOK-REFERENCE.md "Hints to DSE nodes"` —
   section 3b, "Hints to DSE nodes".
 * `Not a DSE 6 messaging version: <n>` (in the error of a read of `system.paxos`) — a row of `system.paxos` stored with
-  a messaging version that is not DSE 6's: the lightweight transactions and Paxos repair of that partition fail, and so
-  do the flush, rebuild and repair reads of `system.paxos`: section 6.
+  a messaging version that is not DSE 6's: section 6.
 * A batch of `system.batches` stored at an unknown version, or whose decoding fails with an error other than an I/O
   error, has no log line of its own: the batchlog replay fails at that batch, at every replay cycle, and the batches
   after it wait: section 6.
