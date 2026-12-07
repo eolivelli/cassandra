@@ -416,9 +416,14 @@ the replica of that role's row is down (sessions already open go on): `dse_secur
 data center too; the preflight does not check it. The preflight blocks while a data center has no replica of
 `system_auth` or fewer nodes than its `LOCAL_QUORUM` needs (`SYSTEM_AUTH_REPLICATION`). The rule and the steps are those
 of [RUNBOOK.md section 1 item 7](RUNBOOK.md#s1-item7): on DSE 5.1, before item 0, `ALTER KEYSPACE` to
-`NetworkTopologyStrategy` with replicas in every data center (three, or as many as its nodes if fewer, recommended),
-then `nodetool repair -full <keyspace>` on every node, one at a time. Single-node and small clusters can be upgraded as
-they are.
+`NetworkTopologyStrategy` with replicas in every data center (three, or as many as its nodes if fewer, recommended), as
+a superuser, `system_auth` last, then `nodetool repair -full system_auth` on every node, one at a time, and after it
+`nodetool repair -full <keyspace>` for each other keyspace the same way. Until the repair of `system_auth` DSE 5.1 can
+refuse a role other than `cassandra` through some nodes, in open sessions too (`User <role> has no <permission>
+permission on <resource> or any of its parents`, here `ALTER` on `<keyspace <keyspace>>`; at a new login `Failed to
+login. Please re-try.`): DSE 5.1 reads a role at `LOCAL_ONE`, and a new replica of `system_auth` does not hold it yet.
+If that happens, finish `nodetool repair -full system_auth` on every node and retry what was refused. Single-node and
+small clusters can be upgraded as they are.
 
 ## <a id="s2"></a>2. No SAI during the upgrade
 
@@ -447,9 +452,10 @@ node until the node is upgraded.
   phase the `UPGRADED_PEERS` note and a `PENDING_HINTS` warning for the hints the DSE 5.1
   nodes keep for upgraded nodes (3b step 0) are expected.
 - <a id="s3a-p1"></a>P1. `nodetool status` on every node: every node `UN` in every node's view.
-- <a id="s3a-p2"></a>P2. `nodetool describecluster` on every node: one schema version before the first upgrade; in the
-  mixed phase exactly two, one listing only DSE 5.1 nodes, the one written down at section 1 item 0, and one listing
-  only upgraded nodes.
+- <a id="s3a-p2"></a>P2. `nodetool describecluster` on every node, DSE 5.1 and upgraded alike, under `Schema versions`:
+  one version before the first upgrade, listing every node; in the mixed phase the same two on every node, the one
+  written down at section 1 item 0 listing exactly the DSE 5.1 nodes and another listing exactly the upgraded nodes; no
+  `UNREACHABLE` line (a node down, or that did not answer in time): stop on one.
 - <a id="s3a-p3"></a>P3. `dse -v` gives 5.1.51 on every DSE 5.1 node.
 - <a id="s3a-p4"></a>P4. On the next node,
   `find <data_dir> -name '*-Data.db' -not -path '*/snapshots/*' -not -path '*/backups/*' | grep -v '/me-'` prints
