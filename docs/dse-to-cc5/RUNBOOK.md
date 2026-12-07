@@ -1530,14 +1530,20 @@ Details: [reference, section 5](RUNBOOK-REFERENCE.md#s5).
 
 ### <a id="s6-paxos"></a>`Not a DSE 6 messaging version: <n>` (a row of `system.paxos`)
 
-A row of `system.paxos` stored with a messaging version that is not DSE 6's fails the LWTs of that partition, and the
-flushes, rebuilds and repairs that read it, until the row expires. To remove it sooner, as a superuser connected to each
-replica in turn: 1. find the row (`SELECT row_key, cf_id, proposal_version FROM system.paxos;`) and read
-`SELECT writetime(in_progress_ballot), writetime(in_progress_read_ballot), writetime(proposal_ballot),
-writetime(proposal_version), writetime(most_recent_commit_at) FROM system.paxos WHERE row_key = <key> AND cf_id = <table
-id>;` 2. `DELETE FROM system.paxos USING TIMESTAMP <largest + 1> WHERE row_key = <key> AND cf_id = <table id>;` (one row
-per statement, never a range). 3. During the mixed phase the next serial read or LWT completes the round; after the
-switch to `UPGRADING` run `nodetool repair --paxos-only <keyspace> <table>`.
+A row of `system.paxos` stored with a messaging version that is not DSE 6's, in `proposal_version` or
+`most_recent_commit_version`, fails the reads that decode it; such a row comes only from the sstables DSE wrote before
+the upgrade. LWTs and Paxos repairs of that partition read `system.paxos` at time zero, which takes expired cells as
+live: they fail until the row has expired and a compaction of `system.paxos` has rewritten it. The Paxos rebuild at a
+start reads at the current time and can fail only on a proposal of an unknown version, until it expires. To remove the
+row sooner, while step 1 returns a write time for the column with the unknown version (none once the cell has expired),
+as a superuser connected to each replica in turn: 1. find the row (`SELECT row_key, cf_id, proposal_version,
+most_recent_commit_version FROM system.paxos;`) and read `SELECT writetime(in_progress_ballot),
+writetime(in_progress_read_ballot), writetime(proposal_ballot), writetime(proposal_version),
+writetime(most_recent_commit_at), writetime(most_recent_commit_version) FROM system.paxos WHERE row_key = <key> AND
+cf_id = <table id>;` 2. `DELETE FROM system.paxos USING TIMESTAMP <largest + 1> WHERE row_key = <key> AND cf_id =
+<table id>;` (one row per statement, never a range). 3. During the mixed phase the next serial read or LWT completes the
+round; after the switch to `UPGRADING` run `nodetool repair --paxos-only <keyspace> <table>`. Once the cell with the
+unknown version has expired, run `nodetool compact system paxos` instead, on each upgraded replica that logs the error.
 
 ### <a id="s6-variant"></a>`storage_compatibility_mode <mode> requires paxos_variant v1, found <variant>`
 
