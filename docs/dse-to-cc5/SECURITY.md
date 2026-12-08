@@ -18,7 +18,7 @@ limitations under the License.
 
 **Read this before upgrading a DSE cluster.** Sections 1 to 4 are written for the upgrade from DSE 6.8 and 6.9; section
 5 says what differs for the upgrade from DSE 5.1.51, whose procedure is `RUNBOOK-DSE51.md`. The runbook (`RUNBOOK.md`,
-version 2.6, with its reference `RUNBOOK-REFERENCE.md`) reproduces these rules in its section "Security first"; the
+version 2.7, with its reference `RUNBOOK-REFERENCE.md`) reproduces these rules in its section "Security first"; the
 preflight tool (`dsepreflight`, runbook section 1 item 0) blocks on every control of section 1 below and warns on the
 controls of section 2 that carry a code in brackets (except LDAP, Kerberos and LDAP role management, which block,
 `AUTH_SCHEME`), and an upgraded node refuses to start on the controls it can see in its own replica and schema (section
@@ -155,7 +155,13 @@ empty, and fills it by itself once the live nodes agree on the schema, then logs
 system_auth.resource_role_permissons_index with an entry for each of the <n> rows of role_permissions`. Until a node
 has logged that line, the index misses the grants of DSE 5.1, and a new node would trust it: **add or replace nodes
 only after the fill is logged on a node of the upgrade**. No `DROP` runs before every node has filled it and the full
-repair has run (`RUNBOOK-DSE51.md` section 5, F4).
+repair has run (`RUNBOOK-DSE51.md` section 5, F4). With `AllowAllAuthorizer` (authorization off on DSE 5.1) no node
+fills or reads the index and none logs that line: nodes are added or replaced, and `DROP`s run, once every node runs
+`UPGRADING`; the fill comes at the rolling restart that sets `CassandraAuthorizer` (the file is still there), and from
+that restart the two rules above apply again to the nodes that ran in the DSE 5.1 mode (a node added later has no such
+file and fills nothing). A `DROP` under `AllowAllAuthorizer` revokes nothing: the grants on a dropped resource, or of a
+dropped role, apply again to a resource or role created later with the same name once `CassandraAuthorizer` runs, until
+they are revoked (`RUNBOOK-DSE51.md` section 5, F4).
 
 **Internode encryption.** Section 4 holds in the DSE 5.1 mode, with the same WARN: an upgraded node never retries in
 plain text a connection it encrypts to a DSE 5.1 node, or to a node whose version it does not know yet. It dials every

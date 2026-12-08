@@ -3038,6 +3038,10 @@ longer read; no longer depends on P07.*
 * Rebuilt after P06's review (decision 3fn, 2026-12-01): local `rework/dse6/p25-preflight-paxos-rollback` at
   `63132e621d` on P24 (to be pushed; the fork's head `b0e1ade7ca`, 3fl); replayed unchanged (every commit "=" in `git
   range-diff`).
+* Follow-up to record (JD review round, 2026-12-08; from P37's review, a related gap): the DSE 6 rollback also restores
+  `system`, and the DSE 6 path has no tool check of `system.batches`; `RUNBOOK.md` has the manual check (`nodetool
+  replaybatchlog`, then check again). No tool check is planned in this round. If the owner wants one, it is the DSE 6
+  counterpart of `Dse51RollbackInspection#checkBatches` in the Paxos rollback mode.
 
 ### P26 — DSE 6 compatibility: view updates DSE stored on its own disk
 
@@ -3180,6 +3184,14 @@ longer read; no longer depends on P07.*
 * Rebuilt after P06's review (decision 3fn, 2026-12-01): local `rework/dse6/p40-sai-format-tests` at `60390a2b3c` on the
   rebuilt preview (to be pushed; the fork's head `b099ce0c78`, 3fl); replayed unchanged (every commit "=" in `git
   range-diff`).
+* Deferred (JD review round, 2026-12-08): the SAI format comparison covers only the text index. A numeric index (KD-tree
+  components) written by DSE 6.8.65 and 6.9.26 is not compared with this tree's: it needs numeric-index fixtures written
+  by DSE 6.8.65 and 6.9.26.
+* Accepted (JD review round, 2026-12-08): SAI no longer checks the footer checksum of any TermsData component at version
+  `aa`, in every mode (only its header and footer structure), because DSE 6.8 can write one that is not the CRC32 of the
+  file and its files cannot be told apart from others at `aa`. The cause in DSE 6.8's writer is not known (this tree
+  writes the same bytes with the correct CRC32; DSE 6.9 writes a correct one at `ca`). Finding DSE 6.8's checksum
+  computation would allow accepting the CRC32 or DSE's value instead of skipping the check.
 
 ### P41 — storage_compatibility_mode UPGRADING keeps the 2038 limit of deletion times
 
