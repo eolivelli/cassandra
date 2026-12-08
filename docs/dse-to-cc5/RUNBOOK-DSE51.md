@@ -651,8 +651,10 @@ nothing; the rollback check of step 4 blocks on any other sstable (`SSTABLE_FORM
 <a id="s4-step0"></a>**0.** Before closing the client port, with cqlsh on this node: `SELECT id, toTimestamp(id),
 version FROM system.batches;` shows no row older than about two minutes (else `nodetool replaybatchlog`, and check
 again): the restore replaces `system.batches`. A batch the node cannot decode (ERROR `Batch <id> (messaging version <v>)
-cannot be decoded; …`) stays: save it and delete it first ([RUNBOOK.md section 6](RUNBOOK.md#s6-batch)) and report it to
-the upgrade owner; its writes return only with a repair (F3, or on DSE 5.1 once no node runs HCD 2.0).
+cannot be decoded; …`) stays: save it and report it to the upgrade owner ([RUNBOOK.md section 6](RUNBOOK.md#s6-batch)),
+and delete it only once its writes are found on their replicas or the upgrade owner accepts their loss; until then the
+rollback check blocks (`PENDING_BATCHES`). A repair (F3, or on DSE 5.1 once no node runs HCD 2.0) restores only the
+writes that reached at least one replica.
 
 <a id="s4-step1"></a>**1.** `nodetool disablebinary`, then wait 15 s.
 

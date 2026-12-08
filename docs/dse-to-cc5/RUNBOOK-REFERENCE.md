@@ -1886,8 +1886,9 @@ then be delivered twice, which is harmless).
    replaybatchlog` and check again): the restore below replaces `system.batches` with the snapshot's, so a batch left
    there is lost to DSE (it stays in the quarantine of the restore), and the snapshot's own batches come back and are
    replayed again by DSE (harmless: same writes, and batches older than `gc_grace_seconds` are skipped). A batch that
-   cannot be decoded (section 6): save it and delete it first; its writes return only with a repair (a
-   DSE-written batch, version 256 or more, might be inserted back after DSE starts so that DSE replays it: not tested).
+   cannot be decoded (section 6): save it, and delete it only once its writes are found on their replicas or the upgrade
+   owner accepts their loss; a repair restores only the writes that reached at least one replica (a DSE-written batch,
+   version 256 or more, might be inserted back after DSE starts so that DSE replays it: not tested).
 1. <a id="s4-step1"></a>`nodetool disablebinary`, then wait 15 s for the hint buffers to be flushed.
 2. <a id="s4-step2"></a>Repeat every 10 s, for up to 10 minutes, until `ls <hints_dir>` shows no
    `<host id>-<ts>-2.hints` file (HCD 2.0's own; DSE's `-v1.hints` files may stay: DSE delivers them). `nodetool
@@ -2704,11 +2705,13 @@ with the ERROR each time); the other batches of the replay cycle are replayed. A
 error (a cut or damaged mutation, a table this software does not have) is not this case: it is deleted with the WARN
 `Skipped batch replay of <id> due to <reason>` and its writes are dropped (appendix A.10). The kept batch's mutations
 may be missing on some replicas. To drop it, as a superuser: save the batch the ERROR names (`SELECT mutations, version
-FROM system.batches WHERE id = <id>` with cqlsh connected to that node), delete it on that node (`DELETE FROM
-system.batches WHERE id = <id>`), and repair the tables it writes to once the upgrade is finished (repair is refused
-during the mixed phase). A batch older than the `gc_grace_seconds` of its tables would not be replayed even if it could
-be decoded. DSE 6.9.26 stores its batches at version 1536 and DSE 6.8.65 at 1024, both decoded and replayed in test
-runs. *(A batch that cannot be decoded: unit tests only.)*
+FROM system.batches WHERE id = <id>` with cqlsh connected to that node), and delete it on that node (`DELETE FROM
+system.batches WHERE id = <id>`) only once its writes are found on their replicas, or the upgrade owner accepts their
+loss: the saved row keeps its bytes, not its writes, and a repair of the tables it writes to once the upgrade is
+finished (repair is refused during the mixed phase) restores only the writes that reached at least one replica. A batch
+older than the `gc_grace_seconds` of its tables would not be replayed even if it could be decoded. DSE 6.9.26 stores its
+batches at version 1536 and DSE 6.8.65 at 1024, both decoded and replayed in test runs. *(A batch that cannot be
+decoded: unit tests only.)*
 
 ### <a id="s6-txn"></a>`Unexpected files detected for sstable [<name>]: last update time [...] should have been [...]`
 
