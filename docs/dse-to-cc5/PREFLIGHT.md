@@ -413,12 +413,13 @@ TLS settings is checked by the aggregate (section 4).
   `system.log` or its archives name the sstable's `Data.db` file in `ZeroCopySSTableWriter ... Writing entire component
   Data.db to <file>` (streamed whole: only `TOC.txt` is missing) or in `ZeroCopySSTableWriter ... Writing partial
   component DATA to <file>` (streamed in part: `Digest.crc32` is missing too, `Filter.db` when DSE could not build it,
-  and HCD 2.0's first start can exit on such an sstable; troubleshooting: runbook section 6). In both cases, on this DSE
-  node run `nodetool upgradesstables -a <keyspace> <table>` for each table named, then the inspection again, until the
-  finding is gone. Full repairs create such sstables: run the inspection after them. With neither line for the file (an
-  incomplete copy or restore, a damaged disk), report to the upgrade owner. Only the sstables the transaction logs of a
-  directory list are checked: for a directory whose log cannot be read or fails verification, the entry of
-  `TXN_LOG_UNREADABLE` or `TXN_LOG_INVALID` names its sstables without a `TOC.txt` instead.
+  and HCD 2.0 rebuilds that filter from the part streamed *(unit tests only)*; if its first start exits on such an
+  sstable: runbook section 6). In both cases, on this DSE node run `nodetool upgradesstables -a <keyspace> <table>` for
+  each table named, then the inspection again, until the finding is gone. Full repairs create such sstables: run the
+  inspection after them. With neither line for the file (an incomplete copy or restore, a damaged disk), report to the
+  upgrade owner. Only the sstables the transaction logs of a directory list are checked: for a directory whose log
+  cannot be read or fails verification, the entry of `TXN_LOG_UNREADABLE` or `TXN_LOG_INVALID` names its sstables
+  without a `TOC.txt` instead.
 - **`TXN_LOG_UNREADABLE`**, warning: `transaction logs that cannot be read, the sstables of their directory checked
   for their format only, those without a TOC.txt named in each entry: <list>` (each entry: `<directory> (<error>)` or
   `<directory> (<error>; without a TOC.txt: <files>)`). HCD 2.0 refuses to start while such a log remains: run the
@@ -455,10 +456,10 @@ TLS settings is checked by the aggregate (section 4).
   make it readable by the user running the tool and run the tool again before the upgrade; until then the hints files
   are not checked for `HINTS_COMPRESSION`. Warning: `DSE hints files for host ids neither in nodes/local nor in
   nodes/peers: <list>[; nodes/peers is missing (NO_PEERS_FILE)]`: find out which nodes they were for; HCD 2.0 keeps such
-  files (and `nodetool listpendinghints` fails with `error: null` while they are there): remove them with `nodetool
-  truncatehints` after the upgrade, or before it on DSE (with `NO_PEERS_FILE`, the peers file was probably lost: report
-  to the upgrade owner). Info: `DSE hints files for host ids not checked, nodes/local or nodes/peers not read: <list>`:
-  fix what keeps those files from being read, then run the tool again.
+  files (`nodetool listpendinghints` lists their host ids with `Unknown` as address, rack, DC and status): remove them
+  with `nodetool truncatehints` after the upgrade, or before it on DSE (with `NO_PEERS_FILE`, the peers file was
+  probably lost: report to the upgrade owner). Info: `DSE hints files for host ids not checked, nodes/local or
+  nodes/peers not read: <list>`: fix what keeps those files from being read, then run the tool again.
 - **`NON_DSE_HINTS`**, warning: `hints files DSE did not write: <list>` (left by an earlier run of HCD 2.0). Remove
   them as the rollback procedure says (section 4).
 - **`HINTS`**, info: `no hints directory at <dir>`. Nothing to do.
@@ -873,8 +874,10 @@ Schema inspection on DSE 5.1 (every change runs on DSE 5.1, before the first nod
   `MODIFY`). Never `UNRESTRICT ROWS` on a view. A node in `DSE_5_1` refuses to start while one exists.
 - **`NON_CORE_KEYSPACE`**, blocking: also `spark_system`, `solr_admin`: drop the keyspace on DSE 5.1 once the feature
   (DSE Analytics, DSE Search) is no longer used.
-- **`GRAPH_KEYSPACE`**, blocking: a DSE 5.1 graph (`<g>`, `<g>_system`, `<g>_pvt`): drop the graph on DSE 5.1
-  (`system.graph('<g>').drop()`).
+- **`GRAPH_KEYSPACE`**, blocking: a DSE 5.1 graph, listed as `<g> (with <g>_system and <g>_pvt)` and `<g>_pvt
+  (LocalStrategy)`. The keyspaces `<g>`, `<g>_system` and `<g>_pvt` count as a graph only when `<g>_pvt` uses
+  `LocalStrategy`, as DSE 5.1 creates it (no CQL statement can); any `LocalStrategy` keyspace whose name ends in `_pvt`
+  is listed. Drop the graph on DSE 5.1 (`system.graph('<g>').drop()`).
 - **`SYSTEM_AUTH_REPLICATION`**, blocking: as in section 3, counted against the data centers of `system.local` and
   `system.peers` (DSE 5.1's default is `SimpleStrategy` with one replica); DSE 5.1 has no NodeSync step; run
   `nodetool repair -full system_auth` on every node after the change.
@@ -959,14 +962,18 @@ node`.
   were not checked: pass `--commitlog-dir` or `--hints-dir` with the directory of HCD 2.0's `cassandra.yaml`.
 - **`SAVED_CACHES_DIRECTORY_MISSING`**, warning: `no saved caches directory at <dir>`. Pass `--saved-caches-dir` with
   the directory of HCD 2.0's `cassandra.yaml`; if it is that directory, the rollback goes on.
-- **`PENDING_BATCHES`**, blocking: `batches in system.batches, which the drain does not replay and the restore
-  replaces: <n>`; **`BATCHES_UNREADABLE`**, blocking: `cannot read system.batches of the data directories: <cause>`.
-  The mutations of those batches not yet applied would be lost. `PENDING_BATCHES`: start HCD 2.0 again on this node
-  (`systemctl start hcd`, still in the `DSE_5_1` mode) and repeat the rollback from [RUNBOOK-DSE51.md section 4 step
+- **`PENDING_BATCHES`**, blocking: `batches in system.batches, which the drain does not replay and the restore replaces:
+  <n>`; **`BATCHES_UNREADABLE`**, blocking: `cannot read system.batches of the data directories: <cause>`. The mutations
+  of those batches not yet applied would be lost. `PENDING_BATCHES`: start HCD 2.0 again on this node (`systemctl start
+  hcd`, still in the `DSE_5_1` mode) and repeat the rollback from [RUNBOOK-DSE51.md section 4 step
   0](RUNBOOK-DSE51.md#s4-step0), which replays them (`nodetool replaybatchlog`) before the client port is closed again;
   the tool then runs again after the next drain. A batch the node keeps for a replica it could not reach (its log shows
   `DSE 5.1 compatibility mode: batch <id> is kept in the batchlog and replayed again …`) stays until that replica is up
-  again or has left the ring: report it to the upgrade owner. `BATCHES_UNREADABLE`: report to the upgrade owner.
+  again or has left the ring: report it to the upgrade owner. A batch the node cannot decode (its log shows `Batch <id>
+  (messaging version <v>) cannot be decoded; it is kept in system.batches and not replayed`) stays too: at
+  [RUNBOOK-DSE51.md section 4 step 0](RUNBOOK-DSE51.md#s4-step0), save it and delete it ([RUNBOOK.md section
+  6](RUNBOOK.md#s6-batch)), and report it to the upgrade owner; its writes return only with a repair (F3, or on DSE 5.1
+  once no node runs HCD 2.0). `BATCHES_UNREADABLE`: report to the upgrade owner.
 - **`COMMITLOG_UNREADABLE`**, blocking: `cannot list the commit log directory <dir>`: run the tool as the user HCD
   2.0 runs as (or root), or pass `--commitlog-dir`. `commit log segments that cannot be read to their end: <list>`:
   as `COMMITLOG_UNFLUSHED`; a segment that stays unreadable is investigated before the rollback.
