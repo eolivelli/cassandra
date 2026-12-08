@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.4)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.5)
 
-> **Version 1.4, not for production.** What was run is in the Validated list below; the rest is not validated. It is
+> **Version 1.5, not for production.** What was run is in the Validated list below; the rest is not validated. It is
 > the operator's text for the upgrade from DSE 5.1.51; the upgrade from DSE 6.8 or 6.9 is [RUNBOOK.md](RUNBOOK.md),
 > which this file follows in its structure and cites where a step is the same.
 
@@ -71,14 +71,15 @@ rollback (section 4); several data centers; more than three nodes, and data sets
 internode TLS `dc` and `rack`, client TLS, and internode compression between the two products; the hints HCD 2.0 writes
 for DSE 5.1 nodes, delivered while the cluster is mixed or after a rollback; the rollback of a single-node cluster, of a
 node refused at its start, and the way back after a failed step of section 3b (the cases of section 4 are marked there);
-the check of `system.batches` of section 4 step 0, and the serial reads of step 5 after DSE 5.1's start; the access
-controls and DSE features refused at the start of an upgraded node; drivers other than the DSE Python driver of the test
-clients, and `cqlsh`, during the mixed phase; the fill of the permissions index by the nodes (F4): unit and in-JVM tests
-only; the preflight's `MATERIALIZED_VIEW` and the refusal of `CREATE MATERIALIZED VIEW` in the DSE 5.1 mode: unit tests
-only; the deletion of each DSE 5.1 commit log segment read at the first start, after the flush of what it replayed: unit
-tests only; the end of the upgrade, the switch to `UPGRADING` (the first start in `UPGRADING`, big `oa` sstables after
-it, the refusal of a return to the DSE 5.1 mode) and the later switch to `NONE`, with the limit of TTLs to 2038 until
-`NONE`: in-JVM tests only. Each step below is the procedure as the code requires it.
+the check of `system.batches` of section 4 step 0 and a batch that cannot be decoded kept there, and the serial reads of
+step 5 after DSE 5.1's start; the access controls and DSE features refused at the start of an upgraded node (a graph
+only with its `<g>_pvt` of `LocalStrategy`); drivers other than the DSE Python driver of the test clients, and `cqlsh`,
+during the mixed phase; the fill of the permissions index by the nodes (F4): unit and in-JVM tests only; the preflight's
+`MATERIALIZED_VIEW` and the refusal of `CREATE MATERIALIZED VIEW` in the DSE 5.1 mode: unit tests only; the deletion of
+each DSE 5.1 commit log segment read at the first start, after the flush of what it replayed: unit tests only; the end
+of the upgrade, the switch to `UPGRADING` (the first start in `UPGRADING`, big `oa` sstables after it, the refusal of a
+return to the DSE 5.1 mode) and the later switch to `NONE`, with the limit of TTLs to 2038 until `NONE`: in-JVM tests
+only. Each step below is the procedure as the code requires it.
 
 ## <a id="brief"></a>The procedure in brief
 
@@ -345,7 +346,9 @@ compaction = {'class': 'TimeWindowCompactionStrategy', …}`), which HCD 2.0 no 
 are checked by the preflight run on that node only (`NON_CORE_WORKLOAD`): an upgraded node does not check what its peers
 run. An upgraded node refuses to start while a keyspace, graph, search index, `solr.data` directory or view of these
 features remains (`storage_compatibility_mode DSE_5_1 refuses starting with DSE features: …`, appendix A.4), and fails
-to load the schema while a table names a compaction class it does not have.
+to load the schema while a table names a compaction class it does not have. A graph is the keyspaces `<g>`,
+`<g>_system` and `<g>_pvt` with `<g>_pvt` of `LocalStrategy`, as DSE 5.1 creates it: user keyspaces of those names
+with another replication are not one.
 
 <a id="s1-item2"></a>**2. Every sstable at `me`, and the schema HCD 2.0 needs.** First, on DSE 5.1, every materialized
 view: `DROP MATERIALIZED VIEW <ks>.<view>` (`MATERIALIZED_VIEW`; list them with
@@ -645,9 +648,11 @@ data was written outside the mode with a TTL or deletion time past 2038, those c
 rollback; report it to the upgrade owner before the rollback. Then, on the node to roll back, the check of P4 prints
 nothing; the rollback check of step 4 blocks on any other sstable (`SSTABLE_FORMAT`).
 
-<a id="s4-step0"></a>**0.** Before closing the client port, with cqlsh on this node:
-`SELECT id, toTimestamp(id), version FROM system.batches;` shows no row older than about two minutes (else
-`nodetool replaybatchlog`, and check again): the restore replaces `system.batches`.
+<a id="s4-step0"></a>**0.** Before closing the client port, with cqlsh on this node: `SELECT id, toTimestamp(id),
+version FROM system.batches;` shows no row older than about two minutes (else `nodetool replaybatchlog`, and check
+again): the restore replaces `system.batches`. A batch the node cannot decode (ERROR `Batch <id> (messaging version <v>)
+cannot be decoded; …`) stays: save it and delete it first ([RUNBOOK.md section 6](RUNBOOK.md#s6-batch)) and report it to
+the upgrade owner; its writes return only with a repair (F3, or on DSE 5.1 once no node runs HCD 2.0).
 
 <a id="s4-step1"></a>**1.** `nodetool disablebinary`, then wait 15 s.
 
@@ -705,19 +710,19 @@ and DSE 5.1 not started, run the two rollback modes of the tool, from `<hcd>`, a
      (`batches in system.batches, which the drain does not replay and the restore replaces: <n>`: `systemctl start hcd`,
      then repeat from step 0, which replays them; a batch the node keeps for a replica it could not reach (its log shows
      `DSE 5.1 compatibility mode: batch <id> is kept in the batchlog and replayed again …`) stays until that replica is
-     up again or has left the ring: report it to the upgrade owner); `BATCHES_UNREADABLE` (`cannot read system.batches
-     of the data directories: <error>`: report to the upgrade owner); `COMMITLOG_DIRECTORY_MISSING` or
-     `HINTS_DIRECTORY_MISSING` (`no commit log directory at <dir>`, `no hints directory at <dir>`: pass
-     `--commitlog-dir` and `--hints-dir` with the directories of HCD 2.0's `cassandra.yaml` when it sets other ones than
-     DSE's); `SAI_FILES` warns; `MARKER_NOT_FOUND` (`no dse-upgrade-in-progress in the metadata directory <dir>`, or
-     `the metadata directory <dir> does not exist`): pass `--metadata-dir` with the `metadata_directory` of HCD 2.0's
-     `cassandra.yaml` (the directory of the path a line `Wrote the DSE 5.1 upgrade marker <path>` of HCD 2.0's logs
-     since the drain of section 3b step 2 names). If it is that directory: when those logs show `Unable to write the DSE
-     5.1 upgrade marker` or `Failed to run startup check post-action on`, create the marker by hand there
-     (`dse-upgrade-in-progress`, with the line `DSE 5.1 upgrade in progress`, owned by HCD 2.0's user) and check again;
-     it may remain, alone among the blocking findings, only when those logs show the start of HCD 2.0 refused (the ERROR
-     that ended it, "A node refused at its start", below) and none of those lines, nor `Wrote the DSE 5.1 upgrade
-     marker`, before it; otherwise stop and report.
+     up again or has left the ring: report it to the upgrade owner; one the node cannot decode, as step 0 says);
+     `BATCHES_UNREADABLE` (`cannot read system.batches of the data directories: <error>`: report to the upgrade owner);
+     `COMMITLOG_DIRECTORY_MISSING` or `HINTS_DIRECTORY_MISSING` (`no commit log directory at <dir>`, `no hints directory
+     at <dir>`: pass `--commitlog-dir` and `--hints-dir` with the directories of HCD 2.0's `cassandra.yaml` when it sets
+     other ones than DSE's); `SAI_FILES` warns; `MARKER_NOT_FOUND` (`no dse-upgrade-in-progress in the metadata
+     directory <dir>`, or `the metadata directory <dir> does not exist`): pass `--metadata-dir` with the
+     `metadata_directory` of HCD 2.0's `cassandra.yaml` (the directory of the path a line `Wrote the DSE 5.1 upgrade
+     marker <path>` of HCD 2.0's logs since the drain of section 3b step 2 names). If it is that directory: when those
+     logs show `Unable to write the DSE 5.1 upgrade marker` or `Failed to run startup check post-action on`, create the
+     marker by hand there (`dse-upgrade-in-progress`, with the line `DSE 5.1 upgrade in progress`, owned by HCD 2.0's
+     user) and check again; it may remain, alone among the blocking findings, only when those logs show the start of HCD
+     2.0 refused (the ERROR that ended it, "A node refused at its start", below) and none of those lines, nor `Wrote the
+     DSE 5.1 upgrade marker`, before it; otherwise stop and report.
 
 <a id="s4-step5"></a>**5.** Run the reads of `/tmp/paxos-reads.cql` and `/tmp/paxos-reads-local-serial.cql` through
 another node, as [RUNBOOK.md section 4 step 6](RUNBOOK.md#s4-step6) says for these two files, until every read has
@@ -867,6 +872,7 @@ one more rolling restart sets `NONE` (below).
 | Symptom | Where |
 |---|---|
 | A node refuses to start, or an operation or query is refused | appendix A; the texts shared with the upgrade from DSE 6: [RUNBOOK.md appendix A](RUNBOOK.md#a) |
+| ERROR `Batch <id> (messaging version <v>) cannot be decoded; it is kept in system.batches and not replayed` | [RUNBOOK.md section 6](RUNBOOK.md#s6-batch); before a rollback, section 4 step 0 |
 | `Unexpected files detected for sstable …` at DSE 5.1's start after a rollback | [RUNBOOK.md section 6](RUNBOOK.md#s6-txn); the rollback check refuses while a transaction log is left |
 | `schema push (ignored)` in `compatstatus`, a DSE 5.1 schema version changed | section 0: upgrade no further node and report |
 | `VIEW_TABLE_ROW` in a report, or a DSE 5.1 node that does not start with `Attempting to load already loaded view`, `MissingColumns` or `No partition columns found` | below |

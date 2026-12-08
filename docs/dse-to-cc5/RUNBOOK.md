@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.7)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.8)
 
-> **Version 2.7, not for production.** What was run is in the Validated list below; the rest is not validated.
+> **Version 2.8, not for production.** What was run is in the Validated list below; the rest is not validated.
 > The validated runs used earlier builds of this work: the texts and the behaviour this version describes that
 > those builds did not have (the refusals and logs as quoted here, the checks the preflight no longer makes) were not
 > run on real DSE.
@@ -133,6 +133,8 @@ and the list above (section 2, section 3b step 3, section 5). This version ends 
   ([Seeds](#s3b-seeds), [section 3](#s3-order-dc)).
 - An abandoned upgrade ([section 0](#s0)); the way back after a failed drain ([section 3b](#s3b-wayback)).
 - The generator of section 1 item 6 ([item 6](#s1-item6)).
+- The first start on an sstable DSE's zero-copy streaming wrote in part, and a batch of `system.batches` that cannot
+  be decoded (unit tests only) ([section 6, first start](#s6-first-start), [section 6, batch](#s6-batch)).
 - How long DSE keeps endpoint grouping on ([step 6b](#s3b-step6b)); the bytes of DSE's `internode_compression: dc`
   framing between data centers; the schema-pull counts per DSE node ([Expected load](#s3b-load)).
 - TDE and KMIP: out of scope of this version ([section 0](#s0)).
@@ -498,21 +500,22 @@ repair or another streaming operation, which writes no `TOC.txt`. DSE's `system.
 sstable's `Data.db` file in one of two lines: `ZeroCopySSTableWriter … Writing entire component Data.db to <file>` (the
 whole sstable was streamed, with every other component), or `ZeroCopySSTableWriter … Writing partial component DATA to
 <file>` (part of it was streamed, without `Digest.crc32`, and without `Filter.db` when DSE could not build it: HCD 2.0
-can fail its first start on such an sstable, section 6, "The first start exits"). In both cases, on that DSE node run
-`nodetool upgradesstables -a <keyspace> <table>` for each table named, then the inspection again, until the finding is
-gone; with neither line for that file (an incomplete copy or restore, a damaged disk), report it. The full repairs of
-items 6 and 7 create such sstables, so the inspection runs after them: again at step 8, and at P0 before every node.
-Keep each report: its `storage_compatibility_mode to set` feeds section 2; the settings to carry into HCD 2.0 are the
-table of section 3b step 3. The tool checks the replication of `system_auth` against item 7 (`SYSTEM_AUTH_REPLICATION`,
-blocking): a data center with nodes and no replica, `SimpleStrategy` with several data centers, more replicas than the
-nodes of a data center can make a `LOCAL_QUORUM` of, a replication HCD 2.0 cannot use (HCD 2.0 reads roles and
-permissions at `auth_read_consistency_level`, `LOCAL_QUORUM` by default); in the mixed phase, when the replication can
-no longer be changed, upgrade no further node and report to the upgrade owner *(not validated, unit tests only)*. When
-`nodes/peers` is missing, as on a node that never had a peer, the info `NO_PEERS_FILE` says that the node was counted
-alone: if `nodetool status` lists other nodes, the file is lost: report to the upgrade owner. The tool does not check
-the replication of item 7's other keyspaces, the per-table NodeSync flag or the short `gc_grace_seconds` (item 6): check
-them by hand. With several data centers, aggregate the reports of every node of every data center together, and
-compare each report's data center and rack (its `Node:` line) with `nodetool status`; a difference is a stop.
+rebuilds that filter from the part streamed *(unit tests only)*; if its first start exits on such an sstable, section 6,
+"The first start exits"). In both cases, on that DSE node run `nodetool upgradesstables -a <keyspace> <table>` for each
+table named, then the inspection again, until the finding is gone; with neither line for that file (an incomplete copy
+or restore, a damaged disk), report it. The full repairs of items 6 and 7 create such sstables, so the inspection runs
+after them: again at step 8, and at P0 before every node. Keep each report: its `storage_compatibility_mode to set`
+feeds section 2; the settings to carry into HCD 2.0 are the table of section 3b step 3. The tool checks the replication
+of `system_auth` against item 7 (`SYSTEM_AUTH_REPLICATION`, blocking): a data center with nodes and no replica,
+`SimpleStrategy` with several data centers, more replicas than the nodes of a data center can make a `LOCAL_QUORUM` of,
+a replication HCD 2.0 cannot use (HCD 2.0 reads roles and permissions at `auth_read_consistency_level`, `LOCAL_QUORUM`
+by default); in the mixed phase, when the replication can no longer be changed, upgrade no further node and report to
+the upgrade owner *(not validated, unit tests only)*. When `nodes/peers` is missing, as on a node that never had a peer,
+the info `NO_PEERS_FILE` says that the node was counted alone: if `nodetool status` lists other nodes, the file is lost:
+report to the upgrade owner. The tool does not check the replication of item 7's other keyspaces, the per-table NodeSync
+flag or the short `gc_grace_seconds` (item 6): check them by hand. With several data centers, aggregate the reports of
+every node of every data center together, and compare each report's data center and rack (its `Node:` line) with
+`nodetool status`; a difference is a stop.
 
    **EC2 snitches** *(not validated)*. If DSE runs `Ec2Snitch` or `Ec2MultiRegionSnitch` (as `endpoint_snitch`, or as
    the `delegated_snitch` of `dse.yaml` behind `DseDelegateSnitch`), whatever names `nodetool status` shows: in HCD
@@ -1115,8 +1118,7 @@ its writes return only with a repair.
 
 <a id="s4-step2"></a>**2.** Repeat every 10 s, for up to 10 minutes, until `ls <hints_dir>` shows no
 `<host id>-<ts>-2.hints` file; a DSE `<host id>-<ts>-v1.hints` file left in place (appendix A.10) stays for DSE.
-`nodetool listpendinghints` is not a reliable check: it does not count the file still being written, and fails with
-`error: null` while a hints file targets a host id not in the ring.
+`nodetool listpendinghints` is not a reliable check: it does not count the file still being written.
 
 <a id="s4-step3"></a>**3.** If files remain: a target that is down, start it; a DSE target that is up, look for
 `Hints not acknowledged by DSE node` (`nodetool truncatehints <address>` gives up its hints); a paused dispatch (not
@@ -1538,7 +1540,7 @@ Details: [reference, section 5](RUNBOOK-REFERENCE.md#s5).
 | The first start of an upgraded node exits with `Exiting forcefully due to file system exception on startup` | below |
 | `Not a DSE 6 messaging version: <n>` on a read of `system.paxos` | below |
 | `storage_compatibility_mode <mode> requires paxos_variant v1, found <variant>` | below |
-| The batchlog replay fails on a batch of `system.batches` that cannot be decoded | below |
+| ERROR `Batch <id> (messaging version <v>) cannot be decoded; it is kept in system.batches and not replayed` | below |
 | At DSE's start after a rollback, or HCD 2.0's first start in `UPGRADING`: `Unexpected files detected for sstable [<name>]: …` | below |
 | `Server is shutting down` at a client | "Stopping a node"; appendix C |
 | A DSE node `DN` on an upgraded node after its restart | section 3b step 6, section 3b "Seeds" |
@@ -1583,13 +1585,16 @@ DSE nodes are still in gossip.
 
 ### <a id="s6-batch"></a>A batch of `system.batches` that cannot be decoded
 
-A batch stored at a messaging version HCD 2.0 does not know (or whose decoding fails with an error other than an I/O
-error) has no text of its own: the replay of the batchlog fails at each attempt with that error in `system.log`, and
-the batches after it in that replay wait. As a superuser on that node: save it (`SELECT mutations, version FROM
-system.batches WHERE id = <id>`), delete it (`DELETE FROM system.batches WHERE id = <id>`), and repair the tables it
-names after the switch to `UPGRADING`. A batch whose bytes fail with an I/O error (a cut or damaged mutation, a table
-HCD 2.0 does not have) is skipped and deleted with the WARN `Skipped batch replay of <id> due to <reason>` (appendix
-A.10).
+A batch stored at a messaging version HCD 2.0 does not know (a version of 256 or more that is none of DSE 6's, with the
+cause `Not a DSE 6 messaging version: <n>`), or whose decoding fails with an error other than an I/O error, is logged
+with the ERROR `Batch <id> (messaging version <v>) cannot be decoded; it is kept in system.batches and not replayed`, in
+every mode. It stays in `system.batches` and is tried again at the next start of the node (in the DSE 5.1 mode, also at
+later replays while a batch is kept for a replica the node could not reach, with the ERROR each time); the other batches
+are replayed. Its writes may be missing on some replicas. As a superuser on that node: save it (`SELECT mutations,
+version FROM system.batches WHERE id = <id>`), delete it (`DELETE FROM system.batches WHERE id = <id>`), and repair the
+tables it names after the switch to `UPGRADING`. A batch whose bytes fail with an I/O error (a cut or damaged mutation,
+a table HCD 2.0 does not have) is skipped and deleted with the WARN `Skipped batch replay of <id> due to <reason>`
+(appendix A.10).
 
 ### <a id="s6-txn"></a>`Unexpected files detected for sstable [<name>]: last update time [...] should have been [...]`
 
@@ -1618,15 +1623,17 @@ setting, or on DSE 6.8, report it.
 
 ### <a id="s6-first-start"></a>The first start exits: `Exiting forcefully due to file system exception on startup`
 
-At the first start in the DSE 6 mode, the ERROR `Exiting forcefully due to file system exception on startup, disk
-failure policy "stop"` with `CorruptSSTableException: Corrupted: <table directory>/bb-<n>-bti`, caused by an
-`EOFException`: an sstable DSE's zero-copy streaming wrote in part, without `TOC.txt` (`SSTABLE_WITHOUT_TOC`, section 1
-item 0), usually from a full repair run after the inspection. The start had already written the upgrade marker and a
-commit log segment, so roll the node back by section 4: steps 0 to 3 do not apply (the node does not run);
-`systemctl stop hcd && systemctl disable hcd` and the drop-in of step 4, then steps 5 and 6, the restore, the cleanup
-and DSE's start. Then, on every DSE node, `nodetool upgradesstables -a <keyspace> <table>` for the table named; run
-the inspection again until no node reports `SSTABLE_WITHOUT_TOC`, and upgrade the node again from 3a. *(Validated on
-DSE 6.9.26 in one data center.)*
+Not expected: HCD 2.0 opens an sstable DSE's zero-copy streaming wrote in part, and rebuilds its missing bloom filter
+from the part streamed *(unit tests only)*; an earlier build exited here. If it happens: at the first start in the DSE 6
+mode, the ERROR `Exiting forcefully due to file system exception on startup, disk failure policy "stop"` with
+`CorruptSSTableException: Corrupted: <table directory>/bb-<n>-bti`, caused by an `EOFException`: an sstable DSE's
+zero-copy streaming wrote in part, without `TOC.txt` (`SSTABLE_WITHOUT_TOC`, section 1 item 0), usually from a full
+repair run after the inspection. The start had already written the upgrade marker and a commit log segment, so roll the
+node back by section 4: steps 0 to 3 do not apply (the node does not run); `systemctl stop hcd && systemctl disable hcd`
+and the drop-in of step 4, then steps 5 and 6, the restore, the cleanup and DSE's start. Then, on every DSE node,
+`nodetool upgradesstables -a <keyspace> <table>` for the table named; run the inspection again until no node reports
+`SSTABLE_WITHOUT_TOC`, and upgrade the node again from 3a. *(The rollback and the rewrite validated on DSE 6.9.26 in one
+data center, with the earlier build.)*
 
 ### <a id="s6-lost-node"></a>A node lost for good during the upgrade
 
@@ -1890,13 +1897,14 @@ same remedy.
 * WARN `Skipped <t> hints of unknown tables and <c> of unknown columns in DSE 6 hints file <file>; last: <…>` (at most
   once a minute per file) — hints of DSE-only tables (such as `system_distributed.nodesync_status`, expected) or of
   tables or columns dropped on DSE while it held them; the hints of unknown columns are lost writes: F3 brings them.
-* A DSE hints file for a host not in the ring stays on disk (`nodetool listpendinghints` then fails with `error: null`):
-  section 3b step 0 stops on it; remove it with `nodetool truncatehints` (or `auto_hints_cleanup_enabled`) if the
-  upgrade owner decides so.
+* A DSE hints file for a host not in the ring stays on disk (`nodetool listpendinghints` lists that host id with
+  `Unknown` as address, rack, DC and status): section 3b step 0 stops on it; remove it with `nodetool truncatehints` (or
+  `auto_hints_cleanup_enabled`) if the upgrade owner decides so.
 * WARN `Hints not acknowledged by DSE node <node>: <n> in file <file>; see RUNBOOK-REFERENCE.md "Hints to DSE nodes"` —
   section 3b, "Hints to DSE nodes".
 * `Not a DSE 6 messaging version: <n>` on a read of `system.paxos` — section 6.
-* The batchlog replay failing on a batch that cannot be decoded — section 6.
+* ERROR `Batch <id> (messaging version <v>) cannot be decoded; it is kept in system.batches and not replayed` —
+  section 6.
 * WARN `Skipped batch replay of <id> due to <reason>` — the batch is deleted and its writes are dropped. A table HCD
   2.0 does not have (a DSE-only table, or one dropped before the upgrade) in the reason: nothing to do; any other reason
   (a cut or damaged mutation): repair the tables of the batch after the switch to `UPGRADING`.

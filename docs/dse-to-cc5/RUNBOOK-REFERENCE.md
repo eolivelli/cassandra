@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook reference: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (for version 2.7)
+# <a id="header"></a>Runbook reference: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (for version 2.8)
 
-> **This is the reference, not the operator runbook.** The operator runbook is [`RUNBOOK.md`](RUNBOOK.md), version 2.7,
+> **This is the reference, not the operator runbook.** The operator runbook is [`RUNBOOK.md`](RUNBOOK.md), version 2.8,
 > not for production, with only what the operator does; each of its sections links to the matching part of this file,
 > and both files use the same anchor ids and the same section, item, step and check numbers. This file holds the full
 > procedure with its rationale, the edge cases and the detail of what was validated and what was not. A reference in
@@ -230,6 +230,8 @@ data centers and were not validated are marked *(several data centers: not valid
 - The schema-pull counts per DSE node and per reason (counted per upgraded node only).
 - An abandoned upgrade (section 0); the return to DSE when a step fails after the drain, before HCD 2.0 starts (section
   3b).
+- The first start on an sstable DSE's zero-copy streaming wrote in part (an earlier build exited on it), and a batch
+  of `system.batches` that cannot be decoded (section 6): unit tests only.
 - The generator of section 1 item 6; the NodeSync procedure, the switch to `UPGRADING` with client traffic taken off
   before each drain and F3 with `system_distributed` on DSE 6.8.
 - Several data centers on DSE 6.8 (development runs on DSE 6.8.65 only).
@@ -910,8 +912,9 @@ Then section 3 for the first node.
    - `ZeroCopySSTableWriter … Writing partial component DATA to <that sstable's Data.db file>`, followed by `Writing
      STATS to <its Statistics.db file>`: part of the sstable was streamed, and `Digest.crc32` is missing too;
      `Filter.db` is missing as well when DSE could not build the filter (the WARN `Cannot recreate bloom filter due to
-     lack of estimate for SSTable keys` follows). HCD 2.0's first start can fail on such an sstable, when it rebuilds
-     the missing bloom filter (section 6, "The first start exits").
+     lack of estimate for SSTable keys` follows). HCD 2.0 rebuilds the missing bloom filter from the part streamed
+     *(unit tests only)*; the first start of an earlier build failed on such an sstable (section 6, "The first start
+     exits").
 
    Both kinds come from the full repairs of items 6 and 7. DSE's compactions can replace such sstables soon after (the
    log then names more files than the finding), but some stay. DSE does not add the missing `TOC.txt` at its start, and
@@ -1648,31 +1651,29 @@ from the staging (section 3), then 3a.
      `Marked DSE 6 hints file <file> as corrupt, left in place: <cause>`; it is tried again at the next start. Either
      way P7 fails while the file is there: report it to the upgrade owner; `nodetool truncatehints <address>` deletes it
      with every other hint for that target, whose writes the repair after the switch to `UPGRADING` (F3) then brings;
-   - a file for a host id not in the ring stays on disk, undelivered (`nodetool listpendinghints` then fails with
-     `error: null`): remove it with `nodetool truncatehints` once the upgrade owner agrees (`auto_hints_cleanup_enabled`
-     removes it too).
+   - a file for a host id not in the ring stays on disk, undelivered (`nodetool listpendinghints` lists that host id
+     with `Unknown` as address, rack, DC and status): remove it with `nodetool truncatehints` once the upgrade owner
+     agrees (`auto_hints_cleanup_enabled` removes it too).
    Before the switch to `UPGRADING` (section 5, F1) no DSE hints file may be left on any node: `find <hints_dir>
    -name '*-v1.hints'` prints nothing (its `-Statistics.hints` and `.crc32` companions, when DSE wrote them, go with
    it); a DSE file still there when the node leaves the DSE 6 mode is no longer loaded. *(Delivery in place, the cut
    file and the skipped hints: unit and in-JVM tests only.)*
 
    Then expect in its `system.log`: `DSE compatibility mode: connecting to the DSE peers [<peers>] with the pre-4.0
-   handshake`. Check `nodetool status` (all `UN`) on this node and on a DSE
-   node, and `nodetool compatstatus` (every DSE node listed under `DSE peers`). The batchlog replay must not fail on a
-   batch it cannot decode (section 6). With internode TLS (with
-   `legacy_ssl_storage_port_enabled: false` and `ssl_storage_port` other than `storage_port`), expect at start the INFO
-   `DSE compatibility mode: also listening with TLS only on <address> (ssl_storage_port) for DSE nodes` (one per
-   listening address). With
-   `internode_encryption: rack` or `dc` and `require_client_auth: true` carried from DSE, expect the upstream WARN
-   `Setting require_client_auth is incompatible with 'rack' and 'dc' internode_encryption values. It is possible for an
-   internode connection to pretend to be in the same rack/dc by spoofing its broadcast address in the handshake and
-   bypass authentication. …` (several lines at each start): the client certificate is not checked for a peer that claims
-   this node's rack or data center. It is a warning, not a refusal: keep the settings carried from DSE (with `all` it
-   does not appear; DSE's own behaviour here is not known). This node may log refused or failed connections to a DSE 6.8
-   node whose version it does not know yet (no gossip state of it and no DSE release stored for it, which is rare: the
-   stored releases come from DSE's `nodes/peers`), for a few seconds, until that node's gossip arrives (each attempt
-   chooses the port again). If the node refuses to start, look its text up in
-   appendix A.
+   handshake`. Check `nodetool status` (all `UN`) on this node and on a DSE node, and `nodetool compatstatus` (every DSE
+   node listed under `DSE peers`). No ERROR `Batch <id> (messaging version <v>) cannot be decoded; …` (section 6). With
+   internode TLS (with `legacy_ssl_storage_port_enabled: false` and `ssl_storage_port` other than `storage_port`),
+   expect at start the INFO `DSE compatibility mode: also listening with TLS only on <address> (ssl_storage_port) for
+   DSE nodes` (one per listening address). With `internode_encryption: rack` or `dc` and `require_client_auth: true`
+   carried from DSE, expect the upstream WARN `Setting require_client_auth is incompatible with 'rack' and 'dc'
+   internode_encryption values. It is possible for an internode connection to pretend to be in the same rack/dc by
+   spoofing its broadcast address in the handshake and bypass authentication. …` (several lines at each start): the
+   client certificate is not checked for a peer that claims this node's rack or data center. It is a warning, not a
+   refusal: keep the settings carried from DSE (with `all` it does not appear; DSE's own behaviour here is not known).
+   This node may log refused or failed connections to a DSE 6.8 node whose version it does not know yet (no gossip state
+   of it and no DSE release stored for it, which is rare: the stored releases come from DSE's `nodes/peers`), for a few
+   seconds, until that node's gossip arrives (each attempt chooses the port again). If the node refuses to start, look
+   its text up in appendix A.
 
    Also expected, at this start or at every start, with nothing to do (all WARNs): `Guardrails value "" for
    write_consistency_levels_disallowed does not contain "ANY". …` (the guardrail setting of the shipped configuration,
@@ -1695,11 +1696,11 @@ from the staging (section 3), then 3a.
    expected too).
 6. <a id="s3b-step6"></a>After a DSE node restarts, an upgraded node can show it `DN` after the DSE node itself reports
    NORMAL: for a few seconds in most restarts, and up to a few minutes for a DSE seed restarted while every other seed
-   it lists ran HCD 2.0 (an echo request that failed or expired is sent again, with no log line). Wait until every
-   upgraded node shows it `UN` before the next step of this procedure. A DSE node that stays `DN` on an upgraded node
-   while `nodetool gossipinfo` shows it NORMAL with a growing heartbeat is not expected: collect `debug.log` of both
-   nodes and report it. Disable NodeSync on the restarted DSE node again if its `cassandra.yaml` lacks `enabled: false`
-   under `nodesync:` (section 1 item 3).
+   it lists ran HCD 2.0 (an echo request that failed or expired is sent again, with no log line at the default log
+   levels). Wait until every upgraded node shows it `UN` before the next step of this procedure. A DSE node that stays
+   `DN` on an upgraded node while `nodetool gossipinfo` shows it NORMAL with a growing heartbeat is not expected:
+   collect `debug.log` of both nodes and report it. Disable NodeSync on the restarted DSE node again if its
+   `cassandra.yaml` lacks `enabled: false` under `nodesync:` (section 1 item 3).
 6b. <a id="s3b-step6b"></a>On a DSE node: `nodetool gossipinfo` shows the upgraded node with
     `DSE_GOSSIP_STATE ... "dse_version":"6.8.1"`; `system.log` shows one
     `Detected DSE version downgrade of a node to DSE version 6.8.1` WARN when the first upgraded node appears (expected;
@@ -1890,8 +1891,7 @@ then be delivered twice, which is harmless).
 1. <a id="s4-step1"></a>`nodetool disablebinary`, then wait 15 s for the hint buffers to be flushed.
 2. <a id="s4-step2"></a>Repeat every 10 s, for up to 10 minutes, until `ls <hints_dir>` shows no
    `<host id>-<ts>-2.hints` file (HCD 2.0's own; DSE's `-v1.hints` files may stay: DSE delivers them). `nodetool
-   listpendinghints` is not a reliable check: it does not count the file HCD 2.0 keeps open for a node that is down,
-   and fails with `error: null` while a hints file targets a host id not in the ring.
+   listpendinghints` is not a reliable check: it does not count the file HCD 2.0 keeps open for a node that is down.
 3. <a id="s4-step3"></a>If files remain: for a target that is down, start it; for a DSE target that is up, look for the
    WARN `Hints not acknowledged by DSE node` (section 3b, "Hints to DSE nodes"; `nodetool truncatehints <address>` gives
    up its hints, a repair of the affected tables brings their writes); a dispatch paused with `nodetool pausehandoff` is
@@ -2631,7 +2631,7 @@ in `UPGRADING` on, no node goes back to DSE.
 | The first start of an upgraded node exits with `Exiting forcefully due to file system exception on startup` | below |
 | `Not a DSE 6 messaging version: <n>` on an LWT or a read of `system.paxos` | below |
 | `storage_compatibility_mode <mode> requires paxos_variant v1, found <variant>` | below |
-| The batchlog replay fails on a batch it cannot decode | below |
+| ERROR `Batch <id> (messaging version <v>) cannot be decoded; it is kept in system.batches and not replayed` | below |
 | At DSE's start after a rollback, or HCD 2.0's first start in `UPGRADING`: `Unexpected files detected for sstable [<name>]: …` | below |
 | `Server is shutting down` at a client | "Stopping a node"; appendix C |
 | A DSE node `DN` on an upgraded node after its restart | section 3b step 6, section 3b "Seeds" |
@@ -2695,17 +2695,20 @@ the upgrade from DSE is in progress`, counted by `nodetool compatstatus`.
 ### <a id="s6-batch"></a>A batch of `system.batches` that cannot be decoded
 
 HCD 2.0 replays the batches DSE left in `system.batches` (versions 768, 1024, 1280 and 1536 with DSE's 6.8 layout, 256
-and 512 with the 3.0 layout). A batch stored at a version it does not know, or whose decoding fails with an error other
-than an I/O error, fails the replay cycle with that exception, logged as any batchlog replay failure, at every replay,
-and the batches behind it in that cycle wait. A batch whose decoding fails with an I/O error (a cut or damaged mutation,
-a table this software does not have) is not this case: it is deleted with the WARN `Skipped batch replay of <id> due to
-<reason>` and its writes are dropped (appendix A.10). The batch's mutations may be missing on some replicas. To drop it, as a superuser: list the
-batches (`SELECT id, version FROM system.batches` with cqlsh connected to that node), save the one that fails (`SELECT
-mutations, version FROM system.batches WHERE id = <id>`), delete it on that node (`DELETE FROM system.batches WHERE id =
-<id>`), and repair the tables it writes to once the upgrade is finished (repair is refused during the mixed phase). A
-batch older than the `gc_grace_seconds` of its tables would not be replayed even if it could be decoded. DSE 6.9.26
-stores its batches at version 1536 and DSE 6.8.65 at 1024, both decoded and replayed in test runs. *(A batch that cannot
-be decoded: not run.)*
+and 512 with the 4.0 layout), in every mode. A batch stored at a version it does not know (for a version of 256 or more
+that is none of DSE 6's, the cause is `Not a DSE 6 messaging version: <n>`), or whose decoding fails with an error other
+than an I/O error, is logged, with its cause, in the ERROR `Batch <id> (messaging version <v>) cannot be decoded; it is
+kept in system.batches and not replayed`. It stays in `system.batches`, untouched, and is tried again at the next start
+of the node (in the DSE 5.1 mode, also at later replays while a batch is kept for a replica the node could not reach,
+with the ERROR each time); the other batches of the replay cycle are replayed. A batch whose decoding fails with an I/O
+error (a cut or damaged mutation, a table this software does not have) is not this case: it is deleted with the WARN
+`Skipped batch replay of <id> due to <reason>` and its writes are dropped (appendix A.10). The kept batch's mutations
+may be missing on some replicas. To drop it, as a superuser: save the batch the ERROR names (`SELECT mutations, version
+FROM system.batches WHERE id = <id>` with cqlsh connected to that node), delete it on that node (`DELETE FROM
+system.batches WHERE id = <id>`), and repair the tables it writes to once the upgrade is finished (repair is refused
+during the mixed phase). A batch older than the `gc_grace_seconds` of its tables would not be replayed even if it could
+be decoded. DSE 6.9.26 stores its batches at version 1536 and DSE 6.8.65 at 1024, both decoded and replayed in test
+runs. *(A batch that cannot be decoded: unit tests only.)*
 
 ### <a id="s6-txn"></a>`Unexpected files detected for sstable [<name>]: last update time [...] should have been [...]`
 
@@ -2794,13 +2797,16 @@ The steps are in [RUNBOOK.md](RUNBOOK.md#s6-first-start). Cause: DSE's zero-copy
 sstable, writes it without `TOC.txt` and `Digest.crc32` (DSE logs `ZeroCopySSTableWriter … Writing partial component
 DATA to <Data.db file>`), and without `Filter.db` when it cannot build the filter (the WARN `Cannot recreate bloom
 filter due to lack of estimate for SSTable keys`); DSE reads one without `Filter.db` with a filter that lets every key
-through. HCD 2.0 rebuilds the missing bloom filter at its first start, the read of the partition index fails with an
-`EOFException`, and the disk failure policy stops the node after it wrote the upgrade marker and a commit log segment,
-which is why the way back is the full rollback of section 4. Seen after the full repairs of section 1, on
-`system_auth.role_permissions` and on an application table. The preflight blocks on the sstables
-(`SSTABLE_WITHOUT_TOC`); `nodetool upgradesstables -a` on DSE rewrites them complete. *(Validated on DSE 6.9.26 in one
-data center: the crash, the rollback, the rewrite on every DSE node, a clean inspection and the upgrade again; and, in a
-second cluster, the rewrite before the first node.)*
+through. An earlier build rebuilt the missing bloom filter at its first start from the whole partition index of the
+original sstable, which such an sstable shares: the read of a key outside the part streamed failed with an
+`EOFException`, and the disk failure policy stopped the node after it wrote the upgrade marker and a commit log segment,
+which is why the way back is the full rollback of section 4. This version rebuilds the filter from the keys of the part
+streamed, and reads and compacts such an sstable from that part *(unit tests only)*: the crash is not expected, and the
+steps stay for the case it happens. Seen after the full repairs of section 1, on `system_auth.role_permissions` and on
+an application table. The preflight blocks on the sstables (`SSTABLE_WITHOUT_TOC`); `nodetool upgradesstables -a` on DSE
+rewrites them complete. *(Validated on DSE 6.9.26 in one data center, with an earlier build: the crash, the rollback,
+the rewrite on every DSE node, a clean inspection and the upgrade again; and, in a second cluster, the rewrite before
+the first node.)*
 
 ### <a id="s6-lost-node"></a>A node lost for good during the upgrade
 
@@ -3176,10 +3182,10 @@ DSE's own hints files (`<host id>-<timestamp>-v1.hints`) are delivered in place,
 rewritten: a file delivered logs the standard INFO `Finished hinted handoff of file <file> to endpoint <address>: <host
 id>` and `Deleted hint file <file>`, and a file cut in its last record is delivered up to the cut (the standard WARN
 `Unexpected EOF replaying hints (<file>), likely due to unflushed hint file on shutdown; continuing`), then deleted. A
-file for a host that is not in the ring stays, with no log line (`nodetool listpendinghints` then fails with `error:
-null`): `nodetool truncatehints` (or `auto_hints_cleanup_enabled`) removes it. Before the switch to `UPGRADING`, P7
-requires no `*-v1.hints` file left in the hints directory (a file still there when the node leaves the DSE 6 mode is no
-longer loaded).
+file for a host that is not in the ring stays, with no log line (`nodetool listpendinghints` lists that host id with
+`Unknown` as address, rack, DC and status): `nodetool truncatehints` (or `auto_hints_cleanup_enabled`) removes it.
+Before the switch to `UPGRADING`, P7 requires no `*-v1.hints` file left in the hints directory (a file still there when
+the node leaves the DSE 6 mode is no longer loaded).
 
 * WARN `Left DSE 6 hints file <path> in place, it cannot be dispatched: <reason>` — at load: the file is compressed or
   encrypted (which section 1 rules out and the preflight blocks with `HINTS_COMPRESSION`), has a `-v1` name with another
@@ -3198,9 +3204,9 @@ longer loaded).
   section 3b, "Hints to DSE nodes".
 * `Not a DSE 6 messaging version: <n>` (in the error of a read of `system.paxos`) — a row of `system.paxos` stored with
   a messaging version that is not DSE 6's: section 6.
-* A batch of `system.batches` stored at an unknown version, or whose decoding fails with an error other than an I/O
-  error, has no log line of its own: the batchlog replay fails at that batch, at every replay cycle, and the batches
-  after it wait: section 6.
+* ERROR `Batch <id> (messaging version <v>) cannot be decoded; it is kept in system.batches and not replayed` — a batch
+  stored at an unknown version, or whose decoding fails with an error other than an I/O error, in every mode: it stays
+  in `system.batches` and the other batches are replayed: section 6.
 * WARN `Skipped batch replay of <id> due to <reason>` — a batch whose decoding failed with an I/O error: it is deleted
   and its writes are dropped. A table this software does not have in the reason (a DSE-only table, or one dropped before
   the upgrade): nothing to do, as for a dropped table; any other reason (a cut or damaged mutation, `EOFException`):
