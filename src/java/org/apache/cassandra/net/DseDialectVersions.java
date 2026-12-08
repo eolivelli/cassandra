@@ -119,6 +119,16 @@ public final class DseDialectVersions
     }
 
     /**
+     * Forgets what is kept about {@code endpoint} when the gossiper removes it: the DSE-flagged first message of its
+     * address. The messages are kept by IP address, so this also forgets that of another node on the same address at
+     * another port.
+     */
+    public static void forgetRemovedEndpoint(InetAddressAndPort endpoint)
+    {
+        FLAGGED_FIRST_MESSAGES.remove(endpoint.getAddress());
+    }
+
+    /**
      * Moves the DSE-flagged first message recorded for {@code source}, the address a pre-4.0 connection comes from, to
      * the address of {@code peer}, which its third message names: a node may connect from an address other than its
      * broadcast address (as with {@code Ec2MultiRegionSnitch} within a region).
