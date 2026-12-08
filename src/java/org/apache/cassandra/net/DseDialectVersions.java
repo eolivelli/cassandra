@@ -42,7 +42,8 @@ import static org.apache.cassandra.net.MessagingService.VERSION_40;
  * <p>
  * A stale release (a peer upgraded meanwhile) only lasts until the peer gossips or handshakes at 4.0 or later
  * ({@link #versionRaised}, {@link #connectionVersion}, {@link #supersededDialect}); a node rolled back to DSE is
- * recorded at the dialect when it answers in it ({@link #answeredInTheDialect}).
+ * recorded at the dialect when it answers in it ({@link #answeredInTheDialect}), or by a DSE-flagged first message
+ * from its address ({@link #flaggedFirstMessage}).
  */
 public final class DseDialectVersions
 {
@@ -112,10 +113,18 @@ public final class DseDialectVersions
         return Math.min(raw, MessagingService.current_version);
     }
 
-    /** Records that a DSE-flagged first handshake message carrying {@code dseMessagingVersion} came from {@code address}. */
+    /**
+     * Records that a DSE-flagged first handshake message carrying {@code dseMessagingVersion} came from
+     * {@code address}; logged at DEBUG when the recorded version changes.
+     */
     static void flaggedFirstMessage(InetAddress address, int dseMessagingVersion)
     {
-        FLAGGED_FIRST_MESSAGES.put(address, dseMessagingVersion);
+        Integer previous = FLAGGED_FIRST_MESSAGES.put(address, dseMessagingVersion);
+        if (previous == null || previous != dseMessagingVersion)
+            logger.debug("DSE 6 compatibility mode: {} sent a DSE-flagged first message at DSE messaging version {}; " +
+                         "used for the TLS port of that address and to record it at the dialect while its gossip " +
+                         "names no DSE version",
+                         address.getHostAddress(), dseMessagingVersion);
     }
 
     /**
@@ -190,7 +199,8 @@ public final class DseDialectVersions
             // a 4.0-style first message also carries 12 in its legacy byte (acceptVersions.min of a node without the
             // mode): only a pre-4.0 handshake, at the dialect, can be one only DSE sends
             boolean onlyDseSendsIt = version < VERSION_40
-                                     && (requested == DseCompat.DSE_VERSION_BYTE || requested == DseCompat.NET_VERSION_PUBLISHED);
+                                     && (requested == DseCompat.DSE_VERSION_BYTE
+                                         || requested == DseCompat.NET_VERSION_PUBLISHED);
             // a NET_VERSION of 12 or more but not a DSE one (256 or more) shows a node of this software
             int gossiped = DsePeers.gossipedNetVersion(Gossiper.instance.getEndpointStateForEndpoint(peer));
             keep = version < VERSION_40 && !onlyDseSendsIt
@@ -208,8 +218,8 @@ public final class DseDialectVersions
         }
         if (keep)
         {
-            // logged outside the lock, at most one such line a minute whatever the peer: every connection type of such a
-            // peer reconnects this way
+            // logged outside the lock, at most one such line a minute whatever the peer: every connection type of
+            // such a peer reconnects this way
             noSpamLogger.info("DSE 6 compatibility mode: keeping {} for {}, which gossips a version of 4.0 or later",
                               kept == null ? "no version" : "version " + kept, peer);
             return;
@@ -237,7 +247,8 @@ public final class DseDialectVersions
      * meanwhile gets the 4.0-style handshake and a peer that answered another connection type in the dialect is not
      * probed again.
      */
-    static int connectionVersion(InetAddressAndPort peer, int connectionVersion, EndpointMessagingVersions connectionVersions, EndpointMessagingVersions nodeVersions)
+    static int connectionVersion(InetAddressAndPort peer, int connectionVersion,
+                                 EndpointMessagingVersions connectionVersions, EndpointMessagingVersions nodeVersions)
     {
         if (connectionVersions == nodeVersions)
             return connectionVersion;
@@ -263,7 +274,8 @@ public final class DseDialectVersions
      * True when an outbound handshake with {@code peer} completed at the dialect while the node knows the peer at 4.0
      * or later (the version rose meanwhile): the connection is made again with the 4.0-style handshake.
      */
-    static boolean supersededDialect(InetAddressAndPort peer, int negotiatedVersion, EndpointMessagingVersions nodeVersions)
+    static boolean supersededDialect(InetAddressAndPort peer, int negotiatedVersion,
+                                     EndpointMessagingVersions nodeVersions)
     {
         if (negotiatedVersion >= VERSION_40)
             return false;
