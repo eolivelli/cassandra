@@ -971,9 +971,10 @@ node`.
   `DSE 5.1 compatibility mode: batch <id> is kept in the batchlog and replayed again …`) stays until that replica is up
   again or has left the ring: report it to the upgrade owner. A batch the node cannot decode (its log shows `Batch <id>
   (messaging version <v>) cannot be decoded; it is kept in system.batches and not replayed`) stays too: at
-  [RUNBOOK-DSE51.md section 4 step 0](RUNBOOK-DSE51.md#s4-step0), save it and delete it ([RUNBOOK.md section
-  6](RUNBOOK.md#s6-batch)), and report it to the upgrade owner; its writes return only with a repair (F3, or on DSE 5.1
-  once no node runs HCD 2.0). `BATCHES_UNREADABLE`: report to the upgrade owner.
+  [RUNBOOK-DSE51.md section 4 step 0](RUNBOOK-DSE51.md#s4-step0), save it and report it to the upgrade owner, and delete
+  it ([RUNBOOK.md section 6](RUNBOOK.md#s6-batch)) only once its writes are found on their replicas or the upgrade owner
+  accepts their loss; a repair (F3, or on DSE 5.1 once no node runs HCD 2.0) restores only the writes that reached at
+  least one replica. `BATCHES_UNREADABLE`: report to the upgrade owner.
 - **`COMMITLOG_UNREADABLE`**, blocking: `cannot list the commit log directory <dir>`: run the tool as the user HCD
   2.0 runs as (or root), or pass `--commitlog-dir`. `commit log segments that cannot be read to their end: <list>`:
   as `COMMITLOG_UNFLUSHED`; a segment that stays unreadable is investigated before the rollback.

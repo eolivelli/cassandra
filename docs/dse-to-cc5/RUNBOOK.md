@@ -1111,8 +1111,9 @@ its hints twice).
 
 <a id="s4-step0"></a>**0.** Before closing the client port, with cqlsh on this node:
 `SELECT id, toTimestamp(id), version FROM system.batches;` shows no row older than about two minutes (else
-`nodetool replaybatchlog`, and check again). A batch that cannot be decoded (section 6): save it and delete it first;
-its writes return only with a repair.
+`nodetool replaybatchlog`, and check again). A batch that cannot be decoded (section 6): save it, and delete it only
+once its writes are found on their replicas or the upgrade owner accepts their loss; a repair restores only the writes
+that reached at least one replica.
 
 <a id="s4-step1"></a>**1.** `nodetool disablebinary`, then wait 15 s.
 
@@ -1591,9 +1592,11 @@ with the ERROR `Batch <id> (messaging version <v>) cannot be decoded; it is kept
 every mode. It stays in `system.batches` and is tried again at the next start of the node (in the DSE 5.1 mode, also at
 later replays while a batch is kept for a replica the node could not reach, with the ERROR each time); the other batches
 are replayed. Its writes may be missing on some replicas. As a superuser on that node: save it (`SELECT mutations,
-version FROM system.batches WHERE id = <id>`), delete it (`DELETE FROM system.batches WHERE id = <id>`), and repair the
-tables it names after the switch to `UPGRADING`. A batch whose bytes fail with an I/O error (a cut or damaged mutation,
-a table HCD 2.0 does not have) is skipped and deleted with the WARN `Skipped batch replay of <id> due to <reason>`
+version FROM system.batches WHERE id = <id>`) and report it to the upgrade owner. Delete it (`DELETE FROM system.batches
+WHERE id = <id>`) only once its writes are found on their replicas, or the upgrade owner accepts their loss: the saved
+row keeps its bytes, not its writes, and a repair of the tables it names after the switch to `UPGRADING` restores only
+the writes that reached at least one replica. A batch whose bytes fail with an I/O error (a cut or damaged mutation, a
+table HCD 2.0 does not have) is skipped and deleted with the WARN `Skipped batch replay of <id> due to <reason>`
 (appendix A.10).
 
 ### <a id="s6-txn"></a>`Unexpected files detected for sstable [<name>]: last update time [...] should have been [...]`
