@@ -57,6 +57,7 @@ import org.apache.cassandra.io.util.DataOutputBufferFixed;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.PathUtils;
 import org.apache.cassandra.metrics.CommitLogMetrics;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.CompressionParams;
 import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.security.EncryptionContext;
@@ -276,11 +277,31 @@ public class CommitLog implements CommitLogMBean
 
             for (File f : files)
             {
-                segmentManager.handleReplayedSegment(f, segmentsWithInvalidMutations.contains(f.name()), segmentsWithFailedMutations.contains(f.name()));
+                boolean hasFailedMutations = segmentsWithFailedMutations.contains(f.name());
+                boolean dseSegmentToDelete = flushReason == STARTUP
+                                             && isReplayedDseSegmentToDelete(f, hasFailedMutations);
+                boolean hasInvalidMutations = !dseSegmentToDelete && segmentsWithInvalidMutations.contains(f.name());
+                segmentManager.handleReplayedSegment(f, hasInvalidMutations, hasFailedMutations);
+                if (dseSegmentToDelete && !f.exists())
+                    logger.info("Deleted DataStax Enterprise 6 commit log segment {}, read at the start; " +
+                                "any mutations of unknown tables were skipped", f);
             }
         }
 
         return replayedKeyspaces;
+    }
+
+    /**
+     * In the DSE 6 mode, true for a DSE 6 segment ({@link CommitLogDescriptor#VERSION_DSE_68}) without failed
+     * mutations, handed over as replayed even with skipped mutations of DSE-only tables: kept, it would be replayed at
+     * every start.
+     */
+    @VisibleForTesting
+    static boolean isReplayedDseSegmentToDelete(File segment, boolean hasFailedMutations)
+    {
+        return DseCompat.enabled()
+               && !hasFailedMutations
+               && CommitLogDescriptor.fromFileName(segment.name()).version() == CommitLogDescriptor.VERSION_DSE_68;
     }
 
     /**

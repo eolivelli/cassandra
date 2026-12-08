@@ -21,7 +21,6 @@ package org.apache.cassandra.net;
 
 import java.io.IOException;
 import java.net.UnknownHostException;
-import java.util.List;
 import java.util.Map;
 
 /**
@@ -154,21 +153,15 @@ public interface MessagingServiceMBean
     /** The configured {@code storage_compatibility_mode}. */
     public String getStorageCompatibilityMode();
 
-    /** The selected sstable format and the version it writes, e.g. {@code bti-bb}. */
-    public String getSSTableFormatVersion();
-
-    /** The raw messaging version recorded for every known peer, keyed by address with port. */
-    public Map<String, Integer> getEndpointMessagingVersions();
+    /**
+     * The peers gossiping DSE's own messaging version (256 or more) or, in the DSE 6 mode, recorded at a pre-4.0 one
+     * without a gossiped version, keyed by address with port, with their versions; the nodes that left the ring are
+     * not listed.
+     */
+    public Map<String, String> getDsePeers();
 
     /** The requests refused because of the DSE 6 compatibility mode, by reason (see {@code DseCompatRefusals}). */
     public Map<String, Long> getDseCompatRefusals();
-
-    /**
-     * The peers on record as speaking the pre-4.0 dialect (DSE 6), address with port, as this node also persists them,
-     * then the lines of the persisted record that are not addresses with port, trimmed and sorted; empty outside
-     * {@code DSE_6}.
-     */
-    public List<String> getDsePeersOnRecord();
 
     void reloadSslCertificates() throws IOException;
 }

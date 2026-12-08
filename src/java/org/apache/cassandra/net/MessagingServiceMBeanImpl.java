@@ -18,20 +18,23 @@
 package org.apache.cassandra.net;
 
 import java.net.UnknownHostException;
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.io.sstable.format.SSTableFormat;
+import org.apache.cassandra.gms.ApplicationState;
+import org.apache.cassandra.gms.EndpointState;
+import org.apache.cassandra.gms.Gossiper;
+import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.metrics.InternodeOutboundMetrics;
 import org.apache.cassandra.metrics.MessagingMetrics;
 import org.apache.cassandra.security.SSLFactory;
-import org.apache.cassandra.service.DsePeersRecord;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.MBeanWrapper;
 
 public class MessagingServiceMBeanImpl implements MessagingServiceMBean
@@ -301,19 +304,41 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
         return DatabaseDescriptor.getStorageCompatibilityMode().name();
     }
 
-    @Override
-    public String getSSTableFormatVersion()
-    {
-        SSTableFormat<?, ?> format = DatabaseDescriptor.getSelectedSSTableFormat();
-        return format.name() + '-' + format.getLatestVersion().version;
-    }
+    /** The {@code dse_version} entry of the JSON DSE gossips as {@code DSE_GOSSIP_STATE}. */
+    private static final Pattern DSE_VERSION_IN_GOSSIP_STATE = Pattern.compile("\"dse_version\"\\s*:\\s*\"([^\"]+)\"");
 
     @Override
-    public Map<String, Integer> getEndpointMessagingVersions()
+    public Map<String, String> getDsePeers()
     {
-        Map<String, Integer> result = new HashMap<>();
-        for (Map.Entry<InetAddressAndPort, Integer> e : versions.snapshot().entrySet())
-            result.put(e.getKey().getHostAddressAndPort(), e.getValue());
+        Map<String, String> result = new HashMap<>();
+        InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
+        for (Map.Entry<InetAddressAndPort, EndpointState> e : Gossiper.instance.endpointStateMap.entrySet())
+        {
+            InetAddressAndPort peer = e.getKey();
+            EndpointState state = e.getValue();
+            // a DSE node that left or was removed stays in gossip for days: it is not a peer any more
+            if (peer.equals(self) || DsePeers.hasLeftTheRing(state))
+                continue;
+            int version = DsePeers.gossipedDseVersion(state);
+            // a peer at a DSE peer's version whose NET_VERSION is not known yet (after a restart) is listed too
+            Integer recorded = versions.getRawIfKnown(peer);
+            if (version < 0 && (state.getApplicationState(ApplicationState.NET_VERSION) != null
+                                || recorded == null || !DsePeers.isDseVersion(recorded)))
+                continue;
+            VersionedValue release = state.getApplicationState(ApplicationState.RELEASE_VERSION);
+            StringBuilder description = new StringBuilder("release ").append(release == null ? "unknown" : release.value)
+                                                                     .append(", NET_VERSION ")
+                                                                     .append(version < 0 ? "unknown" : version);
+            // DSE gossips its DSE_GOSSIP_STATE at the ordinal of this software's X_11_PADDING
+            VersionedValue dseState = state.getApplicationState(ApplicationState.X_11_PADDING);
+            if (dseState != null)
+            {
+                Matcher dseVersion = DSE_VERSION_IN_GOSSIP_STATE.matcher(dseState.value);
+                if (dseVersion.find())
+                    description.append(", DSE ").append(dseVersion.group(1));
+            }
+            result.put(peer.getHostAddressAndPort(), description.toString());
+        }
         return result;
     }
 
@@ -321,16 +346,5 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
     public Map<String, Long> getDseCompatRefusals()
     {
         return DseCompatRefusals.snapshot();
-    }
-
-    @Override
-    public List<String> getDsePeersOnRecord()
-    {
-        List<String> result = new ArrayList<>();
-        for (InetAddressAndPort peer : DsePeersRecord.peers())
-            result.add(peer.getHostAddressAndPort());
-        // the lines of the persisted record that are not addresses with port refuse a start with NONE too
-        result.addAll(DsePeersRecord.unparsedEntries());
-        return result;
     }
 }
