@@ -996,8 +996,8 @@ uuid_sstable_identifiers_enabled off: DSE 5.1 only parses numeric sstable genera
 Logged: ERROR `Unable to write the DSE 5.1 upgrade marker <path>: create it by hand, or a later start without the DSE
 5.1 mode is not refused`: create the file by hand (`dse-upgrade-in-progress`, with the line `DSE 5.1 upgrade in
 progress`, the release the check of appendix A.1 reads, owned by HCD 2.0's OS user). The WARN `Unable to write the
-content of the DSE 5.1 upgrade marker <path>; the file exists, which is all that matters` needs nothing but writing the
-line `DSE 5.1 upgrade in progress` into the file, without which a start in a DSE 6 mode is not refused by it. WARN
+content of the DSE 5.1 upgrade marker <path>: write the line 'DSE 5.1 upgrade in progress' into it, or a start in the
+mode of the other DSE release is not refused`: write that line into the file. WARN
 `Unable to check for the DSE upgrade marker <path>: the start with storage_compatibility_mode <mode> is not refused by
 it`: the metadata directory cannot be searched, so a start outside the modes went ahead without the check of the marker;
 make the directory searchable by HCD 2.0's OS user. If a DSE 5.1 node still runs, the node has started outside the mode,

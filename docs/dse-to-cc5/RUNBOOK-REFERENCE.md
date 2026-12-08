@@ -2948,8 +2948,8 @@ wrong one does.
   once F1 holds. A marker that cannot be looked up refuses nothing (below).
 
 Logged (not refusals): INFO `Wrote the DSE 6 upgrade marker <path>` at the first start in the DSE 6 mode; WARN `Unable
-to write the content of the DSE 6 upgrade marker <path>; the file exists, which is all that matters` — nothing to do,
-but a start in `DSE_5_1` is then not refused by it: write the line `DSE 6 upgrade in progress` into the file; ERROR
+to write the content of the DSE 6 upgrade marker <path>: write the line 'DSE 6 upgrade in progress' into it, or a start
+in the mode of the other DSE release is not refused` — write that line into the file; ERROR
 `Unable to write the DSE 6 upgrade marker <path>: create it by hand, or a later start without the DSE 6 mode is not
 refused` — create the file by hand with the line `DSE 6 upgrade in progress` (the release the check of appendix A.1
 reads), owned by the user HCD 2.0 runs as. With the override, WARN `Ignoring the DSE upgrade marker <path>

@@ -1740,8 +1740,8 @@ expected only with the fallback of section 3b step 6b. With `partition_denylist_
   the snitch settings as section 3b step 3 says; do not use `ignore_dc` or `ignore_rack`.
 
 Logged: INFO `Wrote the DSE 6 upgrade marker <path>` at the first start, expected. WARN `Unable to write the content of
-the DSE 6 upgrade marker <path>; the file exists, which is all that matters` — nothing to do, but a start in `DSE_5_1`
-is then not refused by it: write the line `DSE 6 upgrade in progress` into the file. ERROR `Unable to write the DSE 6
+the DSE 6 upgrade marker <path>: write the line 'DSE 6 upgrade in progress' into it, or a start in the mode of the
+other DSE release is not refused` — write that line into the file. ERROR `Unable to write the DSE 6
 upgrade marker <path>: create it by hand, or a later start without the DSE 6 mode is not refused` — create the file by
 hand with the line `DSE 6 upgrade in progress` (the release the check of appendix A.1 reads), owned by HCD 2.0's user.
 WARN `Unable to check for the DSE upgrade marker <path>: the start with storage_compatibility_mode <value> is not
