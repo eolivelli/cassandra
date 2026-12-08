@@ -2348,6 +2348,15 @@ keyspaces, before any keyspace is opened; the INFO ends "nor a materialized view
   `dse-to-hcd2`, with the fork PR's title, head and base.
 * Rebuilt after P06's review (decision 3fn, 2026-12-01): local `rework/dse6/p19-batchlog-paxos` at `6c019617e3` on P13
   (to be pushed; the fork's head `442a80b297`, 3fl); replayed unchanged (every commit "=" in `git range-diff`).
+* After the merge of `main` into the feature branch (restack rs3, 2026-12-08): the kept undecodable batch and the
+  `system.paxos` row without a ballot are `main`'s (`ed883eadfbe`, `322b220ca0b`), not P19's. A batch whose decoding
+  throws a `RuntimeException` or an `AssertionError` (a version of 256 or more that is none of DSE 6's included) is kept
+  in `system.batches` with the ERROR `Batch <id> (messaging version <v>) cannot be decoded; it is kept in system.batches
+  and not replayed`, in every mode, the others replayed; retried at the next start (in `DSE_5_1` also at later cycles
+  while a batch is kept for an unreached replica, which holds the scan bound back). The documents follow (runbook 2.8,
+  DSE 5.1 runbook 1.5): no more "fails the replay cycle"; the save/delete/repair recovery stays, and the DSE 5.1
+  rollback (`PENDING_BATCHES`) names the kept batch. `isSupportedVersion`, the listing of kept undecodable batches and
+  the decommission check exist only on `fix/batchlog-kept-batches` (unmerged) and are not in the documents.
 
 ### P20 — DSE 6 compatibility: materialized view data exchanged with DSE 6 peers
 
@@ -7954,6 +7963,9 @@ leftover view row; the view half of the access-control check removed.*
   mode, finding 3. Tested: `CassandraAuthorizerDse6Test` (12), in-JVM `Dse6ResourceIndexFillTest` (3). Decided by the
   owner (2026-12-01): no code for a DSE 5.1 node started without the mode (the runbook requires the mode); the record
   stays written in `DSE_5_1` only.
+* Since `ca3ee8601ff` (Jeremiah, on rs3 P33 `0c871ae40d1`): `DseNonCoreTraces#verifyAtStartup` in `DSE_5_1` counts
+  `<g>`, `<g>_system`, `<g>_pvt` as a graph only when `<g>_pvt` is of `LocalStrategy`. `RUNBOOK-DSE51.md` section 1
+  item 1 says so (DSE 5.1 runbook 1.5).
 
 #### P34 — DSE 5.1 compatibility: the writer of big `me` and its storage compatibility mode
 
@@ -8744,6 +8756,9 @@ and repaired first.*
   `SASI_INDEX` reads "SASI indexes: <indexes>; HCD 2.0 has no SASI, so an upgraded node refuses to start with them"; a
   test that the other classes HCD 2.0 cannot load go under `UNLOADABLE_CLASS` on a DSE 5.1 node. Tested:
   `Dse51PreflightTest`.
+* Since `74559c42b91` (Jeremiah, the `SchemaInspector` part on rs3 P36 `70de44bc003`): `GRAPH_KEYSPACE` on a DSE 5.1
+  node lists `<g> (with <g>_system and <g>_pvt)` only when `<g>_pvt` is of `LocalStrategy`; any `LocalStrategy` keyspace
+  ending in `_pvt` is still listed as `<x>_pvt (LocalStrategy)`. `PREFLIGHT.md` section 7 says so.
 
 #### P37 — DSE 5.1 compatibility: preflight tool, Paxos rollback and rollback inspection
 
@@ -11212,3 +11227,13 @@ step 6; `SSTABLE_WITHOUT_TOC` blocking in the DSE 5.1 rollback check; the launch
 `coordinator_port`/`participants_v2` (repairs are refused in the mode, so nobody sees it). The two `main` fixes (partial
 bti sstables, `listpendinghints` of an unknown host) are not in this code: the documents keep the rewrite and the
 hints-directory checks. The split check passes against `278f2db89b8`.
+
+Then the documents after the merge of `main` into the feature branch (restack rs3, 2026-12-08; code truth
+`rs3/dse51/p38-hints-v1-writer` `7b57c2111fc`): `nodetool listpendinghints` lists a host id not in the ring with
+`Unknown` fields (`main`'s `5fc806233b8`), no more `error: null`; a batch that cannot be decoded is kept with `main`'s
+ERROR and the others replayed (P19's entry); the graph's `LocalStrategy` `<g>_pvt` (P33, P36); the partial zero-copy
+sstable no longer expected to stop the first start (`main`'s `b5d0d418a84`, `923d96088ee`; unit tests only, the
+rollback steps of `s6-first-start` kept); the `system.paxos` row without a ballot dropped from `OVERVIEW.md`'s list of
+changes outside the modes (`main`'s `322b220ca0b`). Checked, unchanged: the echo resend of the reference (now `main`'s
+`f1728dcc35e`, `ed4fa410a5e`, TRACE lines only), no handshake timeout text in the documents. `RUNBOOK.md` 2.8,
+`RUNBOOK-DSE51.md` 1.5.
