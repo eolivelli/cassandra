@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook reference: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (for version 2.6)
+# <a id="header"></a>Runbook reference: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (for version 2.7)
 
-> **This is the reference, not the operator runbook.** The operator runbook is [`RUNBOOK.md`](RUNBOOK.md), version 2.6,
+> **This is the reference, not the operator runbook.** The operator runbook is [`RUNBOOK.md`](RUNBOOK.md), version 2.7,
 > not for production, with only what the operator does; each of its sections links to the matching part of this file,
 > and both files use the same anchor ids and the same section, item, step and check numbers. This file holds the full
 > procedure with its rationale, the edge cases and the detail of what was validated and what was not. A reference in
@@ -193,6 +193,9 @@ data centers and were not validated are marked *(several data centers: not valid
 - For a lost node, DSE or HCD 2.0 (section 6): this version's rules (`removenode` refused while the upgrade is in
   progress, the assassination allowed from any node with its WARN, `removenode force`), the replacement refused, the
   removal again on DSE after a rollback, several data centers and DSE 6.8.
+- The Paxos steps of a rollback as this version has them: the reads of the commits the snapshot lacks, the `AFTER_START`
+  reads of the after-start file, run through the node once DSE runs on it (section 4 step 5, "The reads after DSE
+  starts"): in-JVM tests of the tool's reads only.
 - The refusal of an incoming bulk load (`sstableloader`) during the upgrade (section 1 item 5, appendix A.7): unit and
   in-JVM tests only.
 - The deletion of each DSE commit log segment read at the first start, after the flush of what it replayed, and its INFO
@@ -671,6 +674,13 @@ unlike a refused one, may have run, so retrying it is safe only for an idempoten
   (section 1 item 6; repair is refused during the mixed phase). Run that repair on DSE with the NodeSync flags still off
   (section 1 item 6 says when to put them back): DSE's repair skips every table whose flag is on. Then start again from
   section 1 item 0 (new preflight reports, a new recorded schema version).
+* **Frozen UDT values written before an `ALTER TYPE ... ADD`: digest mismatches.** In the DSE 6 modes, as on DSE, a
+  frozen UDT value written before an `ALTER TYPE ... ADD` and still in an sstable written before that ALTER digests
+  differently on replicas that read it from that sstable and on coordinators that receive it from another replica, so
+  reads above ONE through a coordinator that is not a replica (or whose own read is the digest read) see a digest
+  mismatch and a second read round on every such read. Read repair does not clear it, because the values are equal.
+  It ends when those sstables are rewritten: run `nodetool upgradesstables -a` (or let compaction rewrite them) on
+  tables whose frozen UDT types were altered.
 
 ## <a id="s1"></a>1. Before the first node
 
@@ -733,15 +743,17 @@ the four tables in that finding only, and, with the setting off, while the schem
 encrypted (DSE not restarted since, or `system_schema` not flushed since); and with `HINTS_COMPRESSION` while DSE's
 `cassandra.yaml` sets `hints_compression` and while a DSE hints file on the node records parameters in its header,
 compressed or encrypted, so a run after the restart shows whether the older files are gone. `PREFLIGHT.md` gives the
-remedy of each, in the order above (the restart, then the rewrite, never an `ALTER TABLE`). Once the setting is off, DSE
-restarted and `system_schema` flushed, the tool no longer blocks on it although sstables of those tables may still be
-encrypted: it does not check the rewrite. A DSE hints file whose header it cannot read is the warning `HINTS_UNREADABLE`
-(`DSE hints files whose header cannot be read: …`; run the tool again: DSE may have been writing it; a file that stays
-unreadable is reported, as HCD 2.0 cannot dispatch a damaged file either). *(`hints_compression`: not validated, DSE was
-not run with the setting, the preflight's check of it unit tests only. With `system_info_encryption` on, the preflight's
-`TDE_TABLE` and `HINTS_COMPRESSION` fired on DSE 6.8.65 and 6.9.26 on the encrypted hints files and tables, and with
-`transparent_data_encryption_options` `TDE_COMMITLOG`, the screen report and the JSON holding no key or password, with
-earlier texts of the findings.)* No tool checks the patch release: check `dse -v` on every node.
+remedy of each, in the order above (the restart, then the rewrite, never an `ALTER TABLE`). With the setting off, the
+tool checks the rewrite: `TDE_TABLE` blocks while a live sstable of one of the four tables has a `CompressionInfo.db`
+that names an encrypting compressor or cannot be read (`sstables of the tables system_info_encryption encrypts, still
+encrypted or with a CompressionInfo.db that cannot be read, while the setting is off in dse.yaml: …`). A DSE hints file
+whose header it cannot read is the warning `HINTS_UNREADABLE` (`DSE hints files whose header cannot be read: …`; run the
+tool again: DSE may have been writing it; a file that stays unreadable is reported, as HCD 2.0 cannot dispatch a damaged
+file either). *(`hints_compression`: not validated, DSE was not run with the setting, the preflight's check of it unit
+tests only. With `system_info_encryption` on, the preflight's `TDE_TABLE` and `HINTS_COMPRESSION` fired on DSE 6.8.65
+and 6.9.26 on the encrypted hints files and tables, and with `transparent_data_encryption_options` `TDE_COMMITLOG`, the
+screen report and the JSON holding no key or password, with earlier texts of the findings.)* No tool checks the patch
+release: check `dse -v` on every node.
 
 <a id="s1-build"></a>**Build requirement.** Use the HCD 2.0 release that contains the whole DSE 6 compatibility work,
 including its sync with the `main` code line, run on JDK 17 (header, "Build required"; the required build below): every
@@ -1220,9 +1232,10 @@ with `ca`: not run; the log shows `Submitting N parallel initial index builds`),
 incomplete until the build finishes. If a node ran with the wrong value, do not delete index files by hand (DSE lists
 the leftover files in the sstable's `TOC.txt`, as it did for `ec` files), and do not restart it with the other value:
 the node keeps its value until the end of the mode, or is rolled back to DSE (section 4) and rebuilds those indexes as
-above. The value is the one of the DSE release the cluster ran: a switch between `DSE_6_8` and `DSE_6_9`, or to or
-from `DSE_5_1`, is not a valid change, and nothing checks it. The other mismatch, `DSE_6_8` on a DSE 6.9 cluster, writes
-`aa`, the version of DSE 6.8 (a rollback to DSE 6.9 with it: not run).
+above. The value is the one of the DSE release the cluster ran: a switch between `DSE_6_8` and `DSE_6_9` is not a valid
+change, and nothing checks it; one to or from `DSE_5_1` is refused at startup once the node has started in a DSE mode,
+its upgrade marker naming the DSE release of that mode (appendix A.1). The other mismatch, `DSE_6_8` on a DSE 6.9
+cluster, writes `aa`, the version of DSE 6.8 (a rollback to DSE 6.9 with it: not run).
 
 **After the switch to `UPGRADING`.** No node goes back to DSE: the node writes new index files in the default format;
 the files written in the DSE 6 mode stay readable. No index rebuild is needed.
@@ -1544,12 +1557,12 @@ from the staging (section 3), then 3a.
    is harmless while the mode is on and is removed at the switch to `UPGRADING` (F2), after which new sstables take the
    default trie version: a node that started in `UPGRADING` cannot go back to the DSE 6 mode anyway (section 5). The
    node writes `<metadata_directory>/dse-upgrade-in-progress` at its first start in the DSE 6 mode (`Wrote the DSE 6
-   upgrade marker <path>`); it may also be created by hand before the start (an empty file). Set
-   `storage_compatibility_mode` to `DSE_6_8` or `DSE_6_9` before the first start: a start without it (`HCD_1`, the
-   shipped value, or any other) imports DSE's `nodes/local` and `nodes/peers` like the files of an HCD 1.x node and then
-   moves `<metadata_directory>/nodes` to `<metadata_directory>/nodes.migrated` (early in the start, during its startup
-   checks, so also when the start fails later); DSE, after a rollback, does not find its node metadata there, and
-   section 4 step 5 puts back the copy of step
+   upgrade marker <path>`); it may also be created by hand before the start, with the line `DSE 6 upgrade in progress`,
+   which the release check of appendix A.1 reads. Set `storage_compatibility_mode` to `DSE_6_8` or `DSE_6_9` before the
+   first start: a start without it (`HCD_1`, the shipped value, or any other) imports DSE's `nodes/local` and
+   `nodes/peers` like the files of an HCD 1.x node and then moves `<metadata_directory>/nodes` to
+   `<metadata_directory>/nodes.migrated` (early in the start, during its startup checks, so also when the start fails
+   later); DSE, after a rollback, does not find its node metadata there, and section 4 step 5 puts back the copy of step
    1. Nothing refuses such a start unless the upgrade marker exists (made by hand, or left by an earlier upgrade): then
    it is refused with `storage_compatibility_mode is HCD_1 but the DSE upgrade marker <path> exists: …` (appendix
    A.2) before it imports or moves anything. Otherwise the next start in the DSE 6 mode is refused
@@ -1615,9 +1628,9 @@ from the staging (section 3), then 3a.
    (`<host id>-<ts>-v1.hints`) in place, as it dispatches its own (`<host id>-<ts>-2.hints`), to DSE and upgraded nodes
    alike: a delivered file logs the standard `Finished hinted handoff of file <host id>-<ts>-v1.hints to endpoint
    /<peer>: <host id>` and `Deleted hint file <host id>-<ts>-v1.hints`, within about a minute for each target that is
-   up. DSE 6 writes no `-Statistics.hints` companion: none is read for a DSE file, and its hints are not counted in the
-   `HintsOnDisk` metric. A DSE file is never rewritten, so after a rollback one not (fully) delivered is still there for
-   DSE, and its delivered hints may be delivered twice (section 4). What can happen to a DSE file:
+   up. A DSE file without its `-Statistics.hints` companion (DSE stopped while writing it) loads silently; its hints are
+   not counted in the `HintsOnDisk` metric. A DSE file is never rewritten, so after a rollback one not (fully) delivered
+   is still there for DSE, and its delivered hints may be delivered twice (section 4). What can happen to a DSE file:
    - a file cut short in its last record (DSE stopped while writing it) is delivered up to the cut, with the standard
      WARN `Unexpected EOF replaying hints …`, then deleted;
    - hints of a table or a column this node does not know (a DSE-only table, such as
@@ -1626,7 +1639,8 @@ from the staging (section 3), then 3a.
      once a minute per file). A skipped hint of an unknown column is a lost write: repair that table after the switch
      to `UPGRADING` (F3); one of a DSE-only or dropped table needs nothing, but a hint that also writes a known table of
      the same keyspace and partition (a batch over both) is skipped whole, its writes to the known table included:
-     repair that table at F3 too;
+     repair that table at F3 too. Hints are decoded, and so skipped, only when the file's messaging version differs from
+     the connection's: in practice only for an upgraded node;
    - a file that cannot be dispatched at all (compressed or encrypted, a `-v1` name with another version, a header
      failing its checksum, cut in its header or its parameters) stays in place: `Left DSE 6 hints file <path> in place,
      it cannot be dispatched: <reason>`, at every start. A read error in the middle of a dispatch (a damaged record, a
@@ -1638,9 +1652,9 @@ from the staging (section 3), then 3a.
      `error: null`): remove it with `nodetool truncatehints` once the upgrade owner agrees (`auto_hints_cleanup_enabled`
      removes it too).
    Before the switch to `UPGRADING` (section 5, F1) no DSE hints file may be left on any node: `find <hints_dir>
-   -name '*-v1.hints'` prints nothing (its `.crc32` companion goes with it); a DSE file still there when the node leaves
-   the DSE 6 mode is no longer loaded. *(Delivery in place, the cut file and the skipped hints: unit and in-JVM tests
-   only.)*
+   -name '*-v1.hints'` prints nothing (its `-Statistics.hints` and `.crc32` companions, when DSE wrote them, go with
+   it); a DSE file still there when the node leaves the DSE 6 mode is no longer loaded. *(Delivery in place, the cut
+   file and the skipped hints: unit and in-JVM tests only.)*
 
    Then expect in its `system.log`: `DSE compatibility mode: connecting to the DSE peers [<peers>] with the pre-4.0
    handshake`. Check `nodetool status` (all `UN`) on this node and on a DSE
@@ -1784,8 +1798,8 @@ ls -l <hints_dir> | grep -E ' <host id>-[0-9]+-v[0-9]+\.hints$'
 df -h <hints_dir>
 ```
 with the host id of each upgraded node from `nodetool status` (DSE 6.9.26's nodetool has no `listpendinghints`);
-the `ls` line lists the hints files DSE holds for that node (not their `.crc32` companions), and prints
-nothing when there are none. A size that keeps growing fast between checks means writes keep timing out on an
+the `ls` line lists the hints files DSE holds for that node (not their `-Statistics.hints` and `.crc32` companions), and
+prints nothing when there are none. A size that keeps growing fast between checks means writes keep timing out on an
 upgraded node, and a file system short of space puts the DSE node at risk: report either to the upgrade owner.
 
 Do not change `max_hint_window_in_ms`, `hint_window_persistent_enabled` or `hints_compression` on DSE during the upgrade
@@ -1825,10 +1839,10 @@ A client that writes sstables and reads no `cassandra.yaml` (`CQLSSTableWriter`)
 the upgrade an upgraded node refuses each of its stream sessions, and a DSE node may accept it (section 1 item 5,
 appendix A.7). `CQLSSTableWriter` run with the property computes an expiration as an upgraded node does, at most
 2038-01-19T03:14:06+00:00 since `bb` holds 32-bit deletion times: by default a TTL that expires later is refused
-(`Request on table <keyspace>.<table> with ttl of <n> seconds exceeds maximum supported expiration date of
-2038-01-19T03:14:06+00:00. …`), and with `-Dcassandra.expiration_date_overflow_policy=CAP` (or `CAP_NOWARN`) it is
-capped at that date. `sstableloader` streams the expirations of its files as they are, and the offline tools take no
-TTL.
+(`Request on table <keyspace>.<table> with [default ]ttl of <n> seconds exceeds maximum supported expiration date of
+2038-01-19T03:14:06+00:00. …`, `default ` for a table's default TTL), and with
+`-Dcassandra.expiration_date_overflow_policy=CAP` (or `CAP_NOWARN`) it is capped at that date. `sstableloader` streams
+the expirations of its files as they are, and the offline tools take no TTL.
 
 **Map-entry range predicates** (`map_col['key'] > ...`) are refused by an upgraded coordinator in the DSE 6 mode, until the switch to
 `UPGRADING`, although DSE accepts them; `=` on map entries works. So are the other read features the pre-4.0 dialect cannot carry (appendix A,
@@ -1992,9 +2006,11 @@ snapshot, and new rounds can still reach the node until it is drained.
    a problem (the last bullet below). A proposal no later than its commit is listed too when the commit expires before
    the proposal within 24 hours of the run, since DSE would then read the proposal alone. Exit 2 is a usage error, no
    snapshot or several snapshots without `--snapshot` (the error adds the problems found before it), a run after the
-   restore, no readable schema, or an inspection failure: fix and run again. Exit 0: go to step 6. Exit 1: read the
-   report, then run the tool again with the options it names, until only entries that need a decision are left; each run
-   rewrites the three files, so step 6 uses the files of the last run:
+   restore, no readable schema, or an inspection failure: fix and run again; use the reads only from a run that exited
+   0 or 1 and whose `Snapshot: <tag>` line names the snapshot the restore below takes, as an exit 2 can leave the files
+   of an earlier run, or a part of this run's. Exit 0: go to step 6. Exit 1: read the report, then run the tool again
+   with the options it names, until only entries that need a decision are left; each run rewrites the three files, so
+   step 6 uses the files of the last run:
    * a keyspace with replicas outside this node's data center gets no read until you pass
      `--serial-consistency <keyspace>=SERIAL` or `--serial-consistency <keyspace>=LOCAL_SERIAL` (`*=<level>` for every
      keyspace not named), the level the application uses; never read at the other level: a serial read at the wrong
@@ -2030,8 +2046,8 @@ snapshot, and new rounds can still reach the node until it is drained.
      center (`… LOCAL_QUORUM counts all <n> replicas and needs <q> in data center <dc>, …`). Where the quorum is no
      more than the replicas that exist (at `LOCAL_SERIAL`, those of this data center), run the partition's read
      (`select` in the JSON) at its serial consistency through this node once DSE runs on it, with every other replica
-     up, as for `<file>-after-start.cql` (step 6); where it is above them, the read cannot succeed at its serial
-     consistency through this node, and nothing is to read. Or do not roll back *(not validated)*;
+     up, as for `<file>-after-start.cql` (step 6); where it is above them, no serial read can succeed: the commit is
+     lost at the rollback; accept it, or do not roll back *(not validated)*;
    * an sstable the tool cannot read (a `big` one included), or a partition to handle by hand (the report says why; a
      table in no schema was dropped and needs no read): use HCD 2.0's `tools/bin/sstabledump` on a copy of that
      sstable's files. A row is open when
@@ -2501,6 +2517,15 @@ in `UPGRADING` on, no node goes back to DSE.
   configuration or on the marker. Taking the client traffic off before each drain ("Stopping a node") avoids requests
   refused with `Server is shutting down` at the drain; with it, the validated runs of this step (with builds of the two
   settings, which switched to `HCD_1`) had no refused and no failed request.
+
+  **During this rolling restart.** Set `stream_entire_sstables: false` in `cassandra.yaml` on each node as it leaves
+  `DSE_6_8` or `DSE_6_9`, while other nodes are still in the mode; set it back (or remove it) once no node runs a DSE
+  mode, for example at the switch to `NONE`. A node in a DSE 6 mode refuses a stream of a whole sstable DSE 6 does not
+  read, which fails the repair that sent it. Streams of parts of sstables need nothing: a node in a DSE 6 mode writes
+  what it receives as trie sstables at `bb`, which DSE 6 reads, whatever the sending node wrote. A fully qualified
+  statement prepared on a session with a keyspace gets another ID on the nodes already in `UPGRADING` than on those
+  still in the mode, so a driver that prepares it again on a node of the other kind can fail a request with a prepared
+  statement ID mismatch until every node runs `UPGRADING` (appendix C).
 - <a id="s5-f3"></a>F3. Every node in `UPGRADING`: run `nodetool repair -full -pr` on each node in turn (with several
   data centers, every node of every data center, one data center after the other); it skips `system_distributed` (a
   known limit of `-pr`) and keyspaces with one replica, so also run `nodetool repair -full -pr system_distributed` on
@@ -2525,15 +2550,22 @@ in `UPGRADING` on, no node goes back to DSE.
   instead. **Before any `DROP`** of a table, keyspace, function or role, wait until every node has logged the `Filled …`
   line and F3 has run: the fill and that filtering read `role_permissions` at `auth_read_consistency_level`
   (`LOCAL_QUORUM` by default), and before F3 a grant held by a minority of the replicas of `system_auth` can be missed
-  by such a read. With `AllowAllAuthorizer` (authorization off on DSE, section 3b) nothing fills or reads the index (its
-  `DROP` revokes nothing) and no node logs these lines: skip F4, and do it at the rolling restart that sets
-  `CassandraAuthorizer`, whose first start fills the index. A grant missed by the fill of every node stays out of the
-  index: F3 does not add it and the fill does not run again, so it survives the `DROP` of its resource *(not validated:
-  unit and in-JVM tests only)*. To be certain for a resource, before its `DROP` run `LIST ALL PERMISSIONS ON <resource>
-  NORECURSIVE;` as a superuser and `REVOKE` what it lists; before a `DROP KEYSPACE`, run it for `KEYSPACE <ks>`, `ALL
-  TABLES IN KEYSPACE <ks>`, `ALL FUNCTIONS IN KEYSPACE <ks>` and each table and function of the keyspace, since the drop
-  clears the grants of all of them: the listing reads `role_permissions` itself, at `auth_read_consistency_level`, not
-  the index.
+  by such a read. With `AllowAllAuthorizer` (authorization off on DSE, section 3b) nothing fills or reads the index and
+  no node logs these lines: a `DROP` is allowed once every node runs `UPGRADING`, and F4 comes at the rolling restart
+  that sets `CassandraAuthorizer`, whose first start fills the index (no `DROP` from that restart until every node has
+  logged the `Filled …` line). Such a `DROP` revokes nothing: the grants on the dropped resource stay in
+  `role_permissions`, the fill indexes them, and once `CassandraAuthorizer` runs they apply again to a resource created
+  later with the same name. For each such resource, once it exists again and `CassandraAuthorizer` runs, run `LIST ALL
+  PERMISSIONS ON <resource> NORECURSIVE;` as a superuser and `REVOKE` what it lists that is not wanted: both are refused
+  for a resource that does not exist, and `AllowAllAuthorizer` supports neither, so they cannot run earlier. A `DROP
+  ROLE` revokes nothing either: the role's own grants stay and apply again to a role created later with the same name;
+  once it exists again and `CassandraAuthorizer` runs, run `LIST ALL PERMISSIONS OF <role>;` as a superuser and `REVOKE`
+  what it lists that is not wanted. A grant missed by the fill of every node stays out of the index: F3 does not add it
+  and the fill does not run again, so it survives the `DROP` of its resource *(not validated: unit and in-JVM tests
+  only)*. To be certain for a resource, before its `DROP` run `LIST ALL PERMISSIONS ON <resource> NORECURSIVE;` as a
+  superuser and `REVOKE` what it lists; before a `DROP KEYSPACE`, run it for `KEYSPACE <ks>`, `ALL TABLES IN KEYSPACE
+  <ks>`, `ALL FUNCTIONS IN KEYSPACE <ks>` and each table and function of the keyspace, since the drop clears the grants
+  of all of them: the listing reads `role_permissions` itself, at `auth_read_consistency_level`, not the index.
 - **The switch to `NONE`.** `UPGRADING` and `NONE` write the same formats; `NONE` lifts the limit of 2038 on the
   expiration and deletion times a node creates (below). Once every node runs `UPGRADING` (F2 finished on every node of
   every data center) and F3 has finished, at a time the upgrade owner chooses: one more rolling restart, one node at a
@@ -2857,6 +2889,14 @@ without the upgrade owner's decision. `cassandra.storage_compatibility_mode.allo
   with <version>; start with -Dcassandra.trie_index_format_version=bb` — add that property and start again.
 * `cassandra.storage_compatibility_mode.dse_version is '<value>': it must be '6.8.1' or 'none'` — remove the property
   (default `6.8.1`) or set `none` (section 3b step 6b).
+* `The DSE upgrade marker <path> is not of DSE 6: set the storage_compatibility_mode of the release it names` — the node
+  is part of an upgrade from DSE 5.1 (its marker names DSE 5.1). Restart it in `DSE_5_1` and follow
+  [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md), never in a DSE 6 mode: it would write sstables and commit log segments DSE 5.1
+  cannot read, and the rollback to DSE 5.1 would fail. The check reads the content the marker got at the node's first
+  start in a DSE mode (`DSE 6 …` or `DSE 5.1 …`), before the commit log starts, so the refused start wrote nothing. A
+  marker whose content does not start with `DSE ` refuses no mode; one that cannot be read refuses none either, and the
+  node logs the WARN `Unable to read the DSE upgrade marker <path> (<error>): the release it names is not checked`: make
+  the file readable by the user HCD 2.0 runs as.
 
 Expected at every start in the DSE 6 mode (WARN): `Running in storage_compatibility_mode <mode>: the node writes trie bb
 sstables with numeric generations and speaks the pre-4.0 dialect with DSE 6 peers`. With
@@ -2865,7 +2905,8 @@ uuid_sstable_identifiers_enabled off: DSE 6 only parses numeric sstable generati
 `dse_version=none` (WARN): `This node gossips no DSE version (cassandra.storage_compatibility_mode.dse_version=none):
 the index range reads of DSE nodes to it fail unless they run with -Ddse.disable_endpoint_group_range_reads=true` —
 expected only with the fallback of section 3b step 6b. Nothing checks that `<mode>` is the one of the cluster's DSE
-release (`DSE_6_8` or `DSE_6_9`): section 3b step 3 sets it, and section 2 says what a wrong one does.
+release (`DSE_6_8` or `DSE_6_9`), nor a switch between the two: section 3b step 3 sets it, and section 2 says what a
+wrong one does.
 
 ### <a id="a2"></a>A.2 Startup checks, refused at startup
 
@@ -2895,20 +2936,24 @@ release (`DSE_6_8` or `DSE_6_9`): section 3b step 3 sets it, and section 2 says 
   The check runs before the commit log starts, so the refused start wrote nothing. Before the switch: set
   `storage_compatibility_mode` back to the value of the cluster's DSE release. At the switch: check F1, then delete the
   marker as F2 says. The marker is the only evidence of the upgrade on disk; the override is for a lost marker only,
-  once F1 holds. A marker that cannot be looked up (the metadata directory cannot be searched) refuses nothing: the
-  node starts with the WARN `Unable to check for the DSE upgrade marker <path>: the start with
-  storage_compatibility_mode <value> is not refused by it`; make the directory readable by the user HCD 2.0 runs as.
+  once F1 holds. A marker that cannot be looked up refuses nothing (below).
 
 Logged (not refusals): INFO `Wrote the DSE 6 upgrade marker <path>` at the first start in the DSE 6 mode; WARN `Unable
-to write the content of the DSE 6 upgrade marker <path>; the file exists, which is all that matters` — nothing to do;
-ERROR `Unable to write the DSE 6 upgrade marker <path>: create it by hand, or a later start without the DSE 6 mode is
-not refused` — create the empty file by hand, owned by the user HCD 2.0 runs as. With the override, WARN `Ignoring the
-DSE upgrade marker <path> (cassandra.storage_compatibility_mode.ignore_dse_peers=true): DSE peers, if any, are
-unreachable`. With an EC2 snitch on the standard names (the default of HCD 2.0), the upstream check refuses the start of
-a node that ran DSE with `Cannot start node if snitch's data center (<dc>) differs from previous data center (<dc>). …`
-(or the same for the rack): set `ec2_naming_scheme=legacy` in `cassandra-rackdc.properties`, with the `dc_suffix` of
-DSE's `cassandra-rackdc.properties` when it sets one (the preflight's `EC2_NAMING`, section 1 item 0), and start again;
-do not use `cassandra.ignore_dc` or `cassandra.ignore_rack`.
+to write the content of the DSE 6 upgrade marker <path>; the file exists, which is all that matters` — nothing to do,
+but a start in `DSE_5_1` is then not refused by it: write the line `DSE 6 upgrade in progress` into the file; ERROR
+`Unable to write the DSE 6 upgrade marker <path>: create it by hand, or a later start without the DSE 6 mode is not
+refused` — create the file by hand with the line `DSE 6 upgrade in progress` (the release the check of appendix A.1
+reads), owned by the user HCD 2.0 runs as. With the override, WARN `Ignoring the DSE upgrade marker <path>
+(cassandra.storage_compatibility_mode.ignore_dse_peers=true): DSE peers, if any, are unreachable`. WARN `Unable to check
+for the DSE upgrade marker <path>: the start with storage_compatibility_mode <value> is not refused by it` — the
+metadata directory cannot be searched, so a start outside the DSE 6 mode went ahead without the check of the marker:
+make the directory searchable by the user HCD 2.0 runs as. If a DSE node still runs, the node has started outside the
+mode, the point of no return (section 5): stop it and report to the upgrade owner. With an EC2 snitch on the standard
+names (the default of HCD 2.0), the upstream check refuses the start of a node that ran DSE with `Cannot start node if
+snitch's data center (<dc>) differs from previous data center (<dc>). …` (or the same for the rack): set
+`ec2_naming_scheme=legacy` in `cassandra-rackdc.properties`, with the `dc_suffix` of DSE's `cassandra-rackdc.properties`
+when it sets one (the preflight's `EC2_NAMING`, section 1 item 0), and start again; do not use `cassandra.ignore_dc` or
+`cassandra.ignore_rack`.
 
 ### <a id="a3"></a>A.3 DSE access controls ([SECURITY.md](SECURITY.md)), refused at startup
 
@@ -3002,6 +3047,11 @@ again after the switch to `UPGRADING`. Remedy for all: wait for the switch to `U
 `nodetool upgradesstables` and `nodetool recompress_sstables` are allowed: in the DSE 6 mode they write sstables DSE
 reads, as compaction does. Repair is refused by this guard only; a repair message to a DSE node is a verb the dialect
 lacks (appendix A.9).
+
+`storage_compatibility_mode <mode> refuses entire-sstable streams of sstables DSE 6 does not read: DSE could not read
+what it writes after a rollback; found: <format>-<version> from <peer>; set stream_entire_sstables: false on the nodes
+outside the mode`, in the stream error of the node in the DSE 6 mode; the stream session fails: set
+`stream_entire_sstables: false` on the sending node, restart it, and run the operation again (section 5, F2).
 
 A node lost for good, a DSE node or an HCD 2.0 node: `removenode` is refused (it streams data between the other
 replicas, which DSE nodes cannot do with this software). `nodetool assassinate` and `nodetool removenode force` stream
@@ -3134,8 +3184,9 @@ longer loaded).
 * WARN `Left DSE 6 hints file <path> in place, it cannot be dispatched: <reason>` — at load: the file is compressed or
   encrypted (which section 1 rules out and the preflight blocks with `HINTS_COMPRESSION`), has a `-v1` name with another
   version, a header that fails its checksum, is cut or has unreadable parameters. Its hints are not delivered; P7 fails
-  while it is there. Stop and report to the upgrade owner; once decided, move the file and its `.crc32` companion out of
-  the hints directory and repair the tables after the switch to `UPGRADING` (F3).
+  while it is there. Stop and report to the upgrade owner; once decided, move the file and its companions
+  (`-Statistics.hints` and `.crc32`, which DSE writes when it closes the file) out of the hints directory and repair the
+  tables after the switch to `UPGRADING` (F3).
 * WARN `Marked DSE 6 hints file <file> as corrupt, left in place: <cause>` — a read error during the delivery (a damaged
   record, a hint that does not decode); never the disk failure policy. The delivery is tried again at the next start;
   `nodetool truncatehints` deletes the file. Report it; if it stays, truncate it and repair the tables after F3.
@@ -3295,6 +3346,11 @@ start.
   retries it on the next host by default; the Java driver 4.x only for statements marked idempotent
   (`basic.request.default-idempotence` is false by default); other drivers were not checked ("Stopping a node").
   Applications should list several contact points and not pin statements to one host.
+* **Prepared statements.** During the rolling restart to `UPGRADING`, a fully qualified statement prepared on a
+  session with a keyspace gets one ID on the nodes still in the DSE mode and another on the nodes already in
+  `UPGRADING`, so a driver that prepares it again on a node of the other kind can fail the request with an ID
+  mismatch; this stops once every node runs `UPGRADING`. A statement prepared on a session without a keyspace keeps
+  the same ID on both kinds of node.
 * **Serial reads.** Under contention an upgraded coordinator answers a `SERIAL` or `LOCAL_SERIAL` read with a
   `WriteTimeout` of write type `CAS` on V4 (`CAS_WRITE_UNKNOWN` on V5), where DSE answers `ReadTimeout` (section 0):
   handle both the same way. The drivers' default retry policies rethrow both.

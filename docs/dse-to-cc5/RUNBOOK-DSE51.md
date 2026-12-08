@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.3)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.4)
 
-> **Version 1.3, not for production.** What was run is in the Validated list below; the rest is not validated. It is
+> **Version 1.4, not for production.** What was run is in the Validated list below; the rest is not validated. It is
 > the operator's text for the upgrade from DSE 5.1.51; the upgrade from DSE 6.8 or 6.9 is [RUNBOOK.md](RUNBOOK.md),
 > which this file follows in its structure and cites where a step is the same.
 
@@ -451,8 +451,10 @@ node until the node is upgraded.
 
 - <a id="s3a-p0"></a>P0. Run `dsepreflight` on the next node, as in section 1 item 0 (the three flushes first), and
   `nodetool statusthrift` on it prints `not running`. `READY` (exit 0) only: a blocking finding stops. In the mixed
-  phase the `UPGRADED_PEERS` note and a `PENDING_HINTS` warning for the hints the DSE 5.1
-  nodes keep for upgraded nodes (3b step 0) are expected.
+  phase the `UPGRADED_PEERS` note and a `PENDING_HINTS` warning for the hints the DSE 5.1 nodes keep for upgraded nodes
+  (3b step 0) are expected. A `PENDING_HINTS` warning `cannot list the hints directory <dir>: <error>` is not: the hints
+  files were not checked for `HINTS_COMPRESSION`; make the directory readable by the user running the tool and run it
+  again.
 - <a id="s3a-p1"></a>P1. `nodetool status` on every node: every node `UN` in every node's view.
 - <a id="s3a-p2"></a>P2. `nodetool describecluster` on every node, DSE 5.1 and upgraded alike, under `Schema versions`:
   one version before the first upgrade, listing every node; in the mixed phase the same two on every node, the one
@@ -528,8 +530,8 @@ unset, or set one DSE 5.1 can build (`LZ4Compressor`, `SnappyCompressor` or `Def
 false` (the node listens on `ssl_storage_port` for the DSE 5.1 nodes without it). Add no
 `-Dcassandra.sai.latest.version` (section 2) and no `-Dcassandra.storage_compatibility_mode.dse_version` (the node
 gossips the DSE version 5.1.51 itself). Do not change the seed list. Keep `storage_compatibility_mode: DSE_5_1` while
-the node runs in the mode: it is the value of the DSE release the cluster ran, and a switch to a DSE 6 value is not a
-valid change; nothing checks it.
+the node runs in the mode: it is the value of the DSE release the cluster ran. A start in a DSE 6 mode is refused once
+the node has started in `DSE_5_1`: its upgrade marker names DSE 5.1 (appendix A.1).
 
 <a id="s3b-step3b"></a>**3b.** Do not delete DSE 5.1's commit log or hints files: HCD 2.0 replays the commit log at
 its first start and delivers the hints. A DSE 6 hints file (`<host id>-<ts>-v1.hints`) is neither loaded nor delivered
@@ -590,27 +592,39 @@ practice only a hint too large is refused: the coordinator caps or refuses a TTL
 when, serialized for DSE 5.1, it is above the larger of `max_mutation_size` and 16 MiB, less a few bytes, so a mutation
 near that size. A write at consistency `ANY` whose only hint is refused this way is not acknowledged: the client sees a
 write timeout. So a write timeout at `ANY` during the upgrade can mean a refused hint: look for that WARN in the
-coordinator's `system.log`. A replayed batch with such a hint writes no hint: it stays in the batchlog and is replayed
-until its mutations reach their replicas or it expires, with the WARN (at most once a minute) `DSE 5.1 compatibility
-mode: batch <id> is kept in the batchlog and replayed again until its mutations reach their replicas or it expires: a
-replica was not reached and no hint of the batch is written, as one of them would not be stored: <reason>`.
+coordinator's `system.log`. A hint an upgraded node receives to store again (one re-addressed after a topology change,
+or handed over by a decommissioning node) and refuses this way is answered with a failure: the sender keeps it and sends
+its page again at every dispatch cycle until the hint expires, so the later hints of that file wait and the other hints
+of the page are stored again on the upgraded node at each attempt; a decommission that hands such a hint over fails with
+`Failed to transfer all hints`. Only a node outside the mode can hold such a hint, and no topology change is allowed
+during the upgrade. A replayed batch with such a hint writes no hint: it stays in the batchlog and is replayed again
+once a replica it missed is up or has left the ring, until its mutations reach their replicas or it expires, with the
+WARN (at most once a minute) `DSE 5.1 compatibility mode: batch <id> is kept in the batchlog and replayed again until
+its mutations reach their replicas or it expires: a replica was not reached and no hint of the batch is written, as one
+of them would not be stored: <reason>`. A kept batch that reaches the end of the smallest `gc_grace_seconds` of its
+tables first is removed, not counted as replayed, with the WARN (one for each such batch) `DSE 5.1 compatibility mode:
+batch <id> kept in the batchlog is removed at the end of its gc grace before its mutations reached <replicas>; repair
+the tables <tables>`. After a restart of the node a kept batch is replayed once; one that expires before is removed
+without that WARN.
 
 <a id="s3b-tools"></a>**Offline sstable tools** on an upgraded node (`sstableupgrade`, `sstabledump`, `sstablemetadata`,
 …): run them with HCD 2.0's `conf/cassandra.yaml` of the DSE 5.1 mode (they follow its `storage_compatibility_mode`), so
 that what they write is `me` with DSE 5.1's transaction logs; a client that reads no `cassandra.yaml`
-(`CQLSSTableWriter`) writes `me` only with `-Dcassandra.client.storage_compatibility_mode=DSE_5_1`. Do not run
-`sstablescrub` or `sstablesplit` on `oa` data (big sstables of a node run outside the mode) in the mode: they rewrite a
-deletion or expiration time after 2038 without a failure, and DSE 5.1 cannot read it after a rollback (section 4, "Every
-sstable at `me` first"). No `sstableloader` into the cluster during the
-upgrade: an upgraded node refuses a bulk load while the upgrade is in progress (appendix A.5); load data only after the
-switch to `UPGRADING`, and data with expiration or deletion times past 2038 only once every node runs `NONE` (section
-5). During the upgrade no stream reaches a node in the mode: the guards of an upgraded node refuse the streaming
-operations, section 1 item 5 forbids them on DSE 5.1 nodes, and a node lost for good is assassinated, which streams
-nothing (section 6). The mode refuses no deletion or expiration time past 2038 in a stream or in an `oa` sstable
-rewritten at `me`; such a time comes only from data written outside the mode, and matters for a rollback (section 4,
-"Every sstable at `me` first"). Nodes in the mode and nodes without it run together only during the switch to
-`UPGRADING`, which streams nothing between them (no repair and no topology change until every node runs `UPGRADING`,
-F3).
+(`CQLSSTableWriter`) writes `me` only with `-Dcassandra.client.storage_compatibility_mode=DSE_5_1`, and then computes an
+expiration as an upgraded node does: by default it refuses a TTL that expires after 2038-01-19T03:14:06+00:00 (`Request
+on table <keyspace>.<table> with [default ]ttl of <n> seconds exceeds maximum supported expiration date of
+2038-01-19T03:14:06+00:00. …`), and caps it at that date with `-Dcassandra.expiration_date_overflow_policy=CAP` (or
+`CAP_NOWARN`). Do not run `sstablescrub` or `sstablesplit` on `oa` data (big sstables of a node run outside the mode) in
+the mode: they rewrite a deletion or expiration time after 2038 without a failure, and DSE 5.1 cannot read it after a
+rollback (section 4, "Every sstable at `me` first"). No `sstableloader` into the cluster during the upgrade: an upgraded
+node refuses a bulk load while the upgrade is in progress (appendix A.5); load data only after the switch to
+`UPGRADING`, and data with expiration or deletion times past 2038 only once every node runs `NONE` (section 5). During
+the upgrade no stream reaches a node in the mode: the guards of an upgraded node refuse the streaming operations,
+section 1 item 5 forbids them on DSE 5.1 nodes, and a node lost for good is assassinated, which streams nothing (section
+6). The mode refuses no deletion or expiration time past 2038 in a stream or in an `oa` sstable rewritten at `me`; such
+a time comes only from data written outside the mode, and matters for a rollback (section 4, "Every sstable at `me`
+first"). Nodes in the mode and nodes without it run together only during the switch to `UPGRADING`, which streams
+nothing between them (no repair and no topology change until every node runs `UPGRADING`, F3).
 
 ## <a id="s4"></a>4. Rolling a node back to DSE 5.1
 
@@ -625,10 +639,11 @@ DSE 5.1 does not read (written by an earlier build of this work, or by a tool ru
 of a node, run `nodetool upgradesstables` on that node, still in the mode (allowed there): it rewrites them at `me`. The
 other upgraded nodes need it only when they are rolled back in turn. A deletion or expiration time past 2038 in such an
 sstable (data written outside the mode) is rewritten without a refusal, as in a stream received in the mode: HCD 2.0
-reads the cell times back unchanged, but the partition deletion and statistics times are capped at 2038, and DSE 5.1
-cannot read the cell times past 2038 after the rollback. An entire-sstable stream copies the data without re-encoding
-its cells. Then, on the node to roll back, the check of P4 prints nothing; the rollback check of step 4 blocks on any
-other sstable (`SSTABLE_FORMAT`).
+reads the cell times back unchanged, but the partition deletion and statistics times are capped at 2038, and DSE 5.1,
+which holds these times in 32 bits, does not read the cell times past 2038 as written. Nothing detects such cells: if
+data was written outside the mode with a TTL or deletion time past 2038, those cells are wrong on the node after its
+rollback; report it to the upgrade owner before the rollback. Then, on the node to roll back, the check of P4 prints
+nothing; the rollback check of step 4 blocks on any other sstable (`SSTABLE_FORMAT`).
 
 <a id="s4-step0"></a>**0.** Before closing the client port, with cqlsh on this node:
 `SELECT id, toTimestamp(id), version FROM system.batches;` shows no row older than about two minutes (else
@@ -686,18 +701,23 @@ and DSE 5.1 not started, run the two rollback modes of the tool, from `<hcd>`, a
      hcd`, then repeat from step 1); `SSTABLE_FORMAT` (see "Every sstable at `me` first") and `SSTABLE_WITHOUT_TOC`
      (`systemctl start hcd`, `nodetool upgradesstables -a <keyspace> <table>` for each table named, then repeat from
      step 1); `HINTS_VERSION`, `HINTS_DAMAGED` and `HINTS_UNVERIFIED` block, `HINTS_TRUNCATED`, `HINTS_FOR_HCD` and
-     `HINTS_FOR_UNKNOWN_TARGET` warn; `SNAPSHOT_MISSING` or `SNAPSHOT_AMBIGUOUS` (`--snapshot`); `PENDING_BATCHES` or
-     `BATCHES_UNREADABLE` (batches left, or `system.batches` unreadable: start HCD 2.0 again, `nodetool replaybatchlog`,
-     drain and stop it, run both modes again; if the table stays unreadable, find out why and report);
-     `COMMITLOG_DIRECTORY_MISSING` or `HINTS_DIRECTORY_MISSING` (`--commitlog-dir`, `--hints-dir`); `SAI_FILES` warns;
-     `MARKER_NOT_FOUND` (`no dse-upgrade-in-progress in the metadata directory <dir>`, or `the metadata directory <dir>
-     does not exist`): pass `--metadata-dir` with the `metadata_directory` of HCD 2.0's `cassandra.yaml` (the directory
-     of the path a line `Wrote the DSE 5.1 upgrade marker <path>` of HCD 2.0's logs since the drain of section 3b step 2
-     names). If it is that directory: when those logs show `Unable to write the DSE 5.1 upgrade marker` or `Failed to
-     run startup check post-action on`, create the marker by hand there (an empty file `dse-upgrade-in-progress`, owned
-     by HCD 2.0's user) and check again; it may remain, alone among the blocking findings, only when those logs show the
-     start of HCD 2.0 refused (the ERROR that ended it, "A node refused at its start", below) and none of those lines,
-     nor `Wrote the DSE 5.1 upgrade marker`, before it; otherwise stop and report.
+     `HINTS_FOR_UNKNOWN_TARGET` warn; `SNAPSHOT_MISSING` or `SNAPSHOT_AMBIGUOUS` (`--snapshot`); `PENDING_BATCHES`
+     (`batches in system.batches, which the drain does not replay and the restore replaces: <n>`: `systemctl start hcd`,
+     then repeat from step 0, which replays them; a batch the node keeps for a replica it could not reach (its log shows
+     `DSE 5.1 compatibility mode: batch <id> is kept in the batchlog and replayed again …`) stays until that replica is
+     up again or has left the ring: report it to the upgrade owner); `BATCHES_UNREADABLE` (`cannot read system.batches
+     of the data directories: <error>`: report to the upgrade owner); `COMMITLOG_DIRECTORY_MISSING` or
+     `HINTS_DIRECTORY_MISSING` (`no commit log directory at <dir>`, `no hints directory at <dir>`: pass
+     `--commitlog-dir` and `--hints-dir` with the directories of HCD 2.0's `cassandra.yaml` when it sets other ones than
+     DSE's); `SAI_FILES` warns; `MARKER_NOT_FOUND` (`no dse-upgrade-in-progress in the metadata directory <dir>`, or
+     `the metadata directory <dir> does not exist`): pass `--metadata-dir` with the `metadata_directory` of HCD 2.0's
+     `cassandra.yaml` (the directory of the path a line `Wrote the DSE 5.1 upgrade marker <path>` of HCD 2.0's logs
+     since the drain of section 3b step 2 names). If it is that directory: when those logs show `Unable to write the DSE
+     5.1 upgrade marker` or `Failed to run startup check post-action on`, create the marker by hand there
+     (`dse-upgrade-in-progress`, with the line `DSE 5.1 upgrade in progress`, owned by HCD 2.0's user) and check again;
+     it may remain, alone among the blocking findings, only when those logs show the start of HCD 2.0 refused (the ERROR
+     that ended it, "A node refused at its start", below) and none of those lines, nor `Wrote the DSE 5.1 upgrade
+     marker`, before it; otherwise stop and report.
 
 <a id="s4-step5"></a>**5.** Run the reads of `/tmp/paxos-reads.cql` and `/tmp/paxos-reads-local-serial.cql` through
 another node, as [RUNBOOK.md section 4 step 6](RUNBOOK.md#s4-step6) says for these two files, until every read has
@@ -795,6 +815,15 @@ one more rolling restart sets `NONE` (below).
   the replicated system keyspaces the tables DSE 5.1 lacks, as [RUNBOOK.md F2](RUNBOOK.md#s5-f2) lists them. If the
   start fails: look the text up in appendix A, fix the cause and start the node again in `UPGRADING`; never set
   `DSE_5_1` back (the files the start wrote are refused in the DSE 5.1 mode).
+
+  **During this rolling restart.** Set `stream_entire_sstables: false` in `cassandra.yaml` on each node as it leaves
+  `DSE_5_1`, while other nodes are still in `DSE_5_1`; set it back (or remove it) once no node runs `DSE_5_1`, for
+  example at the switch to `NONE`. A node in `DSE_5_1` refuses a stream of a whole sstable DSE 5.1 does not read, which
+  fails the repair that sent it; it sends none itself. Streams of parts of sstables need nothing: a node in `DSE_5_1`
+  writes what it receives as big sstables at `me`, which DSE 5.1 reads, whatever the sending node wrote. A fully
+  qualified statement prepared on a session with a keyspace gets another ID on the nodes already in `UPGRADING` than on
+  those still in `DSE_5_1`, so a driver that prepares it again on a node of the other kind can fail a request with a
+  prepared statement ID mismatch until every node runs `UPGRADING` (appendix C).
 - <a id="s5-f3"></a>F3. Every node in `UPGRADING`: `nodetool repair -full -pr`, then
   `nodetool repair -full -pr system_distributed`, on each node in turn (with several data centers, one data center after
   the other). Mandatory, within the deadline of section 1 item 6. Until the `me` sstables of a node are rewritten
@@ -811,7 +840,13 @@ one more rolling restart sets `NONE` (below).
   <n> rows of role_permissions`, possibly after the INFO `Filling system_auth.resource_role_permissons_index waits for
   the live nodes to agree on the schema, rescheduling`; the file stays. **Add or replace nodes only after the `Filled`
   line is logged on a node of the upgrade**: a new node has no such file and reads the index as it is, without the
-  grants DSE 5.1 made.
+  grants DSE 5.1 made. With `AllowAllAuthorizer` (authorization off on DSE 5.1) no node fills or reads the index and
+  none logs that line: `DROP`s, and added or replaced nodes, are allowed once every node runs `UPGRADING`; the fill
+  comes at the rolling restart that sets `CassandraAuthorizer` (the file is still there), and from that restart the two
+  rules above apply again to the nodes that ran in `DSE_5_1` (a node added later has no such file and fills nothing).
+  Such a `DROP` revokes nothing: for each resource dropped under `AllowAllAuthorizer` and created again, run `LIST ALL
+  PERMISSIONS ON <resource> NORECURSIVE;`, and for each role dropped and created again `LIST ALL PERMISSIONS OF
+  <role>;`, then `REVOKE` as [RUNBOOK.md F4](RUNBOOK.md#s5-f4) says.
 - The hints files of version 1 left are delivered after the switch to `UPGRADING`.
 - **The switch to `NONE`** and **TTLs past 2038**: as [RUNBOOK.md section 5](RUNBOOK.md#s5) says, with
   `storage_compatibility_mode: NONE` (keep `sstable: selected_format: big`; the nodes go on writing big `oa`). Until
@@ -915,6 +950,12 @@ without the upgrade owner's decision.
   options or `lib/` beyond this runbook's settings and start again; otherwise report.
 * `storage_compatibility_mode DSE_5_1 gossips the DSE version 5.1.51: remove
   cassandra.storage_compatibility_mode.dse_version`: remove that `-D` option.
+* `The DSE upgrade marker <path> is not of DSE 5.1: set the storage_compatibility_mode of the release it names`: the
+  node is part of an upgrade from DSE 6 (its marker names DSE 6). Restart it in its DSE 6 mode (`DSE_6_8` or `DSE_6_9`)
+  and follow [RUNBOOK.md](RUNBOOK.md), never in `DSE_5_1`: its way back is to DSE 6, which this runbook's rollback does
+  not handle. A marker whose content does not start with `DSE ` refuses no mode; one that cannot be read refuses none
+  either, and the node logs the WARN `Unable to read the DSE upgrade marker <path> (<error>): the release it names is
+  not checked`: make the file readable by HCD 2.0's user.
 * `storage_compatibility_mode DSE_5_1 refuses network_authorizer, cidr_authorizer, authenticator: it is not available
   while the upgrade from DSE is in progress` (only the settings set are named): until the switch to `UPGRADING`, whose
   first start creates their tables, use `AllowAllNetworkAuthorizer`, `AllowAllCIDRAuthorizer` and
@@ -940,16 +981,19 @@ uuid_sstable_identifiers_enabled off: DSE 5.1 only parses numeric sstable genera
   DSE_5_1` (with `sstable: selected_format: big`) again and start the node; at the switch, check F1 and delete the
   marker as F2 says. With the override the node logs the WARN `Ignoring the DSE upgrade marker <path>
   (cassandra.storage_compatibility_mode.ignore_dse_peers=true): DSE peers, if any, are unreachable`: never set it while
-  a DSE 5.1 node runs. When the metadata directory cannot be searched, the start outside the modes is not refused and
-  logs the WARN `Unable to check for the DSE upgrade marker <path>: the start with storage_compatibility_mode <mode> is
-  not refused by it`: make the directory readable by HCD 2.0's user.
+  a DSE 5.1 node runs.
 * `Unable to write <path>, which makes the node fill resource_role_permissons_index with the grants of DSE 5.1`: give
   HCD 2.0's OS user write access to `metadata_directory`, and free space on its disk, then start the node again.
 
 Logged: ERROR `Unable to write the DSE 5.1 upgrade marker <path>: create it by hand, or a later start without the DSE
-5.1 mode is not refused`: create the file by hand (`dse-upgrade-in-progress`, empty, owned by HCD 2.0's OS user). The
-WARN `Unable to write the content of the DSE 5.1 upgrade marker <path>; the file exists, which is all that matters`
-needs nothing.
+5.1 mode is not refused`: create the file by hand (`dse-upgrade-in-progress`, with the line `DSE 5.1 upgrade in
+progress`, the release the check of appendix A.1 reads, owned by HCD 2.0's OS user). The WARN `Unable to write the
+content of the DSE 5.1 upgrade marker <path>; the file exists, which is all that matters` needs nothing but writing the
+line `DSE 5.1 upgrade in progress` into the file, without which a start in a DSE 6 mode is not refused by it. WARN
+`Unable to check for the DSE upgrade marker <path>: the start with storage_compatibility_mode <mode> is not refused by
+it`: the metadata directory cannot be searched, so a start outside the modes went ahead without the check of the marker;
+make the directory searchable by HCD 2.0's OS user. If a DSE 5.1 node still runs, the node has started outside the mode,
+the point of no return (section 5): stop it and report to the upgrade owner.
 
 ### <a id="a3"></a>A.3 Schema, compression and column types, refused at startup
 
@@ -962,16 +1006,23 @@ needs nothing.
   TABLE`, then `nodetool upgradesstables -a <keyspace> <table>` on every node) or drop the columns on DSE 5.1, as
   section 1 item 2 says, and upgrade the node again; in the mixed phase, upgrade no further node and report.
 * At DDL time with `allow_ddl` (without it, a statement that changes the schema is refused by the freeze first, A.5):
-  `storage_compatibility_mode DSE_5_1 refuses compressors DSE 5.1 does not read: …; found: […]` when after the
-  statement any table of the schema, not only the one it changes, would have a compressor DSE 5.1 does not read, or be
-  encrypted; `storage_compatibility_mode DSE_5_1 refuses column types DSE 5.1 does not read: …; found: […]` when the
-  statement gives a column a type DSE 5.1 does not read. Do not run such a statement before the switch to `UPGRADING`.
-* Not refused: a change of a table's compression over JMX (`setCompressionParameters` or
-  `setCompressionParametersJson` of the table's MBean). Do not use it in `DSE_5_1`: with a compressor DSE 5.1 does not
-  read, the node writes sstables DSE 5.1 cannot read after a rollback.
+  `storage_compatibility_mode DSE_5_1 refuses compressors DSE 5.1 does not read: …; found: […]` and
+  `storage_compatibility_mode DSE_5_1 refuses column types DSE 5.1 does not read: …; found: […]`, for a statement after
+  which a table or column is unreadable to DSE 5.1 (a compressor DSE 5.1 does not read, an encrypted table, a column
+  type DSE 5.1 does not read). The refusal names every such table (by its compressor) or, when none is left, every such
+  column, also one the statement does not touch (for example one a schema change pulled from a node outside the mode
+  gave). A statement that leaves any of them is refused too, so only one statement that removes them all (the `ALTER
+  TABLE ... DROP` of the only such column, the `DROP TABLE` or the compression change of the only such table, a `DROP
+  KEYSPACE` that holds them all) gets past the refusal; otherwise upgrade no further node and report, as for the
+  refusal at startup above. Do not run a statement that makes a table or column unreadable to DSE 5.1 before the switch
+  to `UPGRADING`.
 * A start that fails while it loads the schema, on a leftover row of a view (section 6) or on a table compacted by a
   class HCD 2.0 does not have (section 1 item 1b): roll the node back (section 4) and fix it on DSE 5.1 as those
   sections say.
+
+Not refused: a change of a table's compression over JMX (`setCompressionParameters` or `setCompressionParametersJson`
+of the table's MBean). Do not use it in `DSE_5_1`: with a compressor DSE 5.1 does not read, the node writes sstables DSE
+5.1 cannot read after a rollback.
 
 ### <a id="a4"></a>A.4 Access controls and DSE features, refused at startup
 
@@ -1012,6 +1063,10 @@ needs nothing.
   the switch to `UPGRADING`.
 * WARN `<tag> Refusing the stream #<plan> from <peer>: storage_compatibility_mode DSE_5_1 refuses bulk load: …` (an
   incoming `sstableloader` stream; its sender sees the stream fail): load data after the switch to `UPGRADING`.
+* `storage_compatibility_mode DSE_5_1 refuses entire-sstable streams of sstables DSE 5.1 does not read: DSE could not
+  read what it writes after a rollback; found: <format>-<version> from <peer>; set stream_entire_sstables: false on
+  the nodes outside the mode` (in the stream error of the node in the mode; the stream session fails): set
+  `stream_entire_sstables: false` on the sending node, restart it, and run the operation again (section 5, F2).
 * `storage_compatibility_mode DSE_5_1 refuses schema change: …` and `storage_compatibility_mode DSE_5_1 refuses role or
   permission change: …`: no schema, grant or role change until the switch to `UPGRADING` (section 1 item 5, "Security
   first" rule 4); `-Dcassandra.storage_compatibility_mode.allow_ddl=true` lifts both, for the recoveries of this
@@ -1040,6 +1095,8 @@ needs nothing.
 * WARN `DSE 5.1 compatibility mode: batch <id> is kept in the batchlog and replayed again until its mutations reach
   their replicas or it expires: …`: section 3b, "Hints during the mixed phase"; nothing to do, F3 repairs what it
   misses.
+* WARN `DSE 5.1 compatibility mode: batch <id> kept in the batchlog is removed at the end of its gc grace before its
+  mutations reached <replicas>; repair the tables <tables>`: section 3b, "Hints during the mixed phase"; F3 repairs it.
 * WARN `Hints not acknowledged by DSE node <peer>: <n> in file <file>; see RUNBOOK-REFERENCE.md "Hints to DSE nodes"`:
   that section of [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md), reading DSE 5.1 for DSE 6.
 * In every mode: `Index class '<class>' is the DataStax Enterprise name of the storage-attached index, accepted only in
@@ -1096,4 +1153,9 @@ brackets); "refuses" means an upgraded node also refuses to start, "fails" that 
 * **No continuous paging** and no other DSE-only client feature (DSE Graph): turn them off before the first node.
 * **One native port** for every node (section 1 item 4).
 * **No Thrift client** (section 1 item 3).
+* **Prepared statements.** During the rolling restart to `UPGRADING`, a fully qualified statement prepared on a
+  session with a keyspace gets one ID on the nodes still in the DSE mode and another on the nodes already in
+  `UPGRADING`, so a driver that prepares it again on a node of the other kind can fail the request with an ID
+  mismatch; this stops once every node runs `UPGRADING`. A statement prepared on a session without a keyspace keeps
+  the same ID on both kinds of node.
 * **Retries, serial reads, load balancing, authentication:** as [RUNBOOK.md appendix C](RUNBOOK.md#c).
