@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.9)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.10)
 
-> **Version 2.9, not for production.** What was run is in the Validated list below; the rest is not validated.
+> **Version 2.10, not for production.** What was run is in the Validated list below; the rest is not validated.
 > The validated runs used earlier builds of this work: the texts and the behaviour this version describes that
 > those builds did not have (the refusals and logs as quoted here, the checks the preflight no longer makes) were not
 > run on real DSE.
@@ -1111,9 +1111,9 @@ its hints twice).
 
 <a id="s4-step0"></a>**0.** Before closing the client port, with cqlsh on this node:
 `SELECT id, toTimestamp(id), version FROM system.batches;` shows no row older than about two minutes (else
-`nodetool replaybatchlog`, and check again). A batch that cannot be decoded (section 6): save it, and delete it only
-once its writes are found on their replicas or the upgrade owner accepts their loss; a repair restores only the writes
-that reached at least one replica.
+`nodetool replaybatchlog`, and check again). It fails while a batch is kept for its version, or at a batch that cannot
+be decoded, and names the batch (section 6): save it, and delete it only once its writes are found on their replicas or
+the upgrade owner accepts their loss; a repair restores only the writes that reached at least one replica.
 
 <a id="s4-step1"></a>**1.** `nodetool disablebinary`, then wait 15 s.
 
@@ -1541,7 +1541,9 @@ Details: [reference, section 5](RUNBOOK-REFERENCE.md#s5).
 | The first start of an upgraded node exits with `Exiting forcefully due to file system exception on startup` | below |
 | `Not a DSE 6 messaging version: <n>` on a read of `system.paxos` | below |
 | `storage_compatibility_mode <mode> requires paxos_variant v1, found <variant>` | below |
-| ERROR `Batch <id> (messaging version <v>) cannot be decoded; it is kept in system.batches and not replayed` | below |
+| ERROR `Batch <id> of system.batches was written by another version of the software, at messaging version <v> that this node does not decode; it is kept and not replayed. …` | below |
+| `nodetool replaybatchlog` or a decommission fails with `<n> batches of system.batches written by another version of the software, …` (`1 batch of …` for one) | below |
+| ERROR `Batchlog replay failed`, or `nodetool replaybatchlog` fails, with `Batch <id> of system.batches (messaging version <v>) cannot be decoded; …` | below |
 | At DSE's start after a rollback, or HCD 2.0's first start in `UPGRADING`: `Unexpected files detected for sstable [<name>]: …` | below |
 | `Server is shutting down` at a client | "Stopping a node"; appendix C |
 | A DSE node `DN` on an upgraded node after its restart | section 3b step 6, section 3b "Seeds" |
@@ -1586,12 +1588,24 @@ DSE nodes are still in gossip.
 
 ### <a id="s6-batch"></a>A batch of `system.batches` that cannot be decoded
 
-A batch stored at a messaging version HCD 2.0 does not know (a version of 256 or more that is none of DSE 6's, with the
-cause `Not a DSE 6 messaging version: <n>`), or whose decoding fails with an error other than an I/O error, is logged
-with the ERROR `Batch <id> (messaging version <v>) cannot be decoded; it is kept in system.batches and not replayed`, in
-every mode. It stays in `system.batches` and is tried again at the next start of the node (in the DSE 5.1 mode, also at
-later replays while a batch is kept for a replica the node could not reach, with the ERROR each time); the other batches
-are replayed. Its writes may be missing on some replicas. As a superuser on that node: save it (`SELECT mutations,
+A batch stored at a messaging version HCD 2.0 does not decode (none of its own, of DSE 5.1's 10 and 11 or of DSE 6's) is
+kept in `system.batches` without being decoded, in every mode, and logged once (again after a restart of the node) with
+the ERROR `Batch <id> of system.batches was written by another version of the software, at messaging version <v> that
+this node does not decode; it is kept and not replayed. …`; the other batches are replayed. While it is there, `nodetool
+replaybatchlog` replays the others and then fails with `<n> batches of system.batches written by another version of the
+software, at a messaging version this node does not decode, are kept and not replayed: <ids>. …` (`1 batch … is kept`
+for one; the first ten ids, then `and <m> more`); a decommission the upgrade does not refuse (appendix A.7) is
+refused with the same text before it starts.
+
+A batch at a version HCD 2.0 decodes whose decoding fails with an error other than an I/O error (a column of a schema
+change that has not reached this node yet, or a damaged row) stops the replay at it: the batches before it are replayed
+and deleted, the later ones wait, and the next replay (every 10 seconds) tries it again. The ERROR `Batchlog replay
+failed` (at most once a minute) carries the cause `Batch <id> of system.batches (messaging version <v>) cannot be
+decoded; the replay stops at it and tries again at its next run. …`; `nodetool replaybatchlog` fails with it. If it
+keeps failing while `nodetool describecluster` shows the schema versions of section 3a (P2), the row is damaged: during
+the upgrade, instead of the repair the error suggests (refused in the mixed phase), save it and report it as below.
+
+Either batch's writes may be missing on some replicas. As a superuser on that node: save it (`SELECT id, mutations,
 version FROM system.batches WHERE id = <id>`) and report it to the upgrade owner. Delete it (`DELETE FROM system.batches
 WHERE id = <id>`) only once its writes are found on their replicas, or the upgrade owner accepts their loss: the saved
 row keeps its bytes, not its writes, and a repair of the tables it names after the switch to `UPGRADING` restores only
@@ -1906,7 +1920,11 @@ same remedy.
 * WARN `Hints not acknowledged by DSE node <node>: <n> in file <file>; see RUNBOOK-REFERENCE.md "Hints to DSE nodes"` —
   section 3b, "Hints to DSE nodes".
 * `Not a DSE 6 messaging version: <n>` on a read of `system.paxos` — section 6.
-* ERROR `Batch <id> (messaging version <v>) cannot be decoded; it is kept in system.batches and not replayed` —
+* ERROR `Batch <id> of system.batches was written by another version of the software, at messaging version <v> that
+  this node does not decode; it is kept and not replayed. …`, and `<n> batches of system.batches written by another
+  version of the software, …` (`1 batch of …` for one) at a failed `nodetool replaybatchlog` or decommission — section
+  6.
+* ERROR `Batchlog replay failed`, cause `Batch <id> of system.batches (messaging version <v>) cannot be decoded; …` —
   section 6.
 * WARN `Skipped batch replay of <id> due to <reason>` — the batch is deleted and its writes are dropped. A table HCD
   2.0 does not have (a DSE-only table, or one dropped before the upgrade) in the reason: nothing to do; any other reason

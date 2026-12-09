@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.6)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.7)
 
-> **Version 1.6, not for production.** What was run is in the Validated list below; the rest is not validated. It is
+> **Version 1.7, not for production.** What was run is in the Validated list below; the rest is not validated. It is
 > the operator's text for the upgrade from DSE 5.1.51; the upgrade from DSE 6.8 or 6.9 is [RUNBOOK.md](RUNBOOK.md),
 > which this file follows in its structure and cites where a step is the same.
 
@@ -650,11 +650,13 @@ nothing; the rollback check of step 4 blocks on any other sstable (`SSTABLE_FORM
 
 <a id="s4-step0"></a>**0.** Before closing the client port, with cqlsh on this node: `SELECT id, toTimestamp(id),
 version FROM system.batches;` shows no row older than about two minutes (else `nodetool replaybatchlog`, and check
-again): the restore replaces `system.batches`. A batch the node cannot decode (ERROR `Batch <id> (messaging version <v>)
-cannot be decoded; …`) stays: save it and report it to the upgrade owner ([RUNBOOK.md section 6](RUNBOOK.md#s6-batch)),
-and delete it only once its writes are found on their replicas or the upgrade owner accepts their loss; until then the
-rollback check blocks (`PENDING_BATCHES`). A repair (F3, or on DSE 5.1 once no node runs HCD 2.0) restores only the
-writes that reached at least one replica.
+again): the restore replaces `system.batches`. `nodetool replaybatchlog` fails while a batch is kept for its version
+(ERROR `Batch <id> of system.batches was written by another version of the software, …`), or at a batch that cannot be
+decoded (`Batch <id> of system.batches (messaging version <v>) cannot be decoded; …`), and names it; such a batch stays:
+save it and report it to the upgrade owner ([RUNBOOK.md section 6](RUNBOOK.md#s6-batch)), and delete it only once its
+writes are found on their replicas or the upgrade owner accepts their loss; until then the rollback check blocks
+(`PENDING_BATCHES`). A repair (F3, or on DSE 5.1 once no node runs HCD 2.0) restores only the writes that reached at
+least one replica.
 
 <a id="s4-step1"></a>**1.** `nodetool disablebinary`, then wait 15 s.
 
@@ -874,7 +876,7 @@ one more rolling restart sets `NONE` (below).
 | Symptom | Where |
 |---|---|
 | A node refuses to start, or an operation or query is refused | appendix A; the texts shared with the upgrade from DSE 6: [RUNBOOK.md appendix A](RUNBOOK.md#a) |
-| ERROR `Batch <id> (messaging version <v>) cannot be decoded; it is kept in system.batches and not replayed` | [RUNBOOK.md section 6](RUNBOOK.md#s6-batch); before a rollback, section 4 step 0 |
+| ERROR `Batch <id> of system.batches was written by another version of the software, …`, or `Batch <id> of system.batches (messaging version <v>) cannot be decoded; …` | [RUNBOOK.md section 6](RUNBOOK.md#s6-batch); before a rollback, section 4 step 0 |
 | `Unexpected files detected for sstable …` at DSE 5.1's start after a rollback | [RUNBOOK.md section 6](RUNBOOK.md#s6-txn); the rollback check refuses while a transaction log is left |
 | `schema push (ignored)` in `compatstatus`, a DSE 5.1 schema version changed | section 0: upgrade no further node and report |
 | `VIEW_TABLE_ROW` in a report, or a DSE 5.1 node that does not start with `Attempting to load already loaded view`, `MissingColumns` or `No partition columns found` | below |
