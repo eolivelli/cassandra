@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook reference: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (for version 2.8)
+# <a id="header"></a>Runbook reference: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (for version 2.9)
 
-> **This is the reference, not the operator runbook.** The operator runbook is [`RUNBOOK.md`](RUNBOOK.md), version 2.8,
+> **This is the reference, not the operator runbook.** The operator runbook is [`RUNBOOK.md`](RUNBOOK.md), version 2.9,
 > not for production, with only what the operator does; each of its sections links to the matching part of this file,
 > and both files use the same anchor ids and the same section, item, step and check numbers. This file holds the full
 > procedure with its rationale, the edge cases and the detail of what was validated and what was not. A reference in
@@ -1886,8 +1886,9 @@ then be delivered twice, which is harmless).
    replaybatchlog` and check again): the restore below replaces `system.batches` with the snapshot's, so a batch left
    there is lost to DSE (it stays in the quarantine of the restore), and the snapshot's own batches come back and are
    replayed again by DSE (harmless: same writes, and batches older than `gc_grace_seconds` are skipped). A batch that
-   cannot be decoded (section 6): save it and delete it first; its writes return only with a repair (a
-   DSE-written batch, version 256 or more, might be inserted back after DSE starts so that DSE replays it: not tested).
+   cannot be decoded (section 6): save it, and delete it only once its writes are found on their replicas or the upgrade
+   owner accepts their loss; a repair restores only the writes that reached at least one replica (a DSE-written batch,
+   version 256 or more, might be inserted back after DSE starts so that DSE replays it: not tested).
 1. <a id="s4-step1"></a>`nodetool disablebinary`, then wait 15 s for the hint buffers to be flushed.
 2. <a id="s4-step2"></a>Repeat every 10 s, for up to 10 minutes, until `ls <hints_dir>` shows no
    `<host id>-<ts>-2.hints` file (HCD 2.0's own; DSE's `-v1.hints` files may stay: DSE delivers them). `nodetool
@@ -2704,11 +2705,13 @@ with the ERROR each time); the other batches of the replay cycle are replayed. A
 error (a cut or damaged mutation, a table this software does not have) is not this case: it is deleted with the WARN
 `Skipped batch replay of <id> due to <reason>` and its writes are dropped (appendix A.10). The kept batch's mutations
 may be missing on some replicas. To drop it, as a superuser: save the batch the ERROR names (`SELECT mutations, version
-FROM system.batches WHERE id = <id>` with cqlsh connected to that node), delete it on that node (`DELETE FROM
-system.batches WHERE id = <id>`), and repair the tables it writes to once the upgrade is finished (repair is refused
-during the mixed phase). A batch older than the `gc_grace_seconds` of its tables would not be replayed even if it could
-be decoded. DSE 6.9.26 stores its batches at version 1536 and DSE 6.8.65 at 1024, both decoded and replayed in test
-runs. *(A batch that cannot be decoded: unit tests only.)*
+FROM system.batches WHERE id = <id>` with cqlsh connected to that node), and delete it on that node (`DELETE FROM
+system.batches WHERE id = <id>`) only once its writes are found on their replicas, or the upgrade owner accepts their
+loss: the saved row keeps its bytes, not its writes, and a repair of the tables it writes to once the upgrade is
+finished (repair is refused during the mixed phase) restores only the writes that reached at least one replica. A batch
+older than the `gc_grace_seconds` of its tables would not be replayed even if it could be decoded. DSE 6.9.26 stores its
+batches at version 1536 and DSE 6.8.65 at 1024, both decoded and replayed in test runs. *(A batch that cannot be
+decoded: unit tests only.)*
 
 ### <a id="s6-txn"></a>`Unexpected files detected for sstable [<name>]: last update time [...] should have been [...]`
 
@@ -2945,8 +2948,8 @@ wrong one does.
   once F1 holds. A marker that cannot be looked up refuses nothing (below).
 
 Logged (not refusals): INFO `Wrote the DSE 6 upgrade marker <path>` at the first start in the DSE 6 mode; WARN `Unable
-to write the content of the DSE 6 upgrade marker <path>; the file exists, which is all that matters` — nothing to do,
-but a start in `DSE_5_1` is then not refused by it: write the line `DSE 6 upgrade in progress` into the file; ERROR
+to write the content of the DSE 6 upgrade marker <path>: write the line 'DSE 6 upgrade in progress' into it, or a start
+in the mode of the other DSE release is not refused` — write that line into the file; ERROR
 `Unable to write the DSE 6 upgrade marker <path>: create it by hand, or a later start without the DSE 6 mode is not
 refused` — create the file by hand with the line `DSE 6 upgrade in progress` (the release the check of appendix A.1
 reads), owned by the user HCD 2.0 runs as. With the override, WARN `Ignoring the DSE upgrade marker <path>

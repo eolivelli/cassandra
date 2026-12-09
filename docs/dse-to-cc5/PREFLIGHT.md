@@ -616,8 +616,10 @@ MAX_HEAP_SIZE, such as MAX_HEAP_SIZE=4G`, run it again so: `MAX_HEAP_SIZE=4G JAV
 **What each partition gets**, by the keyspace's replication and the serial consistency, a replication factor above
 the nodes of the nodes files counting as those nodes (in each data center for `NetworkTopologyStrategy`). Without the
 nodes files the replication factors of the schema are taken as the replicas; each such read's reason says `(the node
-counts are unknown: a factor above the nodes is not detected)`: check by hand that every keyspace listed has no more
-replicas than nodes.
+counts are unknown: a factor above the nodes is not detected)`, and the output and the header of each cqlsh file that
+holds reads say it once (`The nodes files do not tell how many nodes each data center has: the reads take each
+replication factor as the replicas they can reach, so a factor above the nodes is not detected.`): check by hand that
+every keyspace listed has no more replicas than nodes.
 
 | Action | Meaning | What to do |
 |---|---|---|
@@ -696,8 +698,9 @@ tool again, and run the reads of the new files.
 output gives the number of reads in each file and names the after-start file only when it holds reads. Without `--cql`
 it prints them, unless they are more than 1000: then it says `<n> reads are listed, too many to print: --cql <file>
 writes them to files.` Past 1000 partitions the output counts them by table and by what to do, then prints one by one
-those that need a decision (`CHOOSE`, `MANUAL`, `CANNOT BE PROTECTED`), which no cqlsh file holds; the JSON report of
-`--json` lists each one. The header of the first two files says how to run them (`-- Run it through another node, with
+those decided partition by partition (`MANUAL`, `CANNOT BE PROTECTED`), which no cqlsh file holds; the `CHOOSE`
+partitions, decided for a whole keyspace with `--serial-consistency`, are only counted; the JSON report of `--json`
+lists each one. The header of the first two files says how to run them (`-- Run it through another node, with
 every other replica of these partitions up: cqlsh <node> -f <this file>.` / `-- Run it through another node of data
 center <dc>, with every other replica of these partitions in that data center up: ...`, then `-- Run it again until no
 statement fails. Do not start DSE before every read has succeeded.`): through a DSE node while one exists, as a role
@@ -971,9 +974,10 @@ node`.
   `DSE 5.1 compatibility mode: batch <id> is kept in the batchlog and replayed again …`) stays until that replica is up
   again or has left the ring: report it to the upgrade owner. A batch the node cannot decode (its log shows `Batch <id>
   (messaging version <v>) cannot be decoded; it is kept in system.batches and not replayed`) stays too: at
-  [RUNBOOK-DSE51.md section 4 step 0](RUNBOOK-DSE51.md#s4-step0), save it and delete it ([RUNBOOK.md section
-  6](RUNBOOK.md#s6-batch)), and report it to the upgrade owner; its writes return only with a repair (F3, or on DSE 5.1
-  once no node runs HCD 2.0). `BATCHES_UNREADABLE`: report to the upgrade owner.
+  [RUNBOOK-DSE51.md section 4 step 0](RUNBOOK-DSE51.md#s4-step0), save it and report it to the upgrade owner, and delete
+  it ([RUNBOOK.md section 6](RUNBOOK.md#s6-batch)) only once its writes are found on their replicas or the upgrade owner
+  accepts their loss; a repair (F3, or on DSE 5.1 once no node runs HCD 2.0) restores only the writes that reached at
+  least one replica. `BATCHES_UNREADABLE`: report to the upgrade owner.
 - **`COMMITLOG_UNREADABLE`**, blocking: `cannot list the commit log directory <dir>`: run the tool as the user HCD
   2.0 runs as (or root), or pass `--commitlog-dir`. `commit log segments that cannot be read to their end: <list>`:
   as `COMMITLOG_UNFLUSHED`; a segment that stays unreadable is investigated before the rollback.

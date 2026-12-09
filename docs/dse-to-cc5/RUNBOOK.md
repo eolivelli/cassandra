@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.8)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.9)
 
-> **Version 2.8, not for production.** What was run is in the Validated list below; the rest is not validated.
+> **Version 2.9, not for production.** What was run is in the Validated list below; the rest is not validated.
 > The validated runs used earlier builds of this work: the texts and the behaviour this version describes that
 > those builds did not have (the refusals and logs as quoted here, the checks the preflight no longer makes) were not
 > run on real DSE.
@@ -1111,8 +1111,9 @@ its hints twice).
 
 <a id="s4-step0"></a>**0.** Before closing the client port, with cqlsh on this node:
 `SELECT id, toTimestamp(id), version FROM system.batches;` shows no row older than about two minutes (else
-`nodetool replaybatchlog`, and check again). A batch that cannot be decoded (section 6): save it and delete it first;
-its writes return only with a repair.
+`nodetool replaybatchlog`, and check again). A batch that cannot be decoded (section 6): save it, and delete it only
+once its writes are found on their replicas or the upgrade owner accepts their loss; a repair restores only the writes
+that reached at least one replica.
 
 <a id="s4-step1"></a>**1.** `nodetool disablebinary`, then wait 15 s.
 
@@ -1591,9 +1592,11 @@ with the ERROR `Batch <id> (messaging version <v>) cannot be decoded; it is kept
 every mode. It stays in `system.batches` and is tried again at the next start of the node (in the DSE 5.1 mode, also at
 later replays while a batch is kept for a replica the node could not reach, with the ERROR each time); the other batches
 are replayed. Its writes may be missing on some replicas. As a superuser on that node: save it (`SELECT mutations,
-version FROM system.batches WHERE id = <id>`), delete it (`DELETE FROM system.batches WHERE id = <id>`), and repair the
-tables it names after the switch to `UPGRADING`. A batch whose bytes fail with an I/O error (a cut or damaged mutation,
-a table HCD 2.0 does not have) is skipped and deleted with the WARN `Skipped batch replay of <id> due to <reason>`
+version FROM system.batches WHERE id = <id>`) and report it to the upgrade owner. Delete it (`DELETE FROM system.batches
+WHERE id = <id>`) only once its writes are found on their replicas, or the upgrade owner accepts their loss: the saved
+row keeps its bytes, not its writes, and a repair of the tables it names after the switch to `UPGRADING` restores only
+the writes that reached at least one replica. A batch whose bytes fail with an I/O error (a cut or damaged mutation, a
+table HCD 2.0 does not have) is skipped and deleted with the WARN `Skipped batch replay of <id> due to <reason>`
 (appendix A.10).
 
 ### <a id="s6-txn"></a>`Unexpected files detected for sstable [<name>]: last update time [...] should have been [...]`
@@ -1737,8 +1740,8 @@ expected only with the fallback of section 3b step 6b. With `partition_denylist_
   the snitch settings as section 3b step 3 says; do not use `ignore_dc` or `ignore_rack`.
 
 Logged: INFO `Wrote the DSE 6 upgrade marker <path>` at the first start, expected. WARN `Unable to write the content of
-the DSE 6 upgrade marker <path>; the file exists, which is all that matters` — nothing to do, but a start in `DSE_5_1`
-is then not refused by it: write the line `DSE 6 upgrade in progress` into the file. ERROR `Unable to write the DSE 6
+the DSE 6 upgrade marker <path>: write the line 'DSE 6 upgrade in progress' into it, or a start in the mode of the
+other DSE release is not refused` — write that line into the file. ERROR `Unable to write the DSE 6
 upgrade marker <path>: create it by hand, or a later start without the DSE 6 mode is not refused` — create the file by
 hand with the line `DSE 6 upgrade in progress` (the release the check of appendix A.1 reads), owned by HCD 2.0's user.
 WARN `Unable to check for the DSE upgrade marker <path>: the start with storage_compatibility_mode <value> is not

@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.5)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.6)
 
-> **Version 1.5, not for production.** What was run is in the Validated list below; the rest is not validated. It is
+> **Version 1.6, not for production.** What was run is in the Validated list below; the rest is not validated. It is
 > the operator's text for the upgrade from DSE 5.1.51; the upgrade from DSE 6.8 or 6.9 is [RUNBOOK.md](RUNBOOK.md),
 > which this file follows in its structure and cites where a step is the same.
 
@@ -651,8 +651,10 @@ nothing; the rollback check of step 4 blocks on any other sstable (`SSTABLE_FORM
 <a id="s4-step0"></a>**0.** Before closing the client port, with cqlsh on this node: `SELECT id, toTimestamp(id),
 version FROM system.batches;` shows no row older than about two minutes (else `nodetool replaybatchlog`, and check
 again): the restore replaces `system.batches`. A batch the node cannot decode (ERROR `Batch <id> (messaging version <v>)
-cannot be decoded; …`) stays: save it and delete it first ([RUNBOOK.md section 6](RUNBOOK.md#s6-batch)) and report it to
-the upgrade owner; its writes return only with a repair (F3, or on DSE 5.1 once no node runs HCD 2.0).
+cannot be decoded; …`) stays: save it and report it to the upgrade owner ([RUNBOOK.md section 6](RUNBOOK.md#s6-batch)),
+and delete it only once its writes are found on their replicas or the upgrade owner accepts their loss; until then the
+rollback check blocks (`PENDING_BATCHES`). A repair (F3, or on DSE 5.1 once no node runs HCD 2.0) restores only the
+writes that reached at least one replica.
 
 <a id="s4-step1"></a>**1.** `nodetool disablebinary`, then wait 15 s.
 
@@ -994,8 +996,8 @@ uuid_sstable_identifiers_enabled off: DSE 5.1 only parses numeric sstable genera
 Logged: ERROR `Unable to write the DSE 5.1 upgrade marker <path>: create it by hand, or a later start without the DSE
 5.1 mode is not refused`: create the file by hand (`dse-upgrade-in-progress`, with the line `DSE 5.1 upgrade in
 progress`, the release the check of appendix A.1 reads, owned by HCD 2.0's OS user). The WARN `Unable to write the
-content of the DSE 5.1 upgrade marker <path>; the file exists, which is all that matters` needs nothing but writing the
-line `DSE 5.1 upgrade in progress` into the file, without which a start in a DSE 6 mode is not refused by it. WARN
+content of the DSE 5.1 upgrade marker <path>: write the line 'DSE 5.1 upgrade in progress' into it, or a start in the
+mode of the other DSE release is not refused`: write that line into the file. WARN
 `Unable to check for the DSE upgrade marker <path>: the start with storage_compatibility_mode <mode> is not refused by
 it`: the metadata directory cannot be searched, so a start outside the modes went ahead without the check of the marker;
 make the directory searchable by HCD 2.0's OS user. If a DSE 5.1 node still runs, the node has started outside the mode,
