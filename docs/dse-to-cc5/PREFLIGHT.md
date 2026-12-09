@@ -972,12 +972,14 @@ node`.
   0](RUNBOOK-DSE51.md#s4-step0), which replays them (`nodetool replaybatchlog`) before the client port is closed again;
   the tool then runs again after the next drain. A batch the node keeps for a replica it could not reach (its log shows
   `DSE 5.1 compatibility mode: batch <id> is kept in the batchlog and replayed again …`) stays until that replica is up
-  again or has left the ring: report it to the upgrade owner. A batch the node cannot decode (its log shows `Batch <id>
-  (messaging version <v>) cannot be decoded; it is kept in system.batches and not replayed`) stays too: at
-  [RUNBOOK-DSE51.md section 4 step 0](RUNBOOK-DSE51.md#s4-step0), save it and report it to the upgrade owner, and delete
-  it ([RUNBOOK.md section 6](RUNBOOK.md#s6-batch)) only once its writes are found on their replicas or the upgrade owner
-  accepts their loss; a repair (F3, or on DSE 5.1 once no node runs HCD 2.0) restores only the writes that reached at
-  least one replica. `BATCHES_UNREADABLE`: report to the upgrade owner.
+  again or has left the ring: report it to the upgrade owner. A batch the node keeps for its version or cannot decode
+  (`nodetool replaybatchlog` fails naming it; the log shows `Batch <id> of system.batches was written by another version
+  of the software, …` or `Batch <id> of system.batches (messaging version <v>) cannot be decoded; …`; the later batches
+  wait behind one that cannot be decoded) stays too: at [RUNBOOK-DSE51.md section 4 step 0](RUNBOOK-DSE51.md#s4-step0),
+  save it and report it to the upgrade owner, and delete it ([RUNBOOK.md section 6](RUNBOOK.md#s6-batch)) only once its
+  writes are found on their replicas or the upgrade owner accepts their loss; a repair (F3, or on DSE 5.1 once no node
+  runs HCD 2.0) restores only the writes that reached at least one replica. `BATCHES_UNREADABLE`: report to the upgrade
+  owner.
 - **`COMMITLOG_UNREADABLE`**, blocking: `cannot list the commit log directory <dir>`: run the tool as the user HCD
   2.0 runs as (or root), or pass `--commitlog-dir`. `commit log segments that cannot be read to their end: <list>`:
   as `COMMITLOG_UNFLUSHED`; a segment that stays unreadable is investigated before the rollback.

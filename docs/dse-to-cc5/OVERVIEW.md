@@ -268,7 +268,7 @@ RUNBOOK-DSE51.md](RUNBOOK-DSE51.md#s0), with the differences of section 5 above.
 
 ## 7. Status
 
-- **Runbook version 2.9**, **not for production**: [RUNBOOK.md](RUNBOOK.md), the short operator runbook, and
+- **Runbook version 2.10**, **not for production**: [RUNBOOK.md](RUNBOOK.md), the short operator runbook, and
   [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md), its reference with the same section numbers: the full procedure, the
   rationale, the edge cases and what was validated.
 - **Validated on DSE 6.9.26**: one data center of three nodes, and two data centers of three nodes each, with internode
@@ -288,7 +288,7 @@ RUNBOOK-DSE51.md](RUNBOOK-DSE51.md#s0), with the differences of section 5 above.
 - **Not validated:** several data centers on DSE 6.8; some rollback cases with internode TLS; the fill of the
   permissions index by the nodes at the switch to `UPGRADING` and the refusal at startup of a materialized view (unit
   and in-JVM tests only). The runbook's header lists every item, under ["Not validated"](RUNBOOK.md#not-validated).
-- **DSE 5.1.51**: [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md), version 1.6, **not for production**. **Validated** three times
+- **DSE 5.1.51**: [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md), version 1.7, **not for production**. **Validated** three times
   on one data center of three DSE 5.1.51 nodes, on a small data set, twice without internode TLS and once with
   `internode_encryption: all` (every internode connection encrypted at every phase): the full rolling upgrade, the
   checks of the mixed phase, the rollback of one node and the end of the mode all ran, with the data unchanged and no
