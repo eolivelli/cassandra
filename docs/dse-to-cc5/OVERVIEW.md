@@ -90,18 +90,18 @@ rewriting them: a file is deleted once delivered, and one that cannot be deliver
 **It freezes the cluster's shape.** Upgraded nodes refuse schema changes and role and permission statements (`GRANT`,
 `REVOKE`, `CREATE`/`ALTER`/`DROP ROLE` or `USER`). They also refuse topology and on-disk changes, such as bootstrap,
 replace, decommission, removenode, rebuild, repair, sstable import and bulk load, with one text:
-`storage_compatibility_mode <mode> refuses <operation>: it is not available while the upgrade from DSE is in
-progress`. A node that is gone for good is removed with `nodetool assassinate`, which streams nothing, and its ranges
-are repaired after the upgrade (the runbook's section 6). The upgrade counts as in progress on a node in a DSE mode,
-and on any node while a peer is known at a pre-4.0 messaging version or gossips DSE's own `NET_VERSION`, unless it left
-the ring. DSE nodes cannot be changed, so they refuse none of these: the operator must make sure nobody runs them
-through a DSE node. Upgraded nodes also refuse to start while some DSE access controls they cannot enforce are in
-their own replica of `system_auth` or in the schema (`RESTRICT` and row-level access control); the preflight tool,
-run on every node, covers the other replicas, and blocks on the controls a node cannot see, or the node drops them,
-which removes access, never grants it ([SECURITY.md](SECURITY.md)). Upgraded nodes also refuse to start while DSE
-features outside DSE core are in use on the node (its own workload, the keyspaces, search indexes and `solr.data`
-directories of DSE's features, the materialized views); the workloads of the other nodes are checked by the preflight
-tool only.
+`storage_compatibility_mode <mode> refuses <operation>: it is not available while the upgrade from DSE is in progress`.
+A node that is gone for good is removed with `nodetool assassinate`, which streams nothing, and its ranges are repaired
+after the upgrade (the runbook's section 6). The upgrade counts as in progress on a node in a DSE mode, and on any node
+while a peer is known at a pre-4.0 messaging version (outside the DSE modes, only with a DSE 5.1 release in its gossip)
+or gossips DSE's own `NET_VERSION`, unless it left the ring. DSE nodes cannot be changed, so they refuse none of these:
+the operator must make sure nobody runs them through a DSE node. Upgraded nodes also refuse to start while some DSE
+access controls they cannot enforce are in their own replica of `system_auth` or in the schema (`RESTRICT` and row-level
+access control); the preflight tool, run on every node, covers the other replicas, and blocks on the controls a node
+cannot see, or the node drops them, which removes access, never grants it ([SECURITY.md](SECURITY.md)). Upgraded nodes
+also refuse to start while DSE features outside DSE core are in use on the node (its own workload, the keyspaces, search
+indexes and `solr.data` directories of DSE's features, the materialized views); the workloads of the other nodes are
+checked by the preflight tool only.
 
 **It keeps the way back open, until the switch to `UPGRADING`.** Any upgraded node can go back to DSE on its own. The
 rollback restores the node's system tables from a snapshot taken at its upgrade, and DSE's node metadata, if HCD 2.0
@@ -200,9 +200,10 @@ The same design, for DSE 5.1.51 (the Cassandra 3.11 based release), with its own
   starts with every sstable at `me` (`nodetool upgradesstables` on DSE 5.1 first), and a node runs `nodetool
   upgradesstables` in the mode before its rollback, which rewrites at `me` the newer big sstables a node may hold. The
   cells whose expiration time an earlier release overflowed (a TTL set past 2038) are rewritten on DSE 5.1 before the
-  upgrade (`nodetool scrub --reinsert-overflowed-ttl`). A hint those files cannot hold (a time after 2038, or one larger than the hints buffer)
-  is not stored, with a WARN, and its table is repaired after the switch to `UPGRADING`; a write at `ANY` whose hint is
-  refused times out. No SAI: DSE 5.1 has none, so no SAI index is created before the switch to `UPGRADING`.
+  upgrade (`nodetool scrub --reinsert-overflowed-ttl`). A hint those files cannot hold (a time after 2038, or one larger
+  than the hints buffer) is not stored, with a WARN, and its table is repaired after the switch to `UPGRADING`; a write
+  at `ANY` whose hint is refused times out. No SAI: DSE 5.1 has none, so no SAI index is created before the switch to
+  `UPGRADING`.
 - **What it reads of DSE 5.1.** DSE 5.1's sstables, `system.local` and `system.peers` (DSE 5.1 has no node metadata
   files), commit log and hints files, at the first start.
 - **More to remove first, on DSE 5.1.** Beyond what section 4 lists in its step 1: row-level access control on tables (a
@@ -333,6 +334,7 @@ reviewer should look hardest.
 | Message codec and serializers | The pre-4.0 message header and parameters, and the version 11 branches of the serializers. | `net/Message`, `net/ParamType`, `db/ReadResponse`, `db/filter/ColumnFilter`, `db/filter/DataLimits`, `db/filter/RowFilter`, `db/SerializationHeader` | Shared path: the serializers. The version 11 branches run only for DSE peers. |
 | DSE node files and features outside DSE core | The import of DSE's node metadata, and the refusal to start on this node's DSE workloads and on DSE's features outside DSE core and materialized views. | `nodes/CC4NodesFileReader`, `nodes/Nodes`, `nodes/Dse6UpgradeNodesPersistence`, `nodes/DseNodeWorkloads`, `service/DseNonCoreTraces` | Shared path: the reader of node files and the choice of their import, also used by upgrades from HCD 1.x, whose import is unchanged. In every mode, `CREATE INDEX` refuses DSE 6.8's SAI class name (it failed before as an unknown class), and a schema that holds it loads it as SAI (`cql3/statements/schema/CreateIndexStatement`, `schema/IndexMetadata`). |
 | Data written by DSE, and logs and statistics DSE reads | Replays DSE's commit log, delivers DSE's hints files in place, replays DSE's batchlog and reads DSE's Paxos state; names and writes the sstable transaction logs as DSE reads them, so that a node rolled back to DSE completes them; writes the cell count histogram of new sstables with DSE 6's bucket count. | `hints/HintsDispatcher`, `hints/HintsDescriptor`, `hints/HintsService`, `db/commitlog/CommitLog`, `batchlog/BatchlogManager`, `service/paxos/uncommitted/PaxosRows`, `db/lifecycle/DseTransactionLogs`, `db/lifecycle/LogFile`, `db/lifecycle/LogRecord`, `io/sstable/metadata/MetadataCollector` | Shared paths: commit log replay, hints, batchlog, the sstable transaction logs and the sstable statistics. The DSE branches run only on DSE's files and records; the transaction logs get DSE's file names, and their remove records the stats file's time, and new sstables DSE 6's histogram size, only in the DSE modes (for the node and for the offline tools). In every mode, a transaction log record that names its sstable by a path, as DSE 5.1 writes it, is looked up by that path. |
+| Streams received in a DSE mode | A partial stream is written at the format the mode writes (trie `bb` in the DSE 6 modes, big `me` in `DSE_5_1`), whatever the sender's; a whole sstable the DSE release of the mode does not read is refused before anything is written; a node in `DSE_5_1` sends no whole sstable. | `db/streaming/CassandraStreamReader`, `db/streaming/CassandraEntireSSTableStreamReader`, `db/streaming/CassandraOutgoingFile` | Shared path: the receive path of every stream. The format and the refusal act only in the DSE modes (`DseCompat.writesForDse()` and the mode); outside them a stream is written as before. |
 | DSE keyspaces in the schema | Loads DSE's own keyspaces, those with `LocalStrategy` included, and defers the system-table additions DSE lacks. | `schema/DseSystemKeyspaces`, `schema/Schema`, `schema/SchemaConstants`, `schema/SchemaKeyspace`, `db/Keyspace`, `tracing/TraceKeyspace` | Shared path: a new list of the keyspaces that own token ranges, used by bootstrap, pending ranges, repair, size estimates and many `StorageService` operations, among them the effective ownership that `nodetool status`, `ring` and `describecluster` show without a keyspace. It is the same list as before when no keyspace uses `LocalStrategy`, and DSE's two such keyspaces are accepted in every mode. |
 | Auth and DSE access controls | Reads DSE's permission names and resources, drops DSE-only grants, and refuses to start on `RESTRICT` and row-level access control in this node's replica and schema. | `auth/CassandraAuthorizer`, `auth/AuthConfig`, `auth/Resources`, `service/DseAccessControlCheck` | Shared path: `CassandraAuthorizer`. In every mode it skips, with a WARN, the permission names and resource types it does not know, where it raised an exception; reads `UPDATE` with `TRUNCATE` on a data resource as `MODIFY` and drops either one alone with a WARN; and its `REVOKE MODIFY` also removes a stored `UPDATE` and `TRUNCATE`. Only DSE writes those names. Outside the modes, on a `system_auth` that came from DSE, each node fills the reverse index of the permissions once (after DSE 5.1, each node that ran in the mode); a cluster that never ran DSE pays a metadata lookup and a file check at setup and at each drop of a resource. |
 | Gossip | DSE's gossip states and their numbering, and the gossip exchange with DSE peers. | `gms/DseGossipStates`, `gms/EndpointState`, `gms/Gossiper`, `gms/GossipDigestSynVerbHandler`, `gms/GossipDigestAckVerbHandler` | Shared path: the gossip state serializer and the digest handlers. Outside the DSE 6 mode, a peer that gossips `NET_VERSION` 12 with DSE's gossip state (a node still in the mode, while the nodes leave it) keeps the higher messaging version negotiated with it; no node of a cluster that never ran DSE gossips that state. |

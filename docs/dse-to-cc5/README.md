@@ -7,7 +7,7 @@ branch `main` was called `main-5.0` until 2026-11-14.
 
 **Start here:** [OVERVIEW.md](OVERVIEW.md), the design in one page for readers new to the project.
 
-Status (2026-12-04): **runbook version 2.5 and DSE 5.1 runbook version 1.2, not for production**; the changes since
+Status (2026-12-09): **runbook version 2.9 and DSE 5.1 runbook version 1.6, not for production**; the changes since
 version 2.2 are in the version history of `RUNBOOK-REFERENCE.md` and in `plan/stages.md` (the latest, decision 3fv:
 materialized views are not supported). Version 2.2, as of 2026-11-01: version 2.0, the short operator runbook split from
 1.2 (stage 14b) and approved by the upgrade owner (decision 3cp), with the runbook changes R9, R10 and R11 the owner
