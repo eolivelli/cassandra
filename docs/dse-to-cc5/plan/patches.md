@@ -11237,3 +11237,16 @@ rollback steps of `s6-first-start` kept); the `system.paxos` row without a ballo
 changes outside the modes (`main`'s `322b220ca0b`). Checked, unchanged: the echo resend of the reference (now `main`'s
 `f1728dcc35e`, `ed4fa410a5e`, TRACE lines only), no handshake timeout text in the documents. `RUNBOOK.md` 2.8,
 `RUNBOOK-DSE51.md` 1.5.
+
+Then the third batch of the reviewer's proposals (restack rs5, 2026-12-09; code truth `rs5/dse51/p38-hints-v1-writer`):
+the eleven proposal commits taken at the end of P08, P44c, P18, P12, P06, P13, P40, P25 (two) and P31 (two), with
+follow-ups of ours on P44c, P18, P12 and P25 (past the cap the output heading reads "Partitions decided one by one"; the
+CHOOSE partitions are only counted). The DSE 6 stream fixes moved from P34 to the end of P44a (a partial stream is
+written at trie `bb` in the DSE 6 modes; a whole sstable DSE 6 does not read is refused); P34 keeps the DSE 5.1 part on
+top, through one `refuseWhatDseDoesNotRead`. The P36 commit of the reviewer reworded with his message. On
+`fix/batchlog-kept-batches` (unmerged): the reviewer's VERSION_DSE_68 replay test and recovery text, our test of the
+recovery text, and, after an upstream review, a cycle that fails at a batch it cannot decode finishes and deletes what
+it sent first; the trial merges into P19 and P38 need `isSupportedVersion` to map DSE's stored versions
+(`DseCompat.storedDecodingVersion`, and 10/11 on P38), not merged. Documents: the reviewer's two commits (the batch
+recovery, the marker WARN), the Paxos rollback output past the cap and with unknown node counts, the streams row of
+`OVERVIEW.md`, the DSE 5.1 peer counted outside the modes. `RUNBOOK.md` 2.9, `RUNBOOK-DSE51.md` 1.6.
