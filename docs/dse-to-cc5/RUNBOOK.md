@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.8)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.9)
 
-> **Version 2.8, not for production.** What was run is in the Validated list below; the rest is not validated.
+> **Version 2.9, not for production.** What was run is in the Validated list below; the rest is not validated.
 > The validated runs used earlier builds of this work: the texts and the behaviour this version describes that
 > those builds did not have (the refusals and logs as quoted here, the checks the preflight no longer makes) were not
 > run on real DSE.

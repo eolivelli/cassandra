@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.5)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.6)
 
-> **Version 1.5, not for production.** What was run is in the Validated list below; the rest is not validated. It is
+> **Version 1.6, not for production.** What was run is in the Validated list below; the rest is not validated. It is
 > the operator's text for the upgrade from DSE 5.1.51; the upgrade from DSE 6.8 or 6.9 is [RUNBOOK.md](RUNBOOK.md),
 > which this file follows in its structure and cites where a step is the same.
 
