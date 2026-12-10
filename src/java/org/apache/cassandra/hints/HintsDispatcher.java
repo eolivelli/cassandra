@@ -182,17 +182,16 @@ final class HintsDispatcher implements AutoCloseable
     }
 
     /**
-     * A DSE node does not acknowledge a hint it fails to apply, and DSE 6 does not acknowledge one it drops either; such
-     * a hint holds back every hint to the node until it expires.
+     * A DSE node does not acknowledge a hint it fails to apply, which holds back every hint to the node until that hint
+     * is applied or expires.
      */
     private void warnUnacknowledgedByDse(long unacknowledged)
     {
         warnEvery(10, "dse-unacknowledged-hints-" + address,
                   "Hints not acknowledged by DSE node {}: {} in file {}; the file is sent again from the first " +
                   "page not acknowledged. If this repeats with the node up, not overloaded and reachable over a " +
-                  "stable connection, and NodeSync off on DSE 6 nodes, it may have failed to apply or dropped a " +
-                  "hint (DSE 6 drops one of a table it does not know), which holds back the hints to that node " +
-                  "until that hint expires",
+                  "stable connection, and NodeSync off on DSE 6 nodes, it may be failing to apply a hint, which " +
+                  "holds back the hints to that node until that hint is applied or expires",
                   address, unacknowledged, reader.descriptor().fileName());
     }
 

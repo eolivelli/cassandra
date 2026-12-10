@@ -77,13 +77,14 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * DSE 6 compatibility mode: hints this node sends to a DSE 6 node (a peer at the pre-4.0 messaging version 11) wait for
- * DSE's acknowledgement, as between two nodes of this software. DSE 6.9.26 declares {@code HINTS.HINT} as an acked
- * request at every dialect: a hint it accepts is answered with a {@code REQUEST_RESPONSE} (verb id 4) with an empty
- * payload, matched to the hint by its message id; a hint it drops (unknown table, marshal error, range no longer owned
- * when configured to reject such hints) gets no answer (DSE 6.8 was not checked). A hint file is therefore removed
- * only once every hint in it was acknowledged; without an acknowledgement, or with a failure response, the file stays
- * and is sent again, and a WARN names the node, the count and the file. The DSE_5_1 mode sends hints to a peer at
- * version 11 the same way and logs the same WARN.
+ * DSE's acknowledgement, as between two nodes of this software. DSE 6.8.66 and 6.9.26 declare {@code HINTS.HINT} as an
+ * acked request at every dialect: a hint it applies is answered with a {@code REQUEST_RESPONSE} (verb id 4) with an
+ * empty payload, matched to the hint by its message id, and so is one it drops (unknown table, marshal error, range no
+ * longer owned when configured to reject such hints); a hint it fails to apply gets a failure response. A hint file is
+ * therefore removed only once every hint in it was acknowledged; without an acknowledgement, or with a failure
+ * response, the file stays and is sent again, and a WARN names the node, the count and the file. The DSE_5_1 mode sends
+ * hints to a peer at version 11 the same way and logs the same WARN; DSE 5.1.51 answers as DSE 6 does, except that a
+ * hint whose write fails asynchronously gets no answer.
  * <p>
  * The responses are built byte by byte in DSE's layout at version 11 (the Cassandra 3.0 header), read with the pre-4.0
  * codec ({@code Message.Serializer.deserialize} at version 11; the header-first path of the inbound handler reads the
@@ -108,9 +109,9 @@ public class DseHintsAcknowledgementTest
     private static final String WARNING = "Hints not acknowledged by DSE node %s: %d in file %s; " +
                                           "the file is sent again from the first page not acknowledged. If this " +
                                           "repeats with the node up, not overloaded and reachable over a stable " +
-                                          "connection, and NodeSync off on DSE 6 nodes, it may have failed to apply " +
-                                          "or dropped a hint (DSE 6 drops one of a table it does not know), which " +
-                                          "holds back the hints to that node until that hint expires";
+                                          "connection, and NodeSync off on DSE 6 nodes, it may be failing to apply a " +
+                                          "hint, which holds back the hints to that node until that hint is applied or " +
+                                          "expires";
 
     /**
      * How far the clock of the rate-limited WARN (once every ten minutes per node) is ahead: twenty more minutes for
@@ -217,8 +218,9 @@ public class DseHintsAcknowledgementTest
     }
 
     /**
-     * DSE does not answer the hints (it dropped them, or the answer was lost): they time out, count as not delivered
-     * and the file stays; the next dispatch sends them again and removes the file only once DSE acknowledges them.
+     * DSE does not answer the hints (they expired before it handled them, or the answer was lost): they time out,
+     * count as not delivered and the file stays; the next dispatch sends them again and removes the file only once DSE
+     * acknowledges them.
      */
     @Test
     public void unacknowledgedHintsStayInTheFileAndAreSentAgain() throws Throwable
@@ -618,7 +620,7 @@ public class DseHintsAcknowledgementTest
         message.verb().<Object>handler().doVerb((Message<Object>) message);
     }
 
-    /** DSE's acknowledgement of an accepted hint: REQUEST_RESPONSE, no params, an empty payload. */
+    /** DSE's acknowledgement of a hint: REQUEST_RESPONSE, no params, an empty payload. */
     private static byte[] dseAcknowledgement(int id, long createdAtMillis, InetAddressAndPort from) throws IOException
     {
         byte[] bytes = dseResponse(id, createdAtMillis, from, DSE_REQUEST_RESPONSE, 0, out -> {});
