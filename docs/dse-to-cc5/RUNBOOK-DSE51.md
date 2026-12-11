@@ -231,20 +231,20 @@ and before any other restart of this section, except step 0's when the nodes run
 **Step 3.** The rest of item 2, items 1, 1b, 3 and 4 and appendix B: remove or change on DSE 5.1 what this software does
 not support (schema and access-control changes, so before item 0; `DROP COMPACT STORAGE` only after step 2).
 
-**Step 5.** The `dse.yaml` and `cassandra.yaml` changes of step 3 (`start_rpc: false`, one native port,
+**Step 4.** The `dse.yaml` and `cassandra.yaml` changes of step 3 (`start_rpc: false`, one native port,
 `allow_row_level_security: false`, `transparent_data_encryption_options`, `system_info_encryption` and
 `hints_compression` as appendix B says) take effect at DSE's next start: restart every DSE 5.1 node, one at a time
 ("Stopping a node"), with every other node up, and check `nodetool status` (every node `UN`) between nodes. If none of
 these changes was needed, no restart is needed: write that down.
 
-**Step 6.** With several data centers: write down the order of the data centers and, in each, the nodes that are not
+**Step 5.** With several data centers: write down the order of the data centers and, in each, the nodes that are not
 seeds, then the seeds, as [RUNBOOK-DSE6.md section 3](RUNBOOK-DSE6.md#s3-order-dc) says.
 
-**Step 7.** Item 0: the preflight on every DSE 5.1 node, the aggregate, the schema version written down.
+**Step 6.** Item 0: the preflight on every DSE 5.1 node, the aggregate, the schema version written down.
 
-**Step 8.** Item 5 applies from now on until the switch to `UPGRADING`.
+**Step 7.** Item 5 applies from now on until the switch to `UPGRADING`.
 
-**Step 9.** Item 6: the full repair, right before the first node. Then section 3 for the first node.
+**Step 8.** Item 6: the full repair, right before the first node. Then section 3 for the first node.
 
 <a id="s1-item0"></a>**0. Run the preflight inspection on every DSE 5.1 node** (after every schema change of section 1).
 Unpack the HCD 2.0 tarball anywhere on the node (for example `/tmp/hcd`) without installing it, with the Java of section
@@ -291,7 +291,7 @@ grants the access they need without row-level access control (or none). Then:
      `UNRESTRICT ROWS` leaves: `REVOKE SELECT ON '<value>' ROWS IN <ks>.<table> FROM <role>`, and the same for
      `MODIFY`, for each grant the preflight lists.
    * A **view** restricted to rows: never `UNRESTRICT ROWS` on it; it is dropped with the other views (item 2).
-   * Then `authorization_options.allow_row_level_security: false` in `dse.yaml` (step 5's restart).
+   * Then `authorization_options.allow_row_level_security: false` in `dse.yaml` (step 4's restart).
    * Proxy login and proxy execution: make the applications log in as the role they need ("Security first").
 
 <a id="s1-item1b"></a>**1b. Only DSE core.** On DSE 5.1, before item 0: restart every Search, Analytics, Graph or CFS
@@ -356,7 +356,7 @@ Then, on DSE 5.1:
 
 <a id="s1-item3"></a>**3. Thrift off.** HCD 2.0 has no Thrift. DSE 5.1.51's installed `cassandra.yaml` has `start_rpc:
 true`, so nearly every node needs `start_rpc: false` (and no `-Dcassandra.start_rpc=true` among its JVM options), with
-step 5's restart (or `nodetool disablethrift` at once, the setting for the next start); move every Thrift client to CQL
+step 4's restart (or `nodetool disablethrift` at once, the setting for the next start); move every Thrift client to CQL
 before it. The preflight blocks while Thrift is on at start (`THRIFT`); it does not see the Thrift clients still
 connected: check on every node, before the restart, that the JMX gauge `connectedThriftClients` is 0.
 
@@ -1169,9 +1169,9 @@ brackets); "refuses" means an upgraded node also refuses to start, "fails" that 
 | `-Dcassandra.force_3_0_protocol_version=true`, `-Denable-old-dse-state=true` | remove them from the JVM options | blocks [`JVM_OPTIONS`] |
 | LDAP or Kerberos, LDAP role management, other DSE security classes | internal authentication | blocks [`AUTH_SCHEME`] |
 | Encrypted tables | decrypt (`ALTER TABLE … WITH compression = {'class': 'LZ4Compressor'}`, then `nodetool upgradesstables -a` on every node) | blocks [`TDE_TABLE`], refuses |
-| `system_info_encryption` in `dse.yaml` (DSE 5.1 then encrypts `system.batches`, `system.paxos`, its commit log, saved caches and hints files) | `enabled: false` under `system_info_encryption`; step 5's restart on every node, with the `system_key_directory` still in place; then `nodetool upgradesstables -a system batches paxos` on every node, and the wait until the hints files written before are delivered | blocks [`TDE_TABLE`, `HINTS_COMPRESSION` for the files left] |
-| `transparent_data_encryption_options` in `cassandra.yaml` (DSE 5.1 then encrypts its commit log) | `enabled: false`; step 5's restart on every node, with the keystore it names still in place | blocks [`TDE_COMMITLOG`] |
-| `hints_compression`, or hints files written compressed or encrypted | remove the setting with step 5's restart, then wait, every node up, until DSE has delivered the files written before | blocks [`HINTS_COMPRESSION`] |
+| `system_info_encryption` in `dse.yaml` (DSE 5.1 then encrypts `system.batches`, `system.paxos`, its commit log, saved caches and hints files) | `enabled: false` under `system_info_encryption`; step 4's restart on every node, with the `system_key_directory` still in place; then `nodetool upgradesstables -a system batches paxos` on every node, and the wait until the hints files written before are delivered | blocks [`TDE_TABLE`, `HINTS_COMPRESSION` for the files left] |
+| `transparent_data_encryption_options` in `cassandra.yaml` (DSE 5.1 then encrypts its commit log) | `enabled: false`; step 4's restart on every node, with the keystore it names still in place | blocks [`TDE_COMMITLOG`] |
+| `hints_compression`, or hints files written compressed or encrypted | remove the setting with step 4's restart, then wait, every node up, until DSE has delivered the files written before | blocks [`HINTS_COMPRESSION`] |
 | Proxy login or execution used by applications (DSE 5.1 grants it to the creator of every role: harmless otherwise) | make the applications log in as the role they need | warns [`PROXY_GRANT`] |
 | DSE snitches (`DseSimpleSnitch`, `DseDelegateSnitch`) | the snitch of the mapping of [RUNBOOK-DSE6.md section 3b step 3](RUNBOOK-DSE6.md#s3b-step3), with the node's data center and rack | warns [`SNITCH`, `EC2_NAMING`] |
 
