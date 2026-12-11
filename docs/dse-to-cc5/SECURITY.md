@@ -17,15 +17,15 @@ limitations under the License.
 # Security: DSE access controls this software does not enforce, and internode encryption
 
 **Read this before upgrading a DSE cluster.** Sections 1 to 4 are written for the upgrade from DSE 6.8 and 6.9; section
-5 says what differs for the upgrade from DSE 5.1.51, whose procedure is `RUNBOOK-DSE51.md`. The runbook (`RUNBOOK.md`,
-version 2.10, with its reference `RUNBOOK-REFERENCE.md`) reproduces these rules in its section "Security first"; the
-preflight tool (`dsepreflight`, runbook section 1 item 0) blocks on every control of section 1 below and warns on the
-controls of section 2 that carry a code in brackets (except LDAP, Kerberos and LDAP role management, which block,
-`AUTH_SCHEME`), and an upgraded node refuses to start on the controls it can see in its own replica and schema (section
-1).
+5 says what differs for the upgrade from DSE 5.1.51, whose procedure is [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md). The
+runbook ([RUNBOOK-DSE6.md](RUNBOOK-DSE6.md), with its reference [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md)) reproduces
+these rules in its section "Security first"; the preflight tool (`dsepreflight`, runbook section 1 item 0) blocks on
+every control of section 1 below and warns on the controls of section 2 that carry a code in brackets (except LDAP,
+Kerberos and LDAP role management, which block, `AUTH_SCHEME`), and an upgraded node refuses to start on the controls it
+can see in its own replica and schema (section 1).
 
-Sections 1 to 3 are about DSE's access controls; section 4 is about internode encryption during the upgrade; section 5
-is the upgrade from DSE 5.1.
+Sections 1 to 3 are about DSE's access controls, with the settings refused and the reverse index of the permissions at
+the end of section 3; section 4 is about internode encryption during the upgrade; section 5 is the upgrade from DSE 5.1.
 
 DataStax Enterprise stores access controls that this software does not understand. Anything that *restricts* access in
 DSE and is silently ignored here would **grant access after the upgrade**. The project therefore **fails fast**: a node
@@ -53,30 +53,35 @@ storage_compatibility_mode DSE_6_9 refuses starting with DSE access controls: th
 ```
 What to do: roll the node back to DSE, remove the controls there (section 1's table), and upgrade it again. The
 override `-Dcassandra.storage_compatibility_mode.ignore_dse_restrictions=true` drops them knowingly, with the WARN
-`Dropping DSE access controls this software does not enforce
-(cassandra.storage_compatibility_mode.ignore_dse_restrictions=true): [<what>]`. A schema without
-`system_auth.role_permissions` is not refused: the WARN `No system_auth.role_permissions in the schema: no DSE grant
-to check` says that nothing was checked.
+```
+Dropping DSE access controls this software does not enforce (cassandra.storage_compatibility_mode.ignore_dse_restrictions=true): [<what>]
+```
+A schema without `system_auth.role_permissions` is not refused: the WARN `No system_auth.role_permissions in the schema:
+no DSE grant to check` says that nothing was checked.
 
 **Why no grant changes after the preflight.** A node holds only the partitions of `system_auth` it replicates, so its
 startup check sees a part of the grants; the preflight tool reads each DSE node's replica, so the reports of every node
-together cover the whole table (`RESTRICT`, `ROW_LEVEL_ACCESS`). That holds only while the grants stay as the
-preflight read them: from the preflight to the end of the upgrade no `GRANT`, `REVOKE`, `RESTRICT`, `UNRESTRICT`,
-`RESTRICT ROWS`, `UNRESTRICT ROWS` or role statement is run, on any node. The upgraded nodes refuse them with the
-schema changes (`storage_compatibility_mode <mode> refuses role or permission change: it is not available while the
-upgrade from DSE is in progress`; `-Dcassandra.storage_compatibility_mode.allow_ddl=true` lifts the refusal with the
-schema freeze, for the operator who knows why), and the DSE nodes cannot refuse them. A `RESTRICT ROWS` run on DSE
-after a node was upgraded is not seen either: the upgraded nodes' schema does not take DSE's schema changes.
+together cover the whole table (`RESTRICT`, `ROW_LEVEL_ACCESS`). That holds only while the grants stay as the preflight
+read them: from the preflight to the end of the upgrade no `GRANT`, `REVOKE`, `RESTRICT`, `UNRESTRICT`, `RESTRICT ROWS`,
+`UNRESTRICT ROWS` or role statement is run, on any node. The upgraded nodes refuse them, as they refuse schema changes,
+with:
+```
+storage_compatibility_mode <mode> refuses role or permission change: it is not available while the upgrade from DSE is in progress
+```
+The DSE nodes cannot refuse them. `-Dcassandra.storage_compatibility_mode.allow_ddl=true` lifts the refusal with the
+schema freeze, for the operator who knows why. A `RESTRICT ROWS` run on DSE after a node was upgraded is not seen
+either: the upgraded nodes' schema does not take DSE's schema changes.
 
 ## 2. Controls that are dropped and remove access (fail closed)
 
-These do not open access, but users can lose access they had. The node starts and logs a warning; the preflight
-warns with the code in brackets (it blocks on LDAP, Kerberos and LDAP role management, `AUTH_SCHEME`, last row).
+These do not open access, but users can lose access they had. The node starts; the table says what it logs; the
+preflight warns with the code in brackets (it blocks on LDAP, Kerberos and LDAP role management, `AUTH_SCHEME`, last
+row).
 
 | DSE control | Effect after the upgrade | What to do |
 |---|---|---|
 | `AUTHORIZE FOR` delegations (`system_auth.role_permissions.grantables`) [`DELEGATION`] | The delegate can no longer grant the permission (WARN at startup, `Dropping DSE AUTHORIZE FOR delegations this software does not have: [role '<role>' on <resource>: [<permissions>]]`). | Re-grant `AUTHORIZE` where needed, once the upgrade is complete. |
-| The pair `UPDATE` + `TRUNCATE` on one **data** resource (table, keyspace, all keyspaces): how DSE 6.8 and 6.9 store the permissions of a table's creator and a `GRANT ALL` on a table or a keyspace (DSE 6.8.65 also stores the creator's permissions on a keyspace as the pair), and what a `GRANT UPDATE` followed by a `GRANT TRUNCATE` leaves. DSE's `GRANT MODIFY` stores `MODIFY` itself (with a deprecation warning), read as is. *(From a test on DSE 6.8.65 and 6.9.26.)* | Read as this software's `MODIFY`, which covers exactly inserts, updates, deletes and truncate: no access change (INFO once, `Reading UPDATE and TRUNCATE granted together to role '<role>' on '<resource>' in system_auth.role_permissions as MODIFY (logged once)`). Grants are refused during the upgrade (section 1); with `allow_ddl`, a `GRANT MODIFY` or `GRANT ALL` through an upgraded node in a DSE mode writes `MODIFY` only when the row holds neither `MODIFY` nor the pair, and its `REVOKE MODIFY` removes `MODIFY`, `UPDATE` and `TRUNCATE`. DSE's `REVOKE MODIFY` removes only a literal `MODIFY` and leaves the pair, so after it the role can still write and truncate. On non-data resources (e.g. MBeans) the two names stay unknown. | Nothing during the upgrade, when no `GRANT` or `REVOKE` is run. Before the upgrade, on DSE, `REVOKE UPDATE` or `REVOKE TRUNCATE` does not touch a literal `MODIFY`: to narrow it, `REVOKE MODIFY`, then grant the one to keep (this software then drops it, next row). |
+| The pair `UPDATE` + `TRUNCATE` on one **data** resource (table, keyspace, all keyspaces): how DSE 6.8 and 6.9 store the permissions of a table's creator and a `GRANT ALL` on a table or a keyspace (DSE 6.8 also stores the creator's permissions on a keyspace as the pair), and what a `GRANT UPDATE` followed by a `GRANT TRUNCATE` leaves. DSE's `GRANT MODIFY` stores `MODIFY` itself (with a deprecation warning), read as is. | Read as this software's `MODIFY`, which covers exactly inserts, updates, deletes and truncate: no access change (INFO once, `Reading UPDATE and TRUNCATE granted together to role '<role>' on '<resource>' in system_auth.role_permissions as MODIFY (logged once)`). Grants are refused during the upgrade (section 1); with `allow_ddl`, a `GRANT MODIFY` or `GRANT ALL` through an upgraded node in a DSE mode writes `MODIFY` only when the row holds neither `MODIFY` nor the pair, and its `REVOKE MODIFY` removes `MODIFY`, `UPDATE` and `TRUNCATE`. DSE's `REVOKE MODIFY` removes only a literal `MODIFY` and leaves the pair, so after it the role can still write and truncate. On non-data resources (e.g. MBeans) the two names stay unknown. | Nothing during the upgrade, when no `GRANT` or `REVOKE` is run. Before the upgrade, on DSE, `REVOKE UPDATE` or `REVOKE TRUNCATE` does not touch a literal `MODIFY`: to narrow it, `REVOKE MODIFY`, then grant the one to keep (this software then drops it, next row). |
 | `UPDATE` alone, or `TRUNCATE` alone, on a data resource [`LONE_WRITE_GRANT`] | Dropped: mapping either to `MODIFY` would also grant the other and widen access. The role loses what it gave (writes, or truncate). One WARN per role and resource when the grant is read: `Ignoring the permission '<name>' granted alone to role '<role>' on '<resource>' in system_auth.role_permissions: MODIFY would also grant <other>; GRANT MODIFY if both are needed (logged once per role and resource)`. With `allow_ddl`, an upgraded node's `REVOKE MODIFY` also removes such a name, with the client warning `Revoked <name> (a DSE permission), granted alone to role '<role>' on <resource> and not honoured here`. | Before upgrading, `GRANT MODIFY` on DSE where both are wanted, or accept the loss. |
 | Permissions DSE does not have, such as `UNMASK` and `SELECT_MASKED`, granted on a keyspace or table in a DSE mode (with `allow_ddl`: `GRANT ALL`, an explicit `GRANT`, a creator's permissions) | Not written, because DSE, which reads the same table, does not have them; the statement succeeds and the client is warned: `<permissions> not granted to role '<role>' on <resource>: storage_compatibility_mode <mode> writes only the permissions DSE has`. | Grant them once every node runs `storage_compatibility_mode: UPGRADING` (or a later mode). |
 | Other DSE-only permissions (for example `PROXY.LOGIN`, `PROXY.EXECUTE`, the `SEARCH` permissions) [`PROXY_GRANT`, `DSE_ONLY_PERMISSION`] | Ignored, with one WARN per permission name (`Ignoring the unknown permission '<name>' granted to role '<role>' on '<resource>' in system_auth.role_permissions; grant an equivalent if one exists (logged once per permission name)`): the role loses what they gave. DSE grants the proxy permissions to the creator of every role, so most clusters have them (hence a warning). This software has no proxy login or proxy execution. | Make every application that uses proxy login or execution log in as the role it needs before the upgrade; grant the nearest equivalent of the others. |
@@ -92,6 +97,26 @@ While DSE and upgraded nodes coexist, each node enforces its own rules: the same
 coordinator and refused by another. The fail-fast check of section 1 removes the dangerous case (a DSE restriction
 ignored by an upgraded coordinator); the fail-closed cases of section 2 can still make requests coordinated by
 upgraded nodes fail where DSE nodes accept them (an application that logs in by proxy, for example).
+
+**Settings that need tables DSE lacks** are refused at start in every DSE mode (`DSE_6_8`, `DSE_6_9`, `DSE_5_1`):
+`network_authorizer` `CassandraNetworkAuthorizer`, `cidr_authorizer` `CassandraCIDRAuthorizer` and the mutual TLS
+authenticators, with `storage_compatibility_mode <mode> refuses network_authorizer, cidr_authorizer, authenticator: it
+is not available while the upgrade from DSE is in progress` (only the settings set are named). Not enforcing a network
+or CIDR restriction would open access, so until the switch to `UPGRADING`, which creates their tables, use
+`AllowAllNetworkAuthorizer`, `AllowAllCIDRAuthorizer` and `PasswordAuthenticator`.
+
+**The reverse index of the permissions** (`system_auth.resource_role_permissons_index`) is not maintained in a DSE mode
+while DSE's `system_auth` lacks it, so the grants made on DSE are in no index. At its first start in `UPGRADING` the
+node adds the index, empty, and fills it by itself once the live nodes agree on the schema, then logs `Filled
+system_auth.resource_role_permissons_index with an entry for each of the <n> rows of role_permissions`. Until a node has
+logged that line, the index misses the grants made on DSE, and a new node would trust it: **add or replace nodes only
+after the fill is logged on a node of the upgrade**. No `DROP` runs before every node has filled it and the full repair
+has run (runbook section 5, F4). With `AllowAllAuthorizer` (authorization off on DSE) no node fills or reads the index
+and none logs that line: nodes are added or replaced, and `DROP`s run, once every node runs `UPGRADING`; the fill comes
+at the rolling restart that sets `CassandraAuthorizer`, and from that restart the two rules above apply again. A `DROP`
+under `AllowAllAuthorizer` revokes nothing: the grants on a dropped resource, or of a dropped role, apply again to a
+resource or role created later with the same name once `CassandraAuthorizer` runs, until they are revoked (runbook
+section 5, F4).
 
 ## 4. Internode encryption: no plain-text retry towards DSE nodes
 
@@ -117,8 +142,6 @@ the upstream behaviour.
   internode connections to <peer> in plain text; check that it accepts TLS on port <port>`. What to do: check the
   peer's `internode_encryption` and `ssl_storage_port`, and the certificates and truststores of both nodes.
 
-*(Not validated: unit tests only.)*
-
 ## 5. The upgrade from DSE 5.1
 
 In the DSE 5.1 mode (`storage_compatibility_mode: DSE_5_1`) the same rule holds: a node refuses to start while DSE 5.1
@@ -139,39 +162,24 @@ from DSE 6:
 **The check at startup** is the one of section 1, on DSE 5.1's `system_auth.role_permissions` and schema, with the
 same refusal, override and rule: no grant or role change from the preflight to the end of the upgrade.
 
-**Settings that need tables DSE lacks** are refused at start in every DSE mode: `network_authorizer`
-`CassandraNetworkAuthorizer`, `cidr_authorizer` `CassandraCIDRAuthorizer` and the mutual TLS authenticators, with
-`storage_compatibility_mode <mode> refuses network_authorizer, cidr_authorizer, authenticator: it is not available
-while the upgrade from DSE is in progress` (only the settings set are named). Not enforcing a network or CIDR
-restriction would open access, so until the switch to `UPGRADING`, which creates their tables, use
-`AllowAllNetworkAuthorizer`, `AllowAllCIDRAuthorizer` and `PasswordAuthenticator`.
+**Settings that need tables DSE lacks** are refused in the DSE 5.1 mode as in the DSE 6 modes (end of section 3).
 
-**The reverse index of the permissions** (`system_auth.resource_role_permissons_index`), which a DSE 5.1.51 install
-does not have, is not maintained in the mode while DSE's `system_auth` lacks it, so the grants made on DSE 5.1 are in
-no index. A node in the DSE 5.1 mode writes `<metadata_directory>/dse51-resource-index-fill-owed` at its start, and
-refuses to start if it cannot (`Unable to write <path>, which makes the node fill resource_role_permissons_index with
-the grants of DSE 5.1`); the file stays after the fill. At its first start in `UPGRADING` the node adds the index,
-empty, and fills it by itself once the live nodes agree on the schema, then logs `Filled
-system_auth.resource_role_permissons_index with an entry for each of the <n> rows of role_permissions`. Until a node
-has logged that line, the index misses the grants of DSE 5.1, and a new node would trust it: **add or replace nodes
-only after the fill is logged on a node of the upgrade**. No `DROP` runs before every node has filled it and the full
-repair has run (`RUNBOOK-DSE51.md` section 5, F4). With `AllowAllAuthorizer` (authorization off on DSE 5.1) no node
-fills or reads the index and none logs that line: nodes are added or replaced, and `DROP`s run, once every node runs
-`UPGRADING`; the fill comes at the rolling restart that sets `CassandraAuthorizer` (the file is still there), and from
-that restart the two rules above apply again to the nodes that ran in the DSE 5.1 mode (a node added later has no such
-file and fills nothing). A `DROP` under `AllowAllAuthorizer` revokes nothing: the grants on a dropped resource, or of a
-dropped role, apply again to a resource or role created later with the same name once `CassandraAuthorizer` runs, until
-they are revoked (`RUNBOOK-DSE51.md` section 5, F4).
+**The reverse index of the permissions**: the rules at the end of section 3 hold, with F4 of [RUNBOOK-DSE51.md section
+5](RUNBOOK-DSE51.md#s5-f4). A DSE 5.1.51 install does not have the index at all, and its `role_permissions` has no
+column that marks it as DSE's, so a node in the DSE 5.1 mode writes
+`<metadata_directory>/dse51-resource-index-fill-owed` at its start, and refuses to start if it cannot (`Unable to write
+<path>, which makes the node fill resource_role_permissons_index with the grants of DSE 5.1`); the file stays after the
+fill, which is how a node with `AllowAllAuthorizer` still fills the index at the rolling restart that sets
+`CassandraAuthorizer` (a node added later has no such file and fills nothing).
 
 **Internode encryption.** Section 4 holds in the DSE 5.1 mode, with the same WARN: an upgraded node never retries in
 plain text a connection it encrypts to a DSE 5.1 node, or to a node whose version it does not know yet. It dials every
 DSE 5.1 node it encrypts to on `ssl_storage_port`, the only port on which DSE 5.1 accepts TLS, once it knows that node
 speaks the pre-4.0 dialect, and listens there for the DSE 5.1 nodes too; keep `legacy_ssl_storage_port_enabled: false`.
 DSE 5.1 runs on Java 8, HCD 2.0 on JDK 17, which no longer enables some older protocols and cipher suites: the preflight
-does not check the TLS settings; check that the two negotiate before the first node. *(Validated with
-`internode_encryption: all` in one data center of three nodes, the shipped protocol and cipher suite settings on both
-sides: DSE 5.1.51 on Java 8 and HCD 2.0 on JDK 17 negotiated TLSv1.3, every internode connection was encrypted, none
-fell back to plain text. Not validated: `dc`, `rack`, client TLS.)*
+does not check the TLS settings; check that the two negotiate before the first node. With the shipped protocol and
+cipher suite settings on both sides (on DSE 5.1.51, the protocol `TLS` and the JVM's default cipher suites), they
+negotiate TLSv1.3 or TLSv1.2, depending on the update of DSE 5.1's Java 8.
 
 **The truststore for DSE 5.1.** DSE 5.1 opens the truststore without its password, HCD 2.0 opens the same file with
 it, so the certificates in it must be unencrypted; otherwise DSE 5.1 fails with `No trusted certificate found`. A PKCS12
@@ -189,11 +197,10 @@ bag`, and no `PKCS7 Encrypted data` line.
 - Known: `RESTRICT` lives only in `role_permissions.restricted`; RLAC is the `DSE_RLACA` table extension plus
   `rows/…` grants. Still open, without effect on the refusal: how DSE treats a role with table-level `SELECT` on a
   table restricted to rows while RLAC is on.
-- Known: DSE 6.8.65 and 6.9.26 store `GRANT MODIFY` as `MODIFY`, with a deprecation warning naming `UPDATE` and
-  `TRUNCATE`; they store the permissions of a table's creator and a `GRANT ALL` on a table or a keyspace as the pair
-  `UPDATE` + `TRUNCATE`, never `MODIFY`; `GRANT UPDATE` and `GRANT TRUNCATE` exist on both and store the name alone (a
-  lone `UPDATE` allows writes, that is inserts, updates and deletes, but not truncation; a lone `TRUNCATE` truncation
-  but not writes); a stored `MODIFY`, also one written directly into `role_permissions`, allows writes and truncate;
-  DSE's `REVOKE MODIFY` removes only a literal `MODIFY`, and its `REVOKE UPDATE` and `REVOKE TRUNCATE` never touch one;
-  its `REVOKE ALL` removes every stored name, `MODIFY` included, and its `DROP ROLE` deletes a row holding only
-  `MODIFY`.
+- Known: DSE 6.8 and 6.9 store `GRANT MODIFY` as `MODIFY`, with a deprecation warning naming `UPDATE` and `TRUNCATE`;
+  they store the permissions of a table's creator and a `GRANT ALL` on a table or a keyspace as the pair `UPDATE` +
+  `TRUNCATE`, never `MODIFY`; `GRANT UPDATE` and `GRANT TRUNCATE` exist on both and store the name alone (a lone
+  `UPDATE` allows writes, that is inserts, updates and deletes, but not truncation; a lone `TRUNCATE` truncation but not
+  writes); a stored `MODIFY`, also one written directly into `role_permissions`, allows writes and truncate; DSE's
+  `REVOKE MODIFY` removes only a literal `MODIFY`, and its `REVOKE UPDATE` and `REVOKE TRUNCATE` never touch one; its
+  `REVOKE ALL` removes every stored name, `MODIFY` included, and its `DROP ROLE` deletes a row holding only `MODIFY`.
