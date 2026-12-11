@@ -594,18 +594,18 @@ during the mixed phase") before going on. The checks of 3a and the gate of step 
 
 <a id="s3-staging"></a>**Staging, before 3a.** For each node, put HCD 2.0 on it while DSE still runs, so that nothing is
 downloaded or installed between the drain and HCD 2.0's start; P0 uses it too. HCD 2.0 and `dsepreflight` need a Java
-version HCD 2.0 supports (the versions listed in HCD 2.0's installation documentation); their launchers refuse an older
-one, such as Java 8, before doing anything. First write down the Java DSE runs with (`java -version` as DSE's OS user,
-and the Java that DSE's start-up configuration names, if it names one). If it is not a supported version, stage one,
-`<java>` below, preferably as an unpacked tarball (for example under `/opt`). Run every `dsepreflight` command of this
-runbook with a supported Java, as for any HCD 2.0 tool; HCD 2.0's service gets it from the `PATH` line of its unit
-(section 3b step 3). A distribution's Java package can take over the system's `java` alternative, and DSE would then
-start on that Java on the way back or at a rollback: if it did, set DSE's Java back (`update-alternatives --set java
-<DSE's java>` on Debian and Ubuntu, `alternatives --set java <DSE's java>` on RHEL and its derivatives) and the Java
-that DSE's start-up configuration names to the value written down. Check `<java>/bin/java -version`, and that `java
--version` as DSE's OS user and DSE's start-up configuration still give the Java written down. Unpack the HCD 2.0 tarball
-(for example into `/opt/hcd`), owned by the OS user DSE runs as (`cassandra` for a package install). Keep the tarball
-file on the node until the node is upgraded: the way back of 3b may need it.
+version HCD 2.0 supports; their launchers refuse an older one, such as Java 8, before doing anything. First write down
+the Java DSE runs with (`java -version` as DSE's OS user, and the Java that DSE's start-up configuration names, if it
+names one). If it is not a supported version, stage one, `<java>` below, preferably as an unpacked tarball (for example
+under `/opt`). Run every `dsepreflight` command of this runbook with a supported Java, as for any HCD 2.0 tool; HCD
+2.0's service gets it from the `PATH` line of its unit (section 3b step 3). A distribution's Java package can take over
+the system's `java` alternative, and DSE would then start on that Java on the way back or at a rollback: if it did, set
+DSE's Java back (`update-alternatives --set java <DSE's java>` on Debian and Ubuntu, `alternatives --set java <DSE's
+java>` on RHEL and its derivatives) and the Java that DSE's start-up configuration names to the value written down.
+Check `<java>/bin/java -version`, and that `java -version` as DSE's OS user and DSE's start-up configuration still give
+the Java written down. Unpack the HCD 2.0 tarball (for example into `/opt/hcd`), owned by the OS user DSE runs as
+(`cassandra` for a package install). Keep the tarball file on the node until the node is upgraded: the way back of 3b
+may need it.
 
 ### <a id="s3a"></a>3a. Preflight, before every node (stop on any deviation)
 

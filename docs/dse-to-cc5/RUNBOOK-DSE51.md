@@ -24,7 +24,7 @@ limitations under the License.
 |---|---|
 | From | DataStax Enterprise 5.1.51, DSE core only (the Cassandra workload), the same release on every node, every sstable at the newest format DSE 5.1 writes (`me`) |
 | To | HCD 2.0 with the DSE 5.1 compatibility mode, `storage_compatibility_mode: DSE_5_1` |
-| Build required | The tarball of the HCD 2.0 release that contains the whole DSE compatibility work, its DSE 5.1 part included, run on a Java version HCD 2.0 supports (the versions listed in HCD 2.0's installation documentation; section 1, "Build requirement"; section 3, "Staging, before 3a"). |
+| Build required | The tarball of the HCD 2.0 release that contains the whole DSE compatibility work, its DSE 5.1 part included, run on a Java version HCD 2.0 supports (section 1, "Build requirement"; section 3, "Staging, before 3a"). |
 | Scope | One or more data centers, single-node clusters and data centers of one node included. Clusters without encrypted tables (appendix B). |
 
 ## <a id="brief"></a>The procedure in brief
