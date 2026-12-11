@@ -44,7 +44,7 @@ Everything in this document applies to both source releases, except what this ta
 | Topic | From DSE 6.8 or 6.9 | From DSE 5.1.51 |
 |---|---|---|
 | Protocol a DSE node negotiates by default | `DSE_V2`, which HCD 2.0 does not accept | `DSE_V1`, which HCD 2.0 does not accept |
-| What to pin to native protocol V4 | every driver; `cqlsh` recommended (section 3.2) | every driver, and `cqlsh` (section 3.2) |
+| What to pin to native protocol V4 | every driver, and `cqlsh` for `COPY` (section 3.2) | every driver, and `cqlsh` (section 3.2) |
 | DSE-only client features to turn off | continuous paging, DSE Graph, insights reporting | continuous paging, DSE Graph |
 | Native ports | one port for every node: a second port (`native_transport_port_ssl`) is removed before the upgrade (section 3.5) | the same |
 | Thrift | none | every Thrift client moves to CQL before the upgrade |
@@ -82,10 +82,13 @@ version = 4
 Without it, DSE 5.1.51's `cqlsh` negotiates `DSE_V1` with a DSE 5.1 node and V4 with an upgraded node, connection by
 connection.
 
-From DSE 6: no setting is required; pinning V4 the same way is recommended. DSE's `cqlsh` negotiates its protocol
-version per connection, and `COPY` uses the version of the shell's connection. A `cqlsh` that is not DSE's own (HCD
-2.0's, for example) prints `WARNING: cqlsh was built against <x>, but this server is <y>.  All features may not work!`
-on a DSE node: harmless.
+From DSE 6: pin V4 the same way in every `cqlsh` that runs `COPY`. The shell negotiates its own connection (`DSE_V2`
+with a DSE 6 node, V5 with an upgraded node), and `COPY` passes that version explicitly to its worker connections, so
+the driver does not fall back: an upgraded node refuses `DSE_V2`, and a DSE 6 node refuses V5 (a beta version there).
+Without the pin, `COPY` fails on the nodes of the other release. Remove a DSE protocol pin first (`dse_version` in the
+`[protocol]` section of `cqlshrc`, `--dse-protocol-version`): DSE's `cqlsh` refuses both pins together. A `cqlsh` that
+is not DSE's own (HCD 2.0's, for example) prints `WARNING: cqlsh was built against <x>, but this server is <y>.  All
+features may not work!` on a DSE node: harmless.
 
 ### <a id="before-features"></a>3.3 DSE-only client features
 
@@ -113,14 +116,15 @@ Every node restarts at least three times during the upgrade (section 4.1), one a
   without a valid login, so every client logs in with valid credentials before the upgrade.
 * **Proxy login and proxy execution** do not exist in HCD 2.0: every application that uses them logs in as the role it
   needs before the upgrade.
-* **Client encryption.** The client TLS settings of the nodes stay as they are. A cluster that has a second native port
-  (`native_transport_port_ssl`) moves to one port before the upgrade, in a cutover of every client of that port, with
-  TLS or not: while both ports exist, DSE serves the main port (`native_transport_port`) in plain text only; each node
-  the operator restarts with one port stops serving the second port and serves TLS on the main port. Each team prepares
-  its clients of the second port to connect to the main port (contact points and port; TLS settings unchanged) and
-  confirms it to the operator. In the window agreed with the operator, those clients stop (or accept failures) from the
-  first node's restart until the operator has restarted every node, checked TLS on the main port of each and announced
-  the switch; then they start on the main port. Clients that already use the main port keep working.
+* **Client encryption.** The client TLS settings of the nodes stay as they are, except `optional` during the cutover
+  below. A cluster that has a second native port (`native_transport_port_ssl`) moves to one port before the upgrade, in
+  a cutover of every client of that port, with TLS or not: while both ports exist, DSE serves the main port
+  (`native_transport_port`) in plain text only; each node the operator restarts with one port stops serving the second
+  port and serves TLS on the main port. Each team prepares its clients of the second port to connect to the main port
+  (contact points and port; TLS settings unchanged) and confirms it to the operator. In the window agreed with the
+  operator, those clients stop (or accept failures) from the first node's restart until the operator has restarted every
+  node, checked TLS on the main port of each and announced the switch; then they start on the main port. Clients that
+  already use the main port keep working.
 * **Grants that stop working.** HCD 2.0 does not read some of DSE's grants, and the role then loses what they gave:
   DSE-only permissions and resources (for example the `SEARCH` permissions, `search/…` and `rpc/…` resources) and,
   from DSE 6, an `UPDATE` or a `TRUNCATE` granted alone on a table or keyspace (the two granted together work, as
@@ -159,7 +163,8 @@ The operator changes these on DSE before the upgrade; the applications must be r
 
 Before the first node is upgraded, confirm for each application:
 
-1. every driver pins native protocol V4 (and every `cqlsh` from DSE 5.1);
+1. every driver pins native protocol V4 (and every `cqlsh` from DSE 5.1, and, from DSE 6, every `cqlsh` that runs
+   `COPY`);
 2. continuous paging, DSE Graph and insights reporting are off;
 3. several contact points, the data-center-aware policy with the local data center, and the retry rules of section 3.4;
 4. internal authentication with valid credentials, no proxy login or execution, no reliance on the grants, `RESTRICT` or
