@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.12)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.13)
 
-> **Version 2.12, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
+> **Version 2.13, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
 > to check it, and when to stop. Each section ends with a "Details" link to the reference, with the rationale and the
 > edge cases: [`RUNBOOK-REFERENCE.md`](RUNBOOK-REFERENCE.md). Section, item, step and check numbers are the same in both
 > files.
@@ -105,7 +105,8 @@ Details: [reference, "The procedure in brief"](RUNBOOK-REFERENCE.md#brief).
 * Every step is done by hand on each node. Each step says what to do, how to check it and what to do otherwise. On any
   deviation that a step does not cover: stop, keep the cluster as it is and report to the upgrade owner.
 * Read before planning: "The procedure in brief", "Security first", "Stopping a node", section 0, appendix B (the DSE
-  features to remove) and appendix C (drivers). Appendix A lists the error and refusal texts with their remedies.
+  features to remove) and appendix C (the client applications). Appendix A lists the error and refusal texts with their
+  remedies.
 * Order: section 1 once; for each node, section 3 (staging), 3a and 3b, with section 2's value set in 3b step 3 and its
   check made after the node's first flush of an SAI-indexed table; after the last node, section 5. Section 4 rolls one
   node back at any time before the switch to `UPGRADING`. Section 6 is troubleshooting.
@@ -317,7 +318,8 @@ are done. Do them in this order:
 **Step 1.** Appendix B and items 1, 1b and 2: remove or disable on DSE what this software does not support (schema and
 access-control changes, so before item 0).
 
-**Step 2.** Appendix C: driver settings (P8).
+**Step 2.** Appendix C: give [CLIENTS.md](CLIENTS.md) to the application teams and get each team's confirmation
+(its section 3.7) before the first node (P8).
 
 <a id="s1-order-2b"></a>**Step 2b.** The `dse.yaml` and `cassandra.yaml` changes of steps 0 and 1
 (`allow_row_level_security`, `scheme_permissions`, `transitional_mode`, `transparent_data_encryption_options`,
@@ -626,7 +628,7 @@ Details: [reference, section 3](RUNBOOK-REFERENCE.md#s3).
   `DSE_6_9` (6.9), and under `DSE peers` one line per DSE node of every data center (`<address>:<port> release
   4.0.0.<build>, NET_VERSION <n>, DSE <version>`); no `<host id>-<ts>-v1.hints` file in its hints directory but those
   for hosts not in the ring that section 3b step 0 stopped on (none expected).
-- <a id="s3a-p8"></a>P8. Every driver pins native protocol V4 (appendix C).
+- <a id="s3a-p8"></a>P8. Every driver pins native protocol V4, as the application teams confirmed (appendix C).
 - <a id="s3a-p9"></a>P9. Monitoring green (no failed request, no wrong read); DSE's schema version
   (`nodetool describecluster` on a DSE node) is the one written down at section 1 item 0; no upgraded node shows a
   `schema push (ignored)` line in `nodetool compatstatus` (section 0).
@@ -1931,25 +1933,7 @@ Everything below is done on DSE, before section 1 item 0. "Blocks" means the pre
 
 Details: [reference, appendix B](RUNBOOK-REFERENCE.md#b).
 
-## <a id="c"></a>Appendix C. Driver requirements
+## <a id="c"></a>Appendix C. Client applications
 
-* **Pin native protocol V4** on every client for the whole mixed phase (P8): DSE negotiates `DSE_V2` by default and HCD
-  2.0 accepts V3 to V5, and V6 as a beta. For example, Java driver 4.x `advanced.protocol.version = V4`; Python driver
-  `Cluster(protocol_version=4)`. Keep the pin until the switch to `UPGRADING`.
-* **DSE-only client features** (continuous paging, DSE Graph, insights reporting): turn them off before the first node.
-* **Retries.** A request refused with `Server is shutting down` was not run: the Python driver 3.29 retries it on the
-  next host; the Java driver 4.x only for statements marked idempotent; for other drivers, check their retry policy.
-  List several contact points and do not pin statements to one host.
-* **Prepared statements.** During the rolling restart to `UPGRADING`, a fully qualified statement prepared on a
-  session with a keyspace gets one ID on the nodes still in the DSE mode and another on the nodes already in
-  `UPGRADING`, so a driver that prepares it again on a node of the other kind can fail the request with an ID
-  mismatch; this stops once every node runs `UPGRADING`. A statement prepared on a session without a keyspace keeps
-  the same ID on both kinds of node.
-* **Serial reads.** Handle a `WriteTimeout` of write type `CAS` (V4) or `CAS_WRITE_UNKNOWN` (V5) to a serial read as a
-  `ReadTimeout` (section 0).
-* **Load balancing.** The drivers' data-center-aware policy with the local data center set. With several data centers:
-  `LOCAL_QUORUM` and `LOCAL_SERIAL` in a data center being upgraded, not `LOCAL_ONE`; `EACH_QUORUM` and `QUORUM` work.
-* **Authentication.** HCD 2.0 announces `org.apache.cassandra.auth.PasswordAuthenticator`; the plain-text authenticator
-  works with both products. Proxy login is not available.
-
-Details: [reference, appendix C](RUNBOOK-REFERENCE.md#c).
+The requirements of the drivers, `cqlsh` and the applications, and what applications see during and after the upgrade,
+are in [CLIENTS.md](CLIENTS.md): give it to the application teams at step 2 of the order of work (section 1).

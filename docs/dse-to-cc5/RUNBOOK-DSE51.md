@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.9)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.10)
 
-> **Version 1.9, not for production.** It is the operator's text for the upgrade from DSE 5.1.51; the upgrade from DSE
+> **Version 1.10, not for production.** It is the operator's text for the upgrade from DSE 5.1.51; the upgrade from DSE
 > 6.8 or 6.9 is [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md), which this file follows in its structure and cites where a step is
 > the same.
 
@@ -95,10 +95,10 @@ flowchart TD
 * Every step is done by hand on each node. Each step says what to do, how to check it and what to do otherwise. On any
   deviation that a step does not cover: stop, keep the cluster as it is and report to the upgrade owner.
 * Read before planning: "The procedure in brief", "Security first", "Stopping a node", section 0, appendix B (what to
-  remove on DSE 5.1) and appendix C (drivers). Appendix A lists the refusals and warnings an operator can meet in the
-  DSE 5.1 mode, each with what to do; most refusals do not say it themselves. A text it does not list is one shared with
-  the upgrade from DSE 6: look it up in [RUNBOOK-DSE6.md appendix A](RUNBOOK-DSE6.md#a), reading `DSE_5_1` where it
-  reads `<mode>`, and take the same remedy.
+  remove on DSE 5.1) and appendix C (the client applications). Appendix A lists the refusals and warnings an operator
+  can meet in the DSE 5.1 mode, each with what to do; most refusals do not say it themselves. A text it does not list is
+  one shared with the upgrade from DSE 6: look it up in [RUNBOOK-DSE6.md appendix A](RUNBOOK-DSE6.md#a), reading
+  `DSE_5_1` where it reads `<mode>`, and take the same remedy.
 * Order: section 1 once; for each node, section 3 (staging), 3a and 3b; after the last node, section 5. Section 4 rolls
   one node back at any time before the switch to `UPGRADING`. Section 6 is troubleshooting.
 * Neither `dsepreflight` nor HCD 2.0's messages cite a section of this file, and the tool's findings carry no remedy:
@@ -219,7 +219,8 @@ and before any restart of this section).
 **Step 3.** The rest of item 2, items 1, 1b, 3 and 4 and appendix B: remove or change on DSE 5.1 what this software does
 not support (schema and access-control changes, so before item 0; `DROP COMPACT STORAGE` only after step 2).
 
-**Step 4.** Appendix C: drivers and `cqlsh`.
+**Step 4.** Appendix C: give [CLIENTS.md](CLIENTS.md) to the application teams and get each team's confirmation
+(its section 3.7) before the first node (P7).
 
 **Step 5.** The `dse.yaml` and `cassandra.yaml` changes of step 3 (`start_rpc: false`, one native port,
 `allow_row_level_security: false`, `transparent_data_encryption_options`, `system_info_encryption` and
@@ -430,7 +431,8 @@ tarball file on the node until the node is upgraded.
   and under `DSE peers` one line per DSE 5.1 node, `<address>:<port> release 3.11.3.5151, NET_VERSION 11`, followed by
   `, DSE 5.1.51` when the node gossips its DSE version; no `schema push (ignored)` line under
   `Requests refused (upgrade)`.
-- <a id="s3a-p7"></a>P7. Every driver pins native protocol V4, and `cqlsh` too (appendix C).
+- <a id="s3a-p7"></a>P7. Every driver pins native protocol V4, and `cqlsh` too, as the application teams confirmed
+  (appendix C).
 - <a id="s3a-p8"></a>P8. Monitoring green (no failed request, no wrong read).
 
 ### <a id="s3b"></a>3b. The node itself
@@ -1131,19 +1133,7 @@ brackets); "refuses" means an upgraded node also refuses to start, "fails" that 
 | Proxy login or execution used by applications (DSE 5.1 grants it to the creator of every role: harmless otherwise) | make the applications log in as the role they need | warns [`PROXY_GRANT`] |
 | DSE snitches (`DseSimpleSnitch`, `DseDelegateSnitch`) | the snitch of the mapping of [RUNBOOK-DSE6.md section 3b step 3](RUNBOOK-DSE6.md#s3b-step3), with the node's data center and rack | warns [`SNITCH`, `EC2_NAMING`] |
 
-## <a id="c"></a>Appendix C. Driver and `cqlsh` requirements
+## <a id="c"></a>Appendix C. Client applications
 
-* **Pin native protocol V4** on every client for the whole mixed phase: DSE 5.1 negotiates `DSE_V1` by default, which
-  HCD 2.0 does not accept (it accepts V3 to V5, and V6 as a beta). Java driver 4.x `advanced.protocol.version = V4`;
-  Python driver `Cluster(protocol_version=4)`. Keep the pin until the switch to `UPGRADING`.
-* **`cqlsh`**: pin protocol V4 in `cqlshrc` (`[connection]`, `protocol_version = 4`); otherwise it negotiates `DSE_V1`
-  with a DSE 5.1 node and V4 with an upgraded node, connection by connection.
-* **No continuous paging** and no other DSE-only client feature (DSE Graph): turn them off before the first node.
-* **One native port** for every node (section 1 item 4).
-* **No Thrift client** (section 1 item 3).
-* **Prepared statements.** During the rolling restart to `UPGRADING`, a fully qualified statement prepared on a
-  session with a keyspace gets one ID on the nodes still in the DSE mode and another on the nodes already in
-  `UPGRADING`, so a driver that prepares it again on a node of the other kind can fail the request with an ID
-  mismatch; this stops once every node runs `UPGRADING`. A statement prepared on a session without a keyspace keeps
-  the same ID on both kinds of node.
-* **Retries, serial reads, load balancing, authentication:** as [RUNBOOK-DSE6.md appendix C](RUNBOOK-DSE6.md#c).
+The requirements of the drivers, `cqlsh` and the applications, and what applications see during and after the upgrade,
+are in [CLIENTS.md](CLIENTS.md): give it to the application teams at step 4 of the order of work (section 1).
