@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.18)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.19)
 
-> **Version 2.18, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
+> **Version 2.19, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
 > to check it, and when to stop.
 >
 > **Upgrading from DSE 5.1?** This runbook covers the upgrade from DSE 6.8 and 6.9 only. The upgrade from DSE 5.1.51

@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Client applications: the in-place upgrade from DSE 5.1, 6.8 and 6.9 to HCD 2.0 (version 1.3)
+# <a id="header"></a>Client applications: the in-place upgrade from DSE 5.1, 6.8 and 6.9 to HCD 2.0 (version 1.4)
 
-> **Version 1.3, not for production.** For the teams that develop and run the applications of a cluster that is
+> **Version 1.4, not for production.** For the teams that develop and run the applications of a cluster that is
 > upgraded in place from DataStax Enterprise (DSE) 5.1.51, 6.8 or 6.9 to HCD 2.0: what to change before the upgrade,
 > what the applications see while it runs, and what changes after it. The cluster's operator follows a runbook of their
 > own and asks each application team to confirm, before the first node is upgraded, that everything under "Before the
