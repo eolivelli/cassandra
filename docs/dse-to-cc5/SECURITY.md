@@ -17,12 +17,12 @@ limitations under the License.
 # Security: DSE access controls this software does not enforce, and internode encryption
 
 **Read this before upgrading a DSE cluster.** Sections 1 to 4 are written for the upgrade from DSE 6.8 and 6.9; section
-5 says what differs for the upgrade from DSE 5.1.51, whose procedure is `RUNBOOK-DSE51.md`. The runbook (`RUNBOOK.md`,
-version 2.10, with its reference `RUNBOOK-REFERENCE.md`) reproduces these rules in its section "Security first"; the
-preflight tool (`dsepreflight`, runbook section 1 item 0) blocks on every control of section 1 below and warns on the
-controls of section 2 that carry a code in brackets (except LDAP, Kerberos and LDAP role management, which block,
-`AUTH_SCHEME`), and an upgraded node refuses to start on the controls it can see in its own replica and schema (section
-1).
+5 says what differs for the upgrade from DSE 5.1.51, whose procedure is `RUNBOOK-DSE51.md`. The runbook
+(`RUNBOOK-DSE6.md`, version 2.10, with its reference `RUNBOOK-REFERENCE.md`) reproduces these rules in its section
+"Security first"; the preflight tool (`dsepreflight`, runbook section 1 item 0) blocks on every control of section 1
+below and warns on the controls of section 2 that carry a code in brackets (except LDAP, Kerberos and LDAP role
+management, which block, `AUTH_SCHEME`), and an upgraded node refuses to start on the controls it can see in its own
+replica and schema (section 1).
 
 Sections 1 to 3 are about DSE's access controls; section 4 is about internode encryption during the upgrade; section 5
 is the upgrade from DSE 5.1.

@@ -16,9 +16,9 @@ limitations under the License.
 
 # <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.7)
 
-> **Version 1.7, not for production.** What was run is in the Validated list below; the rest is not validated. It is
-> the operator's text for the upgrade from DSE 5.1.51; the upgrade from DSE 6.8 or 6.9 is [RUNBOOK.md](RUNBOOK.md),
-> which this file follows in its structure and cites where a step is the same.
+> **Version 1.7, not for production.** What was run is in the Validated list below; the rest is not validated. It is the
+> operator's text for the upgrade from DSE 5.1.51; the upgrade from DSE 6.8 or 6.9 is
+> [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md), which this file follows in its structure and cites where a step is the same.
 
 | | |
 |---|---|
@@ -151,9 +151,9 @@ flowchart TD
   deviation that a step does not cover: stop, keep the cluster as it is and report to the upgrade owner.
 * Read before planning: "The procedure in brief", "Security first", "Stopping a node", section 0, appendix B (what to
   remove on DSE 5.1) and appendix C (drivers). Appendix A lists the refusals and warnings an operator can meet in the
-  DSE 5.1 mode, each with what to do; the refusals do not say it themselves. A text it does not list is one shared
-  with the upgrade from DSE 6: look it up in [RUNBOOK.md appendix A](RUNBOOK.md#a), reading `DSE_5_1` where it reads
-  `<mode>`, and take the same remedy.
+  DSE 5.1 mode, each with what to do; the refusals do not say it themselves. A text it does not list is one shared with
+  the upgrade from DSE 6: look it up in [RUNBOOK-DSE6.md appendix A](RUNBOOK-DSE6.md#a), reading `DSE_5_1` where it
+  reads `<mode>`, and take the same remedy.
 * Order: section 1 once; for each node, section 3 (staging), 3a and 3b; after the last node, section 5. Section 4 rolls
   one node back at any time before the switch to `UPGRADING`. Section 6 is troubleshooting.
 * Neither `dsepreflight` nor HCD 2.0's messages cite a section of this file, and the tool's findings carry no remedy:
@@ -183,7 +183,7 @@ here would grant access after the upgrade, so the upgrade fails fast on them:
    `UPGRADING`.
 3. **Authentication:** only DSE's internal scheme. LDAP, Kerberos and LDAP role management block the upgrade
    (preflight); the classes become `PasswordAuthenticator`, `CassandraRoleManager` and `CassandraAuthorizer` (the
-   security classes of [RUNBOOK.md section 3b step 3](RUNBOOK.md#s3b-step3)).
+   security classes of [RUNBOOK-DSE6.md section 3b step 3](RUNBOOK-DSE6.md#s3b-step3)).
 4. **From the preflight until the end of the upgrade, run no `GRANT`, `REVOKE`, `RESTRICT ROWS` or `UNRESTRICT ROWS`
    and no role change on any node.** An upgraded node checks DSE 5.1's access controls once, at its start, on its own
    replica of `system_auth.role_permissions` and on the schema; the other replicas were checked by the preflight run on
@@ -200,9 +200,9 @@ here would grant access after the upgrade, so the upgrade fails fast on them:
 
 ## <a id="stop"></a>Stopping a node
 
-As [RUNBOOK.md, "Stopping a node"](RUNBOOK.md#stop): `nodetool disablebinary`, wait 15 s, `nodetool drain` (exit 0 and
-`DRAINED` in `system.log`), then stop the node. On DSE 5.1, `dse cassandra-stop` also drains. With Thrift off
-(section 1 item 3) there is no Thrift port to close.
+As [RUNBOOK-DSE6.md, "Stopping a node"](RUNBOOK-DSE6.md#stop): `nodetool disablebinary`, wait 15 s, `nodetool drain`
+(exit 0 and `DRAINED` in `system.log`), then stop the node. On DSE 5.1, `dse cassandra-stop` also drains. With Thrift
+off (section 1 item 3) there is no Thrift port to close.
 
 ## <a id="s0"></a>0. Known limitations
 
@@ -218,7 +218,7 @@ As [RUNBOOK.md, "Stopping a node"](RUNBOOK.md#stop): `nodetool disablebinary`, w
   the base tables keep their data. The preflight blocks on them (`MATERIALIZED_VIEW`), an upgraded node refuses to start
   while the schema holds one, and the DSE 5.1 mode refuses `CREATE MATERIALIZED VIEW`, even with `allow_ddl` (appendix
   A). Once every node runs `UPGRADING`, views can be created again as HCD 2.0 views
-  ([RUNBOOK.md section 0](RUNBOOK.md#s0)).
+  ([RUNBOOK-DSE6.md section 0](RUNBOOK-DSE6.md#s0)).
 * **No SAI during the upgrade.** DSE 5.1 has no SAI. An upgraded node refuses a `CREATE INDEX` as a schema change;
   started with `allow_ddl` it does not refuse an SAI index, which no DSE 5.1 node receives: create none. SAI indexes are
   created after the switch to `UPGRADING`.
@@ -236,13 +236,13 @@ As [RUNBOOK.md, "Stopping a node"](RUNBOOK.md#stop): `nodetool disablebinary`, w
   index of a class HCD 2.0 cannot load, SASI among them, makes its start fail when the keyspace is opened. If it
   happens: upgrade no further node and report to the upgrade owner.
 * **Serial reads under contention** coordinated by an upgraded node can fail with a `WriteTimeout` (write type `CAS`),
-  as [RUNBOOK.md section 0](RUNBOOK.md#s0) says for DSE 6: applications handle it as a `ReadTimeout` of a serial read;
-  it stays after the switch to `UPGRADING` while `paxos_variant` is `v1`.
-* **Some reads are refused** by an upgraded coordinator in the DSE 5.1 mode (the features of [RUNBOOK.md appendix
-  A.8](RUNBOOK.md#a8), refused with `storage_compatibility_mode DSE_5_1 refuses read with <feature>: it is not available
-  while the upgrade from DSE is in progress`): change the query or wait for the switch to `UPGRADING`. **A read at `ONE`
-  answered by an upgraded replica can be stale**: DSE 5.1 does not deliver hints to upgraded nodes during the upgrade
-  (section 3b, "Hints during the mixed phase").
+  as [RUNBOOK-DSE6.md section 0](RUNBOOK-DSE6.md#s0) says for DSE 6: applications handle it as a `ReadTimeout` of a
+  serial read; it stays after the switch to `UPGRADING` while `paxos_variant` is `v1`.
+* **Some reads are refused** by an upgraded coordinator in the DSE 5.1 mode (the features of [RUNBOOK-DSE6.md appendix
+  A.8](RUNBOOK-DSE6.md#a8), refused with `storage_compatibility_mode DSE_5_1 refuses read with <feature>: it is not
+  available while the upgrade from DSE is in progress`): change the query or wait for the switch to `UPGRADING`. **A
+  read at `ONE` answered by an upgraded replica can be stale**: DSE 5.1 does not deliver hints to upgraded nodes during
+  the upgrade (section 3b, "Hints during the mixed phase").
 
 ## <a id="s1"></a>1. Before the first node
 
@@ -281,7 +281,7 @@ these changes was needed, no restart is needed: write that down.
 item 0).
 
 **Step 6.** With several data centers: write down the order of the data centers and, in each, the nodes that are not
-seeds, then the seeds, as [RUNBOOK.md section 3](RUNBOOK.md#s3-order-dc) says.
+seeds, then the seeds, as [RUNBOOK-DSE6.md section 3](RUNBOOK-DSE6.md#s3-order-dc) says.
 
 **Step 7.** Item 0: the preflight on every DSE 5.1 node, the aggregate, the schema version written down.
 
@@ -351,21 +351,21 @@ to load the schema while a table names a compaction class it does not have. A gr
 with another replication are not one.
 
 <a id="s1-item2"></a>**2. Every sstable at `me`, and the schema HCD 2.0 needs.** First, on DSE 5.1, every materialized
-view: `DROP MATERIALIZED VIEW <ks>.<view>` (`MATERIALIZED_VIEW`; list them with
-`SELECT keyspace_name, view_name FROM system_schema.views;`), so that `upgradesstables` does not rewrite them. The
-in-place upgrade does not support materialized views, and an upgraded node refuses to start while the schema holds one.
-The base tables keep their data; the applications read the base table or a table they maintain instead; once every node
-runs `UPGRADING`, views can be created again as HCD 2.0 views ([RUNBOOK.md section 0](RUNBOOK.md#s0)). Repair first a
-leftover row beside a view (`VIEW_TABLE_ROW`, section 6): the view's drop fails on that node while the row is there.
-With `auto_snapshot` on, DSE keeps a snapshot of each dropped view (`nodetool listsnapshots`); remove only that one, by
-its tag, with `nodetool clearsnapshot -t <tag> -- <keyspace>`, never `nodetool clearsnapshot` without a tag, which
-removes every snapshot of the node. Then, on every DSE 5.1 node: `nodetool upgradesstables` (every keyspace), until
-`find <data_dir> -name '*-Data.db' -not -path '*/snapshots/*' -not -path '*/backups/*' | grep -v '/me-'` prints nothing;
-the preflight blocks on any other version (`SSTABLE_FORMAT`). Then, on every DSE 5.1 node, one node at a time:
-`nodetool scrub --reinsert-overflowed-ttl`, which rewrites the cells whose expiration time a TTL set past 2038
-overflowed when an earlier release wrote them: such a cell, sent by an upgraded node, fails the read of a DSE 5.1
-coordinator. The scrub first takes a `pre-scrub-<timestamp>` snapshot of each table (not with `-ns`), which keeps the
-space of the sstables it rewrites: remove those snapshots by their tag once the scrub succeeded. Then, on DSE 5.1:
+view: `DROP MATERIALIZED VIEW <ks>.<view>` (`MATERIALIZED_VIEW`; list them with `SELECT keyspace_name, view_name FROM
+system_schema.views;`), so that `upgradesstables` does not rewrite them. The in-place upgrade does not support
+materialized views, and an upgraded node refuses to start while the schema holds one. The base tables keep their data;
+the applications read the base table or a table they maintain instead; once every node runs `UPGRADING`, views can be
+created again as HCD 2.0 views ([RUNBOOK-DSE6.md section 0](RUNBOOK-DSE6.md#s0)). Repair first a leftover row beside a
+view (`VIEW_TABLE_ROW`, section 6): the view's drop fails on that node while the row is there. With `auto_snapshot` on,
+DSE keeps a snapshot of each dropped view (`nodetool listsnapshots`); remove only that one, by its tag, with `nodetool
+clearsnapshot -t <tag> -- <keyspace>`, never `nodetool clearsnapshot` without a tag, which removes every snapshot of the
+node. Then, on every DSE 5.1 node: `nodetool upgradesstables` (every keyspace), until `find <data_dir> -name '*-Data.db'
+-not -path '*/snapshots/*' -not -path '*/backups/*' | grep -v '/me-'` prints nothing; the preflight blocks on any other
+version (`SSTABLE_FORMAT`). Then, on every DSE 5.1 node, one node at a time: `nodetool scrub --reinsert-overflowed-ttl`,
+which rewrites the cells whose expiration time a TTL set past 2038 overflowed when an earlier release wrote them: such a
+cell, sent by an upgraded node, fails the read of a DSE 5.1 coordinator. The scrub first takes a `pre-scrub-<timestamp>`
+snapshot of each table (not with `-ns`), which keeps the space of the sstables it rewrites: remove those snapshots by
+their tag once the scrub succeeded. Then, on DSE 5.1:
    * every `COMPACT STORAGE` table: `ALTER TABLE <ks>.<table> DROP COMPACT STORAGE` (it needs every sstable at `me`, so
      after `upgradesstables`; adapt the applications to the table's new columns first) (`COMPACT_STORAGE`);
    * every SASI index: `DROP INDEX`; create an SAI index after the switch to `UPGRADING` if needed
@@ -420,7 +420,7 @@ options from `dse_security` at each new login, which with its default of one rep
 the replica of that role's row is down (sessions already open go on): `dse_security` follows the same rule, with one
 data center too; the preflight does not check it. The preflight blocks while a data center has no replica of
 `system_auth` or fewer nodes than its `LOCAL_QUORUM` needs (`SYSTEM_AUTH_REPLICATION`). The rule and the steps are those
-of [RUNBOOK.md section 1 item 7](RUNBOOK.md#s1-item7): on DSE 5.1, before item 0, `ALTER KEYSPACE` to
+of [RUNBOOK-DSE6.md section 1 item 7](RUNBOOK-DSE6.md#s1-item7): on DSE 5.1, before item 0, `ALTER KEYSPACE` to
 `NetworkTopologyStrategy` with replicas in every data center (three, or as many as its nodes if fewer, recommended), as
 a superuser, `system_auth` last, then `nodetool repair -full system_auth` on every node, one at a time, and after it
 `nodetool repair -full <keyspace>` for each other keyspace the same way. Until the repair of `system_auth` DSE 5.1 can
@@ -433,22 +433,22 @@ small clusters can be upgraded as they are.
 ## <a id="s2"></a>2. No SAI during the upgrade
 
 Nothing to set, as in the upgrade from DSE 6, where `storage_compatibility_mode` selects the SAI on-disk version
-([RUNBOOK.md section 2](RUNBOOK.md#s2)). DSE 5.1 has no SAI: do not add `-Dcassandra.sai.latest.version`, and create no
-SAI index until the switch to `UPGRADING` (an upgraded node refuses it in the DSE 5.1 mode).
+([RUNBOOK-DSE6.md section 2](RUNBOOK-DSE6.md#s2)). DSE 5.1 has no SAI: do not add `-Dcassandra.sai.latest.version`, and
+create no SAI index until the switch to `UPGRADING` (an upgraded node refuses it in the DSE 5.1 mode).
 
 ## <a id="s3"></a>3. Per node
 
-<a id="s3-order-dc"></a>**Order across data centers.** As [RUNBOOK.md section 3](RUNBOOK.md#s3-order-dc): one data
-center at a time, one node at a time, the seeds of each data center last; a data center with a rolled-back node finished
-before any other node is upgraded; no step while a data center is down.
+<a id="s3-order-dc"></a>**Order across data centers.** As [RUNBOOK-DSE6.md section 3](RUNBOOK-DSE6.md#s3-order-dc): one
+data center at a time, one node at a time, the seeds of each data center last; a data center with a rolled-back node
+finished before any other node is upgraded; no step while a data center is down.
 
-<a id="s3-staging"></a>**Staging, before 3a.** As [RUNBOOK.md, "Staging, before 3a"](RUNBOOK.md#s3-staging): JDK 17 as
-an unpacked tarball (for example `/opt/jdk17`) or as a package, as long as DSE 5.1, its tools and its `nodetool` keep
-running on DSE's Java 8 (DSE 5.1 starts on Java 8 only, and its `nodetool` refuses JDK 17): a package must not take over
-the `java` DSE 5.1 runs with, or, if it does, the default `java` is set back to Java 8 and HCD 2.0 gets JDK 17 through
-its `JAVA_HOME`; write down the Java DSE runs with and check it again after the staging. Unpack HCD 2.0 (for example
-into `/opt/hcd`), owned by the OS user DSE runs as (`cassandra` for a package install). Keep the tarball file on the
-node until the node is upgraded.
+<a id="s3-staging"></a>**Staging, before 3a.** As [RUNBOOK-DSE6.md, "Staging, before 3a"](RUNBOOK-DSE6.md#s3-staging):
+JDK 17 as an unpacked tarball (for example `/opt/jdk17`) or as a package, as long as DSE 5.1, its tools and its
+`nodetool` keep running on DSE's Java 8 (DSE 5.1 starts on Java 8 only, and its `nodetool` refuses JDK 17): a package
+must not take over the `java` DSE 5.1 runs with, or, if it does, the default `java` is set back to Java 8 and HCD 2.0
+gets JDK 17 through its `JAVA_HOME`; write down the Java DSE runs with and check it again after the staging. Unpack HCD
+2.0 (for example into `/opt/hcd`), owned by the OS user DSE runs as (`cassandra` for a package install). Keep the
+tarball file on the node until the node is upgraded.
 
 ### <a id="s3a"></a>3a. Checks before every node (stop on any deviation)
 
@@ -497,17 +497,18 @@ to copy.
 that it succeeded (exit 0 and `DRAINED`); write down its UTC time; stop DSE.
 
 <a id="s3b-step3"></a>**3.** Make sure DSE cannot start on this node again, and create HCD 2.0's service unit, as
-[RUNBOOK.md section 3b step 3](RUNBOOK.md#s3b-step3) says (`systemctl disable dse`, the drop-in `hcd-upgraded.conf` with
-`RefuseManualStart=yes`, `/etc/systemd/system/hcd.service` with `JAVA_HOME=<jdk17>`). In HCD 2.0's `conf/cassandra.yaml`
-carry DSE's settings as the mapping of [RUNBOOK.md section 3b step 3](RUNBOOK.md#s3b-step3) says (`cluster_name`,
-`num_tokens` and the tokens, the partitioner, the addresses and ports, with `storage_port`, `ssl_storage_port` and
-`native_transport_port` as DSE's, the seeds, the snitch mapped as that table says and `cassandra-rackdc.properties` with
-the data center and rack of the node's `system.local`, the authentication classes mapped, `internode_compression`,
-`client_encryption_options`, `saved_caches_directory`, `cdc_raw_directory`; with internode TLS,
-`server_encryption_options` with the keys HCD 2.0 accepts, DSE 5.1's `store_type` among them; HCD 2.0 opens the same
-truststore with its password, while DSE 5.1 loads it without one, so a PKCS12 truststore DSE 5.1 trusts its peers with
-already holds its certificates unencrypted: [SECURITY.md](SECURITY.md) section 5 gives the recipe) and set these
-keys where the shipped file has them (do not add a second copy; uncomment those it has commented out):
+[RUNBOOK-DSE6.md section 3b step 3](RUNBOOK-DSE6.md#s3b-step3) says (`systemctl disable dse`, the drop-in
+`hcd-upgraded.conf` with `RefuseManualStart=yes`, `/etc/systemd/system/hcd.service` with `JAVA_HOME=<jdk17>`). In HCD
+2.0's `conf/cassandra.yaml` carry DSE's settings as the mapping of [RUNBOOK-DSE6.md section 3b step
+3](RUNBOOK-DSE6.md#s3b-step3) says (`cluster_name`, `num_tokens` and the tokens, the partitioner, the addresses and
+ports, with `storage_port`, `ssl_storage_port` and `native_transport_port` as DSE's, the seeds, the snitch mapped as
+that table says and `cassandra-rackdc.properties` with the data center and rack of the node's `system.local`, the
+authentication classes mapped, `internode_compression`, `client_encryption_options`, `saved_caches_directory`,
+`cdc_raw_directory`; with internode TLS, `server_encryption_options` with the keys HCD 2.0 accepts, DSE 5.1's
+`store_type` among them; HCD 2.0 opens the same truststore with its password, while DSE 5.1 loads it without one, so a
+PKCS12 truststore DSE 5.1 trusts its peers with already holds its certificates unencrypted: [SECURITY.md](SECURITY.md)
+section 5 gives the recipe) and set these keys where the shipped file has them (do not add a second copy; uncomment
+those it has commented out):
    ```
    storage_compatibility_mode: DSE_5_1
    sstable:
@@ -653,10 +654,10 @@ version FROM system.batches;` shows no row older than about two minutes (else `n
 again): the restore replaces `system.batches`. `nodetool replaybatchlog` fails while a batch is kept for its version
 (ERROR `Batch <id> of system.batches was written by another version of the software, …`), or at a batch that cannot be
 decoded (`Batch <id> of system.batches (messaging version <v>) cannot be decoded; …`), and names it; such a batch stays:
-save it and report it to the upgrade owner ([RUNBOOK.md section 6](RUNBOOK.md#s6-batch)), and delete it only once its
-writes are found on their replicas or the upgrade owner accepts their loss; until then the rollback check blocks
-(`PENDING_BATCHES`). A repair (F3, or on DSE 5.1 once no node runs HCD 2.0) restores only the writes that reached at
-least one replica.
+save it and report it to the upgrade owner ([RUNBOOK-DSE6.md section 6](RUNBOOK-DSE6.md#s6-batch)), and delete it only
+once its writes are found on their replicas or the upgrade owner accepts their loss; until then the rollback check
+blocks (`PENDING_BATCHES`). A repair (F3, or on DSE 5.1 once no node runs HCD 2.0) restores only the writes that reached
+at least one replica.
 
 <a id="s4-step1"></a>**1.** `nodetool disablebinary`, then wait 15 s.
 
@@ -688,10 +689,10 @@ and DSE 5.1 not started, run the two rollback modes of the tool, from `<hcd>`, a
    both again after its next drain and stop: the Paxos files list the rounds of the earlier stop.
    * `--paxos-rollback` lists the node's open Paxos rounds and the partitions whose commit the snapshot lacks, and
      writes their serial reads to `/tmp/paxos-reads.cql`, `/tmp/paxos-reads-local-serial.cql` and
-     `/tmp/paxos-reads-after-start.cql`, as [RUNBOOK.md section 4 steps 5 and 6](RUNBOOK.md#s4-step5) say, its options,
-     its replication rules and its exits the same; on this node it reads the data centers, and the nodes that cap the
-     replication factor, from the system tables of the `pre-hcd-<timestamp>` snapshot. It runs after the drain and
-     before the restore: a run after a complete restore of `system` exits 2 with `no system sstable of the data
+     `/tmp/paxos-reads-after-start.cql`, as [RUNBOOK-DSE6.md section 4 steps 5 and 6](RUNBOOK-DSE6.md#s4-step5) say, its
+     options, its replication rules and its exits the same; on this node it reads the data centers, and the nodes that
+     cap the replication factor, from the system tables of the `pre-hcd-<timestamp>` snapshot. It runs after the drain
+     and before the restore: a run after a complete restore of `system` exits 2 with `no system sstable of the data
      directories [<dirs>] lies outside the snapshot <tag>`; undo the restore, then run it again. A partial (interrupted)
      restore is not detected: undo it before the run. Run the reads of the first two files through another node (step
      5), and those of the after-start file through this node once DSE 5.1 runs on it (step 6). On a single-node cluster,
@@ -729,17 +730,17 @@ and DSE 5.1 not started, run the two rollback modes of the tool, from `<hcd>`, a
      DSE 5.1 upgrade marker`, before it; otherwise stop and report.
 
 <a id="s4-step5"></a>**5.** Run the reads of `/tmp/paxos-reads.cql` and `/tmp/paxos-reads-local-serial.cql` through
-another node, as [RUNBOOK.md section 4 step 6](RUNBOOK.md#s4-step6) says for these two files, until every read has
-succeeded; do not start DSE 5.1 before. `/tmp/paxos-reads-after-start.cql` runs in step 6, once DSE 5.1 runs.
+another node, as [RUNBOOK-DSE6.md section 4 step 6](RUNBOOK-DSE6.md#s4-step6) says for these two files, until every read
+has succeeded; do not start DSE 5.1 before. `/tmp/paxos-reads-after-start.cql` runs in step 6, once DSE 5.1 runs.
 
 <a id="s4-restore"></a>**6. Restore and start DSE 5.1.** Restore the `system` and `system_schema` tables of each data
-directory from the snapshot the rollback check verified, table by table, with the block of [RUNBOOK.md, "Then restore
-and start DSE"](RUNBOOK.md#s4-restore) and its checks, as written there (`<DSE's OS user>` `cassandra` for a package
-install), with `snap` set to the tag of the check's `SNAPSHOT` line (`the restore of system and system_schema takes the
-snapshot <tag>`), the `<tag>` of step 4 and of the Paxos report's `Snapshot:` line. If the block stops with `STOP: the
-newest snapshot is '<other tag>'`, do not change `snap`: stop and report (the block restores only the newest snapshot,
-and a snapshot the check did not verify may lack tables, which the restore would leave empty, `system.local` among
-them). Then, as the rollback check's report lists them:
+directory from the snapshot the rollback check verified, table by table, with the block of [RUNBOOK-DSE6.md, "Then
+restore and start DSE"](RUNBOOK-DSE6.md#s4-restore) and its checks, as written there (`<DSE's OS user>` `cassandra` for
+a package install), with `snap` set to the tag of the check's `SNAPSHOT` line (`the restore of system and system_schema
+takes the snapshot <tag>`), the `<tag>` of step 4 and of the Paxos report's `Snapshot:` line. If the block stops with
+`STOP: the newest snapshot is '<other tag>'`, do not change `snap`: stop and report (the block restores only the newest
+snapshot, and a snapshot the check did not verify may lack tables, which the restore would leave empty, `system.local`
+among them). Then, as the rollback check's report lists them:
    * remove the commit log segments HCD 2.0 left (`CommitLog-7-*.log`): the `me` sstables carry the node's commit log
      intervals, and DSE 5.1 does not read version 7;
    * remove HCD 2.0's saved caches (`saved_caches/*`);
@@ -751,20 +752,20 @@ them). Then, as the rollback check's report lists them:
      or leave them for DSE 5.1 to ignore;
    * keep the `me` sstables.
 
-Create the drop-in `rolled-back.conf` of [RUNBOOK.md section 4 step 4](RUNBOOK.md#s4-step4) (HCD 2.0 must not start
-again on this node), `systemctl daemon-reload`; `systemctl show -p RefuseManualStart hcd` must print
+Create the drop-in `rolled-back.conf` of [RUNBOOK-DSE6.md section 4 step 4](RUNBOOK-DSE6.md#s4-step4) (HCD 2.0 must not
+start again on this node), `systemctl daemon-reload`; `systemctl show -p RefuseManualStart hcd` must print
 `RefuseManualStart=yes` (never check by starting it). Restore DSE's configuration, remove
 `/etc/systemd/system/dse.service.d/hcd-upgraded.conf`, `systemctl daemon-reload && systemctl enable dse`, check that DSE
 runs with its Java 8, and start DSE 5.1. With several data centers, finish this node's data center before any other
-(section 3). Then run `/tmp/paxos-reads-after-start.cql` through this node, as [RUNBOOK.md section
-4](RUNBOOK.md#s4-after-start) says, before another replica of its keyspaces is rolled back. Then check P1 and P2, table
-counts at `ALL`, serial reads of a few LWT partitions through every node, and no ERROR in its `system.log` (a DSE 6 node
-rolled back logs at most one handshake ERROR per upgraded node, [RUNBOOK.md section 4](RUNBOOK.md#s4-logs); on the test
-cluster, where no other node ran HCD 2.0, DSE 5.1 logged no ERROR after its start: report every ERROR). The node can be
-upgraded again later with section 3 (a new snapshot). *(Validated on the test cluster of the header for the first node
-upgraded, while no other node ran HCD 2.0, but for the drop-in `rolled-back.conf` and the serial reads after DSE 5.1's
-start, and with internode TLS while the two other nodes, seed included, ran HCD 2.0; with several data centers: not
-validated.)*
+(section 3). Then run `/tmp/paxos-reads-after-start.cql` through this node, as [RUNBOOK-DSE6.md section
+4](RUNBOOK-DSE6.md#s4-after-start) says, before another replica of its keyspaces is rolled back. Then check P1 and P2,
+table counts at `ALL`, serial reads of a few LWT partitions through every node, and no ERROR in its `system.log` (a DSE
+6 node rolled back logs at most one handshake ERROR per upgraded node, [RUNBOOK-DSE6.md section
+4](RUNBOOK-DSE6.md#s4-logs); on the test cluster, where no other node ran HCD 2.0, DSE 5.1 logged no ERROR after its
+start: report every ERROR). The node can be upgraded again later with section 3 (a new snapshot). *(Validated on the
+test cluster of the header for the first node upgraded, while no other node ran HCD 2.0, but for the drop-in
+`rolled-back.conf` and the serial reads after DSE 5.1's start, and with internode TLS while the two other nodes, seed
+included, ran HCD 2.0; with several data centers: not validated.)*
 
 <a id="s4-refused"></a>**A node refused at its start.** HCD 2.0 exits at a refusal of appendix A, so steps 0 to 3 do not
 apply: the last drain is DSE 5.1's of section 3b step 2. Fix the cause where appendix A says it can be fixed with the
@@ -781,19 +782,19 @@ remedy for in the mode), stop and report: the way back is the upgrade owner's de
 <a id="s4-wayback"></a>**A failure after the drain, before HCD 2.0's first start.** If a step of section 3b fails after
 the drain and HCD 2.0 has not started on the node since it, DSE 5.1 can start again on its own files. First, if DSE 5.1
 still runs, `systemctl stop dse`, and write nothing onto the node yet. HCD 2.0 has not started when all of these hold,
-as [RUNBOOK.md section 3b, way back 2](RUNBOOK.md#s3b-wayback) says: as root,
-`TZ=UTC journalctl -u hcd --since "<drain time>"` shows no `Started` line for the unit; no `system.log` of HCD 2.0
-(`CASSANDRA_LOG_DIR`, `<hcd>/logs`) has a line dated after the drain; `<metadata_directory>/dse-upgrade-in-progress`
-is absent, empty, or says `since <timestamp>` earlier than the drain (a node rolled back before keeps its marker).
-Otherwise this is a rollback (above). Then: if `/etc/systemd/system/hcd.service` exists, put the drop-in
-`rolled-back.conf` of [RUNBOOK.md section 4 step 4](RUNBOOK.md#s4-step4) in place and run `systemctl disable hcd`;
-remove `/etc/systemd/system/dse.service.d/hcd-upgraded.conf`; `systemctl daemon-reload`;
-`systemctl show -p RefuseManualStart dse` must print `RefuseManualStart=no` and, if HCD 2.0's unit exists,
-`systemctl is-enabled hcd` must answer `disabled` and `systemctl show -p RefuseManualStart hcd` `RefuseManualStart=yes`
-(never check by starting it); check DSE's Java 8; `systemctl enable dse` and `systemctl start dse`; wait until every
-node shows this node `UN` and its client port is open (`nodetool statusbinary`; `nodetool enablebinary` if it is not
-running); remove the snapshot of section 3b step 1 (`nodetool clearsnapshot -t pre-hcd-<UTC timestamp>`); report to the
-upgrade owner, saying if the node was down longer than the time limit of this section. *(Not validated.)*
+as [RUNBOOK-DSE6.md section 3b, way back 2](RUNBOOK-DSE6.md#s3b-wayback) says: as root, `TZ=UTC journalctl -u hcd
+--since "<drain time>"` shows no `Started` line for the unit; no `system.log` of HCD 2.0 (`CASSANDRA_LOG_DIR`,
+`<hcd>/logs`) has a line dated after the drain; `<metadata_directory>/dse-upgrade-in-progress` is absent, empty, or says
+`since <timestamp>` earlier than the drain (a node rolled back before keeps its marker). Otherwise this is a rollback
+(above). Then: if `/etc/systemd/system/hcd.service` exists, put the drop-in `rolled-back.conf` of [RUNBOOK-DSE6.md
+section 4 step 4](RUNBOOK-DSE6.md#s4-step4) in place and run `systemctl disable hcd`; remove
+`/etc/systemd/system/dse.service.d/hcd-upgraded.conf`; `systemctl daemon-reload`; `systemctl show -p RefuseManualStart
+dse` must print `RefuseManualStart=no` and, if HCD 2.0's unit exists, `systemctl is-enabled hcd` must answer `disabled`
+and `systemctl show -p RefuseManualStart hcd` `RefuseManualStart=yes` (never check by starting it); check DSE's Java 8;
+`systemctl enable dse` and `systemctl start dse`; wait until every node shows this node `UN` and its client port is open
+(`nodetool statusbinary`; `nodetool enablebinary` if it is not running); remove the snapshot of section 3b step 1
+(`nodetool clearsnapshot -t pre-hcd-<UTC timestamp>`); report to the upgrade owner, saying if the node was down longer
+than the time limit of this section. *(Not validated.)*
 
 ## <a id="s5"></a>5. After the last node: the switch to `UPGRADING`
 
@@ -811,18 +812,18 @@ one more rolling restart sets `NONE` (below).
   upgrade marker <path> and restart the node with storage_compatibility_mode UPGRADING`: the last node upgraded logs it,
   the cue for this section.
 - <a id="s5-f2"></a>F2. One node at a time (with several data centers, one data center after the other): in
-  `conf/cassandra.yaml` set `storage_compatibility_mode: UPGRADING` (keep `sstable: selected_format: big`);
-  `nodetool disablebinary`, wait 15 s; `nodetool drain`, check it (exit 0 and `DRAINED`); `systemctl stop hcd`. If the
-  drain fails: set `storage_compatibility_mode` back to `DSE_5_1`, delete nothing, start the node, wait for `UN`,
-  report, then F2 again (the node has not started outside the mode). Then `find <data directories> -name '*_txn_*.log'`
-  must print nothing; if it prints a log, set `DSE_5_1` back and start the node (the DSE 5.1 mode completes the logs it
-  wrote), then F2 again from the drain. Then delete `<metadata_directory>/dse-upgrade-in-progress` (keep
-  `dse51-resource-index-fill-owed`: F4 needs it); `systemctl start hcd`. `nodetool compatstatus` must say
-  `Storage compatibility mode   : UPGRADING`, every node `UN`, counts right at `ALL`, monitoring green. From now on the
-  node writes big `oa` sstables (the `me` sstables already on disk stay until compacted or rewritten), commit log
-  segments of version 110 and hints files of the current version, and no rollback is possible; the first start adds to
-  the replicated system keyspaces the tables DSE 5.1 lacks, as [RUNBOOK.md F2](RUNBOOK.md#s5-f2) lists them. If the
-  start fails: look the text up in appendix A, fix the cause and start the node again in `UPGRADING`; never set
+  `conf/cassandra.yaml` set `storage_compatibility_mode: UPGRADING` (keep `sstable: selected_format: big`); `nodetool
+  disablebinary`, wait 15 s; `nodetool drain`, check it (exit 0 and `DRAINED`); `systemctl stop hcd`. If the drain
+  fails: set `storage_compatibility_mode` back to `DSE_5_1`, delete nothing, start the node, wait for `UN`, report, then
+  F2 again (the node has not started outside the mode). Then `find <data directories> -name '*_txn_*.log'` must print
+  nothing; if it prints a log, set `DSE_5_1` back and start the node (the DSE 5.1 mode completes the logs it wrote),
+  then F2 again from the drain. Then delete `<metadata_directory>/dse-upgrade-in-progress` (keep
+  `dse51-resource-index-fill-owed`: F4 needs it); `systemctl start hcd`. `nodetool compatstatus` must say `Storage
+  compatibility mode : UPGRADING`, every node `UN`, counts right at `ALL`, monitoring green. From now on the node writes
+  big `oa` sstables (the `me` sstables already on disk stay until compacted or rewritten), commit log segments of
+  version 110 and hints files of the current version, and no rollback is possible; the first start adds to the
+  replicated system keyspaces the tables DSE 5.1 lacks, as [RUNBOOK-DSE6.md F2](RUNBOOK-DSE6.md#s5-f2) lists them. If
+  the start fails: look the text up in appendix A, fix the cause and start the node again in `UPGRADING`; never set
   `DSE_5_1` back (the files the start wrote are refused in the DSE 5.1 mode).
 
   **During this rolling restart.** Set `stream_entire_sstables: false` in `cassandra.yaml` on each node as it leaves
@@ -841,32 +842,32 @@ one more rolling restart sets `NONE` (below).
   which incremental repair can be used; run it after F3 (not during it: both read and write every sstable), on one node
   at a time.
 - <a id="s5-f4"></a>F4. The reverse index of the permissions: nothing to run, and no `DROP` of a table, keyspace,
-  function or role until every node has filled it and F3 has run, as [RUNBOOK.md F4](RUNBOOK.md#s5-f4) says. The first
-  start in `UPGRADING` adds the table `system_auth.resource_role_permissons_index` that DSE 5.1 lacks, empty. Each node
-  wrote at its starts in the DSE 5.1 mode the file `<metadata_directory>/dse51-resource-index-fill-owed` (a start that
-  cannot write it is refused, appendix A.2), which makes it fill the index once it runs `UPGRADING`, when the live nodes
-  agree on the schema, logging at INFO `Filled system_auth.resource_role_permissons_index with an entry for each of the
-  <n> rows of role_permissions`, possibly after the INFO `Filling system_auth.resource_role_permissons_index waits for
-  the live nodes to agree on the schema, rescheduling`; the file stays. **Add or replace nodes only after the `Filled`
-  line is logged on a node of the upgrade**: a new node has no such file and reads the index as it is, without the
-  grants DSE 5.1 made. With `AllowAllAuthorizer` (authorization off on DSE 5.1) no node fills or reads the index and
+  function or role until every node has filled it and F3 has run, as [RUNBOOK-DSE6.md F4](RUNBOOK-DSE6.md#s5-f4) says.
+  The first start in `UPGRADING` adds the table `system_auth.resource_role_permissons_index` that DSE 5.1 lacks, empty.
+  Each node wrote at its starts in the DSE 5.1 mode the file `<metadata_directory>/dse51-resource-index-fill-owed` (a
+  start that cannot write it is refused, appendix A.2), which makes it fill the index once it runs `UPGRADING`, when the
+  live nodes agree on the schema, logging at INFO `Filled system_auth.resource_role_permissons_index with an entry for
+  each of the <n> rows of role_permissions`, possibly after the INFO `Filling system_auth.resource_role_permissons_index
+  waits for the live nodes to agree on the schema, rescheduling`; the file stays. **Add or replace nodes only after the
+  `Filled` line is logged on a node of the upgrade**: a new node has no such file and reads the index as it is, without
+  the grants DSE 5.1 made. With `AllowAllAuthorizer` (authorization off on DSE 5.1) no node fills or reads the index and
   none logs that line: `DROP`s, and added or replaced nodes, are allowed once every node runs `UPGRADING`; the fill
   comes at the rolling restart that sets `CassandraAuthorizer` (the file is still there), and from that restart the two
   rules above apply again to the nodes that ran in `DSE_5_1` (a node added later has no such file and fills nothing).
   Such a `DROP` revokes nothing: for each resource dropped under `AllowAllAuthorizer` and created again, run `LIST ALL
   PERMISSIONS ON <resource> NORECURSIVE;`, and for each role dropped and created again `LIST ALL PERMISSIONS OF
-  <role>;`, then `REVOKE` as [RUNBOOK.md F4](RUNBOOK.md#s5-f4) says.
+  <role>;`, then `REVOKE` as [RUNBOOK-DSE6.md F4](RUNBOOK-DSE6.md#s5-f4) says.
 - The hints files of version 1 left are delivered after the switch to `UPGRADING`.
-- **The switch to `NONE`** and **TTLs past 2038**: as [RUNBOOK.md section 5](RUNBOOK.md#s5) says, with
+- **The switch to `NONE`** and **TTLs past 2038**: as [RUNBOOK-DSE6.md section 5](RUNBOOK-DSE6.md#s5) says, with
   `storage_compatibility_mode: NONE` (keep `sstable: selected_format: big`; the nodes go on writing big `oa`). Until
   every node runs `NONE`, no TTL expiring after 2038 and no bulk load of data with such times; never `NONE` while a node
-  is still in the DSE 5.1 mode. A node started in `NONE` by mistake during F2: as RUNBOOK.md says (drain it, set
+  is still in the DSE 5.1 mode. A node started in `NONE` by mistake during F2: as RUNBOOK-DSE6.md says (drain it, set
   `UPGRADING`, start it again, nothing to delete; report how long it ran in `NONE`); a TTL past 2038 written through it
   can be stored in the big `me` sstables of the replicas still in the DSE 5.1 mode, without an error, where DSE 5.1
   cannot read it after a rollback (section 4), and a replica of those that stops without a successful drain may fail its
   commit log replay: report it and repair the affected tables after F3.
 - Settings that stay (to change later, one rolling restart each, outside this procedure): `paxos_variant: v1` (at least
-  as long as [RUNBOOK.md section 5](RUNBOOK.md#s5) says), `uuid_sstable_identifiers_enabled: false`, `sstable:
+  as long as [RUNBOOK-DSE6.md section 5](RUNBOOK-DSE6.md#s5) says), `uuid_sstable_identifiers_enabled: false`, `sstable:
   selected_format: big`.
 - Once every node runs `UPGRADING`: grants and role changes (`UNMASK` and `SELECT_MASKED` included), schema changes
   (`DROP` only after F4) and SAI indexes are allowed again; added or replaced nodes only after F4's line is logged.
@@ -875,9 +876,9 @@ one more rolling restart sets `NONE` (below).
 
 | Symptom | Where |
 |---|---|
-| A node refuses to start, or an operation or query is refused | appendix A; the texts shared with the upgrade from DSE 6: [RUNBOOK.md appendix A](RUNBOOK.md#a) |
-| ERROR `Batch <id> of system.batches was written by another version of the software, …`, or `Batch <id> of system.batches (messaging version <v>) cannot be decoded; …` | [RUNBOOK.md section 6](RUNBOOK.md#s6-batch); before a rollback, section 4 step 0 |
-| `Unexpected files detected for sstable …` at DSE 5.1's start after a rollback | [RUNBOOK.md section 6](RUNBOOK.md#s6-txn); the rollback check refuses while a transaction log is left |
+| A node refuses to start, or an operation or query is refused | appendix A; the texts shared with the upgrade from DSE 6: [RUNBOOK-DSE6.md appendix A](RUNBOOK-DSE6.md#a) |
+| ERROR `Batch <id> of system.batches was written by another version of the software, …`, or `Batch <id> of system.batches (messaging version <v>) cannot be decoded; …` | [RUNBOOK-DSE6.md section 6](RUNBOOK-DSE6.md#s6-batch); before a rollback, section 4 step 0 |
+| `Unexpected files detected for sstable …` at DSE 5.1's start after a rollback | [RUNBOOK-DSE6.md section 6](RUNBOOK-DSE6.md#s6-txn); the rollback check refuses while a transaction log is left |
 | `schema push (ignored)` in `compatstatus`, a DSE 5.1 schema version changed | section 0: upgrade no further node and report |
 | `VIEW_TABLE_ROW` in a report, or a DSE 5.1 node that does not start with `Attempting to load already loaded view`, `MissingColumns` or `No partition columns found` | below |
 | A node, DSE 5.1 or HCD 2.0, gone for good during the upgrade | ["A node lost for good"](#s6-lost-node), below |
@@ -962,10 +963,10 @@ without the upgrade owner's decision.
   cassandra.storage_compatibility_mode.dse_version`: remove that `-D` option.
 * `The DSE upgrade marker <path> is not of DSE 5.1: set the storage_compatibility_mode of the release it names`: the
   node is part of an upgrade from DSE 6 (its marker names DSE 6). Restart it in its DSE 6 mode (`DSE_6_8` or `DSE_6_9`)
-  and follow [RUNBOOK.md](RUNBOOK.md), never in `DSE_5_1`: its way back is to DSE 6, which this runbook's rollback does
-  not handle. A marker whose content does not start with `DSE ` refuses no mode; one that cannot be read refuses none
-  either, and the node logs the WARN `Unable to read the DSE upgrade marker <path> (<error>): the release it names is
-  not checked`: make the file readable by HCD 2.0's user.
+  and follow [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md), never in `DSE_5_1`: its way back is to DSE 6, which this runbook's
+  rollback does not handle. A marker whose content does not start with `DSE ` refuses no mode; one that cannot be read
+  refuses none either, and the node logs the WARN `Unable to read the DSE upgrade marker <path> (<error>): the release
+  it names is not checked`: make the file readable by HCD 2.0's user.
 * `storage_compatibility_mode DSE_5_1 refuses network_authorizer, cidr_authorizer, authenticator: it is not available
   while the upgrade from DSE is in progress` (only the settings set are named): until the switch to `UPGRADING`, whose
   first start creates their tables, use `AllowAllNetworkAuthorizer`, `AllowAllCIDRAuthorizer` and
@@ -1055,7 +1056,7 @@ of the table's MBean). Do not use it in `DSE_5_1`: with a compressor DSE 5.1 doe
   (section 4); the `DROP INDEX` on DSE 5.1 is made only while no other node runs HCD 2.0 (in the mixed phase, upgrade
   no further node and report); then run section 1 item 0 again (new reports, the new schema version that item 5 and P2
   compare against) and upgrade it again from 3a. Never set `-Dcassandra.index.unknown_custom_class.ignore=true` on part
-  of the cluster to get past it, as [RUNBOOK.md appendix A.4](RUNBOOK.md#a4) says.
+  of the cluster to get past it, as [RUNBOOK-DSE6.md appendix A.4](RUNBOOK-DSE6.md#a4) says.
 * WARN `Ignoring the unknown permission 'PROXY.LOGIN' granted to role '<role>' on '<resource>' in
   system_auth.role_permissions; grant an equivalent if one exists (logged once per permission name)` (and
   `PROXY.EXECUTE`): DSE 5.1 grants both to the creator of every role, so the WARN is expected; harmless unless
@@ -1151,7 +1152,7 @@ brackets); "refuses" means an upgraded node also refuses to start, "fails" that 
 | `transparent_data_encryption_options` in `cassandra.yaml` (DSE 5.1 then encrypts its commit log) | `enabled: false`; step 4's restart on every node, with the keystore it names still in place | blocks [`TDE_COMMITLOG`] |
 | `hints_compression`, or hints files written compressed or encrypted | remove the setting with step 4's restart, then wait, every node up, until DSE has delivered the files written before | blocks [`HINTS_COMPRESSION`] |
 | Proxy login or execution used by applications (DSE 5.1 grants it to the creator of every role: harmless otherwise) | make the applications log in as the role they need | warns [`PROXY_GRANT`] |
-| DSE snitches (`DseSimpleSnitch`, `DseDelegateSnitch`) | the snitch of the mapping of [RUNBOOK.md section 3b step 3](RUNBOOK.md#s3b-step3), with the node's data center and rack | warns [`SNITCH`, `EC2_NAMING`] |
+| DSE snitches (`DseSimpleSnitch`, `DseDelegateSnitch`) | the snitch of the mapping of [RUNBOOK-DSE6.md section 3b step 3](RUNBOOK-DSE6.md#s3b-step3), with the node's data center and rack | warns [`SNITCH`, `EC2_NAMING`] |
 
 ## <a id="c"></a>Appendix C. Driver and `cqlsh` requirements
 
@@ -1168,4 +1169,4 @@ brackets); "refuses" means an upgraded node also refuses to start, "fails" that 
   `UPGRADING`, so a driver that prepares it again on a node of the other kind can fail the request with an ID
   mismatch; this stops once every node runs `UPGRADING`. A statement prepared on a session without a keyspace keeps
   the same ID on both kinds of node.
-* **Retries, serial reads, load balancing, authentication:** as [RUNBOOK.md appendix C](RUNBOOK.md#c).
+* **Retries, serial reads, load balancing, authentication:** as [RUNBOOK-DSE6.md appendix C](RUNBOOK-DSE6.md#c).

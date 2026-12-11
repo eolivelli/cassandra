@@ -16,13 +16,13 @@ limitations under the License.
 
 # <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.10)
 
-> **Version 2.10, not for production.** What was run is in the Validated list below; the rest is not validated.
-> The validated runs used earlier builds of this work: the texts and the behaviour this version describes that
-> those builds did not have (the refusals and logs as quoted here, the checks the preflight no longer makes) were not
-> run on real DSE.
-> This is the operator's text: what to do, how to check it, and when to stop. Each section ends with a "Details" link
-> to [`RUNBOOK-REFERENCE.md`](RUNBOOK-REFERENCE.md), the reference: the rationale, the edge cases and the detail of
-> what was validated. Section, item, step and check numbers are the same in both files.
+> **Version 2.10, not for production.** What was run is in the Validated list below; the rest is not validated. The
+> validated runs used earlier builds of this work: the texts and the behaviour this version describes that those builds
+> did not have (the refusals and logs as quoted here, the checks the preflight no longer makes) were not run on real
+> DSE. This is the operator's text for the upgrade from DSE 6.8 and 6.9: what to do, how to check it, and when to stop.
+> Each section ends with a "Details" link to [`RUNBOOK-REFERENCE.md`](RUNBOOK-REFERENCE.md), the reference: the
+> rationale, the edge cases and the detail of what was validated. Section, item, step and check numbers are the same in
+> both files.
 >
 > **Upgrading from DSE 5.1?** This runbook covers the upgrade from DSE 6.8 and 6.9 only. The upgrade from DSE 5.1.51
 > has its own procedure, [`RUNBOOK-DSE51.md`](RUNBOOK-DSE51.md), with other settings, checks and rollback steps.

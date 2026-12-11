@@ -16,16 +16,16 @@ limitations under the License.
 
 # <a id="header"></a>Runbook reference: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (for version 2.10)
 
-> **This is the reference, not the operator runbook.** The operator runbook is [`RUNBOOK.md`](RUNBOOK.md), version 2.10,
-> not for production, with only what the operator does; each of its sections links to the matching part of this file,
-> and both files use the same anchor ids and the same section, item, step and check numbers. This file holds the full
-> procedure with its rationale, the edge cases and the detail of what was validated and what was not. A reference in
-> the text below to a section, item, step or check, or to "this runbook", is to this file. New results are added here
-> first, and to `RUNBOOK.md` only when a step changes.
+> **This is the reference, not the operator runbook.** The operator runbook is [`RUNBOOK-DSE6.md`](RUNBOOK-DSE6.md),
+> version 2.10, not for production, with only what the operator does; each of its sections links to the matching part of
+> this file, and both files use the same anchor ids and the same section, item, step and check numbers. This file holds
+> the full procedure with its rationale, the edge cases and the detail of what was validated and what was not. A
+> reference in the text below to a section, item, step or check, or to "this runbook", is to this file. New results are
+> added here first, and to `RUNBOOK-DSE6.md` only when a step changes.
 >
-> **Upgrading from DSE 5.1?** This file and `RUNBOOK.md` cover the upgrade from DSE 6.8 and 6.9 only. The upgrade
+> **Upgrading from DSE 5.1?** This file and `RUNBOOK-DSE6.md` cover the upgrade from DSE 6.8 and 6.9 only. The upgrade
 > from DSE 5.1.51 has its own procedure, [`RUNBOOK-DSE51.md`](RUNBOOK-DSE51.md), with other settings, checks and
-> rollback steps; it cites the sections of `RUNBOOK.md` where a step is the same.
+> rollback steps; it cites the sections of `RUNBOOK-DSE6.md` where a step is the same.
 
 | | |
 |---|---|
@@ -402,8 +402,8 @@ flowchart LR
   remedy of each code and the sections that cover it.
 * Commands are for a package install of DSE (`/etc/dse`, `systemctl … dse`) and an HCD 2.0 tarball install; adapt the
   paths for a tarball install of DSE. HCD 2.0 logs in UTC. Keep every command output that a step asks to save.
-* This reference gives the rationale, the edge cases and what was validated; the operator runbook, `RUNBOOK.md`, holds
-  the steps alone.
+* This reference gives the rationale, the edge cases and what was validated; the operator runbook, `RUNBOOK-DSE6.md`,
+  holds the steps alone.
 
 Words used below: *DSE node* = a node still running DSE 6.8/6.9; *upgraded node* = a node running HCD 2.0 in the DSE 6
 mode (`storage_compatibility_mode: DSE_6_8` or `DSE_6_9`); *mixed phase* = from the first node upgraded until the last
@@ -2822,11 +2822,11 @@ it to the upgrade owner.
 
 ### <a id="s6-first-start"></a>The first start exits: `Exiting forcefully due to file system exception on startup`
 
-The steps are in [RUNBOOK.md](RUNBOOK.md#s6-first-start). Cause: DSE's zero-copy streaming, when it sends part of an
-sstable, writes it without `TOC.txt` and `Digest.crc32` (DSE logs `ZeroCopySSTableWriter … Writing partial component
-DATA to <Data.db file>`), and without `Filter.db` when it cannot build the filter (the WARN `Cannot recreate bloom
-filter due to lack of estimate for SSTable keys`); DSE reads one without `Filter.db` with a filter that lets every key
-through. An earlier build rebuilt the missing bloom filter at its first start from the whole partition index of the
+The steps are in [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md#s6-first-start). Cause: DSE's zero-copy streaming, when it sends part
+of an sstable, writes it without `TOC.txt` and `Digest.crc32` (DSE logs `ZeroCopySSTableWriter … Writing partial
+component DATA to <Data.db file>`), and without `Filter.db` when it cannot build the filter (the WARN `Cannot recreate
+bloom filter due to lack of estimate for SSTable keys`); DSE reads one without `Filter.db` with a filter that lets every
+key through. An earlier build rebuilt the missing bloom filter at its first start from the whole partition index of the
 original sstable, which such an sstable shares: the read of a key outside the part streamed failed with an
 `EOFException`, and the disk failure policy stopped the node after it wrote the upgrade marker and a commit log segment,
 which is why the way back is the full rollback of section 4. This version rebuilds the filter from the keys of the part

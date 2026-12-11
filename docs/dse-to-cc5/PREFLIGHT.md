@@ -16,14 +16,14 @@ limitations under the License.
 
 # Preflight: the checks of `dsepreflight`
 
-This page describes every check of the preflight tool, `dsepreflight`, and what the operator does for each finding.
-The procedure that uses the tool is [RUNBOOK.md](RUNBOOK.md) (section 1 item 0, section 3a P0, section 4 steps 5
-and 6, appendix A.11 and appendix B). The security rules behind some checks are in [SECURITY.md](SECURITY.md). The
-code is the reference: `tools/dsepreflight/src/org/apache/cassandra/tools/dsepreflight/`. If this page and the tool's
-output ever disagree, the output wins. Terms such as "mixed phase" and `bb` are explained in the glossary of
+This page describes every check of the preflight tool, `dsepreflight`, and what the operator does for each finding. The
+procedure that uses the tool is [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md) (section 1 item 0, section 3a P0, section 4 steps 5
+and 6, appendix A.11 and appendix B). The security rules behind some checks are in [SECURITY.md](SECURITY.md). The code
+is the reference: `tools/dsepreflight/src/org/apache/cassandra/tools/dsepreflight/`. If this page and the tool's output
+ever disagree, the output wins. Terms such as "mixed phase" and `bb` are explained in the glossary of
 [OVERVIEW.md](OVERVIEW.md); P0 to P9 are the checks of runbook section 3a. Parts 1 to 6 below describe the tool on a DSE
-6.8 or 6.9 node; on a DSE 5.1.51 node it takes another inspection and has one more mode, the rollback check, both in
-"7. DSE 5.1 nodes", whose procedure is [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md).
+6.8 or 6.9 node; on a DSE 5.1.51 node it takes another inspection and has one more mode, the rollback check, both in "7.
+DSE 5.1 nodes", whose procedure is [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md).
 
 ## 1. What the tool is for
 
@@ -142,7 +142,7 @@ in the runbook (section 3b step 3), not in the report.
 
 **Blocking** findings make the node `BLOCKED` (exit 1): resolve them (most on DSE), then run the tool again.
 **Warnings** allow the upgrade but ask for an action or a decision: read each one. **Info** findings are notes. A code
-can have more than one severity. Sections cited are those of [RUNBOOK.md](RUNBOOK.md) (the same numbers in
+can have more than one severity. Sections cited are those of [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md) (the same numbers in
 [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md)). Messages are shown as the tool prints them, `<…>` standing for values.
 
 Once a peer runs HCD 2.0 (`UPGRADED_PEERS`, the mixed phase), no remedy that changes the schema or the replication
@@ -976,10 +976,10 @@ node`.
   (`nodetool replaybatchlog` fails naming it; the log shows `Batch <id> of system.batches was written by another version
   of the software, …` or `Batch <id> of system.batches (messaging version <v>) cannot be decoded; …`; the later batches
   wait behind one that cannot be decoded) stays too: at [RUNBOOK-DSE51.md section 4 step 0](RUNBOOK-DSE51.md#s4-step0),
-  save it and report it to the upgrade owner, and delete it ([RUNBOOK.md section 6](RUNBOOK.md#s6-batch)) only once its
-  writes are found on their replicas or the upgrade owner accepts their loss; a repair (F3, or on DSE 5.1 once no node
-  runs HCD 2.0) restores only the writes that reached at least one replica. `BATCHES_UNREADABLE`: report to the upgrade
-  owner.
+  save it and report it to the upgrade owner, and delete it ([RUNBOOK-DSE6.md section 6](RUNBOOK-DSE6.md#s6-batch)) only
+  once its writes are found on their replicas or the upgrade owner accepts their loss; a repair (F3, or on DSE 5.1 once
+  no node runs HCD 2.0) restores only the writes that reached at least one replica. `BATCHES_UNREADABLE`: report to the
+  upgrade owner.
 - **`COMMITLOG_UNREADABLE`**, blocking: `cannot list the commit log directory <dir>`: run the tool as the user HCD
   2.0 runs as (or root), or pass `--commitlog-dir`. `commit log segments that cannot be read to their end: <list>`:
   as `COMMITLOG_UNFLUSHED`; a segment that stays unreadable is investigated before the rollback.

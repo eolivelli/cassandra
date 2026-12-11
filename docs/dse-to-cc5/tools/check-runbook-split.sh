@@ -103,7 +103,10 @@ if [ -n "${KEEP:-}" ]; then echo "intermediate files in $T" >&2; else trap 'rm -
 # gshow <ref> <path> <file>: the file at that ref, or exit 2.
 gshow() { G cat-file -e "$1:$2" 2>/dev/null || { echo "no $2 in $1" >&2; exit 2; }; G show "$1:$2" > "$3" || exit 2; }
 D=docs/dse-to-cc5
-gshow "$DOCS" "$D/RUNBOOK.md" "$T/short.md"
+# the DSE 6 runbook, RUNBOOK.md until it became RUNBOOK-DSE6.md
+SHORT=RUNBOOK-DSE6.md
+G cat-file -e "$DOCS:$D/$SHORT" 2>/dev/null || SHORT=RUNBOOK.md
+gshow "$DOCS" "$D/$SHORT" "$T/short.md"
 gshow "$DOCS" "$D/SECURITY.md" "$T/security.md"
 gshow "$DOCS" "$D/PREFLIGHT.md" "$T/preflight.md"
 gshow "$DOCS" "$D/OVERVIEW.md" "$T/overview.md"
@@ -573,7 +576,7 @@ check_b() { # file name
 echo "== (b) SHAs and PR numbers"
 for f in short.md ref.md inventory.md; do
   [ -f "$T/$f" ] || continue
-  case "$f" in short.md) name=RUNBOOK.md ;; ref.md) name=RUNBOOK-REFERENCE.md ;; *) name=$(basename "$INVENTORY") ;; esac
+  case "$f" in short.md) name=$SHORT ;; ref.md) name=RUNBOOK-REFERENCE.md ;; *) name=$(basename "$INVENTORY") ;; esac
   out=$(check_b "$T/$f" "$name")
   if [ -n "$out" ]; then while read -r l; do fail "$l"; done <<< "$out"; else echo "  $name: none"; fi
 done
@@ -593,13 +596,13 @@ if [ "$PRE" = 0 ]; then
     while read -r a; do grep -qx -e "$a" "$T/$ids" || fail "$name links $shown#$a, which is no anchor of $( [ "$ids" = ref.ids ] && echo the reference || echo RUNBOOK.md )"; done < "$T/l"
   done <<'EOF'
 RUNBOOK.md short.md RUNBOOK-REFERENCE\.md ref.ids RUNBOOK-REFERENCE.md
-RUNBOOK.md short.md (^|[^-A-Za-z])RUNBOOK\.md short.ids RUNBOOK.md
+RUNBOOK.md short.md (^|[^-A-Za-z])RUNBOOK(-DSE6)?\.md short.ids RUNBOOK.md
 RUNBOOK.md short.md \]\( short.ids ](
-RUNBOOK-REFERENCE.md ref.md (^|[^-A-Za-z])RUNBOOK\.md short.ids RUNBOOK.md
+RUNBOOK-REFERENCE.md ref.md (^|[^-A-Za-z])RUNBOOK(-DSE6)?\.md short.ids RUNBOOK.md
 RUNBOOK-REFERENCE.md ref.md \]\( ref.ids ](
-OVERVIEW.md overview.md (^|[^-A-Za-z])RUNBOOK\.md short.ids RUNBOOK.md
+OVERVIEW.md overview.md (^|[^-A-Za-z])RUNBOOK(-DSE6)?\.md short.ids RUNBOOK.md
 OVERVIEW.md overview.md RUNBOOK-REFERENCE\.md ref.ids RUNBOOK-REFERENCE.md
-PREFLIGHT.md preflight.md (^|[^-A-Za-z])RUNBOOK\.md short.ids RUNBOOK.md
+PREFLIGHT.md preflight.md (^|[^-A-Za-z])RUNBOOK(-DSE6)?\.md short.ids RUNBOOK.md
 PREFLIGHT.md preflight.md RUNBOOK-REFERENCE\.md ref.ids RUNBOOK-REFERENCE.md
 EOF
   while read -r a; do grep -qx -e "$a" "$T/ref.ids" || fail "anchor $a of RUNBOOK.md is not in the reference"; done < "$T/short.ids"
@@ -618,7 +621,7 @@ EOF
         grep -qx -e "$a" "$T/$ids" || fail "$name links $shown#$a, which is no anchor of $shown"
       done < "$T/l"
     done <<'EOF2'
-RUNBOOK-DSE51.md d51.md (^|[^-A-Za-z])RUNBOOK\.md short.ids RUNBOOK.md
+RUNBOOK-DSE51.md d51.md (^|[^-A-Za-z])RUNBOOK(-DSE6)?\.md short.ids RUNBOOK.md
 RUNBOOK-DSE51.md d51.md RUNBOOK-REFERENCE\.md ref.ids RUNBOOK-REFERENCE.md
 RUNBOOK-DSE51.md d51.md \]\( d51.ids RUNBOOK-DSE51.md
 RUNBOOK.md short.md RUNBOOK-DSE51\.md d51.ids RUNBOOK-DSE51.md
@@ -674,7 +677,7 @@ if [ "$D_RAN" = 1 ]; then
   while read -r a; do grep -qx -e "$a" "$T/rowids" || fail "anchor $a has no row in the inventory"; done < "$T/must"
   while read -r a; do grep -qx -e "$a" "$T/known" || fail "row anchor $a is not an anchor of the reference"; done < "$T/rowids"
   while IFS=$'\t' read -r a target; do
-    ids=$(grep -o 'RUNBOOK\.md#[A-Za-z0-9_-]*' <<< "$target" | sed 's/.*#//')
+    ids=$(grep -oE 'RUNBOOK(-DSE6)?\.md#[A-Za-z0-9_-]*' <<< "$target" | sed 's/.*#//')
     case "$target" in
       "reference only:"*) r=${target#reference only:}; r=${r%\?}; [ -n "${r// /}" ] || fail "row $a: \"reference only\" without a reason" ;;
       *) [ -n "$ids" ] || fail "row $a: the target names no RUNBOOK.md anchor and is not \"reference only: <reason>\": $target" ;;
@@ -753,7 +756,7 @@ if [ "$PRE" = 1 ]; then echo "== (g) skipped with --pre-split: the documents bef
 echo "== (g) no project ids, PR numbers or SHAs in the user-facing files"
 for f in short.md ref.md security.md overview.md preflight.md d51.md; do
   [ -f "$T/$f" ] || continue
-  case "$f" in short.md) name=RUNBOOK.md ;; ref.md) name=RUNBOOK-REFERENCE.md ;; security.md) name=SECURITY.md ;;
+  case "$f" in short.md) name=$SHORT ;; ref.md) name=RUNBOOK-REFERENCE.md ;; security.md) name=SECURITY.md ;;
     overview.md) name=OVERVIEW.md ;; d51.md) name=RUNBOOK-DSE51.md ;; *) name=PREFLIGHT.md ;; esac
   : > "$T/g.out"
   while IFS='@' read -r kind re; do
