@@ -149,7 +149,11 @@ fast on them:
    before the first node, check that the two negotiate, internode and client TLS. With the shipped protocol and cipher
    suite settings on both sides (on DSE 5.1.51, the protocol `TLS` and the JVM's default cipher suites), they negotiate
    TLSv1.3 or TLSv1.2, depending on the update of DSE 5.1's Java 8. The truststore: section 3b, "The truststore, with
-   internode TLS".
+   internode TLS". With `require_client_auth: true` and `internode_encryption: rack` or `dc`, HCD 2.0 warns at each
+   start that a peer claiming its rack or data center bypasses the certificate check: where mutual internode TLS is
+   required, switch DSE 5.1 to `internode_encryption: all` with `require_client_auth: true` before the upgrade. DSE 5.1
+   has no `optional` key and refuses it; on HCD 2.0 set `optional: false` (with `optional` unset and a keystore set, HCD
+   2.0 also accepts plain text).
 
 ## <a id="stop"></a>Stopping a node
 
@@ -256,31 +260,30 @@ keyspace per command:
    /tmp/hcd/tools/bin/dsepreflight --json /tmp/preflight-<broadcast address>.json
    ```
 Run it as root or as DSE's OS user, with a Java version HCD 2.0 supports, as for any HCD 2.0 tool (its launcher refuses
-DSE's Java 8 before any report); pass
-`--conf-dir`, `--dse-yaml`, `--dse-home`, `--jvm-options` (when `jvm.options` is not next to `cassandra.yaml`) or the
-directory options if the tool does not find DSE's files, and `--metadata-dir` with the `metadata_directory` HCD 2.0 will
-use (section 3b step 3) when it is not `/var/lib/cassandra/metadata`. Exit 0 is ready (warnings included), 1 a blocking
-finding, 2 not inspected (a usage or inspection error). The tool reads the files only, not the running node: check by
-hand on every DSE 5.1 node that `nodetool statusthrift` prints `not running`, that `nodetool status` shows every node
-`UN` and that `nodetool describecluster` shows one schema version. The tool reads `cassandra.yaml` and `jvm.options`
-only: check by hand on the command line of the running DSE process (as root, `tr '\0' ' ' < /proc/<pid>/cmdline`, the
-pid listening on DSE's client port) the JVM options set elsewhere (`cassandra-env.sh`, `JVM_OPTS`, `JVM_EXTRA_OPTS`,
-`/etc/default/dse`): no `-Dcassandra.start_rpc=true`, no `-Dcassandra.force_3_0_protocol_version=true`, no
-`-Denable-old-dse-state=true`, and each `-Dcassandra.storage_port=` or `-Dcassandra.ssl_storage_port=` equal to the
-file's value. Collect every node's report into one directory and run `dsepreflight --aggregate <directory>` with the
-same release of the tool: it exits 1 unless every report can be read and is ready, the reports come from one cluster,
-with one report per node, one release (5.1.51), one schema version and one `storage_port`, and there is a report for
-every DSE node of `system.peers`. The aggregate checks neither the age of the reports nor the tool release that wrote
-them; there is no time limit (collection may take days): use one release of the tool for every report and the aggregate,
-take the reports once the change freeze has begun (no schema, role or permission, topology or configuration change from
-the first report to the end of the upgrade), take a node's report again if it was restarted with a changed configuration
-or if the schema, permissions or topology changed after it, keep one file per node named by its address, and run the
-aggregate on the complete set just before the first node is upgraded ([PREFLIGHT.md](PREFLIGHT.md), "Collecting the
-reports of a large cluster"; the aggregate on a partial set lists the nodes still missing as `MISSING_REPORT`). Write
-down that schema version. Do not start the upgrade while any node or the aggregate reports a blocking finding: resolve
-each as [PREFLIGHT.md](PREFLIGHT.md) section 7 says for its code (the tool prints the code and the values found, no
-remedy). The report names the setting to use (`storage_compatibility_mode to set: DSE_5_1`); the other settings to carry
-into HCD 2.0 are those of section 3b step 3.
+DSE's Java 8 before any report); pass `--conf-dir`, `--dse-yaml`, `--dse-home`, `--jvm-options` (when `jvm.options` is
+not next to `cassandra.yaml`) or the directory options if the tool does not find DSE's files, and `--metadata-dir` with
+the `metadata_directory` HCD 2.0 will use (section 3b step 3) when it is not `/var/lib/cassandra/metadata`. Exit 0 is
+ready (warnings included), 1 a blocking finding, 2 not inspected (a usage or inspection error). The tool reads the files
+only, not the running node: check by hand on every DSE 5.1 node that `nodetool statusthrift` prints `not running`, that
+`nodetool status` shows every node `UN` and that `nodetool describecluster` shows one schema version. The tool reads
+`cassandra.yaml` and `jvm.options` only: check by hand on the command line of the running DSE process (as root, `tr '\0'
+' ' < /proc/<pid>/cmdline`, the pid listening on DSE's client port) the JVM options set elsewhere (`cassandra-env.sh`,
+`JVM_OPTS`, `JVM_EXTRA_OPTS`, `/etc/default/dse`): no `-Dcassandra.start_rpc=true`, no
+`-Dcassandra.force_3_0_protocol_version=true`, no `-Denable-old-dse-state=true`, and each `-Dcassandra.storage_port=` or
+`-Dcassandra.ssl_storage_port=` equal to the file's value. Collect every node's report into one directory and run
+`dsepreflight --aggregate <directory>` with the same release of the tool: it exits 1 unless every report can be read and
+is ready, the reports come from one cluster, with one report per node, one release (5.1.51), one schema version and one
+`storage_port`, and there is a report for every DSE node of `system.peers`. The aggregate checks neither the age of the
+reports nor the tool release that wrote them; there is no time limit (collection may take days): use one release of the
+tool for every report and the aggregate, take the reports once the change freeze has begun (no schema, role or
+permission, topology or configuration change from the first report to the end of the upgrade), take a node's report
+again if it was restarted with a changed configuration or if the schema, permissions or topology changed after it, keep
+one file per node named by its address, and run the aggregate on the complete set just before the first node is upgraded
+([PREFLIGHT.md](PREFLIGHT.md), "Collecting the reports of a large cluster"; the aggregate on a partial set lists the
+nodes still missing as `MISSING_REPORT`). Write down that schema version. Do not start the upgrade while any node or the
+aggregate reports a blocking finding: resolve each as [PREFLIGHT.md](PREFLIGHT.md) section 7 says for its code (the tool
+prints the code and the values found, no remedy). The report names the setting to use (`storage_compatibility_mode to
+set: DSE_5_1`); the other settings to carry into HCD 2.0 are those of section 3b step 3.
 
 <a id="s1-item1"></a>**1. Row-level access control, on DSE 5.1.** An upgraded node refuses to start while a table is
 restricted to rows (`DSE_RLACA` in its `extensions`) or a `rows/…` grant exists, whether row-level access control is
@@ -484,10 +487,10 @@ ports, with `storage_port`, `ssl_storage_port` and `native_transport_port` as DS
 that table says and `cassandra-rackdc.properties` with the data center and rack of the node's `system.local`, the
 authentication classes mapped, `internode_compression`, `client_encryption_options`, `saved_caches_directory`,
 `cdc_raw_directory`; with internode TLS, `server_encryption_options` with the keys HCD 2.0 accepts, DSE 5.1's
-`store_type` among them; HCD 2.0 opens the same truststore with its password, while DSE 5.1 loads it without one, so a
-PKCS12 truststore DSE 5.1 trusts its peers with already holds its certificates unencrypted; a new one is written as
-below) and set these keys where the shipped file has them (do not add a second copy; uncomment
-those it has commented out):
+`store_type` among them, and, where mutual internode TLS is required, `optional: false` ("Security first", rule 6); HCD
+2.0 opens the same truststore with its password, while DSE 5.1 loads it without one, so a PKCS12 truststore DSE 5.1
+trusts its peers with already holds its certificates unencrypted; a new one is written as below) and set these keys
+where the shipped file has them (do not add a second copy; uncomment those it has commented out):
    ```
    storage_compatibility_mode: DSE_5_1
    sstable:
@@ -785,9 +788,10 @@ as [RUNBOOK-DSE6.md section 3b, way back 2](RUNBOOK-DSE6.md#s3b-wayback) says: a
 --since "<drain time>"` shows no `Started` line for the unit; no `system.log` of HCD 2.0 (`CASSANDRA_LOG_DIR`,
 `<hcd>/logs`) has a line dated after the drain; `<metadata_directory>/dse-upgrade-in-progress` is absent, empty, holds
 only the line `DSE 5.1 upgrade in progress` (made by hand, appendix A.2), or says `since <timestamp>` earlier than the
-drain (a node rolled back before keeps its marker). Otherwise this is a rollback
-(above). Then: if `/etc/systemd/system/hcd.service` exists, put the drop-in `rolled-back.conf` of [RUNBOOK-DSE6.md
-section 4 step 4](RUNBOOK-DSE6.md#s4-step4) in place and run `systemctl disable hcd`; remove
+drain (a node rolled back before keeps its marker). Otherwise this is a rollback (above). If this node never ran HCD 2.0
+before this attempt, remove the marker if it is empty or holds only `DSE 5.1 upgrade in progress`; otherwise keep it.
+Then: if `/etc/systemd/system/hcd.service` exists, put the drop-in `rolled-back.conf` of [RUNBOOK-DSE6.md section 4 step
+4](RUNBOOK-DSE6.md#s4-step4) in place and run `systemctl disable hcd`; remove
 `/etc/systemd/system/dse.service.d/hcd-upgraded.conf`; `systemctl daemon-reload`; `systemctl show -p RefuseManualStart
 dse` must print `RefuseManualStart=no` and, if HCD 2.0's unit exists, `systemctl is-enabled hcd` must answer `disabled`
 and `systemctl show -p RefuseManualStart hcd` `RefuseManualStart=yes` (never check by starting it); check DSE's Java 8;
@@ -1047,8 +1051,8 @@ of the table's MBean). Do not use it in `DSE_5_1`: with a compressor DSE 5.1 doe
   most 100 entries, then `and <n> more`): roll the node back (section 4), remove them on DSE 5.1 (section 1 item 1),
   then section 3 again; the removal on DSE 5.1 is made only while no other node runs HCD 2.0; in the mixed phase,
   upgrade no further node and report. `-Dcassandra.storage_compatibility_mode.ignore_dse_restrictions=true` drops them
-  knowingly, which opens access; the node then logs the WARN `Dropping DSE access
-  controls this software does not enforce (cassandra.storage_compatibility_mode.ignore_dse_restrictions=true): […]`.
+  knowingly, which opens access; the node then logs the WARN `Dropping DSE access controls this software does not
+  enforce (cassandra.storage_compatibility_mode.ignore_dse_restrictions=true): […]`.
 * WARN `No system_auth.role_permissions in the schema: no DSE grant to check`: nothing was checked, and a node DSE 5.1
   ran always has that table: stop the node and report it.
 * `storage_compatibility_mode DSE_5_1 refuses starting with DSE features: this software does not support them; remove

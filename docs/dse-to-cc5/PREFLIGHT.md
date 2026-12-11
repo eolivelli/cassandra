@@ -231,10 +231,9 @@ keyspaces, the search indexes or `solr.data` remain; the workloads that `nodes/p
 
 ### Security
 
-The runbook covers these in "Security first" and section 1 item 1.
-HCD 2.0 checks the DSE access controls once, at the start of each upgraded node, on the replica of
-`system_auth.role_permissions` that node holds: the reports of every node cover the other replicas, so make no grant
-change between the preflight and the end of the upgrade.
+The runbook covers these in "Security first" and section 1 item 1. HCD 2.0 checks the DSE access controls once, at the
+start of each upgraded node, on the replica of `system_auth.role_permissions` that node holds: the reports of every node
+cover the other replicas, so make no grant change between the preflight and the end of the upgrade.
 
 - **`RESTRICT`**, blocking: `DSE RESTRICT entries in system_auth.role_permissions: <list>`. HCD 2.0 ignores them, so
   ignored they would grant access. `UNRESTRICT` each of them on DSE before the upgrade.
@@ -400,7 +399,7 @@ fail to load shows here first.
 
 On DSE 6.9.7 and later, set `enable_legacy_ssl_storage_port: true` under `server_encryption_options` on every DSE node
 and restart each node whose file did not set it, one at a time, as "Stopping a node" says, with P1 between nodes; check
-with `ss -tln` that DSE listens on `ssl_storage_port`. Before the first upgrade, do it at the restarts of step 2b of the
+with `ss -tln` that DSE listens on `ssl_storage_port`. Before the first upgrade, do it at the restarts of step 2 of the
 order of work, or in a rolling restart of its own; once the upgrade has started (`UPGRADED_PEERS`), report to the
 upgrade owner first (section 3b step 3). DSE 6.9.0 to 6.9.6 get the key after their upgrade to the required release.
 Why: without it, a node rolled back to DSE listens with TLS on `storage_port` only, while the other DSE nodes dial its
@@ -454,7 +453,7 @@ settings is checked by the aggregate (section 4).
 - **`HINTS_COMPRESSION`**, blocking: `DSE's cassandra.yaml sets hints_compression (<class>)`, `DSE hints files
   compressed or encrypted: <list>` (each file with the names of its header parameters, never their values). HCD 2.0
   leaves such a file in place and never delivers it. Remove `hints_compression` from DSE's `cassandra.yaml` and set
-  `enabled: false` under `system_info_encryption` in `dse.yaml`, each one that is set, and restart DSE as step 2b of the
+  `enabled: false` under `system_info_encryption` in `dse.yaml`, each one that is set, and restart DSE as step 2 of the
   order of work says (on a node where `hints_compression` was removed, with its `touch /root/hints-uncompressed-since`
   and the wait of "Required DSE release"); the files written before keep their compression or encryption: with every
   node up (and for encrypted files the key directory of `TDE_TABLE` still in place), wait until DSE has delivered them
