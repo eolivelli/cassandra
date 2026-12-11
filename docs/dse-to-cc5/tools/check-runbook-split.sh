@@ -306,7 +306,7 @@ stopping a node|stop|S:tools/dsepreflight/NodeInspector; T:DsePreflightTest
 security first|security|SEC
 starting an upgraded node while other replicas are down|s3b-auth-start|SEC
 step 2b of the order of work|s1-order-2b|S:tools/dsepreflight/NodeInspector; T:DsePreflightTest
-runbook's header its validated matrix and its not validated list and section 0|header s0|S:tools/dsepreflight/NodeInspector; T:DsePreflightTest (an old citation: the tool cites no runbook section since 2026-10-30)
+runbook's header its validated matrix and its not validated list and section 0|header s0|S:tools/dsepreflight/NodeInspector; T:DsePreflightTest (an old citation: the tool no longer cites a runbook section)
 runbook security first|security|S:tools/dsepreflight/SchemaInspector (LONE_WRITE_GRANT's remedy); T:DsePreflightTest
 cite the runbook|-|T:DsePreflightTest (a javadoc on the tool's texts)
 proposed runbook change|-|T:DsePreflightTest (a javadoc on the plan ids no text may hold)

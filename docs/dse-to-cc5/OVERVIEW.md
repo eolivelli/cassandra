@@ -253,18 +253,18 @@ RUNBOOK-DSE51.md](RUNBOOK-DSE51.md#s0), with the differences of section 5 above.
   with the settings that stay after the switch to `UPGRADING` (phase 4), before the upgrade, and size the cluster from
   that.
 - **The value of the mode is the operator's.** Nothing checks `DSE_6_8` or `DSE_6_9` against the DSE release of the
-  cluster. `DSE_6_9` on a DSE 6.8 cluster writes SAI index files of a version DSE 6.8 is not known to read: a node
-  rolled back to DSE 6.8 is expected to rebuild those indexes at its start (SAI queries on that node are incomplete
-  until it finishes). Between DSE 5.1 and DSE 6 the release is checked: once a node has started in a DSE mode, its
-  upgrade marker names the release, and a start in the mode of the other release is refused.
+  cluster. `DSE_6_9` on a DSE 6.8 cluster writes SAI index files of a version DSE 6.8 does not read: a node rolled back
+  to DSE 6.8 is expected to rebuild those indexes at its start (SAI queries on that node are incomplete until it
+  finishes). Between DSE 5.1 and DSE 6 the release is checked: once a node has started in a DSE mode, its upgrade marker
+  names the release, and a start in the mode of the other release is refused.
 - **DSE 5.1: no SAI** during its mixed phase (section 5).
 
 ## 7. Status
 
-- **Runbook version 2.10**, **not for production**: [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md), the short operator runbook, and
+- **Runbook version 2.11**, **not for production**: [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md), the short operator runbook, and
   [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md), its reference with the same section numbers: the full procedure, the
   rationale and the edge cases.
-- **DSE 5.1.51**: [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md), version 1.7, **not for production**.
+- **DSE 5.1.51**: [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md), version 1.8, **not for production**.
 - **The build.** The runbooks require the HCD 2.0 release that contains the whole DSE compatibility work, its DSE 5.1
   part included.
 

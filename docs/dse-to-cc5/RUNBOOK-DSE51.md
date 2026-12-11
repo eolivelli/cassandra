@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.7)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.8)
 
-> **Version 1.7, not for production.** It is the operator's text for the upgrade from DSE 5.1.51; the upgrade from DSE
+> **Version 1.8, not for production.** It is the operator's text for the upgrade from DSE 5.1.51; the upgrade from DSE
 > 6.8 or 6.9 is [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md), which this file follows in its structure and cites where a step is
 > the same.
 
@@ -767,9 +767,10 @@ one more rolling restart sets `NONE` (below).
   `ALL` equal as at section 3b step 7, monitoring green. From now on the node writes big `oa` sstables (the `me`
   sstables already on disk stay until compacted or rewritten), commit log segments of version 110 and hints files of the
   current version, and no rollback is possible; the first start adds to the replicated system keyspaces the tables DSE
-  5.1 lacks, as [RUNBOOK-DSE6.md F2](RUNBOOK-DSE6.md#s5-f2) lists them. If the start fails: look the text up in appendix
-  A, fix the cause and start the node again in `UPGRADING`; never set `DSE_5_1` back (the files the start wrote are
-  refused in the DSE 5.1 mode).
+  5.1 lacks, as [RUNBOOK-DSE6.md F2](RUNBOOK-DSE6.md#s5-f2) lists them. A counter write whose counter leader has just
+  started in `UPGRADING` can fail with `UnavailableException` at `QUORUM`: a client retry covers it. If the start fails:
+  look the text up in appendix A, fix the cause and start the node again in `UPGRADING`; never set `DSE_5_1` back (the
+  files the start wrote are refused in the DSE 5.1 mode).
 
   **During this rolling restart.** Set `stream_entire_sstables: false` in `cassandra.yaml` on each node as it leaves
   `DSE_5_1`, while other nodes are still in `DSE_5_1`; set it back (or remove it) once no node runs `DSE_5_1`, for
@@ -1056,15 +1057,17 @@ of the table's MBean). Do not use it in `DSE_5_1`: with a compressor DSE 5.1 doe
   stable connection, and NodeSync off on DSE 6 nodes, it may be failing to apply a hint, which holds back the hints to
   that node until that hint is applied or expires`: once is harmless. DSE 5.1 acknowledges a hint it drops (one of a
   table it does not know, one whose values fail validation, an expired or truncated one) and a hint for a range it does
-  not own, which it stores again for the current replicas. It gives no answer to a hint it fails to apply (it logs the
-  failure at DEBUG only), nor to a hint with a column it does not know (it also closes the connection), nor when its
-  write hangs: such a hint shows as pages not acknowledged, as a timeout does. If the WARN repeats for the same file
-  while that DSE 5.1 node is up, not overloaded and reachable, look for a write error in its `debug.log` and report it
-  to the upgrade owner: the later hints to that node wait until that hint is applied or expires (the smallest
-  `gc_grace_seconds` of its tables), and F3 repairs what they miss. Giving up those hints is the upgrade owner's
-  decision: `nodetool truncatehints <address>` on the upgraded node deletes every hint it holds for that node, except a
-  file being sent or written at that moment: check with `ls <hints_dir>` that the files for that host id are gone, and
-  run it again if one is left; F3 brings their writes back (a repair is refused before it).
+  not own, which it stores again for the current replicas. It answers with a failure a hint whose write fails at once (a
+  mutation too large for its commit log), and gives no answer to one whose write fails later (it logs that failure at
+  DEBUG only) or hangs. A hint with a column it does not know makes it close the connection, so the connection looks
+  unstable each time that file is sent. If the WARN repeats for the same file while that DSE 5.1 node is up and not
+  overloaded, even when its connection keeps closing, look in its `debug.log` and `system.log` and report it to the
+  upgrade owner: the later hints to that node wait until that hint is applied or expires (the smallest
+  `gc_grace_seconds` of its tables, capped by `-Dcassandra.maxHintTTL`), or until that DSE 5.1 node is upgraded, and F3
+  repairs what they miss. Giving up those hints is the upgrade owner's decision: `nodetool truncatehints <address>` on
+  the upgraded node deletes every hint it holds for that node, except a file being sent or written at that moment: check
+  with `ls <hints_dir>` that the files for that host id are gone, and run it again if one is left; F3 brings their
+  writes back (a repair is refused before it).
 * In every mode: `Index class '<class>' is the DataStax Enterprise name of the storage-attached index, accepted only in
   a schema loaded from DSE; use 'StorageAttachedIndex' instead`: use `USING 'StorageAttachedIndex'`, after the switch
   to `UPGRADING` (section 2).
