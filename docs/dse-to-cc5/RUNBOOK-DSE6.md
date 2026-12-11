@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.17)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.18)
 
-> **Version 2.17, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
+> **Version 2.18, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
 > to check it, and when to stop.
 >
 > **Upgrading from DSE 5.1?** This runbook covers the upgrade from DSE 6.8 and 6.9 only. The upgrade from DSE 5.1.51
@@ -649,13 +649,14 @@ under `/opt`). Run every `dsepreflight` command of this runbook with a supported
 the launcher refuses ends the run with exit 1, the exit of a blocking finding, and no report: a run counts only if it
 printed its `Result:` line and, with `--json`, wrote that file anew; a check that a finding is absent (way back 3,
 section 4 step 5) is never taken from a run that printed no `Result:` line. HCD 2.0's service gets its Java from the
-`PATH` line of its unit (section 3b step 3). A distribution's Java package can take over the system's `java`
-alternative, and DSE would then start on that Java on the way back or at a rollback: if it did, set DSE's Java back
-(`update-alternatives --set java <DSE's java>` on Debian and Ubuntu, `alternatives --set java <DSE's java>` on RHEL and
-its derivatives) and the Java that DSE's start-up configuration names to the value written down. Check `<java>/bin/java
--version`, and that `java -version` as DSE's OS user and DSE's start-up configuration still give the Java written down.
-Unpack the HCD 2.0 tarball (for example into `/opt/hcd`), owned by the OS user DSE runs as (`cassandra` for a package
-install). Keep the tarball file on the node until the node is upgraded: the way back of 3b may need it.
+`JAVA_HOME` and `PATH` lines of its unit (section 3b step 3; the launcher reads `JAVA_HOME` first). A distribution's
+Java package can take over the system's `java` alternative, and DSE would then start on that Java on the way back or at
+a rollback: if it did, set DSE's Java back (`update-alternatives --set java <DSE's java>` on Debian and Ubuntu,
+`alternatives --set java <DSE's java>` on RHEL and its derivatives) and the Java that DSE's start-up configuration names
+to the value written down. Check `<java>/bin/java -version`, and that `java -version` as DSE's OS user and DSE's
+start-up configuration still give the Java written down. Unpack the HCD 2.0 tarball (for example into `/opt/hcd`), owned
+by the OS user DSE runs as (`cassandra` for a package install). Keep the tarball file on the node until the node is
+upgraded: the way back of 3b may need it.
 
 ### <a id="s3a"></a>3a. Preflight, before every node (stop on any deviation)
 
@@ -801,9 +802,9 @@ check by starting DSE). DSE must never start on a node that runs HCD 2.0: it fai
 `<java>/bin/java -version`; if either is missing, put it there now from the tarball files (HCD 2.0 unpacked into
 `<hcd>`, owned by the OS user DSE runs as; never the Java as a package); only if that fails, see the way back above. If
 `/etc/systemd/system/hcd.service.d/rolled-back.conf` exists, remove it. Create `/etc/systemd/system/hcd.service` (change
-`User`, `Group` and the paths; keep the `PATH` line with the `bin` directory of the Java HCD 2.0 runs with: `<java>` if
-one was staged, otherwise DSE's own; the heap as DSE's, or leave the two heap lines out; create `CASSANDRA_LOG_DIR`, a
-directory of its own owned by that user):
+`User`, `Group` and the paths; keep the `JAVA_HOME` line with the home directory of the Java HCD 2.0 runs with, and the
+`PATH` line with its `bin` directory: `<java>` if one was staged, otherwise the home directory of DSE's own Java; the
+heap as DSE's, or leave the two heap lines out; create `CASSANDRA_LOG_DIR`, a directory of its own owned by that user):
    ```
    [Unit]
    Description=HCD 2.0
@@ -815,6 +816,7 @@ directory of its own owned by that user):
    Type=simple
    User=cassandra
    Group=cassandra
+   Environment=JAVA_HOME=<java>
    Environment=PATH=<java>/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
    Environment=CASSANDRA_LOG_DIR=/var/log/hcd
    Environment=MAX_HEAP_SIZE=<DSE's -Xmx, e.g. 8G>
