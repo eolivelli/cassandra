@@ -115,12 +115,12 @@ Every node restarts at least three times during the upgrade (section 4.1), one a
   needs before the upgrade.
 * **Client encryption.** The client TLS settings of the nodes stay as they are. A cluster that has a second native port
   (`native_transport_port_ssl`) moves to one port before the upgrade, in a cutover of every client of that port, with
-  TLS or not: while both ports exist, DSE serves the main port (`native_transport_port`) in plain text only, so each
-  node the operator restarts with one port stops serving the second port. Each team prepares its clients of the second
-  port to connect to the main port (contact points and port; TLS settings unchanged) and confirms it to the operator. In
-  the window agreed with the operator, those clients stop (or accept failures) from the first node's restart until the
-  operator has restarted every node, checked TLS on the main port of each and announced the switch; then they start on
-  the main port. Clients that already use the main port keep working.
+  TLS or not: while both ports exist, DSE serves the main port (`native_transport_port`) in plain text only; each node
+  the operator restarts with one port stops serving the second port and serves TLS on the main port. Each team prepares
+  its clients of the second port to connect to the main port (contact points and port; TLS settings unchanged) and
+  confirms it to the operator. In the window agreed with the operator, those clients stop (or accept failures) from the
+  first node's restart until the operator has restarted every node, checked TLS on the main port of each and announced
+  the switch; then they start on the main port. Clients that already use the main port keep working.
 * **Grants that stop working.** HCD 2.0 does not read some of DSE's grants, and the role then loses what they gave:
   DSE-only permissions and resources (for example the `SEARCH` permissions, `search/…` and `rpc/…` resources) and,
   from DSE 6, an `UPDATE` or a `TRUNCATE` granted alone on a table or keyspace (the two granted together work, as
@@ -163,7 +163,8 @@ Before the first node is upgraded, confirm for each application:
 2. continuous paging, DSE Graph and insights reporting are off;
 3. several contact points, the data-center-aware policy with the local data center, and the retry rules of section 3.4;
 4. internal authentication with valid credentials, no proxy login or execution, no reliance on the grants, `RESTRICT` or
-   row-level access control of section 3.5, and, with a second native port, its clients ready for the cutover (3.5);
+   row-level access control of section 3.5, and, with a second native port, its clients moved to the main port and
+   connecting (3.5);
 5. no use of the schema of section 3.6 (materialized views, the hidden columns of `COMPACT STORAGE`, non-Java functions,
    SASI or Search indexes, `VECTOR` columns and ANN queries, columns of a custom type, Thrift);
 6. the handling of the errors of sections 4.3, 4.4 and 4.6, and the consistency levels of section 4.5;

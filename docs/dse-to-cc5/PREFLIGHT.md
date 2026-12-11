@@ -476,7 +476,7 @@ settings is checked by the aggregate (section 4).
   `Unknown` as address, rack, DC and status). `nodetool truncatehints` cannot name a host that is not in the ring, and
   without an address it deletes every hint of the node, for every target: remove them only on the upgrade owner's
   decision, with the node stopped at F2 of the switch to `UPGRADING` ([RUNBOOK-DSE6.md section
-  5](RUNBOOK-DSE6.md#s5-f1)), by moving every file whose name starts with such a host id (`<host id>-*`: the hints files
+  5](RUNBOOK-DSE6.md#s5-f2)), by moving every file whose name starts with such a host id (`<host id>-*`: the hints files
   with their `.crc32` and `-Statistics.hints` companions) out of the hints directory; a write acknowledged at
   consistency `ANY` only by such a hint is lost with it. Info: `DSE hints files for host ids not checked, nodes/local or
   nodes/peers not read: <list>`: fix what keeps those files from being read, then run the tool again.

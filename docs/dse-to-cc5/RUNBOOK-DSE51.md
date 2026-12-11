@@ -164,9 +164,9 @@ off (section 1 item 3) there is no Thrift port to close.
 ## <a id="s0"></a>0. Known limitations
 
 * **Not for production.** Never on a production cluster.
-* **No performance claim: benchmark first.** Before the upgrade, benchmark the cluster's workload on HCD 2.0 with the
-  settings that stay after the switch (`paxos_variant: v1`, `uuid_sstable_identifiers_enabled: false`, `sstable:
-  selected_format: big`, section 5): from F2 on there is no way back to DSE 5.1.
+* **Benchmark first.** Before the upgrade, benchmark the cluster's workload on HCD 2.0 with the settings that stay after
+  the switch (`paxos_variant: v1`, `uuid_sstable_identifiers_enabled: false`, `sstable: selected_format: big`, section
+  5): from F2 on there is no way back to DSE 5.1.
 * **Only DSE 5.1.51.** Another DSE 5.1 release is upgraded to 5.1.51 with DSE's own procedure first; the preflight
   blocks on any other release; an upgraded node does not check the release of its DSE 5.1 peers. DSE 5.0 and earlier,
   and clusters that hold DSE 5.1 and DSE 6 nodes at once, are out of scope.
@@ -450,9 +450,9 @@ user DSE runs as (`cassandra` for a package install). Keep the tarball file on t
 - <a id="s3a-p0"></a>P0. Run `dsepreflight` on the next node, as in section 1 item 0 (the three flushes first), and
   `nodetool statusthrift` on it prints `not running`. `READY` (exit 0) only: a blocking finding stops. In the mixed
   phase the `UPGRADED_PEERS` note and a `PENDING_HINTS` warning for the hints the DSE 5.1 nodes keep for upgraded nodes
-  (3b step 0) are expected. A `PENDING_HINTS` warning `cannot list the hints directory <dir>: <error>` is not: the hints
-  files were not checked for `HINTS_COMPRESSION`; make the directory readable by the user running the tool and run it
-  again.
+  (3b step 0) are expected. A `PENDING_HINTS` warning for host ids not in the ring: 3b step 0 stops on them. A
+  `PENDING_HINTS` warning `cannot list the hints directory <dir>: <error>` is not: the hints files were not checked for
+  `HINTS_COMPRESSION`; make the directory readable by the user running the tool and run it again.
 - <a id="s3a-p1"></a>P1. `nodetool status` on every node: every node `UN` in every node's view.
 - <a id="s3a-p2"></a>P2. `nodetool describecluster` on every node, DSE 5.1 and upgraded alike, under `Schema versions`:
   one version before the first upgrade, listing every node; in the mixed phase the same two on every node, the one
@@ -465,10 +465,11 @@ user DSE runs as (`cassandra` for a package install). Keep the tarball file on t
   nothing.
 - <a id="s3a-p5"></a>P5. `nodetool compactionstats` shows no Validation or Anticompaction, and `nodetool netstats` says
   `Not sending any streams`.
-- <a id="s3a-p6"></a>P6. `nodetool compatstatus` on every upgraded node: `Storage compatibility mode   : DSE_5_1`,
-  and under `DSE peers` one line per DSE 5.1 node, `<address>:<port> release 3.11.3.5151, NET_VERSION 11`, followed by
-  `, DSE 5.1.51` when the node gossips its DSE version; no `schema push (ignored)` line under
-  `Requests refused (upgrade)`.
+- <a id="s3a-p6"></a>P6. `nodetool compatstatus` on every upgraded node: `Storage compatibility mode : DSE_5_1`, and
+  under `DSE peers` one line per DSE 5.1 node, `<address>:<port> release 3.11.3.5151, NET_VERSION 11`, followed by `,
+  DSE 5.1.51` when the node gossips its DSE version; `NET_VERSION unknown`, with possibly `release unknown` and no `,
+  DSE …` part, for a DSE 5.1 node whose gossip has not reached this node yet: check again; no `schema push (ignored)`
+  line under `Requests refused (upgrade)`.
 - <a id="s3a-p7"></a>P7. Every driver pins native protocol V4, and `cqlsh` too, as the application teams confirmed
   (appendix C).
 - <a id="s3a-p8"></a>P8. Monitoring green (no failed request, no wrong read).
@@ -941,14 +942,14 @@ the upgrade owner.
 ### <a id="s6-lost-node"></a>A node lost for good during the upgrade
 
 A node, DSE 5.1 or upgraded, that cannot come back: do not run `nodetool removenode` (an upgraded node refuses it with
-`storage_compatibility_mode DSE_5_1 refuses removenode: it is not available while the upgrade from DSE is in
-progress`; a DSE 5.1 node would stream to and from the upgraded nodes). Remove it with `nodetool assassinate <address>`
-on an upgraded node that shows it `DN`, never through a DSE 5.1 node during the mixed phase, then check `nodetool
-status` on every node: the node is gone. An upgraded node logs the WARN
-`assassinate of <address> during the DSE upgrade: nothing is streamed, so their ranges keep fewer replicas until a
-repair after the upgrade`. Its ranges keep fewer replicas until F3 (section 5), whose full repair restores them; with
-replication factor 1 its data is lost. Add a node in its place only after the upgrade, as section 5, F4, says, and once
-F3 has finished: until then the nodes that took over its ranges hold none of its data. Report it to the upgrade owner.
+`storage_compatibility_mode DSE_5_1 refuses removenode: it is not available while the upgrade from DSE is in progress`;
+a DSE 5.1 node would stream to and from the upgraded nodes). Remove it with `nodetool assassinate <address>` on an
+upgraded node that shows it `DN`, never through a DSE 5.1 node during the mixed phase, then check `nodetool status` on
+every node: the node is gone. An upgraded node logs the WARN `assassinate of <address> during the DSE upgrade: nothing
+is streamed, so their ranges keep fewer replicas until a repair after the upgrade`. Its ranges keep fewer replicas until
+F3 (section 5), whose full repair restores them; with replication factor 1 its data is lost. Add a node in its place
+only after the upgrade, as section 5, F4, says, and once F3 has finished: until then the nodes that took over its ranges
+hold none of its data. Report it to the upgrade owner.
 
 ## <a id="a"></a>Appendix A. Refusal and warning texts of the DSE 5.1 mode
 
