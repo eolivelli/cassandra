@@ -228,13 +228,15 @@ The same design, for DSE 5.1.51 (the Cassandra 3.11 based release), with its own
   one data center: the upgrade, the checks of the mixed phase, the rollback of one node to DSE 5.1, the full upgrade,
   the end of the mode and the repairs, with the data unchanged and no failed or wrong read or write, other than requests
   to a coordinator while it restarted. It was run once with `internode_encryption: all`, not with several data centers,
-  with internode TLS `dc` or `rack`, or with compression between the two products, or with a rollback while other nodes
-  ran HCD 2.0; its data set was small. The fill of the permissions index by the nodes rests on unit and in-JVM tests
-  only, and the refusals of a materialized view (the preflight's finding and `CREATE MATERIALIZED VIEW`) on unit tests
-  only. It also rests on files and bytes captured on real DSE 5.1.51 nodes, which the tests read, a trial on DSE 5.1.51
-  of the repair of the row a failed `UNRESTRICT ROWS` on a view leaves, and the tests of HCD 2.0 in the mode (see
-  section 7, Status). Those runs used earlier builds of this work; the texts and behaviour this version changed rest on
-  unit and in-JVM tests only.
+  with internode TLS `dc` or `rack`, or with compression between the two products; its data set was small. With
+  `internode_encryption: all`, on three nodes in one data center, a node was also rolled back while the two other nodes,
+  seed included, ran HCD 2.0, and a node after every node had been upgraded, under client load; then the switch to
+  `UPGRADING`, the fill of the permissions index and the switch to `NONE` ran, with no failed or wrong read or write.
+  The refusals of a materialized view (the preflight's finding and `CREATE MATERIALIZED VIEW`) rest on unit tests only
+  (the preflight's finding and the refusal at startup also in a test run on DSE 5.1.51 files). It also rests on files
+  and bytes captured on real DSE 5.1.51 nodes, which the tests read, a trial on DSE 5.1.51 of the repair of the row a
+  failed `UNRESTRICT ROWS` on a view leaves, and the tests of HCD 2.0 in the mode (see section 7, Status). Those runs
+  used earlier builds of this work; the texts and behaviour this version changed rest on unit and in-JVM tests only.
 
 ## 6. Limits
 
@@ -285,29 +287,32 @@ RUNBOOK-DSE51.md](RUNBOOK-DSE51.md#s0), with the differences of section 5 above.
   the order of the restart and of the rewrite with `system_info_encryption` (as on DSE 6.9.26). In two data centers,
   development runs only.
 - **The builds of those runs** were earlier builds of this work: they turned the mode on with a second setting beside
-  `storage_compatibility_mode`, and ended the mode with another value; what they observed stands. The mode set by
-  `storage_compatibility_mode` alone (`DSE_6_8` or `DSE_6_9`), the SAI version it selects, the end of the upgrade as
-  this version makes it, `UPGRADING` then `NONE`, and the texts and behaviour this version changed (among them the
-  delivery of DSE's hints files in place, the single startup check of the access controls, the removal of a lost node
-  with `nodetool assassinate`) rest on unit and in-JVM tests only.
-- **Not validated:** several data centers on DSE 6.8; some rollback cases with internode TLS; the fill of the
-  permissions index by the nodes at the switch to `UPGRADING` and the refusal at startup of a materialized view (unit
-  and in-JVM tests only). The runbook's header lists every item, under ["Not validated"](RUNBOOK-DSE6.md#not-validated).
+  `storage_compatibility_mode`; what they observed stands. The end of the upgrade as this version makes it, `UPGRADING`
+  then `NONE`, ran in test runs of three nodes in one data center, on DSE 6.9.26 without internode TLS and on DSE 5.1.51
+  with `internode_encryption: all`, under client load (one counter write failed once, on a node that had just restarted
+  in `UPGRADING`). The mode set by `storage_compatibility_mode` alone (`DSE_6_8` or `DSE_6_9`), the SAI version it
+  selects, and the texts and behaviour this version changed (among them the delivery of DSE's hints files in place, the
+  single startup check of the access controls, the removal of a lost node with `nodetool assassinate`) rest on unit and
+  in-JVM tests only.
+- **Not validated:** several data centers on DSE 6.8; some rollback cases with internode TLS; the refusal at startup of
+  a materialized view (unit and in-JVM tests only). The runbook's header lists every item, under ["Not
+  validated"](RUNBOOK-DSE6.md#not-validated).
 - **DSE 5.1.51**: [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md), version 1.7, **not for production**. **Validated** three times
   on one data center of three DSE 5.1.51 nodes, on a small data set, twice without internode TLS and once with
   `internode_encryption: all` (every internode connection encrypted at every phase): the full rolling upgrade, the
   checks of the mixed phase, the rollback of one node and the end of the mode all ran, with the data unchanged and no
-  failed or wrong read or write, other than requests to a coordinator while it restarted. It also rests on the files and
-  bytes DSE 5.1.51 writes, captured on real DSE 5.1.51 nodes and read by the tests of HCD 2.0 (sstables, system tables,
-  schema and grants, commit log, hints, transaction logs, batches, Paxos rows, gossip and handshake bytes, DSE's
+  failed or wrong read or write, other than requests to a coordinator while it restarted. With `internode_encryption:
+  all`, a node was also rolled back while the two other nodes, seed included, ran HCD 2.0, and a node after every node
+  had been upgraded, under client load, followed by the switch to `UPGRADING` and to `NONE`. It also rests on the files
+  and bytes DSE 5.1.51 writes, captured on real DSE 5.1.51 nodes and read by the tests of HCD 2.0 (sstables, system
+  tables, schema and grants, commit log, hints, transaction logs, batches, Paxos rows, gossip and handshake bytes, DSE's
   configuration); a trial on a three-node DSE 5.1.51 cluster of the repair of the leftover row of a failed `UNRESTRICT
   ROWS` on a view; and the unit and in-JVM tests of HCD 2.0 in the DSE 5.1 mode and of the preflight tool's DSE 5.1
-  checks (those runs used earlier builds of this work; the mode set by `storage_compatibility_mode: DSE_5_1` alone, the
-  end of the upgrade with `UPGRADING` then `NONE`, and the texts and behaviour this version changed rest on unit and
-  in-JVM tests only). Not validated: several data centers, internode TLS `dc` and `rack`, client TLS and compression
-  between the products, some rollback cases, and performance; the fill of the permissions index by the nodes (unit and
-  in-JVM tests only) and the refusals of a materialized view (unit tests only); the runbook's header lists every item,
-  under ["Not validated"](RUNBOOK-DSE51.md#not-validated).
+  checks (those runs used earlier builds of this work; the mode set by `storage_compatibility_mode: DSE_5_1` alone, and
+  the texts and behaviour this version changed rest on unit and in-JVM tests only). Not validated: several data centers,
+  internode TLS `dc` and `rack`, client TLS and compression between the products, some rollback cases, and performance;
+  the refusals of a materialized view (unit tests only); the runbook's header lists every item, under ["Not
+  validated"](RUNBOOK-DSE51.md#not-validated).
 - **The build.** The runbooks require the HCD 2.0 release that contains the whole DSE compatibility work, its DSE 5.1
   part included. The validated results above were taken with development builds of this work; no validation run has used
   that release yet.

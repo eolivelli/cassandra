@@ -14,33 +14,33 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-# Checks the runbook split of stage 14b (plan/stages.md, decision 3cj): the short RUNBOOK.md and RUNBOOK-REFERENCE.md,
+# Checks the runbook split of stage 14b (plan/stages.md, decision 3cj): the short RUNBOOK-DSE6.md and RUNBOOK-REFERENCE.md,
 # and (since 2026-10-21, decision 3cv) that the user-facing documents carry no id of the project.
 # Read-only: it reads the files with git show and git grep from the refs given, never from the working tree, and builds
 # nothing.
 #   (a) every runbook citation in src/java and test (and in SECURITY.md and PREFLIGHT.md) maps, through CITATIONS
-#       below, to anchors that exist in RUNBOOK.md with the same label, in the same section (ANCHORS below); a citation
+#       below, to anchors that exist in RUNBOOK-DSE6.md with the same label, in the same section (ANCHORS below); a citation
 #       that neither the table nor the numbering rule (section N item X -> sN-itemX, ...) maps fails; PREFLIGHT.md's
 #       section 7 (DSE 5.1 nodes), which cites RUNBOOK-DSE51.md, is left out here and checked by (c);
 #   (b) no SHA (a word of 7 to 40 lowercase hex digits with a letter and a digit, outside a UUID; 0x1B62 is no word of
 #       its own) and no PR number (#N, PR N, PR#N, pull/N) in either file;
-#   (c) the links: every RUNBOOK-REFERENCE.md#<id> of RUNBOOK.md, every RUNBOOK.md#<id> and every (#<id>) of either
-#       file, and every RUNBOOK.md#<id> and RUNBOOK-REFERENCE.md#<id> of OVERVIEW.md and PREFLIGHT.md, resolves to an
+#   (c) the links: every RUNBOOK-REFERENCE.md#<id> of RUNBOOK-DSE6.md, every RUNBOOK-DSE6.md#<id> and every (#<id>) of either
+#       file, and every RUNBOOK-DSE6.md#<id> and RUNBOOK-REFERENCE.md#<id> of OVERVIEW.md and PREFLIGHT.md, resolves to an
 #       explicit anchor; where the docs ref has RUNBOOK-DSE51.md (the procedure of the upgrade from DSE 5.1), its links
-#       to RUNBOOK.md, to the reference and to its own anchors, and every RUNBOOK-DSE51.md#<id> of the other files,
+#       to RUNBOOK-DSE6.md, to the reference and to its own anchors, and every RUNBOOK-DSE51.md#<id> of the other files,
 #       resolve too, and its anchors are unique, and the runbook citations of PREFLIGHT.md's section 7 ("section N",
 #       "section N item X", "section N step X", "section N above" being one of PREFLIGHT.md's own) name anchors of
 #       RUNBOOK-DSE51.md by the numbering rule (a named part such as "section 1, "Required DSE release"" is checked as
-#       its section only, and "steps X and Y" as its section only); every anchor of RUNBOOK.md is in the reference; in
+#       its section only, and "steps X and Y" as its section only); every anchor of RUNBOOK-DSE6.md is in the reference; in
 #       both files every anchor is unique, in the scheme, at its label, in its section, and after a heading's marks, not
 #       before them;
-#   (d) every anchor of the reference is a row of its Appendix R, and each row names existing RUNBOOK.md anchors or
+#   (d) every anchor of the reference is a row of its Appendix R, and each row names existing RUNBOOK-DSE6.md anchors or
 #       starts its last cell with "reference only: <reason>";
-#   (e) every backticked text of 25 characters or more in RUNBOOK.md that is not a command, a setting or a path, split
+#   (e) every backticked text of 25 characters or more in RUNBOOK-DSE6.md that is not a command, a setting or a path, split
 #       at <...>, at [ and ] and at the ellipses (U+2026 and "..."), is found in src/java (a report, still noisy: the
 #       code fills in with {} what the runbook writes out, and pads column output);
-#   (f) the length of each section of RUNBOOK.md against the plan's targets (a report);
-#   (g) no id of the project in the five user-facing files, RUNBOOK.md, RUNBOOK-REFERENCE.md, SECURITY.md, OVERVIEW.md
+#   (f) the length of each section of RUNBOOK-DSE6.md against the plan's targets (a report);
+#   (g) no id of the project in the five user-facing files, RUNBOOK-DSE6.md, RUNBOOK-REFERENCE.md, SECURITY.md, OVERVIEW.md
 #       and PREFLIGHT.md, and in RUNBOOK-DSE51.md where the docs ref has it (ID_PATTERNS below): no question (Q48,
 #       Q59.2), answer (A58, A06.01), decision ("decision 3i", "(3ak)", ", 3al"), local run (L04, L10), milestone (M1,
 #       M5b), stage ("stage 14", "stages 1"), test class (a name ending in Test), runbook change (R-a, R11), lab round
@@ -52,14 +52,14 @@
 # 0 otherwise.
 #
 # Before the split (--pre-split): (a) prints the citation -> anchor table it built from the code ref and finds each
-# label in the right section of today's RUNBOOK.md; (b), (e) and (f) run on today's RUNBOOK.md, (b) and (d) on the draft
+# label in the right section of today's RUNBOOK-DSE6.md; (b), (e) and (f) run on today's RUNBOOK-DSE6.md, (b) and (d) on the draft
 # step inventory (plan/runbook-split-inventory.md of a ref before the split, rows checked against ANCHORS; the split
 # moved it into the reference's Appendix R and removed the file, so --pre-split stops with exit 2 on a docs ref without
 # it). (c) needs the reference and (g) the documents after the split: both are skipped. KEEP=1 in the environment keeps
 # the directory of the intermediate files and prints its path.
 #
 # Usage: check-runbook-split.sh [--docs <ref>] [--code <ref>] [--pre-split] [--inventory <path>]
-#   --docs  the ref holding docs/dse-to-cc5/RUNBOOK.md, RUNBOOK-REFERENCE.md, SECURITY.md, PREFLIGHT.md and OVERVIEW.md
+#   --docs  the ref holding docs/dse-to-cc5/RUNBOOK-DSE6.md, RUNBOOK-REFERENCE.md, SECURITY.md, PREFLIGHT.md and OVERVIEW.md
 #           (default eolivelli/dse-to-cc5)
 #   --code  the ref holding src/java and test (default eolivelli/dse-to-cc5-integration)
 #   --pre-split (or --inventory-only)  the checks before the split, as above
@@ -260,7 +260,7 @@ EOF
 #     DsePreflightTest's javadocs about the tool's texts ("cite the runbook", "a proposed runbook change"), which cite
 #     no part of it, and a third one since 2026-10-30, on the document references no text of the tool may hold ("the
 #     upgrade runbook, its sections and appendices");
-#   in PREFLIGHT.md, which cites only the runbook's sections (its "Sections cited are those of RUNBOOK.md") but in its
+#   in PREFLIGHT.md, which cites only the runbook's sections (its "Sections cited are those of RUNBOOK-DSE6.md") but in its
 #     section 7, on DSE 5.1 nodes, which cites those of RUNBOOK-DSE51.md and is left out, every
 #     "section N[, item X | step(s) X [and Y] | PX [to PY] [and PZ] | TX | FX | "<heading>" | order of work step X]" and
 #     appendix, with or without "runbook" before it, and the named headings above, but "section N below" or "above",
@@ -331,11 +331,14 @@ see the runbook|-|S:tools/dsepreflight/Finding
 runbook steps for this node|-|S:tools/dsepreflight/DsePreflight (printed heading)
 steps of the runbook that apply|-|S:tools/dsepreflight/NodeReport
 the runbook step add|-|S:tools/dsepreflight/NodeInspector
-the runbook runbook.md|-|SEC
+the runbook runbook.md|-|SEC (until the rename)
+the runbook [runbook-dse6.md|-|SEC
 appendix a.11|a11|S:tools/dsepreflight/ClusterAggregate, NodeInspector (R-e); T:ClusterAggregateTest, DsePreflightTest; PRE
 section 1 required dse release|s1-release|PRE
 section 1 order of work step 4b|s1-order|PRE
 section 3 seeds|s3b-seeds|PRE (in section 3, under 3b)
+section 3b seeds|s3b-seeds|PRE
+section 1 internode tls on dse 6.9: dse's legacy tls port|s1-tls69|PRE (the full heading)
 section 3 staging before 3a|s3-staging|PRE
 section 3a p1 to p4 and p9|s3a-p1 s3a-p2 s3a-p3 s3a-p4 s3a-p9|PRE
 section 3b batches before step 0|s3b-batches|PRE
@@ -365,7 +368,7 @@ BEGIN {
             "as the runbook quotes it|step of the upgrade runbook|runbook's remedy|runbook keeps paxos_variant v1|" \
             "runbook's rule on paxos repair|\\(see the runbook\\)|runbook steps for this node|" \
             "the upgrade runbook, its sections and appendices|" \
-            "steps of the runbook that apply|the runbook step add|the runbook \\(.runbook\\.md", NAMED, "|")
+            "steps of the runbook that apply|the runbook step add|the runbook \\(.runbook\\.md|the runbook \\(\\[runbook-dse6\\.md", NAMED, "|")
 }
 function prep(i,   l) {
   l = L[i]; sub(/\r$/, "", l); gsub(/\\"/, "\"", l)
@@ -421,7 +424,7 @@ END {
       pos = q + p - 1; q = pos + 7
       b = pos > 1 ? substr(ls, pos - 1, 1) : " "; a = substr(ls, pos + 7, 1)
             if (b ~ /[a-z0-9_]/ || a ~ /[a-z0-9_]/ || substr(ls, pos, 17) == "runbook-reference" ||
-                substr(ls, pos, 13) == "runbook-dse51") continue
+                substr(ls, pos, 13) == "runbook-dse51" || substr(ls, pos, 12) == "runbook-dse6") continue
       inside = (pos + 6 <= COVER[i])
       for (k = 1; k <= NS && !inside; k++) if (pos >= SPS[k] && pos + 6 <= SPE[k]) inside = 1
       if (!inside) { print file ":" i "\t?\t" S[i]; break }
@@ -435,7 +438,7 @@ EOF
 # marks, a table row's "|", a list marker or a quote's ">", never before them, and never alone on a line directly
 # followed by a list item or a table row (it would join them and change how the Markdown renders). The label is read
 # from the anchor's line, the anchors taken off (or from the next non-empty line when the anchor is alone on its line).
-# With mode=pre, on today's RUNBOOK.md, which has no anchors: "id<TAB>found|missing", found when the label is on a line
+# With mode=pre, on today's RUNBOOK-DSE6.md, which has no anchors: "id<TAB>found|missing", found when the label is on a line
 # of the anchor's section (the sections found by their headings, outside fenced blocks; the header is the part before
 # the first of them).
 cat > "$T/locate.awk" <<'EOF'
@@ -502,7 +505,7 @@ while read -r f; do
   G show "$CODE:$f" | awk -v file="$f" -f "$T/extract.awk" >> "$T/cites" || exit 2
 done < "$T/files"
 awk -v file="$D/SECURITY.md" -f "$T/extract.awk" "$T/security.md" >> "$T/cites"
-# PREFLIGHT.md's section 7 (DSE 5.1 nodes) cites the sections of RUNBOOK-DSE51.md, not those of RUNBOOK.md: left out
+# PREFLIGHT.md's section 7 (DSE 5.1 nodes) cites the sections of RUNBOOK-DSE51.md, not those of RUNBOOK-DSE6.md: left out
 # here, up to the next section, and checked against the anchors of RUNBOOK-DSE51.md by (c)
 awk '/^## 7\. DSE 5\.1 nodes/ { s = 1; next } s && /^## / { s = 0 } !s' "$T/preflight.md" > "$T/preflight-dse6.md"
 awk '/^## 7\. DSE 5\.1 nodes/ { s = 1; next } s && /^## / { s = 0 } s' "$T/preflight.md" > "$T/preflight-dse51.md"
@@ -546,17 +549,17 @@ if [ "$PRE" = 1 ]; then
   echo "-- the citation -> anchor table (key -> anchors: citing lines)"
   awk -F'|' 'FILENAME == ARGV[1] { split($0, x, "\t"); c[x[1]] = x[2]; next } { printf "  %-70s -> %-24s %s\n", $1, $2, ($1 in c) ? c[$1] : "0 (not cited)" }' \
     "$T/counts" "$T/citations"
-  echo "-- the labels of the anchors cited, each in its section of today's RUNBOOK.md"
+  echo "-- the labels of the anchors cited, each in its section of today's $SHORT"
   awk -v mode=pre -f "$T/locate.awk" "$T/anchors" "$T/short.md" > "$T/located"
   while read -r a; do
-    grep -qx "$a"$'\tfound' "$T/located" || fail "label \"$(grep "^$a|" "$T/anchors" | cut -d'|' -f2)\" of $a is in no line of its section ($(grep "^$a|" "$T/anchors" | cut -d'|' -f4)) of today's RUNBOOK.md"
+    grep -qx "$a"$'\tfound' "$T/located" || fail "label \"$(grep "^$a|" "$T/anchors" | cut -d'|' -f2)\" of $a is in no line of its section ($(grep "^$a|" "$T/anchors" | cut -d'|' -f4)) of today's $SHORT"
   done < "$T/used"
   echo "  $(wc -l < "$T/used") anchors cited, each label checked"
 else
   awk -v mode=post -f "$T/locate.awk" "$T/anchors" "$T/short.md" > "$T/short.loc"
   while read -r a; do
     r=$(awk -F'\t' -v id="$a" '$1 == id { print $2 }' "$T/short.loc")
-    [ "$r" = ok ] || fail "RUNBOOK.md: anchor $a ${r:-is missing} (cited as: $(awk -F'\t' -v id="$a" '(" " $3 " ") ~ (" " id " ") { print $2 }' "$T/mapped" | sort -u | head -3 | paste -sd ';' -))"
+    [ "$r" = ok ] || fail "$SHORT: anchor $a ${r:-is missing} (cited as: $(awk -F'\t' -v id="$a" '(" " $3 " ") ~ (" " id " ") { print $2 }' "$T/mapped" | sort -u | head -3 | paste -sd ';' -))"
   done < "$T/used"
 fi
 awk -F'|' 'FILENAME == ARGV[1] { split($0, x, "\t"); c[x[1]] = 1; next } !($1 in c) { print "  note: table entry not cited any more: " $1 }' "$T/counts" "$T/citations"
@@ -593,23 +596,23 @@ if [ "$PRE" = 0 ]; then
   # name file pattern ids-file
   while read -r name f pat ids shown; do
     links_of "$T/$f" "$pat" > "$T/l"
-    while read -r a; do grep -qx -e "$a" "$T/$ids" || fail "$name links $shown#$a, which is no anchor of $( [ "$ids" = ref.ids ] && echo the reference || echo RUNBOOK.md )"; done < "$T/l"
+    while read -r a; do grep -qx -e "$a" "$T/$ids" || fail "$name links $shown#$a, which is no anchor of $( [ "$ids" = ref.ids ] && echo the reference || echo $SHORT )"; done < "$T/l"
   done <<'EOF'
-RUNBOOK.md short.md RUNBOOK-REFERENCE\.md ref.ids RUNBOOK-REFERENCE.md
-RUNBOOK.md short.md (^|[^-A-Za-z])RUNBOOK(-DSE6)?\.md short.ids RUNBOOK.md
-RUNBOOK.md short.md \]\( short.ids ](
-RUNBOOK-REFERENCE.md ref.md (^|[^-A-Za-z])RUNBOOK(-DSE6)?\.md short.ids RUNBOOK.md
+RUNBOOK-DSE6.md short.md RUNBOOK-REFERENCE\.md ref.ids RUNBOOK-REFERENCE.md
+RUNBOOK-DSE6.md short.md (^|[^-A-Za-z])RUNBOOK(-DSE6)?\.md short.ids RUNBOOK-DSE6.md
+RUNBOOK-DSE6.md short.md \]\( short.ids ](
+RUNBOOK-REFERENCE.md ref.md (^|[^-A-Za-z])RUNBOOK(-DSE6)?\.md short.ids RUNBOOK-DSE6.md
 RUNBOOK-REFERENCE.md ref.md \]\( ref.ids ](
-OVERVIEW.md overview.md (^|[^-A-Za-z])RUNBOOK(-DSE6)?\.md short.ids RUNBOOK.md
+OVERVIEW.md overview.md (^|[^-A-Za-z])RUNBOOK(-DSE6)?\.md short.ids RUNBOOK-DSE6.md
 OVERVIEW.md overview.md RUNBOOK-REFERENCE\.md ref.ids RUNBOOK-REFERENCE.md
-PREFLIGHT.md preflight.md (^|[^-A-Za-z])RUNBOOK(-DSE6)?\.md short.ids RUNBOOK.md
+PREFLIGHT.md preflight.md (^|[^-A-Za-z])RUNBOOK(-DSE6)?\.md short.ids RUNBOOK-DSE6.md
 PREFLIGHT.md preflight.md RUNBOOK-REFERENCE\.md ref.ids RUNBOOK-REFERENCE.md
 EOF
-  while read -r a; do grep -qx -e "$a" "$T/ref.ids" || fail "anchor $a of RUNBOOK.md is not in the reference"; done < "$T/short.ids"
+  while read -r a; do grep -qx -e "$a" "$T/ref.ids" || fail "anchor $a of $SHORT is not in the reference"; done < "$T/short.ids"
   awk -v mode=post -f "$T/locate.awk" "$T/anchors" "$T/ref.md" > "$T/ref.loc"
   while IFS=$'\t' read -r a r; do [ "$r" = ok ] || fail "RUNBOOK-REFERENCE.md: anchor $a $r"; done < "$T/ref.loc"
-  while IFS=$'\t' read -r a r; do [ "$r" = ok ] || grep -qx -e "$a" "$T/used" || fail "RUNBOOK.md: anchor $a $r"; done < "$T/short.loc"
-  echo "  $(wc -l < "$T/short.ids") anchors in RUNBOOK.md, $(wc -l < "$T/ref.ids") in the reference, each checked"
+  while IFS=$'\t' read -r a r; do [ "$r" = ok ] || grep -qx -e "$a" "$T/used" || fail "$SHORT: anchor $a $r"; done < "$T/short.loc"
+  echo "  $(wc -l < "$T/short.ids") anchors in $SHORT, $(wc -l < "$T/ref.ids") in the reference, each checked"
   if [ -f "$T/d51.md" ]; then
     anchors_of "$T/d51.md" > "$T/d51.ids"
     grep -o '<a id="[^"]*"></a>' "$T/d51.md" | sort | uniq -d > "$T/d51.dup"
@@ -621,10 +624,10 @@ EOF
         grep -qx -e "$a" "$T/$ids" || fail "$name links $shown#$a, which is no anchor of $shown"
       done < "$T/l"
     done <<'EOF2'
-RUNBOOK-DSE51.md d51.md (^|[^-A-Za-z])RUNBOOK(-DSE6)?\.md short.ids RUNBOOK.md
+RUNBOOK-DSE51.md d51.md (^|[^-A-Za-z])RUNBOOK(-DSE6)?\.md short.ids RUNBOOK-DSE6.md
 RUNBOOK-DSE51.md d51.md RUNBOOK-REFERENCE\.md ref.ids RUNBOOK-REFERENCE.md
 RUNBOOK-DSE51.md d51.md \]\( d51.ids RUNBOOK-DSE51.md
-RUNBOOK.md short.md RUNBOOK-DSE51\.md d51.ids RUNBOOK-DSE51.md
+RUNBOOK-DSE6.md short.md RUNBOOK-DSE51\.md d51.ids RUNBOOK-DSE51.md
 RUNBOOK-REFERENCE.md ref.md RUNBOOK-DSE51\.md d51.ids RUNBOOK-DSE51.md
 OVERVIEW.md overview.md RUNBOOK-DSE51\.md d51.ids RUNBOOK-DSE51.md
 PREFLIGHT.md preflight.md RUNBOOK-DSE51\.md d51.ids RUNBOOK-DSE51.md
@@ -647,7 +650,7 @@ EOF2
 fi
 
 # (d) the step inventory: Appendix R of the reference, or the draft before the split. A row: | `anchor` | ... | target |;
-# the target names RUNBOOK.md#<id> links, or starts with "reference only:" and a reason; a final "?" marks a doubtful row.
+# the target names RUNBOOK-DSE6.md#<id> links, or starts with "reference only:" and a reason; a final "?" marks a doubtful row.
 rows_of() { # file -> anchor<TAB>target
   awk '/^\|/ { n = split($0, c, "|"); if (n < 4) next; first = c[2]; last = c[n - 1]
          if (!match(first, /`[a-z0-9-]+`/)) next
@@ -680,20 +683,20 @@ if [ "$D_RAN" = 1 ]; then
     ids=$(grep -oE 'RUNBOOK(-DSE6)?\.md#[A-Za-z0-9_-]*' <<< "$target" | sed 's/.*#//')
     case "$target" in
       "reference only:"*) r=${target#reference only:}; r=${r%\?}; [ -n "${r// /}" ] || fail "row $a: \"reference only\" without a reason" ;;
-      *) [ -n "$ids" ] || fail "row $a: the target names no RUNBOOK.md anchor and is not \"reference only: <reason>\": $target" ;;
+      *) [ -n "$ids" ] || fail "row $a: the target names no $SHORT anchor and is not \"reference only: <reason>\": $target" ;;
     esac
-    for i in $ids; do grep -qx -e "$i" "$T/targets" || fail "row $a: target RUNBOOK.md#$i is not an anchor of RUNBOOK.md"; done
+    for i in $ids; do grep -qx -e "$i" "$T/targets" || fail "row $a: target $SHORT#$i is not an anchor of $SHORT"; done
   done < "$T/rows"
   echo "  $(wc -l < "$T/rows") rows, $(wc -l < "$T/rowids") distinct anchors; reference only: $(cut -f2 "$T/rows" | grep -c '^reference only:'); doubtful (?): $(cut -f2 "$T/rows" | grep -c '?$')"
   [ "$PRE" = 1 ] && echo "  anchors added to the scheme: $(grep '|accepted|' "$T/anchors" | cut -d'|' -f1 | paste -sd ' ' -)"
 fi
 
-# (e) backticked texts of RUNBOOK.md in src/java (a report). Paragraphs are joined first, as Markdown wraps code spans.
+# (e) backticked texts of RUNBOOK-DSE6.md in src/java (a report). Paragraphs are joined first, as Markdown wraps code spans.
 # Texts without a space, and those that start like a command, a statement, a setting or a path, are left out. A text is
 # split at <...> (a value the node fills in), at [ and ] (a part present only in some cases, or a list) and at the
 # ellipses; each fragment of 15 characters or more is looked for in the lines of src/java and in the string literals of
 # the files that name DSE, with Java's concatenations undone and cut at {}, %s, %d and at the variables concatenated in.
-echo "== (e) backticked texts of 25 characters or more in RUNBOOK.md, searched in $CODE:src/java (report only)"
+echo "== (e) backticked texts of 25 characters or more in $SHORT, searched in $CODE:src/java (report only)"
 awk '/^[ \t]*```/ { fence = !fence; next } fence { next }
      NF { l = $0; sub(/^[ \t]+/, "", l); para = para " " l; next } { flush() } END { flush() }
      function flush(   s, t) { s = para; para = ""
@@ -720,7 +723,7 @@ awk -F'\t' '$1 == "A" { print "  " $2 " texts with a fragment of 15 characters o
 awk -F'\t' '$1 == "B" { print "  `" $2 "`"; for (i = 3; i <= NF; i++) print "      not found: " $i }' "$T/eout"
 
 # (f) section lengths against the plan's targets (a report).
-echo "== (f) section lengths of RUNBOOK.md (target lines; report only)"
+echo "== (f) section lengths of $SHORT (target lines; report only)"
 awk 'BEGIN {
        n = split("The procedure in brief|brief|60;How to use|how to use|18;Security first|security first|25;Stopping a node|stopping a node|10;" \
                  "0\\.|0|45;1\\.|1|140;2\\.|2|30;3\\.|3 intro|20;3a\\.|3a|25;3b\\.|3b|140;4\\.|4|140;5\\.|5|35;6\\.|6|40;" \

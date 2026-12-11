@@ -215,7 +215,7 @@ keyspaces, the search indexes or `solr.data` remain; the workloads that `nodes/p
   3); while NodeSync runs, DSE closes its connections to upgraded nodes.
 - **`TDE_COMMITLOG`**, blocking: `transparent_data_encryption_options.enabled is true in DSE's cassandra.yaml`. Set
   `enabled: false` and restart DSE on every node, with the keystore named in section 0 (appendix B) still in place, so
-  that DSE replays the segments written before, before the upgrade.
+  that DSE replays the older segments before the upgrade.
 - **`CONFIG_ENCRYPTION`**, warning: `config_encryption_active is true in dse.yaml`. Carry the decrypted values into
   HCD 2.0's configuration.
 - **`AUDIT_LOGGING`**, warning: `audit_logging_options.enabled is true in dse.yaml`, which HCD 2.0 does not read.
@@ -468,8 +468,9 @@ settings is checked by the aggregate (section 4).
   `nodetool truncatehints` cannot name a host that is not in the ring, and without an address it deletes every hint of
   the node, for every target: remove them only on the upgrade owner's decision, with the node stopped, by moving every
   file whose name starts with such a host id (`<host id>-*`: the hints files with their `.crc32` and `-Statistics.hints`
-  companions) out of the hints directory. Info: `DSE hints files for host ids not checked, nodes/local or nodes/peers
-  not read: <list>`: fix what keeps those files from being read, then run the tool again.
+  companions) out of the hints directory. *(Moving the files aside: not validated.)* Info: `DSE hints files for host ids
+  not checked, nodes/local or nodes/peers not read: <list>`: fix what keeps those files from being read, then run the
+  tool again.
 - **`NON_DSE_HINTS`**, warning: `hints files DSE did not write: <list>` (left by an earlier run of HCD 2.0). Remove
   them as the rollback procedure says (section 4).
 - **`HINTS`**, info: `no hints directory at <dir>`. Nothing to do.
@@ -788,11 +789,11 @@ it says: the authentication classes (`AUTH_SCHEME`, `AUTH_CONFIG_CHANGE`, `SCHEM
 `ADVANCED_REPLICATION`, `TIERED_STORAGE`, `LOW_DISK_SPACE`, `TXN_LOG_UNREADABLE`, `TXN_LOG_INVALID`,
 `SSTABLE_WITHOUT_TOC`, `HINTS_UNREADABLE`, `HINTS`, `COMMITLOG`, `INSTALLED_RELEASE_UNKNOWN`, `PEER_RELEASE_UNKNOWN`,
 `UPGRADED_PEERS`, the schema codes `UNLOADABLE_KEYSPACE`, `UNLOADABLE_TYPE`, `UNLOADABLE_TABLE`, `TDE_TABLE`,
-`LEGACY_AUTH_TABLES`, `JAVASCRIPT_UDF`, `UDF_LANGUAGE`, `TRIGGER`, `SEARCH_INDEX`, and the grant checks (`PROXY_GRANT`,
-`DSE_ONLY_PERMISSION`, `DSE_ONLY_RESOURCE`, `NO_ROLE_PERMISSIONS`, `AUTH_REPLICA`, `TABLE_EXTENSIONS`; `RESTRICT`,
-`DELEGATION` and `LONE_WRITE_GRANT` cannot fire: DSE 5.1 has no `RESTRICT`, no `AUTHORIZE FOR` and no `UPDATE` or
-`TRUNCATE` permission). DSE 5.1 has no NodeSync and no SAI: `NODESYNC`, `VECTOR_COLUMN` and the node's `INTERNODE_TLS`
-are not checked.
+`LEGACY_AUTH_TABLES`, `JAVASCRIPT_UDF`, `UDF_LANGUAGE`, `TRIGGER`, `SEARCH_INDEX`, and the access-control and schema
+checks (`PROXY_GRANT`, `DSE_ONLY_PERMISSION`, `DSE_ONLY_RESOURCE`, `NO_ROLE_PERMISSIONS`, `AUTH_REPLICA`,
+`TABLE_EXTENSIONS`; `RESTRICT`, `DELEGATION` and `LONE_WRITE_GRANT` cannot fire: DSE 5.1 has no `RESTRICT`, no
+`AUTHORIZE FOR` and no `UPDATE` or `TRUNCATE` permission). `NODESYNC`, `VECTOR_COLUMN` and the node's `INTERNODE_TLS` do
+not apply to DSE 5.1 and are not run.
 
 - **`DSE_RELEASE`**, blocking: `system.local records <release>, not DSE 5.1.51`; info `DSE 5.1.51 is accepted`.
   Upgrade every node to DSE 5.1.51 first, following DataStax's procedure (section 1, "Required DSE release").
@@ -842,9 +843,10 @@ are not checked.
   upgradesstables` on DSE 5.1 first (section 1 item 2). `big sstables newer than me`, `trie sstables, which DSE 5.1
   does not write`, `sstables with a non-numeric id`, unknown names: files DSE 5.1 does not write (another software,
   or HCD 2.0 outside the DSE 5.1 mode): find out what wrote them; move them out once their data is safe.
-- **`HINTS_COMPRESSION`**, blocking: `hints_compression` set, or DSE 5.1 hints files whose header records any
-  parameter. Remove `hints_compression` (and disable `transparent_data_encryption_options` / `system_info_encryption`
-  for hints) in DSE's configuration, restart DSE, and wait until the existing hints files are delivered and gone.
+- **`HINTS_COMPRESSION`**, blocking: `hints_compression` set, or DSE 5.1 hints files whose header records any parameter.
+  Remove `hints_compression` from DSE's `cassandra.yaml` (and turn `system_info_encryption` off in `dse.yaml`: it is
+  what makes DSE 5.1 write encrypted hints files), restart DSE, and wait until the existing hints files are delivered
+  and gone.
 - **`PENDING_HINTS`**, warning: `DSE hints files not delivered yet: <targets>` (DSE 5.1 hints files,
   `<host id>-<timestamp>-1.hints`), or `cannot list the hints directory <dir>: <error>`. Before this node is upgraded,
   wait until DSE has delivered them and they are gone from its hints directory, but for those of upgraded nodes

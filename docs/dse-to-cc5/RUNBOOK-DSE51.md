@@ -27,8 +27,8 @@ limitations under the License.
 | Build required | The tarball of the HCD 2.0 release that contains the whole DSE compatibility work, its DSE 5.1 part included, run on JDK 17 (section 1, "Build requirement"). No validation run has used that release yet: the validated runs below used earlier development builds of this work. |
 | Scope | One or more data centers (one validated), single-node clusters and data centers of one node included. Clusters without encrypted tables (appendix B). |
 
-<a id="validated"></a>**Validated** with earlier development builds of this work, whose texts, checks and end of the
-upgrade differ from this runbook's; what changed since has not been run on real DSE 5.1 nodes:
+<a id="validated"></a>**Validated** with development builds of this work; the three runs of the first item had earlier
+ones, whose texts, checks and end of the upgrade differ from this runbook's:
 - The whole procedure, run end to end three times, each time on a test cluster of three DSE 5.1.51 nodes in one data
   center, on a small data set, twice without internode TLS and once with `internode_encryption: all`: the preflight
   `READY` on every node and in the aggregate; the first node upgraded, and the mixed phase checked through both products
@@ -38,14 +38,22 @@ upgrade differ from this runbook's; what changed since has not been run on real 
   HCD 2.0 (section 4: the drain, the Paxos rollback with its serial reads, the rollback check, the restore; step 2 had
   no hints for HCD 2.0 nodes to wait for), DSE 5.1 starting on its files with no ERROR in its log and the table counts
   at `ALL` unchanged; then every node upgraded, the end of the upgrade as that build had it and its full repair. Clients
-  writing and reading through every node during each run had no failed or wrong read or write, other than requests to
-  a coordinator while it restarted, and the data was unchanged. With `internode_encryption: all` (DSE 5.1.51 on Java
-  8, HCD 2.0 on JDK 17, `require_client_auth` and `require_endpoint_verification` true, no protocol or cipher suite
-  set): every internode connection encrypted at every phase; each DSE 5.1 node listening on `ssl_storage_port` only;
-  each upgraded node in the DSE 5.1 mode listening on `storage_port` and on `ssl_storage_port`, its connections with the
-  DSE 5.1 nodes on `ssl_storage_port` both ways at version 11, those with the other upgraded nodes on `storage_port`,
+  writing and reading through every node during each run had no failed or wrong read or write, other than requests to a
+  coordinator while it restarted, and the data was unchanged. With `internode_encryption: all` (DSE 5.1.51 on Java 8,
+  HCD 2.0 on JDK 17, `require_client_auth` and `require_endpoint_verification` true, no protocol or cipher suite set):
+  every internode connection encrypted at every phase; each DSE 5.1 node listening on `ssl_storage_port` only; each
+  upgraded node in the DSE 5.1 mode listening on `storage_port` and on `ssl_storage_port`, its connections with the DSE
+  5.1 nodes on `ssl_storage_port` both ways at version 11, those with the other upgraded nodes on `storage_port`,
   TLSv1.3 negotiated; no SSL error in the DSE 5.1 logs; after the end of the upgrade, `storage_port` alone. Not a test
-  of performance. The switch to `UPGRADING` and the later switch to `NONE` of section 5 were not part of these runs.
+  of performance. These three runs ended the upgrade as their build had it; the switch to `UPGRADING` and to `NONE` ran
+  in the runs of the next item.
+- On a test cluster of three DSE 5.1.51 nodes in one data center with `internode_encryption: all`: the rollback of a
+  node while the two other nodes, seed included, ran HCD 2.0, and the rollback of a node after every node had been
+  upgraded, under client load (section 4: the rollback check `READY`, no open Paxos round, DSE 5.1 rejoining with every
+  node `UN`); then that node upgraded again, the switch to `UPGRADING` of section 5 (the client traffic taken off before
+  each drain, the upgrade marker deleted while the node was stopped), the fill line of F4, and the switch to `NONE`. The
+  clients had no failed or wrong read or write.
+
 - The files and bytes that DSE 5.1.51 writes, captured on real DSE 5.1.51 nodes on Java 8 and used by the tests of HCD
   2.0: sstables (a table with collections, a materialized view for the refusal tests, a SASI index, compact tables),
   `system.local` and `system.peers` as flushed and as compacted, the schema and the grants (row-level access control on
@@ -55,28 +63,27 @@ upgrade differ from this runbook's; what changed since has not been run on real 
   logs it writes in the mode have DSE 5.1's layout.
 - On a three-node DSE 5.1.51 cluster, on DSE alone: the repair of the row that a failed `UNRESTRICT ROWS` on a view
   leaves, for a node still running and for a node already down (section 6).
-
 - HCD 2.0 alone, in the DSE 5.1 mode: unit tests and in-JVM tests of the mode, of its refusals at startup, of the
   writers of `me` sstables and of hints version 1, of the preflight tool's checks on DSE 5.1 files, and of the rollback
   checks.
 
-<a id="not-validated"></a>**Not validated**: everything this version changed against the builds of the validated runs,
-among it the texts of appendix A, the preflight without its `nodetool` checks (section 1 item 0), the hints written at
-version 1 and the refusal of a hint DSE 5.1 cannot read (section 3b), the `assassinate` of a lost node (section 6), the
-`nodetool scrub --reinsert-overflowed-ttl` of section 1 item 2 on DSE 5.1.51 and the `nodetool upgradesstables` before a
-rollback (section 4); several data centers; more than three nodes, and data sets larger than the test cluster's;
-internode TLS `dc` and `rack`, client TLS, and internode compression between the two products; the hints HCD 2.0 writes
-for DSE 5.1 nodes, delivered while the cluster is mixed or after a rollback; the rollback of a single-node cluster, of a
-node while other nodes run HCD 2.0, of a node refused at its start, and the way back after a failed step of section 3b
-(the cases of section 4 are marked there); the check of `system.batches` of section 4 step 0 and a batch that cannot be
-decoded kept there, and the serial reads of step 5 after DSE 5.1's start; the access controls and DSE features refused
-at the start of an upgraded node (a graph only with its `<g>_pvt` of `LocalStrategy`); drivers other than the DSE Python
-driver of the test clients, and `cqlsh`, during the mixed phase; the fill of the permissions index by the nodes (F4):
-unit and in-JVM tests only; the preflight's `MATERIALIZED_VIEW` and the refusal of `CREATE MATERIALIZED VIEW` in the DSE
-5.1 mode: unit tests only; the deletion of each DSE 5.1 commit log segment read at the first start, after the flush of
-what it replayed: unit tests only; the end of the upgrade, the switch to `UPGRADING` (the first start in `UPGRADING`,
-big `oa` sstables after it, the refusal of a return to the DSE 5.1 mode) and the later switch to `NONE`, with the limit
-of TTLs to 2038 until `NONE`: in-JVM tests only. Each step below is the procedure as the code requires it.
+<a id="not-validated"></a>**Not validated**: everything this version changed against the builds of the validated runs
+and was not run since, among it the texts of appendix A, the preflight without its `nodetool` checks (section 1 item 0),
+the hints written at version 1 and the refusal of a hint DSE 5.1 cannot read (section 3b), the `assassinate` of a lost
+node (section 6), the `nodetool scrub --reinsert-overflowed-ttl` of section 1 item 2 on DSE 5.1.51 and the `nodetool
+upgradesstables` before a rollback (section 4); several data centers; more than three nodes, and data sets larger than
+the test cluster's; internode TLS `dc` and `rack`, client TLS, and internode compression between the two products; the
+hints HCD 2.0 writes for DSE 5.1 nodes, delivered while the cluster is mixed or after a rollback; the rollback of a
+single-node cluster, of a node refused at its start, and the way back after a failed step of section 3b (the cases of
+section 4 are marked there); the check of `system.batches` of section 4 step 0 and a batch that cannot be decoded kept
+there, and the serial reads of step 5 after DSE 5.1's start; the access controls and DSE features refused at the start
+of an upgraded node (a graph only with its `<g>_pvt` of `LocalStrategy`); drivers other than the DSE Python driver of
+the test clients, and `cqlsh`, during the mixed phase; the preflight's `MATERIALIZED_VIEW` and the refusal of `CREATE
+MATERIALIZED VIEW` in the DSE 5.1 mode: unit tests only (the preflight's finding and the refusal at startup also in a
+test run on DSE 5.1.51 files); the deletion of each DSE 5.1 commit log segment read at the first start, after the flush
+of what it replayed: unit tests only; after the switch to `UPGRADING`, big `oa` sstables and the refusal of a return to
+the DSE 5.1 mode, and the limit of TTLs to 2038 until `NONE`: in-JVM tests only. Each step below is the procedure as the
+code requires it.
 
 ## <a id="brief"></a>The procedure in brief
 
@@ -305,18 +312,19 @@ only, not the running node: check by hand on every DSE 5.1 node that `nodetool s
 `JVM_OPTS`, `JVM_EXTRA_OPTS`, `/etc/default/dse`): no `-Dcassandra.start_rpc=true`, no
 `-Dcassandra.force_3_0_protocol_version=true`, no `-Denable-old-dse-state=true`, and each `-Dcassandra.storage_port=` or
 `-Dcassandra.ssl_storage_port=` equal to the file's value. Collect every node's report into one directory and run
-`dsepreflight --aggregate <directory>` with the same release of the tool: it exits 1 unless every report is ready, with
-one release (5.1.51), one schema version, and a report for every node of `system.peers`. The aggregate checks neither
-the age of the reports nor the tool release that wrote them; there is no time limit (collection may take days): use one
-release of the tool for every report and the aggregate, take the reports once the change freeze has begun (no schema,
-role or permission, topology or configuration change from the first report to the end of the upgrade), take a node's
-report again if it was restarted with a changed configuration or if the schema, permissions or topology changed after
-it, keep one file per node named by its address, and run the aggregate on the complete set just before the first node is
-upgraded ([PREFLIGHT.md](PREFLIGHT.md), "Collecting the reports of a large cluster"; the aggregate on a partial set
-lists the nodes still missing as `MISSING_REPORT`). Write down that schema version. Do not start the upgrade while any
-node or the aggregate reports a blocking finding: resolve each as [PREFLIGHT.md](PREFLIGHT.md) section 7 says for its
-code (the tool prints the code and the values found, no remedy). The report names the setting to use
-(`storage_compatibility_mode to set: DSE_5_1`); the other settings to carry into HCD 2.0 are those of section 3b step 3.
+`dsepreflight --aggregate <directory>` with the same release of the tool: it exits 1 unless every report can be read and
+is ready, the reports come from one cluster, with one report per node, one release (5.1.51), one schema version and one
+`storage_port`, and there is a report for every DSE node of `system.peers`. The aggregate checks neither the age of the
+reports nor the tool release that wrote them; there is no time limit (collection may take days): use one release of the
+tool for every report and the aggregate, take the reports once the change freeze has begun (no schema, role or
+permission, topology or configuration change from the first report to the end of the upgrade), take a node's report
+again if it was restarted with a changed configuration or if the schema, permissions or topology changed after it, keep
+one file per node named by its address, and run the aggregate on the complete set just before the first node is upgraded
+([PREFLIGHT.md](PREFLIGHT.md), "Collecting the reports of a large cluster"; the aggregate on a partial set lists the
+nodes still missing as `MISSING_REPORT`). Write down that schema version. Do not start the upgrade while any node or the
+aggregate reports a blocking finding: resolve each as [PREFLIGHT.md](PREFLIGHT.md) section 7 says for its code (the tool
+prints the code and the values found, no remedy). The report names the setting to use (`storage_compatibility_mode to
+set: DSE_5_1`); the other settings to carry into HCD 2.0 are those of section 3b step 3.
 
 <a id="s1-item1"></a>**1. Row-level access control, on DSE 5.1.** An upgraded node refuses to start while a table is
 restricted to rows (`DSE_RLACA` in its `extensions`) or a `rows/…` grant exists, whether row-level access control is
@@ -405,9 +413,9 @@ keyspace_name, table_name, gc_grace_seconds FROM system_schema.tables;`. Tables 
 take no deletes, or the value is raised on DSE 5.1 before item 0. Right before the first node, on every node in turn
 (with several data centers, one data center after the other): `nodetool repair -full -pr`, then `nodetool repair -full
 -pr system_distributed` (a repair without a keyspace leaves it out), saving each output; DSE 5.1.51's default is a full
-repair, `-full` makes it explicit. From the start of that repair, the whole mixed phase, the switch to `UPGRADING` and
-F3 must finish within the smallest `gc_grace_seconds` of the tables that take deletes. Every command must exit 0; a
-failed one is run again, whole, on its node.
+repair only for tables never repaired incrementally; `-full` makes it full for every table. From the start of that
+repair, the whole mixed phase, the switch to `UPGRADING` and F3 must finish within the smallest `gc_grace_seconds` of
+the tables that take deletes. Every command must exit 0; a failed one is run again, whole, on its node.
 
 <a id="s1-item7"></a>**7. The replication of `system_auth` and `dse_security`** (and, with several data centers, of the
 other replicated system keyspaces). HCD 2.0 reads roles and permissions at `auth_read_consistency_level`, `LOCAL_QUORUM`
@@ -421,11 +429,13 @@ of [RUNBOOK-DSE6.md section 1 item 7](RUNBOOK-DSE6.md#s1-item7): on DSE 5.1, bef
 `NetworkTopologyStrategy` with replicas in every data center (three, or as many as its nodes if fewer, recommended), as
 a superuser, `system_auth` last, then `nodetool repair -full system_auth` on every node, one at a time, and after it
 `nodetool repair -full <keyspace>` for each other keyspace the same way. Until the repair of `system_auth` DSE 5.1 can
-refuse a role other than `cassandra` through some nodes, in open sessions too (`User <role> has no <permission>
-permission on <resource> or any of its parents`, here `ALTER` on `<keyspace <keyspace>>`; at a new login `Failed to
-login. Please re-try.`): DSE 5.1 reads a role at `LOCAL_ONE`, and a new replica of `system_auth` does not hold it yet.
-If that happens, finish `nodetool repair -full system_auth` on every node and retry what was refused. Single-node and
-small clusters can be upgraded as they are.
+refuse a role other than `cassandra` through some nodes, in open sessions too once the authentication caches expire (2 s
+by default on DSE 5.1) (`User <role> has no <permission> permission on <resource> or any of its parents`, here `ALTER`
+on `<keyspace <keyspace>>`; at a new login `Failed to login. Please re-try.`): DSE 5.1 reads a role at `LOCAL_ONE` (the
+role `cassandra` alone at `QUORUM`), and a new replica of `system_auth` does not hold it yet. If that happens, finish
+`nodetool repair -full system_auth` on every node and retry what was refused. *(Seen on DSE 5.1.51 with three nodes in
+one data center, raising `system_auth` from one replica to three.)* Single-node and small clusters can be upgraded as
+they are.
 
 ## <a id="s2"></a>2. No SAI during the upgrade
 
@@ -763,9 +773,10 @@ table counts at `ALL`, serial reads of a few LWT partitions through every node, 
 6 node rolled back logs at most one handshake ERROR per upgraded node, [RUNBOOK-DSE6.md section
 4](RUNBOOK-DSE6.md#s4-logs); on the test cluster, where no other node ran HCD 2.0, DSE 5.1 logged no ERROR after its
 start: report every ERROR). The node can be upgraded again later with section 3 (a new snapshot). *(Validated on the
-test cluster of the header for the first node upgraded, while no other node ran HCD 2.0, except the drop-in
-`rolled-back.conf` and the serial reads after DSE 5.1's start. A rollback while other nodes run HCD 2.0, and several
-data centers: not validated.)*
+test clusters of the header: the first node upgraded rolled back while no other node ran HCD 2.0; with
+`internode_encryption: all`, a node rolled back while the two other nodes, seed included, ran HCD 2.0, and a node rolled
+back after every node had been upgraded, under client load. Not validated: the drop-in `rolled-back.conf`, the serial
+reads after DSE 5.1's start on open rounds, and several data centers.)*
 
 <a id="s4-refused"></a>**A node refused at its start.** HCD 2.0 exits at a refusal of appendix A, so steps 0 to 3 do not
 apply: the last drain is DSE 5.1's of section 3b step 2. Fix the cause where appendix A says it can be fixed with the
@@ -1109,14 +1120,17 @@ of the table's MBean). Do not use it in `DSE_5_1`: with a compressor DSE 5.1 doe
   misses.
 * WARN `DSE 5.1 compatibility mode: batch <id> kept in the batchlog is removed at the end of its gc grace before its
   mutations reached <replicas>; repair the tables <tables>`: section 3b, "Hints during the mixed phase"; F3 repairs it.
-* WARN (at most once every 10 minutes per node) `Hints not acknowledged by DSE node <peer>: <n> in file <file>; the file
-  is sent again from the first page not acknowledged. If this repeats with the node up, not overloaded and reachable
-  over a stable connection, and NodeSync off on DSE 6 nodes, it may be failing to apply a hint, which holds back the
-  hints to that node until that hint is applied or expires`: once is harmless. DSE 5.1 acknowledges a hint it drops; it
-  answers a hint it fails to apply with a failure, or with no answer when its write fails asynchronously or hangs. If
-  the WARN repeats for the same file while that DSE 5.1 node is up, not overloaded and reachable, look for a write error
-  in its `system.log` and report it to the upgrade owner: the later hints to that node wait until that hint is applied
-  or expires, and F3 repairs what they miss.
+* WARN (at most every 10 minutes per node) `Hints not acknowledged by DSE node <node>: <n> in file <file>; the file is
+  sent again from the first page not acknowledged. If this repeats with the node up, not overloaded and reachable over a
+  stable connection, and NodeSync off on DSE 6 nodes, it may be failing to apply a hint, which holds back the hints to
+  that node until that hint is applied or expires`: once is harmless. DSE 5.1 acknowledges a hint it drops; it answers a
+  hint it fails to apply with a failure, or with no answer when its write fails asynchronously or hangs. If the WARN
+  repeats for the same file while that DSE 5.1 node is up, not overloaded and reachable, look for a write error in its
+  `system.log` and report it to the upgrade owner: the later hints to that node wait until that hint is applied or
+  expires (the smallest `gc_grace_seconds` of its tables), and F3 repairs what they miss. Giving up those hints is the
+  upgrade owner's decision: `nodetool truncatehints <address>` on the upgraded node deletes every hint it holds for that
+  node, except a file being sent or written at that moment: check with `ls <hints_dir>` that the files for that host id
+  are gone, and run it again if one is left; F3 brings their writes back (a repair is refused before it).
 * In every mode: `Index class '<class>' is the DataStax Enterprise name of the storage-attached index, accepted only in
   a schema loaded from DSE; use 'StorageAttachedIndex' instead`: use `USING 'StorageAttachedIndex'`, after the switch
   to `UPGRADING` (section 2).

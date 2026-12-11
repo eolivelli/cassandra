@@ -18,8 +18,8 @@ limitations under the License.
 
 > **Version 2.10, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
 > to check it, and when to stop. What was run is in the Validated list below; the rest is not validated. The validated
-> runs used earlier builds of this work. What this version changed since (the refusals and log texts quoted here, the
-> checks the preflight no longer makes) was not run on real DSE. Each section ends with a "Details" link to
+> runs used earlier builds of this work. What this version changed since those builds (the refusals and log texts quoted
+> here, the checks the preflight no longer makes) was not run on real DSE. Each section ends with a "Details" link to
 > [`RUNBOOK-REFERENCE.md`](RUNBOOK-REFERENCE.md), the reference: the rationale, the edge cases and the detail of what
 > was validated. Section, item, step and check numbers are the same in both files.
 >
@@ -35,14 +35,14 @@ limitations under the License.
 
 <a id="validated"></a>**Validated** (test clusters of three nodes in three racks, or two data centers of three nodes,
 each with a rack of two nodes and a rack of one, and, where said below, one data center of two or three nodes in one
-rack, or a single node; development builds of this work; details: [reference](RUNBOOK-REFERENCE.md#validated); "switch
-to `HCD_1`" is the end of the upgrade those runs made, explained below the list):
+rack, or a single node; development builds of this work; details: [reference](RUNBOOK-REFERENCE.md#validated); "to its
+end" is the end of the upgrade those builds made, explained below the list):
 
 | DSE release, topology | No internode TLS | `internode_encryption: dc` | `rack` | `all` |
 |---|---|---|---|---|
-| 6.9.26, one data center | full upgrade, switch to `HCD_1`, rollback with the Paxos steps, NodeSync procedure | mixed phase, one node upgraded | mixed phase, one or two nodes upgraded; rollbacks with and without DSE's legacy TLS port | mixed phase, one node upgraded |
-| 6.9.26, two data centers | full upgrade, a rollback, switch to `HCD_1`; writes at `EACH_QUORUM` and `ALL` through every node | one data center upgraded; two rollbacks with the Paxos steps, with and without DSE's legacy TLS port | full upgrade and switch to `HCD_1`, no rollback | full upgrade and switch to `HCD_1`, no rollback |
-| 6.8.65, one data center | full upgrade, switch to `HCD_1`, rollback with the Paxos steps | not validated | not validated | mixed phase, one node upgraded |
+| 6.9.26, one data center | full upgrade to its end, rollback with the Paxos steps, NodeSync procedure | mixed phase, one node upgraded | mixed phase, one or two nodes upgraded; rollbacks with and without DSE's legacy TLS port | mixed phase, one node upgraded |
+| 6.9.26, two data centers | full upgrade to its end, a rollback; writes at `EACH_QUORUM` and `ALL` through every node | one data center upgraded; two rollbacks with the Paxos steps, with and without DSE's legacy TLS port | full upgrade to its end, no rollback | full upgrade to its end, no rollback |
+| 6.8.65, one data center | full upgrade to its end, rollback with the Paxos steps | not validated | not validated | mixed phase, one node upgraded |
 | 6.8.65, two data centers | development runs only | development runs only | not validated | development runs only |
 
 Also validated on DSE 6.9.26: replica placement for replication factor 1 and 2 in one data center; reads and writes at
@@ -62,20 +62,24 @@ patch release newer than the one section 1 names, one data center of three nodes
 shortened ring delay: after the rollback of the only upgraded node, the restart of every DSE node after the last
 rollback ending the refusals one DSE node still made towards the rolled-back node, then the repair on DSE (section 4).
 On DSE 6.9.26 with authentication, `system_auth` at DSE's default (one replica): a single node on DSE's shipped
-configuration upgraded as it is, switch to `HCD_1` included; one data center of three nodes in one rack upgraded as it
+configuration upgraded as it is, to the end of the upgrade; one data center of three nodes in one rack upgraded as it
 is, one node at a time with the others up, the preflight's `SYSTEM_AUTH_REPLICATION` finding (then a warning; blocking
 in this version) and its mixed-phase remedy as then written, and, with a build whose startup check read `system_auth` at
 `LOCAL_QUORUM`, an upgraded node refused at its start while another node of the data center was down (this version
 checks the node's own replica only: section 3b, section 5).
 
 Every test run listed here had a build that renamed each DSE commit log segment read at the first start with the suffix
-`.replayed` instead of deleting it (section 3b step 4), and that converted DSE's hints files instead of delivering
-them as they are. Every one also had a build where the mode took two settings, a separate internode setting with
-`storage_compatibility_mode: HCD_1`, set together, and where the SAI on-disk version was pinned by hand with
-`-Dcassandra.sai.latest.version` (`aa` on DSE 6.8, `ca` on DSE 6.9); at the end of the upgrade those runs turned the
-internode setting off, kept `HCD_1` and removed the SAI line, which is what "switch to `HCD_1`" stands for in the matrix
-and the list above (section 2, section 3b step 3, section 5). This version ends the upgrade with the switch to
-`UPGRADING` instead, then a later rolling restart to `NONE` (section 5): no test run listed here made those restarts.
+`.replayed` instead of deleting it (section 3b step 4), and that converted DSE's hints files instead of delivering them
+as they are. Every one also had a build where the mode took two settings, a separate internode setting beside
+`storage_compatibility_mode`, and where the SAI on-disk version was pinned by hand with `-Dcassandra.sai.latest.version`
+(`aa` on DSE 6.8, `ca` on DSE 6.9); at the end of the upgrade those runs turned the internode setting off and removed
+the SAI line, which is what "to its end" stands for in the matrix and the list above (section 2, section 3b step 3,
+section 5). The switch to `UPGRADING` and the later switch to `NONE` as section 5 has them ran on DSE 6.9.26, one data
+center of three nodes without internode TLS: the full procedure, the switch with the client traffic taken off before
+each drain (`nodetool disablebinary`, 15 s, drain) and the upgrade marker deleted while the node was stopped, F4's fill
+line, F3, then `NONE`, under client load with no wrong read and the data unchanged; in one of two runs one counter write
+failed (`UnavailableException` at `QUORUM`) on the counter leader 15 s after its first start in `UPGRADING` (section 5,
+F2).
 
 <a id="not-validated"></a>**Not validated** (each also marked where it applies; details:
 [reference](RUNBOOK-REFERENCE.md#not-validated)):
@@ -83,17 +87,14 @@ and the list above (section 2, section 3b step 3, section 5). This version ends 
   version ([section 0](#s0)).
 - The rack rule (not exercised); replica placement with replication factor 1 or 2 with several data centers
   (in-JVM tests only).
-- The single setting `storage_compatibility_mode: DSE_6_8` or `DSE_6_9`, the SAI on-disk version it selects, and the
-  end of the upgrade: the switch to `UPGRADING` (the first start outside the mode in `UPGRADING`, the refusal of a
-  return to the DSE 6 mode after it) and the later switch to `NONE`, with writes, reads and LWTs through every node at
-  each step, and the limit of TTLs to 2038 until `NONE` (in-JVM tests only) ([section 2](#s2),
-  [section 3b step 3](#s3b-step3), [section 5](#s5)).
+- The single setting `storage_compatibility_mode: DSE_6_8` or `DSE_6_9`, the SAI on-disk version it selects, the refusal
+  of a return to the DSE 6 mode after the switch to `UPGRADING`, and the limit of TTLs to 2038 until `NONE` (in-JVM
+  tests only) ([section 2](#s2), [section 3b step 3](#s3b-step3), [section 5](#s5)).
 - The Paxos steps of a rollback as this version has them: the reads of the commits the snapshot lacks, the `AFTER_START`
   reads of the after-start file, run through the node once DSE runs on it (in-JVM tests of the tool's reads only)
   ([section 4 step 5](#s4-step5), [the reads after DSE starts](#s4-after-start)).
-- F4 (the fill of the permissions index by each node), and the refusal at startup of a materialized view (unit and
-  in-JVM tests only) ([section 5](#s5-f4), [appendix A.4](#a4)); the preflight's `MATERIALIZED_VIEW` and the refusal of
-  `CREATE MATERIALIZED VIEW` (unit tests only) ([section 0](#s0)).
+- The refusal at startup of a materialized view (unit and in-JVM tests only) ([appendix A.4](#a4)); the preflight's
+  `MATERIALIZED_VIEW` and the refusal of `CREATE MATERIALIZED VIEW` (unit tests only) ([section 0](#s0)).
 - Internode TLS on DSE 6.8 beyond the mixed phase with `all` in one data center (one node upgraded, no rollback);
   several data centers on DSE 6.8; DSE 6.8.66 ([section 0](#s0), [section 1](#s1-release)).
 - On DSE 6.8: the NodeSync procedure of item 6, the switch to `UPGRADING` with the clients taken off before each drain,
@@ -135,7 +136,7 @@ and the list above (section 2, section 3b step 3, section 5). This version ends 
 - The first start on an sstable DSE's zero-copy streaming wrote in part, and a batch of `system.batches` that cannot
   be decoded (unit tests only) ([section 6, first start](#s6-first-start), [section 6, batch](#s6-batch)).
 - How long DSE keeps endpoint grouping on ([step 6b](#s3b-step6b)); the bytes of DSE's `internode_compression: dc`
-  framing between data centers; the schema-pull counts per DSE node ([Expected load](#s3b-load)).
+  framing between data centers; the schema-pull counts per DSE node ([Expected load during the mixed phase](#s3b-load)).
 - TDE and KMIP: out of scope of this version ([section 0](#s0)).
 
 ## <a id="brief"></a>The procedure in brief
@@ -203,7 +204,7 @@ flowchart TD
 |---|---|---|
 | All nodes on DSE | the changes of section 1 in its order of work; the full repair right before the first node | after item 0, any schema, access-control, role or topology change |
 | Mixed, or all on HCD 2.0 in the DSE 6 mode | rolling back any upgraded node (section 4; with every seed on HCD 2.0: not validated, [section 3b "Seeds"](#s3b-seeds)) | schema, topology, access-control and role changes, repair; DDL, grants and role changes through a DSE node are not prevented: make sure nobody runs them |
-| Switch to `UPGRADING` started, and after it | schema changes (`DROP` only after F4), topology operations and grants once every node runs `UPGRADING`; F3 within the deadline; later, the switch to `NONE` | going back to DSE or to the DSE 6 mode; a TTL that expires after 2038, and a bulk load of data that does, until every node runs `NONE` |
+| Switch to `UPGRADING` started, and after it | once every node runs `UPGRADING`: schema changes (`DROP` only after F4), grants and role changes, topology operations; F3 within the deadline; later, the switch to `NONE` | any schema, grant or role change while a node still runs `DSE_6_8` or `DSE_6_9` (a node already in `UPGRADING` does not refuse it); going back to DSE or to the DSE 6 mode; a TTL that expires after 2038, and a bulk load of data that does, until every node runs `NONE` |
 
 Details: [reference, "The procedure in brief"](RUNBOOK-REFERENCE.md#brief).
 
@@ -481,38 +482,39 @@ exits 1 unless every report is ready, with one DSE release, one schema version, 
 and a report for every DSE node of every `nodes/peers`, one per node. The aggregate checks neither the age of the
 reports nor the tool release that wrote them; there is no time limit (collection may take days): use one release of the
 tool for every report and the aggregate, take the reports once the change freeze has begun (no schema, role or
-permission, topology or configuration change from the first report to the end of the upgrade, but the NodeSync key of
-item 3), take a node's report again if it was restarted with a changed configuration or if the schema, permissions or
-topology changed after it, keep one file per node named by its address, and run the aggregate on the complete set just
-before the first node is upgraded ([PREFLIGHT.md](PREFLIGHT.md), "Collecting the reports of a large cluster"; the
-aggregate on a partial set lists the nodes still missing as `MISSING_REPORT`). Write down that schema version (each JSON
-report's `node.schema_version`, or the single version `nodetool describecluster` shows; P9 compares against it). Do not
-start the upgrade while any node or the aggregate reports a blocking finding: each finding prints its code and the
-values found, and [PREFLIGHT.md](PREFLIGHT.md) gives what to do for each code. Read every warning (lone UPDATE/TRUNCATE
-grants, proxy grants, pending hints, the snitch and security classes to carry). The `NODESYNC` warning is expected until
-item 3 (step 6 of the order of work) adds the key; the inspection again of step 8 must not report it. A table whose
-sstables lack a `TOC.txt` file blocks (`SSTABLE_WITHOUT_TOC`; the finding names one sstable per table, `for f in <table
-directory>/*-Data.db; do [ -e "${f%Data.db}TOC.txt" ] || echo "$f"; done` lists them all). The usual cause is DSE's
-zero-copy streaming during a repair or another streaming operation, which writes no `TOC.txt`. DSE's `system.log` or its
-archives then name that sstable's `Data.db` file in one of two lines: `ZeroCopySSTableWriter … Writing entire component
-Data.db to <file>` (the whole sstable was streamed, with every other component), or `ZeroCopySSTableWriter … Writing
-partial component DATA to <file>` (part of it was streamed, without `Digest.crc32`, and without `Filter.db` when DSE
-could not build it: HCD 2.0 rebuilds that filter from the part streamed *(unit tests only)*; if its first start exits on
-such an sstable, section 6, "The first start exits"). In both cases, on that DSE node run `nodetool upgradesstables -a
-<keyspace> <table>` for each table named, then the inspection again, until the finding is gone; with neither line for
-that file (an incomplete copy or restore, a damaged disk), report it. The full repairs of items 6 and 7 create such
-sstables, so the inspection runs after them: again at step 8, and at P0 before every node. Keep each report: its
-`storage_compatibility_mode to set` feeds section 2; the settings to carry into HCD 2.0 are the table of section 3b
-step 3. The tool checks the replication of `system_auth` against item 7 (`SYSTEM_AUTH_REPLICATION`, blocking): a data
-center with nodes and no replica, `SimpleStrategy` with several data centers, more replicas than the nodes of a data
-center can make a `LOCAL_QUORUM` of, a replication HCD 2.0 cannot use (HCD 2.0 reads roles and permissions at
-`auth_read_consistency_level`, `LOCAL_QUORUM` by default); in the mixed phase, when the replication can no longer be
-changed, upgrade no further node and report to the upgrade owner *(not validated, unit tests only)*. When `nodes/peers`
-is missing, as on a node that never had a peer, the info `NO_PEERS_FILE` says that the node was counted alone: if
-`nodetool status` lists other nodes, the file is lost: report to the upgrade owner. The tool does not check the
-replication of item 7's other keyspaces, the per-table NodeSync flag or the short `gc_grace_seconds` (item 6): check
-them by hand. With several data centers, aggregate the reports of every node of every data center together, and compare
-each report's data center and rack (its `Node:` line) with `nodetool status`; a difference is a stop.
+permission, topology or configuration change from the first report to the end of the upgrade, other than the NodeSync
+key of item 3), take a node's report again if it was restarted with a changed configuration or if the schema,
+permissions or topology changed after it, keep one file per node named by its address, and run the aggregate on the
+complete set just before the first node is upgraded ([PREFLIGHT.md](PREFLIGHT.md), "Collecting the reports of a large
+cluster"; the aggregate on a partial set lists the nodes still missing as `MISSING_REPORT`). Write down that schema
+version (each JSON report's `node.schema_version`, or the single version `nodetool describecluster` shows; P9 compares
+against it). Do not start the upgrade while any node or the aggregate reports a blocking finding: each finding prints
+its code and the values found, and [PREFLIGHT.md](PREFLIGHT.md) gives what to do for each code. Read every warning (lone
+UPDATE/TRUNCATE grants, proxy grants, pending hints, the snitch and security classes to carry). The `NODESYNC` warning
+is expected until item 3 (step 6 of the order of work) adds the key; the inspection again of step 8 must not report it.
+A table whose sstables lack a `TOC.txt` file blocks (`SSTABLE_WITHOUT_TOC`; the finding names one sstable per table,
+`for f in <table directory>/*-Data.db; do [ -e "${f%Data.db}TOC.txt" ] || echo "$f"; done` lists them all). The usual
+cause is DSE's zero-copy streaming during a repair or another streaming operation, which writes no `TOC.txt`. DSE's
+`system.log` or its archives then name that sstable's `Data.db` file in one of two lines: `ZeroCopySSTableWriter …
+Writing entire component Data.db to <file>` (the whole sstable was streamed, with every other component), or
+`ZeroCopySSTableWriter … Writing partial component DATA to <file>` (part of it was streamed, without `Digest.crc32`, and
+without `Filter.db` when DSE could not build it: HCD 2.0 rebuilds that filter from the part streamed *(unit tests
+only)*; if its first start exits on such an sstable, section 6, "The first start exits"). In both cases, on that DSE
+node run `nodetool upgradesstables -a <keyspace> <table>` for each table named, then the inspection again, until the
+finding is gone; with neither line for that file (an incomplete copy or restore, a damaged disk), report it. The full
+repairs of items 6 and 7 create such sstables, so the inspection runs after them: again at step 8, and at P0 before
+every node. Keep each report: its `storage_compatibility_mode to set` feeds section 2; the settings to carry into HCD
+2.0 are the table of section 3b step 3. The tool checks the replication of `system_auth` against item 7
+(`SYSTEM_AUTH_REPLICATION`, blocking): a data center with nodes and no replica, `SimpleStrategy` with several data
+centers, more replicas than the nodes of a data center can make a `LOCAL_QUORUM` of, a replication HCD 2.0 cannot use
+(HCD 2.0 reads roles and permissions at `auth_read_consistency_level`, `LOCAL_QUORUM` by default); in the mixed phase,
+when the replication can no longer be changed, upgrade no further node and report to the upgrade owner *(not validated,
+unit tests only)*. When `nodes/peers` is missing, as on a node that never had a peer, the info `NO_PEERS_FILE` says that
+the node was counted alone: if `nodetool status` lists other nodes, the file is lost: report to the upgrade owner. The
+tool does not check the replication of item 7's other keyspaces, the per-table NodeSync flag or the short
+`gc_grace_seconds` (item 6): check them by hand. With several data centers, aggregate the reports of every node of every
+data center together, and compare each report's data center and rack (its `Node:` line) with `nodetool status`; a
+difference is a stop.
 
    **EC2 snitches** *(not validated)*. If DSE runs `Ec2Snitch` or `Ec2MultiRegionSnitch` (as `endpoint_snitch`, or as
    the `delegated_snitch` of `dse.yaml` behind `DseDelegateSnitch`), whatever names `nodetool status` shows: in HCD
@@ -993,11 +995,11 @@ its text up in appendix A.
    of the cluster: the switch to `UPGRADING` of section 5 then follows) and, for proxy grants, the WARN of "Security
    first", rule 2.
 
-<a id="s3b-step5"></a>**5.** Expected on the DSE nodes whose seed list names the upgraded node, once per reconnection:
-`WARN ... Seed gossip version is 11; will not connect with that version`. Not expected: `ERROR ... Unexpected error
-while negotiating internode protocol handshake` — report it (except on a node rolled back to DSE, at most once per
-upgraded node at its DSE start: section 4, and on every DSE node while a tool of this software contacts the DSE nodes,
-such as a refused `sstableloader`: expected).
+<a id="s3b-step5"></a>**5.** Expected on the DSE 6.8 nodes whose seed list names the upgraded node, once per
+reconnection: `WARN ... Seed gossip version is 11; will not connect with that version` (DSE 6.9 does not log it). Not
+expected: `ERROR ... Unexpected error while negotiating internode protocol handshake` — report it (except on a node
+rolled back to DSE, at most once per upgraded node at its DSE start: section 4, and on every DSE node while a tool of
+this software contacts the DSE nodes, such as a refused `sstableloader`: expected).
 
 <a id="s3b-step6"></a>**6.** After a DSE node restarts, an upgraded node can show it `DN` after the DSE node reports
 NORMAL: for a few seconds, and up to a few minutes for a DSE seed restarted while every other seed it lists ran HCD 2.0.
@@ -1029,9 +1031,9 @@ ALL and, with several data centers, at `LOCAL_QUORUM` through a node of each dat
 with one `DSE peers` line per remaining DSE node of every data center; no `Unexpected error while negotiating internode
 protocol handshake` on any DSE node since step 0 (other than those section 4 expects on a rolled-back node, and those of
 a tool of this software that contacted the DSE nodes, such as a refused `sstableloader`); monitoring green in every data
-center, with only this node briefly unavailable; the hints check of "Expected load" below on every DSE node of every
-data center; on the new node, once an SAI-indexed table has been flushed there (`nodetool flush <keyspace> <table>`),
-the SAI check of section 2. Wait at least one minute before the next node.
+center, with only this node briefly unavailable; the hints check of "Expected load during the mixed phase" below on
+every DSE node of every data center; on the new node, once an SAI-indexed table has been flushed there (`nodetool flush
+<keyspace> <table>`), the SAI check of section 2. Wait at least one minute before the next node.
 
 <a id="s3b-auth-start"></a>**Starting an upgraded node while other replicas are down.** The startup check of the DSE
 access controls reads this node's own replica of `system_auth.role_permissions` and the schema, once, before the node
@@ -1073,19 +1075,20 @@ minutes per DSE node):
 Hints not acknowledged by DSE node <node>: <n> in file <file>; the file is sent again from the first page not acknowledged. If this repeats with the node up, not overloaded and reachable over a stable connection, and NodeSync off on DSE 6 nodes, it may be failing to apply a hint, which holds back the hints to that node until that hint is applied or expires
 ```
 A page of hints is not acknowledged when DSE answers a hint in it with a failure (it could not apply it), or gives no
-answer in time: the DSE node is down or overloaded, the connection is unstable, NodeSync runs on it, the hint expired
-before DSE handled it, or its write hangs. DSE acknowledges a hint it drops (one of a table it does not know, or one it
-cannot decode). The file is sent again from that page until its hints are applied or expired. Once is harmless. If that
-DSE node logs `Cannot write message READS.NODESYNC ... to legacy node`, NodeSync runs there: turn it off on every DSE
-node as section 1 item 3 says, and the file finishes; do not truncate its hints. Otherwise, repeating across 10-minute
-periods for the same file: check that DSE node (down or overloaded: `nodetool status`, `nodetool tpstats` and
+answer in time: the DSE node is down or overloaded, the connection is unstable, NodeSync runs on it, the message timed
+out before DSE handled it, or its write hangs. DSE acknowledges a hint it drops (one of a table it does not know, or one
+it cannot decode). The file is sent again from that page until its hints are applied or expired. Once is harmless. If
+that DSE node logs `Cannot write message READS.NODESYNC ... to legacy node`, NodeSync runs there: turn it off on every
+DSE node as section 1 item 3 says, and the file finishes; do not truncate its hints. Otherwise, repeating across
+10-minute periods for the same file: check that DSE node (down or overloaded: `nodetool status`, `nodetool tpstats` and
 `system.log` on it) and the messaging log of the upgraded node. With both nodes and the connection between them healthy,
 DSE may be failing to apply a hint of the file (its `system.log` says why): that hint and the hints after it, to that
 node, wait until it is applied or expires (the smallest `gc_grace_seconds` of its tables). Report it to the upgrade
 owner. Giving up those hints is the upgrade owner's decision: `nodetool truncatehints <address>` on the upgraded node
-deletes every hint it holds for that node, not only that file's, and their writes come back only with a repair: HCD 2.0
-refuses a repair on a node in the DSE 6 mode, and on a node outside it while it still knows a DSE peer, so that repair
-is F3's.
+deletes every hint it holds for that node, not only that file's, except a file being sent or written at that moment:
+check with `ls <hints_dir>` that the files for that host id are gone, and run it again if one is left; their writes come
+back only with a repair: HCD 2.0 refuses a repair on a node in the DSE 6 mode, and on a node outside it while it still
+knows a DSE peer, so that repair is F3's.
 
 <a id="s3b-tools"></a>**Offline sstable tools** on an upgraded node (`sstabledump`, `sstablemetadata` and the others of
 `<hcd>/tools/bin`): run them with HCD 2.0's `conf/cassandra.yaml`, the one of the DSE 6 mode, so that the transaction
@@ -1134,9 +1137,11 @@ the upgrade owner accepts their loss; a repair restores only the writes that rea
 <a id="s4-step3"></a>**3.** If files remain: a target that is down, start it; a paused dispatch (not shown by nodetool),
 `nodetool resumehandoff`; a DSE target that is up: if `Hints not acknowledged by DSE node` repeats for it, handle it as
 section 3b, "Hints to DSE nodes", says (giving up its hints is the upgrade owner's decision: `nodetool truncatehints
-<address>` deletes every hint this node holds for that target). The `-2.hints` files still left (targets down for good,
-host ids not in the ring) are deleted by the restore below: their writes, like those of hints given up, return only with
-a repair, on DSE after the last rollback ("Time limit"), or F3 if the upgrade goes on. Then continue.
+<address>` deletes every hint this node holds for that target, except a file being sent or written at that moment: check
+with `ls <hints_dir>` that the files for that host id are gone, and run it again if one is left). The `-2.hints` files
+still left (targets down for good, host ids not in the ring) are deleted by the restore below: their writes, like those
+of hints given up, return only with a repair, on DSE after the last rollback ("Time limit"), or F3 if the upgrade goes
+on. Then continue.
 
 <a id="s4-step4"></a>**4.** `nodetool drain`, check that it succeeded (exit 0 and `DRAINED`), then
 `systemctl stop hcd && systemctl disable hcd`. If a hints file appears after the stop, start HCD 2.0 again and repeat
@@ -1251,7 +1256,7 @@ the order of `data_file_directories`) *(not validated as written)*:
    elif [ "$snap" != "$newest" ]; then echo "STOP: the newest snapshot is '$newest'"
    elif [ -e "$Q/.restored" ]; then echo "STOP: this rollback's restore is done: $Q"
    elif [ -e "$Q" ]; then echo "STOP: this rollback's restore was interrupted: undo it, then run this again: $Q"
-   elif ls -d <quarantine>/pre-hcd-* 2>/dev/null; then echo "STOP: an earlier rollback's quarantine (above)"
+   elif ls -d "${Q%/*}"/pre-hcd-* 2>/dev/null; then echo "STOP: an earlier rollback's quarantine (above)"
    elif ! mkdir -p "$Q"; then echo "STOP: cannot create $Q"
    else
      n=0; ok=1
@@ -1318,8 +1323,8 @@ reporting EOF on it, delete that one; otherwise stop and report. Then run the un
 another file system than a data directory, each move is a copy, and a second run of the undo can delete, as a copy, a
 file that is also in the snapshot; the block copies it back when it runs again.) Then remove what HCD 2.0 left (paths
 relative to DSE's base data directory, `/var/lib/cassandra` for a package install): `commitlog/CommitLog-7-*.log`, its
-hints `hints/*-2.hints`, `hints/*-2.crc32`, `hints/*-2-Statistics.hints`, `saved_caches/*`, `<first data
-directory>/system/_paxos_repair_state/` (the block has moved its files into the quarantine),
+hints `hints/*-2.hints`, `hints/*-2.crc32`, `hints/*-2-Statistics.hints`, `saved_caches/*`, `<each data
+directory>/system/_paxos_repair_state-<id>/` (empty: the block has moved its files into the quarantine),
 `metadata/nodes/.imported-by-hcd`, `metadata/nodes/.hcd-import-marker.tmp`; keep the `bb` sstables, DSE's own hints
 (`*-v1.hints` and their companions), `metadata/nodes/local` and `metadata/nodes/peers`, and the transaction logs
 `bb_txn_compaction_<id>.log` that a drain or a crash left in the table directories of the other keyspaces (DSE completes
@@ -1452,12 +1457,13 @@ A node's first start in `UPGRADING` is its point of no return: from then on it r
 - <a id="s5-f1"></a>F1. Refuse unless all of these hold: `systemctl is-active dse` is inactive on every node; P1 on
   every node of every data center and one schema version; on every node `compatstatus` shows `DSE peers : 0`; on every
   node no `<host id>-<ts>-v1.hints` file is left in the hints directory (its `-Statistics.hints` and `.crc32`
-  companions, when DSE wrote them, go with it; `ls <hints_dir>`, not `nodetool listpendinghints`, section 4 step 2): a
-  DSE file still there when the node leaves the DSE 6 mode is no longer loaded. A DSE file for a host not in the ring
-  stays on disk: with the upgrade owner's go-ahead, move it out of the hints directory while the node is stopped in F2
-  (before its start in `UPGRADING`), with every other file whose name starts with that host id (its `.crc32` and
-  `-Statistics.hints` companions); F3 brings its writes. `nodetool truncatehints` cannot name a host that is not in the
-  ring, and without an address it deletes every hint of the node. Monitoring green.
+  companions, when DSE wrote them, go with it; `ls <hints_dir>`, not `nodetool listpendinghints`, section 4 step 2),
+  other than files for a host not in the ring (below): a DSE file still there when the node leaves the DSE 6 mode is no
+  longer loaded. A DSE file for a host not in the ring stays on disk: with the upgrade owner's go-ahead, move it out of
+  the hints directory while the node is stopped in F2 (before its start in `UPGRADING`), with every other file whose
+  name starts with that host id (its `.crc32` and `-Statistics.hints` companions); F3 brings its writes. Without that
+  go-ahead, stop. `nodetool truncatehints` cannot name a host that is not in the ring, and without an address it deletes
+  every hint of the node. *(Moving the files aside: not validated.)* Monitoring green.
 - <a id="s5-f2"></a>F2. One node at a time (with several data centers, one data center after the other): set
   `storage_compatibility_mode: UPGRADING`, and set `stream_entire_sstables: false` ("During this rolling restart"
   below), and remove any `-Dcassandra.trie_index_format_version` line from `conf/jvm-server.options` (the DSE 6 mode
@@ -1631,7 +1637,7 @@ the writes that reached at least one replica. A batch whose bytes fail with an I
 table HCD 2.0 does not have) is skipped and deleted with the WARN `Skipped batch replay of <id> due to <reason>`
 (appendix A.10).
 
-### <a id="s6-txn"></a>`Unexpected files detected for sstable [<name>]: last update time [...] should have been [...]`
+### <a id="s6-txn"></a>`Unexpected files detected for sstable [<name>]: last update time [<time>] (<ms>) should have been [<time>] (<ms>)`
 
 Followed by `Cannot remove temporary or obsoleted files for <ks>.<table> due to a problem with transaction log files`.
 The stats file of an sstable that a transaction log of HCD 2.0 made obsolete was written again after the log (a level or
@@ -1927,12 +1933,12 @@ same remedy.
   file is not loaded, and F1 fails while it is there. Stop the upgrade and report it: the upgrade owner decides between
   a rollback of this node (DSE delivers its own file) and moving the file, with its `-Statistics.hints` and `.crc32`
   companions (DSE writes them when it closes the file), out of the hints directory while the node is stopped, F3 then
-  bringing its writes.
+  bringing its writes. *(Moving the files aside: not validated.)*
 * WARN `Marked DSE 6 hints file <file> as corrupt, left in place: <cause>` (a damaged record, a hint that does not
   decode) — never the disk failure policy; tried again at the next start. If it stays, report it; with the upgrade
   owner's go-ahead, stop the node and move the file out of the hints directory with its `.crc32` and `-Statistics.hints`
   companions (the files whose names start with the same `<host id>-<timestamp>-v1`), and F3 brings its writes (`nodetool
-  truncatehints` without an address deletes every hint of the node).
+  truncatehints` without an address deletes every hint of the node). *(Moving the files aside: not validated.)*
 * WARN `Skipped <t> hints of unknown tables and <c> of unknown columns in DSE 6 hints file <file>; last: <…>` (at most
   once a minute per file) — hints of DSE-only tables (such as `system_distributed.nodesync_status`, expected) or of
   tables or columns dropped on DSE while it held them; the hints of unknown columns are lost writes: F3 brings them.
@@ -1940,7 +1946,7 @@ same remedy.
   `Unknown` as address, rack, DC and status): section 3b step 0 stops on it. If the upgrade owner decides to remove it:
   with the node stopped, move it out of the hints directory with every other file whose name starts with that host id;
   F3 brings its writes. `nodetool truncatehints` cannot name a host that is not in the ring, and without an address it
-  deletes every hint of the node.
+  deletes every hint of the node. *(Moving the files aside: not validated.)*
 * WARN (at most every 10 minutes per node) `Hints not acknowledged by DSE node <node>: <n> in file <file>; the file is
   sent again from the first page not acknowledged. If this repeats with the node up, not overloaded and reachable over a
   stable connection, and NodeSync off on DSE 6 nodes, it may be failing to apply a hint, which holds back the hints to
@@ -2048,7 +2054,7 @@ Details: [reference, appendix B](RUNBOOK-REFERENCE.md#b).
 ## <a id="c"></a>Appendix C. Driver requirements
 
 * **Pin native protocol V4** on every client for the whole mixed phase (P8): DSE negotiates `DSE_V2` by default and HCD
-  2.0 accepts V3 to V5 only. For example, Java driver 4.x `advanced.protocol.version = V4`; Python driver
+  2.0 accepts V3 to V5, and V6 as a beta. For example, Java driver 4.x `advanced.protocol.version = V4`; Python driver
   `Cluster(protocol_version=4)`. Keep the pin until the switch to `UPGRADING`.
 * **DSE-only client features** (continuous paging, DSE Graph, insights reporting): turn them off before the first node.
 * **Retries.** A request refused with `Server is shutting down` was not run: the Python driver 3.29 retries it on the

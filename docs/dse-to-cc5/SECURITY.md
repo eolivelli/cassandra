@@ -63,14 +63,14 @@ no DSE grant to check` says that nothing was checked.
 startup check sees a part of the grants; the preflight tool reads each DSE node's replica, so the reports of every node
 together cover the whole table (`RESTRICT`, `ROW_LEVEL_ACCESS`). That holds only while the grants stay as the preflight
 read them: from the preflight to the end of the upgrade no `GRANT`, `REVOKE`, `RESTRICT`, `UNRESTRICT`, `RESTRICT ROWS`,
-`UNRESTRICT ROWS` or role statement is run, on any node. The upgraded nodes refuse them with the schema changes, and the
-DSE nodes cannot refuse them:
+`UNRESTRICT ROWS` or role statement is run, on any node. The upgraded nodes refuse them, as they refuse schema changes,
+with:
 ```
 storage_compatibility_mode <mode> refuses role or permission change: it is not available while the upgrade from DSE is in progress
 ```
-`-Dcassandra.storage_compatibility_mode.allow_ddl=true` lifts the refusal with the schema freeze, for the operator who
-knows why. A `RESTRICT ROWS` run on DSE after a node was upgraded is not seen either: the upgraded nodes' schema does
-not take DSE's schema changes.
+The DSE nodes cannot refuse them. `-Dcassandra.storage_compatibility_mode.allow_ddl=true` lifts the refusal with the
+schema freeze, for the operator who knows why. A `RESTRICT ROWS` run on DSE after a node was upgraded is not seen
+either: the upgraded nodes' schema does not take DSE's schema changes.
 
 ## 2. Controls that are dropped and remove access (fail closed)
 
@@ -166,12 +166,13 @@ same refusal, override and rule: no grant or role change from the preflight to t
 
 **Settings that need tables DSE lacks** are refused in the DSE 5.1 mode as in the DSE 6 modes (end of section 3).
 
-**The reverse index of the permissions**: the rules at the end of section 3 hold, with the `RUNBOOK-DSE51.md` section 5,
-F4. A DSE 5.1.51 install does not have the index at all, and its `role_permissions` has no column that marks it as
-DSE's, so a node in the DSE 5.1 mode writes `<metadata_directory>/dse51-resource-index-fill-owed` at its start, and
-refuses to start if it cannot (`Unable to write <path>, which makes the node fill resource_role_permissons_index with
-the grants of DSE 5.1`); the file stays after the fill, which is how a node with `AllowAllAuthorizer` still fills the
-index at the rolling restart that sets `CassandraAuthorizer` (a node added later has no such file and fills nothing).
+**The reverse index of the permissions**: the rules at the end of section 3 hold, with F4 of [RUNBOOK-DSE51.md section
+5](RUNBOOK-DSE51.md#s5-f4). A DSE 5.1.51 install does not have the index at all, and its `role_permissions` has no
+column that marks it as DSE's, so a node in the DSE 5.1 mode writes
+`<metadata_directory>/dse51-resource-index-fill-owed` at its start, and refuses to start if it cannot (`Unable to write
+<path>, which makes the node fill resource_role_permissons_index with the grants of DSE 5.1`); the file stays after the
+fill, which is how a node with `AllowAllAuthorizer` still fills the index at the rolling restart that sets
+`CassandraAuthorizer` (a node added later has no such file and fills nothing).
 
 **Internode encryption.** Section 4 holds in the DSE 5.1 mode, with the same WARN: an upgraded node never retries in
 plain text a connection it encrypts to a DSE 5.1 node, or to a node whose version it does not know yet. It dials every
