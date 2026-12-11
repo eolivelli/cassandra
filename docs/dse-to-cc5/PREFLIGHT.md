@@ -835,11 +835,12 @@ not apply to DSE 5.1 and are not run.
 - **`SOLR_DATA`**, blocking: also `the DSE Search data directory <dir> (-Ddse.solr.data.dir in <jvm.options>)
   exists`. Drop every search index on DSE, then delete the directory.
 - **`NATIVE_PORTS`**, blocking: `DSE's cassandra.yaml sets native_transport_port <p> and native_transport_port_ssl <q>`.
-  HCD 2.0 serves one native port: remove `native_transport_port_ssl` (or make it equal to the main port DSE serves),
-  moving every client of the second port, with TLS or not, to the one port, and restart DSE, before the upgrade (section
-  1 item 4: a client cutover agreed with the application teams). The tool reads `cassandra.yaml` only: when DSE's
-  command line sets `-Dcassandra.native_transport_port=`, the main port is that value, and a `native_transport_port_ssl`
-  equal to the file's `native_transport_port` still opens a second port (section 1 item 4).
+  HCD 2.0 serves one native port: remove `native_transport_port_ssl` (the tool blocks while it differs from the file's
+  `native_transport_port`, even when it equals a `-Dcassandra.native_transport_port=` value), moving every client of the
+  second port, with TLS or not, to the one port, and restart DSE, before the upgrade (section 1 item 4: a client cutover
+  agreed with the application teams). The tool reads `cassandra.yaml` only: when DSE's command line sets
+  `-Dcassandra.native_transport_port=`, the main port is that value, and a `native_transport_port_ssl` equal to the
+  file's `native_transport_port` still opens a second port (section 1 item 4).
 - **`ROW_LEVEL_ACCESS`** (`dse.yaml`), warning: `authorization_options.allow_row_level_security is true in dse.yaml`.
   Not a blocker alone: the schema and grant findings below decide.
 - **`SNITCH`**, **`EC2_NAMING`**, **`IDENTITY_MISMATCH`**, warning: as in section 3, against `system.local`; for
@@ -1089,5 +1090,5 @@ node`.
 | Expiration times past 2038 in the sstables (`nodetool scrub --reinsert-overflowed-ttl` on DSE 5.1) | Section 1 |
 | Schema agreement before each node; no DDL or repair on DSE 5.1 in the mixed phase | Section 1 item 5; P2 |
 | Drivers and `cqlsh` on native protocol V4 | Appendix C |
-| `-Dcassandra.native_transport_port=` on DSE's command line (a second port when the file also sets `native_transport_port_ssl` to another port) | Section 1 item 4 |
+| `-Dcassandra.native_transport_port=` on DSE's command line (a second port when the file also sets `native_transport_port_ssl` to a port other than that value) | Section 1 item 4 |
 | In the rollback check and the Paxos rollback: that HCD 2.0 was drained and stopped, DSE 5.1 not started | Section 4 |

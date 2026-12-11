@@ -122,12 +122,12 @@ Every node restarts at least three times during the upgrade (section 4.1), one a
   the cutover below when plain-text clients remain, and HCD 2.0 keeps it; turning it off, once every client uses TLS, is
   a later change outside the upgrade. A cluster that has a second native port (`native_transport_port_ssl`) moves to one
   port before the upgrade, in a cutover of every client of that port, with TLS or not: while both ports exist, DSE
-  serves the main port (`native_transport_port`) in plain text only; each node the operator restarts with one port stops
-  serving the second port and serves TLS on the main port. Each team prepares its clients of the second port to connect
-  to the main port (contact points and port; TLS settings unchanged) and confirms it to the operator. In the window
-  agreed with the operator, those clients stop (or accept failures) from the first node's restart until the operator has
-  restarted every node, checked TLS on the main port of each and announced the switch; then they start on the main port.
-  Clients that already use the main port keep working.
+  serves the main port (`native_transport_port`, or the port DSE's command line sets) in plain text only; each node the
+  operator restarts with one port stops serving the second port and serves TLS on the main port. Each team prepares its
+  clients of the second port to connect to the main port (contact points and port; TLS settings unchanged) and confirms
+  it to the operator. In the window agreed with the operator, those clients stop (or accept failures) from the first
+  node's restart until the operator has restarted every node, checked TLS on the main port of each and announced the
+  switch; then they start on the main port. Clients that already use the main port keep working.
 * **Grants that stop working.** HCD 2.0 does not read some of DSE's grants, and the role then loses what they gave:
   DSE-only permissions and resources (for example the `SEARCH` permissions, `search/…` and `rpc/…` resources) and,
   from DSE 6, an `UPDATE` or a `TRUNCATE` granted alone on a table or keyspace (the two granted together work, as
