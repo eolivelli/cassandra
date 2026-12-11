@@ -18,12 +18,15 @@ limitations under the License.
 
 This page describes every check of the preflight tool, `dsepreflight`, and what the operator does for each finding. The
 procedure that uses the tool is [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md) (section 1 item 0, section 3a P0, section 4 steps 5
-and 6, appendix A.11 and appendix B). The security rules behind some checks are in [SECURITY.md](SECURITY.md). The code
-is the reference: `tools/dsepreflight/src/org/apache/cassandra/tools/dsepreflight/`. If this page and the tool's output
-ever disagree, the output wins. Terms such as "mixed phase" and `bb` are explained in the glossary of
-[OVERVIEW.md](OVERVIEW.md); P0 to P9 are the checks of runbook section 3a. Parts 1 to 6 below describe the tool on a DSE
-6.8 or 6.9 node; on a DSE 5.1.51 node it takes another inspection and has one more mode, the rollback check, both in "7.
-DSE 5.1 nodes", whose procedure is [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md).
+and 6, appendix A.11 and appendix B). The tool's code is in
+`tools/dsepreflight/src/org/apache/cassandra/tools/dsepreflight/`. If this page and the tool's output ever disagree, the
+output wins. Words used: the *mixed phase* runs from the first node upgraded until the last node restarts with
+`storage_compatibility_mode: UPGRADING`; an *upgraded node* runs HCD 2.0 in a DSE compatibility mode
+(`storage_compatibility_mode: DSE_6_8`, `DSE_6_9` or `DSE_5_1`); `bti` is the trie-based sstable format; `bb` the
+version of `bti` DSE 6.8 and 6.9 write; `me` is the version of the big sstable format DSE 5.1 reads and writes. P0 to P9
+are the checks of runbook section 3a. Parts 1 to 6 below describe the tool on a DSE 6.8 or 6.9 node; on a DSE 5.1.51
+node it takes another inspection and has one more mode, the rollback check, both in "7. DSE 5.1 nodes", whose procedure
+is [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md).
 
 ## 1. What the tool is for
 
@@ -31,9 +34,10 @@ Before a DSE node is upgraded to HCD 2.0, the tool inspects it and says whether 
 reports is a **finding**: a stable code, a severity and a one-line message with the values found. The tool gives no
 remedy: this page gives the one of every code. A node with no blocking finding is `READY`, else `BLOCKED`.
 
-**Where it runs.** On the DSE node itself, from the unpacked HCD 2.0 tarball (`<hcd>/tools/bin/dsepreflight`), with
-JDK 17 (`JAVA_HOME=<jdk17>`; the tarball does not need to be installed). DSE can be running or stopped. Run it as
-root or as the user DSE runs as, so that it can read DSE's files.
+**Where it runs.** On the DSE node itself, from the unpacked HCD 2.0 tarball (`<hcd>/tools/bin/dsepreflight`), with a
+Java version HCD 2.0 supports (the versions listed in HCD 2.0's installation documentation), as for any HCD 2.0 tool
+(the tarball does not need to be installed); its launcher refuses an older Java, such as Java 8, before any report. DSE
+can be running or stopped. Run it as root or as the user DSE runs as, so that it can read DSE's files.
 
 **What it reads.** Offline, from DSE's files:
 
@@ -84,10 +88,10 @@ usage: dsepreflight [options]   inspect this DSE 6 or DSE 5.1 node
 Typical command lines:
 
 ```
-JAVA_HOME=<jdk17> <hcd>/tools/bin/dsepreflight --json /tmp/preflight-<broadcast address>.json
+<hcd>/tools/bin/dsepreflight --json /tmp/preflight-<broadcast address>.json
 
-JAVA_HOME=<jdk17> <hcd>/tools/bin/dsepreflight --aggregate <directory> [--json <file>]
-JAVA_HOME=<jdk17> <hcd>/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos-reads.cql \
+<hcd>/tools/bin/dsepreflight --aggregate <directory> [--json <file>]
+<hcd>/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos-reads.cql \
     --json /tmp/paxos-$(hostname).json
 ```
 
@@ -105,7 +109,8 @@ JAVA_HOME=<jdk17> <hcd>/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos
 | `--json <file>` | all | Also write the report as JSON |
 | `--snapshot <tag>` | both rollback modes | The snapshot the rollback restores; default: the only `pre-hcd-*` |
 | `--dc <name>`, `--serial-consistency <ks>=<level>`, `--cql <file>` | Paxos rollback | Section 5 |
-| `--jvm-options <file>`, `--saved-caches-dir <dir>` | DSE 5.1 only | "7. DSE 5.1 nodes" |
+| `--jvm-options <file>` | node, DSE 5.1 nodes only | "7. DSE 5.1 nodes" |
+| `--saved-caches-dir <dir>` | rollback check | "7. DSE 5.1 nodes" |
 | `-h`, `--help` | all | Print the help |
 
 An option a mode does not take is a usage error (exit 2), and so is an option the tool does not have
@@ -145,8 +150,8 @@ report.
 
 **Blocking** findings make the node `BLOCKED` (exit 1): resolve them (most on DSE), then run the tool again.
 **Warnings** allow the upgrade but ask for an action or a decision: read each one. **Info** findings are notes. A code
-can have more than one severity. Sections cited are those of [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md) (the same numbers in
-[RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md)). Messages are shown as the tool prints them, `<…>` standing for values.
+can have more than one severity. Sections cited are those of [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md). Messages are shown as
+the tool prints them, `<…>` standing for values.
 
 Once a peer runs HCD 2.0 (`UPGRADED_PEERS`, the mixed phase), no remedy that changes the schema or the replication
 applies: the upgraded nodes do not take DSE's schema changes, and no schema change or repair is made then. For a
@@ -170,7 +175,7 @@ blocking finding of that kind, upgrade no further node and report to the upgrade
   DSE.
 - **`PEER_RELEASE_UNKNOWN`**, warning: `peers whose release nodes/peers does not record or that is not a version:
   <addr>[ (release "<value>")]`. Check their release with `nodetool version` on them (its line `DSE version:
-  <release>`), or with their own reports.
+  <release>`; on DSE 5.1, which prints only `ReleaseVersion:`, with `dse -v`), or with their own reports.
 - **`UPGRADED_PEERS`**, info: `peers already running HCD 2.0 (the cluster is in the mixed phase): <list>`. Expected
   at P0 in the mixed phase; nothing to do.
 - **`MIXED_PHASE_MARKER`**, info: `the upgrade marker <path> exists[ (empty)]`. HCD 2.0 wrote it at its first start in
@@ -226,10 +231,9 @@ keyspaces, the search indexes or `solr.data` remain; the workloads that `nodes/p
 
 ### Security
 
-The background is [SECURITY.md](SECURITY.md); the runbook covers these in "Security first" and section 1 item 1.
-HCD 2.0 checks the DSE access controls once, at the start of each upgraded node, on the replica of
-`system_auth.role_permissions` that node holds: the reports of every node cover the other replicas, so make no grant
-change between the preflight and the end of the upgrade.
+The runbook covers these in "Security first" and section 1 item 1. HCD 2.0 checks the DSE access controls once, at the
+start of each upgraded node, on the replica of `system_auth.role_permissions` that node holds: the reports of every node
+cover the other replicas, so make no grant change between the preflight and the end of the upgrade.
 
 - **`RESTRICT`**, blocking: `DSE RESTRICT entries in system_auth.role_permissions: <list>`. HCD 2.0 ignores them, so
   ignored they would grant access. `UNRESTRICT` each of them on DSE before the upgrade.
@@ -395,7 +399,7 @@ fail to load shows here first.
 
 On DSE 6.9.7 and later, set `enable_legacy_ssl_storage_port: true` under `server_encryption_options` on every DSE node
 and restart each node whose file did not set it, one at a time, as "Stopping a node" says, with P1 between nodes; check
-with `ss -tln` that DSE listens on `ssl_storage_port`. Before the first upgrade, do it at the restarts of step 2b of the
+with `ss -tln` that DSE listens on `ssl_storage_port`. Before the first upgrade, do it at the restarts of step 2 of the
 order of work, or in a rolling restart of its own; once the upgrade has started (`UPGRADED_PEERS`), report to the
 upgrade owner first (section 3b step 3). DSE 6.9.0 to 6.9.6 get the key after their upgrade to the required release.
 Why: without it, a node rolled back to DSE listens with TLS on `storage_port` only, while the other DSE nodes dial its
@@ -449,7 +453,7 @@ settings is checked by the aggregate (section 4).
 - **`HINTS_COMPRESSION`**, blocking: `DSE's cassandra.yaml sets hints_compression (<class>)`, `DSE hints files
   compressed or encrypted: <list>` (each file with the names of its header parameters, never their values). HCD 2.0
   leaves such a file in place and never delivers it. Remove `hints_compression` from DSE's `cassandra.yaml` and set
-  `enabled: false` under `system_info_encryption` in `dse.yaml`, each one that is set, and restart DSE as step 2b of the
+  `enabled: false` under `system_info_encryption` in `dse.yaml`, each one that is set, and restart DSE as step 2 of the
   order of work says (on a node where `hints_compression` was removed, with its `touch /root/hints-uncompressed-since`
   and the wait of "Required DSE release"); the files written before keep their compression or encryption: with every
   node up (and for encrypted files the key directory of `TDE_TABLE` still in place), wait until DSE has delivered them
@@ -620,7 +624,7 @@ directories and of the snapshot, and writes one `SELECT ... LIMIT 1` serial read
 
 **Its heap.** The tool runs with the heap of `MAX_HEAP_SIZE` (default 512M). On a node with millions of LWT partitions
 since the upgrade, if it exits 2 with `the tool ran out of memory (<n> MiB of heap): run it again with a larger
-MAX_HEAP_SIZE, such as MAX_HEAP_SIZE=4G`, run it again so: `MAX_HEAP_SIZE=4G JAVA_HOME=<jdk17>
+MAX_HEAP_SIZE, such as MAX_HEAP_SIZE=4G`, run it again so: `MAX_HEAP_SIZE=4G
 <hcd>/tools/bin/dsepreflight --paxos-rollback ...`.
 
 **What each partition gets**, by the keyspace's replication and the serial consistency, a replication factor above
@@ -679,7 +683,7 @@ every keyspace listed has no more replicas than nodes.
   check `--data-dir`. `the snapshot <tag> has no system/paxos-<id>/snapshots/<tag>: its Paxos state was not read`:
   check that the snapshot is complete before the restore.
 - `cannot list the sstables of <dir> (...)`, `cannot read <sstable> (...)` (a `big` one included): check it by hand
-  with `sstabledump` on a copy of its files.
+  with `sstabledump` on a copy of its files, as runbook section 4 step 5 says.
 - `cannot read nodes/local|nodes/peers: <error> (<dir>): the data centers are unknown`: run the tool as the user DSE
   runs as (or root) if it is for the permissions; otherwise name the serial consistency of every keyspace whose
   replicas may span data centers with `--serial-consistency`. A missing `nodes/peers` leaves the data centers unknown
@@ -740,7 +744,7 @@ The tool sees DSE's files, not the running process, and only one node at a time.
 | That every node runs the required DSE patch release (the tool checks 6.8 or 6.9, one release) | Section 1; P3 |
 | `hint_window_persistent_enabled` unset or `true` in DSE's `cassandra.yaml` | Section 1 |
 | The seed lists, with several data centers | Section 1, order of work step 4b; section 3b, "Seeds" |
-| JDK 17 and the HCD 2.0 tarball staged on each node | Section 3, "Staging, before 3a" |
+| The HCD 2.0 tarball, and a Java version HCD 2.0 supports where DSE's is not one, staged on each node | Section 3, "Staging, before 3a" |
 | The per-table NodeSync flag, and the short `gc_grace_seconds` | Section 1 item 6 |
 | The replication of the replicated system keyspaces other than `system_auth` | Section 1 item 7 |
 | Driver settings: native protocol V4, no continuous paging | P8; appendix C |
@@ -755,8 +759,9 @@ The tool sees DSE's files, not the running process, and only one node at a time.
 ## 7. DSE 5.1 nodes
 
 The procedure of the upgrade from DSE 5.1.51 is [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md); in this section "runbook" means
-that file. The tool runs as on a DSE 6 node (from the unpacked HCD 2.0 tarball, with JDK 17, as root or as DSE's user;
-a JDK its launcher refuses, the Java 8 of a DSE 5.1 node among them, ends the run before any report).
+that file. The tool runs as on a DSE 6 node (from the unpacked HCD 2.0 tarball, with a Java version HCD 2.0 supports, as
+root or as DSE's user; a Java its launcher refuses, the Java 8 of a DSE 5.1 node among them, ends the run before any
+report).
 
 **Which inspection.** The tool takes a node for a DSE 5.1 node when its metadata directory has no DSE 6 `nodes/local`
 (or `nodes/local.old`) and the `DSVersion=` line of `ds_version.txt` names a release before 6, or, without a readable
@@ -978,8 +983,9 @@ node`.
 - **`COMMITLOG_DIRECTORY_MISSING`**, **`HINTS_DIRECTORY_MISSING`**, blocking: `no commit log directory at <dir>`, `no
   hints directory at <dir>`. HCD 2.0 always has both, so it is not HCD 2.0's directory, and its segments or hints files
   were not checked: pass `--commitlog-dir` or `--hints-dir` with the directory of HCD 2.0's `cassandra.yaml`.
-- **`SAVED_CACHES_DIRECTORY_MISSING`**, warning: `no saved caches directory at <dir>`. Pass `--saved-caches-dir` with
-  the directory of HCD 2.0's `cassandra.yaml`; if it is that directory, the rollback goes on.
+- **`SAVED_CACHES_DIRECTORY_MISSING`**, warning, only when `--saved-caches-dir` is given: `no saved caches directory at
+  <dir>`. Pass `--saved-caches-dir` with the directory of HCD 2.0's `cassandra.yaml`; if it is that directory, the
+  rollback goes on.
 - **`PENDING_BATCHES`**, blocking: `batches in system.batches, which the drain does not replay and the restore replaces:
   <n>`; **`BATCHES_UNREADABLE`**, blocking: `cannot read system.batches of the data directories: <cause>`. The mutations
   of those batches not yet applied would be lost. `PENDING_BATCHES`: start HCD 2.0 again on this node (`systemctl start
@@ -1070,7 +1076,7 @@ node`.
 | A compressor DSE 5.1 does not read, other than those `TDE_TABLE` and `UNLOADABLE_CLASS` report (the start refuses it) | Section 1 item 2 |
 | JVM options outside `jvm.options` (`cassandra-env.sh`, `JVM_OPTS`, `/etc/default/dse`, ...) | Section 1 item 0 |
 | The Thrift clients still connected (`connectedThriftClients`, a JMX gauge) | Section 1 item 3 |
-| That DSE 5.1 on Java 8 and HCD 2.0 on JDK 17 negotiate internode and client TLS | Section 1 item 0 |
+| That DSE 5.1 on Java 8 and HCD 2.0 on its Java negotiate internode and client TLS | "Security first", rule 6 |
 | Expiration times past 2038 in the sstables (`nodetool scrub --reinsert-overflowed-ttl` on DSE 5.1) | Section 1 |
 | Schema agreement before each node; no DDL or repair on DSE 5.1 in the mixed phase | Section 1 item 5; P2 |
 | Drivers and `cqlsh` on native protocol V4 | Appendix C |
