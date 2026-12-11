@@ -28,7 +28,7 @@ limitations under the License.
 |---|---|
 | From | DataStax Enterprise 6.8 or 6.9 at the latest patch release at the time of the upgrade (at least DSE 6.8.66 or DSE 6.9.26; section 1, "Required DSE release"), DSE core only (the Cassandra workload), one DSE release on every node |
 | To | HCD 2.0 with the DSE 6 compatibility mode, `storage_compatibility_mode: DSE_6_8` (from DSE 6.8) or `DSE_6_9` (from DSE 6.9) |
-| Build required | The tarball of the HCD 2.0 release that contains the whole DSE 6 compatibility work, run on JDK 17 (section 1, "Build requirement"). |
+| Build required | The tarball of the HCD 2.0 release that contains the whole DSE 6 compatibility work, run on a Java version HCD 2.0 supports (section 1, "Build requirement"; section 3, "Staging, before 3a"). |
 | Scope | One or more data centers. Clusters without encrypted (TDE) tables and without a KMIP key provider. |
 
 ## <a id="brief"></a>The procedure in brief
@@ -53,9 +53,10 @@ first start in `UPGRADING` ending its way back to DSE. A later rolling restart s
    with the other replicated system keyspaces too, and repaired once changed (item 7).
 2. **Run the preflight on every DSE node** until every node and the aggregate are `READY`; record the schema version;
    turn the NodeSync service off; run the full repair right before the first node (section 1, items 0, 3 and 6).
-3. **Upgrade the nodes one at a time** (section 3), one data center at a time, the seeds last in each: stage JDK 17 and
-   HCD 2.0, pass P0 to P9 (3a), then upgrade the node (3b) and pass the gate of step 7. A failure after the drain,
-   before HCD 2.0 starts: start DSE again (3b). Anything else: stop and report; a node can be rolled back (section 4).
+3. **Upgrade the nodes one at a time** (section 3), one data center at a time, the seeds last in each: stage HCD 2.0
+   (and a Java version it supports where DSE's Java is not one), pass P0 to P9 (3a), then upgrade the node (3b) and pass
+   the gate of step 7. A failure after the drain, before HCD 2.0 starts: start DSE again (3b). Anything else: stop and
+   report; a node can be rolled back (section 4).
 4. **Switch to `UPGRADING`** (section 5): F1, one more rolling restart with `storage_compatibility_mode: UPGRADING`
    (F2), the full repair (F3), no `DROP` until every node has filled the permissions index and F3 has run (F4); then
    regular repairs, and later one more rolling restart with `storage_compatibility_mode: NONE`. No TTL past 2038 until
@@ -354,11 +355,12 @@ item 0's inspection again on every DSE node, for the sstables the repair streame
 3 for the first node.
 
 <a id="s1-item0"></a>**0. Run the preflight inspection on every DSE node** (after any schema change of items 6 and 7).
-Unpack the HCD 2.0 tarball anywhere on the node (for example `/tmp/hcd`) without installing it, with a JDK 17 for the
-tool only if the node has none. On a running node first run `nodetool flush system_schema && nodetool flush system_auth`
-(one keyspace per command): the tool reads the sstables, not what DSE has not flushed. Then, as root or as the DSE user:
+Unpack the HCD 2.0 tarball anywhere on the node (for example `/tmp/hcd`) without installing it, with a Java version HCD
+2.0 supports for the tool only if the node has none (section 3, "Staging, before 3a"). On a running node first run
+`nodetool flush system_schema && nodetool flush system_auth` (one keyspace per command): the tool reads the sstables,
+not what DSE has not flushed. Then, as root or as the DSE user:
    ```
-   JAVA_HOME=<jdk17> /tmp/hcd/tools/bin/dsepreflight --json /tmp/preflight-<broadcast address>.json
+   /tmp/hcd/tools/bin/dsepreflight --json /tmp/preflight-<broadcast address>.json
    ```
 Pass `--conf-dir`, `--dse-yaml`, `--dse-home` or the directory options if the tool does not find DSE's files. Exit 1 is
 a blocking finding, 0 ready (warnings included), 2 not inspected (fix it and run the tool again). The tool reads the
@@ -588,16 +590,19 @@ nothing else is upgraded until it is done. Make no upgrade step while a data cen
 `DN` in `nodetool status`): wait until every node of every data center is `UN`, then check the hints (3b, "Expected load
 during the mixed phase") before going on. The checks of 3a and the gate of step 7 cover every node of every data center.
 
-<a id="s3-staging"></a>**Staging, before 3a.** For each node, put JDK 17 and HCD 2.0 on it while DSE still runs, so that
-nothing is downloaded or installed between the drain and HCD 2.0's start; P0 uses them too. First write down the JDK DSE
-runs with (`java -version` as DSE's OS user, and DSE's `JAVA_HOME` if its configuration sets one). Prefer JDK 17 as an
-unpacked tarball (for example `/opt/jdk17`). A distribution's OpenJDK 17 package can take over the system's `java`
-alternative, and DSE would then start on JDK 17 on the way back or at a rollback: if it did, set DSE's JDK back
-(`update-alternatives --set java <DSE's java>` on Debian and Ubuntu, `alternatives --set java <DSE's java>` on RHEL and
-its derivatives) and DSE's `JAVA_HOME` to the value written down. Check `<jdk17>/bin/java -version`, and that
-`java -version` as DSE's OS user and DSE's `JAVA_HOME` still give the JDK written down. Unpack the HCD 2.0 tarball (for
-example into `/opt/hcd`), owned by the OS user DSE runs as (`cassandra` for a package install). Keep the tarball file on
-the node until the node is upgraded: the way back of 3b may need it.
+<a id="s3-staging"></a>**Staging, before 3a.** For each node, put HCD 2.0 on it while DSE still runs, so that nothing is
+downloaded or installed between the drain and HCD 2.0's start; P0 uses it too. HCD 2.0 and `dsepreflight` run on a Java
+version HCD 2.0 supports; their launchers take `java` from the `PATH` of the user who runs them and refuse an older
+Java, such as Java 8. First write down the Java DSE runs with (`java -version` as DSE's OS user, and the Java directory
+DSE's configuration sets, if it sets one). If that Java is not a version HCD 2.0 supports, stage one too, `<java>`
+below, preferably as an unpacked tarball (for example under `/opt`), and run `dsepreflight` with `<java>/bin` first on
+the `PATH`. A distribution's Java package can take over the system's `java` alternative, and DSE would then start on
+that Java on the way back or at a rollback: if it did, set DSE's Java back (`update-alternatives --set java <DSE's
+java>` on Debian and Ubuntu, `alternatives --set java <DSE's java>` on RHEL and its derivatives) and the Java directory
+of DSE's configuration to the value written down. Check `<java>/bin/java -version`, and that `java -version` as DSE's OS
+user and DSE's configuration still give the Java written down. Unpack the HCD 2.0 tarball (for example into `/opt/hcd`),
+owned by the OS user DSE runs as (`cassandra` for a package install). Keep the tarball file on the node until the node
+is upgraded: the way back of 3b may need it.
 
 Details: [reference, section 3](RUNBOOK-REFERENCE.md#s3).
 
@@ -664,16 +669,16 @@ If one of these shows a start, copy nothing for way back 3: go to the paragraph 
 
 **Way back 3.** On the stopped node, `dsepreflight` as in section 1 item 0 but with `--json
 /tmp/preflight-wayback-$(hostname).json`, run from a scratch copy (the staged tarball file unpacked into
-`/tmp/hcd-check`, with `JAVA_HOME=<jdk17> /tmp/hcd-check/tools/bin/dsepreflight`), reports no `NODE_RAN_HCD` and no
-`COMMITLOG_VERSION`; ignore the other findings. The check does not count if the tool exits 2 or reports a
-`COMMITLOG_VERSION` `cannot list the commit log directory …`, a `COMMITLOG` `no commit log directory at …`, a
-`NOT_A_DSE_NODE` (but with `<metadata_directory>/nodes.migrated` present, HCD 2.0 started outside the mode since the
-drain: go to the paragraph after way back 3), an `INSPECTION_ERROR` of the commit log or metadata directory, or an
-`UNREADABLE_INPUT`: fix the options (for example `--conf-dir`) or the permissions (run it as root or as DSE's OS user)
-and run it again; if it still cannot inspect the node, stop and report. If the tarball or JDK 17 is missing, copy it
-into a scratch directory (JDK 17 as its tarball or unpacked tree, never a package) from the staging host or another
-node, with `scp` or `tar | ssh` through the jump host (do not assume `rsync`, or ssh between production nodes); never
-copy another node's `<hcd>`, and never write into `<hcd>` or `CASSANDRA_LOG_DIR` (they hold the evidence).
+`/tmp/hcd-check`, with `/tmp/hcd-check/tools/bin/dsepreflight`), reports no `NODE_RAN_HCD` and no `COMMITLOG_VERSION`;
+ignore the other findings. The check does not count if the tool exits 2 or reports a `COMMITLOG_VERSION` `cannot list
+the commit log directory …`, a `COMMITLOG` `no commit log directory at …`, a `NOT_A_DSE_NODE` (but with
+`<metadata_directory>/nodes.migrated` present, HCD 2.0 started outside the mode since the drain: go to the paragraph
+after way back 3), an `INSPECTION_ERROR` of the commit log or metadata directory, or an `UNREADABLE_INPUT`: fix the
+options (for example `--conf-dir`) or the permissions (run it as root or as DSE's OS user) and run it again; if it still
+cannot inspect the node, stop and report. If the tarball or the staged `<java>` is missing, copy it into a scratch
+directory (the Java as its tarball or unpacked tree, never a package) from the staging host or another node, with `scp`
+or `tar | ssh` through the jump host (do not assume `rsync`, or ssh between production nodes); never copy another node's
+`<hcd>`, and never write into `<hcd>` or `CASSANDRA_LOG_DIR` (they hold the evidence).
 
 If way back 2 or 3 shows that HCD 2.0 started since the drain, DSE must not start: handle a refusal as step 4 says and
 start HCD 2.0 again; if HCD 2.0 cannot be brought up, stop and report (the way back is then the upgrade owner's
@@ -689,13 +694,13 @@ and `RefuseManualStart=yes` on two lines) and run `systemctl disable hcd`. Remov
 `/etc/systemd/system/dse.service.d/hcd-upgraded.conf`, run `systemctl daemon-reload`; `systemctl show -p
 RefuseManualStart dse` must print `RefuseManualStart=no` and, if HCD 2.0's unit exists, `systemctl is-enabled hcd` must
 answer `disabled` and `systemctl show -p RefuseManualStart hcd` `RefuseManualStart=yes` (never check by starting it).
-Remove `/tmp/hcd-check` and any copied JDK (keep the tarball file). Check DSE's JDK and `JAVA_HOME` against the values
-written down at the staging; if they differ, set them back as the staging says. Then `systemctl enable dse` and
-`systemctl start dse`; wait until every node shows this node `UN` and its client port is open (`nodetool statusbinary`;
-`nodetool enablebinary` if it is not running). Remove the snapshot of step 1 (`nodetool clearsnapshot -t pre-hcd-<UTC
-timestamp>`) and, as root, its copy of DSE's node metadata directory (`rm -r -- <copies>/pre-hcd-<UTC timestamp>`).
-Report to the upgrade owner (saying if the node was down longer than section 4's "Time limit"), fix the cause, and
-upgrade the node again from the staging, then 3a.
+Remove `/tmp/hcd-check` and any copied Java (keep the tarball file). Check the Java DSE runs with, and the Java
+directory of its configuration, against the values written down at the staging; if they differ, set them back as the
+staging says. Then `systemctl enable dse` and `systemctl start dse`; wait until every node shows this node `UN` and its
+client port is open (`nodetool statusbinary`; `nodetool enablebinary` if it is not running). Remove the snapshot of step
+1 (`nodetool clearsnapshot -t pre-hcd-<UTC timestamp>`) and, as root, its copy of DSE's node metadata directory (`rm -r
+-- <copies>/pre-hcd-<UTC timestamp>`). Report to the upgrade owner (saying if the node was down longer than section 4's
+"Time limit"), fix the cause, and upgrade the node again from the staging, then 3a.
 
 <a id="s3b-step0"></a>**0.** `nodetool disablebinary`, then wait 15 s. List `<hints_dir>/*-v*.hints` and map the host id
 at the start of each name with `nodetool status`: files for DSE nodes — wait until they disappear; files for a host id
@@ -734,11 +739,12 @@ upgraded nodes), then `nodetool drain`; check that it succeeded (exit 0 and `DRA
    RefuseManualStart=yes
    ```
 and run `systemctl daemon-reload`; `systemctl show -p RefuseManualStart dse` must print `RefuseManualStart=yes` (never
-check by starting DSE). DSE must never start on a node that runs HCD 2.0. Check `<jdk17>/bin/java -version` and the
-staged `<hcd>`; if either is missing, put it there now from the tarball files (HCD 2.0 unpacked into `<hcd>`, owned by
-the OS user DSE runs as; never JDK 17 as a package); only if that fails, see the way back above. If
+check by starting DSE). DSE must never start on a node that runs HCD 2.0. Check the staged `<hcd>` and, if a Java was
+staged, `<java>/bin/java -version`; if either is missing, put it there now from the tarball files (HCD 2.0 unpacked into
+`<hcd>`, owned by the OS user DSE runs as; never the Java as a package); only if that fails, see the way back above. If
 `/etc/systemd/system/hcd.service.d/rolled-back.conf` exists, remove it. Create `/etc/systemd/system/hcd.service` (change
-`User`, `Group`, `JAVA_HOME` and the paths; the heap as DSE's, or leave the two heap lines out; create
+`User`, `Group` and the paths; keep the `PATH` line, with `<java>`'s path, only when a Java was staged, as the `java`
+of the default `PATH` is then DSE's; the heap as DSE's, or leave the two heap lines out; create
 `CASSANDRA_LOG_DIR`, a directory of its own owned by that user):
    ```
    [Unit]
@@ -751,7 +757,7 @@ the OS user DSE runs as; never JDK 17 as a package); only if that fails, see the
    Type=simple
    User=cassandra
    Group=cassandra
-   Environment=JAVA_HOME=<jdk17>
+   Environment=PATH=<java>/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
    Environment=CASSANDRA_LOG_DIR=/var/log/hcd
    Environment=MAX_HEAP_SIZE=<DSE's -Xmx, e.g. 8G>
    Environment=HEAP_NEWSIZE=<DSE's -Xmn, e.g. 2G>
@@ -1067,7 +1073,7 @@ only as way back 3 says. If it reports one, stop and report; [the reference's st
 says what such a rollback also needs. Then, before the restore below, run the preflight tool of the required build in
 its rollback mode:
    ```
-   JAVA_HOME=<jdk17> <hcd>/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos-reads.cql --json /tmp/paxos-$(hostname).json
+   <hcd>/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos-reads.cql --json /tmp/paxos-$(hostname).json
    ```
 It lists the partitions with an open round, and every partition whose commit the snapshot lacks (a live LWT commit at a
 later ballot than the snapshot holds for the partition, within the TTL of `system.paxos`, and, to be safe, one it cannot

@@ -32,7 +32,9 @@ reports is a **finding**: a stable code, a severity and a one-line message with 
 remedy: this page gives the one of every code. A node with no blocking finding is `READY`, else `BLOCKED`.
 
 **Where it runs.** On the DSE node itself, from the unpacked HCD 2.0 tarball (`<hcd>/tools/bin/dsepreflight`), with
-JDK 17 (`JAVA_HOME=<jdk17>`; the tarball does not need to be installed). DSE can be running or stopped. Run it as
+a Java version HCD 2.0 supports (the tarball does not need to be installed). Its launcher takes `java` from the `PATH`
+and refuses an older Java, such as Java 8, before any report: where DSE's Java is not a version HCD 2.0 supports, put
+another one first on the `PATH` (`PATH=<java>/bin:$PATH`). DSE can be running or stopped. Run it as
 root or as the user DSE runs as, so that it can read DSE's files.
 
 **What it reads.** Offline, from DSE's files:
@@ -84,10 +86,10 @@ usage: dsepreflight [options]   inspect this DSE 6 or DSE 5.1 node
 Typical command lines:
 
 ```
-JAVA_HOME=<jdk17> <hcd>/tools/bin/dsepreflight --json /tmp/preflight-<broadcast address>.json
+<hcd>/tools/bin/dsepreflight --json /tmp/preflight-<broadcast address>.json
 
-JAVA_HOME=<jdk17> <hcd>/tools/bin/dsepreflight --aggregate <directory> [--json <file>]
-JAVA_HOME=<jdk17> <hcd>/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos-reads.cql \
+<hcd>/tools/bin/dsepreflight --aggregate <directory> [--json <file>]
+<hcd>/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos-reads.cql \
     --json /tmp/paxos-$(hostname).json
 ```
 
@@ -620,7 +622,7 @@ directories and of the snapshot, and writes one `SELECT ... LIMIT 1` serial read
 
 **Its heap.** The tool runs with the heap of `MAX_HEAP_SIZE` (default 512M). On a node with millions of LWT partitions
 since the upgrade, if it exits 2 with `the tool ran out of memory (<n> MiB of heap): run it again with a larger
-MAX_HEAP_SIZE, such as MAX_HEAP_SIZE=4G`, run it again so: `MAX_HEAP_SIZE=4G JAVA_HOME=<jdk17>
+MAX_HEAP_SIZE, such as MAX_HEAP_SIZE=4G`, run it again so: `MAX_HEAP_SIZE=4G
 <hcd>/tools/bin/dsepreflight --paxos-rollback ...`.
 
 **What each partition gets**, by the keyspace's replication and the serial consistency, a replication factor above
@@ -740,7 +742,7 @@ The tool sees DSE's files, not the running process, and only one node at a time.
 | That every node runs the required DSE patch release (the tool checks 6.8 or 6.9, one release) | Section 1; P3 |
 | `hint_window_persistent_enabled` unset or `true` in DSE's `cassandra.yaml` | Section 1 |
 | The seed lists, with several data centers | Section 1, order of work step 4b; section 3b, "Seeds" |
-| JDK 17 and the HCD 2.0 tarball staged on each node | Section 3, "Staging, before 3a" |
+| The HCD 2.0 tarball, and a Java version HCD 2.0 supports where DSE's is not one, staged on each node | Section 3, "Staging, before 3a" |
 | The per-table NodeSync flag, and the short `gc_grace_seconds` | Section 1 item 6 |
 | The replication of the replicated system keyspaces other than `system_auth` | Section 1 item 7 |
 | Driver settings: native protocol V4, no continuous paging | P8; appendix C |
@@ -755,8 +757,9 @@ The tool sees DSE's files, not the running process, and only one node at a time.
 ## 7. DSE 5.1 nodes
 
 The procedure of the upgrade from DSE 5.1.51 is [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md); in this section "runbook" means
-that file. The tool runs as on a DSE 6 node (from the unpacked HCD 2.0 tarball, with JDK 17, as root or as DSE's user;
-a JDK its launcher refuses, the Java 8 of a DSE 5.1 node among them, ends the run before any report).
+that file. The tool runs as on a DSE 6 node (from the unpacked HCD 2.0 tarball, with a Java version HCD 2.0 supports, as
+root or as DSE's user; a Java its launcher refuses, the Java 8 of a DSE 5.1 node among them, ends the run before any
+report).
 
 **Which inspection.** The tool takes a node for a DSE 5.1 node when its metadata directory has no DSE 6 `nodes/local`
 (or `nodes/local.old`) and the `DSVersion=` line of `ds_version.txt` names a release before 6, or, without a readable
@@ -1070,7 +1073,7 @@ node`.
 | A compressor DSE 5.1 does not read, other than those `TDE_TABLE` and `UNLOADABLE_CLASS` report (the start refuses it) | Section 1 item 2 |
 | JVM options outside `jvm.options` (`cassandra-env.sh`, `JVM_OPTS`, `/etc/default/dse`, ...) | Section 1 item 0 |
 | The Thrift clients still connected (`connectedThriftClients`, a JMX gauge) | Section 1 item 3 |
-| That DSE 5.1 on Java 8 and HCD 2.0 on JDK 17 negotiate internode and client TLS | Section 1 item 0 |
+| That DSE 5.1 on Java 8 and HCD 2.0 on its Java negotiate internode and client TLS | Section 1 item 0 |
 | Expiration times past 2038 in the sstables (`nodetool scrub --reinsert-overflowed-ttl` on DSE 5.1) | Section 1 |
 | Schema agreement before each node; no DDL or repair on DSE 5.1 in the mixed phase | Section 1 item 5; P2 |
 | Drivers and `cqlsh` on native protocol V4 | Appendix C |
