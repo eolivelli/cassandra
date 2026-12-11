@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.14)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.15)
 
-> **Version 1.14, not for production.** It is the operator's text for the upgrade from DSE 5.1.51; the upgrade from DSE
+> **Version 1.15, not for production.** It is the operator's text for the upgrade from DSE 5.1.51; the upgrade from DSE
 > 6.8 or 6.9 is [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md), which this file follows in its structure and cites where a step is
 > the same.
 
@@ -448,8 +448,9 @@ Java version HCD 2.0 supports, `<java>`, as an unpacked tarball (for example und
 DSE 5.1, its tools and its `nodetool` keep running on DSE's Java 8 (DSE 5.1 starts on Java 8 only; run its `nodetool` on
 Java 8 too): a package must not take over the `java` DSE 5.1 runs with, or, if it does, the default `java` is set back
 to Java 8; write down the Java DSE runs with and check it again after the staging. HCD 2.0 always gets `<java>` through
-the `PATH` line of its service unit (section 3b step 3). Unpack HCD 2.0 (for example into `/opt/hcd`), owned by the OS
-user DSE runs as (`cassandra` for a package install). Keep the tarball file on the node until the node is upgraded.
+the `JAVA_HOME` and `PATH` lines of its service unit (section 3b step 3). Unpack HCD 2.0 (for example into `/opt/hcd`),
+owned by the OS user DSE runs as (`cassandra` for a package install). Keep the tarball file on the node until the node
+is upgraded.
 
 ### <a id="s3a"></a>3a. Checks before every node (stop on any deviation)
 
@@ -502,11 +503,11 @@ that it succeeded (exit 0 and `DRAINED`); write down its UTC time; stop DSE.
 
 <a id="s3b-step3"></a>**3.** Make sure DSE cannot start on this node again, and create HCD 2.0's service unit, as
 [RUNBOOK-DSE6.md section 3b step 3](RUNBOOK-DSE6.md#s3b-step3) says (`systemctl disable dse`, the drop-in
-`hcd-upgraded.conf` with `RefuseManualStart=yes`, `/etc/systemd/system/hcd.service` with the `PATH` line naming
-`<java>`). In HCD 2.0's `conf/cassandra.yaml` carry DSE's settings as the mapping of [RUNBOOK-DSE6.md section 3b step
-3](RUNBOOK-DSE6.md#s3b-step3) says (`cluster_name`, `num_tokens` and the tokens, the partitioner, the addresses and
-ports, with `storage_port`, `ssl_storage_port` and `native_transport_port` as DSE runs with them (a `-Dcassandra.<key>=`
-value on DSE's command line over the file's), the seeds, the snitch mapped as that table says and
+`hcd-upgraded.conf` with `RefuseManualStart=yes`, `/etc/systemd/system/hcd.service` with the `JAVA_HOME` and `PATH`
+lines naming `<java>`). In HCD 2.0's `conf/cassandra.yaml` carry DSE's settings as the mapping of [RUNBOOK-DSE6.md
+section 3b step 3](RUNBOOK-DSE6.md#s3b-step3) says (`cluster_name`, `num_tokens` and the tokens, the partitioner, the
+addresses and ports, with `storage_port`, `ssl_storage_port` and `native_transport_port` as DSE runs with them (a
+`-Dcassandra.<key>=` value on DSE's command line over the file's), the seeds, the snitch mapped as that table says and
 `cassandra-rackdc.properties` with the data center and rack of the node's `system.local`, the authentication classes
 mapped, `internode_compression`, `client_encryption_options`, `saved_caches_directory`, `cdc_raw_directory`; with
 internode TLS, `server_encryption_options` with the keys HCD 2.0 accepts, DSE 5.1's `store_type` among them, and, where
