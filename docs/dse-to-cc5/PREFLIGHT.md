@@ -35,9 +35,9 @@ reports is a **finding**: a stable code, a severity and a one-line message with 
 remedy: this page gives the one of every code. A node with no blocking finding is `READY`, else `BLOCKED`.
 
 **Where it runs.** On the DSE node itself, from the unpacked HCD 2.0 tarball (`<hcd>/tools/bin/dsepreflight`), with a
-Java version HCD 2.0 supports (the versions listed in HCD 2.0's installation documentation), as for any HCD 2.0 tool
-(the tarball does not need to be installed); its launcher refuses an older Java, such as Java 8, before any report. DSE
-can be running or stopped. Run it as root or as the user DSE runs as, so that it can read DSE's files.
+Java version HCD 2.0 supports, as for any HCD 2.0 tool (the tarball does not need to be installed); its launcher refuses
+an older Java, such as Java 8, before any report. DSE can be running or stopped. Run it as root or as the user DSE runs
+as, so that it can read DSE's files.
 
 **What it reads.** Offline, from DSE's files:
 
