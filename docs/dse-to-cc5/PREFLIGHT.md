@@ -532,7 +532,7 @@ can take days. What matters instead:
   JSON report records it as `software_version` (the screen report names it in its first line); `grep -ho
   '"software_version" *: *"[^"]*"' <directory>/*.json | sort | uniq -c` must print one line.
 - The reports are taken once the change freeze has begun: from the first report to the end of the upgrade, no schema,
-  role or permission, topology or configuration change.
+  role or permission, topology or configuration change, and no `TRUNCATE`.
 - A node's report is taken again if the node was restarted with a changed configuration, or if the schema, the
   permissions or the topology changed after its report (the freeze was broken: take the reports again).
 - One file per node in one directory, named by the node's address or host id (for example
@@ -756,6 +756,7 @@ The tool sees DSE's files, not the running process, and only one node at a time.
 | Driver settings: native protocol V4 (and every `cqlsh` that runs `COPY`), no continuous paging | P8; appendix C |
 | Batches left in `system.batches` | Section 3b, "Batches, before step 0" |
 | In the mixed phase, the other DSE nodes; the upgraded nodes (`nodetool compatstatus`) | P1 to P4, P7, P9 |
+| No DDL, `TRUNCATE`, grant or repair through a DSE node in the mixed phase | Section 1 item 5 |
 | HCD 2.0's configuration once written | Section 3b step 3 |
 | Changes not flushed to sstables (`SSTABLES_ONLY`) | Section 1 item 0 |
 | That the data center and rack of each node are the ones `nodetool status` shows | Section 1 item 0 |

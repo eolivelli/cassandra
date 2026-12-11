@@ -190,7 +190,7 @@ port and waits 15 s: a request refused then with `Server is shutting down` was n
 node (section 3.4). While a node is down, requests that need it as a replica can fail with `Unavailable` or time out, as
 at any rolling restart.
 
-### <a id="during-freeze"></a>4.2 No schema, grant or role change, no TRUNCATE
+### <a id="during-freeze"></a>4.2 No schema, grant or role change, no `TRUNCATE`
 
 From the start of the freeze until the operator announces that every node runs `UPGRADING`, run no DDL (`CREATE`,
 `ALTER`, `DROP` of keyspaces, tables, types, indexes, functions), no `TRUNCATE`, no `GRANT` or `REVOKE` and no role
@@ -205,11 +205,12 @@ EXISTS` of an existing object or a `DROP … IF EXISTS` of a missing one; a role
 with `IF [NOT] EXISTS`. A DSE node does not refuse them, and a schema change run through a DSE node does not reach the
 upgraded nodes: reads and writes of a new table then fail through upgraded coordinators (`table <table> does not exist`,
 or `keyspace <keyspace> does not exist`) and, through DSE, at `ALL` (`ReadFailure`/`WriteFailure`); at `QUORUM` they
-fail whenever DSE needs an upgraded replica; and the operator has to stop the upgrade. An upgraded node refuses `CREATE
-MATERIALIZED VIEW` with `Materialized views are disabled. Enable in cassandra.yaml to use.` or, where the operator
-enabled views, a new view with `storage_compatibility_mode <mode> refuses CREATE MATERIALIZED VIEW: it is not available
-while the upgrade from DSE is in progress` (an `IF NOT EXISTS` of an existing view then runs and changes nothing); a DSE
-node does not refuse it.
+fail whenever DSE needs an upgraded replica; and the operator has to stop the upgrade. A `TRUNCATE` through a DSE node
+runs, but its rows can come back on a node the operator rolls back to DSE. An upgraded node refuses `CREATE MATERIALIZED
+VIEW` with `Materialized views are disabled. Enable in cassandra.yaml to use.` or, where the operator enabled views, a
+new view with `storage_compatibility_mode <mode> refuses CREATE MATERIALIZED VIEW: it is not available while the upgrade
+from DSE is in progress` (an `IF NOT EXISTS` of an existing view then runs and changes nothing); a DSE node does not
+refuse it.
 
 ### <a id="during-reads"></a>4.3 Reads refused by an upgraded coordinator
 

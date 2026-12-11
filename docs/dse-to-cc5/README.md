@@ -10,7 +10,7 @@ branch `main` was called `main-5.0` until 2026-11-14.
 `OVERVIEW.md`, `SECURITY.md`, `RUNBOOK-REFERENCE.md` and `tools/check-runbook-split.sh` are no longer in this directory.
 
 Status (2026-12-11): **runbook version 2.19 and DSE 5.1 runbook version 1.16, not for production**; the changes since
-version 2.2 are in `plan/stages.md` (the latest, decision 3fv: materialized views are not supported).
+version 2.2 are in `plan/stages.md` (the latest, decision 3fw: `TRUNCATE` of a replicated table joins the schema freeze).
 Version 2.2, as of 2026-11-01: version 2.0, the short operator runbook split from
 1.2 (stage 14b) and approved by the upgrade owner (decision 3cp), with the runbook changes R9, R10 and R11 the owner
 approved on 2026-10-21 (decision 3cq), the two corrections after A60 (decision 3db), no build date (decision 3dc) and
