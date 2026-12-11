@@ -24,7 +24,7 @@ limitations under the License.
 |---|---|
 | From | DataStax Enterprise 5.1.51, DSE core only (the Cassandra workload), the same release on every node, every sstable at the newest format DSE 5.1 writes (`me`) |
 | To | HCD 2.0 with the DSE 5.1 compatibility mode, `storage_compatibility_mode: DSE_5_1` |
-| Build required | The tarball of the HCD 2.0 release that contains the whole DSE compatibility work, its DSE 5.1 part included, run on a Java version HCD 2.0 supports (section 1, "Build requirement"; section 3, "Staging, before 3a"). |
+| Build required | The tarball of the HCD 2.0 release that contains the whole DSE compatibility work, its DSE 5.1 part included, run on a Java version HCD 2.0 supports (the versions listed in HCD 2.0's installation documentation; section 1, "Build requirement"; section 3, "Staging, before 3a"). |
 | Scope | One or more data centers, single-node clusters and data centers of one node included. Clusters without encrypted tables (appendix B). |
 
 ## <a id="brief"></a>The procedure in brief
@@ -216,6 +216,10 @@ build needs a restart, and every node runs the same release, do step 1 (item 7) 
 replica, a restart fails the requests of open sessions (item 7). Otherwise those restarts can fail such requests: do
 them when few clients are connected, then step 1 at once.
 
+**Step 0b.** Appendix C: give [CLIENTS.md](CLIENTS.md) to the application teams. Make the schema changes of its section
+3.6, and the single native port of its section 3.5, only once each team has confirmed it is ready for them. Run item 0
+only once each team has confirmed its section 3.7 (P7).
+
 **Step 1.** Item 7: the replication of `system_auth` and `dse_security` (schema changes and their repair, before item 0
 and before any restart of this section).
 
@@ -225,9 +229,6 @@ and before any restart of this section).
 
 **Step 3.** The rest of item 2, items 1, 1b, 3 and 4 and appendix B: remove or change on DSE 5.1 what this software does
 not support (schema and access-control changes, so before item 0; `DROP COMPACT STORAGE` only after step 2).
-
-**Step 4.** Appendix C: give [CLIENTS.md](CLIENTS.md) to the application teams and get each team's confirmation
-(its section 3.7) before the first node (P7).
 
 **Step 5.** The `dse.yaml` and `cassandra.yaml` changes of step 3 (`start_rpc: false`, one native port,
 `allow_row_level_security: false`, `transparent_data_encryption_options`, `system_info_encryption` and
@@ -253,7 +254,8 @@ keyspace per command:
    nodetool flush system && nodetool flush system_schema && nodetool flush system_auth
    /tmp/hcd/tools/bin/dsepreflight --json /tmp/preflight-<broadcast address>.json
    ```
-Run it as root or as DSE's OS user, with `<java>/bin` first on the `PATH` (its launcher refuses DSE's Java 8); pass
+Run it as root or as DSE's OS user, with a Java version HCD 2.0 supports, as for any HCD 2.0 tool (its launcher refuses
+DSE's Java 8 before any report); pass
 `--conf-dir`, `--dse-yaml`, `--dse-home`, `--jvm-options` (when `jvm.options` is not next to `cassandra.yaml`) or the
 directory options if the tool does not find DSE's files, and `--metadata-dir` with the `metadata_directory` HCD 2.0 will
 use (section 3b step 3) when it is not `/var/lib/cassandra/metadata`. Exit 0 is ready (warnings included), 1 a blocking
@@ -412,8 +414,8 @@ finished before any other node is upgraded; no step while a data center is down.
 a Java version HCD 2.0 supports, `<java>`, as an unpacked tarball (for example under `/opt`) or as a package, as long
 as DSE 5.1, its tools and its `nodetool` keep running on DSE's Java 8 (DSE 5.1 starts on Java 8 only; run its
 `nodetool` on Java 8 too): a package must not take over the `java` DSE 5.1 runs with, or, if it does, the default
-`java` is set back to Java 8, and HCD 2.0 gets `<java>` through the `PATH` line of its service unit (section 3b step
-3); write down the Java DSE runs with and check it again after the staging. Unpack HCD
+`java` is set back to Java 8; write down the Java DSE runs with and check it again after the staging. HCD 2.0 always
+gets `<java>` through the `PATH` line of its service unit (section 3b step 3). Unpack HCD
 2.0 (for example into `/opt/hcd`), owned by the OS user DSE runs as (`cassandra` for a package install). Keep the
 tarball file on the node until the node is upgraded.
 
@@ -662,7 +664,7 @@ starting comes at step 6, once the checks of step 4 pass: they may need HCD 2.0 
 
 <a id="s4-step4"></a>**4.** With HCD 2.0 stopped after a successful drain, `system` and `system_schema` not restored yet
 and DSE 5.1 not started, run the two rollback modes of the tool, from `<hcd>`, as root or as DSE's OS user, with
-`<java>/bin` first on the `PATH` (section 1 item 0):
+a Java version HCD 2.0 supports, as for any HCD 2.0 tool (section 1 item 0):
    ```
    <hcd>/tools/bin/dsepreflight --paxos-rollback --snapshot <tag> --cql /tmp/paxos-reads.cql \
        --json /tmp/paxos-$(hostname).json
@@ -1157,4 +1159,4 @@ brackets); "refuses" means an upgraded node also refuses to start, "fails" that 
 ## <a id="c"></a>Appendix C. Client applications
 
 The requirements of the drivers, `cqlsh` and the applications, and what applications see during and after the upgrade,
-are in [CLIENTS.md](CLIENTS.md): give it to the application teams at step 4 of the order of work (section 1).
+are in [CLIENTS.md](CLIENTS.md): give it to the application teams at step 0b of the order of work (section 1).

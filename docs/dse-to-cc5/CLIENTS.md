@@ -50,7 +50,7 @@ Everything in this document applies to both source releases, except what this ta
 | Thrift | none | every Thrift client moves to CQL before the upgrade |
 | Storage-attached indexes (SAI) during the upgrade | they work; some query features are refused until the switch to `UPGRADING` (section 4.3) | none: DSE 5.1 has no SAI; SASI indexes are dropped before the upgrade, and SAI indexes can be created after the switch to `UPGRADING` |
 | DSE release an upgraded node advertises (`dse_version` in `system.peers` of DSE nodes) | 6.8.1 | 5.1.51 |
-| Grants that stop working after the upgrade | proxy login and execution, a lone `UPDATE` or `TRUNCATE`, other DSE-only permissions | proxy login and execution, other DSE-only permissions |
+| Grants that stop working after the upgrade | proxy login and execution, a lone `UPDATE` or `TRUNCATE`, `AUTHORIZE FOR` delegations (grant `AUTHORIZE` after the switch to `UPGRADING`), other DSE-only permissions | proxy login and execution, other DSE-only permissions |
 | Writes at consistency `ANY` | as on DSE | can time out on an upgraded coordinator (section 4.5) |
 
 ## <a id="before"></a>3. Before the upgrade
@@ -88,12 +88,12 @@ coordinator does not serve them, and continuous paging needs a DSE protocol vers
 
 ### <a id="before-lb"></a>3.4 Contact points, load balancing and retries
 
-Every node restarts at least twice during the upgrade (sections 1 and 4.1), one at a time. So:
+Every node restarts at least three times during the upgrade (section 4.1), one at a time. So:
 
 * List several contact points, and do not pin statements to one host.
 * Use the driver's data-center-aware load-balancing policy with the local data center set, as with DSE. The drivers read
   every node's data center and rack from `system.peers`; DSE and upgraded nodes agree on them.
-* Retries: a request refused with `Server is shutting down` (error `Overloaded`, code 1001) was not run and can be
+* Retries: a request refused with `Server is shutting down` (error `Overloaded`, code `0x1001`) was not run and can be
   retried on another node. The Python driver 3.29 retries it on the next host by default; the Java driver 4.x only for
   statements marked idempotent (`basic.request.default-idempotence` is `false` by default); for other drivers, check
   their retry policy. A request that timed out may have run: retry it only if it is idempotent.
@@ -103,8 +103,8 @@ Every node restarts at least twice during the upgrade (sections 1 and 4.1), one 
 * **Authentication.** HCD 2.0 announces `org.apache.cassandra.auth.PasswordAuthenticator`; the drivers' plain-text
   authenticator works with both products. Only DSE's internal authentication (user name and password) is supported:
   every application that logs in with LDAP or Kerberos moves to internal authentication before the upgrade. With DSE's
-  transitional mode a client could connect without valid credentials; HCD 2.0 lets no client in without a valid login,
-  so every client logs in with valid credentials before the upgrade.
+  transitional mode a client could connect without valid credentials; HCD 2.0, with authentication on, lets no client in
+  without a valid login, so every client logs in with valid credentials before the upgrade.
 * **Proxy login and proxy execution** do not exist in HCD 2.0: every application that uses them logs in as the role it
   needs before the upgrade.
 * **Client encryption.** The client TLS settings of the nodes stay as they are. From DSE 5.1, a cluster that has a
@@ -145,7 +145,7 @@ Before the first node is upgraded, confirm for each application:
    3.5, and, from DSE 5.1, the single native port;
 5. no use of the schema of section 3.6 (materialized views, the hidden columns of `COMPACT STORAGE`, non-Java functions,
    SASI or Search indexes, Thrift);
-6. the handling of the errors of sections 4.3 and 4.4, and the consistency levels of section 4.5;
+6. the handling of the errors of sections 4.3, 4.4 and 4.6, and the consistency levels of section 4.5;
 7. no schema, grant or role change, and no bulk load, from the start of the freeze until the operator ends it (sections
    4.2 and 4.7);
 8. no TTL that expires after 2038-01-19T03:14:06Z until every node runs `NONE` (section 5.2).
@@ -154,10 +154,11 @@ Before the first node is upgraded, confirm for each application:
 
 ### <a id="during-restarts"></a>4.1 Node restarts
 
-Each node restarts for its upgrade, at the switch to `UPGRADING`, at the switch to `NONE`, and at any rollback. Before
-each stop the operator closes the node's client port and waits 15 s: a request refused then with `Server is shutting
-down` was not run and can be retried on another node (section 3.4). While a node is down, requests that need it as a
-replica can fail with `Unavailable` or time out, as at any rolling restart.
+Each node may restart on DSE during the preparation (settings the operator changes), then for its upgrade, at the switch
+to `UPGRADING`, at the switch to `NONE`, and at any rollback. Before each stop the operator closes the node's client
+port and waits 15 s: a request refused then with `Server is shutting down` was not run and can be retried on another
+node (section 3.4). While a node is down, requests that need it as a replica can fail with `Unavailable` or time out, as
+at any rolling restart.
 
 ### <a id="during-freeze"></a>4.2 No schema, grant or role change
 
@@ -171,8 +172,9 @@ storage_compatibility_mode <mode> refuses role or permission change: it is not a
 (`<mode>` is `DSE_6_8`, `DSE_6_9` or `DSE_5_1`). A schema statement that changes nothing runs: a `CREATE … IF NOT
 EXISTS` of an existing object or a `DROP … IF EXISTS` of a missing one; a role or permission statement is refused even
 with `IF [NOT] EXISTS`. A DSE node does not refuse them, and a schema change run through a DSE node does not reach the
-upgraded nodes: reads and writes of a new table then fail through upgraded coordinators and at `ALL`, and the operator
-has to stop the upgrade. The same holds for materialized views: `CREATE MATERIALIZED VIEW` is refused too.
+upgraded nodes: reads and writes of a new table then fail through upgraded coordinators (`table <keyspace>.<table> does
+not exist`) and at `ALL` (`ReadFailure`/`WriteFailure`); at `QUORUM` whenever DSE needs an upgraded replica; and the
+operator has to stop the upgrade. The same holds for materialized views: `CREATE MATERIALIZED VIEW` is refused too.
 
 ### <a id="during-reads"></a>4.3 Reads refused by an upgraded coordinator
 
@@ -238,9 +240,9 @@ Once the operator announces that every node runs `UPGRADING`, schema changes, gr
 with one exception: no `DROP` of a table, keyspace, function or role until the operator says so (the nodes first rebuild
 an index of the permissions and the cluster is repaired). Then also:
 
-* SAI indexes can be created (from DSE 5.1, the first time). Name the class `StorageAttachedIndex`: DSE's class name is
-  refused with `Index class '<class>' is the DataStax Enterprise name of the storage-attached index, accepted only in a
-  schema loaded from DSE; use 'StorageAttachedIndex' instead`.
+* SAI indexes can be created (from DSE 5.1, the first time). Name the class `StorageAttachedIndex` (or `USING 'sai'`):
+  DSE's class name is refused with `Index class '<class>' is the DataStax Enterprise name of the storage-attached index,
+  accepted only in a schema loaded from DSE; use 'StorageAttachedIndex' instead`.
 * Materialized views can be created again as HCD 2.0 views, only if the operator enables them
   (`materialized_views_enabled: true`; HCD 2.0 calls them experimental and not recommended for production). Otherwise
   `CREATE MATERIALIZED VIEW` fails with `Materialized views are disabled. Enable in cassandra.yaml to use.`
@@ -253,8 +255,8 @@ an index of the permissions and the cluster is repaired). Then also:
 ### <a id="after-ttl"></a>5.2 TTLs past 2038
 
 Until every node runs `NONE`, a node keeps the limit of 2038-01-19T03:14:06Z on the expiration and deletion times it
-creates. Through it a write with a TTL that would expire later (above about 11 years from now), and every write to a
-table whose `default_time_to_live` is that long, is refused:
+creates. Through it a write with a TTL that ends after that date, and every write to a table whose
+`default_time_to_live` is that long, is refused:
 ```
 Request on table <ks>.<table> with ttl of <n> seconds exceeds maximum supported expiration date of 2038-01-19T03:14:06+00:00. …
 ```

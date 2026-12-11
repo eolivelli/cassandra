@@ -95,7 +95,7 @@ flowchart TD
 |---|---|---|
 | All nodes on DSE | the changes of section 1 in its order of work; the full repair right before the first node | after item 0, any schema, access-control, role or topology change |
 | Mixed, or all on HCD 2.0 in the DSE 6 mode | rolling back any upgraded node (section 4; with every seed on HCD 2.0, see [section 3b "Seeds"](#s3b-seeds)) | schema, topology, access-control and role changes, repair; DDL, grants and role changes through a DSE node are not prevented: make sure nobody runs them |
-| Switch to `UPGRADING` started, and after it | once every node runs `UPGRADING`: schema changes (`DROP` only after F4), grants and role changes; topology operations once F4 has logged the fill on a node; F3 within the deadline; later, the switch to `NONE` | any schema, grant or role change while a node still runs `DSE_6_8` or `DSE_6_9` (a node already in `UPGRADING` does not refuse it); going back to DSE or to the DSE 6 mode; a TTL that expires after 2038, and a bulk load of data that does, until every node runs `NONE` |
+| Switch to `UPGRADING` started, and after it | once every node runs `UPGRADING`: schema changes (`DROP` only after F4), grants and role changes, topology operations; F3 within the deadline; later, the switch to `NONE` | any schema, grant or role change while a node still runs `DSE_6_8` or `DSE_6_9` (a node already in `UPGRADING` does not refuse it); going back to DSE or to the DSE 6 mode; a TTL that expires after 2038, and a bulk load of data that does, until every node runs `NONE` |
 
 ## <a id="use"></a>How to use this runbook
 
@@ -169,7 +169,7 @@ the restarts of section 1, any later restart):
 
 Sections 3b and 4 add steps between the wait and the drain. When the whole cluster stops, drain each node and stop it. A
 request refused at `disablebinary` (`Server is shutting down`) was not run and can be retried on another node; a
-timed-out request may have run, so retry it only if it is idempotent (appendix C).
+timed-out request may have run, so retry it only if it is idempotent ([CLIENTS.md](CLIENTS.md) section 3.4).
 
 ## <a id="s0"></a>0. Known limitations
 
@@ -221,16 +221,21 @@ timed-out request may have run, so retry it only if it is idempotent (appendix C
   `paxos_variant` is `v1`.
 * **A schema change run through a DSE node during the mixed phase is not prevented, and nothing reports it
   automatically.** DSE applies it; the upgraded nodes do not, so reads and writes of a new table fail through upgraded
-  coordinators and at `ALL`, and the next upgraded node would take DSE's new schema; an index of a class HCD 2.0 cannot
-  load or a materialized view created that way is reported by the next node's preflight (P0, `UNLOADABLE_CLASS` or
-  `MATERIALIZED_VIEW`), or, if it was created after that P0, makes that node fail to start (appendix A.4). Watch for a
-  `schema push (ignored)` line in `nodetool compatstatus` (counted since the node's last start), the WARN `Ignoring the
-  schema pushes of peers not at this node's messaging version (first: <peer>): …`, and P9. The only protection is
-  section 1 item 5. If it happens: upgrade no further node and report to the upgrade owner. The way back: roll back
-  every upgraded node (section 4; the restart of every DSE node after the last rollback comes first), then a repair on
-  DSE with the NodeSync flags still off, within the smallest `gc_grace_seconds` of the tables that take deletes, counted
-  from the start of the repair before the first node; then start again from section 1 item 0 (new reports, a new schema
-  version).
+  coordinators (`table <keyspace>.<table> does not exist`) and at `ALL` (`ReadFailure`/`WriteFailure`); at `QUORUM`
+  whenever DSE needs an upgraded replica, and the next upgraded node would take DSE's new schema; an index of a class
+  HCD 2.0 cannot load or a materialized view created that way is reported by the next node's preflight (P0,
+  `UNLOADABLE_CLASS` or `MATERIALIZED_VIEW`), or, if it was created after that P0, makes that node fail to start
+  (appendix A.4). Watch for a `schema push (ignored)` line in `nodetool compatstatus` (counted since the node's last
+  start), the WARN `Ignoring the schema pushes of peers not at this node's messaging version (first: <peer>): …`, and
+  P9. The only protection is section 1 item 5. If it happens: upgrade no further node and report to the upgrade owner.
+  The way back: roll back every upgraded node (section 4; the restart of every DSE node after the last rollback comes
+  first), then a repair on DSE with the NodeSync flags still off, within the smallest `gc_grace_seconds` of the tables
+  that take deletes, counted from the start of the repair before the first node; then start again from section 1 item 0
+  (new reports, a new schema version).
+* **Frozen UDT values written before an `ALTER TYPE … ADD`**, as on DSE: reads above `ONE` through a coordinator that
+  is not a replica see a digest mismatch and a second read round, which read repair does not clear, until the sstables
+  written before the `ALTER` are rewritten. Before item 0, on DSE, run `nodetool upgradesstables -a <keyspace> <table>`
+  on the tables whose frozen UDT types were altered.
 
 ## <a id="s1"></a>1. Before the first node
 
@@ -309,11 +314,12 @@ are done. Do them in this order:
 
 **Step 0.** The required DSE release, above, on every node.
 
+**Step 0b.** Appendix C: give [CLIENTS.md](CLIENTS.md) to the application teams. Make the schema changes of its section
+3.6 only once each team has confirmed it is ready for them. Run item 0 only once each team has confirmed its section 3.7
+(P8).
+
 **Step 1.** Appendix B and items 1, 1b and 2: remove or disable on DSE what this software does not support (schema and
 access-control changes, so before item 0).
-
-**Step 2.** Appendix C: give [CLIENTS.md](CLIENTS.md) to the application teams and get each team's confirmation
-(its section 3.7) before the first node (P8).
 
 <a id="s1-order-2b"></a>**Step 2b.** The `dse.yaml` and `cassandra.yaml` changes of steps 0 and 1
 (`allow_row_level_security`, `scheme_permissions`, `transitional_mode`, `transparent_data_encryption_options`,
@@ -348,8 +354,8 @@ item 0's inspection again on every DSE node, for the sstables the repair streame
 3 for the first node.
 
 <a id="s1-item0"></a>**0. Run the preflight inspection on every DSE node** (after any schema change of items 6 and 7).
-Unpack the HCD 2.0 tarball anywhere on the node (for example `/tmp/hcd`) without installing it, with a Java version HCD
-2.0 supports for the tool only if the node has none (section 3, "Staging, before 3a"). On a running node first run
+Unpack the HCD 2.0 tarball anywhere on the node (for example `/tmp/hcd`) without installing it, with a supported Java
+for the tool where DSE's Java is not one (section 3, "Staging, before 3a"). On a running node first run
 `nodetool flush system_schema && nodetool flush system_auth` (one keyspace per command): the tool reads the sstables,
 not what DSE has not flushed. Then, as root or as the DSE user:
    ```
@@ -486,8 +492,8 @@ no NodeSync: so turn the flag off on **every table of the replicated keyspaces**
      3, or from NodeSync's last full pass over it if NodeSync was not keeping up);
    - keep the gap short: the `ALTER`s, item 0 and the repair within a few days, well under the smallest
      `gc_grace_seconds` of the tables that take deletes; if NodeSync was not keeping up before the `ALTER`s (NodeSync
-     records, per table and range, its last successful validation in `system_distributed.nodesync_status`, column
-     `last_successful_validation`), report it to the upgrade owner before going on;
+     records, per table and range, its last successful validation in `system_distributed.nodesync_status`), report it to
+     the upgrade owner before going on;
    - if the upgrade is abandoned, once every node runs DSE again (after the restarts section 4 requires after the last
      rollback): the repair on DSE with the flags still off, checked as below; to start again from item 0, leave the
      flags off; only when the upgrade is abandoned for good, set on each altered table exactly the map saved in
@@ -583,18 +589,19 @@ nothing else is upgraded until it is done. Make no upgrade step while a data cen
 during the mixed phase") before going on. The checks of 3a and the gate of step 7 cover every node of every data center.
 
 <a id="s3-staging"></a>**Staging, before 3a.** For each node, put HCD 2.0 on it while DSE still runs, so that nothing is
-downloaded or installed between the drain and HCD 2.0's start; P0 uses it too. HCD 2.0 and `dsepreflight` run on a Java
-version HCD 2.0 supports; their launchers take `java` from the `PATH` of the user who runs them and refuse an older
-Java, such as Java 8. First write down the Java DSE runs with (`java -version` as DSE's OS user, and the Java directory
-DSE's configuration sets, if it sets one). If that Java is not a version HCD 2.0 supports, stage one too, `<java>`
-below, preferably as an unpacked tarball (for example under `/opt`), and run `dsepreflight` with `<java>/bin` first on
-the `PATH`. A distribution's Java package can take over the system's `java` alternative, and DSE would then start on
-that Java on the way back or at a rollback: if it did, set DSE's Java back (`update-alternatives --set java <DSE's
-java>` on Debian and Ubuntu, `alternatives --set java <DSE's java>` on RHEL and its derivatives) and the Java directory
-of DSE's configuration to the value written down. Check `<java>/bin/java -version`, and that `java -version` as DSE's OS
-user and DSE's configuration still give the Java written down. Unpack the HCD 2.0 tarball (for example into `/opt/hcd`),
-owned by the OS user DSE runs as (`cassandra` for a package install). Keep the tarball file on the node until the node
-is upgraded: the way back of 3b may need it.
+downloaded or installed between the drain and HCD 2.0's start; P0 uses it too. HCD 2.0 and `dsepreflight` need a Java
+version HCD 2.0 supports (the versions listed in HCD 2.0's installation documentation); their launchers refuse an older
+one, such as Java 8, before doing anything. First write down the Java DSE runs with (`java -version` as DSE's OS user,
+and the Java that DSE's start-up configuration names, if it names one). If it is not a supported version, stage one,
+`<java>` below, preferably as an unpacked tarball (for example under `/opt`). Run every `dsepreflight` command of this
+runbook with a supported Java, as for any HCD 2.0 tool; HCD 2.0's service gets it from the `PATH` line of its unit
+(section 3b step 3). A distribution's Java package can take over the system's `java` alternative, and DSE would then
+start on that Java on the way back or at a rollback: if it did, set DSE's Java back (`update-alternatives --set java
+<DSE's java>` on Debian and Ubuntu, `alternatives --set java <DSE's java>` on RHEL and its derivatives) and the Java
+that DSE's start-up configuration names to the value written down. Check `<java>/bin/java -version`, and that `java
+-version` as DSE's OS user and DSE's start-up configuration still give the Java written down. Unpack the HCD 2.0 tarball
+(for example into `/opt/hcd`), owned by the OS user DSE runs as (`cassandra` for a package install). Keep the tarball
+file on the node until the node is upgraded: the way back of 3b may need it.
 
 ### <a id="s3a"></a>3a. Preflight, before every node (stop on any deviation)
 
@@ -657,16 +664,16 @@ If one of these shows a start, copy nothing for way back 3: go to the paragraph 
 
 **Way back 3.** On the stopped node, `dsepreflight` as in section 1 item 0 but with `--json
 /tmp/preflight-wayback-$(hostname).json`, run from a scratch copy (the staged tarball file unpacked into
-`/tmp/hcd-check`, with `/tmp/hcd-check/tools/bin/dsepreflight`), reports no `NODE_RAN_HCD` and no `COMMITLOG_VERSION`;
-ignore the other findings. The check does not count if the tool exits 2 or reports a `COMMITLOG_VERSION` `cannot list
-the commit log directory …`, a `COMMITLOG` `no commit log directory at …`, a `NOT_A_DSE_NODE` (but with
-`<metadata_directory>/nodes.migrated` present, HCD 2.0 started outside the mode since the drain: go to the paragraph
-after way back 3), an `INSPECTION_ERROR` of the commit log or metadata directory, or an `UNREADABLE_INPUT`: fix the
-options (for example `--conf-dir`) or the permissions (run it as root or as DSE's OS user) and run it again; if it still
-cannot inspect the node, stop and report. If the tarball or the staged `<java>` is missing, copy it into a scratch
-directory (the Java as its tarball or unpacked tree, never a package) from the staging host or another node, with `scp`
-or `tar | ssh` through the jump host (do not assume `rsync`, or ssh between production nodes); never copy another node's
-`<hcd>`, and never write into `<hcd>` or `CASSANDRA_LOG_DIR` (they hold the evidence).
+`/tmp/hcd-check`, run as `/tmp/hcd-check/tools/bin/dsepreflight` with the Java of the staging), reports no
+`NODE_RAN_HCD` and no `COMMITLOG_VERSION`; ignore the other findings. The check does not count if the tool exits 2 or
+reports a `COMMITLOG_VERSION` `cannot list the commit log directory …`, a `COMMITLOG` `no commit log directory at …`, a
+`NOT_A_DSE_NODE` (but with `<metadata_directory>/nodes.migrated` present, HCD 2.0 started outside the mode since the
+drain: go to the paragraph after way back 3), an `INSPECTION_ERROR` of the commit log or metadata directory, or an
+`UNREADABLE_INPUT`: fix the options (for example `--conf-dir`) or the permissions (run it as root or as DSE's OS user)
+and run it again; if it still cannot inspect the node, stop and report. If the tarball or the staged `<java>` is
+missing, copy it into a scratch directory (the Java as its tarball or unpacked tree, never a package) from the staging
+host or another node, with `scp` or `tar | ssh` through the jump host (do not assume `rsync`, or ssh between production
+nodes); never copy another node's `<hcd>`, and never write into `<hcd>` or `CASSANDRA_LOG_DIR` (they hold the evidence).
 
 If way back 2 or 3 shows that HCD 2.0 started since the drain, DSE must not start: handle a refusal as step 4 says and
 start HCD 2.0 again; if HCD 2.0 cannot be brought up, stop and report (the way back is then the upgrade owner's
@@ -682,8 +689,8 @@ and `RefuseManualStart=yes` on two lines) and run `systemctl disable hcd`. Remov
 `/etc/systemd/system/dse.service.d/hcd-upgraded.conf`, run `systemctl daemon-reload`; `systemctl show -p
 RefuseManualStart dse` must print `RefuseManualStart=no` and, if HCD 2.0's unit exists, `systemctl is-enabled hcd` must
 answer `disabled` and `systemctl show -p RefuseManualStart hcd` `RefuseManualStart=yes` (never check by starting it).
-Remove `/tmp/hcd-check` and any copied Java (keep the tarball file). Check the Java DSE runs with, and the Java
-directory of its configuration, against the values written down at the staging; if they differ, set them back as the
+Remove `/tmp/hcd-check` and any copied Java (keep the tarball file). Check the Java DSE runs with, and the Java that its
+start-up configuration names, against the values written down at the staging; if they differ, set them back as the
 staging says. Then `systemctl enable dse` and `systemctl start dse`; wait until every node shows this node `UN` and its
 client port is open (`nodetool statusbinary`; `nodetool enablebinary` if it is not running). Remove the snapshot of step
 1 (`nodetool clearsnapshot -t pre-hcd-<UTC timestamp>`) and, as root, its copy of DSE's node metadata directory (`rm -r
@@ -732,9 +739,9 @@ check by starting DSE). DSE must never start on a node that runs HCD 2.0. Check 
 staged, `<java>/bin/java -version`; if either is missing, put it there now from the tarball files (HCD 2.0 unpacked into
 `<hcd>`, owned by the OS user DSE runs as; never the Java as a package); only if that fails, see the way back above. If
 `/etc/systemd/system/hcd.service.d/rolled-back.conf` exists, remove it. Create `/etc/systemd/system/hcd.service` (change
-`User`, `Group` and the paths; keep the `PATH` line, with `<java>`'s path, only when a Java was staged, as the `java`
-of the default `PATH` is then DSE's; the heap as DSE's, or leave the two heap lines out; create
-`CASSANDRA_LOG_DIR`, a directory of its own owned by that user):
+`User`, `Group` and the paths; keep the `PATH` line with the `bin` directory of the Java HCD 2.0 runs with: `<java>` if
+one was staged, otherwise DSE's own; the heap as DSE's, or leave the two heap lines out; create `CASSANDRA_LOG_DIR`, a
+directory of its own owned by that user):
    ```
    [Unit]
    Description=HCD 2.0
@@ -1057,8 +1064,9 @@ left no file DSE cannot read, which this section does not remove: `dsepreflight`
 `<hcd>` with `--json /tmp/preflight-files-$(hostname).json`, must report no `SSTABLE_FORMAT` and no `COMMITLOG_VERSION`
 but one that counts only version 7 (the segments of the drain, removed below); ignore its other findings; the run counts
 only as way back 3 says. If it reports one, stop and report: such a rollback also needs those files dealt with, which
-this section does not do (appendix A.2 names the choices). Then, before the restore below, run the preflight tool of the
-required build in its rollback mode:
+this section does not do (appendix A.2 names the choices for the sstables; for a commit log segment, stop and report).
+Then, before the restore below, run the preflight tool of the required build in its rollback mode, with the Java of the
+staging:
    ```
    <hcd>/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos-reads.cql --json /tmp/paxos-$(hostname).json
    ```
@@ -1323,8 +1331,8 @@ version <x>`, after these restarts, stop and report. DSE logs the two exception 
 trace in `system.log` (after `Encountered error on connection … closing the connection` or `Unexpected exception caught
 in inbound channel pipeline from <addr>; closing.`) and closes the connection, so the command finds them. Count those
 lines, and `called with non-matching version`, on every DSE node after the repair, and again once NodeSync has
-run since it was turned back on (rows of `system_distributed.nodesync_status` with a `last_successful_validation` later
-than that time), from the later of the node's last DSE start and the time DSE started on the last
+run since it was turned back on (rows of `system_distributed.nodesync_status` whose last successful validation started
+after that time), from the later of the node's last DSE start and the time DSE started on the last
 rolled-back node (`t`, as that node's `system.log` shows it, the same value on every DSE node, in the logs' time zone;
 rotated files first, oldest first, uncompressed; `Cannot write message` is logged below WARN; the path is a package
 install's); it must print `0`, and any other output is a stop:
@@ -1399,25 +1407,24 @@ A node's first start in `UPGRADING` is its point of no return: from then on it r
   system_auth.resource_role_permissons_index with an entry for each of the <n> rows of role_permissions`. An exception
   logs the INFO `Filling system_auth.resource_role_permissons_index failed, rescheduling` and the fill is tried again;
   any other error ends the fill until the node's next start: a node that does not log the `Filled` line while the live
-  nodes agree on the schema is restarted ("Stopping a node") once the cause in its log is removed. **Add or replace
-  nodes only after the `Filled` line is logged on a node of the upgrade**: a new node reads the index as it is, without
-  the grants made on DSE. **No `DROP`** of a table, keyspace, function or role until every node has logged that line and
-  F3 has run. With `AllowAllAuthorizer` (authorization off on DSE) no node fills or reads the index and no node logs
-  that line: a `DROP` is allowed once every node runs `UPGRADING`, and F4 comes at the rolling restart that sets
-  `CassandraAuthorizer`, whose first start fills the index (no `DROP` from that restart until every node has logged the
-  line, and no node added or replaced before a node of the upgrade has logged it). Such a `DROP` revokes nothing: the
-  grants on the dropped resource stay in `role_permissions`, and once `CassandraAuthorizer` runs they apply again to a
-  resource created later with the same name. For each such resource, once it exists again and `CassandraAuthorizer`
-  runs, run `LIST ALL PERMISSIONS ON <resource> NORECURSIVE;` as a superuser and `REVOKE` what it lists that is not
-  wanted (both need the resource to exist, and are refused under `AllowAllAuthorizer`). A `DROP ROLE` revokes nothing
-  either: the role's own grants stay and apply again to a role created later with the same name; once it exists again
-  and `CassandraAuthorizer` runs, run `LIST ALL PERMISSIONS OF <role>;` as a superuser and `REVOKE` what it lists that
-  is not wanted. The fill reads `role_permissions` before F3: a grant then held by a minority of the replicas of
-  `system_auth` can be missed, and such a grant survives the `DROP` of its resource (the fill does not run again, and F3
-  does not add it). To be certain for a resource, before its `DROP` run `LIST ALL PERMISSIONS ON <resource>
-  NORECURSIVE;` as a superuser and `REVOKE` what it lists; before a `DROP KEYSPACE`, run it for `KEYSPACE <ks>`, `ALL
-  TABLES IN KEYSPACE <ks>`, `ALL FUNCTIONS IN KEYSPACE <ks>` and each table and function of the keyspace, since the drop
-  clears the grants of all of them.
+  nodes agree on the schema is restarted ("Stopping a node") once the cause in its log is removed. A node added or
+  replaced later fills the index itself at its first start (DSE's `grantables` column stays in `role_permissions`);
+  until it has, a `DROP` through it finds the roles without the index. **No `DROP`** of a table, keyspace, function or
+  role until every node has logged that line and F3 has run. With `AllowAllAuthorizer` (authorization off on DSE) no
+  node fills or reads the index and no node logs that line: a `DROP` is allowed once every node runs `UPGRADING`, and F4
+  comes at the rolling restart that sets `CassandraAuthorizer`, whose first start fills the index (no `DROP` from that
+  restart until every node has logged the line). Such a `DROP` revokes nothing: the grants on the dropped resource stay
+  in `role_permissions`, and once `CassandraAuthorizer` runs they apply again to a resource created later with the same
+  name. For each such resource, once it exists again and `CassandraAuthorizer` runs, run `LIST ALL PERMISSIONS ON
+  <resource> NORECURSIVE;` as a superuser and `REVOKE` what it lists that is not wanted (both need the resource to
+  exist, and are refused under `AllowAllAuthorizer`). A `DROP ROLE` revokes nothing either: the role's own grants stay
+  and apply again to a role created later with the same name; once it exists again and `CassandraAuthorizer` runs, run
+  `LIST ALL PERMISSIONS OF <role>;` as a superuser and `REVOKE` what it lists that is not wanted. The fill reads
+  `role_permissions` before F3: a grant then held by a minority of the replicas of `system_auth` can be missed, and such
+  a grant survives the `DROP` of its resource (the fill does not run again, and F3 does not add it). To be certain for a
+  resource, before its `DROP` run `LIST ALL PERMISSIONS ON <resource> NORECURSIVE;` as a superuser and `REVOKE` what it
+  lists; before a `DROP KEYSPACE`, run it for `KEYSPACE <ks>`, `ALL TABLES IN KEYSPACE <ks>`, `ALL FUNCTIONS IN KEYSPACE
+  <ks>` and each table and function of the keyspace, since the drop clears the grants of all of them.
 - **The switch to `NONE`.** Once every node runs `UPGRADING` and F3 has finished (a restart fails the repairs it
   interrupts), at a time the upgrade owner chooses: one more rolling restart, one node at a time as in F2, with
   `storage_compatibility_mode: NONE` (nothing else to change; no file to delete); `compatstatus` must say `Storage
@@ -1452,8 +1459,8 @@ A node's first start in `UPGRADING` is its point of no return: from then on it r
   proposal a DSE coordinator got accepted). After the switch to `UPGRADING` nothing enforces it: it is this procedure's
   rule.
 - Once every node runs `UPGRADING`: grants and role changes are allowed again, and so are schema changes (`DROP` only
-  after F4), repair and topology operations (a node added or replaced only after F4's `Filled` line; a lost HCD 2.0 node
-  can then be removed with `nodetool removenode`; a DSE node lost during the upgrade is removed with `nodetool
+  after F4), repair and topology operations (a node added or replaced once the repair (F3) has run; a lost HCD 2.0
+  node can then be removed with `nodetool removenode`; a DSE node lost during the upgrade is removed with `nodetool
   assassinate` before F1, section 6).
 
 ## <a id="s6"></a>6. Troubleshooting
@@ -1595,7 +1602,7 @@ further upgrade.
    the repair after the upgrade (F3) restores the replicas.
 5. No replacement during the upgrade: a new or replacement node refuses to start
    (`storage_compatibility_mode <mode> refuses replacing a node: …` or `… refuses bootstrapping a new node: …`). Add a
-   new node once every node runs `UPGRADING` and a node of the upgrade has logged F4's `Filled` line (section 5).
+   new node once every node runs `UPGRADING` and the repair (F3) has run (section 5).
 6. After a rollback to DSE, the removed node is back in DSE's ring, down: remove it there with DSE's
    `nodetool removenode`.
 7. F1 must not find the node in `compatstatus` (otherwise report it); F3 as usual.
@@ -1692,11 +1699,13 @@ nodes/ files stay in place for a rollback`, as at its first upgrade.
 * `storage_compatibility_mode <mode> refuses starting with DSE access controls: this software does not enforce them;
   found: [<entries>]` (each entry `RESTRICT role '<role>' on <resource>: [<permissions>]`, `row-level grant role
   '<role>' on rows/…: [<permissions>]` or `table <ks>.<table> restricted to rows`; at most 100, then `and <n> more`) —
-  the node checks its own replica of `system_auth.role_permissions` and the schema, once, before it joins. Roll the
-  node back (section 4), remove them on DSE ("Security first"), run section 1 item 0 again (the preflight on every DSE
-  node, which sees every replica), then upgrade the node again from section 3. A row of a partition the node no longer
-  owns: once the node is rolled back, `nodetool cleanup system_auth` on it. The override `ignore_dse_restrictions` lets
-  the node start and logs `Dropping DSE access controls this software does not enforce
+  the node checks its own replica of `system_auth.role_permissions` and the schema, once, before it joins. Roll the node
+  back (section 4), remove them on DSE ("Security first"), run section 1 item 0 again (the preflight on every DSE node,
+  which sees every replica), then upgrade the node again from section 3. A control already removed on DSE while this
+  node was down: once the node is rolled back, DSE's hints deliver the removal; its preflight must no longer report it
+  before it is upgraded again; if it still does, stop and report. A row of a partition the node no longer owns: once the
+  node is rolled back, `nodetool cleanup system_auth` on it. The override `ignore_dse_restrictions` lets the node start
+  and logs `Dropping DSE access controls this software does not enforce
   (cassandra.storage_compatibility_mode.ignore_dse_restrictions=true): [<entries>]`: only on the upgrade owner's
   decision, access opening up accordingly.
 
@@ -1756,8 +1765,7 @@ counted under `<operation>`. Refused on a node in the DSE 6 mode, and on a node 
   storage_compatibility_mode <mode> refuses bulk load: …`; the sender (`sstableloader`) sees the stream fail. Load the
   data after the switch to `UPGRADING`.
 * At startup, `bootstrapping a new node` or `replacing a node` (also a new node in any mode whose gossip shows a DSE
-  node) — add or replace nodes once every node runs `UPGRADING` and a node of the upgrade has logged F4's `Filled`
-  line (section 5, F4; section 6, step 5).
+  node) — add or replace nodes once every node runs `UPGRADING` and the repair (F3) has run (section 6, step 5).
 
 Refused in the DSE 6 mode only:
 * `schema change` and `role or permission change` (`GRANT`, `REVOKE`, `CREATE`/`ALTER`/`DROP ROLE` or `USER`,
@@ -1946,4 +1954,4 @@ Everything below is done on DSE, before section 1 item 0. "Blocks" means the pre
 ## <a id="c"></a>Appendix C. Client applications
 
 The requirements of the drivers, `cqlsh` and the applications, and what applications see during and after the upgrade,
-are in [CLIENTS.md](CLIENTS.md): give it to the application teams at step 2 of the order of work (section 1).
+are in [CLIENTS.md](CLIENTS.md): give it to the application teams at step 0b of the order of work (section 1).

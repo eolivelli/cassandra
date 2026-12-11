@@ -22,11 +22,11 @@ and 6, appendix A.11 and appendix B). The tool's code is in
 `tools/dsepreflight/src/org/apache/cassandra/tools/dsepreflight/`. If this page and the tool's output ever disagree, the
 output wins. Words used: the *mixed phase* runs from the first node upgraded until the last node restarts with
 `storage_compatibility_mode: UPGRADING`; an *upgraded node* runs HCD 2.0 in a DSE compatibility mode
-(`storage_compatibility_mode: DSE_6_8`, `DSE_6_9` or `DSE_5_1`); `bti` is the trie-based sstable format and `bb` the
-version of it DSE 6 reads and writes; `me` is the newest version of the big sstable format, the one DSE 5.1 reads and
-writes. P0 to P9 are the checks of runbook section 3a. Parts 1 to 6 below describe the tool on a DSE
-6.8 or 6.9 node; on a DSE 5.1.51 node it takes another inspection and has one more mode, the rollback check, both in "7.
-DSE 5.1 nodes", whose procedure is [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md).
+(`storage_compatibility_mode: DSE_6_8`, `DSE_6_9` or `DSE_5_1`); `bti` is the trie-based sstable format; `bb` the
+version of `bti` DSE 6.8 and 6.9 write; `me` is the version of the big sstable format DSE 5.1 reads and writes. P0 to P9
+are the checks of runbook section 3a. Parts 1 to 6 below describe the tool on a DSE 6.8 or 6.9 node; on a DSE 5.1.51
+node it takes another inspection and has one more mode, the rollback check, both in "7. DSE 5.1 nodes", whose procedure
+is [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md).
 
 ## 1. What the tool is for
 
@@ -34,11 +34,10 @@ Before a DSE node is upgraded to HCD 2.0, the tool inspects it and says whether 
 reports is a **finding**: a stable code, a severity and a one-line message with the values found. The tool gives no
 remedy: this page gives the one of every code. A node with no blocking finding is `READY`, else `BLOCKED`.
 
-**Where it runs.** On the DSE node itself, from the unpacked HCD 2.0 tarball (`<hcd>/tools/bin/dsepreflight`), with
-a Java version HCD 2.0 supports (the tarball does not need to be installed). Its launcher takes `java` from the `PATH`
-and refuses an older Java, such as Java 8, before any report: where DSE's Java is not a version HCD 2.0 supports, put
-another one first on the `PATH` (`PATH=<java>/bin:$PATH`). DSE can be running or stopped. Run it as
-root or as the user DSE runs as, so that it can read DSE's files.
+**Where it runs.** On the DSE node itself, from the unpacked HCD 2.0 tarball (`<hcd>/tools/bin/dsepreflight`), with a
+Java version HCD 2.0 supports (the versions listed in HCD 2.0's installation documentation), as for any HCD 2.0 tool
+(the tarball does not need to be installed); its launcher refuses an older Java, such as Java 8, before any report. DSE
+can be running or stopped. Run it as root or as the user DSE runs as, so that it can read DSE's files.
 
 **What it reads.** Offline, from DSE's files:
 
