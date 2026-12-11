@@ -215,17 +215,18 @@ timed-out request may have run, so retry it only if it is idempotent ([CLIENTS.m
   true` on every DSE node before the first upgrade, **required** (section 1, "Internode TLS on DSE 6.9"); on DSE 6.8
   nothing changes. Turning internode TLS on, or changing `internode_encryption`, is DSE's own procedure, finished before
   section 1 item 0 (on DSE 6.8 a node switched to `all` alone does not join the others, so it cannot be done one node at
-  a time). With `require_client_auth: true` and `internode_encryption: rack` or `dc`, HCD 2.0 warns at each start that
-  a peer claiming its rack or data center bypasses the certificate check: where mutual internode TLS is required, switch
-  DSE to `internode_encryption: all` with `require_client_auth: true` that way before the upgrade (on DSE 6.9 `optional`
-  unset or `false`; DSE 6.8 has no `optional` and refuses the key), and on HCD 2.0 carry both and set `optional: false`
-  (with `optional` unset and a keystore set, HCD 2.0 also accepts plain text). Every node, DSE and upgraded, must use
-  the same `ssl_storage_port` and the same `storage_port`, with or without TLS, and every DSE node the same
-  `internode_encryption`, in every data center. The preflight reports `INTERNODE_TLS` (a warning, or blocking on DSE
-  6.9.7 and later without DSE's legacy TLS port). After the switch to `UPGRADING` the nodes talk on `storage_port` only.
-  A rollback with TLS on DSE 6.9 without DSE's legacy TLS port can leave the rolled-back node `DN` on the other DSE
-  nodes: section 4, "With internode TLS on DSE 6.9", and section 6; after the last rollback every DSE node is restarted,
-  with or without internode TLS, before any repair or other operation (section 4).
+  a time). With `require_client_auth: true` and `internode_encryption: rack` or `dc`, HCD 2.0 warns at each start that a
+  peer claiming its rack or data center bypasses the certificate check: where mutual internode TLS is required, switch
+  DSE to `internode_encryption: all` with `require_client_auth: true` that way before the upgrade (on DSE 6.9
+  `server_encryption_options.optional` unset or `false`; DSE 6.8 has no `optional` there and refuses the key), and on
+  HCD 2.0 carry both and set `server_encryption_options.optional: false` (with `optional` unset and a keystore set, HCD
+  2.0 also accepts plain text). Every node, DSE and upgraded, must use the same `ssl_storage_port` and the same
+  `storage_port`, with or without TLS, and every DSE node the same `internode_encryption`, in every data center. The
+  preflight reports `INTERNODE_TLS` (a warning, or blocking on DSE 6.9.7 and later without DSE's legacy TLS port). After
+  the switch to `UPGRADING` the nodes talk on `storage_port` only. A rollback with TLS on DSE 6.9 without DSE's legacy
+  TLS port can leave the rolled-back node `DN` on the other DSE nodes: section 4, "With internode TLS on DSE 6.9", and
+  section 6; after the last rollback every DSE node is restarted, with or without internode TLS, before any repair or
+  other operation (section 4).
 * **Serial reads under contention fail with a write timeout.** A contended `SERIAL` or `LOCAL_SERIAL` read coordinated
   by an upgraded node can fail with `WriteTimeout` (write type `CAS`) on native protocol V4, or `CAS_WRITE_UNKNOWN` on
   V5, where DSE answered `ReadTimeout`. The client gets an error and no data; an application that handles a
@@ -338,16 +339,18 @@ ready (step 0b):
 1. The teams prepare each client of the second port to connect to `native_transport_port` (its contact points and port;
    its TLS settings unchanged), and agree on a window for step 2.
 2. In that window, step 2 restarts every DSE node with `native_transport_port_ssl` removed and, under
-   `client_encryption_options`, `optional: true` while plain-text clients remain. From the first restart a client of the
-   second port reaches only the nodes not restarted yet: the teams stop those clients, or accept their failures, until
-   step 3. The clients of `native_transport_port` keep working.
-3. After step 2's last restart, check every DSE node from a client host, at the address the clients use for it:
-   `cqlsh --ssl <address> <native_transport_port> -e 'SELECT release_version FROM system.local;'` (with `-u <role>`
-   when authentication is on), the `[ssl]` section of `cqlshrc` naming `certfile` (the CA of the nodes' certificates)
-   and, with `require_client_auth: true`, `usercert` and `userkey` (a client certificate the nodes trust, and its key).
-   The check passes only if the query returns a row. `ss -tln` on the node no longer lists the second port. Then tell
-   the teams to start the clients of the second port on `native_transport_port`, and have them confirm that they
-   connect.
+   `client_encryption_options`, `optional: true` while plain-text clients remain (HCD 2.0 carries it; set `optional:
+   false` only once every client uses TLS). From the first restart a client of the second port reaches only the nodes
+   not restarted yet: the teams stop those clients, or accept their failures, until step 3. The clients of
+   `native_transport_port` keep working.
+3. After step 2's last restart, check every DSE node from a client host, at the address the clients use for it: `cqlsh
+   --ssl <address> <port> -e 'SELECT release_version FROM system.local;'` (with `-u <role>` when authentication is on),
+   the `[ssl]` section of `cqlshrc` naming `certfile` (the CA of the nodes' certificates) and, with
+   `require_client_auth: true`, `usercert` and `userkey` (a client certificate the nodes trust, and its key); `<port>`
+   is the main port the clients use (the `-Dcassandra.native_transport_port=` value when DSE's command line sets it,
+   otherwise `native_transport_port`). The check passes only if the query returns a row. `ss -tln` on the node no longer
+   lists the second port. Then tell the teams to start the clients of the second port on `native_transport_port`, and
+   have them confirm that they connect.
 
 The preflight does not check it: on every DSE node, `grep -nE '^\s*native_transport_port(_ssl)?:'
 /etc/dse/cassandra/cassandra.yaml` must show no `native_transport_port_ssl` with another port. DSE reads that port only
@@ -2003,8 +2006,9 @@ It warns `INTERNODE_TLS` when the DSE nodes differ in `internode_encryption` or,
 make them equal on DSE.
 
 The tool reads `cassandra.yaml` only. So, before the first upgrade, on every DSE node while DSE runs, check by hand: (1)
-DSE's command line: as root, take the pid listening on DSE's client port (`ss -Htlnp 'sport =
-:<native_transport_port>'`, 9042 by default), then `tr '\0' ' ' < /proc/<pid>/cmdline | grep -oE
+DSE's command line: as root, take the pid listening on DSE's client port (`ss -Htlnp 'sport = :<port>'`, `<port>` the
+main port the clients use: the `-Dcassandra.native_transport_port=` value when DSE's command line sets it, otherwise the
+file's `native_transport_port`, 9042 by default), then `tr '\0' ' ' < /proc/<pid>/cmdline | grep -oE
 'cassandra\.(ssl_)?storage_port=[^ ]*'` prints nothing, or only values equal to the file's: each
 `cassandra.storage_port=` value equal to the `storage_port` of its `cassandra.yaml` (7000 if it sets none) and, with
 internode encryption, each `cassandra.ssl_storage_port=` value equal to its `ssl_storage_port` (7001 if it sets none),
