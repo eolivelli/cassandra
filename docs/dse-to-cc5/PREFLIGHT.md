@@ -35,9 +35,12 @@ reports is a **finding**: a stable code, a severity and a one-line message with 
 remedy: this page gives the one of every code. A node with no blocking finding is `READY`, else `BLOCKED`.
 
 **Where it runs.** On the DSE node itself, from the unpacked HCD 2.0 tarball (`<hcd>/tools/bin/dsepreflight`), with a
-Java version HCD 2.0 supports, as for any HCD 2.0 tool (the tarball does not need to be installed); its launcher refuses
-an older Java, such as Java 8, before any report. DSE can be running or stopped. Run it as root or as the user DSE runs
-as, so that it can read DSE's files.
+Java version HCD 2.0 supports, as for any HCD 2.0 tool (the tarball does not need to be installed). Its launcher takes
+`JAVA_HOME` before `PATH`: where DSE's environment sets `JAVA_HOME` or the default `java` is DSE's, run it as
+`JAVA_HOME=<java> <hcd>/tools/bin/dsepreflight …`, `<java>` a supported Java. The launcher refuses an older Java, such
+as Java 8, with exit 1, the exit of a blocking finding, and no report: a run counts only if it printed its `Result:`
+line and, with `--json`, wrote that file anew. DSE can be running or stopped. Run it as root or as the user DSE runs as,
+so that it can read DSE's files.
 
 **What it reads.** Offline, from DSE's files:
 
@@ -88,10 +91,10 @@ usage: dsepreflight [options]   inspect this DSE 6 or DSE 5.1 node
 Typical command lines:
 
 ```
-<hcd>/tools/bin/dsepreflight --json /tmp/preflight-<broadcast address>.json
+JAVA_HOME=<java> <hcd>/tools/bin/dsepreflight --json /tmp/preflight-<broadcast address>.json
 
-<hcd>/tools/bin/dsepreflight --aggregate <directory> [--json <file>]
-<hcd>/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos-reads.cql \
+JAVA_HOME=<java> <hcd>/tools/bin/dsepreflight --aggregate <directory> [--json <file>]
+JAVA_HOME=<java> <hcd>/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos-reads.cql \
     --json /tmp/paxos-$(hostname).json
 ```
 
@@ -259,8 +262,11 @@ cover the other replicas, so make no grant change between the preflight and the 
   and `PROXY.LOGIN` to the creator of every role, so nearly every cluster has them: harmless unless applications use
   proxy login or execution. Make every application that does log in as the role it needs before the upgrade; the
   grants can stay.
-- **`DELEGATION`**, warning: `DSE AUTHORIZE FOR delegations (grantables): <list>`, which HCD 2.0 drops. Grant
-  `AUTHORIZE` to the roles that must keep granting, once the upgrade is complete.
+- **`DELEGATION`**, warning: `DSE AUTHORIZE FOR delegations (grantables): <list>`, which HCD 2.0 drops. Once every node
+  runs `UPGRADING`, grant the roles that must keep granting `AUTHORIZE` and the permissions they are to grant (HCD 2.0
+  lets a role grant only permissions it holds); unlike `AUTHORIZE FOR`, such a role can then use those permissions and
+  grant or revoke any permission it holds on the resource. Where the delegation must stay limited, have a superuser make
+  the grants.
 - **`LONE_WRITE_GRANT`**, warning: `DSE UPDATE or TRUNCATE granted alone: <list>`. HCD 2.0 has only `MODIFY` (both),
   so it drops them rather than widen them. `GRANT MODIFY` where the role should also have the other permission, or
   accept the loss.
@@ -467,13 +473,15 @@ settings is checked by the aggregate (section 4).
   it readable by the user running the tool and run the tool again before the upgrade; until then the hints files are not
   checked for `HINTS_COMPRESSION`. Warning: `DSE hints files for host ids neither in nodes/local nor in nodes/peers:
   <list>[; nodes/peers is missing (NO_PEERS_FILE)]`: find out which nodes they were for and report to the upgrade owner;
-  section 3b step 0 stops on them (with `NO_PEERS_FILE`, the peers file was probably lost). HCD 2.0 keeps such files
-  undelivered (`nodetool listpendinghints` lists their host ids with `Unknown` as address, rack, DC and status).
-  `nodetool truncatehints` cannot name a host that is not in the ring, and without an address it deletes every hint of
-  the node, for every target: remove them only on the upgrade owner's decision, with the node stopped, by moving every
-  file whose name starts with such a host id (`<host id>-*`: the hints files with their `.crc32` and `-Statistics.hints`
-  companions) out of the hints directory. Info: `DSE hints files for host ids not checked, nodes/local or nodes/peers
-  not read: <list>`: fix what keeps those files from being read, then run the tool again.
+  section 3b step 0 stops on them unless the upgrade owner approves keeping them (with `NO_PEERS_FILE`, the peers file
+  was probably lost). HCD 2.0 keeps such files undelivered (`nodetool listpendinghints` lists their host ids with
+  `Unknown` as address, rack, DC and status). `nodetool truncatehints` cannot name a host that is not in the ring, and
+  without an address it deletes every hint of the node, for every target: remove them only on the upgrade owner's
+  decision, with the node stopped at F2 of the switch to `UPGRADING` ([RUNBOOK-DSE6.md section
+  5](RUNBOOK-DSE6.md#s5-f1)), by moving every file whose name starts with such a host id (`<host id>-*`: the hints files
+  with their `.crc32` and `-Statistics.hints` companions) out of the hints directory; a write acknowledged at
+  consistency `ANY` only by such a hint is lost with it. Info: `DSE hints files for host ids not checked, nodes/local or
+  nodes/peers not read: <list>`: fix what keeps those files from being read, then run the tool again.
 - **`NON_DSE_HINTS`**, warning: `hints files DSE did not write: <list>` (left by an earlier run of HCD 2.0). Remove
   them as the rollback procedure says (section 4).
 - **`HINTS`**, info: `no hints directory at <dir>`. Nothing to do.
@@ -624,7 +632,7 @@ directories and of the snapshot, and writes one `SELECT ... LIMIT 1` serial read
 
 **Its heap.** The tool runs with the heap of `MAX_HEAP_SIZE` (default 512M). On a node with millions of LWT partitions
 since the upgrade, if it exits 2 with `the tool ran out of memory (<n> MiB of heap): run it again with a larger
-MAX_HEAP_SIZE, such as MAX_HEAP_SIZE=4G`, run it again so: `MAX_HEAP_SIZE=4G
+MAX_HEAP_SIZE, such as MAX_HEAP_SIZE=4G`, run it again so: `MAX_HEAP_SIZE=4G JAVA_HOME=<java>
 <hcd>/tools/bin/dsepreflight --paxos-rollback ...`.
 
 **What each partition gets**, by the keyspace's replication and the serial consistency, a replication factor above
@@ -760,8 +768,8 @@ The tool sees DSE's files, not the running process, and only one node at a time.
 
 The procedure of the upgrade from DSE 5.1.51 is [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md); in this section "runbook" means
 that file. The tool runs as on a DSE 6 node (from the unpacked HCD 2.0 tarball, with a Java version HCD 2.0 supports, as
-root or as DSE's user; a Java its launcher refuses, the Java 8 of a DSE 5.1 node among them, ends the run before any
-report).
+root or as DSE's user; a Java its launcher refuses, the Java 8 of a DSE 5.1 node among them, ends the run with exit 1
+before any report: run it with `JAVA_HOME=<java>`, as section 1 says).
 
 **Which inspection.** The tool takes a node for a DSE 5.1 node when its metadata directory has no DSE 6 `nodes/local`
 (or `nodes/local.old`) and the `DSVersion=` line of `ds_version.txt` names a release before 6, or, without a readable
@@ -830,7 +838,8 @@ not apply to DSE 5.1 and are not run.
   exists`. Drop every search index on DSE, then delete the directory.
 - **`NATIVE_PORTS`**, blocking: `DSE's cassandra.yaml sets native_transport_port <p> and native_transport_port_ssl
   <q>`. HCD 2.0 serves one native port: make `native_transport_port_ssl` equal to `native_transport_port` (or remove
-  it), moving the TLS clients to the one port, and restart DSE, before the upgrade (section 1 item 4).
+  it), moving every client of the second port, with TLS or not, to the one port, and restart DSE, before the upgrade
+  (section 1 item 4: a client cutover agreed with the application teams).
 - **`ROW_LEVEL_ACCESS`** (`dse.yaml`), warning: `authorization_options.allow_row_level_security is true in dse.yaml`.
   Not a blocker alone: the schema and grant findings below decide.
 - **`SNITCH`**, **`EC2_NAMING`**, **`IDENTITY_MISMATCH`**, warning: as in section 3, against `system.local`; for

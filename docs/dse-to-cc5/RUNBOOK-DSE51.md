@@ -164,6 +164,9 @@ off (section 1 item 3) there is no Thrift port to close.
 ## <a id="s0"></a>0. Known limitations
 
 * **Not for production.** Never on a production cluster.
+* **No performance claim: benchmark first.** Before the upgrade, benchmark the cluster's workload on HCD 2.0 with the
+  settings that stay after the switch (`paxos_variant: v1`, `uuid_sstable_identifiers_enabled: false`, `sstable:
+  selected_format: big`, section 5): from F2 on there is no way back to DSE 5.1.
 * **Only DSE 5.1.51.** Another DSE 5.1 release is upgraded to 5.1.51 with DSE's own procedure first; the preflight
   blocks on any other release; an upgraded node does not check the release of its DSE 5.1 peers. DSE 5.0 and earlier,
   and clusters that hold DSE 5.1 and DSE 6 nodes at once, are out of scope.
@@ -222,7 +225,8 @@ replica, a restart fails the requests of open sessions (item 7). Otherwise those
 them when few clients are connected, then step 1 at once.
 
 **Step 0b.** Appendix C: give [CLIENTS.md](CLIENTS.md) to the application teams. Make the schema changes of its section
-3.6, and the single native port of its section 3.5, only once each team has confirmed it is ready for them. Run item 0
+3.6 only once each team has confirmed it is ready for them. With a second native port, start step 4 only once each team
+has confirmed that its clients of that port are ready for the cutover of item 4 (CLIENTS.md section 3.5). Run item 0
 only once each team has confirmed its section 3.7 (P7).
 
 **Step 1.** Item 7: the replication of `system_auth` and `dse_security` (schema changes and their repair, before item 0
@@ -235,7 +239,8 @@ and before any other restart of this section, except step 0's when the nodes run
 **Step 3.** The rest of item 2, items 1, 1b, 3 and 4 and appendix B: remove or change on DSE 5.1 what this software does
 not support (schema and access-control changes, so before item 0; `DROP COMPACT STORAGE` only after step 2).
 
-**Step 4.** The `dse.yaml` and `cassandra.yaml` changes of step 3 (`start_rpc: false`, one native port,
+**Step 4.** The `dse.yaml` and `cassandra.yaml` changes of step 3 (`start_rpc: false`, one native port in the window
+agreed for item 4, with its checks after the last restart,
 `allow_row_level_security: false`, `transparent_data_encryption_options`, `system_info_encryption` and
 `hints_compression` as appendix B says) take effect at DSE's next start: restart every DSE 5.1 node, one at a time
 ("Stopping a node"), with every other node up, and check `nodetool status` (every node `UN`) between nodes. If none of
@@ -257,10 +262,12 @@ Unpack the HCD 2.0 tarball anywhere on the node (for example `/tmp/hcd`) without
 keyspace per command:
    ```
    nodetool flush system && nodetool flush system_schema && nodetool flush system_auth
-   /tmp/hcd/tools/bin/dsepreflight --json /tmp/preflight-<broadcast address>.json
+   JAVA_HOME=<java> /tmp/hcd/tools/bin/dsepreflight --json /tmp/preflight-<broadcast address>.json
    ```
-Run it as root or as DSE's OS user, with a Java version HCD 2.0 supports, as for any HCD 2.0 tool (its launcher refuses
-DSE's Java 8 before any report); pass `--conf-dir`, `--dse-yaml`, `--dse-home`, `--jvm-options` (when `jvm.options` is
+Run it as root or as DSE's OS user, with `JAVA_HOME` naming the Java of section 3, `<java>`: the launcher takes
+`JAVA_HOME` before `PATH`, and refuses DSE's Java 8 with exit 1, the exit of a blocking finding, and no report; a run
+counts only if it printed its `Result:` line and, with `--json`, wrote that file anew. Pass `--conf-dir`, `--dse-yaml`,
+`--dse-home`, `--jvm-options` (when `jvm.options` is
 not next to `cassandra.yaml`) or the directory options if the tool does not find DSE's files, and `--metadata-dir` with
 the `metadata_directory` HCD 2.0 will use (section 3b step 3) when it is not `/var/lib/cassandra/metadata`. Exit 0 is
 ready (warnings included), 1 a blocking finding, 2 not inspected (a usage or inspection error). The tool reads the files
@@ -366,8 +373,15 @@ connected: check on every node, before the restart, that the JMX gauge `connecte
 <a id="s1-item4"></a>**4. One native port.** DSE 5.1.51 announces no native port per node, so drivers use one port for
 every node, and every upgraded node must keep the `native_transport_port` of the DSE 5.1 nodes until the switch to
 `UPGRADING`. A cluster with a second port (`native_transport_port_ssl`) moves to a single port on DSE 5.1 before the
-first node (with `optional` client encryption during the move); the preflight blocks while two ports are set
-(`NATIVE_PORTS`). Change the port only after the switch to `UPGRADING`.
+first node; the preflight blocks while two ports are set (`NATIVE_PORTS`). DSE 5.1.51 serves the two ports as DSE 6
+does, so the move is the client cutover of [RUNBOOK-DSE6.md section 1, "One native
+port"](RUNBOOK-DSE6.md#s1-native-port), done in the restarts of step 4 of the order of work: the teams confirm that the
+clients of the second port, with TLS or not, are ready to connect to `native_transport_port` (step 0b) and agree on a
+window; step 4 restarts every node with `native_transport_port_ssl` removed and `optional: true` under
+`client_encryption_options` while plain-text clients remain; the clients of the second port wait until the last restart;
+then the TLS check of each node, with `cqlsh --ssl` from a client host as that section's step 3 says; then the teams
+start the clients of the second port on `native_transport_port` and confirm that they connect. Change the port only
+after the switch to `UPGRADING`.
 
 <a id="s1-item5"></a>**5. No topology or schema changes** for the whole mixed phase: no node added, replaced,
 decommissioned, removed or moved (a node lost for good: section 6), no data center added, no repair, no `import`,
@@ -383,7 +397,8 @@ take no deletes, or the value is raised on DSE 5.1 before item 0. Right before t
 -pr system_distributed` (a repair without a keyspace leaves it out), saving each output; DSE 5.1.51's default is a full
 repair only for tables never repaired incrementally; `-full` makes it full for every table. From the start of that
 repair, the whole mixed phase, the switch to `UPGRADING` and F3 must finish within the smallest `gc_grace_seconds` of
-the tables that take deletes. Every command must exit 0; a failed one is run again, whole, on its node.
+the tables that take deletes. Past it, a delete an upgraded node missed can come back: if the deadline is going to be
+missed, stop and report to the upgrade owner. Every command must exit 0; a failed one is run again, whole, on its node.
 
 <a id="s1-item7"></a>**7. The replication of `system_auth` and `dse_security`** (and, with several data centers, of the
 other replicated system keyspaces). HCD 2.0 reads roles and permissions at `auth_read_consistency_level`, `LOCAL_QUORUM`
@@ -427,9 +442,10 @@ a Java version HCD 2.0 supports, `<java>`, as an unpacked tarball (for example u
 as DSE 5.1, its tools and its `nodetool` keep running on DSE's Java 8 (DSE 5.1 starts on Java 8 only; run its
 `nodetool` on Java 8 too): a package must not take over the `java` DSE 5.1 runs with, or, if it does, the default
 `java` is set back to Java 8; write down the Java DSE runs with and check it again after the staging. HCD 2.0 always
-gets `<java>` through the `PATH` line of its service unit (section 3b step 3). Unpack HCD
-2.0 (for example into `/opt/hcd`), owned by the OS user DSE runs as (`cassandra` for a package install). Keep the
-tarball file on the node until the node is upgraded.
+gets `<java>` through the `JAVA_HOME` and `PATH` lines of its service unit (section 3b step 3), and `dsepreflight`
+through `JAVA_HOME=<java>` on its command line (section 1 item 0). Unpack HCD 2.0 (for example into `/opt/hcd`), owned
+by the OS user DSE runs as (`cassandra` for a package install). Keep the tarball file on the node until the node is
+upgraded.
 
 ### <a id="s3a"></a>3a. Checks before every node (stop on any deviation)
 
@@ -442,8 +458,9 @@ tarball file on the node until the node is upgraded.
 - <a id="s3a-p1"></a>P1. `nodetool status` on every node: every node `UN` in every node's view.
 - <a id="s3a-p2"></a>P2. `nodetool describecluster` on every node, DSE 5.1 and upgraded alike, under `Schema versions`:
   one version before the first upgrade, listing every node; in the mixed phase the same two on every node, the one
-  written down at section 1 item 0 listing exactly the DSE 5.1 nodes and another listing exactly the upgraded nodes; no
-  `UNREACHABLE` line (a node down, or that did not answer in time): stop on one.
+  written down at section 1 item 0 listing exactly the DSE 5.1 nodes and another listing exactly the upgraded nodes;
+  after the last node, one version listing every node (as F1 requires); no `UNREACHABLE` line (a node down, or that did
+  not answer in time): stop on one.
 - <a id="s3a-p3"></a>P3. `dse -v` gives 5.1.51 on every DSE 5.1 node.
 - <a id="s3a-p4"></a>P4. On the next node,
   `find <data_dir> -name '*-Data.db' -not -path '*/snapshots/*' -not -path '*/backups/*' | grep -v '/me-'` prints
@@ -480,8 +497,9 @@ that it succeeded (exit 0 and `DRAINED`); write down its UTC time; stop DSE.
 
 <a id="s3b-step3"></a>**3.** Make sure DSE cannot start on this node again, and create HCD 2.0's service unit, as
 [RUNBOOK-DSE6.md section 3b step 3](RUNBOOK-DSE6.md#s3b-step3) says (`systemctl disable dse`, the drop-in
-`hcd-upgraded.conf` with `RefuseManualStart=yes`, `/etc/systemd/system/hcd.service` with the `PATH` line naming
-`<java>`). In HCD 2.0's `conf/cassandra.yaml` carry DSE's settings as the mapping of [RUNBOOK-DSE6.md section 3b step
+`hcd-upgraded.conf` with `RefuseManualStart=yes`, `/etc/systemd/system/hcd.service` with the `JAVA_HOME` and `PATH`
+lines naming `<java>`). In HCD 2.0's `conf/cassandra.yaml` carry DSE's settings as the mapping of [RUNBOOK-DSE6.md
+section 3b step
 3](RUNBOOK-DSE6.md#s3b-step3) says (`cluster_name`, `num_tokens` and the tokens, the partitioner, the addresses and
 ports, with `storage_port`, `ssl_storage_port` and `native_transport_port` as DSE's, the seeds, the snitch mapped as
 that table says and `cassandra-rackdc.properties` with the data center and rack of the node's `system.local`, the
@@ -680,11 +698,11 @@ starting comes at step 6, once the checks of step 4 pass: they may need HCD 2.0 
 
 <a id="s4-step4"></a>**4.** With HCD 2.0 stopped after a successful drain, `system` and `system_schema` not restored yet
 and DSE 5.1 not started, run the two rollback modes of the tool, from `<hcd>`, as root or as DSE's OS user, with
-a Java version HCD 2.0 supports, as for any HCD 2.0 tool (section 1 item 0):
+`JAVA_HOME=<java>` (section 1 item 0; a run that printed no `Result:` line does not count, whatever its exit):
    ```
-   <hcd>/tools/bin/dsepreflight --paxos-rollback --snapshot <tag> --cql /tmp/paxos-reads.cql \
+   JAVA_HOME=<java> <hcd>/tools/bin/dsepreflight --paxos-rollback --snapshot <tag> --cql /tmp/paxos-reads.cql \
        --json /tmp/paxos-$(hostname).json
-   <hcd>/tools/bin/dsepreflight --rollback-check --snapshot <tag> \
+   JAVA_HOME=<java> <hcd>/tools/bin/dsepreflight --rollback-check --snapshot <tag> \
        --json /tmp/rollback-check-$(hostname).json
    ```
    Both take the same `<tag>`, the one of the snapshot of section 3b step 1 (`pre-hcd-<UTC timestamp>`), which the
@@ -927,7 +945,8 @@ the upgrade owner.
 A node, DSE 5.1 or upgraded, that cannot come back: do not run `nodetool removenode` (an upgraded node refuses it with
 `storage_compatibility_mode DSE_5_1 refuses removenode: it is not available while the upgrade from DSE is in
 progress`; a DSE 5.1 node would stream to and from the upgraded nodes). Remove it with `nodetool assassinate <address>`
-from any node, then check `nodetool status` on every node: the node is gone. An upgraded node logs the WARN
+on an upgraded node that shows it `DN`, never through a DSE 5.1 node during the mixed phase, then check `nodetool
+status` on every node: the node is gone. An upgraded node logs the WARN
 `assassinate of <address> during the DSE upgrade: nothing is streamed, so their ranges keep fewer replicas until a
 repair after the upgrade`. Its ranges keep fewer replicas until F3 (section 5), whose full repair restores them; with
 replication factor 1 its data is lost. Add a node in its place only after the upgrade, as section 5, F4, says, and once
@@ -979,7 +998,8 @@ without the upgrade owner's decision.
 * `storage_compatibility_mode DSE_5_1 refuses network_authorizer, cidr_authorizer, authenticator: it is not available
   while the upgrade from DSE is in progress` (only the settings set are named): until the switch to `UPGRADING`, whose
   first start creates their tables, use `AllowAllNetworkAuthorizer`, `AllowAllCIDRAuthorizer` and
-  `PasswordAuthenticator`.
+  `PasswordAuthenticator` (not `MutualTlsAuthenticator` or `MutualTlsWithPasswordFallbackAuthenticator`;
+  `internode_authenticator: MutualTlsInternodeAuthenticator` is allowed).
 
 Expected at every start in the DSE 5.1 mode (WARN): `Running in storage_compatibility_mode DSE_5_1: the node writes big
 me sstables with numeric generations and speaks the pre-4.0 dialect with DSE 5.1 peers`; the other WARNs of every start
