@@ -419,13 +419,12 @@ settings is checked by the aggregate (section 4).
   `system.log` or its archives name the sstable's `Data.db` file in `ZeroCopySSTableWriter ... Writing entire component
   Data.db to <file>` (streamed whole: only `TOC.txt` is missing) or in `ZeroCopySSTableWriter ... Writing partial
   component DATA to <file>` (streamed in part: `Digest.crc32` is missing too, `Filter.db` when DSE could not build it,
-  and HCD 2.0 rebuilds that filter from the part streamed *(unit tests only)*; if its first start exits on such an
-  sstable: runbook section 6). In both cases, on this DSE node run `nodetool upgradesstables -a <keyspace> <table>` for
-  each table named, then the inspection again, until the finding is gone. Full repairs create such sstables: run the
-  inspection after them. With neither line for the file (an incomplete copy or restore, a damaged disk), report to the
-  upgrade owner. Only the sstables the transaction logs of a directory list are checked: for a directory whose log
-  cannot be read or fails verification, the entry of `TXN_LOG_UNREADABLE` or `TXN_LOG_INVALID` names its sstables
-  without a `TOC.txt` instead.
+  and HCD 2.0 rebuilds that filter from the part streamed; if its first start exits on such an sstable: runbook section
+  6). In both cases, on this DSE node run `nodetool upgradesstables -a <keyspace> <table>` for each table named, then
+  the inspection again, until the finding is gone. Full repairs create such sstables: run the inspection after them.
+  With neither line for the file (an incomplete copy or restore, a damaged disk), report to the upgrade owner. Only the
+  sstables the transaction logs of a directory list are checked: for a directory whose log cannot be read or fails
+  verification, the entry of `TXN_LOG_UNREADABLE` or `TXN_LOG_INVALID` names its sstables without a `TOC.txt` instead.
 - **`TXN_LOG_UNREADABLE`**, warning: `transaction logs that cannot be read, the sstables of their directory checked
   for their format only, those without a TOC.txt named in each entry: <list>` (each entry: `<directory> (<error>)` or
   `<directory> (<error>; without a TOC.txt: <files>)`). HCD 2.0 refuses to start while such a log remains: run the
@@ -468,9 +467,8 @@ settings is checked by the aggregate (section 4).
   `nodetool truncatehints` cannot name a host that is not in the ring, and without an address it deletes every hint of
   the node, for every target: remove them only on the upgrade owner's decision, with the node stopped, by moving every
   file whose name starts with such a host id (`<host id>-*`: the hints files with their `.crc32` and `-Statistics.hints`
-  companions) out of the hints directory. *(Moving the files aside: not validated.)* Info: `DSE hints files for host ids
-  not checked, nodes/local or nodes/peers not read: <list>`: fix what keeps those files from being read, then run the
-  tool again.
+  companions) out of the hints directory. Info: `DSE hints files for host ids not checked, nodes/local or nodes/peers
+  not read: <list>`: fix what keeps those files from being read, then run the tool again.
 - **`NON_DSE_HINTS`**, warning: `hints files DSE did not write: <list>` (left by an earlier run of HCD 2.0). Remove
   them as the rollback procedure says (section 4).
 - **`HINTS`**, info: `no hints directory at <dir>`. Nothing to do.

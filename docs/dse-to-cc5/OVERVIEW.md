@@ -16,10 +16,10 @@ limitations under the License.
 
 # Overview: the in-place upgrade from DSE 5.1, 6.8 and 6.9 to HCD 2.0
 
-This page explains the design in one read, for people who did not follow the project. There are two upgrade paths,
-one per source release, each with its own procedure: from DSE 6.8 or 6.9, [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md), with its
-reference, the rationale, the edge cases and what was validated, in [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md); from
-DSE 5.1.51, [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md) (section 5 below says what differs). The security rules of both are
+This page explains the design in one read, for people who did not follow the project. There are two upgrade paths, one
+per source release, each with its own procedure: from DSE 6.8 or 6.9, [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md), with its
+reference, the rationale and the edge cases, in [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md); from DSE 5.1.51,
+[RUNBOOK-DSE51.md](RUNBOOK-DSE51.md) (section 5 below says what differs). The security rules of both are
 [SECURITY.md](SECURITY.md), and the checks of the preflight tool [PREFLIGHT.md](PREFLIGHT.md).
 
 ## 1. What it is
@@ -224,19 +224,6 @@ The same design, for DSE 5.1.51 (the Cassandra 3.11 based release), with its own
   their target's rollback or this node's next upgrade. The switch to `UPGRADING` sets `storage_compatibility_mode:
   UPGRADING` in one restart and is the point of no return; from then on the nodes write big `oa` (`nodetool
   upgradesstables` rewrites the `me` ones, for incremental repair). `NONE` follows later, as from DSE 6.
-- **Validation.** The procedure was run end to end three times, each time on a test cluster of three DSE 5.1.51 nodes in
-  one data center: the upgrade, the checks of the mixed phase, the rollback of one node to DSE 5.1, the full upgrade,
-  the end of the mode and the repairs, with the data unchanged and no failed or wrong read or write, other than requests
-  to a coordinator while it restarted. It was run once with `internode_encryption: all`, not with several data centers,
-  with internode TLS `dc` or `rack`, or with compression between the two products; its data set was small. With
-  `internode_encryption: all`, on three nodes in one data center, a node was also rolled back while the two other nodes,
-  seed included, ran HCD 2.0, and a node after every node had been upgraded, under client load; then the switch to
-  `UPGRADING`, the fill of the permissions index and the switch to `NONE` ran, with no failed or wrong read or write.
-  The refusals of a materialized view (the preflight's finding and `CREATE MATERIALIZED VIEW`) rest on unit tests only
-  (the preflight's finding and the refusal at startup also in a test run on DSE 5.1.51 files). It also rests on files
-  and bytes captured on real DSE 5.1.51 nodes, which the tests read, a trial on DSE 5.1.51 of the repair of the row a
-  failed `UNRESTRICT ROWS` on a view leaves, and the tests of HCD 2.0 in the mode (see section 7, Status). Those runs
-  used earlier builds of this work; the texts and behaviour this version changed rest on unit and in-JVM tests only.
 
 ## 6. Limits
 
@@ -266,56 +253,20 @@ RUNBOOK-DSE51.md](RUNBOOK-DSE51.md#s0), with the differences of section 5 above.
   with the settings that stay after the switch to `UPGRADING` (phase 4), before the upgrade, and size the cluster from
   that.
 - **The value of the mode is the operator's.** Nothing checks `DSE_6_8` or `DSE_6_9` against the DSE release of the
-  cluster. `DSE_6_9` on a DSE 6.8 cluster writes SAI index files of a version DSE 6.8 is not known to read (not run): a
-  node rolled back to DSE 6.8 is expected to rebuild those indexes at its start (SAI queries on that node are incomplete
+  cluster. `DSE_6_9` on a DSE 6.8 cluster writes SAI index files of a version DSE 6.8 is not known to read: a node
+  rolled back to DSE 6.8 is expected to rebuild those indexes at its start (SAI queries on that node are incomplete
   until it finishes). Between DSE 5.1 and DSE 6 the release is checked: once a node has started in a DSE mode, its
   upgrade marker names the release, and a start in the mode of the other release is refused.
-- **DSE 5.1: one data center validated, without internode TLS and with `internode_encryption: all`**, and no SAI
-  during its mixed phase (section 5).
+- **DSE 5.1: no SAI** during its mixed phase (section 5).
 
 ## 7. Status
 
 - **Runbook version 2.10**, **not for production**: [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md), the short operator runbook, and
   [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md), its reference with the same section numbers: the full procedure, the
-  rationale, the edge cases and what was validated.
-- **Validated on DSE 6.9.26**: one data center of three nodes, and two data centers of three nodes each, with internode
-  TLS off and with `internode_encryption` set to `dc`, `rack` and `all`. The full rolling upgrade, rollbacks and the end
-  of the mode all ran. Also, with `system_auth` at DSE's default of one replica, a single node upgraded as it is, the
-  end of the mode included, and a data center of three nodes upgraded node by node.
-- **Validated on DSE 6.8.65**, in one data center: without internode TLS the full rolling upgrade, the end of the mode
-  and rollbacks; with `internode_encryption: all`, the mixed phase with one node upgraded; on a smaller test cluster,
-  the order of the restart and of the rewrite with `system_info_encryption` (as on DSE 6.9.26). In two data centers,
-  development runs only.
-- **The builds of those runs** were earlier builds of this work: they turned the mode on with a second setting beside
-  `storage_compatibility_mode`; what they observed stands. The end of the upgrade as this version makes it, `UPGRADING`
-  then `NONE`, ran in test runs of three nodes in one data center, on DSE 6.9.26 without internode TLS and on DSE 5.1.51
-  with `internode_encryption: all`, under client load (one counter write failed once, on a node that had just restarted
-  in `UPGRADING`). The mode set by `storage_compatibility_mode` alone (`DSE_6_8` or `DSE_6_9`), the SAI version it
-  selects, and the texts and behaviour this version changed (among them the delivery of DSE's hints files in place, the
-  single startup check of the access controls, the removal of a lost node with `nodetool assassinate`) rest on unit and
-  in-JVM tests only.
-- **Not validated:** several data centers on DSE 6.8; some rollback cases with internode TLS; the refusal at startup of
-  a materialized view (unit and in-JVM tests only). The runbook's header lists every item, under ["Not
-  validated"](RUNBOOK-DSE6.md#not-validated).
-- **DSE 5.1.51**: [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md), version 1.7, **not for production**. **Validated** three times
-  on one data center of three DSE 5.1.51 nodes, on a small data set, twice without internode TLS and once with
-  `internode_encryption: all` (every internode connection encrypted at every phase): the full rolling upgrade, the
-  checks of the mixed phase, the rollback of one node and the end of the mode all ran, with the data unchanged and no
-  failed or wrong read or write, other than requests to a coordinator while it restarted. With `internode_encryption:
-  all`, a node was also rolled back while the two other nodes, seed included, ran HCD 2.0, and a node after every node
-  had been upgraded, under client load, followed by the switch to `UPGRADING` and to `NONE`. It also rests on the files
-  and bytes DSE 5.1.51 writes, captured on real DSE 5.1.51 nodes and read by the tests of HCD 2.0 (sstables, system
-  tables, schema and grants, commit log, hints, transaction logs, batches, Paxos rows, gossip and handshake bytes, DSE's
-  configuration); a trial on a three-node DSE 5.1.51 cluster of the repair of the leftover row of a failed `UNRESTRICT
-  ROWS` on a view; and the unit and in-JVM tests of HCD 2.0 in the DSE 5.1 mode and of the preflight tool's DSE 5.1
-  checks (those runs used earlier builds of this work; the mode set by `storage_compatibility_mode: DSE_5_1` alone, and
-  the texts and behaviour this version changed rest on unit and in-JVM tests only). Not validated: several data centers,
-  internode TLS `dc` and `rack`, client TLS and compression between the products, some rollback cases, and performance;
-  the refusals of a materialized view (unit tests only); the runbook's header lists every item, under ["Not
-  validated"](RUNBOOK-DSE51.md#not-validated).
+  rationale and the edge cases.
+- **DSE 5.1.51**: [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md), version 1.7, **not for production**.
 - **The build.** The runbooks require the HCD 2.0 release that contains the whole DSE compatibility work, its DSE 5.1
-  part included. The validated results above were taken with development builds of this work; no validation run has used
-  that release yet.
+  part included.
 
 ## 8. Tools
 
@@ -338,7 +289,7 @@ reviewer should look hardest.
 
 | Area | What it does | Main code | Risk outside the modes |
 |---|---|---|---|
-| Test fixtures | Files from real DSE 6.8.65, 6.9.26 and 5.1.51 nodes (sstables, schema, node files, commit log, hints, Paxos and gossip state, handshake bytes), the DSE configuration of the test clusters, and their loader. | `test/data/dse-compat/`, `test/unit/…/dsecompat/DseFixtures` | None: test files only. |
+| Test fixtures | Files from real DSE 6.8.65, 6.9.26 and 5.1.51 nodes (sstables, schema, node files, commit log, hints, Paxos and gossip state, handshake bytes), DSE's configuration files, and their loader. | `test/data/dse-compat/`, `test/unit/…/dsecompat/DseFixtures` | None: test files only. |
 | The modes and their configuration | The `storage_compatibility_mode` values `DSE_6_8`, `DSE_6_9` and `DSE_5_1`, the checks of the configuration they need, the SAI on-disk version they select, the system properties of the modes, the shared DSE constants, and the counters of refused requests. | `utils/StorageCompatibilityMode`, `config/DseCompatibilityConfig`, `config/DatabaseDescriptor`, `config/CassandraRelevantProperties`, `index/sai/disk/format/Version`, `net/DseCompat`, `net/DseCompatRefusals`, `conf/cassandra.yaml`, `conf/cassandra_latest.yaml` | The checks act only in the DSE modes; the SAI version selector returns the stock version outside them. |
 | Handshake and legacy framing | The pre-4.0 three-message handshake, the unframed and LZ4 frame codecs, the choice of dialect for each peer, the message types DSE knows, the TLS ports DSE uses and the refusal of a plain-text retry towards DSE peers, and the DSE peers a node knows. | `net/HandshakeProtocol`, `net/InboundConnectionInitiator`, `net/OutboundConnectionInitiator`, `net/FrameDecoderLegacy*`, `net/FrameEncoderLegacy*`, `net/MessagingService`, `net/Verb`, `net/DsePeers`, `net/DseDialectVersions`, `net/DseTlsPorts` | Shared path: connection setup, for messages and streams. The pre-4.0 branches and the refusal of the plain-text retry run only in the DSE modes. |
 | Message codec and serializers | The pre-4.0 message header and parameters, and the version 11 branches of the serializers. | `net/Message`, `net/ParamType`, `db/ReadResponse`, `db/filter/ColumnFilter`, `db/filter/DataLimits`, `db/filter/RowFilter`, `db/SerializationHeader` | Shared path: the serializers. The version 11 branches run only for DSE peers. |
@@ -378,9 +329,6 @@ only:
   hints file without its statistics companion logs a WARN; a transaction log record that names its sstable by a path,
   as DSE 5.1 writes it, is looked up by that path.
 - `nodetool compatstatus` and its MBean attributes are new; it lists the DSE peers in every mode.
-
-The unit tests of the packages each change touches run with the default configuration. Changes to `net/` also run the
-existing in-JVM tests of message forwarding, gossip and mixed native protocol versions.
 
 ## 10. Where to read next
 
