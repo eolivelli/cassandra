@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Client applications: the in-place upgrade from DSE 5.1, 6.8 and 6.9 to HCD 2.0 (version 1.0)
+# <a id="header"></a>Client applications: the in-place upgrade from DSE 5.1, 6.8 and 6.9 to HCD 2.0 (version 1.1)
 
-> **Version 1.0, not for production.** For the teams that develop and run the applications of a cluster that is
+> **Version 1.1, not for production.** For the teams that develop and run the applications of a cluster that is
 > upgraded in place from DataStax Enterprise (DSE) 5.1.51, 6.8 or 6.9 to HCD 2.0: what to change before the upgrade,
 > what the applications see while it runs, and what changes after it. The cluster's operator follows a runbook of their
 > own and asks each application team to confirm, before the first node is upgraded, that everything under "Before the
@@ -59,7 +59,9 @@ Everything in this document applies to both source releases, except what this ta
 
 Pin every driver to native protocol V4 for the whole upgrade. A DSE node negotiates a DSE protocol version by default,
 which HCD 2.0 does not accept (it accepts V3 to V5, and V6 as a beta), and a driver negotiates one version per session:
-a session opened on a DSE node at a DSE version cannot use the upgraded nodes. V4 is accepted by both. For example:
+a session opened on a DSE node at a DSE version cannot use the upgraded nodes. An upgraded node answers a connection
+at a DSE version with the error `Invalid or unsupported protocol version (<n>); supported versions are (3/v3, 4/v4,
+5/v5, 6/v6-beta)` and logs nothing. V4 is accepted by both. For example:
 
 * Java driver 4.x: `advanced.protocol.version = V4`;
 * Python driver: `Cluster(protocol_version=4)`;
@@ -71,12 +73,13 @@ pin keeps it from using DSE protocol features.
 
 ### <a id="before-cqlsh"></a>3.2 `cqlsh`
 
-From DSE 5.1: pin protocol V4 in `cqlshrc`:
+From DSE 5.1: pin protocol V4 in `cqlshrc`, or start `cqlsh` with `--protocol-version 4`:
 ```
-[connection]
-protocol_version = 4
+[protocol]
+version = 4
 ```
-Without it, `cqlsh` negotiates `DSE_V1` with a DSE 5.1 node and V4 with an upgraded node, connection by connection.
+Without it, DSE 5.1.51's `cqlsh` negotiates `DSE_V1` with a DSE 5.1 node and V4 with an upgraded node, connection by
+connection.
 
 From DSE 6: no setting is required. A `cqlsh` that is not DSE's own (HCD 2.0's, for example) prints `WARNING: cqlsh was
 built against <x>, but this server is <y>.  All features may not work!` on a DSE node: harmless.

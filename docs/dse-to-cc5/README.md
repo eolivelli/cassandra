@@ -9,7 +9,7 @@ branch `main` was called `main-5.0` until 2026-11-14.
 [PREFLIGHT.md](PREFLIGHT.md) and [CLIENTS.md](CLIENTS.md). Since runbook versions 2.13 and 1.10 they stand alone:
 `OVERVIEW.md`, `SECURITY.md`, `RUNBOOK-REFERENCE.md` and `tools/check-runbook-split.sh` are no longer in this directory.
 
-Status (2026-12-11): **runbook version 2.13 and DSE 5.1 runbook version 1.10, not for production**; the changes since
+Status (2026-12-11): **runbook version 2.14 and DSE 5.1 runbook version 1.11, not for production**; the changes since
 version 2.2 are in `plan/stages.md` (the latest, decision 3fv: materialized views are not supported).
 Version 2.2, as of 2026-11-01: version 2.0, the short operator runbook split from
 1.2 (stage 14b) and approved by the upgrade owner (decision 3cp), with the runbook changes R9, R10 and R11 the owner
@@ -288,10 +288,10 @@ team (DSE 6.8.65 too, and anything else that does not need DSE's code: decision 
 
 | Path | What it is | Audience |
 |---|---|---|
-| `RUNBOOK-DSE6.md` | The operator runbook of the upgrade from DSE 6.8 and 6.9 (named `RUNBOOK.md` until 2026-12-11), version 2.13 (one or more data centers; not for production): only what the operator does. Security, preflight, per-node procedure, rollback, the switch to `UPGRADING`, troubleshooting, error texts, DSE features to remove; appendix C points to `CLIENTS.md`. | operators, everyone |
-| `CLIENTS.md` | For the application teams (version 1.0): driver, `cqlsh` and application requirements of the upgrade from DSE 5.1, 6.8 and 6.9, what applications see during and after it, and what the operator asks them to confirm (the runbooks' appendix C points to it). | application developers |
+| `RUNBOOK-DSE6.md` | The operator runbook of the upgrade from DSE 6.8 and 6.9 (named `RUNBOOK.md` until 2026-12-11), version 2.14 (one or more data centers; not for production): only what the operator does. Security, preflight, per-node procedure, rollback, the switch to `UPGRADING`, troubleshooting, error texts, DSE features to remove; appendix C points to `CLIENTS.md`. | operators, everyone |
+| `CLIENTS.md` | For the application teams (version 1.1): driver, `cqlsh` and application requirements of the upgrade from DSE 5.1, 6.8 and 6.9, what applications see during and after it, and what the operator asks them to confirm (the runbooks' appendix C points to it). | application developers |
 | `PREFLIGHT.md` | Every check of the preflight tool `dsepreflight`: its modes, options, exit codes and report, every finding code with its severity, condition, remedy and runbook section, and what it does not check. | operators, engineers |
-| `RUNBOOK-DSE51.md` | The operator procedure of the upgrade from DSE 5.1.51 (version 1.10; not for production): the `DSE_5_1` modes, what to remove on DSE 5.1, the node-by-node upgrade, the rollback with `dsepreflight --rollback-check`, the flag drop, the texts of the mode (decision 3es). | operators |
+| `RUNBOOK-DSE51.md` | The operator procedure of the upgrade from DSE 5.1.51 (version 1.11; not for production): the `DSE_5_1` modes, what to remove on DSE 5.1, the node-by-node upgrade, the rollback with `dsepreflight --rollback-check`, the flag drop, the texts of the mode (decision 3es). | operators |
 | `background/feasibility-report-2026-09-22.md` | The original study: gates, evidence index, two-hop path. Read first. | everyone |
 | `background/dse69-vs-cassandra311.md` | Earlier fact sheet produced from the DSE 6.9 source (formats, protocols, gossip). | everyone |
 | `background/what-we-already-know.md` | DSE-compatibility code that already exists in `main` and in `origin/hcd-1.2.3`, so nobody re-collects it. | everyone |
