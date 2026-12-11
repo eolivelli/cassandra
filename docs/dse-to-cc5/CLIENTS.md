@@ -28,7 +28,7 @@ The operator upgrades one node at a time: each node stops DSE and starts HCD 2.0
 serve the clients. The cluster goes through these phases, and the operator announces the start and end of each:
 
 1. **Preparation, on DSE.** The changes of section 3 are made. From the operator's first inspection of the nodes (the
-   *preflight*) a freeze starts: no schema, grant or role change (section 4.2).
+   *preflight*) a freeze starts: no schema, grant or role change, no `TRUNCATE` (section 4.2).
 2. **The mixed phase.** Some nodes run DSE, the others HCD 2.0 in a DSE compatibility mode. Every node restarts once.
    Either kind of node can coordinate a request.
 3. **The switch to `UPGRADING`.** Every node runs HCD 2.0; one more rolling restart takes the nodes out of the
@@ -176,8 +176,8 @@ Before the first node is upgraded, confirm for each application:
 5. no use of the schema of section 3.6 (materialized views, the hidden columns of `COMPACT STORAGE`, non-Java functions,
    SASI or Search indexes, `VECTOR` columns and ANN queries, columns of a custom type, Thrift);
 6. the handling of the errors of sections 4.3, 4.4 and 4.6, and the consistency levels of section 4.5;
-7. no schema, grant or role change, and no bulk load, from the start of the freeze until the operator ends it (sections
-   4.2 and 4.7);
+7. no schema, grant or role change, no `TRUNCATE` and no bulk load, from the start of the freeze until the operator
+   ends it (sections 4.2 and 4.7);
 8. no TTL that expires after 2038-01-19T03:14:06Z until every node runs `NONE` (section 5.2).
 
 ## <a id="during"></a>4. During the upgrade
@@ -190,14 +190,15 @@ port and waits 15 s: a request refused then with `Server is shutting down` was n
 node (section 3.4). While a node is down, requests that need it as a replica can fail with `Unavailable` or time out, as
 at any rolling restart.
 
-### <a id="during-freeze"></a>4.2 No schema, grant or role change
+### <a id="during-freeze"></a>4.2 No schema, grant or role change, no TRUNCATE
 
 From the start of the freeze until the operator announces that every node runs `UPGRADING`, run no DDL (`CREATE`,
-`ALTER`, `DROP` of keyspaces, tables, types, indexes, functions), no `GRANT` or `REVOKE` and no role statement. Turn off
-schema migrations run at application start for that time. An upgraded node refuses them:
+`ALTER`, `DROP` of keyspaces, tables, types, indexes, functions), no `TRUNCATE`, no `GRANT` or `REVOKE` and no role
+statement. Turn off schema migrations run at application start for that time. An upgraded node refuses them:
 ```
 storage_compatibility_mode <mode> refuses schema change: it is not available while the upgrade from DSE is in progress
 storage_compatibility_mode <mode> refuses role or permission change: it is not available while the upgrade from DSE is in progress
+storage_compatibility_mode <mode> refuses TRUNCATE: it is not available while the upgrade from DSE is in progress
 ```
 (`<mode>` is `DSE_6_8`, `DSE_6_9` or `DSE_5_1`). A schema statement that changes nothing runs: a `CREATE … IF NOT
 EXISTS` of an existing object or a `DROP … IF EXISTS` of a missing one; a role or permission statement is refused even
@@ -274,9 +275,9 @@ application that still uses proxy login, or a role that relies on a grant of sec
 
 ### <a id="after-freeze"></a>5.1 When the freeze ends
 
-Once the operator announces that every node runs `UPGRADING`, schema changes, grants and role changes are allowed again,
-with one exception: no `DROP` of a table, keyspace, function or role until the operator says so (the nodes first rebuild
-an index of the permissions and the cluster is repaired). Then also:
+Once the operator announces that every node runs `UPGRADING`, schema changes, `TRUNCATE`, grants and role changes are
+allowed again, with one exception: no `DROP` of a table, keyspace, function or role until the operator says so (the
+nodes first rebuild an index of the permissions and the cluster is repaired). Then also:
 
 * SAI indexes can be created (from DSE 5.1, the first time). Name the class `StorageAttachedIndex` (or `USING 'sai'`):
   DSE's class name is refused with `Index class '<class>' is the DataStax Enterprise name of the storage-attached index,

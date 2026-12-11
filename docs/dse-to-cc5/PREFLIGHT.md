@@ -1088,7 +1088,7 @@ node`.
 | The Thrift clients still connected (`connectedThriftClients`, a JMX gauge) | Section 1 item 3 |
 | That DSE 5.1 on Java 8 and HCD 2.0 on its Java negotiate internode and client TLS | "Security first", rule 6 |
 | Expiration times past 2038 in the sstables (`nodetool scrub --reinsert-overflowed-ttl` on DSE 5.1) | Section 1 |
-| Schema agreement before each node; no DDL or repair on DSE 5.1 in the mixed phase | Section 1 item 5; P2 |
+| Schema agreement before each node; no DDL, `TRUNCATE` or repair on DSE 5.1 in the mixed phase | Section 1 item 5; P2 |
 | Drivers and `cqlsh` on native protocol V4 | Appendix C |
 | `-Dcassandra.native_transport_port=` on DSE's command line (a second port when the file also sets `native_transport_port_ssl` to a port other than that value) | Section 1 item 4 |
 | In the rollback check and the Paxos rollback: that HCD 2.0 was drained and stopped, DSE 5.1 not started | Section 4 |

@@ -55,9 +55,10 @@ segments of version 110, is the node's point of no return. A later rolling resta
    repairs (full ones until `nodetool upgradesstables` has rewritten the node's `me` sstables), and later one more
    rolling restart with `storage_compatibility_mode: NONE`. No TTL past 2038 until every node runs `NONE`.
 
-From the preflight until the switch to `UPGRADING`: no schema change, no grant, no role change, no topology change (but
-the assassination of a node lost for good, section 6) and no repair other than the full repair before the first node.
-Upgraded nodes refuse schema, grant, role and topology changes and repair; DSE 5.1 nodes refuse none of these. The mixed
+From the preflight until the switch to `UPGRADING`: no schema change, no `TRUNCATE`, no grant, no role change, no
+topology change (but the assassination of a node lost for good, section 6) and no repair other than the full repair
+before the first node. Upgraded nodes refuse schema, grant, role and topology changes, `TRUNCATE` and repair; DSE 5.1
+nodes refuse none of these. The mixed
 phase, the switch to `UPGRADING` and its repair must finish within the smallest `gc_grace_seconds` of the tables that
 take deletes, counted from the start of that repair. Every planned node stop follows "Stopping a node".
 
@@ -88,8 +89,8 @@ flowchart TD
 | State | Allowed | Not allowed |
 |---|---|---|
 | All nodes on DSE 5.1 | the changes of section 1 in its order of work; the full repair right before the first node | after item 0, any schema, access-control, role or topology change |
-| Mixed, or all on HCD 2.0 in the DSE 5.1 mode | rolling back any upgraded node (section 4); `nodetool assassinate` of a node lost for good (section 6) | schema, topology, access-control and role changes, repair; DDL, grants and repair through a DSE 5.1 node are not prevented: make sure nobody runs them |
-| Switch to `UPGRADING` started, and after it | once every node runs `UPGRADING`: schema changes (`DROP` only after F4), grants and role changes; topology operations once F4 has logged the fill on a node (with `CassandraAuthorizer`; with `AllowAllAuthorizer`, as F4 says), and after a node lost for good a new node only once F3 has finished; F3 within the deadline; later, the switch to `NONE` | any schema, grant or role change while a node still runs `DSE_5_1` (a node already in `UPGRADING` does not refuse it); going back to DSE 5.1 or to the DSE 5.1 mode; a TTL that expires after 2038, and a bulk load of data that does, until every node runs `NONE` |
+| Mixed, or all on HCD 2.0 in the DSE 5.1 mode | rolling back any upgraded node (section 4); `nodetool assassinate` of a node lost for good (section 6) | schema, topology, access-control and role changes, `TRUNCATE`, repair; DDL, `TRUNCATE`, grants and repair through a DSE 5.1 node are not prevented: make sure nobody runs them |
+| Switch to `UPGRADING` started, and after it | once every node runs `UPGRADING`: schema changes (`DROP` only after F4), `TRUNCATE`, grants and role changes; topology operations once F4 has logged the fill on a node (with `CassandraAuthorizer`; with `AllowAllAuthorizer`, as F4 says), and after a node lost for good a new node only once F3 has finished; F3 within the deadline; later, the switch to `NONE` | any schema, grant or role change or `TRUNCATE` while a node still runs `DSE_5_1` (a node already in `UPGRADING` does not refuse it); going back to DSE 5.1 or to the DSE 5.1 mode; a TTL that expires after 2038, and a bulk load of data that does, until every node runs `NONE` |
 
 ## <a id="use"></a>How to use this runbook
 
@@ -391,10 +392,11 @@ on the main port checked there and confirm that they connect. Change the port on
 
 <a id="s1-item5"></a>**5. No topology or schema changes** for the whole mixed phase: no node added, replaced,
 decommissioned, removed or moved (a node lost for good: section 6), no data center added, no repair, no `import`,
-`refresh` or `sstableloader`, no DDL, no grant and no role change. Upgraded nodes refuse these (`nodetool
-upgradesstables` and `recompress_sstables` are allowed in the DSE 5.1 mode: section 4 needs the first); DDL, grants and
-repair run on a DSE 5.1 node are not prevented (section 0). Before every node's upgrade, `nodetool describecluster`
-on every DSE 5.1 node shows one schema version among the DSE 5.1 nodes, the one written down at item 0 (3a).
+`refresh` or `sstableloader`, no DDL, no `TRUNCATE`, no grant and no role change. Upgraded nodes refuse these (`nodetool
+upgradesstables` and `recompress_sstables` are allowed in the DSE 5.1 mode: section 4 needs the first); DDL, `TRUNCATE`,
+grants and repair run on a DSE 5.1 node are not prevented (section 0). Before every node's upgrade, `nodetool
+describecluster` on every DSE 5.1 node shows one schema version among the DSE 5.1 nodes, the one written down at item 0
+(3a).
 
 <a id="s1-item6"></a>**6. A full repair first, and a time limit.** Read the deadline: on a DSE 5.1 node, `SELECT
 keyspace_name, table_name, gc_grace_seconds FROM system_schema.tables;`. Tables with `gc_grace_seconds` 0 or very short
@@ -903,9 +905,9 @@ one more rolling restart sets `NONE` (below).
   selected_format: big` (while it stays, every start logs the WARN `Trie-based SSTables (bti) should always be the
   default (current is big). …`, with nothing to do).
 - Once every node runs `UPGRADING`: grants and role changes (`UNMASK` and `SELECT_MASKED` included), schema changes
-  (`DROP` only after F4) and SAI indexes are allowed again; added or replaced nodes, with `CassandraAuthorizer`, only
-  after F4's line is logged (with `AllowAllAuthorizer`, as F4 says), and after a node lost for good only once F3 has
-  finished.
+  (`DROP` only after F4), `TRUNCATE` and SAI indexes are allowed again; added or replaced nodes, with
+  `CassandraAuthorizer`, only after F4's line is logged (with `AllowAllAuthorizer`, as F4 says), and after a node lost
+  for good only once F3 has finished.
 
 ## <a id="s6"></a>6. Troubleshooting
 
@@ -1119,6 +1121,11 @@ of the table's MBean). Do not use it in `DSE_5_1`: with a compressor DSE 5.1 doe
   permission change: …`: no schema, grant or role change until the switch to `UPGRADING` (section 1 item 5, "Security
   first" rule 4); `-Dcassandra.storage_compatibility_mode.allow_ddl=true` lifts both, for the recoveries of this
   runbook only.
+* `storage_compatibility_mode DSE_5_1 refuses TRUNCATE: …` (a table of a replicated keyspace): no `TRUNCATE` until the
+  switch to `UPGRADING`. A node rolled back to DSE 5.1 (section 4) has its truncation records of before the upgrade
+  again, applies the hints from before the `TRUNCATE` that other nodes held for it, and the truncated rows come back on
+  it, to be spread by the repair after the last rollback; a `TRUNCATE` through a DSE 5.1 node is not prevented and does
+  the same. `allow_ddl` lifts it too.
 * `storage_compatibility_mode DSE_5_1 refuses CREATE MATERIALIZED VIEW: …` (with or without `allow_ddl`; with
   `materialized_views_enabled: false`, the default, the client gets `Materialized views are disabled. Enable in
   cassandra.yaml to use.` instead, not counted): section 0, "No materialized views".

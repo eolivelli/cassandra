@@ -62,9 +62,10 @@ first start in `UPGRADING` ending its way back to DSE. A later rolling restart s
    regular repairs, and later one more rolling restart with `storage_compatibility_mode: NONE`. No TTL past 2038 until
    every node runs `NONE`.
 
-From the preflight until the switch to `UPGRADING`: no schema change, no grant, no role change, no topology change (but
-the assassination of a node lost for good, section 6) and no repair other than the full repair before the first node.
-Upgraded nodes refuse schema, grant and role changes, topology changes and repair; DSE nodes refuse none of these. The
+From the preflight until the switch to `UPGRADING`: no schema change, no `TRUNCATE`, no grant, no role change, no
+topology change (but the assassination of a node lost for good, section 6) and no repair other than the full repair
+before the first node. Upgraded nodes refuse schema, grant and role changes, `TRUNCATE`, topology changes and repair;
+DSE nodes refuse none of these. The
 mixed phase, the switch to `UPGRADING` and its repair must finish within the smallest `gc_grace_seconds` of the tables
 that take deletes, counted from the start of that repair (section 1 item 6). Every planned node stop follows "Stopping a
 node".
@@ -96,8 +97,8 @@ flowchart TD
 | State | Allowed | Not allowed |
 |---|---|---|
 | All nodes on DSE | the changes of section 1 in its order of work; the full repair right before the first node | after item 0, any schema, access-control, role or topology change |
-| Mixed, or all on HCD 2.0 in the DSE 6 mode | rolling back any upgraded node (section 4; with every seed on HCD 2.0, see [section 3b "Seeds"](#s3b-seeds)) | schema, topology, access-control and role changes, repair; DDL, grants and role changes through a DSE node are not prevented: make sure nobody runs them |
-| Switch to `UPGRADING` started, and after it | once every node runs `UPGRADING`: schema changes (`DROP` only after F4), grants and role changes, topology operations (after a node lost for good, a new node only once F3 has finished); F3 within the deadline; later, the switch to `NONE` | any schema, grant or role change while a node still runs `DSE_6_8` or `DSE_6_9` (a node already in `UPGRADING` does not refuse it); going back to DSE or to the DSE 6 mode; a TTL that expires after 2038, and a bulk load of data that does, until every node runs `NONE` |
+| Mixed, or all on HCD 2.0 in the DSE 6 mode | rolling back any upgraded node (section 4; with every seed on HCD 2.0, see [section 3b "Seeds"](#s3b-seeds)) | schema, topology, access-control and role changes, `TRUNCATE`, repair; DDL, `TRUNCATE`, grants and role changes through a DSE node are not prevented: make sure nobody runs them |
+| Switch to `UPGRADING` started, and after it | once every node runs `UPGRADING`: schema changes (`DROP` only after F4), `TRUNCATE`, grants and role changes, topology operations (after a node lost for good, a new node only once F3 has finished); F3 within the deadline; later, the switch to `NONE` | any schema, grant or role change or `TRUNCATE` while a node still runs `DSE_6_8` or `DSE_6_9` (a node already in `UPGRADING` does not refuse it); going back to DSE or to the DSE 6 mode; a TTL that expires after 2038, and a bulk load of data that does, until every node runs `NONE` |
 
 ## <a id="use"></a>How to use this runbook
 
@@ -501,9 +502,10 @@ on every DSE node, the yaml key included; the file then finishes. Write down the
 
 <a id="s1-item5"></a>**5. No topology or schema changes** for the whole mixed phase: no node added, replaced,
 decommissioned, removed or moved (a node lost for good: section 6), no data center added, no repair, no `import` or
-`refresh`, no `sstableloader`, no DDL, no `GRANT`, `REVOKE` or role change. Upgraded nodes refuse these (appendix A.7);
-on a DSE node they are not prevented (section 0): make sure no application, tool or person runs them through any node
-until the switch to `UPGRADING`. `nodetool upgradesstables` stays allowed (it writes sstables DSE reads).
+`refresh`, no `sstableloader`, no DDL, no `TRUNCATE`, no `GRANT`, `REVOKE` or role change. Upgraded nodes refuse these
+(appendix A.7); on a DSE node they are not prevented (section 0): make sure no application, tool or person runs them
+through any node until the switch to `UPGRADING`. `nodetool upgradesstables` stays allowed (it writes sstables DSE
+reads).
 
 <a id="s1-item6"></a>**6. A full repair first, and a time limit.** Read the deadline: on a DSE node, `SELECT
 keyspace_name, table_name, gc_grace_seconds, nodesync FROM system_schema.tables;` and `SELECT keyspace_name, replication
@@ -1545,9 +1547,9 @@ A node's first start in `UPGRADING` is its point of no return: from then on it r
   proposal a DSE coordinator got accepted). After the switch to `UPGRADING` nothing enforces it: it is this procedure's
   rule.
 - Once every node runs `UPGRADING`: grants and role changes are allowed again, and so are schema changes (`DROP` only
-  after F4), repair and topology operations (a lost HCD 2.0 node can then be removed with `nodetool removenode`; a DSE
-  node lost during the upgrade is removed with `nodetool assassinate` before F1, section 6; after a node lost for good,
-  a new node only once F3 has finished).
+  after F4), `TRUNCATE`, repair and topology operations (a lost HCD 2.0 node can then be removed with `nodetool
+  removenode`; a DSE node lost during the upgrade is removed with `nodetool assassinate` before F1, section 6; after a
+  node lost for good, a new node only once F3 has finished).
 
 ## <a id="s6"></a>6. Troubleshooting
 
@@ -1874,6 +1876,10 @@ Refused in the DSE 6 mode only:
   '<role>' on <resource>: storage_compatibility_mode <mode> writes only the permissions DSE has`, and a `REVOKE ALL` the
   client warning `Role '<role>' was not granted UNMASK, SELECT_MASKED on <resource>` (those two are never written in the
   mode): nothing to do.
+* `TRUNCATE` of a table of a replicated keyspace, with the freeze (`allow_ddl` lifts it too) — run it after the switch
+  to `UPGRADING`. A node rolled back to DSE (section 4) has its truncation records of before the upgrade again, applies
+  the hints from before the `TRUNCATE` that other nodes held for it, and the truncated rows come back on it, to be
+  spread by the repair after the last rollback. A `TRUNCATE` through a DSE node is not prevented and does the same.
 * `CREATE MATERIALIZED VIEW` (with or without `allow_ddl`; with `materialized_views_enabled: false`, the default, the
   client gets `Materialized views are disabled. Enable in cassandra.yaml to use.` instead, not counted) — section 0, "No
   materialized views".
