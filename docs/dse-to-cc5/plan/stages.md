@@ -6733,6 +6733,18 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
       created again once every node runs `UPGRADING`, as the code allows (`DseCompat.enabled()` gates the refusal): the
       owner's "after the upgrade" read that way, to confirm.
 
+3fw. (2026-12-11) **`TRUNCATE` of a table of a replicated keyspace joins the schema freeze.**
+   1. An upgraded node in a DSE mode refuses `TRUNCATE` of a table of a replicated keyspace (the replicated system
+      keyspaces included), through CQL and through the JMX operation `StorageService.truncate`, with the text
+      `storage_compatibility_mode <mode> refuses TRUNCATE: it is not available while the upgrade from DSE is in
+      progress`; `allow_ddl` lifts it, as for the other refusals of the freeze. A `TRUNCATE` through a DSE node is not
+      prevented. The reason: a node rolled back to DSE has its truncation records of before the upgrade again and
+      applies writes from before the `TRUNCATE` that reach it late (hints, replayed batches), so the truncated rows come
+      back on it and read repair and the next repair spread them (a `TRUNCATE` leaves no tombstone).
+   2. The documents: `RUNBOOK-DSE6.md` version 2.19, `RUNBOOK-DSE51.md` version 1.16, `CLIENTS.md` version 1.4;
+      `TRUNCATE` in the freeze, the state tables, item 5, the change freeze of the preflight, appendices A.7 and A.5,
+      `CLIENTS.md` section 4.2 and the section 6 and 7.5 tables of `PREFLIGHT.md`.
+
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
