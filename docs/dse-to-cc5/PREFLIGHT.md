@@ -766,10 +766,10 @@ inspection.
 **What it reads.** `system.local`, `system.peers`, `system_schema` and `system_auth.role_permissions` from their big
 sstables, each opened from a scratch copy; DSE's `cassandra.yaml`, `dse.yaml`, `cassandra-rackdc.properties` and
 `jvm.options` (`--jvm-options <file>`, by default next to `cassandra.yaml`; only its lines that start with `-`); the
-data, commit log and hints directories; and the metadata directory HCD 2.0 will use (DSE 5.1 has none: by default
-`/var/lib/cassandra/metadata`, or `metadata_directory` of DSE's `cassandra.yaml`, or `--metadata-dir`). **Flush
-first:** `nodetool flush system`, `nodetool flush system_schema` and `nodetool flush system_auth`, one keyspace per
-command (`SSTABLES_ONLY` names the tables).
+data, commit log and hints directories; and the metadata directory HCD 2.0 will use (DSE 5.1 has none, and its
+`cassandra.yaml` cannot set one: `/var/lib/cassandra/metadata`, or `--metadata-dir`, which every run needs when HCD
+2.0's `metadata_directory` is another directory). **Flush first:** `nodetool flush system`, `nodetool flush
+system_schema` and `nodetool flush system_auth`, one keyspace per command (`SSTABLES_ONLY` names the tables).
 
 **The report.** The header reads `DSE 5.1 preflight inspection for the upgrade to HCD 2.0`, the release line `DSE
 release: DSE 5.1.51 (release 3.11.3.5151, ...)`, the peers line `Peers in system.peers: <n>`, and the last line

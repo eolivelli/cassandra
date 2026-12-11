@@ -261,10 +261,10 @@ RUNBOOK-DSE51.md](RUNBOOK-DSE51.md#s0), with the differences of section 5 above.
 
 ## 7. Status
 
-- **Runbook version 2.11**, **not for production**: [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md), the short operator runbook, and
+- **Runbook version 2.12**, **not for production**: [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md), the short operator runbook, and
   [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md), its reference with the same section numbers: the full procedure, the
   rationale and the edge cases.
-- **DSE 5.1.51**: [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md), version 1.8, **not for production**.
+- **DSE 5.1.51**: [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md), version 1.9, **not for production**.
 - **The build.** The runbooks require the HCD 2.0 release that contains the whole DSE compatibility work, its DSE 5.1
   part included.
 
