@@ -232,6 +232,15 @@ RUNBOOK-DSE51.md](RUNBOOK-DSE51.md#s0), with the differences of section 5 above.
 
 - **Not for production.** The runbook is for review by the team of the upgrade owner, the person who decides
   for the upgrade.
+- **Not run end to end.** The test runs on real DSE nodes used earlier builds of this work, which turned the mode on
+  with a second setting beside `storage_compatibility_mode` and, from DSE 6, pinned the SAI version by hand; the single
+  setting (`DSE_6_8`, `DSE_6_9` or `DSE_5_1`), and the SAI version `DSE_6_8` and `DSE_6_9` select, rest on unit and
+  in-JVM tests only. Not validated end to end on real DSE nodes either: the switch to `UPGRADING` and then `NONE`;
+  several data centers on DSE 6.8 (development runs only) and on DSE 5.1; more than three nodes in a data center; EC2
+  snitches; the fill of the permissions index by the nodes (F4; unit and in-JVM tests only); the rollback of a DSE 5.1
+  node refused at its start (the refusal itself has in-JVM tests, and the rollback check's count of the commit log
+  entries such a start leaves has unit tests; the procedure has not run); the Paxos rollback tool with several data
+  centers (unit tests only).
 - **DSE core only.** DSE Search, Graph, Analytics, DSEFS/CFS and Advanced Replication are not supported.
 - **Materialized views are dropped** on DSE before the upgrade; the base tables keep their data. The preflight tool
   blocks on them.
@@ -284,8 +293,8 @@ RUNBOOK-DSE51.md](RUNBOOK-DSE51.md#s0), with the differences of section 5 above.
 ## 9. Code areas
 
 The code of this work, by area. Java classes are named by their path under `src/java/org/apache/cassandra/`, for
-example `net/Message`; other files by their path from the top of the repository. The "shared path" entries are where a
-reviewer should look hardest.
+example `net/Message`; other files by their path from the top of the repository. The "shared path" entries name code
+that also runs outside the DSE modes.
 
 | Area | What it does | Main code | Risk outside the modes |
 |---|---|---|---|
