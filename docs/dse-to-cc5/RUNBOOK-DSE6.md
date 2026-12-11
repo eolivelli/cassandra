@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.16)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.17)
 
-> **Version 2.16, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
+> **Version 2.17, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
 > to check it, and when to stop.
 >
 > **Upgrading from DSE 5.1?** This runbook covers the upgrade from DSE 6.8 and 6.9 only. The upgrade from DSE 5.1.51
@@ -349,15 +349,14 @@ ready (step 0b):
    `require_client_auth: true`, `usercert` and `userkey` (a client certificate the nodes trust, and its key); `<port>`
    is the main port the clients use (the `-Dcassandra.native_transport_port=` value when DSE's command line sets it,
    otherwise `native_transport_port`). The check passes only if the query returns a row. `ss -tln` on the node no longer
-   lists the second port. Then tell the teams to start the clients of the second port on `native_transport_port`, and
-   have them confirm that they connect.
+   lists the second port. Then tell the teams to start the clients of the second port on `<port>`, and have them
+   confirm that they connect.
 
 The preflight does not check it: on every DSE node, `grep -nE '^\s*native_transport_port(_ssl)?:'
-/etc/dse/cassandra/cassandra.yaml` must show no `native_transport_port_ssl` with another port. DSE reads that port only
-from `cassandra.yaml`, but `-Dcassandra.native_transport_port=` on the command line of the running DSE process (appendix
-A.11) overrides the main port, so a `native_transport_port_ssl` equal to the file's main port is a second port when that
-option names another. The main port the clients use is that option's value when it is set: carry that value as HCD 2.0's
-`native_transport_port` (section 3b step 3).
+/etc/dse/cassandra/cassandra.yaml` must show no `native_transport_port_ssl`, or one equal to the main port DSE serves:
+the `-Dcassandra.native_transport_port=` value when the command line of the running DSE process sets one (appendix A.11
+prints it), otherwise the file's `native_transport_port`. DSE reads `native_transport_port_ssl` only from the file.
+Carry that main port as HCD 2.0's `native_transport_port` (section 3b step 3).
 
 <a id="s1-order"></a>**Order of work.** The items below keep their numbers, which are not the order in which they
 are done. Do them in this order:
@@ -2006,10 +2005,10 @@ It warns `INTERNODE_TLS` when the DSE nodes differ in `internode_encryption` or,
 make them equal on DSE.
 
 The tool reads `cassandra.yaml` only. So, before the first upgrade, on every DSE node while DSE runs, check by hand: (1)
-DSE's command line: as root, take the pid listening on DSE's client port (`ss -Htlnp 'sport = :<port>'`, `<port>` the
-main port the clients use: the `-Dcassandra.native_transport_port=` value when DSE's command line sets it, otherwise the
-file's `native_transport_port`, 9042 by default), then `tr '\0' ' ' < /proc/<pid>/cmdline | grep -oE
-'cassandra\.(ssl_)?storage_port=[^ ]*'` prints nothing, or only values equal to the file's: each
+DSE's command line: as root, take the pid of DSE's Java process (`ss -Htlnp` lists each listening port with its
+process), then `tr '\0' ' ' < /proc/<pid>/cmdline | grep -oE
+'cassandra\.((ssl_)?storage_port|native_transport_port)=[^ ]*'` prints nothing, or a `cassandra.native_transport_port=`
+value (the main port DSE serves: section 1, "One native port"), or storage port values equal to the file's: each
 `cassandra.storage_port=` value equal to the `storage_port` of its `cassandra.yaml` (7000 if it sets none) and, with
 internode encryption, each `cassandra.ssl_storage_port=` value equal to its `ssl_storage_port` (7001 if it sets none),
 the same on every DSE node (DSE honours both options over the file); (2) the port DSE listens on: `grep 'Starting

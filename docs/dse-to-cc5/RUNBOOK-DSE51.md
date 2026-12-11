@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.13)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.14)
 
-> **Version 1.13, not for production.** It is the operator's text for the upgrade from DSE 5.1.51; the upgrade from DSE
+> **Version 1.14, not for production.** It is the operator's text for the upgrade from DSE 5.1.51; the upgrade from DSE
 > 6.8 or 6.9 is [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md), which this file follows in its structure and cites where a step is
 > the same.
 
@@ -276,8 +276,9 @@ describecluster` shows one schema version. The tool reads `cassandra.yaml` and `
 command line of the running DSE process (as root, `tr '\0' ' ' < /proc/<pid>/cmdline`, the pid listening on DSE's client
 port) the JVM options set elsewhere (`cassandra-env.sh`, `JVM_OPTS`, `JVM_EXTRA_OPTS`, `/etc/default/dse`): no
 `-Dcassandra.start_rpc=true`, no `-Dcassandra.force_3_0_protocol_version=true`, no `-Denable-old-dse-state=true`, and
-each `-Dcassandra.storage_port=` or `-Dcassandra.ssl_storage_port=` equal to the file's value, and no
-`-Dcassandra.native_transport_port=` other than the file's value (item 4). Collect every node's report into one
+each `-Dcassandra.storage_port=` or `-Dcassandra.ssl_storage_port=` equal to the file's value; a
+`-Dcassandra.native_transport_port=` is the main port DSE serves, which HCD 2.0 takes, and the file's
+`native_transport_port_ssl` is then unset or equal to it (item 4). Collect every node's report into one
 directory and run `dsepreflight --aggregate <directory>` with the same release of the tool: it exits 1 unless every
 report can be read and is ready, the reports come from one cluster, with one report per node, one release (5.1.51), one
 schema version and one `storage_port`, and there is a report for every DSE node of `system.peers`. The aggregate checks
@@ -383,7 +384,7 @@ window; step 4 restarts every node with `native_transport_port_ssl` removed and 
 `client_encryption_options` while plain-text clients remain (HCD 2.0 carries it; set `optional: false` only once every
 client uses TLS); the clients of the second port wait until the last restart; then the TLS check of each node, with
 `cqlsh --ssl` from a client host as that section's step 3 says; then the teams start the clients of the second port on
-`native_transport_port` and confirm that they connect. Change the port only after the switch to `UPGRADING`.
+the main port checked there and confirm that they connect. Change the port only after the switch to `UPGRADING`.
 
 <a id="s1-item5"></a>**5. No topology or schema changes** for the whole mixed phase: no node added, replaced,
 decommissioned, removed or moved (a node lost for good: section 6), no data center added, no repair, no `import`,
