@@ -14,10 +14,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook reference: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (for version 2.11)
+# <a id="header"></a>Runbook reference: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (for version 2.12)
 
 > **This is the reference, not the operator runbook.** The operator runbook is [`RUNBOOK-DSE6.md`](RUNBOOK-DSE6.md),
-> version 2.11, not for production, with only what the operator does; each of its sections links to the matching part of
+> version 2.12, not for production, with only what the operator does; each of its sections links to the matching part of
 > this file, and both files use the same anchor ids and the same section, item, step and check numbers. This file holds
 > the full procedure with its rationale and the edge cases. A reference in the text below to a section, item, step or
 > check, or to "this runbook", is to this file.
@@ -793,9 +793,11 @@ Then section 3 for the first node.
    - run it, then check that no flag is left on. `cqlsh -f` goes on after a failed statement and prints its error as a
      line `nodesync-off.cql:<n>:<error>`: the first `grep -c` counts those lines and must print `0`, and
      `nodesync-off-output.txt` must hold nothing but `Warnings :` blocks and, with `-p`, cqlsh's warning that a password
-     on the command line can be insecure (a `Connection error` means nothing ran). `Warnings :` blocks are not errors.
-     In the check, the next number must be `0` and the last at least the line count of `nodesync-off.cql`. Keep the
-     files of this item with the preflight reports: they record what was altered and checked:
+     on the command line can be insecure, and the line `WARNING: cqlsh was built against <x>, but this server is <y>.
+     All features may not work!` when the `cqlsh` used is not DSE's own (HCD 2.0's, for example) (a `Connection error`
+     means nothing ran). `Warnings :` blocks are not errors. In the check, the next number must be `0` and the last at
+     least the line count of `nodesync-off.cql`. Keep the files of this item with the preflight reports: they record
+     what was altered and checked:
      ```
      cqlsh <node> -f nodesync-off.cql > nodesync-off-output.txt 2>&1; grep -c '^nodesync-off\.cql:[0-9]*:' nodesync-off-output.txt
      cqlsh <node> -e "SELECT keyspace_name, table_name, nodesync FROM system_schema.tables;" > nodesync-after.txt
@@ -845,12 +847,14 @@ Then section 3 for the first node.
      is after the start of this repair. DSE writes one row per keyspace for each node's run, even when every table of
      the keyspace was skipped: `columnfamily_names` `{''}` then means that no table was repaired. A keyspace with one
      replica gets no row (`Replication factor is 1. No repair is needed`). In the `nodetool` output only the keyspaces
-     with a repaired table print `Repair session … finished`. In each keyspace with more than one replica, every table
-     of `nodesync-off.cql` (user tables and tables of DSE's keyspaces) must be in the `columnfamily_names` of its
-     keyspace's row for every node's run (`system_distributed`'s rows come from the `system_distributed` runs). If a
-     user table was skipped, do not start the upgrade: turn its flag off as above, then run item 0 (new preflight
-     reports, a new recorded schema version) and this repair again. If a table of DSE's keyspaces was skipped, do not
-     start the upgrade: report it to the upgrade owner.
+     with a repaired table print `Repair session … finished`. In each keyspace with more than one replica (the
+     replication as it is now, after item 7: run `SELECT keyspace_name, replication FROM system_schema.keyspaces;` again
+     rather than reading `keyspaces.txt`, saved before item 7 raised the replication of `system_auth` and
+     `dse_security`), every table of `nodesync-off.cql` (user tables and tables of DSE's keyspaces) must be in the
+     `columnfamily_names` of its keyspace's row for every node's run (`system_distributed`'s rows come from the
+     `system_distributed` runs). If a user table was skipped, do not start the upgrade: turn its flag off as above, then
+     run item 0 (new preflight reports, a new recorded schema version) and this repair again. If a table of DSE's
+     keyspaces was skipped, do not start the upgrade: report it to the upgrade owner.
 7. <a id="s1-item7"></a>**The replication of the replicated system keyspaces** (with one data center, `system_auth`
    only). Done at step 3b of the order of work, after item 6's first part and before item 0. Every data center must hold
    replicas of `system_auth`: with several data centers, on `NetworkTopologyStrategy` listing each; with one,

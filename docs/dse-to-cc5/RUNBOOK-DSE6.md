@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.11)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.12)
 
-> **Version 2.11, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
+> **Version 2.12, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
 > to check it, and when to stop. Each section ends with a "Details" link to the reference, with the rationale and the
 > edge cases: [`RUNBOOK-REFERENCE.md`](RUNBOOK-REFERENCE.md). Section, item, step and check numbers are the same in both
 > files.
@@ -475,8 +475,10 @@ no NodeSync: so turn the flag off on **every table of the replicated keyspaces**
      Each line reads `ALTER TABLE "<keyspace>"."<table>" WITH nodesync = {'enabled': 'false'};`; read the list (user
      tables and DSE's; 25 of DSE's on a fresh DSE 6.9.26 cluster);
    - run it and check: the first `grep -c` must print `0`, `nodesync-off-output.txt` must hold nothing but `Warnings :`
-     blocks (and, with `-p`, cqlsh's password warning; a `Connection error` means nothing ran); in the check, the next
-     number must be `0` and the last at least the line count of `nodesync-off.cql`:
+     blocks (and, with `-p`, cqlsh's password warning, and the line `WARNING: cqlsh was built against <x>, but this
+     server is <y>.  All features may not work!` when the `cqlsh` used is not DSE's own (HCD 2.0's, for example); a
+     `Connection error` means nothing ran); in the check, the next number must be `0` and the last at least the line
+     count of `nodesync-off.cql`:
      ```
      cqlsh <node> -f nodesync-off.cql > nodesync-off-output.txt 2>&1; grep -c '^nodesync-off\.cql:[0-9]*:' nodesync-off-output.txt
      cqlsh <node> -e "SELECT keyspace_name, table_name, nodesync FROM system_schema.tables;" > nodesync-after.txt
@@ -501,10 +503,12 @@ must finish within the smallest `gc_grace_seconds` of the tables that take delet
 to fit. Then check what it covered: the `Skipping anti-entropy repair on tables with NodeSync enabled` lines of the
 outputs, and, in `cqlsh` on a DSE node, `CONSISTENCY ALL;` then `SELECT keyspace_name, columnfamily_names, started_at,
 finished_at FROM system_distributed.parent_repair_history;`, keeping the rows started after this repair: in each
-keyspace with more than one replica, every table of `nodesync-off.cql` must be in its keyspace's `columnfamily_names`
-for every node's run (`{''}` means nothing was repaired). If a user table was skipped, do not start the upgrade: turn
-its flag off, then run item 0 and this repair again. If a table of DSE's keyspaces was skipped, do not start the
-upgrade: report it to the upgrade owner.
+keyspace with more than one replica (the replication as it is now, after item 7: run `SELECT keyspace_name, replication
+FROM system_schema.keyspaces;` again rather than reading `keyspaces.txt`, saved before item 7 raised the replication of
+`system_auth` and `dse_security`), every table of `nodesync-off.cql` must be in its keyspace's `columnfamily_names` for
+every node's run (`{''}` means nothing was repaired). If a user table was skipped, do not start the upgrade: turn its
+flag off, then run item 0 and this repair again. If a table of DSE's keyspaces was skipped, do not start the upgrade:
+report it to the upgrade owner.
 
 <a id="s1-item7"></a>**7. The replication of the replicated system keyspaces** (with one data center, `system_auth`
 only). At step 3b of the order of work. HCD 2.0 reads roles and permissions at `auth_read_consistency_level`
