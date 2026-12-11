@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.12)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.13)
 
-> **Version 1.12, not for production.** It is the operator's text for the upgrade from DSE 5.1.51; the upgrade from DSE
+> **Version 1.13, not for production.** It is the operator's text for the upgrade from DSE 5.1.51; the upgrade from DSE
 > 6.8 or 6.9 is [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md), which this file follows in its structure and cites where a step is
 > the same.
 
@@ -373,8 +373,9 @@ connected: check on every node, before the restart, that the JMX gauge `connecte
 <a id="s1-item4"></a>**4. One native port.** DSE 5.1.51 announces no native port per node, so drivers use one port for
 every node, and every upgraded node must keep the `native_transport_port` of the DSE 5.1 nodes until the switch to
 `UPGRADING`. A cluster with a second port (`native_transport_port_ssl`) moves to a single port on DSE 5.1 before the
-first node; the preflight blocks while two ports are set (`NATIVE_PORTS`). DSE 5.1.51 serves the two ports as DSE 6
-does, so the move is the client cutover of [RUNBOOK-DSE6.md section 1, "One native
+first node; the preflight blocks while two ports are set in `cassandra.yaml` (`NATIVE_PORTS`), and reads that file only:
+the command line of the running DSE process is checked as the section below says. DSE 5.1.51 serves the two ports as DSE
+6 does, so the move is the client cutover of [RUNBOOK-DSE6.md section 1, "One native
 port"](RUNBOOK-DSE6.md#s1-native-port), done in the restarts of step 4 of the order of work: the teams confirm that the
 clients of the second port, with TLS or not, are ready to connect to `native_transport_port` (step 0b) and agree on a
 window; step 4 restarts every node with `native_transport_port_ssl` removed and `optional: true` under
@@ -465,7 +466,7 @@ user DSE runs as (`cassandra` for a package install). Keep the tarball file on t
   nothing.
 - <a id="s3a-p5"></a>P5. `nodetool compactionstats` shows no Validation or Anticompaction, and `nodetool netstats` says
   `Not sending any streams`.
-- <a id="s3a-p6"></a>P6. `nodetool compatstatus` on every upgraded node: `Storage compatibility mode : DSE_5_1`, and
+- <a id="s3a-p6"></a>P6. `nodetool compatstatus` on every upgraded node: `Storage compatibility mode   : DSE_5_1`, and
   under `DSE peers` one line per DSE 5.1 node, `<address>:<port> release 3.11.3.5151, NET_VERSION 11`, followed by `,
   DSE 5.1.51` when the node gossips its DSE version; `NET_VERSION unknown`, with possibly `release unknown` and no `,
   DSE …` part, for a DSE 5.1 node whose gossip has not reached this node yet: check again; no `schema push (ignored)`

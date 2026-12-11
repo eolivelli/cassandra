@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.15)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.16)
 
-> **Version 2.15, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
+> **Version 2.16, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
 > to check it, and when to stop.
 >
 > **Upgrading from DSE 5.1?** This runbook covers the upgrade from DSE 6.8 and 6.9 only. The upgrade from DSE 5.1.51
@@ -44,12 +44,13 @@ first start in `UPGRADING` ending its way back to DSE. A later rolling restart s
 1. **Prepare the cluster, on DSE** (section 1, "Security first", appendices B and C): the latest DSE 6.8 or 6.9 patch
    release on every node; remove what HCD 2.0 does not support (DSE features outside DSE core, `RESTRICT`, row-level
    access control, scheme permissions, materialized views, the `VECTOR` columns of DSE 6.9; a second native port removed
-   in a client cutover agreed with the application teams (section 1, "One native port")); pin the drivers to native
-   protocol V4; turn off the NodeSync flag of every replicated table; note the storage mode of the DSE release (section
-   2); restart every DSE node once if these changes touched `dse.yaml` or `cassandra.yaml` (step 2 of the order of
-   work), with DSE's legacy TLS port turned on if internode TLS runs on DSE 6.9; `system_auth` with replicas in every
-   data center (three, or as many as the nodes, recommended), with several data centers on `NetworkTopologyStrategy`
-   with the other replicated system keyspaces too, and repaired once changed (item 7).
+   in a client cutover agreed with the application teams (section 1, "One native port")); pin the drivers, and every
+   `cqlsh` that runs `COPY`, to native protocol V4; turn off the NodeSync flag of every replicated table; note the
+   storage mode of the DSE release (section 2); restart every DSE node once if these changes touched `dse.yaml` or
+   `cassandra.yaml` (step 2 of the order of work), with DSE's legacy TLS port turned on if internode TLS runs on DSE
+   6.9; `system_auth` with replicas in every data center (three, or as many as the nodes, recommended), with several
+   data centers on `NetworkTopologyStrategy` with the other replicated system keyspaces too, and repaired once changed
+   (item 7).
 2. **Run the preflight on every DSE node** until every node and the aggregate are `READY`; record the schema version;
    turn the NodeSync service off; run the full repair right before the first node (section 1, items 0, 3 and 6).
 3. **Upgrade the nodes one at a time** (section 3), one data center at a time, the seeds last in each: stage HCD 2.0
@@ -329,10 +330,11 @@ does not carry it. A cluster whose DSE nodes set `native_transport_port_ssl` to 
 `native_transport_port` moves to one port on DSE before item 0. While the two differ, DSE serves `native_transport_port`
 in plain text only, whatever `client_encryption_options.optional` says, and `native_transport_port_ssl` with TLS (and,
 with `optional: true`, in plain text too); with one port, and `enabled: true` and `optional: true` under
-`client_encryption_options`, it serves both on `native_transport_port`. So each restart of the move closes the second
-port of the restarted node, and every client of that port, with TLS or not, changes to `native_transport_port`: a client
-cutover, planned with the application teams ([CLIENTS.md](CLIENTS.md) section 3.5), done in the restarts of step 2 of
-the order of work, which starts only once each team has confirmed it is ready (step 0b):
+`client_encryption_options`, it serves both on `native_transport_port` (with `optional: false`, TLS only). So each
+restart of the move closes the second port of the restarted node, and every client of that port, with TLS or not,
+changes to `native_transport_port`: a client cutover, planned with the application teams ([CLIENTS.md](CLIENTS.md)
+section 3.5), done in the restarts of step 2 of the order of work, which starts only once each team has confirmed it is
+ready (step 0b):
 1. The teams prepare each client of the second port to connect to `native_transport_port` (its contact points and port;
    its TLS settings unchanged), and agree on a window for step 2.
 2. In that window, step 2 restarts every DSE node with `native_transport_port_ssl` removed and, under
@@ -348,8 +350,11 @@ the order of work, which starts only once each team has confirmed it is ready (s
    connect.
 
 The preflight does not check it: on every DSE node, `grep -nE '^\s*native_transport_port(_ssl)?:'
-/etc/dse/cassandra/cassandra.yaml` must show no `native_transport_port_ssl` with another port, and the command line of
-the running DSE process (appendix A.11) no `-Dcassandra.native_transport_port_ssl=`.
+/etc/dse/cassandra/cassandra.yaml` must show no `native_transport_port_ssl` with another port. DSE reads that port only
+from `cassandra.yaml`, but `-Dcassandra.native_transport_port=` on the command line of the running DSE process (appendix
+A.11) overrides the main port, so a `native_transport_port_ssl` equal to the file's main port is a second port when that
+option names another. The main port the clients use is that option's value when it is set: carry that value as HCD 2.0's
+`native_transport_port` (section 3b step 3).
 
 <a id="s1-order"></a>**Order of work.** The items below keep their numbers, which are not the order in which they
 are done. Do them in this order:
@@ -681,7 +686,8 @@ install). Keep the tarball file on the node until the node is upgraded: the way 
   4.0.0.<build>, NET_VERSION <n>, DSE <version>`; `NET_VERSION unknown`, with possibly `release unknown` and no `, DSE
   …` part, for a DSE node whose gossip has not reached this node yet: check again); no `<host id>-<ts>-v1.hints` file in
   its hints directory but those for hosts not in the ring that the upgrade owner approved keeping (section 3b step 0).
-- <a id="s3a-p8"></a>P8. Every driver pins native protocol V4, as the application teams confirmed (appendix C).
+- <a id="s3a-p8"></a>P8. Every driver pins native protocol V4, and every `cqlsh` that runs `COPY`, as the application
+  teams confirmed (appendix C).
 - <a id="s3a-p9"></a>P9. Monitoring green (no failed request, no wrong read); DSE's schema version
   (`nodetool describecluster` on a DSE node) is the one written down at section 1 item 0; no upgraded node shows a
   `schema push (ignored)` line in `nodetool compatstatus` (section 0).
@@ -790,9 +796,9 @@ upgraded nodes), then `nodetool drain`; check that it succeeded (exit 0 and `DRA
    ```
 and run `systemctl daemon-reload`; `systemctl show -p RefuseManualStart dse` must print `RefuseManualStart=yes` (never
 check by starting DSE). DSE must never start on a node that runs HCD 2.0: it fails at its start on HCD 2.0's commit log
-(`Unsupported commit log version 7`). Check the staged `<hcd>` and, if a Java was staged, `<java>/bin/java -version`; if
-either is missing, put it there now from the tarball files (HCD 2.0 unpacked into `<hcd>`, owned by the OS user DSE runs
-as; never the Java as a package); only if that fails, see the way back above. If
+(`Unsupported commit log version 7 found; cannot read.`). Check the staged `<hcd>` and, if a Java was staged,
+`<java>/bin/java -version`; if either is missing, put it there now from the tarball files (HCD 2.0 unpacked into
+`<hcd>`, owned by the OS user DSE runs as; never the Java as a package); only if that fails, see the way back above. If
 `/etc/systemd/system/hcd.service.d/rolled-back.conf` exists, remove it. Create `/etc/systemd/system/hcd.service` (change
 `User`, `Group` and the paths; keep the `PATH` line with the `bin` directory of the Java HCD 2.0 runs with: `<java>` if
 one was staged, otherwise DSE's own; the heap as DSE's, or leave the two heap lines out; create `CASSANDRA_LOG_DIR`, a
@@ -870,7 +876,8 @@ addresses as DSE had them.
    * As they are, when DSE sets them: `cluster_name`, `num_tokens`, `initial_token`,
      `allocate_tokens_for_local_replication_factor`, `partitioner`, `seed_provider` (class and `seeds`),
      `listen_address`, `listen_interface`, `broadcast_address`, `rpc_address`, `storage_port`, `ssl_storage_port`,
-     `native_transport_port` (never `native_transport_port_ssl`: section 1, "One native port"),
+     `native_transport_port` (the value of `-Dcassandra.native_transport_port=` on DSE's command line when set; never
+     `native_transport_port_ssl`: section 1, "One native port"),
      `saved_caches_directory`, `cdc_raw_directory`, `internode_compression`,
      `server_encryption_options.internode_encryption`, `client_encryption_options.enabled`. Without `num_tokens` in
      DSE's file, the number of tokens the node owns (`nodetool ring` on DSE): a node does not start with another number
@@ -1289,24 +1296,25 @@ reporting EOF on it, delete that one; otherwise stop and report. Then run the un
 another file system than a data directory, each move is a copy, and a second run of the undo can delete, as a copy, a
 file that is also in the snapshot; the block copies it back when it runs again.) Then remove what HCD 2.0 left (paths
 relative to DSE's base data directory, `/var/lib/cassandra` for a package install): `commitlog/CommitLog-7-*.log` (DSE
-fails at its start on them: `Unsupported commit log version 7`), its hints `hints/*-2.hints`, `hints/*-2.crc32`,
-`hints/*-2-Statistics.hints`, `saved_caches/*`, `<first data directory>/system/_paxos_repair_state/` (empty: the block
-has moved its files into the quarantine), `metadata/nodes/.imported-by-hcd`, `metadata/nodes/.hcd-import-marker.tmp`;
-keep the `bb` sstables, DSE's own hints (`*-v1.hints` and their companions), `metadata/nodes/local` and
-`metadata/nodes/peers` (no DSE segment `CommitLog-680-*` is expected in the commit log directory: if one is there, stop
-and report), and the transaction logs `bb_txn_compaction_<id>.log` that a drain or a crash left in the table directories
-of the other keyspaces (DSE completes them at its start). Then `find <DSE's data directories> -name 'bti-*_txn_*.log'
--not -path '<quarantine>/*'` must print nothing: such a log is not expected (in the DSE 6 mode the node, and the offline
-tools run with its `cassandra.yaml`, name their logs for DSE; such a log comes only from HCD 2.0 run outside the mode,
-such as an offline tool run with another `cassandra.yaml`: section 3b, "Offline sstable tools"), and DSE ignores it,
-loading the sstables its transaction made obsolete next to the new ones. If it prints a log, stop and report before
-starting DSE; only with the upgrade owner's go-ahead, complete it by hand: when its last line starts with `COMMIT:`,
-delete the files of each sstable a `REMOVE:` line names, then the log; otherwise the files of each sstable an `ADD:`
-line names, then the log. Restore DSE's configuration; remove `/etc/systemd/system/dse.service.d/hcd-upgraded.conf`;
-`systemctl daemon-reload && systemctl enable dse`; start DSE. **With internode TLS on DSE 6.9 and without DSE's legacy
-TLS port:** T0 before starting DSE, T1 to T3 as soon as it has started, then the rest below. **With several data
-centers**, finish this node's data center before any other (section 3). **After the last rollback**, with or without
-internode TLS, every DSE node is restarted before any repair or other operation (the end of this section).
+fails at its start on them: `Unsupported commit log version 7 found; cannot read.`), its hints `hints/*-2.hints`,
+`hints/*-2.crc32`, `hints/*-2-Statistics.hints`, `saved_caches/*`, `<first data directory>/system/_paxos_repair_state/`
+(empty: the block has moved its files into the quarantine), `metadata/nodes/.imported-by-hcd`,
+`metadata/nodes/.hcd-import-marker.tmp`; keep the `bb` sstables, DSE's own hints (`*-v1.hints` and their companions),
+`metadata/nodes/local` and `metadata/nodes/peers` (no DSE segment `CommitLog-680-*` is expected in the commit log
+directory: if one is there, stop and report), and the transaction logs `bb_txn_compaction_<id>.log` that a drain or a
+crash left in the table directories of the other keyspaces (DSE completes them at its start). Then `find <DSE's data
+directories> -name 'bti-*_txn_*.log' -not -path '<quarantine>/*'` must print nothing: such a log is not expected (in the
+DSE 6 mode the node, and the offline tools run with its `cassandra.yaml`, name their logs for DSE; such a log comes only
+from HCD 2.0 run outside the mode, such as an offline tool run with another `cassandra.yaml`: section 3b, "Offline
+sstable tools"), and DSE ignores it, loading the sstables its transaction made obsolete next to the new ones. If it
+prints a log, stop and report before starting DSE; only with the upgrade owner's go-ahead, complete it by hand: when its
+last line starts with `COMMIT:`, delete the files of each sstable a `REMOVE:` line names, then the log; otherwise the
+files of each sstable an `ADD:` line names, then the log. Restore DSE's configuration; remove
+`/etc/systemd/system/dse.service.d/hcd-upgraded.conf`; `systemctl daemon-reload && systemctl enable dse`; start DSE.
+**With internode TLS on DSE 6.9 and without DSE's legacy TLS port:** T0 before starting DSE, T1 to T3 as soon as it has
+started, then the rest below. **With several data centers**, finish this node's data center before any other (section
+3). **After the last rollback**, with or without internode TLS, every DSE node is restarted before any repair or other
+operation (the end of this section).
 
 <a id="s4-logs"></a>**What to expect in the logs at DSE's start.** The rolled-back node logs at most one ERROR
 `Unexpected error while negotiating internode protocol handshake` per upgraded node; none when no other node runs HCD
