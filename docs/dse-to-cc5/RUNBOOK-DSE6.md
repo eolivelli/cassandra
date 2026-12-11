@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.16)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.17)
 
-> **Version 2.16, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
+> **Version 2.17, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
 > to check it, and when to stop.
 >
 > **Upgrading from DSE 5.1?** This runbook covers the upgrade from DSE 6.8 and 6.9 only. The upgrade from DSE 5.1.51
@@ -327,37 +327,35 @@ TLS on port <port>` (appendix A.9).
 
 <a id="s1-native-port"></a>**One native port** (required). HCD 2.0 deprecates a second native port
 (`native_transport_port_ssl`), which does not work properly in a cluster of more than one node, and section 3b step 3
-does not carry it. A cluster whose DSE nodes set `native_transport_port_ssl` to another port than
-`native_transport_port` moves to one port on DSE before item 0. While the two differ, DSE serves `native_transport_port`
-in plain text only, whatever `client_encryption_options.optional` says, and `native_transport_port_ssl` with TLS (and,
-with `optional: true`, in plain text too); with one port, and `enabled: true` and `optional: true` under
-`client_encryption_options`, it serves both on `native_transport_port` (with `optional: false`, TLS only). So each
-restart of the move closes the second port of the restarted node, and every client of that port, with TLS or not,
-changes to `native_transport_port`: a client cutover, planned with the application teams ([CLIENTS.md](CLIENTS.md)
-section 3.5), done in the restarts of step 2 of the order of work, which starts only once each team has confirmed it is
-ready (step 0b):
-1. The teams prepare each client of the second port to connect to `native_transport_port` (its contact points and port;
-   its TLS settings unchanged), and agree on a window for step 2.
+does not carry it. A cluster whose DSE nodes set `native_transport_port_ssl` to a port other than the main port DSE
+serves (below) moves to one port on DSE before item 0. While the two differ, DSE serves the main port in plain text
+only, whatever `client_encryption_options.optional` says, and `native_transport_port_ssl` with TLS (and, with `optional:
+true`, in plain text too); with one port, and `enabled: true` and `optional: true` under `client_encryption_options`, it
+serves both on the main port (with `optional: false`, TLS only). So each restart of the move closes the second port of
+the restarted node, and every client of that port, with TLS or not, changes to the main port: a client cutover, planned
+with the application teams ([CLIENTS.md](CLIENTS.md) section 3.5), done in the restarts of step 2 of the order of work,
+which starts only once each team has confirmed it is ready (step 0b):
+1. The teams prepare each client of the second port to connect to the main port (step 3's `<port>`) (its contact points
+   and port; its TLS settings unchanged), and agree on a window for step 2.
 2. In that window, step 2 restarts every DSE node with `native_transport_port_ssl` removed and, under
    `client_encryption_options`, `optional: true` while plain-text clients remain (HCD 2.0 carries it; set `optional:
    false` only once every client uses TLS). From the first restart a client of the second port reaches only the nodes
-   not restarted yet: the teams stop those clients, or accept their failures, until step 3. The clients of
-   `native_transport_port` keep working.
+   not restarted yet: the teams stop those clients, or accept their failures, until step 3. The clients of the main port
+   keep working.
 3. After step 2's last restart, check every DSE node from a client host, at the address the clients use for it: `cqlsh
    --ssl <address> <port> -e 'SELECT release_version FROM system.local;'` (with `-u <role>` when authentication is on),
    the `[ssl]` section of `cqlshrc` naming `certfile` (the CA of the nodes' certificates) and, with
    `require_client_auth: true`, `usercert` and `userkey` (a client certificate the nodes trust, and its key); `<port>`
    is the main port the clients use (the `-Dcassandra.native_transport_port=` value when DSE's command line sets it,
    otherwise `native_transport_port`). The check passes only if the query returns a row. `ss -tln` on the node no longer
-   lists the second port. Then tell the teams to start the clients of the second port on `native_transport_port`, and
-   have them confirm that they connect.
+   lists the second port. Then tell the teams to start the clients of the second port on `<port>`, and have them
+   confirm that they connect.
 
 The preflight does not check it: on every DSE node, `grep -nE '^\s*native_transport_port(_ssl)?:'
-/etc/dse/cassandra/cassandra.yaml` must show no `native_transport_port_ssl` with another port. DSE reads that port only
-from `cassandra.yaml`, but `-Dcassandra.native_transport_port=` on the command line of the running DSE process (appendix
-A.11) overrides the main port, so a `native_transport_port_ssl` equal to the file's main port is a second port when that
-option names another. The main port the clients use is that option's value when it is set: carry that value as HCD 2.0's
-`native_transport_port` (section 3b step 3).
+/etc/dse/cassandra/cassandra.yaml` must show no `native_transport_port_ssl`, or one equal to the main port DSE serves:
+the `-Dcassandra.native_transport_port=` value when the command line of the running DSE process sets one (appendix A.11
+prints it), otherwise the file's `native_transport_port`. DSE reads `native_transport_port_ssl` only from the file.
+Carry that main port as HCD 2.0's `native_transport_port` (section 3b step 3).
 
 <a id="s1-order"></a>**Order of work.** The items below keep their numbers, which are not the order in which they
 are done. Do them in this order:
@@ -2006,14 +2004,15 @@ It warns `INTERNODE_TLS` when the DSE nodes differ in `internode_encryption` or,
 make them equal on DSE.
 
 The tool reads `cassandra.yaml` only. So, before the first upgrade, on every DSE node while DSE runs, check by hand: (1)
-DSE's command line: as root, take the pid listening on DSE's client port (`ss -Htlnp 'sport = :<port>'`, `<port>` the
-main port the clients use: the `-Dcassandra.native_transport_port=` value when DSE's command line sets it, otherwise the
-file's `native_transport_port`, 9042 by default), then `tr '\0' ' ' < /proc/<pid>/cmdline | grep -oE
-'cassandra\.(ssl_)?storage_port=[^ ]*'` prints nothing, or only values equal to the file's: each
-`cassandra.storage_port=` value equal to the `storage_port` of its `cassandra.yaml` (7000 if it sets none) and, with
-internode encryption, each `cassandra.ssl_storage_port=` value equal to its `ssl_storage_port` (7001 if it sets none),
-the same on every DSE node (DSE honours both options over the file); (2) the port DSE listens on: `grep 'Starting
-Messaging Service on' <DSE's log directory>/system.log` (if it prints nothing, the rotated archives, newest first:
+DSE's command line: as root, take the pid of DSE's Java process (`ss -Htlnp` lists each listening port with its
+process), then `tr '\0' ' ' < /proc/<pid>/cmdline | grep -oE
+'cassandra\.((ssl_)?storage_port|native_transport_port)=[^ ]*'` prints, besides at most one
+`cassandra.native_transport_port=` value (the main port DSE serves: section 1, "One native port"), only storage port
+values equal to the file's: each `cassandra.storage_port=` value equal to the `storage_port` of its `cassandra.yaml`
+(7000 if it sets none) and, with internode encryption, each `cassandra.ssl_storage_port=` value equal to its
+`ssl_storage_port` (7001 if it sets none), the same on every DSE node (DSE honours both options over the file); (2)
+the port DSE listens on: `grep 'Starting Messaging Service on' <DSE's log directory>/system.log` (if it prints nothing,
+the rotated archives, newest first:
 `unzip -p <DSE's log directory>/system.log.1.zip | grep 'Starting Messaging Service on'`, then `system.log.2.zip` and so
 on, stopping at the first that prints a line; if none does, (1) is the only check). grep prints every start's lines, the
 last start's last. In the last start's lines, whatever their number and order, compare the port of the line that is not
@@ -2053,7 +2052,7 @@ Everything below is done on DSE, before section 1 item 0. "Blocks" means the pre
 | sstables DSE 6 did not write, or `big` sstables | `nodetool upgradesstables` on DSE (P5) | blocks [`SSTABLE_FORMAT`] |
 | Internode TLS on DSE 6.9.7+ without DSE's legacy TLS port | `enable_legacy_ssl_storage_port: true` on every DSE node, at the restarts of step 2 or a rolling restart of its own (section 1, "Internode TLS on DSE 6.9"); in the mixed phase, report to the upgrade owner first (section 3b step 3); check DSE's JVM options by hand (appendix A.11) | blocks [`INTERNODE_TLS`] |
 | `hints_compression` in DSE's `cassandra.yaml`, or DSE hints files written compressed or encrypted | remove the key with the restarts of step 2; with every node up, wait until DSE has delivered the files written before (section 1, "Required DSE release"); for encrypted files, `enabled: false` under `system_info_encryption` in `dse.yaml` with the same restart, then, once DSE runs with it off on every node, `nodetool upgradesstables -a system batches paxos` and `nodetool upgradesstables -a system_backups` on every node (the row above), and the same wait with the whole `system_key_directory` still in place | blocks [`HINTS_COMPRESSION`] |
-| A second native port (`native_transport_port_ssl` set to another port) | the client cutover to `native_transport_port` in the restarts of step 2 (section 1, "One native port") | not checked: the `grep` of section 1, "One native port" |
+| A second native port (`native_transport_port_ssl` set to another port) | the client cutover to the main port in the restarts of step 2 (section 1, "One native port") | not checked: the `grep` of section 1, "One native port" |
 | A DSE release other than 6.8/6.9, or several releases | one DSE 6.8 or 6.9 release on every node (6.9 preferred) | blocks [`DSE_RELEASE`, `MIXED_RELEASES`] |
 | DSE nodes that differ in `storage_port` (none set counts as 7000) | the same `storage_port` in every DSE node's `cassandra.yaml`, the one DSE runs with; DSE's JVM options checked by hand (appendix A.11) | blocks [`MIXED_STORAGE_PORTS`] |
 | Proxy login or proxy execution used by applications | make the applications log in as the role they need | warns [`PROXY_GRANT`] |

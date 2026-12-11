@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.13)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.14)
 
-> **Version 1.13, not for production.** It is the operator's text for the upgrade from DSE 5.1.51; the upgrade from DSE
+> **Version 1.14, not for production.** It is the operator's text for the upgrade from DSE 5.1.51; the upgrade from DSE
 > 6.8 or 6.9 is [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md), which this file follows in its structure and cites where a step is
 > the same.
 
@@ -276,21 +276,22 @@ describecluster` shows one schema version. The tool reads `cassandra.yaml` and `
 command line of the running DSE process (as root, `tr '\0' ' ' < /proc/<pid>/cmdline`, the pid listening on DSE's client
 port) the JVM options set elsewhere (`cassandra-env.sh`, `JVM_OPTS`, `JVM_EXTRA_OPTS`, `/etc/default/dse`): no
 `-Dcassandra.start_rpc=true`, no `-Dcassandra.force_3_0_protocol_version=true`, no `-Denable-old-dse-state=true`, and
-each `-Dcassandra.storage_port=` or `-Dcassandra.ssl_storage_port=` equal to the file's value, and no
-`-Dcassandra.native_transport_port=` other than the file's value (item 4). Collect every node's report into one
-directory and run `dsepreflight --aggregate <directory>` with the same release of the tool: it exits 1 unless every
-report can be read and is ready, the reports come from one cluster, with one report per node, one release (5.1.51), one
-schema version and one `storage_port`, and there is a report for every DSE node of `system.peers`. The aggregate checks
-neither the age of the reports nor the tool release that wrote them; there is no time limit (collection may take days):
-use one release of the tool for every report and the aggregate, take the reports once the change freeze has begun (no
-schema, role or permission, topology or configuration change from the first report to the end of the upgrade), take a
-node's report again if it was restarted with a changed configuration or if the schema, permissions or topology changed
-after it, keep one file per node named by its address, and run the aggregate on the complete set just before the first
-node is upgraded ([PREFLIGHT.md](PREFLIGHT.md), "Collecting the reports of a large cluster"; the aggregate on a partial
-set lists the nodes still missing as `MISSING_REPORT`). Write down that schema version. Do not start the upgrade while
-any node or the aggregate reports a blocking finding: resolve each as [PREFLIGHT.md](PREFLIGHT.md) section 7 says for
-its code (the tool prints the code and the values found, no remedy). The report names the setting to use
-(`storage_compatibility_mode to set: DSE_5_1`); the other settings to carry into HCD 2.0 are those of section 3b step 3.
+each `-Dcassandra.storage_port=` or `-Dcassandra.ssl_storage_port=` equal to the file's value; a
+`-Dcassandra.native_transport_port=` is the main port DSE serves, carried as HCD 2.0's `native_transport_port`, and the
+file then sets no `native_transport_port_ssl` (item 4). Collect every node's report into one directory and run
+`dsepreflight --aggregate <directory>` with the same release of the tool: it exits 1 unless every report can be read and
+is ready, the reports come from one cluster, with one report per node, one release (5.1.51), one schema version and one
+`storage_port`, and there is a report for every DSE node of `system.peers`. The aggregate checks neither the age of the
+reports nor the tool release that wrote them; there is no time limit (collection may take days): use one release of the
+tool for every report and the aggregate, take the reports once the change freeze has begun (no schema, role or
+permission, topology or configuration change from the first report to the end of the upgrade), take a node's report
+again if it was restarted with a changed configuration or if the schema, permissions or topology changed after it, keep
+one file per node named by its address, and run the aggregate on the complete set just before the first node is upgraded
+([PREFLIGHT.md](PREFLIGHT.md), "Collecting the reports of a large cluster"; the aggregate on a partial set lists the
+nodes still missing as `MISSING_REPORT`). Write down that schema version. Do not start the upgrade while any node or the
+aggregate reports a blocking finding: resolve each as [PREFLIGHT.md](PREFLIGHT.md) section 7 says for its code (the tool
+prints the code and the values found, no remedy). The report names the setting to use (`storage_compatibility_mode to
+set: DSE_5_1`); the other settings to carry into HCD 2.0 are those of section 3b step 3.
 
 <a id="s1-item1"></a>**1. Row-level access control, on DSE 5.1.** An upgraded node refuses to start while a table is
 restricted to rows (`DSE_RLACA` in its `extensions`) or a `rows/…` grant exists, whether row-level access control is
@@ -373,17 +374,20 @@ connected: check on every node, before the restart, that the JMX gauge `connecte
 <a id="s1-item4"></a>**4. One native port.** DSE 5.1.51 announces no native port per node, so drivers use one port for
 every node, and every upgraded node must keep the `native_transport_port` of the DSE 5.1 nodes until the switch to
 `UPGRADING`. A cluster with a second port (`native_transport_port_ssl`) moves to a single port on DSE 5.1 before the
-first node; the preflight blocks while two ports are set in `cassandra.yaml` (`NATIVE_PORTS`), and reads that file only:
-on DSE's command line, `-Dcassandra.native_transport_port=` overrides the main port, as [RUNBOOK-DSE6.md section 1, "One
-native port"](RUNBOOK-DSE6.md#s1-native-port) says; carry that value as HCD 2.0's `native_transport_port`. DSE 5.1.51
-serves the two ports as DSE 6 does, so the move is the client cutover of [RUNBOOK-DSE6.md section 1, "One native
+first node; the preflight blocks while `cassandra.yaml` sets `native_transport_port_ssl` to a port other than its
+`native_transport_port` (`NATIVE_PORTS`), and reads that file only: with `-Dcassandra.native_transport_port=` on DSE's
+command line, that value is the main port and a `native_transport_port_ssl` equal to the file's `native_transport_port`
+is a second port the tool does not see, as [RUNBOOK-DSE6.md section 1, "One native
+port"](RUNBOOK-DSE6.md#s1-native-port) says; remove it, and carry that value as HCD 2.0's `native_transport_port`. DSE
+5.1.51 serves the two ports as DSE 6 does, so the move is the client cutover of [RUNBOOK-DSE6.md section 1, "One native
 port"](RUNBOOK-DSE6.md#s1-native-port), done in the restarts of step 4 of the order of work: the teams confirm that the
-clients of the second port, with TLS or not, are ready to connect to `native_transport_port` (step 0b) and agree on a
-window; step 4 restarts every node with `native_transport_port_ssl` removed and `optional: true` under
-`client_encryption_options` while plain-text clients remain (HCD 2.0 carries it; set `optional: false` only once every
-client uses TLS); the clients of the second port wait until the last restart; then the TLS check of each node, with
-`cqlsh --ssl` from a client host as that section's step 3 says; then the teams start the clients of the second port on
-`native_transport_port` and confirm that they connect. Change the port only after the switch to `UPGRADING`.
+clients of the second port, with TLS or not, are ready to connect to the main port (the
+`-Dcassandra.native_transport_port=` value when DSE's command line sets one, otherwise `native_transport_port`) (step
+0b) and agree on a window; step 4 restarts every node with `native_transport_port_ssl` removed and `optional: true`
+under `client_encryption_options` while plain-text clients remain (HCD 2.0 carries it; set `optional: false` only once
+every client uses TLS); the clients of the second port wait until the last restart; then the TLS check of each node,
+with `cqlsh --ssl` from a client host as that section's step 3 says; then the teams start the clients of the second port
+on the main port checked there and confirm that they connect. Change the port only after the switch to `UPGRADING`.
 
 <a id="s1-item5"></a>**5. No topology or schema changes** for the whole mixed phase: no node added, replaced,
 decommissioned, removed or moved (a node lost for good: section 6), no data center added, no repair, no `import`,
