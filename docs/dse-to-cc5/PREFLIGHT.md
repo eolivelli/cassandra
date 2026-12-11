@@ -105,7 +105,8 @@ JAVA_HOME=<jdk17> <hcd>/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos
 | `--json <file>` | all | Also write the report as JSON |
 | `--snapshot <tag>` | both rollback modes | The snapshot the rollback restores; default: the only `pre-hcd-*` |
 | `--dc <name>`, `--serial-consistency <ks>=<level>`, `--cql <file>` | Paxos rollback | Section 5 |
-| `--jvm-options <file>`, `--saved-caches-dir <dir>` | DSE 5.1 only | "7. DSE 5.1 nodes" |
+| `--jvm-options <file>` | node, DSE 5.1 nodes only | "7. DSE 5.1 nodes" |
+| `--saved-caches-dir <dir>` | rollback check | "7. DSE 5.1 nodes" |
 | `-h`, `--help` | all | Print the help |
 
 An option a mode does not take is a usage error (exit 2), and so is an option the tool does not have
@@ -170,7 +171,7 @@ blocking finding of that kind, upgrade no further node and report to the upgrade
   DSE.
 - **`PEER_RELEASE_UNKNOWN`**, warning: `peers whose release nodes/peers does not record or that is not a version:
   <addr>[ (release "<value>")]`. Check their release with `nodetool version` on them (its line `DSE version:
-  <release>`), or with their own reports.
+  <release>`; on DSE 5.1, which prints only `ReleaseVersion:`, with `dse -v`), or with their own reports.
 - **`UPGRADED_PEERS`**, info: `peers already running HCD 2.0 (the cluster is in the mixed phase): <list>`. Expected
   at P0 in the mixed phase; nothing to do.
 - **`MIXED_PHASE_MARKER`**, info: `the upgrade marker <path> exists[ (empty)]`. HCD 2.0 wrote it at its first start in
@@ -978,8 +979,9 @@ node`.
 - **`COMMITLOG_DIRECTORY_MISSING`**, **`HINTS_DIRECTORY_MISSING`**, blocking: `no commit log directory at <dir>`, `no
   hints directory at <dir>`. HCD 2.0 always has both, so it is not HCD 2.0's directory, and its segments or hints files
   were not checked: pass `--commitlog-dir` or `--hints-dir` with the directory of HCD 2.0's `cassandra.yaml`.
-- **`SAVED_CACHES_DIRECTORY_MISSING`**, warning: `no saved caches directory at <dir>`. Pass `--saved-caches-dir` with
-  the directory of HCD 2.0's `cassandra.yaml`; if it is that directory, the rollback goes on.
+- **`SAVED_CACHES_DIRECTORY_MISSING`**, warning, only when `--saved-caches-dir` is given: `no saved caches directory at
+  <dir>`. Pass `--saved-caches-dir` with the directory of HCD 2.0's `cassandra.yaml`; if it is that directory, the
+  rollback goes on.
 - **`PENDING_BATCHES`**, blocking: `batches in system.batches, which the drain does not replay and the restore replaces:
   <n>`; **`BATCHES_UNREADABLE`**, blocking: `cannot read system.batches of the data directories: <cause>`. The mutations
   of those batches not yet applied would be lost. `PENDING_BATCHES`: start HCD 2.0 again on this node (`systemctl start

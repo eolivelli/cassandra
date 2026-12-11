@@ -99,21 +99,22 @@ ignored by an upgraded coordinator); the fail-closed cases of section 2 can stil
 upgraded nodes fail where DSE nodes accept them (an application that logs in by proxy, for example).
 
 **Settings that need tables DSE lacks** are refused at start in every DSE mode (`DSE_6_8`, `DSE_6_9`, `DSE_5_1`):
-`network_authorizer` `CassandraNetworkAuthorizer`, `cidr_authorizer` `CassandraCIDRAuthorizer` and the mutual TLS
-authenticators, with `storage_compatibility_mode <mode> refuses network_authorizer, cidr_authorizer, authenticator: it
-is not available while the upgrade from DSE is in progress` (only the settings set are named). Not enforcing a network
-or CIDR restriction would open access, so until the switch to `UPGRADING`, which creates their tables, use
-`AllowAllNetworkAuthorizer`, `AllowAllCIDRAuthorizer` and `PasswordAuthenticator`.
+`network_authorizer` `CassandraNetworkAuthorizer`, `cidr_authorizer` `CassandraCIDRAuthorizer` and the client mutual TLS
+authenticators (`MutualTlsAuthenticator`, `MutualTlsWithPasswordFallbackAuthenticator`; `internode_authenticator`
+`MutualTlsInternodeAuthenticator` is allowed), with `storage_compatibility_mode <mode> refuses network_authorizer,
+cidr_authorizer, authenticator: it is not available while the upgrade from DSE is in progress` (only the settings set
+are named). Not enforcing a network or CIDR restriction would open access, so until the switch to `UPGRADING`, which
+creates their tables, use `AllowAllNetworkAuthorizer`, `AllowAllCIDRAuthorizer` and `PasswordAuthenticator`.
 
 **The reverse index of the permissions** (`system_auth.resource_role_permissons_index`) is not maintained in a DSE mode
 while DSE's `system_auth` lacks it, so the grants made on DSE are in no index. At its first start in `UPGRADING` the
 node adds the index, empty, and fills it by itself once the live nodes agree on the schema, then logs `Filled
-system_auth.resource_role_permissons_index with an entry for each of the <n> rows of role_permissions`. Until a node has
-logged that line, the index misses the grants made on DSE, and a new node would trust it: **add or replace nodes only
-after the fill is logged on a node of the upgrade**. No `DROP` runs before every node has filled it and the full repair
-has run (runbook section 5, F4). With `AllowAllAuthorizer` (authorization off on DSE) no node fills or reads the index
+system_auth.resource_role_permissons_index with an entry for each of the <n> rows of role_permissions`. A node added or
+replaced later sees DSE 6's `grantables` column, which stays in `role_permissions`, and fills the index itself (the
+upgrade from DSE 5.1 differs: section 5). No `DROP` runs before every node has filled it and the full repair has run
+(runbook section 5, F4). With `AllowAllAuthorizer` (authorization off on DSE) no node fills or reads the index
 and none logs that line: nodes are added or replaced, and `DROP`s run, once every node runs `UPGRADING`; the fill comes
-at the rolling restart that sets `CassandraAuthorizer`, and from that restart the two rules above apply again. A `DROP`
+at the rolling restart that sets `CassandraAuthorizer`, and from that restart the rule above applies again. A `DROP`
 under `AllowAllAuthorizer` revokes nothing: the grants on a dropped resource, or of a dropped role, apply again to a
 resource or role created later with the same name once `CassandraAuthorizer` runs, until they are revoked (runbook
 section 5, F4).
@@ -170,7 +171,13 @@ column that marks it as DSE's, so a node in the DSE 5.1 mode writes
 `<metadata_directory>/dse51-resource-index-fill-owed` at its start, and refuses to start if it cannot (`Unable to write
 <path>, which makes the node fill resource_role_permissons_index with the grants of DSE 5.1`); the file stays after the
 fill, which is how a node with `AllowAllAuthorizer` still fills the index at the rolling restart that sets
-`CassandraAuthorizer` (a node added later has no such file and fills nothing).
+`CassandraAuthorizer`. A node added later has no such file and fills nothing: until a node of the upgrade has logged
+the `Filled …` line, the index misses the grants made on DSE 5.1, and a new node would trust it. So with
+`CassandraAuthorizer`, **add or replace nodes only after the fill is logged on a node of the upgrade**. With
+`AllowAllAuthorizer` no node logs that line, and nodes are added or replaced once every node runs `UPGRADING`; from the
+rolling restart that sets `CassandraAuthorizer` the gate applies again (`RUNBOOK-DSE51.md` section 5, F4). In both
+cases, after a node lost for good, a new node also waits for the full repair after the switch (F3, `RUNBOOK-DSE51.md`
+section 6).
 
 **Internode encryption.** Section 4 holds in the DSE 5.1 mode, with the same WARN: an upgraded node never retries in
 plain text a connection it encrypts to a DSE 5.1 node, or to a node whose version it does not know yet. It dials every
