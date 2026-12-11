@@ -17,9 +17,7 @@ limitations under the License.
 # <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.13)
 
 > **Version 2.13, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
-> to check it, and when to stop. Each section ends with a "Details" link to the reference, with the rationale and the
-> edge cases: [`RUNBOOK-REFERENCE.md`](RUNBOOK-REFERENCE.md). Section, item, step and check numbers are the same in both
-> files.
+> to check it, and when to stop.
 >
 > **Upgrading from DSE 5.1?** This runbook covers the upgrade from DSE 6.8 and 6.9 only. The upgrade from DSE 5.1.51
 > has its own procedure, [`RUNBOOK-DSE51.md`](RUNBOOK-DSE51.md), with other settings, checks and rollback steps.
@@ -97,9 +95,7 @@ flowchart TD
 |---|---|---|
 | All nodes on DSE | the changes of section 1 in its order of work; the full repair right before the first node | after item 0, any schema, access-control, role or topology change |
 | Mixed, or all on HCD 2.0 in the DSE 6 mode | rolling back any upgraded node (section 4; with every seed on HCD 2.0, see [section 3b "Seeds"](#s3b-seeds)) | schema, topology, access-control and role changes, repair; DDL, grants and role changes through a DSE node are not prevented: make sure nobody runs them |
-| Switch to `UPGRADING` started, and after it | once every node runs `UPGRADING`: schema changes (`DROP` only after F4), grants and role changes, topology operations; F3 within the deadline; later, the switch to `NONE` | any schema, grant or role change while a node still runs `DSE_6_8` or `DSE_6_9` (a node already in `UPGRADING` does not refuse it); going back to DSE or to the DSE 6 mode; a TTL that expires after 2038, and a bulk load of data that does, until every node runs `NONE` |
-
-Details: [reference, "The procedure in brief"](RUNBOOK-REFERENCE.md#brief).
+| Switch to `UPGRADING` started, and after it | once every node runs `UPGRADING`: schema changes (`DROP` only after F4), grants and role changes; topology operations once F4 has logged the fill on a node; F3 within the deadline; later, the switch to `NONE` | any schema, grant or role change while a node still runs `DSE_6_8` or `DSE_6_9` (a node already in `UPGRADING` does not refuse it); going back to DSE or to the DSE 6 mode; a TTL that expires after 2038, and a bulk load of data that does, until every node runs `NONE` |
 
 ## <a id="use"></a>How to use this runbook
 
@@ -122,12 +118,10 @@ Words used: *DSE node* = a node running DSE 6.8/6.9; *upgraded node* = a node ru
 *mixed phase* = from the first node upgraded until the last node restarts with `storage_compatibility_mode: UPGRADING`;
 *the upgrade owner* = the person who decides for the upgrade and to whom deviations are reported.
 
-Details: [reference, "How to use this runbook"](RUNBOOK-REFERENCE.md#use).
-
 ## <a id="security"></a>Security first: DSE access controls this software does not enforce, and internode TLS
 
-The same rules as [SECURITY.md](SECURITY.md). Anything that restricts access in DSE and is ignored here would grant
-access after the upgrade, so the upgrade fails fast on them:
+Anything that restricts access in DSE and is ignored here would grant access after the upgrade, so the upgrade fails
+fast on them:
 
 1. **Refused (remove them on DSE before the first node):**
    * `RESTRICT` entries: run `UNRESTRICT` for each.
@@ -142,11 +136,16 @@ access after the upgrade, so the upgrade fails fast on them:
    start on the first two (appendix A.3). A `dse.yaml` change needs a restart of each DSE node (step 2b of the order of
    work). The override `-Dcassandra.storage_compatibility_mode.ignore_dse_restrictions=true` drops them knowingly (a
    WARN at every start where it drops something); only on the upgrade owner's decision.
-2. **Dropped, removing access** (the node starts and warns, the preflight warns): `AUTHORIZE FOR` delegations; `UPDATE`
-   or `TRUNCATE` granted alone (the pair is read as `MODIFY`); proxy login and proxy execution (applications must log in
-   as the role they need before the upgrade; the node warns `Ignoring the unknown permission 'PROXY.LOGIN' granted to
-   role '<role>' on '<resource>' in system_auth.role_permissions; grant an equivalent if one exists (logged once per
-   permission name)`, and the same for `PROXY.EXECUTE`); other DSE-only permissions.
+2. **Dropped, removing access** (the node starts and warns, the preflight warns): `AUTHORIZE FOR` delegations (the
+   delegates can no longer grant: where they must, grant them `AUTHORIZE` once every node runs `UPGRADING`); `UPDATE` or
+   `TRUNCATE` granted alone (the pair is read as `MODIFY`; where a role needs both, `GRANT MODIFY` on DSE before item 0,
+   or accept the loss); proxy login and proxy execution (applications must log in as the role they need before the
+   upgrade; the node warns `Ignoring the unknown permission 'PROXY.LOGIN' granted to role '<role>' on '<resource>' in
+   system_auth.role_permissions; grant an equivalent if one exists (logged once per permission name)`, and the same for
+   `PROXY.EXECUTE`); other DSE-only permissions, and grants on DSE-only resources (`search/…`, `rpc/…`,
+   `authentication_schemes/…`): check that no application relies on them. On DSE, `REVOKE MODIFY` removes only a literal
+   `MODIFY`, not the pair `UPDATE` + `TRUNCATE`, and `REVOKE UPDATE` or `REVOKE TRUNCATE` does not touch a literal
+   `MODIFY`: to narrow a `MODIFY`, `REVOKE MODIFY`, then grant the one to keep (which HCD 2.0 then drops, as above).
 3. **Authentication:** only DSE's internal scheme. LDAP, Kerberos and `role_management_options.mode: ldap` block the
    upgrade (preflight); the classes become `PasswordAuthenticator`, `CassandraRoleManager` and `CassandraAuthorizer`
    (section 3b step 3, "DSE settings in HCD 2.0").
@@ -158,9 +157,7 @@ access after the upgrade, so the upgrade fails fast on them:
 5. While both products run, each node enforces its own rules: a request may be allowed by one coordinator and refused by
    another.
 6. Internode TLS: an upgraded node never retries in plain text a connection it encrypts to a DSE node (section 1,
-   "Internode TLS: no plain-text retry towards DSE nodes"; `SECURITY.md` section 4).
-
-Details: [reference, "Security first"](RUNBOOK-REFERENCE.md#security).
+   "Internode TLS: no plain-text retry towards DSE nodes").
 
 ## <a id="stop"></a>Stopping a node
 
@@ -173,8 +170,6 @@ the restarts of section 1, any later restart):
 Sections 3b and 4 add steps between the wait and the drain. When the whole cluster stops, drain each node and stop it. A
 request refused at `disablebinary` (`Server is shutting down`) was not run and can be retried on another node; a
 timed-out request may have run, so retry it only if it is idempotent (appendix C).
-
-Details: [reference, "Stopping a node"](RUNBOOK-REFERENCE.md#stop).
 
 ## <a id="s0"></a>0. Known limitations
 
@@ -236,8 +231,6 @@ Details: [reference, "Stopping a node"](RUNBOOK-REFERENCE.md#stop).
   DSE with the NodeSync flags still off, within the smallest `gc_grace_seconds` of the tables that take deletes, counted
   from the start of the repair before the first node; then start again from section 1 item 0 (new reports, a new schema
   version).
-
-Details: [reference, section 0](RUNBOOK-REFERENCE.md#s0).
 
 ## <a id="s1"></a>1. Before the first node
 
@@ -412,7 +405,7 @@ aggregate the reports of every node of every data center together, and compare e
    standard names refuses to start on its changed data center or rack (appendix A.2). A snitch class of the same name in
    another package than `org.apache.cassandra.locator` is not taken for these snitches: check how it names data centers.
 
-<a id="s1-item1"></a>**1. Security checks** ("Security first", `SECURITY.md` section 1): run `UNRESTRICT` for every
+<a id="s1-item1"></a>**1. Security checks** ("Security first"): run `UNRESTRICT` for every
 restriction, `UNRESTRICT ROWS ON <ks>.<table>` on every table restricted to rows and `REVOKE` the row-level grants
 before the first node; then set `authorization_options.allow_row_level_security: false` in `dse.yaml`. No access-control
 statement on any node during the upgrade.
@@ -492,8 +485,9 @@ no NodeSync: so turn the flag off on **every table of the replicated keyspaces**
      table of DSE's keyspaces, report it before going on (its first repair is then F3, its time limit running from item
      3, or from NodeSync's last full pass over it if NodeSync was not keeping up);
    - keep the gap short: the `ALTER`s, item 0 and the repair within a few days, well under the smallest
-     `gc_grace_seconds` of the tables that take deletes; if NodeSync was not keeping up before the `ALTER`s, report it
-     to the upgrade owner before going on;
+     `gc_grace_seconds` of the tables that take deletes; if NodeSync was not keeping up before the `ALTER`s (NodeSync
+     records, per table and range, its last successful validation in `system_distributed.nodesync_status`, column
+     `last_successful_validation`), report it to the upgrade owner before going on;
    - if the upgrade is abandoned, once every node runs DSE again (after the restarts section 4 requires after the last
      rollback): the repair on DSE with the flags still off, checked as below; to start again from item 0, leave the
      flags off; only when the upgrade is abandoned for good, set on each altered table exactly the map saved in
@@ -553,8 +547,6 @@ no keyspace is to change, write it down and go on. Otherwise, in this order:
       login. If one appears, finish `nodetool repair -full system_auth` on every node, then retry what was refused;
    4. then the order of work goes on (step 4).
 
-Details: [reference, section 1](RUNBOOK-REFERENCE.md#s1).
-
 ## <a id="s2"></a>2. The SAI on-disk version: nothing to pin
 
 The storage mode selects it: in the DSE 6 mode the node writes SAI index files in the on-disk version of the DSE release
@@ -564,7 +556,9 @@ Keep it while the node runs in the mode: a switch between `DSE_6_8` and `DSE_6_9
 checks it; one to or from `DSE_5_1` is refused at startup by the node's upgrade marker, which names the DSE release of
 the mode it started in (appendix A.1). Nothing checks the value against the release either: with `DSE_6_9` on a DSE 6.8
 cluster a rolled-back node is expected to rebuild, at startup, the index of every sstable HCD 2.0 wrote (`Submitting N
-parallel initial index builds`; SAI queries on that node are incomplete until it finishes).
+parallel initial index builds`; SAI queries on that node are incomplete until it finishes). If a node ran with the
+wrong value, do not delete index files by hand and do not restart it with the other value: it keeps its value until the
+end of the mode, or is rolled back (section 4).
 
 | DSE release (`dse -v`) | `storage_compatibility_mode` | SAI version written | index file names DSE writes |
 |---|---|---|---|
@@ -575,8 +569,6 @@ Do not add `-Dcassandra.sai.latest.version` or `-Dcassandra.sai.version.selector
 first is ignored in the DSE 6 mode and applies again after the switch to `UPGRADING`, the second would replace the
 version the mode selects. Check on each node, after the first flush of an SAI-indexed table (`nodetool flush <keyspace>
 <table>`): the new sstable's index files have DSE's name pattern above, not `SAI+ec+`.
-
-Details: [reference, section 2](RUNBOOK-REFERENCE.md#s2).
 
 ## <a id="s3"></a>3. Per node
 
@@ -603,8 +595,6 @@ of DSE's configuration to the value written down. Check `<java>/bin/java -versio
 user and DSE's configuration still give the Java written down. Unpack the HCD 2.0 tarball (for example into `/opt/hcd`),
 owned by the OS user DSE runs as (`cassandra` for a package install). Keep the tarball file on the node until the node
 is upgraded: the way back of 3b may need it.
-
-Details: [reference, section 3](RUNBOOK-REFERENCE.md#s3).
 
 ### <a id="s3a"></a>3a. Preflight, before every node (stop on any deviation)
 
@@ -638,8 +628,6 @@ Details: [reference, section 3](RUNBOOK-REFERENCE.md#s3).
   (`nodetool describecluster` on a DSE node) is the one written down at section 1 item 0; no upgraded node shows a
   `schema push (ignored)` line in `nodetool compatstatus` (section 0).
 - A DSE node restarted during the mixed phase shows the same two schema versions as the other nodes.
-
-Details: [reference, section 3a](RUNBOOK-REFERENCE.md#s3a).
 
 ### <a id="s3b"></a>3b. The node itself
 
@@ -726,7 +714,8 @@ node's own disk, outside DSE's data, commit log, hints, saved caches and metadat
 It must print `copied:` (it does again when run once more). On "the copy failed" or "differs" (DSE still runs and may
 rewrite a file during the copy), `rm -r -- "$c"` and run it again; if it stops again, or on "no … nodes/local":
 `nodetool enablebinary`, `nodetool clearsnapshot -t "$snap"` and `rm -r -- "$c"` (if it exists), then stop and report.
-Keep the copy as long as the snapshot.
+Keep the copy as long as the snapshot. The block makes each copy readable by root only; an existing `<copies>` keeps
+its mode: make it readable by root only.
 
 <a id="s3b-step2"></a>**2.** DSE's hints for other nodes delivered (no `*-v*.hints` file left but those of step 0 for
 upgraded nodes), then `nodetool drain`; check that it succeeded (exit 0 and `DRAINED`); write down its UTC time with
@@ -989,14 +978,12 @@ writes what the mode writes only with `-Dcassandra.client.storage_compatibility_
 `sstableloader` streams existing files: during the upgrade an upgraded node refuses each of its stream sessions, and a
 DSE node may accept it (section 1 item 5, appendix A.7). `CQLSSTableWriter` run with the property computes an
 expiration as an upgraded node does: by default it refuses a TTL that expires after 2038-01-19T03:14:06+00:00, and caps
-it at that date with `-Dcassandra.expiration_date_overflow_policy=CAP` (reference, section 3b).
+it at that date with `-Dcassandra.expiration_date_overflow_policy=CAP` (section 5, "TTLs past 2038").
 
 Some reads are refused by an upgraded coordinator in the DSE 6 mode, until the switch to `UPGRADING` (map-entry range
 predicates and the other features of appendix A.8), although DSE accepts them. A filtered read above CL ONE that
 involves a DSE replica can miss a row whose values were written by separate partial updates, as on DSE. Serial reads
 under contention: section 0.
-
-Details: [reference, section 3b](RUNBOOK-REFERENCE.md#s3b).
 
 ## <a id="s4"></a>4. Rolling a node back to DSE
 
@@ -1069,9 +1056,9 @@ It must print `put back:`. On "the copy back failed" or "differs from the copy",
 left no file DSE cannot read, which this section does not remove: `dsepreflight` as in way back 3 (section 3b), run from
 `<hcd>` with `--json /tmp/preflight-files-$(hostname).json`, must report no `SSTABLE_FORMAT` and no `COMMITLOG_VERSION`
 but one that counts only version 7 (the segments of the drain, removed below); ignore its other findings; the run counts
-only as way back 3 says. If it reports one, stop and report; [the reference's step 5](RUNBOOK-REFERENCE.md#s4-step5)
-says what such a rollback also needs. Then, before the restore below, run the preflight tool of the required build in
-its rollback mode:
+only as way back 3 says. If it reports one, stop and report: such a rollback also needs those files dealt with, which
+this section does not do (appendix A.2 names the choices). Then, before the restore below, run the preflight tool of the
+required build in its rollback mode:
    ```
    <hcd>/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos-reads.cql --json /tmp/paxos-$(hostname).json
    ```
@@ -1106,10 +1093,23 @@ rewrites the three files):
    * a partition to handle by hand because the quorum of the keyspace's replication factor is above the replicas a read
      can reach (a factor above the number of nodes, for example): `… QUORUM needs <q>, and <m> are up without this
      node` (`LOCAL_QUORUM` at `LOCAL_SERIAL`; with 2 replicas `…, and 2 exist`; for `EverywhereStrategy` at
-     `LOCAL_SERIAL`, `… LOCAL_QUORUM counts all <n> replicas and needs <q> in data center <dc>, …`): handle it as [the
-     reference's step 5](RUNBOOK-REFERENCE.md#s4-step5) says, or do not roll back;
-   * an sstable the tool cannot read, or a partition to handle by hand: stop and follow [the reference's section 4 step
-     5](RUNBOOK-REFERENCE.md#s4-step5) (`sstabledump`), edge cases kept there.
+     `LOCAL_SERIAL`, `… LOCAL_QUORUM counts all <n> replicas and needs <q> in data center <dc>, …`): where the quorum
+     is no more than the replicas that exist (at `LOCAL_SERIAL`, those of this data center), run the partition's read
+     (`select` in the JSON) at its serial consistency through this node once DSE runs on it, with every other replica
+     up, as for `/tmp/paxos-reads-after-start.cql`; where it is above them, no serial read can succeed and the commit is
+     lost at the rollback: accept it, or do not roll back;
+   * an sstable of `system.paxos` that cannot be read or listed: check it by hand as in the next entry; the snapshot
+     without `system/paxos-<id>/snapshots/<tag>`: check that the snapshot is complete before the restore;
+   * an sstable the tool cannot read (a `big` one included), or a partition to handle by hand (the report says why; a
+     table in no schema was dropped and needs no read): run HCD 2.0's `tools/bin/sstabledump` on a copy of that
+     sstable's files. A row is open when `proposal_ballot` is set (not deleted) and `most_recent_commit_at` is absent or
+     older, comparing the 60-bit timestamps of the time UUIDs (for example Python's `uuid.UUID(<ballot>).time`), never
+     their text; a row with neither holds only a promise. `cf_id` is the table (`system_schema.tables.id`) and
+     `row_key` the serialized partition key: for a single-column key, the column type's own encoding, usable as is for
+     native types (`WHERE id = blobAsInt(0x0000000a)`; frozen collections, tuples and UDTs need a literal); for a
+     composite key, each component as a 2-byte length, its bytes, then a 0x00 byte. Put the reads found this way in a
+     separate file per serial consistency, chosen as in the first entry and filtered by the replication rules of step 6,
+     and run them in step 6 with the tool's files (each run of the tool rewrites its own files).
 
 <a id="s4-step6"></a>**6.** Run `/tmp/paxos-reads.cql` (SERIAL) through another node, and
 `/tmp/paxos-reads-local-serial.cql` (LOCAL_SERIAL) through another node of this node's data center, a DSE node while one
@@ -1217,7 +1217,8 @@ relative to DSE's base data directory, `/var/lib/cassandra` for a package instal
 hints `hints/*-2.hints`, `hints/*-2.crc32`, `hints/*-2-Statistics.hints`, `saved_caches/*`, `<each data
 directory>/system/_paxos_repair_state-<id>/` (empty: the block has moved its files into the quarantine),
 `metadata/nodes/.imported-by-hcd`, `metadata/nodes/.hcd-import-marker.tmp`; keep the `bb` sstables, DSE's own hints
-(`*-v1.hints` and their companions), `metadata/nodes/local` and `metadata/nodes/peers`, and the transaction logs
+(`*-v1.hints` and their companions), `metadata/nodes/local` and `metadata/nodes/peers` (no DSE segment
+`CommitLog-680-*` is expected in the commit log directory: if one is there, stop and report), and the transaction logs
 `bb_txn_compaction_<id>.log` that a drain or a crash left in the table directories of the other keyspaces (DSE completes
 them at its start). Then `find <DSE's data directories> -name 'bti-*_txn_*.log' -not -path '<quarantine>/*'` must print
 nothing: such a log is not expected (in the DSE 6 mode the node, and the offline tools run with its `cassandra.yaml`,
@@ -1322,7 +1323,8 @@ version <x>`, after these restarts, stop and report. DSE logs the two exception 
 trace in `system.log` (after `Encountered error on connection … closing the connection` or `Unexpected exception caught
 in inbound channel pipeline from <addr>; closing.`) and closes the connection, so the command finds them. Count those
 lines, and `called with non-matching version`, on every DSE node after the repair, and again once NodeSync has
-run since it was turned back on, from the later of the node's last DSE start and the time DSE started on the last
+run since it was turned back on (rows of `system_distributed.nodesync_status` with a `last_successful_validation` later
+than that time), from the later of the node's last DSE start and the time DSE started on the last
 rolled-back node (`t`, as that node's `system.log` shows it, the same value on every DSE node, in the logs' time zone;
 rotated files first, oldest first, uncompressed; `Cannot write message` is logged below WARN; the path is a package
 install's); it must print `0`, and any other output is a stop:
@@ -1335,8 +1337,6 @@ awk -v t='<YYYY-MM-DD HH:MM:SS>' -v d='[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9
   END { if (bad) exit 2; if (!s) { print "no line at or after t: check t"; exit 1 } print n + 0; exit (n > 0) }
 ' /var/log/cassandra/system.log
 ```
-
-Details: [reference, section 4](RUNBOOK-REFERENCE.md#s4).
 
 ## <a id="s5"></a>5. After the last node: the switch to `UPGRADING`
 
@@ -1395,24 +1395,29 @@ A node's first start in `UPGRADING` is its point of no return: from then on it r
   the other). Mandatory, within the deadline of section 1 item 6.
 - <a id="s5-f4"></a>F4. The reverse index of the permissions (`system_auth.resource_role_permissons_index`): nothing to
   run. Each node fills it by itself at its first start in `UPGRADING`, in the background once the live nodes agree on
-  the schema (tried again every 10 s until then, and after a failure), and logs at INFO
-  `Filled system_auth.resource_role_permissons_index with an entry for each of the <n> rows of role_permissions`.
-  **No `DROP`** of a table, keyspace, function or role until every node has logged that line and F3 has run. With
-  `AllowAllAuthorizer` (authorization off on DSE) no node fills or reads the index and no node logs that line: a
-  `DROP` is allowed once every node runs `UPGRADING`, and F4 comes at the rolling restart that sets
+  the schema (tried again every 10 s until then, and after a failure), and logs at INFO `Filled
+  system_auth.resource_role_permissons_index with an entry for each of the <n> rows of role_permissions`. An exception
+  logs the INFO `Filling system_auth.resource_role_permissons_index failed, rescheduling` and the fill is tried again;
+  any other error ends the fill until the node's next start: a node that does not log the `Filled` line while the live
+  nodes agree on the schema is restarted ("Stopping a node") once the cause in its log is removed. **Add or replace
+  nodes only after the `Filled` line is logged on a node of the upgrade**: a new node reads the index as it is, without
+  the grants made on DSE. **No `DROP`** of a table, keyspace, function or role until every node has logged that line and
+  F3 has run. With `AllowAllAuthorizer` (authorization off on DSE) no node fills or reads the index and no node logs
+  that line: a `DROP` is allowed once every node runs `UPGRADING`, and F4 comes at the rolling restart that sets
   `CassandraAuthorizer`, whose first start fills the index (no `DROP` from that restart until every node has logged the
-  line). Such a `DROP` revokes nothing: the grants on the dropped resource stay in `role_permissions`, and once
-  `CassandraAuthorizer` runs they apply again to a resource created later with the same name. For each such resource,
-  once it exists again and `CassandraAuthorizer` runs, run `LIST ALL PERMISSIONS ON <resource> NORECURSIVE;` as a
-  superuser and `REVOKE` what it lists that is not wanted (both need the resource to exist, and are refused under
-  `AllowAllAuthorizer`). A `DROP ROLE` revokes nothing either: the role's own grants stay and apply again to a role
-  created later with the same name; once it exists again and `CassandraAuthorizer` runs, run `LIST ALL PERMISSIONS OF
-  <role>;` as a superuser and `REVOKE` what it lists that is not wanted. The fill reads `role_permissions` before F3: a
-  grant then held by a minority of the replicas of `system_auth` can be missed, and such a grant survives the `DROP` of
-  its resource ([reference, F4](RUNBOOK-REFERENCE.md#s5-f4)). To be certain for a resource, before its `DROP` run `LIST
-  ALL PERMISSIONS ON <resource> NORECURSIVE;` as a superuser and `REVOKE` what it lists; before a `DROP KEYSPACE`, run
-  it for `KEYSPACE <ks>`, `ALL TABLES IN KEYSPACE <ks>`, `ALL FUNCTIONS IN KEYSPACE <ks>` and each table and function of
-  the keyspace, since the drop clears the grants of all of them.
+  line, and no node added or replaced before a node of the upgrade has logged it). Such a `DROP` revokes nothing: the
+  grants on the dropped resource stay in `role_permissions`, and once `CassandraAuthorizer` runs they apply again to a
+  resource created later with the same name. For each such resource, once it exists again and `CassandraAuthorizer`
+  runs, run `LIST ALL PERMISSIONS ON <resource> NORECURSIVE;` as a superuser and `REVOKE` what it lists that is not
+  wanted (both need the resource to exist, and are refused under `AllowAllAuthorizer`). A `DROP ROLE` revokes nothing
+  either: the role's own grants stay and apply again to a role created later with the same name; once it exists again
+  and `CassandraAuthorizer` runs, run `LIST ALL PERMISSIONS OF <role>;` as a superuser and `REVOKE` what it lists that
+  is not wanted. The fill reads `role_permissions` before F3: a grant then held by a minority of the replicas of
+  `system_auth` can be missed, and such a grant survives the `DROP` of its resource (the fill does not run again, and F3
+  does not add it). To be certain for a resource, before its `DROP` run `LIST ALL PERMISSIONS ON <resource>
+  NORECURSIVE;` as a superuser and `REVOKE` what it lists; before a `DROP KEYSPACE`, run it for `KEYSPACE <ks>`, `ALL
+  TABLES IN KEYSPACE <ks>`, `ALL FUNCTIONS IN KEYSPACE <ks>` and each table and function of the keyspace, since the drop
+  clears the grants of all of them.
 - **The switch to `NONE`.** Once every node runs `UPGRADING` and F3 has finished (a restart fails the repairs it
   interrupts), at a time the upgrade owner chooses: one more rolling restart, one node at a time as in F2, with
   `storage_compatibility_mode: NONE` (nothing else to change; no file to delete); `compatstatus` must say `Storage
@@ -1447,10 +1452,9 @@ A node's first start in `UPGRADING` is its point of no return: from then on it r
   proposal a DSE coordinator got accepted). After the switch to `UPGRADING` nothing enforces it: it is this procedure's
   rule.
 - Once every node runs `UPGRADING`: grants and role changes are allowed again, and so are schema changes (`DROP` only
-  after F4), repair and topology operations (a lost HCD 2.0 node can then be removed with `nodetool removenode`; a DSE
-  node lost during the upgrade is removed with `nodetool assassinate` before F1, section 6).
-
-Details: [reference, section 5](RUNBOOK-REFERENCE.md#s5).
+  after F4), repair and topology operations (a node added or replaced only after F4's `Filled` line; a lost HCD 2.0 node
+  can then be removed with `nodetool removenode`; a DSE node lost during the upgrade is removed with `nodetool
+  assassinate` before F1, section 6).
 
 ## <a id="s6"></a>6. Troubleshooting
 
@@ -1576,7 +1580,8 @@ For a DSE node or an HCD 2.0 node that will never come back, never for one that 
 back, or only cut off; every step with the upgrade owner's go-ahead. While the node is in the ring, P1 stops every
 further upgrade.
 1. Confirm out of band that the node is gone for good (its process stopped, its host retired): no command checks it.
-2. `nodetool assassinate <address>` on an upgraded node (allowed on any node, in any mode). It logs the expected WARN
+2. `nodetool assassinate <address>` on an upgraded node that shows it `DN` (HCD 2.0 allows it in every mode); never
+   through a DSE node during the mixed phase. It logs the expected WARN
    `assassinate of <address> during the DSE upgrade: nothing is streamed, so their ranges keep fewer replicas until a
    repair after the upgrade`. Then `nodetool status` on every node must no longer list it, otherwise stop and report.
    The node that runs it holds its gossip for the ring delay (30 s by default), so the other nodes see it down for
@@ -1590,12 +1595,10 @@ further upgrade.
    the repair after the upgrade (F3) restores the replicas.
 5. No replacement during the upgrade: a new or replacement node refuses to start
    (`storage_compatibility_mode <mode> refuses replacing a node: …` or `… refuses bootstrapping a new node: …`). Add a
-   new node once every node runs `UPGRADING`.
+   new node once every node runs `UPGRADING` and a node of the upgrade has logged F4's `Filled` line (section 5).
 6. After a rollback to DSE, the removed node is back in DSE's ring, down: remove it there with DSE's
    `nodetool removenode`.
 7. F1 must not find the node in `compatstatus` (otherwise report it); F3 as usual.
-
-Details: [reference, section 6](RUNBOOK-REFERENCE.md#s6).
 
 ## <a id="a"></a>Appendix A. Error and refusal texts
 
@@ -1651,7 +1654,8 @@ expected only with the fallback of section 3b step 6b. With `partition_denylist_
   after a rollback: <files>. Restore the node from its pre-upgrade snapshot` — the node ran HCD 2.0, or an offline tool,
   outside the mode and wrote the files listed, which DSE cannot read and section 4 does not remove (section 4 step 5's
   check stops on them): stop and report. The upgrade owner chooses between a rollback of the node from its snapshot
-  (section 4, with [the reference's step 5](RUNBOOK-REFERENCE.md#s4-step5)) and, only if the node's data is held by
+  (section 4, which restores only `system` and `system_schema`: the tables holding the files listed need their own
+  restore from the snapshot, which this procedure does not give) and, only if the node's data is held by
   other replicas, the deletion of the files listed, then the start in the mode, and a repair of the node after the
   switch to `UPGRADING` (F3). If `<metadata_directory>/nodes/local` is missing, that start also moved DSE's node
   metadata to `nodes.migrated`; section 4 step 5 puts back the copy of section 3b step 1. A node set back to the DSE 6
@@ -1683,7 +1687,7 @@ without section 4's cleanup): the files are imported again, nothing to do. A nod
 the cleanup, which removes the marker, logs instead the INFO `Wrote the DSE node metadata import marker <path>; the
 nodes/ files stay in place for a rollback`, as at its first upgrade.
 
-### <a id="a3"></a>A.3 DSE access controls ([SECURITY.md](SECURITY.md)), refused at startup
+### <a id="a3"></a>A.3 DSE access controls, refused at startup
 
 * `storage_compatibility_mode <mode> refuses starting with DSE access controls: this software does not enforce them;
   found: [<entries>]` (each entry `RESTRICT role '<role>' on <resource>: [<permissions>]`, `row-level grant role
@@ -1711,9 +1715,10 @@ node runs `UPGRADING`.
 
 * `storage_compatibility_mode <mode> refuses starting with DSE features: this software does not support them; remove
   them on DSE as the preflight report says; found: [<traces>]` (`this node's workloads [...]`, `this node's graph true`,
-  `this node's workload <w>`, `keyspace <ks>`, `graph keyspace <ks>`, `search index <ks>.<table>.<index>`,
-  `materialized view <ks>.<view>`, `directory <data>/solr.data`) — the node checked its schema, its data directories and
-  `nodes/local`. A trace of this node: roll it back (section 4), remove the trace on DSE (section 1 items 1b and 2,
+  `this node's workload <w>`, `keyspace <ks>`, `graph keyspace <ks>`, `search index <ks>.<table>.<index>`, `materialized
+  view <ks>.<view>`, `directory <data>/solr.data`) — the node checked its schema, its data directories and `nodes/local`
+  (an unreadable `nodes/local` fails the start with its read error: make it readable, or restore it from the copy of
+  section 3b step 1). A trace of this node: roll it back (section 4), remove the trace on DSE (section 1 items 1b and 2,
   appendix B; [PREFLIGHT.md](PREFLIGHT.md) gives what to do per finding) and upgrade it again. A keyspace, search index
   or view created on DSE after the preflight: as the next item.
 * `Unable to find Index class '<class>'` when a keyspace is opened at the start — an index of a class HCD 2.0 cannot
@@ -1751,7 +1756,8 @@ counted under `<operation>`. Refused on a node in the DSE 6 mode, and on a node 
   storage_compatibility_mode <mode> refuses bulk load: …`; the sender (`sstableloader`) sees the stream fail. Load the
   data after the switch to `UPGRADING`.
 * At startup, `bootstrapping a new node` or `replacing a node` (also a new node in any mode whose gossip shows a DSE
-  node) — add or replace nodes once every node runs `UPGRADING` (section 6, step 5).
+  node) — add or replace nodes once every node runs `UPGRADING` and a node of the upgrade has logged F4's `Filled`
+  line (section 5, F4; section 6, step 5).
 
 Refused in the DSE 6 mode only:
 * `schema change` and `role or permission change` (`GRANT`, `REVOKE`, `CREATE`/`ALTER`/`DROP ROLE` or `USER`,
@@ -1811,7 +1817,8 @@ same remedy.
 * WARN `<connection> not sending <verb>: the verb does not exist in the pre-4.0 dialect this peer speaks (DSE
   compatibility mode)`, counted as `verb <verb> to a DSE peer` — report any not explained by an operator action.
 * WARN `Peer <peer> gossips NET_VERSION <n>: it is not a DSE 6 node, the only kind of peer supported below messaging
-  version 4.0 in storage_compatibility_mode <mode>` — a node of another release joined: stop and report.
+  version 4.0 in storage_compatibility_mode <mode>` — a node of another release joined: stop and report. WARN `Ignoring
+  the NET_VERSION '<value>' gossiped by <peer>: not a messaging version` — report it.
 * WARN `peer <peer> attempted a pre-4.0 streaming connection (requested version <v>): streaming with DSE peers is not
   supported in storage_compatibility_mode <mode>` — a DSE node tried to stream to this node (a repair or another
   operation run on DSE during the mixed phase): find it and stop it (section 1 item 5).
@@ -1819,7 +1826,8 @@ same remedy.
 ### <a id="a10"></a>A.10 Commit log, hints, Paxos and batchlog
 
 * INFO `Deleted DataStax Enterprise 6 commit log segment <file>, read at the start; any mutations of unknown tables were
-  skipped` — expected once per DSE segment at the first start; nothing to do.
+  skipped` — expected once per DSE segment at the first start; nothing to do. WARN `Failed applying mutation for
+  keyspace <keyspace> in segment <segment>` — the start fails and the segment stays: stop and report it.
 * WARN `Left DSE 6 hints file <path> in place, it cannot be dispatched: <reason>` (a compressed or encrypted file, a
   `-v1` name with another version, a header failing its checksum, a file cut short or with unreadable parameters) — the
   file is not loaded, and F1 fails while it is there. Stop the upgrade and report it: the upgrade owner decides between
@@ -1898,8 +1906,6 @@ Rollback mode (`--paxos-rollback`, section 4 steps 5 and 6): exit 0 with `READS_
 `NO_READ_NEEDED`; exit 1 with `NEEDS_ATTENTION` (section 4 step 5); exit 2 for a usage error, an inspection failure or a
 run after the restore. Its cqlsh files start with `-- INCOMPLETE:` or `-- NOTE:` after an exit 1.
 
-Details: [reference, appendix A](RUNBOOK-REFERENCE.md#a).
-
 ## <a id="b"></a>Appendix B. DSE features to remove or disable before the upgrade
 
 Everything below is done on DSE, before section 1 item 0. "Blocks" means the preflight exits 1 (its code in brackets);
@@ -1936,8 +1942,6 @@ Everything below is done on DSE, before section 1 item 0. "Blocks" means the pre
 | Triggers | build each trigger class against HCD 2.0 and install its jar before the node starts | warns [`TRIGGER`] |
 | DSE snitches (`DseSimpleSnitch`, `DseDelegateSnitch`) | the snitch of section 3b step 3, "DSE settings in HCD 2.0" (`GossipingPropertyFileSnitch` with the node's data center and rack); with an EC2 snitch (as `endpoint_snitch`, or as `delegated_snitch` behind `DseDelegateSnitch`), section 1 item 0 | warns [`SNITCH`; `EC2_NAMING`] |
 | Continuous paging (DSE drivers) | turn it off in the applications (appendix C) | not checked |
-
-Details: [reference, appendix B](RUNBOOK-REFERENCE.md#b).
 
 ## <a id="c"></a>Appendix C. Client applications
 

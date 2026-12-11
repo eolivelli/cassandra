@@ -18,10 +18,13 @@ limitations under the License.
 
 This page describes every check of the preflight tool, `dsepreflight`, and what the operator does for each finding. The
 procedure that uses the tool is [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md) (section 1 item 0, section 3a P0, section 4 steps 5
-and 6, appendix A.11 and appendix B). The security rules behind some checks are in [SECURITY.md](SECURITY.md). The code
-is the reference: `tools/dsepreflight/src/org/apache/cassandra/tools/dsepreflight/`. If this page and the tool's output
-ever disagree, the output wins. Terms such as "mixed phase" and `bb` are explained in the glossary of
-[OVERVIEW.md](OVERVIEW.md); P0 to P9 are the checks of runbook section 3a. Parts 1 to 6 below describe the tool on a DSE
+and 6, appendix A.11 and appendix B). The tool's code is in
+`tools/dsepreflight/src/org/apache/cassandra/tools/dsepreflight/`. If this page and the tool's output ever disagree, the
+output wins. Words used: the *mixed phase* runs from the first node upgraded until the last node restarts with
+`storage_compatibility_mode: UPGRADING`; an *upgraded node* runs HCD 2.0 in a DSE compatibility mode
+(`storage_compatibility_mode: DSE_6_8`, `DSE_6_9` or `DSE_5_1`); `bti` is the trie-based sstable format and `bb` the
+version of it DSE 6 reads and writes; `me` is the newest version of the big sstable format, the one DSE 5.1 reads and
+writes. P0 to P9 are the checks of runbook section 3a. Parts 1 to 6 below describe the tool on a DSE
 6.8 or 6.9 node; on a DSE 5.1.51 node it takes another inspection and has one more mode, the rollback check, both in "7.
 DSE 5.1 nodes", whose procedure is [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md).
 
@@ -147,8 +150,8 @@ report.
 
 **Blocking** findings make the node `BLOCKED` (exit 1): resolve them (most on DSE), then run the tool again.
 **Warnings** allow the upgrade but ask for an action or a decision: read each one. **Info** findings are notes. A code
-can have more than one severity. Sections cited are those of [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md) (the same numbers in
-[RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md)). Messages are shown as the tool prints them, `<…>` standing for values.
+can have more than one severity. Sections cited are those of [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md). Messages are shown as
+the tool prints them, `<…>` standing for values.
 
 Once a peer runs HCD 2.0 (`UPGRADED_PEERS`, the mixed phase), no remedy that changes the schema or the replication
 applies: the upgraded nodes do not take DSE's schema changes, and no schema change or repair is made then. For a
@@ -228,7 +231,7 @@ keyspaces, the search indexes or `solr.data` remain; the workloads that `nodes/p
 
 ### Security
 
-The background is [SECURITY.md](SECURITY.md); the runbook covers these in "Security first" and section 1 item 1.
+The runbook covers these in "Security first" and section 1 item 1.
 HCD 2.0 checks the DSE access controls once, at the start of each upgraded node, on the replica of
 `system_auth.role_permissions` that node holds: the reports of every node cover the other replicas, so make no grant
 change between the preflight and the end of the upgrade.
@@ -681,7 +684,7 @@ every keyspace listed has no more replicas than nodes.
   check `--data-dir`. `the snapshot <tag> has no system/paxos-<id>/snapshots/<tag>: its Paxos state was not read`:
   check that the snapshot is complete before the restore.
 - `cannot list the sstables of <dir> (...)`, `cannot read <sstable> (...)` (a `big` one included): check it by hand
-  with `sstabledump` on a copy of its files.
+  with `sstabledump` on a copy of its files, as runbook section 4 step 5 says.
 - `cannot read nodes/local|nodes/peers: <error> (<dir>): the data centers are unknown`: run the tool as the user DSE
   runs as (or root) if it is for the permissions; otherwise name the serial consistency of every keyspace whose
   replicas may span data centers with `--serial-consistency`. A missing `nodes/peers` leaves the data centers unknown
@@ -1073,7 +1076,7 @@ node`.
 | A compressor DSE 5.1 does not read, other than those `TDE_TABLE` and `UNLOADABLE_CLASS` report (the start refuses it) | Section 1 item 2 |
 | JVM options outside `jvm.options` (`cassandra-env.sh`, `JVM_OPTS`, `/etc/default/dse`, ...) | Section 1 item 0 |
 | The Thrift clients still connected (`connectedThriftClients`, a JMX gauge) | Section 1 item 3 |
-| That DSE 5.1 on Java 8 and HCD 2.0 on its Java negotiate internode and client TLS | Section 1 item 0 |
+| That DSE 5.1 on Java 8 and HCD 2.0 on its Java negotiate internode and client TLS | "Security first", rule 6 |
 | Expiration times past 2038 in the sstables (`nodetool scrub --reinsert-overflowed-ttl` on DSE 5.1) | Section 1 |
 | Schema agreement before each node; no DDL or repair on DSE 5.1 in the mixed phase | Section 1 item 5; P2 |
 | Drivers and `cqlsh` on native protocol V4 | Appendix C |

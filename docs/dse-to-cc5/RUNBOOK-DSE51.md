@@ -114,8 +114,8 @@ and to whom deviations are reported.
 
 ## <a id="security"></a>Security first
 
-The rules of [SECURITY.md](SECURITY.md), section 5 for DSE 5.1. Anything that restricts access in DSE 5.1 and is ignored
-here would grant access after the upgrade, so the upgrade fails fast on them:
+Anything that restricts access in DSE 5.1 and is ignored here would grant access after the upgrade, so the upgrade fails
+fast on them:
 
 1. **Refused (remove them on DSE 5.1 before the first node):** row-level access control on tables (section 1 item 1); a
    view restricted to rows is dropped like every view (section 1 item 2). DSE 5.1 has no `RESTRICT` and no
@@ -140,8 +140,15 @@ here would grant access after the upgrade, so the upgrade fails fast on them:
    leaves a row in `system_schema.tables` with which neither DSE 5.1.51 nor HCD 2.0 starts the node (section 6).
 5. While both products run, each node enforces its own rules: a request may be allowed by one coordinator and refused
    by another.
-6. Internode TLS: an upgraded node never retries in plain text a connection it encrypts to a DSE 5.1 node
-   ([SECURITY.md](SECURITY.md) section 4).
+6. Internode TLS: an upgraded node never retries in plain text a connection it encrypts to a DSE 5.1 node, or to a node
+   whose version it does not know yet, as [RUNBOOK-DSE6.md section 1, "Internode TLS: no plain-text retry towards DSE
+   nodes"](RUNBOOK-DSE6.md#s1-tls-fallback) says, with the same WARN; it reaches the DSE 5.1 nodes it encrypts to on
+   `ssl_storage_port`, the only port on which DSE 5.1 accepts TLS. DSE 5.1 runs on Java 8 and HCD 2.0 on a newer Java,
+   which may not enable some older protocols and cipher suites, and the preflight does not check the TLS settings:
+   before the first node, check that the two negotiate, internode and client TLS. With the shipped protocol and cipher
+   suite settings on both sides (on DSE 5.1.51, the protocol `TLS` and the JVM's default cipher suites), they negotiate
+   TLSv1.3 or TLSv1.2, depending on the update of DSE 5.1's Java 8. The truststore: section 3b, "The truststore, with
+   internode TLS".
 
 ## <a id="stop"></a>Stopping a node
 
@@ -467,8 +474,8 @@ that table says and `cassandra-rackdc.properties` with the data center and rack 
 authentication classes mapped, `internode_compression`, `client_encryption_options`, `saved_caches_directory`,
 `cdc_raw_directory`; with internode TLS, `server_encryption_options` with the keys HCD 2.0 accepts, DSE 5.1's
 `store_type` among them; HCD 2.0 opens the same truststore with its password, while DSE 5.1 loads it without one, so a
-PKCS12 truststore DSE 5.1 trusts its peers with already holds its certificates unencrypted: [SECURITY.md](SECURITY.md)
-section 5 gives the recipe) and set these keys where the shipped file has them (do not add a second copy; uncomment
+PKCS12 truststore DSE 5.1 trusts its peers with already holds its certificates unencrypted; a new one is written as
+below) and set these keys where the shipped file has them (do not add a second copy; uncomment
 those it has commented out):
    ```
    storage_compatibility_mode: DSE_5_1
@@ -497,6 +504,17 @@ false` (the node listens on `ssl_storage_port` for the DSE 5.1 nodes without it)
 gossips the DSE version 5.1.51 itself). Do not change the seed list. Keep `storage_compatibility_mode: DSE_5_1` while
 the node runs in the mode: it is the value of the DSE release the cluster ran. A start in a DSE 6 mode is refused once
 the node has started in `DSE_5_1`: its upgrade marker names DSE 5.1 (appendix A.1).
+
+<a id="s3b-truststore"></a>**The truststore, with internode TLS.** DSE 5.1 opens the truststore without its password,
+HCD 2.0 opens the same file with it, so the certificates in it must be unencrypted; otherwise DSE 5.1 fails with `No
+trusted certificate found`. A PKCS12 truststore from a recent `keytool` encrypts them by default: write it this way (or
+use JKS stores, `store_type: JKS` for both):
+   ```
+   keytool -importcert -noprompt -alias <alias> -file <CA certificate> -keystore truststore.p12 -storetype PKCS12 \
+     -storepass <password> -J-Dkeystore.pkcs12.certProtectionAlgorithm=NONE -J-Dkeystore.pkcs12.macAlgorithm=NONE
+   ```
+Check it: `openssl pkcs12 -in truststore.p12 -info -nokeys -noout -passin pass:` prints `PKCS7 Data` and `Certificate
+bag`, and no `PKCS7 Encrypted data` line.
 
 <a id="s3b-step3b"></a>**3b.** Do not delete DSE 5.1's commit log or hints files: HCD 2.0 replays the commit log at
 its first start and delivers the hints. A DSE 6 hints file (`<host id>-<ts>-v1.hints`) is neither loaded nor delivered
@@ -1010,7 +1028,7 @@ of the table's MBean). Do not use it in `DSE_5_1`: with a compressor DSE 5.1 doe
   most 100 entries, then `and <n> more`): roll the node back (section 4), remove them on DSE 5.1 (section 1 item 1),
   then section 3 again; the removal on DSE 5.1 is made only while no other node runs HCD 2.0; in the mixed phase,
   upgrade no further node and report. `-Dcassandra.storage_compatibility_mode.ignore_dse_restrictions=true` drops them
-  knowingly, which opens access ([SECURITY.md](SECURITY.md) section 1); the node then logs the WARN `Dropping DSE access
+  knowingly, which opens access; the node then logs the WARN `Dropping DSE access
   controls this software does not enforce (cassandra.storage_compatibility_mode.ignore_dse_restrictions=true): […]`.
 * WARN `No system_auth.role_permissions in the schema: no DSE grant to check`: nothing was checked, and a node DSE 5.1
   ran always has that table: stop the node and report it.

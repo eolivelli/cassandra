@@ -5,7 +5,9 @@ DataStax Enterprise 6.9 to this code line (branch `main`, the Cassandra 5.0 base
 Cassandra" shipped as HCD 2.0) possible, and about automating it. In both repositories the
 branch `main` was called `main-5.0` until 2026-11-14.
 
-**Start here:** [OVERVIEW.md](OVERVIEW.md), the design in one page for readers new to the project.
+**Start here:** the published documents, [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md), [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md),
+[PREFLIGHT.md](PREFLIGHT.md) and [CLIENTS.md](CLIENTS.md). Since runbook versions 2.13 and 1.10 they stand alone:
+`OVERVIEW.md`, `SECURITY.md`, `RUNBOOK-REFERENCE.md` and `tools/check-runbook-split.sh` are no longer in this directory.
 
 Status (2026-12-11): **runbook version 2.13 and DSE 5.1 runbook version 1.10, not for production**; the changes since
 version 2.2 are in `plan/stages.md` (the latest, decision 3fv: materialized views are not supported).
@@ -286,10 +288,7 @@ team (DSE 6.8.65 too, and anything else that does not need DSE's code: decision 
 
 | Path | What it is | Audience |
 |---|---|---|
-| `SECURITY.md` | **Read first.** DSE access controls this software does not enforce (`RESTRICT`, row-level access control, scheme permissions, DSE-only permissions) and the fail-fast rule. | everyone |
-| `OVERVIEW.md` | The design in one page for readers new to the project: what, why, how the compatibility mode works, the phases, the limits, the status, the tools, where to read next, a glossary. | everyone |
-| `RUNBOOK-DSE6.md` | The operator runbook of the upgrade from DSE 6.8 and 6.9 (named `RUNBOOK.md` until 2026-12-11), version 2.13 (one or more data centers; not for production): only what the operator does, with a "Details" link per section to the reference. Security, preflight, per-node procedure, rollback, the switch to `UPGRADING`, troubleshooting, error texts, DSE features to remove; appendix C points to `CLIENTS.md`. | operators, everyone |
-| `RUNBOOK-REFERENCE.md` | The reference of the runbook: the full procedure, the rationale and the edge cases. Same section numbers and anchors as `RUNBOOK-DSE6.md`; no ids of the project (decision 3cv). | reviewers, engineers |
+| `RUNBOOK-DSE6.md` | The operator runbook of the upgrade from DSE 6.8 and 6.9 (named `RUNBOOK.md` until 2026-12-11), version 2.13 (one or more data centers; not for production): only what the operator does. Security, preflight, per-node procedure, rollback, the switch to `UPGRADING`, troubleshooting, error texts, DSE features to remove; appendix C points to `CLIENTS.md`. | operators, everyone |
 | `CLIENTS.md` | For the application teams (version 1.0): driver, `cqlsh` and application requirements of the upgrade from DSE 5.1, 6.8 and 6.9, what applications see during and after it, and what the operator asks them to confirm (the runbooks' appendix C points to it). | application developers |
 | `PREFLIGHT.md` | Every check of the preflight tool `dsepreflight`: its modes, options, exit codes and report, every finding code with its severity, condition, remedy and runbook section, and what it does not check. | operators, engineers |
 | `RUNBOOK-DSE51.md` | The operator procedure of the upgrade from DSE 5.1.51 (version 1.10; not for production): the `DSE_5_1` modes, what to remove on DSE 5.1, the node-by-node upgrade, the rollback with `dsepreflight --rollback-check`, the flag drop, the texts of the mode (decision 3es). | operators |
@@ -312,7 +311,6 @@ team (DSE 6.8.65 too, and anything else that does not need DSE's code: decision 
 | `plan/runbook-sources.md` | The sources of the user-facing documents, which carry no ids: for each section of the runbook and its reference, the decisions, answers and runs behind it; where each change of version 2.1 landed, and those of version 2.2 with the build-date text it removed, word for word; the reference's Header history as it stood before. | engineers |
 | `plan/patches.md` | The plan to split the work into pull requests (decision 3dm): the patches P00 to P43 (P07, P20 and P26 dropped, P43 new, decision 3fv), their files, tests, bases, gates and status; the completeness check; the cleanups. | engineers |
 | `plan/gate-3ch-unit-classes.txt` | The unit test classes of the merge gate (decisions 3ch and 3cx): this work's own test classes. | engineers |
-| `tools/check-runbook-split.sh` | Read-only check of the runbook split (stage 14b): the code's runbook citations, the anchors, links and Appendix R, no SHA or PR number, and no id of the project in the five user-facing documents. | engineers |
 
 ## Ground rules
 
