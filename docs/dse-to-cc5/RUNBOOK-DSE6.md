@@ -1878,10 +1878,11 @@ Refused in the DSE 6 mode only:
 * `TRUNCATE` of a table of a replicated keyspace (`system_traces`, `system_auth` and the other replicated system
   keyspaces included), with the freeze (`allow_ddl` lifts it too: run no `TRUNCATE` while it is set) — run it after the
   switch to `UPGRADING`. A node rolled back to DSE (section 4) has its truncation records of before the upgrade again
-  and applies writes from before the `TRUNCATE` that reach it late (the hints other nodes held for it, replayed
-  batches): the truncated rows come back on it, and read repair and the next repair (on DSE after the last rollback, or
-  F3) copy them to the other replicas (a `TRUNCATE` leaves no tombstone). A `TRUNCATE` through a DSE node is not
-  prevented and does the same. The JMX operation `truncate` of `StorageService` is refused with the same text.
+  and applies the hints from before the `TRUNCATE` that other nodes held for it, and replays to every replica the
+  batches restored with its system tables: the truncated rows come back, and read repair and the next repair (on DSE
+  after the last rollback, or F3) copy them to the other replicas (a `TRUNCATE` leaves no tombstone). A `TRUNCATE`
+  through a DSE node is not prevented and does the same. The JMX operation `truncate` of `StorageService` is refused
+  with the same text.
 * `CREATE MATERIALIZED VIEW` (with or without `allow_ddl`; with `materialized_views_enabled: false`, the default, the
   client gets `Materialized views are disabled. Enable in cassandra.yaml to use.` instead, not counted) — section 0, "No
   materialized views".
