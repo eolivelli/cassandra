@@ -526,8 +526,8 @@ until every DSE node is restarted, which section 4 therefore does after the last
 changes:* HCD 2.0's configuration stays as section 3b step 3 says (`legacy_ssl_storage_port_enabled: false`); the DSE
 nodes still dial the upgraded nodes on their `ssl_storage_port`, and the upgraded nodes still dial DSE 6.9.26 on its
 `storage_port`. Without the setting, the upgrade itself works, but a rollback then needs the steps of section 4, which
-can cost DSE restarts and failed requests: that is why the setting is required. DSE 6.8 has no such setting and needs
-none: it always listens with TLS on `ssl_storage_port`.
+can cost DSE restarts and failed requests: that is why the setting is required. DSE 6.8 has no such key (it and DSE
+6.9.0 to 6.9.6 refuse it at start) and needs none: it always listens with TLS on `ssl_storage_port`.
 
 <a id="s1-tls-fallback"></a>**Internode TLS: no plain-text retry towards DSE nodes** (required, DSE 6.8 and 6.9).
 Upstream, with optional internode encryption, a node retries a failed TLS connection with each SSL fallback strategy
@@ -885,10 +885,12 @@ Then section 3 for the first node.
    not use DSE's keyspaces, and refuses repairs during the upgrade; afterwards it writes the repair history at `ANY`),
    but logins and permission checks at the local consistency levels, and F3's repair of `system_distributed`, one data
    center after the other, need replicas in every data center. With one data center too, check `dse_security` there: a
-   DSE 6 node may read a role's options from it at each new login, as DSE 5.1 does ([RUNBOOK-DSE51.md section 1 item
-   7](RUNBOOK-DSE51.md#s1-item7)); with one replica, bring it to the rule of `system_auth` with the steps of this item.
-   If no keyspace is to change, write it down and go on. Otherwise, as DSE's own guidance for several data centers says,
-   in this order:
+   DSE 6 node reads a role's options from it through a roles cache valid for 120000 ms, and DSE 5.1 at each new login,
+   with no cache ([RUNBOOK-DSE51.md section 1 item 7](RUNBOOK-DSE51.md#s1-item7)), both at `QUORUM` for the role
+   `cassandra` and at `LOCAL_ONE` for every other role, so a login through a DSE node can fail while the replica of that
+   role's row is down; with one replica, bring it to the rule of `system_auth` with the steps of this item. If no
+   keyspace is to change, write it down and go on. Otherwise, as DSE's own guidance for several data centers says, in
+   this order:
    1. the NodeSync flag is off on every table of these keyspaces: item 6's first part did it (its check printed `0`):
       DSE's repair skips a table whose flag is on;
    2. through one DSE node, as a superuser, once per keyspace to change, `system_auth` last: `ALTER KEYSPACE <keyspace>
@@ -1008,8 +1010,8 @@ Why: a package download that times out after the drain leaves the node down, wit
   phase prints the same two. Once every node is upgraded, still in the DSE mode, one version, the upgraded nodes', lists
   every node. Each node asks every live node for its schema version and groups the nodes by the answer; a node that does
   not answer within the RPC timeout, or that gossip already sees as down, is listed under `UNREACHABLE: [<addresses>]`,
-  which fails this check: stop and find out why. With DSE 6.9's NodeSync service left running (against P4), a DSE node
-  can list the upgraded nodes, and each upgraded node the DSE node, under `UNREACHABLE`, while DSE logs `Cannot write
+  which fails this check: stop and find out why. With DSE's NodeSync service left running (against P4), a DSE node can
+  list the upgraded nodes, and each upgraded node the DSE node, under `UNREACHABLE`, while DSE logs `Cannot write
   message READS.NODESYNC … to legacy node`.
 - <a id="s3a-p3"></a>P3. `dse -v` gives the same release on every DSE node of every data center, the required one
   (section 1, "Required DSE release"). With internode TLS on DSE 6.9: on every DSE node, the check by hand of section 1,
@@ -1408,11 +1410,11 @@ from the staging (section 3), then 3a.
    <a id="s3b-step6b"></a>**6b.** On a DSE node: `nodetool gossipinfo` shows the upgraded node with `DSE_GOSSIP_STATE
    ... "dse_version":"6.8.1"`; `system.log` shows one `Detected DSE version downgrade of a node to DSE version 6.8.1`
    WARN when the first upgraded node appears (expected; none while another upgraded node already runs: the lowest DSE
-   version that node sees does not change), and `Endpoint grouping range read will be disabled` (expected). Do not wait
-   for the second line: on DSE 6.9.26 it can come minutes after the upgraded node came up, on every DSE node at about
-   the same time, and DSE-coordinated SAI queries work meanwhile; after a rollback and a re-upgrade it can come within a
-   second of the gossip event. With several data centers, the same on the DSE nodes of every data center. When DSE
-   switches endpoint grouping off is not known. `SELECT peer, dse_version FROM system.peers` shows 6.8.1 for the
+   version that node sees does not change), and the INFO `Endpoint grouping range read will be disabled` (expected). Do
+   not wait for the second line: on DSE 6.9.26 it can come minutes after the upgraded node came up, on every DSE node at
+   about the same time, and DSE-coordinated SAI queries work meanwhile; after a rollback and a re-upgrade it can come
+   within a second of the gossip event. With several data centers, the same on the DSE nodes of every data center. When
+   DSE switches endpoint grouping off is not known. `SELECT peer, dse_version FROM system.peers` shows 6.8.1 for the
    upgraded node. Drivers that read `system.peers` through a DSE node see that node as DSE 6.8.1; keep them pinned to
    protocol V4. If 6.8.1 cannot be used, start the upgraded nodes with
    `-Dcassandra.storage_compatibility_mode.dse_version=none` and every DSE node with
@@ -1512,12 +1514,15 @@ minutes per DSE node):
 ```
 Hints not acknowledged by DSE node <node>: <n> in file <file>; the file is sent again from the first page not acknowledged. If this repeats with the node up, not overloaded and reachable over a stable connection, and NodeSync off on DSE 6 nodes, it may be failing to apply a hint, which holds back the hints to that node until that hint is applied or expires
 ```
-A page of hints is not acknowledged when DSE answers a hint in it with a failure (it could not apply it) or gives no
-answer in time: the DSE node is down or overloaded, the connection is unstable, the message timed out before DSE handled
-it, or its write hangs; and DSE loses the acknowledgements of a whole file while NodeSync makes it close its connections
-to upgraded nodes. DSE acknowledges a hint it drops (one of a table it does not know, or one it cannot decode). Such a
-file is not finished: it is sent again from the page that was not acknowledged, until its hints are applied or expired.
-Causes, in order:
+A page of hints is not acknowledged when DSE answers a hint in it with a failure (it could not apply it: a column it
+does not know, a mutation too large for its commit log, another write error) or gives no answer in time: the DSE node is
+down or overloaded, the connection is unstable, the message timed out before DSE handled it, or its write hangs; and DSE
+loses the acknowledgements of a whole file while NodeSync makes it close its connections to upgraded nodes. DSE
+acknowledges a hint it drops: one of a table it does not know, one whose values fail validation, an expired or truncated
+one, and, only with `reject_out_of_token_range_requests: true` (`false` by default), one for a range the node does not
+own; with the default it stores that hint again for the current replicas and acknowledges it. Such a file is not
+finished: it is sent again from the page that was not acknowledged, until its hints are applied or expired. Causes, in
+order:
 - the DSE node was down, restarting or overloaded: once is harmless, the file is sent again;
 - NodeSync runs on that DSE node: it logs `Cannot write message READS.NODESYNC ... to legacy node`, and the upgraded
   node logs `Finished hinted handoff of file <file> to endpoint /<peer>: <host id>, partially` every few seconds; the
@@ -1579,10 +1584,10 @@ rollback (the last rollback), repair on DSE as soon as P1 holds on every node af
 of every DSE node at the end of this section): the full repair of section 1 item 6, `nodetool repair -full -pr` and
 `nodetool repair -full -pr system_distributed` on every node in turn (with several data centers, every node of every
 data center, one data center after the other), with the flags still off. Every command must exit 0: `nodetool repair`
-stops at the first keyspace whose repair fails, so a failed command leaves the keyspaces after it unrepaired from that
-node; deal with the cause, then, with P1 on every node, run the whole command again on that node (the end of this
-section says when to report it). Prepare steps 0 to 6 (the tool, the files, a DSE coordinator for step 6) before step 1:
-they take minutes.
+without a keyspace stops at the first keyspace whose repair fails, with exit code 2, so a failed command leaves the
+keyspaces after it unrepaired from that node; deal with the cause, then, with P1 on every node, run the whole command
+again on that node (the end of this section says when to report it). Prepare steps 0 to 6 (the tool, the files, a DSE
+coordinator for step 6) before step 1: they take minutes.
 
 <a id="s4-hints"></a>**First drain this node's hints.** The rollback deletes HCD 2.0's own hints files
 (`<host id>-<ts>-2.hints`), which DSE cannot read: any left would be lost. DSE's own hints files (`-v1.hints`) are
@@ -2096,32 +2101,33 @@ another DSE node's are mostly on `storage_port`. Between such a pair DSE refuses
 `Cannot write message READS.NODESYNC … to legacy node`, below WARN, on that DSE node; segments with the rolled-back node
 in `missing_nodes` in `system_distributed.nodesync_status`), and the repairs that either node of the pair coordinates
 fail on a keyspace with `Did not get replies from all endpoints.` (exit code 2, 10 s after that keyspace's repair
-started), while the other nodes' repairs pass. Role changes are not refused. DSE logs neither `Some nodes involved in
-repair are on an incompatible major version` nor `Group <x> does not support messaging version <x>`, so no reliable sign
-shows the state before something fails. Restarting every DSE node ends it: afterwards every connection uses
-`storage_port`, NodeSync completes on every segment, and the repairs pass, once the restart gate above is met. The
-refusals depend on the version a DSE node stores for a peer, the port being only their visible sign with TLS: the state
-also arises without internode TLS, a DSE node keeping that version for the rolled-back node while gossip looks normal.
-That node then logs `Cannot write message READS.MULTI_RANGE_READ … to legacy node` for minutes and `serializedSize()
-called with non-matching version OSS_30` in its dispatch of hints when the rolled-back node starts; its writes to the
-rolled-back node time out, its hints for it are written again every 10 s without being delivered, and reads at `ALL`
-(SAI counts included, which use multi-range reads) time out. The restart of every DSE node, the rolled-back node last,
-ends it there too. It does not happen on every rollback, so the restart follows every last rollback. The version is the
-one a DSE node stores for its peer, a DSE node too once rolled back, so nothing an upgraded node does can reset it. *If
-it comes back:* if a repair on DSE still fails (any exit code other than 0, with `Did not get replies from all
-endpoints.` or another reason) after it was run again whole with P1 on every node, or a DSE node logs `Cannot write
-message <verb> … to legacy node` or `Group <x> does not support messaging version <x>` after these restarts, stop and
-report it to the upgrade owner. These lines are logged below WARN, and the same lines from before the restarts, or from
-the mixed phase (section 3b step 6b), do not count: on every DSE node, after the repair, and again once NodeSync has run
-since it was turned back on (rows of `system_distributed.nodesync_status` with a `last_successful_validation` later than
-that time), count them since the later of the node's last DSE start (its last `Starting up server gossip` line) and the
-time DSE started on the last rolled-back node (write that time down, as that node's `system.log` shows it, and use the
-same value on every DSE node, whose logs are assumed to use the same time zone: a DSE node whose last start came before
-that time would otherwise count lines of the mixed phase), the line `serializedSize() called with non-matching version`
-counted too, with the command below, which must print `0`; any other output (a count, `t not set`, `no line at or after
-t: check t`) is a stop: fix `t` or report (`t` is that time as `YYYY-MM-DD HH:MM:SS`, in the time zone of the logs; the
-path of a package install; if the log rotated since, put the rotated files before `system.log`, oldest first,
-uncompressed):
+started), while the other nodes' repairs pass. Role changes are not refused. Neither `Some nodes involved in repair are
+on an incompatible major version` nor an exception with the message `Group <x> does not support messaging version <x>`
+appears, so no reliable sign shows the state before something fails. Restarting every DSE node ends it: afterwards every
+connection uses `storage_port`, NodeSync completes on every segment, and the repairs pass, once the restart gate above
+is met. The refusals depend on the version a DSE node stores for a peer, the port being only their visible sign with
+TLS: the state also arises without internode TLS, a DSE node keeping that version for the rolled-back node while gossip
+looks normal. That node then logs `Cannot write message READS.MULTI_RANGE_READ … to legacy node` for minutes and an
+exception with the message `serializedSize() called with non-matching version OSS_30` in its dispatch of hints when the
+rolled-back node starts; its writes to the rolled-back node time out, its hints for it are written again every 10 s
+without being delivered, and reads at `ALL` (SAI counts included, which use multi-range reads) time out. The restart of
+every DSE node, the rolled-back node last, ends it there too. It does not happen on every rollback, so the restart
+follows every last rollback. The version is the one a DSE node stores for its peer, a DSE node too once rolled back, so
+nothing an upgraded node does can reset it. *If it comes back:* if a repair on DSE still fails (any exit code other than
+0, with `Did not get replies from all endpoints.` or another reason) after it was run again whole with P1 on every node,
+or a DSE node logs `Cannot write message <verb> … to legacy node`, or an exception with the message `Group <x> does not
+support messaging version <x>`, after these restarts, stop and report it to the upgrade owner. `Cannot write message` is
+logged below WARN, and the two exception messages appear in the stack trace of a logged exception, where the command
+below finds them too. The same lines from before the restarts, or from the mixed phase (section 3b step 6b), do not
+count: on every DSE node, after the repair, and again once NodeSync has run since it was turned back on (rows of
+`system_distributed.nodesync_status` with a `last_successful_validation` later than that time), count them since the
+later of the node's last DSE start (its last `Starting up server gossip` line) and the time DSE started on the last
+rolled-back node (write that time down, as that node's `system.log` shows it, and use the same value on every DSE node,
+whose logs are assumed to use the same time zone: a DSE node whose last start came before that time would otherwise
+count lines of the mixed phase), the message `serializedSize() called with non-matching version` counted too, with the
+command below, which must print `0`; any other output (a count, `t not set`, `no line at or after t: check t`) is a
+stop: fix `t` or report (`t` is that time as `YYYY-MM-DD HH:MM:SS`, in the time zone of the logs; the path of a package
+install; if the log rotated since, put the rotated files before `system.log`, oldest first, uncompressed):
 ```
 awk -v t='<YYYY-MM-DD HH:MM:SS>' -v d='[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]' '
   BEGIN { if (t !~ ("^" d "$")) { print "t not set"; bad = 1; exit 2 } }
@@ -2326,7 +2332,7 @@ goes back to DSE.
 | `Finished hinted handoff of file <file> to endpoint /<peer>: <host id>, partially` every few seconds for the same file, and `Hints not acknowledged by DSE node`, with `Cannot write message READS.NODESYNC ... to legacy node` on that DSE node | NodeSync left on: section 1 item 3 |
 | `Left DSE 6 hints file`, `Marked DSE 6 hints file`, `Skipped <t> hints of unknown tables` | section 3b step 4, "DSE's hints files"; appendix A.10 |
 | A DSE coordinator fails SAI queries (`Cannot write message … to legacy node`) | section 3b step 6b |
-| After the last rollback (no node on HCD 2.0), a repair on DSE fails, writes to the rolled-back node or reads at `ALL` time out, or a DSE node logs `Cannot write message <verb> … to legacy node` (for example `READS.MULTI_RANGE_READ`), `serializedSize() called with non-matching version` or `Group <x> does not support messaging version <x>` | section 4, "After the last rollback": every DSE node is restarted before any repair, with or without internode TLS; if it happens after those restarts, report it |
+| After the last rollback (no node on HCD 2.0), a repair on DSE fails, writes to the rolled-back node or reads at `ALL` time out, or a DSE node logs `Cannot write message <verb> … to legacy node` (for example `READS.MULTI_RANGE_READ`), or a logged exception with the message `serializedSize() called with non-matching version` or `Group <x> does not support messaging version <x>` | section 4, "After the last rollback": every DSE node is restarted before any repair, with or without internode TLS; if it happens after those restarts, report it |
 | `WriteTimeout` (write type `CAS`) to a serial read | section 0 |
 | `schema push (ignored)` in `compatstatus`, DSE schema version changed | section 0 |
 | A node, DSE or HCD 2.0, is gone for good (host lost or retired) during the upgrade | below |

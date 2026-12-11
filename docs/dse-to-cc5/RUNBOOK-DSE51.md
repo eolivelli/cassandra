@@ -280,20 +280,21 @@ grants the access they need without row-level access control (or none). Then:
 
 <a id="s1-item1b"></a>**1b. Only DSE core.** On DSE 5.1, before item 0: restart every Search, Analytics, Graph or CFS
 node as a plain Cassandra node (`dse cassandra` without `-s`, `-k`, `-c` or `-g`; for a package install, every workload
-of `/etc/default/dse` set to 0) while every other node is up (with `DseSimpleSnitch` a node's data center is named after
-its workloads: move such a node to a snitch that keeps its data center name first, `GossipingPropertyFileSnitch` with
-its `dc` and `rack` in `cassandra-rackdc.properties`, then `nodetool flush system` and the preflight again); drop the
-search indexes (`DROP SEARCH INDEX ON <ks>.<table>`), delete the `solr.data` directories and drop `solr_admin` once no
-node runs Search; migrate and drop the graph keyspaces, the Analytics, DSEFS and CFS keyspaces and `dse_advrep`, empty
-or not; alter every table on tiered storage or in-memory compaction to a compaction strategy of Apache Cassandra; alter
-every table compacted by `DateTieredCompactionStrategy` to `TimeWindowCompactionStrategy` (`ALTER TABLE … WITH
-compaction = {'class': 'TimeWindowCompactionStrategy', …}`), which HCD 2.0 no longer has. The workloads of every node
-are checked by the preflight run on that node only (`NON_CORE_WORKLOAD`): an upgraded node checks neither its own
-workload nor what its peers run. An upgraded node refuses to start while a keyspace, graph, search index, `solr.data`
-directory or view of these features remains (`storage_compatibility_mode DSE_5_1 refuses starting with DSE features: …`,
-appendix A.4), and fails to load the schema while a table names a compaction class it does not have. A graph is the
-keyspaces `<g>`, `<g>_system` and `<g>_pvt` with `<g>_pvt` of `LocalStrategy`, as DSE 5.1 creates it: user keyspaces of
-those names with another replication are not one.
+of `/etc/default/dse`, `GRAPH_ENABLED`, `SOLR_ENABLED`, `SPARK_ENABLED` and `CFS_ENABLED`, set to 0; `-c` starts CFS)
+while every other node is up (with `DseSimpleSnitch` a node's data center is named after its workloads: move such a node
+to a snitch that keeps its data center name first, `GossipingPropertyFileSnitch` with its `dc` and `rack` in
+`cassandra-rackdc.properties`, then `nodetool flush system` and the preflight again); drop the search indexes (`DROP
+SEARCH INDEX ON <ks>.<table>`), delete the `solr.data` directories and drop `solr_admin` once no node runs Search;
+migrate and drop the graph keyspaces, the Analytics, DSEFS and CFS keyspaces and `dse_advrep`, empty or not; alter every
+table on tiered storage or in-memory compaction to a compaction strategy of Apache Cassandra; alter every table
+compacted by `DateTieredCompactionStrategy` to `TimeWindowCompactionStrategy` (`ALTER TABLE … WITH compaction =
+{'class': 'TimeWindowCompactionStrategy', …}`), which HCD 2.0 no longer has. The workloads of every node are checked by
+the preflight run on that node only (`NON_CORE_WORKLOAD`): an upgraded node checks neither its own workload nor what its
+peers run. An upgraded node refuses to start while a keyspace, graph, search index, `solr.data` directory or view of
+these features remains (`storage_compatibility_mode DSE_5_1 refuses starting with DSE features: …`, appendix A.4), and
+fails to load the schema while a table names a compaction class it does not have. A graph is the keyspaces `<g>`,
+`<g>_system` and `<g>_pvt` with `<g>_pvt` of `LocalStrategy`, as DSE 5.1 creates it: user keyspaces of those names with
+another replication are not one.
 
 <a id="s1-item2"></a>**2. Every sstable at `me`, and the schema HCD 2.0 needs.** First, on DSE 5.1, every materialized
 view: `DROP MATERIALIZED VIEW <ks>.<view>` (`MATERIALIZED_VIEW`; list them with `SELECT keyspace_name, view_name FROM
@@ -361,20 +362,20 @@ the tables that take deletes. Every command must exit 0; a failed one is run aga
 other replicated system keyspaces). HCD 2.0 reads roles and permissions at `auth_read_consistency_level`, `LOCAL_QUORUM`
 by default. DSE 5.1's default for `system_auth` and the other replicated system keyspaces is `SimpleStrategy` with one
 replica: with it, the logins of the roles a down node holds fail during the mixed phase. DSE 5.1 also reads a role's
-options from `dse_security` at each new login, which with its default of one replica fails through a DSE 5.1 node while
-the replica of that role's row is down (sessions already open go on): `dse_security` follows the same rule, with one
-data center too; the preflight does not check it. The preflight blocks while a data center has no replica of
-`system_auth` or fewer nodes than its `LOCAL_QUORUM` needs (`SYSTEM_AUTH_REPLICATION`). The rule and the steps are those
-of [RUNBOOK-DSE6.md section 1 item 7](RUNBOOK-DSE6.md#s1-item7): on DSE 5.1, before item 0, `ALTER KEYSPACE` to
-`NetworkTopologyStrategy` with replicas in every data center (three, or as many as its nodes if fewer, recommended), as
-a superuser, `system_auth` last, then `nodetool repair -full system_auth` on every node, one at a time, and after it
-`nodetool repair -full <keyspace>` for each other keyspace the same way. Until the repair of `system_auth` DSE 5.1 can
-refuse a role other than `cassandra` through some nodes, in open sessions too once the authentication caches expire (2 s
-by default on DSE 5.1) (`User <role> has no <permission> permission on <resource> or any of its parents`, here `ALTER`
-on `<keyspace <keyspace>>`; at a new login `Failed to login. Please re-try.`): DSE 5.1 reads a role at `LOCAL_ONE` (the
-role `cassandra` alone at `QUORUM`), and a new replica of `system_auth` does not hold it yet. If that happens, finish
-`nodetool repair -full system_auth` on every node and retry what was refused. Single-node and small clusters can be
-upgraded as they are.
+options from `dse_security` at each new login, with no cache (at `QUORUM` for the role `cassandra`, at `LOCAL_ONE` for
+every other role), which with its default of one replica fails through a DSE 5.1 node while the replica of that role's
+row is down (sessions already open go on): `dse_security` follows the same rule, with one data center too; the preflight
+does not check it. The preflight blocks while a data center has no replica of `system_auth` or fewer nodes than its
+`LOCAL_QUORUM` needs (`SYSTEM_AUTH_REPLICATION`). The rule and the steps are those of [RUNBOOK-DSE6.md section 1 item
+7](RUNBOOK-DSE6.md#s1-item7): on DSE 5.1, before item 0, `ALTER KEYSPACE` to `NetworkTopologyStrategy` with replicas in
+every data center (three, or as many as its nodes if fewer, recommended), as a superuser, `system_auth` last, then
+`nodetool repair -full system_auth` on every node, one at a time, and after it `nodetool repair -full <keyspace>` for
+each other keyspace the same way. Until the repair of `system_auth` DSE 5.1 can refuse a role other than `cassandra`
+through some nodes, in open sessions too once the authentication caches expire (2 s by default on DSE 5.1) (`User <role>
+has no <permission> permission on <resource> or any of its parents`, here `ALTER` on `<keyspace <keyspace>>`; at a new
+login `Failed to login. Please re-try.`): DSE 5.1 reads a role at `LOCAL_ONE` (the role `cassandra` alone at `QUORUM`),
+and a new replica of `system_auth` does not hold it yet. If that happens, finish `nodetool repair -full system_auth` on
+every node and retry what was refused. Single-node and small clusters can be upgraded as they are.
 
 ## <a id="s2"></a>2. No SAI during the upgrade
 
@@ -1053,14 +1054,17 @@ of the table's MBean). Do not use it in `DSE_5_1`: with a compressor DSE 5.1 doe
 * WARN (at most every 10 minutes per node) `Hints not acknowledged by DSE node <node>: <n> in file <file>; the file is
   sent again from the first page not acknowledged. If this repeats with the node up, not overloaded and reachable over a
   stable connection, and NodeSync off on DSE 6 nodes, it may be failing to apply a hint, which holds back the hints to
-  that node until that hint is applied or expires`: once is harmless. DSE 5.1 acknowledges a hint it drops; it answers a
-  hint it fails to apply with a failure, or with no answer when its write fails asynchronously or hangs. If the WARN
-  repeats for the same file while that DSE 5.1 node is up, not overloaded and reachable, look for a write error in its
-  `system.log` and report it to the upgrade owner: the later hints to that node wait until that hint is applied or
-  expires (the smallest `gc_grace_seconds` of its tables), and F3 repairs what they miss. Giving up those hints is the
-  upgrade owner's decision: `nodetool truncatehints <address>` on the upgraded node deletes every hint it holds for that
-  node, except a file being sent or written at that moment: check with `ls <hints_dir>` that the files for that host id
-  are gone, and run it again if one is left; F3 brings their writes back (a repair is refused before it).
+  that node until that hint is applied or expires`: once is harmless. DSE 5.1 acknowledges a hint it drops (one of a
+  table it does not know, one whose values fail validation, an expired or truncated one) and a hint for a range it does
+  not own, which it stores again for the current replicas. It gives no answer to a hint it fails to apply (it logs the
+  failure at DEBUG only), nor to a hint with a column it does not know (it also closes the connection), nor when its
+  write hangs: such a hint shows as pages not acknowledged, as a timeout does. If the WARN repeats for the same file
+  while that DSE 5.1 node is up, not overloaded and reachable, look for a write error in its `debug.log` and report it
+  to the upgrade owner: the later hints to that node wait until that hint is applied or expires (the smallest
+  `gc_grace_seconds` of its tables), and F3 repairs what they miss. Giving up those hints is the upgrade owner's
+  decision: `nodetool truncatehints <address>` on the upgraded node deletes every hint it holds for that node, except a
+  file being sent or written at that moment: check with `ls <hints_dir>` that the files for that host id are gone, and
+  run it again if one is left; F3 brings their writes back (a repair is refused before it).
 * In every mode: `Index class '<class>' is the DataStax Enterprise name of the storage-attached index, accepted only in
   a schema loaded from DSE; use 'StorageAttachedIndex' instead`: use `USING 'StorageAttachedIndex'`, after the switch
   to `UPGRADING` (section 2).

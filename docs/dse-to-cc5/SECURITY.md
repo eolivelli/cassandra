@@ -178,7 +178,8 @@ DSE 5.1 node it encrypts to on `ssl_storage_port`, the only port on which DSE 5.
 speaks the pre-4.0 dialect, and listens there for the DSE 5.1 nodes too; keep `legacy_ssl_storage_port_enabled: false`.
 DSE 5.1 runs on Java 8, HCD 2.0 on JDK 17, which no longer enables some older protocols and cipher suites: the preflight
 does not check the TLS settings; check that the two negotiate before the first node. With the shipped protocol and
-cipher suite settings on both sides, DSE 5.1.51 on Java 8 and HCD 2.0 on JDK 17 negotiate TLSv1.3.
+cipher suite settings on both sides (on DSE 5.1.51, the protocol `TLS` and the JVM's default cipher suites), DSE 5.1.51
+on Java 8 and HCD 2.0 on JDK 17 negotiate TLSv1.3.
 
 **The truststore for DSE 5.1.** DSE 5.1 opens the truststore without its password, HCD 2.0 opens the same file with
 it, so the certificates in it must be unencrypted; otherwise DSE 5.1 fails with `No trusted certificate found`. A PKCS12

@@ -169,7 +169,8 @@ blocking finding of that kind, upgrade no further node and report to the upgrade
   those nodes to the cluster's DSE release; a stale entry (a node that left) is removed with `nodetool removenode` on
   DSE.
 - **`PEER_RELEASE_UNKNOWN`**, warning: `peers whose release nodes/peers does not record or that is not a version:
-  <addr>[ (release "<value>")]`. Check their release with `nodetool version` on them, or with their own reports.
+  <addr>[ (release "<value>")]`. Check their release with `nodetool version` on them (its line `DSE version:
+  <release>`), or with their own reports.
 - **`UPGRADED_PEERS`**, info: `peers already running HCD 2.0 (the cluster is in the mixed phase): <list>`. Expected
   at P0 in the mixed phase; nothing to do.
 - **`MIXED_PHASE_MARKER`**, info: `the upgrade marker <path> exists[ (empty)]`. HCD 2.0 wrote it at its first start in
@@ -381,15 +382,15 @@ fail to load shows here first.
 
 - **`INTERNODE_TLS`**, blocking or warning: `internode_encryption: <v> on <DSE 6.x.y | release R | an unknown release>,
   enable_legacy_ssl_storage_port <value | absent | set to no value>`, blocking with `; DSE 6.9.7 and later need it
-  true`. The release is the one `nodes/local` records; DSE reads the key as true when it is `true`, `yes` or `on`, in
-  any case. Only with internode encryption on (`internode_encryption` other than `none`; unset counts as `none`):
-  without it, or when DSE's `cassandra.yaml` was not read, there is no finding.
+  true`. The release is the one `nodes/local` records. The key exists from DSE 6.9.7, `false` by default; DSE reads it
+  as true when it is `true`, `yes` or `on`, in any case. Only with internode encryption on (`internode_encryption` other
+  than `none`; unset counts as `none`): without it, or when DSE's `cassandra.yaml` was not read, there is no finding.
 
 | DSE release | DSE's `enable_legacy_ssl_storage_port` | Severity | What the operator does |
 |---|---|---|---|
 | 6.9.7 and later | not true | blocking | Set it `true` on every DSE node (below) |
 | 6.9.7 and later | true | warning | Keep it; check with `ss -tln` that DSE was restarted since |
-| 6.8, 6.9.0 to 6.9.6 | (no such key) | warning | Remove the key's line if DSE's file has it: DSE refuses it |
+| 6.8, 6.9.0 to 6.9.6 | (no such key) | warning | Remove the key's line if DSE's file has it: DSE refuses it at start |
 | unknown | any | warning | Apply the rule of the release the node runs (`dse -v`) |
 
 On DSE 6.9.7 and later, set `enable_legacy_ssl_storage_port: true` under `server_encryption_options` on every DSE node
@@ -808,11 +809,11 @@ not apply to DSE 5.1 and are not run.
   cluster; otherwise `nodetool flush system` and check that the tool reads this node's data directories.
 - **`MIXED_RELEASES`**, **`PEER_RELEASE`**, blocking: another DSE 5.1 release on a peer; a peer neither DSE 5.1 nor
   HCD 2.0. Upgrade those nodes to DSE 5.1.51; a stale entry (node gone) is removed on DSE with `nodetool removenode`.
-- **`NON_CORE_WORKLOAD`**, blocking: `this node (system.local) records DSE workloads other than Cassandra: <w>` or
-  `peer <addr> (system.peers) ...`. Restart each node as a plain Cassandra node (`dse cassandra` without `-s`, `-k`,
-  `-c`, `-g`; package installs: every workload of `/etc/default/dse` set to 0) before the first node is upgraded; with
-  `DseSimpleSnitch` the data center is named after the workload, so first move such a node to
-  `GossipingPropertyFileSnitch` keeping its data center name.
+- **`NON_CORE_WORKLOAD`**, blocking: `this node (system.local) records DSE workloads other than Cassandra: <w>` or `peer
+  <addr> (system.peers) ...`. Restart each node as a plain Cassandra node (`dse cassandra` without `-s`, `-k`, `-c`,
+  `-g`; package installs: `GRAPH_ENABLED`, `SOLR_ENABLED`, `SPARK_ENABLED` and `CFS_ENABLED` set to 0 in
+  `/etc/default/dse`) before the first node is upgraded; with `DseSimpleSnitch` the data center is named after the
+  workload, so first move such a node to `GossipingPropertyFileSnitch` keeping its data center name.
 - **`THRIFT`**, blocking: `Thrift starts with DSE (-Dcassandra.start_rpc=<v> in <jvm.options> | start_rpc <v|unset>
   in DSE's cassandra.yaml)`. Set `start_rpc: false` in DSE's `cassandra.yaml` (and remove `-Dcassandra.start_rpc=true`
   from `jvm.options`), move every Thrift client to CQL, and restart DSE on every node, one at a time, before the first
