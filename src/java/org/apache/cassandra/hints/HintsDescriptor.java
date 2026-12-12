@@ -166,14 +166,13 @@ final class HintsDescriptor
     }
 
     /**
-     * The messaging version this node writes hints at: the storage one, but 11 in {@code DSE_5_1}, so that files are of
-     * hints version 1, which a node rolled back to DSE 5.1 delivers.
+     * The messaging version this node writes hints at: the storage one, but 11 in the DSE modes, so that files are of
+     * hints version 1, which a node rolled back to DSE 5.1 or DSE 6 delivers.
      */
     static int currentWriteMessagingVersion()
     {
         StorageCompatibilityMode mode = StorageCompatibilityMode.current();
-        return mode == StorageCompatibilityMode.DSE_5_1 ? MessagingService.VERSION_3014
-                                                        : mode.storageMessagingVersion();
+        return mode.isDse() ? MessagingService.VERSION_3014 : mode.storageMessagingVersion();
     }
 
     /**

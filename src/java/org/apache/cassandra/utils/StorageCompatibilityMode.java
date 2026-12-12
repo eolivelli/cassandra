@@ -146,4 +146,14 @@ public enum StorageCompatibilityMode
                 return MessagingService.current_version;
         }
     }
+
+    /**
+     * The messaging version of the mutations of the commit log segments this node writes:
+     * {@link #storageMessagingVersion()}, but {@link MessagingService#VERSION_3014} in the DSE 6 mode, so that the
+     * segments are of commit log version 6, which DSE 6 replays after a rollback.
+     */
+    public int commitLogMessagingVersion()
+    {
+        return isDse6() ? MessagingService.VERSION_3014 : storageMessagingVersion();
+    }
 }
