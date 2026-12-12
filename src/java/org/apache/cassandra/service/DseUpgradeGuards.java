@@ -139,8 +139,8 @@ public final class DseUpgradeGuards
 
     /**
      * Refuses {@code TRUNCATE} of a table of a replicated keyspace while the schema is frozen: a node rolled back to
-     * DSE has its truncation records of before the upgrade again, so it applies the hints and batch replays from
-     * before the truncation that others held for it.
+     * DSE has its truncation records of before the upgrade again, so it applies the hints from before the truncation
+     * that others held for it, and replays the batches restored with its system tables to every replica.
      */
     public static void refuseTruncate(String keyspace, String table) throws InvalidRequestException
     {
