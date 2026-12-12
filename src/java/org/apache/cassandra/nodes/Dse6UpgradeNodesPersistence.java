@@ -425,6 +425,16 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
         }
     }
 
+    /**
+     * Rewrites the marker for the files as they are now: after this node changed {@code nodes/local} itself
+     * ({@link Dse6TruncationRecords}), which leaves the import done.
+     */
+    static void refreshImportMarker()
+    {
+        Path nodes = markerDirectory();
+        writeImportMarker(nodes, nodes.resolve(IMPORT_MARKER_NAME), markerContent(nodes));
+    }
+
     private static String markerContent(Path nodes)
     {
         return "# DSE node metadata imported into the system tables at " + FBUtilities.now() + '\n' +

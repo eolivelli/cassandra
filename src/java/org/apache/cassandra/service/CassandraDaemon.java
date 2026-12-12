@@ -63,6 +63,7 @@ import org.apache.cassandra.metrics.CassandraMetricsRegistry;
 import org.apache.cassandra.metrics.DefaultNameFactory;
 import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.StartupClusterConnectivityChecker;
+import org.apache.cassandra.nodes.Dse6TruncationRecords;
 import org.apache.cassandra.nodes.Nodes;
 import org.apache.cassandra.schema.Dse51ColumnTypes;
 import org.apache.cassandra.schema.Dse51Compressors;
@@ -377,6 +378,8 @@ public class CassandraDaemon
         }
 
         Nodes.getInstance().reload();
+        // a record saved before a crash that kept it from DSE's node metadata file
+        Dse6TruncationRecords.mirror();
 
         // Re-populate token metadata after commit log recover (new peers might be loaded onto system keyspace #10293)
         StorageService.instance.populateTokenMetadata();

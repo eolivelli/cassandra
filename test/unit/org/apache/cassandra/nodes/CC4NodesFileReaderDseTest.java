@@ -965,7 +965,8 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         NodesPersistence tables = new NodesPersistence();
         LocalInfo local = tables.loadLocal();
         assertThat(local.getHostId()).isEqualTo(hostId);
-        assertThat(local.getBroadcastAddressAndPort()).isEqualTo(address("192.168.57.12", 7000));
+        // the DSE 6 mode writes system.local without ports, read back as the configured ones
+        assertThat(local.getBroadcastAddressAndPort()).isEqualTo(address("192.168.57.12", DatabaseDescriptor.getStoragePort()));
         assertThat(local.getDataCenter()).isEqualTo("dc1");
         assertThat(local.getRack()).isEqualTo("rack2");
         assertThat(local.getReleaseVersion()).isEqualTo(new CassandraVersion(DseVersion.DSE_6_8_65.releaseVersion));
