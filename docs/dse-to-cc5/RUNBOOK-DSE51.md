@@ -1123,11 +1123,12 @@ of the table's MBean). Do not use it in `DSE_5_1`: with a compressor DSE 5.1 doe
   for the recoveries of this runbook only.
 * `storage_compatibility_mode DSE_5_1 refuses TRUNCATE: …` (a table of a replicated keyspace, `system_traces`,
   `system_auth` and the other replicated system keyspaces included): no `TRUNCATE` until the switch to `UPGRADING`. A
-  node rolled back to DSE 5.1 (section 4) has its truncation records of before the upgrade again and applies writes from
-  before the `TRUNCATE` that reach it late (the hints other nodes held for it, replayed batches): the truncated rows
-  come back on it, and read repair and the next repair copy them to the other replicas (a `TRUNCATE` leaves no
-  tombstone). A `TRUNCATE` through a DSE 5.1 node is not prevented and does the same. The JMX operation `truncate` of
-  `StorageService` is refused with the same text. `allow_ddl` lifts the refusal too: run no `TRUNCATE` while it is set.
+  node rolled back to DSE 5.1 (section 4) has its truncation records of before the upgrade again and applies the hints
+  from before the `TRUNCATE` that other nodes held for it, and replays to every replica the batches restored with its
+  system tables: the truncated rows come back, and read repair and the next repair copy them to the other replicas (a
+  `TRUNCATE` leaves no tombstone). A `TRUNCATE` through a DSE 5.1 node is not prevented and does the same. The JMX
+  operation `truncate` of `StorageService` is refused with the same text. `allow_ddl` lifts the refusal too: run no
+  `TRUNCATE` while it is set.
 * `storage_compatibility_mode DSE_5_1 refuses CREATE MATERIALIZED VIEW: …` (with or without `allow_ddl`; with
   `materialized_views_enabled: false`, the default, the client gets `Materialized views are disabled. Enable in
   cassandra.yaml to use.` instead, not counted): section 0, "No materialized views".
