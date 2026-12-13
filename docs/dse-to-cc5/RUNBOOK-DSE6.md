@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.19)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.20)
 
-> **Version 2.19, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
+> **Version 2.20, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
 > to check it, and when to stop.
 >
 > **Upgrading from DSE 5.1?** This runbook covers the upgrade from DSE 6.8 and 6.9 only. The upgrade from DSE 5.1.51
@@ -1877,11 +1877,12 @@ Refused in the DSE 6 mode only:
   mode): nothing to do.
 * `TRUNCATE` of a table of a replicated keyspace (`system_traces`, `system_auth` and the other replicated system
   keyspaces included), with the freeze (`allow_ddl` lifts it too: run no `TRUNCATE` while it is set) — run it after the
-  switch to `UPGRADING`. A node rolled back to DSE (section 4) has its truncation records of before the upgrade again
-  and applies writes from before the `TRUNCATE` that reach it late (the hints other nodes held for it, replayed
-  batches): the truncated rows come back on it, and read repair and the next repair (on DSE after the last rollback, or
-  F3) copy them to the other replicas (a `TRUNCATE` leaves no tombstone). A `TRUNCATE` through a DSE node is not
-  prevented and does the same. The JMX operation `truncate` of `StorageService` is refused with the same text.
+  switch to `UPGRADING`. A node rolled back to DSE (section 4) has its truncation records of before the upgrade again:
+  it applies the hints other nodes held for it from before the `TRUNCATE`, and it replays to every replica the batches
+  restored with its system tables (a batch another node replays is filtered by that node's own record). The truncated
+  rows come back, and read repair and the next repair (on DSE after the last rollback, or F3) copy them to the other
+  replicas (a `TRUNCATE` leaves no tombstone). A `TRUNCATE` through a DSE node is not prevented and does the same. The
+  JMX operation `truncate` of `StorageService` is refused with the same text.
 * `CREATE MATERIALIZED VIEW` (with or without `allow_ddl`; with `materialized_views_enabled: false`, the default, the
   client gets `Materialized views are disabled. Enable in cassandra.yaml to use.` instead, not counted) — section 0, "No
   materialized views".
