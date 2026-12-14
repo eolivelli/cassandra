@@ -308,16 +308,19 @@ public class InvertedIndexSearcher extends IndexSearcher
                 var postings = reader.exactMatch(encodedTerm, listener, queryContext);
                 postingLists.put(term, postings == null ? PostingList.EMPTY : postings);
             }
-            var merged = IntersectingPostingList.intersect(postingLists, queryContext);
+            IntersectingPostingList merged = IntersectingPostingList.intersect(postingLists, queryContext);
             docLengthsReader = new DocLengthsReader(docLengths, docLengthsMeta, version);
             pkm = primaryKeyMapFactory.newPerSSTablePrimaryKeyMap();
-            var scores = BM25Utils.computeScores(queryContext,
-                                                 documents(merged, pkm, docLengthsReader, queryContext),
-                                                 queryTerms,
-                                                 orderer.bm25stats,
-                                                 indexContext,
-                                                 sstable.descriptor.id,
-                                                 metadata.totalTermCount == INVALID_TOTAL_TERM_COUNT || orderer.bm25stats.hasOldFormatIndex());
+            boolean isOldFormat = metadata.totalTermCount == INVALID_TOTAL_TERM_COUNT
+                                  || orderer.bm25stats.hasOldFormatIndex();
+            Iterator<BM25Utils.DocTF> documents = getDocumentsIterator(merged, pkm, docLengthsReader, queryContext);
+            CloseableIterator<PrimaryKeyWithSortKey> scores = BM25Utils.computeScores(queryContext,
+                                                                                      documents,
+                                                                                      queryTerms,
+                                                                                      orderer.bm25stats,
+                                                                                      indexContext,
+                                                                                      sstable.descriptor.id,
+                                                                                      isOldFormat);
             if (!scores.hasNext())
                 return CloseableIterator.emptyIterator();
             // the scores read the keys of the top rows from the primary key map
@@ -334,10 +337,10 @@ public class InvertedIndexSearcher extends IndexSearcher
         }
     }
 
-    private Iterator<BM25Utils.DocTF> documents(IntersectingPostingList merged,
-                                                PrimaryKeyMap pkm,
-                                                DocLengthsReader docLengthsReader,
-                                                QueryContext queryContext)
+    private Iterator<BM25Utils.DocTF> getDocumentsIterator(IntersectingPostingList merged,
+                                                           PrimaryKeyMap pkm,
+                                                           DocLengthsReader docLengthsReader,
+                                                           QueryContext queryContext)
     {
         return new AbstractIterator<>()
         {
