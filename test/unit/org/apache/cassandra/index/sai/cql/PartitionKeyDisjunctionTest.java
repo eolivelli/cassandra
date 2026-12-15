@@ -26,6 +26,7 @@ import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 
 import com.datastax.driver.core.ResultSet;
+import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.restrictions.StatementRestrictions;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.sai.SAITester;
@@ -308,6 +309,23 @@ public class PartitionKeyDisjunctionTest extends SAITester
             // all the components in a branch
             assertRowsIgnoringOrder(execute("SELECT k1, k2 FROM %s WHERE (k1 = 1 AND k2 = 2) OR a = 3 ALLOW FILTERING"), row(1, 2), row(2, 1));
         });
+    }
+
+    /**
+     * The bind markers of a partition key under a disjunction aren't reported as the partition key that drivers route by.
+     */
+    @Test
+    public void testPartitionKeyBindIndexes()
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, a int, PRIMARY KEY(pk, ck))");
+
+        assertThat(partitionKeyBindIndexes("SELECT pk FROM %s WHERE pk = ? OR a = ? ALLOW FILTERING")).isNull();
+        assertThat(partitionKeyBindIndexes("SELECT pk FROM %s WHERE pk = ? AND (pk = ? OR a = ?) ALLOW FILTERING")).containsExactly((short) 0);
+    }
+
+    private short[] partitionKeyBindIndexes(String query)
+    {
+        return QueryProcessor.prepareInternal(formatQuery(query)).statement.getPartitionKeyBindVariableIndexes();
     }
 
     /**

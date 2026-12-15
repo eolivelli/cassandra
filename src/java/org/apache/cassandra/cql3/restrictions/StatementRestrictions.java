@@ -464,7 +464,10 @@ public class StatementRestrictions
                 }
                 else
                 {
-                    Restriction restriction = relation.toRestriction(table, boundNames, indexHints);
+                    // a partition key under OR doesn't select the partition, so drivers can't route by its markers
+                    Restriction restriction = nestingLevel == 0
+                                              ? relation.toRestriction(table, boundNames, indexHints)
+                                              : boundNames.withoutPartitionKeyTargets(() -> relation.toRestriction(table, boundNames, indexHints));
 
                     if (relation.isLIKE() && (!type.allowUseOfSecondaryIndices() || !restriction.hasSupportingIndex(indexRegistry, indexHints)))
                     {
