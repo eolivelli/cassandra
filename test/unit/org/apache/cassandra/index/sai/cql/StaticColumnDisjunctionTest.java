@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -139,6 +140,26 @@ public class StaticColumnDisjunctionTest extends SAITester
             for (int pageSize : new int[]{ 1, 3, 100 })
                 assertThat(executeNetWithPaging("SELECT pk FROM %s WHERE ck = 1 OR s = 5", pageSize).all()).hasSize(5);
         });
+    }
+
+    /**
+     * An ANN ordering on a static column, with a disjunction of static and regular columns.
+     */
+    @Test
+    public void testOrderByStaticVector() throws Throwable
+    {
+        Assume.assumeTrue(version.onOrAfter(Version.JVECTOR_EARLIEST));
+        createTable("CREATE TABLE %s (pk int, ck int, s int static, sv vector<float, 2> static, v int, PRIMARY KEY(pk, ck))");
+        createIndex(String.format(SAI, "s"));
+        createIndex(String.format(SAI, "v"));
+        createIndex("CREATE CUSTOM INDEX ON %s(sv) USING 'StorageAttachedIndex' WITH OPTIONS = {'similarity_function': 'euclidean'}");
+
+        execute("INSERT INTO %s (pk, ck, s, sv, v) VALUES (1, 1, 1, [1, 0], 1)");
+        execute("INSERT INTO %s (pk, ck, s, sv, v) VALUES (2, 1, 2, [1, 1], 3)");
+        execute("INSERT INTO %s (pk, ck, s, sv, v) VALUES (3, 1, 2, [1, 2], 1)");
+
+        beforeAndAfterFlush(() -> assertRows(execute("SELECT pk, ck FROM %s WHERE s = 1 OR v = 3 ORDER BY sv ANN OF [1, 0] LIMIT 10"),
+                                             row(1, 1), row(2, 1)));
     }
 
     /**

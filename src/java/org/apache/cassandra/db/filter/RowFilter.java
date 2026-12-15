@@ -1328,6 +1328,10 @@ public class RowFilter
 
         private static boolean isSatisfiedBy(Expression e, TableMetadata table, DecoratedKey key, @Nullable Row row, Row staticRow, long nowInSec)
         {
+            // an ordering (ANN, ORDER BY) isn't a condition on the rows
+            if (e.isOrderingExpression())
+                return true;
+
             if (isPartitionLevel(e))
                 return e.isSatisfiedBy(table, key, staticRow, nowInSec);
 
