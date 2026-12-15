@@ -172,6 +172,11 @@ public class QueryTracingTest extends SAITester
         // single expressions, as the optimizer can remove those of a conjunction
         assertRows(execute("SELECT k FROM %s WHERE a = 0 OR b = 1 OR c = 1"), row(0));
         Assertions.assertThat(executionPlan()).contains("Union", "a_idx", "b_idx", "c_idx");
+
+        tracing.getTraces().clear();
+        // query_optimization_level 0 keeps all the branches
+        assertRows(execute("SELECT k FROM %s WHERE (a = 0 AND b = 0) OR (a = 0) WITH optimizer_options = {'query_optimization_level': 0}"), row(0));
+        Assertions.assertThat(executionPlan()).contains("Union", "a_idx", "b_idx");
     }
 
     private String executionPlan()
