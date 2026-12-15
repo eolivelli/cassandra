@@ -165,6 +165,34 @@ public class PartitionKeyDisjunctionTest extends SAITester
         });
     }
 
+    /**
+     * An index on a component of the partition key isn't used when the whole partition key is restricted, so the query
+     * can have ORDER BY, and CONTAINS on a clustering column needs filtering.
+     */
+    @Test
+    public void testIndexOnPartitionKeyComponentWithWholePartitionKeyRestricted() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k1 int, k2 int, c1 int, c2 int, v int, PRIMARY KEY((k1, k2), c1, c2))");
+        createIndex(String.format(SAI, "k1"));
+
+        execute("INSERT INTO %s (k1, k2, c1, c2, v) VALUES (0, 0, 1, 0, 1)");
+        execute("INSERT INTO %s (k1, k2, c1, c2, v) VALUES (0, 0, 2, 1, 1)");
+        execute("INSERT INTO %s (k1, k2, c1, c2, v) VALUES (0, 0, 3, 0, 2)");
+        execute("INSERT INTO %s (k1, k2, c1, c2, v) VALUES (0, 0, 4, 0, 1)");
+        execute("INSERT INTO %s (k1, k2, c1, c2, v) VALUES (0, 1, 5, 0, 1)");
+
+        beforeAndAfterFlush(() -> {
+            assertRows(execute("SELECT c1 FROM %s WHERE k1 = 0 AND k2 = 0 AND v = 1 ORDER BY c1 DESC ALLOW FILTERING"), row(4), row(2), row(1));
+            assertRows(execute("SELECT c1 FROM %s WHERE k1 = 0 AND k2 = 0 AND c2 = 0 ORDER BY c1 DESC ALLOW FILTERING"), row(4), row(3), row(1));
+        });
+
+        createTable("CREATE TABLE %s (k1 int, k2 int, c frozen<set<int>>, PRIMARY KEY((k1, k2), c))");
+        createIndex(String.format(SAI, "k1"));
+        assertThatThrownBy(() -> execute("SELECT c FROM %s WHERE k1 = 0 AND k2 = 0 AND c CONTAINS 1"))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessage("Clustering columns can only be restricted with CONTAINS with a secondary index or filtering");
+    }
+
     @Test
     public void testPartitionKeyOperatorsWithoutIndex() throws Throwable
     {

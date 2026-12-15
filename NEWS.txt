@@ -101,7 +101,8 @@ New features
       restrictions. No index rebuild, new index version or messaging change is needed.
     - SELECT accepts partition key columns under the OR operator, e.g. pk = 1 OR a = 2. The key columns are filtered
       like any other column: use a SAI index on them, or ALLOW FILTERING, which scans the table. token() under OR is
-      still rejected.
+      still rejected. Such a restriction compares values, while a read by the partition key compares bytes: with a
+      decimal key, pk = 1.0 reads the partition 1.0 alone, while pk = 1.0 OR a = 2 also matches the partition 1.00.
     - A SAI index can be created on the only partition key column of a table, except vector and analyzed indexes. It
       serves relations under OR and those that don't select a partition by its key, such as pk > x or pk LIKE 'a%',
       without ALLOW FILTERING; an equality on the partition key is still read directly. It adds an entry per row, and
@@ -136,7 +137,7 @@ Upgrading
       read these components fails with the read error; rebuilding all the SAI indexes of the table together rewrites
       them.
     - Use partition key columns under OR only once all nodes are upgraded: older coordinators reject them, and such
-      queries may miss rows when every replica contacted runs an older version. Create a SAI index on the only
+      queries may miss rows when any replica contacted runs an older version. Create a SAI index on the only
       partition key column only once all nodes are upgraded: older nodes accept it from a newer node, but they build
       it without the fix for partitions that only have a static row.
     - Queries on a table with an index on a component of a composite partition key changed in this way:
@@ -145,7 +146,12 @@ Upgrading
       PRIMARY KEY are not supported". Now it's accepted with ALLOW FILTERING, and without it it's rejected for lacking
       it. A query that restricts the whole partition key and skips clustering columns, e.g. k1 = 0 AND k2 = 0 AND
       c2 = 0, is still rejected without ALLOW FILTERING but with the message "PRIMARY KEY column ... cannot be
-      restricted as preceding column ... is not restricted".
+      restricted as preceding column ... is not restricted". A query that restricts the whole partition key, needs
+      filtering and orders by a clustering column, e.g. k1 = 0 AND k2 = 0 AND v = 1 ORDER BY c1 DESC ALLOW FILTERING,
+      was rejected with "ORDER BY with 2ndary indexes is not supported", and is now accepted. CONTAINS on a clustering
+      column with the whole partition key restricted and without ALLOW FILTERING, e.g. k1 = 0 AND k2 = 0 AND
+      c CONTAINS 1, is still rejected, but with the message "Clustering columns can only be restricted with CONTAINS
+      with a secondary index or filtering" instead of the one asking for ALLOW FILTERING.
     - Breaking change in CQL LIKE patterns: every '%' is now a wildcard wherever it appears (previously only the
       leading and trailing ones), '_' is now a single-character wildcard (previously a literal character), and a
       pattern without wildcards matches only equal values. Queries whose pattern contains '_' or an inner '%' may
