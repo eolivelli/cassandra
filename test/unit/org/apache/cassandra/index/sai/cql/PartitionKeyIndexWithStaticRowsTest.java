@@ -428,7 +428,10 @@ public class PartitionKeyIndexWithStaticRowsTest extends SAITester
                 execute("INSERT INTO %s (k1, k2, ck, a) VALUES (1, ?, ?, ?)", k2, ck, ck);
         }
 
-        CheckedFunction assertions = () -> assertThat(execute("SELECT k2, ck FROM %s WHERE k1 = 1 AND a = 5").size()).isEqualTo(50);
+        Object[][] expected = new Object[50][];
+        for (int k2 = 0; k2 < 50; k2++)
+            expected[k2] = row(k2, 5);
+        CheckedFunction assertions = () -> assertRowsIgnoringOrder(execute("SELECT k2, ck FROM %s WHERE k1 = 1 AND a = 5"), expected);
 
         assertions.apply();
         flush();
