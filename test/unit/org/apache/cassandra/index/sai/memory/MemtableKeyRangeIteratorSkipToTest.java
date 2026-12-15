@@ -34,13 +34,16 @@ import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.utils.PrimaryKey;
+import org.apache.cassandra.index.sai.utils.PrimaryKeys;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class MemtableKeyRangeIteratorSkipToTest extends SAITester
 {
     private static final int NUM_KEYS = 20;
+    private static final int NUM_CLUSTERINGS = 3;
 
     /**
      * Two consecutive skipTo calls, the second one past the last partition of the memtable,
@@ -110,6 +113,67 @@ public class MemtableKeyRangeIteratorSkipToTest extends SAITester
             assertRowCount(execute("SELECT k FROM %s WHERE a = 1 AND s NOT CONTAINS 0 AND token(k) < token(?)", last), NUM_KEYS - 2);
             assertRowCount(execute("SELECT k FROM %s WHERE a = 1 AND (b != 0 OR c != 0) AND token(k) < token(?)", last), NUM_KEYS - 2);
         });
+    }
+
+    /**
+     * An intersection with an index on a static column can skip to a partition's static key after
+     * skipping to one of its rows, with no key read in between. The static key sorts before the rows
+     * in the set, so the second skip must not move the iterator back, nor fail.
+     */
+    @Test
+    public void testSkipToStaticKeyAfterSkipToRow() throws IOException
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, s int static, v int, PRIMARY KEY(pk, ck))");
+        PrimaryKey.Factory factory = rowAwareFactory();
+        DecoratedKey partition = sortedKeys().get(0);
+
+        try (TrieMemoryIndex.SortedSetKeyRangeIterator iterator = rows(factory, partition))
+        {
+            iterator.skipTo(row(factory, partition, 1));
+            iterator.skipTo(factory.create(partition, Clustering.STATIC_CLUSTERING));
+            assertEquals(row(factory, partition, 1), iterator.next());
+        }
+    }
+
+    /**
+     * A token only key compares equal to all the keys with its token, so a skip to a row of a partition after a skip to
+     * its token must not be taken for a skip backwards.
+     */
+    @Test
+    public void testSkipToRowAfterSkipToToken() throws IOException
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, s int static, v int, PRIMARY KEY(pk, ck))");
+        PrimaryKey.Factory factory = rowAwareFactory();
+        DecoratedKey partition = sortedKeys().get(0);
+
+        try (TrieMemoryIndex.SortedSetKeyRangeIterator iterator = rows(factory, partition))
+        {
+            assertEquals(row(factory, partition, 0), iterator.next());
+            iterator.skipTo(factory.createTokenOnly(partition.getToken()));
+            iterator.skipTo(row(factory, partition, 2));
+            assertEquals(row(factory, partition, 2), iterator.next());
+        }
+    }
+
+    private PrimaryKey.Factory rowAwareFactory()
+    {
+        return PrimaryKey.factory(getCurrentColumnFamilyStore().metadata().comparator, Version.LATEST.onDiskFormat().indexFeatureSet());
+    }
+
+    private static PrimaryKey row(PrimaryKey.Factory factory, DecoratedKey partition, int ck)
+    {
+        return factory.create(partition, Clustering.make(Int32Type.instance.decompose(ck)));
+    }
+
+    /**
+     * @return an iterator on the keys of the rows 0, 1 and 2 of the given partition
+     */
+    private static TrieMemoryIndex.SortedSetKeyRangeIterator rows(PrimaryKey.Factory factory, DecoratedKey partition)
+    {
+        PrimaryKeys keys = new PrimaryKeys();
+        for (int ck = 0; ck < NUM_CLUSTERINGS; ck++)
+            keys.addAndIncrementFrequency(row(factory, partition, ck));
+        return new TrieMemoryIndex.SortedSetKeyRangeIterator(keys.keys());
     }
 
     private List<DecoratedKey> sortedKeys()
