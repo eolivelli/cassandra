@@ -133,6 +133,8 @@ Upgrading
       terms): the filter-then-sort plan could miss them, or fail the read once they were flushed.
     - ANN ORDER BY on a non-static vector with the filter-then-sort plan no longer skips rows of a partition with a
       static row when the rows matching the restriction are in several sstables, or in sstables and memtables.
+    - Generic ORDER BY with the filter-then-sort plan no longer fails the read on a row that a range deletion in the
+      same sstable covers.
     - Creating a SAI index on a table with static columns and existing sstables, while another SAI index exists, could
       fail or build an index that misses rows if some partition had no static row. This no longer happens. An index
       built that way must be rebuilt with nodetool rebuild_index. Index builds now number the rows as flushes and
