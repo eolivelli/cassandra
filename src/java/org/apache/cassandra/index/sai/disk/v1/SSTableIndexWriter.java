@@ -215,29 +215,6 @@ public class SSTableIndexWriter implements PerIndexWriter
 
         logger.warn("Aborting SSTable index flush for {}...", perIndexComponents.descriptor(), cause);
 
-        releaseBuilder();
-
-        if (CassandraRelevantProperties.DELETE_CORRUPT_SAI_COMPONENTS.getBoolean())
-            perIndexComponents.forceDeleteAllComponents();
-        else
-            logger.debug("Skipping delete of index components after failure on index build of {}.{}", perIndexComponents.indexDescriptor(), indexContext);
-    }
-
-    @Override
-    public void discard()
-    {
-        if (aborted)
-            return;
-
-        aborted = true;
-
-        logger.debug("Discarding SSTable index build for {}", perIndexComponents.descriptor());
-        releaseBuilder();
-        perIndexComponents.forceDeleteAllComponents();
-    }
-
-    private void releaseBuilder()
-    {
         // It's possible for the current builder to be unassigned after we flush a final segment.
         if (currentBuilder != null)
         {
@@ -248,6 +225,11 @@ public class SSTableIndexWriter implements PerIndexWriter
             logger.debug("Aborting index writer for SSTable {} released {}. Global segment memory usage now at {}",
                          perIndexComponents.descriptor(), FBUtilities.prettyPrintMemory(allocated), FBUtilities.prettyPrintMemory(globalBytesUsed));
         }
+
+        if (CassandraRelevantProperties.DELETE_CORRUPT_SAI_COMPONENTS.getBoolean())
+            perIndexComponents.forceDeleteAllComponents();
+        else
+            logger.debug("Skipping delete of index components after failure on index build of {}.{}", perIndexComponents.indexDescriptor(), indexContext);
     }
 
     /**

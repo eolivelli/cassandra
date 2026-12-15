@@ -25,15 +25,12 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 
-import org.apache.cassandra.config.CassandraRelevantProperties;
-import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.index.sai.SAIUtil;
 import org.apache.cassandra.index.sai.SSTableIndex;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.sai.StorageAttachedIndexBuilder;
 import org.apache.cassandra.index.sai.disk.format.Version;
-import org.apache.cassandra.index.sai.disk.v1.SegmentBuilder;
 import org.apache.cassandra.inject.ActionBuilder;
 import org.apache.cassandra.inject.Injection;
 import org.apache.cassandra.inject.Injections;
@@ -140,6 +137,236 @@ public class PartitionKeyIndexWithStaticRowsTest extends SAITester
     }
 
     /**
+     * A rebuild of one index keeps the per-sstable components of an index build of an earlier version, which the other
+     * indexes use, including one without values in the last rows of the sstable, which would load without error.
+     */
+    @Test
+    public void testRebuildOfOneIndexOnSSTablesWithComponentsOfAnEarlierIndexBuild() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, s int static, v int, w int, x int, PRIMARY KEY (pk, ck))");
+        disableCompaction(KEYSPACE);
+
+        // most partitions have no static row
+        for (int pk = 0; pk < 20; pk++)
+        {
+            for (int ck = 0; ck < 3; ck++)
+                execute("INSERT INTO %s (pk, ck, v, w) VALUES (?, ?, ?, ?)", pk, ck, pk * 10 + ck, pk);
+            if (pk % 4 == 0)
+                execute("INSERT INTO %s (pk, s) VALUES (?, ?)", pk, pk);
+        }
+        // x only has values in the first partitions of the sstable
+        List<Integer> first = execute("SELECT DISTINCT pk FROM %s").stream()
+                                                                    .limit(3)
+                                                                    .map(r -> r.getInt("pk"))
+                                                                    .collect(Collectors.toList());
+        for (int pk : first)
+            execute("UPDATE %s SET x = ? WHERE pk = ? AND ck = 0", pk, pk);
+        flush();
+
+        String v = createIndexesAsEarlierVersion("v", "w", "x");
+        rebuildIndexes(v);
+
+        CheckedFunction assertions = () -> {
+            for (int pk = 0; pk < 20; pk++)
+            {
+                assertRows(execute("SELECT pk, ck FROM %s WHERE v = ?", pk * 10 + 1), row(pk, 1));
+                assertRows(execute("SELECT pk, ck FROM %s WHERE w = ?", pk), row(pk, 0), row(pk, 1), row(pk, 2));
+                if (first.contains(pk))
+                    assertRows(execute("SELECT pk, ck FROM %s WHERE x = ?", pk), row(pk, 0));
+            }
+        };
+        assertions.apply();
+        simulateNodeRestart();
+        assertions.apply();
+    }
+
+    /**
+     * After dropping a column, the rows whose only cells were in it don't get a row id from an index build. One that
+     * reuses per-sstable components written before the drop gives the right rows, or fails, and a rebuild of all the
+     * indexes fixes it.
+     */
+    @Test
+    public void testIndexCreatedAfterDroppingAColumn() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, s int static, v int, w int, d int, PRIMARY KEY (pk, ck))");
+        createIndex(String.format(SAI, "v"));
+        disableCompaction(KEYSPACE);
+
+        for (int pk = 0; pk < 10; pk++)
+        {
+            execute("INSERT INTO %s (pk, ck, v, w) VALUES (?, 0, ?, ?)", pk, pk, pk);
+            execute("UPDATE %s SET d = 1 WHERE pk = ? AND ck = 1", pk);
+            execute("INSERT INTO %s (pk, ck, v, w) VALUES (?, 2, ?, ?)", pk, pk, pk);
+        }
+        flush();
+        alterTable("ALTER TABLE %s DROP d");
+
+        String w = createIndexAsync(String.format(SAI, "w"));
+        waitForIndexBuilds(w);
+        if (!isIndexQueryable(KEYSPACE, w))
+            rebuildTableIndexes();
+
+        for (int pk = 0; pk < 10; pk++)
+        {
+            assertRows(execute("SELECT pk, ck FROM %s WHERE v = ?", pk), row(pk, 0), row(pk, 2));
+            assertRows(execute("SELECT pk, ck FROM %s WHERE w = ?", pk), row(pk, 0), row(pk, 2));
+        }
+    }
+
+    /**
+     * After dropping the static columns, an index build can't number the static rows. One that reuses per-sstable
+     * components that numbered them fails.
+     */
+    @Test
+    public void testIndexCreatedAfterDroppingTheStaticColumn() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, s int static, v int, w int, PRIMARY KEY (pk, ck))");
+        disableCompaction(KEYSPACE);
+
+        for (int pk = 0; pk < 10; pk++)
+        {
+            execute("INSERT INTO %s (pk, ck, v, w) VALUES (?, 0, ?, ?)", pk, pk, pk);
+            if (pk % 2 == 0)
+                execute("INSERT INTO %s (pk, s) VALUES (?, ?)", pk, pk);
+        }
+        flush();
+
+        createIndexesAsEarlierVersion("v");
+        alterTable("ALTER TABLE %s DROP s");
+
+        String w = createIndexAsync(String.format(SAI, "w"));
+        waitForIndexBuilds(w);
+        assertThat(isIndexQueryable(KEYSPACE, w)).isFalse();
+    }
+
+    /**
+     * After dropping the static column, a rebuild of one index can't number the static rows that the per-sstable
+     * components number, whether a flush or an index build of an earlier version wrote them: it fails, or gives the
+     * right rows, the other index keeps returning its rows, and a rebuild of all the indexes gives them all.
+     */
+    @Test
+    public void testRebuildOfOneIndexAfterDroppingTheStaticColumn() throws Throwable
+    {
+        for (boolean earlierIndexBuild : new boolean[]{ false, true })
+        {
+            createTable("CREATE TABLE %s (pk int, ck int, s int static, v int, w int, PRIMARY KEY (pk, ck))");
+            disableCompaction(KEYSPACE);
+            if (!earlierIndexBuild)
+            {
+                createIndex(String.format(SAI, "v"));
+                createIndex(String.format(SAI, "w"));
+            }
+            for (int pk = 0; pk < 3; pk++)
+                execute("INSERT INTO %s (pk, ck, v, w) VALUES (?, 0, ?, ?)", pk, pk, pk);
+            execute("UPDATE %s SET s = 1 WHERE pk = 0");
+            flush();
+            if (earlierIndexBuild)
+                createIndexesAsEarlierVersion("v", "w");
+            alterTable("ALTER TABLE %s DROP s");
+
+            assertRebuildOfOneIndex(3);
+        }
+    }
+
+    /**
+     * After dropping a column, the rows whose only cells were in it don't get a row id from a rebuild of one index
+     * either: it fails, or gives the right rows, the other index keeps returning its rows, and a rebuild of all the
+     * indexes gives them all.
+     */
+    @Test
+    public void testRebuildOfOneIndexAfterDroppingAColumn() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, v int, w int, d int, PRIMARY KEY (pk, ck))");
+        createIndex(String.format(SAI, "v"));
+        createIndex(String.format(SAI, "w"));
+        disableCompaction(KEYSPACE);
+        for (int pk = 0; pk < 3; pk++)
+        {
+            execute("INSERT INTO %s (pk, ck, v, w) VALUES (?, 0, ?, ?)", pk, pk, pk);
+            execute("UPDATE %s SET d = 1 WHERE pk = ? AND ck = 1", pk);
+        }
+        flush();
+        alterTable("ALTER TABLE %s DROP d");
+
+        assertRebuildOfOneIndex(3);
+    }
+
+    /**
+     * Rebuilds the index on v alone, then all the indexes, checking the rows of the queryable indexes on v and w, which
+     * have the value pk in row 0 of each of the given partitions.
+     */
+    private void assertRebuildOfOneIndex(int partitions) throws Throwable
+    {
+        String v = currentTable() + "_v_idx";
+        String w = currentTable() + "_w_idx";
+        boolean rebuilt = true;
+        try
+        {
+            rebuildIndexes(v);
+        }
+        catch (Throwable t)
+        {
+            assertThat(t).hasStackTraceContaining("Rebuild all the indexes of the table");
+            rebuilt = false;
+        }
+        assertThat(isIndexQueryable(KEYSPACE, v)).isEqualTo(rebuilt);
+        assertThat(isIndexQueryable(KEYSPACE, w)).isTrue();
+
+        CheckedFunction rows = () -> {
+            for (String column : new String[]{ "v", "w" })
+            {
+                if (!isIndexQueryable(KEYSPACE, currentTable() + '_' + column + "_idx"))
+                    continue;
+                for (int pk = 0; pk < partitions; pk++)
+                    assertRows(execute("SELECT pk, ck FROM %s WHERE " + column + " = ?", pk), row(pk, 0));
+            }
+        };
+        rows.apply();
+        // the index on v can fail its build again
+        simulateNodeRestart(false);
+        waitForIndexBuilds(v);
+        waitForIndexBuilds(w);
+        assertThat(isIndexQueryable(KEYSPACE, w)).isTrue();
+        rows.apply();
+
+        rebuildTableIndexes();
+        assertThat(areAllTableIndexesQueryable()).isTrue();
+        rows.apply();
+    }
+
+    /**
+     * Creates the given indexes with index builds that give a row id to the empty static rows, as those of earlier
+     * versions did.
+     *
+     * @return the name of the first index
+     */
+    private String createIndexesAsEarlierVersion(String... columns) throws Throwable
+    {
+        Injection earlierIndexBuild = Injections.newCustom("earlier_index_build")
+                                                .add(InvokePointBuilder.newInvokePoint()
+                                                                       .onClass(StorageAttachedIndexBuilder.class)
+                                                                       .onMethod("indexPartitions"))
+                                                .add(ActionBuilder.newActionBuilder().actions().doAction("$numberEmptyStaticRows = true"))
+                                                .build();
+        Injections.inject(earlierIndexBuild);
+        try
+        {
+            String first = null;
+            for (String column : columns)
+            {
+                String index = createIndex(String.format(SAI, column));
+                if (first == null)
+                    first = index;
+            }
+            return first;
+        }
+        finally
+        {
+            earlierIndexBuild.disable();
+        }
+    }
+
+    /**
      * Index builds of earlier versions gave a row id to the empty static rows. An index build on sstables with the
      * per-sstable components that such a build wrote must assign the same row ids.
      */
@@ -162,42 +389,14 @@ public class PartitionKeyIndexWithStaticRowsTest extends SAITester
         flush();
 
         // the first index writes the per-sstable components as an index build of an earlier version
-        Injection earlierIndexBuild = Injections.newCustom("earlier_index_build")
-                                                .add(InvokePointBuilder.newInvokePoint()
-                                                                       .onClass(StorageAttachedIndexBuilder.class)
-                                                                       .onMethod("indexPartitions"))
-                                                .add(ActionBuilder.newActionBuilder().actions().doAction("$numberEmptyStaticRows = true"))
-                                                .build();
-        Injections.inject(earlierIndexBuild);
-        try
-        {
-            createIndex(String.format(SAI, "a"));
-        }
-        finally
-        {
-            earlierIndexBuild.disable();
-        }
+        createIndexesAsEarlierVersion("a");
 
-        // Use small segments, for the pass that is discarded to write some, and don't let the property decide if their
-        // components are deleted.
-        String k1Index;
-        long segmentRows = SegmentBuilder.updateLastValidSegmentRowId(7);
-        try (WithProperties properties = new WithProperties().set(CassandraRelevantProperties.DELETE_CORRUPT_SAI_COMPONENTS, false))
-        {
-            createIndex(String.format(SAI, "b"));
-            k1Index = createIndex(String.format(SAI, "k1"));
-        }
-        finally
-        {
-            SegmentBuilder.updateLastValidSegmentRowId(segmentRows);
-        }
+        createIndex(String.format(SAI, "b"));
+        String k1Index = createIndex(String.format(SAI, "k1"));
 
         // only the 20 rows and the 20 static rows that aren't empty are in the index
         StorageAttachedIndex index = (StorageAttachedIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName(k1Index);
         assertThat(index.getIndexContext().getView().getIndexes().stream().mapToLong(SSTableIndex::getRowCount).sum()).isEqualTo(40);
-
-        // the discarded pass leaves no files
-        assertIndexFilesInToc(indexFiles());
 
         for (int k = 0; k < 30; k++)
         {

@@ -382,21 +382,6 @@ public class StorageAttachedIndexWriter implements SSTableFlushObserver
             throw Throwables.unchecked(accumulator);
     }
 
-    /**
-     * Discards what has been written by an index build that needs to start again. It's only for the builds that reuse
-     * the per-SSTable components.
-     */
-    public void discard()
-    {
-        assert perSSTableWriter == PerSSTableWriter.NONE;
-
-        if (aborted)
-            return;
-
-        aborted = true;
-        perIndexWriters.forEach(PerIndexWriter::discard);
-    }
-
     private void addRow(Row row) throws IOException, TrieSpaceExhaustedException
     {
         // we are using System.nanoTime() instead of ApproximateTime.nanoTime() here because
