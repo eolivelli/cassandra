@@ -286,6 +286,37 @@ public class PartitionKeyDisjunctionTest extends SAITester
         });
     }
 
+    /**
+     * ANN orders the rows of a partition with a static row in an sstable whose ceiling of a key from another source is
+     * that static row.
+     */
+    @Test
+    public void testAnnOrderByWithPartitionKeyAndStaticRowAcrossSources()
+    {
+        // vectors need a recent version, and AA has no keys of static rows
+        Assume.assumeTrue(version.onOrAfter(Version.VECTOR_EARLIEST));
+
+        createTable("CREATE TABLE %s (pk int, ck int, s int static, a int, v vector<float, 2>, PRIMARY KEY(pk, ck))");
+        createIndex(String.format(SAI, "pk"));
+        createIndex(String.format(SAI, "a"));
+        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex' WITH OPTIONS = {'similarity_function': 'euclidean'}");
+        disableCompaction(KEYSPACE);
+
+        execute("INSERT INTO %s (pk, ck, a, v) VALUES (5, 1, 9, [1, 9])");
+        execute("INSERT INTO %s (pk, s) VALUES (2, 2)");
+        for (int ck = 1; ck <= 4; ck++)
+            execute("INSERT INTO %s (pk, ck, a, v) VALUES (2, ?, 3, ?)", ck, vector(1f, (float) ck));
+        execute("INSERT INTO %s (pk, ck, a, v) VALUES (3, 1, 10, [1, 10])");
+        flush();
+        execute("INSERT INTO %s (pk, ck, a, v) VALUES (1, 1, 2, [1, 0])");
+
+        String query = "SELECT pk, ck FROM %s WHERE pk = 2 OR a = 2 ORDER BY v ANN OF [1, 0] LIMIT 10 " +
+                       "WITH optimizer_options = {'hybrid_sort_order': 'filter_then_sort'}";
+        assertRows(execute(query), row(1, 1), row(2, 1), row(2, 2), row(2, 3), row(2, 4));
+        flush();
+        assertRows(execute(query), row(1, 1), row(2, 1), row(2, 2), row(2, 3), row(2, 4));
+    }
+
     private void insertKeyedRows()
     {
         execute("INSERT INTO %s (pk, ck, a, b) VALUES (1, 1, 1, 5)");
