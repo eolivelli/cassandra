@@ -174,6 +174,60 @@ public class ReplicaFilteringWithStaticsTest extends TestBaseImpl
     }
 
     @Test
+    public void testDisjunctionMatchedByEachReplicaButNotMerged()
+    {
+        testDisjunctionMatchedByEachReplicaButNotMerged(false);
+    }
+
+    @Test
+    public void testDisjunctionMatchedByEachReplicaButNotMergedSAI()
+    {
+        testDisjunctionMatchedByEachReplicaButNotMerged(true);
+    }
+
+    /**
+     * Rows that match a different branch in each replica and neither once merged, among rows that match everywhere.
+     */
+    public void testDisjunctionMatchedByEachReplicaButNotMerged(boolean sai)
+    {
+        String table = "static_or_merged_mismatch" + (sai ? "_sai" : "");
+        CLUSTER.schemaChange(withKeyspace("CREATE TABLE %s." + table + " (pk int, ck int, s int static, v int, PRIMARY KEY (pk, ck)) WITH read_repair = 'NONE'"));
+        disableCompaction(CLUSTER, KEYSPACE, table);
+
+        if (sai)
+        {
+            CLUSTER.schemaChange(withKeyspace("CREATE INDEX ON %s." + table + "(s) USING 'sai'"));
+            CLUSTER.schemaChange(withKeyspace("CREATE INDEX ON %s." + table + "(v) USING 'sai'"));
+            SAIUtil.waitForIndexQueryableOnFirstNode(CLUSTER, KEYSPACE);
+        }
+
+        for (int pk = 0; pk < 20; pk++)
+        {
+            if (pk % 2 == 0)
+            {
+                // s = 2 and v = 2 in a replica, s = 1 and v = 1 in the others, s = 1 and v = 2 merged
+                CLUSTER.get(1).executeInternal(withKeyspace("INSERT INTO %s." + table + " (pk, ck, s, v) VALUES (?, 1, 2, 2) USING TIMESTAMP 2"), pk);
+                for (int node = 2; node <= 3; node++)
+                {
+                    CLUSTER.get(node).executeInternal(withKeyspace("UPDATE %s." + table + " USING TIMESTAMP 3 SET s = 1 WHERE pk = ?"), pk);
+                    CLUSTER.get(node).executeInternal(withKeyspace("INSERT INTO %s." + table + " (pk, ck, v) VALUES (?, 1, 1) USING TIMESTAMP 1"), pk);
+                }
+            }
+            else
+            {
+                CLUSTER.coordinator(1).execute(withKeyspace("INSERT INTO %s." + table + " (pk, ck, s, v) VALUES (?, 1, 1, 1)"), ALL, pk);
+            }
+        }
+
+        String filtering = sai ? "" : " ALLOW FILTERING";
+        String select = withKeyspace("SELECT pk FROM %s." + table + " WHERE (s = 1 AND v = 1) OR (s = 2 AND v = 2)");
+        assertThat(CLUSTER.coordinator(1).execute(select + filtering, ALL).length).isEqualTo(10);
+        assertThat(CLUSTER.coordinator(1).execute(select + " LIMIT 10" + filtering, ALL).length).isEqualTo(10);
+        for (int pageSize : new int[]{ 1, 3 })
+            assertThat(Iterators.size(CLUSTER.coordinator(1).executeWithPaging(select + filtering, ALL, pageSize))).isEqualTo(10);
+    }
+
+    @Test
     public void testDisjunctionWithStaticMatchAndDeadRows()
     {
         testDisjunctionWithStaticMatchAndDeadRows(false);

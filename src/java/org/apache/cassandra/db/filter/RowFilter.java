@@ -1241,7 +1241,7 @@ public class RowFilter
          * which case row level expressions aren't satisfied
          * @param staticRow the static row of the partition
          */
-        private boolean isSatisfiedBy(TableMetadata table, DecoratedKey key, @Nullable Row row, Row staticRow, long nowInSec)
+        public boolean isSatisfiedBy(TableMetadata table, DecoratedKey key, @Nullable Row row, Row staticRow, long nowInSec)
         {
             if (this == REJECT_ALL)
                 return false;
