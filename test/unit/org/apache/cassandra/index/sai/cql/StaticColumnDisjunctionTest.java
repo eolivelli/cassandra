@@ -141,6 +141,32 @@ public class StaticColumnDisjunctionTest extends SAITester
         });
     }
 
+    /**
+     * A disjunction with a branch that intersects a static column and a negation on a regular collection, under an
+     * intersection, with every plan.
+     */
+    @Test
+    public void testNegationInDisjunctionUnderIntersection() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, s int static, a int, b int, r set<int>, PRIMARY KEY(pk, ck))");
+        createIndex(String.format(SAI, "s"));
+        createIndex(String.format(SAI, "a"));
+        createIndex(String.format(SAI, "b"));
+        createIndex(String.format(SAI, "r"));
+
+        execute("INSERT INTO %s (pk, ck, s, a, b, r) VALUES (1, 1, 1, 1, 1, {2})");
+        execute("INSERT INTO %s (pk, ck, s, a, b, r) VALUES (1, 2, 1, 2, 2, {2})");
+        for (int pk = 2; pk <= 19; pk++)
+            execute("INSERT INTO %s (pk, ck, s, a, b, r) VALUES (?, 1, 2, 3, 3, {2})", pk);
+        execute("INSERT INTO %s (pk, ck, s, a, b, r) VALUES (20, 1, 2, 3, 99, {2})");
+
+        String query = "SELECT pk, ck FROM %s WHERE a = 2 AND ((s = 1 AND r NOT CONTAINS 1) OR b = 99)";
+        beforeAndAfterFlush(() -> {
+            assertRows(execute(query), row(1, 2));
+            assertRows(execute(query + " WITH optimizer_options = {'query_optimization_level': '0'}"), row(1, 2));
+        });
+    }
+
     @Test
     public void testLimitWithPartitionsWithoutRows() throws Throwable
     {
