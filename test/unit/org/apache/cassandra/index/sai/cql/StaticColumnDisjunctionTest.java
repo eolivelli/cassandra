@@ -188,6 +188,31 @@ public class StaticColumnDisjunctionTest extends SAITester
         });
     }
 
+    /**
+     * The same with an equality on a regular column in place of the negation.
+     */
+    @Test
+    public void testEqualityInDisjunctionUnderIntersection() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, s int static, a int, b int, v int, PRIMARY KEY(pk, ck))");
+        createIndex(String.format(SAI, "s"));
+        createIndex(String.format(SAI, "a"));
+        createIndex(String.format(SAI, "b"));
+        createIndex(String.format(SAI, "v"));
+
+        execute("INSERT INTO %s (pk, ck, s, a, b, v) VALUES (1, 1, 1, 1, 1, 7)");
+        execute("INSERT INTO %s (pk, ck, s, a, b, v) VALUES (1, 2, 1, 2, 2, 7)");
+        for (int pk = 2; pk <= 19; pk++)
+            execute("INSERT INTO %s (pk, ck, s, a, b, v) VALUES (?, 1, 2, 3, 3, 7)", pk);
+        execute("INSERT INTO %s (pk, ck, s, a, b, v) VALUES (20, 1, 2, 3, 99, 7)");
+
+        String query = "SELECT pk, ck FROM %s WHERE a = 2 AND ((s = 1 AND v = 7) OR b = 99)";
+        beforeAndAfterFlush(() -> {
+            assertRows(execute(query), row(1, 2));
+            assertRows(execute(query + " WITH optimizer_options = {'query_optimization_level': '0'}"), row(1, 2));
+        });
+    }
+
     @Test
     public void testLimitWithPartitionsWithoutRows() throws Throwable
     {
