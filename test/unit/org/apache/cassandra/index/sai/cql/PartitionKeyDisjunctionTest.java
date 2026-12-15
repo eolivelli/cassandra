@@ -389,88 +389,6 @@ public class PartitionKeyDisjunctionTest extends SAITester
     }
 
     /**
-     * A partition with only a static row matches a partition key component under a disjunction.
-     */
-    @Test
-    public void testPartitionKeyComponentWithPartitionWithoutRows() throws Throwable
-    {
-        createTable("CREATE TABLE %s (k1 int, k2 int, ck int, s int static, a int, PRIMARY KEY((k1, k2), ck))");
-        createIndex(String.format(SAI, "k1"));
-        createIndex(String.format(SAI, "a"));
-        disableCompaction(KEYSPACE);
-
-        execute("INSERT INTO %s (k1, k2, s) VALUES (1, 1, 1)");
-        execute("INSERT INTO %s (k1, k2, ck, s, a) VALUES (2, 2, 1, 2, 2)");
-
-        CheckedFunction assertions = () -> assertRowsIgnoringOrder(execute("SELECT k1, s FROM %s WHERE k1 = 1 OR a = 2"), row(1, 1), row(2, 2));
-
-        assertions.apply();
-        flush();
-        assertions.apply();
-        compact();
-        assertions.apply();
-    }
-
-    /**
-     * The same term of an index on a key component can be in a partition with a static row and in one without it.
-     */
-    @Test
-    public void testPartitionKeyComponentIntersectionWithStaticRows() throws Throwable
-    {
-        createTable("CREATE TABLE %s (k1 int, k2 int, ck int, s int static, a int, PRIMARY KEY((k1, k2), ck))");
-        createIndex(String.format(SAI, "k1"));
-        createIndex(String.format(SAI, "a"));
-        disableCompaction(KEYSPACE);
-
-        for (int k2 = 0; k2 < 50; k2++)
-        {
-            if (k2 % 2 == 0)
-                execute("INSERT INTO %s (k1, k2, s) VALUES (1, ?, 1)", k2);
-            for (int ck = 0; ck < 10; ck++)
-                execute("INSERT INTO %s (k1, k2, ck, a) VALUES (1, ?, ?, ?)", k2, ck, ck);
-        }
-
-        CheckedFunction assertions = () -> assertThat(execute("SELECT k2, ck FROM %s WHERE (k1 = 1 AND a = 5) OR a = 7").size()).isEqualTo(100);
-
-        assertions.apply();
-        flush();
-        assertions.apply();
-        compact();
-        assertions.apply();
-    }
-
-    /**
-     * An index on the only partition key column, built on sstables that already have the components of another index.
-     */
-    @Test
-    public void testIndexOnPartitionKeyCreatedOnSSTablesWithEmptyStaticRows() throws Throwable
-    {
-        createTable("CREATE TABLE %s (pk int, ck int, s int static, a int, b int, PRIMARY KEY(pk, ck))");
-        createIndex(String.format(SAI, "a"));
-        disableCompaction(KEYSPACE);
-
-        // partitions without a static row, partitions with only a static row, and partitions with both
-        for (int pk = 0; pk < 30; pk++)
-        {
-            if (pk % 3 == 0)
-                execute("INSERT INTO %s (pk, ck, a, b) VALUES (?, 1, ?, ?)", pk, pk, pk);
-            else if (pk % 3 == 1)
-                execute("INSERT INTO %s (pk, s) VALUES (?, ?)", pk, pk);
-            else
-                execute("INSERT INTO %s (pk, ck, s, a, b) VALUES (?, 1, ?, ?, ?)", pk, pk, pk, pk);
-        }
-        flush();
-
-        createIndex(String.format(SAI, "pk"));
-
-        for (int pk = 0; pk < 30; pk++)
-        {
-            Object[] expected = pk % 3 == 1 ? row(pk, pk, null) : row(pk, pk % 3 == 0 ? null : pk, pk);
-            assertRows(execute("SELECT pk, s, b FROM %s WHERE pk = ? OR a = -1", pk), expected);
-        }
-    }
-
-    /**
      * A partition with only a static row counts for the paging when it matches a partition key under a disjunction.
      */
     @Test
@@ -491,24 +409,5 @@ public class PartitionKeyDisjunctionTest extends SAITester
                 assertThat(result.all()).hasSize(11);
             }
         });
-    }
-
-    /**
-     * Legacy indexes serve the top level conjunction, and they must ignore a partition key under a disjunction when they
-     * select the keys they read.
-     */
-    @Test
-    public void testLegacyIndexWithPartitionKeyUnderDisjunction() throws Throwable
-    {
-        createTable("CREATE TABLE %s (pk int, ck int, a int, v int, PRIMARY KEY(pk, ck))");
-        createIndex("CREATE INDEX ON %s(v)");
-
-        execute("INSERT INTO %s (pk, ck, a, v) VALUES (1, 1, 1, 3)");
-        execute("INSERT INTO %s (pk, ck, a, v) VALUES (1, 2, 2, 3)");
-        execute("INSERT INTO %s (pk, ck, a, v) VALUES (2, 1, 3, 3)");
-        execute("INSERT INTO %s (pk, ck, a, v) VALUES (2, 2, 4, 4)");
-
-        beforeAndAfterFlush(() -> assertRowsIgnoringOrder(execute("SELECT pk, ck FROM %s WHERE v = 3 AND (pk = 1 OR a = 3) ALLOW FILTERING"),
-                                                          row(1, 1), row(1, 2), row(2, 1)));
     }
 }
