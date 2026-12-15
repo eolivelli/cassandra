@@ -77,6 +77,7 @@ import org.apache.cassandra.db.rows.BaseRowIterator;
 import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.CellPath;
 import org.apache.cassandra.db.rows.ComplexColumnData;
+import org.apache.cassandra.db.rows.RangeTombstoneMarker;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.RowIterator;
 import org.apache.cassandra.db.rows.Rows;
@@ -394,6 +395,7 @@ public class RowFilter
      * This is to be applied to the results of this filter, or of the indexes. They can contain range tombstones, and
      * dead rows that satisfy a restriction on the clustering. They need to be removed with their partition or not at
      * all, as replica filtering protection asks a replica again only for the partitions and rows that it didn't return.
+     * A read that doesn't need reconciliation drops them as it reads them, instead of holding them until a live row.
      *
      * @param iter the filtered iterator
      * @param nowInSec the time of query in seconds.
@@ -415,6 +417,28 @@ public class RowFilter
                 if (partition.staticRow().isEmpty() ||
                     root.isSatisfiedBy(metadata, partition.partitionKey(), null, partition.staticRow(), nowInSec))
                     return partition;
+
+                if (!needsReconciliation())
+                {
+                    UnfilteredRowIterator live = Transformation.apply(partition, new Transformation<UnfilteredRowIterator>()
+                    {
+                        @Override
+                        protected Row applyToRow(Row row)
+                        {
+                            return row.hasLiveData(nowInSec, metadata.enforceStrictLiveness()) ? row : null;
+                        }
+
+                        @Override
+                        protected RangeTombstoneMarker applyToMarker(RangeTombstoneMarker marker)
+                        {
+                            return null;
+                        }
+                    });
+                    if (live.hasNext())
+                        return live;
+                    live.close();
+                    return null;
+                }
 
                 List<Unfiltered> head = new ArrayList<>();
                 while (partition.hasNext())
