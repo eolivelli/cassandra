@@ -39,7 +39,9 @@ import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.Constants;
 import org.apache.cassandra.cql3.Relation;
 import org.apache.cassandra.cql3.SingleColumnRelation;
+import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.cql3.WhereClause;
+import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.sai.SAITester;
 import org.assertj.core.util.Lists;
 
@@ -259,7 +261,21 @@ public class RandomisedComplexQueryTest extends SAITester
 
         void test(SAITester tester, List<RandomRow> data) throws Throwable
         {
-            CQLTester.assertRowsIgnoringOrder(tester.execute("SELECT * FROM %s WHERE " + query), expectedRows(data));
+            String select = "SELECT * FROM %s WHERE " + query;
+            UntypedResultSet result;
+            try
+            {
+                result = tester.execute(select);
+            }
+            catch (InvalidRequestException e)
+            {
+                // A query restricting the whole partition key, a clustering column and a disjunction needs
+                // ALLOW FILTERING even if all the columns are indexed. Any other error is a failure.
+                if (!e.getMessage().contains("ALLOW FILTERING"))
+                    throw e;
+                result = tester.execute(select + " ALLOW FILTERING");
+            }
+            CQLTester.assertRowsIgnoringOrder(result, expectedRows(data));
         }
 
         Object[][] expectedRows(List<RandomRow> data)
