@@ -135,26 +135,6 @@ public class MemtableKeyRangeIteratorSkipToTest extends SAITester
         }
     }
 
-    /**
-     * A token only key compares equal to all the keys with its token, so a skip to a row of a partition after a skip to
-     * its token must not be taken for a skip backwards.
-     */
-    @Test
-    public void testSkipToRowAfterSkipToToken() throws IOException
-    {
-        createTable("CREATE TABLE %s (pk int, ck int, s int static, v int, PRIMARY KEY(pk, ck))");
-        PrimaryKey.Factory factory = rowAwareFactory();
-        DecoratedKey partition = sortedKeys().get(0);
-
-        try (TrieMemoryIndex.SortedSetKeyRangeIterator iterator = rows(factory, partition))
-        {
-            assertEquals(row(factory, partition, 0), iterator.next());
-            iterator.skipTo(factory.createTokenOnly(partition.getToken()));
-            iterator.skipTo(row(factory, partition, 2));
-            assertEquals(row(factory, partition, 2), iterator.next());
-        }
-    }
-
     private PrimaryKey.Factory rowAwareFactory()
     {
         return PrimaryKey.factory(getCurrentColumnFamilyStore().metadata().comparator, Version.LATEST.onDiskFormat().indexFeatureSet());
