@@ -322,7 +322,8 @@ public class Operation
                 if (kept == 1 && !keptChildren.isEmpty())
                     return keptChildren.get(0);
 
-                return new RowFilter.FilterElement(kept > 1, keptExpressions, keptChildren);
+                // a kept expression stays in a disjunction, where a term of several tokens is planned differently
+                return new RowFilter.FilterElement(true, keptExpressions, keptChildren);
             }
         }
 

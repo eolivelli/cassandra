@@ -153,6 +153,32 @@ public class RedundantDisjunctionBranchesTest extends SAITester
         });
     }
 
+    /**
+     * The kept branch is a negated term with several tokens, which matches the rows that don't have all of them.
+     */
+    @Test
+    public void testNegatedAnalyzedTerms() throws Throwable
+    {
+        createTable("CREATE TABLE %s (id int PRIMARY KEY, l list<text>, m map<text, int>, code int)");
+        createIndex("CREATE CUSTOM INDEX ON %s(l) USING 'StorageAttachedIndex' WITH OPTIONS = {'index_analyzer': 'standard'}");
+        createIndex("CREATE CUSTOM INDEX ON %s(KEYS(m)) USING 'StorageAttachedIndex' WITH OPTIONS = {'index_analyzer': 'standard'}");
+        createIndex(String.format(SAI, "code"));
+
+        execute("INSERT INTO %s (id, l, m, code) VALUES (1, ['red'], {'red': 1}, 1)");
+        execute("INSERT INTO %s (id, l, m, code) VALUES (2, ['fox'], {'fox': 1}, 1)");
+        execute("INSERT INTO %s (id, l, m, code) VALUES (3, ['red fox'], {'red fox': 1}, 1)");
+        execute("INSERT INTO %s (id, l, m, code) VALUES (4, ['blue'], {'blue': 1}, 1)");
+
+        beforeAndAfterFlush(() -> {
+            assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE l NOT CONTAINS 'red fox' OR (l NOT CONTAINS 'red fox' AND code = 2)"),
+                                    row(1), row(2), row(4));
+            assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE m NOT CONTAINS KEY 'red fox' OR (m NOT CONTAINS KEY 'red fox' AND code = 2)"),
+                                    row(1), row(2), row(4));
+            assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE code = 1 AND (l NOT CONTAINS 'red fox' OR (l NOT CONTAINS 'red fox' AND code = 2))"),
+                                    row(1), row(2), row(4));
+        });
+    }
+
     @Test
     public void testRowsSplitAcrossSSTables()
     {

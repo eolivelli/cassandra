@@ -641,12 +641,12 @@ public class OperationTest extends IndexingSchemaLoader
 
         // (a AND b AND c) OR (a AND b) OR a -> a, in any order
         assertSameTree(and(a), simplified(or(List.of(), and(a, b, c), and(a, b), and(a))));
-        assertSameTree(and(a), simplified(or(List.of(a), and(a, b, c), and(a, b))));
+        assertSameTree(or(List.of(a)), simplified(or(List.of(a), and(a, b, c), and(a, b))));
         assertSameTree(and(a, b), simplified(or(List.of(), and(a, b), and(a, b, c))));
         assertSameTree(and(a, b), simplified(or(List.of(), and(b, a, c), and(a, b))));
 
         // a OR a -> a
-        assertSameTree(and(a), simplified(or(List.of(a, a))));
+        assertSameTree(or(List.of(a)), simplified(or(List.of(a, a))));
         assertSameTree(and(a, b), simplified(or(List.of(), and(a, b), and(b, a))));
 
         // a OR (a AND b) OR c -> a OR c
@@ -654,7 +654,7 @@ public class OperationTest extends IndexingSchemaLoader
 
         // nested: c AND (a OR (a AND b)) -> c AND a
         RowFilter.FilterElement nested = new RowFilter.FilterElement(false, List.of(c), List.of(or(List.of(a), and(a, b))));
-        assertSameTree(new RowFilter.FilterElement(false, List.of(c), List.of(and(a))), simplified(nested));
+        assertSameTree(new RowFilter.FilterElement(false, List.of(c), List.of(or(List.of(a)))), simplified(nested));
 
         // a branch with a nested disjunction is more restrictive, it's removed but it doesn't remove the others
         RowFilter.FilterElement withDisjunction = new RowFilter.FilterElement(false, List.of(a), List.of(or(List.of(b, c))));
