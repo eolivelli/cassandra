@@ -142,13 +142,17 @@ public class RandomStaticDisjunctions
         for (int i = 0; i < queries; i++)
         {
             Node tree = randomTree(0, random.nextBoolean());
-            String query = "SELECT pk, ck FROM %s WHERE " + tree.toCql() + " ALLOW FILTERING";
+            int perPartitionLimit = oneIn(3) ? random.nextIntBetween(1, MAX_ROWS) : Integer.MAX_VALUE;
+            String query = "SELECT pk, ck FROM %s WHERE " + tree.toCql() +
+                           (perPartitionLimit == Integer.MAX_VALUE ? "" : " PER PARTITION LIMIT " + perPartitionLimit) +
+                           " ALLOW FILTERING";
+            Set<List<Integer>> expected = expected(tree, perPartitionLimit);
             assertThat(keys(reader.execute(query, random.nextIntBetween(1, 20)))).as("query %s", query)
-                                                                                .containsExactlyInAnyOrderElementsOf(expected(tree));
+                                                                                .containsExactlyInAnyOrderElementsOf(expected);
         }
     }
 
-    private Set<List<Integer>> expected(Node tree)
+    private Set<List<Integer>> expected(Node tree, int perPartitionLimit)
     {
         Set<List<Integer>> expected = new HashSet<>();
         rows.forEach((pk, partition) -> {
@@ -156,10 +160,15 @@ public class RandomStaticDisjunctions
             if (partition.isEmpty() && staticValues != null && tree.isSatisfiedBy(staticValues, null))
                 expected.add(Arrays.asList(pk, null));
 
-            partition.forEach((ck, values) -> {
-                if (tree.isSatisfiedBy(staticValues, values))
-                    expected.add(Arrays.asList(pk, ck));
-            });
+            int matched = 0;
+            for (Map.Entry<Integer, Integer[]> row : partition.entrySet())
+            {
+                if (matched < perPartitionLimit && tree.isSatisfiedBy(staticValues, row.getValue()))
+                {
+                    expected.add(Arrays.asList(pk, row.getKey()));
+                    matched++;
+                }
+            }
         });
         return expected;
     }
