@@ -79,6 +79,31 @@ public class MemtableKeyRangeIteratorSkipToTest extends SAITester
     }
 
     /**
+     * A skip below the start of the range of the iterator returns the first key of the range.
+     */
+    @Test
+    public void testSkipBelowTheStartOfTheRange() throws IOException
+    {
+        createTable("CREATE TABLE %s (k int, c int, v int, PRIMARY KEY (k, c))");
+        for (int k = 0; k < NUM_KEYS; k++)
+            execute("INSERT INTO %s (k, c, v) VALUES (?, 0, 0)", k);
+
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        Memtable memtable = cfs.getTracker().getView().getCurrentMemtable();
+        PrimaryKey.Factory factory = PrimaryKey.factory(cfs.metadata().comparator,
+                                                        Version.current(KEYSPACE).onDiskFormat().indexFeatureSet());
+        List<DecoratedKey> keys = sortedKeys();
+        PartitionPosition min = cfs.getPartitioner().getMinimumToken().minKeyBound();
+        AbstractBounds<PartitionPosition> fromFifth = new Range<>(keys.get(5).getToken().minKeyBound(), min);
+
+        try (MemtableKeyRangeIterator iterator = new MemtableKeyRangeIterator(memtable, factory, fromFifth))
+        {
+            iterator.skipTo(factory.createTokenOnly(keys.get(2).getToken()));
+            assertEquals(keys.get(5), iterator.next().partitionKey());
+        }
+    }
+
+    /**
      * End-to-end: an intersection between an EQ clause matching only flushed rows with high tokens
      * and negated clauses that scan the memtable, which only holds a row with a lower token.
      */
