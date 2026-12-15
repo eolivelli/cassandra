@@ -114,7 +114,7 @@ public class SSTableIndexWriter implements PerIndexWriter
 
         // This is to avoid duplicates (and also reduce space taken by indexes on static columns).
         // An index on a static column indexes static rows only.
-        // An index on a non-static column indexes regular rows only.
+        // An index on a clustering or regular column indexes regular rows only.
         // An index on a partition key column indexes both, as a partition may only have a static row. It matches its key.
         ColumnMetadata column = indexContext.getDefinition();
         if (column.isStatic() != row.isStatic() && !column.isPartitionKey())
