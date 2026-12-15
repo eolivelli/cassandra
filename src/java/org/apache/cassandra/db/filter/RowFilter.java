@@ -272,28 +272,51 @@ public class RowFilter
     }
 
     /**
-     * @return true if this filter contains an intersection on either any static column or two regular mutable columns
+     * @return true if this filter contains an intersection on either any static column or two regular mutable columns.
+     *         The branches of a disjunction aren't intersected.
      */
     public boolean isMutableIntersection()
     {
-        List<Expression> exprs = expressions();
-        Set<ColumnMetadata> columns = null;
-        for (Expression e : exprs)
+        return isMutableIntersection(root);
+    }
+
+    private static boolean isMutableIntersection(FilterElement element)
+    {
+        for (FilterElement child : element.children())
         {
-            if (e.column.isStatic() && exprs.size() > 1)
+            if (isMutableIntersection(child))
                 return true;
-
-            if (!e.column.isPrimaryKeyColumn())
-            {
-                if (columns == null)
-                    columns = new HashSet<>(exprs.size());
-
-                columns.add(e.column);
-                if (columns.size() > 1)
-                    return true;
-            }
         }
-        return false;
+        if (element.isDisjunction())
+            return false;
+
+        // a conjunction intersects its expressions and its disjunctions, each with the columns of all its branches
+        List<List<Expression>> parts = new ArrayList<>();
+        for (Expression e : element.expressions())
+            parts.add(Collections.singletonList(e));
+        for (FilterElement child : element.children())
+            parts.add(child.traversedExpressions());
+
+        Set<ColumnMetadata> columns = new HashSet<>();
+        int mutableParts = 0;
+        for (List<Expression> part : parts)
+        {
+            boolean mutable = false;
+            for (Expression e : part)
+            {
+                if (e.column.isStatic() && parts.size() > 1)
+                    return true;
+
+                if (!e.column.isPrimaryKeyColumn())
+                {
+                    columns.add(e.column);
+                    mutable = true;
+                }
+            }
+            if (mutable)
+                mutableParts++;
+        }
+        return mutableParts > 1 && columns.size() > 1;
     }
 
     /**
