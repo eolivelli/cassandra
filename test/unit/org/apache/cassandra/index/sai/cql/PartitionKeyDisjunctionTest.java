@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -243,6 +244,45 @@ public class PartitionKeyDisjunctionTest extends SAITester
             // the index can't find the long key, only its other branch matches
             assertRows(execute("SELECT a FROM %s WHERE pk = ? OR a = 2", longKey), row(2));
             assertRows(execute("SELECT a FROM %s WHERE pk = 'short' OR a = 9"), row(2));
+        });
+    }
+
+    /**
+     * ORDER BY sorts all the rows of a partition that the index on the only partition key column finds by its static row.
+     */
+    @Test
+    public void testOrderByWithPartitionKeyAndStaticRows() throws Throwable
+    {
+        // BM25 needs a recent version, and AA has no keys of static rows
+        Assume.assumeTrue(version.onOrAfter(Version.BM25_EARLIEST));
+
+        createTable("CREATE TABLE %s (pk int, ck int, s int static, a int, b int, body text, v vector<float, 2>, PRIMARY KEY(pk, ck))");
+        createIndex(String.format(SAI, "pk"));
+        createIndex(String.format(SAI, "a"));
+        createIndex(String.format(SAI, "b"));
+        createIndex(String.format(SAI, "v"));
+        createIndex("CREATE CUSTOM INDEX ON %s(body) USING 'StorageAttachedIndex' WITH OPTIONS = {'index_analyzer': 'standard'}");
+
+        execute("INSERT INTO %s (pk, s) VALUES (1, 1)");
+        execute("INSERT INTO %s (pk, ck, a, b, body, v) VALUES (1, 1, 1, 100, 'apple', [0, 1])");
+        execute("INSERT INTO %s (pk, ck, a, b, body, v) VALUES (1, 2, 1, 30, 'apple apple apple', [0.9, 0.1])");
+        execute("INSERT INTO %s (pk, ck, s, a, b, body, v) VALUES (2, 1, 2, 2, 50, 'apple apple', [1, 0])");
+        execute("INSERT INTO %s (pk, s) VALUES (3, 3)");
+        for (int pk = 10; pk < 60; pk++)
+            execute("INSERT INTO %s (pk, ck, s, a, b, body, v) VALUES (?, 1, ?, ?, ?, 'apple', [0.5, 0.5])", pk, pk, pk, pk);
+
+        beforeAndAfterFlush(() -> {
+            for (String plan : new String[]{ "", " WITH optimizer_options = {'hybrid_sort_order': 'filter_then_sort'}" })
+            {
+                assertRows(execute("SELECT pk, ck FROM %s WHERE pk = 1 OR a = 2 ORDER BY b ASC LIMIT 10" + plan),
+                           row(1, 2), row(2, 1), row(1, 1));
+                assertRows(execute("SELECT pk, ck FROM %s WHERE pk = 1 OR a = 2 ORDER BY b DESC LIMIT 10" + plan),
+                           row(1, 1), row(2, 1), row(1, 2));
+                assertRows(execute("SELECT pk, ck FROM %s WHERE pk = 1 OR a = 2 ORDER BY v ANN OF [1, 0] LIMIT 10" + plan),
+                           row(2, 1), row(1, 2), row(1, 1));
+                assertRows(execute("SELECT pk, ck FROM %s WHERE pk = 1 OR a = 2 ORDER BY body BM25 OF 'apple' LIMIT 10" + plan),
+                           row(1, 2), row(2, 1), row(1, 1));
+            }
         });
     }
 

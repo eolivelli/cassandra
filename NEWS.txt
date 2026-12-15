@@ -124,6 +124,13 @@ Upgrading
     - Indexes on a component of the partition key now find partitions that only have a static row after a compaction
       or an index build. The on-disk format doesn't change: sstables written earlier by those operations don't have
       these entries until they are compacted again, or the index is rebuilt.
+    - ORDER BY (generic, ANN and BM25) on a non-static column with the filter-then-sort plan, on a table with static
+      columns, no longer misses rows of a partition whose static row is the first row of an sstable, also with
+      restrictions on regular columns only.
+    - ORDER BY (generic, ANN and BM25) on a non-static column with a SAI restriction on a static column or on a
+      component of the partition key, with or without OR, e.g. st = 5 ORDER BY v ASC, no longer misses the eligible
+      rows of the matching partitions (those with a value for the ordered column, and for BM25 with all the query
+      terms): the filter-then-sort plan could miss them, or fail the read once they were flushed.
     - Creating a SAI index on a table with static columns and existing sstables, while another SAI index exists, could
       fail or build an index that misses rows if some partition had no static row. This no longer happens. An index
       built that way must be rebuilt with nodetool rebuild_index. Index builds now number the rows as flushes and
