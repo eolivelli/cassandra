@@ -29,9 +29,9 @@ import java.math.BigDecimal;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.HashMap;
-import java.util.Comparator;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -720,7 +720,7 @@ public class TrieMemoryIndex extends MemoryIndex
             // conversion in PostingListKeyRangeIterator.performSkipTo(). Other indexes can have static-row keys too,
             // an index on a partition key column does, but they also have the keys of the rows, and going back to
             // the start of the partition would return keys smaller than the target.
-            if (isStaticColumn && !nextKey.isStaticRow())
+            if (isStaticColumn)
                 nextKey = nextKey.forStaticRow();
 
             // Avoid going backwards. Compare with the order of the set, where a static key is smaller than the rows of
