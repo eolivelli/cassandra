@@ -26,6 +26,7 @@ import org.junit.Assume;
 import org.junit.Test;
 
 import org.apache.cassandra.Util;
+import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
@@ -35,10 +36,13 @@ import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.index.sai.IndexContext;
+import org.apache.cassandra.index.sai.QueryContext;
 import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.index.sai.SSTableContext;
+import org.apache.cassandra.index.sai.SSTableIndex;
 import org.apache.cassandra.index.sai.disk.format.IndexDescriptor;
 import org.apache.cassandra.index.sai.iterators.KeyRangeIterator;
+import org.apache.cassandra.index.sai.plan.Expression;
 import org.apache.cassandra.index.sai.utils.PrimaryKey;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 
@@ -169,6 +173,35 @@ public class PrimaryKeyMapIteratorTest extends SAITester.Versioned
              KeyRangeIterator iterator = PrimaryKeyMapIterator.create(context, allData(cfs)))
         {
             PrimaryKey.Factory factory = context.primaryKeyFactory();
+            iterator.skipTo(factory.create(key, Clustering.make(Int32Type.instance.decompose(2))));
+            iterator.skipTo(factory.create(key, Clustering.STATIC_CLUSTERING));
+            assertEquals(2, clustering(iterator.next()));
+        }
+    }
+
+    /**
+     * A skip of the postings of an index to the static key of a partition after a skip to one of its rows, with no key
+     * read in between, doesn't go back to the start of the partition.
+     */
+    @Test
+    public void testPostingsSkipToStaticKeyAfterSkipToRow() throws Throwable
+    {
+        Assume.assumeTrue(version.onDiskFormat().indexFeatureSet().isRowAware());
+        createTable("CREATE TABLE %s (k int, c int, s int static, v int, PRIMARY KEY (k, c))");
+        String index = createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
+        execute("INSERT INTO %s (k, s) VALUES (0, 0)");
+        for (int c = 1; c <= 3; c++)
+            execute("INSERT INTO %s (k, c, v) VALUES (0, ?, 7)", c);
+        flush();
+
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        DecoratedKey key = cfs.decorateKey(Int32Type.instance.decompose(0));
+        IndexContext indexContext = getIndexContext(index);
+        SSTableIndex sstableIndex = indexContext.getView().getIndexes().iterator().next();
+        Expression expression = new Expression(indexContext).add(Operator.EQ, Int32Type.instance.decompose(7));
+        try (KeyRangeIterator iterator = sstableIndex.search(expression, allData(cfs), new QueryContext(), false))
+        {
+            PrimaryKey.Factory factory = sstableIndex.getSSTableContext().primaryKeyFactory();
             iterator.skipTo(factory.create(key, Clustering.make(Int32Type.instance.decompose(2))));
             iterator.skipTo(factory.create(key, Clustering.STATIC_CLUSTERING));
             assertEquals(2, clustering(iterator.next()));
