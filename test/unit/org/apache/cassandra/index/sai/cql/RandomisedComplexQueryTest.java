@@ -271,11 +271,19 @@ public class RandomisedComplexQueryTest extends SAITester
             {
                 // A query restricting the whole partition key, a clustering column and a disjunction needs
                 // ALLOW FILTERING even if all the columns are indexed. Any other error is a failure.
-                if (!e.getMessage().contains("ALLOW FILTERING"))
+                if (!e.getMessage().contains("ALLOW FILTERING") || !restrictsWholePartitionKey())
                     throw e;
                 result = tester.execute(select + " ALLOW FILTERING");
             }
             CQLTester.assertRowsIgnoringOrder(result, expectedRows(data));
+        }
+
+        private boolean restrictsWholePartitionKey() throws Throwable
+        {
+            Set<String> restricted = new HashSet<>();
+            for (Relation relation : WhereClause.parse(query).root().conjunctiveForm().relations())
+                restricted.add(((SingleColumnRelation) relation).getEntity().toString());
+            return schema.partitionKeys.stream().allMatch(column -> restricted.contains(column.name()));
         }
 
         Object[][] expectedRows(List<RandomRow> data)
