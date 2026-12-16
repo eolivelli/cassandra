@@ -210,7 +210,7 @@ public class SelectDisjunctionWithStaticColumnsTest extends CQLTester
     public void testLegacyIndexWithKeysUnderDisjunction() throws Throwable
     {
         createTable("CREATE TABLE %s (pk int, ck int, a int, v int, PRIMARY KEY(pk, ck))");
-        createIndex("CREATE INDEX ON %s(v)");
+        createIndex("CREATE INDEX ON %s(v) USING 'legacy_local_table'");
 
         execute("INSERT INTO %s (pk, ck, a, v) VALUES (1, 1, 1, 3)");
         execute("INSERT INTO %s (pk, ck, a, v) VALUES (1, 2, 2, 3)");

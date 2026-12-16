@@ -77,8 +77,10 @@ import org.apache.cassandra.db.rows.BaseRowIterator;
 import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.CellPath;
 import org.apache.cassandra.db.rows.ComplexColumnData;
+import org.apache.cassandra.db.rows.RangeTombstoneMarker;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.RowIterator;
+import org.apache.cassandra.db.rows.Rows;
 import org.apache.cassandra.db.rows.Unfiltered;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.db.rows.WrappingUnfilteredRowIterator;
@@ -270,28 +272,51 @@ public class RowFilter
     }
 
     /**
-     * @return true if this filter contains an intersection on either any static column or two regular mutable columns
+     * @return true if this filter contains an intersection on either any static column or two regular mutable columns.
+     *         The branches of a disjunction aren't intersected.
      */
     public boolean isMutableIntersection()
     {
-        List<Expression> exprs = expressions();
-        Set<ColumnMetadata> columns = null;
-        for (Expression e : exprs)
+        return isMutableIntersection(root);
+    }
+
+    private static boolean isMutableIntersection(FilterElement element)
+    {
+        for (FilterElement child : element.children())
         {
-            if (e.column.isStatic() && exprs.size() > 1)
+            if (isMutableIntersection(child))
                 return true;
-
-            if (!e.column.isPrimaryKeyColumn())
-            {
-                if (columns == null)
-                    columns = new HashSet<>(exprs.size());
-
-                columns.add(e.column);
-                if (columns.size() > 1)
-                    return true;
-            }
         }
-        return false;
+        if (element.isDisjunction())
+            return false;
+
+        // a conjunction intersects its expressions and its disjunctions, each with the columns of all its branches
+        List<List<Expression>> parts = new ArrayList<>();
+        for (Expression e : element.expressions())
+            parts.add(Collections.singletonList(e));
+        for (FilterElement child : element.children())
+            parts.add(child.traversedExpressions());
+
+        Set<ColumnMetadata> columns = new HashSet<>();
+        int mutableParts = 0;
+        for (List<Expression> part : parts)
+        {
+            boolean mutable = false;
+            for (Expression e : part)
+            {
+                if (e.column.isStatic() && parts.size() > 1)
+                    return true;
+
+                if (!e.column.isPrimaryKeyColumn())
+                {
+                    columns.add(e.column);
+                    mutable = true;
+                }
+            }
+            if (mutable)
+                mutableParts++;
+        }
+        return mutableParts > 1 && columns.size() > 1;
     }
 
     /**
@@ -326,7 +351,14 @@ public class RowFilter
             protected BaseRowIterator<?> applyToPartition(BaseRowIterator<?> partition)
             {
                 pk = partition.partitionKey();
+                // purged as the rows are, unless the read needs reconciliation: then the expressions skip dead cells
                 staticRow = partition.staticRow();
+                if (!needsReconciliation())
+                {
+                    staticRow = staticRow.purge(DeletionPurger.PURGE_ALL, nowInSec, metadata.enforceStrictLiveness());
+                    if (staticRow == null)
+                        staticRow = Rows.EMPTY_STATIC_ROW;
+                }
 
                 partitionMatches = evaluateWholeTree
                                            ? root.isSatisfiedBy(metadata, pk, null, staticRow, nowInSec)
@@ -386,6 +418,7 @@ public class RowFilter
      * This is to be applied to the results of this filter, or of the indexes. They can contain range tombstones, and
      * dead rows that satisfy a restriction on the clustering. They need to be removed with their partition or not at
      * all, as replica filtering protection asks a replica again only for the partitions and rows that it didn't return.
+     * A read that doesn't need reconciliation drops them as it reads them, instead of holding them until a live row.
      *
      * @param iter the filtered iterator
      * @param nowInSec the time of query in seconds.
@@ -407,6 +440,28 @@ public class RowFilter
                 if (partition.staticRow().isEmpty() ||
                     root.isSatisfiedBy(metadata, partition.partitionKey(), null, partition.staticRow(), nowInSec))
                     return partition;
+
+                if (!needsReconciliation())
+                {
+                    UnfilteredRowIterator live = Transformation.apply(partition, new Transformation<UnfilteredRowIterator>()
+                    {
+                        @Override
+                        protected Row applyToRow(Row row)
+                        {
+                            return row.hasLiveData(nowInSec, metadata.enforceStrictLiveness()) ? row : null;
+                        }
+
+                        @Override
+                        protected RangeTombstoneMarker applyToMarker(RangeTombstoneMarker marker)
+                        {
+                            return null;
+                        }
+                    });
+                    if (live.hasNext())
+                        return live;
+                    live.close();
+                    return null;
+                }
 
                 List<Unfiltered> head = new ArrayList<>();
                 while (partition.hasNext())
@@ -1241,7 +1296,7 @@ public class RowFilter
          * which case row level expressions aren't satisfied
          * @param staticRow the static row of the partition
          */
-        private boolean isSatisfiedBy(TableMetadata table, DecoratedKey key, @Nullable Row row, Row staticRow, long nowInSec)
+        public boolean isSatisfiedBy(TableMetadata table, DecoratedKey key, @Nullable Row row, Row staticRow, long nowInSec)
         {
             if (this == REJECT_ALL)
                 return false;
@@ -1273,6 +1328,10 @@ public class RowFilter
 
         private static boolean isSatisfiedBy(Expression e, TableMetadata table, DecoratedKey key, @Nullable Row row, Row staticRow, long nowInSec)
         {
+            // an ordering (ANN, ORDER BY) isn't a condition on the rows
+            if (e.isOrderingExpression())
+                return true;
+
             if (isPartitionLevel(e))
                 return e.isSatisfiedBy(table, key, staticRow, nowInSec);
 
@@ -2081,6 +2140,10 @@ public class RowFilter
                     AbstractType<?> elementType = type.kind == CollectionType.Kind.SET ? type.nameComparator() : type.valueComparator();
                     for (Cell<?> cell : complexData)
                     {
+                        // the row isn't purged when the read needs reconciliation (see RowFilter#filter)
+                        if (!cell.isLive(nowInSec))
+                            continue;
+
                         ByteBuffer elementValue = type.kind == CollectionType.Kind.SET ? cell.path().get(0) : cell.buffer();
                         if (analyzer != null)
                         {
@@ -2116,6 +2179,9 @@ public class RowFilter
                 {
                     for (Cell<?> cell : row.getComplexColumnData(column))
                     {
+                        if (!cell.isLive(nowInSec))
+                            continue;
+
                         AbstractType<?> elementType = mapType.nameComparator();
                         ByteBuffer elementValue = cell.path().get(0);
                         List<ByteBuffer> elementTokens = analyzer.indexedTokens(elementValue);
@@ -2125,7 +2191,8 @@ public class RowFilter
                     }
                     return false;
                 }
-                return row.getCell(column, CellPath.create(value)) != null;
+                Cell<?> cell = row.getCell(column, CellPath.create(value));
+                return cell != null && cell.isLive(nowInSec);
             }
             else
             {
@@ -2272,7 +2339,7 @@ public class RowFilter
             if (column.isComplex())
             {
                 Cell<?> cell = row.getCell(column, CellPath.create(key));
-                if (cell == null)
+                if (cell == null || !cell.isLive(nowInSec))
                     return false;
                 comp = mt.valueComparator().compare(cell.buffer(), value);
             }

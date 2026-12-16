@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -138,6 +139,77 @@ public class StaticColumnDisjunctionTest extends SAITester
             assertThat(execute("SELECT pk FROM %s WHERE ck = 1 OR s = 5 LIMIT 3")).hasSize(3).allMatch(r -> r.getInt("pk") >= 10);
             for (int pageSize : new int[]{ 1, 3, 100 })
                 assertThat(executeNetWithPaging("SELECT pk FROM %s WHERE ck = 1 OR s = 5", pageSize).all()).hasSize(5);
+        });
+    }
+
+    /**
+     * An ANN ordering on a static column, with a disjunction of static and regular columns.
+     */
+    @Test
+    public void testOrderByStaticVector() throws Throwable
+    {
+        Assume.assumeTrue(version.onOrAfter(Version.JVECTOR_EARLIEST));
+        createTable("CREATE TABLE %s (pk int, ck int, s int static, sv vector<float, 2> static, v int, PRIMARY KEY(pk, ck))");
+        createIndex(String.format(SAI, "s"));
+        createIndex(String.format(SAI, "v"));
+        createIndex("CREATE CUSTOM INDEX ON %s(sv) USING 'StorageAttachedIndex' WITH OPTIONS = {'similarity_function': 'euclidean'}");
+
+        execute("INSERT INTO %s (pk, ck, s, sv, v) VALUES (1, 1, 1, [1, 0], 1)");
+        execute("INSERT INTO %s (pk, ck, s, sv, v) VALUES (2, 1, 2, [1, 1], 3)");
+        execute("INSERT INTO %s (pk, ck, s, sv, v) VALUES (3, 1, 2, [1, 2], 1)");
+
+        beforeAndAfterFlush(() -> assertRows(execute("SELECT pk, ck FROM %s WHERE s = 1 OR v = 3 ORDER BY sv ANN OF [1, 0] LIMIT 10"),
+                                             row(1, 1), row(2, 1)));
+    }
+
+    /**
+     * A disjunction with a branch that intersects a static column and a negation on a regular collection, under an
+     * intersection, with every plan.
+     */
+    @Test
+    public void testNegationInDisjunctionUnderIntersection() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, s int static, a int, b int, r set<int>, PRIMARY KEY(pk, ck))");
+        createIndex(String.format(SAI, "s"));
+        createIndex(String.format(SAI, "a"));
+        createIndex(String.format(SAI, "b"));
+        createIndex(String.format(SAI, "r"));
+
+        execute("INSERT INTO %s (pk, ck, s, a, b, r) VALUES (1, 1, 1, 1, 1, {2})");
+        execute("INSERT INTO %s (pk, ck, s, a, b, r) VALUES (1, 2, 1, 2, 2, {2})");
+        for (int pk = 2; pk <= 19; pk++)
+            execute("INSERT INTO %s (pk, ck, s, a, b, r) VALUES (?, 1, 2, 3, 3, {2})", pk);
+        execute("INSERT INTO %s (pk, ck, s, a, b, r) VALUES (20, 1, 2, 3, 99, {2})");
+
+        String query = "SELECT pk, ck FROM %s WHERE a = 2 AND ((s = 1 AND r NOT CONTAINS 1) OR b = 99)";
+        beforeAndAfterFlush(() -> {
+            assertRows(execute(query), row(1, 2));
+            assertRows(execute(query + " WITH optimizer_options = {'query_optimization_level': '0'}"), row(1, 2));
+        });
+    }
+
+    /**
+     * The same with an equality on a regular column in place of the negation.
+     */
+    @Test
+    public void testEqualityInDisjunctionUnderIntersection() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, s int static, a int, b int, v int, PRIMARY KEY(pk, ck))");
+        createIndex(String.format(SAI, "s"));
+        createIndex(String.format(SAI, "a"));
+        createIndex(String.format(SAI, "b"));
+        createIndex(String.format(SAI, "v"));
+
+        execute("INSERT INTO %s (pk, ck, s, a, b, v) VALUES (1, 1, 1, 1, 1, 7)");
+        execute("INSERT INTO %s (pk, ck, s, a, b, v) VALUES (1, 2, 1, 2, 2, 7)");
+        for (int pk = 2; pk <= 19; pk++)
+            execute("INSERT INTO %s (pk, ck, s, a, b, v) VALUES (?, 1, 2, 3, 3, 7)", pk);
+        execute("INSERT INTO %s (pk, ck, s, a, b, v) VALUES (20, 1, 2, 3, 99, 7)");
+
+        String query = "SELECT pk, ck FROM %s WHERE a = 2 AND ((s = 1 AND v = 7) OR b = 99)";
+        beforeAndAfterFlush(() -> {
+            assertRows(execute(query), row(1, 2));
+            assertRows(execute(query + " WITH optimizer_options = {'query_optimization_level': '0'}"), row(1, 2));
         });
     }
 

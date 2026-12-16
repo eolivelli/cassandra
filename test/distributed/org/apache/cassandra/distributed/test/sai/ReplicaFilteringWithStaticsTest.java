@@ -174,6 +174,60 @@ public class ReplicaFilteringWithStaticsTest extends TestBaseImpl
     }
 
     @Test
+    public void testDisjunctionMatchedByEachReplicaButNotMerged()
+    {
+        testDisjunctionMatchedByEachReplicaButNotMerged(false);
+    }
+
+    @Test
+    public void testDisjunctionMatchedByEachReplicaButNotMergedSAI()
+    {
+        testDisjunctionMatchedByEachReplicaButNotMerged(true);
+    }
+
+    /**
+     * Rows that match a different branch in each replica and neither once merged, among rows that match everywhere.
+     */
+    public void testDisjunctionMatchedByEachReplicaButNotMerged(boolean sai)
+    {
+        String table = "static_or_merged_mismatch" + (sai ? "_sai" : "");
+        CLUSTER.schemaChange(withKeyspace("CREATE TABLE %s." + table + " (pk int, ck int, s int static, v int, PRIMARY KEY (pk, ck)) WITH read_repair = 'NONE'"));
+        disableCompaction(CLUSTER, KEYSPACE, table);
+
+        if (sai)
+        {
+            CLUSTER.schemaChange(withKeyspace("CREATE INDEX ON %s." + table + "(s) USING 'sai'"));
+            CLUSTER.schemaChange(withKeyspace("CREATE INDEX ON %s." + table + "(v) USING 'sai'"));
+            SAIUtil.waitForIndexQueryableOnFirstNode(CLUSTER, KEYSPACE);
+        }
+
+        for (int pk = 0; pk < 20; pk++)
+        {
+            if (pk % 2 == 0)
+            {
+                // s = 2 and v = 2 in a replica, s = 1 and v = 1 in the others, s = 1 and v = 2 merged
+                CLUSTER.get(1).executeInternal(withKeyspace("INSERT INTO %s." + table + " (pk, ck, s, v) VALUES (?, 1, 2, 2) USING TIMESTAMP 2"), pk);
+                for (int node = 2; node <= 3; node++)
+                {
+                    CLUSTER.get(node).executeInternal(withKeyspace("UPDATE %s." + table + " USING TIMESTAMP 3 SET s = 1 WHERE pk = ?"), pk);
+                    CLUSTER.get(node).executeInternal(withKeyspace("INSERT INTO %s." + table + " (pk, ck, v) VALUES (?, 1, 1) USING TIMESTAMP 1"), pk);
+                }
+            }
+            else
+            {
+                CLUSTER.coordinator(1).execute(withKeyspace("INSERT INTO %s." + table + " (pk, ck, s, v) VALUES (?, 1, 1, 1)"), ALL, pk);
+            }
+        }
+
+        String filtering = sai ? "" : " ALLOW FILTERING";
+        String select = withKeyspace("SELECT pk FROM %s." + table + " WHERE (s = 1 AND v = 1) OR (s = 2 AND v = 2)");
+        assertThat(CLUSTER.coordinator(1).execute(select + filtering, ALL).length).isEqualTo(10);
+        assertThat(CLUSTER.coordinator(1).execute(select + " LIMIT 10" + filtering, ALL).length).isEqualTo(10);
+        for (int pageSize : new int[]{ 1, 3 })
+            assertThat(Iterators.size(CLUSTER.coordinator(1).executeWithPaging(select + filtering, ALL, pageSize))).isEqualTo(10);
+    }
+
+    @Test
     public void testDisjunctionWithStaticMatchAndDeadRows()
     {
         testDisjunctionWithStaticMatchAndDeadRows(false);
@@ -303,6 +357,61 @@ public class ReplicaFilteringWithStaticsTest extends TestBaseImpl
         // don't post-filter at the coordinator with no regular column predicates in the query.
         String select = withKeyspace("SELECT pk0, ck0, ck1, s0, s1 FROM %s." + table + " WHERE ck1 = 2" + (sai ? "" : " ALLOW FILTERING"));
         assertRows(CLUSTER.coordinator(1).execute(select, ConsistencyLevel.ALL), row(0, 1, 2, 6, 7));
+    }
+
+    @Test
+    public void testRangeTombstoneWithStaticSAI()
+    {
+        testRangeTombstoneWithStatic(true, false);
+    }
+
+    @Test
+    public void testRangeTombstoneWithStatic()
+    {
+        testRangeTombstoneWithStatic(false, false);
+    }
+
+    @Test
+    public void testRangeTombstoneWithStaticDisjunctionSAI()
+    {
+        testRangeTombstoneWithStatic(true, true);
+    }
+
+    @Test
+    public void testRangeTombstoneWithStaticDisjunction()
+    {
+        testRangeTombstoneWithStatic(false, true);
+    }
+
+    private void testRangeTombstoneWithStatic(boolean sai, boolean disjunction)
+    {
+        String table = "range_tombstone_with_static" + (sai ? "_sai" : "") + (disjunction ? "_or" : "");
+        CLUSTER.schemaChange(withKeyspace("CREATE TABLE %s." + table + " (pk0 int, ck0 boolean, ck1 double, s1 int static, v0 boolean," + " PRIMARY KEY (pk0, ck0, ck1)) WITH read_repair = 'NONE'"));
+        disableCompaction(CLUSTER, KEYSPACE, table);
+
+        if (sai)
+        {
+            CLUSTER.schemaChange(withKeyspace("CREATE INDEX ON %s." + table + "(s1) USING 'sai'"));
+            CLUSTER.schemaChange(withKeyspace("CREATE INDEX ON %s." + table + "(v0) USING 'sai'"));
+            SAIUtil.waitForIndexQueryableOnFirstNode(CLUSTER, KEYSPACE);
+        }
+
+        // Node 3 gets a row at ck0=false with an old s1 value. This will be locally live but globally dead once the range tombstone on node 2 is considered.
+        CLUSTER.get(3).executeInternal(withKeyspace("INSERT INTO %s." + table + " (pk0, ck0, ck1, s1, v0) VALUES (1, false, 1.0, 99, false) USING TIMESTAMP 1"));
+
+        // Node 2 gets a range tombstone covering all rows (ck0 is boolean, <= true covers everything). Nodes 1 and 3 never receive this.
+        CLUSTER.get(2).executeInternal(withKeyspace("DELETE FROM %s." + table + " USING TIMESTAMP 2 WHERE pk0 = 1 AND ck0 <= true"));
+
+        // Node 2 also gets a new surviving row at ck0=true with a new s1 value. This is the only row that should be visible after reconciliation.
+        CLUSTER.get(2).executeInternal(withKeyspace("INSERT INTO %s." + table + " (pk0, ck0, ck1, s1, v0) VALUES (1, true, 5.0, 42, true) USING TIMESTAMP 3"));
+
+        // The query on s1=42 should return only the single surviving row, and the first pass input to RFP get exactly that.
+        // However, since there is an unresolved static, RFP completion reads for nodes 1 and 3 must read the entire partition.
+        // This returns the rows written before the deletion, which never arrived there. If the range tombstone from
+        // node 2 is not included in the first pass query, it will not be available to shadow the logically deleted rows.
+        String where = disjunction ? "s1 = 42 OR v0 = true" : "s1 = 42";
+        String select = withKeyspace("SELECT ck0, ck1 FROM %s." + table + " WHERE " + where + (sai ? "" : " ALLOW FILTERING"));
+        assertRows(CLUSTER.coordinator(1).executeWithPaging(select, ALL, 1), row(true, 5.0));
     }
 
     @AfterClass

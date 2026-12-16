@@ -710,8 +710,8 @@ public class TrieMemoryIndex extends MemoryIndex
         @Override
         protected void performSkipTo(PrimaryKey nextKey)
         {
-            // Avoid going backwards. This compares with compareTo, unlike the check below: a static key equals the rows
-            // of its partition, so skipping to it after reading one of them is ignored.
+            // Avoid going backwards: a static key equals the rows of its partition, so skipping to it after reading one
+            // of them is ignored.
             if (lastComputedKey != null && nextKey.compareTo(lastComputedKey) <= 0)
                 return;
 
@@ -721,13 +721,10 @@ public class TrieMemoryIndex extends MemoryIndex
             if (!primaryKeySet.isEmpty() && primaryKeySet.first().isStaticRow() && !nextKey.isStaticRow())
                 nextKey = nextKey.forStaticRow();
 
-            // A skip can follow another one with no key computed in between, and have a smaller target: an intersection
-            // with an index on a static column skips to the static key of a partition after skipping to one of its
-            // rows. The set is a tail set from the previous target, and tailSet throws below its bound. Compare with
-            // the order of the set, where a static key is smaller than the rows of its partition, unlike compareTo.
-            // A target equal to the bound, like a token only key, is still in range.
-            assert primaryKeySet.comparator() != null;
-            if (skippedTo != null && primaryKeySet.comparator().compare(nextKey, skippedTo) < 0)
+            // A skip can follow another one with no key computed in between: an intersection with an index on a static
+            // column skips to the static key of a partition after skipping to one of its rows. tailSet would throw below
+            // the previous target, and return the keys before it for a less specific equal target, such as its token.
+            if (skippedTo != null && !isPastSkipTarget(nextKey, skippedTo))
                 return;
 
             skippedTo = nextKey;

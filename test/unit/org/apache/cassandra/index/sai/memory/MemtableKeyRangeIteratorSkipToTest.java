@@ -81,6 +81,98 @@ public class MemtableKeyRangeIteratorSkipToTest extends SAITester
     }
 
     /**
+     * A skip below the start of the range of the iterator returns the first key of the range.
+     */
+    @Test
+    public void testSkipBelowTheStartOfTheRange() throws IOException
+    {
+        createTable("CREATE TABLE %s (k int, c int, v int, PRIMARY KEY (k, c))");
+        for (int k = 0; k < NUM_KEYS; k++)
+            execute("INSERT INTO %s (k, c, v) VALUES (?, 0, 0)", k);
+
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        Memtable memtable = cfs.getTracker().getView().getCurrentMemtable();
+        PrimaryKey.Factory factory = PrimaryKey.factory(cfs.metadata().comparator,
+                                                        Version.current(KEYSPACE).onDiskFormat().indexFeatureSet());
+        List<DecoratedKey> keys = sortedKeys();
+        PartitionPosition min = cfs.getPartitioner().getMinimumToken().minKeyBound();
+        AbstractBounds<PartitionPosition> fromFifth = new Range<>(keys.get(5).getToken().minKeyBound(), min);
+
+        try (MemtableKeyRangeIterator iterator = new MemtableKeyRangeIterator(memtable, factory, fromFifth))
+        {
+            iterator.skipTo(factory.createTokenOnly(keys.get(2).getToken()));
+            assertEquals(keys.get(5), iterator.next().partitionKey());
+        }
+    }
+
+    /**
+     * A skip to the key of the static row of the current partition, which compares equal to every key of the
+     * partition, doesn't go back into rows already returned.
+     */
+    @Test
+    public void testSkipToStaticKeyOfCurrentPartition() throws IOException
+    {
+        createTable("CREATE TABLE %s (k int, c int, s int static, v int, PRIMARY KEY (k, c))");
+        execute("INSERT INTO %s (k, c, s, v) VALUES (0, 1, 0, 0)");
+        execute("INSERT INTO %s (k, c, v) VALUES (0, 2, 0)");
+        execute("INSERT INTO %s (k, c, v) VALUES (0, 3, 0)");
+
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        Memtable memtable = cfs.getTracker().getView().getCurrentMemtable();
+        PrimaryKey.Factory factory = PrimaryKey.factory(cfs.metadata().comparator,
+                                                        Version.current(KEYSPACE).onDiskFormat().indexFeatureSet());
+        PartitionPosition min = cfs.getPartitioner().getMinimumToken().minKeyBound();
+        AbstractBounds<PartitionPosition> all = new Range<>(min, min);
+
+        try (MemtableKeyRangeIterator iterator = new MemtableKeyRangeIterator(memtable, factory, all))
+        {
+            PrimaryKey first = iterator.next();
+            assertEquals(1, clustering(first));
+            PrimaryKey staticKey = factory.create(first.partitionKey(), Clustering.STATIC_CLUSTERING);
+            iterator.skipTo(staticKey);
+            assertEquals(2, clustering(iterator.next()));
+            iterator.skipTo(staticKey);
+            iterator.skipTo(first);
+            assertEquals(3, clustering(iterator.next()));
+            iterator.skipTo(staticKey);
+            assertFalse(iterator.hasNext());
+        }
+    }
+
+    /**
+     * A skip to the key of the static row of a partition after a skip to one of its rows, with no key read in between,
+     * doesn't go back to the start of the partition.
+     */
+    @Test
+    public void testSkipToStaticKeyAfterSkipToRowOfPartition() throws IOException
+    {
+        createTable("CREATE TABLE %s (k int, c int, s int static, v int, PRIMARY KEY (k, c))");
+        execute("INSERT INTO %s (k, c, s, v) VALUES (0, 1, 0, 0)");
+        execute("INSERT INTO %s (k, c, v) VALUES (0, 2, 0)");
+        execute("INSERT INTO %s (k, c, v) VALUES (0, 3, 0)");
+
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        Memtable memtable = cfs.getTracker().getView().getCurrentMemtable();
+        PrimaryKey.Factory factory = PrimaryKey.factory(cfs.metadata().comparator,
+                                                        Version.current(KEYSPACE).onDiskFormat().indexFeatureSet());
+        PartitionPosition min = cfs.getPartitioner().getMinimumToken().minKeyBound();
+        AbstractBounds<PartitionPosition> all = new Range<>(min, min);
+        DecoratedKey partition = cfs.metadata().partitioner.decorateKey(Int32Type.instance.decompose(0));
+
+        try (MemtableKeyRangeIterator iterator = new MemtableKeyRangeIterator(memtable, factory, all))
+        {
+            iterator.skipTo(factory.create(partition, Clustering.make(Int32Type.instance.decompose(2))));
+            iterator.skipTo(factory.create(partition, Clustering.STATIC_CLUSTERING));
+            assertEquals(2, clustering(iterator.next()));
+        }
+    }
+
+    private static int clustering(PrimaryKey key)
+    {
+        return Int32Type.instance.compose(key.clustering().bufferAt(0));
+    }
+
+    /**
      * End-to-end: an intersection between an EQ clause matching only flushed rows with high tokens
      * and negated clauses that scan the memtable, which only holds a row with a lower token.
      */
@@ -136,22 +228,25 @@ public class MemtableKeyRangeIteratorSkipToTest extends SAITester
     }
 
     /**
-     * A token only key compares equal to all the keys with its token, so a skip to a row of a partition after a skip to
-     * its token must not be taken for a skip backwards.
+     * A skip to the token or to the partition of the target of an earlier skip, with no key read in between, doesn't
+     * go back to the first row of the partition.
      */
     @Test
-    public void testSkipToRowAfterSkipToToken() throws IOException
+    public void testSkipToTokenOrPartitionAfterSkipToRow() throws IOException
     {
-        createTable("CREATE TABLE %s (pk int, ck int, s int static, v int, PRIMARY KEY(pk, ck))");
+        createTable("CREATE TABLE %s (pk int, ck int, v int, PRIMARY KEY(pk, ck))");
         PrimaryKey.Factory factory = rowAwareFactory();
         DecoratedKey partition = sortedKeys().get(0);
 
-        try (TrieMemoryIndex.SortedSetKeyRangeIterator iterator = rows(factory, partition))
+        for (PrimaryKey target : List.of(factory.createTokenOnly(partition.getToken()),
+                                         factory.createPartitionKeyOnly(partition)))
         {
-            assertEquals(row(factory, partition, 0), iterator.next());
-            iterator.skipTo(factory.createTokenOnly(partition.getToken()));
-            iterator.skipTo(row(factory, partition, 2));
-            assertEquals(row(factory, partition, 2), iterator.next());
+            try (TrieMemoryIndex.SortedSetKeyRangeIterator iterator = rows(factory, partition))
+            {
+                iterator.skipTo(row(factory, partition, 2));
+                iterator.skipTo(target);
+                assertEquals(row(factory, partition, 2), iterator.next());
+            }
         }
     }
 
