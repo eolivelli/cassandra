@@ -227,6 +227,29 @@ public class MemtableKeyRangeIteratorSkipToTest extends SAITester
         }
     }
 
+    /**
+     * A skip to the token or to the partition of the target of an earlier skip, with no key read in between, doesn't
+     * go back to the first row of the partition.
+     */
+    @Test
+    public void testSkipToTokenOrPartitionAfterSkipToRow() throws IOException
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, v int, PRIMARY KEY(pk, ck))");
+        PrimaryKey.Factory factory = rowAwareFactory();
+        DecoratedKey partition = sortedKeys().get(0);
+
+        for (PrimaryKey target : List.of(factory.createTokenOnly(partition.getToken()),
+                                         factory.createPartitionKeyOnly(partition)))
+        {
+            try (TrieMemoryIndex.SortedSetKeyRangeIterator iterator = rows(factory, partition))
+            {
+                iterator.skipTo(row(factory, partition, 2));
+                iterator.skipTo(target);
+                assertEquals(row(factory, partition, 2), iterator.next());
+            }
+        }
+    }
+
     private PrimaryKey.Factory rowAwareFactory()
     {
         return PrimaryKey.factory(getCurrentColumnFamilyStore().metadata().comparator, Version.LATEST.onDiskFormat().indexFeatureSet());
