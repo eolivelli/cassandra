@@ -34,6 +34,7 @@ import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.utils.PrimaryKey;
+import org.apache.cassandra.index.sai.utils.PrimaryKeys;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -75,6 +76,31 @@ public class MemtableKeyRangeIteratorSkipToTest extends SAITester
                 assertTrue("skipTo(" + target + ") returned a smaller key: " + iterator.peek(),
                            iterator.peek().compareTo(target) >= 0);
             assertFalse(iterator.hasNext());
+        }
+    }
+
+    /**
+     * A skip below the start of the range of the iterator returns the first key of the range.
+     */
+    @Test
+    public void testSkipBelowTheStartOfTheRange() throws IOException
+    {
+        createTable("CREATE TABLE %s (k int, c int, v int, PRIMARY KEY (k, c))");
+        for (int k = 0; k < NUM_KEYS; k++)
+            execute("INSERT INTO %s (k, c, v) VALUES (?, 0, 0)", k);
+
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        Memtable memtable = cfs.getTracker().getView().getCurrentMemtable();
+        PrimaryKey.Factory factory = PrimaryKey.factory(cfs.metadata().comparator,
+                                                        Version.current(KEYSPACE).onDiskFormat().indexFeatureSet());
+        List<DecoratedKey> keys = sortedKeys();
+        PartitionPosition min = cfs.getPartitioner().getMinimumToken().minKeyBound();
+        AbstractBounds<PartitionPosition> fromFifth = new Range<>(keys.get(5).getToken().minKeyBound(), min);
+
+        try (MemtableKeyRangeIterator iterator = new MemtableKeyRangeIterator(memtable, factory, fromFifth))
+        {
+            iterator.skipTo(factory.createTokenOnly(keys.get(2).getToken()));
+            assertEquals(keys.get(5), iterator.next().partitionKey());
         }
     }
 
@@ -144,6 +170,35 @@ public class MemtableKeyRangeIteratorSkipToTest extends SAITester
             assertEquals(2, clustering(iterator.next()));
             iterator.skipTo(staticKey);
             assertFalse(iterator.hasNext());
+        }
+    }
+
+    /**
+     * A skip of the postings of a memtable index to a row, then to the static key, the token or the partition of that
+     * row, with no key read in between, doesn't go back to the first row of the partition.
+     */
+    @Test
+    public void testPostingsSkipToPartitionOfRowAfterSkipToRow() throws IOException
+    {
+        createTable("CREATE TABLE %s (k int, c int, s int static, v int, PRIMARY KEY (k, c))");
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        PrimaryKey.Factory factory = PrimaryKey.factory(cfs.metadata().comparator,
+                                                        Version.current(KEYSPACE).onDiskFormat().indexFeatureSet());
+        DecoratedKey key = cfs.decorateKey(Int32Type.instance.decompose(0));
+        PrimaryKeys keys = new PrimaryKeys();
+        for (int c = 0; c < 3; c++)
+            keys.addAndIncrementFrequency(factory.create(key, Clustering.make(Int32Type.instance.decompose(c))));
+
+        for (PrimaryKey target : List.of(factory.create(key, Clustering.STATIC_CLUSTERING),
+                                         factory.createTokenOnly(key.getToken()),
+                                         factory.createPartitionKeyOnly(key)))
+        {
+            try (TrieMemoryIndex.SortedSetKeyRangeIterator iterator = new TrieMemoryIndex.SortedSetKeyRangeIterator(keys.keys()))
+            {
+                iterator.skipTo(factory.create(key, Clustering.make(Int32Type.instance.decompose(2))));
+                iterator.skipTo(target);
+                assertEquals(2, clustering(iterator.next()));
+            }
         }
     }
 

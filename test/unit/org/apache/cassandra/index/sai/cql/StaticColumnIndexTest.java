@@ -21,6 +21,7 @@ package org.apache.cassandra.index.sai.cql;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 
@@ -56,15 +57,15 @@ public class StaticColumnIndexTest extends SAITester
     @Test
     public void staticIndexIntersectionWithNegation() throws Throwable
     {
-        createTable("CREATE TABLE %s (pk int, ck int, s int static, v int, st set<int>, PRIMARY KEY(pk, ck))");
+        createTable("CREATE TABLE %s (pk int, ck int, s int static, m map<int, int>, st set<int>, PRIMARY KEY(pk, ck))");
         disableCompaction(KEYSPACE);
         createIndex("CREATE INDEX ON %s(s) USING 'sai'");
-        createIndex("CREATE INDEX ON %s(v) USING 'sai'");
+        createIndex("CREATE INDEX ON %s(KEYS(m)) USING 'sai'");
         createIndex("CREATE INDEX ON %s(st) USING 'sai'");
 
         Random random = new Random(42);
         List<Object[]> notContains = new ArrayList<>();
-        List<Object[]> notEqual = new ArrayList<>();
+        List<Object[]> notContainsKey = new ArrayList<>();
         for (int pk = 0; pk < 10; pk++)
         {
             int s = random.nextInt(2);
@@ -72,13 +73,13 @@ public class StaticColumnIndexTest extends SAITester
             // some partitions only have a static row
             for (int ck = 0, rows = random.nextInt(4) == 0 ? 0 : 4; ck < rows; ck++)
             {
-                int v = random.nextInt(3);
+                Map<Integer, Integer> m = Map.of(random.nextInt(3), 0);
                 Set<Integer> st = new HashSet<>(List.of(random.nextInt(3), random.nextInt(3)));
-                execute("INSERT INTO %s (pk, ck, v, st) VALUES (?, ?, ?, ?)", pk, ck, v, st);
+                execute("INSERT INTO %s (pk, ck, m, st) VALUES (?, ?, ?, ?)", pk, ck, m, st);
                 if (s == 0 && !st.contains(2))
                     notContains.add(row(pk, ck));
-                if (s == 0 && v != 1)
-                    notEqual.add(row(pk, ck));
+                if (s == 0 && !m.containsKey(1))
+                    notContainsKey.add(row(pk, ck));
             }
         }
 
@@ -88,24 +89,23 @@ public class StaticColumnIndexTest extends SAITester
             {
                 assertRowsIgnoringOrder(execute("SELECT pk, ck FROM %s WHERE s = 0 AND st NOT CONTAINS 2" + suffix),
                                         notContains.toArray(Object[][]::new));
-                assertRowsIgnoringOrder(execute("SELECT pk, ck FROM %s WHERE s = 0 AND v != 1" + suffix),
-                                        notEqual.toArray(Object[][]::new));
+                assertRowsIgnoringOrder(execute("SELECT pk, ck FROM %s WHERE s = 0 AND m NOT CONTAINS KEY 1" + suffix),
+                                        notContainsKey.toArray(Object[][]::new));
             }
         });
     }
 
     /**
-     * The same intersection at the default optimization level. The optimizer ({@code Plan#optimize}) removes from an
-     * intersection the indexes that it estimates cost more than the rows they save fetching. It keeps the negation here
-     * since only one row in 20 matches it: if it was removed, this would test nothing.
+     * The same intersection at the default optimization level, where only one row in 20 matches the negation. The
+     * optimizer keeps the negation after flush, but drops it from the plan for the memtable, so the hints include it.
      */
     @Test
     public void staticIndexIntersectionWithSelectiveNegation() throws Throwable
     {
         createTable("CREATE TABLE %s (pk int, ck int, s int static, st set<int>, PRIMARY KEY(pk, ck))");
         disableCompaction(KEYSPACE);
-        createIndex("CREATE INDEX ON %s(s) USING 'sai'");
-        createIndex("CREATE INDEX ON %s(st) USING 'sai'");
+        String staticIndex = createIndex("CREATE INDEX ON %s(s) USING 'sai'");
+        String setIndex = createIndex("CREATE INDEX ON %s(st) USING 'sai'");
 
         List<Object[]> expected = new ArrayList<>();
         for (int pk = 0; pk < 40; pk++)
@@ -120,8 +120,9 @@ public class StaticColumnIndexTest extends SAITester
             }
         }
 
-        beforeAndAfterFlush(() -> assertRowsIgnoringOrder(execute("SELECT pk, ck FROM %s WHERE s = 0 AND st NOT CONTAINS 2"),
-                                                          expected.toArray(Object[][]::new)));
+        String query = "SELECT pk, ck FROM %s WHERE s = 0 AND st NOT CONTAINS 2 " +
+                       "WITH included_indexes = {" + staticIndex + ',' + setIndex + '}';
+        beforeAndAfterFlush(() -> assertThatPlanFor(query, expected.toArray(Object[][]::new)).uses(staticIndex, setIndex));
     }
 
     @Test
