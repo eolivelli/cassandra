@@ -16,14 +16,19 @@
 package org.apache.cassandra.cql3;
 
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Sets;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.auth.AuthenticatedUser;
 import org.apache.cassandra.auth.DataResource;
+import org.apache.cassandra.auth.IAuthorizer;
 import org.apache.cassandra.auth.Permission;
+import org.apache.cassandra.concurrent.ExecutorPlus;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.SystemKeyspace;
@@ -40,13 +45,24 @@ import org.apache.cassandra.schema.SchemaKeyspaceTables;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.NoSpamLogger;
+
+import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFactory;
 
 /**
- * {@code system_keyspaces_filtering}: a user that is not a superuser sees in {@code system} and {@code system_schema}
- * and in DESCRIBE only the keyspaces it has {@link Permission#DESCRIBE} on, with the rules of DSE 6.8 and 6.9.
+ * {@code system_keyspaces_filtering}: a user that is not a superuser sees in {@code system} and {@code system_schema},
+ * in DESCRIBE and in the schema change events only the keyspaces it has {@link Permission#DESCRIBE} on, with the rules
+ * of DSE 6.8 and 6.9.
  */
 public final class SystemKeyspacesFiltering
 {
+    private static final Logger logger = LoggerFactory.getLogger(SystemKeyspacesFiltering.class);
+    private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1L, TimeUnit.MINUTES);
+
+    // never created again once the native transport is shut down
+    private static ExecutorPlus eventExecutor;
+    private static boolean eventsShutDown;
+
     private static final Set<String> UNFILTERED_SYSTEM_TABLES = ImmutableSet.of(SystemKeyspace.LOCAL,
                                                                                 SystemKeyspace.LEGACY_PEERS,
                                                                                 SystemKeyspace.PEERS_V2);
@@ -95,8 +111,8 @@ public final class SystemKeyspacesFiltering
     // DSE 6's system keyspace kept by the upgrade from DSE
     private static final String DSE_BACKUP_KEYSPACE = "system_backups";
 
-    // the keyspaces DESCRIBE on ALL KEYSPACES does not cover, as in DSE 6.8 and 6.9
-    private static boolean isSystemKeyspace(String keyspace)
+    // DSE 6.8 and 6.9's system keyspaces: DESCRIBE on ALL KEYSPACES does not cover them, their events go to everyone
+    public static boolean isSystemKeyspace(String keyspace)
     {
         return SchemaConstants.isSystemKeyspace(keyspace) || DSE_BACKUP_KEYSPACE.equals(keyspace);
     }
@@ -118,6 +134,47 @@ public final class SystemKeyspacesFiltering
     private static boolean describes(String keyspace, boolean allKeyspaces, Predicate<DataResource> describeOn)
     {
         return (allKeyspaces && !isSystemKeyspace(keyspace)) || describeOn.test(DataResource.keyspace(keyspace));
+    }
+
+    /** Sends the schema change events in order, off the thread changing the schema, which never waits for them. */
+    public static synchronized void dispatch(Runnable delivery)
+    {
+        if (eventsShutDown)
+            return;
+        if (eventExecutor == null)
+            eventExecutor = executorFactory().sequential("SystemKeyspacesFilteringEvents");
+        eventExecutor.execute(delivery);
+    }
+
+    public static synchronized void shutdownEvents()
+    {
+        eventsShutDown = true;
+        if (eventExecutor != null)
+            eventExecutor.shutdown();
+    }
+
+    /**
+     * Whether the user of a connection receives the schema change events of a keyspace that is not a system keyspace,
+     * now; a failed read sends it nothing. The permissions are read from the authorizer, not from the permissions
+     * cache, which GRANT and REVOKE do not invalidate here (DSE's do).
+     */
+    public static boolean receives(ClientState state, String keyspace)
+    {
+        AuthenticatedUser user = state.getUser();
+        try
+        {
+            if (!state.isOrdinaryUser())
+                return true;
+            IAuthorizer authorizer = DatabaseDescriptor.getAuthorizer();
+            boolean allKeyspaces = authorizer.authorize(user, DataResource.root()).contains(Permission.DESCRIBE);
+            return describes(keyspace, allKeyspaces,
+                             on -> authorizer.authorize(user, on).contains(Permission.DESCRIBE));
+        }
+        catch (RuntimeException e)
+        {
+            noSpamLogger.warn("Not sending a schema change of keyspace {} to {}", keyspace, user.getName(), e);
+            return false;
+        }
     }
 
     /** Whether the expression is the one {@link #filter} adds. */

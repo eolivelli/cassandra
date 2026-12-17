@@ -15,9 +15,11 @@
  */
 package org.apache.cassandra.cql3;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 import com.google.common.collect.ImmutableSet;
 import org.junit.After;
@@ -35,6 +37,11 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.transport.Event;
+import org.apache.cassandra.transport.ProtocolVersion;
+import org.apache.cassandra.transport.SimpleClient;
+import org.apache.cassandra.transport.messages.AuthResponse;
+import org.apache.cassandra.transport.messages.RegisterMessage;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
@@ -48,8 +55,8 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Tests {@code system_keyspaces_filtering}: a role that is not a superuser sees in the system keyspaces and DESCRIBE
- * only the keyspaces it has {@code DESCRIBE} on.
+ * Tests {@code system_keyspaces_filtering}: a role that is not a superuser sees in the system keyspaces, DESCRIBE and
+ * the schema change events only the keyspaces it has {@code DESCRIBE} on.
  */
 public class SystemKeyspacesFilteringTest extends CQLTester
 {
@@ -247,6 +254,24 @@ public class SystemKeyspacesFilteringTest extends CQLTester
     }
 
     @Test
+    public void testSchemaChangeEvents() throws Throwable
+    {
+        for (ProtocolVersion version : new ProtocolVersion[]{ ProtocolVersion.V4, ProtocolVersion.V5 })
+        {
+            try (SimpleClient client = newSimpleClient(version))
+            {
+                SimpleClient.SimpleEventHandler handler = registerForSchemaChanges(client);
+                createTable(hidden, TABLE_CQL);
+                String table = createTable(visible, TABLE_CQL);
+
+                Event expected = new Event.SchemaChange(Event.SchemaChange.Change.CREATED,
+                                                        Event.SchemaChange.Target.TABLE, visible, table);
+                assertEquals(expected, handler.queue.poll(10, TimeUnit.SECONDS));
+            }
+        }
+    }
+
+    @Test
     public void testDisabled() throws Throwable
     {
         useUser(USER, PASSWORD);
@@ -258,6 +283,16 @@ public class SystemKeyspacesFilteringTest extends CQLTester
         assertTrue(column(executeNet("DESCRIBE KEYSPACES"), "keyspace_name").contains(hidden));
         assertThatThrownBy(() -> executeNet("SELECT * FROM system.\"IndexInfo\"")).isInstanceOf(UnauthorizedException.class);
         executeNet("SELECT * FROM system_traces.sessions");
+    }
+
+    // logs the client in as USER and registers it for schema change events
+    private static SimpleClient.SimpleEventHandler registerForSchemaChanges(SimpleClient client)
+    {
+        client.execute(new AuthResponse(('\0' + USER + '\0' + PASSWORD).getBytes(StandardCharsets.UTF_8)));
+        SimpleClient.SimpleEventHandler handler = new SimpleClient.SimpleEventHandler();
+        client.setEventHandler(handler);
+        client.execute(new RegisterMessage(Collections.singletonList(Event.Type.SCHEMA_CHANGE)));
+        return handler;
     }
 
     private static String readText(String query, ClientState state)

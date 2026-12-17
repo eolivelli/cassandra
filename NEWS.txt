@@ -110,13 +110,15 @@ New features
       and uuid columns. Strings are ordered by their bytes (code points, no collation). Indexes with an analyzer
       ('case_sensitive': false, 'normalize', 'ascii', 'index_analyzer', 'query_analyzer') don't serve these
       restrictions. No index rebuild, new index version or messaging change is needed.
-    - New cassandra.yaml setting system_keyspaces_filtering (default false), as in DataStax Enterprise 6.8 and 6.9:
-      when true, a role that is not a superuser sees in system_schema, system and server-side DESCRIBE (cqlsh) only
+    - New cassandra.yaml setting system_keyspaces_filtering (default false), as in DataStax Enterprise 6.8 and 6.9: when
+      true, a role that is not a superuser sees in system_schema, system and server-side DESCRIBE (cqlsh) only
       system_schema, the system tables DSE shows and the keyspaces it has DESCRIBE on (on the keyspace, or on ALL
-      KEYSPACES for a keyspace that is not a system keyspace), and needs a SELECT grant on system_traces. It hides schema; it does not isolate
-      tenants. The node refuses to start with it unless the authorizer requires authorization; set the same value on
-      every node, DataStax Enterprise nodes included. See "System keyspaces filtering" in the security documentation
-      for the tables, what the setting does not hide and the differences from DSE.
+      KEYSPACES for a keyspace that is not a system keyspace), receives the schema change events of a keyspace that is
+      not a system keyspace only while it has DESCRIBE on it (best effort, as in DSE; the events of the system keyspaces
+      go to every role), and needs a SELECT grant on system_traces. It hides schema; it does not isolate tenants. The
+      node refuses to start with it unless the authorizer requires authorization; set the same value on every node,
+      DataStax Enterprise nodes included. See "System keyspaces filtering" in the security documentation for the tables,
+      what the setting does not hide and the differences from DSE.
     - Grants made before this release have no DESCRIBE on keyspaces: after turning system_keyspaces_filtering on, a
       superuser grants DESCRIBE to the roles that must see a keyspace, its creator included, or they don't see it.
       Clusters upgraded from DSE keep DSE's DESCRIBE grants.

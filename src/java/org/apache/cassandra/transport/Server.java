@@ -35,6 +35,7 @@ import io.netty.channel.EventLoopGroup;
 import io.netty.channel.epoll.EpollEventLoopGroup;
 import io.netty.channel.group.ChannelGroup;
 import io.netty.channel.group.ChannelMatcher;
+import io.netty.channel.group.ChannelMatchers;
 import io.netty.channel.group.DefaultChannelGroup;
 import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.util.concurrent.GlobalEventExecutor;
@@ -43,6 +44,7 @@ import io.netty.util.internal.logging.Slf4JLoggerFactory;
 import org.apache.cassandra.auth.AuthenticatedUser;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.EncryptionOptions;
+import org.apache.cassandra.cql3.SystemKeyspacesFiltering;
 import org.apache.cassandra.cql3.functions.UDAggregate;
 import org.apache.cassandra.cql3.functions.UDFunction;
 import org.apache.cassandra.db.marshal.AbstractType;
@@ -312,16 +314,47 @@ public class Server implements CassandraDaemon.Server
 
         public void send(Event event)
         {
+            if (event.type == Event.Type.SCHEMA_CHANGE && DatabaseDescriptor.isSystemKeyspacesFilteringEnabled())
+                SystemKeyspacesFiltering.dispatch(() -> sendSchemaChange((Event.SchemaChange) event));
+            else
+                deliver(event, null);
+        }
+
+        private void deliver(Event event, ChannelMatcher receivers)
+        {
             ChannelGroup registered = groups.get(event.type);
             EventMessage message = new EventMessage(event);
 
             // Deliver event to pre-v5 channels
-            registered.writeAndFlush(message, PRE_V5_CHANNEL);
+            ChannelMatcher preV5 = receivers == null ? PRE_V5_CHANNEL
+                                                     : ChannelMatchers.compose(PRE_V5_CHANNEL, receivers);
+            registered.writeAndFlush(message, preV5);
 
             // Deliver event to post-v5 channels
             for (Channel c : registered)
-                if (!PRE_V5_CHANNEL.matches(c))
+                if (!PRE_V5_CHANNEL.matches(c) && (receivers == null || receivers.matches(c)))
                     c.attr(Dispatcher.EVENT_DISPATCHER).get().accept(message);
+        }
+
+        // to the connections whose user may see the keyspace, decided once per user
+        private void sendSchemaChange(Event.SchemaChange event)
+        {
+            String keyspace = event.keyspace;
+            if (SystemKeyspacesFiltering.isSystemKeyspace(keyspace))
+            {
+                deliver(event, null);
+                return;
+            }
+
+            Map<AuthenticatedUser, Boolean> receives = new HashMap<>();
+            deliver(event, channel -> {
+                Connection connection = channel.attr(Connection.attributeKey).get();
+                if (!(connection instanceof ServerConnection))
+                    return false;
+                ClientState state = ((ServerConnection) connection).getClientState();
+                return receives.computeIfAbsent(state.getUser(),
+                                                user -> SystemKeyspacesFiltering.receives(state, keyspace));
+            });
         }
 
         void closeAll()

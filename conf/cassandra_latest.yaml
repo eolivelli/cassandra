@@ -289,9 +289,10 @@ cidr_authorizer:
     # ip_cache_max_size: 100
 
 # Whether a role that is not a superuser sees in system, system_schema and DESCRIBE only the keyspaces it has DESCRIBE
-# permission on, as DataStax Enterprise 6.8 and 6.9 do with the same setting; see "System keyspaces filtering" in
-# the security documentation. Requires an authorizer that requires authorization. Read at startup; set the same
-# value on every node. Grants made before this release have no DESCRIBE: a superuser grants it after turning this on.
+# permission on, and receives the schema change events of the keyspaces that are not system keyspaces only for those,
+# as DataStax Enterprise 6.8 and 6.9 do with the same setting; see "System keyspaces filtering" in the security
+# documentation. Requires an authorizer that requires authorization. Read at startup; set the same value on every
+# node. Grants made before this release have no DESCRIBE: a superuser grants it after turning this on.
 # system_keyspaces_filtering: false
 
 # Depending on the auth strategy of the cluster, it can be beneficial to iterate

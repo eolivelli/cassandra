@@ -382,7 +382,14 @@ and their rows are not filtered.
 The setting does not hide the virtual keyspaces (`system_views`, `system_virtual_schema`), some of whose tables
 name keyspaces and tables to the roles granted `SELECT` on them, `USE` of a hidden keyspace, `DESCRIBE CLUSTER`,
 the metadata of a statement prepared on a hidden table, or whether a query fails with "does not exist" or with
-an authorization error. Schema change events are not filtered.
+an authorization error.
+
+A role receives the schema change events of a keyspace that is not a system keyspace only while it can see that
+keyspace, as in DSE, decided when the event is sent: the `DROPPED` event of a keyspace reaches only the roles that
+still see it once its grants are revoked (superusers and holders of `DESCRIBE` on `ALL KEYSPACES`), and the
+creator of a keyspace may miss its `CREATED` event. Drivers refresh their metadata after their own schema changes
+and when they reconnect. The events of the system keyspaces go to every role, and none go to a role whose
+permissions cannot be read.
 
 [[auth-caching]]
 == Caching
