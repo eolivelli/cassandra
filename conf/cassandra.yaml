@@ -281,6 +281,12 @@ cidr_authorizer:
     # Maximum number of entries an IP to CIDR groups cache can accommodate
     # ip_cache_max_size: 100
 
+# Whether a role that is not a superuser sees in system and system_schema only the keyspaces it has DESCRIBE
+# permission on, as DataStax Enterprise 6.8 and 6.9 do with the same setting; see "System keyspaces filtering" in
+# the security documentation. Requires an authorizer that requires authorization. Read at startup; set the same
+# value on every node. Grants made before this release have no DESCRIBE: a superuser grants it after turning this on.
+# system_keyspaces_filtering: false
+
 # Depending on the auth strategy of the cluster, it can be beneficial to iterate
 # from root to table (root -> ks -> table) instead of table to root (table -> ks -> root).
 # As the auth entries are whitelisting, once a permission is found you know it to be

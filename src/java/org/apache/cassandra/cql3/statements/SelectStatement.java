@@ -65,6 +65,7 @@ import org.apache.cassandra.cql3.QualifiedName;
 import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.ResultSet;
+import org.apache.cassandra.cql3.SystemKeyspacesFiltering;
 import org.apache.cassandra.cql3.Term;
 import org.apache.cassandra.cql3.VariableSpecifications;
 import org.apache.cassandra.cql3.WhereClause;
@@ -1326,13 +1327,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
      */
     public RowFilter getRowFilter(QueryOptions options, ClientState state) throws InvalidRequestException
     {
-        IndexRegistry indexRegistry = IndexRegistry.obtain(table);
-        RowFilter filter = restrictions.getRowFilter(indexRegistry, options, state, selectOptions);
-
-        if (filter.needsReconciliation() && filter.isMutableIntersection() && restrictions.needFiltering(table))
-            Guardrails.intersectFilteringQueryEnabled.ensureEnabled(state);
-
-        return filter;
+        return getRowFilter(options, state, IndexRegistry.obtain(table));
     }
 
     public RowFilter getRowFilter(QueryOptions options, ClientState state, IndexRegistry indexRegistry) throws InvalidRequestException
@@ -1342,7 +1337,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         if (filter.needsReconciliation() && filter.isMutableIntersection() && restrictions.needFiltering(table))
             Guardrails.intersectFilteringQueryEnabled.ensureEnabled(state);
 
-        return filter;
+        return SystemKeyspacesFiltering.filter(filter, table, state);
     }
 
     private ResultSet process(PartitionIterator partitions,

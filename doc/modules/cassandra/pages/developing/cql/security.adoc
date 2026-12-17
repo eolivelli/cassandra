@@ -478,10 +478,11 @@ keyspace
 
 | `AUTHORIZE` | `ROLES` | `GRANT ROLE` and `REVOKE ROLE` on specified roles
 
-| `DESCRIBE` | `ALL KEYSPACES` | None on its own; included in `GRANT ALL`, as in DataStax Enterprise 6
+| `DESCRIBE` | `ALL KEYSPACES` | With `system_keyspaces_filtering`, see in `system` and `system_schema` every
+keyspace but the system keyspaces
 
-| `DESCRIBE` | `KEYSPACE` | None on its own; included in `GRANT ALL` and the grants to the creator of a keyspace, as in
-DataStax Enterprise 6
+| `DESCRIBE` | `KEYSPACE` | With `system_keyspaces_filtering`, see the specified keyspace in `system` and
+`system_schema`
 
 | `DESCRIBE` | `ALL ROLES` | `LIST ROLES` on all roles or only roles granted to another, specified role
 

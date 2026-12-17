@@ -48,6 +48,7 @@ import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.SchemaKeyspaceTables;
 import org.apache.cassandra.cql3.QueryHandler;
 import org.apache.cassandra.cql3.QueryProcessor;
+import org.apache.cassandra.cql3.SystemKeyspacesFiltering;
 import org.apache.cassandra.cql3.functions.Function;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.dht.Datacenters;
@@ -475,7 +476,9 @@ public class ClientState
         preventSystemKSSchemaModification(keyspace, resource, perm);
 
         // Some system data is always readable
-        if ((perm == Permission.SELECT) && READABLE_SYSTEM_RESOURCES.contains(resource))
+        if (perm == Permission.SELECT && (DatabaseDescriptor.isSystemKeyspacesFilteringEnabled()
+                                          ? SystemKeyspacesFiltering.isReadable(resource)
+                                          : READABLE_SYSTEM_RESOURCES.contains(resource)))
             return;
 
         // Modifications to any resource upon which the authenticator, authorizer or role manager depend should not be

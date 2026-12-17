@@ -1908,6 +1908,17 @@ public class DatabaseDescriptor
         conf.grant_all_held_permissions = heldOnly;
     }
 
+    public static boolean isSystemKeyspacesFilteringEnabled()
+    {
+        return conf.system_keyspaces_filtering;
+    }
+
+    @VisibleForTesting
+    public static void setSystemKeyspacesFilteringEnabled(boolean enabled)
+    {
+        conf.system_keyspaces_filtering = enabled;
+    }
+
     public static IRoleManager getRoleManager()
     {
         return roleManager;

@@ -1,0 +1,264 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.cassandra.cql3;
+
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
+
+import com.google.common.collect.ImmutableSet;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.BeforeClass;
+import org.junit.Test;
+
+import com.datastax.driver.core.PreparedStatement;
+import com.datastax.driver.core.ResultSet;
+import com.datastax.driver.core.Row;
+import com.datastax.driver.core.exceptions.UnauthorizedException;
+import org.apache.cassandra.auth.AuthenticatedUser;
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.cql3.statements.SelectStatement;
+import org.apache.cassandra.db.ReadCommand;
+import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
+
+import static java.lang.String.format;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * Tests {@code system_keyspaces_filtering}: a role that is not a superuser sees in the system keyspaces only the
+ * keyspaces it has {@code DESCRIBE} on.
+ */
+public class SystemKeyspacesFilteringTest extends CQLTester
+{
+    private static final String USER = "ksf_user";
+    private static final String PASSWORD = "ksf_password";
+    private static final String KEYSPACE_CQL = "CREATE KEYSPACE %s WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}";
+    private static final String TABLE_CQL = "CREATE TABLE %s (k int PRIMARY KEY, v int)";
+
+    private static final Set<String> VISIBLE_SYSTEM_TABLES = ImmutableSet.of("local", "peers", "peers_v2",
+                                                                             "sstable_activity", "sstable_activity_v2",
+                                                                             "size_estimates", "table_estimates",
+                                                                             "IndexInfo", "built_views",
+                                                                             "available_ranges", "available_ranges_v2",
+                                                                             "view_builds_in_progress");
+
+    private String visible;
+    private String hidden;
+    private String visibleTable;
+    private String hiddenTable;
+
+    @BeforeClass
+    public static void setUpAuth()
+    {
+        DatabaseDescriptor.setPermissionsValidity(0);
+        DatabaseDescriptor.setRolesValidity(0);
+        requireAuthentication();
+        requireNetwork();
+    }
+
+    @Before
+    public void before() throws Throwable
+    {
+        DatabaseDescriptor.setSystemKeyspacesFilteringEnabled(true);
+        useSuperUser();
+        visible = createKeyspace(KEYSPACE_CQL);
+        hidden = createKeyspace(KEYSPACE_CQL);
+        visibleTable = createTable(visible, TABLE_CQL);
+        hiddenTable = createTable(hidden, TABLE_CQL);
+        executeNet(format("CREATE ROLE %s WITH LOGIN = true AND PASSWORD = '%s'", USER, PASSWORD));
+        executeNet(format("GRANT DESCRIBE ON KEYSPACE %s TO %s", visible, USER));
+    }
+
+    @After
+    public void after() throws Throwable
+    {
+        DatabaseDescriptor.setSystemKeyspacesFilteringEnabled(false);
+        useSuperUser();
+        closeClientCluster(USER, PASSWORD);
+        executeNet("DROP ROLE IF EXISTS " + USER);
+        executeNet("DROP ROLE IF EXISTS ksf_describer");
+    }
+
+    @Test
+    public void testSystemSchema() throws Throwable
+    {
+        useUser(USER, PASSWORD);
+        Set<String> keyspaces = ImmutableSet.of("system", "system_schema", visible);
+        assertEquals(keyspaces, column(executeNet("SELECT keyspace_name FROM system_schema.keyspaces"), "keyspace_name"));
+        assertEquals(keyspaces, column(executeNet("SELECT keyspace_name FROM system_schema.keyspaces LIMIT 3"), "keyspace_name"));
+        String tables = "SELECT keyspace_name, table_name FROM system_schema.tables";
+        assertThat(executeNetWithPaging(tables, 1).all()).usingElementComparator(CQLTester::compareNetRows)
+                                                         .containsExactlyElementsOf(executeNet(tables).all());
+        assertEquals(keyspaces, column(executeNet(tables), "keyspace_name"));
+        assertEquals(VISIBLE_SYSTEM_TABLES, column(executeNet("SELECT table_name FROM system_schema.tables WHERE keyspace_name = 'system'"), "table_name"));
+        assertEquals(1, executeNet(format("SELECT * FROM system_schema.tables WHERE keyspace_name = '%s'", visible)).all().size());
+        assertTrue(executeNet(format("SELECT * FROM system_schema.tables WHERE keyspace_name = '%s'", hidden)).all().isEmpty());
+
+        // the driver's schema metadata
+        assertNotNull(sessionNet().getCluster().getMetadata().getKeyspace(visible));
+        assertNull(sessionNet().getCluster().getMetadata().getKeyspace(hidden));
+
+        // the index of system.paxos, a hidden system table
+        useSuperUser();
+        String systemIndexes = "SELECT table_name FROM system_schema.indexes WHERE keyspace_name = 'system'";
+        assertTrue(column(executeNet(systemIndexes), "table_name").contains("paxos"));
+        useUser(USER, PASSWORD);
+        assertTrue(executeNet(systemIndexes).all().isEmpty());
+
+        // DESCRIBE on ALL KEYSPACES shows every keyspace but the system keyspaces, DSE's system_backups included
+        createKeyspace(KEYSPACE_CQL, "system_backups");
+        useSuperUser();
+        executeNet(format("GRANT DESCRIBE ON ALL KEYSPACES TO %s", USER));
+        useUser(USER, PASSWORD);
+        Set<String> all = column(executeNet("SELECT keyspace_name FROM system_schema.keyspaces"), "keyspace_name");
+        assertTrue(all.contains(hidden));
+        assertTrue(Collections.disjoint(all, ImmutableSet.of("system_auth", "system_traces", "system_distributed", "system_backups")));
+
+        // a system keyspace needs a grant of its own
+        useSuperUser();
+        executeNet(format("GRANT DESCRIBE ON KEYSPACE system_auth TO %s", USER));
+        useUser(USER, PASSWORD);
+        all = column(executeNet("SELECT keyspace_name FROM system_schema.keyspaces"), "keyspace_name");
+        assertTrue(all.contains("system_auth"));
+        assertFalse(all.contains("system_traces"));
+    }
+
+    @Test
+    public void testDescribeThroughRole() throws Throwable
+    {
+        executeNet(format("GRANT SELECT ON KEYSPACE %s TO %s", hidden, USER));
+        executeNet("CREATE ROLE ksf_describer");
+        executeNet(format("GRANT DESCRIBE ON KEYSPACE %s TO ksf_describer", hidden));
+
+        useUser(USER, PASSWORD);
+        PreparedStatement prepared = sessionNet().prepare("SELECT table_name FROM system_schema.tables WHERE keyspace_name = ?");
+        assertTrue(sessionNet().execute(prepared.bind(hidden)).all().isEmpty());
+
+        useSuperUser();
+        executeNet(format("GRANT ksf_describer TO %s", USER));
+        useUser(USER, PASSWORD);
+        assertEquals(1, sessionNet().execute(prepared.bind(hidden)).all().size());
+
+        useSuperUser();
+        executeNet(format("REVOKE DESCRIBE ON KEYSPACE %s FROM ksf_describer", hidden));
+        useUser(USER, PASSWORD);
+        assertTrue(sessionNet().execute(prepared.bind(hidden)).all().isEmpty());
+    }
+
+    @Test
+    public void testReadText()
+    {
+        // the text of a filtered read, as in the slow query log, is that of the same read by a superuser
+        String query = "SELECT table_name FROM system_schema.tables WHERE comment = '' ALLOW FILTERING";
+        assertEquals(readText(query, ClientState.forExternalCalls(new AuthenticatedUser("cassandra"))),
+                     readText(query, ClientState.forExternalCalls(new AuthenticatedUser(USER))));
+    }
+
+    @Test
+    public void testDseMode() throws Throwable
+    {
+        useUser(USER, PASSWORD);
+        Set<String> keyspaces = ImmutableSet.of("system", "system_schema", visible);
+        StorageCompatibilityMode modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
+        try
+        {
+            assertEquals(keyspaces, column(executeNet("SELECT keyspace_name FROM system_schema.keyspaces"), "keyspace_name"));
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
+        }
+    }
+
+    @Test
+    public void testSystemTables() throws Throwable
+    {
+        createIndex(visible, format("CREATE INDEX ON %s.%s (v) USING 'legacy_local_table'", visible, visibleTable));
+        createIndex(hidden, format("CREATE INDEX ON %s.%s (v) USING 'legacy_local_table'", hidden, hiddenTable));
+        assertTrue(column(executeNet("SELECT table_name FROM system.\"IndexInfo\""), "table_name").contains(hidden));
+        executeNet(format("GRANT SELECT ON system.prepared_statements TO %s", USER));
+        sessionNet().prepare("SELECT * FROM system.local");
+        assertFalse(executeNet("SELECT * FROM system.prepared_statements").all().isEmpty());
+
+        // composite partition key (keyspace_name, table_name, id)
+        String activity = "INSERT INTO system.sstable_activity_v2 (keyspace_name, table_name, id, rate_15m) VALUES ('%s', '%s', '1', 1.0)";
+        execute(format(activity, visible, visibleTable));
+        execute(format(activity, hidden, hiddenTable));
+
+        useUser(USER, PASSWORD);
+        assertEquals(1, executeNet("SELECT * FROM system.local").all().size());
+        assertEquals(Collections.singleton(visible), column(executeNet("SELECT table_name FROM system.\"IndexInfo\""), "table_name"));
+        assertEquals(Collections.singleton(visible), column(executeNet("SELECT keyspace_name FROM system.sstable_activity_v2"), "keyspace_name"));
+        assertTrue(executeNet("SELECT * FROM system.prepared_statements").all().isEmpty());
+    }
+
+    @Test
+    public void testTraces() throws Throwable
+    {
+        // the tables of system_traces need a grant of their own, as in DSE
+        executeNet(format("GRANT SELECT ON ALL KEYSPACES TO %s", USER));
+        useUser(USER, PASSWORD);
+        assertThatThrownBy(() -> executeNet("SELECT * FROM system_traces.sessions")).isInstanceOf(UnauthorizedException.class);
+        assertThatThrownBy(() -> executeNet("SELECT * FROM system_traces.events")).isInstanceOf(UnauthorizedException.class);
+
+        useSuperUser();
+        executeNet(format("GRANT SELECT ON KEYSPACE system_traces TO %s", USER));
+        useUser(USER, PASSWORD);
+        executeNet("SELECT * FROM system_traces.sessions");
+        executeNet("SELECT * FROM system_traces.events");
+    }
+
+    @Test
+    public void testDisabled() throws Throwable
+    {
+        useUser(USER, PASSWORD);
+        String keyspaces = "SELECT keyspace_name FROM system_schema.keyspaces";
+        assertFalse(column(executeNet(keyspaces), "keyspace_name").contains(hidden));
+        DatabaseDescriptor.setSystemKeyspacesFilteringEnabled(false);
+        assertTrue(column(executeNet(keyspaces), "keyspace_name").contains(hidden));
+        assertThatThrownBy(() -> executeNet("SELECT * FROM system.\"IndexInfo\"")).isInstanceOf(UnauthorizedException.class);
+        executeNet("SELECT * FROM system_traces.sessions");
+    }
+
+    private static String readText(String query, ClientState state)
+    {
+        SelectStatement select = (SelectStatement) QueryProcessor.getStatement(query, state);
+        QueryOptions options = QueryOptions.DEFAULT;
+        ReadCommand read = (ReadCommand) select.getQuery(options, state, select.getSelection().newSelectors(options).getColumnFilter(),
+                                         FBUtilities.nowInSeconds(), select.getLimit(options),
+                                         select.getPerPartitionLimit(options), select.getOffset(options),
+                                         select.getAggregationSpec(options));
+        return read.toRedactedCQLString();
+    }
+
+    private static Set<String> column(ResultSet result, String name)
+    {
+        Set<String> values = new HashSet<>();
+        for (Row row : result)
+            values.add(row.getString(name));
+        return values;
+    }
+}
