@@ -478,6 +478,11 @@ keyspace
 
 | `AUTHORIZE` | `ROLES` | `GRANT ROLE` and `REVOKE ROLE` on specified roles
 
+| `DESCRIBE` | `ALL KEYSPACES` | None on its own; included in `GRANT ALL`, as in DataStax Enterprise 6
+
+| `DESCRIBE` | `KEYSPACE` | None on its own; included in `GRANT ALL` and the grants to the creator of a keyspace, as in
+DataStax Enterprise 6
+
 | `DESCRIBE` | `ALL ROLES` | `LIST ROLES` on all roles or only roles granted to another, specified role
 
 | `DESCRIBE` | `ALL MBEANS` | Retrieve metadata about any mbean from the platform's MBeanServer

@@ -544,6 +544,33 @@ public class GrantAndRevokeTest extends CQLTester
     }
 
     @Test
+    public void testDescribeOnKeyspaces() throws Throwable
+    {
+        useSuperUser();
+        executeNet(format("CREATE ROLE %s WITH LOGIN = TRUE AND password='%s'", user, pass));
+        executeNet(format("GRANT DESCRIBE ON KEYSPACE %s TO %s", KEYSPACE_PER_TEST, user));
+        executeNet(format("GRANT DESCRIBE ON ALL KEYSPACES TO %s", user));
+        assertRowsNet(executeNet(format("LIST DESCRIBE OF %s", user)),
+                      row(user, user, "<all keyspaces>", "DESCRIBE"),
+                      row(user, user, "<keyspace " + KEYSPACE_PER_TEST + '>', "DESCRIBE"));
+
+        executeNet(format("REVOKE DESCRIBE ON KEYSPACE %s FROM %s", KEYSPACE_PER_TEST, user));
+        executeNet(format("REVOKE DESCRIBE ON ALL KEYSPACES FROM %s", user));
+        assertTrue(executeNet(format("LIST DESCRIBE OF %s", user)).all().isEmpty());
+
+        // GRANT ALL and the creator's grants include it
+        executeNet(format("GRANT ALL ON KEYSPACE %s TO %s", KEYSPACE_PER_TEST, user));
+        executeNet(format("GRANT CREATE ON ALL KEYSPACES TO %s", user));
+        useUser(user, pass);
+        executeNet("CREATE KEYSPACE describe_created WITH replication = {'class': 'SimpleStrategy', 'replication_factor': '1'}");
+        useSuperUser();
+        assertRowsNet(executeNet(format("LIST DESCRIBE OF %s", user)),
+                      row(user, user, "<keyspace " + KEYSPACE_PER_TEST + '>', "DESCRIBE"),
+                      row(user, user, "<keyspace describe_created>", "DESCRIBE"));
+        executeNet("DROP KEYSPACE describe_created");
+    }
+
+    @Test
     public void testGrantOnVirtualKeyspaces() throws Throwable
     {
         useSuperUser();
