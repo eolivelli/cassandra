@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Client applications: the in-place upgrade from DSE 5.1, 6.8 and 6.9 to HCD 2.0 (version 1.9)
+# <a id="header"></a>Client applications: the in-place upgrade from DSE 5.1, 6.8 and 6.9 to HCD 2.0 (version 1.10)
 
-> **Version 1.9, not for production.** For the teams that develop and run the applications of a cluster that is
+> **Version 1.10, not for production.** For the teams that develop and run the applications of a cluster that is
 > upgraded in place from DataStax Enterprise (DSE) 5.1.51, 6.8 or 6.9 to HCD 2.0: what to change before the upgrade,
 > what the applications see while it runs, and what changes after it. The cluster's operator follows a runbook of their
 > own and asks each application team to confirm, before the first node is upgraded, that everything under "Before the
@@ -140,6 +140,9 @@ Every node restarts at least three times during the upgrade (section 4.1), one a
   allow. Check with the operator that no application role relies on them. If the upgrade owner instead keeps them on
   DSE, the DSE nodes enforce them and the upgraded nodes do not: during the mixed phase the same request can then be
   allowed through one coordinator and refused through the other (section 4.8).
+* **`system_keyspaces_filtering` (DSE 6)** does not exist in HCD 2.0 and is turned off on DSE before the upgrade: HCD
+  2.0 does not filter `system` and `system_schema` by permissions. Check with the operator that no application relies
+  on the filtering.
 * **Client certificate authentication and network or CIDR restrictions** (HCD 2.0's mutual TLS authenticators, network
   and CIDR authorizers) are not available until the switch to `UPGRADING`.
 
@@ -171,9 +174,9 @@ Before the first node is upgraded, confirm for each application:
    `COPY`);
 2. continuous paging, DSE Graph and insights reporting are off;
 3. several contact points, the data-center-aware policy with the local data center, and the retry rules of section 3.4;
-4. internal authentication with valid credentials, no proxy login or execution, no reliance on the grants, `RESTRICT` or
-   row-level access control of section 3.5, and, with a second native port, its clients moved to the main port and
-   connecting (3.5);
+4. internal authentication with valid credentials, no proxy login or execution, no reliance on the grants, `RESTRICT`,
+   row-level access control or `system_keyspaces_filtering` (DSE 6) of section 3.5, and, with a second native port,
+   its clients moved to the main port and connecting (3.5);
 5. no use of the schema of section 3.6 (materialized views, the hidden columns of `COMPACT STORAGE`, non-Java functions,
    SASI or Search indexes, `VECTOR` columns and ANN queries, columns of a custom type, Thrift);
 6. the handling of the errors of sections 4.3, 4.4 and 4.6, and the consistency levels of section 4.5;
