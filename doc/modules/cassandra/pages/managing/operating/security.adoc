@@ -353,11 +353,11 @@ xref:cassandra:developing/cql/security.adoc#revoke-permission[`REVOKE PERMISSION
 
 === System keyspaces filtering
 
-With `system_keyspaces_filtering: true` in `cassandra.yaml`, as in DataStax Enterprise 6.8 and 6.9, a role
-that is not a superuser reads only the rows of the `system` and `system_schema` keyspaces about the keyspaces
-it has `DESCRIBE` permission on, so drivers show it only those keyspaces. The setting hides schema; it does not
-isolate tenants. It needs an authorizer that requires authorization, such as `CassandraAuthorizer`, and the
-same value on every node.
+With `system_keyspaces_filtering: true` in `cassandra.yaml`, as in DataStax Enterprise 6.8 and 6.9, a role that is
+not a superuser reads only the rows of the `system` and `system_schema` keyspaces about the keyspaces it has
+`DESCRIBE` permission on, so drivers show it only those keyspaces; server-side `DESCRIBE` shows it the same
+keyspaces and reports another one as not found. The setting hides schema; it does not isolate tenants. It needs an
+authorizer that requires authorization, such as `CassandraAuthorizer`, and the same value on every node.
 
 [source,cql]
 ----
@@ -382,7 +382,7 @@ and their rows are not filtered.
 The setting does not hide the virtual keyspaces (`system_views`, `system_virtual_schema`), some of whose tables
 name keyspaces and tables to the roles granted `SELECT` on them, `USE` of a hidden keyspace, `DESCRIBE CLUSTER`,
 the metadata of a statement prepared on a hidden table, or whether a query fails with "does not exist" or with
-an authorization error. Server-side `DESCRIBE` and schema change events are not filtered.
+an authorization error. Schema change events are not filtered.
 
 [[auth-caching]]
 == Caching

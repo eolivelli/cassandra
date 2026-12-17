@@ -32,6 +32,8 @@ import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.schema.ColumnMetadata;
+import org.apache.cassandra.schema.KeyspaceMetadata;
+import org.apache.cassandra.schema.Keyspaces;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.SchemaKeyspaceTables;
@@ -41,7 +43,7 @@ import org.apache.cassandra.utils.ByteBufferUtil;
 
 /**
  * {@code system_keyspaces_filtering}: a user that is not a superuser sees in {@code system} and {@code system_schema}
- * only the keyspaces it has {@link Permission#DESCRIBE} on, with the rules of DSE 6.8 and 6.9.
+ * and in DESCRIBE only the keyspaces it has {@link Permission#DESCRIBE} on, with the rules of DSE 6.8 and 6.9.
  */
 public final class SystemKeyspacesFiltering
 {
@@ -60,7 +62,7 @@ public final class SystemKeyspacesFiltering
                                                                               SystemKeyspace.AVAILABLE_RANGES_V2,
                                                                               SystemKeyspace.VIEW_BUILDS_IN_PROGRESS);
 
-    // the system tables shown in system_schema; the other system tables return no rows
+    // the system tables shown in system_schema and DESCRIBE; the other system tables return no rows
     private static final Set<String> VISIBLE_SYSTEM_TABLES =
         Sets.union(UNFILTERED_SYSTEM_TABLES, KEYSPACE_SYSTEM_TABLES).immutableCopy();
 
@@ -139,6 +141,26 @@ public final class SystemKeyspacesFiltering
         ColumnMetadata column = schema && TABLE_SCHEMA_TABLES.contains(table.name) ? table.clusteringColumns().get(0)
                                                                                    : table.partitionKeyColumns().get(0);
         return filter.withUserExpression(new Expression(column, describableKeyspaces(state)));
+    }
+
+    /** The keyspaces DESCRIBE shows to the user: those it sees in {@code system_schema}, and the virtual keyspaces. */
+    public static Keyspaces describable(Keyspaces keyspaces, ClientState state)
+    {
+        if (!DatabaseDescriptor.isSystemKeyspacesFilteringEnabled() || !state.isOrdinaryUser())
+            return keyspaces;
+
+        Set<String> describable = describableKeyspaces(state);
+        Keyspaces.Builder builder = Keyspaces.builder();
+        for (KeyspaceMetadata keyspace : keyspaces)
+        {
+            if (SchemaConstants.SYSTEM_KEYSPACE_NAME.equals(keyspace.name))
+                builder.add(keyspace.withSwapped(keyspace.tables.filter(t -> VISIBLE_SYSTEM_TABLES.contains(t.name))));
+            else if (SchemaConstants.SCHEMA_KEYSPACE_NAME.equals(keyspace.name)
+                     || keyspace.isVirtual()
+                     || describable.contains(keyspace.name))
+                builder.add(keyspace);
+        }
+        return builder.build();
     }
 
     /**

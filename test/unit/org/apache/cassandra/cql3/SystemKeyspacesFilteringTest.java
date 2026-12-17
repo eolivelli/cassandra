@@ -28,6 +28,7 @@ import org.junit.Test;
 import com.datastax.driver.core.PreparedStatement;
 import com.datastax.driver.core.ResultSet;
 import com.datastax.driver.core.Row;
+import com.datastax.driver.core.exceptions.InvalidQueryException;
 import com.datastax.driver.core.exceptions.UnauthorizedException;
 import org.apache.cassandra.auth.AuthenticatedUser;
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -47,8 +48,8 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Tests {@code system_keyspaces_filtering}: a role that is not a superuser sees in the system keyspaces only the
- * keyspaces it has {@code DESCRIBE} on.
+ * Tests {@code system_keyspaces_filtering}: a role that is not a superuser sees in the system keyspaces and DESCRIBE
+ * only the keyspaces it has {@code DESCRIBE} on.
  */
 public class SystemKeyspacesFilteringTest extends CQLTester
 {
@@ -216,6 +217,20 @@ public class SystemKeyspacesFilteringTest extends CQLTester
     }
 
     @Test
+    public void testDescribe() throws Throwable
+    {
+        useUser(USER, PASSWORD);
+        assertEquals(ImmutableSet.of("system", "system_schema", "system_virtual_schema", visible),
+                     column(executeNet("DESCRIBE KEYSPACES"), "keyspace_name"));
+        Set<String> systemTables = column(executeNet("DESCRIBE KEYSPACE system"), "name");
+        assertTrue(systemTables.contains("local"));
+        assertFalse(systemTables.contains("paxos"));
+
+        assertThatThrownBy(() -> executeNet("DESCRIBE KEYSPACE " + hidden)).isInstanceOf(InvalidQueryException.class)
+                                                                           .hasMessageContaining("not found in keyspaces");
+    }
+
+    @Test
     public void testTraces() throws Throwable
     {
         // the tables of system_traces need a grant of their own, as in DSE
@@ -237,8 +252,10 @@ public class SystemKeyspacesFilteringTest extends CQLTester
         useUser(USER, PASSWORD);
         String keyspaces = "SELECT keyspace_name FROM system_schema.keyspaces";
         assertFalse(column(executeNet(keyspaces), "keyspace_name").contains(hidden));
+        assertFalse(column(executeNet("DESCRIBE KEYSPACES"), "keyspace_name").contains(hidden));
         DatabaseDescriptor.setSystemKeyspacesFilteringEnabled(false);
         assertTrue(column(executeNet(keyspaces), "keyspace_name").contains(hidden));
+        assertTrue(column(executeNet("DESCRIBE KEYSPACES"), "keyspace_name").contains(hidden));
         assertThatThrownBy(() -> executeNet("SELECT * FROM system.\"IndexInfo\"")).isInstanceOf(UnauthorizedException.class);
         executeNet("SELECT * FROM system_traces.sessions");
     }

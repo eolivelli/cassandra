@@ -141,6 +141,7 @@ public abstract class DescribeStatement<T> extends CQLStatement.Raw implements C
                                        .add(Schema.instance.getLocalKeyspaces())
                                        .add(VirtualKeyspaceRegistry.instance.virtualKeyspacesMetadata())
                                        .build();
+        keyspaces = SystemKeyspacesFiltering.describable(keyspaces, state.getClientState());
 
         PagingState pagingState = options.getPagingState();
 
