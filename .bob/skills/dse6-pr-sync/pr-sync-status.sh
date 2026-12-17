@@ -40,9 +40,14 @@
 #                                                                branch on datastax/cassandra (its own consent question,
 #                                                                its own plan script; REFERENCE.md#merge)
 #
-# The branch layout of 2026-11-18: the series targets the feature branch HCD-608-dse-to-hcd2-feat (its reviewed patches
-# are merged into it on datastax/cassandra; it is merged into main at the end), and HCD-608-integration holds every
-# patch for end-to-end tests (a generated branch, never merged). Only those two have PRs against main.
+# The branch layout of 2026-12-17 (FEAT_RETIRED): the feature branch HCD-608-dse-to-hcd2-feat was merged into main on
+# datastax/cassandra and deleted there, so the series targets main: a fork PR with base main is ported with base main,
+# the maintainers of datastax/cassandra merge it, and this skill never merges into main (--merge is refused) nor
+# touches the retired branch (its row is RETIRED; --feat-leader is refused). HCD-608-integration holds every patch for
+# end-to-end tests (a generated branch, never merged).
+# The branch layout of 2026-11-18 (FEAT_RETIRED empty): the series targets the feature branch (its reviewed patches
+# are merged into it on datastax/cassandra; it is merged into main at the end). Only the feature and integration
+# branches have PRs against main then.
 #
 # eolivelli/cassandra is the source of truth of the PR branches and datastax/cassandra (git remote origin) mirrors it:
 # for every open PR of eolivelli/cassandra labelled dse6-split, the origin branch must hold the eolivelli head and the
@@ -136,6 +141,15 @@ FEAT_TITLE="HCD-608: DSE 6.8/6.9 and DSE 5.1 to HCD 2.0 in-place upgrade"
 FEAT_BODY="The in-place upgrade from DSE 6.8, DSE 6.9 and DSE 5.1 to HCD 2.0 (HCD-608). This branch collects the"
 FEAT_BODY+=" reviewed patches of the series, each one merged here through its own pull request after its review."
 FEAT_BODY+=$'\n\n'"It is merged into main once the series is complete: do not merge it before."
+# The layout of 2026-12-17: the feature branch was merged into main on datastax/cassandra and deleted there, so it is
+# retired and the series targets main: a new patch is a fork PR with base main (or stacked on a branch of the series),
+# ported with base main; the maintainers of datastax/cassandra merge it. The feature branch is never created, pushed
+# or forced again, nor a base; a branch of that name back on datastax/cassandra is a STOP of its row, and a fork PR
+# still on it an OWNER (retarget it to main). Empty: the layout of 2026-11-18 (the series targets the feature branch).
+FEAT_RETIRED=yes
+RETIRED_DATE="2026-12-17"
+# The branch the series targets: main while the feature branch is retired, else the feature branch.
+if [[ -n "$FEAT_RETIRED" ]]; then TARGET_BRANCH="$MAIN_BRANCH"; else TARGET_BRANCH="$FEAT_BRANCH"; fi
 # The integration branch: every patch, reviewed or not, for end-to-end tests; generated, force-pushed at each refresh,
 # never merged, never retargeted. Its PR (a draft against main) only keeps the branch in sync on datastax/cassandra.
 INTEG_BRANCH="HCD-608-integration"
@@ -271,6 +285,11 @@ if [[ "${1:-}" == "--feat-leader" || "${2:-}" == "--feat-leader" ]]; then
     set -- "$1"
   fi
   [[ "$FEAT_LEADER" == "eolivelli" || "$FEAT_LEADER" == "origin" ]] || usage
+  if [[ -n "$FEAT_RETIRED" ]]; then
+    echo "ERROR: --feat-leader refused: the feature branch $FEAT_BRANCH is retired (layout of $RETIRED_DATE: merged into" \
+      "$MAIN_BRANCH on $ORIGIN_REPO), so no side of it leads; run again without it (see REFERENCE.md#feature-branch)" >&2
+    exit 2
+  fi
 fi
 case "${1:-}" in
   "") [[ $# -eq 0 ]] || usage ;;
@@ -705,6 +724,11 @@ evaluate_feat() {
   n_eol=$(jq 'length' <<<"$FEAT_EOL_PRS")
   F_EOL_PR=$(jq -c '.[0] // null' <<<"$FEAT_EOL_PRS")
 
+  if [[ -n "$FEAT_RETIRED" ]]; then
+    evaluate_retired
+    return 0
+  fi
+
   # The branch.
   if [[ -z "$e" ]]; then
     cls=STOP
@@ -949,6 +973,16 @@ merged_into() {
     die "jq cannot read an origin PR: $1"
   IFS=$'\x1f' read -r state base merge <<<"$fields"
   [[ "$state" == "merged" ]] || return 0
+  if [[ -n "$FEAT_RETIRED" ]]; then
+    # The series targets main: merged into main is merged into the target; into the retired feature branch (or
+    # main-5.0) only when its merge commit is in the history of origin main.
+    if [[ "$base" == "$MAIN_BRANCH" ]]; then MERGED_INTO=target; return 0; fi
+    [[ ( "$base" == "$FEAT_BRANCH" || "$base" == "$OLD_MAIN_BRANCH" ) && -n "$merge" ]] || return 0
+    git -C "$REPO_DIR" cat-file -e "$merge^{commit}" 2>/dev/null || return 0
+    is_ancestor "$merge" "$ORIGIN_MAIN_SHA"
+    if [[ "$ANC" == "yes" ]]; then MERGED_INTO=target; fi
+    return 0
+  fi
   if [[ "$base" == "$FEAT_BRANCH" ]]; then MERGED_INTO=target; return 0; fi
   if [[ "$base" == "$MAIN_BRANCH" ]]; then MERGED_INTO=main; return 0; fi
   [[ "$base" == "$OLD_MAIN_BRANCH" && -n "$merge" ]] || return 0
@@ -1001,21 +1035,90 @@ merged_into_branch() {
   done < <(jq -c '.[]' <<<"${MERGED_INTO_BY_BRANCH[$1]}")
 }
 
-# integ_on_newer_main: true when eolivelli main is behind origin main (a fast-forward) and the eolivelli integration
-# branch is built on a commit of origin main newer than eolivelli main: its eolivelli PR then lists main's newer
-# commits too, until eolivelli main follows.
-integ_on_newer_main() {
-  local i="${EOL_SHA_OF[$INTEG_BRANCH]:-}" mb
-  # Only for an open integration PR of the series.
-  [[ -n "${BY_HEAD[$INTEG_BRANCH]:-}" && -n "$i" && "$EOL_MAIN_SHA" != "$ORIGIN_MAIN_SHA" ]] || return 1
+# on_newer_main <head sha>: true when eolivelli main is behind origin main (a fast-forward) and the head is built on a
+# commit of origin main newer than eolivelli main: its eolivelli PR against main then lists main's newer commits too,
+# until eolivelli main follows.
+on_newer_main() {
+  local mb
+  [[ -n "$1" && "$EOL_MAIN_SHA" != "$ORIGIN_MAIN_SHA" ]] || return 1
   is_ancestor "$EOL_MAIN_SHA" "$ORIGIN_MAIN_SHA"
   [[ "$ANC" == "yes" ]] || return 1
   # Built on origin main or on a commit of it newer than eolivelli main.
-  have_commit "$i"
-  mb=$(git -C "$REPO_DIR" merge-base "$i" "$ORIGIN_MAIN_SHA") || return 1
+  have_commit "$1"
+  mb=$(git -C "$REPO_DIR" merge-base "$1" "$ORIGIN_MAIN_SHA") || return 1
   [[ "$mb" != "$EOL_MAIN_SHA" ]] || return 1
   is_ancestor "$EOL_MAIN_SHA" "$mb"
   [[ "$ANC" == "yes" ]]
+}
+# integ_on_newer_main: on_newer_main for the eolivelli integration branch, when it has an open PR of the series.
+integ_on_newer_main() {
+  [[ -n "${BY_HEAD[$INTEG_BRANCH]:-}" ]] || return 1
+  on_newer_main "${EOL_SHA_OF[$INTEG_BRANCH]:-}"
+}
+
+# main_ff_add <why>: the row gets MAIN_FF (a fast-forward of eolivelli main to origin main, no force), once.
+main_ff_add() {
+  [[ -z "$F_INTEG_MAIN_FF" ]] || return 0
+  F_INTEG_MAIN_FF=yes
+  F_TOKENS="${F_TOKENS:+$F_TOKENS }MAIN_FF"
+  [[ "$F_CLASS" == "STOP" ]] || F_CLASS=ACT
+  F_TEXT+=" MAIN_FF: $1: fast-forward eolivelli $MAIN_BRANCH ${EOL_MAIN_SHA:0:10} to origin $MAIN_BRANCH"
+  F_TEXT+=" ${ORIGIN_MAIN_SHA:0:10} (no force)."
+}
+
+# evaluate_retired: the row of the retired feature branch (FEAT_RETIRED): RETIRED, information only, whether or not
+# eolivelli still has the branch; a STOP when datastax/cassandra has a branch of that name again. Never an action of
+# the branch itself: its only action is MAIN_FF, when a PR of the series on main is built on origin main ahead of
+# eolivelli's (main_ff_rule adds the cases known after the PRs are evaluated).
+evaluate_retired() {
+  local e="$EOL_FEAT_SHA" o="$ORIGIN_FEAT_SHA" n why=""
+  TARGET_SHA="$ORIGIN_MAIN_SHA"
+  F_BRANCH_OK=yes
+  if [[ -n "$o" ]]; then
+    F_CLASS=STOP
+    F_TEXT="retired on $RETIRED_DATE (merged into $MAIN_BRANCH on $ORIGIN_REPO and deleted there), but $ORIGIN_REPO has a"
+    F_TEXT+=" branch $FEAT_BRANCH again, at ${o:0:10}: this skill never pushes, forces nor targets it, and the series"
+    F_TEXT+=" targets $MAIN_BRANCH; tell the user."
+  else
+    F_CLASS=RETIRED
+    F_TEXT="retired on $RETIRED_DATE: merged into $MAIN_BRANCH on $ORIGIN_REPO and deleted there; the series targets"
+    F_TEXT+=" $MAIN_BRANCH."
+    [[ -z "$e" ]] || F_TEXT+=" $EOLIVELLI_REPO still has it, at ${e:0:10}: left alone, never pushed."
+  fi
+  if integ_on_newer_main; then why="the integration branch"; fi
+  for n in ${ALL_NUMS[@]+"${ALL_NUMS[@]}"}; do
+    if [[ "${P_BASE[$n]}" == "$MAIN_BRANCH" && "${P_BRANCH[$n]}" != "$INTEG_BRANCH" &&
+          "${EOL_SHA_OF[${P_BRANCH[$n]}]:-}" == "${P_SHA[$n]}" ]] && ! is_private "${P_BRANCH[$n]}" &&
+       on_newer_main "${P_SHA[$n]}"; then
+      why="${why:+$why, }#$n"
+    fi
+  done
+  [[ -z "$why" ]] || main_ff_add "$why built on origin $MAIN_BRANCH, ahead of eolivelli's"
+}
+
+# main_ff_rule: with the feature branch retired, eolivelli main behind origin main (a fast-forward) also gets MAIN_FF
+# for a RETARGET onto main in the plan (its eolivelli base change checks that eolivelli main is origin main), and for
+# a PR of the series merged into main on datastax/cassandra whose merge eolivelli main lacks (the cleanup after the
+# merge: the fork PR's commits are then in eolivelli main too).
+main_ff_rule() {
+  local n why="" mc
+  [[ -n "$FEAT_RETIRED" && -z "$F_INTEG_MAIN_FF" && "$EOL_MAIN_SHA" != "$ORIGIN_MAIN_SHA" ]] || return 0
+  is_ancestor "$EOL_MAIN_SHA" "$ORIGIN_MAIN_SHA"
+  [[ "$ANC" == "yes" ]] || return 0
+  for n in "${TOPO[@]}"; do
+    [[ -n "${EVALUATED[$n]:-}" ]] || continue
+    if [[ "${P_CLASS[$n]}" == "ACT" && "${P_GROUP[$n]:-}" == "$n" ]]; then
+      why="${why:+$why, }the RETARGET of #$n"
+    elif [[ "${P_CLASS[$n]}" == "DONE" || "${P_CLASS[$n]}" == "ACT" ]] &&
+         [[ "$(jq -r '.state // "none"' <<<"${P_ORIGIN[$n]}")" == "merged" ]]; then
+      merged_into "${P_ORIGIN[$n]}"
+      mc=$(jq -r '.merge_commit // ""' <<<"${P_ORIGIN[$n]}")
+      [[ "$MERGED_INTO" == "target" && -n "$mc" ]] && git -C "$REPO_DIR" cat-file -e "$mc^{commit}" 2>/dev/null || continue
+      is_ancestor "$mc" "$EOL_MAIN_SHA"
+      [[ "$ANC" == "yes" ]] || why="${why:+$why, }#$n merged on $ORIGIN_REPO"
+    fi
+  done
+  [[ -z "$why" ]] || main_ff_add "$why"
 }
 
 FEAT_PATCH_IDS=""
@@ -1030,6 +1133,23 @@ in_feature() {
   fi
   own=$(git -C "$REPO_DIR" log --no-merges -p --format='commit %H' "$1..$2" | git -C "$REPO_DIR" patch-id --stable)
   found=$(awk 'NR == FNR { f[$1] = 1; next } ($1 in f) { print substr($2, 1, 10) }' <(echo "$FEAT_PATCH_IDS") \
+    <(echo "$own") | paste -sd, -)
+  [[ -z "$found" ]] || echo "$(tr ',' '\n' <<<"$found" | wc -l) commit(s) ($found)"
+}
+
+declare -A MAIN_PATCH_IDS=()
+# in_main <base> <head>: prints "<k> commit(s) (<sha>, ...)" for the commits of base..head whose change (git patch-id)
+# is one of the commits of origin main since the head's merge base with it, else nothing.
+in_main() {
+  local mb own found
+  mb=$(git -C "$REPO_DIR" merge-base "$2" "$ORIGIN_MAIN_SHA") || return 0
+  if [[ -z "${MAIN_PATCH_IDS[$mb]+set}" ]]; then
+    MAIN_PATCH_IDS[$mb]=$(git -C "$REPO_DIR" log --no-merges -p --format='commit %H' "$mb..$ORIGIN_MAIN_SHA" |
+      git -C "$REPO_DIR" patch-id --stable | awk '{ print $1 }' | sort -u)
+    MAIN_PATCH_IDS[$mb]="${MAIN_PATCH_IDS[$mb]:-none}"
+  fi
+  own=$(git -C "$REPO_DIR" log --no-merges -p --format='commit %H' "$1..$2" | git -C "$REPO_DIR" patch-id --stable)
+  found=$(awk 'NR == FNR { f[$1] = 1; next } ($1 in f) { print substr($2, 1, 10) }' <(echo "${MAIN_PATCH_IDS[$mb]}") \
     <(echo "$own") | paste -sd, -)
   [[ -z "$found" ]] || echo "$(tr ',' '\n' <<<"$found" | wc -l) commit(s) ($found)"
 }
@@ -1226,24 +1346,36 @@ evaluate() {
   elif [[ "$base" == "$NEVER_BRANCH" ]]; then
     cls=STOP
     text="its base on $EOLIVELLI_REPO is $NEVER_BRANCH, the HCD 1.2 line: this skill never targets it; tell the user."
+  elif [[ -n "$FEAT_RETIRED" && "$base" == "$FEAT_BRANCH" ]] &&
+       ! { [[ "$o_state" == "merged" ]] && merged_into "$origin" && [[ "$MERGED_INTO" == "target" ]]; }; then
+    # (A fork PR whose origin PR is merged, its merge in origin main, is a merged PR like the others: DONE.)
+    cls=OWNER
+    text="its base on $EOLIVELLI_REPO is $FEAT_BRANCH, retired on $RETIRED_DATE (merged into $MAIN_BRANCH on"
+    text+=" $ORIGIN_REPO): the series targets $MAIN_BRANCH now, so the owner retargets it to $MAIN_BRANCH on"
+    text+=" $EOLIVELLI_REPO first (and rebases it onto $MAIN_BRANCH when it holds commits $MAIN_BRANCH lacks); tell the user."
+    owner_cmd="gh pr edit $num --repo $EOLIVELLI_REPO --base $MAIN_BRANCH"
   elif [[ -n "$half_retarget" ]]; then
     cls=OWNER
-    text="#$num already sits on $FEAT_BRANCH with the merge (a sync plan rebased it), but its base on $EOLIVELLI_REPO is still $lower, whose origin PR #$lo_num is merged: only its base is left; tell the user."
-    owner_cmd="gh pr edit $num --repo $EOLIVELLI_REPO --base $FEAT_BRANCH"
+    text="#$num already sits on $TARGET_BRANCH with the merge (a sync plan rebased it), but its base on $EOLIVELLI_REPO is still $lower, whose origin PR #$lo_num is merged: only its base is left; tell the user."
+    owner_cmd="gh pr edit $num --repo $EOLIVELLI_REPO --base $TARGET_BRANCH"
   elif [[ "${EOL_SHA_OF[$head]:-}" != "$sha" ]]; then
     cls=STOP; text="eolivelli $head is at ${EOL_SHA_OF[$head]:-nothing} on git, GitHub says ${sha:0:10}: it moved while reading; run again."
   elif [[ "$base" != "$FEAT_BRANCH" && "$base" != "$MAIN_BRANCH" && "$base" != "$PREVIEW_BRANCH" ]] && ! is_stack "$base"; then
-    cls=STOP; text="unexpected base '$base' on $EOLIVELLI_REPO (expected $FEAT_BRANCH, $STACK_TEXT or $PREVIEW_BRANCH; $MAIN_BRANCH for the integration PR); tell the user."
+    cls=STOP; text="unexpected base '$base' on $EOLIVELLI_REPO (expected $TARGET_BRANCH, $STACK_TEXT or $PREVIEW_BRANCH; $MAIN_BRANCH for the integration PR); tell the user."
   elif [[ "$head" == "$INTEG_BRANCH" && "$base" != "$MAIN_BRANCH" ]]; then
     cls=STOP; text="the integration PR #$num has base $base on $EOLIVELLI_REPO: it must have base $MAIN_BRANCH; tell the user."
   elif [[ "$head" == "$INTEG_BRANCH" && $(jq -r '.isDraft' <<<"$pr") != "true" ]]; then
     cls=STOP; text="the integration PR #$num is not a draft on $EOLIVELLI_REPO: it is never to be merged, so it must be a draft; tell the user."
   elif [[ "$head" == "$INTEG_BRANCH" ]] && integ_on_newer_main; then
     cls=STOP; text="eolivelli $MAIN_BRANCH is behind origin $MAIN_BRANCH, on which the integration branch is built, so"
-    text+=" its eolivelli PR lists $MAIN_BRANCH's newer commits too: the feature branch's row fast-forwards eolivelli"
-    text+=" $MAIN_BRANCH (MAIN_FF); run the sync again after that plan."
-  elif [[ "$head" == "$PREVIEW_BRANCH" && "$base" != "$FEAT_BRANCH" ]]; then
-    cls=STOP; text="the preview PR #$num has base $base on $EOLIVELLI_REPO: it must have base $FEAT_BRANCH; tell the user."
+    text+=" its eolivelli PR lists $MAIN_BRANCH's newer commits too: the $(if [[ -n "$FEAT_RETIRED" ]]; then echo plan; else echo "feature branch's row"; fi)"
+    text+=" fast-forwards eolivelli $MAIN_BRANCH (MAIN_FF); run the sync again after that plan."
+  elif [[ -n "$FEAT_RETIRED" && "$base" == "$MAIN_BRANCH" ]] && on_newer_main "$sha"; then
+    cls=STOP; text="eolivelli $MAIN_BRANCH is behind origin $MAIN_BRANCH, on which #$num is built, so its eolivelli PR"
+    text+=" lists $MAIN_BRANCH's newer commits too: a sync of the whole series (--plan) fast-forwards eolivelli"
+    text+=" $MAIN_BRANCH first (MAIN_FF); run the sync again after that plan."
+  elif [[ "$head" == "$PREVIEW_BRANCH" && "$base" != "$TARGET_BRANCH" ]]; then
+    cls=STOP; text="the preview PR #$num has base $base on $EOLIVELLI_REPO: it must have base $TARGET_BRANCH; tell the user."
   elif [[ "$head" == "$PREVIEW_BRANCH" && $(jq -r '.isDraft' <<<"$pr") != "true" ]]; then
     cls=STOP; text="the preview PR #$num is not a draft on $EOLIVELLI_REPO: it is never to be merged, so it must be a draft; tell the user."
   elif [[ "$head" == "$PREVIEW_BRANCH" && "$title" != "$PREVIEW_TITLE"* ]]; then
@@ -1292,8 +1424,12 @@ evaluate() {
   elif [[ "$o_state" == "merged" && "$o_base" != "$OLD_MAIN_BRANCH" ]] && { merged_into "$origin"; [[ -z "$MERGED_INTO" ]]; }; then
     # (merged into the old main-5.0: the PRs above it say what is wrong, as before the rename)
     cls=STOP
-    text="origin PR #$o_num is merged into $o_base, not $FEAT_BRANCH: its squash is in no feature branch. On"
-    text+=" $ORIGIN_REPO only a PR whose base is $FEAT_BRANCH may be merged; the owner re-lands it under a new branch"
+    if [[ -n "$FEAT_RETIRED" ]]; then
+      text="origin PR #$o_num is merged into $o_base, not $TARGET_BRANCH: its change is not in origin $MAIN_BRANCH. On"
+    else
+      text="origin PR #$o_num is merged into $o_base, not $FEAT_BRANCH: its squash is in no feature branch. On"
+    fi
+    text+=" $ORIGIN_REPO only a PR whose base is $TARGET_BRANCH may be merged; the owner re-lands it under a new branch"
     text+=" on $EOLIVELLI_REPO (the same commits, a new fork PR on the same base, the PRs above it retargeted there)"
     text+=" and closes this fork PR; tell the user."
   elif [[ "$o_state" == "merged" ]]; then
@@ -1310,7 +1446,7 @@ evaluate() {
           text+=" ${lo_merge:-(none)} is not in the history of origin $MAIN_BRANCH, and $RENAME_NOTE: was it merged"
           text+=" into a $OLD_MAIN_BRANCH of the old layout? Tell the user."
         elif [[ -z "$lo_into" ]]; then
-          cls=STOP; text="the origin PR #$lo_num of $lower is merged into $lo_base, not $FEAT_BRANCH; tell the user."
+          cls=STOP; text="the origin PR #$lo_num of $lower is merged into $lo_base, not $TARGET_BRANCH; tell the user."
         elif [[ -z "$TARGET_SHA" ]]; then
           cls=STOP; text="the origin PR #$lo_num of $lower is merged, but the feature branch $FEAT_BRANCH is not in a state this skill can rebase onto (see its row); tell the user."
         elif [[ -z "$lo_main" ]]; then
@@ -1323,12 +1459,18 @@ evaluate() {
           if [[ "$ANC" == "no" ]]; then
             cls=OWNER
             text="the origin PR #$lo_num of $lower is merged into $lo_base, but #$num does not contain its head ${lo_tip:0:10}, so this skill cannot tell its own commits; tell the user."
-            owner_steps="on $EOLIVELLI_REPO, rebase only the commits of #$num onto $FEAT_BRANCH (synced with origin $FEAT_BRANCH), push $head with --force-with-lease and retarget #$num to $FEAT_BRANCH"
+            owner_steps="on $EOLIVELLI_REPO, rebase only the commits of #$num onto $TARGET_BRANCH (synced with origin $TARGET_BRANCH), push $head with --force-with-lease and retarget #$num to $TARGET_BRANCH"
           elif [[ "$(rev_set "$lo_tip..$sha")" != "$git_shas" ]]; then
             cls=STOP; text="the commits between the head ${lo_tip:0:10} of the merged origin PR #$lo_num and the head of #$num are not the PR's commits (eolivelli $lower moved after the merge); tell the user."
+          elif [[ -n "$FEAT_RETIRED" && "$EOL_MAIN_SHA" != "$ORIGIN_MAIN_SHA" ]] &&
+               { is_ancestor "$EOL_MAIN_SHA" "$ORIGIN_MAIN_SHA"; [[ "$ANC" == "no" ]]; }; then
+            cls=STOP; text="the origin PR #$lo_num of $lower is merged into $MAIN_BRANCH, but eolivelli $MAIN_BRANCH has"
+            text+=" commits that origin $MAIN_BRANCH lacks: a RETARGET onto $MAIN_BRANCH would leave #$num listing them;"
+            text+=" tell the user."
           else
-            # The rebase goes onto the feature branch as the plan leaves it (its row: created or fast-forwarded first).
-            group="$num"; old_parent="$lo_tip"; new_parent="$TARGET_SHA"; dbase="$FEAT_BRANCH"
+            # The rebase goes onto the target as the plan leaves it (the feature branch's row: created or
+            # fast-forwarded first; main: eolivelli main fast-forwarded first, MAIN_FF).
+            group="$num"; old_parent="$lo_tip"; new_parent="$TARGET_SHA"; dbase="$TARGET_BRANCH"
           fi
         fi
       elif [[ "$lo_state" == "closed" ]]; then
@@ -1350,14 +1492,14 @@ evaluate() {
           fi
         fi
       fi
-    elif [[ "$base" == "$MAIN_BRANCH" && "$head" != "$INTEG_BRANCH" ]]; then
+    elif [[ -z "$FEAT_RETIRED" && "$base" == "$MAIN_BRANCH" && "$head" != "$INTEG_BRANCH" ]]; then
       cls=OWNER
       text="its base on $EOLIVELLI_REPO is $MAIN_BRANCH, but since 2026-11-18 the series targets $FEAT_BRANCH (only the"
       text+=" feature and integration branches have PRs against $MAIN_BRANCH): the owner retargets it on"
       text+=" $EOLIVELLI_REPO first; tell the user."
       owner_cmd="gh pr edit $num --repo $EOLIVELLI_REPO --base $FEAT_BRANCH"
     else
-      # The feature branch for the series, main for the integration PR.
+      # The target for the series (the feature branch, or main once it is retired), main for the integration PR.
       dbase="$base"
     fi
 
@@ -1398,10 +1540,10 @@ evaluate() {
             merged_into_branch "$o_head" "$o_sha" "$sha"
             if [[ -n "$MERGED_CHILD" ]]; then
               cls=STOP
-              text="the origin PR $MERGED_CHILD is merged into origin $o_head, not $FEAT_BRANCH, and its merge is in"
+              text="the origin PR $MERGED_CHILD is merged into origin $o_head, not $TARGET_BRANCH, and its merge is in"
               text+=" origin $o_head (${o_sha:0:10}) but not in the eolivelli head ${sha:0:10}: a force-push would drop"
               text+=" it from every origin branch, so nothing is pushed to $o_head. On $ORIGIN_REPO only a PR whose"
-              text+=" base is $FEAT_BRANCH may be merged; the owner re-lands that PR under a new branch on"
+              text+=" base is $TARGET_BRANCH may be merged; the owner re-lands that PR under a new branch on"
               text+=" $EOLIVELLI_REPO, closes its old fork PR, and decides whether the merge may be dropped from origin"
               text+=" $o_head; tell the user."
             fi
@@ -1443,7 +1585,24 @@ evaluate() {
     if [[ -n "$merged_pr" ]]; then
       cls=OWNER
       text="#$num still holds the commits of the origin PR $merged_pr, already merged: pushing them would bring them back; tell the user."
-      owner_steps="on $EOLIVELLI_REPO, either give #$num back the merged branch as base (this skill then rebases it, RETARGET), or rebase only its own commits onto $FEAT_BRANCH and push $head with --force-with-lease"
+      owner_steps="on $EOLIVELLI_REPO, either give #$num back the merged branch as base (this skill then rebases it, RETARGET), or rebase only its own commits onto $TARGET_BRANCH and push $head with --force-with-lease"
+    fi
+  fi
+
+  # With the feature branch retired: the commits to push must not hold a change already in origin main under another
+  # SHA (a leftover of the feature branch, retargeted to main without a rebase; a commit cherry-picked upstream).
+  if [[ -z "$cls" && -z "$group" && -n "$FEAT_RETIRED" && -n "$git_log" && "$head" != "$PREVIEW_BRANCH" &&
+        "$head" != "$INTEG_BRANCH" ]] &&
+     [[ " ${tokens[*]} " == *" PORT "* || " ${tokens[*]} " == *" UPDATE "* || " ${tokens[*]} " == *" RESTACK "* ||
+        " ${tokens[*]} " == *" BASE "* ]]; then
+    stale=$(in_main "$base_sha" "$sha")
+    if [[ -n "$stale" ]]; then
+      cls=OWNER; tokens=()
+      text="#$num holds $stale whose change is already in origin $MAIN_BRANCH under another SHA (a leftover of the"
+      text+=" retired feature branch?): pushing it would publish it again; the owner restacks it on $EOLIVELLI_REPO"
+      text+=" first; tell the user."
+      owner_steps="on $EOLIVELLI_REPO, rebase only the commits of #$num that are its own onto $MAIN_BRANCH (synced"
+      owner_steps+=" with origin $MAIN_BRANCH), dropping those already there, then push $head with --force-with-lease"
     fi
   fi
 
@@ -1451,7 +1610,8 @@ evaluate() {
   # of the feature branch, the squash of a PR merged before): they are not its own, and pushing them would bring them
   # back.
   # Not for the preview: made of merges, it is rebuilt by the owner after a merge, never rebased.
-  if [[ -z "$cls" && -z "$group" && "$o_state" != "merged" && "$base" == "$FEAT_BRANCH" && -n "$TARGET_SHA" &&
+  if [[ -z "$cls" && -z "$group" && -z "$FEAT_RETIRED" && "$o_state" != "merged" && "$base" == "$FEAT_BRANCH" &&
+     -n "$TARGET_SHA" &&
      -n "$git_log" && "$head" != "$PREVIEW_BRANCH" ]]; then
     stale=$(in_feature "$base_sha" "$sha")
     if [[ -n "$stale" ]]; then
@@ -1494,7 +1654,10 @@ evaluate() {
   if [[ -z "$cls" ]]; then
     if [[ ${#tokens[@]} -eq 0 ]]; then
       cls=DONE
-      if [[ "$o_state" == "merged" ]]; then
+      if [[ "$o_state" == "merged" && -n "$FEAT_RETIRED" ]]; then
+        text="merged into $o_base on $ORIGIN_REPO as #$o_num, both labels there; closing #$num on $EOLIVELLI_REPO is the"
+        text+=" owner's."
+      elif [[ "$o_state" == "merged" ]]; then
         text="merged on $ORIGIN_REPO as #$o_num, both labels there."
       else
         text="open on $ORIGIN_REPO as #$o_num, same head and base, both labels there."
@@ -1505,7 +1668,7 @@ evaluate() {
         case "$t" in
           RETARGET)
             if [[ "$group" == "$num" ]]; then
-              text="$text RETARGET: the origin PR #$lo_num of $lower is merged into $lo_base: rebase $head onto $FEAT_BRANCH, push it to both repositories (force-with-lease) and give the PR base $FEAT_BRANCH on both."
+              text="$text RETARGET: the origin PR #$lo_num of $lower is merged into $lo_base: rebase $head onto $TARGET_BRANCH, push it to both repositories (force-with-lease) and give the PR base $TARGET_BRANCH on both."
             else
               text="$text RETARGET: moves with the rebase of #$group: rebase $head onto the rebased $lower and push it to both repositories (force-with-lease)."
             fi ;;
@@ -1584,7 +1747,7 @@ old_layout_rules() {
   local n l
   [[ -n "$OLD_LAYOUT_TEXT" ]] || return 0
   # Whatever its class: a STOP of its PRs alone would still move the branch (and eolivelli main).
-  if [[ "$F_CLASS" != "DONE" ]]; then F_CLASS=STOP; F_TEXT="$OLD_LAYOUT_TEXT"; fi
+  if [[ "$F_CLASS" != "DONE" && "$F_CLASS" != "RETIRED" ]]; then F_CLASS=STOP; F_TEXT="$OLD_LAYOUT_TEXT"; fi
   F_TOKENS=""; F_BRANCH_OK=""; F_INTEG_MAIN_FF=""; TARGET_SHA=""
   for n in "${TOPO[@]}"; do
     [[ -n "${EVALUATED[$n]:-}" ]] || continue
@@ -1633,6 +1796,7 @@ preview_rules() {
 # in the next plan).
 feat_rules() {
   local n why=""
+  [[ -z "$FEAT_RETIRED" ]] || return 0
   if [[ -z "$F_BRANCH_OK" ]]; then
     why="the feature branch $FEAT_BRANCH is $F_CLASS (its row)"
   elif feat_has FEAT_FORCE_ORIGIN || feat_has FEAT_FORCE_EOL; then
@@ -1647,7 +1811,12 @@ feat_rules() {
 }
 
 # needs_feat <n>: #n's actions need the origin feature branch (it becomes or is checked as its base).
+# With the feature branch retired: #n is a RETARGET onto main (it needs the row's MAIN_FF, when there is one).
 needs_feat() {
+  if [[ -n "$FEAT_RETIRED" ]]; then
+    [[ "${P_DBASE[$1]:-}" == "$MAIN_BRANCH" ]] && has_token "$1" RETARGET
+    return
+  fi
   [[ "${P_DBASE[$1]:-}" == "$FEAT_BRANCH" ]] && { has_token "$1" PORT || has_token "$1" BASE || has_token "$1" RETARGET; }
 }
 
@@ -2085,6 +2254,7 @@ post_rules() {
   body_foreign
   skip_above
   body_tokens
+  main_ff_rule
   old_layout_rules
 }
 
@@ -2118,13 +2288,14 @@ row_anchor() {
     *"project's own branches"*) echo stop-private ;;
     *"gh cannot write"*) echo saml ;;
     *" is by "*|*"not on $ORIGIN_REPO"*|*"someone else"*) echo stop-foreign ;;
-    *"not $FEAT_BRANCH"*) echo stop-foreign-squash ;;
+    *"not $FEAT_BRANCH"*|*", not $TARGET_BRANCH: "*|*", not $TARGET_BRANCH, "*) echo stop-foreign-squash ;;
     *"author check"*|*"merge commit(s) among its own commits"*|*"commits of a PR"*|*"has no commits"*)
       echo stop-authors ;;
     *"has not caught up"*|*"moved while reading"*) echo stop-catching-up ;;
     *"label $ORIGIN_LABEL does not exist"*) echo stop-label ;;
     *"$PREVIEW_BRANCH"*|*"preview PR"*|*"the preview"*) echo stop-preview ;;
     *"$INTEG_BRANCH"*|*"integration"*) echo stop-integration ;;
+    *"(MAIN_FF)"*|*"origin $MAIN_BRANCH lacks"*) echo main-layout ;;
     *"closed without merge"*|*"is merged"*|*"merged origin PR"*|*"cycle of bases"*|*"is not the branch of an open"*)
       echo stop-stack ;;
     *"are not the PR's commits"*) echo stop-stack ;;
@@ -2138,11 +2309,12 @@ print_table() {
   echo "dse6-split PRs of $EOLIVELLI_REPO and their peers on $ORIGIN_REPO (origin read via: $ORIGIN_API; base before upper)"
   echo "================================================================================================================"
   jq -r '.[] | select(.kind == "feature") |
-    "FEATURE \(.branch)  the target of the series: its PRs are merged into it on \($o); merged into main at the end",
+    (if $retired != "" then "FEATURE \(.branch)  retired on \($retired) (merged into main on \($o)): the series targets main"
+     else "FEATURE \(.branch)  the target of the series: its PRs are merged into it on \($o); merged into main at the end" end),
     "    branch  eolivelli \(.eolivelli_sha // "none" | .[0:10]), origin \(.origin_sha // "none" | .[0:10]), origin main \(.origin_main_sha[0:10]), \(if .ahead_of_main == null then "unknown against main" elif .ahead_of_main then "ahead of main" else "level with main" end)",
     "    PR      eolivelli \(if .eolivelli_pr == null then "none" else "#\(.eolivelli_pr.number) base \(.eolivelli_pr.baseRefName)\(if .eolivelli_pr.isDraft then " draft" else "" end)" end); origin \(if .origin_pr == null then "none" else "#\(.origin_pr.number) \(.origin_pr.state), base \(.origin_pr.base), \(.origin_pr.url)" end)",
     "    NEXT    \(.next): \(.next_text)",
-    ""' --arg o "$ORIGIN_REPO" <<<"$RESULTS"
+    ""' --arg o "$ORIGIN_REPO" --arg retired "${FEAT_RETIRED:+$RETIRED_DATE}" <<<"$RESULTS"
   if [[ ${#TOPO[@]} -eq 0 ]]; then
     echo "No open PR of $EOLIVELLI_REPO carries the label $SOURCE_LABEL."
   fi
@@ -2235,11 +2407,17 @@ print_summary() {
   fnext=$(jq -r '.next' <<<"$(feat_json)")
   case "$F_CLASS" in
     DONE) echo "FEATURE $FEAT_BRANCH: DONE" ;;
+    RETIRED) echo "FEATURE $FEAT_BRANCH: RETIRED (merged into $MAIN_BRANCH on $RETIRED_DATE; the series targets $MAIN_BRANCH)" ;;
     STOP|OWNER)
       fa=$(row_anchor STOP "$F_TEXT")
       [[ "$fa" == stop-old-layout || "$fa" == stop-label ]] || fa=stop-feature
       echo "FEATURE $FEAT_BRANCH: $fnext: $F_TEXT (see REFERENCE.md#$fa)" ;;
-    *) echo "FEATURE $FEAT_BRANCH: $fnext" ;;
+    *)
+      if [[ -n "$FEAT_RETIRED" ]]; then
+        echo "FEATURE $FEAT_BRANCH: RETIRED (merged into $MAIN_BRANCH on $RETIRED_DATE; the series targets $MAIN_BRANCH); $fnext"
+      else
+        echo "FEATURE $FEAT_BRANCH: $fnext"
+      fi ;;
   esac
   jq -r '"PRS \(length) (ported \([.[] | select(.origin_pr.state == "open" or .origin_pr.state == "merged")] | length),"
     + " author problems \([.[] | select(.author_ok | not)] | length))"' <<<"$PR_RESULTS"
@@ -2391,7 +2569,7 @@ emit_plan_header() {
   emit '  case "$1" in'
   emit '    LEASE:*) echo "(see REFERENCE.md#step-fail-lease)" ;;'
   emit '    REBASE_*) echo "(see REFERENCE.md#step-fail-rebase)" ;;'
-  emit '    PRIVATE:*|PUBLIC:*) echo "(see REFERENCE.md#step-fail-private)" ;;'
+  emit '    PRIVATE:*|PUBLIC:*|RETIRED:*) echo "(see REFERENCE.md#step-fail-private)" ;;'
   emit '    NOT_MERGEABLE:*|MERGE_*) echo "(see REFERENCE.md#step-fail-merge)" ;;'
   emit '    *) echo "(see REFERENCE.md#step-fail-command)" ;;'
   emit '  esac'
@@ -2470,6 +2648,13 @@ emit_plan_header() {
   emit 'public_only() {'
   emit '  local b msg'
   emit '  for b in "$@"; do'
+  if [[ -n "$FEAT_RETIRED" ]]; then
+    emit "    if [[ \"\$b\" == $FEAT_BRANCH ]]; then"
+    emit "      msg=\"RETIRED: \$b, the feature branch retired on $RETIRED_DATE: never written to $ORIGIN_REPO\""
+    emit '      [[ $BASHPID == "$$" ]] || echo "$msg" >&2'
+    emit '      fail "$msg"'
+    emit '    fi'
+  fi
   emit "    [[ \"\$b\" == $PRIVATE_GLOB ]] || continue"
   emit "    msg=\"PRIVATE: \$b is one of the project's own branches ($PRIVATE_GLOB): never written to $ORIGIN_REPO\""
   emit '    # Inside $(...) the STEP_FAIL line is captured: say it on stderr too.'
@@ -2724,7 +2909,7 @@ gen_plan() {
   for n in "${nums[@]}"; do
     if needs_feat "$n"; then feat_used=yes; fi
   done
-  if [[ -n "$feat_used" ]]; then
+  if [[ -n "$feat_used" && -z "$FEAT_RETIRED" ]]; then
     leases_eol+=("$FEAT_BRANCH ${EOL_FEAT_SHA:-none}")
     leases_origin+=("$FEAT_BRANCH ${ORIGIN_FEAT_SHA:-none}")
   fi
@@ -2755,7 +2940,7 @@ gen_plan() {
     done
     members="${members# }"
     n_groups=$((n_groups + 1))
-    new_step "#$root RETARGET: rebase #${members// / #} onto $FEAT_BRANCH ${TARGET_SHA:0:10} (temporary worktree, nothing pushed yet)"
+    new_step "#$root RETARGET: rebase #${members// / #} onto $TARGET_BRANCH ${TARGET_SHA:0:10} (temporary worktree, nothing pushed yet)"
     emit "have $TARGET_SHA"
     emit "have ${P_OLDP[$root]}"
     emit 'cleanup'
@@ -2774,9 +2959,17 @@ gen_plan() {
     end_step
   done
 
-  # The feature branch itself, before any PR goes onto it.
+  # The feature branch itself, before any PR goes onto it (with the feature branch retired: eolivelli main, before a
+  # RETARGET gives a PR base main there).
   for t in $ftoks; do
     case "$t" in
+      MAIN_FF)
+        [[ -n "$FEAT_RETIRED" ]] || continue
+        c_epush=$((c_epush + 1))
+        feat_parts+=("fast-forward eolivelli $MAIN_BRANCH to origin $MAIN_BRANCH (no force)")
+        new_step "$MAIN_BRANCH MAIN_FF: fast-forward eolivelli $MAIN_BRANCH ${EOL_MAIN_SHA:0:10} to origin $MAIN_BRANCH ${ORIGIN_MAIN_SHA:0:10} (no force), so that the eolivelli PRs on $MAIN_BRANCH list only their own commits"
+        emit "have $ORIGIN_MAIN_SHA"
+        emit "git -C \"\$REPO\" push eolivelli $ORIGIN_MAIN_SHA:refs/heads/$MAIN_BRANCH" ;;
       FEAT_CREATE)
         c_opush=$((c_opush + 1))
         feat_parts+=("create the branch $FEAT_BRANCH on $ORIGIN_REPO at ${EOL_FEAT_SHA:0:10} (a commit of $MAIN_BRANCH, no force)")
@@ -2839,24 +3032,24 @@ gen_plan() {
       new_step "#$root RETARGET: push the rebased branches to eolivelli in one atomic push (force-with-lease):$(for c in $members; do printf ' %s' "${P_BRANCH[$c]}"; done)"
       emit "git -C \"\$REPO\" push --atomic$lease_args eolivelli$ref_args"
       end_step
-      new_step "#$root RETARGET: give eolivelli PR #$root base $FEAT_BRANCH"
+      new_step "#$root RETARGET: give eolivelli PR #$root base $TARGET_BRANCH"
       c_ebase=$((c_ebase + 1))
-      emit "ref_at eolivelli $FEAT_BRANCH"
-      emit "[[ \"\$REF\" == $TARGET_SHA ]] || fail \"eolivelli $FEAT_BRANCH is at \$REF, not at ${TARGET_SHA:0:10}: its step did not run\""
+      emit "ref_at eolivelli $TARGET_BRANCH"
+      emit "[[ \"\$REF\" == $TARGET_SHA ]] || fail \"eolivelli $TARGET_BRANCH is at \$REF, not at ${TARGET_SHA:0:10}: its step did not run\""
       emit "expect_pr $EOLIVELLI_REPO $root OPEN ${P_BASE[$root]}"
-      emit "gh pr edit $root --repo $EOLIVELLI_REPO --base $FEAT_BRANCH"
+      emit "gh pr edit $root --repo $EOLIVELLI_REPO --base $TARGET_BRANCH"
       end_step
       if [[ -n "$o_list" ]]; then
         new_step "#$root RETARGET: push the rebased branches to origin in one atomic push (force-with-lease):$o_list"
         emit "opush --atomic$o_lease_args origin$o_ref_args"
         end_step
       fi
-      if [[ -n "$m" && "$(ofield "$root" .base)" != "$FEAT_BRANCH" ]]; then
-        new_step "#$root RETARGET: give origin PR #$m base $FEAT_BRANCH"
+      if [[ -n "$m" && "$(ofield "$root" .base)" != "$TARGET_BRANCH" ]]; then
+        new_step "#$root RETARGET: give origin PR #$m base $TARGET_BRANCH"
         c_obase=$((c_obase + 1))
         emit_lower_check "$root"
         emit "expect_pr $ORIGIN_REPO $m OPEN $(qv "$(ofield "$root" .base)")"
-        emit "ogh pr edit $m --repo $ORIGIN_REPO --base $FEAT_BRANCH"
+        emit "ogh pr edit $m --repo $ORIGIN_REPO --base $TARGET_BRANCH"
         end_step
       fi
     fi
@@ -2958,6 +3151,7 @@ gen_plan() {
   for t in $ftoks; do
     case "$t" in
       MAIN_FF)
+        [[ -z "$FEAT_RETIRED" ]] || continue
         c_epush=$((c_epush + 1))
         feat_parts+=("fast-forward eolivelli $MAIN_BRANCH to origin $MAIN_BRANCH (no force)")
         new_step "$FEAT_BRANCH MAIN_FF: fast-forward eolivelli $MAIN_BRANCH ${EOL_MAIN_SHA:0:10} to origin $MAIN_BRANCH ${ORIGIN_MAIN_SHA:0:10} (no force), so that its PR there lists only its own commits"
@@ -3061,7 +3255,7 @@ gen_plan() {
   [[ $n_restack -eq 0 ]] || parts+=("restack $n_restack")
   [[ $n_base -eq 0 ]] || parts+=("change the base of $n_base")
   [[ $n_move -eq 0 ]] || parts+=("move $n_move origin PR(s) from $MAIN_BRANCH to $FEAT_BRANCH (a base change, no close)")
-  [[ $n_groups -eq 0 ]] || parts+=("retarget $n_groups stack(s) onto $FEAT_BRANCH ($n_group_prs PR(s), on both repositories)")
+  [[ $n_groups -eq 0 ]] || parts+=("retarget $n_groups stack(s) onto $TARGET_BRANCH ($n_group_prs PR(s), on both repositories)")
   [[ $n_olabel -eq 0 ]] || parts+=("add label $ORIGIN_LABEL to $n_olabel existing origin PR(s)")
   [[ "$label_create" != "yes" ]] || parts+=("create the label $PORTED_LABEL on $EOLIVELLI_REPO")
   [[ $n_label -eq 0 ]] || parts+=("label $n_label eolivelli PR(s) $PORTED_LABEL")
@@ -3081,7 +3275,11 @@ gen_plan() {
   else
     CONSENT="Run sync plan $plan_id on no PR"
   fi
-  if [[ -n "$ftoks" ]]; then CONSENT="$CONSENT and the feature branch $FEAT_BRANCH"; fi
+  if [[ -n "$ftoks" && -n "$FEAT_RETIRED" ]]; then
+    CONSENT="$CONSENT and eolivelli $MAIN_BRANCH"
+  elif [[ -n "$ftoks" ]]; then
+    CONSENT="$CONSENT and the feature branch $FEAT_BRANCH"
+  fi
   CONSENT="$CONSENT: $s"
   if [[ ${#force_list[@]} -gt 0 ]]; then
     CONSENT="$CONSENT; ${#force_list[@]} force-push(es) with lease: $(printf '%s, ' "${force_list[@]}" | sed 's/, $//')"
@@ -3107,7 +3305,9 @@ gen_plan() {
         fi ;;
     esac
   done
-  if [[ "$F_CLASS" == "STOP" && -n "$F_BRANCH_OK" ]]; then
+  if [[ "$F_CLASS" == "STOP" && -n "$FEAT_RETIRED" ]]; then
+    skipped+=("$FEAT_BRANCH STOP")
+  elif [[ "$F_CLASS" == "STOP" && -n "$F_BRANCH_OK" ]]; then
     skipped+=("the PRs of $FEAT_BRANCH against $MAIN_BRANCH STOP")
   elif [[ "$F_CLASS" == "STOP" || "$F_CLASS" == "OWNER" ]]; then
     skipped+=("$FEAT_BRANCH $F_CLASS")
@@ -3164,6 +3364,10 @@ print_plan() {
     if [[ "$ORIGIN_API" == "curl" && "$ORIGIN_WRITES" == *" $t "* ]]; then
       blocked+=("$FEAT_BRANCH")
       break
+    fi
+    if [[ -n "$FEAT_RETIRED" && "$t" != "MAIN_FF" ]]; then
+      # Never reached: the only action of a retired row is MAIN_FF.
+      die "the row of the retired $FEAT_BRANCH has the action $t"
     fi
   done
   if [[ $# -eq 0 && -z "$ftoks" ]]; then
@@ -3305,6 +3509,9 @@ merge_mode() {
   [[ -z "$OLD_LAYOUT_TEXT" ]] || { old_layout_note; merge_refuse "$OLD_LAYOUT_TEXT"; }
   if [[ -z "${P_JSON[$n]+set}" ]]; then
     if [[ "$(jq -r '.number // ""' <<<"$F_EOL_PR")" == "$n" ]]; then
+      if [[ -n "$FEAT_RETIRED" ]]; then
+        merge_refuse "#$n is the PR of the feature branch $FEAT_BRANCH, retired on $RETIRED_DATE: this skill never merges it."
+      fi
       merge_refuse "#$n is the PR of the feature branch $FEAT_BRANCH against $MAIN_BRANCH: this skill never merges it" \
         "(it is merged into $MAIN_BRANCH at the very end, by hand, once the series is complete)."
     fi
@@ -3323,6 +3530,22 @@ merge_mode() {
     merge_refuse "#$n has a head or base among the project's own branches ($PRIVATE_GLOB): never on $ORIGIN_REPO."
   elif ! is_stack "$head"; then
     merge_refuse "#$n has the head $head, not a $STACK_TEXT branch: this skill merges only the PRs of the series."
+  fi
+  # The layout of 2026-12-17: the series targets main, and merging into main on datastax/cassandra is done by the
+  # repository's maintainers, never by this skill. Refused before the PRs are evaluated.
+  if [[ -n "$FEAT_RETIRED" ]]; then
+    if [[ "$base" == "$MAIN_BRANCH" ]]; then
+      merge_refuse "#$n has base $MAIN_BRANCH, and so does its origin PR once ported: merging into $MAIN_BRANCH on" \
+        "$ORIGIN_REPO is done by the repository's maintainers, not by this skill (the feature branch $FEAT_BRANCH is" \
+        "retired since $RETIRED_DATE); the next status shows the origin PR merged once they merge it."
+    elif [[ "$base" == "$FEAT_BRANCH" ]]; then
+      merge_refuse "#$n has base $FEAT_BRANCH, retired on $RETIRED_DATE (merged into $MAIN_BRANCH): the owner retargets" \
+        "it to $MAIN_BRANCH; merging into $MAIN_BRANCH on $ORIGIN_REPO is done by the repository's maintainers, not by" \
+        "this skill."
+    fi
+    merge_refuse "#$n has base $base: once the PR of that branch is merged into $MAIN_BRANCH by the" \
+      "maintainers of $ORIGIN_REPO, the sync moves #$n onto $MAIN_BRANCH (RETARGET); merging into $MAIN_BRANCH is" \
+      "theirs, not this skill's."
   fi
 
   # Every PR, as for the status: the PR's own row must be DONE (fully synced).

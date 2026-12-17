@@ -1,6 +1,6 @@
 ---
 name: dse6-pr-sync
-description: Use when the user wants to sync, port or mirror the eolivelli/cassandra PRs labelled dse6-split (dse6/*, dse51/*, the preview and integration branches) to datastax/cassandra, one PR or the whole series; to see their status; to follow a restack or a rebuild of those branches; to retarget the PRs above one merged into the feature branch HCD-608-dse-to-hcd2-feat; to refresh the titles and descriptions on datastax/cassandra; or to merge one PR of the series into the feature branch on datastax/cassandra (one PR per consent, after the owner's yes).
+description: Use when the user wants to sync, port or mirror the eolivelli/cassandra PRs labelled dse6-split (dse6/*, dse51/*, the preview and integration branches) to datastax/cassandra, one PR or the whole series; to see their status; to follow a restack or a rebuild of those branches; to retarget the PRs above one merged into main; or to refresh the titles and descriptions on datastax/cassandra. Layout of 2026-12-17: the feature branch HCD-608-dse-to-hcd2-feat is retired, the series targets main, and the maintainers merge (the skill's merge is refused).
 metadata:
   argument-hint: "[status | sync-all | sync <n> | merge <n> | descriptions]"
 ---
@@ -8,7 +8,8 @@ metadata:
 # dse6-pr-sync
 
 Keeps the `dse6-split` PRs of eolivelli/cassandra (remote `eolivelli`, the source of truth) mirrored on
-datastax/cassandra (remote `origin`): same heads, same bases, translated titles and descriptions, labels.
+datastax/cassandra (remote `origin`): same heads, same bases (`main`, or a branch of the series), translated titles
+and descriptions, labels. Since 2026-12-17 the feature branch is retired (`REFERENCE.md#main-layout`).
 `pr-sync-status.sh` decides everything and writes a plan script; Bob runs it, shows the summary, asks the owner's
 consent, and runs the plan.
 
@@ -34,9 +35,8 @@ asked, or to report a failure.
   before anything else.
 - **Stop on anything unexpected** (an error, a missing line, a different outcome): report the lines, do not retry or
   improvise.
-- **Never on your own:** `--merge` (only when the owner asks to merge a PR, naming it), `--feat-leader eolivelli` or
-  `--feat-leader origin` (only when the owner says which side of a rebased feature branch leads), `--verbose` (only
-  when the owner asks for the full output). Never run an owner's command or step (`owner command`, `OWNER_COMMAND=`).
+- **Never on your own:** `--merge` (only when the owner asks to merge a PR, naming it), `--verbose` (only when the
+  owner asks for the full output). Never `--feat-leader` (the feature branch is retired: refused). Never run an owner's command or step (`owner command`, `OWNER_COMMAND=`).
 
 ## 0. Prerequisites (once per session)
 
@@ -101,9 +101,7 @@ All `bash .bob/skills/dse6-pr-sync/pr-sync-status.sh …`:
   `OWNER_*`, `OLD_LAYOUT` and author-check (`AUTHOR_CHECK=BAD`, `BAD AUTHORS`, `MISMATCH`) lines and the `CONSENT=`
   text, then as in section 3;
 - the texts the sync writes: `--body-diff` (a summary; every diff in its `texts.txt`);
-- the full output: add `--verbose`;
-- a rebased feature branch, with the leading side named by the owner: add `--feat-leader eolivelli` or
-  `--feat-leader origin` last.
+- the full output: add `--verbose`.
 
 ## 5. Merge one PR (only when the owner asks: "merge #80")
 
@@ -111,8 +109,8 @@ All `bash .bob/skills/dse6-pr-sync/pr-sync-status.sh …`:
 bash .bob/skills/dse6-pr-sync/pr-sync-status.sh --merge <n>
 ```
 
-Add `--merge-message <file>` only when the owner gave a message file. `MERGE=REFUSED: …`: report the line word for
-word; stop. Else show the lines from `TITLE=` to `SQUASH_BODY_END` (the body word for word), ask the `CONSENT=` text
+Since 2026-12-17 it is always `MERGE=REFUSED: …` (the maintainers merge into `main`): report the line word for word;
+stop. In the old layout: add `--merge-message <file>` only when the owner gave a message file; on `MERGE=REFUSED`, stop. Else show the lines from `TITLE=` to `SQUASH_BODY_END` (the body word for word), ask the `CONSENT=` text
 (`yes, merge #<n> at <sha> into … as plan <id>…`, with `DESPITE <reasons>` when there are any), and after yes run the
 `RUN=` line. Report its lines (`MERGED`, `SQUASH_OK`, `CHILD`, `RESTACK_NEEDED`, `PLAN_DONE`),
 then run the status: the PRs that were stacked on the merged one are now `RETARGET`, which the next sync does after

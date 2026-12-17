@@ -55,6 +55,10 @@ WRITE_CALLS = (['gh', 'pr', 'create'], ['gh', 'pr', 'edit'], ['gh', 'pr', 'comme
                ['gh', 'pr', 'ready'])
 # The branch layout of 2026-11-18: the series targets the feature branch; the integration branch has a PR on main.
 FEAT = 'HCD-608-dse-to-hcd2-feat'
+# The layout of 2026-12-17 (the script's FEAT_RETIRED=yes): the feature branch is retired, the series targets main.
+# The scenarios of the feature layout run a copy of the script with the constant emptied (Env(layout='feat'), the
+# default); those of the main layout run it as it is (Env(layout='main')).
+RETIRED_LINE = 'FEAT_RETIRED=yes\n'
 INTEG = 'HCD-608-integration'
 
 FAILS = []
@@ -121,7 +125,11 @@ class Env:
     """One scenario: the two bare repositories, a work repository to make commits, the checkout the skill runs in,
     the fake gh and curl and their state."""
 
-    def __init__(self, name):
+    def __init__(self, name, layout='feat', feat_on_fork=True):
+        """layout 'feat': the layout of 2026-11-18 (the feature branch on eolivelli at main, the script's FEAT_RETIRED
+        emptied); 'main': the layout of 2026-12-17 (the script as it is; the retired feature branch on eolivelli at
+        main only with feat_on_fork, never on datastax)."""
+        self.layout = layout
         self.t = os.path.join(ROOT, name)
         os.makedirs(self.t)
         self.eol = os.path.join(self.t, 'eol.git')
@@ -148,8 +156,10 @@ class Env:
         self.line40 = self.g('commit-tree', EMPTY_TREE, '-m', 'the HCD 1.2 line')
         self.g('push', '-q', 'eol', '%s:refs/heads/main-4.0' % self.line40)
         self.g('push', '-q', 'ori', '%s:refs/heads/main-4.0' % self.line40)
-        # The feature branch, created on eolivelli at main (the skill creates it on datastax at the same commit).
-        self.g('push', '-q', 'eol', 'main:refs/heads/' + FEAT)
+        # The feature branch, created on eolivelli at main (the skill creates it on datastax at the same commit); in the
+        # main layout the fork may still have the retired branch.
+        if layout == 'feat' or feat_on_fork:
+            self.g('push', '-q', 'eol', 'main:refs/heads/' + FEAT)
         sh('git', 'init', '-q', '-b', 'work-checkout', self.repo)
         for k, v in (('eolivelli', self.eol), ('origin', self.ori)):
             sh('git', '-C', self.repo, 'remote', 'add', k, v)
@@ -160,6 +170,9 @@ class Env:
         os.makedirs(d)
         s = read(SCRIPT)
         need(s.count(REMOTE_CHECK) == 1, 'the remote checks of pr-sync-status.sh are not where the suite expects')
+        need(s.count('\n' + RETIRED_LINE) == 1, 'the FEAT_RETIRED constant is not where the suite expects')
+        if layout == 'feat':
+            s = s.replace('\n' + RETIRED_LINE, '\nFEAT_RETIRED=""\n')
         # The copy the scenarios run: the remotes are local paths, so the check of their GitHub URLs is left out.
         self.script = os.path.join(d, 'pr-sync-status.sh')
         write(self.script, s.replace(REMOTE_CHECK, ': remote checks left out by the mock tests\n'))
@@ -3699,6 +3712,273 @@ def t_plan_id():
           out + err)
 
 
+# ── the layout of 2026-12-17: the feature branch retired, the series targets main ──
+
+MAIN_PR = 'dse6/p48-main-patch'
+LEFT = 'dse6/p41-leftover'
+
+
+def retired_row(out):
+    """The compact line of the feature branch's row, or None."""
+    m = re.search(r'^FEATURE %s: .*$' % FEAT, out, re.M)
+    return m.group(0) if m else None
+
+
+def plan_feat_writes(path):
+    """The commands of a plan file that write and name the feature branch (none is ever expected)."""
+    return [x for x in read(path).split('\n')
+            if FEAT in x and re.match(r'\s*(opush|ogh |gh pr |git -C "\$REPO" push)', x)]
+
+
+def main_series(e):
+    """#269: a root PR on main (a draft); #238: a leftover PR still on the retired feature branch on the fork."""
+    e.branch(MAIN_PR, 'main', ['f48'])
+    e.eolpr(269, MAIN_PR, 'main', title='HCD-608: [P48] DSE compatibility: a patch against main',
+            body='A patch of the series against main.')
+    e.branch(LEFT, 'main', ['f41'])
+    e.eolpr(238, LEFT, FEAT, title='HCD-608: [P41] DSE compatibility: a leftover')
+
+
+def t_main_port():
+    print('the layout of 2026-12-17: a PR on main ported with base main, followed (UPDATE, RESTACK, BODY), a PR on the'
+          ' retired feature branch an OWNER, the feature branch left alone')
+    e = Env('main_port', layout='main')
+    main_series(e)
+    eol_feat = e.ref(e.eol, FEAT)
+    rc, out, err = e.run('--plan', compact=True)
+    check('compact: the row RETIRED, no STOP; #238 OWNER with the retarget to main; #269 PORT+LABEL',
+          rc == 0 and retired_row(out) == 'FEATURE %s: RETIRED (merged into main on 2026-12-17; the series targets'
+          ' main)' % FEAT and not re.search(r'^STOP|: STOP', out, re.M)
+          and re.search(r'^OWNER #238: its base on eolivelli/cassandra is %s, retired on 2026-12-17 .*retargets it to'
+                        r' main .*\(see REFERENCE\.md#owner\)$' % FEAT, out, re.M) is not None
+          and '  owner command (the owner\'s, never run): gh pr edit 238 --repo eolivelli/cassandra --base main' in out
+          and re.search(r'^PORT\+LABEL 1: #269$', out, re.M) is not None and 'PLAN=READY' in out, out + err)
+    rc, out, err = e.run('--plan')
+    n = nexts(out)
+    check('verbose: the row RETIRED, eolivelli still has it; #269 PORT+LABEL with base main; #238 OWNER',
+          feat_next(out) == 'RETIRED' and 'eolivelli/cassandra still has it, at %s' % eol_feat[:10] in out
+          and n == {'269': 'PORT+LABEL', '238': 'OWNER'} and 'open a PR there with base main.' in out, out + err)
+    path = e.plan_path(out)
+    check('the plan: no write naming the feature branch, no force-push, #238 not touched',
+          not plan_feat_writes(path) and 'no force-push' in consent(out) and 'not touched: #238 OWNER' in consent(out)
+          and FEAT not in consent(out).replace('#238', ''), consent(out))
+    rc, log = e.run_plan(out)
+    p = e.opr(MAIN_PR) or {}
+    check('plan ran: the origin PR on main, a draft, labelled, same title; the fork PR labelled; no feature branch on'
+          ' datastax, the fork\'s untouched', rc == 0 and mirrored(e, [MAIN_PR]) and p.get('base') == 'main'
+          and p.get('draft') and p.get('labels') == ['dse-to-hcd2'] and p.get('title') == e.eol_pr(269)['title']
+          and 'dse6-ported-to-origin' in e.eol_pr(269)['labels'] and not e.ref(e.ori, FEAT)
+          and e.ref(e.eol, FEAT) == eol_feat and e.eol_pr(238)['base'] == FEAT, log + str(p))
+    rc, out, err = e.run('--plan')
+    check('rerun: #269 DONE, #238 OWNER, PLAN=EMPTY', nexts(out) == {'269': 'DONE', '238': 'OWNER'}
+          and 'PLAN=EMPTY' in out and feat_next(out) == 'RETIRED', out + err)
+    rc, out, err = e.run('--check', '269')
+    check('--check 269: DONE, base main', rc == 0 and 'NEXT=DONE' in out and 'ORIGIN_BASE=main' in out
+          and 'FEATURE=%s RETIRED' % FEAT in out, out + err)
+    # A review fix on the fork: a fast-forward UPDATE.
+    e.checkout_remote('x', 'eol', MAIN_PR)
+    e.commit('f48b', 'fix\n', 'review fix p48')
+    e.g('push', '-q', 'eol', 'x:refs/heads/' + MAIN_PR)
+    rc, out, err = e.run('--plan')
+    check('fork head moved forward: #269 UPDATE, no force', nexts(out).get('269') == 'UPDATE'
+          and 'no force-push' in consent(out), out + err)
+    rc, log = e.run_plan(out)
+    check('plan ran: origin follows', rc == 0 and mirrored(e, [MAIN_PR]), log)
+    # The history rewritten on the fork (same base): a RESTACK, the force named in the consent.
+    e.g('commit', '-q', '--amend', '-m', 'review fix p48, reworded')
+    e.g('push', '-q', '-f', 'eol', 'x:refs/heads/' + MAIN_PR)
+    rc, out, err = e.run('--plan')
+    check('fork history rewritten: #269 RESTACK, its force-push with lease in the consent',
+          nexts(out).get('269') == 'RESTACK' and '1 force-push(es) with lease: origin %s' % MAIN_PR in consent(out),
+          out + err)
+    rc, log = e.run_plan(out)
+    check('plan ran: origin follows', rc == 0 and mirrored(e, [MAIN_PR]), log)
+    # Origin main moves on (merges by others); the owner rebases #269 onto it: first MAIN_FF, then the RESTACK.
+    e.checkout_remote('m', 'ori', 'main')
+    e.commit('upstream', 'u\n', 'a commit of datastax main', author=OTHER)
+    e.g('push', '-q', 'ori', 'm:refs/heads/main')
+    rc, out, err = e.run('--plan')
+    check('origin main moved, #269 not rebased: DONE, eolivelli main left as it is', nexts(out).get('269') == 'DONE'
+          and 'PLAN=EMPTY' in out and feat_next(out) == 'RETIRED', out + err)
+    e.g('rebase', '-q', 'm', 'x')
+    e.g('push', '-q', '-f', 'eol', 'x:refs/heads/' + MAIN_PR)
+    rc, out, err = e.run('--plan')
+    check('#269 rebased onto the newer origin main: STOP until eolivelli main follows; the row MAIN_FF alone',
+          nexts(out).get('269') == 'STOP' and 'eolivelli main is behind origin main, on which #269 is built' in out
+          and feat_next(out) == 'MAIN_FF' and 'and eolivelli main: fast-forward eolivelli main to origin main' in
+          consent(out) and step_no(out, 'main MAIN_FF') == 1, out + err)
+    rc, cout, err = e.run('--plan', compact=True)
+    check('compact: the row says RETIRED and MAIN_FF; the STOP names its section',
+          retired_row(cout) == 'FEATURE %s: RETIRED (merged into main on 2026-12-17; the series targets main); MAIN_FF'
+          % FEAT and '(see REFERENCE.md#main-layout)' in cout, cout + err)
+    rc, log = e.run_plan(out)
+    check('plan ran: eolivelli main is origin main', rc == 0 and e.ref(e.eol, 'main') == e.ref(e.ori, 'main'), log)
+    rc, out, err = e.run('--plan')
+    check('then #269 RESTACK', nexts(out).get('269') == 'RESTACK' and feat_next(out) == 'RETIRED', out + err)
+    rc, log = e.run_plan(out)
+    check('plan ran: origin follows', rc == 0 and mirrored(e, [MAIN_PR]), log)
+    # The description changed on the fork: BODY.
+    set_fork(e, 269, body='A patch of the series against main, reworded.')
+    rc, out, err = e.run('--plan')
+    check('description changed on the fork: #269 BODY', nexts(out).get('269') == 'BODY', out + err)
+    rc, log = e.run_plan(out)
+    check('plan ran: the origin description rewritten', rc == 0 and e.opr(MAIN_PR)['body'].startswith(
+        'A patch of the series against main, reworded.'), log)
+    # The owner retargets #238 to main: it is ported like #269.
+    set_fork(e, 238, base='main')
+    rc, out, err = e.run('--plan')
+    check('#238 retargeted to main by the owner: PORT+LABEL with base main, #269 DONE',
+          nexts(out) == {'269': 'DONE', '238': 'PORT+LABEL'}, out + err)
+    rc, log = e.run_plan(out)
+    rc, out, err = e.run('--plan')
+    check('plan ran, rerun all DONE, nothing of the feature branch on datastax', rc == 0
+          and set(nexts(out).values()) == {'DONE'} and 'PLAN=EMPTY' in out and not e.ref(e.ori, FEAT)
+          and e.opr(LEFT)['base'] == 'main', out + err)
+
+
+def t_main_feat_absent():
+    print('the layout of 2026-12-17: the retired feature branch gone from the fork too, or back on datastax')
+    e = Env('main_feat_absent', layout='main', feat_on_fork=False)
+    e.branch(MAIN_PR, 'main', ['f48'])
+    e.eolpr(269, MAIN_PR, 'main')
+    rc, out, err = e.run('--plan')
+    check('absent on both: the row RETIRED (nothing about the fork), #269 PORT+LABEL, no STOP',
+          feat_next(out) == 'RETIRED' and 'still has it' not in out and nexts(out) == {'269': 'PORT+LABEL'}
+          and not re.search(r'^STOP|: STOP', out, re.M), out + err)
+    rc, cout, err = e.run('--plan', compact=True)
+    check('compact: RETIRED, no STOP', retired_row(cout).startswith('FEATURE %s: RETIRED (' % FEAT)
+          and not re.search(r'^STOP|: STOP', cout, re.M) and 'PLAN=READY' in cout, cout + err)
+    # A branch of that name back on datastax: the row a STOP; the PRs on main still synced; never pushed or forced.
+    e.g('push', '-q', 'ori', 'main:refs/heads/' + FEAT)
+    back = e.ref(e.ori, FEAT)
+    rc, cout, err = e.run('--plan', compact=True)
+    check('back on datastax: the row STOP naming its section, #269 still PORT+LABEL',
+          re.search(r'^FEATURE %s: STOP: retired on 2026-12-17 .* has a branch %s again, at \w+: .*tell the user\. '
+                    r'\(see REFERENCE\.md#stop-feature\)$' % (FEAT, FEAT), cout, re.M) is not None
+          and re.search(r'^PORT\+LABEL 1: #269$', cout, re.M) is not None, cout + err)
+    rc, out, err = e.run('--plan')
+    check('the plan: no write naming the feature branch; the consent says its row is not touched',
+          not plan_feat_writes(e.plan_path(out)) and 'not touched: %s STOP' % FEAT in consent(out), consent(out))
+    rc, log = e.run_plan(out)
+    check('plan ran: #269 on datastax with base main, the branch back there untouched', rc == 0
+          and e.opr(MAIN_PR)['base'] == 'main' and e.ref(e.ori, FEAT) == back and not e.ref(e.eol, FEAT), log)
+
+
+def t_main_retarget():
+    print('the layout of 2026-12-17: a lower PR merged into main by the maintainers: its row DONE, the stack above it'
+          ' RETARGET onto main, eolivelli main fast-forwarded first')
+    e = Env('main_retarget', layout='main')
+    e.branch(MAIN_PR, 'main', ['f48'])
+    e.branch('dse6/p49-upper', MAIN_PR, ['f49'])
+    e.eolpr(269, MAIN_PR, 'main')
+    e.eolpr(270, 'dse6/p49-upper', MAIN_PR, body='On top of #269.')
+    full_port(e)
+    rc, out, err = e.run()
+    check('ported: both DONE, the upper on the lower branch on datastax', nexts(out) == {'269': 'DONE', '270': 'DONE'}
+          and e.opr('dse6/p49-upper')['base'] == MAIN_PR, out + err)
+    # The maintainers merge the lower origin PR into main (and main moves on).
+    m = e.opr(MAIN_PR)['number']
+    e.squash_merge(m, into='main')
+    rc, out, err = e.run('--plan')
+    check('merged into main: #269 DONE (closing the fork PR is the owner\'s), #270 RETARGET, the row MAIN_FF',
+          nexts(out) == {'269': 'DONE', '270': 'RETARGET'} and 'closing #269 on eolivelli/cassandra is the owner\'s'
+          in out and feat_next(out) == 'MAIN_FF' and 'the RETARGET of #270' in out, out + err)
+    check('the plan: the rebase, then MAIN_FF before the pushes and base changes; nothing of the feature branch',
+          step_no(out, '#270 RETARGET: rebase') == 1 and step_no(out, 'main MAIN_FF') == 2
+          and step_no(out, '#270 RETARGET: give eolivelli PR #270 base main') > 2
+          and not plan_feat_writes(e.plan_path(out)), out)
+    rc, log = e.run_plan(out)
+    e.load()
+    check('plan ran: eolivelli main is origin main; #270 on main on both repositories, mirrored', rc == 0
+          and e.ref(e.eol, 'main') == e.ref(e.ori, 'main') and e.eol_pr(270)['base'] == 'main'
+          and e.opr('dse6/p49-upper')['base'] == 'main' and mirrored(e, ['dse6/p49-upper'])
+          and sh('git', '-C', e.eol, 'rev-parse', 'refs/heads/dse6/p49-upper^') == e.ref(e.ori, 'main'), log)
+    rc, out, err = e.run('--plan')
+    check('rerun: all DONE, the row RETIRED, PLAN=EMPTY', set(nexts(out).values()) == {'DONE'}
+          and feat_next(out) == 'RETIRED' and 'PLAN=EMPTY' in out, out + err)
+
+
+def t_main_merged_cleanup():
+    print('the layout of 2026-12-17: a PR merged into main by the maintainers, nothing above it: MAIN_FF offered')
+    e = Env('main_merged_cleanup', layout='main')
+    e.branch(MAIN_PR, 'main', ['f48'])
+    e.eolpr(269, MAIN_PR, 'main')
+    full_port(e)
+    e.squash_merge(e.opr(MAIN_PR)['number'], into='main')
+    rc, out, err = e.run('--plan')
+    check('merged: #269 DONE, the row MAIN_FF for the merge eolivelli main lacks', nexts(out) == {'269': 'DONE'}
+          and feat_next(out) == 'MAIN_FF' and '#269 merged on datastax/cassandra' in out
+          and re.search(r'^CONSENT_DETAIL=Run sync plan \S+ on no PR and eolivelli main: fast-forward eolivelli main',
+                        out, re.M) is not None, out + err)
+    rc, log = e.run_plan(out)
+    rc, out, err = e.run('--plan')
+    check('plan ran: eolivelli main is origin main; rerun RETIRED, PLAN=EMPTY', rc == 0
+          and e.ref(e.eol, 'main') == e.ref(e.ori, 'main') and feat_next(out) == 'RETIRED' and 'PLAN=EMPTY' in out,
+          out + err)
+
+
+def t_main_merged_leftover():
+    print('the layout of 2026-12-17: a fork PR still on the retired branch whose origin PR was merged (its merge in'
+          ' origin main): DONE, not OWNER; the PR above it RETARGET onto main')
+    e = Env('main_merged_leftover', layout='main')
+    e.branch('dse6/p45-old', 'main', ['f45'])
+    e.branch('dse6/p46-up', 'dse6/p45-old', ['f46'])
+    e.eolpr(240, 'dse6/p45-old', FEAT, ('dse6-split', 'dse6-ported-to-origin'))
+    e.eolpr(241, 'dse6/p46-up', 'dse6/p45-old', ('dse6-split', 'dse6-ported-to-origin'))
+    e.oripr(2900, 'dse6/p45-old', FEAT, labels=('dse-to-hcd2',))
+    e.oripr(2901, 'dse6/p46-up', 'dse6/p45-old', labels=('dse-to-hcd2',))
+    # Merged into the feature branch, which was merged into main: here the squash lands on origin main directly.
+    e.squash_merge(2900, into='main')
+    rc, out, err = e.run('--plan')
+    check('the merged leftover DONE, the PR above it RETARGET onto main, the row MAIN_FF',
+          nexts(out) == {'240': 'DONE', '241': 'RETARGET'} and feat_next(out) == 'MAIN_FF'
+          and 'rebase dse6/p46-up onto main' in out, out + err)
+    rc, log = e.run_plan(out)
+    e.load()
+    check('plan ran: #241 on main on both repositories, eolivelli main is origin main', rc == 0
+          and e.eol_pr(241)['base'] == 'main' and e.opr('dse6/p46-up')['base'] == 'main'
+          and e.ref(e.eol, 'main') == e.ref(e.ori, 'main') and mirrored(e, ['dse6/p46-up']), log)
+    rc, out, err = e.run('--plan')
+    check('rerun: all DONE, PLAN=EMPTY', set(nexts(out).values()) == {'DONE'} and 'PLAN=EMPTY' in out, out + err)
+
+
+def t_main_stale():
+    print('the layout of 2026-12-17: a PR on main holding a change already in origin main under another SHA: OWNER')
+    e = Env('main_stale', layout='main')
+    e.branch(MAIN_PR, 'main', ['f48'])
+    e.eolpr(269, MAIN_PR, 'main')
+    e.checkout_remote('m', 'ori', 'main')
+    e.commit('f48', 'f48 of %s\n' % MAIN_PR, 'the same change, landed upstream', author=OTHER)
+    e.g('push', '-q', 'ori', 'm:refs/heads/main')
+    rc, out, err = e.run('--plan')
+    check('#269 OWNER: its commit is already in origin main; nothing planned', nexts(out) == {'269': 'OWNER'}
+          and 'whose change is already in origin main under another SHA' in out and 'PLAN=EMPTY' in out, out + err)
+
+
+def t_main_refusals():
+    print('the layout of 2026-12-17: --merge refused for every PR, --feat-leader refused')
+    e = Env('main_refusals', layout='main')
+    main_series(e)
+    e.branch('dse6/p49-upper', MAIN_PR, ['f49'])
+    e.eolpr(270, 'dse6/p49-upper', MAIN_PR)
+    full_port(e)
+    for n, text in (('269', 'has base main, and so does its origin PR once ported: merging into main on'
+                            ' datastax/cassandra is done by the repository\'s maintainers, not by this skill'),
+                    ('270', 'has base %s: once the PR of that branch is merged into main' % MAIN_PR),
+                    ('238', 'has base %s, retired on 2026-12-17' % FEAT)):
+        rc, out, err = e.run('--merge', n)
+        check('--merge %s refused: %s' % (n, text[:40]), rc == 1 and 'MERGE=REFUSED: #%s %s' % (n, text) in out
+              and '(see REFERENCE.md#merge-refused)' in out and 'RUN=' not in out and 'CONSENT=' not in out,
+              out + err)
+    for args in (('--plan', '--feat-leader', 'eolivelli'), ('--feat-leader', 'origin'),
+                 ('--json', '--feat-leader', 'origin')):
+        rc, out, err = e.run(*args)
+        check('%s refused: the feature branch is retired' % ' '.join(args), rc == 2
+              and 'ERROR: --feat-leader refused: the feature branch %s is retired' % FEAT in err
+              and 'PLAN=' not in out, out + err)
+    check('nothing merged', merges(e) == [] and all(p['state'] == 'open' for p in e.load()['origin']['prs']))
+
+
 def t_skill_files():
     print('the skill\'s files: SKILL.md short, every section of REFERENCE.md that is named exists')
     skill = read(os.path.join(SKILL_DIR, 'SKILL.md'))
@@ -3721,7 +4001,8 @@ def t_skill_files():
     fn = m.group(0)
     consts = '\n'.join(x for x in script.split('\n') if re.match(
         r'^(OLD_MAIN_BRANCH|NEVER_BRANCH|ORIGIN_REPO|EOLIVELLI_REPO|FEAT_BRANCH|PREVIEW_BRANCH|INTEG_BRANCH|'
-        r'ORIGIN_LABEL)=', x))
+        r'ORIGIN_LABEL|MAIN_BRANCH)=', x)) + '\nTARGET_BRANCH="$MAIN_BRANCH"'
+    # (row_anchor of the layout of 2026-12-17: TARGET_BRANCH is main.)
     table = [
         ('STOP', 'line 3 of its description: "#12 is not known" ("see #12")', 'stop-text'),
         ('STOP', 'its title or body holds "x", never written to datastax/cassandra, in the line "x"', 'stop-text'),
@@ -3747,6 +4028,14 @@ def t_skill_files():
                  'tell the user.', 'stop-foreign'),
         ('STOP', 'origin PR #1 is merged into dse6/p12-gossip, not HCD-608-dse-to-hcd2-feat: its squash is in no '
                  'feature branch.', 'stop-foreign-squash'),
+        ('STOP', 'origin PR #1 is merged into dse6/p12-gossip, not main: its change is not in origin main.',
+         'stop-foreign-squash'),
+        ('STOP', 'eolivelli main is behind origin main, on which #269 is built, so its eolivelli PR lists main\'s newer '
+                 'commits too: the plan fast-forwards eolivelli main first (MAIN_FF); run the sync again after that '
+                 'plan.', 'main-layout'),
+        ('STOP', 'the origin PR #1 of b is merged into main, but eolivelli main has commits that origin main lacks: a '
+                 'RETARGET onto main would leave #2 listing them; tell the user.', 'main-layout'),
+        ('OWNER', 'its base on eolivelli/cassandra is HCD-608-dse-to-hcd2-feat, retired on 2026-12-17', 'owner'),
         ('STOP', 'the author check failed (BAD AUTHORS: x); do not port; tell the user.', 'stop-authors'),
         ('STOP', 'origin branch b is at x, its PR #1 says y: GitHub has not caught up (normal for a minute after a '
                  'push); run again in a minute.', 'stop-catching-up'),
@@ -3780,7 +4069,8 @@ TESTS = [t_full_port, t_check_single, t_restack, t_base_change, t_retarget, t_re
          t_merged_into_parent_retarget, t_move_to_bottom, t_merge_happy, t_merge_refusals, t_merge_old_approval,
          t_merge_checks, t_merge_head_moved, t_merge_verify_mismatch, t_merge_authors, t_merge_children, t_body_refresh,
          t_body_guard, t_body_foreign, t_body_with_restack, t_merge_message_guard, t_compact_series, t_plan_id,
-         t_skill_files]
+         t_main_port, t_main_feat_absent, t_main_retarget, t_main_merged_cleanup, t_main_merged_leftover,
+         t_main_stale, t_main_refusals, t_skill_files]
 
 
 def main():

@@ -19,12 +19,54 @@ the history behind them. Bob does not read it whole. A line of output that needs
 sed -n '/<a id="<id>"><\/a>/,/<a id=/p' .bob/skills/dse6-pr-sync/REFERENCE.md
 ```
 
-Sections (by id): `layout`, `stacks`, `feature-branch`, `stop-feature`, `stop-preview`, `stop-integration`,
+Sections (by id): `main-layout`, `layout`, `stacks`, `feature-branch`, `stop-feature`, `stop-preview`, `stop-integration`,
 `stop-private`, `stop-old-layout`, `stop-text`, `output`, `next`, `owner`, `skip`, `wait`, `stop`, `stop-authors`,
 `stop-foreign`, `stop-foreign-squash`, `stop-catching-up`, `stop-label`, `stop-stack`, `stop-branch-names`, `saml`,
 `errors`, `check`, `sync`, `consent`, `plan-run`, `plan-changed`, `plan-expired`, `step-fail-lease`, `step-fail-rebase`,
 `step-fail-private`, `step-fail-merge`, `step-fail-command`, `retarget`, `merge`, `merge-refused`, `prerequisites`,
 `never`, `tests`.
+
+<a id="main-layout"></a>
+## The layout of 2026-12-17: the feature branch is retired, the series targets `main`
+
+On 2026-12-17 the feature branch `HCD-608-dse-to-hcd2-feat` was merged into `main` on datastax/cassandra (a rebase
+merge) and deleted there. It is **retired**: the series targets `main`, and the rest of this file, written for the
+layout of 2026-11-18, reads with `main` where it says "the feature branch" as the target of the series. Concretely:
+
+- A new patch is an eolivelli PR with base `main` (label `dse6-split`), one or more commits on a commit of origin `main`;
+  or stacked on another branch of the series, as before. It is ported with base `main` (`PORT+LABEL`: the branch pushed
+  to datastax/cassandra without force, the PR opened with the label `dse-to-hcd2`, its title and description translated;
+  the link comment and `dse6-ported-to-origin` on the eolivelli PR); then followed like any PR: `UPDATE` (fast-forward),
+  `RESTACK` (rewritten history, force-push with lease, named in the consent), `BASE`, `BODY`, `DONE`. A stacked PR keeps
+  its parent's branch as base on both repositories.
+- The feature branch's row is `FEATURE HCD-608-dse-to-hcd2-feat: RETIRED (…)`: information only, whether or not
+  eolivelli/cassandra still has the branch (it is left alone there). The skill never creates, pushes, forces or targets
+  it (the plan script refuses any write naming it on datastax/cassandra, `STEP_FAIL … RETIRED`); `--feat-leader` is
+  refused (exit code 2). A branch of that name back on datastax/cassandra makes the row a `STOP` (section
+  `#stop-feature`); the PRs on `main` are still synced.
+- An eolivelli PR whose base is still the retired feature branch is an `OWNER`: the owner retargets it to `main`
+  (`gh pr edit <n> --repo eolivelli/cassandra --base main`, and rebases it onto `main` when it holds commits `main`
+  lacks); nothing is done for it until then, and the other PRs are planned as usual. One whose origin PR is merged
+  (its merge in origin `main`) is a merged PR like any other: `DONE`, and the PRs above it a `RETARGET` onto `main`.
+- A PR whose commits hold a change already in origin `main` under another SHA (a leftover of the feature branch
+  retargeted without a rebase, a commit landed upstream by other means) is an `OWNER`: the owner restacks it onto
+  `main`, dropping those commits; pushing them would publish them again.
+- `MAIN_FF` (on the row: `RETIRED (…); MAIN_FF`): eolivelli `main` is behind origin `main` (a fast-forward), and either a
+  PR of the series on `main` (or the integration branch) is built on the newer origin `main`, a `RETARGET` onto `main`
+  is in the plan, or a PR of the series merged into `main` on datastax/cassandra is not in eolivelli `main` yet. The
+  plan fast-forwards eolivelli `main` to origin `main` (no force), as its first push. A PR built on a newer origin
+  `main` than eolivelli's is a `STOP` until then (`eolivelli main is behind origin main, on which #<n> is built …
+  (MAIN_FF)`: its eolivelli PR would list `main`'s newer commits, by other authors): run the sync, then the next one
+  ports or restacks it (`--check` never plans that `MAIN_FF`: a sync of the whole series does). A PR behind origin `main` (built on an older commit of it) is fine: it is ported as it is.
+  `origin main lacks`: eolivelli `main` has commits datastax/cassandra lacks, so a `RETARGET` onto `main` is a `STOP`;
+  tell the user.
+- Merging into `main` on datastax/cassandra is done by the repository's maintainers, never by this skill: `--merge` is
+  refused for every PR (section `#merge-refused`). Once they merge an origin PR, its row is `DONE` (`merged into main on
+  datastax/cassandra as #<m>, …; closing #<n> on eolivelli/cassandra is the owner's`), the PRs stacked on it are a
+  `RETARGET` onto `main` (section `#retarget`), and `MAIN_FF` brings eolivelli `main` level. The skill never closes the
+  eolivelli PR.
+
+The constant `FEAT_RETIRED` of the script selects this layout (empty: the layout of 2026-11-18).
 
 <a id="layout"></a>
 ## The repositories, the branches and the PRs of the series
@@ -38,8 +80,9 @@ ported to `datastax/cassandra` (remote `origin`).
 | eolivelli  | `eolivelli/cassandra`  | `eolivelli` |
 | origin     | `datastax/cassandra`   | `origin`    |
 
-**Target branch: `HCD-608-dse-to-hcd2-feat`** (the feature branch, on `main`, HCD 2.0). The branch layout since
-2026-11-18:
+**Target branch: `main`** since 2026-12-17 (section `#main-layout`). Before that,
+**`HCD-608-dse-to-hcd2-feat`** (the feature branch, on `main`, HCD 2.0): the branch layout of 2026-11-18, which the rest
+of this section describes:
 
 | Branch | What it is | Its PR |
 |--------|------------|--------|
@@ -135,6 +178,10 @@ changed before its old base branch is pushed.
 <a id="feature-branch"></a>
 ## The feature branch `HCD-608-dse-to-hcd2-feat`
 
+**Retired on 2026-12-17** (section `#main-layout`): its row is `RETIRED`, none of the actions below is ever planned,
+and `--feat-leader` is refused (`ERROR: --feat-leader refused: the feature branch … is retired`, exit code 2): run the
+command again without it. The rest of this section is the layout of 2026-11-18.
+
 It has a row of its own at the top of the status table (`FEATURE …`), with its own actions:
 
 | Action | When | What the plan does |
@@ -179,6 +226,11 @@ after the first merge fast-forwards eolivelli and opens both PRs (`FEAT_FF+FEAT_
 
 <a id="stop-feature"></a>
 ## A STOP of the feature branch's row
+
+**Since 2026-12-17** (the branch retired, section `#main-layout`): the row is a `STOP` only when datastax/cassandra has
+a branch `HCD-608-dse-to-hcd2-feat` again (`… has a branch HCD-608-dse-to-hcd2-feat again, at <sha>: …`). Tell the user
+the line; the skill never pushes, forces or targets it, and the PRs on `main` are still synced (the long consent names
+the row as not touched). Before 2026-12-17:
 
 The row `FEATURE HCD-608-dse-to-hcd2-feat: STOP: …` follows the direction rule of section `#feature-branch`: the skill
 never pushes a commit of the feature branch that datastax/cassandra lacks unless it is a commit of `main`, and after a
@@ -442,17 +494,18 @@ directory.
 | `UPDATE` | The eolivelli PR has new commits on top of the origin branch: push them (fast-forward, no force) | section `#sync` (or section `#check`) |
 | `RESTACK` | The origin branch is not in the history of the eolivelli head (the owner rewrote or restacked the eolivelli branch): force-push the eolivelli head to origin, with a lease | section `#sync` (or section `#check`) |
 | `BASE` | The origin PR has another base than the eolivelli PR (for example `main`, before the layout of 2026-11-18): change the origin PR's base | section `#sync` (or section `#check`) |
-| `RETARGET` | A lower PR was merged on origin into the feature branch: rebase the stack above it on both repositories (section `#retarget`) | section `#sync` (or section `#check` on the first PR of the stack) |
+| `RETARGET` | A lower PR was merged on origin into the target (`main` since 2026-12-17, before that the feature branch): rebase the stack above it on both repositories (section `#retarget`) | section `#sync` (or section `#check` on the first PR of the stack) |
 | `ORIGIN_LABEL` | The origin PR (open or merged) lacks the label `dse-to-hcd2`: add it | section `#sync` (or section `#check`) |
 | `LABEL` | The eolivelli PR lacks the label `dse6-ported-to-origin` (and the link comment): add them | section `#sync` (or section `#check`) |
 | `BODY` | The origin PR's title or description differs from the eolivelli PR's, translated (section `#stop-text`): rewrite both, at the end of the plan | section `#sync` (or section `#check`); the texts in `texts.txt` |
 | `DONE` | In sync and labelled on both repositories | nothing |
 | `WAIT` | Only from `--check`: a lower PR must be synced first, or the PR moves with the `RETARGET` of a lower PR | the check of the PR the text names, or section `#sync` |
 | `SKIP` | A lower PR is `STOP`, `OWNER` or `SKIP`: nothing is done until that one is fixed | nothing; report it |
-| `OWNER` | The owner must do something by hand first (restack the eolivelli branch onto its base, finish a retarget on eolivelli, or move a PR from `main` to the feature branch there) | tell the user the `NEXT` line and the `owner` line |
+| `OWNER` | The owner must do something by hand first (restack the eolivelli branch onto its base, finish a retarget on eolivelli, or move a PR from the retired feature branch to `main` there) | tell the user the `NEXT` line and the `owner` line |
 | `STOP` | Something is wrong (authors, bases, a head branch that is not `dse6/…`, `dse51/…`, the preview or the integration branch, a `dse-to-cc5*` branch, an origin PR closed or by someone else, the origin label missing, the old layout with `main-5.0`, a title, description or commit message refused by the guard, …) | tell the user the `NEXT` line; do nothing on that PR |
 
-The actions of the feature branch's row (`FEAT_*`, `MAIN_FF`): section `#feature-branch`.
+The actions of the feature branch's row: since 2026-12-17 only `MAIN_FF` (section `#main-layout`); before,
+`FEAT_*` and `MAIN_FF` (section `#feature-branch`).
 
 <a id="owner"></a>
 ## OWNER: the owner does something by hand first
@@ -460,7 +513,10 @@ The actions of the feature branch's row (`FEAT_*`, `MAIN_FF`): section `#feature
 `OWNER #<n>: <text>`, with the owner's command or steps on the next line (`--check`: `OWNER_COMMAND=` or
 `OWNER_STEPS=`): the owner must restack the eolivelli branch onto its base, finish a retarget on eolivelli
 (`only its base is left`, after a plan stopped between the eolivelli push and the eolivelli base change of a
-`RETARGET`), or move a PR from `main` to the feature branch there. Tell the user the line and the command or steps.
+`RETARGET`), or, since 2026-12-17, move a PR from the retired feature branch to `main` there (`its base on
+eolivelli/cassandra is HCD-608-dse-to-hcd2-feat, retired on 2026-12-17 …`, command `gh pr edit <n> --repo
+eolivelli/cassandra --base main`; section `#main-layout`). In the layout of 2026-11-18 it was the reverse: a PR on
+`main` was moved to the feature branch. Tell the user the line and the command or steps.
 Never run or do them; after the owner did, a new plan finishes the sync. A PR on the feature branch that still holds a
 commit of a merged origin PR (the squash of a PR merged before a rebase, found by its change) is an `OWNER` with the
 owner's restack steps.
@@ -873,6 +929,7 @@ Report the lines; the owner resolves a conflict by hand (section `#retarget`).
 |--------------------|---------|
 | `PRIVATE: …` | A push to datastax/cassandra, or a PR head or base, title or description there, named a `dse-to-cc5*` branch; refused before it ran. Never expected: tell the user. |
 | `PUBLIC: …` | A title or description to write on datastax/cassandra holds a word of the guard (section `#stop-text`); refused before it was written. Never expected: tell the user. |
+| `RETIRED: …` | Since 2026-12-17: a push to datastax/cassandra, or a PR head or base there, named the retired feature branch `HCD-608-dse-to-hcd2-feat` (section `#main-layout`); refused before it ran. Never expected: tell the user. |
 
 Refused before it ran, nothing of that step written. Never expected: tell the user (sections `#stop-private`,
 `#stop-text`).
@@ -902,6 +959,11 @@ lines and run the status.
 
 <a id="retarget"></a>
 ## Retarget after a lower PR was merged
+
+Since 2026-12-17 (section `#main-layout`) the target is `main`: a lower origin PR merged into `main` by the maintainers
+makes the stack above it a `RETARGET` onto origin `main` (rebased there, given base `main` on both repositories);
+eolivelli `main` is fast-forwarded to origin `main` first in the same plan (`MAIN_FF`), so that the eolivelli PRs list
+only their own commits. Read "the feature branch" below as `main`.
 
 The teammates review a PR on datastax/cassandra, iterate on it, then merge it into the feature branch
 `HCD-608-dse-to-hcd2-feat` (squash merge, as for P00 into `main` before). Then the PR above it (for example
@@ -948,6 +1010,13 @@ the whole stack, with the fast-forward of the feature branch (section `#check`).
 
 <a id="merge"></a>
 ## Merge one PR into the feature branch (`--merge <n>`)
+
+**Since 2026-12-17 every merge is refused** (section `#main-layout`): the feature branch is retired and the series
+targets `main`, and merging into `main` on datastax/cassandra is done by the repository's maintainers, not by this
+skill. `--merge <n>` prints `MERGE=REFUSED: #<n> has base main, … done by the repository's maintainers, not by this
+skill …` (a stacked PR: `… its parent's branch …`; a PR still on the retired branch: `… retired on 2026-12-17 …`) and
+plans nothing. Once they merge it, the status shows the origin PR merged. The rest of this section is the layout of
+2026-11-18.
 
 Only when the user (the owner) asks to merge a PR, naming it. One PR per consent: the origin peer of the eolivelli PR
 `#<n>` is squash-merged into `HCD-608-dse-to-hcd2-feat` on datastax/cassandra, then eolivelli's feature branch is
@@ -1092,7 +1161,8 @@ the `CHILD` lines, `MERGE_DONE`, `RESTACK_NEEDED` and `PLAN_DONE` on stdout, the
 
 `MERGE=REFUSED: <reason> (see REFERENCE.md#merge-refused)`, exit code 1: one precondition of section `#merge` failed and
 nothing was planned. Tell the user the line word for word; never work around it. The reason says what comes first (merge
-the parent first, sync first, check again in a minute, the owner rebases, …).
+the parent first, sync first, check again in a minute, the owner rebases, …). Since 2026-12-17 every `--merge` is
+refused: merging into `main` on datastax/cassandra is the repository's maintainers' (section `#main-layout`).
 
 <a id="prerequisites"></a>
 ## Prerequisites in detail, and a clone made before the rename
@@ -1141,6 +1211,11 @@ git remote set-head origin -a
 
 <a id="never"></a>
 ## What this skill never does
+
+Since 2026-12-17 (section `#main-layout`): never creates, pushes, forces or targets the retired feature branch
+`HCD-608-dse-to-hcd2-feat` (the plan script refuses it, `RETIRED`), never merges anything (`--merge` is refused: merging
+into `main` on datastax/cassandra is the maintainers'), never closes an eolivelli PR. The points below on the feature
+branch and on `--merge` hold for the layout of 2026-11-18.
 
 - Never pushes a `dse-to-cc5*` branch (`dse-to-cc5`, `dse-to-cc5-integration`, `dse-to-cc5-split-fixes` or any other) to
   datastax/cassandra, and never opens or retargets a PR there with such a head or base: those branches hold the
