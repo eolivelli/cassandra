@@ -1898,6 +1898,16 @@ public class DatabaseDescriptor
         return conf.traverse_auth_from_root;
     }
 
+    public static boolean getGrantAllHeldPermissions()
+    {
+        return conf.grant_all_held_permissions;
+    }
+
+    public static void setGrantAllHeldPermissions(boolean heldOnly)
+    {
+        conf.grant_all_held_permissions = heldOnly;
+    }
+
     public static IRoleManager getRoleManager()
     {
         return roleManager;

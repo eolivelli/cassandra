@@ -71,6 +71,7 @@ public class GrantAndRevokeTest extends CQLTester
     {
         useSuperUser();
         executeNet("DROP ROLE IF EXISTS " + user);
+        executeNet("DROP ROLE IF EXISTS grantee");
     }
 
     @Test
@@ -423,6 +424,55 @@ public class GrantAndRevokeTest extends CQLTester
 
         res = executeNet("REVOKE SELECT, MODIFY ON KEYSPACE revoke_yeah FROM " + user);
         assertWarningsContain(res.getExecutionInfo().getWarnings(), "Role '" + user + "' was not granted MODIFY on <keyspace revoke_yeah>");
+    }
+
+    @Test
+    public void testGrantAllHeldPermissions() throws Throwable
+    {
+        useSuperUser();
+        executeNet(format("CREATE ROLE %s WITH LOGIN = TRUE AND password='%s'", user, pass));
+        executeNet("CREATE ROLE grantee");
+        executeNet(format("GRANT SELECT ON KEYSPACE %s TO %s", KEYSPACE_PER_TEST, user));
+        executeNet(format("GRANT AUTHORIZE ON ALL KEYSPACES TO %s", user));
+        String keyspace = "<keyspace " + KEYSPACE_PER_TEST + '>';
+        String grantAll = format("GRANT ALL ON KEYSPACE %s TO grantee", KEYSPACE_PER_TEST);
+        String revokeAll = format("REVOKE ALL ON KEYSPACE %s FROM grantee", KEYSPACE_PER_TEST);
+
+        DatabaseDescriptor.setGrantAllHeldPermissions(false);
+        try
+        {
+            useUser(user, pass);
+            assertUnauthorizedQuery("permission on " + keyspace + " or any of its parents", grantAll);
+            assertUnauthorizedQuery("permission on " + keyspace + " or any of its parents", revokeAll);
+        }
+        finally
+        {
+            DatabaseDescriptor.setGrantAllHeldPermissions(true);
+        }
+
+        assertUnauthorizedQuery("has no MODIFY permission on " + keyspace,
+                                format("GRANT SELECT, MODIFY ON KEYSPACE %s TO grantee", KEYSPACE_PER_TEST));
+        ResultSet res = executeNet(grantAll);
+        assertWarningsContain(res.getExecutionInfo().getWarnings(), "CREATE, ALTER, DROP, MODIFY");
+        assertWarningsContain(res.getExecutionInfo().getWarnings(),
+                              "not granted: user does not hold them on " + keyspace + " or any of its parents");
+        useSuperUser();
+        assertRowsNet(executeNet("LIST ALL OF grantee"),
+                      row("grantee", "grantee", keyspace, "SELECT"),
+                      row("grantee", "grantee", keyspace, "AUTHORIZE"));
+
+        executeNet(format("GRANT MODIFY ON KEYSPACE %s TO grantee", KEYSPACE_PER_TEST));
+        useUser(user, pass);
+        res = executeNet(revokeAll);
+        assertWarningsContain(res.getExecutionInfo().getWarnings(),
+                              "not revoked: user does not hold them on " + keyspace + " or any of its parents");
+        useSuperUser();
+        assertRowsNet(executeNet("LIST ALL OF grantee"), row("grantee", "grantee", keyspace, "MODIFY"));
+
+        // AUTHORIZE is still needed
+        executeNet(format("REVOKE AUTHORIZE ON ALL KEYSPACES FROM %s", user));
+        useUser(user, pass);
+        assertUnauthorizedQuery("has no AUTHORIZE permission on " + keyspace, grantAll);
     }
 
     @Test

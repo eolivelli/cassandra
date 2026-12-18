@@ -489,13 +489,23 @@ public class ClientState
 
     public void ensurePermission(Permission perm, IResource resource)
     {
+        if (!hasPermission(perm, resource))
+            throw new UnauthorizedException(String.format("User %s has no %s permission on %s or any of its parents",
+                                                          user.getName(),
+                                                          perm,
+                                                          resource));
+    }
+
+    /** Whether the user has the permission on the resource or its parents, as {@link #ensurePermission} requires. */
+    public boolean hasPermission(Permission perm, IResource resource)
+    {
         if (!DatabaseDescriptor.getAuthorizer().requireAuthorization())
-            return;
+            return true;
 
         // Access to built in functions is unrestricted
         if(resource instanceof FunctionResource && resource.hasParent())
             if (((FunctionResource)resource).getKeyspace().equals(SchemaConstants.SYSTEM_KEYSPACE_NAME))
-                return;
+                return true;
 
         if (resource instanceof DataResource && isOrdinaryUser())
         {
@@ -508,14 +518,11 @@ public class ClientState
                 // transitively. The set of grantable permissions for non-virtual system keyspaces is further limited,
                 // see the Permission enum for details.
                 if (SchemaConstants.isSystemKeyspace(keyspace))
-                {
-                    ensurePermissionOnResourceChain(perm, Resources.chain(dataResource, IResource::hasParent));
-                    return;
-                }
+                    return hasPermissionOnResourceChain(perm, Resources.chain(dataResource, IResource::hasParent));
             }
         }
 
-        ensurePermissionOnResourceChain(perm, resource);
+        return hasPermissionOnResourceChain(perm, Resources.chain(resource));
     }
 
     // Convenience method called from authorize method of CQLStatement
@@ -530,30 +537,20 @@ public class ClientState
         if (function.isNative())
             return;
 
-        ensurePermissionOnResourceChain(permission, FunctionResource.function(function.name().keyspace,
-                                                                              function.name().name,
-                                                                              function.argTypes()));
+        ensurePermission(permission, FunctionResource.function(function.name().keyspace,
+                                                               function.name().name,
+                                                               function.argTypes()));
     }
 
-    private void ensurePermissionOnResourceChain(Permission perm, IResource resource)
+    private boolean hasPermissionOnResourceChain(Permission perm, List<? extends IResource> resources)
     {
-        ensurePermissionOnResourceChain(perm, Resources.chain(resource));
-    }
-
-    private void ensurePermissionOnResourceChain(Permission perm, List<? extends IResource> resources)
-    {
-        IResource resource = resources.get(0);
         if (DatabaseDescriptor.getAuthFromRoot())
             resources = Lists.reverse(resources);
 
         for (IResource r : resources)
             if (authorize(r).contains(perm))
-                return;
-
-        throw new UnauthorizedException(String.format("User %s has no %s permission on %s or any of its parents",
-                                                      user.getName(),
-                                                      perm,
-                                                      resource));
+                return true;
+        return false;
     }
 
     private void preventSystemKSSchemaModification(String keyspace, DataResource resource, Permission perm)
