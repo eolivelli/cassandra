@@ -77,7 +77,8 @@ public final class SystemKeyspacesFiltering
                                                                                 SystemKeyspace.PEERS_V2);
 
     // system tables whose first partition key column is a keyspace name: only the rows of describable keyspaces;
-    // DSE returns no row of sstable_activity, reading its whole composite partition key as the keyspace name
+    // DSE reads sstable_activity's whole composite partition key as the keyspace name: only DESCRIBE on ALL KEYSPACES
+    // shows its rows there
     private static final Set<String> KEYSPACE_SYSTEM_TABLES = ImmutableSet.of(SystemKeyspace.LEGACY_SSTABLE_ACTIVITY,
                                                                               SystemKeyspace.SSTABLE_ACTIVITY_V2,
                                                                               SystemKeyspace.LEGACY_SIZE_ESTIMATES,
