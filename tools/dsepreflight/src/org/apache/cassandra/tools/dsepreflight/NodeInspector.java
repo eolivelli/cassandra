@@ -1714,8 +1714,12 @@ final class NodeInspector
         File toc = new File(dataFile.parent(), name.substring(0, name.length() - "Data.db".length()) + "TOC.txt");
         try
         {
-            return Files.readAllLines(toc.toPath(), StandardCharsets.UTF_8).stream()
-                        .anyMatch(line -> line.trim().equals(component));
+            for (String line : Files.readAllLines(toc.toPath(), StandardCharsets.UTF_8))
+            {
+                if (line.trim().equals(component))
+                    return true;
+            }
+            return false;
         }
         catch (IOException e)
         {
