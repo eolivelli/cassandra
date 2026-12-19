@@ -233,11 +233,12 @@ keyspaces, the search indexes or `solr.data` remain; the workloads that `nodes/p
 - **`DSEFS`**, blocking: `dsefs_options.enabled is true in dse.yaml`. Disable DSEFS; migrate what its keyspace holds
   if needed and drop it.
 - **`ADVANCED_REPLICATION`**, blocking: `advanced_replication_options.enabled is true in dse.yaml`, or `the DSE Advanced
-  Replication directory <dir> holds files` (`advanced_replication_directory`, else DSE's default: with `cdc_enabled:
-  true`, `advrep` next to the CDC directory, `cdc_raw_directory` or its default; otherwise `/var/lib/cassandra/advrep`,
-  for a tarball install too; for a relative `cdc_raw_directory`, which DSE resolves against its working directory, both
-  `advrep` next to it under the storage directory and `/var/lib/cassandra/advrep`, listed in `DEFAULTS_ASSUMED`). Stop
-  Advanced Replication, set `enabled: false`, migrate and drop `dse_advrep`, delete the directory.
+  Replication directory <dir> holds files` (`advanced_replication_directory`, else DSE's default: on DSE 5.1, and on
+  DSE 6 with `cdc_enabled: true`, `advrep` next to the CDC directory, `cdc_raw_directory` or its default; otherwise
+  `/var/lib/cassandra/advrep`, for a tarball install too; for a relative `cdc_raw_directory`, which DSE resolves against
+  its working directory, both `advrep` next to it under the storage directory and `/var/lib/cassandra/advrep`, listed in
+  `DEFAULTS_ASSUMED`). Stop Advanced Replication, set `enabled: false`, migrate and drop `dse_advrep`, delete the
+  directory.
 - **`TIERED_STORAGE`**, blocking: `dse.yaml sets tiered_storage_options [<keys>]`, `tables using DSE tiered storage:
   <list>`. `ALTER TABLE ... WITH compaction = {'class': 'SizeTieredCompactionStrategy'}` (or
   `LeveledCompactionStrategy`) on DSE, and remove `tiered_storage_options` from `dse.yaml`.

@@ -224,6 +224,13 @@ final class NodeInspector
         for (String directory : layout.defaultsAssumed)
             if (!dse51 || !directory.startsWith("metadata_directory:")) // DSE 5.1 has none
                 assumed.add(directory);
+        String relativeCdc = layout.relativeCdcDirectoryOfAdvancedReplication(dse51);
+        if (relativeCdc != null)
+        {
+            List<Path> advrep = layout.defaultAdvancedReplicationDirectories(dse51);
+            assumed.add("advanced_replication_directory (relative cdc_raw_directory " + relativeCdc + "): " +
+                        (advrep.size() == 1 ? advrep.get(0) : advrep.get(0) + " or " + advrep.get(1)));
+        }
         if (!assumed.isEmpty())
             findings.add(info("DEFAULTS_ASSUMED", "DSE's cassandra.yaml does not set these directories, DSE's " +
                                                   "defaults are assumed: " + list(assumed)));
@@ -807,6 +814,15 @@ final class NodeInspector
             findings.add(blocking("HINTS_COMPRESSION", "DSE's cassandra.yaml sets hints_compression (" +
                                                        compressorOf(hintsCompression) + ')'));
 
+        String advrepDirectory = getString(dse, "advanced_replication_options", "advanced_replication_directory");
+        List<Path> advrep = advrepDirectory == null || advrepDirectory.trim().isEmpty()
+                            ? layout.defaultAdvancedReplicationDirectories(dse51)
+                            : List.of(Path.of(advrepDirectory));
+        for (Path directory : advrep)
+            if (nonEmptyDirectory(directory))
+                findings.add(blocking("ADVANCED_REPLICATION", "the DSE Advanced Replication directory " + directory +
+                                                              " holds files"));
+
         if (dse.isEmpty())
             return;
         if (isTrue(get(dse, "system_info_encryption", "enabled")))
@@ -817,14 +833,6 @@ final class NodeInspector
             findings.add(warning("AUDIT_LOGGING", "audit_logging_options.enabled is true in dse.yaml"));
         if (isTrue(get(dse, "advanced_replication_options", "enabled")))
             findings.add(blocking("ADVANCED_REPLICATION", "advanced_replication_options.enabled is true in dse.yaml"));
-        String advrepDirectory = getString(dse, "advanced_replication_options", "advanced_replication_directory");
-        List<Path> advrep = advrepDirectory == null || advrepDirectory.trim().isEmpty()
-                            ? layout.defaultAdvancedReplicationDirectories
-                            : List.of(Path.of(advrepDirectory));
-        for (Path directory : advrep)
-            if (nonEmptyDirectory(directory))
-                findings.add(blocking("ADVANCED_REPLICATION", "the DSE Advanced Replication directory " + directory +
-                                                              " holds files"));
         if (isTrue(get(dse, "dsefs_options", "enabled")))
             findings.add(blocking("DSEFS", "dsefs_options.enabled is true in dse.yaml"));
         Object tiered = get(dse, "tiered_storage_options");

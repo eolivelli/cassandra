@@ -534,6 +534,19 @@ public class DsePreflightTest
         .isEqualTo("the DSE Advanced Replication directory " + advrep + " holds files");
     }
 
+    /** An empty dse.yaml leaves DSE's default Advanced Replication directory, which is checked. */
+    @Test
+    public void theDefaultAdvancedReplicationDirectoryIsCheckedWithAnEmptyDseYaml() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.editYaml("cassandra.yaml", yaml -> yaml.put("cdc_enabled", true));
+        Files.write(node.conf.resolve("dse.yaml"), new byte[0]);
+        Path advrep = Files.createDirectories(node.root.resolve("var/advrep"));
+        Files.write(advrep.resolve("channel.log"), new byte[]{ 1 });
+        assertThat(assertBlocked(run(node), "ADVANCED_REPLICATION").messages("ADVANCED_REPLICATION"))
+        .isEqualTo("the DSE Advanced Replication directory " + advrep + " holds files");
+    }
+
     /**
      * The directories DSE's cassandra.yaml does not set default to {@code <dse home>/data} for a tarball installation,
      * whose start script sets it, and to {@code /var/lib/cassandra} otherwise.
@@ -552,7 +565,7 @@ public class DsePreflightTest
         assertThat(tarball.dataDirectories).containsExactly(new File(home.resolve("data/data")));
         assertThat(tarball.commitLogDirectory).isEqualTo(new File(home.resolve("data/commitlog")));
         // without cdc_enabled, DSE's constant
-        assertThat(tarball.defaultAdvancedReplicationDirectories)
+        assertThat(tarball.defaultAdvancedReplicationDirectories(false))
         .containsExactly(NodeLayout.DSE_STORAGE_DIR.resolve("advrep"));
 
         Path otherConf = temporaryFolder.newFolder().toPath();
@@ -560,15 +573,15 @@ public class DsePreflightTest
         options.confDir = otherConf;
         NodeLayout elsewhere = new NodeLayout(options);
         assertThat(elsewhere.commitLogDirectory).isEqualTo(new File(NodeLayout.DSE_STORAGE_DIR.resolve("commitlog")));
-        assertThat(elsewhere.defaultAdvancedReplicationDirectories)
+        assertThat(elsewhere.defaultAdvancedReplicationDirectories(false))
         .containsExactly(NodeLayout.DSE_STORAGE_DIR.resolve("advrep"));
     }
 
     /**
-     * Without advanced_replication_directory, DSE's advrep is next to the CDC directory with cdc_enabled: true, the
-     * default one under the storage directory; DSE's constant /var/lib/cassandra/advrep otherwise, and for the root
-     * as CDC directory. A relative CDC directory, which DSE resolves against its working directory, has both checked,
-     * as an assumption.
+     * Without advanced_replication_directory, DSE's advrep is next to the CDC directory, the default one under the
+     * storage directory, which DSE 5.1 sets whatever cdc_enabled says and DSE 6 only with cdc_enabled: true; DSE's
+     * constant /var/lib/cassandra/advrep otherwise, and for the root as CDC directory. A relative CDC directory, which
+     * DSE resolves against its working directory, has both checked, as an assumption.
      */
     @Test
     public void theDefaultAdvancedReplicationDirectoryFollowsTheCdcSettings() throws IOException
@@ -581,28 +594,39 @@ public class DsePreflightTest
         options.dseYaml = home.resolve("resources/dse/conf/dse.yaml");
         Path constant = NodeLayout.DSE_STORAGE_DIR.resolve("advrep");
 
-        assertThat(layout(options, "cdc_enabled: false\ncdc_raw_directory: /x/cdc\n").defaultAdvancedReplicationDirectories)
-        .containsExactly(constant);
-        assertThat(layout(options, "cdc_enabled: true\n").defaultAdvancedReplicationDirectories)
+        NodeLayout cdcOff = layout(options, "cdc_enabled: false\ncdc_raw_directory: /x/cdc\n");
+        assertThat(cdcOff.defaultAdvancedReplicationDirectories(false)).containsExactly(constant);
+        assertThat(cdcOff.defaultAdvancedReplicationDirectories(true)).containsExactly(Path.of("/x/advrep"));
+        assertThat(layout(options, "").defaultAdvancedReplicationDirectories(true))
         .containsExactly(home.resolve("data/advrep"));
-        assertThat(layout(options, "cdc_enabled: true\ncdc_raw_directory: /x/cdc\n").defaultAdvancedReplicationDirectories)
+        assertThat(layout(options, "cdc_enabled: true\n").defaultAdvancedReplicationDirectories(false))
+        .containsExactly(home.resolve("data/advrep"));
+        assertThat(layout(options, "cdc_enabled: true\ncdc_raw_directory: /x/cdc\n").defaultAdvancedReplicationDirectories(false))
         .containsExactly(Path.of("/x/advrep"));
-        assertThat(layout(options, "cdc_enabled: true\ncdc_raw_directory: /\n").defaultAdvancedReplicationDirectories)
+        assertThat(layout(options, "cdc_enabled: true\ncdc_raw_directory: /\n").defaultAdvancedReplicationDirectories(false))
         .containsExactly(constant);
 
         NodeLayout relative = layout(options, "cdc_enabled: true\ncdc_raw_directory: cdc/raw\n");
-        assertThat(relative.defaultAdvancedReplicationDirectories).containsExactly(home.resolve("data/cdc/advrep"), constant);
-        assertThat(relative.defaultsAssumed)
-        .contains("advanced_replication_directory (relative cdc_raw_directory cdc/raw): " + home.resolve("data/cdc/advrep") +
-                  " or " + constant);
+        assertThat(relative.defaultAdvancedReplicationDirectories(false))
+        .containsExactly(home.resolve("data/cdc/advrep"), constant);
+        DseNodeFixture node = node();
+        node.editYaml("cassandra.yaml", yaml -> {
+            yaml.put("cdc_enabled", true);
+            yaml.put("cdc_raw_directory", "cdc/raw");
+        });
+        assertThat(run(node).messages("DEFAULTS_ASSUMED"))
+        .contains("advanced_replication_directory (relative cdc_raw_directory cdc/raw): ", " or " + constant);
+        // resolved under /var/lib/cassandra, both are DSE's constant
+        node.editYaml("cassandra.yaml", yaml -> yaml.put("cdc_raw_directory", "cdc_raw"));
+        assertThat(run(node).messages("DEFAULTS_ASSUMED"))
+        .contains("advanced_replication_directory (relative cdc_raw_directory cdc_raw): " + constant);
 
         // dse.yaml names the directory: no default
         Files.createDirectories(options.dseYaml.getParent());
         Files.write(options.dseYaml, "advanced_replication_options:\n  advanced_replication_directory: /y/advrep\n"
                                      .getBytes(StandardCharsets.UTF_8));
         NodeLayout named = layout(options, "cdc_enabled: true\ncdc_raw_directory: cdc/raw\n");
-        assertThat(named.defaultAdvancedReplicationDirectories).isEmpty();
-        assertThat(named.defaultsAssumed).noneMatch(d -> d.startsWith("advanced_replication_directory"));
+        assertThat(named.defaultAdvancedReplicationDirectories(true)).isEmpty();
     }
 
     private static NodeLayout layout(NodeLayout.Options options, String cassandraYaml) throws IOException
