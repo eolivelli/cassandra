@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 
 import org.yaml.snakeyaml.LoaderOptions;
@@ -102,6 +103,11 @@ final class NodeLayout
      * {@link #DSE_STORAGE_DIR} otherwise.
      */
     final Path storageDirectory;
+    /**
+     * The directories of DSE Advanced Replication when {@code dse.yaml} does not set one; empty when it does
+     * ({@link #advancedReplicationDirectories})
+     */
+    final List<Path> defaultAdvancedReplicationDirectories;
 
     NodeLayout(Options options)
     {
@@ -142,6 +148,10 @@ final class NodeLayout
         metadataDirectory = directory(options.metadataDirectory, "metadata_directory", "metadata");
         commitLogDirectory = directory(options.commitLogDirectory, "commitlog_directory", "commitlog");
         hintsDirectory = directory(options.hintsDirectory, "hints_directory", "hints");
+        Object advrep = get(dseConf, "advanced_replication_options", "advanced_replication_directory");
+        defaultAdvancedReplicationDirectories = advrep == null || advrep.toString().trim().isEmpty()
+                                                ? advancedReplicationDirectories()
+                                                : List.of();
     }
 
     @Nullable
@@ -170,17 +180,32 @@ final class NodeLayout
     }
 
     /**
-     * The directory of DSE Advanced Replication when {@code dse.yaml} does not set one: {@code advrep} next to the CDC
-     * directory, as DSE derives it; a relative {@code cdc_raw_directory} is taken under the storage directory, which
-     * also holds {@code advrep} when the CDC directory is the root.
+     * The directories DSE Advanced Replication uses when {@code dse.yaml} does not set one, as DSE derives it: with
+     * {@code cdc_enabled: true}, {@code advrep} next to the CDC directory ({@code cdc_raw_directory}, by default
+     * {@code cdc_raw} under the storage directory); otherwise {@code /var/lib/cassandra/advrep}, whatever the
+     * installation. DSE resolves a relative {@code cdc_raw_directory} against its working directory, which this tool
+     * does not know: then both the resolution under the storage directory and {@code /var/lib/cassandra/advrep}, and
+     * the assumption is recorded in {@link #defaultsAssumed}.
      */
-    Path defaultAdvancedReplicationDirectory()
+    private List<Path> advancedReplicationDirectories()
     {
+        Path constant = DSE_STORAGE_DIR.resolve("advrep");
+        if (!isTrue(cassandraConf.get("cdc_enabled")))
+            return List.of(constant);
         Object cdc = cassandraConf.get("cdc_raw_directory");
-        Path cdcDirectory = cdc != null && !cdc.toString().isEmpty() ? storageDirectory.resolve(cdc.toString())
-                                                                     : storageDirectory.resolve("cdc_raw");
-        Path parent = cdcDirectory.toAbsolutePath().getParent();
-        return parent == null ? storageDirectory.resolve("advrep") : parent.resolve("advrep");
+        if (cdc == null || cdc.toString().isEmpty())
+            return List.of(storageDirectory.resolve("advrep"));
+        Path cdcDirectory = Path.of(cdc.toString());
+        Path parent = storageDirectory.resolve(cdcDirectory).getParent();
+        if (parent == null)
+            return List.of(constant);
+        if (cdcDirectory.isAbsolute())
+            return List.of(parent.resolve("advrep"));
+        List<Path> candidates = parent.resolve("advrep").equals(constant) ? List.of(constant)
+                                                                          : List.of(parent.resolve("advrep"), constant);
+        defaultsAssumed.add("advanced_replication_directory (relative cdc_raw_directory " + cdc + "): " +
+                            candidates.stream().map(Path::toString).collect(Collectors.joining(" or ")));
+        return candidates;
     }
 
     private Map<String, Object> readYaml(String what, Path path)

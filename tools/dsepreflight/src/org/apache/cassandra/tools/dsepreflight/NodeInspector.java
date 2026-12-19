@@ -818,12 +818,13 @@ final class NodeInspector
         if (isTrue(get(dse, "advanced_replication_options", "enabled")))
             findings.add(blocking("ADVANCED_REPLICATION", "advanced_replication_options.enabled is true in dse.yaml"));
         String advrepDirectory = getString(dse, "advanced_replication_options", "advanced_replication_directory");
-        Path advrep = advrepDirectory == null || advrepDirectory.trim().isEmpty()
-                      ? layout.defaultAdvancedReplicationDirectory()
-                      : Path.of(advrepDirectory);
-        if (nonEmptyDirectory(advrep))
-            findings.add(blocking("ADVANCED_REPLICATION", "the DSE Advanced Replication directory " + advrep +
-                                                          " holds files"));
+        List<Path> advrep = advrepDirectory == null || advrepDirectory.trim().isEmpty()
+                            ? layout.defaultAdvancedReplicationDirectories
+                            : List.of(Path.of(advrepDirectory));
+        for (Path directory : advrep)
+            if (nonEmptyDirectory(directory))
+                findings.add(blocking("ADVANCED_REPLICATION", "the DSE Advanced Replication directory " + directory +
+                                                              " holds files"));
         if (isTrue(get(dse, "dsefs_options", "enabled")))
             findings.add(blocking("DSEFS", "dsefs_options.enabled is true in dse.yaml"));
         Object tiered = get(dse, "tiered_storage_options");
