@@ -120,7 +120,8 @@ New features
       DataStax Enterprise nodes included. See "System keyspaces filtering" in the security documentation for the tables,
       what the setting does not hide and the differences from DSE. A custom query handler passing its own read to
       SelectStatement.executeWithReadQuery builds it with the request's ClientState, which adds the filtering: a
-      read without it is refused.
+      read without it is refused. A paged DESCRIBE whose visible keyspaces change between two pages fails the next
+      page, as after a schema change.
     - Grants made before this release have no DESCRIBE on keyspaces: after turning system_keyspaces_filtering on, a
       superuser grants DESCRIBE to the roles that must see a keyspace, its creator included, or they don't see it.
       Clusters upgraded from DSE keep DSE's DESCRIBE grants.
