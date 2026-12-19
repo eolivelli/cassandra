@@ -26,6 +26,7 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
+import org.junit.runner.RunWith;
 
 import com.datastax.driver.core.PreparedStatement;
 import com.datastax.driver.core.ResultSet;
@@ -44,6 +45,8 @@ import org.apache.cassandra.transport.messages.AuthResponse;
 import org.apache.cassandra.transport.messages.RegisterMessage;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
+import org.jboss.byteman.contrib.bmunit.BMRule;
+import org.jboss.byteman.contrib.bmunit.BMUnitRunner;
 
 import static java.lang.String.format;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -58,6 +61,7 @@ import static org.junit.Assert.assertTrue;
  * Tests {@code system_keyspaces_filtering}: a role that is not a superuser sees in the system keyspaces, DESCRIBE and
  * the schema change events only the keyspaces it has {@code DESCRIBE} on.
  */
+@RunWith(BMUnitRunner.class)
 public class SystemKeyspacesFilteringTest extends CQLTester
 {
     private static final String USER = "ksf_user";
@@ -107,6 +111,7 @@ public class SystemKeyspacesFilteringTest extends CQLTester
         closeClientCluster(USER, PASSWORD);
         executeNet("DROP ROLE IF EXISTS " + USER);
         executeNet("DROP ROLE IF EXISTS ksf_describer");
+        executeNet("DROP ROLE IF EXISTS ksf_failing");
     }
 
     @Test
@@ -260,14 +265,68 @@ public class SystemKeyspacesFilteringTest extends CQLTester
         {
             try (SimpleClient client = newSimpleClient(version))
             {
-                SimpleClient.SimpleEventHandler handler = registerForSchemaChanges(client);
+                SimpleClient.SimpleEventHandler handler = registerForSchemaChanges(client, USER, PASSWORD);
                 createTable(hidden, TABLE_CQL);
                 String table = createTable(visible, TABLE_CQL);
 
-                Event expected = new Event.SchemaChange(Event.SchemaChange.Change.CREATED,
-                                                        Event.SchemaChange.Target.TABLE, visible, table);
-                assertEquals(expected, handler.queue.poll(10, TimeUnit.SECONDS));
+                assertEquals(tableCreated(visible, table), handler.queue.poll(10, TimeUnit.SECONDS));
             }
+        }
+    }
+
+    @Test
+    public void testSchemaChangeEventsToAll() throws Throwable
+    {
+        executeNet(format("CREATE ROLE ksf_describer WITH LOGIN = true AND PASSWORD = '%s'", PASSWORD));
+        executeNet("GRANT DESCRIBE ON ALL KEYSPACES TO ksf_describer");
+        try (SimpleClient userClient = newSimpleClient(ProtocolVersion.CURRENT);
+             SimpleClient describerClient = newSimpleClient(ProtocolVersion.CURRENT);
+             SimpleClient superuserClient = newSimpleClient(ProtocolVersion.CURRENT))
+        {
+            SimpleClient.SimpleEventHandler user = registerForSchemaChanges(userClient, USER, PASSWORD);
+            SimpleClient.SimpleEventHandler describer = registerForSchemaChanges(describerClient, "ksf_describer",
+                                                                                 PASSWORD);
+            SimpleClient.SimpleEventHandler superuser = registerForSchemaChanges(superuserClient, "cassandra",
+                                                                                 "cassandra");
+
+            // superusers and the holders of DESCRIBE on ALL KEYSPACES receive the events of every keyspace
+            String table = createTable(hidden, TABLE_CQL);
+            assertEquals(tableCreated(hidden, table), superuser.queue.poll(10, TimeUnit.SECONDS));
+            assertEquals(tableCreated(hidden, table), describer.queue.poll(10, TimeUnit.SECONDS));
+
+            // everyone receives the events of the system keyspaces, which DESCRIBE on ALL KEYSPACES does not cover
+            createKeyspace(KEYSPACE_CQL, "system_backups");
+            Event created = new Event.SchemaChange(Event.SchemaChange.Change.CREATED, "system_backups");
+            assertEquals(created, user.queue.poll(10, TimeUnit.SECONDS));
+            assertEquals(created, describer.queue.poll(10, TimeUnit.SECONDS));
+            assertEquals(created, superuser.queue.poll(10, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    @BMRule(name = "fail the permission reads of ksf_failing",
+            targetClass = "SystemKeyspacesFiltering",
+            targetMethod = "describesAllKeyspaces",
+            condition = "$1.getName().equals(\"ksf_failing\")",
+            action = "throw new Error(\"injected permission read failure\")")
+    public void testSchemaChangeEventsFailedRead() throws Throwable
+    {
+        executeNet(format("CREATE ROLE ksf_failing WITH LOGIN = true AND PASSWORD = '%s'", PASSWORD));
+        executeNet(format("GRANT DESCRIBE ON KEYSPACE %s TO ksf_failing", visible));
+        // the failing connection is delivered to first, being before protocol v5
+        try (SimpleClient userClient = newSimpleClient(ProtocolVersion.V5);
+             SimpleClient failingClient = newSimpleClient(ProtocolVersion.V4))
+        {
+            SimpleClient.SimpleEventHandler user = registerForSchemaChanges(userClient, USER, PASSWORD);
+            SimpleClient.SimpleEventHandler failing = registerForSchemaChanges(failingClient, "ksf_failing", PASSWORD);
+
+            // a failed read, even an Error, leaves out only that user
+            String table = createTable(visible, TABLE_CQL);
+            assertEquals(tableCreated(visible, table), user.queue.poll(10, TimeUnit.SECONDS));
+            createKeyspace(KEYSPACE_CQL, "system_backups");
+            Event created = new Event.SchemaChange(Event.SchemaChange.Change.CREATED, "system_backups");
+            assertEquals(created, user.queue.poll(10, TimeUnit.SECONDS));
+            assertEquals(created, failing.queue.poll(10, TimeUnit.SECONDS));
         }
     }
 
@@ -283,12 +342,27 @@ public class SystemKeyspacesFilteringTest extends CQLTester
         assertTrue(column(executeNet("DESCRIBE KEYSPACES"), "keyspace_name").contains(hidden));
         assertThatThrownBy(() -> executeNet("SELECT * FROM system.\"IndexInfo\"")).isInstanceOf(UnauthorizedException.class);
         executeNet("SELECT * FROM system_traces.sessions");
+
+        try (SimpleClient client = newSimpleClient(ProtocolVersion.CURRENT))
+        {
+            SimpleClient.SimpleEventHandler handler = registerForSchemaChanges(client, USER, PASSWORD);
+            String table = createTable(hidden, TABLE_CQL);
+            assertEquals(tableCreated(hidden, table), handler.queue.poll(10, TimeUnit.SECONDS));
+        }
     }
 
-    // logs the client in as USER and registers it for schema change events
-    private static SimpleClient.SimpleEventHandler registerForSchemaChanges(SimpleClient client)
+    private static Event tableCreated(String keyspace, String table)
     {
-        client.execute(new AuthResponse(('\0' + USER + '\0' + PASSWORD).getBytes(StandardCharsets.UTF_8)));
+        return new Event.SchemaChange(Event.SchemaChange.Change.CREATED, Event.SchemaChange.Target.TABLE,
+                                      keyspace, table);
+    }
+
+    // logs the client in and registers it for schema change events
+    private static SimpleClient.SimpleEventHandler registerForSchemaChanges(SimpleClient client,
+                                                                            String user,
+                                                                            String password)
+    {
+        client.execute(new AuthResponse(('\0' + user + '\0' + password).getBytes(StandardCharsets.UTF_8)));
         SimpleClient.SimpleEventHandler handler = new SimpleClient.SimpleEventHandler();
         client.setEventHandler(handler);
         client.execute(new RegisterMessage(Collections.singletonList(Event.Type.SCHEMA_CHANGE)));

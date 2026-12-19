@@ -17,7 +17,6 @@ package org.apache.cassandra.cql3;
 
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Predicate;
 
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Sets;
@@ -26,7 +25,6 @@ import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.auth.AuthenticatedUser;
 import org.apache.cassandra.auth.DataResource;
-import org.apache.cassandra.auth.IAuthorizer;
 import org.apache.cassandra.auth.Permission;
 import org.apache.cassandra.concurrent.ExecutorPlus;
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -45,6 +43,7 @@ import org.apache.cassandra.schema.SchemaKeyspaceTables;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.NoSpamLogger;
 
 import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFactory;
@@ -120,20 +119,26 @@ public final class SystemKeyspacesFiltering
     private static Set<String> describableKeyspaces(ClientState state)
     {
         AuthenticatedUser user = state.getUser();
-        boolean allKeyspaces = user.getPermissions(DataResource.root()).contains(Permission.DESCRIBE);
+        boolean allKeyspaces = describesAllKeyspaces(user);
         ImmutableSet.Builder<String> keyspaces = ImmutableSet.builder();
         for (String keyspace : Schema.instance.getKeyspaces())
         {
-            if (describes(keyspace, allKeyspaces, on -> user.getPermissions(on).contains(Permission.DESCRIBE)))
+            if (describes(user, keyspace, allKeyspaces))
                 keyspaces.add(keyspace);
         }
         return keyspaces.build();
     }
 
-    // DESCRIBE on the keyspace, or on all keyspaces (allKeyspaces) for one that is not a system keyspace
-    private static boolean describes(String keyspace, boolean allKeyspaces, Predicate<DataResource> describeOn)
+    private static boolean describesAllKeyspaces(AuthenticatedUser user)
     {
-        return (allKeyspaces && !isSystemKeyspace(keyspace)) || describeOn.test(DataResource.keyspace(keyspace));
+        return user.getPermissions(DataResource.root()).contains(Permission.DESCRIBE);
+    }
+
+    // DESCRIBE on the keyspace, or on all keyspaces (allKeyspaces) for one that is not a system keyspace
+    private static boolean describes(AuthenticatedUser user, String keyspace, boolean allKeyspaces)
+    {
+        return (allKeyspaces && !isSystemKeyspace(keyspace))
+               || user.getPermissions(DataResource.keyspace(keyspace)).contains(Permission.DESCRIBE);
     }
 
     /** Sends the schema change events in order, off the thread changing the schema, which never waits for them. */
@@ -155,24 +160,22 @@ public final class SystemKeyspacesFiltering
 
     /**
      * Whether the user of a connection receives the schema change events of a keyspace that is not a system keyspace,
-     * now; a failed read sends it nothing. The permissions are read from the authorizer, not from the permissions
-     * cache, which GRANT and REVOKE do not invalidate here (DSE's do).
+     * with its permissions read through the permissions cache, as for SELECT; a failure sends it nothing.
      */
     public static boolean receives(ClientState state, String keyspace)
     {
-        AuthenticatedUser user = state.getUser();
         try
         {
             if (!state.isOrdinaryUser())
                 return true;
-            IAuthorizer authorizer = DatabaseDescriptor.getAuthorizer();
-            boolean allKeyspaces = authorizer.authorize(user, DataResource.root()).contains(Permission.DESCRIBE);
-            return describes(keyspace, allKeyspaces,
-                             on -> authorizer.authorize(user, on).contains(Permission.DESCRIBE));
+            AuthenticatedUser user = state.getUser();
+            return describes(user, keyspace, describesAllKeyspaces(user));
         }
-        catch (RuntimeException e)
+        catch (Throwable t)
         {
-            noSpamLogger.warn("Not sending a schema change of keyspace {} to {}", keyspace, user.getName(), e);
+            // Throwable: called by the channel matcher, a failure must not stop the delivery to the other connections
+            JVMStabilityInspector.inspectThrowable(t);
+            noSpamLogger.warn("Not sending a schema change of keyspace {} to {}", keyspace, state.getUser(), t);
             return false;
         }
     }
