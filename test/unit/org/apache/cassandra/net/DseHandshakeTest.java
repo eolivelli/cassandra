@@ -433,8 +433,8 @@ public class DseHandshakeTest
 
     /**
      * The listen address of a peer of another data center, or, with {@code internode_encryption: rack}, of another
-     * rack, does not spare it the encryption; nor does a peer of the local rack that gossips the same listen address
-     * as such a peer.
+     * rack, does not spare it the encryption. A peer of the local rack that gossips the same listen address as such a
+     * peer connects in plain text from it.
      */
     @Test
     public void unencryptedPre40ConnectionFromTheListenAddressOfAPeerThatMustEncryptIsRefused() throws Exception
@@ -462,9 +462,9 @@ public class DseHandshakeTest
                                                   thirdFrom(otherRack)));
             assertAccepted(refusedWith(dc, plainFirstMessage(DseCompat.DSE_DIALECT), thirdFrom(otherRack)), otherRack);
 
-            // two peers gossip the same listen address: the one of the other rack decides
+            // two peers gossip the same listen address
             gossipListenAddressAsInternalIp(local, listen);
-            assertRefusedBeforeAnswer(refusedWith(rack, plainFirstMessage(DseCompat.DSE_DIALECT), thirdFrom(local)));
+            assertAccepted(refusedWith(rack, plainFirstMessage(DseCompat.DSE_DIALECT), thirdFrom(local)), local);
         }
         finally
         {

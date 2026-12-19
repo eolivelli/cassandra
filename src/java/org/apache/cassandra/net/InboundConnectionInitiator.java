@@ -64,6 +64,7 @@ import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.OutboundConnectionSettings.Framing;
+import org.apache.cassandra.nodes.IPeerInfo;
 import org.apache.cassandra.nodes.Nodes;
 import org.apache.cassandra.security.ISslContextFactory;
 import org.apache.cassandra.security.SSLFactory;
@@ -411,7 +412,7 @@ public class InboundConnectionInitiator
 
         /**
          * A pre-4.0 first message (DSE mode): refused unanswered for streaming, a version below 3.0 or encryption
-         * ({@link #pre40EncryptionCheckAddresses}); otherwise answered with the dialect, awaiting the third message.
+         * ({@link #isPre40EncryptionRequired}); otherwise answered with the dialect, awaiting the third message.
          */
         private void initiatePre40(ChannelHandlerContext ctx)
         {
@@ -436,8 +437,7 @@ public class InboundConnectionInitiator
                 return;
             }
 
-            if (pre40EncryptionCheckAddresses(remote).stream().anyMatch(this::isEncryptionRequired)
-                && !isChannelEncrypted(ctx))
+            if (!isChannelEncrypted(ctx) && isPre40EncryptionRequired(remote))
             {
                 logger.warn("peer {} attempted to establish an unencrypted pre-4.0 connection", remote);
                 failHandshake(ctx);
@@ -468,15 +468,30 @@ public class InboundConnectionInitiator
         }
 
         /**
+         * Whether a pre-4.0 first message must come encrypted: when it must for each of the addresses it is evaluated on
+         * ({@link #pre40EncryptionCheckAddresses}). A plain-text connection from an address that peers in several data
+         * centers have, such as a private address of the same VPC range in each region with Ec2MultiRegionSnitch, comes
+         * from the one that may connect in plain text; its third message is checked on its broadcast address.
+         */
+        private boolean isPre40EncryptionRequired(InetSocketAddress remote)
+        {
+            for (InetAddressAndPort address : pre40EncryptionCheckAddresses(remote))
+            {
+                if (!isEncryptionRequired(address))
+                    return false;
+            }
+            return true;
+        }
+
+        /**
          * The addresses the encryption requirement of a pre-4.0 first message is evaluated on, as the snitch knows the
-         * peers ({@code internode_encryption: dc} or {@code rack}); encryption is required if it is for any of them:
-         * the broadcast addresses of the known peers whose address, the listen address they gossip
-         * ({@code INTERNAL_ADDRESS_AND_PORT}, else {@code INTERNAL_IP}) or their saved preferred IP is the socket's
-         * source IP address. A peer connects from its listen address when it differs from its broadcast address
-         * (Ec2MultiRegionSnitch within a region, GossipingPropertyFileSnitch with {@code prefer_local}); after a
-         * restart, before any gossip, the preferred IP saved for it (imported from DSE's nodes file) is that address.
-         * For a source address of no known peer, that address, with the default storage port: the source port is
-         * ephemeral.
+         * peers ({@code internode_encryption: dc} or {@code rack}): the broadcast addresses of the known peers whose
+         * address, the listen address they gossip ({@code INTERNAL_ADDRESS_AND_PORT}, else {@code INTERNAL_IP}) or
+         * their saved preferred IP is the socket's source IP address. A peer connects from its listen address when it
+         * differs from its broadcast address (Ec2MultiRegionSnitch within a region, GossipingPropertyFileSnitch with
+         * {@code prefer_local}); after a restart, before any gossip, the preferred IP saved for it (imported from DSE's
+         * nodes file) is that address. For a source address of no known peer, that address, with the default storage
+         * port: the source port is ephemeral.
          */
         @VisibleForTesting
         static Set<InetAddressAndPort> pre40EncryptionCheckAddresses(InetSocketAddress remote)
@@ -488,10 +503,12 @@ public class InboundConnectionInitiator
                 if (peer.getAddress().equals(source) || source.equals(gossipedListenAddress(peer)))
                     peers.add(peer);
             }
-            Nodes.peers().get()
-                 .filter(peer -> peer.isExisting() && peer.getPreferredAddressAndPort() != null
-                                 && peer.getPreferredAddressAndPort().getAddress().equals(source))
-                 .forEach(peer -> peers.add(peer.getPeerAddressAndPort()));
+            for (IPeerInfo peer : Nodes.peers().all())
+            {
+                InetAddressAndPort preferred = peer.getPreferredAddressAndPort();
+                if (peer.isExisting() && preferred != null && preferred.getAddress().equals(source))
+                    peers.add(peer.getPeerAddressAndPort());
+            }
             return peers.isEmpty() ? Set.of(InetAddressAndPort.getByAddress(source)) : peers;
         }
 
