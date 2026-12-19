@@ -66,7 +66,8 @@ public final class SystemKeyspacesFiltering
                                                                                 SystemKeyspace.LEGACY_PEERS,
                                                                                 SystemKeyspace.PEERS_V2);
 
-    // system tables whose first partition key column is a keyspace name: only the rows of describable keyspaces
+    // system tables whose first partition key column is a keyspace name: only the rows of describable keyspaces;
+    // DSE returns no row of sstable_activity, reading its whole composite partition key as the keyspace name
     private static final Set<String> KEYSPACE_SYSTEM_TABLES = ImmutableSet.of(SystemKeyspace.LEGACY_SSTABLE_ACTIVITY,
                                                                               SystemKeyspace.SSTABLE_ACTIVITY_V2,
                                                                               SystemKeyspace.LEGACY_SIZE_ESTIMATES,
@@ -196,6 +197,7 @@ public final class SystemKeyspacesFiltering
         if (!(schema || (system && !UNFILTERED_SYSTEM_TABLES.contains(table.name))) || !state.isOrdinaryUser())
             return filter;
 
+        // as in DSE, also for a user granted SELECT on the table
         if (system && !KEYSPACE_SYSTEM_TABLES.contains(table.name))
             return RowFilter.REJECT_ALL;
         ColumnMetadata column = schema && TABLE_SCHEMA_TABLES.contains(table.name) ? table.clusteringColumns().get(0)

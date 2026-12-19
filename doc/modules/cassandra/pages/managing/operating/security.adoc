@@ -374,10 +374,11 @@ that must see a keyspace, its creator included, or they do not see it. Clusters 
 
 The role reads `system.local`, `system.peers` and `system.peers_v2` in full, and the `system` tables about keyspaces
 (`size_estimates`, `table_estimates`, `IndexInfo`, `built_views`, `sstable_activity`, `sstable_activity_v2`,
-`available_ranges`, `available_ranges_v2`, `view_builds_in_progress`) without a grant, filtered the same way; DSE
-returns no rows of `sstable_activity`. In `system_schema` it sees only these `system` tables. Its reads of the other
-`system` tables return no rows, even with a grant. The tables of `system_traces` need a `SELECT` grant, as in DSE,
-and their rows are not filtered.
+`available_ranges`, `available_ranges_v2`, `view_builds_in_progress`) without a grant, filtered the same way. DSE
+lists `sstable_activity` among these tables too but returns none of its rows: its filter reads the whole composite
+partition key (keyspace, table, generation) as a keyspace name, which never matches. In `system_schema` it sees only
+these `system` tables. Its reads of the other `system` tables return no rows, even with a grant, as in DSE. The
+tables of `system_traces` need a `SELECT` grant, as in DSE, and their rows are not filtered.
 
 The setting does not hide the virtual keyspaces (`system_views`, `system_virtual_schema`), some of whose tables
 name keyspaces and tables to the roles granted `SELECT` on them, `USE` of a hidden keyspace, `DESCRIBE CLUSTER`,
