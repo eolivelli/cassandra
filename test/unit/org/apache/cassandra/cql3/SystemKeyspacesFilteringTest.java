@@ -17,14 +17,18 @@ package org.apache.cassandra.cql3;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import com.google.common.collect.ImmutableSet;
+import com.google.common.util.concurrent.Uninterruptibles;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.BeforeClass;
@@ -67,7 +71,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -423,6 +429,56 @@ public class SystemKeyspacesFilteringTest extends CQLTester
     public static void awaitCreatorEventDecided() throws InterruptedException
     {
         assertTrue(CREATOR_EVENT_DECIDED.await(10, TimeUnit.SECONDS));
+    }
+
+    @Test
+    public void testSchemaChangeEventsCoalesced() throws Throwable
+    {
+        CountDownLatch blocking = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(1);
+        List<String> delivered = Collections.synchronizedList(new ArrayList<>());
+        List<Predicate<ClientState>> receivers = Collections.synchronizedList(new ArrayList<>());
+
+        SystemKeyspacesFiltering.dispatch(new Event.SchemaChange(Event.SchemaChange.Change.CREATED, "ksf_blocking"),
+                                          receives -> {
+                                              blocking.countDown();
+                                              Uninterruptibles.awaitUninterruptibly(release);
+                                          });
+        assertTrue(blocking.await(10, TimeUnit.SECONDS));
+
+        // with the first event being sent, the deliveries of equal events dispatched in a row share one task
+        Event.SchemaChange e = new Event.SchemaChange(Event.SchemaChange.Change.CREATED, "ksf_e");
+        Event.SchemaChange equal = new Event.SchemaChange(Event.SchemaChange.Change.CREATED, "ksf_e");
+        Event.SchemaChange f = new Event.SchemaChange(Event.SchemaChange.Change.CREATED, "ksf_f");
+        SystemKeyspacesFiltering.dispatch(e, record("E A", delivered, receivers));
+        SystemKeyspacesFiltering.dispatch(e, record("E B", delivered, receivers).andThen(receives -> {
+            throw new RuntimeException("injected delivery failure");
+        }));
+        SystemKeyspacesFiltering.dispatch(equal, record("E' A", delivered, receivers));
+        SystemKeyspacesFiltering.dispatch(equal, record("E' B", delivered, receivers));
+        SystemKeyspacesFiltering.dispatch(f, record("F A", delivered, receivers));
+        SystemKeyspacesFiltering.dispatch(e, record("E A", delivered, receivers).andThen(receives -> done.countDown()));
+        release.countDown();
+        assertTrue(done.await(10, TimeUnit.SECONDS));
+
+        // a failed delivery does not stop the following ones; an event equal to one before another is not merged
+        assertEquals(List.of("E A", "E B", "E' A", "E' B", "F A", "E A"), delivered);
+        for (int i = 1; i < 4; i++)
+            assertSame(receivers.get(0), receivers.get(i));
+        assertNotSame(receivers.get(0), receivers.get(4));
+        assertNotSame(receivers.get(0), receivers.get(5));
+        assertNotSame(receivers.get(4), receivers.get(5));
+    }
+
+    private static Consumer<Predicate<ClientState>> record(String delivery,
+                                                           List<String> delivered,
+                                                           List<Predicate<ClientState>> receivers)
+    {
+        return receives -> {
+            delivered.add(delivery);
+            receivers.add(receives);
+        };
     }
 
     @Test

@@ -201,7 +201,18 @@ public final class SystemKeyspacesFiltering
             Predicate<ClientState> receives = state -> receivers.computeIfAbsent(state.getUser(),
                                                                                  user -> receives(state, event.keyspace));
             for (Consumer<Predicate<ClientState>> delivery : deliveries)
-                delivery.accept(receives);
+            {
+                try
+                {
+                    delivery.accept(receives);
+                }
+                catch (Throwable t)
+                {
+                    // a failed delivery must not stop the deliveries to the other Servers and of the equal events
+                    JVMStabilityInspector.inspectThrowable(t);
+                    noSpamLogger.warn("Failed to send a schema change of keyspace {}", event.keyspace, t);
+                }
+            }
         }
     }
 
