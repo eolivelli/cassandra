@@ -34,6 +34,7 @@ import org.apache.cassandra.ServerTestUtils;
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.schema.Schema;
@@ -398,6 +399,28 @@ public class GrantAndRevokeTest extends CQLTester
         executeNet("GRANT SELECT, MODIFY ON TABLE " + table + " TO " + user);
         executeNet("REVOKE MODIFY ON TABLE " + table + " FROM " + user);
         assertRowsNet(executeNet("LIST ALL PERMISSIONS ON TABLE " + table + " OF " + user), row(user, user, "<table " + table + ">", "SELECT"));
+        executeNet("DROP TABLE " + table);
+
+        executeNet("CREATE TABLE " + table + " (pk int PRIMARY KEY, val int)");
+        assertRowsNet(executeNet("LIST ALL PERMISSIONS ON TABLE " + table + " OF " + user));
+    }
+
+    @Test
+    public void testGrantRestoresResourceIndexEntry() throws Throwable
+    {
+        useSuperUser();
+
+        executeNet(String.format("CREATE ROLE %s WITH LOGIN = TRUE AND password='%s'", user, pass));
+        String tableName = createTable(KEYSPACE_PER_TEST, "CREATE TABLE %s (pk int PRIMARY KEY, val int)");
+        String table = KEYSPACE_PER_TEST + '.' + tableName;
+        executeNet("GRANT SELECT ON TABLE " + table + " TO " + user);
+        // as a REVOKE ALL on a node that does not keep the entry of a role with permissions left
+        QueryProcessor.executeInternal(String.format("DELETE FROM %s.%s WHERE resource = '%s' AND role = '%s'",
+                                                     SchemaConstants.AUTH_KEYSPACE_NAME,
+                                                     AuthKeyspace.RESOURCE_ROLE_INDEX,
+                                                     DataResource.table(KEYSPACE_PER_TEST, tableName).getName(),
+                                                     user));
+        executeNet("GRANT SELECT ON TABLE " + table + " TO " + user);
         executeNet("DROP TABLE " + table);
 
         executeNet("CREATE TABLE " + table + " (pk int PRIMARY KEY, val int)");

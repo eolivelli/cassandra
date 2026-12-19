@@ -323,11 +323,10 @@ public class CassandraAuthorizer implements IAuthorizer
         }
 
         if (!names.isEmpty())
-        {
             modifyRolePermissions(names, resource, grantee, "+");
-            if (maintainsResourceIndex())
-                addLookupEntry(resource, grantee);
-        }
+        // also when the role had them all: restores an entry that a concurrent REVOKE, or one on an older node, deleted
+        if ((!names.isEmpty() || !storedNames.isEmpty()) && maintainsResourceIndex())
+            addLookupEntry(resource, grantee);
 
         return nonExistingPermissions;
     }
