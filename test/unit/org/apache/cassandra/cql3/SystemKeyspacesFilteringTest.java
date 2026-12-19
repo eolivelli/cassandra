@@ -30,9 +30,12 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
+import com.datastax.driver.core.PagingState;
 import com.datastax.driver.core.PreparedStatement;
 import com.datastax.driver.core.ResultSet;
 import com.datastax.driver.core.Row;
+import com.datastax.driver.core.SimpleStatement;
+import com.datastax.driver.core.Statement;
 import com.datastax.driver.core.exceptions.InvalidQueryException;
 import com.datastax.driver.core.exceptions.UnauthorizedException;
 import org.apache.cassandra.auth.AuthenticatedUser;
@@ -274,6 +277,21 @@ public class SystemKeyspacesFilteringTest extends CQLTester
     }
 
     @Test
+    public void testDescribePagingStopsWhenGrantsChange() throws Throwable
+    {
+        useUser(USER, PASSWORD);
+        PagingState pagingState = sessionNet().execute(describeKeyspaces()).getExecutionInfo().getPagingState();
+        sessionNet().execute(describeKeyspaces().setPagingState(pagingState));
+
+        useSuperUser();
+        executeNet(format("GRANT DESCRIBE ON KEYSPACE %s TO %s", hidden, USER));
+        useUser(USER, PASSWORD);
+        assertThatThrownBy(() -> sessionNet().execute(describeKeyspaces().setPagingState(pagingState)))
+        .isInstanceOf(InvalidQueryException.class)
+        .hasMessageContaining("The schema has changed since the previous page");
+    }
+
+    @Test
     public void testTraces() throws Throwable
     {
         // the tables of system_traces need a grant of their own, as in DSE
@@ -380,6 +398,11 @@ public class SystemKeyspacesFilteringTest extends CQLTester
             String table = createTable(hidden, TABLE_CQL);
             assertEquals(tableCreated(hidden, table), handler.queue.poll(10, TimeUnit.SECONDS));
         }
+    }
+
+    private static Statement describeKeyspaces()
+    {
+        return new SimpleStatement("DESCRIBE KEYSPACES").setFetchSize(1);
     }
 
     private static Event tableCreated(String keyspace, String table)
