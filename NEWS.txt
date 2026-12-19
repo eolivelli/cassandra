@@ -155,6 +155,10 @@ Upgrading
       nb ones as they are; with bti selected (HCD_1 only) it rewrites both at bti cc. A tool whose cassandra.yaml has
       no storage_compatibility_mode writes as a node with that file runs, in HCD_1; a client without the property
       still writes as in NONE.
+    - After an upgrade from DSE 6.8 or 6.9, a role can no longer set MBean attributes through a DSE UPDATE granted on
+      MBeans, which DSE's GRANT ALL ON ALL MBEANS writes: this release checks MODIFY there and reads DSE's UPDATE only
+      on data resources (dsepreflight warns DSE_ONLY_PERMISSION). Once every node runs storage_compatibility_mode
+      UPGRADING, GRANT MODIFY ON ALL MBEANS, or on the MBeans needed, to the roles that set attributes through JMX.
 
 5.0.7
 ======
