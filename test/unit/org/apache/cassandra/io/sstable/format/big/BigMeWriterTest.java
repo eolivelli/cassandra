@@ -432,7 +432,9 @@ public class BigMeWriterTest extends CQLTester
     /**
      * The scrub of the same sstable, which validates the data ({@code nodetool scrub}'s default), fails rather than
      * skipping the partitions it cannot write, which would lose their data, and leaves the sstable in place; so does a
-     * garbage collection, without the disk failure policy.
+     * garbage collection, without the disk failure policy. The bti scrubber rethrows the same way, but no bti sstable
+     * reaches a node in {@code DSE_5_1}: it writes big only, its start refuses bti sstables, and it refuses
+     * entire-sstable streams of them and imports.
      */
     @Test
     public void aDse51SSTableWithCellsNewerThanTheDropOfTheirColumnIsNotScrubbed() throws Throwable
