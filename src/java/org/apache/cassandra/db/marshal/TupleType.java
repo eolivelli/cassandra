@@ -124,7 +124,9 @@ public class TupleType extends MultiCellCapableType<ByteBuffer>
         {
             ByteBuffer path = cell.path().get(0);
             nameComparator().validate(path);
-            Short fieldPosition = nameComparator().getSerializer().deserialize(path);
+            short fieldPosition = nameComparator().getSerializer().deserialize(path);
+            if (fieldPosition < 0 || fieldPosition >= size())
+                throw new MarshalException("field position " + fieldPosition + " out of range for " + this);
             type(fieldPosition).validate(cell.value(), cell.accessor());
         }
         else
