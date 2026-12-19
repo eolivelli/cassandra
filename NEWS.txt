@@ -125,17 +125,14 @@ New features
 
 Upgrading
 ---------
-    - GRANT ALL and REVOKE ALL by a role that is not a superuser grant or revoke the permissions of the resource the
-      role holds there (directly, through its roles or on a parent resource) and warn about the others, instead of
-      failing unless it holds them all. AUTHORIZE on the resource is still needed, and a list of permissions still
-      needs each of them. The new cassandra.yaml setting grant_all_held_permissions (default true) set to false
-      restores the failure.
     - DESCRIBE is a permission of keyspaces and of ALL KEYSPACES, as in DataStax Enterprise 6.8 and 6.9: GRANT and
       REVOKE DESCRIBE ON KEYSPACE <ks> or ON ALL KEYSPACES are accepted, GRANT ALL on a keyspace or on ALL KEYSPACES
-      and the automatic grants to the creator of a keyspace include it, and LIST PERMISSIONS shows it. The DESCRIBE
-      grants DSE 6 made on keyspaces are kept. In a mixed cluster, nodes of earlier releases read these grants, but
-      their GRANT ALL does not write DESCRIBE on keyspaces and they refuse REVOKE DESCRIBE ON KEYSPACE; DROP KEYSPACE
-      removes them on every node.
+      and the automatic grants to the creator of a keyspace include it, and LIST PERMISSIONS shows it. GRANT ALL and
+      REVOKE ALL there by a role that is not a superuser and has no DESCRIBE, such as one granted ALL before this
+      release, leave DESCRIBE out (GRANT ALL with a client warning); such a REVOKE ALL is refused when the role it
+      revokes from has DESCRIBE there. The DESCRIBE grants DSE 6 made on keyspaces are kept. In a mixed cluster,
+      nodes of earlier releases read these grants, but their GRANT ALL does not write DESCRIBE on keyspaces and they
+      refuse REVOKE DESCRIBE ON KEYSPACE; DROP KEYSPACE removes them on every node.
     - Breaking change in CQL LIKE patterns: every '%' is now a wildcard wherever it appears (previously only the
       leading and trailing ones), '_' is now a single-character wildcard (previously a literal character), and a
       pattern without wildcards matches only equal values. Queries whose pattern contains '_' or an inner '%' may

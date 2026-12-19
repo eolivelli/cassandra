@@ -19,6 +19,7 @@ package org.apache.cassandra.cql3.statements;
 
 import java.util.Collections;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.apache.cassandra.audit.AuditLogContext;
 import org.apache.cassandra.audit.AuditLogEntryType;
@@ -63,14 +64,29 @@ public class GrantPermissionsStatement extends PermissionsManagementStatement
     public ResultMessage execute(ClientState state) throws RequestValidationException, RequestExecutionException
     {
         IAuthorizer authorizer = DatabaseDescriptor.getAuthorizer();
-        Set<Permission> requested = permissionsToManage(state, "granted");
+        Set<Permission> requested = permissionsToManage(state);
+        if (requested.size() < permissions.size())
+            ClientWarn.instance.warn(String.format("DESCRIBE not granted: %s does not hold it on %s or any of its " +
+                                                   "parents",
+                                                   state.getUser().getName(),
+                                                   resource));
         Set<Permission> granted = authorizer.grant(state.getUser(), requested, resource, grantee);
 
-        if (!granted.equals(requested))
+        // We want to warn the client if all the specified permissions have not been granted and the client did
+        // not specify ALL in the query.
+        if (!granted.equals(requested) && !permissions.equals(Permission.ALL))
+        {
+            String permissionsStr = requested.stream()
+                                               .filter(permission -> !granted.contains(permission))
+                                               .sorted(Permission::compareTo) // guarantee the order for testing
+                                               .map(Permission::name)
+                                               .collect(Collectors.joining(", "));
+
             ClientWarn.instance.warn(String.format("Role '%s' was already granted %s on %s",
                                                    grantee.getRoleName(),
-                                                   missing(requested, granted),
+                                                   permissionsStr,
                                                    resource));
+        }
 
         return null;
     }

@@ -580,6 +580,10 @@ and all roles in the system with a `LIST ROLES` statement.
 When the `GRANT ALL` form is used, the appropriate set of permissions is
 determined automatically based on the target resource.
 
+`GRANT ALL` and `REVOKE ALL` on a keyspace or on `ALL KEYSPACES` by a role that is not a superuser leave out
+`DESCRIBE` when that role does not have it, such as a role granted `ALL` there before `DESCRIBE` was a permission of
+keyspaces. `GRANT ALL` then warns, and `REVOKE ALL` is refused when the role it revokes from has `DESCRIBE`.
+
 ==== Automatic Granting
 
 When a resource is created, via a `CREATE KEYSPACE`, `CREATE TABLE`,

@@ -20,8 +20,6 @@ package org.apache.cassandra.cql3.statements;
 import java.util.EnumSet;
 import java.util.Set;
 
-import com.google.common.base.Joiner;
-
 import org.apache.cassandra.auth.*;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.QueryOptions;
@@ -31,7 +29,6 @@ import org.apache.cassandra.exceptions.RequestExecutionException;
 import org.apache.cassandra.exceptions.RequestValidationException;
 import org.apache.cassandra.exceptions.UnauthorizedException;
 import org.apache.cassandra.service.ClientState;
-import org.apache.cassandra.service.ClientWarn;
 import org.apache.cassandra.service.DseUpgradeGuards;
 import org.apache.cassandra.service.QueryState;
 import org.apache.cassandra.transport.Dispatcher;
@@ -92,46 +89,27 @@ public abstract class PermissionsManagementStatement extends AuthorizationStatem
         // check that the user has AUTHORIZE permission on the resource or its parents, otherwise reject GRANT/REVOKE.
         state.ensurePermission(Permission.AUTHORIZE, resource);
 
-        // with grant_all_held_permissions, ALL acts on the permissions the user holds, AUTHORIZE among them
-        if (all && DatabaseDescriptor.getGrantAllHeldPermissions())
-            return;
-
         // check that the user has [a single permission or all in case of ALL] on the resource or its parents.
-        for (Permission p : permissions)
+        for (Permission p : permissionsToManage(state))
             state.ensurePermission(p, resource);
     }
 
-    // the permissions to grant or revoke; a client warning names those of ALL the user does not hold
-    protected Set<Permission> permissionsToManage(ClientState state, String action)
+    /**
+     * The permissions to grant or revoke. {@code ALL} on a data resource leaves out {@code DESCRIBE} when the user does
+     * not hold it there: roles granted all the permissions of a keyspace or of {@code ALL KEYSPACES} before
+     * {@code DESCRIBE} was one of them lack it.
+     */
+    protected Set<Permission> permissionsToManage(ClientState state)
     {
-        if (!all || !DatabaseDescriptor.getGrantAllHeldPermissions())
+        if (!all
+            || !(resource instanceof DataResource)
+            || !permissions.contains(Permission.DESCRIBE)
+            || state.hasPermission(Permission.DESCRIBE, resource))
             return permissions;
 
-        Set<Permission> held = EnumSet.noneOf(Permission.class);
-        for (Permission p : permissions)
-        {
-            // AUTHORIZE stays required, as when the statement was authorized
-            if (p == Permission.AUTHORIZE)
-                state.ensurePermission(p, resource);
-            else if (!state.hasPermission(p, resource))
-                continue;
-            held.add(p);
-        }
-        if (held.size() < permissions.size())
-            ClientWarn.instance.warn(String.format("%s not %s: %s does not hold them on %s or any of its parents",
-                                                   missing(permissions, held), action, state.getUser().getName(),
-                                                   resource));
-        return held;
-    }
-
-    // the permissions not in done, in their declaration order
-    protected static String missing(Set<Permission> permissions, Set<Permission> done)
-    {
-        Set<Permission> missing = EnumSet.noneOf(Permission.class);
-        for (Permission p : permissions)
-            if (!done.contains(p))
-                missing.add(p);
-        return Joiner.on(", ").join(missing);
+        Set<Permission> withoutDescribe = EnumSet.copyOf(permissions);
+        withoutDescribe.remove(Permission.DESCRIBE);
+        return withoutDescribe;
     }
 
     @Override

@@ -295,11 +295,6 @@ cidr_authorizer:
 # move back up to the root. See CASSANDRA-17016 for details.
 # traverse_auth_from_root: false
 
-# Whether GRANT ALL and REVOKE ALL by a role that is not a superuser grant or revoke the permissions it holds on the
-# resource, with a warning naming the others, rather than failing unless it holds them all. It still needs AUTHORIZE
-# there. Lists of permissions need each of them.
-# grant_all_held_permissions: true
-
 # Validity period for roles cache (fetching granted roles can be an expensive
 # operation depending on the role manager, CassandraRoleManager is one example)
 # Granted roles are cached for authenticated sessions in AuthenticatedUser and
