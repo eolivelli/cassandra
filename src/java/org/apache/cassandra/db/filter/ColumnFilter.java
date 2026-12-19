@@ -234,10 +234,7 @@ public abstract class ColumnFilter
      * A filter that fetches all regular columns and queries {@code queried}. In the DSE 6 modes it is the filter DSE
      * coordinators send: DSE 6.8 and 6.9 replicas read the static columns that a filter fetching every column doesn't
      * query from memtables only, so a read that returns static content queries them all, and another fetches only the
-     * queried ones unless it queries them all: it then fetches every column, as such a filter reads back at version 11.
-     * In DSE_5_1 it always fetches every static column: a DSE 5.1 replica (such as a node rolled back) reads every static
-     * column of a filter fetching all regular columns, and fails to serialize a static row holding a column that the
-     * fetched columns leave out.
+     * queried ones, and only the selected elements of a static collection, as DSE 6 replicas do.
      */
     private static ColumnFilter fetchingAllRegulars(
         TableMetadata metadata,
@@ -245,11 +242,14 @@ public abstract class ColumnFilter
         SortedSetMultimap<ColumnIdentifier, ColumnSubselection> subSelections,
         boolean returnStaticContentOnPartitionWithNoRows)
     {
-        StorageCompatibilityMode mode = StorageCompatibilityMode.current();
-        boolean dse6 = mode.isDse6();
-        if (!returnStaticContentOnPartitionWithNoRows
-            && (dse6 ? !queried.statics.containsAll(metadata.staticColumns())
-                     : !mode.isDse51() && !isUpgradingFromVersionLowerThan50()))
+        // in DSE_5_1 every static column: a DSE 5.1 replica (such as a node rolled back) reads every static column of a
+        // filter fetching all regular columns, and fails to serialize a static row holding a column that the fetched
+        // columns leave out
+        if (StorageCompatibilityMode.current().isDse51())
+            return SelectionColumnFilter.newInstance(FetchingStrategy.ALL_COLUMNS, metadata, queried, subSelections);
+
+        boolean dse6 = StorageCompatibilityMode.current().isDse6();
+        if (!returnStaticContentOnPartitionWithNoRows && (dse6 || !isUpgradingFromVersionLowerThan50()))
             return SelectionColumnFilter.newInstance(FetchingStrategy.ALL_REGULARS_AND_QUERIED_STATICS_COLUMNS,
                                                      metadata, queried, subSelections);
 
@@ -816,10 +816,7 @@ public abstract class ColumnFilter
             if (s.isEmpty())
                 return null;
 
-            // DSE 6 fetches only the selected cells of a static column
-            boolean isFetched = fetchingStrategy.fetchesAllColumns(column.isStatic())
-                                && !(column.isStatic() && StorageCompatibilityMode.current().isDse6());
-            return new Tester(isFetched, s.iterator());
+            return new Tester(fetchingStrategy.fetchesAllColumns(column.isStatic()), s.iterator());
         }
 
         @Override
@@ -1006,10 +1003,12 @@ public abstract class ColumnFilter
                 if (!hasQueried)
                     return new WildCardColumnFilter(fetched);
 
-                // pre-4.0 (CASSANDRA-12768), and so in the DSE 6 dialect, fetching all regular columns fetched all
-                // static columns too; the sender does not have a FETCH_ALL_STATICS bit to say so, but from version 11
-                // lists the fetched static columns, which DSE 6 coordinators limit to the queried ones
-                if (DseCompat.isPre40Layout(version) && fetched.statics.containsAll(metadata.staticColumns()))
+                // pre-4.0 (CASSANDRA-12768) fetching all regular columns fetched all static columns too; the sender
+                // does not have a FETCH_ALL_STATICS bit to say so, but from version 11 lists the fetched static
+                // columns. DSE 6 lists only the queried ones and never reads the cells of a static complex column
+                // outside its selection, even when it queries every static column.
+                if (DseCompat.isPre40Layout(version) && fetched.statics.containsAll(metadata.staticColumns())
+                    && !(version == MessagingService.VERSION_3014 && DseCompat.isDse6()))
                     return new SelectionColumnFilter(FetchingStrategy.ALL_COLUMNS, queried, fetched, subSelections);
 
                 if (!isFetchAllStatics)

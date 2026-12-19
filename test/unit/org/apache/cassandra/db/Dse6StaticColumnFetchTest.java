@@ -29,6 +29,7 @@ import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.db.rows.CellPath;
+import org.apache.cassandra.db.rows.ComplexColumnData;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.io.util.DataInputBuffer;
@@ -40,6 +41,7 @@ import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.utils.StorageCompatibilityMode.DSE_6_8;
 import static org.apache.cassandra.utils.StorageCompatibilityMode.DSE_6_9;
+import static org.apache.cassandra.utils.StorageCompatibilityMode.UPGRADING;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -92,26 +94,73 @@ public class Dse6StaticColumnFetchTest extends CQLTester
         }
     }
 
+    /**
+     * Elements of a static collection, read with the filter this node builds as a coordinator and with the one a DSE 6
+     * coordinator sends, from a memtable and from an sstable: a replica's data and digest hold the selected element
+     * only, as a DSE 6 replica's do, so its digest is that of a partition holding only that element. A replica in
+     * UPGRADING reads the filter of a coordinator in a DSE 6 mode the same way.
+     */
     @Test
-    public void testFlushedStaticCollectionReadForSomeElements() throws Throwable
+    public void testStaticCollectionReadForSomeElements() throws Throwable
     {
-        createTable("CREATE TABLE %s (k int, c int, s map<int, int> static, v int, PRIMARY KEY (k, c))");
-        execute("INSERT INTO %s (k, c, s, v) VALUES (0, 0, {1: 10, 2: 20}, 3)");
-        flush();
+        String table = "CREATE TABLE %s (k int, c int, s map<int, int> static, v int, PRIMARY KEY (k, c))";
+        String both = createTable(table);
+        execute("INSERT INTO %s (k, c, s, v) VALUES (0, 0, {1: 10, 2: 20}, 3) USING TIMESTAMP 1");
+        String selectedOnly = createTable(table);
+        execute("INSERT INTO %s (k, c, s, v) VALUES (0, 0, {1: 10}, 3) USING TIMESTAMP 1");
+        ColumnMetadata s = currentTableMetadata().getColumn(ByteBufferUtil.bytes("s"));
 
-        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ DSE_6_8, DSE_6_9 })
+        assertSelectedElementsRead(s, both, selectedOnly);
+        flush(KEYSPACE, both, selectedOnly);
+        assertSelectedElementsRead(s, both, selectedOnly);
+    }
+
+    private void assertSelectedElementsRead(ColumnMetadata s, String both, String selectedOnly) throws Throwable
+    {
+        for (String select : new String[]{ "SELECT s[1] FROM " + KEYSPACE + ".%s WHERE k = 0 AND c >= 0",
+                                           "SELECT v, s[1] FROM " + KEYSPACE + ".%s WHERE k = 0 AND c = 0" })
         {
-            DatabaseDescriptor.setStorageCompatibilityMode(mode);
-            ReadCommand command = parseReadCommand("SELECT s[1] FROM %s WHERE k = 0 AND c >= 0");
-            ReadCommand received = atVersion11(command);
-            assertThat(digest(received)).isEqualTo(digest(command));
-            assertThat(received.columnFilter()).isEqualTo(command.columnFilter());
+            for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ DSE_6_8, DSE_6_9 })
+            {
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
+                ReadCommand command = parseReadCommand(String.format(select, both));
+                ReadCommand ofSelectedOnly = parseReadCommand(String.format(select, selectedOnly));
+                // the filter DSE 6 sends queries v too: its digest is compared with that of the same filter
+                ReadCommand[][] readsAndExpected = { { command, ofSelectedOnly },
+                                                     { atVersion11(command), ofSelectedOnly },
+                                                     { sentByDse6(command), sentByDse6(ofSelectedOnly) } };
+                for (ReadCommand[] readAndExpected : readsAndExpected)
+                {
+                    ReadCommand read = readAndExpected[0];
+                    ReadResponse data = atVersion11(response(read, MessagingService.VERSION_3014));
+                    assertSelectedElementOnly(s, select, read, data);
+                    assertThat(digest(read)).as(select).isEqualTo(digest(readAndExpected[1]));
+                }
+
+                DatabaseDescriptor.setStorageCompatibilityMode(UPGRADING);
+                ReadCommand received = atVersion(command, MessagingService.current_version);
+                assertSelectedElementOnly(s, select, received, response(received, MessagingService.current_version));
+                ReadCommand receivedOfSelectedOnly = atVersion(ofSelectedOnly, MessagingService.current_version);
+                assertThat(digest(received)).as(select).isEqualTo(digest(receivedOfSelectedOnly));
+            }
+        }
+    }
+
+    private static void assertSelectedElementOnly(ColumnMetadata s, String select, ReadCommand read, ReadResponse data)
+    {
+        try (UnfilteredPartitionIterator partitions = data.makeIterator(read);
+             UnfilteredRowIterator partition = partitions.next())
+        {
+            ComplexColumnData elements = partition.staticRow().getComplexColumnData(s);
+            assertThat(elements.cellsCount()).as(select).isEqualTo(1);
+            assertThat(Int32Type.instance.compose(elements.getCellByIndex(0).path().get(0))).isEqualTo(1);
         }
     }
 
     /**
-     * As DSE 6.8 and 6.9 do, a selection of an element of a static collection does not fetch its other elements: a
-     * partition whose only content is another element of that collection returns no row, from memtables and sstables.
+     * A selection of an element of a static collection that returns the static content of partitions without rows
+     * reads as in the other modes: a partition whose only content is another element of that collection returns a
+     * row without the element.
      */
     @Test
     public void testStaticCollectionHoldingAnotherElementOnly() throws Throwable
@@ -119,19 +168,13 @@ public class Dse6StaticColumnFetchTest extends CQLTester
         createTable("CREATE TABLE %s (k int, c int, s map<int, int> static, v int, PRIMARY KEY (k, c))");
         execute("UPDATE %s SET s[2] = 20 WHERE k = 0");
 
-        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ DSE_6_8, DSE_6_9 })
-        {
-            DatabaseDescriptor.setStorageCompatibilityMode(mode);
-            beforeAndAfterFlush(() -> {
-                assertEmpty(execute("SELECT s[1] FROM %s WHERE k = 0"));
-                ReadCommand received = atVersion11(parseReadCommand("SELECT s[1] FROM %s WHERE k = 0"));
-                try (ReadExecutionController controller = received.executionController();
-                     UnfilteredPartitionIterator partitions = received.executeLocally(controller))
-                {
-                    assertThat(partitions.hasNext()).isFalse();
-                }
-            });
-        }
+        beforeAndAfterFlush(() -> {
+            for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ DSE_6_8, DSE_6_9 })
+            {
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
+                assertRows(execute("SELECT s[1] FROM %s WHERE k = 0"), row((Object) null));
+            }
+        });
     }
 
     /**
@@ -196,14 +239,37 @@ public class Dse6StaticColumnFetchTest extends CQLTester
         return response(digestCommand, MessagingService.current_version).digest(digestCommand);
     }
 
+    /**
+     * {@code command}, a selection of {@code s[1]} with a clustering restriction, with the column filter DSE 6.8 and
+     * 6.9 coordinators send for it at version 11: header 0x06 ({@code HAS_QUERIED | HAS_SUB_SELECTIONS}), {@code s}
+     * and every regular column queried.
+     */
+    private static ReadCommand sentByDse6(ReadCommand command) throws IOException
+    {
+        SinglePartitionReadCommand read = (SinglePartitionReadCommand) command;
+        ByteBuffer bytes = ByteBufferUtil.hexToBytes("0601017301017601000173010400000001");
+        ColumnFilter sent;
+        try (DataInputBuffer in = new DataInputBuffer(bytes, false))
+        {
+            sent = ColumnFilter.serializer.deserialize(in, MessagingService.VERSION_3014, read.metadata());
+        }
+        return SinglePartitionReadCommand.create(read.metadata(), read.nowInSec(), sent, read.rowFilter(),
+                                                 read.limits(), read.partitionKey(), read.clusteringIndexFilter());
+    }
+
     private static ReadCommand atVersion11(ReadCommand command) throws IOException
+    {
+        return atVersion(command, MessagingService.VERSION_3014);
+    }
+
+    private static ReadCommand atVersion(ReadCommand command, int version) throws IOException
     {
         try (DataOutputBuffer out = new DataOutputBuffer())
         {
-            ReadCommand.serializer.serialize(command, out, MessagingService.VERSION_3014);
+            ReadCommand.serializer.serialize(command, out, version);
             try (DataInputBuffer in = new DataInputBuffer(out.buffer(), false))
             {
-                return ReadCommand.serializer.deserialize(in, MessagingService.VERSION_3014);
+                return ReadCommand.serializer.deserialize(in, version);
             }
         }
     }
