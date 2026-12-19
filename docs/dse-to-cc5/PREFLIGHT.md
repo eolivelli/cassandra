@@ -1048,8 +1048,8 @@ Schema inspection on DSE 5.1 (every change runs on DSE 5.1, before the first nod
   sstables of these tables without such a column, as DSE 5.1 does. The cells written before the drop are not read and
   go away with the rewrite. A cell with a timestamp newer than the drop (a `DROP ... USING TIMESTAMP` in the past, a
   client-supplied timestamp ahead of the drop) is read, and while the node runs `DSE_5_1` every rewrite of its sstable
-  fails and leaves the sstable in place: a compaction, a scrub (which stops rather than skip the partition),
-  `upgradesstables`, a cleanup, a garbage collection. The background compactions of the table retry and fail, and its
+  fails and leaves the sstable in place: a compaction, a scrub with or without its data validation (it stops rather
+  than skip the partition), `upgradesstables`, a cleanup, a garbage collection. The background compactions of the table retry and fail, and its
   sstables pile up. The error names the column: `Dropped column <column> has data newer than its drop, which the
   serialization header <columns> of an sstable written for DSE 5.1 leaves out: DSE 5.1 does not read its type
   <type>`. Once the node runs `UPGRADING`, these sstables are rewritten normally. Nothing to do when no write of the

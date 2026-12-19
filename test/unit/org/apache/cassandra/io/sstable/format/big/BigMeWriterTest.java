@@ -430,8 +430,9 @@ public class BigMeWriterTest extends CQLTester
     }
 
     /**
-     * The scrub of the same sstable fails rather than skipping the partitions it cannot write, which would lose their
-     * data, and leaves the sstable in place; so does a garbage collection, without the disk failure policy.
+     * The scrub of the same sstable, which validates the data ({@code nodetool scrub}'s default), fails rather than
+     * skipping the partitions it cannot write, which would lose their data, and leaves the sstable in place; so does a
+     * garbage collection, without the disk failure policy.
      */
     @Test
     public void aDse51SSTableWithCellsNewerThanTheDropOfTheirColumnIsNotScrubbed() throws Throwable
@@ -444,7 +445,8 @@ public class BigMeWriterTest extends CQLTester
         JVMStabilityInspector.setDiskErrorHandler(diskErrors::add);
         try
         {
-            assertThatThrownBy(() -> CompactionManager.instance.performScrub(cfs, new IScrubber.Options.Builder().build(), 1))
+            IScrubber.Options options = new IScrubber.Options.Builder().checkData().build();
+            assertThatThrownBy(() -> CompactionManager.instance.performScrub(cfs, options, 1))
             .rootCause()
             .isInstanceOf(UnwritableDroppedColumnException.class)
             .hasMessageStartingWith("Dropped column u has data newer than its drop");
@@ -463,6 +465,35 @@ public class BigMeWriterTest extends CQLTester
         assertThat(diskErrors).isEmpty();
         assertThat(cfs.getLiveSSTables()).containsExactly(dse);
         assertRowCount(execute("SELECT * FROM " + KS + ".t_dropped_u_early_scrub"), DseFixtures.COLLECTION_TABLE_COUNT_STAR);
+    }
+
+    /**
+     * In {@code UPGRADING} the same sstable is scrubbed, validating the data, and rewritten with the dropped column and
+     * its cells newer than the drop, each field of the non-frozen tuple the dropped UDT is typed as validated as its
+     * own type.
+     */
+    @Test
+    public void aDse51SSTableWithCellsNewerThanTheDropOfTheirColumnIsScrubbedInUpgrading() throws Throwable
+    {
+        ColumnFamilyStore cfs = withDse51SSTableAndUDropped("t_dropped_u_early_upgrading", " USING TIMESTAMP 1");
+        SSTableReader dse = Iterables.getOnlyElement(cfs.getLiveSSTables());
+        StorageCompatibilityMode mode = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.UPGRADING);
+        try
+        {
+            IScrubber.Options options = new IScrubber.Options.Builder().checkData().build();
+            assertThat(CompactionManager.instance.performScrub(cfs, options, 1))
+            .isEqualTo(CompactionManager.AllSSTableOpStatus.SUCCESSFUL);
+            SSTableReader scrubbed = Iterables.getOnlyElement(cfs.getLiveSSTables());
+            assertThat(scrubbed).isNotEqualTo(dse);
+            assertThat(scrubbed.header.columns()).anyMatch(c -> c.name.toString().equals("u") && c.isDropped());
+            assertRowCount(execute("SELECT * FROM " + KS + ".t_dropped_u_early_upgrading"),
+                           DseFixtures.COLLECTION_TABLE_COUNT_STAR);
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        }
     }
 
     /**
