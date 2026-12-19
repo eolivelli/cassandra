@@ -445,21 +445,28 @@ public class SystemKeyspacesFilteringTest extends CQLTester
                                               blocking.countDown();
                                               Uninterruptibles.awaitUninterruptibly(release);
                                           });
-        assertTrue(blocking.await(10, TimeUnit.SECONDS));
+        try
+        {
+            assertTrue(blocking.await(10, TimeUnit.SECONDS));
 
-        // with the first event being sent, the deliveries of equal events dispatched in a row share one task
-        Event.SchemaChange e = new Event.SchemaChange(Event.SchemaChange.Change.CREATED, "ksf_e");
-        Event.SchemaChange equal = new Event.SchemaChange(Event.SchemaChange.Change.CREATED, "ksf_e");
-        Event.SchemaChange f = new Event.SchemaChange(Event.SchemaChange.Change.CREATED, "ksf_f");
-        SystemKeyspacesFiltering.dispatch(e, record("E A", delivered, receivers));
-        SystemKeyspacesFiltering.dispatch(e, record("E B", delivered, receivers).andThen(receives -> {
-            throw new RuntimeException("injected delivery failure");
-        }));
-        SystemKeyspacesFiltering.dispatch(equal, record("E' A", delivered, receivers));
-        SystemKeyspacesFiltering.dispatch(equal, record("E' B", delivered, receivers));
-        SystemKeyspacesFiltering.dispatch(f, record("F A", delivered, receivers));
-        SystemKeyspacesFiltering.dispatch(e, record("E A", delivered, receivers).andThen(receives -> done.countDown()));
-        release.countDown();
+            // with the first event being sent, the deliveries of equal events dispatched in a row share one task
+            Event.SchemaChange e = new Event.SchemaChange(Event.SchemaChange.Change.CREATED, "ksf_e");
+            Event.SchemaChange equal = new Event.SchemaChange(Event.SchemaChange.Change.CREATED, "ksf_e");
+            Event.SchemaChange f = new Event.SchemaChange(Event.SchemaChange.Change.CREATED, "ksf_f");
+            SystemKeyspacesFiltering.dispatch(e, record("E A", delivered, receivers));
+            SystemKeyspacesFiltering.dispatch(e, record("E B", delivered, receivers).andThen(receives -> {
+                throw new RuntimeException("injected delivery failure");
+            }));
+            SystemKeyspacesFiltering.dispatch(equal, record("E' A", delivered, receivers));
+            SystemKeyspacesFiltering.dispatch(equal, record("E' B", delivered, receivers));
+            SystemKeyspacesFiltering.dispatch(f, record("F A", delivered, receivers));
+            SystemKeyspacesFiltering.dispatch(e, record("E A", delivered, receivers)
+                                                 .andThen(receives -> done.countDown()));
+        }
+        finally
+        {
+            release.countDown();
+        }
         assertTrue(done.await(10, TimeUnit.SECONDS));
 
         // a failed delivery does not stop the following ones; an event equal to one before another is not merged
