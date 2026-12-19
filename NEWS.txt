@@ -131,8 +131,9 @@ Upgrading
       REVOKE ALL there by a role that is not a superuser and has no DESCRIBE, such as one granted ALL before this
       release, leave DESCRIBE out (GRANT ALL with a client warning); such a REVOKE ALL is refused when the role it
       revokes from has DESCRIBE there. The DESCRIBE grants DSE 6 made on keyspaces are kept. In a mixed cluster,
-      nodes of earlier releases read these grants, but their GRANT ALL does not write DESCRIBE on keyspaces and they
-      refuse REVOKE DESCRIBE ON KEYSPACE; DROP KEYSPACE removes them on every node.
+      nodes of earlier releases read these grants, but their GRANT ALL does not write DESCRIBE on keyspaces, they
+      refuse REVOKE DESCRIBE ON KEYSPACE, and their REVOKE ALL ON KEYSPACE leaves DESCRIBE, which a later DROP
+      KEYSPACE does not remove either: run REVOKE on upgraded nodes.
     - Breaking change in CQL LIKE patterns: every '%' is now a wildcard wherever it appears (previously only the
       leading and trailing ones), '_' is now a single-character wildcard (previously a literal character), and a
       pattern without wildcards matches only equal values. Queries whose pattern contains '_' or an inner '%' may
