@@ -833,9 +833,11 @@ final class NodeInspector
                             ? layout.defaultAdvancedReplicationDirectories(dse51)
                             : List.of(Path.of(advrepDirectory));
         for (Path directory : advrep)
-            if (nonEmptyDirectory(directory))
-                findings.add(blocking("ADVANCED_REPLICATION", "the DSE Advanced Replication directory " + directory +
-                                                              " holds files"));
+            guarded("the DSE Advanced Replication directory " + directory, () -> {
+                if (nonEmptyDirectory(directory))
+                    findings.add(blocking("ADVANCED_REPLICATION", "the DSE Advanced Replication directory " +
+                                                                  directory + " holds files"));
+            });
 
         if (dse.isEmpty())
             return;
@@ -2266,15 +2268,20 @@ final class NodeInspector
         }
     }
 
+    /** Whether the directory {@code path} holds files; an absent one holds none. */
     private static boolean nonEmptyDirectory(Path path)
     {
         try (DirectoryStream<Path> entries = Files.newDirectoryStream(path))
         {
             return entries.iterator().hasNext();
         }
-        catch (IOException | RuntimeException e)
+        catch (NoSuchFileException e)
         {
             return false;
+        }
+        catch (IOException e)
+        {
+            throw new UncheckedIOException(e);
         }
     }
 

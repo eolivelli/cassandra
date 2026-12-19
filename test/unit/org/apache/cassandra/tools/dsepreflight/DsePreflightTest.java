@@ -547,6 +547,17 @@ public class DsePreflightTest
         .isEqualTo("the DSE Advanced Replication directory " + advrep + " holds files");
     }
 
+    /** An Advanced Replication directory that cannot be listed blocks. */
+    @Test
+    public void anAdvancedReplicationDirectoryThatCannotBeListedBlocks() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.editYaml("cassandra.yaml", yaml -> yaml.put("cdc_enabled", true));
+        Path advrep = Files.write(node.root.resolve("var/advrep"), new byte[]{ 1 });
+        assertThat(assertBlocked(run(node), "INSPECTION_ERROR").messages("INSPECTION_ERROR"))
+        .startsWith("the inspection of the DSE Advanced Replication directory " + advrep + " failed: ");
+    }
+
     /**
      * The directories DSE's cassandra.yaml does not set default to {@code <dse home>/data} for a tarball installation,
      * whose start script sets it, and to {@code /var/lib/cassandra} otherwise.
