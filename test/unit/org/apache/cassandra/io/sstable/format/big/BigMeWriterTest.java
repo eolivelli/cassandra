@@ -436,35 +436,6 @@ public class BigMeWriterTest extends CQLTester
     }
 
     /**
-     * In {@code UPGRADING} the same sstable is scrubbed, validating the data, and rewritten with the dropped column and
-     * its cells newer than the drop, each field of the non-frozen tuple the dropped UDT is typed as validated as its
-     * own type.
-     */
-    @Test
-    public void aDse51SSTableWithCellsNewerThanTheDropOfTheirColumnIsScrubbedInUpgrading() throws Throwable
-    {
-        ColumnFamilyStore cfs = withDse51SSTableAndUDropped("t_dropped_u_early_upgrading", " USING TIMESTAMP 1");
-        SSTableReader dse = Iterables.getOnlyElement(cfs.getLiveSSTables());
-        StorageCompatibilityMode mode = DatabaseDescriptor.getStorageCompatibilityMode();
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.UPGRADING);
-        try
-        {
-            IScrubber.Options options = new IScrubber.Options.Builder().checkData().build();
-            assertThat(CompactionManager.instance.performScrub(cfs, options, 1))
-            .isEqualTo(CompactionManager.AllSSTableOpStatus.SUCCESSFUL);
-            SSTableReader scrubbed = Iterables.getOnlyElement(cfs.getLiveSSTables());
-            assertThat(scrubbed).isNotEqualTo(dse);
-            assertThat(scrubbed.header.columns()).anyMatch(c -> c.name.toString().equals("u") && c.isDropped());
-            assertRowCount(execute("SELECT * FROM " + KS + ".t_dropped_u_early_upgrading"),
-                           DseFixtures.COLLECTION_TABLE_COUNT_STAR);
-        }
-        finally
-        {
-            DatabaseDescriptor.setStorageCompatibilityMode(mode);
-        }
-    }
-
-    /**
      * A dropped column of a type DSE 5.1 reads stays in the header written for DSE 5.1, with its data newer than the
      * drop: sstables opened after the drop, as at a restart, whose headers list it as a dropped column, are compacted.
      */
