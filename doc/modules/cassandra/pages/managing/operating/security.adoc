@@ -391,7 +391,7 @@ keyspace, as in DSE, decided when the event is sent from the permissions held th
 the `DROPPED` event of a keyspace reaches only the roles that still see it once its grants are revoked (superusers
 and holders of `DESCRIBE` on `ALL KEYSPACES`), and the creator of a keyspace may miss its `CREATED` event. Drivers
 refresh their metadata after their own schema changes and when they reconnect. The events of the system keyspaces
-go to every role, and none go to a role whose permissions cannot be read.
+go to every role; those of other keyspaces go to no role whose permissions cannot be read.
 
 [[auth-caching]]
 == Caching
