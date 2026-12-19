@@ -132,9 +132,9 @@ fast on them:
    does not have, such as `UNMASK` and `SELECT_MASKED`, with the client warning `<permissions> not granted to role
    '<role>' on <resource>: storage_compatibility_mode DSE_5_1 writes only the permissions DSE has`, until the switch to
    `UPGRADING`.
-3. **Authentication:** only DSE's internal scheme. LDAP, Kerberos and LDAP role management block the upgrade
-   (preflight); the classes become `PasswordAuthenticator`, `CassandraRoleManager` and `CassandraAuthorizer` (the
-   security classes of [RUNBOOK-DSE6.md section 3b step 3](RUNBOOK-DSE6.md#s3b-step3)).
+3. **Authentication:** only DSE's internal scheme and role management. LDAP, Kerberos and any role management mode other
+   than `internal` block the upgrade (preflight); the classes become `PasswordAuthenticator`, `CassandraRoleManager` and
+   `CassandraAuthorizer` (the security classes of [RUNBOOK-DSE6.md section 3b step 3](RUNBOOK-DSE6.md#s3b-step3)).
 4. **From the preflight until the end of the upgrade, run no `GRANT`, `REVOKE`, `RESTRICT ROWS` or `UNRESTRICT ROWS`
    and no role change on any node.** An upgraded node checks DSE 5.1's access controls once, at its start, on its own
    replica of `system_auth.role_permissions` and on the schema; the other replicas were checked by the preflight run on
@@ -530,12 +530,13 @@ section 3b step 3](RUNBOOK-DSE6.md#s3b-step3) says (`cluster_name`, `num_tokens`
 addresses and ports, with `storage_port`, `ssl_storage_port` and `native_transport_port` as DSE runs with them (a
 `-Dcassandra.<key>=` value on DSE's command line over the file's), the seeds, the snitch mapped as that table says and
 `cassandra-rackdc.properties` with the data center and rack of the node's `system.local`, the authentication classes
-mapped, `internode_compression`, `client_encryption_options`, `saved_caches_directory`, `cdc_raw_directory`; with
-internode TLS, `server_encryption_options` with the keys HCD 2.0 accepts, DSE 5.1's `store_type` among them, and, where
-mutual internode TLS is required, `optional: false` ("Security first", rule 6); HCD 2.0 opens the same truststore with
-its password, while DSE 5.1 loads it without one, so a PKCS12 truststore DSE 5.1 trusts its peers with already holds its
-certificates unencrypted; a new one is written as below) and set these keys where the shipped file has them (do not add
-a second copy; uncomment those it has commented out):
+mapped, `internode_compression`, `client_encryption_options`, `saved_caches_directory`, `cdc_raw_directory`, the
+user-defined function settings renamed as that section says, `local_system_data_file_directory` left unset, as that
+section says; with internode TLS, `server_encryption_options` with the keys HCD 2.0 accepts, DSE 5.1's `store_type`
+among them, and, where mutual internode TLS is required, `optional: false` ("Security first", rule 6); HCD 2.0 opens the
+same truststore with its password, while DSE 5.1 loads it without one, so a PKCS12 truststore DSE 5.1 trusts its peers
+with already holds its certificates unencrypted; a new one is written as below) and set these keys where the shipped
+file has them (do not add a second copy; uncomment those it has commented out):
    ```
    storage_compatibility_mode: DSE_5_1
    sstable:
@@ -718,6 +719,8 @@ and `system_schema` tables from that snapshot; it is the fallback, taken only wh
 * DSE 5.1 does not start in place, or logs any ERROR at its start ("After a start in place that failed" below);
 * or a schema change was made with `allow_ddl` during the upgrade, which the check in place does not always detect
   (section 0);
+* or HCD 2.0's `cassandra.yaml` sets `local_system_data_file_directory` (section 3b step 3 says to leave it unset): HCD
+  2.0 moved the tables of `system` and `system_schema` there, which DSE 5.1 does not read (step 4 copies them back);
 * or the upgrade owner decides so.
 
 Neither way removes what HCD 2.0 wrote outside the mode in the other keyspaces: the check of both stops on it
@@ -728,7 +731,8 @@ the snapshot.
 <a id="s4-inplace"></a>**The rollback in place.**
 1. <a id="s4-ip1"></a>Steps 0 to 3 below: the batches, `nodetool disablebinary` and the wait of 15 s, the hints for
    upgraded nodes, the drain and the stop. After a schema change made with `allow_ddl` during the upgrade (section 0),
-   go on with the rollback from the snapshot from its step 4 instead.
+   or when HCD 2.0's `cassandra.yaml` sets `local_system_data_file_directory`, go on with the rollback from the snapshot
+   from its step 4 instead.
 2. <a id="s4-ip2"></a>With HCD 2.0 stopped after a successful drain (for a node refused at its start, DSE 5.1's drain of
    section 3b step 2) and DSE 5.1 not started, the check of the rollback in place, from `<hcd>`, as root or as DSE's OS
    user, with a Java version HCD 2.0 supports, as for any HCD 2.0 tool (section 1 item 0; a run that printed no
@@ -832,9 +836,11 @@ starting comes once the check passes (step 6, or step 3 of the rollback in place
 started again.
 
 <a id="s4-step4"></a>**4.** With HCD 2.0 stopped after a successful drain, `system` and `system_schema` not restored yet
-and DSE 5.1 not started, run the two rollback modes of the tool, from `<hcd>`, as root or as DSE's OS user, with a Java
-version HCD 2.0 supports, as for any HCD 2.0 tool (section 1 item 0; a run that printed no `Result:` line does not
-count, whatever its exit):
+and DSE 5.1 not started (when HCD 2.0's `cassandra.yaml` sets `local_system_data_file_directory`, after the first block
+of [RUNBOOK-DSE6.md section 4 step 5](RUNBOOK-DSE6.md#s4-step5) (the copy from `local_system_data_file_directory`) and
+its undo, as written there; not the rest of that step: the check looks for the snapshot in DSE 5.1's data directories),
+run the two rollback modes of the tool, from `<hcd>`, as root or as DSE's OS user, with a Java version HCD 2.0 supports,
+as for any HCD 2.0 tool (section 1 item 0; a run that printed no `Result:` line does not count, whatever its exit):
    ```
    <hcd>/tools/bin/dsepreflight --paxos-rollback --snapshot <tag> --cql /tmp/paxos-reads.cql \
        --json /tmp/paxos-$(hostname).json
@@ -901,13 +907,14 @@ has succeeded; do not start DSE 5.1 before. `/tmp/paxos-reads-after-start.cql` r
 
 <a id="s4-restore"></a>**6. Restore and start DSE 5.1.** Restore the `system` and `system_schema` tables of each data
 directory from the snapshot the rollback check verified, table by table, with the block of [RUNBOOK-DSE6.md, "Then
-restore and start DSE"](RUNBOOK-DSE6.md#s4-restore), its checks and its undo, as written there (`<DSE's OS user>`
-`cassandra` for a package install); the rest of that paragraph there is DSE 6's, and the list and the paragraph below
-take its place. Set `snap` to the tag of the check's `SNAPSHOT` line (`the restore of system and system_schema takes the
-snapshot <tag>`), the `<tag>` of step 4 and of the Paxos report's `Snapshot:` line. If the block stops with `STOP: the
-newest snapshot is '<other tag>'`, do not change `snap`: stop and report (the block restores only the newest snapshot,
-and a snapshot the check did not verify may lack tables, which the restore would leave empty, `system.local` among
-them). Then, as the rollback check's report lists them:
+restore and start DSE"](RUNBOOK-DSE6.md#s4-restore), its checks and its undo, as written there, the copy from
+`local_system_data_file_directory` done before step 4 (`<DSE's OS user>` `cassandra` for a package install); the rest of
+that paragraph there is DSE 6's, and the list and the paragraph below take its place. Set `snap` to the tag of the
+check's `SNAPSHOT` line (`the restore of system and system_schema takes the snapshot <tag>`), the `<tag>` of step 4 and
+of the Paxos report's `Snapshot:` line. If the block stops with `STOP: the newest snapshot is '<other tag>'`, do not
+change `snap`: stop and report (the block restores only the newest snapshot, and a snapshot the check did not verify may
+lack tables, which the restore would leave empty, `system.local` among them). Then, as the rollback check's report lists
+them:
    * remove the commit log segments HCD 2.0 left (`CommitLog-7-*.log`): the `me` sstables carry the node's commit log
      intervals, and DSE 5.1 does not read version 7;
    * keep DSE 5.1's own commit log segments (`CommitLog-6-*.log`): DSE 5.1 replays them;
@@ -1355,7 +1362,7 @@ brackets); "refuses" means an upgraded node also refuses to start, "fails" that 
 | Thrift (`start_rpc`) | section 1 item 3 | blocks [`THRIFT`] |
 | A second native port (`native_transport_port_ssl`) | section 1 item 4 | blocks [`NATIVE_PORTS`] |
 | `-Dcassandra.force_3_0_protocol_version=true`, `-Denable-old-dse-state=true` | remove them from the JVM options | blocks [`JVM_OPTIONS`] |
-| LDAP or Kerberos, LDAP role management, other DSE security classes | internal authentication | blocks [`AUTH_SCHEME`] |
+| LDAP or Kerberos, role management other than internal, other DSE security classes | internal authentication | blocks [`AUTH_SCHEME`] |
 | Encrypted tables | decrypt (`ALTER TABLE … WITH compression = {'class': 'LZ4Compressor'}`, then `nodetool upgradesstables -a` on every node) | blocks [`TDE_TABLE`], refuses |
 | `system_info_encryption` in `dse.yaml` (DSE 5.1 then encrypts `system.batches`, `system.paxos`, its commit log, saved caches and hints files) | `enabled: false` under `system_info_encryption`; step 4's restart on every node, with the `system_key_directory` still in place; then `nodetool upgradesstables -a system batches paxos` on every node, and the wait until the hints files written before are delivered | blocks [`TDE_TABLE`, `HINTS_COMPRESSION` for the files left] |
 | `transparent_data_encryption_options` in `cassandra.yaml` (DSE 5.1 then encrypts its commit log) | `enabled: false`; step 4's restart on every node, with the keystore it names still in place | blocks [`TDE_COMMITLOG`] |

@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -100,6 +101,10 @@ final class SchemaInspector
     static final String MATERIALIZED_VIEW = "MATERIALIZED_VIEW";
     /** The code of the finding on the columns of a type DSE 5.1 does not read ({@link #checkColumnTypes}). */
     static final String COLUMN_TYPE = "COLUMN_TYPE";
+    /**
+     * The code of the finding on the dropped columns of a type DSE 5.1 does not read ({@link #checkDroppedColumns}).
+     */
+    static final String DROPPED_COLUMN_TYPE = "DROPPED_COLUMN_TYPE";
     /** The code of the finding on the tables with vector columns ({@link #checkVectorColumns}). */
     static final String VECTOR_COLUMN = "VECTOR_COLUMN";
     /** The option of a vector SAI index that names its similarity function. */
@@ -137,6 +142,9 @@ final class SchemaInspector
     private final List<UntypedResultSet.Row> droppedColumns = new ArrayList<>();
     private final Set<String> graphSchemaKeyspaces = new TreeSet<>();
     private final Map<String, TableMetadata> built = new HashMap<>();
+
+    /** the tables whose compression is an encrypting one, by {@code <keyspace>.<table>} */
+    final Set<String> encryptedTables = new HashSet<>();
 
     /** whether the schema could be read; the summary depends on it */
     boolean schemaRead;
@@ -346,6 +354,10 @@ final class SchemaInspector
                 graph.add(name + " (with " + name + "_system and " + name + DSE51_GRAPH_PRIVATE_SUFFIX + ')');
             else if (dse51 && name.endsWith(DSE51_GRAPH_PRIVATE_SUFFIX) && isLocalStrategy(row))
                 graph.add(name + " (LocalStrategy)");
+            else if (!dse51 && tables.getOrDefault(name + DseNonCoreTraces.CLASSIC_GRAPH_SYSTEM_SUFFIX, Map.of())
+                           .containsKey(DseNonCoreTraces.CLASSIC_GRAPH_SHARED_DATA))
+                graph.add(name + " (with " + name + DseNonCoreTraces.CLASSIC_GRAPH_SYSTEM_SUFFIX + '.' +
+                          DseNonCoreTraces.CLASSIC_GRAPH_SHARED_DATA + ')');
             try
             {
                 KeyspaceParams.create(!row.has("durable_writes") || row.getBoolean("durable_writes"),
@@ -664,6 +676,7 @@ final class SchemaInspector
         if (compressionClass != null && NodeInspector.isEncryptingCompressor(compressionClass))
         {
             encrypted.add(name + " (compression class " + safe(compressionClass) + ')');
+            encryptedTables.add(name);
             classesLoad = false;
         }
         else if (!compression.isEmpty())
@@ -1017,17 +1030,26 @@ final class SchemaInspector
 
     // ---- dropped columns ----
 
-    /** The types of the dropped columns, which the schema load of an upgraded node parses as well. */
+    /**
+     * The types of the dropped columns, which the schema load of an upgraded node parses as well; for DSE 5.1, those it
+     * does not read, which the sstables written for it leave out: a cell of such a column newer than its drop fails
+     * the rewrites of its sstable.
+     */
     private void checkDroppedColumns()
     {
         List<String> unloadable = new ArrayList<>();
+        List<String> unreadableByDse51 = new ArrayList<>();
         for (UntypedResultSet.Row row : droppedColumns)
         {
             String keyspace = row.getString("keyspace_name");
             String name = keyspace + '.' + row.getString("table_name") + '.' + safe(row.getString("column_name"));
             try
             {
-                CQLTypeParser.parseDroppedType(keyspace, row.has("type") ? row.getString("type") : null);
+                AbstractType<?> type = CQLTypeParser.parseDroppedType(keyspace, row.has("type") ? row.getString("type")
+                                                                                                 : null);
+                String unreadable = dse51 ? Dse51ColumnTypes.unreadable(type) : null;
+                if (unreadable != null)
+                    unreadableByDse51.add(name + " (" + safe(unreadable) + ')');
             }
             catch (RuntimeException e)
             {
@@ -1038,28 +1060,40 @@ final class SchemaInspector
         if (!unloadable.isEmpty())
             findings.add(blocking("UNLOADABLE_TABLE",
                                   "dropped columns of a type HCD 2.0 cannot load: " + list(unloadable)));
+        if (!unreadableByDse51.isEmpty())
+            findings.add(warning(DROPPED_COLUMN_TYPE,
+                                 "dropped columns of a type DSE 5.1 does not read; in DSE_5_1, HCD 2.0 does not " +
+                                 "rewrite (compaction, scrub, cleanup) an sstable holding their data newer than the " +
+                                 "drop: " + list(unreadableByDse51)));
     }
 
     // ---- functions and triggers ----
 
     private void checkFunctions()
     {
+        List<String> java = new ArrayList<>();
         List<String> javascript = new ArrayList<>();
         List<String> other = new ArrayList<>();
         for (UntypedResultSet.Row row : functions)
         {
             String language = row.has("language") ? row.getString("language") : null;
-            if (language == null || "java".equalsIgnoreCase(language))
+            if (language == null)
                 continue;
             List<String> arguments = row.has("argument_types") ? row.getFrozenList("argument_types",
                                                                                    UTF8Type.instance) : List.of();
             String name = row.getString("keyspace_name") + '.' + safe(row.getString("function_name")) + '(' +
                     safe(String.join(", ", arguments)) + ')';
-            if ("javascript".equalsIgnoreCase(language))
+            if ("java".equalsIgnoreCase(language))
+                java.add(name);
+            else if ("javascript".equalsIgnoreCase(language))
                 javascript.add(name);
             else
                 other.add(name + " (language " + safe(language) + ')');
         }
+        // HCD 2.0 loads them as broken functions unless its cassandra.yaml enables them
+        if (!java.isEmpty())
+            findings.add(warning("JAVA_UDF", "user-defined functions written in Java, which HCD 2.0 runs only with " +
+                                             "user_defined_functions_enabled: true: " + list(java)));
         if (!javascript.isEmpty())
             findings.add(blocking("JAVASCRIPT_UDF",
                                   "user-defined functions written in JavaScript: " + list(javascript)));

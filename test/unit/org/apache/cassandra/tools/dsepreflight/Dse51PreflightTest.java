@@ -25,6 +25,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -845,9 +846,21 @@ public class Dse51PreflightTest
         assertThat(assertBlocked(run, "NON_DSE_HINTS").messages("NON_DSE_HINTS"))
         .isEqualTo("hints files DSE did not write: " + node3 + "-1793958749200-2.hints");
         assertThat(run.messages("HINTS_UNREADABLE")).contains(node3 + "-1793958749300-1.hints (");
+        assertThat(run.findings("HINTS_UNREADABLE")).extracting(f -> f.severity)
+                                                    .containsExactly(Finding.Severity.WARNING);
         assertThat(run.messages("PENDING_HINTS"))
         .contains("DSE hints files for host ids neither in system.local nor in system.peers: " + unknown +
                   ": 1 file(s)");
+
+        // HCD 2.0, as DSE 5.1, fails at its start on a descriptor whose checksum does not match
+        byte[] header = hintsHeader(node3, 1793958749500L, Map.of());
+        header[5] ^= 1; // the timestamp
+        String failing = node3 + "-1793958749500-1.hints";
+        Files.write(node.hints.resolve(failing), header);
+        DsePreflightTest.Run checksum = assertBlocked(run(node), "HINTS_UNREADABLE");
+        assertThat(checksum.findings("HINTS_UNREADABLE")).extracting(f -> f.message)
+        .contains("DSE hints files whose descriptor fails its checksum, on which HCD 2.0 fails at its start: " +
+                  failing + " (the checksum of its header does not match)");
     }
 
     @Test
@@ -1270,6 +1283,30 @@ public class Dse51PreflightTest
         writeColumn(node, "t", "bad", "'org.apache.cassandra.db.marshal.NoSuchType'");
         assertThat(assertBlocked(run(node), "UNLOADABLE_TABLE").messages("UNLOADABLE_TABLE"))
         .startsWith("tables HCD 2.0 cannot load: test_ks.t: ");
+    }
+
+    /**
+     * A dropped column of a type DSE 5.1 does not read, the non-frozen tuple of a dropped non-frozen UDT, warns: the
+     * sstables written for DSE 5.1 leave it out, and its data newer than the drop fails their rewrites. Other dropped
+     * columns do not.
+     */
+    @Test
+    public void aDroppedColumnOfATypeDse51DoesNotReadWarns() throws IOException
+    {
+        Dse51NodeFixture node = thriftOff();
+        node.writeRows(SCHEMA, "dropped_columns", KEYSPACES_KEY, List.of("table_name", "column_name"),
+                       row("test_ks", "t", "old").with("dropped_time", new Date(1)).with("type", "int"));
+        assertThat(assertReady(run(node)).findings(SchemaInspector.DROPPED_COLUMN_TYPE)).isEmpty();
+
+        node.writeRows(SCHEMA, "dropped_columns", KEYSPACES_KEY, List.of("table_name", "column_name"),
+                       row("test_ks", "t", "u").with("dropped_time", new Date(1)).with("type", "tuple<text, int>"));
+        DsePreflightTest.Run run = assertReady(run(node));
+        assertThat(run.messages(SchemaInspector.DROPPED_COLUMN_TYPE))
+        .isEqualTo("dropped columns of a type DSE 5.1 does not read; in DSE_5_1, HCD 2.0 does not rewrite " +
+                   "(compaction, scrub, cleanup) an sstable holding their data newer than the drop: test_ks.t.u " +
+                   "(non-frozen tuple<text, int>)");
+        assertThat(run.findings(SchemaInspector.DROPPED_COLUMN_TYPE)).extracting(f -> f.severity)
+                                                                    .containsExactly(Finding.Severity.WARNING);
     }
 
     /** The LOCAL_QUORUM of system_auth is checked against the data centers of system.local and system.peers. */

@@ -22,6 +22,7 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.InetAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.FileStore;
 import java.nio.file.Files;
@@ -104,8 +105,8 @@ final class NodeInspector
     static final Pattern HINTS_FILE = Pattern.compile("([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})" +
                                                       "-(\\d+)-(v?)(\\d+)\\.hints");
     static final Pattern COMMITLOG_FILE = Pattern.compile("CommitLog-(\\d+)-(\\d+)\\.log");
-    /** The DSE authentication schemes HCD 2.0 does not have. */
-    static final Set<String> UNSUPPORTED_SCHEMES = Set.of("ldap", "kerberos");
+    /** The only DSE authentication scheme and role management mode HCD 2.0 has. */
+    static final String INTERNAL = "internal";
     static final String DSE_CLASS_PREFIX = "com.datastax.bdp.";
     static final String GOSSIPING_PROPERTY_FILE_SNITCH = "GossipingPropertyFileSnitch";
     static final String DSE_SIMPLE_SNITCH = "DseSimpleSnitch";
@@ -164,8 +165,10 @@ final class NodeInspector
     @Nullable
     private String jvmOptionsUnreadable;
     private final Map<String, Long> liveBytesByDataDirectory = new LinkedHashMap<>();
-    /** the listings of the table directories of {@link #SYSTEM_INFO_ENCRYPTED_TABLES} the data directory scan made */
-    private final List<TableListing> systemInfoEncryptedListings = new ArrayList<>();
+    /** the listings of the table directories the data directory scan made */
+    private final List<TableListing> tableListings = new ArrayList<>();
+    /** the tables the schema still encrypts, which the schema check lists ({@link SchemaInspector#encryptedTables}) */
+    private Set<String> schemaEncryptedTables = Set.of();
 
     /** The {@code -Data.db} files of a table directory, and whether its transaction logs could be used to list them. */
     static final class TableListing
@@ -233,7 +236,7 @@ final class NodeInspector
             guarded(NodeLayout.JVM_OPTIONS, this::inspectJvmOptions);
         inspectSchema();
         guarded("the data directories", this::inspectDataDirectories);
-        guarded("the sstables system_info_encryption encrypts", this::inspectSystemInfoEncryptedSSTables);
+        guarded("the compressors of the sstables", this::inspectEncryptedSSTables);
         guarded("the hints directory", this::inspectHints);
         guarded("the commit log directory", this::inspectCommitLog);
         String readTables = (dse51 ? "system.local, system.peers, " : "") + "system_schema and system_auth are";
@@ -253,6 +256,7 @@ final class NodeInspector
                                                      nodesByDataCenter(),
                                                      nodesWithoutDataCenter(), local != null && peersRead, findings);
         guarded("the schema", schema::inspect);
+        schemaEncryptedTables = schema.encryptedTables;
         guarded("the access controls", schema::checkAccessControls);
         if (schema.schemaRead)
         {
@@ -758,7 +762,7 @@ final class NodeInspector
 
         report.node.storagePort = getString(yaml, "storage_port");
         report.node.sslStoragePort = getString(yaml, "ssl_storage_port");
-        String encryption = getString(yaml, "server_encryption_options", "internode_encryption");
+        String encryption = getString(yaml, serverEncryptionOptions(yaml), "internode_encryption");
         report.node.internodeEncryption = encryption == null ? null : encryption.trim();
         Object nodesync = get(yaml, "nodesync", "enabled");
         boolean nodesyncDisabledInYaml = nodesync != null && NodeLayout.isFalse(nodesync);
@@ -814,9 +818,13 @@ final class NodeInspector
         if (isTrue(get(dse, "advanced_replication_options", "enabled")))
             findings.add(blocking("ADVANCED_REPLICATION", "advanced_replication_options.enabled is true in dse.yaml"));
         String advrepDirectory = getString(dse, "advanced_replication_options", "advanced_replication_directory");
-        if (advrepDirectory != null && nonEmptyDirectory(Path.of(advrepDirectory)))
-            findings.add(blocking("ADVANCED_REPLICATION", "the DSE Advanced Replication directory " + advrepDirectory +
-                                                          " holds files"));
+        List<Path> advrep = advrepDirectory == null || advrepDirectory.trim().isEmpty()
+                            ? layout.defaultAdvancedReplicationDirectories
+                            : List.of(Path.of(advrepDirectory));
+        for (Path directory : advrep)
+            if (nonEmptyDirectory(directory))
+                findings.add(blocking("ADVANCED_REPLICATION", "the DSE Advanced Replication directory " + directory +
+                                                              " holds files"));
         if (isTrue(get(dse, "dsefs_options", "enabled")))
             findings.add(blocking("DSEFS", "dsefs_options.enabled is true in dse.yaml"));
         Object tiered = get(dse, "tiered_storage_options");
@@ -885,7 +893,7 @@ final class NodeInspector
                 NodeLayout.stringList(get(dse, "authentication_options", "other_schemes"))
                           .forEach(s -> schemes.add(s.toLowerCase()));
                 Set<String> unsupported = new TreeSet<>(schemes);
-                unsupported.retainAll(UNSUPPORTED_SCHEMES);
+                unsupported.remove(INTERNAL);
                 if (enabled && !unsupported.isEmpty())
                     blocked.add("authentication_options in dse.yaml uses the schemes " + unsupported +
                                 " (default_scheme " + defaultScheme + ", other_schemes " +
@@ -907,22 +915,44 @@ final class NodeInspector
                 blocked.add("authenticator " + authenticator);
             }
         }
-        else if (authenticator != null && !loadable(authenticator, "org.apache.cassandra.auth."))
+        else
         {
-            findings.add(warning("UNSUPPORTED_AUTH_CLASS", "the authenticator " + authenticator +
-                                                           " is not in HCD 2.0"));
+            checkLoadable("authenticator", authenticator);
         }
 
         if (isDseClass(roleManager))
         {
-            String mode = getString(dse, "role_management_options", "mode");
-            if (roleManager.endsWith(".DseRoleManager") && (mode == null || !mode.trim().equalsIgnoreCase("ldap")))
-                changes.add("role_manager: CassandraRoleManager (was " + roleManager + " in mode " +
-                            (mode == null ? "internal" : mode) + ')');
-            else if (roleManager.endsWith(".DseRoleManager"))
-                blocked.add("role_management_options.mode is ldap in dse.yaml");
+            if (roleManager.endsWith(".DseRoleManager"))
+            {
+                // the roles of a mode other than internal come from outside DSE: from LDAP or the tokens of OIDC
+                List<String> external = new ArrayList<>();
+                String mode = getString(dse, "role_management_options", "mode");
+                if (mode != null && !mode.trim().equalsIgnoreCase(INTERNAL))
+                    external.add("role_management_options.mode is " + mode + " in dse.yaml");
+                Object byAuthentication = get(dse, "role_management_options", "mode_by_authentication");
+                if (byAuthentication instanceof Map)
+                {
+                    for (Map.Entry<?, ?> entry : ((Map<?, ?>) byAuthentication).entrySet())
+                    {
+                        Object byScheme = entry.getValue();
+                        if (byScheme != null && !byScheme.toString().trim().equalsIgnoreCase(INTERNAL))
+                            external.add("role_management_options.mode_by_authentication." + entry.getKey() + " is " +
+                                         byScheme + " in dse.yaml");
+                    }
+                }
+                if (external.isEmpty())
+                    changes.add("role_manager: CassandraRoleManager (was " + roleManager + " in mode internal)");
+                else
+                    blocked.addAll(external);
+            }
             else
+            {
                 blocked.add("role_manager " + roleManager);
+            }
+        }
+        else
+        {
+            checkLoadable("role manager", roleManager);
         }
 
         if (isDseClass(authorizer))
@@ -938,11 +968,22 @@ final class NodeInspector
                 blocked.add("authorizer " + authorizer);
             }
         }
+        else
+        {
+            checkLoadable("authorizer", authorizer);
+        }
         if (!blocked.isEmpty())
             findings.add(blocking("AUTH_SCHEME", "DSE authentication or role management HCD 2.0 does not have: " +
                                                  list(blocked)));
         else if (!changes.isEmpty())
             findings.add(warning("AUTH_CONFIG_CHANGE", "DSE security classes HCD 2.0 does not have: " + list(changes)));
+    }
+
+    /** Warns on a non-DSE security class, set in cassandra.yaml, that HCD 2.0 cannot load. */
+    private void checkLoadable(String kind, @Nullable String className)
+    {
+        if (className != null && !loadable(className, "org.apache.cassandra.auth."))
+            findings.add(warning("UNSUPPORTED_AUTH_CLASS", "the " + kind + ' ' + className + " is not in HCD 2.0"));
     }
 
     /** {@code endpoint_snitch}, or dse.yaml's {@code delegated_snitch} for {@code DseDelegateSnitch}; null if unset. */
@@ -1152,10 +1193,19 @@ final class NodeInspector
                                                " (-Ddse.solr.data.dir in " + layout.jvmOptions + ") exists"));
     }
 
-    /** {@code server_encryption_options.internode_encryption}, {@code none} when unset. */
+    /**
+     * The key of the internode TLS settings DSE runs with: {@code encryption_options}, the old name DSE still reads,
+     * when it is set, as DSE then takes it over {@code server_encryption_options}.
+     */
+    private static String serverEncryptionOptions(Map<String, Object> yaml)
+    {
+        return yaml.get("encryption_options") != null ? "encryption_options" : "server_encryption_options";
+    }
+
+    /** {@code internode_encryption} of the settings of {@link #serverEncryptionOptions}, {@code none} when unset. */
     private static String internodeEncryption(Map<String, Object> yaml)
     {
-        String value = getString(yaml, "server_encryption_options", "internode_encryption");
+        String value = getString(yaml, serverEncryptionOptions(yaml), "internode_encryption");
         return value == null ? "none" : value.trim();
     }
 
@@ -1165,10 +1215,10 @@ final class NodeInspector
         String encryption = internodeEncryption(yaml);
         if (yaml.isEmpty() || encryption.equalsIgnoreCase("none"))
             return;
-        Object options = yaml.get("server_encryption_options");
+        Object options = yaml.get(serverEncryptionOptions(yaml));
         boolean keyPresent = options instanceof Map &&
                              ((Map<?, ?>) options).containsKey("enable_legacy_ssl_storage_port");
-        Object legacy = get(yaml, "server_encryption_options", "enable_legacy_ssl_storage_port");
+        Object legacy = options instanceof Map ? ((Map<?, ?>) options).get("enable_legacy_ssl_storage_port") : null;
         int[] minorAndPatch = DseCompat.dse6MinorAndPatch(localRelease);
         String release = minorAndPatch != null ? "DSE 6." + minorAndPatch[0] + '.' + minorAndPatch[1]
                        : local == null || local.releaseVersion == null ? "an unknown release"
@@ -1263,13 +1313,14 @@ final class NodeInspector
 
     /**
      * Whether a class named in a configuration, possibly by its simple name in {@code defaultPackage}, is in this
-     * software.
+     * software; the class is not initialised.
      */
     private static boolean loadable(String className, String defaultPackage)
     {
         try
         {
-            FBUtilities.classForName(className.contains(".") ? className : defaultPackage + className, "class");
+            FBUtilities.classForName(className.contains(".") ? className : defaultPackage + className, Object.class,
+                                     "class");
             return true;
         }
         catch (RuntimeException e)
@@ -1283,19 +1334,19 @@ final class NodeInspector
     private void inspectDataDirectories()
     {
         liveBytesByDataDirectory.putAll(scanDataDirectories(layout.dataDirectories, dse51, true, findings,
-                                                            systemInfoEncryptedListings));
+                                                            tableListings));
         report.inputs.put("live_sstable_bytes", new LinkedHashMap<>(liveBytesByDataDirectory));
         checkDiskSpace();
     }
 
     /**
      * Checks the names of the sstables of the data directories, and with {@code solr} that no DSE Search data is left;
-     * returns their size in bytes by data directory. The listings of the tables of
-     * {@link #SYSTEM_INFO_ENCRYPTED_TABLES} are added to {@code systemInfoEncryptedListings} when not null.
+     * returns their size in bytes by data directory. The listings of the table directories are added to
+     * {@code tableListings} when not null.
      */
     static Map<String, Long> scanDataDirectories(List<File> dataDirectories, boolean dse51, boolean solr,
                                                  List<Finding> findings,
-                                                 @Nullable List<TableListing> systemInfoEncryptedListings)
+                                                 @Nullable List<TableListing> tableListings)
     {
         Map<String, Long> liveBytesByDataDirectory = new LinkedHashMap<>();
         List<String> unreadableTransactionLogs = new ArrayList<>();
@@ -1327,7 +1378,7 @@ final class NodeInspector
                         {
                             bytes += inspectTableDirectory(keyspace.name() + '.' + tableName(table.name()), table,
                                                            dse51, formatProblemsFound, unreadableTransactionLogs,
-                                                           invalidTransactionLogs, systemInfoEncryptedListings);
+                                                           invalidTransactionLogs, tableListings);
                         }
                         catch (RuntimeException e)
                         {
@@ -1381,14 +1432,13 @@ final class NodeInspector
 
     /**
      * Checks the sstables of a table directory (and of its secondary index directories); returns their size in bytes.
-     * The listing of a table of {@link #SYSTEM_INFO_ENCRYPTED_TABLES} is added to {@code systemInfoEncryptedListings}
-     * when not null.
+     * The listing of each directory is added to {@code tableListings} when not null.
      */
     private static long inspectTableDirectory(String table, File directory, boolean dse51,
                                               Map<String, Map<String, List<String>>> problems,
                                               List<String> unreadableTransactionLogs,
                                               List<String> invalidTransactionLogs,
-                                              @Nullable List<TableListing> systemInfoEncryptedListings)
+                                              @Nullable List<TableListing> tableListings)
     {
         long bytes = 0;
         for (File file : directory.listUnchecked(f -> true))
@@ -1399,7 +1449,7 @@ final class NodeInspector
                 if (file.name().startsWith("."))
                     bytes += inspectTableDirectory(table + " (index " + file.name().substring(1) + ')', file, dse51,
                                                    problems, unreadableTransactionLogs, invalidTransactionLogs,
-                                                   systemInfoEncryptedListings);
+                                                   tableListings);
                 continue;
             }
             bytes += file.length();
@@ -1439,8 +1489,8 @@ final class NodeInspector
                         .computeIfAbsent(table, t -> new ArrayList<>())
                         .add(name);
         }
-        if (systemInfoEncryptedListings != null && SYSTEM_INFO_ENCRYPTED_TABLES.contains(table))
-            systemInfoEncryptedListings.add(new TableListing(table, directory, committed, throughLogs));
+        if (tableListings != null)
+            tableListings.add(new TableListing(table, directory, committed, throughLogs));
         return bytes;
     }
 
@@ -1583,19 +1633,26 @@ final class NodeInspector
     }
 
     /**
-     * The sstables of {@link #SYSTEM_INFO_ENCRYPTED_TABLES} whose {@code CompressionInfo.db} still names an encrypting
-     * compressor, or cannot be read, while {@code system_info_encryption} is off in dse.yaml (it has its own finding
-     * while on): they stay encrypted until they are rewritten, and HCD 2.0 leaves out an sstable whose compressor it
-     * does not have. The sstables are those the data directory scan listed: of committed transactions, as DSE deletes
-     * those a committed rewrite replaced in the background, or every one when the transaction logs cannot be used.
+     * The sstables whose {@code CompressionInfo.db} still names an encrypting compressor, or cannot be read (missing
+     * while their {@code TOC.txt} lists it included): HCD 2.0 has no encrypting compressor and fails to open such an
+     * sstable. Those of a table the schema no longer encrypts until they are rewritten after the schema change of
+     * {@code TDE_TABLE}, if the rewrite was skipped or failed on this node; those of
+     * {@link #SYSTEM_INFO_ENCRYPTED_TABLES} while {@code system_info_encryption} is off in dse.yaml (it has its own
+     * finding while on). The tables the schema still encrypts have their finding from the schema check. The sstables
+     * are those the data directory scan listed: of committed transactions, as DSE deletes those a committed rewrite
+     * replaced in the background, or every one when the transaction logs cannot be used.
      */
-    private void inspectSystemInfoEncryptedSSTables()
+    private void inspectEncryptedSSTables()
     {
-        if (isTrue(get(layout.dseConf, "system_info_encryption", "enabled")))
-            return;
+        boolean systemInfoEncryption = isTrue(get(layout.dseConf, "system_info_encryption", "enabled"));
+        List<String> systemInfoEncrypted = new ArrayList<>();
         List<String> encrypted = new ArrayList<>();
-        for (TableListing listing : systemInfoEncryptedListings)
+        for (TableListing listing : tableListings)
         {
+            boolean systemInfo = SYSTEM_INFO_ENCRYPTED_TABLES.contains(listing.table);
+            if (systemInfo && systemInfoEncryption || schemaEncryptedTables.contains(listing.table))
+                continue;
+            List<String> found = systemInfo ? systemInfoEncrypted : encrypted;
             String withoutLogs = listing.throughLogs ? "" : ", listed without the transaction logs";
             for (File data : listing.dataFiles)
             {
@@ -1605,33 +1662,42 @@ final class NodeInspector
                 try
                 {
                     String compressor = sstableCompressor(compressionInfo.toPath());
-                    if (compressor != null && isEncryptingCompressor(compressor))
-                        encrypted.add(listing.table + ": " + compressionInfo + " (" + compressor + withoutLogs + ')');
+                    if (isEncryptingCompressor(compressor))
+                        found.add(listing.table + ": " + compressionInfo + " (" + compressor + withoutLogs + ')');
+                }
+                catch (NoSuchFileException e)
+                {
+                    // an uncompressed sstable, or one a compaction removed since the listing (with its TOC.txt)
+                    if (tocLists(data, "CompressionInfo.db"))
+                        found.add(listing.table + ": " + compressionInfo + " (cannot be read: missing, listed in " +
+                                  "its TOC.txt" + withoutLogs + ')');
                 }
                 catch (IOException e)
                 {
                     // listed without the logs, an sstable without a TOC.txt may still be being written: the entry of
                     // its transaction log names it
                     if (listing.throughLogs || hasToc(data))
-                        encrypted.add(listing.table + ": " + compressionInfo + " (cannot be read: " + rootCause(e) +
-                                      withoutLogs + ')');
+                        found.add(listing.table + ": " + compressionInfo + " (cannot be read: " + rootCause(e) +
+                                  withoutLogs + ')');
                 }
             }
         }
-        if (!encrypted.isEmpty())
+        if (!systemInfoEncrypted.isEmpty())
             findings.add(blocking("TDE_TABLE", "sstables of the tables system_info_encryption encrypts, still " +
                                                "encrypted or with a CompressionInfo.db that cannot be read, while " +
                                                (layout.unreadable.containsKey(NodeLayout.DSE_YAML)
                                                 ? "dse.yaml cannot be read: "
                                                 : "the setting is off in dse.yaml: ") +
-                                               list(encrypted)));
+                                               list(systemInfoEncrypted)));
+        if (!encrypted.isEmpty())
+            findings.add(blocking("TDE_TABLE", "sstables still encrypted, or with a CompressionInfo.db that cannot be " +
+                                               "read: " + list(encrypted)));
     }
 
     /**
      * The simple class name of the compressor a {@code CompressionInfo.db} file names first; nothing else of the file
-     * is read. Null when there is no such file: an uncompressed sstable, or one a compaction removed since the listing.
+     * is read.
      */
-    @Nullable
     private static String sstableCompressor(Path file) throws IOException
     {
         try (DataInputStream in = new DataInputStream(Files.newInputStream(file)))
@@ -1639,9 +1705,21 @@ final class NodeInspector
             String name = in.readUTF();
             return name.substring(name.lastIndexOf('.') + 1);
         }
-        catch (NoSuchFileException e)
+    }
+
+    /** Whether the {@code TOC.txt} of the sstable of a {@code -Data.db} file lists the component; false without it. */
+    private static boolean tocLists(File dataFile, String component)
+    {
+        String name = dataFile.name();
+        File toc = new File(dataFile.parent(), name.substring(0, name.length() - "Data.db".length()) + "TOC.txt");
+        try
         {
-            return null;
+            return Files.readAllLines(toc.toPath(), StandardCharsets.UTF_8).stream()
+                        .anyMatch(line -> line.trim().equals(component));
+        }
+        catch (IOException e)
+        {
+            return false;
         }
     }
 
@@ -1671,6 +1749,7 @@ final class NodeInspector
         List<String> notDse = new ArrayList<>();
         List<String> compressed = new ArrayList<>();
         List<String> unreadableHeaders = new ArrayList<>();
+        List<String> failingHeaders = new ArrayList<>();
         List<String> damaged = new ArrayList<>();
         List<String> unverified = new ArrayList<>();
         List<String> truncated = new ArrayList<>();
@@ -1707,7 +1786,12 @@ final class NodeInspector
                     }
                     catch (IOException | RuntimeException e)
                     {
-                        unreadableHeaders.add(file.name() + " (" + rootCause(e) + ')');
+                        // HCD 2.0 skips a DSE 6 file whose descriptor it cannot read, and fails at its start on a
+                        // file of DSE 5.1 whose descriptor fails a checksum, as DSE 5.1 does
+                        if (dse51 && e instanceof DamagedHeader && ((DamagedHeader) e).checksumMismatch)
+                            failingHeaders.add(file.name() + " (" + e.getMessage() + ')');
+                        else
+                            unreadableHeaders.add(file.name() + " (" + rootCause(e) + ')');
                     }
                 }
                 String target = targets.get(hostId);
@@ -1751,6 +1835,9 @@ final class NodeInspector
         if (!unreadableHeaders.isEmpty())
             findings.add(warning("HINTS_UNREADABLE", "DSE hints files whose header cannot be read: " +
                                                      list(unreadableHeaders)));
+        if (!failingHeaders.isEmpty())
+            findings.add(blocking("HINTS_UNREADABLE", "DSE hints files whose descriptor fails its checksum, on which " +
+                                                      "HCD 2.0 fails at its start: " + list(failingHeaders)));
         if (!damaged.isEmpty())
             findings.add(warning("HINTS_DAMAGED", "hints files of HCD 2.0 that cannot be read to their end, which " +
                                                   "DSE does not deliver whole: " + list(damaged)));
@@ -1804,7 +1891,7 @@ final class NodeInspector
         Dse51HintsFileCheck.Outcome outcome;
         try
         {
-            outcome = Dse51HintsFileCheck.check(file.toPath(), "DSE 6");
+            outcome = Dse51HintsFileCheck.checkForDse6(file.toPath());
         }
         catch (IOException | RuntimeException | LinkageError e)
         {
@@ -1837,9 +1924,18 @@ final class NodeInspector
     /** A descriptor whose content is damaged, as opposed to a file that cannot be opened or read. */
     static final class DamagedHeader extends IOException
     {
+        /** whether a checksum of the descriptor does not match: HintsDescriptor then fails with FSReadError */
+        final boolean checksumMismatch;
+
         DamagedHeader(String message)
         {
+            this(message, false);
+        }
+
+        DamagedHeader(String message, boolean checksumMismatch)
+        {
             super(message);
+            this.checksumMismatch = checksumMismatch;
         }
     }
 
@@ -1871,14 +1967,14 @@ final class NodeInspector
             int length = in.readInt();
             FBUtilities.updateChecksumInt(crc, length);
             if (in.readInt() != (int) crc.getValue())
-                throw new DamagedHeader("the checksum of its header does not match");
+                throw new DamagedHeader("the checksum of its header does not match", true);
             if (length < 0 || length > MAX_HINTS_PARAMETERS_BYTES)
                 throw new DamagedHeader("its header gives parameters of " + length + " bytes");
             byte[] parameters = new byte[length];
             in.readFully(parameters);
             crc.update(parameters, 0, length);
             if (in.readInt() != (int) crc.getValue())
-                throw new DamagedHeader("the checksum of its parameters does not match");
+                throw new DamagedHeader("the checksum of its parameters does not match", true);
             try
             {
                 return new HintsFileHeader(version, new UUID(values[1], values[2]),

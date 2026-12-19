@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 
 import org.yaml.snakeyaml.LoaderOptions;
@@ -53,7 +54,7 @@ final class NodeLayout
     static final Path PACKAGE_DSE_YAML = Path.of("/etc/dse/dse.yaml");
     /** The DSE installation directories looked for when {@code --dse-home} is not given. */
     static final List<Path> DSE_HOMES = List.of(Path.of("/opt/dse"), Path.of("/usr/share/dse"));
-    /** The directory DSE keeps its data in when {@code cassandra.yaml} does not say otherwise. */
+    /** The directory a package installation of DSE keeps its data in when {@code cassandra.yaml} does not say otherwise. */
     static final Path DSE_STORAGE_DIR = Path.of("/var/lib/cassandra");
     static final String RACKDC = "cassandra-rackdc.properties";
     static final String CASSANDRA_YAML = "cassandra.yaml";
@@ -96,6 +97,17 @@ final class NodeLayout
     final Map<String, String> unreadable = new LinkedHashMap<>();
     /** the directories taken from DSE's defaults because {@code cassandra.yaml} does not set them */
     final List<String> defaultsAssumed = new ArrayList<>();
+    /**
+     * The directory DSE keeps its data in when {@code cassandra.yaml} does not say otherwise: {@code <dse home>/data},
+     * as DSE's start script sets it, when {@code cassandra.yaml} is that of a tarball installation, under the DSE home;
+     * {@link #DSE_STORAGE_DIR} otherwise.
+     */
+    final Path storageDirectory;
+    /**
+     * The directories of DSE Advanced Replication when {@code dse.yaml} does not set one; empty when it does
+     * ({@link #advancedReplicationDirectories})
+     */
+    final List<Path> defaultAdvancedReplicationDirectories;
 
     NodeLayout(Options options)
     {
@@ -109,6 +121,10 @@ final class NodeLayout
         dseYaml = options.dseYaml != null ? options.dseYaml
                                           : Files.isRegularFile(PACKAGE_DSE_YAML) || dseHome == null ? PACKAGE_DSE_YAML
                                                                                                      : dseHome.resolve("resources/dse/conf/dse.yaml");
+        storageDirectory = dseHome != null && cassandraYaml.toAbsolutePath().normalize()
+                                                          .startsWith(dseHome.toAbsolutePath().normalize())
+                           ? dseHome.resolve("data")
+                           : DSE_STORAGE_DIR;
         cassandraConf = readYaml(CASSANDRA_YAML, cassandraYaml);
         dseConf = readYaml(DSE_YAML, dseYaml);
         rackdcProperties = readProperties(rackdc);
@@ -123,8 +139,8 @@ final class NodeLayout
             List<String> configured = stringList(cassandraConf.get("data_file_directories"));
             if (configured.isEmpty())
             {
-                defaultsAssumed.add("data_file_directories: " + DSE_STORAGE_DIR.resolve("data"));
-                data.add(new File(DSE_STORAGE_DIR.resolve("data")));
+                defaultsAssumed.add("data_file_directories: " + storageDirectory.resolve("data"));
+                data.add(new File(storageDirectory.resolve("data")));
             }
             configured.forEach(p -> data.add(new File(p)));
         }
@@ -132,6 +148,10 @@ final class NodeLayout
         metadataDirectory = directory(options.metadataDirectory, "metadata_directory", "metadata");
         commitLogDirectory = directory(options.commitLogDirectory, "commitlog_directory", "commitlog");
         hintsDirectory = directory(options.hintsDirectory, "hints_directory", "hints");
+        Object advrep = get(dseConf, "advanced_replication_options", "advanced_replication_directory");
+        defaultAdvancedReplicationDirectories = advrep == null || advrep.toString().trim().isEmpty()
+                                                ? advancedReplicationDirectories()
+                                                : List.of();
     }
 
     @Nullable
@@ -154,9 +174,38 @@ final class NodeLayout
         Object configured = cassandraConf.get(key);
         if (configured != null && !configured.toString().isEmpty())
             return new File(configured.toString());
-        Path assumed = DSE_STORAGE_DIR.resolve(defaultName);
+        Path assumed = storageDirectory.resolve(defaultName);
         defaultsAssumed.add(key + ": " + assumed);
         return new File(assumed);
+    }
+
+    /**
+     * The directories DSE Advanced Replication uses when {@code dse.yaml} does not set one, as DSE derives it: with
+     * {@code cdc_enabled: true}, {@code advrep} next to the CDC directory ({@code cdc_raw_directory}, by default
+     * {@code cdc_raw} under the storage directory); otherwise {@code /var/lib/cassandra/advrep}, whatever the
+     * installation. DSE resolves a relative {@code cdc_raw_directory} against its working directory, which this tool
+     * does not know: then both the resolution under the storage directory and {@code /var/lib/cassandra/advrep}, and
+     * the assumption is recorded in {@link #defaultsAssumed}.
+     */
+    private List<Path> advancedReplicationDirectories()
+    {
+        Path constant = DSE_STORAGE_DIR.resolve("advrep");
+        if (!isTrue(cassandraConf.get("cdc_enabled")))
+            return List.of(constant);
+        Object cdc = cassandraConf.get("cdc_raw_directory");
+        if (cdc == null || cdc.toString().isEmpty())
+            return List.of(storageDirectory.resolve("advrep"));
+        Path cdcDirectory = Path.of(cdc.toString());
+        Path parent = storageDirectory.resolve(cdcDirectory).getParent();
+        if (parent == null)
+            return List.of(constant);
+        if (cdcDirectory.isAbsolute())
+            return List.of(parent.resolve("advrep"));
+        List<Path> candidates = parent.resolve("advrep").equals(constant) ? List.of(constant)
+                                                                          : List.of(parent.resolve("advrep"), constant);
+        defaultsAssumed.add("advanced_replication_directory (relative cdc_raw_directory " + cdc + "): " +
+                            candidates.stream().map(Path::toString).collect(Collectors.joining(" or ")));
+        return candidates;
     }
 
     private Map<String, Object> readYaml(String what, Path path)

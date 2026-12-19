@@ -25,8 +25,10 @@ import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
+import org.apache.cassandra.db.rows.CellPath;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.io.util.DataInputBuffer;
@@ -104,6 +106,78 @@ public class Dse6StaticColumnFetchTest extends CQLTester
             ReadCommand received = atVersion11(command);
             assertThat(digest(received)).isEqualTo(digest(command));
             assertThat(received.columnFilter()).isEqualTo(command.columnFilter());
+        }
+    }
+
+    /**
+     * As DSE 6.8 and 6.9 do, a selection of an element of a static collection does not fetch its other elements: a
+     * partition whose only content is another element of that collection returns no row, from memtables and sstables.
+     */
+    @Test
+    public void testStaticCollectionHoldingAnotherElementOnly() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int, c int, s map<int, int> static, v int, PRIMARY KEY (k, c))");
+        execute("UPDATE %s SET s[2] = 20 WHERE k = 0");
+
+        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ DSE_6_8, DSE_6_9 })
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            beforeAndAfterFlush(() -> {
+                assertEmpty(execute("SELECT s[1] FROM %s WHERE k = 0"));
+                ReadCommand received = atVersion11(parseReadCommand("SELECT s[1] FROM %s WHERE k = 0"));
+                try (ReadExecutionController controller = received.executionController();
+                     UnfilteredPartitionIterator partitions = received.executeLocally(controller))
+                {
+                    assertThat(partitions.hasNext()).isFalse();
+                }
+            });
+        }
+    }
+
+    /**
+     * At version 11 a DSE 6 coordinator sends a selection of an element of a collection as a filter that queries every
+     * regular column, without the FETCH_ALL_REGULARS bit. As on a DSE 6 replica, the other elements of the collection
+     * are still fetched: a row whose only cell is another element is returned, its value skipped.
+     */
+    @Test
+    public void testSubSelectionSentByDse6Coordinators() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int, c int, s int static, m map<int, int>, v int, PRIMARY KEY (k, c))");
+        execute("UPDATE %s SET m[1] = 10 WHERE k = 0 AND c = 0");
+        ColumnMetadata m = currentTableMetadata().getColumn(ByteBufferUtil.bytes("m"));
+        ColumnMetadata v = currentTableMetadata().getColumn(ByteBufferUtil.bytes("v"));
+
+        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ DSE_6_8, DSE_6_9 })
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            beforeAndAfterFlush(() -> {
+                SinglePartitionReadCommand command =
+                    (SinglePartitionReadCommand) parseReadCommand("SELECT m[2] FROM %s WHERE k = 0 AND c = 0");
+                // the filter as DSE 6 sends it at version 11: header 0x06 (HAS_QUERIED | HAS_SUB_SELECTIONS), every
+                // regular column queried
+                ColumnFilter sent = ColumnFilter.selectionBuilder()
+                                                .add(v)
+                                                .select(m, CellPath.create(Int32Type.instance.decompose(2)))
+                                                .build();
+                ReadCommand received = atVersion11(SinglePartitionReadCommand.create(command.metadata(),
+                                                                                     command.nowInSec(),
+                                                                                     sent,
+                                                                                     command.rowFilter(),
+                                                                                     command.limits(),
+                                                                                     command.partitionKey(),
+                                                                                     command.clusteringIndexFilter()));
+                assertThat(received.columnFilter().fetchesAllColumns(false)).isTrue();
+                try (ReadExecutionController controller = received.executionController();
+                     UnfilteredPartitionIterator partitions = received.executeLocally(controller);
+                     UnfilteredRowIterator partition = partitions.next())
+                {
+                    Row row = (Row) partition.next();
+                    assertThat(row.columns()).containsExactly(m);
+                    assertThat(row.getComplexColumnData(m).getCell(CellPath.create(Int32Type.instance.decompose(1)))
+                                  .buffer().hasRemaining()).isFalse();
+                    assertThat(partition.hasNext()).isFalse();
+                }
+            });
         }
     }
 
