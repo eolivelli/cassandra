@@ -37,6 +37,7 @@ import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.PaxosRow;
 import org.apache.cassandra.dsecompat.DseFixtures.Statement;
 import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
+import org.apache.cassandra.exceptions.CasWriteTimeoutException;
 import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.service.paxos.Ballot;
@@ -137,11 +138,15 @@ public class DsePaxosStateTest extends TestBaseImpl
                 List<String> replicas = cluster.get(1).callOnInstance(() -> StorageService.instance.getNaturalEndpointsWithPort("rf2", "lwt", key));
                 if (replicas.stream().anyMatch(r -> r.contains(coordinator + ':')))
                     continue;
-                assertThatThrownBy(() -> cluster.coordinator(1).execute("INSERT INTO rf2.lwt (k, v) VALUES (?, 1) IF NOT EXISTS", QUORUM, Integer.parseInt(key)));
+                assertThatThrownBy(() -> cluster.coordinator(1).execute("INSERT INTO rf2.lwt (k, v) VALUES (?, 1) IF NOT EXISTS", QUORUM, Integer.parseInt(key)))
+                .extracting(e -> e.getClass().getName())
+                .isEqualTo(CasWriteTimeoutException.class.getName());
                 open++;
             }
             lostProposals.off();
             assertThat(open).isEqualTo(5);
+            // promised by both replicas of each key, no proposal accepted
+            assertThat(openRounds(cluster)).isEqualTo(2 * open);
             for (IInvokableInstance node : cluster)
                 node.nodetoolResult("flush", "system", "paxos").asserts().success();
 
@@ -152,6 +157,17 @@ public class DsePaxosStateTest extends TestBaseImpl
                 () -> PaxosState.uncommittedTracker().hasInflightAutoRepairs())));
             assertThat(readBallots(cluster)).isZero();
         }
+    }
+
+    /** The rows of system.paxos with an {@code in_progress_ballot} and no {@code proposal_ballot}, on every node. */
+    private static int openRounds(Cluster cluster)
+    {
+        int rows = 0;
+        for (IInvokableInstance node : cluster)
+            for (Object[] row : node.executeInternal("SELECT in_progress_ballot, proposal_ballot FROM system.paxos"))
+                if (row[0] != null && row[1] == null)
+                    rows++;
+        return rows;
     }
 
     /** The rows of system.paxos with an {@code in_progress_read_ballot}, on every node. */
