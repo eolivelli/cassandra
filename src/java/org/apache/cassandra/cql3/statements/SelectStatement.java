@@ -543,7 +543,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
      *   <li>When {@code system_keyspaces_filtering} restricts the reads of {@link #table} by the request's user,
      *       {@code query} must be built with the request's {@link ClientState} (see
      *       {@link #getQuery(QueryOptions, ClientState, ColumnFilter, long, int, int, int, AggregationSpecification)}),
-     *       which adds the restriction; otherwise it is refused.</li>
+     *       which adds the restriction; a query without the restriction is refused.</li>
      * </ul>
      * This method holds no state across calls and reads only immutable statement fields, so — like
      * {@link #execute(QueryState, QueryOptions, Dispatcher.RequestTime)} — it is safe to call concurrently on a
