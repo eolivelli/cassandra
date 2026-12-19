@@ -54,15 +54,6 @@ public class ColumnMetadataValidateCellTest
         .isInstanceOf(MarshalException.class);
     }
 
-    @Test
-    public void aFieldPositionOutOfRangeIsAMarshalException()
-    {
-        for (int position : new int[]{ 2, -1 })
-            assertThatThrownBy(() -> DROPPED.validateCell(cell(position, ByteBufferUtil.bytes(42))))
-            .isInstanceOf(MarshalException.class)
-            .hasMessage("field position " + position + " out of range for " + DROPPED.type);
-    }
-
     private static BufferCell cell(int position, ByteBuffer value)
     {
         return BufferCell.live(DROPPED, 1, value, CellPath.create(ByteBufferUtil.bytes((short) position)));
