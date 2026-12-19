@@ -168,7 +168,7 @@ fast on them:
    change after it can reach an upgraded node unchecked.
 5. While both products run, each node enforces its own rules: a request may be allowed by one coordinator and refused by
    another. So does `system_keyspaces_filtering`: each node, DSE or HCD 2.0, filters `system`, `system_schema` and the
-   schema change events by its own `cassandra.yaml`, so the same value on every node (section 3b step 3).
+   schema change events by its own `cassandra.yaml`, so set the same value on every node (section 3b step 3).
 6. Internode TLS: an upgraded node never retries in plain text a connection it encrypts to a DSE node (section 1,
    "Internode TLS: no plain-text retry towards DSE nodes").
 
@@ -911,12 +911,11 @@ the seed list. With several data centers the node keeps the data center and rack
      `native_transport_port` (the value of `-Dcassandra.native_transport_port=` on DSE's command line when set; never
      `native_transport_port_ssl`: section 1, "One native port"),
      `saved_caches_directory`, `cdc_raw_directory`, `internode_compression`,
-     `server_encryption_options.internode_encryption`, `client_encryption_options.enabled`,
-     `system_keyspaces_filtering` (HCD 2.0 applies DSE's rules; preflight `SYSTEM_KEYSPACES_FILTERING`). Without
-     `num_tokens` in DSE's file, the number of tokens the node owns (`nodetool ring` on DSE): a node does not start
-     with another number than it owns (`IDENTITY_MISMATCH` when DSE's file and `nodes/local` differ). The directories are DSE's (above);
-     DSE's defaults when its file sets none are `/var/lib/cassandra/data`, `…/commitlog`, `…/hints`, `…/metadata`
-     (`DEFAULTS_ASSUMED`).
+     `server_encryption_options.internode_encryption`, `client_encryption_options.enabled`, `system_keyspaces_filtering`
+     (HCD 2.0 applies DSE's rules; preflight `SYSTEM_KEYSPACES_FILTERING`). Without `num_tokens` in DSE's file, the
+     number of tokens the node owns (`nodetool ring` on DSE): a node does not start with another number than it owns
+     (`IDENTITY_MISMATCH` when DSE's file and `nodes/local` differ). The directories are DSE's (above); DSE's defaults
+     when its file sets none are `/var/lib/cassandra/data`, `…/commitlog`, `…/hints`, `…/metadata` (`DEFAULTS_ASSUMED`).
    * Renamed: `native_transport_address` -> `rpc_address`; `native_transport_broadcast_address` ->
      `broadcast_rpc_address`; `native_transport_interface` -> `rpc_interface`; `native_transport_interface_prefer_ipv6`
      -> `rpc_interface_prefer_ipv6`.
