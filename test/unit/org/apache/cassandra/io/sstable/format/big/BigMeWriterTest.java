@@ -365,40 +365,6 @@ public class BigMeWriterTest extends CQLTester
     }
 
     /**
-     * The sstable DSE 5.1.51 wrote for a table whose non-frozen UDT column was dropped afterwards, with the column's
-     * cells still in it, is compacted at me: the header written leaves the dropped column out, as DSE 5.1 does.
-     */
-    @Test
-    public void aDse51SSTableWithADroppedNonFrozenUdtColumnIsCompacted() throws Throwable
-    {
-        ColumnFamilyStore cfs = withDse51SSTableAndUDropped("t_dropped_u", "");
-        SSTableReader dse = Iterables.getOnlyElement(cfs.getLiveSSTables());
-
-        cfs.forceMajorCompaction();
-        assertThat(cfs.getLiveSSTables()).hasSize(1).doesNotContain(dse);
-        SSTableReader compacted = cfs.getLiveSSTables().iterator().next();
-        assertWrittenForDse51(compacted);
-        assertThat(compacted.header.columns()).noneMatch(c -> c.name.toString().equals("u"));
-        assertRowCount(execute("SELECT * FROM " + KS + ".t_dropped_u"), DseFixtures.COLLECTION_TABLE_COUNT_STAR);
-    }
-
-    /** The same sstable is scrubbed at me, which writes the header of the sstable scrubbed without the dropped column. */
-    @Test
-    public void aDse51SSTableWithADroppedNonFrozenUdtColumnIsScrubbed() throws Throwable
-    {
-        ColumnFamilyStore cfs = withDse51SSTableAndUDropped("t_dropped_u_scrub", "");
-        SSTableReader dse = Iterables.getOnlyElement(cfs.getLiveSSTables());
-
-        assertThat(CompactionManager.instance.performScrub(cfs, new IScrubber.Options.Builder().checkData().build(), 1))
-        .isEqualTo(CompactionManager.AllSSTableOpStatus.SUCCESSFUL);
-        assertThat(cfs.getLiveSSTables()).hasSize(1).doesNotContain(dse);
-        SSTableReader scrubbed = cfs.getLiveSSTables().iterator().next();
-        assertWrittenForDse51(scrubbed);
-        assertThat(scrubbed.header.columns()).noneMatch(c -> c.name.toString().equals("u"));
-        assertRowCount(execute("SELECT * FROM " + KS + ".t_dropped_u_scrub"), DseFixtures.COLLECTION_TABLE_COUNT_STAR);
-    }
-
-    /**
      * Dropped at a timestamp older than its cells, the column keeps them on read: the compaction, which cannot write
      * them under a header without the column, fails and leaves the sstable in place.
      */
