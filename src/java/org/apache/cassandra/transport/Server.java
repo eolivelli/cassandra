@@ -25,6 +25,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -315,9 +316,14 @@ public class Server implements CassandraDaemon.Server
         public void send(Event event)
         {
             if (event.type == Event.Type.SCHEMA_CHANGE && DatabaseDescriptor.isSystemKeyspacesFilteringEnabled())
-                SystemKeyspacesFiltering.dispatch(() -> sendSchemaChange((Event.SchemaChange) event));
+            {
+                Event.SchemaChange change = (Event.SchemaChange) event;
+                SystemKeyspacesFiltering.dispatch(change, receives -> sendSchemaChange(change, receives));
+            }
             else
+            {
                 deliver(event, null);
+            }
         }
 
         private void deliver(Event event, ChannelMatcher receivers)
@@ -336,24 +342,19 @@ public class Server implements CassandraDaemon.Server
                     c.attr(Dispatcher.EVENT_DISPATCHER).get().accept(message);
         }
 
-        // to the connections whose user may see the keyspace, decided once per user
-        private void sendSchemaChange(Event.SchemaChange event)
+        // to the connections whose user may see the keyspace
+        private void sendSchemaChange(Event.SchemaChange event, Predicate<ClientState> receives)
         {
-            String keyspace = event.keyspace;
-            if (SystemKeyspacesFiltering.isSystemKeyspace(keyspace))
+            if (SystemKeyspacesFiltering.isSystemKeyspace(event.keyspace))
             {
                 deliver(event, null);
                 return;
             }
 
-            Map<AuthenticatedUser, Boolean> receives = new HashMap<>();
             deliver(event, channel -> {
                 Connection connection = channel.attr(Connection.attributeKey).get();
-                if (!(connection instanceof ServerConnection))
-                    return false;
-                ClientState state = ((ServerConnection) connection).getClientState();
-                return receives.computeIfAbsent(state.getUser(),
-                                                user -> SystemKeyspacesFiltering.receives(state, keyspace));
+                return connection instanceof ServerConnection
+                       && receives.test(((ServerConnection) connection).getClientState());
             });
         }
 

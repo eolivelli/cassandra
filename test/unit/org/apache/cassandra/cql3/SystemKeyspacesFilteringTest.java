@@ -21,6 +21,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import com.google.common.collect.ImmutableSet;
@@ -57,6 +58,7 @@ import org.apache.cassandra.transport.messages.ResultMessage;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.jboss.byteman.contrib.bmunit.BMRule;
+import org.jboss.byteman.contrib.bmunit.BMRules;
 import org.jboss.byteman.contrib.bmunit.BMUnitRunner;
 
 import static java.lang.String.format;
@@ -86,6 +88,9 @@ public class SystemKeyspacesFilteringTest extends CQLTester
                                                                              "IndexInfo", "built_views",
                                                                              "available_ranges", "available_ranges_v2",
                                                                              "view_builds_in_progress");
+
+    private static final String CREATOR = "ksf_creator";
+    private static final CountDownLatch CREATOR_EVENT_DECIDED = new CountDownLatch(1);
 
     private String visible;
     private String hidden;
@@ -123,6 +128,8 @@ public class SystemKeyspacesFilteringTest extends CQLTester
         executeNet("DROP ROLE IF EXISTS " + USER);
         executeNet("DROP ROLE IF EXISTS ksf_describer");
         executeNet("DROP ROLE IF EXISTS ksf_failing");
+        closeClientCluster(CREATOR, PASSWORD);
+        executeNet("DROP ROLE IF EXISTS " + CREATOR);
     }
 
     @Test
@@ -354,8 +361,8 @@ public class SystemKeyspacesFilteringTest extends CQLTester
 
     @Test
     @BMRule(name = "fail the permission reads of ksf_failing",
-            targetClass = "SystemKeyspacesFiltering",
-            targetMethod = "describesAllKeyspaces",
+            targetClass = "org.apache.cassandra.auth.CassandraAuthorizer",
+            targetMethod = "authorize",
             condition = "$1.getName().equals(\"ksf_failing\")",
             action = "throw new Error(\"injected permission read failure\")")
     public void testSchemaChangeEventsFailedRead() throws Throwable
@@ -377,6 +384,45 @@ public class SystemKeyspacesFilteringTest extends CQLTester
             assertEquals(created, user.queue.poll(10, TimeUnit.SECONDS));
             assertEquals(created, failing.queue.poll(10, TimeUnit.SECONDS));
         }
+    }
+
+    @Test
+    @BMRules(rules = { @BMRule(name = "count the decision on the creator's schema change event",
+                               targetClass = "SystemKeyspacesFiltering",
+                               targetMethod = "receives",
+                               targetLocation = "AT EXIT",
+                               condition = "$1.getUser().getName().equals(\"ksf_creator\")",
+                               action = "org.apache.cassandra.cql3.SystemKeyspacesFilteringTest.CREATOR_EVENT_DECIDED.countDown()"),
+                       @BMRule(name = "grant to the creator once its schema change event is decided",
+                               targetClass = "org.apache.cassandra.cql3.statements.schema.AlterSchemaStatement",
+                               targetMethod = "grantPermissionsOnResource",
+                               condition = "$2.getName().equals(\"ksf_creator\")",
+                               action = "org.apache.cassandra.cql3.SystemKeyspacesFilteringTest.awaitCreatorEventDecided()") })
+    public void testCreatorWithPermissionsCache() throws Throwable
+    {
+        executeNet(format("CREATE ROLE %s WITH LOGIN = true AND PASSWORD = '%s'", CREATOR, PASSWORD));
+        executeNet("GRANT CREATE ON ALL KEYSPACES TO " + CREATOR);
+        AuthenticatedUser.permissionsCache.setValidity(60000);
+        try (SimpleClient client = newSimpleClient(ProtocolVersion.CURRENT))
+        {
+            registerForSchemaChanges(client, CREATOR, PASSWORD);
+            useUser(CREATOR, PASSWORD);
+            String keyspace = createKeyspaceName();
+            executeNet(format(KEYSPACE_CQL, keyspace));
+
+            // the event, decided before the grants to the creator, leaves nothing in the permissions cache
+            assertTrue(column(executeNet("SELECT keyspace_name FROM system_schema.keyspaces"), "keyspace_name").contains(keyspace));
+            executeNet(format("ALTER KEYSPACE %s WITH durable_writes = false", keyspace));
+        }
+        finally
+        {
+            AuthenticatedUser.permissionsCache.setValidity(0);
+        }
+    }
+
+    public static void awaitCreatorEventDecided() throws InterruptedException
+    {
+        assertTrue(CREATOR_EVENT_DECIDED.await(10, TimeUnit.SECONDS));
     }
 
     @Test

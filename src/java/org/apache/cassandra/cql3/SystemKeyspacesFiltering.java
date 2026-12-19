@@ -15,8 +15,14 @@
  */
 package org.apache.cassandra.cql3;
 
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Sets;
@@ -25,6 +31,7 @@ import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.auth.AuthenticatedUser;
 import org.apache.cassandra.auth.DataResource;
+import org.apache.cassandra.auth.IAuthorizer;
 import org.apache.cassandra.auth.Permission;
 import org.apache.cassandra.concurrent.ExecutorPlus;
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -42,6 +49,7 @@ import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.SchemaKeyspaceTables;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.transport.Event;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.NoSpamLogger;
@@ -61,6 +69,8 @@ public final class SystemKeyspacesFiltering
     // never created again once the native transport is shut down
     private static ExecutorPlus eventExecutor;
     private static boolean eventsShutDown;
+    // the event dispatched last, until it is sent
+    private static SchemaChangeDelivery pendingEvent;
 
     private static final Set<String> UNFILTERED_SYSTEM_TABLES = ImmutableSet.of(SystemKeyspace.LOCAL,
                                                                                 SystemKeyspace.LEGACY_PEERS,
@@ -142,14 +152,23 @@ public final class SystemKeyspacesFiltering
                || user.getPermissions(DataResource.keyspace(keyspace)).contains(Permission.DESCRIBE);
     }
 
-    /** Sends the schema change events in order, off the thread changing the schema, which never waits for them. */
-    public static synchronized void dispatch(Runnable delivery)
+    /**
+     * Sends the schema change events in order, off the thread changing the schema, which never waits for them. The
+     * deliveries of an event to each Server, dispatched before it is sent, share what each user receives.
+     */
+    public static synchronized void dispatch(Event.SchemaChange event, Consumer<Predicate<ClientState>> delivery)
     {
         if (eventsShutDown)
             return;
+        if (pendingEvent != null && pendingEvent.event.equals(event))
+        {
+            pendingEvent.deliveries.add(delivery);
+            return;
+        }
         if (eventExecutor == null)
             eventExecutor = executorFactory().sequential("SystemKeyspacesFilteringEvents");
-        eventExecutor.execute(delivery);
+        pendingEvent = new SchemaChangeDelivery(event, delivery);
+        eventExecutor.execute(pendingEvent);
     }
 
     public static synchronized void shutdownEvents()
@@ -159,18 +178,49 @@ public final class SystemKeyspacesFiltering
             eventExecutor.shutdown();
     }
 
+    private static final class SchemaChangeDelivery implements Runnable
+    {
+        private final Event.SchemaChange event;
+        private final List<Consumer<Predicate<ClientState>>> deliveries = new ArrayList<>();
+
+        private SchemaChangeDelivery(Event.SchemaChange event, Consumer<Predicate<ClientState>> delivery)
+        {
+            this.event = event;
+            deliveries.add(delivery);
+        }
+
+        @Override
+        public void run()
+        {
+            synchronized (SystemKeyspacesFiltering.class)
+            {
+                if (pendingEvent == this)
+                    pendingEvent = null;
+            }
+            Map<AuthenticatedUser, Boolean> receivers = new HashMap<>();
+            Predicate<ClientState> receives = state -> receivers.computeIfAbsent(state.getUser(),
+                                                                                 user -> receives(state, event.keyspace));
+            for (Consumer<Predicate<ClientState>> delivery : deliveries)
+                delivery.accept(receives);
+        }
+    }
+
     /**
      * Whether the user of a connection receives the schema change events of a keyspace that is not a system keyspace,
-     * with its permissions read through the permissions cache, as for SELECT; a failure sends it nothing.
+     * now; a failure sends it nothing. The permissions are read from the authorizer: the permissions cache, which
+     * GRANT and the grants to the creator of a keyspace do not invalidate, would keep for its validity the permissions
+     * read before them, such as the creator's empty ones on its new keyspace.
      */
-    public static boolean receives(ClientState state, String keyspace)
+    private static boolean receives(ClientState state, String keyspace)
     {
         try
         {
             if (!state.isOrdinaryUser())
                 return true;
             AuthenticatedUser user = state.getUser();
-            return describes(user, keyspace, describesAllKeyspaces(user));
+            IAuthorizer authorizer = DatabaseDescriptor.getAuthorizer();
+            return authorizer.authorize(user, DataResource.keyspace(keyspace)).contains(Permission.DESCRIBE)
+                   || authorizer.authorize(user, DataResource.root()).contains(Permission.DESCRIBE);
         }
         catch (Throwable t)
         {
