@@ -187,15 +187,38 @@ public final class SystemKeyspacesFiltering
         return expression instanceof Expression;
     }
 
+    /** Whether {@link #filter} restricts the reads of the table by the user. */
+    public static boolean filters(TableMetadata table, ClientState state)
+    {
+        if (!DatabaseDescriptor.isSystemKeyspacesFilteringEnabled())
+            return false;
+        boolean system = SchemaConstants.SYSTEM_KEYSPACE_NAME.equals(table.keyspace);
+        boolean schema = SchemaConstants.SCHEMA_KEYSPACE_NAME.equals(table.keyspace);
+        return (schema || (system && !UNFILTERED_SYSTEM_TABLES.contains(table.name))) && state.isOrdinaryUser();
+    }
+
+    /** Whether the row filter has the restriction {@link #filter} adds, or selects nothing. */
+    public static boolean isRestricted(RowFilter filter)
+    {
+        if (filter.isUnsatisfiable())
+            return true;
+        if (filter.root().isDisjunction())
+            return false;
+        for (RowFilter.Expression expression : filter.root().expressions())
+        {
+            if (isFilterExpression(expression))
+                return true;
+        }
+        return false;
+    }
+
     /** The row filter of a SELECT on the table, restricted to what the user may see. */
     public static RowFilter filter(RowFilter filter, TableMetadata table, ClientState state)
     {
-        if (!DatabaseDescriptor.isSystemKeyspacesFilteringEnabled() || filter.isUnsatisfiable())
+        if (filter.isUnsatisfiable() || !filters(table, state))
             return filter;
         boolean system = SchemaConstants.SYSTEM_KEYSPACE_NAME.equals(table.keyspace);
         boolean schema = SchemaConstants.SCHEMA_KEYSPACE_NAME.equals(table.keyspace);
-        if (!(schema || (system && !UNFILTERED_SYSTEM_TABLES.contains(table.name))) || !state.isOrdinaryUser())
-            return filter;
 
         // as in DSE, also for a user granted SELECT on the table
         if (system && !KEYSPACE_SYSTEM_TABLES.contains(table.name))

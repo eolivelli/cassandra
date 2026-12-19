@@ -540,6 +540,10 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
      *       storage-level and result-level limits agree. Passing a query over a different table, or one whose
      *       shape disagrees with this statement's aggregation/selection, is undefined.</li>
      *   <li>Top-K queries are not supported through this entry point.</li>
+     *   <li>When {@code system_keyspaces_filtering} restricts the reads of {@link #table} by the request's user,
+     *       {@code query} must be built with the request's {@link ClientState} (see
+     *       {@link #getQuery(QueryOptions, ClientState, ColumnFilter, long, int, int, int, AggregationSpecification)}),
+     *       which adds the restriction; otherwise it is refused.</li>
      * </ul>
      * This method holds no state across calls and reads only immutable statement fields, so — like
      * {@link #execute(QueryState, QueryOptions, Dispatcher.RequestTime)} — it is safe to call concurrently on a
@@ -556,6 +560,10 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         Objects.requireNonNull(query, "query");
         // Top-K needs the specific validation/CL-downgrade handling in getQuery, which this entry point bypasses.
         checkFalse(query.isTopK(), "Top-K queries are not supported by executeWithReadQuery");
+        checkFalse(SystemKeyspacesFiltering.filters(table, state.getClientState())
+                   && !SystemKeyspacesFiltering.isRestricted(query.rowFilter()),
+                   "executeWithReadQuery needs a query built with the request's ClientState: " +
+                   "system_keyspaces_filtering restricts the reads of %s by its user", table);
 
         return execute(state, options, query, requestTime);
     }

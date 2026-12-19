@@ -15,9 +15,11 @@
  */
 package org.apache.cassandra.cql3;
 
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
@@ -37,12 +39,18 @@ import org.apache.cassandra.auth.AuthenticatedUser;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.db.ReadCommand;
+import org.apache.cassandra.db.ReadQuery;
+import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.service.QueryState;
+import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.transport.Event;
 import org.apache.cassandra.transport.ProtocolVersion;
 import org.apache.cassandra.transport.SimpleClient;
 import org.apache.cassandra.transport.messages.AuthResponse;
 import org.apache.cassandra.transport.messages.RegisterMessage;
+import org.apache.cassandra.transport.messages.ResultMessage;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.jboss.byteman.contrib.bmunit.BMRule;
@@ -187,6 +195,29 @@ public class SystemKeyspacesFilteringTest extends CQLTester
         String query = "SELECT table_name FROM system_schema.tables WHERE comment = '' ALLOW FILTERING";
         assertEquals(readText(query, ClientState.forExternalCalls(new AuthenticatedUser("cassandra"))),
                      readText(query, ClientState.forExternalCalls(new AuthenticatedUser(USER))));
+    }
+
+    @Test
+    public void testExecuteWithReadQuery()
+    {
+        ClientState state = ClientState.forExternalCalls(new AuthenticatedUser(USER));
+        QueryState queryState = new QueryState(state);
+        String query = "SELECT keyspace_name FROM system_schema.keyspaces";
+        SelectStatement select = (SelectStatement) QueryProcessor.getStatement(query, state);
+        QueryOptions options = QueryOptions.DEFAULT;
+        Dispatcher.RequestTime now = Dispatcher.RequestTime.forImmediateExecution();
+
+        // a query built for the internal ClientState has no filter
+        ReadQuery unfiltered = select.getQuery(options, FBUtilities.nowInSeconds());
+        assertThatThrownBy(() -> select.executeWithReadQuery(queryState, options, unfiltered, now))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageContaining("system_keyspaces_filtering restricts the reads of system_schema.keyspaces by its user");
+
+        ResultMessage.Rows rows = select.executeWithReadQuery(queryState, options, readQuery(select, state), now);
+        Set<String> keyspaces = new HashSet<>();
+        for (List<ByteBuffer> row : rows.result.rows)
+            keyspaces.add(UTF8Type.instance.compose(row.get(0)));
+        assertEquals(ImmutableSet.of("system", "system_schema", visible), keyspaces);
     }
 
     @Test
@@ -372,12 +403,16 @@ public class SystemKeyspacesFilteringTest extends CQLTester
     private static String readText(String query, ClientState state)
     {
         SelectStatement select = (SelectStatement) QueryProcessor.getStatement(query, state);
+        return ((ReadCommand) readQuery(select, state)).toRedactedCQLString();
+    }
+
+    private static ReadQuery readQuery(SelectStatement select, ClientState state)
+    {
         QueryOptions options = QueryOptions.DEFAULT;
-        ReadCommand read = (ReadCommand) select.getQuery(options, state, select.getSelection().newSelectors(options).getColumnFilter(),
-                                         FBUtilities.nowInSeconds(), select.getLimit(options),
-                                         select.getPerPartitionLimit(options), select.getOffset(options),
-                                         select.getAggregationSpec(options));
-        return read.toRedactedCQLString();
+        return select.getQuery(options, state, select.getSelection().newSelectors(options).getColumnFilter(),
+                               FBUtilities.nowInSeconds(), select.getLimit(options),
+                               select.getPerPartitionLimit(options), select.getOffset(options),
+                               select.getAggregationSpec(options));
     }
 
     private static Set<String> column(ResultSet result, String name)
