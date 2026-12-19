@@ -926,6 +926,11 @@ the seed list. With several data centers the node keeps the data center and rack
    * Renamed: `native_transport_address` -> `rpc_address`; `native_transport_broadcast_address` ->
      `broadcast_rpc_address`; `native_transport_interface` -> `rpc_interface`; `native_transport_interface_prefer_ipv6`
      -> `rpc_interface_prefer_ipv6`.
+   * User-defined functions, when DSE's file sets them: `enable_user_defined_functions` ->
+     `user_defined_functions_enabled`; `enable_user_defined_functions_threads` -> `user_defined_functions_threads_enabled`;
+     `allow_insecure_udfs` as it is. HCD 2.0 ships `user_defined_functions_enabled: false`, and with it loads each Java
+     function as a broken function: calls to it and to the aggregates built on it fail (`JAVA_UDF`). HCD 2.0 refuses to
+     start with `user_defined_functions_threads_enabled: false` unless `allow_insecure_udfs: true` is set as well.
    * `client_encryption_options`: the keys DSE sets, under the names HCD 2.0 accepts, with the same rules as
      `server_encryption_options` above (DSE's `keystore_type` and `truststore_type` become `store_type`; leave out the
      keys DSE's file sets to no value).
