@@ -816,7 +816,10 @@ public abstract class ColumnFilter
             if (s.isEmpty())
                 return null;
 
-            return new Tester(fetchingStrategy.fetchesAllColumns(column.isStatic()), s.iterator());
+            // DSE 6 fetches only the selected cells of a static column
+            boolean isFetched = fetchingStrategy.fetchesAllColumns(column.isStatic())
+                                && !(column.isStatic() && StorageCompatibilityMode.current().isDse6());
+            return new Tester(isFetched, s.iterator());
         }
 
         @Override
@@ -987,6 +990,16 @@ public abstract class ColumnFilter
             SortedSetMultimap<ColumnIdentifier, ColumnSubselection> subSelections = null;
             if (hasSubSelections)
                 subSelections = deserializeSubSelection(in, version, metadata);
+
+            // At version 11 a DSE 6 coordinator sends a filter fetching all regular columns as one that queries them
+            // all, without the FETCH_ALL_REGULARS bit; only a CQL selection, which fetches all regular columns, has
+            // sub-selections, which still fetch the other cells of their columns.
+            if (!isFetchAllRegulars && hasSubSelections && DseCompat.isPre40Layout(version)
+                && StorageCompatibilityMode.current().isDse6())
+            {
+                isFetchAllRegulars = true;
+                fetched = queried;
+            }
 
             if (isFetchAllRegulars)
             {
