@@ -17,22 +17,17 @@
  */
 package org.apache.cassandra.cql3.statements;
 
-import java.util.EnumSet;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 import org.apache.cassandra.audit.AuditLogContext;
 import org.apache.cassandra.audit.AuditLogEntryType;
-import org.apache.cassandra.auth.AuthenticatedUser;
 import org.apache.cassandra.auth.IAuthorizer;
 import org.apache.cassandra.auth.IResource;
 import org.apache.cassandra.auth.Permission;
-import org.apache.cassandra.auth.PermissionDetails;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.RoleName;
 import org.apache.cassandra.exceptions.RequestExecutionException;
 import org.apache.cassandra.exceptions.RequestValidationException;
-import org.apache.cassandra.exceptions.UnauthorizedException;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.ClientWarn;
 import org.apache.cassandra.transport.messages.ResultMessage;
@@ -49,47 +44,16 @@ public class RevokePermissionsStatement extends PermissionsManagementStatement
     public ResultMessage execute(ClientState state) throws RequestValidationException, RequestExecutionException
     {
         IAuthorizer authorizer = DatabaseDescriptor.getAuthorizer();
-        Set<Permission> requested = permissionsToManage(state);
-        // ALL without DESCRIBE, which the user does not hold: refused if the role would keep it
-        if (requested.size() < permissions.size() && isGrantedDescribe(authorizer))
-            throw new UnauthorizedException(String.format("User %s has no DESCRIBE permission on %s or any of its " +
-                                                          "parents, which role '%s' was granted",
-                                                          state.getUser().getName(),
-                                                          resource,
-                                                          grantee.getRoleName()));
+        Set<Permission> requested = permissionsToManage(state, "revoked");
         Set<Permission> revoked = authorizer.revoke(state.getUser(), requested, resource, grantee);
 
-        // We want to warn the client if all the specified permissions have not been revoked and the client did
-        // not specify ALL in the query.
-        if (!revoked.equals(requested) && !permissions.equals(Permission.ALL))
-        {
-            String permissionsStr = requested.stream()
-                                               .filter(permission -> !revoked.contains(permission))
-                                               .sorted(Permission::compareTo) // guarantee the order for testing
-                                               .map(Permission::name)
-                                               .collect(Collectors.joining(", "));
-
+        if (!revoked.equals(requested))
             ClientWarn.instance.warn(String.format("Role '%s' was not granted %s on %s",
                                                    grantee.getRoleName(),
-                                                   permissionsStr,
+                                                   missing(requested, revoked),
                                                    resource));
-        }
 
         return null;
-    }
-
-    // DESCRIBE granted to the role itself on the resource
-    private boolean isGrantedDescribe(IAuthorizer authorizer)
-    {
-        for (PermissionDetails details : authorizer.list(AuthenticatedUser.SYSTEM_USER,
-                                                         EnumSet.of(Permission.DESCRIBE),
-                                                         resource,
-                                                         grantee))
-        {
-            if (details.grantee.equals(grantee.getRoleName()) && details.resource.equals(resource))
-                return true;
-        }
-        return false;
     }
     
     @Override

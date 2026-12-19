@@ -580,9 +580,12 @@ and all roles in the system with a `LIST ROLES` statement.
 When the `GRANT ALL` form is used, the appropriate set of permissions is
 determined automatically based on the target resource.
 
-`GRANT ALL` and `REVOKE ALL` on a keyspace or on `ALL KEYSPACES` by a role that is not a superuser leave out
-`DESCRIBE` when that role does not have it, such as a role granted `ALL` there before `DESCRIBE` was a permission of
-keyspaces. `GRANT ALL` then warns, and `REVOKE ALL` is refused when the role it revokes from has `DESCRIBE`.
+What `GRANT ALL` and `REVOKE ALL` by a role that is not a superuser do depends on `grant_all_held_permissions` in
+`cassandra.yaml`. With `true`, the default, they grant or revoke the permissions of the resource that the role holds
+there (directly, through its roles or on a parent resource), and the client gets a warning naming the others, such
+as `CREATE, ALTER, DROP, MODIFY not granted: app_admin does not hold them on <keyspace ks> or any of its parents`
+(`not revoked` for `REVOKE ALL`, which leaves them to the role it revokes from). With `false`, they fail unless the
+role holds every permission of the resource. Either way the role needs `AUTHORIZE` on the resource.
 
 ==== Automatic Granting
 

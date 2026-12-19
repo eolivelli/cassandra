@@ -18,7 +18,6 @@
 package org.apache.cassandra.auth;
 
 import java.util.Arrays;
-import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -29,7 +28,6 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import com.datastax.driver.core.ResultSet;
-import com.datastax.driver.core.Row;
 import org.apache.cassandra.ServerTestUtils;
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -50,7 +48,6 @@ import static org.apache.cassandra.schema.SchemaConstants.REPLICATED_SYSTEM_KEYS
 import static org.apache.cassandra.schema.SchemaConstants.SCHEMA_KEYSPACE_NAME;
 import static org.apache.cassandra.schema.SchemaConstants.SYSTEM_KEYSPACE_NAME;
 import static org.apache.cassandra.schema.SchemaConstants.TRACE_KEYSPACE_NAME;
-import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 public class GrantAndRevokeTest extends CQLTester
@@ -453,57 +450,52 @@ public class GrantAndRevokeTest extends CQLTester
     }
 
     @Test
-    public void testGrantAllWithoutDescribe() throws Throwable
+    public void testGrantAllHeldPermissions() throws Throwable
     {
         useSuperUser();
         executeNet(format("CREATE ROLE %s WITH LOGIN = TRUE AND password='%s'", user, pass));
         executeNet("CREATE ROLE grantee");
-        // as a role granted ALL before DESCRIBE was a permission of keyspaces
-        executeNet(format("GRANT ALL ON KEYSPACE %s TO %s", KEYSPACE_PER_TEST, user));
-        executeNet(format("REVOKE DESCRIBE ON KEYSPACE %s FROM %s", KEYSPACE_PER_TEST, user));
+        executeNet(format("GRANT SELECT ON KEYSPACE %s TO %s", KEYSPACE_PER_TEST, user));
+        executeNet(format("GRANT AUTHORIZE ON ALL KEYSPACES TO %s", user));
         String keyspace = "<keyspace " + KEYSPACE_PER_TEST + '>';
         String grantAll = format("GRANT ALL ON KEYSPACE %s TO grantee", KEYSPACE_PER_TEST);
         String revokeAll = format("REVOKE ALL ON KEYSPACE %s FROM grantee", KEYSPACE_PER_TEST);
 
-        useUser(user, pass);
+        DatabaseDescriptor.setGrantAllHeldPermissions(false);
+        try
+        {
+            useUser(user, pass);
+            assertUnauthorizedQuery("permission on " + keyspace + " or any of its parents", grantAll);
+            assertUnauthorizedQuery("permission on " + keyspace + " or any of its parents", revokeAll);
+        }
+        finally
+        {
+            DatabaseDescriptor.setGrantAllHeldPermissions(true);
+        }
+
+        assertUnauthorizedQuery("has no MODIFY permission on " + keyspace,
+                                format("GRANT SELECT, MODIFY ON KEYSPACE %s TO grantee", KEYSPACE_PER_TEST));
         ResultSet res = executeNet(grantAll);
+        assertWarningsContain(res.getExecutionInfo().getWarnings(), "CREATE, ALTER, DROP, MODIFY");
         assertWarningsContain(res.getExecutionInfo().getWarnings(),
-                              "DESCRIBE not granted: user does not hold it on " + keyspace + " or any of its parents");
-        assertUnauthorizedQuery("has no DESCRIBE permission on " + keyspace,
-                                format("GRANT DESCRIBE ON KEYSPACE %s TO grantee", KEYSPACE_PER_TEST));
+                              "not granted: user does not hold them on " + keyspace + " or any of its parents");
         useSuperUser();
-        Set<Permission> granted = new HashSet<>(DataResource.keyspace(KEYSPACE_PER_TEST).applicablePermissions());
-        granted.remove(Permission.DESCRIBE);
-        assertEquals(granted, permissionsOf("grantee"));
+        assertRowsNet(executeNet("LIST ALL OF grantee"),
+                      row("grantee", "grantee", keyspace, "SELECT"),
+                      row("grantee", "grantee", keyspace, "AUTHORIZE"));
 
+        executeNet(format("GRANT MODIFY ON KEYSPACE %s TO grantee", KEYSPACE_PER_TEST));
         useUser(user, pass);
-        executeNet(revokeAll);
+        res = executeNet(revokeAll);
+        assertWarningsContain(res.getExecutionInfo().getWarnings(),
+                              "not revoked: user does not hold them on " + keyspace + " or any of its parents");
         useSuperUser();
-        assertTrue(permissionsOf("grantee").isEmpty());
+        assertRowsNet(executeNet("LIST ALL OF grantee"), row("grantee", "grantee", keyspace, "MODIFY"));
 
-        // REVOKE ALL does not leave DESCRIBE to the role
-        executeNet(format("GRANT SELECT, DESCRIBE ON KEYSPACE %s TO grantee", KEYSPACE_PER_TEST));
+        // AUTHORIZE is still needed
+        executeNet(format("REVOKE AUTHORIZE ON ALL KEYSPACES FROM %s", user));
         useUser(user, pass);
-        assertUnauthorizedQuery("User user has no DESCRIBE permission on " + keyspace + " or any of its parents, " +
-                                "which role 'grantee' was granted", revokeAll);
-        useSuperUser();
-        assertEquals(EnumSet.of(Permission.SELECT, Permission.DESCRIBE), permissionsOf("grantee"));
-
-        // any other permission of ALL is still needed
-        executeNet(format("REVOKE MODIFY ON KEYSPACE %s FROM %s", KEYSPACE_PER_TEST, user));
-        useUser(user, pass);
-        assertUnauthorizedQuery("has no MODIFY permission on " + keyspace, grantAll);
-        assertUnauthorizedQuery("has no MODIFY permission on " + keyspace, revokeAll);
-        useSuperUser();
-        assertEquals(EnumSet.of(Permission.SELECT, Permission.DESCRIBE), permissionsOf("grantee"));
-    }
-
-    private Set<Permission> permissionsOf(String role) throws Throwable
-    {
-        Set<Permission> permissions = EnumSet.noneOf(Permission.class);
-        for (Row row : executeNet(format("LIST ALL ON KEYSPACE %s OF %s NORECURSIVE", KEYSPACE_PER_TEST, role)))
-            permissions.add(Permission.valueOf(row.getString("permission")));
-        return permissions;
+        assertUnauthorizedQuery("has no AUTHORIZE permission on " + keyspace, grantAll);
     }
 
     @Test
