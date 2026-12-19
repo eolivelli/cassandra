@@ -411,7 +411,7 @@ public class GrantAndRevokeTest extends CQLTester
         String tableName = createTable(KEYSPACE_PER_TEST, "CREATE TABLE %s (pk int PRIMARY KEY, val int)");
         String table = KEYSPACE_PER_TEST + '.' + tableName;
         executeNet("GRANT SELECT ON TABLE " + table + " TO " + user);
-        // as a REVOKE ALL on a node that does not keep the entry of a role with permissions left
+        // as a partial REVOKE on a node of an earlier release, which deletes the entry of a role with permissions left
         QueryProcessor.executeInternal(String.format("DELETE FROM %s.%s WHERE resource = '%s' AND role = '%s'",
                                                      SchemaConstants.AUTH_KEYSPACE_NAME,
                                                      AuthKeyspace.RESOURCE_ROLE_INDEX,
