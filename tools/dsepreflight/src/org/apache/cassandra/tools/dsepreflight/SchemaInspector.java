@@ -1062,9 +1062,9 @@ final class SchemaInspector
                                   "dropped columns of a type HCD 2.0 cannot load: " + list(unloadable)));
         if (!unreadableByDse51.isEmpty())
             findings.add(warning(DROPPED_COLUMN_TYPE,
-                                 "dropped columns of a type DSE 5.1 does not read; HCD 2.0 does not rewrite " +
-                                 "(compaction, scrub, cleanup, streaming) an sstable holding their data newer than " +
-                                 "the drop: " + list(unreadableByDse51)));
+                                 "dropped columns of a type DSE 5.1 does not read; in DSE_5_1, HCD 2.0 does not " +
+                                 "rewrite (compaction, scrub, cleanup) an sstable holding their data newer than the " +
+                                 "drop: " + list(unreadableByDse51)));
     }
 
     // ---- functions and triggers ----

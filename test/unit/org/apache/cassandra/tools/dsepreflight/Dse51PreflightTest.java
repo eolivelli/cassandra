@@ -1302,9 +1302,9 @@ public class Dse51PreflightTest
                        row("test_ks", "t", "u").with("dropped_time", new Date(1)).with("type", "tuple<text, int>"));
         DsePreflightTest.Run run = assertReady(run(node));
         assertThat(run.messages(SchemaInspector.DROPPED_COLUMN_TYPE))
-        .isEqualTo("dropped columns of a type DSE 5.1 does not read; HCD 2.0 does not rewrite (compaction, scrub, " +
-                   "cleanup, streaming) an sstable holding their data newer than the drop: test_ks.t.u (non-frozen " +
-                   "tuple<text, int>)");
+        .isEqualTo("dropped columns of a type DSE 5.1 does not read; in DSE_5_1, HCD 2.0 does not rewrite " +
+                   "(compaction, scrub, cleanup) an sstable holding their data newer than the drop: test_ks.t.u " +
+                   "(non-frozen tuple<text, int>)");
         assertThat(run.findings(SchemaInspector.DROPPED_COLUMN_TYPE)).extracting(f -> f.severity)
                                                                     .containsExactly(Finding.Severity.WARNING);
     }
