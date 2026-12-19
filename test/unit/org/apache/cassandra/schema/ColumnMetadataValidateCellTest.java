@@ -30,6 +30,7 @@ import org.apache.cassandra.db.rows.CellPath;
 import org.apache.cassandra.serializers.MarshalException;
 import org.apache.cassandra.utils.ByteBufferUtil;
 
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
@@ -42,6 +43,16 @@ public class ColumnMetadataValidateCellTest
         ColumnMetadata.droppedColumn("ks", "t", ColumnIdentifier.getInterned("u", false),
                                      new TupleType(List.of(UTF8Type.instance, Int32Type.instance), true),
                                      ColumnMetadata.Kind.REGULAR, null);
+
+    @Test
+    public void aFieldCellIsValidatedAgainstTheTypeOfItsField()
+    {
+        assertThatCode(() -> DROPPED.validateCell(cell(0, ByteBufferUtil.bytes("street")))).doesNotThrowAnyException();
+        assertThatCode(() -> DROPPED.validateCell(cell(1, ByteBufferUtil.bytes(42)))).doesNotThrowAnyException();
+
+        assertThatThrownBy(() -> DROPPED.validateCell(cell(1, ByteBufferUtil.bytes("not an int"))))
+        .isInstanceOf(MarshalException.class);
+    }
 
     @Test
     public void aFieldPositionOutOfRangeIsAMarshalException()
