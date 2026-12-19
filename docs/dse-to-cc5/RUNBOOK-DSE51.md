@@ -944,15 +944,18 @@ this upgrade first, as step 4 of the rollback in place says.
 apply: the last drain is DSE 5.1's of section 3b step 2. Fix the cause where appendix A says it can be fixed with the
 node upgraded, and start it again. To roll it back instead: `systemctl disable hcd`, then the rollback in place from
 its step 2 (if the refusal came before HCD 2.0 wrote its upgrade marker, the check reports `MARKER_NOT_FOUND`, which may
-remain only as step 4 says), or, when that check sends the node to the fallback, the rollback from the snapshot from
-step 4: a node refused at a schema, compression or access-control check (A.3, A.4) goes back either way, the
-`CommitLog-7-*.log` segments of its start removed, whose writes to the local system tables the rollback check does not
-count (the restore replaces those tables, or DSE 5.1 does not have them; in place they stay as the last flush left
-them). When the check reports `COMMITLOG_UNFLUSHED` (`commit log segments holding mutations the rollback would lose
-(count), …` in place, `… the restore does not replace (count), …` from the snapshot, then `so the node was not drained
-after they were written: <list>`) or `TRANSACTION_LOG` for such a node, it needs a start that succeeds and a drain:
-remove the cause first where the mixed phase allows it, then start it and go on from step 0. If no start can succeed (a
-refusal appendix A gives no remedy for in the mode), stop and report: the way back is the upgrade owner's decision.
+remain only as step 4 says), or, when that check sends the node to the fallback or HCD 2.0's `cassandra.yaml` sets
+`local_system_data_file_directory` (HCD 2.0 moves the tables there before it refuses, except at a refusal of A.1 other
+than those of the upgrade marker and of the gossiped DSE version, which comes first: then it moved nothing and the node
+rolls back in place), the rollback from the snapshot from step 4: a node refused at a schema, compression or
+access-control check (A.3, A.4) goes back either way, the `CommitLog-7-*.log` segments of its start removed, whose
+writes to the local system tables the rollback check does not count (the restore replaces those tables, or DSE 5.1 does
+not have them; in place they stay as the last flush left them). When the check reports `COMMITLOG_UNFLUSHED` (`commit
+log segments holding mutations the rollback would lose (count), …` in place, `… the restore does not replace (count), …`
+from the snapshot, then `so the node was not drained after they were written: <list>`) or `TRANSACTION_LOG` for such a
+node, it needs a start that succeeds and a drain: remove the cause first where the mixed phase allows it, then start it
+and go on from step 0. If no start can succeed (a refusal appendix A gives no remedy for in the mode), stop and report:
+the way back is the upgrade owner's decision.
 
 <a id="s4-wayback"></a>**A failure after the drain, before HCD 2.0's first start.** If a step of section 3b fails after
 the drain and HCD 2.0 has not started on the node since it, DSE 5.1 can start again on its own files. First, if DSE 5.1

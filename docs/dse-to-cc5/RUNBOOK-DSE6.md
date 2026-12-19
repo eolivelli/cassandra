@@ -1374,13 +1374,15 @@ bash, once:
 It copies nothing when it stops before the copies. On "copying ... failed" (a full disk, for example), run the `undo`
 line it prints, which deletes the copies it made, the one cut included, and the keyspace directories it created, fix the
 cause and run it again. On "already in the first data directory": the step ran before (go on), or, if it did not, stop
-and report. Keep `<local_system_data_file_directory>` until DSE runs on the node, then delete it: DSE does not read it,
-and a later start of HCD 2.0 with the setting would keep the files found there over those it moves. Then, if
-`<metadata_directory>/nodes/local` is missing, HCD 2.0 started on this node outside the mode (section 3b step 3) and
-moved DSE's node metadata to `nodes.migrated`, with the truncation records it had copied into `nodes/local` while it ran
-in the mode. Put back that directory, or, without a `nodes.migrated/local`, the copy that section 3b step 1 made with
-the newest `pre-hcd-<timestamp>` snapshot (the one the restore below uses), with the same `<copies>`; what HCD 2.0 left
-(`nodes/`, if any, and `nodes.migrated`) is moved next to the copy, never deleted, and the put back is a copy of it:
+and report. Keep the `system` and `system_schema` directories of `<local_system_data_file_directory>` until DSE runs on
+the node, then delete these two and nothing else there (the setting does not keep other files, such as the metadata
+directory, out of it): DSE does not read them, and a later start of HCD 2.0 with the setting would keep the files found
+there over those it moves. Then, if `<metadata_directory>/nodes/local` is missing, HCD 2.0 started on this node outside
+the mode (section 3b step 3) and moved DSE's node metadata to `nodes.migrated`, with the truncation records it had
+copied into `nodes/local` while it ran in the mode. Put back that directory, or, without a `nodes.migrated/local`, the
+copy that section 3b step 1 made with the newest `pre-hcd-<timestamp>` snapshot (the one the restore below uses), with
+the same `<copies>`; what HCD 2.0 left (`nodes/`, if any, and `nodes.migrated`) is moved next to the copy, never
+deleted, and the put back is a copy of it:
    ```
    snap=pre-hcd-<timestamp>; m=<metadata_directory>; c=<copies>/$snap
    l() { (cd "$1" && find . \( -type d -printf '%p %y %m %u:%g\n' \) -o -printf '%p %y %m %u:%g %s\n' | sort); }
