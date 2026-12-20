@@ -440,6 +440,23 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
         assertThatThrownBy(() -> verify(cfs, sstable)).hasRootCauseInstanceOf(CorruptIndexException.class);
     }
 
+    /** Such postings without their metadata are invalid. */
+    @Test
+    public void dse68PostingsWithoutTheirMetadataAreInvalid() throws Throwable
+    {
+        ColumnFamilyStore cfs = createLongTermsSchema();
+        withDse68ComponentOfSeveralSegments(cfs, SegmentedComponent.LITERAL_POSTINGS);
+        SSTableReader sstable = Iterables.getOnlyElement(cfs.getLiveSSTables());
+
+        IndexContext context = index(cfs, LONG_TERMS_INDEX).getIndexContext();
+        IndexComponents.ForRead perIndex = IndexDescriptor.load(sstable, Set.of(context)).perIndexComponents(context);
+        Path file = perIndex.get(perIndex.metadataComponent()).file().toPath();
+        byte[] bytes = Files.readAllBytes(file);
+        Files.delete(file);
+        assertThat(IndexDescriptor.load(sstable, Set.of(context)).perIndexComponents(context).isValid(true)).isFalse();
+        Files.write(file, bytes);
+    }
+
     /** A per-index component that DSE 6.8 writes in segments, with the index and table it is taken from. */
     private enum SegmentedComponent
     {

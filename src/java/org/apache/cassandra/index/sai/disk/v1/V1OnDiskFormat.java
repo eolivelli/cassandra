@@ -285,7 +285,7 @@ public class V1OnDiskFormat implements OnDiskFormat
         {
             IndexComponents.ForRead parent = component.parent();
             if (parent.version() != Version.AA || !parent.isPerIndexGroup()
-                || component.componentType() == parent.metadataComponent())
+                || component.componentType() == parent.metadataComponent() || !parent.has(parent.metadataComponent()))
                 throw wholeFile;
             boolean covered;
             try
