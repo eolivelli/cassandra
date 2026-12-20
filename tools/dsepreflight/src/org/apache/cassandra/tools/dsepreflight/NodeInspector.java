@@ -913,9 +913,10 @@ final class NodeInspector
                 String defaultScheme = getString(dse, "authentication_options", "default_scheme");
                 List<String> schemes = new ArrayList<>();
                 if (defaultScheme != null)
-                    schemes.add(defaultScheme.trim().toLowerCase());
-                NodeLayout.stringList(get(dse, "authentication_options", "other_schemes"))
-                          .forEach(s -> schemes.add(s.toLowerCase()));
+                    schemes.add(defaultScheme.trim().toLowerCase(Locale.ROOT));
+                for (String scheme : NodeLayout.stringList(get(dse, "authentication_options", "other_schemes")))
+                    if (!scheme.isEmpty())
+                        schemes.add(scheme.toLowerCase(Locale.ROOT));
                 Set<String> unsupported = new TreeSet<>(schemes);
                 unsupported.remove(INTERNAL);
                 if (enabled && !unsupported.isEmpty())

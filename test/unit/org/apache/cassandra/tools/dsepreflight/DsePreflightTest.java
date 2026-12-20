@@ -1294,11 +1294,17 @@ public class DsePreflightTest
                    "role_management_options.mode is oidc in dse.yaml, " +
                    "role_management_options.mode_by_authentication.internal is ldap in dse.yaml");
 
+        // a blank scheme is no scheme
         node.editYaml("dse.yaml", yaml -> {
-            section(yaml, "authentication_options").put("default_scheme", "internal");
+            Map<String, Object> authentication = section(yaml, "authentication_options");
+            authentication.put("default_scheme", "internal");
+            authentication.put("other_schemes", List.of("", "INTERNAL"));
             Map<String, Object> roles = section(yaml, "role_management_options");
             roles.put("mode", "internal");
-            roles.put("mode_by_authentication", Map.of("internal", "internal"));
+            Map<String, Object> byAuthentication = new LinkedHashMap<>();
+            byAuthentication.put("internal", "internal");
+            byAuthentication.put("ldap", null);
+            roles.put("mode_by_authentication", byAuthentication);
         });
         Run internal = assertReady(run(node));
         assertThat(internal.messages("AUTH_CONFIG_CHANGE"))
