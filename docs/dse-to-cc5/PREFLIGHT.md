@@ -387,7 +387,8 @@ fail to load shows here first.
     node. HCD 2.0 has no encrypting compressor and fails to open such an sstable: with `disk_failure_policy` `stop` or
     `die` the node does not start; with `best_effort` or `ignore` the sstable is left out and its data is missing from
     reads. Remedy: run `nodetool upgradesstables -a <keyspace> <table>` on this node, with the key directory still in
-    place, then the tool again.
+    place, then the tool again. An entry that cannot be read is not known to be encrypted: find out why its file cannot
+    be read (permissions, a damaged or missing file) and fix it.
   - `system_info_encryption.enabled is true in dse.yaml`, or `tables system_info_encryption encrypted, still with an
     encrypting compression: <list>` (`system.batches`, `system.paxos`, `system_backups.backup_configurations`,
     `system_backups.backup_stores`): do not `ALTER` these system tables; set `enabled: false` under
