@@ -313,9 +313,10 @@ public class DseHandshakeTest
     }
 
     /**
-     * Where the encryption options require encryption for the peer, an unencrypted pre-4.0 connection is refused: on
-     * the socket's IP address before we answer the first message (no second message, the channel closed, nothing
-     * recorded), and on the broadcast address the third message names, after our answer.
+     * Where the encryption options require encryption for the peer, an unencrypted pre-4.0 connection is refused: a
+     * DSE-flagged first message on the socket's IP address before we answer it (no second message, the channel closed,
+     * nothing recorded), a plain one on the broadcast address the third message names, after our answer, whatever
+     * address it comes from, or before any answer with {@code internode_encryption: all}.
      */
     @Test
     public void unencryptedPre40ConnectionsAreRefusedWhereEncryptionIsRequired() throws Exception
@@ -324,16 +325,21 @@ public class DseHandshakeTest
         InetAddressAndPort namedPeer = withDefaultPort("127.0.0.13");
         byte[] third = bytes(new ConfirmOutboundPre40(DseCompat.DSE_DIALECT, namedPeer).encode());
 
-        // every peer must encrypt: refused before any answer
-        Refused before = refusedWithEncryptionFor(peer -> true, plainFirstMessage(DseCompat.DSE_DIALECT), third);
+        // a flagged first message, every peer must encrypt: refused before any answer
+        Refused before = refusedWithEncryptionFor(peer -> true, flaggedMsg1(DseVersion.DSE_6_8_65), third);
         assertThat(before.replies).isEmpty();
         assertThat(before.open).isFalse();
         assertThat(before.warnings).containsExactly("peer " + ABANDONING_PEER +
                                                     " attempted to establish an unencrypted pre-4.0 connection");
         assertThat(MessagingService.instance().versions.knows(namedPeer)).isFalse();
 
-        // only the peer the third message names must encrypt: answered, then refused on the third message
-        Refused after = refusedWithEncryptionFor(namedPeer::equals, plainFirstMessage(DseCompat.DSE_DIALECT), third);
+        // a plain first message with internode_encryption: all: refused before any answer
+        ServerEncryptionOptions all = new ServerEncryptionOptions()
+                                      .withInternodeEncryption(ServerEncryptionOptions.InternodeEncryption.all);
+        assertRefusedBeforeAnswer(refusedWith(all, plainFirstMessage(DseCompat.DSE_DIALECT), third));
+
+        // a plain first message, every peer must encrypt: answered, then refused on the third message
+        Refused after = refusedWithEncryptionFor(peer -> true, plainFirstMessage(DseCompat.DSE_DIALECT), third);
         assertThat(after.replies).hasSize(1);
         assertThat(after.replies.get(0)).containsExactly(0, 0, 0, DseCompat.DSE_DIALECT);
         assertThat(after.open).isFalse();
@@ -341,8 +347,10 @@ public class DseHandshakeTest
                                                    "unencrypted connection (broadcast address " + namedPeer + ')');
         assertThat(MessagingService.instance().versions.knows(namedPeer)).isFalse();
 
-        // neither must: the handshake completes
-        Refused accepted = refusedWithEncryptionFor(peer -> false, plainFirstMessage(DseCompat.DSE_DIALECT), third);
+        // every peer but the one the third message names must, as the address a DSE 5.1 node connects from can be
+        // another address of its host: the handshake completes
+        Refused accepted = refusedWithEncryptionFor(peer -> !peer.equals(namedPeer),
+                                                    plainFirstMessage(DseCompat.DSE_DIALECT), third);
         try
         {
             assertThat(accepted.replies).hasSize(1);
@@ -362,9 +370,9 @@ public class DseHandshakeTest
     /**
      * With {@code internode_encryption: dc}, a peer of the local data center that connects from an address other than
      * its broadcast address (its listen address, as within a region with Ec2MultiRegionSnitch) completes an
-     * unencrypted pre-4.0 handshake once it gossips that listen address, as {@code INTERNAL_IP} (DSE 5.1) or
-     * {@code INTERNAL_ADDRESS_AND_PORT}: the snitch knows it by its broadcast address. From an address no known peer
-     * has, the connection is refused before any answer.
+     * unencrypted pre-4.0 handshake from a DSE-flagged first message once it gossips that listen address, as
+     * {@code INTERNAL_IP} (DSE) or {@code INTERNAL_ADDRESS_AND_PORT}: the snitch knows it by its broadcast address.
+     * From an address no known peer has, the connection is refused before any answer.
      */
     @Test
     public void unencryptedPre40ConnectionFromTheListenAddressOfALocalPeerIsAccepted() throws Exception
@@ -374,19 +382,20 @@ public class DseHandshakeTest
         InetAddressAndPort listen = withDefaultPort(ABANDONING_PEER.getAddress().getHostAddress());
         ServerEncryptionOptions encryption = new ServerEncryptionOptions()
                                              .withInternodeEncryption(ServerEncryptionOptions.InternodeEncryption.dc);
+        byte[] first = flaggedMsg1(DseVersion.DSE_6_9_26);
         byte[] third = bytes(new ConfirmOutboundPre40(DseCompat.DSE_DIALECT, broadcast).encode());
         IEndpointSnitch snitchBefore = withSnitchPlacing(Map.of(broadcast, "DC1:RAC1"));
         try
         {
-            Refused unknown = refusedWith(encryption, plainFirstMessage(DseCompat.DSE_DIALECT), third);
+            Refused unknown = refusedWith(encryption, first, third);
             assertThat(unknown.replies).isEmpty();
             assertThat(unknown.open).isFalse();
             assertThat(unknown.warnings).containsExactly("peer " + ABANDONING_PEER +
                                                          " attempted to establish an unencrypted pre-4.0 connection");
 
-            // a DSE 5.1 peer gossips its listen address as INTERNAL_IP only
+            // a DSE peer gossips its listen address as INTERNAL_IP only
             gossipListenAddressAsInternalIp(broadcast, listen);
-            assertAccepted(refusedWith(encryption, plainFirstMessage(DseCompat.DSE_DIALECT), third), broadcast);
+            assertAccepted(refusedWith(encryption, first, third), broadcast);
             annulEndpoints(broadcast);
 
             Gossiper.runInGossipStageBlocking(() -> {
@@ -395,7 +404,7 @@ public class DseHandshakeTest
                     ApplicationState.INTERNAL_ADDRESS_AND_PORT,
                     StorageService.instance.valueFactory.internalAddressAndPort(listen));
             });
-            assertAccepted(refusedWith(encryption, plainFirstMessage(DseCompat.DSE_DIALECT), third), broadcast);
+            assertAccepted(refusedWith(encryption, first, third), broadcast);
         }
         finally
         {
@@ -422,7 +431,7 @@ public class DseHandshakeTest
         try
         {
             assertThat(Gossiper.instance.getEndpointStateForEndpoint(broadcast)).isNull();
-            assertAccepted(refusedWith(encryption, plainFirstMessage(DseCompat.DSE_DIALECT), third), broadcast);
+            assertAccepted(refusedWith(encryption, flaggedMsg1(DseVersion.DSE_6_9_26), third), broadcast);
         }
         finally
         {
@@ -451,20 +460,20 @@ public class DseHandshakeTest
         IEndpointSnitch snitchBefore = withSnitchPlacing(Map.of(local, "DC1:RAC1",
                                                                 otherRack, "DC1:RAC2",
                                                                 otherDc, "DC2:RAC1"));
+        byte[] first = flaggedMsg1(DseVersion.DSE_6_9_26);
         try
         {
             gossipListenAddressAsInternalIp(otherDc, listen);
-            assertRefusedBeforeAnswer(refusedWith(dc, plainFirstMessage(DseCompat.DSE_DIALECT), thirdFrom(otherDc)));
+            assertRefusedBeforeAnswer(refusedWith(dc, first, thirdFrom(otherDc)));
             annulEndpoints(otherDc);
 
             gossipListenAddressAsInternalIp(otherRack, listen);
-            assertRefusedBeforeAnswer(refusedWith(rack, plainFirstMessage(DseCompat.DSE_DIALECT),
-                                                  thirdFrom(otherRack)));
-            assertAccepted(refusedWith(dc, plainFirstMessage(DseCompat.DSE_DIALECT), thirdFrom(otherRack)), otherRack);
+            assertRefusedBeforeAnswer(refusedWith(rack, first, thirdFrom(otherRack)));
+            assertAccepted(refusedWith(dc, first, thirdFrom(otherRack)), otherRack);
 
             // two peers gossip the same listen address
             gossipListenAddressAsInternalIp(local, listen);
-            assertAccepted(refusedWith(rack, plainFirstMessage(DseCompat.DSE_DIALECT), thirdFrom(local)), local);
+            assertAccepted(refusedWith(rack, first, thirdFrom(local)), local);
         }
         finally
         {
