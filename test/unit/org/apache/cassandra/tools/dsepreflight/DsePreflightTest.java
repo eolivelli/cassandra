@@ -1119,9 +1119,16 @@ public class DsePreflightTest
 
         Path compressionInfo = table.resolve("bb-1-bti-CompressionInfo.db");
         writeCompressionInfo(compressionInfo, ENCRYPTING_LZ4);
-        assertThat(assertBlocked(run(node), "TDE_TABLE").messages("TDE_TABLE"))
-        .isEqualTo("sstables still encrypted, or with a CompressionInfo.db that cannot be read: ks.t: " +
-                   compressionInfo + " (EncryptingLZ4Compressor)");
+        String encrypted = "sstables still encrypted, or with a CompressionInfo.db that cannot be read: ks.t: " +
+                           compressionInfo + " (EncryptingLZ4Compressor)";
+        assertThat(assertBlocked(run(node), "TDE_TABLE").messages("TDE_TABLE")).isEqualTo(encrypted);
+
+        // with system_info_encryption on, next to the finding of the setting
+        node.editYaml("dse.yaml", yaml -> section(yaml, "system_info_encryption").put("enabled", true));
+        assertThat(assertBlocked(run(node), "TDE_TABLE").findings("TDE_TABLE"))
+        .extracting(f -> f.message)
+        .containsExactlyInAnyOrder(SYSTEM_INFO_ENCRYPTION_MESSAGE, encrypted);
+        node.editYaml("dse.yaml", yaml -> section(yaml, "system_info_encryption").put("enabled", false));
 
         Files.write(compressionInfo, new byte[]{ 0, 40, 'o' });
         assertThat(assertBlocked(run(node), "TDE_TABLE").messages("TDE_TABLE"))
