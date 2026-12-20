@@ -412,6 +412,10 @@ public class BigMeWriterTest extends CQLTester
 
             assertThat(descriptor.getMetadataSerializer().deserialize(descriptor, MetadataType.STATS))
             .extracting(stats -> ((StatsMetadata) stats).sstableLevel).isEqualTo(1);
+            // back at level 0, the statistics are DSE 5.1's, byte for byte
+            descriptor.getMetadataSerializer().mutateLevel(descriptor, 0);
+            assertThat(descriptor.fileFor(Components.STATS).toPath())
+            .hasSameBinaryContentAs(fixture.resolve("me-1-big-Statistics.db"));
         }
         finally
         {
