@@ -207,7 +207,7 @@ def expect_stop(e, n, text, *extra):
 # ── scenarios ────────────────────────────────────────────────────────────────────────────────────────────────────
 
 def t_new(e):
-    head = e.feature('feature/new', body='Line one.\n\nLine two.\n')
+    head = e.feature('HCD-1-new', body='Line one.\n\nLine two.\n')
     out = e.plan()
     check('STATE=NEW' in out, 'NEW expected:\n' + out)
     check(counts(consent(out)) == '0 force-push(es), 0 base change(s), 0 description rewrite(s), 1 new PR(s) on '
@@ -216,8 +216,8 @@ def t_new(e):
     check('TITLE=A change' in out and 'Line two.' in out, 'NEW shows the texts:\n' + out)
     rc, res = e.apply(10, consent(out))
     check(rc == 0 and 'MATCH=yes' in res, 'NEW apply:\n' + res)
-    check(e.sha(e.up, 'feature/new') == head, 'NEW pushed the head')
-    prs = e.up_prs('feature/new')
+    check(e.sha(e.up, 'HCD-1-new') == head, 'NEW pushed the head')
+    prs = e.up_prs('HCD-1-new')
     check(len(prs) == 1 and prs[0]['base'] == 'main' and not prs[0]['draft'], 'NEW PR: %s' % prs)
     check(prs and prs[0]['title'] == 'A change' and prs[0]['body'] == 'Line one.\n\nLine two.\n',
           'NEW texts verbatim: %s' % prs)
@@ -228,9 +228,9 @@ def t_new(e):
 
 
 def t_new_draft(e):
-    e.feature('draft-one', draft=True)
+    e.feature('cndb-2-draft', draft=True)
     rc, res = e.apply(10, consent(e.plan()))
-    prs = e.up_prs('draft-one')
+    prs = e.up_prs('cndb-2-draft')
     check(rc == 0 and prs and prs[0]['draft'], 'a draft fork PR gives a draft upstream PR:\n' + res)
 
 
@@ -241,46 +241,46 @@ def sync_new(e, branch, **pr):
 
 
 def t_fast_forward(e):
-    sync_new(e, 'ff')
+    sync_new(e, 'HCD-3-ff')
     calls = len(e.calls())
-    e.commit('ff', 'review fix')
-    e.push_fork('ff')
+    e.commit('HCD-3-ff', 'review fix')
+    e.push_fork('HCD-3-ff')
     out = e.plan()
     check('PUSH_FAST_FORWARD' in out and 'TITLE=unchanged' in out and 'DESCRIPTION=unchanged' in out, 'FF:\n' + out)
     check(counts(consent(out)) == '0 force-push(es), 0 base change(s), 0 description rewrite(s), 0 new PR(s) on '
           'datastax/cassandra', 'FF consent:\n' + out)
     rc, res = e.apply(10, consent(out))
-    check(rc == 0 and e.sha(e.up, 'ff') == e.sha(e.fork, 'ff'), 'FF apply:\n' + res)
+    check(rc == 0 and e.sha(e.up, 'HCD-3-ff') == e.sha(e.fork, 'HCD-3-ff'), 'FF apply:\n' + res)
     check(not [c for c in e.calls()[calls:] if c[:2] in (['pr', 'create'], ['pr', 'edit'])], 'FF writes no text')
 
 
 def t_force_lease(e):
-    sync_new(e, 'rw', number=10)
-    e.commit('rw', 'rewritten', 'main')
-    e.push_fork('rw', force=True)
+    sync_new(e, 'HCD-4-rw', number=10)
+    e.commit('HCD-4-rw', 'rewritten', 'main')
+    e.push_fork('HCD-4-rw', force=True)
     out = e.plan()
     check('PUSH_FORCE_WITH_LEASE' in out and counts(consent(out)).startswith('1 force-push(es)'), 'force:\n' + out)
     rc, res = e.apply(10, consent(out))
-    check(rc == 0 and e.sha(e.up, 'rw') == e.sha(e.fork, 'rw'), 'force apply:\n' + res)
+    check(rc == 0 and e.sha(e.up, 'HCD-4-rw') == e.sha(e.fork, 'HCD-4-rw'), 'force apply:\n' + res)
     # Lease failure: the upstream branch moves after the plan was recomputed, right before the push.
-    e.commit('rw', 'rewritten again', 'main')
-    e.push_fork('rw', force=True)
+    e.commit('HCD-4-rw', 'rewritten again', 'main')
+    e.push_fork('HCD-4-rw', force=True)
     other = e.commit('elsewhere', 'someone else', 'main')
     e.git('-C', e.dev, 'push', '-q', 'up', 'elsewhere')
     hook = os.path.join(e.co, '.git', 'hooks', 'pre-push')
     with open(hook, 'w') as f:
-        f.write('#!/bin/sh\ngit --git-dir "%s" update-ref refs/heads/rw %s\n' % (e.up, other))
+        f.write('#!/bin/sh\ngit --git-dir "%s" update-ref refs/heads/HCD-4-rw %s\n' % (e.up, other))
     os.chmod(hook, 0o755)
     out = e.plan()
     calls = len(e.calls())
     rc, res = e.apply(10, consent(out))
     check(rc == 4 and 'FAILED: push with lease' in res and 'DONE: nothing' in res, 'lease failure:\n' + res)
-    check(e.sha(e.up, 'rw') == other, 'the lease kept the upstream branch')
+    check(e.sha(e.up, 'HCD-4-rw') == other, 'the lease kept the upstream branch')
     check(not [c for c in e.calls()[calls:] if c[:2] in (['pr', 'create'], ['pr', 'edit'])], 'nothing after a fail')
 
 
 def t_text_rewrite(e):
-    sync_new(e, 'texts')
+    sync_new(e, 'HCD-5-texts')
     e.load()
     e.s['fork']['prs'][0]['body'] = 'A new description.'
     e.save()
@@ -290,7 +290,7 @@ def t_text_rewrite(e):
     check(counts(consent(out)) == '0 force-push(es), 0 base change(s), 1 description rewrite(s), 0 new PR(s) on '
           'datastax/cassandra', 'rewrite consent:\n' + out)
     rc, res = e.apply(10, consent(out))
-    prs = e.up_prs('texts')
+    prs = e.up_prs('HCD-5-texts')
     check(rc == 0 and prs[0]['body'] == 'A new description.', 'rewrite apply:\n' + res)
     e.load()
     e.s['fork']['prs'][0]['title'] = 'A better title'
@@ -302,7 +302,7 @@ def t_text_rewrite(e):
 
 def t_older_main(e):
     old = e.git('-C', e.dev, 'rev-parse', 'main~2')
-    e.feature('on-old-main', n=1, start=old)
+    e.feature('HCD-6-old-main', n=1, start=old)
     out = e.plan()
     check('STATE=NEW' in out and '(1 commit(s) on main %s)' % old[:10] in out, 'older main:\n' + out)
     rc, res = e.apply(10, consent(out))
@@ -311,31 +311,37 @@ def t_older_main(e):
 
 def t_free_form(e):
     e.feature('review-fixes/some-feature')
-    out = e.plan()
-    check('UPSTREAM_BRANCH=review-fixes/some-feature' in out, 'free-form name:\n' + out)
-    rc, res = e.apply(10, consent(out))
-    check(rc == 0 and e.up_prs('review-fixes/some-feature'), 'free-form apply:\n' + res)
+    expect_stop(e, 10, 'does not start with CNDB-<number> or HCD-<number>')
+    for name in ('feature/HCD-1', 'HCD-x', 'hcd', 'CNDB-', 'HCDX-12-y'):
+        expect_stop(e, 10, 'does not start with CNDB-<number> or HCD-<number>', '--branch', name)
+    out = e.plan(10, '--branch', 'cndb-123/some-feature')
+    check('UPSTREAM_BRANCH=cndb-123/some-feature' in out and 'STATE=NEW' in out, 'ticket name:\n' + out)
+    rc, res = e.apply(10, consent(out), '--branch', 'cndb-123/some-feature')
+    check(rc == 0 and e.up_prs('cndb-123/some-feature') and e.sha(e.up, 'review-fixes/some-feature') is None,
+          'free-form apply:\n' + res)
 
 
 def t_branch_override(e):
     e.feature('local-name')
-    out = e.plan(10, '--branch', 'public-name')
-    check('UPSTREAM_BRANCH=public-name' in out and 'STATE=NEW' in out, '--branch:\n' + out)
+    out = e.plan(10, '--branch', 'HCD-7-public')
+    check('UPSTREAM_BRANCH=HCD-7-public' in out and 'STATE=NEW' in out, '--branch:\n' + out)
     before = e.refs()
     rc, res = e.apply(10, consent(out))
-    check(rc == 1 and 'REFUSED' in res and e.refs() == before, 'apply without --branch is another plan:\n' + res)
+    check(rc == 1 and res.startswith('STOP: ') and e.refs() == before, 'apply without --branch stops:\n' + res)
+    rc, res = e.apply(10, consent(out), '--branch', 'HCD-70-other')
+    check(rc == 1 and 'REFUSED' in res and e.refs() == before, 'apply with another --branch is another plan:\n' + res)
 
 
 def t_branch_override_apply(e):
     e.feature('local-name')
-    out = e.plan(10, '--branch', 'public-name')
-    rc, res = e.apply(10, consent(out), '--branch', 'public-name')
-    check(rc == 0 and e.up_prs('public-name') and e.sha(e.up, 'local-name') is None, '--branch apply:\n' + res)
-    check('PLAN=EMPTY' in e.plan(10, '--branch', 'public-name'), '--branch in sync')
+    out = e.plan(10, '--branch', 'HCD-7-public')
+    rc, res = e.apply(10, consent(out), '--branch', 'HCD-7-public')
+    check(rc == 0 and e.up_prs('HCD-7-public') and e.sha(e.up, 'local-name') is None, '--branch apply:\n' + res)
+    check('PLAN=EMPTY' in e.plan(10, '--branch', 'HCD-7-public'), '--branch in sync')
 
 
 def t_stops(e):
-    e.feature('stop-me')
+    e.feature('HCD-8-stop')
     e.s['fork']['prs'][0]['state'] = 'CLOSED'
     e.save()
     expect_stop(e, 10, 'is CLOSED, not open')
@@ -371,26 +377,26 @@ def t_stops(e):
 
 
 def t_stop_commit_message(e):
-    e.feature('msg')
-    e.commit('msg', 'Fix\n\nCo-authored-by: Someone <s@example.com>')
-    e.push_fork('msg')
+    e.feature('HCD-9-msg')
+    e.commit('HCD-9-msg', 'Fix\n\nCo-authored-by: Someone <s@example.com>')
+    e.push_fork('HCD-9-msg')
     expect_stop(e, 10, 'the message of commit')
 
 
 def t_stop_merge_commit(e):
-    e.feature('merged-in', n=1)
+    e.feature('HCD-10-merged', n=1)
     e.commit('side', 'side work', 'main')
-    e.git('-C', e.dev, 'checkout', '-q', 'merged-in')
+    e.git('-C', e.dev, 'checkout', '-q', 'HCD-10-merged')
     e.git('-C', e.dev, 'merge', '-q', '--no-ff', '-m', 'Merge side', 'side')
-    e.push_fork('merged-in')
+    e.push_fork('HCD-10-merged')
     expect_stop(e, 10, 'holds the merge commit')
 
 
 def t_stop_upstream(e):
-    e.feature('exists')
-    e.git('-C', e.dev, 'push', '-q', 'up', 'main:exists')
-    expect_stop(e, 10, 'has a branch exists at')
-    e.s['upstream']['prs'].append({'number': 500, 'head': 'exists', 'base': 'main', 'state': 'CLOSED',
+    e.feature('HCD-11-exists')
+    e.git('-C', e.dev, 'push', '-q', 'up', 'main:HCD-11-exists')
+    expect_stop(e, 10, 'has a branch HCD-11-exists at')
+    e.s['upstream']['prs'].append({'number': 500, 'head': 'HCD-11-exists', 'base': 'main', 'state': 'CLOSED',
                                    'title': 't', 'body': ''})
     e.save()
     expect_stop(e, 10, 'is closed without merge')
@@ -398,27 +404,27 @@ def t_stop_upstream(e):
     e.save()
     out = e.plan()
     check('STATE=MERGED' in out and 'merged as ' + 'ab' * 20 in out and 'PLAN=EMPTY' in out, 'merged:\n' + out)
-    e.s['upstream']['prs'].append({'number': 501, 'head': 'exists', 'base': 'other', 'state': 'OPEN',
+    e.s['upstream']['prs'].append({'number': 501, 'head': 'HCD-11-exists', 'base': 'other', 'state': 'OPEN',
                                    'title': 't', 'body': ''})
     e.save()
     expect_stop(e, 10, 'never changes a base')
 
 
 def t_stale_consent(e):
-    e.feature('stale')
+    e.feature('HCD-12-stale')
     out = e.plan()
     before = e.refs()
     rc, res = e.apply(10, consent(out).replace('1 new PR', '2 new PR'))
     check(rc == 1 and 'REFUSED' in res and e.refs() == before, 'a wrong consent is refused:\n' + res)
-    e.commit('stale', 'one more')
-    e.push_fork('stale')
+    e.commit('HCD-12-stale', 'one more')
+    e.push_fork('HCD-12-stale')
     before = e.refs()
     rc, res = e.apply(10, consent(out))
-    check(rc == 1 and 'REFUSED' in res and e.refs() == before and not e.up_prs('stale'), 'a stale consent:\n' + res)
+    check(rc == 1 and 'REFUSED' in res and e.refs() == before and not e.up_prs('HCD-12-stale'), 'a stale consent:\n' + res)
 
 
 def t_saml(e):
-    e.feature('saml')
+    e.feature('HCD-13-saml')
     e.s['saml'] = True
     e.save()
     out = e.plan(expect_rc=3)
@@ -426,7 +432,7 @@ def t_saml(e):
 
 
 def t_remote_check(e):
-    e.feature('remote')
+    e.feature('HCD-14-remote')
     e.git('-C', e.co, 'remote', 'set-url', '--push', 'origin', e.fork)
     out = e.plan(expect_rc=3)
     check("git remote 'origin' must point to datastax/cassandra" in out, 'push URL checked:\n' + out)

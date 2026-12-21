@@ -45,7 +45,9 @@ Expect `Logged in to github.com`, `eolivelli` on `github.com/eolivelli/cassandra
 bash .bob/skills/fork-pr-sync/fork-pr-sync.sh plan <n>
 ```
 
-Add `--branch <name>` only when the user gave an upstream branch name. The output is one of:
+Add `--branch <name>` only when the user gave an upstream branch name. Every branch on datastax/cassandra starts
+with its ticket, `CNDB-<number>` or `HCD-<number>` (any case): when the fork branch does not, the script stops and
+the user gives the name; Bob never invents one. The output is one of:
 
 - `FORK_PR=`, `UPSTREAM_BRANCH=`, `STATE=…`, `ACTIONS:`, `TITLE=`, the description (`DESCRIPTION_BEGIN` …
   `DESCRIPTION_END`, or `DESCRIPTION=unchanged`), `PLAN=READY`, `PLAN_ID=`, `CONSENT=`: reply (section 2) and wait;

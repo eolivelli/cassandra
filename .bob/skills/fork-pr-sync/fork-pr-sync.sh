@@ -233,6 +233,11 @@ esac
 if ! [[ "$UB" =~ ^[A-Za-z0-9._][A-Za-z0-9._/-]*$ ]] || ! g check-ref-format "refs/heads/$UB"; then
   stop "the branch name $UB is not a plain branch name."
 fi
+# Every branch on the upstream repository starts with its ticket: CNDB-<number> or HCD-<number>, in any case.
+if ! [[ "$lb" =~ ^(cndb|hcd)-[0-9]+([^0-9]|$) ]]; then
+  stop "the branch name $UB does not start with CNDB-<number> or HCD-<number>, as every branch on $UPSTREAM_REPO" \
+    "must: ask the user for a name and give it with --branch."
+fi
 printf '%s\n' "$UB" >"$TMP/ub"
 guard "the branch name" "$TMP/ub"
 
