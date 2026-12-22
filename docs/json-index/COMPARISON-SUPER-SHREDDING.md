@@ -40,7 +40,7 @@ nothing is implemented or measured, and every statement about it is what the des
 | Aggregations | none | planned, OpenSearch style, approximate |
 | Analyzers | one, on the `$lexical` field | on any path or pattern of paths |
 | TTL | not supported by the API | supported |
-| Changes to Cassandra | none | several (DESIGN.md, section 13) |
+| Changes to Cassandra | none | several ([10-PROJECT.md](10-PROJECT.md), section 13) |
 
 ## 2. Storage
 
@@ -93,7 +93,7 @@ JsonIndex too for the same guarantees, and JsonIndex only requires tests for the
 ### 4.1 Filters
 
 Both use the same model: paths with array positions (`a.0.b`), no implicit traversal of arrays, `$not` pushed down
-to each operator. JsonIndex takes its semantics from the Data API source, operator by operator; the differences are listed in section 15 of the design.
+to each operator. JsonIndex takes its semantics from the Data API source, operator by operator; the differences are listed in section 15 of the design ([03-CQL.md](03-CQL.md)).
 
 | Operator | Super-shredding | JsonIndex |
 | :--- | :--- | :--- |
@@ -188,4 +188,4 @@ Its costs are the visibility delay, a second storage engine to operate on each n
 (memory, disk and rebuild time of its own), and the changes it needs in Cassandra.
 
 Whether its write path and queries are in fact cheaper has to be measured; the design lists the measurements
-(DESIGN.md, section 6.7).
+([04-WRITE-PATH.md](04-WRITE-PATH.md), section 6.7).
