@@ -16,87 +16,183 @@ limitations under the License.
 
 # JSON index design: fork changes, phases and decisions
 
-Part of the JSON index design (draft 8): start with the [overview](DESIGN.md), which maps every section to its
+Part of the JSON index design (draft 9): start with the [overview](DESIGN.md), which maps every section to its
 document. This document holds sections 13, 16, 17; section numbers are shared by all the documents.
 
 ## 13. Changes outside the index
 
-Every change that alters a shared code path is **opt-in**: by a capability of the index group or of the query
-plan, never by the index class, so tables without a JSON index, and SAI, keep today's behaviour.
+A change to a shared code path is **opt-in**: a default method on `Index`, `Index.Group` or `Index.QueryPlan` whose
+default keeps today's behaviour, and that only the JSON index overrides. The class of the index is never tested by
+name. Tables without a JSON index, and SAI, behave as today. The exceptions are the rows whose opt-in column says
+**global**.
 
-| Change | Needed for | Risk for other workloads | Phase |
-| :--- | :--- | :--- | :--- |
-| Alias `JsonIndex` in `IndexMetadata`; entry in `IndexGuardrails`; `json_index` section of `cassandra.yaml` and its settings virtual table | `CREATE INDEX`, settings | none | 1 |
-| `CreateIndexStatement` writes the frozen defaults into the options | same values on every node | none | 1 |
-| Option validation hooks: `ALTER TABLE` and `CREATE MATERIALIZED VIEW` rejections | [section 2](01-ARCHITECTURE.md) | none | 1 |
-| A custom index expression adds its target column to the queried columns | projections that omit the JSON column | small, custom expressions only | 1 |
-| Row filter deserialization builds a custom expression through `Index.customExpressionFor`, lazily | point reads; clean replica errors | opt-in: other custom indexes would otherwise start running their own `isSatisfiedBy` | 1 |
-| A range command with a custom expression and no plan fails on the replica | mixed states | small | 1 |
-| The no-op index created for an unknown class is not queryable | a node that lacks the class, when the operator chose to ignore unknown classes | small | 1 |
-| New `RequestFailureReason` codes for the index's replica-side limits and for "range not indexed" | clean errors, per-range retry | older peers decode them as `UNKNOWN` | 1 |
-| Completion callback on `Indexer`, called in `ColumnFamilyStore.apply` after the memtable put | a failed write is not indexed as a success | small | 1 |
-| Index admission errors in the rate-limited log statements | overload | none | 1 |
-| `Index.partitionKeysFor(expression)`: a custom expression can yield key restrictions at execution; multi-key reads as one parallel group | `findOne` by `_id` | medium: moves a prepare-time decision to execution for statements with a custom expression | 1 |
-| `SelectStatement`: aggregates over a non-point `expr` query are bounded by `count_max_rows`; `DISTINCT` and partial keys rejected with `expr` | bounded counts | none without `expr` | 1 |
-| Grouped range reads, opt-in by plan: per-replica limit with a stop position; one-round mode without the range cap; a second request context per endpoint for retries; batched completion reads of replica filtering protection; the double count of returned rows fixed | unsorted queries at scale | **high**: SAI uses this path; the stop position interacts with short-read protection. Tests with skewed ranges | 1 |
-| Replica reads parked and re-submitted for `"refresh": "wait_for"` | read-your-writes | opt-in by plan | 1 |
-| `IndexStatusManager`: size computed from the schema in the legacy format; reset of a peer's statuses on restart; "not queryable until heard" | gossip safety, restarts | medium: changes SAI's availability right after a peer restarts | 1 |
-| Replica selection honours `degraded_index_reads` | [section 10.5](06-READ-PATH.md) | opt-in | 1 |
-| `dtest-jar` merges `META-INF/services` files | the index's codec and format services would otherwise hide, or be hidden by, Lucene's in the in-JVM upgrade tests | build only | 1 |
-| The index's Lucene artifact ([section 19](09-OPERATIONS.md)) | format upgrades | build only | 1 |
-| Lifecycle transaction hook, called in the commit of compaction, flush and stream transactions before their log commits; never throws | covered and pending sstables | **high**: on the commit path of every compaction of a table with a JSON index; adds one journal sync. Opt-in per table | 2 |
-| Operation type for index builds and maintenance; `nodetool json_index` | `compactionstats`, operations | none | 2 |
-| `Index.Group.onCleanup`, called when cleanup finishes | cleanup | none | 2 |
-| Index builds outside `SecondaryIndexManager`'s build accounting | incremental builds do not mark the index failed | small | 2 |
-| Index reservations in the directories' free-space accounting; index size in `tablestats`; sstable listing ignores the index directory | disk space | medium | 2 |
-| Cursor compaction condition ([section 8.4](04-WRITE-PATH.md)) | compaction speed | small | 2 |
-| Snapshot hook on `Index`, with the linked sstables | snapshots | none | 2 |
-| Pre-join decision from the journal | bootstrap after a crash | none | 2 |
-| `system_distributed.json_index_builds` | generation builds | none | 3 |
-| Search verb `JSON_INDEX_SEARCH`: routing, entries, merge and fetch; `SERIAL` rejected, `LIMIT` required | sorted queries, count, aggregations, BM25, vector | new code path; sender-side version gate | 4 |
-| `SelectStatement` intercepts `json_index_count` / `json_index_aggs` as the only selection | counts, aggregations | none | 4, 5 |
-| Grammar and restrictions for JSON paths | native syntax | grammar | 7 |
+- Phases 1 and 2 are the first release (section 16).
+- "Guarded by" names the existing tests that cover the code around the change; they must pass unchanged. Every row
+  also gets its own tests with a stub index (`StubIndex`, `StubIndexGroup`). "None" means that no existing test
+  covers the place, so the row starts by writing one.
+- Class names are those of this repository; `SIM` is `SecondaryIndexManager`, `CFS` is `ColumnFamilyStore`.
 
-Existing hooks used as they are: `Index.prepareWrite` (it already receives `WriteOptions`), the sstable and
-truncation notifications, the truncate task, `getPreJoinTask`, coordinator hints for a replica that failed a
-write.
+**Schema and settings**
 
-Dependencies: the index's own Lucene artifact (9.8 `core`, `analysis-common` and `backward-codecs`, [section 19](09-OPERATIONS.md)),
-jvector, and stream-lib for HyperLogLog, already in the build. The bloom filter on `_pk` is the index's own
-postings format, not `lucene-codecs`. The Lucene artifact is new and needs approval.
+| Id | Change | Needed for | Opt-in | Risk for other workloads | Guarded by | Phase |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| C1 | Alias `JsonIndex` in `IndexMetadata`; entry in `CreateIndexStatement.IndexGuardrails`; nested `json_index` section in `Config`, **commented out** in `cassandra.yaml` | `CREATE INDEX`, settings ([section 20](09-OPERATIONS.md)) | additive | none. An older release refuses to start with the section present (`YamlConfigurationLoader`): see the rollback rule of [section 21](09-OPERATIONS.md) | `CreateIndexStatementTest`, `SettingsTableTest`, `ConfigCompatibilityTest` | 1 |
+| C2 | `CreateIndexStatement.apply` calls a static method of the index class that (a) checks the *statement* rules of [section 2](01-ARCHITECTURE.md) (memtable type, views, `IndexBuildDecider`, cluster version, `allow_create`) and gives the warnings, such as `gc_grace_seconds` below `max_hint_window`, which must not be in `validateOptions` since that runs at every schema change of the keyspace, and (b) validates the ranges of the options, normalizes the path lists, so that equal lists in another order are one definition, and completes the options: the frozen defaults **before** `IndexMetadata.fromIndexTargets`, so that the duplicate check compares complete options; the **creation nonce** after the duplicate check, or two equal definitions would never be equal. A nonce given by the user (the output of `DESCRIBE`) is replaced | same values on every node; identity of the index data ([section 9.3](05-BUILDS-LIFECYCLE.md)) | method absent for the other classes | none | `CreateIndexStatementTest`, `CustomIndexTest` | 1 |
+| C3 | `CreateViewStatement.validateBaseTable` and `AlterTableStatement` (memtable type) ask the indexes of the table whether they admit the change. The other rules of `ALTER TABLE` run in `IndexMetadata.validateCustomIndexOptions`, which already receives the new table metadata | [section 2](01-ARCHITECTURE.md) | default method of `Index`, default "yes" | none | `CustomIndexTest`, `cql3/ViewTest`, `AlterTest` | 1 |
+
+**Build status, startup and tools**
+
+| Id | Change | Needed for | Opt-in | Risk for other workloads | Guarded by | Phase |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| C4 | `Index.managesOwnBuildStatus()`, default false. When true, `SIM.createIndex` and `SIM.buildIndex` run the (short) initialization task but call neither `markIndexesBuilding`, `markIndexBuilt` nor `logAndMarkIndexesFailed`; new public methods of `SIM` let the index report building, built and failed. Without it the success callback of a build that runs on the index's own executor marks the index built at once, and a build inside the task holds the single-threaded `SecondaryIndexManagement` executor of the node for hours | an index is queryable only when it is ([section 9.1](05-BUILDS-LIFECYCLE.md), [10.6](06-READ-PATH.md)) | `Index` | small | `SecondaryIndexManagerTest`, `CustomIndexTest`; new: a stub index that finishes late while a SAI index is created | 1 |
+| C5 | `SIM.rebuildIndexesBlocking` (`nodetool rebuild_index`) hands the request to the indexes that manage their own status: for the JSON index it is `nodetool json_index rebuild` of the whole table. They answer false to `shouldBuildBlocking()`, otherwise `SIM.handleNotification` would build them on every stream and import; today the command would then silently do nothing | [section 8.2](04-WRITE-PATH.md) | same method as C4 | none | `SecondaryIndexManagerTest` | 2 |
+| C6 | **Inert instance** outside daemon mode: no change in shared code. `CFS`'s constructor registers every index, also in the offline tools; the index reads `DatabaseDescriptor.isDaemonInitialized()` and `Tracker.loadsstables` and then opens nothing, starts nothing and handles nothing ([section 12](05-BUILDS-LIFECYCLE.md)) | offline tools, `loadSSTables` false | inside the index | none | `StandaloneScrubberTest` and the other tool tests; new, per tool: the index directory is byte-identical afterwards | 1 |
+| C7 | `NoopIndex.isQueryable` returns false and its initialization does not mark it built | an index class that a **later** release no longer knows. A node of an earlier release does not have this change: what protects a mixed cluster is the version gate of `CREATE INDEX` and the version gate per contacted replica ([section 5.2](03-CQL.md)) | **global**, removed index classes only | small: queries on such an index fail when they are planned instead of scanning | none for its status | 1 |
+| C42 | When a table is opened in daemon mode with its sstables and no index of its schema claims it, `<table>/json_index/` is deleted in every data directory | a node that was down during a drop, a crash inside a drop ([section 9.3](05-BUILDS-LIFECYCLE.md)) | **global**: one test of existence per data directory and table at startup | none | none | 1 |
+
+**Write path**
+
+| Id | Change | Needed for | Opt-in | Risk for other workloads | Guarded by | Phase |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| C8 | **Completion**: `UpdateTransaction.completed(boolean)` and `Indexer.completed(boolean)`, default no-op, called in a `finally` of `CFS.apply` that encloses `newUpdateTransaction` and the memtable put. `SIM.newUpdateTransaction` completes with failure the indexers it had created when a later one throws, and closing the write context does so for any handle not completed | a failed write is not indexed as a success; no reservation is left behind ([section 6.3](04-WRITE-PATH.md)) | default no-op | small, on the hot path: one more call per indexed write | `PrepareWriteTest`, `SecondaryIndexManagerTest` | 1 |
+| C9 | **Admission on the coordinator** needs no new hook: `IMutation.validateIndexedColumns` calls `Index.validate` for each client write (statements, batches before their batchlog write, LWT) before anything is sent; it refuses with `OverloadedException`. New: a replica adds the table, the token slice and the pressure of its shard to the write response, as an entry of `ParamType.CUSTOM_MAP` (`Message.Builder.withCustomParam`) set in `MutationVerbHandler.respond`, where the sensors add theirs. On the coordinator `ResponseVerbHandler` reads the entry (`Message.Header.customParams`) and hands it to the index, which keeps the last value per replica, table and slice for `admission_pressure_ttl`; `Index.validate` reads it. No new `ParamType`, no `MessageFlag`, nothing in gossip | overload refused before it is sent ([section 6.3](04-WRITE-PATH.md)) | the parameter is added only when the mutation touched an index that reports pressure; older peers skip unknown parameters | small | `PrepareWriteTest`, `WriteResponseHandlerTest`; none for `MutationVerbHandler` and `ResponseVerbHandler` | 1 |
+| C10 | **Refusal on the replica**: a dedicated exception with its own failure code, thrown by `prepareWrite` **on the calling thread** (a failed future only traces, and the coordinator would wait for its timeout; the test shows that the reply arrives at once and that exactly one hint is written). `InboundSink.accept` logs it rate-limited instead of rethrowing it, through a marker interface on the exception | the second line of admission; overload does not flood the log | by exception type | none | `RequestFailureReasonTest`, `WriteResponseHandlerTest`; none for `InboundSink` | 1 |
+| C11 | New `RequestFailureReason` codes from 505 up, with their entries in `exceptionToReasonMap`, whose size is checked when the class is loaded: `INDEX_OVERLOADED` (writes, searches, and `"refresh": "wait_for"` reads over their limits), `INDEX_RESULT_TOO_LARGE`, `INDEX_RANGE_INCOMPLETE` | clean errors, retry | additive | none. Older peers decode them as `UNKNOWN`. A code carries no data: ranges travel as C17 says | `RequestFailureReasonTest` | 1; the last two are used by the search verb in 4 |
+
+**Flush, compaction and streams**
+
+| Id | Change | Needed for | Opt-in | Risk for other workloads | Guarded by | Phase |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| C12 | **Commit hook** `Index.Group.onSSTablesCommitting(transaction id, kind, inputs, outputs, memtable)`, called just before a transaction log commits. It has **several call sites**, because flush and stream use offline transactions over a dummy tracker that know neither the table nor the readers: (a) `LifecycleTransaction.doCommit` before `log.commit`, when the tracker is not a dummy, with inputs = the originals that are obsoleted and outputs = the updated readers that are not originals, and no call when both are empty (early open and index summary redistribution); this covers compaction, cleanup, scrub, anticompaction and `CompositeLifecycleTransaction`, which commits once for all its tasks; (b) `Flush.flushMemtable`, after `writer.openResult` and before the writers and the transaction commit, with the memtable; (c) `CassandraStreamReceiver.finished()`, before `finishTransaction()`, with the stream operation; (d) `Tracker.dropSSTables` before its log transaction finishes, and `Tracker.addSSTables` for an import, before the sstables enter the view. A second method, `onTransactionAborted(id)`, is called when a transaction aborts after the hook (`LifecycleTransaction.doAbort`, the failure paths of `flushMemtable`, `CassandraStreamReceiver.abort`). The caller catches every `Throwable`. The kill switch leaves the hook on | pending and covered sstables, confirmed epochs ([section 6.5](04-WRITE-PATH.md), [9.3](05-BUILDS-LIFECYCLE.md)) | group method, default no-op; reached through `cfs.indexManager` | **high**: on the commit path of every flush and compaction of a table with a JSON index, where it adds one journal sync; elsewhere one test of a boolean | `LifecycleTransactionTest`, `CompositeLifecycleTransactionTest`, `RealTransactionsTest`, `StreamingTest`; none for `CassandraStreamReceiver` | 1 |
+| C13 | A new operation type for index builds and maintenance, with `writesData` true, listed in `nodetool stop`. The index's `TableOperation` overrides `shouldStop`: `AbstractTableOperation.shouldStop` answers true for an operation without sstables, so every truncate, major compaction or cleanup of the table would stop a build: it stops on a user request, and through the index's own hooks on truncate, drop and shutdown. It reports bytes and overrides `getTargetDirectories` with the directory of the shard | `compactionstats`, `nodetool stop`, disk space ([section 8.2](04-WRITE-PATH.md)) | inside the index's operation | none | `AbstractTableOperationTest`, `ActiveOperationsTest` | 1 |
+| C14 | `Index.Group.onCleanup(ranges)`, with the ranges fixed when the cleanup started, called by `CompactionManager.performCleanup` when `parallelAllSSTableOperation` returns `SUCCESSFUL`, which includes "no sstable qualified": the index can hold documents of lost ranges although no sstable does. Not called by `doCleanupOne`, which runs per sstable, nor by `forceUserDefinedCleanup` | [section 8.3](04-WRITE-PATH.md) | default no-op | none | `CleanupTest`, `CleanupTransientTest` | 2 |
+| C15 | **Cursor compaction**: `CompactionTask` tests `SIM.requiresCompactionCallbacks()` instead of `hasIndexes()`, also in its debug line. A table that has a SAI index as well keeps the iterators | compaction speed ([section 8.4](04-WRITE-PATH.md)) | group capability, default "required" | small: it changes the compaction path of every JSON table, so it comes after C12 is tested on that path | `CompactionTaskTest`; none by kind of index | 2 |
+| C16 | **Snapshots on request**: `nodetool snapshot --with-json-index` and an option of the snapshot call of `StorageService`; a pair of calls on the index group, *begin* before the sstables are selected in `CFS.snapshotWithoutMemtable`, so that the index is never ahead of them, and *complete* with the linked sstables before `createSnapshot`. Snapshot sizes, `manifest.json` and the directories registered for clearing include the index files (`Directories.SSTableSizeSummer` counts sstable files only) | [section 12](05-BUILDS-LIFECYCLE.md) | default no-op; never called for automatic and ephemeral snapshots | small | `SnapshotsTest`, `TableSnapshotTest`, `SnapshotLoaderTest` | 2 |
+
+**Read path**
+
+| Id | Change | Needed for | Opt-in | Risk for other workloads | Guarded by | Phase |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| C17 | **Message parameters**: two `ParamType` entries with the next free ids and no legacy alias. `INDEX_READ_REQUEST` (row and byte limits, elapsed time), handed to the searcher by `ReadCommandVerbHandler`; `INDEX_READ_RESULT` (stop position, sub-ranges not indexed, sub-ranges incomplete), set through `MessageParams` as the read-size warnings are | [sections 10.3, 10.6](06-READ-PATH.md) | sent only for plans that ask | small. Unknown parameters are skipped, so no messaging version changes; an absent result means today's behaviour | `ReadCommandVerbHandlerTest`, `MessageSerializationPropertyTest`, `MultiRangeReadCommandTest` | 1 |
+| C18 | `Index.customExpressionColumns()`, default empty: the columns a custom expression reads, added by `StatementRestrictions.nonPKRestrictedColumns` to the queried columns | projections that omit the JSON column | `Index`: without the gate the queried columns, and so the digests, of other custom indexes would change | small | `CustomIndexTest`, `SelectStatementTest` | 1 |
+| C19 | `Index.evaluatesCustomExpressions()`, default false. When true, a deserialized custom expression is built through `Index.customExpressionFor`, looked up lazily at the first `isSatisfiedBy`: at deserialization only the `IndexMetadata` is known, not the group nor the plan. An index the node does not know gives an expression that fails when it is executed, with `INDEX_NOT_AVAILABLE`, instead of an exception while the message is read; `toCQLString` accepts a missing index. `queryPlanFor` must not parse the expression, since it is built while the message is deserialized | point reads; clean errors while schemas differ | `Index`, except the unknown index, which is **global** since the index cannot be asked | medium: other custom indexes would otherwise start running their own `isSatisfiedBy` | `RowFilterTest`, `CustomIndexTest`, `ReadCommandVerbHandlerTest` | 1 |
+| C20 | `ReadCommand.executeLocally`: a **range** command with a custom expression and no plan fails instead of scanning | mixed states | `evaluatesCustomExpressions()` | none | `CustomIndexTest`; none for the case without a plan | 1 |
+| C21 | `Index.Group.queryPlanFor(RowFilter, boolean singlePartition)`, whose default calls today's method; used by `SinglePartitionReadCommand.findIndexQueryPlan` and by `ReadCommand` when it deserializes. Today the plan is skipped only through a system property and only without index hints | point reads never use the index ([section 10.2](06-READ-PATH.md)) | group | small | both `SkipIndexOnFullPrimaryKeysTest`, `ReadCommandTest` | 1 |
+| C22 | `Index.partitionKeysFor(expression)`: a custom expression can yield key restrictions at execution; the keys are read as one parallel group. The check that refuses `IN` on the key together with an index (`INDEX_WITH_IN_ON_PK_MESSAGE`) is relaxed for these indexes, and the guardrail on index queries without a key is evaluated at execution | `_id` equality ([section 5.4](03-CQL.md)) | `Index` | medium: it moves a decision from prepare to execution (key bounds, filtering, routing of prepared statements, audit) | `SelectStatementTest`, `SelectStatementExecuteWithPagerTest` | 1 |
+| C23 | `SelectStatement`: aggregates over a non-point `expr` query are bounded by `count_max_rows` in the aggregation pager; `DISTINCT` and partial keys with `expr` are rejected; `expr` with a restriction on another column is rejected at every level but `ONE` and `LOCAL_ONE`, point reads included, when the statement is executed | bounded counts; correct filters above `ONE` | statements with an expression of such an index | none | `SelectStatementTest`, `AggregationTest` | 1 |
+| C24 | **Grouped range reads: stop position.** `EndpointGroupingCoordinator` and `EndpointGroupingRangeCommandIterator` give each replica its row and byte limits and emit up to the lowest stop position, after the coordinator's own filter; short-read protection is off for such plans | unsorted queries at scale, bounded memory ([section 10.3](06-READ-PATH.md)) | plan | **high**: SAI uses this path. Tests with skewed ranges | `EndpointGroupingRangeCommandIteratorTest`, `RangeCommandsTest`, `Dse6EndpointGroupingTest`, `MultiRangeReadCommandCQLTest` | 1 |
+| C25 | **Grouped range reads: one round** without the cap of `cores × 10` ranges; the returned rows, which `RangeCommandIterator` adds twice before it recomputes the concurrency, are counted once | selective filters | plan. The double count stays as it is for every other read | medium | `RangeCommandIteratorTest`, `RangeCommandsTest` | 1 |
+| C26 | **Grouped range reads: retry.** A second request context per endpoint, retry per range instead of failing every range of an endpoint, a scheduled check that moves slow attempts, abandoned attempts discarded in `ReadCallback` | ranges not indexed, slow replicas ([section 10.3](06-READ-PATH.md)) | plan | **high**, same path as C24 | as C24, `ReadCallbackTest` | 1 |
+| C27 | **Completion reads in batches**: a second implementation beside `ReplicaFilteringProtection`, chosen when it is constructed; the shared one sends one blocking read per key during the merge and is not changed | unsorted queries above `ONE` | plan | small | `ReplicaFilteringProtectionTest`, `DataResolverTest` | 1 |
+| C28 | **Parked reads**: `QueryPlan.readiness(command)`, null or a future, called before the read executes at **both** entry points, `ReadCommandVerbHandler.doVerb` and `StorageProxy.LocalReadRunnable`; the read is submitted again to the read stage with its tracing session, client warnings, sensors and original deadline | `"refresh": "wait_for"` ([section 6.4](04-WRITE-PATH.md)); `filter_max_concurrent` ([section 10.3](06-READ-PATH.md)) | plan, default null | small | `ReadCommandVerbHandlerTest`; none for the local entry point | 1 |
+| C43 | `SelectStatement` checks `UNMASK` / `SELECT_MASKED` at execution when `Index.partitionKeysFor` or the sort of the expression uses `_id` on a table whose key has a masked column | [section 2](01-ARCHITECTURE.md) | statements with `expr` | none | `SelectStatementTest` | 1 |
+| C44 | An `expr` value longer than `logged_expression_max_bytes` is cut where a query is written to a log: in `RowFilter.CustomExpression.toCQLString` with redaction, which the slow query log uses (`AbstractReadQuery.name`), and in the audit log, where `AuditLogManager` replaces the literal in the text of a statement that has such an expression. A bound value is not in the text | filter values and vectors in logs ([section 21](09-OPERATIONS.md)) | `Index` capability `evaluatesCustomExpressions()`; the full query log is not changed, since it is replayed | none | `MonitoringTaskTest`, `AuditLoggerTest`, `RowFilterTest` | 1 |
+
+**Index status and replica choice**
+
+| Id | Change | Needed for | Opt-in | Risk for other workloads | Guarded by | Phase |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| C29 | `StorageService.prepareToJoin` adds `INDEX_STATUS` to the first gossip state, and the statuses are published again once gossip has started; today the value is published only at the next status change, and not while the gossiper is off. Old statuses are thus replaced at the restart, and the meaning of an unknown status does not change | peers do not route to a node that is starting ([section 10.6](06-READ-PATH.md)) | only on a node that has an index of a class that asks for it | small: the value also carries the statuses of the SAI indexes of that node, which peers then see at its restart | `IndexStatusManagerTest`, `IndexAvailabilityTest`; a peer that reads the legacy status format | 1 |
+| C30 | A guard on the size of the status value: computed from the schema in the legacy format when an index of a class that asks for it is created; when it is published, an oversized value leaves out the entries of these indexes that say "built". Creating an index of **another** class above `gossip_status_max_bytes` is not refused: it logs a warning, when the schema has an index of a class that asks for the guard ([section 10.6](06-READ-PATH.md)) | gossip safety | `Index`; without such an index nothing is computed | none: at most a warning | `IndexStatusManagerTest`, `EndpointStateIndexStatusTest` | 1 |
+| C31 | `Index.QueryPlan.filterReplicas(range, endpoints)`, default identity, called by `ReplicaPlans.forRangeRead` after `candidatesForRead`, the filter by status: a replica known to lack a range counts as down for it, and a replica whose release does not know the index is not used. `maybeMerge` does not merge two ranges with different answers | [sections 10.3, 10.6](06-READ-PATH.md), [5.2](03-CQL.md) | plan | medium: replica planning of index range reads | `IndexStatusManagerTest`, `RangeCommandsTest` | 1 |
+| C32 | `degraded_index_reads`: `IndexStatusManager.filterForQuery` does not throw and `ReplicaPlans.forRangeRead` lowers the number of answers it waits for | [section 10.5](06-READ-PATH.md) | plan | small | `IndexStatusManagerTest` | 2 |
+| C33 | `StorageService.rebuild` tells the indexes of the keyspace when it starts and ends | `rebuild_marks_index_building` ([section 10.6](06-READ-PATH.md)) | default no-op of `Index` | none | none | 2 |
+
+**Operations and build**
+
+| Id | Change | Needed for | Opt-in | Risk for other workloads | Guarded by | Phase |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| C34 | `nodetool json_index`: `status`, `disable` (with `--skip-validation`), `enable`, `disable_reads`, `enable_reads` | the kill switch | additive | none | `NodeToolTest` | 1 |
+| C35 | The other commands of `nodetool json_index`; virtual tables; index size in `tablestats` | [section 8.2](04-WRITE-PATH.md) | additive | none | `NodeToolTest` | 2 |
+| C36 | `dtest-jar` concatenates the `META-INF/services` files of the same name and writes `Multi-Release: true` in its manifest. The index registers its own Lucene formats (the `_pk` postings format, the version doc values format) in service files of the same names as Lucene's. On an ordinary classpath every jar keeps its own file and all are read; the upgrade jar unpacks everything in one directory with `overwrite="false"`, so the index's files would hide Lucene's, SAI's codecs included. Without the manifest attribute Lucene's `MMapDirectory`, which SAI does not use, fails with a `LinkageError` on JDK 19 to 21 | in-JVM upgrade tests | build only | none | the upgrade dtests; new: every codec and format is loaded by name from the built jar, and one upgrade test runs on JDK 21 | 1 |
+
+**Later phases**
+
+| Id | Change | Needed for | Opt-in | Risk for other workloads | Guarded by | Phase |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| C37 | `system_distributed.json_index_builds` and `json_index_build_nodes`, with a higher `SystemDistributedKeyspace.GENERATION` | generation builds ([section 9.4](05-BUILDS-LIFECYCLE.md)) | additive | small: a new table in mixed clusters | a mixed-version test | 3 |
+| C38 | Verbs `JSON_INDEX_SEARCH_REQ`, `JSON_INDEX_SEARCH_RSP`, `JSON_INDEX_CANCEL_REQ`, `JSON_INDEX_STALE_KEYS_REQ`, constants of `Verb` with the fixed ids 500 to 503, reserved now and above the range Cassandra uses, as this fork does for its failure codes. Their handlers only enqueue. A receiver that does not know an id cannot decode the message, so the sender checks the release of the replica first; the DSE dialect refuses them | sorted queries, `json_index_count`, aggregations, BM25, vector ([section 10.4](06-READ-PATH.md)) | additive | none | `VerbTest`, `Dse6RefusedVerbTest` | 4 |
+| C39 | Token reads with a **chosen first contact**: a variant of `ReplicaPlans.forRead` and of the read executor where the data replica is given, the others complete the level (`EACH_QUORUM` per datacenter) and speculation is allowed; the read tells whether that replica agreed with the result | fetch from the replica that supplied the entry ([section 10.4](06-READ-PATH.md)) | new variant, used by the search only | small | `ReplicaPlansTest`, `DataResolverTest` | 4 |
+| C40 | `SelectStatement` intercepts `json_index_count` / `json_index_aggs` as the only selection and gives the statement its own deadline, not cut by the client bound of `RequestTime.computeDeadline` | counts, aggregations, `aggregation_timeout` ([section 11](06-READ-PATH.md)) | statements with these functions | none | `SelectStatementTest` | 4, 5 |
+| C45 | `INativeLibrary` / `NativeLibrary`: `tryMlock(address, length)` and `tryMunlock` for one mapped range, false where not supported. `tryMlockall` runs at startup and does not cover files mapped later | codes and ids of vector segments resident ([section 14.2](07-SEARCH.md)) | called by the vector stores only | none; the locked bytes are taken from the page cache of sstables, hence `vector_codes_space` | `NativeLibraryTest` | 6 |
+| C46 | `json_index_similarity(doc)` and `json_index_score(doc)`: a native function sees only its arguments, so `SelectStatement` recognizes the two calls, checks that the expression has a vector or a BM25 sort, and reads the value from a synthetic column (as `ColumnMetadata.syntheticScoreColumn` does for SAI) that the coordinator fills from the verified entry of the row. The column is never sent to a replica | similarity and score of the rows ([sections 5.2](03-CQL.md), [14](07-SEARCH.md)) | statements with these functions | small: the selection code is shared | `SelectStatementTest`; none for the synthetic column | 6 |
+| C41 | Grammar and restrictions for JSON paths | native syntax | grammar | small | the CQL suites | 7 |
+
+**Existing hooks used as they are:**
+
+- `Index.register`, called by `CFS`'s constructor through `SIM.createIndex`: synchronous and before commit log
+  replay. It opens the journal and the shards and places the placeholders ([section 6.5](04-WRITE-PATH.md)).
+- `Index.prepareWrite`, which receives the `WriteOptions` and the `WriteOrigin`; `Index.validate`.
+- `SinglePartitionReadCommand.queryMemtableAndDisk` with a transformation per source, for refresh entries, which must
+  know the memtable or sstable a version comes from.
+- The notifications of the table's `Tracker`, to which the index subscribes itself. A clean or truncated memtable,
+  for which `flushMemtable` returns before any transaction, is learned from `MemtableDiscardedNotification`, which
+  retires its epoch.
+- The truncate task; `getPreJoinTask`, which starts the build of a joining node and waits for it only when
+  `bootstrap_index_wait` is set.
+- Incremental builds: with `shouldBuildBlocking()` false `SIM` starts none, so its accounting is not involved.
+- Coordinator hints for a replica that failed a write.
+- The free-space accounting of compactions and streams (`ActiveOperations.estimatedRemainingWriteBytes`): it counts
+  the index's operations once they report as C13 says. The index checks its own operations with
+  `Directories.hasDiskSpaceForCompactionsAndStreams`.
+- Sstable listing (`LogAwareFileLister`), which skips directories: a regression test only.
+
+**Dependencies:** none is new. The index uses the Lucene 9.8 jars of this fork (`core`, `analysis-common`,
+`backward-codecs`), the ones SAI uses ([section 19](09-OPERATIONS.md)), jvector, and stream-lib for HyperLogLog.
+The bloom filter on `_pk` is the index's own postings format, not `lucene-codecs`.
 
 ## 16. Phases
 
 Phases 1 and 2 together are the **first release**. Phase 1 alone is an internal milestone behind
-`json_index.enabled`, with no format promise: it has no builds, so it cannot index a table that already has data,
-receive a stream or repair a shard. **Format 1.0 is frozen at the first release** and already contains the fields
-of the later phases (`o:`, `an:`, `at:`, `as:`, `x:`, `xp:`, `_vord:`, `_vvh:`), so adding those features later
-changes no schema.
+`json_index.allow_create`, with no format promise: it cannot build a table that already has data or receive a stream.
+On a replica that already holds data for the table the index reports `BUILD_FAILED` with that reason. **Format 1.0 is
+frozen at the first release** and already contains the document fields of the later phases
+([section 4.6](02-DOCUMENT-MODEL.md)), so adding those features later changes no schema. The vector stores have a format
+of their own, frozen with phase 6 ([section 19.2](09-OPERATIONS.md)). The first release rejects the options of `CREATE
+INDEX` that belong to later phases ([section 5.1](03-CQL.md)).
 
-1. Skeleton, on empty tables: validation and limits, document model, shards, the engine interface and the index's
-   Lucene artifact, indexer queues, admission, refresh entries, the completion callback, versions, epochs and
-   placeholders, flush and commit, journal (flush records in memory order only: the lifecycle hook is phase 2,
-   and a restart after a compaction makes the outputs pending), restart, the `_pk` bloom filter, filter queries
-   with `expr` at any consistency level with the row estimate, point reads and `_id` equality,
-   `"refresh": "wait_for"`, token paging, status with per-range reporting, the kill switch, drop, and the phase 1
-   changes of section 13.
-2. Builds by token window, incremental builds, shard rebuild, split, merge and relocation, streaming, the
-   lifecycle hook, pending and covered sstables, reconcile, truncate, cleanup, TTL, tombstones, `_late`, index
-   compaction and purge, resource accounting, snapshots, `nodetool json_index`, virtual tables,
-   `degraded_index_reads`, `rebuild_marks_index_building`, the format upgrade command.
+**Repair in phase 1.** A corrupt shard, a lost journal, and an `enable` that would rebuild the shards
+([section 8.2](04-WRITE-PATH.md)) all end in the same way: the ranges are reported *not indexed* and a **checked range
+build** ([section 9.1](05-BUILDS-LIFECYCLE.md)) repairs them; a corrupt shard is first replaced by an empty one. The
+rebuild of a shard beside the one that serves, with resume and a guaranteed share, arrives in phase 2.
+
+1. Skeleton, on empty tables: validation and limits, document model, shards, the engine interface, indexer queues,
+   admission on the coordinator and on the replica, refresh entries, completion, versions, epochs and placeholders,
+   flush and commit, the journal, **the commit hook, pending and covered sstables, gaps, and a minimal scan of pending
+   sstables** (by token window, without resume or a guaranteed share), **the checked range build**, which reconciles a
+   range, restart, also after a compaction, the `_pk` bloom filter, filter queries with `expr` at any consistency
+   level, point reads and `_id` equality, `"refresh": "wait_for"`, token paging, status with per-range reporting, the
+   build status owned by the index, the inert instance outside daemon mode, a minimal truncate, the kill switch with
+   its `nodetool` commands, drop, the version header and the unreadable-format check, and the phase 1 changes of
+   section 13.
+2. Builds with resume and their share, `CREATE INDEX` on existing data, shard rebuild, split, merge and relocation,
+   the incremental builds of streams, repair and import, the full truncate protocol, cleanup, TTL, tombstones,
+   `_late`, index compaction and purge, resource accounting, snapshots on request, the rest of `nodetool json_index`,
+   virtual tables, metrics and alerts, `degraded_index_reads`, `rebuild_marks_index_building`.
 3. Path indexes: analyzers, sortable paths, generations, the build record.
 4. The search verb: sorted queries with search-then-fetch and the cursor, `json_index_count`.
 5. Aggregations.
 6. Vector search with jvector ([section 14.2](07-SEARCH.md)), BM25, similarity and score functions, hybrid.
 7. Native CQL syntax.
 
+A second on-disk format brings the cluster-wide format command with it, in the release that introduces that format
+([section 19](09-OPERATIONS.md)); it belongs to no phase above.
+
 Each phase ships unit tests and in-JVM distributed tests (several nodes, several datacenters, racks equal to and
 different from RF, consistency levels, LWT, streaming, restart, crash at each step of flush, truncate, split,
 freeze and graph compaction, a failed memtable write, a full queue for each kind of write, both memtable types,
-projections that omit the JSON column, skewed ranges for grouped reads, upgrade tests with the format command)
-and, from phase 1, the measurements of [section 6](04-WRITE-PATH.md).7 and the matcher-versus-Lucene property test.
+projections that omit the JSON column, skewed ranges for grouped reads, mixed versions) and, from phase 1, the
+measurements of [section 6.7](04-WRITE-PATH.md) and the matcher-versus-Lucene property test. The write cost is
+measured when the write path of phase 1 is complete, before the rest is built on it; its goal
+([section 6.7](04-WRITE-PATH.md)) is the gate of phase 1.
+
+**Other workloads.** Proposed limit, at the gate of each milestone: tables without a JSON index (SAI and plain range
+queries, writes, compaction) lose at most **3%** on the agreed benchmarks, or the measured spread between runs when that
+is larger.
 
 ## 17. Decisions
+
+A row marked "replaced" is kept for history only.
 
 | Id | Decision |
 | :--- | :--- |
@@ -106,14 +202,14 @@ and, from phase 1, the measurements of [section 6](04-WRITE-PATH.md).7 and the m
 | Q4 | Numbers are `long` or `double`, in the index and in the matcher. Refined by D15. |
 | Q5 | The number of dedicated paths is capped; beyond the cap values go to the catch-all fields. Revised by P3, P10. |
 | Q6 | Replaced by P7: shards are placed on every data directory. |
-| Q7 | Replaced by P11: the index is part of snapshots, in phase 2. |
+| Q7 | Replaced by P11, then E10. |
 | Q8 | Replaced by P1. |
-| Q9 | Aggregations read one replica per range. |
+| Q9 | Aggregations read one replica per range. Which replica supplies the rows at `ONE`: E14. Large tables: E15. |
 | Q10 | A document index must exist before any path index, and is dropped last. |
 | Q11 | Alias `JsonIndex`, package `org.apache.cassandra.index.json`. |
 | Q12 | `refresh_interval_ms` defaults to 1000. |
 | Q13 | Deep paging of sorted queries uses the explicit `"after"` cursor in the expression. |
-| Q14 | Filter queries without sort keep the requested consistency level, with replica filtering protection. |
+| Q14 | Filter queries without sort keep the requested consistency level, with replica filtering protection. Restricted by E18. |
 | O1 | Arrays and paths follow the Data API model: positional paths, no implicit traversal. |
 | O2 | An index ahead of the base table after a crash is repaired at startup. |
 | O3 | Cursor compaction is kept for tables whose indexes ignore compaction. |
@@ -123,53 +219,177 @@ and, from phase 1, the measurements of [section 6](04-WRITE-PATH.md).7 and the m
 | O7 | Aggregations are approximate by default, with an option to verify against the base table. |
 | O8 | Replaced by P9. |
 | O9 | Filter queries do no read repair; documented. |
-| O10 | Indexing is asynchronous: bounded queues ordered per key, indexer threads, flush waits for the queue, within a bound. |
+| O10 | Indexing is asynchronous: bounded queues ordered per key, indexer threads, flush waits for the queue, within a bound. What does not fit in the queue: E6, E7. |
 | O11 | The table's index is split into Lucene indexes by token range. |
 | O12 | Sort only on paths declared in the index options. |
 | O13 | Aggregations flatten arrays, as OpenSearch; filters and sort do not. |
 | O14 | Fork changes are made as needed (section 13). |
 | O15 | No limit on the vector dimension in the design; a configurable guardrail states the practical ceiling. |
 | O16 | A vector index is created and dropped by a scan, without rebuilding the Lucene index. Mechanism: P4, D14. |
-| O17 | Several vector indexes per table, each on its own path. |
-| O18 | Heap is bounded by settings, with the stated exceptions of [section 6.7](04-WRITE-PATH.md). Vector segments use FusedPQ. |
+| O17 | Several vector indexes per table, each on its own path. At most `vector_max_indexes_per_table`. |
+| O18 | Heap is bounded by settings, with the stated exceptions of [section 6.7](04-WRITE-PATH.md). The rest, on FusedPQ, is replaced by E2. |
 | O19 | Vector segments store NVQ vectors inline for re-scoring and keep the full vectors. |
-| O20 | A full indexing queue fails client writes. Refined by D3. |
+| O20 | A full indexing queue fails client writes. Refined by D3 and E6. |
 | O21 | `$match` on an array treats the tokens of all elements as one bag, as OpenSearch. |
-| O22 | Every limit and budget is configurable, with the defaults of [section 20](09-OPERATIONS.md). |
+| O22 | Every limit and budget is configurable, with the defaults of [section 20](09-OPERATIONS.md), which also lists the constants that are not settings. Per-table overrides: E32. |
 | O23 | The on-disk format has a `major.minor` version; a minor change never requires a rebuild. |
 | O24 | CNDB is not supported. |
-| O25 | A release reads and writes the format of the release it upgrades from. The new format is written only after the upgrade is confirmed. Mechanism: D8, D9. |
-| P1 | Sorted queries, BM25 and vector search are search-then-fetch: replicas return keys and sort values, the coordinator fetches rows by key at the requested consistency level. Contract: D1. |
+| O25 | A release reads and writes the format of the release it upgrades from. The new format is written only after the upgrade is confirmed. Mechanism: D8, E5, E26. |
+| P1 | Sorted queries, BM25 and vector search are search-then-fetch: replicas return keys and sort values, the coordinator fetches rows by key at the requested consistency level. Contract: D1. Completed by E13, E14, E16. |
 | P2 | Replaced by D9. |
-| P3 | Documents over a limit are rejected at validation. What bypasses validation is marked per path. |
+| P3 | Documents over a limit are rejected at validation. What bypasses validation is marked per path. `max_analyzed_tokens` is no longer a validation limit: E19. |
 | P4 | Creating a vector index writes a backfill file in the vector store; no in-place update of Lucene documents. |
-| P5 | Vector graph segments of millions to tens of millions of vectors; the heap rule is a formula with stated exceptions. |
-| P6 | Graph compaction by rebuild first; jvector's compactor once measured. |
-| P7 | Shards have a target size, are created and split in place, and are placed on every data directory. Size: D6. |
+| P5 | Vector graph segments of 2 million vectors with the defaults; tens of millions need a compaction that does not hold the graph on heap. The heap rule is a formula with stated exceptions. |
+| P6 | Graph compaction by rebuild first; jvector's compactor once measured. First version: E22. |
+| P7 | Shards have a target size, are created and split in place, and are placed on every data directory. Size: D6. Vector stores are not split: E23. |
 | P8 | The shard is the unit of failure and rebuild. Availability: D5. |
 | P9 | A top-level `_id` equality inside `expr` is a point read. |
-| P10 | `dedicated_paths` option; the state of each path is recorded per shard. Undeclared paths become dedicated in order of arrival: a deterministic choice across replicas was not adopted, because replicas do not see the same data in the same order; only cost differs. |
-| P11 | The index is part of snapshots (phase 2). |
-| P12 | The index has its own retention for tombstones and expired documents, `index_gc_grace`. Mechanism: D16. |
+| P10 | `dedicated_paths` option; the dedicated paths are recorded per shard, in its Lucene commits (N20), and `max_paths` counts the undeclared ones. Undeclared paths become dedicated in order of arrival: a deterministic choice across replicas was not adopted, because replicas do not see the same data in the same order; only cost differs. |
+| P11 | The index can be part of snapshots (phase 2). Refined by E10: only on request. |
+| P12 | The index has its own retention for tombstones and expired documents, `index_gc_grace`. Mechanism: D16. Tables with a short `gc_grace_seconds`: E8. |
 | P13 | Replaced by D3. |
 | P14 | `CREATE INDEX` is rejected on tables with encryption at rest. |
 | P15 | Several vectors per document in one vector index: later phase. |
-| P16 | `count(*)` is checked against the base rows and bounded; `json_index_count` is index-only and approximate. |
+| P16 | `count(*)` is checked against the base rows and bounded; `json_index_count` is index-only and approximate. Whole tables: E15. |
 | P17 | Search-verb queries are routed to one copy of the data on whole nodes. Requirement: D2. |
 | D1 | Search-verb queries find rows through one replica per range at every consistency level; this is the stated contract. Replicas report ranges that are not completely indexed and the coordinator searches them elsewhere. Searching as many replicas as the level asks is a later opt-in. |
-| D2 | Racks equal to the replication factor is the recommended deployment for search-heavy tables: one rack is then one copy. Otherwise a greedy cover of more than half the nodes. |
-| D3 | No write waits on, or fails for, a full index queue except a client write received from another coordinator (which is hinted) and commit log replay (which waits). The others are applied and leave a refresh entry: a key whose base row the indexer reads. The same entry repairs placeholders, runs reconcile and handles late documents. |
+| D2 | Racks equal to the replication factor is the recommended deployment for search-heavy tables: one rack is then one copy. Otherwise a greedy cover of more than half the nodes. For vector indexes: E24. |
+| D3 | No write waits on, or fails for, a full index queue except a client write received from another coordinator (which is hinted) and commit log replay (which waits). Refined by E6 (a refusal comes first on the coordinator, before anything is sent) and by E7 (a write that is not refused and does not fit records a gap, not a refresh entry). Refresh entries remain for placeholders, late documents, stale keys and reconcile. |
 | D4 | A slow flush never fails a shard: its sstable is pending for the shards behind. Shards fail on corruption, a tragic event or a thread without progress. |
 | D5 | A node keeps serving its healthy shards: an unindexed range is reported per range and served by another replica. |
 | D6 | Shard target 64 GiB, segments of at most 5 GiB. |
 | D7 | Merged shards with different dedicated paths keep a "both" state per path. |
-| D8 | The format written changes only by an operator command, gated by the cluster's minimum version. |
-| D9 | The index has its own Lucene artifact, with a versioned package, behind an engine interface. A codec change migrates through merges, without a rebuild. |
-| D10 | Generation builds run a rack at a time, coordinated by a build record in a distributed system table. |
-| D11 | Only options that shape documents or validation are frozen in the schema; the rest is node-wide with a per-table override at runtime. No `ALTER INDEX`. |
-| D12 | A kill switch per node (`nodetool json_index disable`) and a reads-only switch. |
-| D13 | The first release is phases 1 and 2. The first `CREATE INDEX` of this type is a point of no return for the release that introduces it. |
-| D14 | Vector stores are cut by vector count, independently of Lucene shards, with logical ids, a manifest, the PQ codes also by ordinal and kept in memory, and an exact rerank on the replica. |
+| D8 | The format written changes only by an operator command, gated by the cluster's minimum version. The command arrives with the second format: E26. |
+| D9 | Replaced by E5. What stays: the index reaches Lucene only through an engine interface, and a codec change migrates through merges, without a rebuild. |
+| D10 | Generation builds run one group of nodes at a time (a rack when racks equal RF, [section 9.4](05-BUILDS-LIFECYCLE.md)), coordinated by a build record in a distributed system table. |
+| D11 | Only options that shape documents or validation are frozen in the schema; the rest is node-wide. Which settings can be set per table: E32. No `ALTER INDEX`. |
+| D12 | A kill switch per node (`nodetool json_index disable`) and a reads-only switch. Phase 1: E29. Write validation: E27. |
+| D13 | The first release is phases 1 and 2. The first `CREATE INDEX` of this type is a point of no return for the release that introduces it. Content of phase 1: E29. |
+| D14 | Vector stores are independent of Lucene shards, with logical ids, a manifest, codes by ordinal, and an exact rerank on the replica. Refined by E2 (codes in memory or fused on disk, not both), E23 (no split by vector count) and N59 (what is live is derived from the documents, not stored). |
 | D15 | Numbers have a canonical form with exact, transitive equality and order. |
 | D16 | The short index retention is kept, with the `_late` mark and a refresh when a write loses to a late document. |
 | D17 | Limits follow the Data API's definitions and defaults; duplicate member names are rejected. |
+| E1 | Bootstrap and replace do not wait for the index: the node joins when streaming ends and the received ranges are reported "not indexed" until built. An opt-in bounded wait (`bootstrap_index_wait`, default 0 = no wait) applies to a first bootstrap only: never after a restart, never for a same-address replace. Replaces the earlier rule that a node joins only with a complete index. |
+| E2 | Vector traversal data: PQ codes resident in memory and no FusedPQ by default; FusedPQ on disk is an index option for cold or low-rate data. Heap stays flat in both; the difference is page cache. Not both at once. Replaces the part of O18 on FusedPQ, refines D14. |
+| E3 | Vector target of the first version: about 1 billion vectors on tens of nodes; 5 billion depends on larger graph segments. |
+| E4 | Recommended density: up to 1 billion documents per node with every query shape; more is allowed, for point-like filters only ([section 18.1](08-SCALABILITY.md)). |
+| E5 | The first release uses the fork's Lucene 9.8, shared with SAI; a relocated previous Lucene is produced only when Lucene is upgraded, for the rollback window ([section 19](09-OPERATIONS.md)). Replaces D9. |
+| E6 | Overload is refused on the coordinator before anything is sent (in `Index.validate`, when the node is a replica and its shard queue is above a high-water mark; replicas report queue pressure so that other coordinators can do the same); replicas refuse only as a second line. Refines O20, D3. |
+| E7 | A shard that cannot keep up, was reopened or was disabled records missing epochs (a gap); the sstables of those epochs are pending for it and are indexed by the incremental build. Replaces the dirty ranges and their limit `max_dirty_keys`; refines O10, D3. |
+| E8 | Tables with `gc_grace_seconds` below the hint window are supported, with a client warning at `CREATE INDEX`. |
+| E9 | The write cost goal is stated for a reference document; the ratio is published for wide documents. |
+| E10 | Index files are in a snapshot only on request; never in automatic snapshots (truncate, drop). Refines P11. |
+| E11 | `nodetool import` and `refresh`: ranges not indexed when the import is large, a warning when small. |
+| E12 | Dropping an analyzer or a sort path needs no rebuild; field naming allows it in format 1.0. |
+| E13 | A sorted query when every replica of a range is incomplete answers with a client warning by default; `"strict": true` in the expression makes it fail. |
+| E14 | Sorted queries at `ONE` / `LOCAL_ONE` fetch the row from the replica that supplied the entry. |
+| E15 | Whole-table counts and aggregations are supported: their own `aggregation_timeout`, no fixed document limit, node concurrency 1 or 2. |
+| E16 | The largest `LIMIT + skip` of a sort stays 10,000, with a share-then-continue protocol between coordinator and replicas. |
+| E17 | An unsorted filter that reaches a guardrail continues until the deadline instead of failing (short pages to the client: later). |
+| E18 | `expr` combined with restrictions on other columns above `ONE`: rejected in the first release. Restricts Q14. |
+| E19 | A text over `max_analyzed_tokens` is accepted: the first tokens are indexed and the document is a `$match` candidate. Refines P3. |
+| E20 | `$not` at the logical level only. |
+| E21 | Positions are kept in analyzed fields, for a later phrase operator: adding them later would be a schema major. |
+| E22 | Vector graph hierarchy off, with rebuild compaction, in the first version. Refines P6. |
+| E23 | No vector store split: one store per vector index and data directory. Refines D14, P7. |
+| E24 | Racks equal to RF for tables with a vector index: a warning at `CREATE INDEX`; capacity figures are published for that topology only. Refines D2. |
+| E25 | Heap defaults with a vector index: the vector fractions are halved (smaller graph segments accepted). |
+| E26 | First release: version header, the unreadable-format check and the per-node format written only. The cluster-wide `upgrade_format` command and the cluster-agreed format arrive with the first release that has a second format. Refines D8. |
+| E27 | The kill switch leaves write validation on; a separate explicit option turns validation off. Refines D12. |
+| E28 | The double count of returned rows in range reads is fixed only for plans that opt in. |
+| E29 | Phase 1 also contains the transaction commit hook, pending and covered sstables and a minimal scan, so that restart after a compaction works. The kill switch with its `nodetool` command is phase 1; `degraded_index_reads` is phase 2. Refines D13. |
+| E30 | The remote row estimate is dropped; one round is used. |
+| E31 | The `IndexStatusManager` changes apply only to index classes that ask for them. |
+| E32 | Per-table runtime overrides exist only for the settings marked "override" in [section 20](09-OPERATIONS.md). Refines D11, O22. |
+| E33 | `CREATE INDEX` is rejected on tables with materialized views or with a masked JSON column (and the reverse). |
+| E34 | The implementation plan in the repository holds milestones, tasks and gates only. |
+| N1 | A gap has no journal record of its own: it is in memory, then in the `flush` record of each of its epochs; the commit log covers it before that. Sections [6.5](04-WRITE-PATH.md), [9.3](05-BUILDS-LIFECYCLE.md). |
+| N2 | While a shard has a gap for an epoch, all its entries of that epoch are dropped and the index asks for a flush when the pressure falls: overload costs one sstable scan instead of one base read per write. Section [6.5](04-WRITE-PATH.md). |
+| N3 | A version tie becomes a placeholder without a version plus a refresh entry, so that a tie survives a crash or a gap and the winner is the base table's. Section [6.2](04-WRITE-PATH.md). |
+| N4 | An entry with the version already stored rewrites the document when the stored epoch is open and older, and always in a range that waits for a checked build. Section [6.2](04-WRITE-PATH.md). |
+| N5 | The memtable's callbacks are not used and nothing is enqueued before the memtable update completed: one entry per write, no hidden entries. Section [6.3](04-WRITE-PATH.md). |
+| N6 | A replica refuses a write only when a hint can work (hinted handoff on, `gc_grace_seconds` not below the hint window) and only when it comes from a known other coordinator. Section [6.3](04-WRITE-PATH.md). |
+| N7 | A coordinator that is not a replica refuses a write when more than half of the key's local replicas report pressure: one slow replica falls behind alone. Section [6.3](04-WRITE-PATH.md). |
+| N8 | `flush_wait_timeout` stays 30 seconds; a shard that expired is not waited for at the next flush, and at most `memtable_flush_writers − 1` flush threads (at least one) wait for JSON indexes at a time. Section [6.5](04-WRITE-PATH.md). |
+| N9 | **Proposed, to be confirmed by measurements:** an indexed table sustains at least one fifth of the write throughput of the same table without the index, for the 1 KB, 20-path document; gate of phase 1. Section [6.7](04-WRITE-PATH.md). |
+| N10 | Low disk space never refuses writes: the shards of the directory are paused with a gap. Section [6.6](04-WRITE-PATH.md). |
+| N11 | A clock jump above `purge_max_clock_jump` suspends the purge; at startup only a clock behind the newest journal time does, since a clock ahead cannot be told from a long stop. Section [7](04-WRITE-PATH.md). |
+| N12 | An entry that loses to a deletion past `gc_grace_seconds`, or a scanned deletion of that kind that would replace a live document, is decided by the base row. Section [6.2](04-WRITE-PATH.md). |
+| N13 | A shard being built takes as many indexer threads as are idle; a serving shard one or two. Section [6.3](04-WRITE-PATH.md). |
+| N14 | `nodetool rebuild_index` does the same as `nodetool json_index rebuild` of the whole table. Section [8.2](04-WRITE-PATH.md). |
+| N15 | `builds cancel` stops a generation build and deletes the unfinished generation on every node, beside dropping the path index. Sections [8.2](04-WRITE-PATH.md), [9.4](05-BUILDS-LIFECYCLE.md). |
+| N16 | No Lucene compound files: they would put the per-field files that must stay in memory together with the rest. Section [4.6](02-DOCUMENT-MODEL.md). |
+| N17 | Two path indexes that conflict because they were created concurrently: every node ignores the same one, which is reported and not repaired; the operator drops it. Section [5.1](03-CQL.md). |
+| N18 | What is not indexed is one pending set by token range and generation, not by shard. Section [9.3](05-BUILDS-LIFECYCLE.md). |
+| N19 | Reconcile is a checked range build: one merged scan of the base beside the documents of the shard, with refresh entries only for documents that differ. Section [9.1](05-BUILDS-LIFECYCLE.md). |
+| N20 | The dedicated paths of a shard are recorded only in the user data of its Lucene commits. Sections [4.5](02-DOCUMENT-MODEL.md), [9.3](05-BUILDS-LIFECYCLE.md). |
+| N21 | Index files are in a snapshot only through an option of the command; there is no setting. Section [12](05-BUILDS-LIFECYCLE.md). |
+| N22 | The build of a new node starts when its streaming has ended, not session by session: the shards are cut once and each token is scanned once. Section [9.2](05-BUILDS-LIFECYCLE.md). |
+| N23 | Every ownership change, `nodetool rebuild` included, leaves ranges "not indexed"; repair and small imports leave them "incomplete". Sections [9.2](05-BUILDS-LIFECYCLE.md), [10.6](06-READ-PATH.md). |
+| N24 | When racks differ from RF, generations are built by max(RF, 3) groups of nodes chosen to share few ranges. Section [9.4](05-BUILDS-LIFECYCLE.md). |
+| N25 | A node with too little disk for a generation counts as failed; more than 10% of failures in a group pause the build. Section [9.4](05-BUILDS-LIFECYCLE.md). |
+| N26 | Shards merge below half of the target and never below the initial number of shards. Section [3.1](01-ARCHITECTURE.md). |
+| N27 | A replace with a new address counts as a first bootstrap for `bootstrap_index_wait`. Section [9.2](05-BUILDS-LIFECYCLE.md). |
+| N28 | A `CREATE INDEX` that repeats the output of `DESCRIBE` gets a new nonce: restoring index files into an index dropped and created again is a build. Sections [9.3](05-BUILDS-LIFECYCLE.md), [12](05-BUILDS-LIFECYCLE.md). |
+| N29 | A slow attempt is moved to another replica when at most `search_max_moved` are unanswered and it takes more than 3 times the median of the others, instead of after a fixed time. Section [10.3](06-READ-PATH.md). |
+| N30 | In a sorted query a replica reads again, and does not drop, an entry whose key has a newer write. Section [10.4](06-READ-PATH.md). |
+| N31 | A sorted query has no limit of rounds: it ends when its rows are proven or at the deadline. Section [10.4](06-READ-PATH.md). |
+| N32 | Rows are accepted at the sort key of the fetched row, and the query stops when nothing unseen can precede the last row. Section [10.4](06-READ-PATH.md). |
+| N33 | JSON range queries need grouped range reads: with grouping off or in DSE compatibility mode they are rejected, while point reads work. Section [10.1](06-READ-PATH.md). |
+| N34 | The sort key of a number is the `double` rounded down, followed by the `long` for magnitudes of 2^53 or more. Section [4.7](02-DOCUMENT-MODEL.md). |
+| N35 | The cursor carries no token, which is computed from the key, except in the hash form for keys over 1,024 bytes. Section [10.4](06-READ-PATH.md). |
+| N36 | The first gossip state carries the index statuses, so an unknown status keeps its meaning: no reset and no waiting for peers. Section [10.6](06-READ-PATH.md). |
+| N37 | One bound, `max_recheck_rows` (1,000 per request), for the rows read again from the base table by filters and sorts. Sections [10.3](06-READ-PATH.md), [10.4](06-READ-PATH.md), [10.6](06-READ-PATH.md). |
+| N38 | `"strict": true` applies to every index query, not only to sorts. Section [10.6](06-READ-PATH.md). |
+| N39 | `INDEX_OVERLOADED` is one read or write failure reason; an overloaded search is a read failure, not the protocol's overloaded error, which drivers retry on the next coordinator. Sections [6.3](04-WRITE-PATH.md), [10.4](06-READ-PATH.md). |
+| N40 | `LIMIT + skip` is at most `search_max_limit`, one rule for all sorted queries. Section [10.4](06-READ-PATH.md). |
+| N41 | Filters made only of negations take a full pass of the node: about 14 seconds at 1 billion documents, a stated exception to E4. Section [10.7](06-READ-PATH.md). |
+| N42 | `degraded_index_reads` applies to unsorted filters only. Section [10.5](06-READ-PATH.md). |
+| N43 | The fields `_big` and `_lossy` are removed: equality on a large integer uses its `long` term, and the length of a string says whether its term is exact. Sections [4.3](02-DOCUMENT-MODEL.md), [4.4](02-DOCUMENT-MODEL.md). |
+| N44 | Negations never look at `_trunc`, and `_recheck` is added once at the root of the query: a term that is present is true evidence. Section [5.3](03-CQL.md). |
+| N45 | Two kinds of cut are recorded for a path, "cut at" and "cut below"; more than 100 terms collapse into "cut at the root". Section [4.5](02-DOCUMENT-MODEL.md). |
+| N46 | A number that is too long or beyond `double` exists, equals nothing, is outside every range, satisfies negations and sorts last. Section [4.4](02-DOCUMENT-MODEL.md). |
+| N47 | `$all: []` is an error, as in the Data API. Section [5.2](03-CQL.md). |
+| N48 | The value hash in `_ver` has 128 bits, since a crafted collision would make the index skip a write. Section [4.7](02-DOCUMENT-MODEL.md). |
+| N49 | Fields owned by a path index are named by its full nonce. Section [4.1](02-DOCUMENT-MODEL.md). |
+| N50 | `as:p` holds every scalar but null with its type; the numeric fields stay for the numeric aggregations. Sections [4.7](02-DOCUMENT-MODEL.md), [11](06-READ-PATH.md). |
+| N51 | `xp` terms carry a 2-byte entry number instead of the path. Section [4.7](02-DOCUMENT-MODEL.md). |
+| N52 | The index's searcher skips Lucene's count of clauses; the limits of the parser bound a query, and the process-wide limit shared with SAI is not changed. Section [5.3](03-CQL.md). |
+| N53 | E18 applies to point reads too. Section [5.2](03-CQL.md). |
+| N54 | `{"a": [1, 2]}` is accepted as implicit equality; an empty `sort` means no sort, and `sort` may be an array. Section [5.2](03-CQL.md). |
+| N55 | A `$binary` value has only `_exists` at every path. Section [4.3](02-DOCUMENT-MODEL.md). |
+| N56 | `_id` literals are converted from their text, so that a `decimal` keeps its scale. Section [5.4](03-CQL.md). |
+| N57 | JSON nested more than 1,000 levels is "not valid" for the index. Section [4.3](02-DOCUMENT-MODEL.md). |
+| N58 | The option of E2 is `traversal_codes`, `memory` or `disk`; codes in memory are read from a mapped and locked file by the index's own score function. Section [14.2](07-SEARCH.md). |
+| N59 | Which vectors are live is derived from the Lucene documents at every start; no dead marks are stored, and neither the journal nor a Lucene commit names a store. Section [14.2](07-SEARCH.md). |
+| N60 | Vector ids are the boot counter of the table (24 bits) and a sequence (40 bits). Section [14.2](07-SEARCH.md). |
+| N61 | Builds write bulk logs that become full-size segments directly, without the insert queue; until they are converted a range keeps, for that vector index only, the report of its build (not indexed or incomplete). Section [14.2](07-SEARCH.md). |
+| N62 | `dot_product` with vectors that are not unit length is accepted with a warning at `CREATE INDEX`. Section [14.2](07-SEARCH.md). |
+| N63 | Filter results are not cached between queries in the first version. Section [14.2](07-SEARCH.md). |
+| N64 | Graph compaction and bulk segments count in `merge_throughput`, with no limiter of their own. Section [14.2](07-SEARCH.md). |
+| N65 | **Proposed, to be confirmed by measurements:** recall of 0.95 without a filter, 0.90 with one and with 1% of identical vectors; 99th percentile of 100 ms at `LIMIT 10` on 125 million vectors on data 10 times larger than memory. Section [14.2](07-SEARCH.md). |
+| N66 | One (striped) data directory is recommended for tables where vectors dominate. Section [18.1](08-SCALABILITY.md). |
+| N67 | A cut text is ranked by BM25 on its indexed tokens, with a warning. Section [14.1](07-SEARCH.md). |
+| N68 | Heap budgets are the same fractions on every heap. Section [20](09-OPERATIONS.md). |
+| N69 | `queue_space` is 1/32 of the heap instead of 1/16. Section [20](09-OPERATIONS.md). |
+| N70 | `max_shards_per_node` counts only shards above an eighth of the target size, and never prevents the initial shards or the opening of a shard. Section [20](09-OPERATIONS.md). |
+| N71 | The reference deployments hold 250 million, 625 million and 1 billion documents per node, with 5,000, 10,000 and 20,000 documents per second. Section [18.1](08-SCALABILITY.md). |
+| N72 | The default of `merge_throughput` comes from `disk_optimization_strategy`. Section [20](09-OPERATIONS.md). |
+| N73 | Running index queries are listed and not cancelled one by one; `disable_reads` ends those of a table. Section [21.2](09-OPERATIONS.md). |
+| N74 | The `dtest-jar` concatenates service files and is multi-release, although Lucene is not relocated. Section 13. |
+| N75 | The search verbs are constants of `Verb` with fixed ids. Section 13. |
+| N76 | The agreed format of a later release has a table of its own, since it belongs to the cluster and not to a table. Section [19.4](09-OPERATIONS.md). |
+| N77 | Skipping validation is an option of `nodetool json_index disable`, not a setting. Section [8.2](04-WRITE-PATH.md). |
+| N78 | Long expressions are cut in the slow query log and in the audit log. Sections [20](09-OPERATIONS.md), [21](09-OPERATIONS.md). |
+| N79 | The alert thresholds are starting points. Section [21.1](09-OPERATIONS.md). |
+| N80 | The checked range build is in phase 1, since a pending sstable that was compacted away needs it; phase 2 has the incremental builds for streams, repair and import. Refines E29. Section 16. |
+| N81 | In phase 1 a corrupt shard, a lost journal and an `enable` that needs a rebuild leave ranges "not indexed" until a checked range build ends; the shard rebuild beside the serving one is phase 2. Section 16. |
+| N82 | The first release rejects `path` and `sort_paths` at `CREATE INDEX`, naming the feature; each feature is enabled by the cluster's minimum version. Section [5.1](03-CQL.md). |
+| N83 | Vector stores have their own format version, frozen at the release that ships vector search; format 1.0 only reserves the document fields for vectors. Sections [14.2](07-SEARCH.md), [19.2](09-OPERATIONS.md). |
+| N84 | A `"refresh": "wait_for"` read over its limits fails with `INDEX_OVERLOADED`, which is retriable on another replica. Section [6.4](04-WRITE-PATH.md). |
+| N85 | Replicas report queue pressure in the custom parameters of the write response, not in gossip; the coordinator keeps the last value for a short time. Section [6.3](04-WRITE-PATH.md), row C9. |
+| N86 | `build_threads` is one pool for the node, and several of its threads can scan sub-ranges of one shard. Sections [9.1](05-BUILDS-LIFECYCLE.md), [20](09-OPERATIONS.md). |
+| N87 | Creating an index of another class when the gossiped status is too long logs a warning and is not refused. Section [10.6](06-READ-PATH.md), row C30. |
+| N88 | The request of `aggs` and its result follow OpenSearch for a fixed list of kinds, with fixed date intervals only and no sub-aggregations. Section [11](06-READ-PATH.md). |
+| N89 | `json_index_similarity(doc)` and `json_index_score(doc)` return a `float` and can be selected only with a vector sort and a BM25 sort. Sections [5.2](03-CQL.md), [14](07-SEARCH.md). |
+| N90 | **Proposed:** other workloads lose at most 3% at the gate of each milestone, or the spread between runs when that is larger. Section 16. |
