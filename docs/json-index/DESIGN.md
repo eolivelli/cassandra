@@ -14,12 +14,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# JSON index: design overview (draft 8)
+# JSON index: design overview (draft 9)
 
-Status: **design under review, nothing implemented**. Draft 8, written against the
-goal of **billions of documents in one table**. Every number in the design is an estimate until the measurements
-of [section 6.7](04-WRITE-PATH.md) exist, except where it says "measured": those come from the reviewers' test
-programs on Lucene 9.8.
+Status: **draft 9, nothing implemented**. The design is written against the goal of **billions of documents in one
+table**. Every number in it is an estimate until the measurements of [section 6.7](04-WRITE-PATH.md) exist, except
+where it says "measured": those come from small test programs on Lucene 9.8 and jvector, on one machine.
 
 This document introduces the design and connects its parts. The details are in ten documents; section numbers are
 shared by all of them.
@@ -40,8 +39,11 @@ shared by all of them.
 | [09-OPERATIONS.md](09-OPERATIONS.md) | 19 Format versions and upgrades, 20 Settings, 21 Operations | upgrades, every setting and default, operator rules |
 | [10-PROJECT.md](10-PROJECT.md) | 13 Changes outside the index, 16 Phases, 17 Decisions | what the fork must change, the delivery plan, every decision taken |
 
-Beside the design: [COMPARISON-SUPER-SHREDDING.md](COMPARISON-SUPER-SHREDDING.md) compares it with the Data API's
-shredded schema.
+Beside the design:
+
+- [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md): milestones, tasks and gates;
+- [COMPARISON-SUPER-SHREDDING.md](COMPARISON-SUPER-SHREDDING.md): the design compared with the Data API's shredded
+  schema.
 
 **Where to start.** For the query language: 03, then 02. For correctness and consistency: 3.2 in 01, then 04 and
 06. For running it: 08, 09. For the work to do in Cassandra: 10.
@@ -59,17 +61,23 @@ A new secondary index implementation, independent of SAI, that indexes one JSON 
 - Works with streaming, repair, hints, LWT, drop, truncate, rebuild, several consistency levels and datacenters.
 - Efficient Cassandra paging.
 - Vector search (jvector), the remaining Data API capabilities, OpenSearch-style aggregations.
-- **Scale: billions of documents per table**, hundreds of millions to a few billion per node ([section 18](08-SCALABILITY.md)).
+- **Scale: billions of documents per table.** Recommended density: up to **1 billion documents per node** with every
+  query shape; more is allowed, for point-like filters only ([section 18.1](08-SCALABILITY.md)). Vector search: about 1
+  billion vectors on tens of nodes in the first version ([section 14.2](07-SEARCH.md)).
 
 Priorities: query efficiency first. Disk space is not a concern. The write path may be slower, but well under one
-order of magnitude; the expensive work belongs to background indexing, flush and merges.
+order of magnitude: the proposed goal is at least one fifth of the write throughput of the same table without the
+index, for a document of 1 KB and 20 paths ([section 6.7](04-WRITE-PATH.md)). The expensive work belongs to background
+indexing, flush and merges.
 
 Non-goals: clustering columns, static columns, counters, indexing other columns, replacing SAI, CNDB.
 
 ## What it looks like
 
 The syntax is defined in [03-CQL.md](03-CQL.md); vector and lexical search in [07-SEARCH.md](07-SEARCH.md),
-counts and aggregations in [06-READ-PATH.md](06-READ-PATH.md).
+counts and aggregations in [06-READ-PATH.md](06-READ-PATH.md). The examples show the complete design: the first release
+has the document index without `sort_paths`, and filters; the rest comes with the later phases
+([section 16](10-PROJECT.md)).
 
 **A table and its indexes.** One row per partition, one JSON `text` column. The first index is the document
 index; the others bind an analyzer or a vector index to paths of the same column.
@@ -89,7 +97,7 @@ CREATE CUSTOM INDEX products_title_idx ON shop.products (doc) USING 'JsonIndex'
 CREATE CUSTOM INDEX products_text_idx ON shop.products (doc) USING 'JsonIndex'
   WITH OPTIONS = { 'path': 'reviews.*.text, labels.*', 'index_analyzer': 'english' };
 
--- vector indexes, as many as needed, each on its own path
+-- vector indexes, each on its own path (at most 4 per table by default)
 CREATE CUSTOM INDEX products_vector_idx ON shop.products (doc) USING 'JsonIndex'
   WITH OPTIONS = { 'path': '$vector', 'dimension': '1536', 'similarity_function': 'cosine' };
 CREATE CUSTOM INDEX products_image_idx ON shop.products (doc) USING 'JsonIndex'
@@ -100,7 +108,8 @@ CREATE CUSTOM INDEX products_image_idx ON shop.products (doc) USING 'JsonIndex'
 
 ```sql
 INSERT INTO shop.products (id, doc) VALUES (5b6962dd-3f90-4c93-8f61-eabfa4a803e2, '{
-  "title": "Trail running shoes", "brand": "acme", "status": "active", "price": 89.90,
+  "name": "trail-runner-2", "title": "Trail running shoes", "$lexical": "light trail running shoes",
+  "brand": "acme", "status": "active", "price": 89.90,
   "tags": ["shoes", "outdoor"], "address": {"city": "Rome"},
   "reviews": [{"stars": 5, "text": "Light and comfortable"}],
   "createdAt": {"$date": 1766400000000}, "$vector": [0.12, 0.07, ...] }') USING TTL 2592000;
@@ -123,7 +132,8 @@ SELECT * FROM shop.products WHERE expr(products_idx, '{"filter": {
 -- by key: a point read, the index is not involved
 SELECT * FROM shop.products WHERE expr(products_idx, '{"filter": {"_id": "5b6962dd-3f90-4c93-8f61-eabfa4a803e2"}}');
 
--- read your own write
+-- sees the writes acknowledged before the query started, for an unsorted filter at a consistency level that
+-- overlaps the write's
 SELECT * FROM shop.products WHERE expr(products_idx, '{"filter": {"brand": "acme"}, "refresh": "wait_for"}');
 ```
 
@@ -133,11 +143,10 @@ SELECT * FROM shop.products WHERE expr(products_idx, '{"filter": {"brand": "acme
 SELECT * FROM shop.products
  WHERE expr(products_idx, '{"filter": {"status": "active"}, "sort": {"price": -1, "name": 1}}') LIMIT 20;
 
--- next page: [sort values of the last row, its token, its key]
+-- next page: [sort values of the last row, its key]
 SELECT * FROM shop.products
  WHERE expr(products_idx, '{"filter": {"status": "active"}, "sort": {"price": -1, "name": 1},
-                            "after": [89.9, "Trail running shoes", -4069959284402364209,
-                                      "5b6962dd-3f90-4c93-8f61-eabfa4a803e2"]}') LIMIT 20;
+                            "after": [89.9, "trail-runner-2", "5b6962dd-3f90-4c93-8f61-eabfa4a803e2"]}') LIMIT 20;
 ```
 
 **Full text.** `$match` filters on an analyzed path: every term must be present, no ranking.
@@ -154,8 +163,8 @@ field, as in the Data API, or any path that has an analyzer. It combines with fi
 CREATE CUSTOM INDEX products_lexical_idx ON shop.products (doc) USING 'JsonIndex'
   WITH OPTIONS = { 'path': '$lexical', 'index_analyzer': 'standard' };
 
--- the 10 best matches for the text
-SELECT * FROM shop.products
+-- the 10 best matches for the text, with their scores
+SELECT id, doc, json_index_score(doc) FROM shop.products
  WHERE expr(products_idx, '{"sort": {"$lexical": "light trail shoes"}}') LIMIT 10;
 
 -- BM25 on another analyzed path, among the rows that pass a filter
@@ -169,21 +178,25 @@ dimensions, cosine) and image embeddings in `image.embedding` (512 dimensions, d
 chooses the index; a query has one vector sort and can carry a filter.
 
 ```sql
--- nearest by text embedding, among one brand
-SELECT * FROM shop.products
+-- nearest by text embedding, among one brand, with the similarity
+SELECT id, doc, json_index_similarity(doc) FROM shop.products
  WHERE expr(products_idx, '{"filter": {"brand": "acme"}, "sort": {"$vector": [0.11, 0.09, ...]}}') LIMIT 10;
 
--- nearest by image embedding; the vector in binary form
+-- nearest by image embedding; the vector in binary form (base64 of big-endian float32)
 SELECT * FROM shop.products
  WHERE expr(products_idx, '{"sort": {"image.embedding": {"$binary": "PczMzT3MzM0..."}}}') LIMIT 10;
 
--- a third vector index can be added later, without rebuilding the others
+-- a third vector index can be added later, without rebuilding the others, at a path whose vectors are written
+-- as {"$binary": ...}; here the compressed codes stay on disk instead of in memory
 CREATE CUSTOM INDEX products_summary_idx ON shop.products (doc) USING 'JsonIndex'
-  WITH OPTIONS = { 'path': 'summary.embedding', 'dimension': '768', 'similarity_function': 'cosine' };
+  WITH OPTIONS = { 'path': 'summary.embedding', 'dimension': '768', 'similarity_function': 'cosine',
+                   'traversal_codes': 'disk' };
 ```
 
-**Counts and aggregations.** `count(*)` is checked on the rows and bounded; the index-only functions are
-approximate and unbounded. The body of `aggs` follows OpenSearch; its exact grammar is not fixed yet.
+**Counts and aggregations.** `count(*)` is checked on the rows and fails beyond `count_max_rows` (1,000) matches. The
+index-only functions are approximate and have no limit on the documents they cover: `aggregation_timeout` (60 s) bounds
+them, one at a time per node. Aggregations work on sort paths; the body of `aggs` and the result follow OpenSearch
+([section 11](06-READ-PATH.md)).
 
 ```sql
 SELECT count(*) FROM shop.products WHERE expr(products_idx, '{"filter": {"status": "draft"}}');
@@ -194,11 +207,13 @@ SELECT json_index_aggs(doc) FROM shop.products WHERE expr(products_idx, '{
   "filter": {"status": "active"},
   "aggs": { "by_name":  {"terms": {"field": "name", "size": 10}},
             "prices":   {"stats": {"field": "price"}},
+            "by_day":   {"date_histogram": {"field": "createdAt", "interval": "1d"}},
             "p95":      {"percentiles": {"field": "price", "percents": [95]}} }}');
 ```
 
-Queries run at any consistency level and can be restricted with `token()`; what each kind of query guarantees is
-in [section 3.2](01-ARCHITECTURE.md). A native CQL syntax for paths (instead of `expr`) is the last phase.
+Queries run at any consistency level (sorted queries, BM25, vectors, `json_index_count` and aggregations: except
+`SERIAL` and `LOCAL_SERIAL`) and can be restricted with `token()`; what each kind of query guarantees is in
+[section 3.2](01-ARCHITECTURE.md). A native CQL syntax for paths (instead of `expr`) is the last phase.
 
 ## The design in one page
 
@@ -216,16 +231,29 @@ per path, so queries treat it as a candidate instead of missing it.
 
 **A write** ([04](04-WRITE-PATH.md)) costs the write thread an enqueue. Indexer threads parse the JSON and update
 the shard, deciding between versions with Cassandra's own timestamp rules, so hints, repair and replay can arrive
-in any order. A memtable flush waits for its entries and commits the shards, within a bound. When the index
-cannot keep up, client writes are pushed back; writes that cannot be refused are applied and leave a **refresh
-entry**, a key whose base row the indexer reads later. The same entry repairs the index after a crash. Tombstones
-and TTLs are documents of the index, with their own, shorter retention; merges and a purge pass reclaim them.
+in any order. Every document carries the **epoch** of the memtable that holds its version, or none when an sstable
+holds it: it is always the source the version came from. A memtable flush waits for its entries, commits the shards,
+within a bound, and confirms the epoch.
 
-**Data that arrives without a write** ([05](05-BUILDS-LIFECYCLE.md)): bootstrap, repair, import. Those sstables
-are *pending* in the index's **journal** until an incremental build has indexed them. The journal is the one
-durable state beside the Lucene commits: shards, confirmed flushes, sstables known. Whole-index rebuilds happen
-only when the set of Lucene fields changes (a new analyzer or sort path): a new **generation**, built a rack at a
-time while the old one serves.
+- When the index cannot keep up, **coordinators refuse client writes before anything is sent**. A replica refuses only
+  as a second line. A write that cannot be refused is applied, and the shard gets a **gap**: it reads the sstable of
+  that memtable later, and its token range is not indexed until then.
+- When the index cannot decide, a **refresh entry** makes it read the base row. The same entry repairs the index after a
+  crash: a document whose epoch is still open may describe a lost write, so it becomes a **placeholder**, a candidate of
+  every filter, until its row has been read.
+- Epochs always end: confirmed by their flush, or retired, at the latest at the next start.
+- Tombstones and TTLs are documents of the index, with their own, shorter retention; merges and a purge pass reclaim
+  them.
+
+**Data that arrives without a write** ([05](05-BUILDS-LIFECYCLE.md)): bootstrap, repair, import, the sstables of a
+gap. Those token ranges are *pending* until an incremental build has indexed them. A bootstrapping node **joins as soon
+as streaming ends**, and other replicas serve index queries for its ranges until they are built. The **journal** is the
+only durable state beside the Lucene commits and the vector stores: shards, epochs, sstables known and the pending set.
+It carries the identity of the index, a nonce written at `CREATE INDEX`, so files of a dropped index are never taken
+for those of a new one; a lost journal is rebuilt from the shards. By design the whole index is rebuilt only when a
+path index is **added** that needs new Lucene fields (an analyzer or a sort path), or when a format change alters the
+fields: a new **generation**, built by one group of nodes at a time (a rack, in the recommended deployment) while the
+old one serves. Dropping a path index needs no build.
 
 **A query** ([03](03-CQL.md), [06](06-READ-PATH.md)) is `WHERE expr(idx, '<JSON>')`, with Data API operators. It
 takes one of three paths:
@@ -233,26 +261,30 @@ takes one of three paths:
 | Query | Path | Rows found through |
 | :--- | :--- | :--- |
 | by partition key or `_id` | point read, no index | the base table |
-| unsorted filter | Cassandra range read; replicas search their shards in token order | every replica of the consistency level |
-| sort, BM25, vector, count, aggregation | **search verb**: replicas return keys and sort values, the coordinator fetches rows by key | one replica per range |
+| unsorted filter, `count(*)` | Cassandra range read; replicas search their shards in token order | every replica of the consistency level |
+| sort, BM25, vector, `json_index_count`, aggregation | **search verb**: replicas return keys and sort values, the coordinator fetches rows by key | one replica per range |
 
 The last line is the most important limit of the design: those queries read their rows at the requested
 consistency level, but find them through one replica. [Section 3.2](01-ARCHITECTURE.md) lists every case in
 which a row can be missed. Search-verb queries are routed to one copy of the data on whole nodes: one rack, when
-racks equal the replication factor.
+racks equal the replication factor. A replica reports the token ranges it has not indexed, which are never used, and
+those that are incomplete, which are used only when no other replica can serve, with a client warning, or an error with
+`"strict": true`. Every answer says up to where it is complete, so a limit never drops rows silently.
 
 **Lexical and vector search** ([07](07-SEARCH.md)) are path indexes on the same column. BM25 is Lucene's. Vectors
-are not in Lucene: jvector graphs live in vector stores beside the shards, with FusedPQ and NVQ so that searches
-read from disk with a bounded heap.
+are not in Lucene: jvector graphs live in vector stores beside the shards, one per vector index and data directory.
+A search walks a graph on disk with compressed (PQ) codes that are **resident in memory by default**, outside the
+heap; the option `traversal_codes: disk` puts them in the graph file instead, for cold data. The replica ranks the
+best candidates again on the full vectors.
 
 **What bounds it** ([08](08-SCALABILITY.md)). Writes, point reads and index size scale with nodes. A ring-wide
 query is a scatter-gather: adding nodes shortens queries whose work is proportional to data and does nothing for
 those with a fixed cost per node. A node should hold what keeps its keys in memory, about 100 bytes of page
-cache per document.
+cache per document, and at most 1 billion documents when every query shape is needed.
 
-**Running it** ([09](09-OPERATIONS.md)). The index has its own Lucene, behind an engine interface; the on-disk
-format changes only by an operator command, after an upgrade is confirmed. A kill switch stops indexing on a node
-without touching the base table.
+**Running it** ([09](09-OPERATIONS.md)). The index uses the Lucene 9.8 of this fork, the same as SAI, behind an engine
+interface. The first release has one on-disk format; a later one is written only after the operator confirms the
+upgrade. A kill switch stops indexing on a node without touching the base table.
 
 ## How the parts depend on each other
 
@@ -260,9 +292,10 @@ without touching the base table.
 flowchart TD
   M[02 document model<br/>fields, numbers, limits] --> Q[03 query language<br/>operators to Lucene queries]
   M --> W[04 write path<br/>queues, versions, epochs]
-  W --> J[05 journal<br/>epochs, sstables, shards]
+  W --> J[05 journal<br/>epochs, shards, pending set]
   J --> B[05 builds, streams,<br/>generations]
-  W --> F[04 failures:<br/>refresh entries, placeholders]
+  W --> F[04 overload, failures:<br/>gaps, refresh entries, placeholders]
+  F --> J
   F --> ST[06 index status<br/>per range, per node]
   B --> ST
   Q --> R[06 read path<br/>range read, search verb]
@@ -280,20 +313,29 @@ A few mechanisms carry most of the design; each is defined once and used in seve
 
 | Mechanism | Defined in | Used by |
 | :--- | :--- | :--- |
-| The matcher on the base row | 3.2 | every query; it is why a stale index entry is never a wrong row |
-| Version rules (last write wins) | 6.2 | writes, builds, streams: any arrival order gives the same document |
-| Refresh entry | 6.3 | overload, crash placeholders (6.5), reconcile (9.3), late documents (7), stale sort entries (10.4) |
-| Epochs and placeholders | 6.5 | crash recovery; the purge rule (7); snapshots (12) |
-| Journal, pending and covered sstables | 9.3 | flush (6.5), streams (9.2), startup, truncate (12), format (19) |
-| Ranges "not indexed", reported by the replica | 10.6 | failed shards (6.6), restores (9.3), truncate (12), routing (10.3, 10.4) |
-| `_trunc` and `_recheck` candidates | 4.5 | documents over a limit, version ties, sort and aggregation accuracy |
-| Search verb and whole-node routing | 10.4 | sorts, counts, aggregations (11), BM25 and vectors (14) |
-| Generations and the build record | 9.4 | new analyzers and sort paths; schema-major format changes (19) |
+| The matcher on the base row | [3.2](01-ARCHITECTURE.md) | every query; it is why a stale index entry is never a wrong row |
+| Version rules (last write wins) | [6.2](04-WRITE-PATH.md) | writes, builds, streams: any arrival order gives the same document |
+| Admission on the coordinator | [6.3](04-WRITE-PATH.md) | overload of the queues, of merges ([6.7](04-WRITE-PATH.md)) and of the vector insert queue ([14.2](07-SEARCH.md)) |
+| Refresh entry | [6.3](04-WRITE-PATH.md) | version ties, crash placeholders ([6.5](04-WRITE-PATH.md)), checked builds ([9.1](05-BUILDS-LIFECYCLE.md)), late documents ([7](04-WRITE-PATH.md)), stale sort entries ([10.4](06-READ-PATH.md)) |
+| Epochs and placeholders | [6.5](04-WRITE-PATH.md) | crash recovery; the purge rule ([7](04-WRITE-PATH.md)); truncate and the journal of a snapshot ([12](05-BUILDS-LIFECYCLE.md)) |
+| Gaps: writes a shard did not keep | [6.5](04-WRITE-PATH.md) | overload ([6.3](04-WRITE-PATH.md)), slow flushes, shards reopened after a failure ([6.6](04-WRITE-PATH.md)), the kill switch ([8.2](04-WRITE-PATH.md)), truncate ([12](05-BUILDS-LIFECYCLE.md)) |
+| Journal, its identity, the pending set | [9.3](05-BUILDS-LIFECYCLE.md) | flush ([6.5](04-WRITE-PATH.md)), streams ([9.2](05-BUILDS-LIFECYCLE.md)), startup, truncate and snapshots ([12](05-BUILDS-LIFECYCLE.md)), format ([19](09-OPERATIONS.md)) |
+| Ranges "not indexed" and "incomplete", reported by the replica | [10.6](06-READ-PATH.md) | gaps, failed shards ([6.6](04-WRITE-PATH.md)), ownership changes, repair and imports ([9.2](05-BUILDS-LIFECYCLE.md)), truncate ([12](05-BUILDS-LIFECYCLE.md)), routing ([10.3](06-READ-PATH.md), [10.4](06-READ-PATH.md)) |
+| `_trunc` and `_recheck` candidates | [4.5](02-DOCUMENT-MODEL.md), [4.2](02-DOCUMENT-MODEL.md) | documents over a limit; placeholders and rejected documents; accuracy of sorts and aggregations |
+| Stop position, bound of an answer | [10.3](06-READ-PATH.md), [10.4](06-READ-PATH.md) | memory limits and guardrails of every query that uses the index, without lost rows |
+| Search verb and whole-node routing | [10.4](06-READ-PATH.md) | sorts, `json_index_count`, aggregations ([11](06-READ-PATH.md)), BM25 and vectors ([14](07-SEARCH.md)) |
+| Generations and the build record | [9.4](05-BUILDS-LIFECYCLE.md) | added analyzers and sort paths; format changes that alter the fields ([19](09-OPERATIONS.md)) |
 
 ## Open points
 
-- Draft 8 has not been reviewed: refresh entries, per-range status and the vector store manifest are new.
-- Nothing is measured on a cluster; the measurement list is in [section 6.7](04-WRITE-PATH.md), the recall and
-  latency criteria for vectors in [section 14.2](07-SEARCH.md).
-- The fork changes of [section 13](10-PROJECT.md) include three with a high risk for other workloads: grouped
-  range reads, the lifecycle transaction hook, and the index status changes.
+- **Draft 9 has not been reviewed.** New in it: the epoch stamped from the source of the version read, and the rules
+  that end every epoch; gaps; admission on the coordinator; the pending set and the identity of the journal; stop
+  positions and bounds in the read protocol; compressed vector codes in memory.
+- **Nothing is measured on a cluster.** The measurement list is in [section 6.7](04-WRITE-PATH.md).
+- **Proposed, to be confirmed by measurements:** the write cost goal, one fifth of the throughput without the index
+  ([section 6.7](04-WRITE-PATH.md)), which is the gate of phase 1; and for vectors a recall of 0.95, 0.90 with a filter,
+  and a 99th percentile of 100 ms at `LIMIT 10` on 125 million vectors per node ([section 14.2](07-SEARCH.md)). For
+  other workloads, at most 3% of regression at each milestone ([section 16](10-PROJECT.md)).
+- **High-risk changes in shared code** ([section 13](10-PROJECT.md)): the commit hook on the path of every flush and
+  compaction of a table with a JSON index (C12), and two changes of grouped range reads, a path SAI uses too: the stop
+  position (C24) and the retry per range (C26).

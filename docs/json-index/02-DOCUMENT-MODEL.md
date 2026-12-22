@@ -16,7 +16,7 @@ limitations under the License.
 
 # JSON index design: document model
 
-Part of the JSON index design (draft 8): start with the [overview](DESIGN.md), which maps every section to its
+Part of the JSON index design (draft 9): start with the [overview](DESIGN.md), which maps every section to its
 document. This document holds section 4; section numbers are shared by all the documents.
 
 ## 4. Lucene document model
@@ -28,216 +28,446 @@ One document per partition.
 No user input can produce the name of another field:
 
 - system fields start with `_`;
-- every field derived from the JSON is `<type tag>:<escaped path>`. The path uses the Data API escaping: a literal
-  `.` in a name is `&.`, a literal `&` is `&&`. An empty member name is an empty segment;
-- a path index with an analyzer adds the fields `x:<index id>` and `xp:<index id>` ([section 5.5](03-CQL.md)).
+- every other field is `<tag>:<rest>`, with the tags of section 4.6. In the fields derived from a JSON path, `<rest>`
+  is the **escaped path**: a literal `.` in a member name is `&.`, a literal `&` is `&&`, as in the Data API;
+- fields that belong to **one index declaration** carry the creation nonce `<n>` of that index, as 32 lower-case
+  hexadecimal digits ([section 9.3](05-BUILDS-LIFECYCLE.md)): `x:<n>` and `xp:<n>` of an analyzer
+  ([section 5.5](03-CQL.md)), `_vord:<n>` and `_vvh:<n>` of a vector index, and `o:<n>:<path>`, `an:<n>:<path>`,
+  `at:<n>:<path>`, `as:<n>:<path>` of a sort path, where `<n>` is the nonce of the index that declares it. The
+  documents write `o:p`, `an:p`, `at:p`, `as:p` for short.
+
+**Dropping** an analyzer or a sort path therefore only stops the writing of its fields: no other field changes, no
+rebuild is needed, and an index created later on the same path, or with the same name, has other field names and
+never reads the old terms. The typed fields of a dropped sort path go on: its path stays dedicated (section 4.5).
 
 Each field name has one fixed Lucene schema (section 4.6). Lucene rejects a field whose schema changes between
 documents, so a path that holds a string in one row and a number in another uses two fields.
+
+**Paths.** The path of a value is the list of member names and array positions that lead to it from the root,
+joined by `.`.
+
+- An empty member name is an empty segment: `a.`, `.a`, `a..b`. The empty path is the root. A root member whose name
+  is empty has the same path, so its own value is not indexed and cannot be filtered; its members can (`.x`).
+- A segment addresses an **array position** only when it is the canonical decimal form of the position: `0`, or ASCII
+  digits that do not start with `0`, at most 2,147,483,647. `a.00` is a member name and never matches an array.
+- An **all-digit segment** is one or more ASCII digits, canonical or not.
 
 ### 4.2 System fields
 
 | Field | Use |
 | :--- | :--- |
-| `_pk` | partition key: lookup, upsert, key retrieval. The term is a type byte followed by the serialized key when it is at most 1024 bytes, else by a 128-bit hash. The binary doc value always holds the full key |
+| `_pk` | partition key: lookup, upsert, key retrieval, equality on `_id`. The term holds the serialized key, or its hash when it is longer than 1024 bytes; the binary doc value always holds the full key |
 | `_token` | token-range restriction, index sort. Every document, tombstones included, carries exactly one |
-| `_ver` | one binary doc value holding the version: timestamp, local deletion time, TTL, purge base, 64-bit value hash. One read per lookup |
+| `_ver` | one binary doc value holding the version: timestamp, local deletion time, TTL, purge base, value hash. One read per lookup. Absent only on a placeholder that keeps no version |
 | `_ldt` | local deletion time: expiration of a TTL cell, deletion time of a tombstone, else `Long.MAX_VALUE` |
-| `_pb` | purge base: `_ldt` for a tombstone, `_ldt - ttl` for an expiring cell, else `Long.MAX_VALUE` ([section 7](04-WRITE-PATH.md)) |
-| `_epoch` | epoch of the memtable that produced the document; 0 for a document read from sstables only ([section 6.5](04-WRITE-PATH.md)) |
+| `_pb` | purge base: the later of the time the deletion was written (`_ldt` of a tombstone, `_ldt - ttl` of an expiring cell) and the cell's timestamp in seconds; `Long.MAX_VALUE` for a value that does not expire ([section 7](04-WRITE-PATH.md)) |
+| `_epoch` | epoch of the memtable that holds the version; 0 when an sstable holds it, and on a placeholder ([section 6.5](04-WRITE-PATH.md)) |
 | `_dead` | Lucene soft-deletes field: tombstone documents ([section 7](04-WRITE-PATH.md)) |
-| `_doc` | present on every document that holds valid JSON; the positive side of negations |
-| `_recheck` | document that every query must treat as a candidate ([section 6.6](04-WRITE-PATH.md)) |
-| `_reindex` | placeholder of a document to re-index from the base row ([section 6.5](04-WRITE-PATH.md)) |
-| `_late` | document admitted with an old timestamp over a missing or purgeable version ([section 7](04-WRITE-PATH.md)) |
-| `_trunc` | paths whose values were not all indexed (section 4.5) |
+| `_doc` | present on every document whose JSON is valid; the positive side of negations |
+| `_recheck` | document that every query must treat as a candidate: placeholders, rejected documents ([section 6.6](04-WRITE-PATH.md)), legacy cells with an invalid deletion time ([section 7](04-WRITE-PATH.md)) |
+| `_reindex` | placeholder: a document to index again from the base row, version ties included ([sections 6.2, 6.5](04-WRITE-PATH.md)) |
+| `_late` | document admitted over a missing or purgeable version, with an old timestamp or one not above that of the version it replaced ([section 7](04-WRITE-PATH.md)) |
+| `_trunc` | what was not indexed, by path (section 4.5) |
 | `_exists`, `_null` | paths present, paths holding `null` |
-| `_lossy` | paths where a string was indexed by its prefix (section 4.3) |
-| `_big` | paths holding an integer of magnitude 2^53 or more (section 4.4) |
-| `_any`, `_anyn` | catch-all terms and catch-all numbers (section 4.5) |
-| `_id` fields | partition key column, single-column keys only ([section 5.4](03-CQL.md)) |
-| `_vord:<index id>`, `_vvh:<index id>` | vector id and vector hash, written with the document ([section 14.2](07-SEARCH.md)) |
+| `_any`, `_anyn` | catch-all terms, catch-all numbers and dates (section 4.5) |
+| `s:_id`, `d:_id`, `l:_id`, `b:_id`, `t:_id`, `o:_id` | partition key column, single-column keys only ([section 5.4](03-CQL.md)). No JSON path can have these names: a top-level `_id` is not indexed |
+| `_vord:<n>`, `_vvh:<n>` | vector id and vector hash, written with the document. A document known to have no vector has an explicit "no vector" id; without the field, the document predates the vector index ([section 14.2](07-SEARCH.md)) |
 
-Hashes (`_pk` of long keys, `h:p`, the value hash, vector hashes, catch-all path hashes) use SHA-256 truncated to
-the stated width: a collision cannot be crafted. They are still not treated as proof on destructive operations:
-the full key in the doc value is compared before a document is replaced.
+Which fields a document has:
+
+| Document | Fields |
+| :--- | :--- |
+| valid JSON, live or expiring | `_pk`, `_token`, `_ver`, `_ldt`, `_pb`, `_epoch`, `_doc`, the fields of the JSON (section 4.3), the `_id` fields, `_vord` per vector index, with `_vvh` when there is a vector; `_trunc`, `_recheck`, `_late` when they apply |
+| valid JSON over `max_document_bytes` | the same without the fields of the JSON: `_trunc` says "cut at the root", and each sort path has the "missing" key (section 4.5) |
+| not valid (section 4.3) | `_pk`, `_token`, `_ver`, `_ldt`, `_pb`, `_epoch`. It matches no filter |
+| tombstone | `_pk`, `_token`, `_ver`, `_ldt`, `_pb`, `_epoch`, `_dead`; `_late` when it applies |
+| placeholder, rejected document | [sections 6.5, 6.6](04-WRITE-PATH.md): system fields with `_recheck`, no `_doc` |
+
+**Hashes** are SHA-256 truncated: the first 16 bytes for `_pk` of long keys, the value hash in `_ver`, `h:p`, the
+array and object hashes in `c:p` and `_any`, and the path hash of `_any`; 8 bytes for the path prefix of `_anyn` and
+for `_vvh`. A 128-bit collision cannot be crafted in practice. A 64-bit one can, with about 2^32 attempts: in
+`_anyn` it only adds candidates, and in `_vvh` it lets the author of a row leave that row's own vector behind.
+Hashes are still not treated as proof on destructive operations: the full key in the doc value is compared before a
+document is replaced.
 
 Each shard is **sorted by `_token`**, and the shards follow the ring order.
 
 ### 4.3 JSON values: the Data API model
 
-Arrays are **not** traversed implicitly: an object inside an array has the path `a.0.b`, never `a.b`. Ranges and
-sort apply to the value at the exact path. For the value at path `p`:
+**Parsing.** `Index.validate`, the indexer, the matcher and the parser of query expressions use **one parser with
+one configuration**:
 
-| Value | Fields |
-| :--- | :--- |
-| any | term `p` in `_exists` |
-| string | `s:p`: the bytes up to `max_exact_bytes` (default 1024). A longer string is indexed by that prefix and `p` is added to `_lossy` |
-| number | `d:p` for every number; `l:p` and `_big:p` as well for a large integer (section 4.4) |
-| boolean | `b:p` |
-| `{"$date": n}` | `t:p`. `n` is an integer that fits a `long`, negative values included |
-| `{"$uuid": ..}`, `{"$objectId": ..}` | as strings in `s:p`, after format validation, in lower case. They are equal to the plain string with the same text, in the index and in the matcher, as in the Data API |
-| null | term `p` in `_null` |
-| array | `c:p`: one term per element; `h:p`: hash of the array; `n:p`: length. Elements are also indexed at the positional paths `p.0`, `p.1`, ... |
-| object | `h:p`: hash (key order matters); members at `p.child` |
-| on a sort path | also `o:p`, and `an:p`, `at:p`, `as:p` (sections 10.4, 11) |
+- RFC 8259 and nothing more: no comment, no `NaN`, no leading zero, no text after the root value. A byte-order mark is
+  refused explicitly, because Jackson skips it;
+- nesting up to 1,000 levels; Jackson's limits on the length of numbers, names and strings are lifted, since the
+  limits of section 4.5 replace them. Deeper text is not valid;
+- a lone surrogate in a member name is a parse error (Jackson's behaviour). A lone surrogate in a string is rejected
+  by `Index.validate`; everywhere else it is replaced by U+FFFD while parsing, so every later step sees well-formed
+  text and one UTF-8 form.
 
-- `c:p` holds **array elements only**: a typed term per scalar element, or the hash of a nested array or object.
-  Equality on a scalar therefore queries the typed field **or** `c:p` ([section 5.3](03-CQL.md)). A capped string element adds
-  both `p` and its positional path to `_lossy`.
-- Numbers inside `c:p`, `h:p`, `_any`, sort keys and aggregation keys are written in their **canonical form**
-  (section 4.4), so two numbers the matcher calls equal produce the same bytes.
-- `h:p` and `n:p` are computed on the **whole** value, even when a limit stops the indexing of its members.
-- Strings are compared and indexed as their UTF-8 bytes. A lone surrogate is rejected by `Index.validate`; in a
-  document that bypassed validation the matcher compares the same encoded bytes the indexer wrote.
-- **Duplicate member names** in one object are rejected by `Index.validate`. In a document that bypassed
-  validation the last one wins, in the indexer and in the matcher.
-- A single-key object whose key starts with `$` is an extended value when the key is `$date`, `$uuid`,
-  `$objectId`, or `$binary` at the path of a vector index ([section 14.2](07-SEARCH.md)); any other `$` key and any member name
-  starting with `$` is rejected by `Index.validate`. In a document that bypassed validation such a member is
-  indexed and matched as an ordinary member name.
-- The top-level fields `$vector`, `$vectorize` and `$lexical` are reserved: they are not flattened and are only
-  indexed by a path index, except for their `_exists` term. The same holds for any path that has a vector index.
-- A top-level `_id` in the JSON is not indexed: `_id` always means the partition key ([section 5.4](03-CQL.md)).
+A document is **valid** when it parses and its root is an object. A row that bypassed validation with anything else
+matches no filter, in the index and in the matcher.
+
+The indexer builds a parsed tree, at most `max_document_bytes` of text: duplicate members, the order of section 4.5,
+the hashes and the analyzers need the whole document. Nothing is emitted while parsing.
+
+**Model.** Arrays are **not** traversed implicitly: an object inside an array has the path `a.0.b`, never `a.b`.
+Ranges and sort apply to the value at the exact path. For the value at path `p`:
+
+| Value | Dedicated path | Catch-all path (section 4.5) |
+| :--- | :--- | :--- |
+| any | term `p` in `_exists` | the same |
+| null | term `p` in `_null` | the same |
+| string | `s:p`: its first `max_exact_bytes` bytes (default 1024) | `_any`, kind "value"; capped in the same way |
+| number | `d:p`, and `l:p` for an integer of magnitude 2^53 or more (section 4.4) | `_any`, kind "value"; `_anyn` |
+| boolean | `b:p` | `_any`, kind "value" |
+| date, `{"$date": n}` | `t:p` | `_any`, kind "value"; `_anyn` |
+| `{"$uuid": ..}`, `{"$objectId": ..}` | as the string of their text in lower case | the same |
+| array | `h:p`: hash of the array; `n:p`: length; `c:p`: one term per element | `_any`: the hash as kind "value", the length, one term of kind "element" per element |
+| object | `h:p`: hash | `_any`, kind "value" |
+| element `i` of an array | also a value of its own at `p.i`, always catch-all | |
+| member `m` of an object | a value of its own at `p.m` | |
+| on a sort path | also `o:p`, `an:p`, `at:p`, `as:p` ([sections 10.4, 11](06-READ-PATH.md)) | a sort path is never catch-all |
+
+Empty containers follow the same rows: `[]` has a hash and the length 0, `{}` has a hash.
+
+- **Element terms** (`c:p`) hold the direct elements only: the typed value of a scalar, `null` included, or the hash of
+  a nested array or object. Equality on a scalar therefore queries the typed field **or** the element terms
+  ([section 5.3](03-CQL.md)).
+- **Hashes and lengths are computed on the whole value**, even when a limit stops the indexing of its members. The
+  hash covers member order, strings in full, numbers in canonical form, and the value stored at the path of a vector
+  index as plain JSON, whatever indexes exist (section 4.7).
+- **Strings** are compared and indexed as their UTF-8 bytes. The cap cuts at a byte, not at a character. So a term
+  shorter than `max_exact_bytes` is always a whole string, and a longer or equal literal is only ever a candidate:
+  no field records which strings were cut.
+- **Duplicate member names** in one object are rejected by `Index.validate`. In a document that bypassed validation
+  the last one wins, at the position of the last one, in the indexer and in the matcher.
+- **Extended values.** An object with a single member is an extended value when it is one of these:
+
+  | Form | Condition |
+  | :--- | :--- |
+  | `{"$date": n}` | the canonical value of `n` is a `long` (`5`, `5.0`, `-1`) |
+  | `{"$uuid": "s"}` | `s` has the form 8-4-4-4-12 in hexadecimal digits |
+  | `{"$objectId": "s"}` | `s` is 24 hexadecimal digits |
+
+  `$uuid` and `$objectId` are equal to the plain string of their text in lower case, as in the Data API.
+- **`{"$binary": "<base64>"}`** is accepted at any path, so that a path can get a vector index later, and dropping one
+  does not make rows impossible to update. It is a leaf with only its `_exists` term, no element term, and the sort key
+  of an object: no filter operand can name such a value, so only `$exists: true` and negations match it. Containers hash
+  it as the object it is written as.
+- **`$` names.** `Index.validate` rejects an extended value that does not meet its condition, and any other member name
+  that starts with `$` except the reserved fields at the top level. In a document that bypassed validation these are
+  ordinary objects and members.
+- **Reserved top-level fields.** `$vector`, `$vectorize` and `$lexical` have only their `_exists` term, and what a path
+  index makes of them.
+- **The path of a vector index** has only its `_exists` term and a "cut at `p`" term in `_trunc` (section 4.5); nothing
+  below it is indexed. Filters on it are rejected while the index exists ([section 5.2](03-CQL.md)). After the index is
+  dropped, those documents are candidates of every filter on the path and the matcher decides.
+- **A top-level `_id`** is not indexed, nor anything below it: `_id` always means the partition key
+  ([section 5.4](03-CQL.md)).
 
 ### 4.4 Numbers
 
 Numbers are `long` or `double`, as in Lucene and OpenSearch, not the Data API's `BigDecimal`.
 
-**One classifier**, shared by the indexer, the matcher, query literals, hashes, sort keys and aggregation keys,
-works on the JSON text and produces a **canonical value**:
+**One classifier**, shared by the indexer, the matcher, query literals, hashes, sort keys and aggregation keys, turns
+the text of a number into a **canonical value**:
 
-1. a number token longer than `max_number_length` characters (default 100, as the Data API) is rejected by
-   `Index.validate` before it is parsed: exact decimal parsing is quadratic in the digits. In a document that
-   bypassed validation the path gets a `_trunc` term and the matcher applies the same rule;
-2. the text is parsed as an exact decimal. An integer that fits a `long` (`5.0`, `1e2`) is that `long`;
-3. otherwise it is rounded to the nearest `double`. A result outside the `double` range is rejected by
-   `Index.validate`; an underflow is 0. `-0.0` is 0. A rounded `double` that is integral and fits a `long` becomes
-   that `long`.
+1. more than `max_number_length` characters (default 100, as the Data API): **unrepresentable**. The text is not
+   parsed: exact decimal parsing is quadratic in the digits;
+2. `d` = the nearest `double` (`Double.parseDouble`, which accepts any exponent). Infinite: **unrepresentable**. Zero:
+   the `long` 0, which covers `-0.0`, `0e99999999999` and every underflow;
+3. `1 ≤ |d| ≤ 2^63` and the exact decimal is an integer that fits a `long` (`5.0`, `1e2`): that `long`. The exponent
+   is small here, so `BigDecimal` is safe; it throws on the exponents of step 2;
+4. `d` is integral and in `[-2^63, 2^63)`: the `long` `d`. Otherwise the `double` `d`.
 
-So a canonical `double` is never an integer within the `long` range. **Equality is "same class and same value";
-order is the exact mathematical order**, also between a `long` and a `double`. Both are total and transitive,
-which hashes, element terms, `$in` and aggregation keys need.
+So a canonical `double` is never an integer within the `long` range. Compared with exact decimal arithmetic on 2
+million numbers around every boundary, the four steps gave no difference.
 
-- `d:p` holds the `double` nearest to every number. For an integer of magnitude 2^53 or more this is an
-  approximation, so `l:p` holds the exact `long` as well and `p` is added to `_big`.
-- Every numeric predicate has two forms:
+**Equality is "same class and same value"; order is the exact mathematical order of the canonical values**, also
+between a `long` and a `double`. Both are total and transitive, which hashes, element terms, `$in` and aggregation
+keys need. They are not the order of the numbers as written: `1152921504606847076.5` (2^60 + 100.5) is rounded to
+2^60 and compares below the integer 2^60 + 50. Two decimals that differ beyond the precision of a `double` are equal
+here; the Data API compares them exactly.
 
-| Literal (canonical) | Candidate form (positive operators) | Exact form (what a negation may subtract) |
+**An unrepresentable number** is rejected by `Index.validate`, and is an error as a query literal. In a document that
+bypassed validation it exists, equals nothing, is outside every range, satisfies every negation, and sorts after all
+numbers. It has no typed field and no element term, so the index and the matcher agree without a mark in `_trunc`.
+Inside a container it is hashed as its text.
+
+**Fields.** `d:p` holds the `double` nearest to every number. For an integer of magnitude 2^53 or more, a **large
+`long`**, that is an approximation, and `l:p` holds the exact value as well.
+
+| Literal | Equality | Range |
 | :--- | :--- | :--- |
-| `double`, or `long` of magnitude **strictly below** 2^53 | `d:p` equal to, or in the range of, the literal | the same, restricted to documents without `_big:p` |
-| `long` of magnitude 2^53 or more | `l:p` exact, or `d:p` within the literal's `double` neighbourhood: bounds rounded **outward** (`nextDown`, `nextUp`) | `l:p` exact only |
+| `long` of magnitude below 2^53; `double` other than 2^63 | `d:p` equal: exact | `d:p`, bound inclusive or exclusive as written: exact |
+| large `long` L | `l:p` equal: exact | `d:p` with the **inclusive** bound `double(L)`; for `$gt` and `$lt`, minus the documents with `l:p` = L |
+| `double` 2^63 | `d:p` = 2^63, minus the documents that have a large positive `l:p`: exact | `d:p` with the inclusive bound 2^63 |
 
-  The matcher decides on the candidates. A negation never excludes a document on an approximate match.
-- Element terms in `c:p`, hashes in `h:p` and terms in `_any` hold the canonical value itself (class byte, then
-  the `long` or the `double` bits): equality on them is exact for every number, so they need no second form.
-- On a catch-all path, ranges use `_anyn` with the candidate form on the `double` (section 4.5); the matcher
-  decides.
-- The property test includes ±2^53, ±(2^53+1), ±2^63, `Long.MAX_VALUE`, `1e19`, `±1e-400`, `-0`, `5.0`,
-  `9007199254740993.0`.
-
-Two decimals that differ beyond the precision of a `double` are equal here; the Data API compares them exactly.
+- The inclusive bound loses nothing, because rounding to the nearest `double` keeps the order: a value above L is
+  stored at `double(L)` or above. 2^63 needs it because the 512 largest `long`s are rounded to it. The documents
+  between L and the bound (at most a few hundred integers around an identifier near 2^60) are rejected by the matcher.
+- Subtracting the documents equal to L keeps `$gt` from collecting every row that holds a frequent L.
+- On a catch-all path, equality uses the canonical value in `_any`, exact for every number, and ranges use `_anyn`,
+  which holds the `double`, by the same table. The subtraction uses `_any`.
+- `NOT` never subtracts a range: a negated range is the opposite range ([section 5.2](03-CQL.md)).
+- The tests include ±2^53, ±(2^53+1), ±2^63, `Long.MAX_VALUE`, `9223372036854775807.5`, `1e19`, `±1e-400`, `1e400`,
+  `1e-99999999999`, `-0`, `5.0`, `9007199254740993.0`.
 
 ### 4.5 Path limits and the catch-all field
 
 Lucene handles thousands of distinct fields poorly. A path is **dedicated** (its own fields) or **catch-all**:
 
-- **sort paths** ([section 5.1](03-CQL.md)) and the paths listed in `dedicated_paths` are always dedicated; both are fixed at
-  creation and changed only with a new generation ([section 9.4](05-BUILDS-LIFECYCLE.md));
-- other named paths become dedicated in order of arrival up to `max_paths` (default 200) per shard; a path that
-  arrives when the set is full stays catch-all in that shard. The order of arrival differs between replicas and
-  shards: that changes the cost of a filter, never its result. A deterministic choice would need the same view of
-  the data on every replica, which they do not have. A path that matters for range queries should be declared;
+- **sort paths** ([section 5.1](03-CQL.md)) and the paths listed in `dedicated_paths` are always dedicated: they are in
+  the set of every shard from its creation;
+- other named paths become dedicated in order of arrival, up to `max_paths` (default 200) per shard. A path that
+  arrives when the shard is **full** stays catch-all there. The order of arrival differs between replicas and shards:
+  that changes the cost of a filter, never its result. A deterministic choice would need the same view of the data on
+  every replica, which they do not have. A path that matters for range queries should be declared;
 - a path with an **all-digit segment** (`p.0`, `p.1.child`) is always catch-all, whether the segment is an array
   position or an object member named `"0"`.
 
-The journal records, per shard and path, a **state**: dedicated, catch-all, or **both**. A path is recorded
-before its first use (records are batched per commit, not synced one by one). A split copies the states. A merge
-of two shards gives "both" to a path that was dedicated in one and catch-all in the other: queries on a "both"
-path OR the two forms, negations subtract from both, and a later rebuild of the shard returns it to one form. If
-the union of dedicated paths passes `max_paths`, the merged shard keeps them all; no new undeclared path becomes
-dedicated there.
+**What a shard records** is its set of dedicated paths, each with a mark "both", and nothing else: the names in a
+document are user data, and a path without a record is catch-all. Full means "`max_paths` paths that are not
+declared", so it needs no flag. The set never shrinks, also when a sort path is dropped. It is part of every Lucene
+commit ([section 9.3](05-BUILDS-LIFECYCLE.md)), so it covers the documents of that commit.
 
-A dedicated path uses up to eight Lucene fields (`s d l b t c h n`), eleven on a sort path (`o`, and two of `an`,
-`at`, `as`).
+- A path is added to the set **before** the first document that uses it goes to Lucene. A query takes its reader
+  first and reads the set **afterwards**: the set then covers every document the reader shows.
+- A split copies the set.
+- A **merge** of two shards takes the union. A path that only one of them has is marked **"both"** when the other one
+  is full, because it may hold documents with that path in the catch-all fields. When the other one is not full, it
+  never saw the path and no mark is needed. "Both" marks are kept. The union may exceed `max_paths`: the shard is then
+  full.
+- On a "both" path new documents use the dedicated fields, queries OR the two forms and negations subtract the two. A
+  rebuild of the shard returns the path to one form.
 
-Catch-all values:
+A dedicated path uses up to eight Lucene fields (`s d l b t c h n`), twelve on a sort path (`o an at as`).
 
-- `_any`: terms `<128-bit path hash><kind><value>` for strings, booleans, nulls, **every number** (canonical
-  form), hashes, array elements and lengths. Strings are capped as in 4.3. Equality, `$in` and negations on a
-  catch-all path use these terms;
-- `_anyn`: one point per number or date, **one dimension of 16 bytes**: the 64-bit hash of (path, kind), then the
-  8-byte sortable value (the `double` of a number, the `long` of a date). A range is one interval query. A hash
-  collision between two paths only adds candidates. One dimension is merged by merge sort and measured about
-  twice as fast as a two-dimensional point.
+**Catch-all fields:**
 
-`_any` and `_anyn` have no doc values: a range or a large `$in` on a catch-all path builds its set over the
-segment at every page ([section 10.3](06-READ-PATH.md)). Their size is about 25 bytes plus the value per indexed value.
+- `_any` holds one term per value, per array element and per array length: the 128-bit path hash, a kind, and the
+  value (section 4.7). It holds strings (capped as above), booleans, **every number** in canonical form, **dates**, and
+  the hashes of arrays and objects. A null value is in `_null` only; a null **element** is a term of kind "element", so
+  `{"a": null}` and `{"a": [null]}` differ. Equality, `$in`, `$all`, `$size`, negations, and ranges on strings and
+  booleans use it: the order inside one path and type is the order of the values;
+- `_anyn` serves **ranges on numbers and dates only**: one point per number or date, **one dimension of 16 bytes**, a
+  64-bit prefix for path and type followed by the 8-byte sortable value. A range is one interval query. A collision of
+  two prefixes only adds candidates. One dimension is merged by merge sort and measured about twice as fast as a
+  two-dimensional point.
 
-**Limits.** `Index.validate` rejects, on the coordinator, a document that exceeds one of these (frozen in the
-index options at creation, defaults as the Data API where it has one):
+`_any` and `_anyn` have no doc values: a range or a large `$in` on a catch-all path builds its set over the segment
+at every page ([section 10.3](06-READ-PATH.md)). Their size is about 40 bytes plus the value per indexed value.
 
-| Limit | Default |
+**Limits.** `Index.validate` rejects, on the coordinator, a document that exceeds one of these. They are frozen in
+the index options at creation, with the Data API's definitions and defaults where it has one:
+
+| Limit | Default | Range | Counts |
+| :--- | :--- | :--- | :--- |
+| `max_document_bytes` | 4,000,000 | 1,000 – 16,000,000 | bytes of the stored text |
+| `max_depth` | 16 | 1 – 100 | nested containers; the root is 1 |
+| `max_properties` | 2,000 | 1 – 100,000 | object members in the whole document |
+| `max_array_length` | 1,000 | 1 – 1,000,000 | elements of one array |
+| `max_path_length` | 1,000 | 1 – 4,000 | characters of the member names on a path and the dots between them; positions and escapes are not counted |
+| `max_number_length` | 100 | 25 – 1,000 | characters of one number |
+| `max_indexed_values` | 10,000 | 100 – 1,000,000 | every value below the root: scalars and containers, array elements included |
+
+- The value at the path of a vector index is one value: its elements are exempt from `max_array_length` and
+  `max_indexed_values`. `Index.validate` therefore needs the list of vector paths of the table, and `$vector` is
+  always exempt.
+- A top-level `_id` and what a reserved field contains are not counted.
+- With these ranges and those of [section 5.1](03-CQL.md) no term can reach Lucene's limit of 32,766 bytes: the longest
+  are a path (4,000 characters of three bytes, plus positions) and a capped string (8,192 bytes, plus 18). Analyzed
+  tokens are limited in the token stream ([section 5.5](03-CQL.md)).
+- `max_analyzed_tokens` (default 10,000, range 100 – 1,000,000) is frozen with them and counts the tokens of one
+  document in one path index. It is **not validated**: the document is accepted and its first tokens are indexed
+  ([section 5.5](03-CQL.md)). Validating it would run every analyzer on the coordinator for each write, and creating an
+  analyzer would make existing rows impossible to update.
+
+**Documents over a limit.** Some reach the indexer: rows that existed before the index, hints and streams from before
+it. They are never a failed write; what is not indexed is recorded in `_trunc`.
+
+| Limit exceeded | Effect on the indexer |
 | :--- | :--- |
-| `max_document_bytes` | 4,000,000 |
-| `max_depth` | 16 |
-| `max_properties` (object members in the whole document) | 2,000 |
-| `max_array_length` | 1,000 |
-| `max_path_length` | 1,000 characters |
-| `max_number_length` | 100 characters |
-| `max_indexed_values` (scalars and containers, array elements included) | 10,000 |
-| `max_analyzed_tokens` (per path index) | 10,000 |
+| `max_document_bytes` | the text is not parsed; "cut at" the root |
+| `max_depth` | a container deeper than the limit is indexed, its content is not |
+| `max_path_length` | the member is not indexed |
+| `max_indexed_values` | the walk below stops emitting |
+| `max_number_length` | the number is unrepresentable (section 4.4) |
+| `max_properties`, `max_array_length` | none: only `max_indexed_values` bounds the work |
 
-A document can still reach the indexer over a limit: rows that existed before the index, hints and streams from
-before the index existed. It is never a failed write:
+`_trunc` has three kinds of terms:
 
-- sort paths and declared dedicated paths are indexed first, then the rest in document order up to the limit;
-- `_trunc` records what was lost, with three kinds of terms:
-  - **cut at** `q`: the value at `q`, or everything below it, was not indexed;
-  - **cut below** `a`: for every proper ancestor `a` of a cut path;
-  - **analysis cut** `<index id>`: the tokens of a path index were cut short. Only `$match` and BM25 on that
-    index look at it;
-- a query on `p` treats as a candidate every document cut at `p`, cut at an ancestor of `p`, or, for the
-  operators that read the whole value at `p` (`$eq` on an object or array, `$in` with one, `$all`, `$size`),
-  cut below `p`. Positive clauses and negations use the same rule;
-- when the paths themselves cannot be recorded (path too long, too many of them) the document gets `_recheck`;
-- every term length is checked before Lucene is called, and analyzed tokens inside the token stream.
+| Kind | Meaning |
+| :--- | :--- |
+| **cut at** `q` | the value at `q` and everything below it may be missing from the index. With the root as `q`: the whole document |
+| **cut below** `q` | the container at `q` is indexed (existence, hash, length), but some of its members or elements, or something below them, are not. For an array, element terms are missing |
+| **analysis cut** `<n>` | the tokens of the path index with nonce `n` were cut short |
+
+**The walk.** A value is *visited* when its own fields are emitted, with its element term if its parent is an array.
+
+1. For each sort path and declared dedicated path: visit the objects on the way, the value, and the elements of the
+   value when it is an array.
+2. Visit the rest in document order, depth first.
+3. When `max_indexed_values` values are visited, go on without emitting. A value not visited, inside an array: add
+   "cut below" the **outermost** array that contains it. Otherwise add "cut at" its path. Do not descend into it.
+   Containers already visited are descended into.
+4. A container over `max_depth` and the parent of a member over `max_path_length` get "cut below", on the outermost
+   array around them if there is one.
+5. More than 100 terms: they are replaced by "cut at the root".
+
+Sort keys, aggregation values and analyzers read the parsed tree, not the walk: the indexed-value limit does not
+touch them. A sort key is thus missing its real value only on a document cut at the root. Aggregation values of one path
+stop at `max_indexed_values`, with "cut below" that path.
+
+**Which queries look at `_trunc`.** Only positive operators ([section 5.3](03-CQL.md)):
+
+| Set | Terms | Used by |
+| :--- | :--- | :--- |
+| `Cut(p)` | cut at `p`; cut at, and cut below, every proper ancestor of `p`, the root included | every positive operator on `p` |
+| `Cut⁺(p)` | `Cut(p)` and cut below `p` | the operators that read **element terms**: `$eq` with a scalar, `$in`, `$all` |
+| `CutX(n)` | analysis cut `n`; cut at the root | `$match` on index `n` |
+
+Hash, length, null and existence of the value at `p` are complete when `p` was visited, so whole-value equality,
+`$eq null`, `$size`, `$exists` and ranges use `Cut(p)`. **A negation needs none of them**: it subtracts documents by a
+term that is present, and what is present is true; a missing term subtracts nothing.
 
 ### 4.6 Lucene schema of each field
 
-Fixed for a generation.
+Fixed for a generation, and part of format 1.0 for the later phases too. Encodings are in section 4.7. "Terms" means
+indexed with `IndexOptions.DOCS`, not tokenized, no norms, no term vectors. Nothing is stored.
 
-| Field | Schema |
-| :--- | :--- |
-| `_pk` | keyword term (docs only, no norms) + binary doc value, in its own postings format with a bloom filter per segment, memory-mapped |
-| `_token` | `LongPoint` + numeric doc value under the same name (required by the index-sort range query): two field instances on every document |
-| `_ver` | binary doc value |
-| `_ldt`, `_pb`, `_epoch` | `LongPoint` + numeric doc value |
-| `_vord:<index id>`, `_vvh:<index id>` | numeric doc values |
-| `_dead` | numeric doc value only, the writer's soft-deletes field |
-| `_doc`, `_recheck`, `_reindex`, `_late`, `_trunc`, `_exists`, `_null`, `_lossy`, `_big`, `_any` | keyword terms |
-| `_anyn` | binary point, 1 dimension of 16 bytes |
-| `d:p` | `DoubleField`: point + sorted-numeric doc value, sortable encoding |
-| `l:p`, `t:p` | `LongField`: point + sorted-numeric doc value |
-| `s:p` | `KeywordField`: term + sorted-set doc value |
-| `b:p` | keyword term + numeric doc value (two field instances) |
-| `c:p` | keyword terms + sorted-set doc value |
-| `h:p` | keyword terms |
-| `n:p` | `IntPoint` + numeric doc value |
-| `o:p` | sort paths only: the **sort key** ([section 10.4](06-READ-PATH.md)) as a keyword term **and** a sorted doc value. Every document with `_doc` has one, a "missing" key included |
-| `an:p`, `at:p`, `as:p` | sort paths only: aggregation values ([section 11](06-READ-PATH.md)): sorted-numeric for numbers, sorted-numeric for dates, sorted-set for strings and booleans with a type byte, capped at `max_exact_bytes` |
-| `_id` typed fields | as `d`, `l`, `s`, `b`, `t` above, and `o:_id`, for the key types of [section 5.4](03-CQL.md) |
-| `x:<idx>` | analyzed text of a path index: frequencies and norms; positions always (the position gap of [section 5.5](03-CQL.md) needs them) |
-| `xp:<idx>` | pattern indexes only: the same tokens prefixed with the declared path or pattern; no norms |
+| Field | Lucene type | Values per document | Used by |
+| :--- | :--- | :--- | :--- |
+| `_pk` | terms + binary doc value, in its own postings format with a bloom filter per segment, memory-mapped | 1 | lookup; `$eq`, `$ne`, `$in`, `$nin` on `_id` |
+| `_token` | `LongPoint` + `NumericDocValuesField` under the same name (required by the index-sort range query): two field instances | 1 | token ranges, index sort, last sort criterion |
+| `_ver` | binary doc value, in the version doc values format | 0–1 | [section 6.2](04-WRITE-PATH.md) |
+| `_ldt`, `_pb`, `_epoch` | `LongPoint` + `NumericDocValuesField` | 1 | expiration, purge, startup |
+| `_vord:<n>`, `_vvh:<n>` | `NumericDocValuesField` | 0–1 | vector search |
+| `_dead` | `NumericDocValuesField`, the writer's soft-deletes field | 0–1 | deletions |
+| `_doc`, `_recheck`, `_reindex`, `_late` | terms: the single term `01` | 0–1 | all filters; negations |
+| `_exists`, `_null` | terms | 0–many | `$exists`; `null` operands |
+| `_trunc` | terms | 0–100 | positive operators, `$match` |
+| `_any` | terms | 0–many | every operator but number and date ranges, catch-all paths |
+| `_anyn` | `BinaryPoint`, 1 dimension of 16 bytes | 0–many | number and date ranges, catch-all paths |
+| `s:p` | `KeywordField`: terms + `SORTED_SET` doc values | 0–1 | equality and ranges on strings |
+| `d:p` | `DoubleField`: point + `SORTED_NUMERIC` doc values | 0–1 | equality and ranges on numbers |
+| `l:p` | `LongField`: point + `SORTED_NUMERIC` doc values | 0–1 | equality on large `long`s |
+| `t:p` | `LongField` | 0–1 | equality and ranges on dates |
+| `b:p` | terms + `NumericDocValuesField`: two field instances | 0–1 | equality and ranges on booleans |
+| `c:p` | `KeywordField` | 0–many | equality on array elements |
+| `h:p` | terms | 0–1 | whole-value equality on arrays and objects |
+| `n:p` | `IntField`: point + `SORTED_NUMERIC` doc values | 0–1 | `$size` |
+| `o:p` | terms + `SortedDocValuesField`: two field instances | 1 when `_doc` is present | sort ([section 10.4](06-READ-PATH.md)) |
+| `an:p`, `at:p` | `SortedNumericDocValuesField` | 0–many | numeric and date aggregations ([section 11](06-READ-PATH.md)) |
+| `as:p` | `SortedSetDocValuesField` | 0–many | terms and cardinality aggregations: **every** scalar but null, typed, so that large integers keep distinct keys |
+| `s:_id` `d:_id` `l:_id` `b:_id` `t:_id` `o:_id` | as `s d l b t o` | 0–1 | ranges and sort on `_id`, for the key types of [section 5.4](03-CQL.md) |
+| `x:<n>` | analyzed text: `DOCS_AND_FREQS_AND_POSITIONS`, norms | 0–many | `$match`, BM25 |
+| `xp:<n>` | analyzed text: `DOCS_AND_FREQS_AND_POSITIONS`, no norms; only for an index that lists two or more paths | 0–many | `$match` on one path of the list |
 
-- **Every dedicated field a filter can verify has doc values**, so a range or a large `$in` is verified per
-  candidate (`IndexOrDocValuesQuery`) instead of building a set over the whole segment. Disk is not a concern.
-- No stored fields (Lucene still writes their empty files). One similarity, BM25. The boolean clause limit is set
-  explicitly ([section 5.3](03-CQL.md)).
+- **The aggregation values** of a sort path are every scalar reachable at `p` with arrays traversed at any level.
+- **Every document with `_doc` has an `o:p`** for each sort path, a "missing" key included. A document that has the "cut
+  at the root" term is excluded from the sort by that term, and its row is read ([section 10.4](06-READ-PATH.md)); no
+  other term of `_trunc` affects a sort key.
+- **Every dedicated field that a range or a large `$in` reads has doc values**, so it is verified per candidate
+  (`IndexOrDocValuesQuery`) instead of building a set over the whole segment. Disk is not a concern.
+- One similarity, BM25. No stored fields (Lucene still writes their empty files).
 - **No compound files.** Lucene's compound format swallows every file of a segment, per-field formats included,
   so the key and version files could not stay separate. Small segments are instead bounded by the refresh policy
-  ([section 6.4](04-WRITE-PATH.md)) and merged first. Per-field formats give `_pk` and the version doc values their own files: they
-  are what must stay in memory ([section 18.3](08-SCALABILITY.md)).
-- **Bloom filter**: 2 bytes per key, about 0.05% false positives: with 50 segments about 2% of the lookups of an
-  absent key do one useless seek. A merge rebuilds the filter from the merged terms. The custom formats are
+  ([section 6.4](04-WRITE-PATH.md)) and merged first. Per-field formats give `_pk` and the version doc values their
+  own files: they are what must stay in memory ([section 18.3](08-SCALABILITY.md)).
+- **Bloom filter**: 2 bytes per key, about 0.05% false positives: with 50 segments a lookup of an absent key costs
+  about 0.02 seeks. A merge rebuilds the filter from the merged terms. The custom formats are
   registered by SPI under the index's own names and are part of the format version ([section 19](09-OPERATIONS.md)).
+
+### 4.7 Encodings
+
+All of it is part of format 1.0. Numbers are big-endian. `‖` is concatenation; bytes are in hexadecimal.
+
+- `SL(v)`: 8 bytes, the `long` with its sign bit flipped (`NumericUtils.longToSortableBytes`).
+- `SD(d)`: 8 bytes, `SL(NumericUtils.doubleToSortableLong(d))`.
+- `I4(i)`: 4 bytes, an unsigned count or length.
+- `cap(s)`: the first `max_exact_bytes` bytes of the UTF-8 form of `s`.
+- `H16(b)`, `H8(b)`: the first 16 or 8 bytes of SHA-256 of `b`.
+- `P(p)`: the UTF-8 bytes of the escaped path `p`; nothing for the root.
+
+**Typed values.** `TV(v)` is a tag and a payload. `IT(v)`, used inside hashes, is the same except where stated.
+
+| Value | `TV(v)` | `IT(v)` |
+| :--- | :--- | :--- |
+| null | `10` | the same |
+| boolean | `20` ‖ `00` false, `01` true | the same |
+| canonical `long` | `30` ‖ `SL` | the same |
+| canonical `double` | `31` ‖ `SD` | the same |
+| unrepresentable number | none | `3F` ‖ `I4`(length) ‖ its text |
+| date | `40` ‖ `SL` | the same |
+| string, `$uuid`, `$objectId` | `50` ‖ `cap(s)` | `50` ‖ `I4`(byte length) ‖ all its bytes |
+| array | `60` ‖ `HA` | the same |
+| object | `61` ‖ `HO` | the same |
+
+- `HA` = `H16`(`60` ‖ `I4`(number of elements) ‖ `IT` of each element).
+- `HO` = `H16`(`61` ‖ `I4`(number of members) ‖ for each member in order: `I4`(byte length of the name) ‖ name ‖
+  `IT`(value)). Names are not escaped.
+
+A nested container enters as its own hash, so the hashes of all the containers of a document cost one pass, bottom up.
+
+**Terms and points:**
+
+| Field | Bytes |
+| :--- | :--- |
+| `_pk` | `00` ‖ serialized key, up to 1024 bytes; else `01` ‖ `H16`(serialized key) |
+| `_ver` | timestamp (8) ‖ local deletion time (8) ‖ TTL (4) ‖ purge base (8) ‖ `H16`(bytes of the cell value) (16): 44 bytes, plain two's complement. Without a value the hash is zero |
+| `_epoch` | the 64-bit epoch of [section 6.5](04-WRITE-PATH.md), as a `long` |
+| `_dead` | 1 |
+| `_exists`, `_null` | `P(p)` |
+| `_trunc` | `01` ‖ `P(q)` cut at; `02` ‖ `P(q)` cut below; `03` ‖ the 16 bytes of the nonce, analysis cut |
+| `_any` | `H16(P(p))` ‖ kind ‖ payload. Kind `01`, value: `TV(v)`. Kind `02`, element: `TV(e)`. Kind `03`, array length: `I4` |
+| `_anyn` | `H8(P(p))` with its last bit set to 0 for a number and to 1 for a date ‖ `SD` of the number, or `SL` of the date |
+| `s:p` | `cap(s)` |
+| `b:p` | term `00` or `01`; doc value 0 or 1 |
+| `d:p`, `an:p` | the nearest `double`, as `DoubleField` encodes it (`doubleToSortableLong`) |
+| `l:p`, `t:p`, `at:p` | the `long` |
+| `c:p` | `TV(e)` |
+| `h:p` | `TV(v)` |
+| `n:p` | the length |
+| `as:p` | `TV(v)` |
+| `o:p` | the sort key, below |
+| `x:<n>` | the token |
+| `xp:<n>` | the position of the path in the `path` option, 2 bytes, ‖ the token. The position is fixed because the option is frozen, and unlike a path it cannot run into the token |
+| `_vord:<n>`, `_vvh:<n>` | the vector id as a `long` (boot counter in the high 24 bits, sequence in the other 40), or -1 for "no vector"; `H8` of the 4-byte `float` bits of each component in order, as a `long` ([section 14.2](07-SEARCH.md)) |
+
+**Sort key**, in the order of [section 10.4](06-READ-PATH.md):
+
+| Value | Key |
+| :--- | :--- |
+| missing | `10` |
+| null | `18` |
+| number | `20` ‖ `SD(f)`, `f` being the largest `double` not above the number; for a large `long`, then ‖ `SL` of the number |
+| unrepresentable number | `20` ‖ `FF` × 8 |
+| string | `28` ‖ its first `sort_key_bytes` bytes |
+| object | `30` |
+| array | `38` |
+| boolean | `40` ‖ `00` or `01` |
+| date | `48` ‖ `SL` |
+
+`f` is rounded down, not to the nearest: 2^63 and `Long.MAX_VALUE` would otherwise share their first 8 bytes and
+compare in the wrong order. Compared pairwise on 4,000 numbers, the byte order is the order of section 4.4.
+
+**Test vectors**, `max_exact_bytes` at its default:
+
+| Input | Bytes |
+| :--- | :--- |
+| `TV(5.0)` | `308000000000000005` |
+| `TV(0.1)` | `31bfb999999999999a` |
+| `TV({"$date": 5})` | `408000000000000005` |
+| `HA([])` | `48bfe6d7a4da65ee726ac13429cac11a` |
+| `HO({})` | `8de8cd75798aab2cec56bcc45f463021` |
+| `HA([1])` | `70903b08d343e7dc1d11eeb3fa0fe67f` |
+| `HO({"a":"x"})` | `fbcb1e14387813c733c15e6169d80f15` |
+| `HA([1,["x"],{}])` | `f410c41a08677480c10808ab08c0434e` |
+| `_any`, `"status": "active"` | `073c1634c496cdb649d1afe0a312bbb4` `01` `50616374697665` |
+| `_anyn`, `"status": 5` | `073c1634c496cdb6` `c014000000000000` |
+| `_anyn`, `"status": {"$date": 5}` | `073c1634c496cdb7` `8000000000000005` |
+| sort key of 5 | `20c014000000000000` |
+| sort key of 9223372036854775807 | `20c3dfffffffffffffffffffffffffffff` |
+| sort key of 9223372036854775808 | `20c3e0000000000000` |
