@@ -16,7 +16,7 @@ limitations under the License.
 
 # JSON index design: scalability
 
-Part of the JSON index design (draft 10): start with the [overview](DESIGN.md), which maps every section to its
+Part of the JSON index design (draft 11): start with the [overview](DESIGN.md), which maps every section to its
 document. This document holds section 18; section numbers are shared by all the documents.
 
 ## 18. Scalability
@@ -95,12 +95,12 @@ because its retention runs from the write time ([section 7](04-WRITE-PATH.md)): 
 cost is dead space that waits for merges, 10 to 25% of the index, and one full turnover of the index per TTL period in
 the merge rate.
 
-**Query cost per node.** 50 segments per shard; 10–50 µs per segment, clause and token window when the terms are cached,
-100 µs from disk; one thread per replica for unsorted queries. A filter that is not selective takes the time of the
-busiest replica: 0.7 (`ONE`) to 1.2 (`QUORUM`) times a pass over the documents of an average node with 16 tokens per
-node. A selective filter needs a few windows per page ([section 10.3](06-READ-PATH.md)): multiply its two rows
-accordingly. With a cold cache one window is 40 ms on A, 85 to 130 on B and 60 on C, which gives the 0.1 to 0.4 seconds
-of [section 10.7](06-READ-PATH.md). That section says what bounds each shape.
+**Query cost per node.** 50 segments per shard, with segments of 5 GiB; 10–50 µs per segment, clause and token window
+when the terms are cached, 100 µs from disk; one thread per replica for unsorted queries. A filter that is not selective
+takes the time of the busiest replica: 0.7 (`ONE`) to 1.2 (`QUORUM`) times a pass over the documents of an average node
+with 16 tokens per node. A selective filter needs a few windows per page ([section 10.3](06-READ-PATH.md)): multiply its
+two rows accordingly. With a cold cache one window is 40 ms on A, 85 to 130 on B and 60 on C, which gives the 0.1 to 0.4
+seconds of [section 10.7](06-READ-PATH.md). That section says what bounds each shape.
 
 | Shape | A | B | C | When nodes are added |
 | :--- | :--- | :--- | :--- | :--- |

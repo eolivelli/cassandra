@@ -16,7 +16,7 @@ limitations under the License.
 
 # JSON index design: lexical and vector search
 
-Part of the JSON index design (draft 10): start with the [overview](DESIGN.md), which maps every section to its
+Part of the JSON index design (draft 11): start with the [overview](DESIGN.md), which maps every section to its
 document. This document holds section 14; section numbers are shared by all the documents.
 
 ## 14. Lexical and vector search (later phase)
@@ -178,7 +178,7 @@ never reset it.
 
 | File | Content |
 | :--- | :--- |
-| Manifest | the set of segments with the checksum of each file (one more for the full vectors inside the graph file), node counts and dimension, the open logs, the codebooks, the backfill files with their recorded lengths, the format version of the store, nonce and incarnation, the boot counter, a version number. Self-sufficient: written to a new file, synced, renamed, directory synced. The two newest are kept |
+| Manifest | the set of segments with the checksum of each file (one more, with the offset and the length, for the full vectors inside the graph file), node counts and dimension, the open logs, the codebooks, the backfill files with their recorded lengths, the format version of the store, nonce and incarnation, the boot counter, a version number. Self-sufficient: written to a new file, synced, renamed, directory synced. The two newest are kept |
 | Vector log | one file per recent graph: every vector added to it (id, key, token, vector), a checksum per record |
 | Bulk log | the same records, written by builds, relocations and rebuilds; one file holds at most the vectors of a full segment |
 | Graph segment | an immutable jvector graph file (below) and the files by ordinal |
@@ -191,7 +191,7 @@ never reset it.
   second array. **Finding an id in a store** is one such search in every segment whose lowest and highest id enclose
   it: usually one or two, because freezes, bulk logs and compactions put consecutive ids together ("Graph
   compaction"); then a map of the recent logs. After a rebuild of the store from the rows every segment can enclose
-  it: about 50 µs for 90 segments.
+  it: about 50 µs for 90 segments. An id is in a store **once**: nothing is appended under an id that the store has.
 - **The stores have a format version of their own**, recorded in each manifest and apart from the format `1.0` of the
   Lucene side and the journal ([section 19.2](09-OPERATIONS.md)). It is frozen at the release that ships vector search.
   Format `1.0` only reserves the fields `_vord:<n>` and `_vvh:<n>` of the documents.
@@ -211,11 +211,20 @@ defined by the Lucene documents, and it is computed from them (durability, below
   compaction copies the bits of its inputs when it starts. When it publishes, it compares the inputs with that copy and
   repeats on the output what changed meanwhile, so every output vector has the bit that its input has at that moment.
   A search that still holds the inputs can return a row replaced since: the coordinator drops it.
+  - A vector **left out** of the output whose bit was set since the copy is appended to the recent log under its id,
+    from the input, and that log is synced, before the manifest that no longer lists the inputs is written. When
+    there are more than `vector_insert_queue` of them, the output is discarded and made again.
+  - The liveness pass of a slice, from the first id it looks up to the last bit it changes, is one change of bits: no
+    set of files is published in between. Otherwise it could find an id in an input that is replaced before its bit
+    is set.
 - **Ids set aside.** The vectors of a bulk log have no bit until their segment is published, and those of a store have
   none that count while the startup pass runs. An id cleared then is put in a set, and cleared when its bit exists.
   The set is empty when no bulk log is left and no startup pass runs. It holds at most 1 million ids per store (16
   MB): beyond that it is dropped, and the liveness pass runs on the slices concerned when the logs are converted or
   the startup pass ends. A bit that is wrongly set in between costs a fetched row; it never hides one.
+  - A pass on a running node removes from the set the ids that it finds named, and adds the unnamed ids of the slice
+    that are in bulk logs.
+  - The test "its id is live" of the write table (below) consults the set for an id whose bit does not exist yet.
 
 #### Segment layout and traversal codes
 
@@ -362,6 +371,8 @@ of disk is the final size of the store plus one bulk log per segment being built
 
 - What a build leaves at its end below one freeze is inserted into the recent graph, at build priority. A small repair
   stream therefore creates no segment.
+- **Open point of the vector phase.** When a build ends with fewer vectors on the node than `vector_pq_training_vectors`
+  there is no codebook, and how bulk logs larger than one freeze are then converted is not defined yet.
 - Vectors in a bulk log are not searched. Until its last bulk log is converted, a range keeps, **for this vector index
   only**, the report its build gave it: not indexed (a change of ownership, `nodetool rebuild` included, a gap, a
   large import or repair, the rebuild of a shard) or incomplete (a small import or repair): the levels of
@@ -389,7 +400,8 @@ Neither commit names the other. **One ordering holds for every shard, of every g
    share one sync per log.
 2. **Documents before removal.** When a document stops naming an id, the shard keeps the id in a list until a commit
    of the shard includes that change (Lucene returns the sequence number of an update and of a commit). A compaction
-   leaves out only ids that were not live, and in no such list, when it started.
+   leaves out only ids that were not live, and in no such list, when it started. The list of a shard that fails or is
+   closed is kept until the shard is reopened and its liveness pass has ended, or until it is replaced.
 3. **The manifest stands alone.** It is written when the set of files changes (freeze, bulk segment, compaction, end
    of a backfill window), never at a shard commit. A log is listed before the first record is appended to it. A file
    is deleted when a durable manifest no longer lists it and no search or snapshot holds it. Startup opens the newest
@@ -410,7 +422,8 @@ Ids of the slice of an unreadable shard stay live until that shard is rebuilt. W
 vector indexes are not queryable; commit log replay goes on: its ids carry the new boot counter and the pass does not
 look at them. An older id that replay replaces meanwhile is set aside and cleared when the pass ends, although the
 commit that the pass reads still names it. Until the pass has reached an older id, a write treats it as live when the
-store has it: a committed document names it.
+store has it: a committed document names it. No compaction starts before the startup pass has ended, no segment is
+dropped as dead, and a freeze meanwhile leaves out nothing.
 
 **A document that names an id the store does not have** is the other result of the pass. Its vector is **added again
 under the same id**, through the shard's queue at build priority: the base row is read, and if the hash of its vector
@@ -445,13 +458,14 @@ background, up to `vector_insert_queue` of them; until fewer remain the ranges a
 | Right after a generation switch, a file lost or damaged, any case not foreseen | ids named and absent: added again as above |
 
 **Failures.** The unit is the segment. When its full vectors and its id, token and key files pass their checksums and
-only the rest of the graph file or the code file is bad, the segment is rebuilt from its own full vectors; until then it
-is not searched and the ranges are incomplete for this vector index. Otherwise it is dropped from the manifest, and the
-liveness pass, which starts at once, finds the vectors to add again. A store that is missing, cannot be opened, or whose
-log cannot be synced is **failed**: its ranges are not indexed for this vector index only, a new incarnation is created
-empty and takes the live writes, and the rebuild is the same operation on every document of its slices: those that name
-an id are added again under it, and the ones that predate the index follow the creation scan. The document index, the
-shard commits and the other vector indexes are not affected.
+only the rest of the graph file or the code file is bad, the segment is rebuilt from its own full vectors, read at the
+offset in the manifest and not through the header of the graph file; until then it is not searched and the ranges are
+incomplete for this vector index. Otherwise it is dropped from the manifest, and the liveness pass, which starts at
+once, finds the vectors to add again. A store that is missing, cannot be opened, or whose log cannot be synced is
+**failed**: its ranges are not indexed for this vector index only, a new incarnation is created empty and takes the live
+writes, and the rebuild is the same operation on every document of its slices: those that name an id are added again
+under it, and the ones that predate the index follow the creation scan. The document index, the shard commits and the
+other vector indexes are not affected.
 
 **A failed shard** that is rebuilt from an empty Lucene index has lost the ids of its keys: its vectors are added
 under new ids by the bulk path, and the liveness pass of its slice removes the old ones.
@@ -459,8 +473,10 @@ under new ids by the bulk path, and the liveness pass of its slice removes the o
 **Relocating a shard** ([section 3.1](01-ARCHITECTURE.md)) while it takes writes, which go on using the source store:
 
 1. Copy the live vectors of the slice, in id order, and the slice's entries of the backfill file to the target store.
-   The vectors take the bulk path there. Copy the vectors added meanwhile in the same way, and again while each round
-   is smaller than the one before and larger than `vector_insert_queue`.
+   The vectors take the bulk path there. An id that the target already has, from an earlier relocation, is not copied:
+   its bit is set. Copy the vectors added meanwhile in the same way, and again while each round is smaller than the one
+   before and larger than `vector_insert_queue`. A round ends when its bulk logs are converted, so that step 2 does not
+   start before the vectors copied can be searched.
 2. Take the barrier of the relocation, refresh and commit the shard. Append to the target the vectors its documents
    name and the target lacks: to the recent log up to `vector_insert_queue`, else to a bulk log, with the slice
    reported not indexed for this vector index until it is converted. Copy the last backfill entries.
@@ -498,11 +514,14 @@ meanwhile. Rows that did not change find their entry in the backfill file, or th
 
 **Folding the backfill files.** Once the backfill is complete, merges of Lucene segments add `_vord` and `_vvh` from the
 backfill file to the documents that lack them, or "no vector" when the file has no valid entry for the row (a reader
-given to the merge by `OneMerge.wrapForMerge`), and mark the merged segment "folded" for the index in its attributes. A
-merge that started before the backfill was complete does not fold and does not mark. Segments without the mark are
-rewritten one at a time at the lowest merge priority, because segments at the maximum size may otherwise never merge.
-The backfill files are deleted when every segment of the serving shards is marked or was created after the index, and
-committed.
+given to the merge by `OneMerge.wrapForMerge`). A merge that started before the backfill was complete does not fold.
+
+The backfill files are deleted when, in every segment of the serving shards, **every document has `_vord:<n>`**, and
+those segments are committed, by a commit that began after the backfill was complete. The test counts the documents of
+the doc value, once per segment. When a segment was created, or by which release, says nothing: a merge that started
+before the end of the backfill, and the flushes and merges of a release that does not know the index, leave documents
+without the field. Segments that fail the test are rewritten one at a time at the lowest merge priority, because
+segments at the maximum size may otherwise never merge.
 
 **Dropping** deletes the stores of the index. Fields it left in Lucene documents are ignored and disappear at merges.
 
@@ -657,10 +676,11 @@ threads. A tenant or category that is always filtered on is better served by its
   one does not block them. With 1/16 of a 31 GB heap: 2.7 million vectors with 192-byte codes, **2.0 million with
   384**, 1.35 million with 768. `vector_max_segment_vectors` can lower it.
 - **Policy.** Tiers of 4: 78,000, 312,000, 1.2 million vectors. The last step takes as many segments as fill the
-  maximum. The segments compacted together are neighbours in the order of their lowest id, which keeps the ranges of ids
-  of the segments nearly disjoint. A segment is also compacted when its dead fraction passes
-  `vector_compaction_dead_percent`, and dropped without a compaction when nothing in it is live. The model assumes full
-  segments to be 75% full of live vectors.
+  maximum. The segments compacted together are neighbours, among the segments **of the same tier**, in the order of
+  their lowest id, which keeps the ranges of ids of the segments nearly disjoint; a full segment between them does not
+  matter. A segment is also compacted when its dead fraction passes `vector_compaction_dead_percent`, and dropped
+  without a compaction when nothing in it is live or in a list of durability rule 2. The model assumes full segments to
+  be 75% full of live vectors.
 - A compaction copies the live bits of its inputs **once**, at its start. What changes meanwhile is applied to the
   output before it is published ("Live set", above). A freeze does the same.
 - **I/O** counts in `merge_throughput` of the data directory: compaction with the live merges, bulk segments with the
@@ -766,6 +786,7 @@ published. A target that is missed is a decision to take, not a detail:
 | Latency at `LIMIT 10` on 125 million vectors per node, without a filter, at **half of the maximum rate**: about 35 queries per second per rack on 24 nodes | 99th percentile under 100 ms |
 | The maximum rate, and the latency of filtered queries at 0.1, 1, 5, 20 and 50% | no target: published as measured. A filter that keeps 5% costs 2 to 4 s of CPU per node and cannot meet the target above |
 | A day of inserts, compaction and searches together; a day of changed vectors, spread evenly; both with `vector_compaction_dead_percent` 20 | the two sustained rates above, with a stable number of segments |
+| Number of small segments after a build beside live writes | about 6, as in the cost model |
 | Heap of the live set and of a filter after many updates of few rows, mixed with inserts of rows that never change: ids allocated 100 times the live vectors | 1 bit per stored vector, whatever number of ids was allocated |
 | Heap of every row of the table above, searchers included | inside its budget |
 
@@ -780,7 +801,17 @@ compression and source-model policies, memory estimation, validation.
 unfinished fold; a segment lost at runtime, and one with a bad code file; ids cleared while a freeze, a compaction, a
 bulk conversion or the startup pass runs; ids after `disable` and `enable` in one process; a tombstone and an invalid
 document over a row that predates the index, before and after a fold; a rollback to the release without vectors, with
-writes, and forward again; negative similarities; a search stopped by its limit with fewer than K results.
+writes, and forward again; negative similarities; a search stopped by its limit with fewer than K results; and these:
+
+- **A bit set during a compaction.** Key K, with vector id X, is committed, deleted, and written again with the same
+  vector under a new id; a refresh clears X. The shard fails before it commits, a compaction of the segment of X starts,
+  and the shard is reopened at the commit that names X. K is found after the compaction, whether it is published before
+  or after the liveness pass. The same with a shard relocated back to a directory that still holds its dead copies.
+- **Backfill files kept while they are needed.** A merge that starts before the end of the backfill and ends after it;
+  a rollback to the first release that flushes and merges segments, then forward again. In both, no file is deleted
+  before the segments are rewritten, and every row is found after a further liveness pass.
+- A pass that finds named an id that is set aside; a freeze during the startup pass; a segment with a damaged header
+  of its graph file.
 
 #### What the first release must already have
 
@@ -790,7 +821,7 @@ of format `1.0` are read by both. Needed **before the documents of format 1.0 ar
 - `_vord:<n>` and `_vvh:<n>` as single-valued `long` doc values, and the rule that every kind of document carries
   `_vord:<n>` for each vector index the writer maintains, -1 for "no vector"
   ([sections 4.2, 4.6, 4.7](02-DOCUMENT-MODEL.md)). The first release maintains none and writes neither; the golden
-  files hold all the kinds of documents with the fields.
+  files hold all the kinds of documents with the fields, a placeholder that keeps an id and a hash included.
 
 Needed **before the first shard is opened by an index**:
 
@@ -798,6 +829,11 @@ Needed **before the first shard is opened by an index**:
   release, never copied from the commit it opened ([section 9.3](05-BUILDS-LIFECYCLE.md));
 - a path index that the release does not support, found in the schema (not created on it), is registered as not
   queryable, with a log line. It never fails the table, and its `vectors/` directory is left alone;
+- the path of a path index with `dimension` found in the schema is a **vector path** for `Index.validate` and for the
+  walk, also when the release does not support the index: its value is one scalar, with only its `_exists` term and the
+  `_trunc` term "cut at p" ([sections 4.3 and 4.5](02-DOCUMENT-MODEL.md)). The type and the dimension of the value are
+  not checked. Otherwise a node rolled back would reject, as an array over `max_array_length`, the vectors that the
+  application writes;
 - `ShardEngine` ([section 3](01-ARCHITECTURE.md)) takes and returns that list with a commit, accepts named `long` doc
   values in a document, copies `_vord:*` and `_vvh:*` unchanged into a placeholder, and can read one doc value of every
   document of a commit in token order, tombstones included.

@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# JSON index: design overview (draft 10)
+# JSON index: design overview (draft 11)
 
-Status: **draft 10, nothing implemented**. The design is written against the goal of **billions of documents in one
+Status: **draft 11, nothing implemented**. The design is written against the goal of **billions of documents in one
 table**. Every number in it is an estimate until the measurements of [section 6.7](04-WRITE-PATH.md) exist, except
 where it says "measured": those come from small test programs on Lucene 9.8 and jvector, on one machine.
 
@@ -224,23 +224,26 @@ index is not attached to sstables, so sstable compaction does not touch it. Ever
 candidate rows from the base table and checking them with an in-memory **matcher**: the base table is
 authoritative, and a returned row always satisfies the filter.
 
-**A JSON document becomes one Lucene document** ([02](02-DOCUMENT-MODEL.md)). Each path gets typed fields, as in
-the Data API model: no implicit array traversal, positional paths, whole-value hashes for objects and arrays.
-Frequent paths have dedicated fields; the others share catch-all fields. Numbers are `long` or `double` with one
-canonical, exact order. A document over a limit is rejected when it is written; one that slipped through is marked
-per path, so queries treat it as a candidate instead of missing it.
+**A JSON document becomes one Lucene document** ([02](02-DOCUMENT-MODEL.md)). Each path gets typed fields, as in the
+Data API model: no implicit array traversal, positional paths, whole-value hashes for objects and arrays. The declared
+paths, and the first others that a shard meets, have dedicated fields; the rest share catch-all fields. Which of the two
+a path is, is decided in one atomic step per shard. Numbers are `long` or `double` with one canonical, exact order. A
+document over a limit is rejected when it is written; one that slipped through is marked per path, so queries treat it
+as a candidate instead of missing it.
 
-**A write** ([04](04-WRITE-PATH.md)) costs the write thread an enqueue. Indexer threads parse the JSON and update
-the shard, deciding between versions with Cassandra's own timestamp rules, so hints, repair and replay can arrive
-in any order. Every document carries the **epoch** of the memtable that holds its version, or none when an sstable
-holds it: it is always the source the version came from. A memtable flush waits for its entries, commits the shards,
-within a bound, and confirms the epoch.
+**A write** ([04](04-WRITE-PATH.md)) costs the write thread an enqueue. Indexer threads parse the JSON and update the
+shard, deciding between versions with Cassandra's own timestamp rules, so hints, repair and replay can arrive in any
+order. Every document carries the **epoch** of the memtable that holds its version, or none when an sstable holds it: it
+is always the source the version came from. A memtable flush waits for its entries, commits the shards and confirms the
+epoch. The wait has a bound: 30 seconds by default, 20 for the flushes beyond those that may hold their thread for the
+whole time, and less when writes start to wait for memtable space. A shard that is behind then gets a gap (below).
 
 - When most local replicas of a key cannot keep up, **its coordinator refuses client writes before they are applied
   anywhere**. **A replica never refuses**: the base table takes the write, no hint is created because of the index, and
   a shard that is full gets a **gap**. It reads the sstable of that memtable later, and its token range is not indexed
-  until then. A shard that was closed, by a failure or by the kill switch, has its gap marked before it takes entries
-  again.
+  until then. A shard whose merges are too far behind counts as full too, so its number of segments stays bounded on a
+  slow replica, which admission does not protect. A shard that was closed, by a failure or by the kill switch, has its
+  gap marked before it takes entries again.
 - When the index cannot decide, a **refresh entry** makes it read the base row. The same entry repairs the index after a
   crash: a document whose epoch is still open may describe a lost write, so it becomes a **placeholder**, a candidate of
   every filter, until its row has been read.
@@ -269,7 +272,9 @@ takes one of three paths:
 | sort, BM25, vector, `json_index_count`, aggregation | **search verb**: replicas return keys and sort values, the coordinator fetches rows by key | one replica per range |
 
 A replica that reaches a limit in an unsorted filter says where it stopped and is continued from there, each replica
-from its own position.
+from its own position. The rows and entries a coordinator holds are bounded in bytes: those furthest in the order are
+discarded and asked for again. Entries of a sort that the index holds out of place cannot be asked for again, so they
+are bounded to half of the space, and a sort that needs more fails instead of missing a row.
 
 The last line is the most important limit of the design: those queries read their rows at the requested
 consistency level, but find them through one replica. [Section 3.2](01-ARCHITECTURE.md) lists every case in
@@ -341,11 +346,11 @@ A few mechanisms carry most of the design; each is defined once and used in seve
 
 ## Open points
 
-- **Draft 10 awaits a verification review.** New in it: a replica never refuses a write, and the order in which a closed
-  shard is opened with its gap; the identity of the index compared at every schema reload; builds that clear only the
-  sstables they have read, and the switch of a rebuilt shard with what is left reported; repair reported by size; one
-  stop position per replica in filters; two budgets for the rows a sort reads again; the fingerprint as a prefix of the
-  expression; long paths hashed in `_exists`; the live set of the vectors by position; the switch of write validation.
+- **Draft 11 follows a verification round; a re-verification of its four former blockers is pending**: the merge backlog
+  above which a shard counts as full ([section 6.3](04-WRITE-PATH.md)); a build window that runs while a shard is closed
+  or reopened ([section 9.1](05-BUILDS-LIFECYCLE.md)); the journal sequence of every pending range, which says what a
+  build clears ([section 9.3](05-BUILDS-LIFECYCLE.md)); the rows a coordinator discards while an answer is on its way or
+  after a replica was replaced ([sections 10.3, 10.4](06-READ-PATH.md)).
 - **Nothing is measured on a cluster.** The measurement list is in [section 6.7](04-WRITE-PATH.md).
 - **Proposed, to be confirmed by measurements:**
   - the write cost goal, one fifth of the throughput without the index ([section 6.7](04-WRITE-PATH.md)), which is the
@@ -355,6 +360,8 @@ A few mechanisms carry most of the design; each is defined once and used in seve
     nodes ([section 14.2](07-SEARCH.md));
   - for other workloads, at most 3% of regression at each milestone, or the spread between runs when that is larger
     ([section 16](10-PROJECT.md)).
+- **Vector phase**: when a build ends with fewer vectors on a node than the training size of the codebook (64,000), how
+  bulk logs larger than one freeze are converted is not defined yet ([section 14.2](07-SEARCH.md)).
 - **High-risk changes in shared code** ([section 13](10-PROJECT.md)): the commit hook on the path of every flush and
   compaction of a table with a JSON index (C12), and two changes of grouped range reads, a path SAI uses too: one stop
   position per replica (C24) and the retry per range (C26).

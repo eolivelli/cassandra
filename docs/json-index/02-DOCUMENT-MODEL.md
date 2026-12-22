@@ -16,7 +16,7 @@ limitations under the License.
 
 # JSON index design: document model
 
-Part of the JSON index design (draft 10): start with the [overview](DESIGN.md), which maps every section to its
+Part of the JSON index design (draft 11): start with the [overview](DESIGN.md), which maps every section to its
 document. This document holds section 4; section numbers are shared by all the documents.
 
 ## 4. Lucene document model
@@ -79,7 +79,7 @@ Which fields a document has:
 | :--- | :--- |
 | valid JSON, live or expiring | `_pk`, `_token`, `_ver`, `_ldt`, `_pb`, `_epoch`, `_doc`, the fields of the JSON (section 4.3), the `_id` fields, `_vord` per vector index, with `_vvh` when there is a vector; `_trunc`, `_recheck`, `_late` when they apply |
 | text over `max_document_bytes`, valid or not | the same without the fields of the JSON, `_vord` −1: `_trunc` says "cut at the root", and each sort path has the "missing" key (section 4.5). The matcher rejects the row when its JSON is not valid |
-| not valid (section 4.3) | `_pk`, `_token`, `_ver`, `_ldt`, `_pb`, `_epoch`, `_vord` −1. It matches no filter |
+| not valid (section 4.3) | `_pk`, `_token`, `_ver`, `_ldt`, `_pb`, `_epoch`, `_vord` −1; `_late` when it applies. It matches no filter |
 | tombstone | `_pk`, `_token`, `_ver`, `_ldt`, `_pb`, `_epoch`, `_dead`, `_vord` −1; `_late` when it applies |
 | rejected document | [section 6.6](04-WRITE-PATH.md): system fields with `_recheck`, no `_doc`, `_vord` −1 |
 | placeholder | [section 6.5](04-WRITE-PATH.md): system fields with `_recheck`, no `_doc`; `_vord` and `_vvh` as below |
@@ -119,7 +119,9 @@ one configuration**:
   text and one UTF-8 form.
 
 A document is **valid** when it parses and its root is an object. A row that bypassed validation with anything else
-matches no filter, in the index and in the matcher.
+matches no filter, in the index and in the matcher. The root is never read as an extended value: `{"$date": 5}` as a
+document has a member with a `$` name, so `Index.validate` rejects it, and in a document that bypassed validation it
+is an ordinary member.
 
 The indexer builds a parsed tree, at most `max_document_bytes` of text: duplicate members, the order of section 4.5,
 the hashes and the analyzers need the whole document. Nothing is emitted while parsing.
@@ -240,7 +242,9 @@ Lucene handles thousands of distinct fields poorly. A path is **dedicated** (its
 - other named paths become dedicated in order of arrival, up to `max_paths` (default 200) per shard. A path that
   arrives when the shard is **full** stays catch-all there. The order of arrival differs between replicas and shards:
   that changes the cost of a filter, never its result. A deterministic choice would need the same view of the data on
-  every replica, which they do not have. A path that matters for range queries should be declared;
+  every replica, which they do not have. A path that matters for range queries should be declared. A path arrives with
+  the first value that writes one of its dedicated fields: `null`, `$binary`, an unrepresentable number, a reserved
+  field and the path of a vector index write none, and take no place in the set;
 - a path with an **all-digit segment** (`p.0`, `p.1.child`) is always catch-all, whether the segment is an array
   position or an object member named `"0"`.
 
@@ -256,6 +260,10 @@ commit ([section 9.3](05-BUILDS-LIFECYCLE.md)), so it covers the documents of th
   already holds it in the catch-all fields, and queries would miss those documents.
 - A path is added to the set **before** the first document that uses it goes to Lucene. A query takes its reader
   first and reads the set **afterwards**: the set then covers every document the reader shows.
+- Looking a path up, testing whether the shard is full and adding the path are **one atomic step** per shard, and the
+  document uses the answer of that step, dedicated or catch-all. A path that is not in the set is catch-all only if the
+  shard was full in that same step. Otherwise, of two threads that meet a new path as the shard becomes full, one could
+  make it dedicated while the other writes it in the catch-all fields, where no query would look for it.
 - A split copies the set.
 - A **merge** of two shards takes the union. A path that only one of them has is marked **"both"** when the other one
   is full, because it may hold documents with that path in the catch-all fields. When the other one is not full, it
@@ -298,8 +306,10 @@ the index options at creation, with the Data API's definitions and defaults wher
 - **One counting function**, on the parsed tree, serves `Index.validate` and the walk, so an accepted document is never
   cut by one of these limits. A *character* is a UTF-16 unit, as in `String.length()`.
 - The value at the path of a vector index and that of a reserved field are each one property and one scalar; nothing
-  inside them is counted. `Index.validate` therefore needs the list of vector paths of the table; `$vector` is always
-  reserved.
+  inside them is counted. `Index.validate` and the walk therefore need the list of vector paths of the table: the
+  paths of all the path indexes with `dimension` in the schema, **those that the release does not support included**
+  ([section 14.2](07-SEARCH.md)). Without them, a node rolled back would reject a vector of more than
+  `max_array_length` components as a long array. `$vector` is always reserved.
 - A top-level `_id` is not counted at all, nor anything inside it.
 - With these ranges and those of [section 5.1](03-CQL.md) no term can reach Lucene's limit of 32,766 bytes: the longest
   is a capped string (8,192 bytes, plus 18). Paths over 64 bytes are hashed in terms (section 4.7). Analyzed tokens are
@@ -331,7 +341,10 @@ a failed write; what is not indexed is recorded in `_trunc`.
 | **analysis cut** `<n>` | the tokens of the path index with nonce `n` were cut short |
 
 **The walk.** A value is *visited* when its own fields are emitted, with its element term if its parent is an array. A
-value already visited is not visited again.
+value already visited is not visited again. **Two values are never visited**: the root, and the value of a root member
+with an empty name, whose path is that of the root. They have no term, no element terms and no dedicated path, do not
+count in `max_indexed_values`, and rule 4 adds no "cut at" for them; the member is still one property. Their members
+and elements are visited (`.x`, `.0`).
 
 1. **Length and depth come first**, before every rule below. A member over `max_path_length` is not visited and nothing
    below it is: add "cut below" its parent. The members and elements of a container over `max_depth` are not visited:

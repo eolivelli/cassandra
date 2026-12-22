@@ -16,7 +16,7 @@ limitations under the License.
 
 # JSON index design: architecture, shards and guarantees
 
-Part of the JSON index design (draft 10): start with the [overview](DESIGN.md), which maps every section to its
+Part of the JSON index design (draft 11): start with the [overview](DESIGN.md), which maps every section to its
 document. This document holds sections 2, 3; section numbers are shared by all the documents.
 
 ## 2. Table restrictions
@@ -43,12 +43,13 @@ document. This document holds sections 2, 3; section numbers are shared by all t
   (`validateOptions(options, table)`), which runs for every table of a keyspace at **every** schema change of the
   keyspace. The document index always has options (its defaults are written at creation), so it is never skipped.
   They must never read the node's state: a rule that did would make an unrelated DDL fail on some coordinators.
-- *Statement* rules depend on the node, on the cluster or on another object of the keyspace. They run on the
-  coordinator of the statement only: at `CREATE INDEX` in the static method of the index class that also completes the
-  options, and at `ALTER TABLE` (the memtable type, whose class is named in `cassandra.yaml`) and `CREATE MATERIALIZED
-  VIEW` (always rejected) in a new default method of `Index`, which both statements ask of every index of the table
-  ([section 13](10-PROJECT.md)). The option validation cannot see a view: it receives neither the keyspace nor the
-  view being created. Outside daemon mode (`CQLSSTableWriter` applies the `CREATE INDEX` statements it is given) the
+- *Statement* rules depend on the node, on the cluster or on another object of the keyspace. They run on the coordinator
+  of the statement only: at `CREATE INDEX` in `validateStatement`, a static method of the index class that runs after
+  the check for an equal existing index, and at `ALTER TABLE` (the memtable type, whose class is named in
+  `cassandra.yaml`) and `CREATE MATERIALIZED VIEW` (always rejected) in new default methods of `Index`,
+  `validateAlterTable` and `validateCreateView`, which these statements ask of every index of the table ([section
+  13](10-PROJECT.md), C2 and C3). The option validation cannot see a view: it receives neither the keyspace nor the view
+  being created. Outside daemon mode (`CQLSSTableWriter` applies the `CREATE INDEX` statements it is given) the
   statement rules are skipped: the index is inert there (section 3) and only the table is needed.
 
 **Compatibility mode.** The shipped `cassandra.yaml` sets `storage_compatibility_mode: HCD_1`, which is before 5: with
@@ -58,8 +59,10 @@ it no JSON index can be created, and the error message names the setting. The op
 mode.
 
 **Two document indexes created at once** by two coordinators can both pass the rule. Every node resolves it as for path
-indexes ([section 5.1](03-CQL.md)): the index with the lowest id wins; the other owns no directory, handles no write,
-reports `BUILD_FAILED` with the reason, and stays failed when the winner is dropped. The operator drops it.
+indexes ([section 5.1](03-CQL.md)): the index with the lowest id wins; the other owns no directory, handles no write
+and reports `BUILD_FAILED` with the reason. The operator drops it. When the winner is dropped instead, the other becomes
+the document index of the table and is built as a new one, by the schema reload that follows the drop
+([section 9.3](05-BUILDS-LIFECYCLE.md)) or, on a node that was down, when the table is opened: all nodes agree.
 
 While a JSON index exists, `ALTER TABLE` to an unsupported memtable type or to an encrypting compressor, adding a
 mask to the column, and `CREATE MATERIALIZED VIEW` on the table are therefore rejected. `cdc = true` is allowed:
@@ -137,11 +140,12 @@ A generation is split into **shards**: one Lucene index per slice of the token r
 heap and recovery time follow the size of one shard, not of the node. There is one vector store per vector index and
 data directory, not cut by size ([section 14.2](07-SEARCH.md)).
 
-- **Target size**: `shard_target_size` (default 64 GiB) or `shard_target_documents` (default 200 million), whichever
-  is reached first, with segments of at most `max_segment_size` (5 GiB): 30 to 60 segments per shard. Through splits a
-  shard holds 0.75 to 2.5 targets, 1.5 on average: a node with 2 TB of index has about 20 shards. Smaller shards
-  multiply fixed costs: a refresh, a commit, a queue and reader state per shard, and one seek per segment and clause
-  per query. Lucene's limit of 2,147,483,519 documents per index is far away.
+- **Target size**: `shard_target_size` (default 64 GiB) or `shard_target_documents` (default 200 million), whichever is
+  reached first, with segments of at most `max_segment_size` (5 GiB, 1 GiB when the heap is below 8 GB): 30 to 60
+  segments per shard, up to about 220 with 1 GiB. Through splits a shard holds 0.75 to 2.5 targets, 1.5 on average: a
+  node with 2 TB of index has about 20 shards. Smaller shards multiply fixed costs: a refresh, a commit, a queue and
+  reader state per shard, and one seek per segment and clause per query. Lucene's limit of 2,147,483,519 documents per
+  index is far away.
 - **The shards cover the whole ring.** The slices of the serving shards of a generation partition the full token ring,
   and so do those of a generation being built. Cut points are chosen inside the ranges the node owns, and the slices
   beside them extend to their neighbours. A write or a stream for a range the node did not own when the shards were cut
@@ -174,6 +178,8 @@ journal record that removes the old shards and adds the new ones** ([section 9.3
   the lowest one of their sources.
 - These operations are serialized on a node and rate limited, and appear in `compactionstats`. A shard behind
   their barrier is exempt from `shard_stall_timeout`.
+- A shard whose replacement is being built is not split, merged or relocated
+  ([section 9.1](05-BUILDS-LIFECYCLE.md)).
 - A crash at any step leaves directories the journal does not name. Startup moves them aside
   ([section 9.3](05-BUILDS-LIFECYCLE.md)).
 
