@@ -16,7 +16,7 @@ limitations under the License.
 
 # JSON index design: read path, counts and aggregations
 
-Part of the JSON index design (draft 9): start with the [overview](DESIGN.md), which maps every section to its
+Part of the JSON index design (draft 10): start with the [overview](DESIGN.md), which maps every section to its
 document. This document holds sections 10, 11; section numbers are shared by all the documents.
 
 ## 10. Read path
@@ -44,21 +44,27 @@ replica deserializes it.
 - **Grouping.** `supportsMultiRangeReadCommand()` returns true: a replica receives all its ranges of a round in one
   request, and section 10.3 is built on that. Where the coordinator cannot group (the system property
   `cassandra.range_read_endpoint_grouping_enabled` is false, or the node is in DSE compatibility mode) a range
-  read with `expr` is rejected with an error that says so; point reads work.
+  read with `expr` is rejected with an error that says so; point reads work. `QueryPlan.validate` makes the test,
+  through an accessor of the range-read code (a change, [section 13](10-PROJECT.md)).
 - **Fingerprint.** The coordinator adds to the expression a fingerprint of the definitions it used: the creation
   nonces of those indexes, never their names, which can be used again. The nonce of the document index stands for
-  its options, which are frozen. A replica accepts it when its serving generation contains them, and fails the read
-  with `INDEX_NOT_AVAILABLE` otherwise.
+  its options, which are frozen. The layout is in [section 5.2](03-CQL.md). A replica accepts it when its serving
+  generation contains them, and fails the read with `INDEX_NOT_AVAILABLE` otherwise. For a point read a replica
+  compares the nonces with its schema only, since it does not use the index.
 - **Unknown index.** A replica that does not know the index yet, or no longer, deserializes the expression as
   unresolvable and fails the read when it executes it, with `INDEX_NOT_AVAILABLE` and one rate-limited log line. The
   coordinator treats this reason as retriable on another replica.
-- The expression is built through `Index.customExpressionFor` on coordinators and on replicas (a change to the
-  deserialization of row filters, opt-in by a capability of the index). Its `isSatisfiedBy` runs the matcher.
+- The expression is built by the index on coordinators and on replicas, through **two entry points**: that of a CQL
+  statement, `Index.customExpressionFor`, takes plain JSON; `Index.customExpressionForReplica`, for a value read from a
+  message, requires the fingerprint ([section 5.2](03-CQL.md)). The second is a change to the deserialization of row
+  filters, opt-in by a capability of the index ([section 13](10-PROJECT.md)). `isSatisfiedBy` of the expression runs the
+  matcher.
 - A range command with a custom expression and no plan on the replica fails instead of scanning.
 - **Row estimate.** The range-read machinery of this fork asks the plan for the matches **on the local node**
   (`getEstimatedResultRows`) and divides by the tokens and the replication factor itself. The plan returns the
-  local count of the most selective clause (document frequency or point count; a string range is estimated by a
-  bounded walk of its terms, because Lucene's own estimate for it is the size of the field). It is computed on the
+  local count of the most selective clause (document frequency or point count; a range or a set of terms is
+  estimated by the bounded walk of [section 5.3](03-CQL.md), because Lucene's own estimate for it is the size of the
+  field). It is computed on the
   8 largest local segments and scaled by the documents, and kept for 10 seconds per table and filter, so the pages
   of a query share it. A coordinator with no local shards for the table (another datacenter, a coordinator-only
   node, an index being built) has no estimate and uses one round (section 10.3).
@@ -90,7 +96,10 @@ sent to such a peer. A replica that does not know them does not know the index e
 | Parameter | On | Content |
 | :--- | :--- | :--- |
 | `INDEX_READ_REQUEST` | the request | row limit of this replica, byte limit of this replica, time elapsed since the query started (for `"refresh": "wait_for"`, [section 6.4](04-WRITE-PATH.md)) |
-| `INDEX_READ_RESULT` | the successful answer | **stop position**: a token, or "ranges complete"; sub-ranges **not indexed**; sub-ranges **incomplete** (section 10.6) |
+| `INDEX_READ_RESULT` | the successful answer | **stop position**: a token, or "ranges complete"; sub-ranges **not indexed**; sub-ranges **incomplete** (section 10.6), at most 1,000 of each |
+
+These parameters travel in the header of the message, which must fit its first frame (128 KiB). So the replica merges
+adjacent sub-ranges of a list and, above 1,000, joins the nearest ones: it reports more than necessary, never less.
 
 An answer to a request that carried the first parameter always carries the second; without it the attempt is
 treated as failed.
@@ -98,12 +107,26 @@ treated as failed.
 - **Per-replica limits with a stop position.** The row limit is the replica's share of the page with a margin of
   half; the byte limit is `search_merge_space` divided by the replicas of the round. The replica stops at whichever
   comes first, but never before it has returned one row or moved past one token, and says where it stopped: every
-  match up to and including the stop token is in the answer. The coordinator emits rows only up to the lowest stop
-  position among the replicas that are not complete, then sends one new grouped request for the rest. So the memory
-  of a round is bounded **before** the answers arrive. Without the stop position a share limit loses rows: at `ONE`
-  there is no short-read protection, and above it the replica looks exhausted.
-- **Short-read protection is off** for plans with a stop position: continuing after the lowest stop position
-  replaces it, and also covers rows the coordinator drops after the merge.
+  match up to and including the stop token is in the answer. So the memory of a round is bounded **before** the
+  answers arrive. Without the stop position a share limit loses rows: at `ONE` there is no short-read protection, and
+  above it the replica looks exhausted.
+- **One stop position per replica.** The coordinator keeps the stop position of each replica and continues each one
+  from **its own**, with only the ranges that this replica has left. A complete replica is not asked again, and no work
+  is repeated: a filter that finds nothing costs one pass over the ranges of each replica, and takes as many steps as
+  the busiest replica needs, not the sum over the ring.
+  - **Emission.** The *frontier* is the lowest stop position among the replicas that are not complete. Rows are merged
+    and emitted in token order up to the frontier, so a range is resolved piece by piece, each piece with an answer
+    from every replica contacted for it. Rows after the frontier are kept.
+  - **When to continue.** As soon as a replica has answered, without waiting for the others, with one request at a
+    time for its ranges; unless the rows already received up to its stop position would fill the page. The test is made
+    again when the coordinator has dropped rows.
+  - **Memory.** The rows kept and the byte limits of the unanswered requests fit in `search_merge_space` together; rows
+    emitted leave it. A replica ahead of the frontier is continued only when its byte limit is free. For the replica at
+    the frontier, room is made if needed: the rows furthest in the order are discarded, the stop position of the replica
+    they came from moves back to just before the first token discarded, and that replica is continued only when the
+    frontier reaches it.
+- **Short-read protection is off** for plans with a stop position: the continuations replace it, and also cover rows the
+  coordinator drops after the merge.
 - **Other columns.** Above one-replica levels `expr` cannot be combined with restrictions on other columns
   ([section 5.2](03-CQL.md)), so a replica never applies half of an intersection. At `ONE` and `LOCAL_ONE` the
   replica applies the whole filter, and only the rows that pass count toward its limits.
@@ -116,17 +139,25 @@ treated as failed.
   cached-rows thresholds, which count every row once per replica.
 - **Attempts.** A request to one replica is an attempt. Its ranges are given to other replicas when it fails with a
   retriable reason (`INDEX_NOT_AVAILABLE`, `INDEX_BUILD_IN_PROGRESS`, `INDEX_OVERLOADED`, a lost connection) or when
-  it is slow (below); a range it reports **not indexed** is read again, as the whole range of its handler, from
-  another replica. The grouped coordinator allows one request context per endpoint today; a retry adds a second one.
-  **The first complete answer for a range wins and closes the other attempts for it**; the choice is made once.
+  it is slow (below); a range it reports **not indexed** is read, as all that is left of the range of its handler, from
+  another replica. The substitute starts at the stop position the replaced replica had reached: token order is the same
+  on every replica, so what was answered before it stays valid. The grouped coordinator allows one request context per
+  endpoint today; continuations and retries add more. **The first answer for a range wins and closes the other
+  attempts for it**; the choice is made once.
 - **Slow attempts.** Moving work away from a node helps when that node is an outlier, and multiplies the load when
-  every node is busy. So an unanswered attempt is moved only when at most `search_max_moved` (default 2) attempts of
-  the round are unanswered, and it has run for more than three times the median of the answered ones, at least 100
-  ms; when none has answered, for more than a third of the statement's timeout. A request with
-  `"refresh": "wait_for"` gets `refresh_max_interval_ms` more. Otherwise the coordinator waits until the deadline.
+  every node is busy. So an unanswered attempt is moved only when at most `search_max_moved` (default 2) attempts are
+  unanswered, and it has run for more than three times its expected time, at least 100 ms.
+  - The expected time comes from all the answers the statement has had, those to earlier requests included: their median
+    time per part of the ring covered, times the part this attempt was asked for, and no more than the median time of
+    the answers that a guardrail ended. The time an answer reports as queued is left out.
+  - When the statement has had no answer, the limit is a third of its timeout. A statement with only one or two
+    attempts, as a search on few nodes, has nothing to compare with: when all its replicas are slow it is started a
+    second time at that point, which is accepted.
+  - A request with `"refresh": "wait_for"` gets `refresh_max_interval_ms` more.
+  - A range is moved for slowness at most once per statement. Otherwise the coordinator waits until the deadline.
 - **Incomplete ranges.** Coordinators prefer complete replicas (section 10.6). When the level could be reached only
   with replicas that reported part of a range incomplete, the rows are returned with a client warning, or the query
-  fails when the expression has `"strict": true`.
+  fails with `INDEX_RANGE_INCOMPLETE` when the expression has `"strict": true`.
 - **Deadline.** Every phase of a statement counts from its start.
 
 **Replica.** One search per request over the shards that intersect its ranges, in ring order:
@@ -140,7 +171,8 @@ treated as failed.
 - Token order holds inside a segment only. The searcher advances through **token windows**: for each window it
   collects the matches of every segment and merges them by token, then key bytes. The window grows geometrically
   while it yields too few rows and is bounded in hits, so the memory of a request is bounded by its page.
-- The lead clause is chosen by cost; the other clauses verify candidates from doc values where they have them.
+- The lead clause is chosen by cost (for ranges and sets of terms, the cost of [section 5.3](03-CQL.md)); the other
+  clauses verify candidates from doc values where they have them.
 - For each hit the replica reads the row with the JSON column, applies the matcher and returns the row as stored.
   A rejected candidate does not count against the tombstone thresholds of the read.
 - One searcher per request, released when the iterator closes; never kept across pages. A query takes its reader
@@ -152,7 +184,7 @@ treated as failed.
 - **Bounds.** The readers are wrapped so that the read's deadline interrupts term enumerations and point
   traversals. Two guardrails end **one request**, not the query: `max_docs_visited` and `max_rejected_candidates`
   (candidates read and rejected by the matcher; accepted rows are not counted). When one is reached at the end of a
-  token the replica answers with the rows it has and its stop position, and the coordinator continues from there
+  token the replica answers with the rows it has and its stop position, and the coordinator continues it from there
   until the page is full or the statement's deadline passes; then the query times out. Work that a clause does for a
   whole segment, such as building a set, is not counted: a continuation would repeat it. Returning a short page to
   the client instead is a later change: the pager takes a page below its size as the end.
@@ -179,7 +211,7 @@ sequenceDiagram
   participant C as coordinator
   participant R as one replica per range
   participant B as replicas of each key
-  C->>R: search: filter, sort, start position, exact ranges, share of K
+  C->>R: search: filter, sort, page start, exact ranges, share of K
   R-->>C: entries (sort key or score, token, key), bound, excluded ranges
   C->>R: excluded ranges, to another replica
   loop until LIMIT rows are verified and no better one can exist
@@ -199,6 +231,9 @@ then its key bytes. Positions are total: two entries never tie.
    assignable replica fails the query with `INDEX_NOT_AVAILABLE`.
 2. **Every answer states its bound**: "exhausted", or the position up to which it is complete. All that the replica's
    index holds for the ranges of the attempt, up to the bound, is in the entries sent so far; nothing is known after it.
+   **In a sort by path, a bound that is not "exhausted" lies strictly after the position the request started from**, so
+   every request makes progress. An answer that breaks this is a failed attempt: the coordinator logs the replica and
+   the index, and the ranges go to another replica, or the query fails.
 3. **The frontier** is the lowest bound over all the ranges of the query. A range not answered yet has the start
    position as its bound. **Only entries up to the frontier may be used.** An entry after it may be preceded by one that
    a truncated replica has not sent.
@@ -209,11 +244,14 @@ then its key bytes. Positions are total: two entries never tie.
    one rack of 16 nodes and `LIMIT 10000` that is about 1,030 entries per node, 16,500 in all, instead of 11,000 per
    node.
 2. **Merge** the entries by position and compute the frontier. The first `skip` entries up to the frontier are passed
-   over without reading their rows.
-3. **Verify** the entries up to the frontier in order, in windows of at most `fetch_window` (default 128) keys:
-   fetch the row, apply the matcher, recompute the sort keys from the row. A row that does not match is dropped. A
-   row that matches is **verified** at its recomputed position; one that lies before the start of the page is
-   dropped.
+   over without reading their rows; the page then starts after the last of them.
+3. **Verify** the entries up to the frontier in order, in windows of the rows still missing plus `fetch_margin`, at most
+   `fetch_window` (default 128) keys; the window doubles, up to that maximum, after one that dropped more than half of
+   its rows. For each key: fetch the row, apply the matcher, recompute the sort keys from the row. A row that does not
+   match is dropped. A row that matches is **verified** at its recomputed position; one that lies before the start of
+   the page is dropped. Only the best `LIMIT` verified rows are kept: whatever lies after the `LIMIT`-th one, a verified
+   row or an entry, is dropped at once, since that row can only move earlier. The key of a verified row stays among the
+   keys seen.
 4. **Stop** when `LIMIT` rows are verified and neither the frontier nor any entry still to verify lies before the
    `LIMIT`-th verified row; or when every attempt is exhausted and every entry verified. The first `LIMIT` verified
    rows, in order of recomputed position, are the answer.
@@ -224,7 +262,10 @@ then its key bytes. Positions are total: two entries never tie.
 
 - A replica keeps no state between two requests: a continuation is a new search that starts after a position. A key
   that comes back at another position, because its document changed meanwhile, is used once.
-- When a replica fails between two requests, another one continues its ranges from the same bound.
+- When a replica is replaced between two requests, because it failed or reports a range as not indexed, the ranges
+  **start again from the start of the page** on the other one, with a first share, and the keys already seen are
+  ignored. The bound of one replica means nothing on another: a row that one still has at a stale position after the
+  bound can be, correctly, before the bound on the other, and neither would send it.
 - **By score.** Scores differ between replicas and refreshes, so a continuation of a BM25 or vector search asks the
   replica again, from the start, for more entries, and the coordinator ignores the keys it has already seen. When the
   replica is replaced, its entries that are not verified yet are dropped and its ranges start again. The largest
@@ -240,7 +281,10 @@ node-wide (a statement waits for it briefly, then fails with `INDEX_OVERLOADED`)
 - each request carries a byte limit: the free part of the space divided by the requests being sent. A replica that
   reaches it answers with a lower bound, and at least one entry;
 - an entry is freed when it is verified or dropped. If the space is still full, the entries furthest in the order are
-  discarded and the bound of the attempts they came from moves back to their last entry kept;
+  discarded and the bound of the attempts they came from moves back to their last entry kept, or to where the request
+  started when none is. An entry marked **out of place** (below) is never discarded and does not count as the last one:
+  the index of the replica holds it elsewhere, so a continuation would not send it again. The key of a discarded entry
+  is not one of the keys seen;
 - an entry is about 320 bytes with one string sort path, so `LIMIT 10000` needs 5 MB of entries, and a few more
   under skew. The rows of the answer count too: the JSON column of a verified row is freed when the statement does
   not select it. When the verified rows alone exceed the space the query fails with `INDEX_RESULT_TOO_LARGE`, which
@@ -265,7 +309,8 @@ node-wide (a statement waits for it briefly, then fails with `INDEX_OVERLOADED`)
 | table id, expression | the bytes of the custom expression, with the fingerprint (section 10.1) |
 | kind | sort, BM25, vector, count, aggregation |
 | ranges | the exact token ranges of the attempt |
-| start | absent, or a position: only entries strictly after it are wanted. Sort only |
+| page start | absent, a position, or a cursor (sort keys, token, key or its hash): only entries whose **current** position is after it are wanted. Sort only |
+| continue after | absent in the first request to an attempt, then its bound: only entries whose position **in the index** is after it are examined. When it is present the documents without a usable sort key are not read again. Sort only |
 | max entries, max bytes | the limits of this answer |
 | accept incomplete | false: incomplete ranges are left out and listed; true: they are searched |
 | nowInSec | of the statement: replicas and matcher must agree on what is expired |
@@ -276,22 +321,23 @@ node-wide (a statement waits for it briefly, then fails with `INDEX_OVERLOADED`)
 | Field | Content |
 | :--- | :--- |
 | version | one byte |
-| excluded ranges | (range, reason, index) for each sub-range **not** searched. The index is the vector index when the report holds for it alone (section 10.6). Reasons: `NOT_INDEXED`, `INCOMPLETE` (only when incomplete ranges are not accepted), `NOT_OWNED` (the node does not replicate it, or no longer) |
-| incomplete ranges | the sub-ranges searched although incomplete, with the index as above |
-| entries | in order: sort key of each path or score; token; key; vector id for a vector search |
-| bound | "exhausted", or a position. It can lie **after** the last entry, when the replica examined and dropped the following ones |
+| excluded ranges | (range, reason, scope) for each sub-range **not** searched. The scope is all queries, sorts by path, or one vector index (section 10.6). Reasons: `NOT_INDEXED`, `INCOMPLETE` (only when incomplete ranges are not accepted), `NOT_OWNED` (the node does not replicate it, or no longer) |
+| incomplete ranges | the sub-ranges searched although incomplete, with the scope as above |
+| entries | in order: sort key of each path or score; token; key; vector id for a vector search; for a sort, the mark **out of place**: the index of the replica has the document at another position, or without a sort key |
+| bound | "exhausted", or a position. It can lie **after** the last entry, when the replica examined and dropped the following ones. With the note "search stopped", "exhausted" means that the replica cannot find more, not that there is no more |
 | partial result | of a count or an aggregation (section 11), with the documents that could contribute only in part |
-| notes | code and count, turned into client warnings: documents without a usable sort key or score that were left out |
+| notes | code and count, turned into client warnings: documents without a usable sort key or score that were left out; "search stopped": a vector search ended by `vector_max_visits` or the deadline before it found the entries asked for ([section 14.2](07-SEARCH.md)) |
 | counters | segments, documents visited, rows read, time queued, time searching: for tracing and metrics |
 
 | | |
 | :--- | :--- |
 | Threads | never the read stage. The verb handler only admits the request; its segments run on the search executor (`search_threads`, half of the cores by default), and the last one sends the answer. Segments of different requests take turns, and one request holds at most half of the threads. Segments of a vector search run on their own executor (`vector_search_threads`) |
 | Admission on the replica | `search_max_concurrent` slots; a request costs the part of the node's ranges it covers, at least an eighth of a slot. Beyond, it waits at most `search_queue_timeout` (default 250 ms), then answers `INDEX_OVERLOADED`. A vector request takes no slot: it is admitted by its estimated cost ([section 14.2](07-SEARCH.md)) |
-| Overload at the coordinator | the ranges of overloaded attempts are given to other replicas **once** per statement; a second overload fails it with a read failure of reason `INDEX_OVERLOADED`. It is not the protocol's overloaded error, which drivers retry on the next coordinator. A coordinator runs at most `search_max_statements` (default 128) search-verb statements |
+| Overload at the coordinator | the ranges of overloaded attempts are given to other replicas **once** per statement; a second overload fails it with a read failure of reason `INDEX_OVERLOADED`. It is not the protocol's overloaded error, which drivers retry on the next coordinator |
+| Admission at the coordinator | a statement holds a thread of the native request stage until it ends, so their number is limited: `search_max_statements` (default a quarter of `native_transport_max_threads`, 32) sorted, BM25 and vector statements, and `aggregation_max_statements` (default 8, at most an eighth of those threads and at least 1) counts and aggregations. Beyond, the statement fails at once with `INDEX_OVERLOADED`. Values set by the operator whose sum passes half of `native_transport_max_threads` are refused, at startup and at runtime |
 | Slow attempts | the rule of section 10.3, with the same `search_max_moved`; the unit of choice is the whole attempt: either its own answer or those of all its substitutes, whichever is complete first |
 | Not supported | `NODE_LOCAL`, `SERIAL` and `LOCAL_SERIAL`, transient replicas: rejected |
-| Metrics | per kind: statements, attempts, continuations, moved attempts, overloaded answers, entries received and dropped, rows fetched, incomplete ranges used, latency of search and fetch, time queued |
+| Metrics | per kind: statements, attempts, continuations, moved attempts, overloaded answers, entries received and dropped, rows fetched, incomplete ranges used, latency of search and fetch, time queued, stale entries of a supplier that read repair will not correct |
 
 **Excluded and incomplete ranges.** A replica searches everything it was asked for except the ranges it lists as
 excluded, so entries and partial results never have to be split afterwards and nothing is counted twice. The
@@ -308,14 +354,16 @@ freshness, read repair, speculative retry. The reads carry no row filter: the ma
 after reconciliation, so replica filtering protection is not involved.
 
 - **The replica that supplied the entry is always contacted**, and is the one asked for the data while the others give
-  digests. At `ONE` and `LOCAL_ONE` it is the only one; another replica is asked when it does not answer within the
-  table's speculative retry delay. So a row that only the searched replica has is found, and read repair reaches the
-  replica whose index is behind.
+  digests. At `ONE` and `LOCAL_ONE` it is the only one. Another replica is asked when it does not answer within the
+  table's speculative retry delay, or within a tenth of the read timeout when there is none (`speculative_retry` of
+  `NEVER`, `EACH_QUORUM`), and at once when it is marked down. So a row that only the searched replica has is found, and
+  read repair reaches the replica whose index is behind.
 - **Stale keys.** When the merged row does not match, or has another position than the entry, and the supplier's digest
   or data agreed with the result, the coordinator reports the key to the supplier: its base row is right and its
   index is not. When the supplier's version was older nothing is reported: read repair writes the row, and the write
   path updates the index. A stale entry is therefore paid for until the supplier has refreshed, not by every
-  query.
+  query. The exception is a table with `read_repair = 'NONE'`: there the older version of the supplier stays, and every
+  query pays for the entry until a hint or a repair brings the write. A metric counts these entries.
 - **Time.** The statement has one budget, the range timeout; the first fetch must start with at least `fetch_min_time`
   left or the query fails early with a timeout.
 
@@ -326,21 +374,27 @@ after reconciliation, so replica filtering protection is not involved.
   reads its local base row, applies the matcher and gives the entry its current position, or drops it. A work queue
   that consumes the head of its sort (`status = pending` by `createdAt`) is served correctly this way: the consumed
   rows are dropped on the replica that indexed the change. Dropping without reading would hide rows whose update
-  left the position unchanged. An entry whose current position lies after the bound is sent all the same, and used
-  when the frontier reaches it.
+  left the position unchanged. An entry whose current position differs is marked out of place; when that position is
+  after the page start it is sent, even if it lies before "continue after" or after the bound, and used when the
+  frontier reaches it.
 - **Documents without a usable sort key.** A document cut at the root may carry the "missing" key in place of its
   value; a placeholder and a rejected document ([section 6.6](04-WRITE-PATH.md)) have none. The search excludes them
   by their terms: `_trunc` "cut at the root", and `_recheck` without `_doc`. The replica reads those rows, inside its
-  ranges, and merges the ones that match and lie between the start and the bound at their computed position. Other
-  cuts do not affect sort keys, which are computed from the parsed document, and a legacy cell (`_recheck` with
-  `_doc`) has a valid key: both are sorted normally.
+  ranges and one at a time, for the **first** request of an attempt only, and sends all that match and lie after the
+  page start, those after the bound included, at their computed position and marked out of place. Neither the number of
+  entries nor the byte limit cuts them. Other cuts do not affect sort keys, which are computed from the parsed
+  document, and a legacy cell (`_recheck` with `_doc`) has a valid key: both are sorted normally.
 - **Documents without a usable score.** A BM25 sort leaves out the documents without indexed text (placeholders,
-  rejected documents, documents over `max_document_bytes`) and a note counts them. A text cut by `max_analyzed_tokens`
-  is returned with the score of its indexed tokens ([section 14.1](07-SEARCH.md)).
-- **Bound.** These reads count toward `max_recheck_rows` (default 1,000) per request. Placeholders beyond it make
-  their slices not indexed, as in section 10.3. Cut and rejected documents beyond it make their ranges **incomplete**
-  for this query: they exist on every replica and must not make a table unsortable. Superseded entries beyond it end
-  the answer: the bound is the last position examined.
+  rejected documents, documents over `max_document_bytes`) and a note counts them. Placeholders beyond
+  `max_recheck_rows` make their slices not indexed, as for a sort, so that another replica is searched after a crash. A
+  text cut by `max_analyzed_tokens` is returned with the score of its indexed tokens ([section 14.1](07-SEARCH.md)).
+- **Bound.** Two budgets per request, each of `max_recheck_rows` (default 1,000), so that one cannot use up the other:
+  - documents without a key. Placeholders beyond it make their slices not indexed, as in section 10.3. The cut
+    and rejected documents beyond it, or left when `max_recheck_bytes` (default 64 MiB) of such rows have been read, are
+    not read and make their ranges **incomplete** for sorts by path: they exist on every replica and must not make a
+    table unsortable;
+  - superseded entries. Beyond it the answer ends: the bound is the last position examined, which is always after
+    the start.
 
 **Sort key.** Each sort path has one field, `o:<nonce>:<path>`, `o:p` for short, indexed as a keyword term **and** a
 sorted doc value: a type byte followed by an order-preserving encoding of the canonical value. The type bytes and test
@@ -402,21 +456,23 @@ There is no limit on the documents a search may visit: the deadline interrupts i
 | Element | Form |
 | :--- | :--- |
 | Sort key | the JSON value itself, `null` included; `{"$missing": true}` for a missing path; `{"$type": "object"}` or `{"$type": "array"}` for an object or an array. A string longer than `sort_key_bytes` may be cut by the client at any character after that many bytes |
+| Number, in a sort key or in a key | a JSON number, or `{"$number": "9007199254740993"}`: its text in a string, read as that number would be. Recommended from 2^53 up and for `decimal` keys, since clients that read numbers as `double` change them and the traversal would then repeat or skip rows. Accepted in `after` only |
 | Key, one column | the `_id` literal of [section 5.4](03-CQL.md) |
 | Key, several columns | an array with one literal per key column, in order, with the conversions of the same table |
 | Key longer than 1024 bytes, optional form | `{"$hash": "<128-bit hash, hexadecimal>", "$token": "<token as a string>"}` |
 
-The token is computed from the key and never sent as a JSON number, which clients that read numbers as `double`
-would corrupt. A search from a cursor starts at its sort keys and token included, and drops the keys up to the
-cursor's own (with the hash form, up to and including the key that has this hash).
+The token is computed from the key and never sent as a JSON number, for the same reason. A search from a cursor starts
+at its sort keys and token included, and drops the keys up to the cursor's own (with the hash form, up to and including
+the key that has this hash).
 
 - **Route.** `"route": "new"` on the first page returns a client warning of the exact form
   `json_index.route=<value>`; sending the value back as `"route"` on the next pages searches the same replicas while
   they are available. The value is `rack:<name>` or `seed:<number>`, below.
 - **Pages are not a snapshot.** A row whose indexed sort value is stale on the replica searched is dropped on the
-  page where the index puts it, unless its real position is on that page too; when it lies before the cursor
-  afterwards the traversal never returns it. A row updated to a later position after it was returned comes back again.
-  Pinning the route narrows both; reported stale keys shorten them.
+  page where the index puts it, unless its real position is on that page too. A later page returns it only when its
+  position is after the cursor **and** the index of the replica searched has been refreshed before that page: until then
+  the index still has the row before the cursor, and the traversal misses it. A row updated to a later position after it
+  was returned comes back again. Pinning the route narrows both; reported stale keys shorten them.
 - Rejected with `sort`: aggregates, `GROUP BY`, `DISTINCT`.
 
 **Routing: one copy of the data, on as few nodes as possible.** Each range must be searched once, and the
@@ -448,8 +504,9 @@ Queries whose cost per node is fixed and small gain nothing from more nodes ([se
 
 **Tests** that this section requires: ranges with very unequal shares of the best rows; more stale entries at the head
 than the first share; a work queue consumed at its head, and a bulk delete of the newest rows, under a constant
-query load; a replica lost between two continuations; excluded ranges in counts; `LIMIT 10000` with all rows on one
-node; every cursor form.
+query load; `max_recheck_rows` placeholders together with superseded entries; an entry out of place when the space of
+the coordinator is full; a replica lost between two continuations, with a row stale on one of the two; excluded ranges
+in counts; `LIMIT 10000` with all rows on one node; every cursor form.
 
 ### 10.5 Consistency levels
 
@@ -461,6 +518,7 @@ node; every cursor form.
 | `EACH_QUORUM` | as `QUORUM`; when the queryable replicas are too few in total the read fails with an index reason, when one datacenter alone lacks them it is an unavailable error | as a base read | as a base read, the supplier included |
 | `ALL` | fails while any replica is building | as a base read | as a base read |
 | `SERIAL`, `LOCAL_SERIAL` | runs as `QUORUM` / `LOCAL_QUORUM` without Paxos | linearizable, one key | rejected |
+| `NODE_LOCAL` (debugging only, behind a system property) | rejected: it runs without a coordinator, so nothing would continue a search from its stop position | as a base read | rejected |
 
 - The **search** of a search-verb query reads one replica per range at every level (guarantee 2).
 - When too few replicas have a queryable index the read fails with `INDEX_NOT_AVAILABLE` or
@@ -472,7 +530,8 @@ node; every cursor form.
   serving.
 - `degraded_index_reads` (node-wide, per table, or `"degraded": true` in the expression) lets a coordinator serve
   a range of an unsorted filter from fewer queryable replicas than the level asks, with a client warning and a metric.
-  It lowers the effective level and is listed in guarantee 2.
+  It lowers the effective level and is listed in guarantee 2. `"degraded": true` together with `"strict": true` is an
+  error; `"strict": true` alone wins over the setting.
 - No level gives read-your-writes inside the refresh window for a filter query.
 
 ### 10.6 Index status
@@ -483,29 +542,39 @@ node; every cursor form.
 
 | Report | Causes | What the coordinator does |
 | :--- | :--- | :--- |
-| **Not indexed**: the replica may lack rows that a base read on it would find | a failed shard or one rebuilt from nothing; a shard with a **gap** ([section 6.5](04-WRITE-PATH.md)); ranges received by any ownership change (bootstrap, replace, decommission, `removenode`, `move`, `nodetool rebuild`); **large** additions by `nodetool import`, `refresh` or `sstableloader`, of sstables the journal never saw, and of rows that survive a truncate; more placeholders than `max_recheck_rows`; a journal being rebuilt | never uses it: the replica counts as down for the range |
-| **Incomplete**: the replica may lack rows it received late, or few rows | sstables received by repair; the same additions when **small**; a covered sstable that disappeared; for a sort, too many cut or rejected documents (section 10.4) | prefers other replicas; uses it with a client warning, or fails with `"strict": true` |
+| **Not indexed**: the replica may lack rows that a base read on it would find | a failed shard or one rebuilt from nothing; a shard with a **gap** ([section 6.5](04-WRITE-PATH.md)), one paused for lack of disk space included; ranges received by any ownership change (bootstrap, replace, decommission, `removenode`, `move`, `nodetool rebuild`); **large** additions by repair, `nodetool import`, `refresh` or `sstableloader`, of sstables the journal never saw, and of rows that survive a truncate; more placeholders than `max_recheck_rows`; a journal being rebuilt | never uses it: the replica counts as down for the range |
+| **Incomplete**: the replica may lack rows it received late, or few rows | the same additions when **small**, as those of a regular repair; a covered sstable that disappeared; for a sort, too many cut or rejected documents (section 10.4) | prefers other replicas; uses it with a client warning, or fails with `"strict": true` |
 
-  The source of the sstables decides. For the additions reported by size, `large_import_percent` does; for the
+  The source of the sstables decides. For the additions reported by size, `large_import_percent` (default 1) does, and
+  for repair `large_repair_percent` (default 10): a repair that restores a lost disk brings whole ranges. For the
   survivors of a truncate, one `build_window_bytes` ([section 12](05-BUILDS-LIFECYCLE.md)). Both levels are read from
   the pending set ([sections 9.2, 9.3](05-BUILDS-LIFECYCLE.md)).
 - **For one vector index only.** A range can be indexed in Lucene while its vectors are not in the store yet
   ([section 14.2](07-SEARCH.md)). Its report then carries the name of the vector index, and only queries sorted by that
   index use it; the range serves every other query.
+- **For sorts by path only.** Too many cut or rejected documents make a range incomplete for these queries (section
+  10.4).
 
 - **Per node, gossiped**: the JSON indexes of a table become not queryable on a node when more than
-  `max_unindexed_percent` (default 25) of its token span is not indexed, when the journal cannot be written, or
-  when the index is disabled. A node that has just bootstrapped is in this state until most of its ranges are built.
+  `max_unindexed_percent` (default 25) of its token span waits for a **first build** or for the build of the ranges
+  received by a **bootstrap** or a replace, when the journal cannot be written, or when the index is disabled. A node
+  that has just bootstrapped is in this state until most of its ranges are built. Failed shards, gaps and every other
+  cause of the table above are not counted: with 4 shards on a node, or one disk of two lost, the node keeps serving
+  the rest.
 
 **Remembered ranges.** A coordinator remembers the ranges reported by each peer, with their kind, for
 `range_status_ttl` (default 10 s), in the JSON index group of the table; at most 10,000 ranges per table, the oldest
-dropped first. A report for one vector index is kept under that index. A normal answer for a range removes it, and the
-first query after the expiry asks the replica again, so a repaired range returns to service within that time.
+dropped first. A report is kept with its scope (all queries, sorts by path, one vector index) and only queries of that
+scope use it. A normal answer for a range removes the reports of the scopes that apply to the query answered, so a
+filter does not erase what a sort needs. The first query after the expiry asks the replica again, so a repaired range
+returns to service within that time.
 
 - They are used **before** the contacts are chosen, through a new method of the query plan,
-  `filterReplicas(range, endpoints)` (default: no change), called for each range after the filter by status: a
-  replica that lacks part of the range as "not indexed" is removed, one that is incomplete goes last. When too few
-  are left for the level, the remembered ranges are ignored and the replicas are asked.
+  `filterReplicas(keyspace, consistencyLevel, range, endpoints)` (default: no change), called for each range after the
+  filter by status: a replica that lacks part of the range as "not indexed" is removed, one that is incomplete goes
+  last. When too few are left for the level (per datacenter for `EACH_QUORUM`), the replicas removed because of a
+  remembered range are put back and asked. The same method removes a replica whose release does not know the index
+  ([section 5.2](03-CQL.md)); that one is never put back.
 - Adjacent ranges whose replicas have different remembered states are not merged into one plan.
 - The search verb uses the same memory for its cover, and to ask directly with "accept incomplete" when every replica
   of a range is known to be incomplete.
@@ -516,12 +585,12 @@ index **manages its own build status** (`Index.managesOwnBuildStatus()`, [sectio
 
 | State of the index on the node | Code | Reason a client sees |
 | :--- | :--- | :--- |
-| starting, first build, more than `max_unindexed_percent` not indexed | `FULL_REBUILD_STARTED` | `INDEX_BUILD_IN_PROGRESS` |
+| starting, first build, more than `max_unindexed_percent` waiting for a first build or after a bootstrap | `FULL_REBUILD_STARTED` | `INDEX_BUILD_IN_PROGRESS` |
 | serving | `BUILD_SUCCEEDED` | |
 | disabled, failed, journal not writable, format not readable, lost a definition conflict ([section 5.1](03-CQL.md)) | `BUILD_FAILED` | `INDEX_NOT_AVAILABLE` |
 | dropped | `DROPPED`: the entry is removed | |
 
-The real state and its reason are in the virtual tables ([section 8.2](04-WRITE-PATH.md)).
+The real state and its reason are in `system_views.json_index_status` ([section 8.2](04-WRITE-PATH.md)).
 
 - **A release that does not know the index.** A node whose release no longer knows the index class registers a no-op
   index that is not queryable ([section 13](10-PROJECT.md)). A node of an older release is kept out by the version gates
@@ -533,7 +602,7 @@ The real state and its reason are in the virtual tables ([section 8.2](04-WRITE-
   indexes as `FULL_REBUILD_STARTED` (today that state has none, and peers keep the statuses of before the restart). They
   replace the old ones at every peer in the same step that marks the node restarted, so no peer uses an old status and
   none has to wait for a new one. The statuses are published once more after gossip has started, for a change made in
-  between. A node does this only when it has an index of a class that asks for it.
+  between. A node does this only when it has an index that manages its own build status.
 - The indexes become queryable when the shards are open and the placeholders are in place
   ([section 6.5](04-WRITE-PATH.md)): minutes, not a rebuild. By default a bootstrapping node joins when streaming
   ends, without waiting for the index ([section 9.2](05-BUILDS-LIFECYCLE.md)).
@@ -559,13 +628,18 @@ At the recommended density, up to **1 billion documents per node** ([section 18]
 roughly 300 to 2,000 segments. Estimates: a seek costs about 0.1 ms on NVMe when it is not cached and a few
 microseconds when it is; a scan of matches in memory was measured at 70 million documents per second and thread.
 
+The time of a filter that is not selective is that of the busiest replica. In a simulation of section 10.3 (48 nodes in
+three racks, RF 3, random tokens, mean of 30 rings) it reads, relative to the documents an average node holds, 0.7 at
+`ONE` and 1.2 at `QUORUM` with 16 tokens per node, 1.1 and 1.7 with 4 tokens. Each step of `max_docs_visited` adds a
+round trip, not included below.
+
 | Shape | Bounded by | At 1 billion documents per node |
 | :--- | :--- | :--- |
 | Partition key, `_id` equality or small `$in` | the keys | base reads only |
 | Filter that fills its page quickly | the page and the few ranges read | independent of density |
 | Selective filter on dedicated paths | one or two seeks per segment, clause and window, on one thread | about 0.1 to 0.4 s with a cold cache, milliseconds with a warm one |
-| Broad clauses with few common rows | the matches of the lead clause, in steps of `max_docs_visited` | a lead clause of 5%: 50 million documents, 0.7 s on one thread |
-| Negations only, few rows qualify | the documents of the ranges | a full pass, about 14 s on one thread: longer than the default range timeout. Add a positive clause or raise the timeout |
+| Broad clauses with few common rows | the matches of the lead clause, in steps of `max_docs_visited` | a lead clause of 5%, 50 million documents, with 16 tokens per node: 4 steps, 0.5 s, at `ONE`; 6 steps, 0.8 s, at `QUORUM`; one thread per replica. With 4 tokens 0.8 and 1.2 s |
+| Negations only, few rows qualify | the documents of the ranges | 14 s of one thread for a full pass; with 16 tokens per node 10 s at `ONE` and 17 s at `QUORUM`, in 70 and 120 steps, where the default range timeout is 10 s. Add a positive clause or raise the timeout |
 | Ranges and large `$in` on catch-all paths | the matches of the clause in whole segments, repeated by each request | hundreds of milliseconds per 10 million matches: declare the path |
 | Sort, filter absent or dense | the term walk: a seek per segment, then about entries wanted / filter density | as a selective filter, on several threads; the same for few distinct values |
 | Sort, selective filter | the matches of the filter | 1 million matches: tens of milliseconds |
@@ -598,7 +672,8 @@ it, every valid document), an optional `token()` range. Rejected: other selected
 - **Concurrency.** At most `aggregation_max_concurrent` (default 1; 2 is the largest value recommended) such
   requests run on a node, apart from the slots of the other searches, on at most `aggregation_threads` (default half
   of `search_threads`) threads of the search executor. Up to `aggregation_max_queued` (default 16) more wait, until
-  their deadline; beyond, the replica answers `INDEX_OVERLOADED`.
+  their deadline; beyond, the replica answers `INDEX_OVERLOADED`. A coordinator runs at most
+  `aggregation_max_statements` of these statements (section 10.4).
 - **Memory.** `aggregation_space` per request on the replica, `search_merge_space` on the coordinator.
 
 **Cancellation and retry.**
@@ -608,15 +683,17 @@ it, every valid document), an optional `token()` range. Rejected: other selected
   computing for nobody.
 - A partial result covers all the ranges of its attempt except the excluded ones it lists, and cannot be split. An
   attempt that fails gives its **whole** set of ranges to other replicas, and its late answer is discarded.
-- An attempt is moved for slowness only under the rule of section 10.3 (at most `search_max_moved` unanswered, with
-  `aggregation_timeout` as the timeout of the statement). The first complete side wins, as a whole, and the other is
-  cancelled. When many nodes are still working the coordinator waits: restarting them elsewhere would double the load.
+- An attempt is moved for slowness only under the rule of section 10.3 (at most `search_max_moved` unanswered, once per
+  range, with `aggregation_timeout` as the timeout of the statement). The first complete side wins, as a whole, and the
+  other is cancelled. When many nodes are still working the coordinator waits: restarting them elsewhere would double
+  the load.
 - Ranges reported incomplete follow section 10.4: another replica, else a warning, or a failure with `"strict": true`.
 
 **Count.** `SELECT json_index_count(doc) FROM t WHERE expr(...)` returns the number of index documents that match
 the filter, summed over the segments. It is approximate: it reflects the refresh lag, stale and `_late` entries
 ([section 7](04-WRITE-PATH.md)), the one replica read per range, and the candidates that the matcher would reject
-(lossy strings, `_trunc` documents, placeholders). `SELECT count(*)` is checked against the base rows and bounded
+(lossy strings, `_trunc` documents, placeholders). A text over `max_document_bytes` is counted even when it is not
+valid JSON, since it is not parsed. `SELECT count(*)` is checked against the base rows and bounded
 ([section 5.2](03-CQL.md)); it is still subject to guarantee 2.
 
 - **Without a filter no posting is read**: per segment, the live documents inside the request's doc-id intervals are
@@ -629,7 +706,8 @@ the filter, summed over the segments. It is approximate: it reflects the refresh
 - **Arrays are flattened, for aggregations only**: the fields hold the scalars reachable at `p` with arrays traversed
   at any level. `an:p` has the numbers, `at:p` the dates, and `as:p` every scalar but null, with its type
   ([section 4.7](02-DOCUMENT-MODEL.md)); strings longer than `max_exact_bytes` share the bucket of their prefix. A
-  numeric aggregation counts a document once per value; a terms aggregation once per distinct value.
+  metric (`sum`, `avg`, `min`, `max`, `stats`, `value_count`, percentiles) takes every value of a document; an
+  aggregation with buckets counts a document once per bucket.
 - **No global ordinals.** A terms aggregation counts per segment: a dense array when the segment has few distinct
   values, otherwise a hash map, both under `aggregation_space` per request; segments are merged by term bytes.
   A request that would exceed the budget fails with `INDEX_RESULT_TOO_LARGE`.
@@ -647,15 +725,15 @@ the filter, summed over the segments. It is approximate: it reflects the refresh
 
 | Aggregation | Partial result of a replica | Merge | Error |
 | :--- | :--- | :--- | :--- |
-| count, sum, min, max, avg, stats | count, sum, min, max | sums and extremes | `double` arithmetic |
+| count, sum, min, max, avg, stats | count, sum, min, max; for `min` and `max` also the extreme date | sums and extremes | `double` arithmetic |
 | terms | the top `shard_size` buckets with typed keys, the count of the last one, the count of the others | sum per key | reported per bucket and in total, as OpenSearch |
 | histogram, date histogram | counts per bucket | sum per bucket | none |
 | cardinality | HyperLogLog sketch | sketch union | sketch error |
 | percentiles | a log-bucketed sketch over the sign, exponent and leading mantissa bits of the `double` | bucket sums | 1% relative, on any range of values |
 
 HDR histograms were measured unusable here: one that recorded 1e-9 throws on 1e12. Mixed types at a path: numeric
-aggregations read `an:p`, date ones `at:p`, terms and cardinality aggregations read `as:p` and keep typed keys.
-Sketches carry a format version; HyperLogLog comes from a library already in the build.
+aggregations read `an:p`, date ones `at:p`, `min` and `max` both, terms and cardinality aggregations read `as:p` and
+keep typed keys. Sketches carry a format version; HyperLogLog comes from a library already in the build.
 
 **Request.** `aggs` is an object: a name chosen by the client → `{"<kind>": { parameters }}`, with exactly one kind.
 An unknown kind or parameter, a nested `aggs` and an empty `aggs` are errors, and so is a `field` that is not a sort
@@ -663,8 +741,8 @@ path.
 
 | Kind | Parameters besides `field` (required) |
 | :--- | :--- |
-| `value_count`, `sum`, `min`, `max`, `avg`, `stats` | none. They cover the numbers at the path; `value_count` is their count |
-| `terms` | `size`: buckets returned, default 10, at least 1. `shard_size`: buckets asked from each replica, at least `size`, default above |
+| `value_count`, `sum`, `min`, `max`, `avg`, `stats` | none. They cover the numbers at the path; `value_count` is their count. `min` and `max` give the extreme **date** when no matching document has a number there. A client warning names the other types that the segments searched hold at the path and that were ignored |
+| `terms` | `size`: buckets returned, default 10, at least 1, at most `shard_size`. `shard_size`: buckets asked from each replica, default above, at most `aggregation_max_buckets` |
 | `histogram` | `interval` (required): a number above 0. The key of a bucket is `floor(value / interval) × interval` |
 | `date_histogram` | `interval` (required): a string, a whole number above 0 and a unit, `ms`, `s`, `m`, `h` or `d` (`"1d"`). Fixed lengths from the epoch, in UTC; there are no calendar intervals |
 | `cardinality` | none |
@@ -673,7 +751,7 @@ path.
 **Result.** `json_index_aggs` returns one row with one `text` cell, in the form of an OpenSearch response:
 
 ```json
-{ "hits": {"total": {"value": 1200, "relation": "eq"}},
+{ "hits": {"total": {"value": 1200}},
   "partial_documents": 0,
   "aggregations": {
     "by_name": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 1100,
@@ -683,11 +761,12 @@ path.
     "p95":     {"values": {"95.0": 180.0}} } }
 ```
 
-- `hits.total.value` is the number of documents that match the filter; `partial_documents` is the number of those that
+- `hits.total.value` is the number of documents that match the filter, approximate as the count above, so OpenSearch's
+  `relation` is not returned; `partial_documents` is the number of those that
   contribute only in part or not at all.
 - `value_count`, `sum`, `min`, `max`, `avg` and `cardinality` return `{"value": x}`. Without any value `min`, `max`,
-  `avg` and the percentiles are `null`, the others 0.
+  `avg` and the percentiles are `null`, the others 0. A `min` or `max` over dates is `{"value": {"$date": n}}`.
 - Terms buckets are in descending order of `doc_count`, ties by key. A key is the JSON value itself, with its type; a
   date is `{"$date": n}`.
-- Histogram buckets are in ascending order of key, and empty ones are not returned. A document counts once per bucket.
+- Histogram buckets are in ascending order of key, and empty ones are not returned.
   More than `aggregation_max_buckets` buckets in all fail the request with `INDEX_RESULT_TOO_LARGE`.

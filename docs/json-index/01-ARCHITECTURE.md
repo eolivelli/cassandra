@@ -16,7 +16,7 @@ limitations under the License.
 
 # JSON index design: architecture, shards and guarantees
 
-Part of the JSON index design (draft 9): start with the [overview](DESIGN.md), which maps every section to its
+Part of the JSON index design (draft 10): start with the [overview](DESIGN.md), which maps every section to its
 document. This document holds sections 2, 3; section numbers are shared by all the documents.
 
 ## 2. Table restrictions
@@ -32,8 +32,9 @@ document. This document holds sections 2, 3; section numbers are shared by all t
 | the memtable type flushes and replays the commit log (`PersistentMemoryMemtable` is rejected) | statement |
 | the table has no materialized view (a view changes how streams and writes reach the table; not designed) | statement |
 | no custom `IndexBuildDecider` is configured (CNDB) | statement |
-| every node of the cluster runs a release that has the index, and `storage_compatibility_mode` is not before 5. An unknown minimum version is a rejection | statement |
+| every node of the cluster runs a release that has the index, and `storage_compatibility_mode` of the coordinator is not before 5. An unknown minimum version is a rejection | statement |
 | the operator has set `json_index.allow_create` on the coordinator of the statement | statement |
+| an index without `path`: the table has no document index yet. A path index: the table has a document index, on the same column | statement |
 | every feature the options use is in the releases of all the nodes ([section 5.1](03-CQL.md)). The first release accepts the document index only, without `sort_paths` | statement |
 
 **Where the rules are checked.**
@@ -47,7 +48,18 @@ document. This document holds sections 2, 3; section numbers are shared by all t
   options, and at `ALTER TABLE` (the memtable type, whose class is named in `cassandra.yaml`) and `CREATE MATERIALIZED
   VIEW` (always rejected) in a new default method of `Index`, which both statements ask of every index of the table
   ([section 13](10-PROJECT.md)). The option validation cannot see a view: it receives neither the keyspace nor the
-  view being created.
+  view being created. Outside daemon mode (`CQLSSTableWriter` applies the `CREATE INDEX` statements it is given) the
+  statement rules are skipped: the index is inert there (section 3) and only the table is needed.
+
+**Compatibility mode.** The shipped `cassandra.yaml` sets `storage_compatibility_mode: HCD_1`, which is before 5: with
+it no JSON index can be created, and the error message names the setting. The operator first moves the cluster to
+`UPGRADING` or `NONE` ([section 21](09-OPERATIONS.md)). Only the coordinator's own mode is checked. A node still in
+`HCD_1` is harmless: it runs a release that has the index, which reads and writes its files in the same way in every
+mode.
+
+**Two document indexes created at once** by two coordinators can both pass the rule. Every node resolves it as for path
+indexes ([section 5.1](03-CQL.md)): the index with the lowest id wins; the other owns no directory, handles no write,
+reports `BUILD_FAILED` with the reason, and stays failed when the winner is dropped. The operator drops it.
 
 While a JSON index exists, `ALTER TABLE` to an unsupported memtable type or to an encrypting compressor, adding a
 mask to the column, and `CREATE MATERIALIZED VIEW` on the table are therefore rejected. `cdc = true` is allowed:
@@ -62,11 +74,11 @@ load a schema that names the index class, and refuses a `cassandra.yaml` that ha
 is: every node up, drop the JSON indexes, check that the schema agrees and that every node removed its index, remove
 the section, then replace the binaries one node at a time ([section 21](09-OPERATIONS.md)). A node that missed the
 drop can start the old release only with the system property that ignores unknown index classes: it then registers a
-no-op index, which is never queryable ([section 13](10-PROJECT.md)).
+no-op index, and queries on it are kept away by the version gate per contacted replica ([section 5.2](03-CQL.md)).
 
 **Accepted with a client warning at `CREATE INDEX`**: a `gc_grace_seconds` below `max_hint_window`. A hint older
-than the smallest `gc_grace_seconds` of its tables is not applied, so a write that a replica refused or missed
-may stay missing on it, in the base table too, until read repair or repair.
+than the smallest `gc_grace_seconds` of its tables is not applied, so a write that a replica missed may stay missing
+on it, in the base table too, until read repair or repair.
 
 **Masked keys.** `_id` in an expression is a restriction on the partition key. When a partition key column is
 masked, an expression that uses `_id` in a filter or a sort is rejected with `UnauthorizedException` unless the
@@ -109,7 +121,11 @@ flowchart LR
 - **The engine.** Everything that touches Lucene types (documents, queries, collectors, merge policy and scheduler,
   analyzers, per-field formats) sits behind a Lucene-free interface, `ShardEngine`: apply a batch, commit, refresh,
   search an expression, count, aggregate, merge, split. It uses the same Lucene 9.8 jars as SAI
-  ([section 19](09-OPERATIONS.md)).
+  ([section 19](09-OPERATIONS.md)). From the first release it also has what vector search will need
+  ([section 14.2](07-SEARCH.md)): a commit takes and returns its user data
+  ([section 9.3](05-BUILDS-LIFECYCLE.md)), the list of the vector indexes maintained included; a document accepts named
+  `long` doc values; a placeholder copies `_vord:*` and `_vvh:*`; one doc value of every document of a commit,
+  tombstones included, can be read in token order.
 - **The journal** ([section 9.3](05-BUILDS-LIFECYCLE.md)) is the only durable state outside the Lucene commits and the
   vector stores.
 - **Only in a running node.** Outside daemon mode (offline tools, client mode, a table opened without its sstables)
@@ -122,24 +138,31 @@ heap and recovery time follow the size of one shard, not of the node. There is o
 data directory, not cut by size ([section 14.2](07-SEARCH.md)).
 
 - **Target size**: `shard_target_size` (default 64 GiB) or `shard_target_documents` (default 200 million), whichever
-  is reached first, with segments of at most `max_segment_size` (5 GiB): 30 to 60 segments per shard. A node with 2 TB
-  of index has 20 to 30 shards. Smaller shards multiply fixed costs: a refresh, a commit, a queue and reader state per
-  shard, and one seek per segment and clause per query. Lucene's limit of 2,147,483,519 documents per index is far
-  away.
+  is reached first, with segments of at most `max_segment_size` (5 GiB): 30 to 60 segments per shard. Through splits a
+  shard holds 0.75 to 2.5 targets, 1.5 on average: a node with 2 TB of index has about 20 shards. Smaller shards
+  multiply fixed costs: a refresh, a commit, a queue and reader state per shard, and one seek per segment and clause
+  per query. Lucene's limit of 2,147,483,519 documents per index is far away.
+- **The shards cover the whole ring.** The slices of the serving shards of a generation partition the full token ring,
+  and so do those of a generation being built. Cut points are chosen inside the ranges the node owns, and the slices
+  beside them extend to their neighbours. A write or a stream for a range the node did not own when the shards were cut
+  therefore always has a shard. The rule is checked at every `shards` record.
 - **Shards live on the data directories.** `DiskBoundaries` splits the node's token ranges across its data
   directories. The boundaries are used **to place new shards only**. They change on every ring change and when a
   directory is marked unwritable; existing shards do not move for that. A failed disk fails only the shards it
-  holds.
-- **Creation.** An empty table starts with `max(1, indexer_threads / data directories)` shards per directory, so that
-  indexing is parallel from the first write. This **initial count** is also a floor: merges of shards never go below
-  it. A generation built for an existing table starts with `size estimate / target` shards, cut from the ranges the
-  node owns, or the initial count when that is higher. `max_shards_per_node` is checked by splits and by the start of
-  a generation, and counts the shards above an eighth of `shard_target_size`; it never prevents the initial shards or
-  the opening of a shard.
-- **A bootstrapping node** opens the table before any stream exists, so it starts as an empty table does. When
-  streaming has ended, the size and the ranges of the received sstables are known: before their build starts, the
-  shards, which hold only the writes received meanwhile, are split at the tokens that give
-  `size estimate / target` shards. The splits under load that would follow otherwise are avoided.
+  holds. A node that owns no range yet has no boundaries: the ring is then cut evenly over the directories and their
+  shards.
+- **Creation.** An empty table starts with `max(1, min(8, indexer_threads) / data directories)` shards per directory: up
+  to 8 per table, at least one per directory, so that indexing is parallel from the first write. This **initial count**
+  is also a floor: merges of shards never go below it. A generation built for an existing table starts with
+  `size estimate / target` shards, or the initial count when that is higher. `max_shards_per_node` is checked by splits
+  and by the start of a generation, and counts the shards above an eighth of `shard_target_size`; it never prevents the
+  initial shards or the opening of a shard. The limit on mapped files has its own rule for the initial shards
+  ([section 12](05-BUILDS-LIFECYCLE.md)).
+- **A bootstrapping node** opens the table before any stream exists, so it starts as an empty table does, with the even
+  cut. When streaming has ended, the size and the ranges of the received sstables are known: before their build starts,
+  the shards, which hold only the writes received meanwhile, are cut again at the tokens that give
+  `size estimate / target` shards and placed by the boundaries, which exist by then. The splits under load that would
+  follow otherwise are avoided.
 
 **Changing shards.** Split, merge, relocation and the replacement of a shard by a rebuilt one all end with **one
 journal record that removes the old shards and adds the new ones** ([section 9.3](05-BUILDS-LIFECYCLE.md)).
@@ -196,8 +219,10 @@ that keeps queries correct.
 
 **Relocation** to another data directory happens on an operator command, or when the imbalance between directories
 passes `shard_relocation_imbalance`: pin a commit, copy its files, copy the segments written meanwhile, take a barrier
-for the last difference, commit, switch in the journal. A shard and its vectors share a data directory, so its live
-vectors are first copied to the vector store of the target directory ([section 14.2](07-SEARCH.md)).
+for the last difference, commit, switch in the journal. A shard and its vectors share a data directory: its live vectors
+and its entries of the backfill file are copied to the vector store of the target directory before the barrier, the
+difference under it, and the store of the target is synced before the switch in the journal
+([section 14.2](07-SEARCH.md)).
 
 **A shard is the unit of failure** ([section 6.6](04-WRITE-PATH.md)), and the node keeps serving the other shards'
 token ranges ([section 10.6](06-READ-PATH.md)). If a shard still reaches Lucene's limit, the shard is failed
@@ -241,17 +266,18 @@ vector use the report.
 | Case | Window | Told to the client |
 | :--- | :--- | :--- |
 | Refresh lag ([section 6.4](04-WRITE-PATH.md)) | the queue delay, plus up to `refresh_max_interval_ms` (5 s) | no; `"refresh": "wait_for"` avoids it |
-| The replica did not receive the write: it was down, or it refused the write because its index was overloaded ([section 6.3](04-WRITE-PATH.md)) | until hint delivery (hints are throttled: it can take hours), read repair or repair, as for a base read at `ONE` | no |
+| The replica did not receive the write: it was down, or the message was lost. A replica never refuses a write for the index ([section 6.3](04-WRITE-PATH.md)) | until hint delivery (hints are throttled: it can take hours), read repair or repair, as for a base read at `ONE` | no |
 | A write that waits as a refresh entry: a version tie, a loss to a late document, a memtable update that failed ([sections 6.2, 6.3](04-WRITE-PATH.md)) | until the entry is applied: its place in the queue | no |
-| A **gap**: writes the shard did not keep because its queue was full, it failed and was reopened, the index was disabled, or a flush stopped waiting for it | from the gap until its sstables are flushed and built | not indexed |
+| A **gap**: writes the shard did not keep because its queue was full, it failed and was reopened, it was paused for lack of disk space, the index was disabled, or a flush stopped waiting for it | from the gap until its sstables are flushed and built | not indexed |
 | A failed shard, or a shard rebuilt because its files are lost | until its build ends | not indexed |
 | More placeholders after a crash than a query may re-read ([section 10.3](06-READ-PATH.md)) | until the background refresh has replaced them: minutes | not indexed |
 | Sstables received by an ownership change: bootstrap, replace, decommission, `removenode`, `move`, `nodetool rebuild` ([section 9.2](05-BUILDS-LIFECYCLE.md)) | until their build ends: hours, more than a day for a dense node | not indexed |
-| Sstables received by repair | until their build ends: minutes to hours | incomplete |
+| Sstables received by repair | until their build ends: minutes to hours | incomplete, or not indexed when they are a large part of the data |
 | Import, refresh, `sstableloader`, a restore, files the journal never saw | until their build ends | not indexed, or incomplete when they are a small part of the data |
 | Rows that survive a truncate ([section 12](05-BUILDS-LIFECYCLE.md)) | until their build ends | the same |
 | A covered sstable that disappeared from the disk | until its range is reconciled ([section 9.3](05-BUILDS-LIFECYCLE.md)) | incomplete |
 | A datacenter being populated by `nodetool rebuild`, before the rebuild | as for base reads ([section 10.6](06-READ-PATH.md)) | no |
+| Sorted queries: an update moved the row to a sort position that is on a later page ([section 10.4](06-READ-PATH.md)) | until the index of the replica searched has been refreshed; a page that covers the new position before that misses it | no |
 | Rows the operator actions of [section 7](04-WRITE-PATH.md) resurrected in the base table | until the shard is rebuilt | no |
 | The purge ran with a clock far ahead ([section 7](04-WRITE-PATH.md)) | until the shard is rebuilt | no |
 | A client-chosen `nowInSec` in the past (protocol v5) | rows the purge pass already reduced to tombstones | no |
@@ -260,12 +286,12 @@ vector use the report.
 
 | Path | A row is missed when |
 | :--- | :--- |
-| Unsorted filter | **every** replica of the consistency level misses it. After a `QUORUM` write, a `QUORUM` query finds the row once the refresh lag has passed on one of the replicas that hold it, with one exception: rows that reached a replica only through repair streams or a small import are missing from its index until their build ends, so two such replicas can miss them together, with a warning |
+| Unsorted filter | **every** replica of the consistency level misses it. After a `QUORUM` write, a `QUORUM` query finds the row once the refresh lag has passed on **every** replica that holds it: at least one of them is contacted, and which one is not known. Exceptions: a write that waits as a refresh entry (a version tie, a loss to a late document, a failed memtable update), and rows that reached a replica only through a small repair or import, which are missing from its index until their build ends; two replicas can then miss the row together, in the second case with a warning |
 | Unsorted filter with `degraded_index_reads` ([section 10.5](06-READ-PATH.md)) | the replicas left after lowering the level of a range miss it; a client warning says so |
 | Any search-verb query | the **one** replica searched for its range misses it, at every consistency level. This is weaker than OpenSearch, where every in-sync copy holds every acknowledged write. An incomplete range is searched on a complete replica when there is one ([section 10.4](06-READ-PATH.md)); when every replica is incomplete the query answers with a warning, or fails with `"strict": true` |
 | Sorted query, BM25, vector: the fetch | the replicas of the fetch do not return the row at the statement's level. At `ONE` and `LOCAL_ONE` the row is read from **the replica that supplied the entry**, so one replica having the row is enough; another replica is asked, and may miss it, only when that one does not answer |
-| Sorted query | also when a write moved the row to an earlier position and the refresh has not shown it yet: the row is dropped where the index still puts it, and lies before the cursor afterwards. A new position later in the order is used at once ([section 10.4](06-READ-PATH.md)) |
-| Sorted query | also when more than `max_recheck_rows` documents without a sort key lie in the ranges of a replica (cut at the root because they bypassed the size limit, or rejected by Lucene, [section 6.6](04-WRITE-PATH.md)): the range is incomplete for that query, on every replica, until they are rewritten |
+| Sorted query | also when a write moved the row to an earlier position and the refresh has not shown it yet: the row is dropped where the index still puts it, and lies before the cursor afterwards. A row moved to a later position is returned at once when that position is on the page being built; otherwise a later page finds it only if the index of the replica searched has been refreshed before that page ([section 10.4](06-READ-PATH.md)). A client that pages faster than the refresh can miss a row that matched all the time |
+| Sorted query | also when more than `max_recheck_rows` documents without a sort key, or more than `max_recheck_bytes` of them, lie in the ranges of a replica (cut at the root because they bypassed the size limit, or rejected by Lucene, [section 6.6](04-WRITE-PATH.md)): the range is incomplete for that query, on every replica, until they are rewritten |
 | BM25 | also when the document is a placeholder ([section 6.5](04-WRITE-PATH.md)), with a client warning. A text cut at `max_analyzed_tokens` is found by its indexed tokens only, and ranked on them ([section 14.1](07-SEARCH.md)) |
 | Vector | also when the graph search does not reach it (recall below 1 is inherent), when the document is a placeholder whose vector has changed, or when its vector changed, between the write and the refresh that shows the new document ([section 14.2](07-SEARCH.md)) |
 

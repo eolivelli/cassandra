@@ -16,7 +16,7 @@ limitations under the License.
 
 # JSON index design: scalability
 
-Part of the JSON index design (draft 9): start with the [overview](DESIGN.md), which maps every section to its
+Part of the JSON index design (draft 10): start with the [overview](DESIGN.md), which maps every section to its
 document. This document holds section 18; section numbers are shared by all the documents.
 
 ## 18. Scalability
@@ -43,51 +43,69 @@ and not merged yet.
 | Per node | A: 1 billion documents of 1 KB, 20 paths, 12 nodes | B: 10 billion of 4 KB, 200 paths, 48 nodes | C: 16 billion of 1 KB, 20 paths, 48 nodes |
 | :--- | :--- | :--- | :--- |
 | Documents | 250 million | 625 million | 1 billion |
-| Machine: cores, NVMe data directories, RAM, heap | 16, 1, 64 GB, 31 GB | 32, 4, 128 GB, 31 GB | 32, 2, 192 GB, 31 GB |
+| Machine: cores, NVMe data directories, RAM, heap | 16, 1, 96 GB, 31 GB | 32, 4, 128 GB, 31 GB | 32, 2, 192 GB, 31 GB |
+| `indexer_threads` (the default, half of the cores) | 8 | 16 | 16 |
 | JSON (sstables taken at the same size) | 250 GB | 2.5 TB | 1 TB |
 | Index, merged: 0.95 KB per document at 20 paths, 2.2–3.5 KB at 200 | 240 GB | 1.4–2.2 TB | 0.95 TB |
 | Index, live | 300 GB | 1.7–2.7 TB | 1.2 TB |
-| Shards (between one and two targets of 64 GiB, and at least `indexer_threads`) | 4 | 13–39 | 9–17 |
+| Shards: 0.75 to 2.5 targets of 64 GiB, 1.5 on average, and at least the initial number ([section 3.1](01-ARCHITECTURE.md)) | 8 (the initial number) | 17–26 | 12 |
 | Disk: data + live index + its second copy during a generation build + 20% of the data for compaction + shards being split | 1.2 TB | 10 TB | 4.5 TB |
+| **Disk to buy**: the same + 2 × `min_free_space` on each data directory, the level where builds pause | 1.35 TB | 11 TB | 5 TB |
 | Page cache for keys and versions: 100 bytes per document, plus 2 of bloom filter | 26 GB | 65 GB | 102 GB |
-| Heap beside the budgets of [section 20](09-OPERATIONS.md): reader state, twice in a generation build | 20–40 MB | 0.7–2 GB, up to 4 GB | 0.1–0.2 GB |
+| Memory left for the page cache (rule below), sstables and other index files included | 57 GB | 89 GB | 153 GB |
+| Heap beside the budgets of [section 20](09-OPERATIONS.md): reader state; twice that in a generation build | 40 MB | 0.9–1.3 GB; up to 2.6 GB | 60 MB |
 | Heap: live-document and tombstone bitsets, 2 bits per document | 0.06 GB | 0.16 GB | 0.25 GB |
 | Sustained ingest assumed | 5,000 documents/s | 10,000 | 20,000 |
-| Full build, idle node | 1–3 hours | 7–11 hours | 2–5 hours |
-| Rebuild of one full shard, idle node: all the indexer threads (4, 8, 8) | 20–45 minutes | 15–30 minutes | 10–25 minutes |
-| Streaming of a new node, 8 senders at the default 24 MiB/s | 20 minutes | 3.5 hours | 1.4 hours |
+| Indexer threads busy at that rate; the same during a generation build, when each write is indexed twice | 4–9%; 8–19% | 19–31%; 38–63% | 8–19%; 15–38% |
+| Full build, idle node | 0.6–1.3 hours | 3.3–5.4 hours | 1.3–2.6 hours |
+| Rebuild per 64 GiB of shard, idle node, all the indexer threads | 11–23 minutes | 11–16 minutes | 11 minutes |
+| The largest shard, 2.5 targets (160 GiB) | 30–60 minutes | 30–40 minutes | 30 minutes |
+| Streaming of a new node at the default 24 MiB/s per sender: 4 senders on A, 8 on B and C | 40 minutes | 3.5 hours | 1.4 hours |
 
 - **Reader state** is about 50 MB per shard with 200 dedicated paths and a tenth of that with 20.
 - **Bitset copies.** A refresh copies the bitset of every segment that got a deletion. Updates spread over the
   whole key space touch every segment, so C copies up to 125 MB per refresh: raise `refresh_interval_ms` there.
 - **Builds** follow the formulas of [section 9.1](05-BUILDS-LIFECYCLE.md); under live load they take 2 to 5 times
-  longer. The merges of one full shard take at least 11 minutes at 400 MiB/s.
-- **A new node** joins when streaming ends; its ranges are not indexed until built, so the time without its index is
-  the streaming plus the build.
+  longer. The merges take at least 11 minutes per 64 GiB at 400 MiB/s, since a shard is on one directory: more indexer
+  threads do not go below that.
+- **Memory rule.** The memory left for the page cache is RAM − heap − `memtable_offheap_space` (a quarter of the heap by
+  default) − `file_cache_size` (512 MB) − the locked codes of vectors. The keys and versions must fit in it beside what
+  sstables and the frequent index files need. With 64 GB of RAM, deployment A would have 25 GB left, less than its keys.
+- **Tuning rule for wide documents.** A document of 200 paths costs 0.3 to 0.5 ms of indexer time, so B needs 3 to 5
+  threads for its writes alone, twice that in a generation build, and builds of ranges that are not indexed may take
+  half of the pool. Keep `indexer_threads` at 16 on such a node, whatever the default is.
+- **Senders.** With racks equal to RF and Cassandra's strict range movement a new node streams from the nodes of its own
+  rack: 4 on A, 16 on B and C, where 8 is a cautious figure.
+- **Time without the index of a node.** During a replace it is the streaming plus the build. During a bootstrap the old
+  owners serve until the node joins, so it is the build only.
 
 **Ingest.** The ceiling of a node is the lower of two:
 
 | Ceiling | Formula | A | B | C |
 | :--- | :--- | :--- | :--- | :--- |
-| CPU | `indexer_threads` / time per document (60–150 µs at 20 paths, 0.3–0.5 ms at 200) | 27,000–67,000/s | 16,000–27,000/s | 53,000–133,000/s |
+| CPU | `indexer_threads` / time per document (60–150 µs at 20 paths, 0.3–0.5 ms at 200) | 53,000–133,000/s | 32,000–53,000/s | 107,000–267,000/s |
 | Merges, updates only | `merge_live_share` × merge rate / (index bytes × 9 rewrites) | 29,000/s | 32,000–51,000/s | 59,000/s |
 
-Inserts are rewritten about 4 times instead of 9. The assumed rates leave room for the guaranteed share of builds
-and for a second index during a generation build, when each write is indexed twice. They need the keys in memory:
-one disk read per update divides the CPU ceiling by two or more.
+Inserts are rewritten about 4 times instead of 9. The assumed rates leave room for the guaranteed share of builds, and
+for a second index during a generation build: the table above has the share of the indexer threads in both cases. They
+need the keys in memory: one disk read per update divides the CPU ceiling by two or more.
 
 **TTL.** An expired document can be purged as soon as it expires when its TTL is longer than `index_gc_grace`,
 because its retention runs from the write time ([section 7](04-WRITE-PATH.md)): it is not kept as a tombstone. The
 cost is dead space that waits for merges, 10 to 25% of the index, and one full turnover of the index per TTL period in
 the merge rate.
 
-**Query cost per node.** 50 segments per shard; 10–50 µs per segment and clause when its terms are cached, 100 µs
-from disk; one thread per replica for unsorted queries. [Section 10.7](06-READ-PATH.md) gives what bounds each shape.
+**Query cost per node.** 50 segments per shard; 10–50 µs per segment, clause and token window when the terms are cached,
+100 µs from disk; one thread per replica for unsorted queries. A filter that is not selective takes the time of the
+busiest replica: 0.7 (`ONE`) to 1.2 (`QUORUM`) times a pass over the documents of an average node with 16 tokens per
+node. A selective filter needs a few windows per page ([section 10.3](06-READ-PATH.md)): multiply its two rows
+accordingly. With a cold cache one window is 40 ms on A, 85 to 130 on B and 60 on C, which gives the 0.1 to 0.4 seconds
+of [section 10.7](06-READ-PATH.md). That section says what bounds each shape.
 
 | Shape | A | B | C | When nodes are added |
 | :--- | :--- | :--- | :--- | :--- |
-| Selective filter, per clause | 2–10 ms | 7–100 ms | 5–43 ms | same latency, same throughput: every query costs every node this much |
-| the same for the whole cluster, with half of the cores | 1,200–6,000 queries/s | 250–3,700 | 550–5,300 | none |
+| Selective filter, per clause and window, terms cached | 4–20 ms | 9–65 ms | 6–30 ms | same latency, same throughput: every query costs every contacted node this much |
+| the same for the whole cluster at `QUORUM`, with half of the cores, one window. Every node is contacted, for a part of its ranges, and visits all its segments. At `ONE` with racks equal to RF one rack can be enough: up to three times more | 400–2,000 queries/s | 250–1,800 | 530–2,700 | none |
 | Filter that fills a page of 100 rows | about 10 ms | about 10 ms | about 10 ms | throughput grows with `N` |
 | Sort on one path, K = 10, no filter or a dense one, cold terms | 20 ms | 50–100 ms | 30 ms | same latency |
 | `json_index_count` with a filter that matches everything | 1 s | 1.1 s | 2 s | time and throughput improve with `N` |
@@ -100,9 +118,9 @@ The last two rows use `aggregation_threads` (4, 8 and 8 here) at 70 million docu
 
 | Limit | Rule |
 | :--- | :--- |
-| Memory | page cache left beside the sstables / 100 bytes. Beyond it every update reads the disk |
+| Memory | the memory left for the page cache (rule above) minus what sstables need, / 100 bytes. Beyond it every update reads the disk |
 | Recovery | the longest acceptable time without the index of a replaced node: streaming + full build |
-| Disk | data + 2 × live index + room for compaction and splits |
+| Disk | data + 2 × live index + room for compaction and splits + 2 × `min_free_space` |
 | Query shapes | 1 billion for every shape |
 
 Above 1 billion documents a node serves **point-like filters** well: `_id`, and selective or page-filling filters on
@@ -121,11 +139,12 @@ queries per second and the latency:
 | :--- | :--- | :--- |
 | Vectors | 125 million | 62.5 million |
 | Disk to plan, with dead vectors, logs and compactions | 1.5 TB | 0.75 TB |
-| Locked in memory: codes and ids | 49 GB: needs 192 GB of RAM with a 31 GB heap and the default `vector_codes_space` | 25 GB: fits 128 GB of RAM |
+| Locked in memory: codes and ids, with 20% dead vectors | 60 GB: needs 192 GB of RAM with a 31 GB heap and the default `vector_codes_space` | 31 GB: fits 128 GB of RAM |
 | Other per-vector data in the page cache | 6 GB | 3 GB |
 | Graph segments, at most 2 million vectors each with a 31 GB heap | 90 | 48 |
 | Build of all the graphs | 4–9 hours | 2–4 hours |
-| Changed vectors sustained, 8 build threads | 1,000–2,000/s | the same |
+| New vectors sustained, 8 build threads | 1,000–2,000/s | the same |
+| Changed vectors sustained: each one also leaves a dead one in a full segment, about 4 more constructions at `vector_compaction_dead_percent` 20 | 500–1,000/s | the same |
 
 - These come on top of the document index: size the memory of such a node for both.
 - A node with **one data directory** (striped disks) is recommended for a table where vectors dominate: each directory
@@ -143,7 +162,8 @@ a partition key is a scatter-gather:
 | Query | Nodes contacted | Effect of adding nodes |
 | :--- | :--- | :--- |
 | Filter that fills its page quickly | those of the first ranges | none |
-| Selective filter (few matches in the table) | every node, once, in one round | more requests per query; latency follows the slowest node, and up to `search_max_moved` slow nodes are replaced |
+| Selective filter (few matches in the table) | every node at `QUORUM`, down to one rack at `ONE`; one round, one request per node | more requests per query; latency follows the slowest node, and up to `search_max_moved` slow nodes are replaced |
+| Filter that reaches `max_docs_visited` on a node | the same; each node is continued from its own stop position | as many requests to a node as its own work has steps, so a query bound by data is faster with more nodes |
 | Sorted query, BM25, vector, `json_index_count`, aggregation | one copy of the data: one rack when racks equal RF (a third of the nodes at RF 3), else 56–71% of the nodes with 16 tokens | each node holds less, so a query bound by data is faster |
 
 - Throughput of queries whose work is proportional to the data is proportional to `N / D`: it grows with nodes
@@ -161,6 +181,9 @@ a partition key is a scatter-gather:
 - **Bootstrap and replace.** The node joins when streaming ends and builds afterwards
   ([section 9.2](05-BUILDS-LIFECYCLE.md)). Until the build ends its ranges have one index replica fewer. This time,
   with memory, bounds the density of a node.
+- **Expansion.** With racks equal to RF, two nodes of one rack never hold the same range, so the nodes of one rack can
+  be added and build together: the expansion takes one build per rack, not one per node ([section
+  21](09-OPERATIONS.md)).
 - **The other nodes** run cleanup, which for the index is one delete by token range per shard.
 - **Vnodes**: a replica receives its ranges in one request; the cost is in the coordinator's fan-out, and in the
   greedy cover when racks differ from RF.
@@ -176,7 +199,8 @@ a partition key is a scatter-gather:
 ### 18.3 Vertical: larger machines
 
 **Disk.** More and faster disks mean more shards and faster merges. The index needs room for the largest merge of
-a shard on each disk, for the shards being split, and twice its Lucene side during a generation build. Set
+a shard on each disk, for the shards being split, twice its Lucene side during a generation build, and twice
+`min_free_space`, below which builds pause. Set
 `merge_throughput` to what a disk sustains: it bounds ingest and build time.
 
 **Memory.**

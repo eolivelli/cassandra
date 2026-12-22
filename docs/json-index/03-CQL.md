@@ -16,7 +16,7 @@ limitations under the License.
 
 # JSON index design: CQL surface and Data API coverage
 
-Part of the JSON index design (draft 9): start with the [overview](DESIGN.md), which maps every section to its
+Part of the JSON index design (draft 10): start with the [overview](DESIGN.md), which maps every section to its
 document. This document holds sections 5, 15; section numbers are shared by all the documents.
 
 ## 5. CQL surface
@@ -51,6 +51,8 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   `sortable`, vector options) and `sort_paths` are rejected with an `InvalidRequestException` that names the feature.
   Each feature is enabled when the minimum version of the cluster is a release that ships it; an unknown minimum is a
   rejection. A table indexed with the first release gets sort paths later through path indexes with `sortable`.
+  A path index already in the schema whose feature the release does not have (a node rolled back from a later release)
+  is registered as not queryable, with a log line; it never fails the table.
 - **Table restrictions** are in [section 2](01-ARCHITECTURE.md). Among them: a table with materialized views or a masked
   JSON column is rejected, and so are a view or a mask added while a JSON index exists.
 - **Cost of changing it later.** Adding an analyzer or a sort path builds a new generation in groups of nodes, a rack
@@ -58,9 +60,10 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   copy of the index on the nodes that are building. **Dropping** a path index takes effect at once and needs no build;
   its disk space returns at the next build. The `sort_paths` of the document index cannot be dropped one by one.
   Declare sort paths and dedicated paths at creation. A vector index does not need a new generation.
-- `JsonIndex` is an alias registered next to `sai` in `IndexMetadata`, with its own entry in `IndexGuardrails`:
-  `max_indexed_tables` (default 32), `max_path_indexes_per_table` (default 32) and the size of the gossiped index
-  status ([section 10.6](06-READ-PATH.md)).
+- `JsonIndex` is an alias registered next to `sai` in `IndexMetadata`. Its entry in `IndexGuardrails` has no threshold:
+  the index class checks its own limits on the coordinator of the statement ([section 13](10-PROJECT.md), C1 and C2):
+  `max_indexed_tables` (default 32, fewer on small heaps, [section 20](09-OPERATIONS.md)), `max_path_indexes_per_table`
+  (default 32) and the size of the gossiped index status ([section 10.6](06-READ-PATH.md)).
 - **Options frozen in the schema** are those that shape documents or validation, because every node and every
   coordinator must agree on them. [Section 20](09-OPERATIONS.md) lists them, path index and vector options included.
   `CreateIndexStatement` writes their defaults and the creation nonce ([section 9.3](05-BUILDS-LIFECYCLE.md)) into the
@@ -68,13 +71,16 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   The other settings are node-wide; those marked "override" there can also be set per table.
 - **Ranges**, checked at `CREATE INDEX` with those of [section 4.5](02-DOCUMENT-MODEL.md): `max_paths` 0 – 1,000,
   `max_exact_bytes` 64 – 8,192, `sort_key_bytes` 16 – 1,024. An unknown option or a malformed value is an error.
-- Two `CREATE INDEX` statements racing on two coordinators can both pass a check that depends on the other
-  (same path, two analyzers). Every node resolves the conflict the same way: the index with the lowest id wins;
-  the other is never built, reports `BUILD_FAILED`, and its reason is in the virtual table of every node. It stays
-  failed if the winner is dropped later: the operator drops and recreates it.
-- `CREATE INDEX` returns when the schema has propagated, before anything is built. A virtual table shows, per
-  index and node, state, generation, format, progress, estimated end and reason, and per index a summary: "usable
-  at `LOCAL_QUORUM` in datacenter X" ([section 8.2](04-WRITE-PATH.md)).
+- Two `CREATE INDEX` statements racing on two coordinators can both pass a check that depends on the other (same path,
+  two analyzers). Every node resolves the conflict the same way: the index with the lowest id wins; the other is never
+  built, reports `BUILD_FAILED`, and its reason is in `system_views.json_index_status` of every node. It stays failed
+  if the winner is dropped later: the operator drops and recreates it. Two document indexes: the same rule; the loser
+  owns no directory and handles no write ([section 2](01-ARCHITECTURE.md)).
+- `CREATE INDEX` returns when the schema has propagated, before anything is built. `system_views.json_index_status`
+  shows, per index and node, state, generation, format, progress, estimated end and reason, and per index a summary:
+  "usable at `LOCAL_QUORUM` in datacenter X" ([section 8.2](04-WRITE-PATH.md)).
+- `CREATE INDEX` of a path index that needs a generation gives a client warning when the cluster has several
+  datacenters and `system_distributed` does not use `NetworkTopologyStrategy` ([section 9.4](05-BUILDS-LIFECYCLE.md)).
 
 **Path lists** (`sort_paths`, `dedicated_paths`, `path`):
 
@@ -84,7 +90,13 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
 - a segment `*` is allowed only in the `path` of an index with an analyzer (section 5.5);
 - `sort_paths` and `dedicated_paths` accept no all-digit segment, no `_id`, and no segment starting with `$`; `path`
   accepts `$lexical` (analyzer) and `$vector` (vector index) besides;
-- lists are compared as **sets** of normalized entries: order and spaces do not matter. A duplicate is an error.
+- lists are compared as **sets** of normalized entries: order and spaces do not matter. A duplicate is an error, and
+  so is a path that is both in `sort_paths` and in `dedicated_paths`: a sort path is already dedicated. A path of
+  `dedicated_paths` can become a sort path later, through a path index with `sortable`;
+- an entry longer than `max_path_length`, or with more segments than `max_depth`
+  ([section 4.5](02-DOCUMENT-MODEL.md)), is an error: no accepted document has a value there;
+- a table has at most **64 sort paths**, those added by path indexes included, and `dedicated_paths` has at most **256
+  entries**. Both are constants. They bound the Lucene fields that `max_paths` does not count.
 
 ### 5.2 Queries
 
@@ -99,9 +111,28 @@ SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"address.city": "Rome", "age
 - A `?` inside the JSON literal is text, not a bind marker.
 - A null, unset or empty value is an `InvalidRequestException`.
 - The JSON is read by the parser of [section 4.3](02-DOCUMENT-MODEL.md). A duplicate key anywhere in it is an error.
-- The value sent to the replicas, with the fingerprint the coordinator adds ([section 10.1](06-READ-PATH.md)), must fit
-  **65,535 bytes**, the internode encoding of a custom expression. The coordinator checks the final bytes, since the
-  serializer checks them only with an assertion. About 65,000 are usable, cursor and query vector included.
+- The value sent to the replicas, fingerprint included, must fit **65,535 bytes**, the internode encoding of a custom
+  expression. The coordinator checks the final bytes, since the serializer checks them only with an assertion. About
+  65,000 are usable, cursor and query vector included.
+
+**What is sent to the replicas** is the client's text with a prefix, the fingerprint of
+[section 10.1](06-READ-PATH.md):
+
+```
+1:<nonce>[:<nonce> ...]<the client's text, unchanged>
+```
+
+- `1` is the version of this layout. Each nonce is 32 lower-case hexadecimal digits after a colon: first that of the
+  document index, always present, then those of the path indexes the expression uses, in ascending order, each once. The
+  text starts at the first character after a nonce that is not a colon: an expression starts with `{` or white space.
+- Example: nonce `00112233445566778899aabbccddeeff` and the text `{}` give `1:00112233445566778899aabbccddeeff{}`, 36
+  bytes.
+- **The two forms have two entry points and are never guessed** ([section 13](10-PROJECT.md), row C19).
+  `Index.customExpressionFor` takes the value of a CQL statement, which is plain JSON, so one that starts with a
+  prefix is an error and a client cannot supply a fingerprint. `Index.customExpressionForReplica` takes the value read
+  from an internode message, the search verb included, which must have the prefix; without it, or with another
+  version, the replica fails the read with `INDEX_NOT_AVAILABLE`.
+- For a point read the replica compares the nonces with its schema only, since it does not use the index.
 
 **Top-level keys.** An unknown key is an error, and so is a key used with a query it does not apply to:
 
@@ -110,8 +141,8 @@ SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"address.city": "Rome", "age
 | `v` | integer | all | grammar version: 1, the default | 1 |
 | `filter` | object | all | the filter below. Absent or `{}`: every valid document | 1 |
 | `refresh` | `"wait_for"` | all | [section 6.4](04-WRITE-PATH.md) | 1 |
-| `strict` | boolean, default false | every index query | fail instead of using a range that is not completely indexed ([section 10.6](06-READ-PATH.md)) | 1 |
-| `degraded` | boolean, default false | unsorted filters | [section 10.5](06-READ-PATH.md) | 2 |
+| `strict` | boolean, default false | all | fail with `INDEX_RANGE_INCOMPLETE` instead of using a range that is not completely indexed ([section 10.6](06-READ-PATH.md)) | 1 |
+| `degraded` | boolean, default false | unsorted filters | [section 10.5](06-READ-PATH.md); an error together with `"strict": true` | 2 |
 | `sort` | object or array | rows | below | 4 |
 | `after` | array | `sort` on paths | cursor ([section 10.4](06-READ-PATH.md)); not with `skip` | 4 |
 | `skip` | integer | `sort` on paths | [section 10.4](06-READ-PATH.md) | 4 |
@@ -120,6 +151,10 @@ SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"address.city": "Rome", "age
 | `aggs`, `verify` | object, boolean | `json_index_aggs` | [section 11](06-READ-PATH.md) | 5 |
 
 `consistency` is reserved for a later version and is an error today.
+
+Whether a key applies is decided without looking at `_id`, because a bound value may turn the query into a **point
+read** (section 5.4) only at execution. The keys that steer the use of the index (`refresh`, `strict`, `degraded`,
+`route`, `rerank_factor`, `verify`) are then checked and have no effect; the others have their usual meaning.
 
 **Grammar of a filter:**
 
@@ -130,26 +165,27 @@ condition   = ( "$and" | "$or" ) ":" "[" [ filter { "," filter } ] "]"
             | path ":" operand
 operand     = literal                                          implicit $eq
             | "{" operator { "," operator } "}"                all the operators hold
+            | "{" "$match" ":" string "}"                      alone in its operand
 operator    = ( "$eq" | "$ne" ) ":" literal
             | ( "$gt" | "$gte" | "$lt" | "$lte" ) ":" ordered
             | ( "$in" | "$nin" ) ":" "[" [ literal { "," literal } ] "]"
             | "$all" ":" "[" literal { "," literal } "]"
             | "$exists" ":" boolean
             | "$size" ":" integer
-            | "$match" ":" string
 ordered     = number | string | boolean | extended
 literal     = null | ordered | array | object
 extended    = { "$date": n } | { "$uuid": "s" } | { "$objectId": "s" }
 ```
 
 Everything else is an error, with the JSON path that failed. In particular there is no `$nor`, `$elemMatch`, `$regex`
-and no phrase operator.
+and no phrase operator. `$match` is phase 3, `json_index_count` phase 4, `json_index_aggs` phase 5; an earlier release
+rejects them with an error that names the feature, as it does the keys of later phases.
 
 - **An object as operand** is decided in this order:
   1. empty: equality with the empty object;
   2. one member, named like an extended value: the extended value; an invalid content is an error;
   3. a member name starts with `$`: every name must be an operator, otherwise an error (`{"$gte ": 5}`,
-     `{"$gt": 1, "x": 2}`);
+     `{"$gt": 1, "x": 2}`), and `$match` must be the only one;
   4. otherwise a sub-document: equality with the whole object.
 - **Inside a literal** a member name starting with `$` is legal only in an extended value. An operator object is not
   a literal: `{"a": {"$in": [{"$gt": 1}]}}` is an error. `$binary` is not a filter literal.
@@ -158,11 +194,23 @@ and no phrase operator.
 - **Integers** (`$size`, `skip`, `v`) are numbers whose canonical value ([section 4.4](02-DOCUMENT-MODEL.md)) is a
   `long` of 0 or more: `2.0` and `1e1` are accepted.
 - A number that is unrepresentable ([section 4.4](02-DOCUMENT-MODEL.md)) is an error, except in `after`, where a
-  stored one can come back.
-- **Empty lists**: `$in: []` and `$or: []` match nothing; `$nin: []` and `$and: []` match every valid document;
+  stored one can come back. The special objects of `after` (`$missing`, `$type`, `$number`, `$hash`) are in
+  [section 10.4](06-READ-PATH.md) and exist nowhere else.
+- **Empty lists**: `$in: []` and `$or: []` match nothing; `$nin: []`, `$and: []` and `{}` match every valid document;
   `$all: []` is an error, as in the Data API.
+- **The parser works in this order**, on the coordinator and on the replicas:
+  1. the whole text is parsed and every part is checked, also a part that step 3 removes. The limits below are checked
+     by the coordinator only, since they are node-wide settings;
+  2. `$not` is pushed down to the operators (below);
+  3. constants are **simplified away**: `{}`, the empty lists above, and `$exists` on `_id`, which every row has. A
+     condition that matches every valid document is dropped from a conjunction and makes a disjunction match every
+     valid document; one that matches nothing is dropped from a disjunction and makes a conjunction match nothing. A
+     conjunction or disjunction of one filter is that filter. What is left is a filter without constants, or one
+     constant;
+  4. the `_id` clauses that give a point read are taken from the result (section 5.4).
 
-**Paths** in a filter, a sort and the options are in the Data API's escaped form: segments separated by `.`; `&.` is a
+**Paths** in a filter, a sort and the options are in the Data API's escaped form (the key of a `$match` is a path list,
+section 5.5, so the parser reads a key after its operand): segments separated by `.`; `&.` is a
 literal `.`, `&&` a literal `&`; any other character after `&`, or none, is an error. `a.` and `.a` have an empty
 segment. The path `""` is an error. A segment that starts with `$` is an error, except these top-level fields:
 
@@ -178,7 +226,8 @@ segment. The path `""` is an error. A segment that starts with `$` is an error, 
 | Limit | Default | Counts |
 | :--- | :--- | :--- |
 | `max_in_values` | 100 | values of one `$in`, `$nin` or `$all` |
-| `max_filter_properties` | 64 | operators in the filter, each implicit `$eq` included |
+| `max_filter_properties` | 64 | operators in the filter as written, each implicit `$eq` included |
+| `max_filter_objects` | 256, at most 1,000 | filter objects as written, empty ones included: the value of `filter`, each member of an `$and` or `$or`, the operand of each `$not` |
 | `max_filter_depth` | 16 | nested `$and`, `$or`, `$not` |
 
 **Sort.** `{"age": -1, "name": 1}`, or `[{"age": -1}, {"name": 1}]` for clients that do not keep the order of members.
@@ -190,26 +239,30 @@ Each object of the array has one member.
 | string | BM25 on a path with an analyzer (section 5.5); an error on any other path |
 | array of numbers, or `{"$binary": "<base64 of big-endian float32>"}` | vector search on the path of a vector index |
 
+The query vector follows the rules of a stored vector ([section 14.2](07-SEARCH.md)): exact length, finite components of
+at most 1E17 in absolute value and, with `cosine`, not effectively zero (a component above 1E-6 in absolute value).
+
 A BM25 or vector key must be the only key. `{}` and `[]` mean no sort. Anything else is an error.
 
 **`$not` is not a logical complement.** As in the Data API it is pushed down to each operator: `$eq`↔`$ne`,
 `$in`↔`$nin`, `$gt`→`$lte`, `$gte`→`$lt`, `$lt`→`$gte`, `$lte`→`$gt`, `$and`↔`$or`; `$exists` and `$size` become their
 negation, and `$all` becomes "lacks at least one of the values". So `{"$not": {"a": {"$gt": 5}}}` does not match a row
-without `a`. `$not` over a `$match` is an error.
+without `a`. A `$match` that is negated once every `$not` is pushed down is an error; under two `$not` it is accepted.
 
 A row whose document is null, invalid or deleted matches **nothing**, negations included.
 
 **Errors** are `InvalidRequestException`s raised on the coordinator. On a replica the expression is parsed when it is
 executed, never while the message is deserialized, so a replica that cannot evaluate it answers with a failure
-instead of dropping the message; an index the replica does not know fails with `INDEX_NOT_AVAILABLE`. The failures of
-the search verb have their own `RequestFailureReason` codes: `INDEX_OVERLOADED`, `INDEX_RESULT_TOO_LARGE`,
+instead of dropping the message; an index the replica does not know fails with `INDEX_NOT_AVAILABLE`. The index has
+three `RequestFailureReason` codes of its own: `INDEX_OVERLOADED`, `INDEX_RESULT_TOO_LARGE`,
 `INDEX_RANGE_INCOMPLETE` (a change, [section 13](10-PROJECT.md); older peers decode an unknown code as `UNKNOWN`).
 
 **Version gates.** DDL is gated on the minimum version of the cluster; an unknown minimum is a rejection. A query is
 gated by the release versions of **the replicas it contacts**, which gossip always has for a live node: a gate on the
 cluster minimum would reject queries for a minute after every coordinator restart. The check is part of replica
-planning (`Index.QueryPlan.filterReplicas`, [section 13](10-PROJECT.md)): a replica whose release lacks the index counts
-as down. The search verb is never sent to a node that does not know it.
+planning (`Index.QueryPlan.filterReplicas(keyspace, consistencyLevel, range, endpoints)`,
+[section 13](10-PROJECT.md)): a replica whose release lacks the index counts as down and is never put back, also when
+too few are left for the level. The search verb is never sent to a node that does not know it.
 
 **Combination with the rest of the statement:**
 
@@ -235,8 +288,8 @@ the row would be missing without a sign. The level is known at execution, so the
 
 **Permissions.** `expr` and the `json_index_*` functions need `SELECT` on the table (and `EXECUTE` on the functions).
 The column cannot be masked ([section 2](01-ARCHITECTURE.md)), so a filter or an aggregation cannot probe masked data.
-The audit log and the slow query log contain the expression in clear, cut at `logged_expression_max_bytes` (default
-1,024).
+The audit log contains the expression, cut at `logged_expression_max_bytes` (default 1,024) when the statement was
+parsed. The slow query log prints only the name of the index.
 
 The guardrail that disables index queries not restricted to a partition disables `expr` range queries too. It is
 evaluated at execution, because `_id` in a bound expression can make the statement a point read.
@@ -251,11 +304,11 @@ For each filter the index gives **candidates**, and the matcher decides on the r
 - a document in `_trunc` or `_recheck` may be a false candidate; for the others the table says when there are any.
 
 **Building blocks.** Each is one Lucene query. On a "both" path ([section 4.5](02-DOCUMENT-MODEL.md)) it is the OR of
-the dedicated and the catch-all form; `TV` is defined in [section 4.7](02-DOCUMENT-MODEL.md).
+the dedicated and the catch-all form; `TV` and `PT` are defined in [section 4.7](02-DOCUMENT-MODEL.md).
 
 | Block | Documents whose | Dedicated path | Catch-all path |
 | :--- | :--- | :--- | :--- |
-| `V(p, v)`, null | value at `p` is `null` | term `p` in `_null` | the same |
+| `V(p, v)`, null | value at `p` is `null` | term `PT(p)` in `_null` | the same |
 | `V(p, v)`, string | value at `p` is `v` | `KeywordField.newExactQuery(s:p, cap(v))` | term of kind "value", `TV(v)`, in `_any` |
 | `V(p, v)`, number | the same | point query on `d:p` or `l:p`, by the table of [section 4.4](02-DOCUMENT-MODEL.md) | the same `_any` term |
 | `V(p, v)`, boolean | the same | term in `b:p` | the same |
@@ -263,13 +316,13 @@ the dedicated and the catch-all form; `TV` is defined in [section 4.7](02-DOCUME
 | `V(p, v)`, array, object | the same, whole value | term `TV(v)` in `h:p` | the same |
 | `E(p, v)` | array at `p` has the element `v`, of any type | term `TV(v)` in `c:p` | term of kind "element" in `_any` |
 | `N(p, n)` | array at `p` has `n` elements | point query on `n:p` | term of kind "length" in `_any` |
-| `X(p)` | path `p` exists | term `p` in `_exists` | the same |
+| `X(p)` | path `p` exists | term `PT(p)` in `_exists` | the same |
 | `R(p, op, v)`, number | value at `p` is a number in the range | range on `d:p`, by the table of [section 4.4](02-DOCUMENT-MODEL.md) | one interval of `_anyn`, the same bounds |
 | `R(p, op, v)`, date | the same, a date | range on `t:p` | one interval of `_anyn` |
 | `R(p, op, v)`, string | the same, a string | term range on `s:p` | term range on `_any` between the ends of (path, "value", tag `50`) |
 | `R(p, op, v)`, boolean | the same, a boolean; false before true | term range on `b:p` | term range on `_any`, tag `20` |
 | `Cut(p)`, `Cut⁺(p)`, `CutX(n)` | content is incomplete | one set query on `_trunc` ([section 4.5](02-DOCUMENT-MODEL.md)) | the same |
-| `U` | JSON is valid | term in `_doc` | the same |
+| `U` | JSON is valid, or was too long to be parsed | term in `_doc` | the same |
 
 - **Types do not mix**: `V` and `R` match only values of the operand's type. A path that holds a string in one row and
   a number in another needs nothing special. An unrepresentable number is in no block but `X`.
@@ -277,8 +330,19 @@ the dedicated and the catch-all form; `TV` is defined in [section 4.7](02-DOCUME
   so `V`, `E` and exclusive range bounds are exact. A longer or equal literal is replaced by its prefix: `V` and `E`
   then give false candidates, and a range bound becomes inclusive.
 - **Extreme dates**: `$gt` of `Long.MAX_VALUE` and `$lt` of `Long.MIN_VALUE` match nothing; the bound is not computed.
-- On dedicated paths ranges and sets use `IndexOrDocValuesQuery`, which the `newRangeQuery` and `newSetQuery` methods
-  of the fields build.
+- **Ranges and sets of points** (`d:p`, `l:p`, `t:p`) are the `newRangeQuery` and `newSetQuery` of the field classes,
+  which build an `IndexOrDocValuesQuery`.
+- **Ranges and sets of terms** (`s:p`, `b:p`, `c:p`, `h:p`, `_any`, `_trunc`) are a **query class of the index**
+  around `TermRangeQuery` or `TermInSetQuery`. It changes one thing: the cost its scorer supplier reports. Lucene's is
+  about the size of the field, also for a range or a set with 10 matches, which makes the choice of the lead clause
+  ([section 10.3](06-READ-PATH.md)) wrong. The class adds up the document frequencies of the terms it matches in the
+  segment; after 256 terms it stops and reports the number of documents that have the field. The result is computed
+  once per segment and request (under 0.1 ms, measured). On 400,000 documents a string range and a set with 20 and 10
+  matches reported 20 and 10 instead of 400,000 (measured).
+- On `s:p` and `c:p` that class is the index side of an `IndexOrDocValuesQuery`, whose other side is
+  `SortedSetDocValuesField.newSlowRangeQuery`, or `TermInSetQuery` with `DOC_VALUES_REWRITE`. `KeywordField` has no
+  range builder. A range or a set on `b:p` is the set of the at most two terms inside it; its other side is
+  `NumericDocValuesField.newSlowRangeQuery`. The other fields have no doc values and use the class alone.
 
 **Operators.** `∨`, `∧`, `−` are OR, AND, AND NOT. `n` below stands for the size.
 
@@ -307,8 +371,8 @@ the dedicated and the catch-all form; `TV` is defined in [section 4.7](02-DOCUME
 - **`_recheck` is added once, at the root**: the candidates of a query are `(filter) ∨ _recheck`, and `U ∨ _recheck`
   without a filter. This equals adding it to every operator, by distributivity, and no negation can remove a
   placeholder.
-- **Empty and constant cases**: `$in: []` and `$or: []` match nothing, `$nin: []` and `$and: []` are `U`. `$size` above
-  `Integer.MAX_VALUE` matches nothing, and its negation is `U`.
+- **Constants** reach the builder only as a whole filter (section 5.2): "every valid document" is `U`, "nothing"
+  searches nothing, `_recheck` included. `$size` above `Integer.MAX_VALUE` matches nothing, and its negation is `U`.
 - **Element terms cover the direct elements only.** An element at a known position is a value at its own path: `$eq`,
   ranges and the rest apply to `reviews.0.stars` on the catch-all fields. `{"a": [[1], 2]}` matches `{"a": {"$all":
   [[1]]}}`, and does not match `{"a": 1}`.
@@ -329,24 +393,35 @@ Examples:
 | `{"$not": {"a": {"$gt": 4}}}` | `{"a": 3}` | `{}`, `{"a": "x"}` |
 | `{"$not": {"a": {"$size": 1}}}` | `{}`, `{"a": 3}`, `{"a": [1, 2]}` | `{"a": [3]}` |
 
-**Clause limit.** Lucene allows 1,024 leaf queries in a whole query, and throws beyond: `$all` with 100 values in a few
-properties is enough. The limit is process-wide and shared with SAI, so it is not changed. The index's own
-`IndexSearcher` overrides `rewrite` to skip that count (verified on Lucene 9.8 with 19,200 leaves). The 1,024 clauses of
-a single `BooleanQuery` stay, and cannot be reached: `max_in_values` is at most 1,000, `max_filter_properties` at most
-100, a `$match` or BM25 text at most 512 tokens, and the values of `$in` are one set query per field.
+**Clause limits.** Lucene has two, both 1,024 and set by one process-wide value that is shared with SAI, so it is not
+changed:
+
+- *Leaf queries in a whole query*: `$all` with 100 values in a few properties is enough to pass it. The index's own
+  `IndexSearcher` overrides `rewrite` to skip that count (verified on Lucene 9.8 with 19,200 leaves).
+- *Clauses of one `BooleanQuery`*: it cannot be skipped. What the builder writes stays below it: after the
+  simplification of section 5.2 every member of an `$and` or `$or` has an operator, so a level has at most
+  `max_filter_properties` members (at most 100); an `$all` has at most `max_in_values` values (at most 1,000); a
+  `$match` or BM25 text at most 512 tokens; the values of `$in` are one set query per field. But Lucene's rewrite
+  moves the clauses of a disjunction inside a disjunction into the outer one: an `$or` of 94 `$in` on "both" paths, or
+  of two `$match` of 512 tokens, then throws. Every disjunction that is part of another query is therefore wrapped in
+  a second query class of the index, which rewrites and runs its content and which Lucene does not look into (both
+  cases, and 100 `$all` of 1,000 values, run on 9.8).
 
 **The rules above were checked with an executable model** of the walk, the fields, the queries and the matcher:
-90 million (document, filter) pairs over 225,000 random documents, a quarter of them over a limit, gave no missed row.
-The property test of phase 1 does the same with the real classes, and covers over-limit arrays, "both" paths, every
-operand type and every negation.
+180 million (document, filter) pairs over 450,000 random documents, a quarter of them over a limit, in shards that merge
+while they are written, gave no missed row, and no accepted document was cut. The property test of phase 1 does the
+same with the real classes, and covers over-limit arrays, "both" paths, hashed paths, a sort path declared while a full
+shard of the old generation is written, every operand type and every negation.
 
 ### 5.4 `_id`
 
 `_id` is the partition key and nothing else.
 
-- **A top-level `_id` equality is a point read.** When the filter is a conjunction that contains `_id` with `$eq`
-  or `$in` on a single-column key, the statement restricts the read to those keys: the replicas of each key, no
-  Lucene, no refresh lag. The rest of the filter is applied by the matcher.
+- **A top-level `_id` equality is a point read.** Top-level means: in the filter as the parser leaves it (section 5.2,
+  `$not` pushed down and constants removed), an `_id` clause with `$eq` or `$in` that is the whole filter or is
+  reached through `$and` only, at any depth. `{"$and": [{"_id": 1}, ..]}` and `{"$not": {"_id": {"$ne": 1}}}` are;
+  `_id` in one of several members of an `$or` is not. On a single-column key, the statement restricts the read to
+  those keys: the replicas of each key, no Lucene, no refresh lag. The rest of the filter is applied by the matcher.
   - The rewrite is an index API, not a JSON special case in `SelectStatement`: at execution, after values are
     bound, the statement asks the index of a custom expression for **key restrictions**
     (`Index.partitionKeysFor(expression)`); whether a statement is a key-range statement is decided at prepare
@@ -356,7 +431,8 @@ operand type and every negation.
   - The guardrail on partition keys in a select applies with the number of `_id` values.
   - Intersections: with a CQL key restriction (`IN` included, which Cassandra refuses today beside an index
     expression) or a second `_id` clause, the intersection of the key sets; with a `token()` restriction, the keys
-    inside it.
+    inside it. Two literals of an `$in` that give the same key (`1` and `1.0`) are one key, read once. An empty set of
+    keys returns no row and reads nothing, also when the rest of the filter matches nothing.
   - `$in` at `SERIAL` is rejected (one partition only). A prepared statement with `_id` inside the bound JSON
     carries no partition key index, so drivers cannot route it by token: `WHERE pk = ? AND expr(...)` is the
     efficient form.
@@ -377,24 +453,36 @@ operand type and every negation.
 | `$exists` | constant: a row always has its key |
 | a null operand, `$size`, `$all`, `$match`, a path below `_id` | an error |
 
-**Literals.** Equality is byte equality of the serialized key, in the index and in the matcher. The literal is converted
-to the key type from its **text**, not from its canonical number; one that cannot be converted is an invalid request.
+**Literals.** Equality is byte equality of the serialized key, in the index and in the matcher. The literal is
+converted to the key type from its **text**, not from its canonical number. A literal of another kind than the table
+says (`{"$uuid": ..}` on a `text` key, a string on a `timestamp`), or one that cannot be converted, is an invalid
+request, as a range bound too.
 
 | CQL type of the key | JSON literal | Range and sort |
 | :--- | :--- | :--- |
 | `text`, `ascii`, `varchar` | string | by UTF-8 bytes |
 | `tinyint` .. `bigint` | number that is exactly an integer in the type's range | numeric |
-| `float`, `double` | number, rounded to the type; for `float` also as a range bound | numeric |
+| `float`, `double` | number, rounded once from its text (`Float.parseFloat`, `Double.parseDouble`: rounding the `double` again gives another `float` for some decimals); for `float` also as a range bound. A number that would become infinite (`1e39` for `float`) is an error; one that becomes zero is zero | numeric |
 | `varint` | number written without fraction and exponent | as numbers of [section 4.4](02-DOCUMENT-MODEL.md) |
 | `decimal` | number, with the scale it is written with: `1.1` and `1.10` are different keys, as in CQL | the same |
 | `boolean` | boolean | false before true |
 | `timestamp` | `{"$date": n}` | by time |
 | `uuid`, `timeuuid` | `{"$uuid": ".."}` or a string | equality only |
-| `date`, `time`, `inet`, `blob`, others | string in the CQL literal form | equality only |
+| `date`, `time`, `inet`, and every other type that CQL writes as a quoted string | string with what CQL has between the quotes: `"2026-12-22"`, `"127.0.0.1"` | equality only |
+| `blob`, tuples, frozen collections and user-defined types | string with the CQL literal: `"0xcafe"`, `"(1, 'a')"`, `"[1, 2]"` | equality only |
 
-- **Order of keys that JSON cannot write.** `NaN`, the infinities, and a `varint` or `decimal` outside the `double`
-  range behave as unrepresentable numbers: outside every range, after all numbers in a sort. `-0.0` is ordered as 0, but
-  is not equal to it: JSON's `-0.0` selects it.
+- In `after`, a number, the key included, can also be written `{"$number": "<text>"}`
+  ([section 10.4](06-READ-PATH.md)): the text is read as that number would be.
+- The CQL literal of the last row is parsed as a term of the key type, up to the end of the string. It holds
+  constants only: a function call, a cast, a bind marker or `null` is an error.
+- A literal that gives an empty key (`""` for `text`, `"0x"` for `blob`) selects nothing: a partition key is never
+  empty.
+- **Keys that a literal cannot name.** `NaN`, the infinities, and a `varint` or `decimal` that is unrepresentable by
+  [section 4.4](02-DOCUMENT-MODEL.md): outside the `double` range, or with a text longer than `max_number_length`. The
+  indexer and the matcher classify the text of the key (`toString()` of the `BigInteger` or `BigDecimal`) with the
+  same function as a literal. These keys are selected with a CQL restriction. In the order they behave as
+  unrepresentable numbers: outside every range, after all numbers in a sort. `-0.0` is ordered as 0, but is not equal
+  to it: JSON's `-0.0` selects it.
 - Equality on a text key is exact at any length; ranges and sort use its prefix, as for any string.
 
 ### 5.5 Analyzers on paths
@@ -413,11 +501,11 @@ CREATE CUSTOM INDEX doc_text_idx ON ks.t (doc) USING 'JsonIndex'
 a language such as `english`) or a JSON object with `tokenizer`, `filters`, `charFilters`. `query_analyzer` defaults to
 the index analyzer and is an error without `index_analyzer`.
 
-**What is analyzed.** `path` is a list of paths (section 5.1). A segment may be `*`, which matches exactly one segment:
-a member name or an array position. It does not match the top-level `_id`, nor a name that starts with `$`. For every
-path the index covers, a string is analyzed, and an array is analyzed element by element (each string element, one level
-deep). Other values are ignored. The analysis reads the parsed document, whatever `max_indexed_values` cut from the
-other fields.
+**What is analyzed.** `path` is a list of paths (section 5.1). A segment may be `*`, which matches exactly one
+segment: a member name or an array position. It does not match the top-level `_id`, nor a name that starts with `$`.
+For every path the index covers, a string is analyzed, and an array is analyzed element by element (each string
+element, one level deep). Other values are ignored, `$uuid` and `$objectId` values included: they are identifiers, not
+text. The analysis reads the parsed document, whatever `max_indexed_values` cut from the other fields.
 
 **Overlaps are rejected**, inside one list and between two indexes with an analyzer: no value may be analyzed twice.
 Two entries overlap when they have the same number of segments and each pair of segments is equal or has a `*`; or when
@@ -439,8 +527,11 @@ measured).
   cut in `_trunc` ([section 4.5](02-DOCUMENT-MODEL.md)) and counts the document in a metric. **The matcher analyzes the
   whole text.**
 
-**Queries.** `$match` on `q` is answered by the one path index that covers `q`; there is no `$match` without one. `q` is
-read with the syntax of the `path` option, `*` included, and compared after normalization:
+**Queries.** `$match` on `q` is answered by the one path index that covers `q`; there is no `$match` without one. `q`
+is read with the syntax of the `path` option, `*` included, and compared after normalization. This is why `$match` is
+alone in its operand: for every other operator the same key is one path, in which `,` and `*` are ordinary characters.
+`{"a,b": {"$match": "x", "$exists": true}}` is an error; an `$and` of two conditions expresses it.
+
 
 | `q` | Field | Meaning |
 | :--- | :--- | :--- |
@@ -482,10 +573,10 @@ The first release has one version; once there is a second, the coordinator's mat
 | sort on several paths, `skip`, limit, `findOne` with sort | [section 10.4](06-READ-PATH.md), on declared sort paths |
 | `countDocuments` with `upperBound` | `SELECT count(*)`, bounded by `count_max_rows`; the failure past the bound plays the role of `moreData` |
 | `estimatedDocumentCount` | `json_index_count` without a filter, read from per-segment statistics ([section 11](06-READ-PATH.md)) |
-| `$lexical`, `$match`, `$vector` with `$binary`, hybrid | [section 14](07-SEARCH.md) |
+| `$lexical`, `$match`, `$vector` with `$binary` | [section 14](07-SEARCH.md) |
 | `includeSimilarity`, `includeScores`, `includeSortVector` | `json_index_similarity(doc)`, `json_index_score(doc)` (section 5.2), phase 6; the sort vector is the one the client sent |
 | document limits | the same definitions and defaults ([section 4.5](02-DOCUMENT-MODEL.md)), rejected at validation; differences below |
-| projection, update operators, `findOneAnd*`, `$vectorize` | not index features: coordinator or client |
+| hybrid search (`findAndRerank`), projection, update operators, `findOneAnd*`, `$vectorize` | not index features: coordinator or client |
 
 Differences from the Data API:
 
@@ -497,7 +588,7 @@ Differences from the Data API:
 - **Filters**
   - `{"a": {}}` is equality with the empty object; the Data API adds no condition for it;
   - `{"a": [1, 2]}`, an array as an implicit `$eq`, is accepted; the Data API asks for `$eq`;
-  - `$match` works on any path that has an analyzer and in any position but under `$not`; the Data API has it on
+  - `$match` works on any path that has an analyzer and in any position that is not negated; the Data API has it on
     `$lexical` only;
   - `_id` is accepted under `$or` and several times;
   - an empty `$in` under `$or` matches nothing; the Data API drops the clause;
