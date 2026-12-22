@@ -21,7 +21,7 @@ A comparison of two ways to serve document queries on Cassandra:
 - **Super-shredding**: what the [Data API](https://github.com/stargate/data-api) does today. Each document is
   written as its JSON plus eight collection columns that repeat its content in queryable form, each with an SAI
   index.
-- **JsonIndex**: the design in [DESIGN.md](DESIGN.md). One JSON column and one node-local Lucene index per table.
+- **JsonIndex**: the design in [DESIGN.md](DESIGN.md). One JSON column and, on each node, one index per table made of Lucene shards by token range.
 
 The two are not at the same stage. Super-shredding is in production; its description here was read from the Data
 API source (commit `8640919e48`, files under `src/main/java/io/stargate/sgv2/jsonapi/`). JsonIndex is a design:
@@ -35,8 +35,8 @@ nothing is implemented or measured, and every statement about it is what the des
 | Indexes | 8 SAI indexes per collection, 10 with vector and lexical | one index per table, in Lucene |
 | Index location | per sstable, part of the sstable | per node and table, beside the sstables |
 | A write becomes queryable | at once | after the indexing queue and a refresh (about a second) |
-| Sort on a document field | in memory in the API, at most 10,000 matching rows, no paging | in the index, on declared paths, with a cursor; rows fetched by key at the requested consistency level |
-| Count | capped at 1,000 unless asked otherwise | exact `count(*)` up to 1,000 rows; an approximate index-only count beyond |
+| Sort on a document field | in memory in the API, at most 10,000 matching rows, no paging | in the index, on declared paths, with a cursor; candidates come from one replica per range, rows are fetched by key at the requested consistency level |
+| Count | capped at 1,000 unless asked otherwise | `count(*)` checked on the rows up to 1,000; an approximate index-only count beyond |
 | Aggregations | none | planned, OpenSearch style, approximate |
 | Analyzers | one, on the `$lexical` field | on any path or pattern of paths |
 | TTL | not supported by the API | supported |
@@ -69,7 +69,7 @@ version of the row.
 | | Super-shredding | JsonIndex |
 | :--- | :--- | :--- |
 | Size of the base table | the JSON plus the shredded copy | the JSON |
-| Size of the indexes | 8 SAI indexes over the shredded columns, per sstable | Lucene shards of about 32 GiB on each node; estimated at 0.4 to 3.5 KB per document, not measured |
+| Size of the indexes | 8 SAI indexes over the shredded columns, per sstable | Lucene shards of about 64 GiB on each node; about 0.95 KB per document at 20 paths and 2.2 to 3.5 KB at 200 (measured on synthetic data) |
 | Compaction of the base table | rewrites the shredded columns and rebuilds SAI components for each new sstable | rewrites the JSON only; the index is not touched |
 | Tombstones in the base table | each update overwrites eight non-frozen collections, and Cassandra writes a collection deletion for each | none beyond the row's own |
 
@@ -82,7 +82,7 @@ version of the row.
 | Delete | read `key, tx_id`, then `DELETE ... IF tx_id = ?` | a normal delete |
 | Cost on the replica's write thread | the memtable applies the collections and SAI indexes every element | a queue reservation and an enqueue |
 | Cost in the background | SAI index build at flush and at every compaction | JSON parsing and Lucene update on indexer threads; Lucene merges |
-| Back-pressure | the memtable | a full indexing queue fails the write |
+| Back-pressure | the memtable | a full indexing queue fails client writes received from another coordinator, which are hinted; other writes are applied and indexed later from the base row |
 | TTL | not supported by the API | per row, with the semantics of the base table |
 
 The lightweight transactions are a choice of the Data API, not a property of shredding: they would be needed with
@@ -93,7 +93,7 @@ JsonIndex too for the same guarantees, and JsonIndex only requires tests for the
 ### 4.1 Filters
 
 Both use the same model: paths with array positions (`a.0.b`), no implicit traversal of arrays, `$not` pushed down
-to each operator. JsonIndex takes its semantics from the Data API source, operator by operator.
+to each operator. JsonIndex takes its semantics from the Data API source, operator by operator; the differences are listed in section 15 of the design.
 
 | Operator | Super-shredding | JsonIndex |
 | :--- | :--- | :--- |
@@ -104,8 +104,8 @@ to each operator. JsonIndex takes its semantics from the Data API source, operat
 | `$exists`, `$size`, null | `exist_keys`, `array_size`, `query_null_values` | dedicated terms and points |
 | `$or` | one statement, SAI `OR` | one Lucene boolean query |
 | `$match` | on `$lexical` only | on any path that has an analyzer, including arrays and patterns of paths |
-| `_id` `$eq` | partition key: a point read | the client must use the CQL key; inside the expression it is an index lookup |
-| `_id` `$in` | one query per value, merged in the API | CQL `IN`, or an index lookup |
+| `_id` `$eq` | partition key: a point read | a point read, from the CQL key or from a top-level `_id` in the expression |
+| `_id` `$in` | one query per value, merged in the API | one parallel group of point reads, from CQL `IN` or `_id` `$in` |
 
 In both, a filter that names no partition key is a scatter-gather over the ring: SAI and Lucene are node-local.
 
@@ -113,9 +113,9 @@ In both, a filter that names no partition key is a scatter-gather over the ring:
 
 | | Super-shredding | JsonIndex |
 | :--- | :--- | :--- |
-| Sort on a document path | the API reads every matching row (JSON and sort values) in pages of 100 and sorts in memory. More than 10,000 matches is an error | each replica returns its top K from the index; the coordinator merges |
+| Sort on a document path | the API reads every matching row (JSON and sort values) in pages of 100 and sorts in memory. More than 10,000 matches is an error | one replica per range returns its top K entries from the index; the coordinator merges and fetches the rows by key |
 | Which paths | any indexed path | paths declared as sort paths |
-| Paging of a sorted query | none | explicit cursor (`after`); `skip` up to 10,000 |
+| Paging of a sorted query | none | explicit cursor (`after`); `skip` bounded by coordinator memory |
 | Paging of an unsorted query | driver page state | native paging in token order |
 | Consistency of a sorted query | `LOCAL_QUORUM` | the search reads one replica per range; the rows returned are read by key at the requested level |
 | `countDocuments` | reads up to 1,001 keys and reports "more" beyond 1,000; `count(*)` on request | `count(*)` reads the matching rows, up to 1,000; `json_index_count` counts in the index, approximately |
@@ -125,7 +125,7 @@ In both, a filter that names no partition key is a scatter-gather over the ring:
 
 | | Super-shredding | JsonIndex |
 | :--- | :--- | :--- |
-| Vector | SAI vector index on `query_vector_value`; `ORDER BY ... ANN OF`, limit 1,000, at `LOCAL_ONE` | planned: jvector graphs beside the Lucene shards, limit 1,000; an update that does not change the vector does not touch the graph. Graphs are rebuilt on the receiving node at bootstrap (hours per 100 million vectors), where SAI's travel with their sstables. In both, a query searches every graph segment of a node |
+| Vector | SAI vector index on `query_vector_value`; `ORDER BY ... ANN OF`, limit 1,000, at `LOCAL_ONE` | planned: jvector graphs in vector stores cut by vector count, limit 1,000; an update that does not change the vector does not touch the graph; one replica per range is searched. Graphs are rebuilt on the receiving node at bootstrap (10 to 15 hours per 100 million vectors), where SAI's travel with their sstables. In both, a query searches every graph segment of a node |
 | Lexical | SAI analyzed index on `query_lexical_value`; `BM25 OF`, limit 1,000 | planned: Lucene BM25 on analyzed paths |
 | Hybrid | `findAndRerank` in the API: one read per source, merged and reranked | the same, in the API |
 
@@ -138,7 +138,7 @@ This is where super-shredding is ahead.
 | A write is visible to index queries | as soon as it is in the memtable | after the indexing queue and the next refresh, on each replica independently |
 | Read-your-writes on a filter at `QUORUM` | yes | no, inside that delay; yes for a read by key, or with `"refresh": "wait_for"` |
 | A returned row matches the filter | yes | yes: every candidate is re-checked on the stored row |
-| Reads at several consistency levels | yes | yes; counts and aggregations from the index read one replica per range |
+| Reads at several consistency levels | yes | unsorted filters: yes. Sorts, vector search, counts and aggregations find rows through one replica per range and read the returned rows at the requested level |
 | Read repair on filter queries | none in this fork with its default grouping of range reads | the same; sorted queries repair the rows they fetch |
 | Linearizable reads | by key | by key |
 
@@ -147,9 +147,9 @@ This is where super-shredding is ahead.
 | | Super-shredding | JsonIndex |
 | :--- | :--- | :--- |
 | Streaming, bootstrap, repair | index components travel with their sstable | the receiver indexes the streamed sstables: before joining for a bootstrap (about the time of a full index build), in the background for repair. Bootstrap and repair are bound by indexing throughput |
-| Snapshot and restore | the index is in the snapshot | the index is hard-linked into the snapshot; restoring sstables without it reconciles the index in the background |
-| Schema change | indexes are fixed at collection creation | adding an analyzer or a sort path rebuilds the index on every node, staggered per rack (a day or more per dense node); adding a vector index scans the table without rebuilding |
-| Crash recovery | commit log replay | commit log replay, plus a background re-index of the documents written since the last confirmed flush. A failed shard is rebuilt alone, with the table's JSON queries unavailable on that node meanwhile |
+| Snapshot and restore | the index is in the snapshot | the index is hard-linked into the snapshot; restoring sstables without it indexes them again, with their ranges served by other replicas meanwhile |
+| Schema change | indexes are fixed at collection creation | adding an analyzer or a sort path rebuilds the index a rack at a time (a day or more per rack, so a few days for a cluster of any size); adding a vector index scans the table without rebuilding |
+| Crash recovery | commit log replay | commit log replay, plus a background re-index of the documents written since the last confirmed flush. A failed shard is repaired or rebuilt alone; the node keeps serving its other token ranges meanwhile |
 | Index maintenance | none separate: it follows sstable compaction | its own merges and purge, its own threads, memory and disk budgets |
 | Indexes per table | 8 to 10, against server guardrails; the API budgets 10 per collection and limits collections per database | one document index plus one per analyzer or sort path |
 | CNDB | supported | not supported |
@@ -159,11 +159,11 @@ This is where super-shredding is ahead.
 
 | | Super-shredding (Data API defaults) | JsonIndex (design defaults) |
 | :--- | :--- | :--- |
-| Document size | 4,000,000 characters | Cassandra's mutation limit |
+| Document size | 4,000,000 characters | 4,000,000 bytes, checked at validation |
 | Depth | 16 | a limit, rejected beyond |
-| Indexed values per document | 2,000 | 2,000, rejected beyond; rows that predate the index are found by a slower path |
+| Indexed values per document | 2,000 object properties, arrays of 1,000 elements | the same two limits, plus 10,000 indexed values in total; rejected beyond; rows that predate the index are found by a slower path |
 | String length | 8,000 bytes, rejected beyond | any; indexed by its first 1,024 bytes and checked on the stored row |
-| Numbers | up to 100 digits, exact (`decimal`) | `long` or `double`, as in Lucene and OpenSearch |
+| Numbers | up to 100 digits, exact (`decimal`) | `long` or `double`, with exact comparison between the two; up to 100 characters |
 | Array length | 1,000 | a limit, rejected beyond |
 | `$in` values, filter clauses | 100, 64 | 100, 64, and 64 KiB for the whole expression |
 | Sorted results | 10,000 matching rows | no limit on matches; `skip` bounded by coordinator memory |
