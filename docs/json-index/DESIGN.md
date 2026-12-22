@@ -66,6 +66,140 @@ order of magnitude; the expensive work belongs to background indexing, flush and
 
 Non-goals: clustering columns, static columns, counters, indexing other columns, replacing SAI, CNDB.
 
+## What it looks like
+
+The syntax is defined in [03-CQL.md](03-CQL.md); vector and lexical search in [07-SEARCH.md](07-SEARCH.md),
+counts and aggregations in [06-READ-PATH.md](06-READ-PATH.md).
+
+**A table and its indexes.** One row per partition, one JSON `text` column. The first index is the document
+index; the others bind an analyzer or a vector index to paths of the same column.
+
+```sql
+CREATE TABLE shop.products (id uuid PRIMARY KEY, doc text);
+
+-- the document index: every path is filterable; sort and aggregations on the declared paths
+CREATE CUSTOM INDEX products_idx ON shop.products (doc) USING 'JsonIndex'
+  WITH OPTIONS = { 'sort_paths': 'price, name, createdAt', 'dedicated_paths': 'status, brand' };
+
+-- an analyzer on one path
+CREATE CUSTOM INDEX products_title_idx ON shop.products (doc) USING 'JsonIndex'
+  WITH OPTIONS = { 'path': 'title', 'index_analyzer': 'standard' };
+
+-- one analyzer on several paths: the "text" of every element of "reviews", and every member of "labels"
+CREATE CUSTOM INDEX products_text_idx ON shop.products (doc) USING 'JsonIndex'
+  WITH OPTIONS = { 'path': 'reviews.*.text, labels.*', 'index_analyzer': 'english' };
+
+-- vector indexes, as many as needed, each on its own path
+CREATE CUSTOM INDEX products_vector_idx ON shop.products (doc) USING 'JsonIndex'
+  WITH OPTIONS = { 'path': '$vector', 'dimension': '1536', 'similarity_function': 'cosine' };
+CREATE CUSTOM INDEX products_image_idx ON shop.products (doc) USING 'JsonIndex'
+  WITH OPTIONS = { 'path': 'image.embedding', 'dimension': '512', 'similarity_function': 'dot_product' };
+```
+
+**Writes** are ordinary CQL, with LWT, TTL and deletes as usual:
+
+```sql
+INSERT INTO shop.products (id, doc) VALUES (5b6962dd-3f90-4c93-8f61-eabfa4a803e2, '{
+  "title": "Trail running shoes", "brand": "acme", "status": "active", "price": 89.90,
+  "tags": ["shoes", "outdoor"], "address": {"city": "Rome"},
+  "reviews": [{"stars": 5, "text": "Light and comfortable"}],
+  "createdAt": {"$date": 1766400000000}, "$vector": [0.12, 0.07, ...] }') USING TTL 2592000;
+```
+
+**Filters**: Data API operators, on any path, nested members and array elements included.
+
+```sql
+-- equality on a nested path and a range, combined (implicit $and)
+SELECT * FROM shop.products
+ WHERE expr(products_idx, '{"filter": {"address.city": "Rome", "price": {"$gte": 50, "$lt": 100}}}');
+
+-- arrays: contains a value, contains all, by size, by position; existence; boolean operators
+SELECT * FROM shop.products WHERE expr(products_idx, '{"filter": {
+  "tags": "outdoor",
+  "$or": [ {"tags": {"$all": ["shoes", "trail"]}}, {"reviews": {"$size": 0}}, {"reviews.0.stars": 5} ],
+  "discount": {"$exists": false},
+  "status": {"$nin": ["retired", "draft"]} }}');
+
+-- by key: a point read, the index is not involved
+SELECT * FROM shop.products WHERE expr(products_idx, '{"filter": {"_id": "5b6962dd-3f90-4c93-8f61-eabfa4a803e2"}}');
+
+-- read your own write
+SELECT * FROM shop.products WHERE expr(products_idx, '{"filter": {"brand": "acme"}, "refresh": "wait_for"}');
+```
+
+**Sort and paging**: on several declared paths, with an explicit cursor taken from the last row of a page.
+
+```sql
+SELECT * FROM shop.products
+ WHERE expr(products_idx, '{"filter": {"status": "active"}, "sort": {"price": -1, "name": 1}}') LIMIT 20;
+
+-- next page: [sort values of the last row, its token, its key]
+SELECT * FROM shop.products
+ WHERE expr(products_idx, '{"filter": {"status": "active"}, "sort": {"price": -1, "name": 1},
+                            "after": [89.9, "Trail running shoes", -4069959284402364209,
+                                      "5b6962dd-3f90-4c93-8f61-eabfa4a803e2"]}') LIMIT 20;
+```
+
+**Full text.** `$match` filters on an analyzed path: every term must be present, no ranking.
+
+```sql
+SELECT * FROM shop.products
+ WHERE expr(products_idx, '{"filter": {"title": {"$match": "running shoes"}, "brand": "acme"}}');
+```
+
+**BM25 ranking.** A sort whose value is a string ranks by BM25 on an analyzed path: the reserved `$lexical`
+field, as in the Data API, or any path that has an analyzer. It combines with filters.
+
+```sql
+CREATE CUSTOM INDEX products_lexical_idx ON shop.products (doc) USING 'JsonIndex'
+  WITH OPTIONS = { 'path': '$lexical', 'index_analyzer': 'standard' };
+
+-- the 10 best matches for the text
+SELECT * FROM shop.products
+ WHERE expr(products_idx, '{"sort": {"$lexical": "light trail shoes"}}') LIMIT 10;
+
+-- BM25 on another analyzed path, among the rows that pass a filter
+SELECT * FROM shop.products
+ WHERE expr(products_idx, '{"filter": {"status": "active", "price": {"$lt": 100}},
+                            "sort": {"title": "waterproof running"}}') LIMIT 10;
+```
+
+**Vector search, on several vector indexes.** The table above has two: text embeddings in `$vector` (1,536
+dimensions, cosine) and image embeddings in `image.embedding` (512 dimensions, dot product). The path of the sort
+chooses the index; a query has one vector sort and can carry a filter.
+
+```sql
+-- nearest by text embedding, among one brand
+SELECT * FROM shop.products
+ WHERE expr(products_idx, '{"filter": {"brand": "acme"}, "sort": {"$vector": [0.11, 0.09, ...]}}') LIMIT 10;
+
+-- nearest by image embedding; the vector in binary form
+SELECT * FROM shop.products
+ WHERE expr(products_idx, '{"sort": {"image.embedding": {"$binary": "PczMzT3MzM0..."}}}') LIMIT 10;
+
+-- a third vector index can be added later, without rebuilding the others
+CREATE CUSTOM INDEX products_summary_idx ON shop.products (doc) USING 'JsonIndex'
+  WITH OPTIONS = { 'path': 'summary.embedding', 'dimension': '768', 'similarity_function': 'cosine' };
+```
+
+**Counts and aggregations.** `count(*)` is checked on the rows and bounded; the index-only functions are
+approximate and unbounded. The body of `aggs` follows OpenSearch; its exact grammar is not fixed yet.
+
+```sql
+SELECT count(*) FROM shop.products WHERE expr(products_idx, '{"filter": {"status": "draft"}}');
+
+SELECT json_index_count(doc) FROM shop.products WHERE expr(products_idx, '{"filter": {"status": "active"}}');
+
+SELECT json_index_aggs(doc) FROM shop.products WHERE expr(products_idx, '{
+  "filter": {"status": "active"},
+  "aggs": { "by_name":  {"terms": {"field": "name", "size": 10}},
+            "prices":   {"stats": {"field": "price"}},
+            "p95":      {"percentiles": {"field": "price", "percents": [95]}} }}');
+```
+
+Queries run at any consistency level and can be restricted with `token()`; what each kind of query guarantees is
+in [section 3.2](01-ARCHITECTURE.md). A native CQL syntax for paths (instead of `expr`) is the last phase.
+
 ## The design in one page
 
 **What it is.** A table with one row per partition has one JSON `text` column. On each node the table has one
