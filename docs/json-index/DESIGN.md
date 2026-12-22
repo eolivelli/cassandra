@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# JSON index: design overview (draft 9)
+# JSON index: design overview (draft 10)
 
-Status: **draft 9, nothing implemented**. The design is written against the goal of **billions of documents in one
+Status: **draft 10, nothing implemented**. The design is written against the goal of **billions of documents in one
 table**. Every number in it is an estimate until the measurements of [section 6.7](04-WRITE-PATH.md) exist, except
 where it says "measured": those come from small test programs on Lucene 9.8 and jvector, on one machine.
 
@@ -211,9 +211,10 @@ SELECT json_index_aggs(doc) FROM shop.products WHERE expr(products_idx, '{
             "p95":      {"percentiles": {"field": "price", "percents": [95]}} }}');
 ```
 
-Queries run at any consistency level (sorted queries, BM25, vectors, `json_index_count` and aggregations: except
-`SERIAL` and `LOCAL_SERIAL`) and can be restricted with `token()`; what each kind of query guarantees is in
-[section 3.2](01-ARCHITECTURE.md). A native CQL syntax for paths (instead of `expr`) is the last phase.
+Filters run at any consistency level but `NODE_LOCAL`; sorted queries, BM25, vectors, `json_index_count` and
+aggregations also exclude `SERIAL` and `LOCAL_SERIAL` ([section 10.5](06-READ-PATH.md)). All can be restricted with
+`token()`. What each kind of query guarantees is in [section 3.2](01-ARCHITECTURE.md). A native CQL syntax for paths
+(instead of `expr`) is the last phase.
 
 ## The design in one page
 
@@ -235,9 +236,11 @@ in any order. Every document carries the **epoch** of the memtable that holds it
 holds it: it is always the source the version came from. A memtable flush waits for its entries, commits the shards,
 within a bound, and confirms the epoch.
 
-- When the index cannot keep up, **coordinators refuse client writes before anything is sent**. A replica refuses only
-  as a second line. A write that cannot be refused is applied, and the shard gets a **gap**: it reads the sstable of
-  that memtable later, and its token range is not indexed until then.
+- When most local replicas of a key cannot keep up, **its coordinator refuses client writes before they are applied
+  anywhere**. **A replica never refuses**: the base table takes the write, no hint is created because of the index, and
+  a shard that is full gets a **gap**. It reads the sstable of that memtable later, and its token range is not indexed
+  until then. A shard that was closed, by a failure or by the kill switch, has its gap marked before it takes entries
+  again.
 - When the index cannot decide, a **refresh entry** makes it read the base row. The same entry repairs the index after a
   crash: a document whose epoch is still open may describe a lost write, so it becomes a **placeholder**, a candidate of
   every filter, until its row has been read.
@@ -249,8 +252,9 @@ within a bound, and confirms the epoch.
 gap. Those token ranges are *pending* until an incremental build has indexed them. A bootstrapping node **joins as soon
 as streaming ends**, and other replicas serve index queries for its ranges until they are built. The **journal** is the
 only durable state beside the Lucene commits and the vector stores: shards, epochs, sstables known and the pending set.
-It carries the identity of the index, a nonce written at `CREATE INDEX`, so files of a dropped index are never taken
-for those of a new one; a lost journal is rebuilt from the shards. By design the whole index is rebuilt only when a
+It carries the identity of the index, a nonce written at `CREATE INDEX` and a fingerprint of the definition, compared
+whenever the node opens the table, creates the index or reloads its schema: files of a dropped index are never taken for
+those of a new one. A lost journal is rebuilt from the shards. By design the whole index is rebuilt only when a
 path index is **added** that needs new Lucene fields (an analyzer or a sort path), or when a format change alters the
 fields: a new **generation**, built by one group of nodes at a time (a rack, in the recommended deployment) while the
 old one serves. Dropping a path index needs no build.
@@ -264,6 +268,9 @@ takes one of three paths:
 | unsorted filter, `count(*)` | Cassandra range read; replicas search their shards in token order | every replica of the consistency level |
 | sort, BM25, vector, `json_index_count`, aggregation | **search verb**: replicas return keys and sort values, the coordinator fetches rows by key | one replica per range |
 
+A replica that reaches a limit in an unsorted filter says where it stopped and is continued from there, each replica
+from its own position.
+
 The last line is the most important limit of the design: those queries read their rows at the requested
 consistency level, but find them through one replica. [Section 3.2](01-ARCHITECTURE.md) lists every case in
 which a row can be missed. Search-verb queries are routed to one copy of the data on whole nodes: one rack, when
@@ -274,8 +281,9 @@ those that are incomplete, which are used only when no other replica can serve, 
 **Lexical and vector search** ([07](07-SEARCH.md)) are path indexes on the same column. BM25 is Lucene's. Vectors
 are not in Lucene: jvector graphs live in vector stores beside the shards, one per vector index and data directory.
 A search walks a graph on disk with compressed (PQ) codes that are **resident in memory by default**, outside the
-heap; the option `traversal_codes: disk` puts them in the graph file instead, for cold data. The replica ranks the
-best candidates again on the full vectors.
+heap; the option `traversal_codes: disk` puts them in the graph file instead, for cold data. Which vectors are live is
+derived from the Lucene documents and held as one bit per stored vector. The replica ranks the best candidates again on
+the full vectors.
 
 **What bounds it** ([08](08-SCALABILITY.md)). Writes, point reads and index size scale with nodes. A ring-wide
 query is a scatter-gather: adding nodes shortens queries whose work is proportional to data and does nothing for
@@ -284,7 +292,9 @@ cache per document, and at most 1 billion documents when every query shape is ne
 
 **Running it** ([09](09-OPERATIONS.md)). The index uses the Lucene 9.8 of this fork, the same as SAI, behind an engine
 interface. The first release has one on-disk format; a later one is written only after the operator confirms the
-upgrade. A kill switch stops indexing on a node without touching the base table.
+upgrade. A kill switch stops indexing on a node without touching the base table; write validation has a switch of its
+own, `skip_validation`. Indexing uses half of the cores by default (`indexer_threads`), a value the first measurements
+must confirm.
 
 ## How the parts depend on each other
 
@@ -315,27 +325,36 @@ A few mechanisms carry most of the design; each is defined once and used in seve
 | :--- | :--- | :--- |
 | The matcher on the base row | [3.2](01-ARCHITECTURE.md) | every query; it is why a stale index entry is never a wrong row |
 | Version rules (last write wins) | [6.2](04-WRITE-PATH.md) | writes, builds, streams: any arrival order gives the same document |
-| Admission on the coordinator | [6.3](04-WRITE-PATH.md) | overload of the queues, of merges ([6.7](04-WRITE-PATH.md)) and of the vector insert queue ([14.2](07-SEARCH.md)) |
+| Admission on the coordinator, from the pressure its local replicas report | [6.3](04-WRITE-PATH.md) | overload of the queues, of merges ([6.7](04-WRITE-PATH.md)) and of the vector insert queue ([14.2](07-SEARCH.md)) |
 | Refresh entry | [6.3](04-WRITE-PATH.md) | version ties, crash placeholders ([6.5](04-WRITE-PATH.md)), checked builds ([9.1](05-BUILDS-LIFECYCLE.md)), late documents ([7](04-WRITE-PATH.md)), stale sort entries ([10.4](06-READ-PATH.md)) |
 | Epochs and placeholders | [6.5](04-WRITE-PATH.md) | crash recovery; the purge rule ([7](04-WRITE-PATH.md)); truncate and the journal of a snapshot ([12](05-BUILDS-LIFECYCLE.md)) |
-| Gaps: writes a shard did not keep | [6.5](04-WRITE-PATH.md) | overload ([6.3](04-WRITE-PATH.md)), slow flushes, shards reopened after a failure ([6.6](04-WRITE-PATH.md)), the kill switch ([8.2](04-WRITE-PATH.md)), truncate ([12](05-BUILDS-LIFECYCLE.md)) |
-| Journal, its identity, the pending set | [9.3](05-BUILDS-LIFECYCLE.md) | flush ([6.5](04-WRITE-PATH.md)), streams ([9.2](05-BUILDS-LIFECYCLE.md)), startup, truncate and snapshots ([12](05-BUILDS-LIFECYCLE.md)), format ([19](09-OPERATIONS.md)) |
+| Gaps: writes a shard did not keep; how a closed shard is opened | [6.5](04-WRITE-PATH.md) | overload ([6.3](04-WRITE-PATH.md)), slow flushes, shards reopened after a failure ([6.6](04-WRITE-PATH.md)), the kill switch ([8.2](04-WRITE-PATH.md)), truncate ([12](05-BUILDS-LIFECYCLE.md)) |
+| Journal, its identity (nonce and fingerprint), the pending set with a cause and a report per entry | [9.3](05-BUILDS-LIFECYCLE.md) | flush ([6.5](04-WRITE-PATH.md)), streams ([9.2](05-BUILDS-LIFECYCLE.md)), startup, truncate and snapshots ([12](05-BUILDS-LIFECYCLE.md)), format ([19](09-OPERATIONS.md)) |
 | Ranges "not indexed" and "incomplete", reported by the replica | [10.6](06-READ-PATH.md) | gaps, failed shards ([6.6](04-WRITE-PATH.md)), ownership changes, repair and imports ([9.2](05-BUILDS-LIFECYCLE.md)), truncate ([12](05-BUILDS-LIFECYCLE.md)), routing ([10.3](06-READ-PATH.md), [10.4](06-READ-PATH.md)) |
+| Range build in token windows, plain or checked | [9.1](05-BUILDS-LIFECYCLE.md) | new shards and generations ([9.4](05-BUILDS-LIFECYCLE.md)), shard rebuilds ([6.6](04-WRITE-PATH.md)), bootstrap ([9.2](05-BUILDS-LIFECYCLE.md)), a lost journal and sstables that disappeared ([9.3](05-BUILDS-LIFECYCLE.md)) |
 | `_trunc` and `_recheck` candidates | [4.5](02-DOCUMENT-MODEL.md), [4.2](02-DOCUMENT-MODEL.md) | documents over a limit; placeholders and rejected documents; accuracy of sorts and aggregations |
-| Stop position, bound of an answer | [10.3](06-READ-PATH.md), [10.4](06-READ-PATH.md) | memory limits and guardrails of every query that uses the index, without lost rows |
+| Fingerprint of the definitions in every expression | [5.2](03-CQL.md) | filters and point reads ([10.1](06-READ-PATH.md)), the search verb ([10.4](06-READ-PATH.md)): a replica with another definition fails the read instead of answering |
+| One stop position per replica, bound of an answer | [10.3](06-READ-PATH.md), [10.4](06-READ-PATH.md) | memory limits and guardrails of every query that uses the index, without lost rows |
 | Search verb and whole-node routing | [10.4](06-READ-PATH.md) | sorts, `json_index_count`, aggregations ([11](06-READ-PATH.md)), BM25 and vectors ([14](07-SEARCH.md)) |
+| Live set of the vectors, by position in their segment | [14.2](07-SEARCH.md) | vector searches and their filters, graph compaction, relocation of a shard ([3.1](01-ARCHITECTURE.md)) |
 | Generations and the build record | [9.4](05-BUILDS-LIFECYCLE.md) | added analyzers and sort paths; format changes that alter the fields ([19](09-OPERATIONS.md)) |
 
 ## Open points
 
-- **Draft 9 has not been reviewed.** New in it: the epoch stamped from the source of the version read, and the rules
-  that end every epoch; gaps; admission on the coordinator; the pending set and the identity of the journal; stop
-  positions and bounds in the read protocol; compressed vector codes in memory.
+- **Draft 10 awaits a verification review.** New in it: a replica never refuses a write, and the order in which a closed
+  shard is opened with its gap; the identity of the index compared at every schema reload; builds that clear only the
+  sstables they have read, and the switch of a rebuilt shard with what is left reported; repair reported by size; one
+  stop position per replica in filters; two budgets for the rows a sort reads again; the fingerprint as a prefix of the
+  expression; long paths hashed in `_exists`; the live set of the vectors by position; the switch of write validation.
 - **Nothing is measured on a cluster.** The measurement list is in [section 6.7](04-WRITE-PATH.md).
-- **Proposed, to be confirmed by measurements:** the write cost goal, one fifth of the throughput without the index
-  ([section 6.7](04-WRITE-PATH.md)), which is the gate of phase 1; and for vectors a recall of 0.95, 0.90 with a filter,
-  and a 99th percentile of 100 ms at `LIMIT 10` on 125 million vectors per node ([section 14.2](07-SEARCH.md)). For
-  other workloads, at most 3% of regression at each milestone ([section 16](10-PROJECT.md)).
+- **Proposed, to be confirmed by measurements:**
+  - the write cost goal, one fifth of the throughput without the index ([section 6.7](04-WRITE-PATH.md)), which is the
+    gate of phase 1, and the default of `indexer_threads`, half of the cores ([section 20](09-OPERATIONS.md));
+  - for vectors a recall of 0.95, 0.90 with a filter, and a 99th percentile under 100 ms at `LIMIT 10` on 125 million
+    vectors per node, without a filter and at half of the maximum query rate: about 35 queries per second per rack on 24
+    nodes ([section 14.2](07-SEARCH.md));
+  - for other workloads, at most 3% of regression at each milestone, or the spread between runs when that is larger
+    ([section 16](10-PROJECT.md)).
 - **High-risk changes in shared code** ([section 13](10-PROJECT.md)): the commit hook on the path of every flush and
-  compaction of a table with a JSON index (C12), and two changes of grouped range reads, a path SAI uses too: the stop
-  position (C24) and the retry per range (C26).
+  compaction of a table with a JSON index (C12), and two changes of grouped range reads, a path SAI uses too: one stop
+  position per replica (C24) and the retry per range (C26).

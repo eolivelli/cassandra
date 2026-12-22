@@ -21,7 +21,7 @@ A comparison of two ways to serve document queries on Cassandra:
 - **Super-shredding**: what the [Data API](https://github.com/stargate/data-api) does today. Each document is
   written as its JSON plus eight collection columns that repeat its content in queryable form, each with an SAI
   index.
-- **JsonIndex**: the design in [DESIGN.md](DESIGN.md) (draft 9). One JSON column and, on each node, one index per table
+- **JsonIndex**: the design in [DESIGN.md](DESIGN.md) (draft 10). One JSON column and, on each node, one index per table
   made of Lucene shards by token range.
 
 The two are not at the same stage. Super-shredding is in production; its description here was read from the Data
@@ -71,7 +71,7 @@ version of the row.
 | | Super-shredding | JsonIndex |
 | :--- | :--- | :--- |
 | Size of the base table | the JSON plus the shredded copy | the JSON |
-| Size of the indexes | 8 SAI indexes over the shredded columns, per sstable | Lucene shards of about 64 GiB on each node; about 0.95 KB per document at 20 paths and 2.2 to 3.5 KB at 200 (measured on synthetic data) |
+| Size of the indexes | 8 SAI indexes over the shredded columns, per sstable | Lucene shards of about 64 GiB on each node; about 0.95 KB per document at 20 paths and 2.2 to 3.5 KB at 200 when merged (from measurements on synthetic data), up to 1.25 times that when live |
 | Compaction of the base table | rewrites the shredded columns and rebuilds SAI components for each new sstable | rewrites the JSON only; the index is not touched |
 | Tombstones in the base table | each update overwrites eight non-frozen collections, and Cassandra writes a collection deletion for each | none beyond the row's own |
 
@@ -84,7 +84,7 @@ version of the row.
 | Delete | read `key, tx_id`, then `DELETE ... IF tx_id = ?` | a normal delete |
 | Cost on the replica's write thread | the memtable applies the collections and SAI indexes every element | a queue reservation, at most one copy of the value, and an enqueue |
 | Cost in the background | SAI index build at flush and at every compaction | JSON parsing and Lucene update on indexer threads; Lucene merges |
-| Back-pressure | the memtable | coordinators refuse client writes before anything is sent when the index of the replicas is overloaded; a replica refuses, and the write is hinted, only as a second line. Other writes are always applied; what the index could not keep is indexed later from the flushed sstable |
+| Back-pressure | the memtable | a coordinator refuses client writes, before they are applied anywhere, when the index of most local replicas of the key is overloaded. A replica never refuses and the index never creates a hint: the base table takes the write, and what the index could not keep is indexed later from the flushed sstable |
 | TTL | not supported by the API | per row, with the semantics of the base table |
 
 The lightweight transactions are a choice of the Data API, not a property of shredding: they would be needed with
@@ -128,7 +128,7 @@ In both, a filter that names no partition key is a scatter-gather over the ring:
 
 | | Super-shredding | JsonIndex |
 | :--- | :--- | :--- |
-| Vector | SAI vector index on `query_vector_value`; `ORDER BY ... ANN OF`, limit 1,000, at `LOCAL_ONE` | planned: jvector graphs in one vector store per vector index and data directory, compressed codes in memory by default, limit 1,000; an update that does not change the vector does not touch the graph; one replica per range is searched. Graphs are rebuilt on the receiving node after a bootstrap (4 to 9 hours for 125 million vectors of 1,536 dimensions), where SAI's travel with their sstables. In both, a query searches every graph segment of a node |
+| Vector | SAI vector index on `query_vector_value`; `ORDER BY ... ANN OF`, limit 1,000, at `LOCAL_ONE` | planned: jvector graphs in one vector store per vector index and data directory, compressed codes in memory by default, limit 1,000, about 1 billion vectors per table on tens of nodes in the first version; an update that does not change the vector does not touch the graph; one replica per range is searched. Graphs are rebuilt on the receiving node after a bootstrap (4 to 9 hours for 125 million vectors of 1,536 dimensions), where SAI's travel with their sstables. In both, a query searches every graph segment of a node |
 | Lexical | SAI analyzed index on `query_lexical_value`; `BM25 OF`, limit 1,000 | planned: Lucene BM25 on analyzed paths, with the statistics of the node searched |
 | Hybrid | `findAndRerank` in the API: one read per source, merged and reranked | the same, in the API |
 
@@ -149,7 +149,7 @@ This is where super-shredding is ahead.
 
 | | Super-shredding | JsonIndex |
 | :--- | :--- | :--- |
-| Streaming, bootstrap, repair | index components travel with their sstable | the receiver indexes the streamed data in the background; nothing waits for it. A bootstrapping node joins when streaming ends, and the other replicas serve index queries for its ranges until its index is built: 1 to 11 hours on an idle node for the reference deployments ([section 18.1](08-SCALABILITY.md)), 2 to 5 times longer under load. Ranges received by repair are used meanwhile only when no other replica can serve, with a warning |
+| Streaming, bootstrap, repair | index components travel with their sstable | the receiver indexes the streamed data in the background; nothing waits for it. A bootstrapping node joins when streaming ends, and the other replicas serve index queries for its ranges until its index is built: 0.6 to 5.4 hours on an idle node for the reference deployments ([section 18.1](08-SCALABILITY.md)), 2 to 5 times longer under load. Ranges that received a small repair are used meanwhile only when no other replica can serve, with a warning; after a large one (10% of the keys by default) they are not used until built |
 | Snapshot and restore | the index is in the snapshot | the index is hard-linked into the snapshot only on request (`nodetool snapshot --with-json-index`), never into automatic ones; restoring sstables without it indexes them again, with their ranges served by other replicas meanwhile when these have them: not after a restore of the whole cluster |
 | Schema change | indexes are fixed at collection creation | adding an analyzer or a sort path rebuilds the index one group of nodes at a time, a rack in the recommended deployment (up to about two days per group under load, so a few days for a cluster of any size), while the old one serves; dropping one takes effect at once, with no rebuild; adding a vector index scans the table without rebuilding |
 | Crash recovery | commit log replay | commit log replay, plus a check of the documents written since the last confirmed flush: those that replay does not deliver again are read from the base table in the background. A failed shard is repaired or rebuilt alone; the node keeps serving its other token ranges meanwhile |
@@ -164,11 +164,11 @@ This is where super-shredding is ahead.
 | :--- | :--- | :--- |
 | Document size | 4,000,000 characters | 4,000,000 bytes, checked at validation |
 | Depth | 16 | 16, rejected beyond |
-| Indexed values per document | 2,000 object properties, arrays of 1,000 elements | the same two limits, plus 10,000 indexed values in total; rejected beyond; rows over a limit that predate the index are candidates of every filter that needs what was not indexed, and are checked on the stored row |
+| Indexed values per document | 2,000 object properties, arrays of 1,000 elements | the same two limits, plus 10,000 indexed values in total; rejected beyond; rows over a limit that predate the index, or were written with validation switched off, are candidates of every filter that needs what was not indexed, and are checked on the stored row |
 | String length | 8,000 bytes, rejected beyond | any; indexed by its first 1,024 bytes and checked on the stored row |
 | Numbers | up to 100 digits, exact (`decimal`) | `long` or `double`, with exact comparison between the two; up to 100 characters |
 | Array length | 1,000 | 1,000, rejected beyond; arrays at the path of a vector index are exempt |
-| `$in` values, filter clauses | 100, 64 | 100, 64, and 65,535 bytes for the whole expression |
+| `$in` values, filter clauses | 100, 64 | 100, 64, 256 filter objects, and 65,535 bytes for the whole expression |
 | Sorted results | 10,000 matching rows | no limit on matches; `LIMIT + skip` at most 10,000 per page, then the cursor |
 | Vector dimension | 4,096 | 8,192 by default; about 12,000 fit a query in binary form |
 | Vector indexes per table | one, on `$vector` | several, each on its own path; 4 by default |
