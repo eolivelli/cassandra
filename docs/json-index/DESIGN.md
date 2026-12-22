@@ -16,13 +16,13 @@ limitations under the License.
 
 # JSON index: design overview (draft 8)
 
-Status: **design under review, nothing implemented**. Draft 8 addresses the fourth review round, made against the
+Status: **design under review, nothing implemented**. Draft 8, written against the
 goal of **billions of documents in one table**. Every number in the design is an estimate until the measurements
 of [section 6.7](04-WRITE-PATH.md) exist, except where it says "measured": those come from the reviewers' test
 programs on Lucene 9.8.
 
 This document introduces the design and connects its parts. The details are in ten documents; section numbers are
-shared by all of them, and the review ledgers cite them.
+shared by all of them.
 
 ## Documents
 
@@ -41,8 +41,7 @@ shared by all of them, and the review ledgers cite them.
 | [10-PROJECT.md](10-PROJECT.md) | 13 Changes outside the index, 16 Phases, 17 Decisions | what the fork must change, the delivery plan, every decision taken |
 
 Beside the design: [COMPARISON-SUPER-SHREDDING.md](COMPARISON-SUPER-SHREDDING.md) compares it with the Data API's
-shredded schema, and the review ledgers ([round 1](REVIEW-ROUND1.md), [2](REVIEW-ROUND2.md), [3](REVIEW-ROUND3.md),
-[4](REVIEW-ROUND4.md)) list every finding with the section that addresses it.
+shredded schema.
 
 **Where to start.** For the query language: 03, then 02. For correctness and consistency: 3.2 in 01, then 04 and
 06. For running it: 08, 09. For the work to do in Cassandra: 10.
