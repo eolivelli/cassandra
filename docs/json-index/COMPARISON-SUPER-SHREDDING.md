@@ -21,7 +21,7 @@ A comparison of two ways to serve document queries on Cassandra:
 - **Super-shredding**: what the [Data API](https://github.com/stargate/data-api) does today. Each document is
   written as its JSON plus eight collection columns that repeat its content in queryable form, each with an SAI
   index.
-- **JsonIndex**: the design in [DESIGN.md](DESIGN.md) (draft 10). One JSON column and, on each node, one index per table
+- **JsonIndex**: the design in [DESIGN.md](DESIGN.md) (draft 11). One JSON column and, on each node, one index per table
   made of Lucene shards by token range.
 
 The two are not at the same stage. Super-shredding is in production; its description here was read from the Data
@@ -84,7 +84,7 @@ version of the row.
 | Delete | read `key, tx_id`, then `DELETE ... IF tx_id = ?` | a normal delete |
 | Cost on the replica's write thread | the memtable applies the collections and SAI indexes every element | a queue reservation, at most one copy of the value, and an enqueue |
 | Cost in the background | SAI index build at flush and at every compaction | JSON parsing and Lucene update on indexer threads; Lucene merges |
-| Back-pressure | the memtable | a coordinator refuses client writes, before they are applied anywhere, when the index of most local replicas of the key is overloaded. A replica never refuses and the index never creates a hint: the base table takes the write, and what the index could not keep is indexed later from the flushed sstable |
+| Back-pressure | the memtable | a coordinator refuses client writes, before they are applied anywhere, when the index of most local replicas of the key is overloaded. A replica never refuses and the index never creates a hint: the base table takes the write, and what the index could not keep, because its queue was full or its merges were too far behind, is indexed later from the flushed sstable |
 | TTL | not supported by the API | per row, with the semantics of the base table |
 
 The lightweight transactions are a choice of the Data API, not a property of shredding: they would be needed with

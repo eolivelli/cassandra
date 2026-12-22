@@ -16,7 +16,7 @@ limitations under the License.
 
 # JSON index design: write path, TTL and index compaction
 
-Part of the JSON index design (draft 10): start with the [overview](DESIGN.md), which maps every section to its
+Part of the JSON index design (draft 11): start with the [overview](DESIGN.md), which maps every section to its
 document. This document holds sections 6, 7, 8; section numbers are shared by all the documents.
 
 ## 6. Write path
@@ -64,10 +64,10 @@ version of the entry and the version the document stores in `_ver`. Applied in t
 3. Same timestamp, two values: tombstone, then expiring, then live; then the higher local deletion time; then the
    lower TTL.
 4. Same timestamp, expiration and value hash: the same write again. It is skipped when the stored epoch is 0 or has
-   ended (an sstable holds this version, section 6.5) or is not older than the entry's epoch. Otherwise the document
-   is written again with the entry's epoch, so it never keeps an open epoch older than its own. In a range that waits
-   for a checked build ([section 9.1](05-BUILDS-LIFECYCLE.md)) it is always written again: after the loss of a journal
-   the stored epoch proves nothing.
+   ended (an sstable holds this version, section 6.5) or is not older than the entry's epoch. Otherwise the document is
+   written again with the entry's epoch, so it never keeps an open epoch older than its own; it keeps its `_late`. In a
+   range that waits for a checked build ([section 9.1](05-BUILDS-LIFECYCLE.md)) it is always written again: after the
+   loss of a journal the stored epoch proves nothing.
 5. Still tied (same timestamp, different values): the index does not hold the values to compare them, and the base row
    has the winner. The document becomes a **placeholder that keeps no version** (section 6.5) and a refresh entry is
    enqueued: the key stays a candidate until the winner is indexed, whatever happens in between.
@@ -139,7 +139,8 @@ sequenceDiagram
 
 | Producer | Belongs to a write | Space |
 | :--- | :--- | :--- |
-| A memtable update that failed (below); rule 7 of section 6.2 | yes: it carries the epoch of the write, and the flush of that memtable waits for it | `refresh_queue_space`; when that is full the entry is dropped and a gap is marked |
+| A memtable update that failed (below); rule 7 of section 6.2 for a write entry | yes: it carries the epoch of the write, and the flush of that memtable waits for it | `refresh_queue_space`; when that is full the entry is dropped and a gap is marked |
+| Rule 7 for a scan entry | no: a scan entry has no epoch. It belongs to its window or source scan (below) | the same space; when it is full the document becomes a placeholder **without a version** (section 6.5), which is durable and which the background task finds |
 | Rules 5 and 6 of section 6.2 | no: the placeholder is durable | the same space; dropped when it is full, the background task of section 6.5 finds the placeholder |
 | Keys a coordinator found stale ([section 10.4](06-READ-PATH.md)) | no | at most half of `refresh_queue_space`; dropped beyond it |
 | Placeholders (section 6.5); the documents a checked build finds newer than the base row, marked, or without one ([section 9.1](05-BUILDS-LIFECYCLE.md)) | no | background tasks that produce at the pace of the indexer, inside `build_queue_space`; they wait |
@@ -147,8 +148,11 @@ sequenceDiagram
 - **Coalesced**: a key has at most one pending refresh entry until its read starts. It keeps the oldest enqueue time of
   the requests it stands for, and the **lowest and the highest epoch** of the writes among them; a request without a
   write changes neither. A flush waits for the entry until the lowest epoch has passed. A gap for epoch E (section
-  6.5) drops the entry only when both are E; when only the lowest is E, it is raised to the next epoch; otherwise the
-  entry stays as it is.
+  6.5) drops the entry only when both are E and no window waits for it; when only the lowest is E, it is raised to the
+  next epoch; otherwise the entry stays as it is.
+- **A window waits for its refresh entries**: those that rule 7 asked for its scan entries and those of a checked build,
+  coalesced ones included. It commits, and is recorded as `built`, only when they have been applied
+  ([section 9.1](05-BUILDS-LIFECYCLE.md)); until then its range is pending. A source scan does the same.
 - A refresh entry costs more than the write it stands for (section 6.7), so refresh entries have a bounded share of
   indexer time, `refresh_share` (default 10%), exceeded only when no live write is waiting or a flush waits for them.
   An overloaded shard therefore never turns writes into refresh entries: it marks a gap.
@@ -160,13 +164,20 @@ shard is the highest of:
 - the time all the queues of the node need, over the indexer threads together, against the same third. Without this
   term thirty shards, each within its own bound, would take longer than the timeout on eight threads;
 - the bytes used by the table over its share of `queue_space`. Every table is guaranteed an equal share of half of it,
-  never less than its `max_document_bytes`, and competes for the rest, so one table cannot close the queue of another;
-- the merge backlog: it counts as 100% when the shard has more than 1.5 × `max_merge_backlog_segments`. This closes
-  admission and does not make the queue full: where admission stays open, more segments make each lookup slower, which
-  raises the first term.
+  never less than its `max_document_bytes` + 128 KiB for the key and the overhead, and competes for the rest, so one
+  table cannot close the queue of another. `CREATE INDEX` is refused when these minimums would add up to more than that
+  half ([section 20](09-OPERATIONS.md)). An entry larger than the space left is taken when its table has nothing queued;
+- the merge backlog: the segments that a merge can still reduce, those below half of `max_segment_size`. The merge
+  policy leaves the larger ones alone, so a large shard is not behind because of them. The term is 100% when the backlog
+  is above 1.5 × `max_merge_backlog_segments`, which closes admission, and 0 below.
 
 The queue is **full** at 100% on the first or the third term, or on the second for the shards that hold more than the
-average of it.
+average of it. It also counts as full when the merge backlog passes 3 × `max_merge_backlog_segments`, until the backlog
+is back under 1.5 times. Admission does not protect one slow replica, or a remote datacenter, and without this limit
+their segments, and the files they map, would grow until the node has no mapping left for its sstables. It holds for
+every producer: write entries are dropped with a gap, refresh entries as for a full space, and builds into the shard,
+the other tasks inside `build_queue_space` and the replacements of the purge pass wait. Once what is already queued has
+been applied, no new segment is made until the merges have caught up.
 
 A vector insert queue that is full ([section 14.2](07-SEARCH.md)) counts as service time of the shard that feeds it:
 the shard leaves the run list of the indexer threads until the insert queue is half empty, and they take other shards;
@@ -179,15 +190,27 @@ never creates a hint.
 | Write | Shard under pressure |
 | :--- | :--- |
 | Client write, **on its coordinator**, in `Index.validate` | refused with `OverloadedException` when **more than half of the key's replicas in the coordinator's datacenter** are above `admission_high_mark` (default 60%): nothing is persisted on any replica, nothing is hinted, the client backs off |
-| Commit log replay (`FOR_COMMITLOG_REPLAY`) | waits for space: nothing else uses the mutation stage then |
+| Commit log replay (`FOR_COMMITLOG_REPLAY`) | waits for space while the shard makes progress: nothing else uses the mutation stage then. When a directory the shard needs is stalled (below), or after `flush_wait_timeout` without space, the entry is dropped and marks a gap, as for any other write: a stuck index disk does not stop the node from starting |
 | Every other write that reaches a replica: client writes, hints, batchlog, read repair, Paxos commits, streams through the write path | applied, and never waits. When the queue is full the entry is dropped and the shard has a **gap** (section 6.5) |
 
 - **When it is tested.** A statement or a batch calls `Index.validate` before its first message, a logged batch before
   its batchlog write. An LWT calls it inside the Paxos round, after the prepare and the read and **before the
   proposal**: nothing was proposed, the refusal costs that round, and the next round supersedes the ballot left behind.
-- **Reported pressure.** A replica whose shard is above `admission_high_mark` adds to its mutation response the table,
-  the token slice of the shard and the pressure, as an entry of the message's custom parameters, which older nodes skip
-  ([section 13](10-PROJECT.md), C9). A coordinator keeps the last value per replica, table and slice for
+- **Reported pressure.** A replica whose shard is above `admission_high_mark` adds to its response the table, the token
+  slice of the shard and the pressure, as an entry of the message's custom parameters, which older nodes skip
+  ([section 13](10-PROJECT.md), C9). Every response to a message that applied a write carries it, those of Paxos commits
+  included: a table written only by LWTs has no other. The entry has the key `json_index.pressure` and this value, in
+  which a reader ignores the bytes after those it knows:
+
+  | Field | Type |
+  | :--- | :--- |
+  | version of the layout, 1 | 1 byte |
+  | number of items, one per shard above the mark | unsigned vint |
+  | item: table id | 16 bytes |
+  | item: token slice, start (exclusive) and end (inclusive) | 2 × 8 bytes |
+  | item: pressure in percent | unsigned vint |
+
+  A coordinator keeps the last value per replica, table and slice for
   `admission_pressure_ttl` (default 1 s), also from an answer that comes after the write has ended. A refused write
   brings no answer, so once per `admission_pressure_ttl` the writes of one round trip pass and renew the values.
 - **What counts.** A coordinator that is a replica reads the pressure of its own shard directly, and it counts as one
@@ -230,17 +253,26 @@ shards of a table in turn. A shard's queue is drained by **one thread at a time*
 them by key hash, in batches: entries of a key are applied in order without a key lock, and a serving shard has one or
 two Lucene indexing buffers. **The division changes only when no entry of the shard is taken and not yet applied**:
 otherwise a refresh entry could write the row it read over a newer write applied by the key's new thread.
+The threads of a shard share its set of dedicated paths: looking a path up, testing whether the shard is full and adding
+the path are **one atomic step** ([section 4.5](02-DOCUMENT-MODEL.md)).
 
 - **A stuck disk must not take every thread.** With several data directories, the shards of one directory never occupy
-  the last indexer thread. A directory is **stalled** when a thread or a commit inside one of its shards has done
-  nothing for 10 seconds: no entry applied, no file written or synced, measured by the detector below. Its shards are
-  given to no thread until that work moves again. With a single directory nothing can be spared: a stuck disk stops the
-  indexing of every table of the node, and gaps open.
+  the last indexer thread. A directory is **stalled** when a thread or a commit working in it has done nothing for 10
+  seconds: no entry applied, no I/O call completed, measured by the detector below. No call is large: the output of
+  merges is synced in steps (section 6.5), so a big file is not taken for a stuck disk. The shards of a stalled
+  directory are given to no thread until that work moves again. With a single directory nothing can be spared: a stuck
+  disk stops the indexing of every table of the node, and gaps open.
+- **A refresh entry may read another disk**: shards do not move when the disk boundaries change. A thread blocked in the
+  base read counts for the directory of the sstable it reads, not for the one of the shard. While a directory is
+  stalled, no refresh entry of a key with sstables there is started. It stays in its lane; when it carries an epoch, the
+  flush does not wait for it and leaves a gap.
 - **The text parsed at once is limited**, because a parsed tree takes about 10 times its text. Before it parses a
   document a thread takes a permit for the bytes of its text from `parse_space`, and returns it with the document; a
   text larger than the whole space is parsed alone. The permit is taken before the shard's writer is touched and is
-  held for one document only, so no thread that holds one waits for another. When a directory stalls, the permits held
-  inside it are given back, so they cannot stop the other threads.
+  held for one document only, so no thread that holds one waits for another. Permits are granted in the order of the
+  requests, so small texts do not overtake a large one for ever. When a directory stalls, the permits held inside it are
+  given back, so they cannot stop the other threads. A permit is returned once: a thread whose permit was given back
+  returns nothing.
 - A queue has four lanes: entries of a memtable being flushed, live writes, refresh entries, then build, stream and
   rescan entries. Two entries of one key can therefore be applied out of their arrival order. That is safe: write
   entries are compared by version, refresh entries read the base row when they are applied, and a purge replacement
@@ -360,6 +392,7 @@ data is not lost: it is in the memtable, then in its sstable. So the rule is:
 | :--- | :--- |
 | an entry is dropped because the queue is full, or because the shard is failed or paused (section 6.6) | the epoch of the write |
 | a flush stops waiting for the shard | the epoch being flushed |
+| an empty shard is created for an existing table, by a build or in place of a lost one ([section 9.1](05-BUILDS-LIFECYCLE.md)) | every open epoch after a **write-order barrier**, for the target of the shard: the epoch of a failed flush is in no sstable that a build could read |
 | a closed shard is opened again at its last commit: it was failed or paused, or the index was disabled (section 8.2) | every open epoch, up to and including the one current after a **write-order barrier** |
 
 - **Opening a closed shard: the gap is marked before the queue takes any entry.** The state of a shard and its marks
@@ -372,21 +405,26 @@ data is not lost: it is in the memtable, then in its sstable. So the rule is:
      entries.
 
   So a flush whose hook runs before step 3 lists the shard because it is not open, and one whose hook runs later lists
-  it because of the mark. An epoch is left out of step 3 only when flush step 2 (below) had ended for the shard: its
-  last commit holds all of it. A gap marked for an open epoch whose `flush` record is already written, as a truncate
-  can do, is recorded by a `pending` record that names its sstables.
+  it because of the mark. An epoch is left out of step 3 only when flush step 2 (below) had ended for the shard with a
+  successful commit, or with nothing to commit: its last commit holds all of it. A gap marked for an open epoch whose
+  `flush` record is already written, as a truncate can do, is recorded by a `pending` record that names its sstables.
+  The gap does not cover the entries of a build, which have epoch 0: a window or source scan that was running for the
+  shard when it closed has failed, and its range stays pending ([section 9.1](05-BUILDS-LIFECYCLE.md)).
 - **While a shard has a gap for an epoch, the other entries of that epoch are dropped too**, queued ones included:
   their sstable will be scanned for the shard anyway. This frees an overloaded shard at once instead of making it read
   each row. Entries of later epochs are queued as usual, so the shard is current again from the next memtable on.
-- **A gap opens admission again for the rest of its epoch**, since nothing is queued. This is intended: refusing writes
-  until an sstable is indexed would turn a late index into a table that rejects writes. The entries of the next epoch
-  are queued and counted, so a load that is still too high closes admission again.
-- When the queue of the shard is back under half of `admission_high_mark`, the index asks for a flush of the table, so
-  that the gap does not last as long as a slow memtable; at most once per `gap_flush_min_interval` (default 1 minute).
+- **A gap opens admission again for the rest of its epoch**, since nothing is queued; only a merge backlog keeps it
+  closed. This is intended: refusing writes until an sstable is indexed would turn a late index into a table that
+  rejects writes. The entries of the next epoch are queued and counted, so a load that is still too high closes
+  admission again.
+- When the pressure of the shard is back under half of `admission_high_mark`, the index asks for a flush of the table,
+  so that the gap does not last as long as a slow memtable; at most once per `gap_flush_min_interval` (default 1
+  minute).
 - **In memory first, then in the flush record.** A write that is dropped marks its gap on the mutation thread, in
-  memory, with no disk access. The mark becomes durable in the flush record of its epoch. Until that record exists the
-  commit log still holds the writes, and a crash replays them in a new epoch. No separate journal record is needed. The
-  mark is cleared only when the epoch ends: a flush that aborts keeps it.
+  memory, with no disk access; only the first drop of a shard in an epoch takes the lock. The mark becomes durable in
+  the flush record of its epoch. Until that record exists the commit log still holds the writes, and a crash replays
+  them in a new epoch. No separate journal record is needed. The mark is cleared only when the epoch ends: a flush that
+  aborts keeps it.
 - **A gap of a failed flush lasts until the node restarts**: no flush record will ever end that epoch. The base table
   needs the restart too, because the commit log segments of that memtable cannot be released. An alert names it
   (`GapsNeedRestart`). A shard that had committed all of that epoch has no gap for it (above).
@@ -402,7 +440,7 @@ written) this section relies on:
 | :--- | :--- | :--- |
 | `flush` | the epoch, its sstables (possibly none), the token ranges with a gap for each target (the serving generation, one being built, a shard being built beside a serving one) | synced **before** the flush transaction commits. One record ends the epoch and makes its sstables pending for the gaps. The epoch is confirmed when the transaction has committed and the sstables are in the tracker |
 | `confirmed` | the flush transaction of the epoch has committed and its sstables are live | without a sync of its own: when it is lost, startup finds out from the live sstables |
-| `retired` | an epoch that nothing will confirm (clean or truncated memtable), or every boot up to one | the first without a sync of its own; a boot after the placeholders are committed |
+| `retired` | an epoch that nothing will confirm (a clean memtable; a truncate retires its epochs in its own record), or every boot up to one | the first without a sync of its own; a boot after the placeholders are committed |
 | `built` | a pending sstable is indexed for some ranges | after the commit of the shards that hold them |
 | `pending` | a gap marked after the `flush` record of its epoch | with the mark |
 | `settings` | the kill switch, `pause` | section 8.2 |
@@ -418,8 +456,11 @@ writing their indexing buffers on the indexer threads. Then, for epoch E:
    commit, in parallel per data directory. Lucene's commit runs and syncs on its caller, so it must not be the flush
    thread: one stuck disk would stop the flushes of every table;
 3. the flush thread waits for the index at most `flush_wait_timeout` (default 30 s) **in total**: 5 seconds are kept for
-   the record of step 4, the rest is for steps 1 and 2. **On expiry the shards that are behind get a gap for E**; they
-   are not failed, and what they have queued for E is dropped;
+   the record of step 4, the rest is for steps 1 and 2. The wait also ends **as soon as a write of any table is parked
+   for memtable space**: this memtable, and those flushed after it, give their memory back only when this flush ends,
+   and a parked write would time out and be hinted. The record of step 4 then has 1 second. Commit log replay, in which
+   no client waits, does not end the wait. **When the wait ends, the shards that are behind get a gap for E**; they are
+   not failed, and what they have queued for E is dropped;
 4. when the sstables are written, the lifecycle hook writes the `flush` record. Its ranges with a gap are those of the
    shards that have a mark for E (step 3, a dropped entry, a shard opened again) and those that are not open: failed,
    paused, disabled or opening;
@@ -431,17 +472,20 @@ writing their indexing buffers on the indexer threads. Then, for epoch E:
     stalled directory (section 6.3), whatever the table: it gets its gap at once. A flush that is already waiting stops
     waiting for the shards of a directory when it stalls. Their commits stay submitted.
   - At most `memtable_flush_writers − 1` flush threads (at least one) wait for JSON indexes for the whole time. Any
-    other waits 10 seconds, enough for healthy shards to commit, then gives the unfinished ones a gap. Tables that
-    flush together on healthy disks thus get none.
+    other waits a third of `flush_wait_timeout`, the work a queue may hold, plus 10 seconds for the commits: 20 seconds
+    with the default, and never more than step 3 allows. Then it gives the unfinished shards a gap. Tables that flush
+    together on healthy disks, with a pressure below `admission_high_mark`, thus get none.
 - **What it costs other tables.** Every flush of an indexed table holds its flush thread while the queues drain and the
-  shards commit: an estimated 2 to 5 seconds for 13 to 39 shards on 8 commit threads. With `memtable_flush_writers` at
+  shards commit: an estimated 2 to 5 seconds for 8 to 26 shards on 8 commit threads. With `memtable_flush_writers` at
   1, **the default with more than one data directory**, every other table of the node waits behind it, about 10 seconds
   when a disk gets stuck and up to `flush_wait_timeout` when one is slow. Use at least 2: the startup check warns when
   a JSON index exists and the value is 1.
 - A commit syncs the files it has not synced yet: the shard's directory remembers what it already synced, where Lucene
   would call `fsync` on every file of every segment again. It writes and syncs a new live-documents file for each
-  segment that received deletions. `setMaxFullFlushMergeWaitMillis(0)` is set: by default Lucene waits up to 500 ms
-  for merges in each commit, for each shard.
+  segment that received deletions. **The output of a merge is synced on the merge thread**, every 64 MiB as it is
+  written and completely before the merged segment is published. A commit is thus left with the small files of the
+  refreshes, and its time does not depend on merges. `setMaxFullFlushMergeWaitMillis(0)` is set: by default Lucene waits
+  up to 500 ms for merges in each commit, for each shard.
 - A journal copy that has not synced the `flush` record when the wait ends is dropped from use, and the record is
   durable with the other copy.
 - **If the `flush` record cannot be written** on any copy, or not in time, the flush proceeds, the journal is
@@ -494,15 +538,15 @@ it is durable.
 | :--- | :--- |
 | `_pk`, `_token` | as before |
 | `_recheck`, `_reindex` | set |
-| `_ver` | **kept**, except after a tie (rule 5), after a failed refresh read (section 6.3) or for a key that had no document: when replay delivers the same version, the write was not lost and the document is simply indexed again (rule 6). After a crash only the writes really lost need a base read |
+| `_ver` | **kept**, except after a tie (rule 5), after a failed refresh read or a refresh of a scan entry that found no space (section 6.3), or for a key that had no document: when replay delivers the same version, the write was not lost and the document is simply indexed again (rule 6). After a crash only the writes really lost need a base read |
 | `_ldt`, `_pb` | `Long.MAX_VALUE`: live for the expiration filter and for segment-level skips, never purged |
 | `_epoch` | 0 |
 | `_vord:*`, `_vvh:*` | kept, so that an unchanged vector is not inserted again ([section 14.2](07-SEARCH.md)). For a key that had no document: `_vord` is −1, "no vector". For a document that predates the vector index: taken from the backfill file, as [section 4.2](02-DOCUMENT-MODEL.md) says |
 
 - The cost of startup step 4 is linear in the placeholders: about the writes of one or two memtables. A shard with
   more than `max_startup_placeholders` (default 5 million, about a minute of work) is failed and rebuilt instead.
-- A background task goes through the placeholders of each shard, at start and whenever some exist (ties and failed
-  refresh reads create them too), and enqueues refresh entries at the pace of the indexer.
+- A background task goes through the placeholders of each shard, at start and whenever some exist (section 6.3 creates
+  them too), and enqueues refresh entries at the pace of the indexer.
 - **They do not count toward `max_rejected_candidates`; they have a bound per request.** Each shard keeps their counts
   in memory for 256 equal token slices. When the ranges of a request hold more than `max_recheck_rows` (default 1,000;
   what else a sort counts in it is in [section 10.4](06-READ-PATH.md)), the replica reports the slices with the
@@ -642,8 +686,9 @@ update rate needs more directories, a higher limit, or a higher `deletes_percent
 for merge work.
 
 When live merges fall behind, segments accumulate. Above `max_merge_backlog_segments` in a shard (default 100, against
-30 to 60 in steady state) live merges also take the share of builds; above 1.5 times that, the backlog counts as
-full pressure and closes admission (section 6.3).
+30 to 60 segments in steady state) live merges also take the share of builds; above 1.5 times that, the backlog counts
+as full pressure and closes admission; above 3 times, the shard takes no entry until it is under 1.5 times again
+(section 6.3). Only segments below half of `max_segment_size` count.
 
 To measure from phase 1, on every memtable type: the goal above for both reference documents; CPU and allocation per
 write for 10, 100 and 1000 values; saturation throughput over an hour with refresh and merges on, and the **recovery
@@ -747,7 +792,7 @@ What happens in the base table without telling the index:
   covers the rest, documents whose epoch was open at the previous pass included:
   - **expired documents** in the window become tombstone documents (system fields only, `_vord` −1), so their terms and
     doc values stop costing disk and merge work. Each replacement is an entry in the shard's queue for the key, so it
-    cannot race a live write; the tombstone keeps the document's `_ver`, `_pb` and `_epoch`;
+    cannot race a live write; the tombstone keeps the document's `_ver`, `_pb`, `_epoch` and `_late`;
   - **purgeable documents** in the window are deleted by query on the purge condition of section 7. A document matches
     by its own fields, so the pass cannot hit a newer version; their vector ids stop being live at the refresh that
     follows ([section 14.2](07-SEARCH.md));
@@ -789,11 +834,12 @@ What happens in the base table without telling the index:
 | `builds start --force <table>` | this node starts its build now, whatever its group |
 | `resume_purge <table>` | accepts the clock and restarts a suspended purge (section 7) |
 | `relocate` | moves shards between data directories ([section 3.1](01-ARCHITECTURE.md)) |
-| `set [<table>] <setting> <value>` | changes a runtime setting on this node, `skip_validation` included; with three arguments the first is the table, and the value is the override of a setting marked *override* ([section 20](09-OPERATIONS.md)). `--reset` in place of the value removes the override. An override whose name the release does not know is kept and ignored, with a warning |
+| `set [<table>] <setting> <value>` | changes a runtime setting on this node, `skip_validation` included; with three arguments the first is the table, and the value is the override of a setting marked *override* ([section 20](09-OPERATIONS.md)). `--reset` in place of the value removes the override; without a table it puts back the value the node started with (yaml or default), which the node keeps beside the one in force. An override whose name the release does not know is kept and ignored, with a warning |
 | `get [<table>]` | prints every setting with its value and where it comes from (default, yaml, runtime, override) |
 | `forcemerge <table>` | expunges deletions shard by shard (`forceMergeDeletes`); needs room for one shard |
 | `verify <table>` | checks the checksums of every segment, those of the vector stores included, and repeats the liveness pass of [section 14.2](07-SEARCH.md) |
 
+- `upgrade_format` comes with the first release that has a second format ([section 19.4](09-OPERATIONS.md)).
 - `nodetool rebuild_index` does the same as `nodetool json_index rebuild` without a range. The index answers false to
   `shouldBuildBlocking()`, otherwise the index manager would build it on every stream and import; the manager
   therefore hands the request to the index ([section 13](10-PROJECT.md)) instead of doing nothing.
@@ -829,9 +875,10 @@ What happens in the base table without telling the index:
 
 - The state is a journal record. **When the record cannot be written** (a broken journal or a dead disk is one of the
   reasons to use the switch) the index is disabled in memory, and the command says that the state will not survive a
-  restart and points to `disabled_on_startup`. With `disabled_on_startup` the
-  journal is opened, if it can be, and keeps recording. `enable` logs a warning when `disabled_on_startup` is still
-  true: the next restart would disable the node again, so set it back to false.
+  restart and points to `disabled_on_startup`. With `disabled_on_startup` the journal is opened, if it can be, and keeps
+  recording. `enable` logs a warning when `disabled_on_startup` is still true: the next restart would disable the node
+  again, so set it back to false. A `pause` that cannot be recorded also takes effect in memory, with the same message:
+  it is the first step on a full disk.
 - **`enable`**: (1) opens the shards and runs startup steps 3 to 5 (section 6.5) when the node was started disabled; (2)
   opens every shard as section 6.5 says for a closed one: the gap covers every open epoch before the first entry is
   taken, because writes made while disabled may still be in a memtable; (3) records the state and flushes the table; (4)
@@ -840,8 +887,15 @@ What happens in the base table without telling the index:
   are rebuilt from nothing instead.
 - **`--drop-data`** also deletes the shards and vector stores of the table on this node, to give the disk space back
   without dropping the index from the cluster; `enable` then rebuilds. It asks for confirmation.
-  It is also allowed when the journal has a format this release cannot read: it deletes `json_index/<nonce>/` and starts
-  a new journal in the highest format of the running release ([section 19.3](09-OPERATIONS.md)).
+  It is also allowed when the journal has a format this release cannot read ([section 19.3](09-OPERATIONS.md)). A crash
+  in the middle must not leave an enabled index without data, which the next start would build:
+  1. a new journal, in the highest format of the running release and with *disabled* recorded, is written and synced in
+     `json_index/<nonce>.new/`. If it cannot be written the command fails and nothing has changed;
+  2. `json_index/<nonce>/` is deleted in every data directory;
+  3. `<nonce>.new` is renamed to `<nonce>`.
+
+  A start that finds a readable journal in `<nonce>.new` completes steps 2 and 3 before anything else. Without a
+  readable one step 1 had not ended: `<nonce>.new` is deleted.
 - **Skipping write validation** is a separate switch, for a fault or a cost in validation itself. It does not need
   `disable`: `skip_validation` (default false) is a runtime setting of the node, changed with `nodetool json_index set
   skip_validation true`, or in the yaml for a node that validation stops from working at startup. After a restart the

@@ -16,7 +16,7 @@ limitations under the License.
 
 # JSON index design: CQL surface and Data API coverage
 
-Part of the JSON index design (draft 10): start with the [overview](DESIGN.md), which maps every section to its
+Part of the JSON index design (draft 11): start with the [overview](DESIGN.md), which maps every section to its
 document. This document holds sections 5, 15; section numbers are shared by all the documents.
 
 ## 5. CQL surface
@@ -52,7 +52,8 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   Each feature is enabled when the minimum version of the cluster is a release that ships it; an unknown minimum is a
   rejection. A table indexed with the first release gets sort paths later through path indexes with `sortable`.
   A path index already in the schema whose feature the release does not have (a node rolled back from a later release)
-  is registered as not queryable, with a log line; it never fails the table.
+  is registered as not queryable, with a log line; it never fails the table. When it has `dimension`, its path
+  stays a vector path for validation and for the walk ([section 14.2](07-SEARCH.md)).
 - **Table restrictions** are in [section 2](01-ARCHITECTURE.md). Among them: a table with materialized views or a masked
   JSON column is rejected, and so are a view or a mask added while a JSON index exists.
 - **Cost of changing it later.** Adding an analyzer or a sort path builds a new generation in groups of nodes, a rack
@@ -74,8 +75,9 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
 - Two `CREATE INDEX` statements racing on two coordinators can both pass a check that depends on the other (same path,
   two analyzers). Every node resolves the conflict the same way: the index with the lowest id wins; the other is never
   built, reports `BUILD_FAILED`, and its reason is in `system_views.json_index_status` of every node. It stays failed
-  if the winner is dropped later: the operator drops and recreates it. Two document indexes: the same rule; the loser
-  owns no directory and handles no write ([section 2](01-ARCHITECTURE.md)).
+  if the winner is dropped later: the operator drops and recreates it. Two document indexes: the lowest id wins too, and
+  the loser owns no directory and handles no write, but it is built when the winner is dropped
+  ([section 2](01-ARCHITECTURE.md)).
 - `CREATE INDEX` returns when the schema has propagated, before anything is built. `system_views.json_index_status`
   shows, per index and node, state, generation, format, progress, estimated end and reason, and per index a summary:
   "usable at `LOCAL_QUORUM` in datacenter X" ([section 8.2](04-WRITE-PATH.md)).
@@ -94,7 +96,8 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   so is a path that is both in `sort_paths` and in `dedicated_paths`: a sort path is already dedicated. A path of
   `dedicated_paths` can become a sort path later, through a path index with `sortable`;
 - an entry longer than `max_path_length`, or with more segments than `max_depth`
-  ([section 4.5](02-DOCUMENT-MODEL.md)), is an error: no accepted document has a value there;
+  ([section 4.5](02-DOCUMENT-MODEL.md)), is an error: no accepted document has a value there. A `*` counts as one
+  segment and, like an array position, no character;
 - a table has at most **64 sort paths**, those added by path indexes included, and `dedicated_paths` has at most **256
   entries**. Both are constants. They bound the Lucene fields that `max_paths` does not count.
 
@@ -192,7 +195,7 @@ rejects them with an error that names the feature, as it does the keys of later 
 - **`$not`** exists at the logical level only and takes one filter: `{"$not": {"a": 1, "b": 2}}` negates the
   conjunction, `{"a": {"$not": ..}}` is an error, `{"$not": {}}` matches nothing.
 - **Integers** (`$size`, `skip`, `v`) are numbers whose canonical value ([section 4.4](02-DOCUMENT-MODEL.md)) is a
-  `long` of 0 or more: `2.0` and `1e1` are accepted.
+  `long` of 0 or more: `2.0` and `1e1` are accepted. A `v` other than 1 is an error that names the versions known.
 - A number that is unrepresentable ([section 4.4](02-DOCUMENT-MODEL.md)) is an error, except in `after`, where a
   stored one can come back. The special objects of `after` (`$missing`, `$type`, `$number`, `$hash`) are in
   [section 10.4](06-READ-PATH.md) and exist nowhere else.
@@ -228,7 +231,7 @@ segment. The path `""` is an error. A segment that starts with `$` is an error, 
 | `max_in_values` | 100 | values of one `$in`, `$nin` or `$all` |
 | `max_filter_properties` | 64 | operators in the filter as written, each implicit `$eq` included |
 | `max_filter_objects` | 256, at most 1,000 | filter objects as written, empty ones included: the value of `filter`, each member of an `$and` or `$or`, the operand of each `$not` |
-| `max_filter_depth` | 16 | nested `$and`, `$or`, `$not` |
+| `max_filter_depth` | 16 | nested `$and`, `$or`, `$not`, as written; one directly in `filter` has depth 1 |
 
 **Sort.** `{"age": -1, "name": 1}`, or `[{"age": -1}, {"name": 1}]` for clients that do not keep the order of members.
 Each object of the array has one member.
@@ -372,7 +375,12 @@ the dedicated and the catch-all form; `TV` and `PT` are defined in [section 4.7]
   without a filter. This equals adding it to every operator, by distributivity, and no negation can remove a
   placeholder.
 - **Constants** reach the builder only as a whole filter (section 5.2): "every valid document" is `U`, "nothing"
-  searches nothing, `_recheck` included. `$size` above `Integer.MAX_VALUE` matches nothing, and its negation is `U`.
+  searches nothing, `_recheck` included.
+- **An operator that can match nothing for another reason** is not simplified away: a `$match` without a token, an
+  empty key, `$size` above `Integer.MAX_VALUE`, an extreme date. The parser does not look for them, so it runs no
+  analyzer. The builder puts a query without documents in the place of the operator, which counts as one in the clause
+  limits. The negation of such a `$size`, and `$ne` of an empty key, are `U`; the negation of a range is, as always, the
+  opposite range.
 - **Element terms cover the direct elements only.** An element at a known position is a value at its own path: `$eq`,
   ranges and the rest apply to `reviews.0.stars` on the catch-all fields. `{"a": [[1], 2]}` matches `{"a": {"$all":
   [[1]]}}`, and does not match `{"a": 1}`.
@@ -447,8 +455,8 @@ shard of the old generation is written, every operand type and every negation.
 
 | Operator | Candidates |
 | :--- | :--- |
-| `$eq`, `$in` | set of terms on `_pk` |
-| `$ne`, `$nin` | `U −` that set |
+| `$eq`, `$in` | `U ∧` the set of terms on `_pk`: a document whose JSON is not valid matches no filter |
+| `$ne`, `$nin` | `U −` the set of terms |
 | `$gt`, `$gte`, `$lt`, `$lte` | `R` on the typed fields `s:_id`, `d:_id` with `l:_id`, `b:_id`, `t:_id`, for the types below that have an order |
 | `$exists` | constant: a row always has its key |
 | a null operand, `$size`, `$all`, `$match`, a path below `_id` | an error |
@@ -456,7 +464,7 @@ shard of the old generation is written, every operand type and every negation.
 **Literals.** Equality is byte equality of the serialized key, in the index and in the matcher. The literal is
 converted to the key type from its **text**, not from its canonical number. A literal of another kind than the table
 says (`{"$uuid": ..}` on a `text` key, a string on a `timestamp`), or one that cannot be converted, is an invalid
-request, as a range bound too.
+request, as a range bound too. A range on a type marked "equality only" is an error, as a sort is.
 
 | CQL type of the key | JSON literal | Range and sort |
 | :--- | :--- | :--- |
@@ -471,6 +479,10 @@ request, as a range bound too.
 | `date`, `time`, `inet`, and every other type that CQL writes as a quoted string | string with what CQL has between the quotes: `"2026-12-22"`, `"127.0.0.1"` | equality only |
 | `blob`, tuples, frozen collections and user-defined types | string with the CQL literal: `"0xcafe"`, `"(1, 'a')"`, `"[1, 2]"` | equality only |
 
+- **`float` and `double`**: the key, and a literal compared with it, first take the key type. The typed fields and the
+  order use the exact value of the result, as a `double`, through steps 2 to 4 of
+  [section 4.4](02-DOCUMENT-MODEL.md). So the `float` key `0.1` is ordered as 0.10000000149011612, and on a `double`
+  key 9007199254740993 stands for 9007199254740992, in a range as in an equality.
 - In `after`, a number, the key included, can also be written `{"$number": "<text>"}`
   ([section 10.4](06-READ-PATH.md)): the text is read as that number would be.
 - The CQL literal of the last row is parsed as a term of the key type, up to the end of the string. It holds
@@ -545,7 +557,8 @@ alone in its operand: for every other operator the same key is one path, in whic
 - The query string is analyzed with the **query analyzer**. Tokens at the same position (query-time synonyms) are
   alternatives. Multi-word synonyms at query time are not supported in the first version.
 - A query that analyzes to no token matches nothing. More than 512 tokens are an error.
-- A concrete positional path under a pattern (`comments.3.text`) is not a `$match` target.
+- A concrete path under a pattern, by member name or by position, is not a `$match` target: `labels.color` under
+  `labels.*`, `comments.3.text` under `comments.*.text`.
 - Tokens are a bag across the elements of an array and across the values of a pattern, as for a multi-valued text
   field in OpenSearch: `$match: "red shoes"` matches `["red hat", "blue shoes"]`.
 
