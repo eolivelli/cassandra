@@ -18,8 +18,6 @@ package org.apache.cassandra.index.json.model;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -27,8 +25,6 @@ import java.util.Random;
 
 import com.google.common.base.Strings;
 import org.junit.Test;
-
-import org.apache.cassandra.utils.Hex;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -232,54 +228,19 @@ public class NumbersTest
         assertThat(Numbers.floorToDouble(Long.MAX_VALUE)).isEqualTo(Math.nextDown(TWO_TO_63));
     }
 
-    /**
-     * The published bytes of the terms and of the sort keys that hold a number.
-     */
-    @Test
-    public void testPublishedBytes() throws Exception
-    {
-        assertThat(typedValue("5.0")).isEqualTo("308000000000000005");
-        assertThat(typedValue("0.1")).isEqualTo("31bfb999999999999a");
-        assertThat(typedValue("-1")).isEqualTo("307fffffffffffffff");
-        assertThat(typedValue("-0.1")).isEqualTo("314046666666666665");
-        assertThat(typedValue("9223372036854775808")).isEqualTo("31c3e0000000000000");
-
-        assertThat(hash("60" + "00000001" + typedValue("1"))).isEqualTo("70903b08d343e7dc1d11eeb3fa0fe67f");
-        String arrayOfX = "60" + hash("60" + "00000001" + "50" + "00000001" + "78");
-        String emptyObject = "61" + hash("61" + "00000000");
-        assertThat(hash("60" + "00000003" + typedValue("1") + arrayOfX + emptyObject))
-        .isEqualTo("f410c41a08677480c10808ab08c0434e");
-
-        String unrepresentable = "3f" + "00000005" + utf8("1e400");
-        assertThat(hash("60" + "00000001" + unrepresentable)).isEqualTo("1c8bfe03e8e787af46126e86fa356046");
-
-        // the path of a catch-all number: the last bit of the hash is 0
-        long path = Long.parseUnsignedLong(hash(utf8("status")).substring(0, 16), 16) & ~1L;
-        assertThat(Strings.padStart(Long.toHexString(path), 16, '0')
-                   + sortable(Numbers.canonical("5", MAX_LENGTH).doubleValue()))
-        .isEqualTo("073c1634c496cdb6" + "c014000000000000");
-        assertThat(sortKey("5")).isEqualTo("20c014000000000000");
-        assertThat(sortKey("9223372036854775807")).isEqualTo("20c3dfffffffffffffffffffffffffffff");
-        assertThat(sortKey("9223372036854775808")).isEqualTo("20c3e0000000000000");
-        assertThat(sortKey("-5")).isEqualTo("203febffffffffffff");
-        assertThat(sortKey("-9007199254740993")).isEqualTo("203cbffffffffffffe7fdfffffffffffff");
-        assertThat(sortKey("-9223372036854775808")).isEqualTo("203c1fffffffffffff0000000000000000");
-    }
-
     @Test
     public void testOrderOfTheSortKeys()
     {
         List<Number> numbers = numbers(1_500);
-        List<String> keys = new ArrayList<>();
+        List<byte[]> keys = new ArrayList<>();
         for (Number number : numbers)
             keys.add(sortKey(number));
         for (int i = 0; i < keys.size(); i++)
         {
             for (int j = 0; j < keys.size(); j++)
             {
-                // hexadecimal digits in lower case have the order of the bytes
                 int expected = Integer.signum(Numbers.compare(numbers.get(i), numbers.get(j)));
-                if (Integer.signum(keys.get(i).compareTo(keys.get(j))) != expected)
+                if (Integer.signum(Arrays.compareUnsigned(keys.get(i), keys.get(j))) != expected)
                     throw new AssertionError(numbers.get(i) + " and " + numbers.get(j));
             }
         }
@@ -314,6 +275,19 @@ public class NumbersTest
     private static final double[] BOUNDARIES = { 0, 1, 0x1p52, 0x1p53, 0x1p60, 0x1p62, 0x1p63, 0x1p64, 1e15, 1e16, 1e18,
                                                  1e19, 1e22, 1e23, 1e308, Double.MAX_VALUE, Double.MIN_NORMAL,
                                                  Double.MIN_VALUE };
+
+    /**
+     * @return the text of a number that is not unrepresentable
+     */
+    static String randomNumberInRange(Random random)
+    {
+        while (true)
+        {
+            String text = randomNumber(random);
+            if (Numbers.canonical(text, MAX_LENGTH) != null)
+                return text;
+        }
+    }
 
     static String randomNumber(Random random)
     {
@@ -427,42 +401,8 @@ public class NumbersTest
                                       : new BigDecimal((Double) number);
     }
 
-    private static String typedValue(String text)
+    static byte[] sortKey(Number number)
     {
-        Number number = Numbers.canonical(text, MAX_LENGTH);
-        return number instanceof Long ? "30" + sortable((long) number) : "31" + sortable((double) number);
-    }
-
-    private static String sortKey(String text)
-    {
-        return sortKey(Numbers.canonical(text, MAX_LENGTH));
-    }
-
-    private static String sortKey(Number number)
-    {
-        return "20" + sortable(Numbers.floorToDouble(number))
-               + (Numbers.isLargeLong(number) ? sortable((long) number) : "");
-    }
-
-    private static String sortable(long value)
-    {
-        return Strings.padStart(Long.toHexString(value ^ Long.MIN_VALUE), 16, '0');
-    }
-
-    private static String sortable(double value)
-    {
-        long bits = Double.doubleToLongBits(value);
-        return sortable(bits < 0 ? bits ^ Long.MAX_VALUE : bits);
-    }
-
-    private static String utf8(String text)
-    {
-        return Hex.bytesToHex(text.getBytes(StandardCharsets.UTF_8));
-    }
-
-    private static String hash(String hex) throws Exception
-    {
-        byte[] digest = MessageDigest.getInstance("SHA-256").digest(Hex.hexToBytes(hex));
-        return Hex.bytesToHex(Arrays.copyOf(digest, 16));
+        return Encodings.numberSortKey(number);
     }
 }

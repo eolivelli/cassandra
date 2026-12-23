@@ -226,7 +226,8 @@ here; the Data API compares them exactly. Decimals down to -2^63 - 1024 are roun
 **An unrepresentable number** is rejected by `Index.validate` (except in `_id` and in the reserved fields), and is an
 error as a query literal. In a document that bypassed validation it exists, equals nothing, is outside every range,
 satisfies every negation, and sorts after all numbers. It has no typed field and no element term, so the index and the
-matcher agree without a mark in `_trunc`. Inside a container it is hashed as its text.
+matcher agree without a mark in `_trunc`. Inside a container it is hashed as its text. No literal can hold
+one, so that hash is never searched.
 
 **Fields.** `d:p` holds the `double` nearest to every number. For an integer of magnitude 2^53 or more, a **large
 `long`**, that is an approximation, and `l:p` holds the exact value as well.
@@ -295,7 +296,8 @@ declared paths is limited too ([section 5.1](03-CQL.md)).
   value (section 4.7). It holds strings (capped as above), booleans, **every number** in canonical form, **dates**, and
   the hashes of arrays and objects. A null value is in `_null` only; a null **element** is a term of kind "element", so
   `{"a": null}` and `{"a": [null]}` differ. Equality, `$in`, `$all`, `$size`, negations, and ranges on strings and
-  booleans use it: the order inside one path and type is the order of the values;
+  booleans use it: the order inside one path and tag is that of the values. Numbers have two tags, `long` and
+  `double`, so their ranges use `_anyn`;
 - `_anyn` serves **ranges on numbers and dates only**: one point per number or date, **one dimension of 16 bytes**, a
   64-bit prefix for path and type followed by the 8-byte sortable value. A range is one interval query. A collision of
   two prefixes only adds candidates. One dimension is merged by merge sort and measured about twice as fast as a
@@ -440,6 +442,11 @@ indexed with `IndexOptions.DOCS`, not tokenized, no norms, no term vectors. Noth
 - **Several vectors per document** in one vector index, a later feature, get fields under new names: `_vord:<n>` keeps
   one value. The fields exist only in the indexes that use the feature, so this is a minor change of the format
   ([section 19.4](09-OPERATIONS.md)).
+- **Hashes in terms are SHA-256** (sections 4.2 and 4.7), not a faster function such as XXH3 or Murmur3, whose
+  collisions are easy to craft, also with a fixed seed. A negation subtracts a term as certain, so a crafted collision
+  of two paths or containers would hide a row from it, and one of two cell values in `_ver` would make the index skip a
+  write. A secret key would have to be frozen with the index and shared by all the replicas, and those functions are
+  not designed to resist collisions even with one.
 - One similarity, BM25. No stored fields (Lucene still writes their empty files).
 - **No compound files.** Lucene's compound format swallows every file of a segment, per-field formats included,
   so the key and version files could not stay separate. Small segments are instead bounded by the refresh policy
@@ -464,6 +471,7 @@ All of it is part of format 1.0. Numbers are big-endian. `‖` is concatenation;
   inside every default limit) took 30 MB of indexing buffer, and 0.6 MB with it (measured).
 
 **Typed values.** `TV(v)` is a tag and a payload. `IT(v)`, used inside hashes, is the same except where stated.
+Numbers have two tags, and the order of the bytes is that of the values within one tag only: 5 comes before -0.1.
 
 | Value | `TV(v)` | `IT(v)` |
 | :--- | :--- | :--- |
@@ -476,6 +484,7 @@ All of it is part of format 1.0. Numbers are big-endian. `‖` is concatenation;
 | string, `$uuid`, `$objectId` | `50` ‖ `cap(s)` | `50` ‖ `I4`(byte length) ‖ all its bytes |
 | array | `60` ‖ `HA` | the same |
 | object | `61` ‖ `HO` | the same |
+| `$binary` | none | `61` ‖ `HO` of the object with its text as written: `QQ==` and `QQ` differ |
 
 - `HA` = `H16`(`60` ‖ `I4`(number of elements) ‖ `IT` of each element).
 - `HO` = `H16`(`61` ‖ `I4`(number of members) ‖ for each member in order: `I4`(byte length of the name) ‖ name ‖
@@ -488,7 +497,7 @@ A nested container enters as its own hash, so the hashes of all the containers o
 | Field | Bytes |
 | :--- | :--- |
 | `_pk` | `00` ‖ serialized key, up to 1024 bytes; else `01` ‖ `H16`(serialized key) |
-| `_ver` | timestamp (8) ‖ local deletion time (8) ‖ TTL (4) ‖ purge base (8) ‖ `H16`(bytes of the cell value) (16): 44 bytes, plain two's complement. Without a value the hash is zero |
+| `_ver` | timestamp (8) ‖ local deletion time (8) ‖ TTL (4) ‖ purge base (8) ‖ `H16`(bytes of the cell value) (16): 44 bytes, plain two's complement. Without a value (a deletion) the hash is zero; an empty value has the hash of no bytes |
 | `_epoch` | the 64-bit epoch of [section 6.5](04-WRITE-PATH.md), as a `long` |
 | `_dead` | 1 |
 | `_exists`, `_null` | `PT(p)` |
@@ -505,7 +514,7 @@ A nested container enters as its own hash, so the hashes of all the containers o
 | `as:p` | `TV(v)` |
 | `o:p` | the sort key, below |
 | `x:<n>` | the token |
-| `xp:<n>` | the position of the path in the `path` option, 2 bytes, ‖ the token. The position is fixed because the option is frozen, and unlike a path it cannot run into the token |
+| `xp:<n>` | the position of the path in the `path` option, from 0, 2 bytes, ‖ the token. The position is fixed because the option is frozen, and unlike a path it cannot run into the token |
 | `_vord:<n>`, `_vvh:<n>` | the vector id as a `long` (boot counter in the high 24 bits, sequence in the other 40), or -1 for "no vector"; `H8` of the 4-byte `float` bits of each component in order, as a `long` ([section 14.2](07-SEARCH.md)) |
 
 **Sort key**, in the order of [section 10.4](06-READ-PATH.md):
@@ -541,7 +550,18 @@ compare in the wrong order. Compared pairwise on 4,000 numbers, the byte order i
 | `HO({"a":"x"})` | `fbcb1e14387813c733c15e6169d80f15` |
 | `HA([1,["x"],{}])` | `f410c41a08677480c10808ab08c0434e` |
 | `HA([1e400])` | `1c8bfe03e8e787af46126e86fa356046` |
+| `HA([null,true,{"$date":5},0.1,"€"])` | `8f69b07698db278990746394717c929a` |
+| `HO({"a.b":-1})` | `15bb701853107e3c0a55978498c117b9` |
+| `HA([{"$binary":"QQ=="}])` | `187441891e2c8129b694534db1024d74` |
 | `_any`, `"status": "active"` | `073c1634c496cdb649d1afe0a312bbb4` `01` `50616374697665` |
+| `_any`, `status`, element null | `073c1634c496cdb649d1afe0a312bbb4` `02` `10` |
+| `_any`, `status`, length 3 | `073c1634c496cdb649d1afe0a312bbb4` `03` `00000003` |
+| `_pk`, 1,025 zero bytes | `01c55b90509b8cb9bac53fbdddfc93d4e5` |
+| `_ver` 1, 2, 3, 4, value `{}` | `0000000000000001` `0000000000000002` `00000003` `0000000000000004` `44136fa355b3678a1146ad16f7e8649e` |
+| `_ver` 1, 2, 3, 4, empty value | `0000000000000001` `0000000000000002` `00000003` `0000000000000004` `e3b0c44298fc1c149afbf4c8996fb924` |
+| `xp`, position 0, token `cat` | `0000` `636174` |
+| `xp`, position 1, token `cat` | `0001` `636174` |
+| `_vvh` of `[1.0, -0.5]` | `83dd752cc4341589` |
 | `PT(p)`, `p` = 64 times `a` | `61` × 64 |
 | `PT(p)`, `p` = 65 times `a` | `ff635361c48bb9eab14198e76ea8ab7f1a` |
 | `PT(p)`, `p` = 22 times U+20AC (66 bytes) | `ff74a8bf7b466fc00cf247cc7331de32bb` |

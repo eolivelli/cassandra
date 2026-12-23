@@ -308,14 +308,15 @@ the path are **one atomic step** ([section 4.5](02-DOCUMENT-MODEL.md)).
   stalled, no refresh entry of a key with sstables there is started. It stays in its lane; when it carries an epoch, the
   flush does not wait for it and leaves a gap.
 - **The text parsed at once is limited**, because a parsed tree takes several times its text (measured on JDK 11 with
-  compressed oops):
+  compressed oops). The 16 bytes for the hash of an array or an object are in the tree, so hashing adds nothing:
 
   | Text | Tree | End of the parse, with the decoded characters |
   | :--- | :--- | :--- |
-  | ordinary records of about 100 bytes | 7.8 times the text | 9.8 times |
-  | worst text found that is accepted: an array, under `$vector`, of objects of 9 members | 26.6 times | 28.6 times |
+  | ordinary records of about 100 bytes | 8.1 times the text | 10.1 times |
+  | worst text found that is accepted: arrays, under `$vector`, nested 900 deep | 28 times | 30 times |
+  | the same 14 deep, which is accepted at any path | 27.7 times | 29.7 times |
   | worst accepted document of 4 MB, limits at their defaults | 26 MB | 34 MB |
-  | the same with `max_parsed_values` at its maximum | 105 MB | 113 MB |
+  | the same with `max_parsed_values` at its maximum | 109 MB | 117 MB |
 
   Before it parses a document an indexer thread takes a permit for the bytes of its text from `parse_space`, and returns
   it with the document; a text larger than the whole space is parsed alone. The permit is taken before the shard's
@@ -806,7 +807,7 @@ million documents, 30 shards):
 | Budgets: indexer queues, Lucene indexing buffers, version maps, search and aggregation space, vector budgets when a vector index exists | settings; [section 20](09-OPERATIONS.md) has the one table with their sum, without and with vectors | |
 | Memtables (not the index's) | a quarter of the heap by default | 7.8 GB |
 | Live-document bitsets | 2 bits per document per open reader generation, cloned when a segment receives a deletion after a refresh (a 5 GiB segment: about 0.6 MB per clone, at most one per segment per refresh). **Grows with the index**: the accepted exception. With vectors, also the live set of the vector stores, one bit per stored vector: 20 MB for 125 million. Metric: `LiveDocsBytes` | 0.2–0.8 GB |
-| Parsed trees of the indexer threads | 9.8 × `parse_space` with ordinary records, 28.6 × at worst (section 6.3): 1% to 2.8% of the heap | 0.3–0.9 GB |
+| Parsed trees of the indexer threads | 10.1 × `parse_space` with ordinary records, 30 × at worst (section 6.3): 1% to 2.9% of the heap | 0.3–0.9 GB |
 | Parsed trees of validation on the coordinator | the same, for its own space of the size of `parse_space` | 0.3–0.9 GB |
 | Reader state | per segment and field: 0.5–1 MB per segment with 200 dedicated paths, about a tenth of that with 20; about 50 MB per shard with 200; doubled during a generation build. The example is for 200 | 1.5–3 GB |
 | Vector stores, searchers and visited sets included | [section 14.2](07-SEARCH.md) | |

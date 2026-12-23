@@ -472,7 +472,7 @@ names. Rows H are owner decisions; rows K record the choices that complete them.
 | N48 | The value hash in `_ver` has 128 bits, since a crafted collision would make the index skip a write. Section [4.7](02-DOCUMENT-MODEL.md). |
 | N49 | Fields owned by a path index are named by its full nonce. Section [4.1](02-DOCUMENT-MODEL.md). |
 | N50 | `as:p` holds every scalar but null with its type; the numeric fields stay for the numeric aggregations. Sections [4.7](02-DOCUMENT-MODEL.md), [11](06-READ-PATH.md). |
-| N51 | `xp` terms carry a 2-byte entry number instead of the path. Section [4.7](02-DOCUMENT-MODEL.md). |
+| N51 | `xp` terms carry a 2-byte position of the entry, from 0, instead of the path. Section [4.7](02-DOCUMENT-MODEL.md). |
 | N52 | The index's searcher skips Lucene's count of clauses; the limits of the parser bound a query, and the process-wide limit shared with SAI is not changed. Section [5.3](03-CQL.md). |
 | N53 | E18 applies to point reads too. Section [5.2](03-CQL.md). |
 | N54 | `{"a": [1, 2]}` is accepted as implicit equality; an empty `sort` means no sort, and `sort` may be an array. Section [5.2](03-CQL.md). |

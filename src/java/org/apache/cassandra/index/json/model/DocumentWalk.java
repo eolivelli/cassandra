@@ -46,9 +46,7 @@ public final class DocumentWalk extends DocumentTraversal<RuntimeException>
     public interface Visitor
     {
         /**
-         * Called first, and only when the text was parsed. The hash of a container needs those of the containers in it:
-         * all of them are computed here, in one pass from the bottom up that is not recursive (see {@link JsonValue}),
-         * and not in the methods below, which get a nested container before its content and an element twice.
+         * Called first, and only when the text was parsed.
          */
         void onDocument(ParsedDocument document);
 

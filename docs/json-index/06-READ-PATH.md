@@ -853,7 +853,8 @@ path.
   contribute only in part or not at all.
 - `value_count`, `sum`, `min`, `max`, `avg` and `cardinality` return `{"value": x}`. Without any value `min`, `max`,
   `avg` and the percentiles are `null`, the others 0. A `min` or `max` over dates is `{"value": {"$date": n}}`.
-- Terms buckets are in descending order of `doc_count`, ties by key. A key is the JSON value itself, with its type; a
-  date is `{"$date": n}`.
+- Terms buckets are in descending order of `doc_count`, ties by key: in the order of the sort keys ([section
+  4.7](02-DOCUMENT-MODEL.md)), so numbers in numeric order, with strings compared on all the bytes of the bucket. A key
+  is the JSON value itself, with its type; a date is `{"$date": n}`.
 - Histogram buckets are in ascending order of key, and empty ones are not returned.
   More than `aggregation_max_buckets` buckets in all fail the request with `INDEX_RESULT_TOO_LARGE`.

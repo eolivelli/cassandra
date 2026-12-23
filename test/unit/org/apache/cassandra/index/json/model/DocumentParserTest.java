@@ -373,19 +373,21 @@ public class DocumentParserTest
     {
         assertThat(treeFactor("{\"name\":\"customer number 17\",\"city\":\"Rome\",\"age\":42,\"tags\":[\"a\",\"b\"]," +
                               "\"ok\":true}"))
-        .isLessThan(9);
+        .isLessThan(10);
         assertThat(treeFactor("0")).isLessThan(3);
         assertThat(treeFactor("[]")).isLessThan(3);
         assertThat(treeFactor("{}")).isLessThan(3);
-        assertThat(treeFactor("[0]")).isLessThan(13);
-        assertThat(treeFactor("{\"\":0}")).isLessThan(13);
+        assertThat(treeFactor("[0]")).isLessThan(16);
+        assertThat(treeFactor("{\"\":0}")).isLessThan(14);
         assertThat(treeFactor("\"\"")).isLessThan(11);
         assertThat(treeFactor("\"a\"")).isLessThan(22);
         assertThat(treeFactor("0.5")).isLessThan(28);
         // the smallest object with a map
         assertThat(treeFactor("{\"\":-0,\"a\":-0,\"b\":-0,\"c\":-0,\"d\":-0,\"e\":-0,\"f\":-0,\"g\":-0,\"h\":-0}"))
         .isBetween(20.0, 29.0);
-        assertThat(treeFactor(Strings.repeat("[", 900) + Strings.repeat("]", 900))).isLessThan(24);
+        // the densest accepted texts: 32 bytes for each array, its hash included, and 24 for its element
+        assertThat(treeFactor(Strings.repeat("[", 14) + "-0" + Strings.repeat("]", 14))).isBetween(26.0, 28.5);
+        assertThat(treeFactor(Strings.repeat("[", 900) + Strings.repeat("]", 900))).isBetween(26.0, 28.5);
     }
 
     @Test
@@ -399,7 +401,12 @@ public class DocumentParserTest
     private static double treeFactor(String element) throws InvalidJsonException
     {
         String text = "{\"a\":[" + Strings.repeat(element + ',', 20_000 / element.length()) + "0]}";
-        return (double) ObjectSizes.measureDeep(root(text)) / text.length();
+        ObjectValue root = root(text);
+        long size = ObjectSizes.measureDeep(root);
+        // the hashes have their place in the tree
+        TypedValueEncoder.computeHash(root);
+        assertThat(ObjectSizes.measureDeep(root)).as(element).isEqualTo(size);
+        return (double) size / text.length();
     }
 
     @Test

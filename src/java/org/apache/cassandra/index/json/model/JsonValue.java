@@ -16,6 +16,8 @@
 
 package org.apache.cassandra.index.json.model;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.util.Collection;
 import java.util.Map;
 import javax.annotation.Nullable;
@@ -27,8 +29,11 @@ import javax.annotation.Nullable;
  * that was accepted: inside the value of a vector index or a reserved field the depth is not limited. That is too much
  * for the stack of a thread of the node, so <b>code that goes through a whole tree must not be recursive</b>.
  * <p>
- * Values that are equal can be one instance, in one tree or in several. A map by identity is right for what depends on
- * the content only, as a hash, and wrong for what depends on the position.
+ * Values that are equal can be one instance, in one tree or in several. What is kept by instance can depend on the
+ * content only, as a hash, and never on the position.
+ * <p>
+ * Values are immutable. The hash of an array or an object is computed and kept when it is first asked for: several
+ * threads can compute it at once, and all of them set the same one.
  */
 public abstract class JsonValue
 {
@@ -185,15 +190,84 @@ public abstract class JsonValue
         }
     }
 
-    public static final class ArrayValue extends JsonValue
+    /**
+     * An array or an object. Its hash is kept here and not in a map: it takes 16 bytes, and no other object.
+     */
+    public abstract static class ContainerValue extends JsonValue
+    {
+        private static final VarHandle HASH_START;
+
+        static
+        {
+            try
+            {
+                HASH_START = MethodHandles.lookup().findVarHandle(ContainerValue.class, "hashStart", long.class);
+            }
+            catch (ReflectiveOperationException e)
+            {
+                throw new ExceptionInInitializerError(e);
+            }
+        }
+
+        private final JsonValue[] values;
+        /** 0 until the hash is set, and set after the other half: who sees it also sees the end. */
+        private long hashStart;
+        private long hashEnd;
+
+        private ContainerValue(JsonValue[] values)
+        {
+            this.values = values;
+        }
+
+        @Override
+        public final int size()
+        {
+            return values.length;
+        }
+
+        /**
+         * @return the element of the array, or the value of the member of the object
+         */
+        public final JsonValue value(int position)
+        {
+            return values[position];
+        }
+
+        /**
+         * @return false also for a hash that starts with eight zeros, which is computed every time
+         */
+        final boolean hasHash()
+        {
+            return hashStart() != 0;
+        }
+
+        final void setHash(long start, long end)
+        {
+            hashEnd = end;
+            HASH_START.setRelease(this, start);
+        }
+
+        final long hashStart()
+        {
+            return (long) HASH_START.getAcquire(this);
+        }
+
+        /**
+         * To be read after the start.
+         */
+        final long hashEnd()
+        {
+            return hashEnd;
+        }
+    }
+
+    public static final class ArrayValue extends ContainerValue
     {
         private static final ArrayValue EMPTY = new ArrayValue(new JsonValue[0]);
 
-        private final JsonValue[] elements;
-
         private ArrayValue(JsonValue[] elements)
         {
-            this.elements = elements;
+            super(elements);
         }
 
         static ArrayValue of(Collection<JsonValue> elements)
@@ -207,22 +281,16 @@ public abstract class JsonValue
             return Kind.ARRAY;
         }
 
-        @Override
-        public int size()
-        {
-            return elements.length;
-        }
-
         public JsonValue element(int position)
         {
-            return elements[position];
+            return value(position);
         }
     }
 
     /**
      * The members are in document order; of duplicate members only the last one is kept, at its own position.
      */
-    public static final class ObjectValue extends JsonValue
+    public static final class ObjectValue extends ContainerValue
     {
         /** Objects up to this size are searched member by member. */
         static final int MAX_SCANNED_MEMBERS = 8;
@@ -230,14 +298,13 @@ public abstract class JsonValue
         private static final ObjectValue EMPTY = new ObjectValue(new String[0], new JsonValue[0], null);
 
         private final String[] names;
-        private final JsonValue[] values;
         @Nullable
         private final Map<String, JsonValue> membersByName;
 
         private ObjectValue(String[] names, JsonValue[] values, @Nullable Map<String, JsonValue> membersByName)
         {
+            super(values);
             this.names = names;
-            this.values = values;
             this.membersByName = membersByName;
         }
 
@@ -259,20 +326,9 @@ public abstract class JsonValue
             return Kind.OBJECT;
         }
 
-        @Override
-        public int size()
-        {
-            return names.length;
-        }
-
         public String name(int position)
         {
             return names[position];
-        }
-
-        public JsonValue value(int position)
-        {
-            return values[position];
         }
 
         /**
@@ -286,7 +342,7 @@ public abstract class JsonValue
             for (int i = 0; i < names.length; i++)
             {
                 if (names[i].equals(name))
-                    return values[i];
+                    return value(i);
             }
             return null;
         }
