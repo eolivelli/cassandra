@@ -218,6 +218,9 @@ Upgrading
       longer warns about such an =, nor rejects it as ambiguous when the column also has an index that is not analyzed.
       UPDATE and DELETE with = on such a non-key column fail with "Non PRIMARY KEY columns found in where clause"
       without the analyzer warning or ambiguity error they gave before.
+    - CREATE MATERIALIZED VIEW refuses a filter with LIKE or :, on which it failed with a NullPointerException. Every
+      write to the base table of a view that has one from an earlier release fails, as those that changed the view did;
+      drop the view.
     - A materialized view's internal SELECT is prepared again when the view's definition changes: a view of every
       column built after its base table gets a column has that column's cells.
     - SELECT *, DESCRIBE and the drivers' schema metadata don't show the hidden columns of views of DSE 6.7's format,
@@ -234,7 +237,9 @@ Upgrading
     - A base replica sends the deletions of old entries of views of DSE 6.7's format, and their updates from base
       writes without paired view replication (read repair, the replay of hints, of the commit log and of the batchlog,
       repair and rebuild streaming), to every natural and pending replica of the view in every data center, in every
-      mode including NONE, as DSE does. Legacy views keep paired delivery, unchanged.
+      mode including NONE, as DSE does. Unlike DSE, it keeps them in its batchlog until every replica has acknowledged
+      them, or until its replay has sent them again and written hints for the replicas that still haven't. Legacy views
+      keep paired delivery, unchanged.
     - ALTER TABLE ADD of a regular column adds a hidden column to the views of DSE 6.7's format that select their
       columns by name and have none required for liveness, as DSE does; a view of every column gets the column itself.
       ADD and RENAME refuse a name that collides with a hidden column.

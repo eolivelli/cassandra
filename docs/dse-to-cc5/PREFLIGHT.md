@@ -397,7 +397,9 @@ fail to load shows here first.
   id <id>`, `has no column in system_schema.columns`, `has a base table HCD 2.0 cannot load`, `has columns HCD 2.0
   cannot load (...)` or `doesn't have the columns DSE derives for it: <columns>` (a view of DSE's 6.7 format whose rows
   in `system_schema.hidden_columns`, or whose `required_for_liveness` flags, are not those DSE derives from its
-  definition and its base table; an upgraded node refuses to start with any of these views). Drop each on DSE before the
+  definition and its base table; an upgraded node refuses to start with any of these views). For a base table or columns
+  HCD 2.0 cannot load, first solve what `UNLOADABLE_TYPE` reports and run the tool again, as a type that does not load
+  can be the only reason; then solve what `UNLOADABLE_TABLE` still reports. Drop each of the others on DSE before the
   upgrade as section 1 item 2 of [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md#s1-item2) or
   [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md#s1-item2) says (`DROP MATERIALIZED VIEW <keyspace>.<view>`; the base tables keep
   their data); an application that needs it creates it again once every node runs `UPGRADING`. The other views are kept.
