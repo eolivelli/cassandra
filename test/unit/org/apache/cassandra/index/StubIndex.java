@@ -18,15 +18,19 @@
 
 package org.apache.cassandra.index;
 
+import java.nio.ByteBuffer;
 import java.util.*;
 import java.util.concurrent.Callable;
 import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
+import javax.annotation.Nullable;
 
 import org.apache.cassandra.Util;
 import org.apache.cassandra.db.partitions.PartitionIterator;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.cql3.Operator;
+import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.db.*;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.marshal.AbstractType;
@@ -36,9 +40,13 @@ import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.transactions.IndexTransaction;
+import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.schema.IndexMetadata;
+import org.apache.cassandra.schema.KeyspaceMetadata;
+import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.utils.Pair;
+import org.apache.cassandra.utils.concurrent.Future;
 
 /**
  * Basic custom index implementation for testing.
@@ -56,6 +64,8 @@ public class StubIndex implements Index
     public List<Row> rowsDeleted = new ArrayList<>();
     public List<Pair<Row,Row>> rowsUpdated = new ArrayList<>();
     public volatile boolean preJoinInvocation;
+    /** The calls to the methods below that only record them and answer the default. */
+    public final StubCalls calls = new StubCalls();
     private IndexMetadata indexMetadata;
     private ColumnFamilyStore baseCfs;
 
@@ -66,12 +76,27 @@ public class StubIndex implements Index
         rowsUpdated.clear();
         partitionDeletions.clear();
         rangeTombstones.clear();
+        calls.clear();
     }
 
     public StubIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
     {
         this.baseCfs = baseCfs;
         this.indexMetadata = metadata;
+    }
+
+    public static Map<String, String> completeOptions(Map<String, String> options, List<IndexTarget> targets, TableMetadata table) throws InvalidRequestException
+    {
+        return options;
+    }
+
+    public static boolean sameDefinition(Map<String, String> existing, Map<String, String> created)
+    {
+        return existing.equals(created);
+    }
+
+    public static void validateStatement(KeyspaceMetadata keyspace, TableMetadata table, IndexMetadata index, @Nullable ClientState state) throws InvalidRequestException
+    {
     }
 
     public boolean shouldBuildBlocking()
@@ -145,6 +170,12 @@ public class StubIndex implements Index
             public void finish()
             {
                 finishCalls++;
+            }
+
+            @Override
+            public void completed(boolean success)
+            {
+                calls.record("completed", success);
             }
         };
     }
@@ -221,6 +252,116 @@ public class StubIndex implements Index
     public BiFunction<PartitionIterator, ReadCommand, PartitionIterator> postProcessorFor(ReadCommand readCommand)
     {
         return (iter, command) -> iter;
+    }
+
+    @Override
+    public void validateCreateView(TableMetadata table)
+    {
+        calls.record("validateCreateView", table);
+    }
+
+    @Override
+    public void validateAlterTable(TableMetadata current, TableMetadata updated)
+    {
+        calls.record("validateAlterTable", current, updated);
+    }
+
+    @Override
+    public boolean managesOwnBuildStatus()
+    {
+        calls.record("managesOwnBuildStatus");
+        return Index.super.managesOwnBuildStatus();
+    }
+
+    @Override
+    public Future<?> rebuild()
+    {
+        calls.record("rebuild");
+        return Index.super.rebuild();
+    }
+
+    @Override
+    public Callable<?> getBlockingFlushTask(Memtable memtable, BooleanSupplier sstablesWritten)
+    {
+        calls.record("getBlockingFlushTask", memtable, sstablesWritten);
+        return Index.super.getBlockingFlushTask(memtable, sstablesWritten);
+    }
+
+    @Override
+    public boolean ownsDirectory(String name)
+    {
+        calls.record("ownsDirectory", name);
+        return Index.super.ownsDirectory(name);
+    }
+
+    @Override
+    public ReportedPressure reportedPressure(PartitionUpdate update)
+    {
+        calls.record("reportedPressure", update);
+        return Index.super.reportedPressure(update);
+    }
+
+    @Override
+    public void onReplicaPressure(InetAddressAndPort replica, ReportedPressure pressure)
+    {
+        calls.record("onReplicaPressure", replica, pressure);
+    }
+
+    @Override
+    public Set<ColumnMetadata> customExpressionColumns()
+    {
+        calls.record("customExpressionColumns");
+        return Index.super.customExpressionColumns();
+    }
+
+    @Override
+    public boolean evaluatesCustomExpressions()
+    {
+        calls.record("evaluatesCustomExpressions");
+        return Index.super.evaluatesCustomExpressions();
+    }
+
+    @Override
+    public RowFilter.CustomExpression customExpressionForReplica(TableMetadata metadata, ByteBuffer value)
+    {
+        calls.record("customExpressionForReplica", metadata, value);
+        return Index.super.customExpressionForReplica(metadata, value);
+    }
+
+    @Override
+    public List<ByteBuffer> partitionKeysFor(RowFilter.CustomExpression expression)
+    {
+        calls.record("partitionKeysFor", expression);
+        return Index.super.partitionKeysFor(expression);
+    }
+
+    @Override
+    public boolean expressionUsesPartitionKey(RowFilter.CustomExpression expression)
+    {
+        calls.record("expressionUsesPartitionKey", expression);
+        return Index.super.expressionUsesPartitionKey(expression);
+    }
+
+    @Override
+    public void onRebuildStarted()
+    {
+        calls.record("onRebuildStarted");
+    }
+
+    @Override
+    public void onRebuildFinished()
+    {
+        calls.record("onRebuildFinished");
+    }
+
+    /** A handle for the subclasses that prepare writes. */
+    public class StubPreparedWrite implements PreparedWrite
+    {
+        @Override
+        public void writeContextClosed()
+        {
+            calls.record("writeContextClosed", this);
+        }
     }
 
     public class Searcher implements Index.Searcher

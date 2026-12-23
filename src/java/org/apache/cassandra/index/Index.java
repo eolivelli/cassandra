@@ -20,6 +20,7 @@
  */
 package org.apache.cassandra.index;
 
+import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -30,6 +31,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -39,8 +41,11 @@ import javax.annotation.Nullable;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.db.CassandraWriteContext;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.DeletionTime;
+import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.PartitionPosition;
 import org.apache.cassandra.db.RangeTombstone;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.ReadExecutionController;
@@ -48,6 +53,7 @@ import org.apache.cassandra.db.RegularAndStaticColumns;
 import org.apache.cassandra.db.WriteContext;
 import org.apache.cassandra.db.WriteOptions;
 import org.apache.cassandra.db.WriteOrigin;
+import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.lifecycle.LifecycleNewTracker;
 import org.apache.cassandra.db.marshal.AbstractType;
@@ -57,7 +63,12 @@ import org.apache.cassandra.db.partitions.PartitionIterator;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.db.rows.Row;
+import org.apache.cassandra.dht.AbstractBounds;
+import org.apache.cassandra.dht.Range;
+import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.exceptions.ExpectedReadFailure;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.internal.CollatedViewIndexBuilder;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.transactions.IndexTransaction;
@@ -67,10 +78,17 @@ import org.apache.cassandra.io.sstable.ReducingKeyIterator;
 import org.apache.cassandra.io.sstable.SSTable;
 import org.apache.cassandra.io.sstable.SSTableFlushObserver;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
+import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.locator.EndpointsForRange;
+import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.streaming.StreamOperation;
+import org.apache.cassandra.utils.TimeUUID;
+import org.apache.cassandra.utils.concurrent.Future;
+import org.apache.cassandra.utils.concurrent.ImmediateFuture;
 
 /**
  * Consisting of a top level Index interface and two sub-interfaces which handle read and write operations,
@@ -158,6 +176,39 @@ import org.apache.cassandra.service.ClientState;
  * implementation. If the returned map is not empty, validation is considered failed and an error is raised.
  * Alternatively, the implementation may choose to throw an org.apache.cassandra.exceptions.ConfigurationException
  * if invalid options are encountered.
+ * </p>
+ * Three more optional static methods take part in a CREATE INDEX statement. They are looked up by reflection on the
+ * class of the index, must be {@code public static}, and run in the order below, all before {@code validateOptions}.
+ * They run on the coordinator of the statement while the schema is being changed, under the lock of the schema: they
+ * must not block, for example to wait for another node or a query, nor change the schema. A schema handler may apply a
+ * statement more than once and keep one result, so they must have no side effects other than warnings, which may then be
+ * repeated. The handler must distribute the result to the other nodes and not the statement, or the options that
+ * {@code completeOptions} generates would differ between nodes. A {@code RequestValidationException} reaches the
+ * client as it is, an unexpected exception as a server error.
+ *
+ * <pre>{@code public static Map<String, String> completeOptions(Map<String, String> options, List<IndexTarget> targets, TableMetadata table) throws InvalidRequestException;}</pre>
+ *
+ * Validates, normalizes and completes the options of the statement, before the {@link IndexMetadata} is built from the
+ * returned map. The options contain {@code class_name}, which must be returned unchanged. Without this method the
+ * options are used as given.
+ *
+ * <pre>{@code public static boolean sameDefinition(Map<String, String> existing, Map<String, String> created);}</pre>
+ *
+ * Tells whether the options of an existing index of this class and those of the index being created define the same
+ * index, in the search for a duplicate. Both maps are the complete options of an index: they contain {@code target}, and
+ * {@code class_name} as each statement gave it, an alias or the full name. Without this method
+ * {@link IndexMetadata#equalsWithoutName} decides.
+ *
+ * <pre>{@code public static void validateStatement(KeyspaceMetadata keyspace, TableMetadata table, IndexMetadata index, @Nullable ClientState state) throws InvalidRequestException;}</pre>
+ *
+ * Checks what only concerns the creation of a new index, such as limits on the number of indexes, after the search for
+ * a duplicate and before the index is added to the table. {@code validateOptions}, in contrast, also runs at later
+ * changes: for all the indexes of the table at {@code CREATE INDEX} and when {@code ALTER TABLE} adds a column or
+ * changes a mask, and for all the tables of the keyspace at {@code ALTER KEYSPACE} and {@code ALTER TYPE}. This method
+ * is not called outside daemon mode, as when {@code CQLSSTableWriter} runs the statement: a rule that the metadata must
+ * always satisfy belongs in {@code validateOptions}, which has not checked the index yet. In a daemon JVM it is called
+ * for {@code CQLSSTableWriter} too, with a null {@code state}, as no client runs the statement. Warnings are given
+ * through {@link org.apache.cassandra.service.ClientWarn}. Without this method nothing is checked.
  */
 public interface Index
 {
@@ -341,6 +392,20 @@ public interface Index
     }
 
     /**
+     * Same as {@link #getBlockingFlushTask(Memtable)}, for an index whose flush task waits for something else and must
+     * know when the flush of the base table no longer waits for its own sstables. Called for every flush of the base
+     * table.
+     *
+     * @param memtable the memtable of the base table being flushed
+     * @param sstablesWritten whether the sstable writers of this flush have finished, successfully or not
+     * @return task to be executed by the index manager to perform the flush.
+     */
+    default Callable<?> getBlockingFlushTask(Memtable memtable, BooleanSupplier sstablesWritten)
+    {
+        return getBlockingFlushTask(memtable);
+    }
+
+    /**
      * Return a task which performs a blocking flush of any in-memory index data to persistent storage,
      * independent of any flush of the base table.
      *
@@ -403,6 +468,63 @@ public interface Index
      * @return if the index should be included in the set which processes SSTable data, false otherwise.
      */
     boolean shouldBuildBlocking();
+
+    /**
+     * Whether this index reports its own build status, through {@link SecondaryIndexManager#reportIndexBuilding},
+     * {@link SecondaryIndexManager#reportIndexBuilt} and {@link SecondaryIndexManager#reportIndexFailed}. The index
+     * manager then runs the initialization task without marking the index as building, built or failed, so the task can
+     * be short and the build can run on an executor of the index. The other tasks of the manager do not change the
+     * status either, also when one fails: the index reports the failure. A full rebuild of such an index is not refused
+     * while another build of it runs.
+     * <p>
+     * A report made before the index is registered is ignored, so the index reports building from
+     * {@link #register(IndexRegistry)}. The answer must never change. The default of {@link #isQueryable(Status)}
+     * accepts only a built index, or one whose status is unknown, when this method answers true.
+     *
+     * @return true if the index reports its build status, false if the index manager derives it from its tasks
+     */
+    default boolean managesOwnBuildStatus()
+    {
+        return false;
+    }
+
+    /**
+     * Starts a rebuild of the whole index. Called for a rebuild requested by the user, only when
+     * {@link #managesOwnBuildStatus()} is true; the request waits for the returned future. An index that manages its
+     * own build status must override this method: the default does nothing and succeeds.
+     *
+     * @return a future that ends with the rebuild
+     */
+    default Future<?> rebuild()
+    {
+        return ImmediateFuture.success(null);
+    }
+
+    /**
+     * Whether a directory belongs to this index. Called when the table is opened, once its indexes are registered: the
+     * directory {@code json_index} is deleted when no index of the table owns it. No other directory is.
+     *
+     * @param name the name of a directory directly under the directory of the table
+     * @return true if the directory holds data of this index
+     */
+    default boolean ownsDirectory(String name)
+    {
+        return false;
+    }
+
+    /**
+     * Called when a rebuild of this node from other replicas starts for the table, before the streams are requested.
+     */
+    default void onRebuildStarted()
+    {
+    }
+
+    /**
+     * Called when a rebuild announced by {@link #onRebuildStarted()} ends, successfully or not.
+     */
+    default void onRebuildFinished()
+    {
+    }
 
     /**
      * For an index to qualify as SSTable-attached, it must do two things:
@@ -536,6 +658,72 @@ public interface Index
     }
 
     /**
+     * The columns that the custom expressions of this index read. They are added to the queried columns of a statement
+     * with such an expression, so that the expression can be evaluated when the projection leaves them out.
+     *
+     * @return the columns read by the custom expressions of this index
+     */
+    default Set<ColumnMetadata> customExpressionColumns()
+    {
+        return Collections.emptySet();
+    }
+
+    /**
+     * Whether the custom expressions of this index must be evaluated on the rows, also on replicas. When true, an
+     * expression read from a message is built through {@link #customExpressionForReplica} the first time it is
+     * evaluated, and a range read with such an expression but without a query plan fails instead of scanning. A
+     * {@code SELECT} with such an expression also has restrictions of its own: on aggregates, {@code DISTINCT}, partial
+     * keys, other restricted columns and the consistency level. The audit log cuts the value of the expression when it
+     * is long.
+     *
+     * @return true if replicas evaluate the custom expressions of this index, false if they accept all rows
+     */
+    default boolean evaluatesCustomExpressions()
+    {
+        return false;
+    }
+
+    /**
+     * Same as {@link #customExpressionFor}, for an expression read from a message instead of a statement. The two
+     * differ for an index whose value in a message is not the text given by the client.
+     *
+     * @param metadata the indexed table metadata
+     * @param value the custom expression value, as found in the message
+     * @return a custom index expression for the specified value
+     */
+    default RowFilter.CustomExpression customExpressionForReplica(TableMetadata metadata, ByteBuffer value)
+    {
+        return customExpressionFor(metadata, value);
+    }
+
+    /**
+     * The partition keys to which a custom expression restricts a query. Called when a {@code SELECT} is executed, once
+     * its row filter is built: the statement then reads these partitions instead of ranges.
+     *
+     * @param expression a custom expression of this index
+     * @return the serialized partition keys, empty if no row can match, or {@code null} if the expression does not
+     * restrict the partition key
+     */
+    @Nullable
+    default List<ByteBuffer> partitionKeysFor(RowFilter.CustomExpression expression)
+    {
+        return null;
+    }
+
+    /**
+     * Whether a custom expression uses the partition key in any way, in a filter or in a sort, also when
+     * {@link #partitionKeysFor} yields no keys for it. Called when a {@code SELECT} is executed on a table with a
+     * masked key column by a user who may not see it unmasked: such an expression could reveal the key.
+     *
+     * @param expression a custom expression of this index, as written, before any simplification
+     * @return true if the expression uses the partition key
+     */
+    default boolean expressionUsesPartitionKey(RowFilter.CustomExpression expression)
+    {
+        return false;
+    }
+
+    /**
      * Returns whether this index transforms the indexed column values.
      *
      * @return {@code true} if this index transforms the indexed column values, {@code false} otherwise
@@ -600,7 +788,7 @@ public interface Index
      */
     default boolean isQueryable(Status status)
     {
-        return true;
+        return !managesOwnBuildStatus() || status == Status.BUILD_SUCCEEDED || status == Status.UNKNOWN;
     }
 
     /*
@@ -618,6 +806,69 @@ public interface Index
      * @param state state related to the client connection
      */
     public void validate(PartitionUpdate update, ClientState state) throws InvalidRequestException;
+
+    /**
+     * Called by {@code CREATE MATERIALIZED VIEW} for every index of the base table, before the columns and the
+     * {@code WHERE} clause of the view are checked. The index throws if it does not admit a view. Not called when the
+     * view exists already.
+     * <p>
+     * It runs on the coordinator of the statement while the schema is being changed, under the lock of the schema: it
+     * must not block, for example to wait for another node or a query, nor change the schema. A schema handler may apply
+     * a statement more than once, so it must have no side effects other than warnings, given through
+     * {@link org.apache.cassandra.service.ClientWarn}, which may then be repeated. A {@code RequestValidationException}
+     * reaches the client as it is, an unexpected exception as a server error.
+     * <p>
+     * Not called when the table is not open on the node that runs the statement, as outside daemon mode: the change is
+     * then accepted. Two statements that run at once on two nodes do not see each other either, so an index cannot
+     * rely on this method alone.
+     *
+     * @param table the metadata of the base table
+     */
+    default void validateCreateView(TableMetadata table) throws InvalidRequestException
+    {
+    }
+
+    /**
+     * Called by {@code ALTER TABLE ... WITH}, whatever the options it changes, for every index of the table, once the
+     * new metadata is built. The index throws if it does not admit the change. It must compare the two: a table that
+     * already breaks a rule must still accept a change of its other options. {@code validateOptions} is not called for
+     * this statement, so a rule on the options of the table, such as its memtable or its compression, is checked here.
+     * The other forms of {@code ALTER TABLE} do not call this method.
+     * <p>
+     * It runs under the conditions of {@link #validateCreateView}, and is not called when the table is not open.
+     *
+     * @param current the metadata of the table before the change
+     * @param updated the metadata of the table after the change
+     */
+    default void validateAlterTable(TableMetadata current, TableMetadata updated) throws InvalidRequestException
+    {
+    }
+
+    /**
+     * The pressure to report to the coordinator of a write. Called on a replica after a client write was applied and
+     * before it is answered: the pressure travels in the answer and reaches {@link #onReplicaPressure}. Called for each
+     * write, so it must be cheap.
+     *
+     * @param update the update that was applied
+     * @return the pressure on the slice of the update, or {@code null} if it is too low to be reported
+     */
+    @Nullable
+    default ReportedPressure reportedPressure(PartitionUpdate update)
+    {
+        return null;
+    }
+
+    /**
+     * Called on a coordinator when the answer to a write carries a pressure reported by {@link #reportedPressure}, so
+     * that {@link #validate(PartitionUpdate, ClientState)} can refuse the next writes before they are sent. Called on a
+     * messaging thread, concurrently, possibly after the write has ended; it must not block.
+     *
+     * @param replica the replica that reported the pressure
+     * @param pressure the reported pressure
+     */
+    default void onReplicaPressure(InetAddressAndPort replica, ReportedPressure pressure)
+    {
+    }
 
     /**
      * Returns the SSTable-attached {@link Component}s created by this index.
@@ -659,10 +910,19 @@ public interface Index
      * An opaque handle returned by {@link #prepareWrite}, carried by the write context of the enclosing mutation
      * and taken back by the index in {@link #indexerFor} ({@link CassandraWriteContext#takePreparedWrite}) for
      * the same partition update, so an index can carry state from before the write is persisted to the moment
-     * its rows are applied. Cassandra never inspects it.
+     * its rows are applied. Cassandra only calls {@link #writeContextClosed} on it.
      */
     interface PreparedWrite
     {
+        /**
+         * Called when the write context of the mutation is closed, for a handle that the index took back with
+         * {@link CassandraWriteContext#takePreparedWrite}; one that it did not take goes to {@link #abortWrite}. A
+         * write whose {@link Indexer#completed} was not called by then counts as failed, as after
+         * {@code completed(false)}. Runs on the mutation thread. Must not throw nor block.
+         */
+        default void writeContextClosed()
+        {
+        }
     }
 
     /**
@@ -856,6 +1116,18 @@ public interface Index
          * This event always occurs after all others for the particular update.
          */
         default void finish() {}
+
+        /**
+         * Notification of the outcome of an update on the write path, once per indexer, after the put in the memtable
+         * returned or threw. Unlike the other notifications it also comes after a failure, possibly before
+         * {@link #begin()}: the put had then not started, so the memtable does not hold the update.
+         * </p>
+         * Runs on the mutation thread, before the write context is closed. Must not throw nor block.
+         *
+         * @param success true if the put returned normally; false if the put threw; the memtable may or may not hold
+         *                the update
+         */
+        default void completed(boolean success) {}
     }
 
     /*
@@ -1054,6 +1326,20 @@ public interface Index
         QueryPlan queryPlanFor(RowFilter rowFilter);
 
         /**
+         * Same as {@link #queryPlanFor(RowFilter)}, for a group whose answer depends on whether the query reads a
+         * single partition. Called when a read command is created and when it is deserialized.
+         *
+         * @param filter a row filter
+         * @param singlePartition whether the plan is for a single-partition read
+         * @return a new query plan for the specified {@link RowFilter} if it's supported, {@code null} otherwise
+         */
+        @Nullable
+        default QueryPlan queryPlanFor(RowFilter filter, boolean singlePartition)
+        {
+            return queryPlanFor(filter);
+        }
+
+        /**
          * Get flush observer to observe partition/cell events generated by flushing SSTable (memtable flush or compaction).
          *
          * @param descriptor    The descriptor of the sstable observer is requested for.
@@ -1150,6 +1436,185 @@ public interface Index
         {
             return true;
         }
+
+        /**
+         * @return whether the table tells this group of the transactions that add or remove its sstables, through
+         * {@link #onSSTablesCommitting} and {@link #onTransactionAborted}; the table reads it when an index of the
+         * group is registered or the group is removed, and the answer must never change during the life of the group
+         */
+        default boolean observesSSTableTransactions()
+        {
+            return false;
+        }
+
+        /**
+         * Called, if {@link #observesSSTableTransactions}, just before a transaction that adds or removes sstables of
+         * the table commits: for a flush, a compaction or another rewrite, a stream, an import and the removal of
+         * sstables. The new sstables of a flush, a stream or an import are not in the tracker of the table yet. A flush
+         * passes its memtable, which is still among the flushing memtables of the tracker, and no inputs; it calls this
+         * method also when it wrote no sstable, but not for a clean memtable or a truncate. For a flush the call runs
+         * on a flush thread that every table of the node shares, before the memory of the memtable and its commit log
+         * segments are released: it must be bounded, and must never wait for a flush or for memtable space, which with
+         * a single flush writer never comes. A rewrite has already made its outputs live, marked as compacting, and
+         * removed its inputs from the live set, which keep their compacting mark. A transaction that only replaces
+         * readers of the same sstables, as early open and index summary redistribution do, does not call this method,
+         * and neither does a process whose tracker has no table or no memtables. The readers are valid only during the
+         * call: keep their identity, not the readers.
+         * <p>
+         * If the transaction fails after this call, {@link #onTransactionAborted} follows; an import has no
+         * transaction, and so no abort. An abort can be reported for a transaction whose COMMIT record became durable
+         * before the commit of its log failed, and for a flush that fails after its transaction committed but before
+         * its sstables reached the tracker; after a restart, the live sstables tell which side won. A flush whose
+         * sstables reached the tracker reports no abort, even if it fails later. A failure of this method is logged
+         * and ignored, assertion errors included; the method never runs on an interrupted thread, and an interrupt is
+         * put back on the thread once the transaction has committed, for a flush once all its memtables are flushed;
+         * only an {@link OutOfMemoryError} fails the transaction. A group can be told of a transaction that began
+         * before its first index was registered.
+         *
+         * @param transactionId the id of the transaction
+         * @param operation the type of the operation
+         * @param stream the stream operation, or {@code null} if the sstables do not come from a stream
+         * @param inputs the sstables that the transaction removes
+         * @param outputs the sstables that the transaction adds
+         * @param memtable the flushed memtable, or {@code null} if this is not a flush
+         */
+        default void onSSTablesCommitting(TimeUUID transactionId,
+                                          OperationType operation,
+                                          @Nullable StreamOperation stream,
+                                          Collection<SSTableReader> inputs,
+                                          Collection<SSTableReader> outputs,
+                                          @Nullable Memtable memtable)
+        {
+        }
+
+        /**
+         * Called when a transaction aborts after {@link #onSSTablesCommitting}. A group registered in between is told
+         * of an abort it was never told of the commit of, and must ignore it. A failure of this method is handled as
+         * one of {@link #onSSTablesCommitting}, and does not stop the abort.
+         *
+         * @param transactionId the id of the transaction
+         */
+        default void onTransactionAborted(TimeUUID transactionId)
+        {
+        }
+
+        /**
+         * Called after a successful cleanup of the table, also when no sstable had anything to clean up.
+         *
+         * @param keptRanges the ranges that the node keeps, as they were when the cleanup started
+         */
+        default void onCleanup(Collection<Range<Token>> keptRanges)
+        {
+        }
+
+        /**
+         * Whether the indexes of this group must be told of the rows that a compaction merges or drops, through the
+         * indexers of {@link #indexerFor}. A compaction may use cursors instead of iterators only for a table whose
+         * groups all answer false.
+         *
+         * @return true if the compactions of the table must notify this group
+         */
+        default boolean requiresCompactionCallbacks()
+        {
+            return true;
+        }
+
+        /**
+         * Starts a snapshot of the indexes of this group. Called before the sstables of a snapshot are selected, so
+         * that the index is never ahead of them, and only when the snapshot was asked to include the index files.
+         *
+         * @param tag the name of the snapshot
+         * @return a handle on the snapshot, which the caller closes, or {@code null} if the group has nothing to add
+         */
+        @Nullable
+        default IndexSnapshot beginSnapshot(String tag)
+        {
+            return null;
+        }
+    }
+
+    /**
+     * A snapshot of the indexes of a {@link Group}, in progress.
+     */
+    interface IndexSnapshot extends AutoCloseable
+    {
+        /**
+         * Links the index files into the snapshot. Called after the sstables were linked.
+         *
+         * @param linked the sstables in the snapshot
+         * @return the snapshot directories to register, so that they are cleared with the snapshot
+         */
+        Collection<File> complete(Collection<SSTableReader> linked) throws IOException;
+
+        /**
+         * Releases what {@link Group#beginSnapshot} pinned. Called in every case, also after a failure.
+         */
+        @Override
+        void close();
+    }
+
+    /**
+     * How close an index is to refusing the writes of a slice of the ring, as reported by a replica to the coordinators
+     * that write to it.
+     */
+    final class ReportedPressure
+    {
+        /** The token slice the pressure is about. */
+        public final Range<Token> slice;
+
+        /** The load of the index, in percent of the load at which it is full. It can pass 100. */
+        public final int percent;
+
+        public ReportedPressure(Range<Token> slice, int percent)
+        {
+            this.slice = slice;
+            this.percent = percent;
+        }
+    }
+
+    /**
+     * The space, shared by all the statements of the node, from which a coordinator reserves the rows it holds while it
+     * merges the answers of replicas. There is one object per node, called by many threads. Amounts are in bytes. No
+     * method waits, or throws for lack of space.
+     */
+    interface RowSpace
+    {
+        /**
+         * Reserves between {@code min} and {@code wanted} bytes: {@code wanted}, or all that is free if that is less.
+         * Reserves nothing when less than {@code min} is free. Test and reservation are one atomic step.
+         *
+         * @param min the least amount to reserve, positive
+         * @param wanted the amount to reserve if it is free, at least {@code min}
+         * @return the amount reserved, or 0
+         */
+        long reserveUpTo(long min, long wanted);
+
+        /**
+         * Reserves an amount whatever is free. The total may then pass the size of the space, and {@link #reserveUpTo}
+         * returns 0 until enough is released.
+         *
+         * @param bytes the amount to reserve, not negative
+         */
+        void reserveAnyway(long bytes);
+
+        /**
+         * Gives back an amount reserved by either method. A statement never releases more than it reserved.
+         *
+         * @param bytes the amount to release, not negative
+         */
+        void release(long bytes);
+
+        /**
+         * The most that one statement may reserve through {@link #reserveUpTo}. The space does not know the statements:
+         * the caller keeps the sum of its own reservations.
+         */
+        long maxPerStatement();
+
+        /**
+         * For how long a statement may repeat its first reservation before it fails. The value can change at runtime,
+         * so it is read for each statement.
+         */
+        long maxWaitNanos();
     }
 
     /**
@@ -1250,6 +1715,146 @@ public interface Index
          * @return an Searcher with which to perform the supplied command
          */
         Searcher searcherFor(ReadCommand command);
+
+        /**
+         * Same as {@link #searcherFor(ReadCommand)}, with what the coordinator asked of this replica. Called when the
+         * command is executed locally.
+         *
+         * @param command the read command being executed
+         * @param request the request that came with the command, or {@code null} if there was none
+         * @return an Searcher with which to perform the supplied command
+         */
+        default Searcher searcherFor(ReadCommand command, @Nullable IndexReadRequest request)
+        {
+            return searcherFor(command);
+        }
+
+        /**
+         * Called on the coordinator, on a messaging thread, when the answer of a replica arrives and before its rows
+         * are used. The plan can remember what the replica reported until {@link #postProcessor} runs. Can be called
+         * concurrently for different replicas, so the state must be thread safe; it must not block. The same plan can
+         * serve several pages of one statement.
+         *
+         * @param endpoint the replica that answered; an answer can cover many ranges
+         * @param result what the replica reported about its answer, or {@code null} if it reported nothing
+         * @return {@code null} to accept the answer, or a reason for which it fails for the ranges reported incomplete:
+         * they are asked of other replicas, and the statement fails with this reason when there is none left
+         */
+        @Nullable
+        default RequestFailureReason onReadResult(InetAddressAndPort endpoint, @Nullable IndexReadResult result)
+        {
+            return null;
+        }
+
+        /**
+         * Whether a replica may stop before the end of its ranges and report where it stopped. The coordinator then
+         * sends an {@link IndexReadRequest} with the limits of each replica, continues each replica from its own stop
+         * position, and does not use short-read protection.
+         *
+         * @return true if the replicas report stop positions for this plan
+         */
+        default boolean usesStopPositions()
+        {
+            return false;
+        }
+
+        /**
+         * The space from which the coordinator reserves the rows it holds for a query with this plan.
+         *
+         * @return the space, or {@code null} if nothing is reserved
+         */
+        @Nullable
+        default RowSpace rowSpace()
+        {
+            return null;
+        }
+
+        /**
+         * Whether the coordinator should send all the ranges of a range read at once. Called when the initial
+         * concurrency of the read is computed.
+         *
+         * @param command the range read
+         * @return true for a single round, false for rounds of growing concurrency
+         */
+        default boolean runsInOneRound(ReadCommand command)
+        {
+            return false;
+        }
+
+        /**
+         * Whether the coordinator of a range read grouped by replica asks another replica for the ranges of one that
+         * fails or is slow, instead of failing the read.
+         *
+         * @return true if the ranges are retried one by one
+         */
+        default boolean retriesPerRange()
+        {
+            return false;
+        }
+
+        /**
+         * Whether replica filtering protection completes the rows of the replicas in batches, instead of one read per
+         * partition during the merge.
+         *
+         * @return true if the completion reads are sent in batches
+         */
+        default boolean batchesCompletionReads()
+        {
+            return false;
+        }
+
+        /**
+         * Lets a replica hold a read back until the index is ready for it, without blocking a thread. Called before the
+         * command is executed, for local and remote reads. When the future succeeds the read is submitted again; when
+         * it fails the read fails with its cause, an {@link ExpectedReadFailure} for an expected refusal. A read whose
+         * deadline passes meanwhile times out.
+         *
+         * @param command the command about to be executed
+         * @return a future that succeeds when the command can be executed, or {@code null} to execute it at once
+         */
+        @Nullable
+        default Future<?> readiness(ReadCommand command)
+        {
+            return null;
+        }
+
+        /**
+         * For how long {@link #readiness} may hold a request back. The coordinator adds it to the time an answer is
+         * expected to take, before it treats a replica as slow.
+         */
+        default long maxReadinessWaitNanos()
+        {
+            return 0;
+        }
+
+        /**
+         * Removes the replicas that must not be asked for a range. Called when a range read is planned, after the
+         * replicas were filtered by the status of the indexes.
+         *
+         * @param keyspace the keyspace of the read
+         * @param consistencyLevel the consistency level of the read
+         * @param range the range to read
+         * @param endpoints the candidates for the range
+         * @return the candidates to keep, in the same order
+         */
+        default EndpointsForRange filterReplicas(Keyspace keyspace,
+                                                 ConsistencyLevel consistencyLevel,
+                                                 AbstractBounds<PartitionPosition> range,
+                                                 EndpointsForRange endpoints)
+        {
+            return endpoints;
+        }
+
+        /**
+         * Whether a query may be answered by fewer replicas than its consistency level asks for, when the indexes of
+         * the others are not queryable. Called when the replicas of a range read are chosen.
+         *
+         * @return true if the read may use fewer replicas, false if it must fail
+         */
+        default boolean allowsDegradedReads()
+        {
+            return false;
+        }
 
         /**
          * Return a function which performs post-processing on the results of a partition range read command.

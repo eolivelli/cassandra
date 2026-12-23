@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -327,6 +328,9 @@ public class YamlConfigurationLoader implements ConfigurationLoader
 
         private final Set<String> deprecationWarnings = new HashSet<>();
 
+        /** The names of the properties set from YAML on each nested object. */
+        private final Map<Object, Set<String>> nestedKeys = new IdentityHashMap<>();
+
         private final Map<Class<?>, Map<String, Replacement>> replacements;
 
         PropertiesChecker(Map<Class<?>, Map<String, Replacement>> replacements)
@@ -373,10 +377,7 @@ public class YamlConfigurationLoader implements ConfigurationLoader
                     if (value == null && get(object) != null && !allowsNull)
                         nullProperties.add(getName());
 
-                    // Record the property name if set from YAML
-                    if (object instanceof Config) {
-                        ((Config) object).userSetConfigKeys.add(getName());
-                    }
+                    recordKey(object, getName(), value);
 
                     result.set(object, value);
                 }
@@ -387,6 +388,25 @@ public class YamlConfigurationLoader implements ConfigurationLoader
                     return result.get(object);
                 }
             };
+        }
+
+        /**
+         * Records the name of a property set from YAML. A nested object is complete when it is set on its parent, which
+         * then receives the names recorded for it, in place of those of the object it replaces. A nested property without
+         * a value is not recorded.
+         */
+        private void recordKey(Object object, String name, Object value)
+        {
+            boolean isConfig = object instanceof Config;
+            if (value == null && (!isConfig || name.contains(".")))
+                return;
+
+            Set<String> keys = isConfig ? ((Config) object).userSetConfigKeys
+                                        : nestedKeys.computeIfAbsent(object, o -> new HashSet<>());
+            keys.removeIf(key -> key.startsWith(name + '.'));
+            keys.add(name);
+            for (String nested : nestedKeys.getOrDefault(value, Collections.emptySet()))
+                keys.add(name + '.' + nested);
         }
 
         private Property getProperty0(Class<? extends Object> type, String name)

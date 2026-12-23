@@ -1,0 +1,180 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.query;
+
+import java.util.Collections;
+import java.util.List;
+
+import org.apache.cassandra.index.json.model.EscapedPaths;
+import org.apache.cassandra.index.json.model.JsonValue;
+import org.apache.cassandra.index.json.model.JsonValue.NumberValue;
+
+/**
+ * An immutable filter without {@code $not} and without constants, or one constant. A {@link Group} has at least two
+ * members, none of them a constant.
+ * <p>
+ * On every node a filter has at most 100 conditions, and so at most 99 levels of groups: a method that goes through it
+ * can be recursive. That does not hold for the arrays and objects among its literals, see {@link JsonValue}.
+ * <p>
+ * Filters are not compared: what is kept by filter has the text of the expression as its key.
+ */
+public abstract class Filter
+{
+    public enum Kind
+    {
+        /** Every valid document. */
+        EVERY_DOCUMENT,
+        NOTHING,
+        AND,
+        OR,
+        CONDITION
+    }
+
+    static final Filter EVERY_DOCUMENT = new Constant(Kind.EVERY_DOCUMENT);
+    static final Filter NOTHING = new Constant(Kind.NOTHING);
+
+    private final Kind kind;
+
+    private Filter(Kind kind)
+    {
+        this.kind = kind;
+    }
+
+    public final Kind kind()
+    {
+        return kind;
+    }
+
+    /**
+     * @return the paths and the operators, without the literals, which are user data
+     */
+    @Override
+    public String toString()
+    {
+        return kind.toString();
+    }
+
+    private static final class Constant extends Filter
+    {
+        private Constant(Kind kind)
+        {
+            super(kind);
+        }
+    }
+
+    /**
+     * A {@link Kind#AND} or {@link Kind#OR}.
+     */
+    public static final class Group extends Filter
+    {
+        private final List<Filter> members;
+
+        /**
+         * @param members kept, and must not change
+         */
+        Group(Kind kind, List<Filter> members)
+        {
+            super(kind);
+            this.members = Collections.unmodifiableList(members);
+        }
+
+        public List<Filter> members()
+        {
+            return members;
+        }
+
+        @Override
+        public String toString()
+        {
+            return kind().toString() + members;
+        }
+    }
+
+    /**
+     * An operator on the value at a path.
+     */
+    public static final class Condition extends Filter
+    {
+        private final String path;
+        private final List<String> segments;
+        private final Operator operator;
+        private final List<JsonValue> literals;
+
+        /**
+         * @param segments the segments of the path; kept, and must not change
+         * @param literals kept, and must not change
+         */
+        Condition(String path, List<String> segments, Operator operator, List<JsonValue> literals)
+        {
+            super(Kind.CONDITION);
+            this.path = path;
+            this.segments = Collections.unmodifiableList(segments);
+            this.operator = operator;
+            this.literals = Collections.unmodifiableList(literals);
+        }
+
+        /**
+         * @return the path in the form of {@link EscapedPaths}
+         */
+        public String path()
+        {
+            return path;
+        }
+
+        /**
+         * @return the segments of the path, without escapes
+         */
+        public List<String> segments()
+        {
+            return segments;
+        }
+
+        public Operator operator()
+        {
+            return operator;
+        }
+
+        /**
+         * @return the values of the operand: the whole list, also with equal values, for {@link Operator#IN},
+         * {@link Operator#ALL} and their negations, never empty; none for {@link Operator#EXISTS} and its negation; one
+         * for the others. A number is never unrepresentable, and no value contains a {@code $binary}.
+         * <p>
+         * A {@link JsonValue.Kind#UUID} or {@link JsonValue.Kind#OBJECT_ID} is equal to the plain string of its text:
+         * only a condition on {@code _id} has to tell them apart.
+         */
+        public List<JsonValue> literals()
+        {
+            return literals;
+        }
+
+        /**
+         * @return the operand of {@link Operator#SIZE} or of its negation, which can be above every possible size
+         */
+        public long size()
+        {
+            if (operator != Operator.SIZE && operator != Operator.NOT_SIZE)
+                throw new IllegalStateException("No size for " + operator);
+            return (Long) ((NumberValue) literals.get(0)).canonical();
+        }
+
+        @Override
+        public String toString()
+        {
+            return EscapedPaths.quote(path) + ' ' + operator;
+        }
+    }
+}

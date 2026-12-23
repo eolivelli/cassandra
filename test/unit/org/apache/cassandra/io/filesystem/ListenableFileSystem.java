@@ -145,6 +145,11 @@ public class ListenableFileSystem extends ForwardingFileSystem
         void postForce(Path path, FileChannel channel, boolean metaData) throws IOException;
     }
 
+    public interface OnPreMap extends Listener
+    {
+        void preMap(Path path, FileChannel channel, FileChannel.MapMode mode, long position, long size) throws IOException;
+    }
+
     public interface Unsubscribable extends AutoCloseable
     {
         @Override
@@ -168,6 +173,7 @@ public class ListenableFileSystem extends ForwardingFileSystem
     private final List<OnPostTruncate> onPostTruncate = new CopyOnWriteArrayList<>();
     private final List<OnPrePosition> onPrePosition = new CopyOnWriteArrayList<>();
     private final List<OnPostPosition> onPostPosition = new CopyOnWriteArrayList<>();
+    private final List<OnPreMap> onPreMap = new CopyOnWriteArrayList<>();
     private final List<List<? extends Listener>> lists = Arrays.asList(onPreOpen, onPostOpen,
                                                                        onPreRead, onPostRead,
                                                                        onPreTransferTo, onPostTransferTo,
@@ -175,7 +181,8 @@ public class ListenableFileSystem extends ForwardingFileSystem
                                                                        onPreTransferFrom, onPostTransferFrom,
                                                                        onPreForce, onPostForce,
                                                                        onPreTruncate, onPostTruncate,
-                                                                       onPrePosition, onPostPosition);
+                                                                       onPrePosition, onPostPosition,
+                                                                       onPreMap);
     private final ListenableFileSystemProvider provider;
 
     public ListenableFileSystem(FileSystem delegate)
@@ -266,6 +273,11 @@ public class ListenableFileSystem extends ForwardingFileSystem
         {
             onPostPosition.add((OnPostPosition) listener);
             matches.add(onPostPosition);
+        }
+        if (listener instanceof OnPreMap)
+        {
+            onPreMap.add((OnPreMap) listener);
+            matches.add(onPreMap);
         }
         if (matches.isEmpty())
             throw new IllegalArgumentException("Unable to find a listenable type for " + listener.getClass());
@@ -477,6 +489,19 @@ public class ListenableFileSystem extends ForwardingFileSystem
         return onPostForce((path, channel, metadata) -> {
             if (filter.accept(path))
                 callback.postForce(path, channel, metadata);
+        });
+    }
+
+    public Unsubscribable onPreMap(OnPreMap callback)
+    {
+        return listen(callback);
+    }
+
+    public Unsubscribable onPreMap(PathFilter filter, OnPreMap callback)
+    {
+        return onPreMap((path, channel, mode, position, size) -> {
+            if (filter.accept(path))
+                callback.preMap(path, channel, mode, position, size);
         });
     }
 
@@ -761,6 +786,7 @@ public class ListenableFileSystem extends ForwardingFileSystem
         @Override
         public MappedByteBuffer map(MapMode mode, long position, long size) throws IOException
         {
+            notifyListeners(onPreMap, l -> l.preMap(path, this, mode, position, size));
             // this behavior isn't 100% correct... if you mix access with FileChanel and ByteBuffer you will get different
             // results than with a real mmap solution... This limitation is due to ByteBuffer being private, so not able
             // to create custom BBs to mimc this access...

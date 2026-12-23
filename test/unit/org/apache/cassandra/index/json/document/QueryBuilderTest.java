@@ -1,0 +1,838 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.document;
+
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+import com.google.common.base.Strings;
+import org.junit.Test;
+
+import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.index.json.engine.Bytes;
+import org.apache.cassandra.index.json.engine.DocumentDescription;
+import org.apache.cassandra.index.json.engine.FieldDescription;
+import org.apache.cassandra.index.json.engine.FieldValue;
+import org.apache.cassandra.index.json.engine.QueryDescription;
+import org.apache.cassandra.index.json.model.Cut;
+import org.apache.cassandra.index.json.model.DocumentLimits;
+import org.apache.cassandra.index.json.model.DocumentParser;
+import org.apache.cassandra.index.json.model.Encodings;
+import org.apache.cassandra.index.json.model.JsonValue;
+import org.apache.cassandra.index.json.model.JsonValue.ObjectValue;
+import org.apache.cassandra.index.json.model.TypedValueEncoder;
+import org.apache.cassandra.index.json.query.IdConditions;
+import org.apache.cassandra.index.json.query.IdType;
+import org.apache.cassandra.index.json.query.QueryExpression;
+import org.apache.cassandra.index.json.query.QueryExpressionParser;
+import org.apache.cassandra.index.json.query.ReplicaExpression;
+
+import static org.apache.cassandra.index.json.engine.QueryDescription.and;
+import static org.apache.cassandra.index.json.engine.QueryDescription.andNot;
+import static org.apache.cassandra.index.json.engine.QueryDescription.doubleRange;
+import static org.apache.cassandra.index.json.engine.QueryDescription.doubles;
+import static org.apache.cassandra.index.json.engine.QueryDescription.longRange;
+import static org.apache.cassandra.index.json.engine.QueryDescription.longs;
+import static org.apache.cassandra.index.json.engine.QueryDescription.marked;
+import static org.apache.cassandra.index.json.engine.QueryDescription.noDocument;
+import static org.apache.cassandra.index.json.engine.QueryDescription.or;
+import static org.apache.cassandra.index.json.engine.QueryDescription.pointRange;
+import static org.apache.cassandra.index.json.engine.QueryDescription.termRange;
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * The query of each operator on a dedicated path, a catch-all path and a path that is both, as written by
+ * {@link DocumentBuilder}: path {@code a} with {@code max_exact_bytes} 8.
+ */
+public class QueryBuilderTest
+{
+    private static final int MAX_EXACT_BYTES = 8;
+    private static final int MAX_NUMBER_LENGTH = 100;
+    private static final String NONCE = Strings.repeat("cd", 16);
+    private static final TypedValueEncoder ENCODER = new TypedValueEncoder(MAX_EXACT_BYTES);
+    private static final DedicatedPath A = new DedicatedPath("a", false, false);
+    private static final byte[] HASH = Encodings.pathHash("a");
+    private static final QueryDescription VALID = marked(Fields.DOCUMENT);
+    private static final QueryDescription RECHECKED = marked(Fields.RECHECK);
+    /** {@code Cut(a)} and {@code Cut⁺(a)}. */
+    private static final QueryDescription CUT = cuts(Cut.at(""), Cut.below(""), Cut.at("a"));
+    private static final QueryDescription CUT_PLUS = cuts(Cut.at(""), Cut.below(""), Cut.at("a"), Cut.below("a"));
+    private static final String CAPPED = "\"abcdefgh\"";
+
+    private enum Kind
+    {
+        DEDICATED, CATCH_ALL, BOTH;
+
+        private boolean hasDedicated()
+        {
+            return this != CATCH_ALL;
+        }
+
+        private boolean hasCatchAll()
+        {
+            return this != DEDICATED;
+        }
+    }
+
+    @Test
+    public void testConstants() throws Exception
+    {
+        assertThat(build("{}", Kind.DEDICATED)).isEqualTo(or(List.of(VALID, RECHECKED)));
+        // no recheck either
+        assertThat(build("{\"a\":{\"$in\":[]}}", Kind.DEDICATED)).isEqualTo(noDocument());
+        assertThat(build("{\"$and\":[{},{\"a\":{\"$nin\":[]}}]}", Kind.DEDICATED))
+        .isEqualTo(or(List.of(VALID, RECHECKED)));
+    }
+
+    @Test
+    public void testEqualityOfAString() throws Exception
+    {
+        for (Kind kind : Kind.values())
+        {
+            assertQuery("{\"a\":\"x\"}", kind, anyOf(strings(kind, "x"),
+                                                     catchAll(kind, value("\"x\""), element("\"x\"")),
+                                                     elements(kind, "\"x\""),
+                                                     CUT_PLUS));
+        }
+    }
+
+    /**
+     * In lower case, and as long as {@code max_exact_bytes}: longer strings with the same start are candidates too.
+     */
+    @Test
+    public void testUuidAndObjectIdAreStrings() throws Exception
+    {
+        String uuid = "\"01234567-89ab-cdef-0123-456789abcdef\"";
+        assertQuery("{\"a\":{\"$uuid\":\"01234567-89AB-cdef-0123-456789abcdef\"}}", Kind.DEDICATED,
+                      anyOf(strings(Kind.DEDICATED, "01234567"), elements(Kind.DEDICATED, uuid), CUT_PLUS));
+        String id = "\"0123456789abcdef01234567\"";
+        assertQuery("{\"a\":{\"$objectId\":\"0123456789ABCDEF01234567\"}}", Kind.CATCH_ALL,
+                      anyOf(catchAll(Kind.CATCH_ALL, value(id), element(id)), CUT_PLUS));
+    }
+
+    /**
+     * Shorter than {@code max_exact_bytes} it is the whole string; with as many bytes or more, longer strings have its
+     * term too.
+     */
+    @Test
+    public void testEqualityOfACappedString() throws Exception
+    {
+        assertQuery("{\"a\":\"abcdefg\"}", Kind.DEDICATED,
+                    anyOf(strings(Kind.DEDICATED, "abcdefg"), elements(Kind.DEDICATED, "\"abcdefg\""),
+                          CUT_PLUS));
+        for (Kind kind : Kind.values())
+        {
+            assertQuery("{\"a\":\"abcdefghij\"}", kind, anyOf(strings(kind, "abcdefgh"),
+                                                                catchAll(kind, value(CAPPED), element(CAPPED)),
+                                                                elements(kind, CAPPED),
+                                                                CUT_PLUS));
+        }
+    }
+
+    @Test
+    public void testEqualityOfNumbers() throws Exception
+    {
+        for (Kind kind : Kind.values())
+        {
+            assertQuery("{\"a\":5.0}", kind, anyOf(catchAll(kind, value("5"), element("5")),
+                                                   elements(kind, "5"),
+                                                   kind.hasDedicated() ? doubles(A.numbers, List.of(5.0)) : null,
+                                                   CUT_PLUS));
+            assertQuery("{\"a\":0.1}", kind, anyOf(catchAll(kind, value("0.1"), element("0.1")),
+                                                   elements(kind, "0.1"),
+                                                   kind.hasDedicated() ? doubles(A.numbers, List.of(0.1)) : null,
+                                                   CUT_PLUS));
+            // a large long has its exact value
+            String large = "9007199254740993";
+            QueryDescription largeLong = longs(A.largeLongs, List.of(9007199254740993L));
+            assertQuery("{\"a\":" + large + '}', kind, anyOf(catchAll(kind, value(large), element(large)),
+                                                             elements(kind, large),
+                                                             kind.hasDedicated() ? largeLong : null,
+                                                             CUT_PLUS));
+            // the largest longs are rounded to 2^63 too
+            String twoTo63 = "9223372036854775808";
+            QueryDescription double63 = andNot(doubles(A.numbers, List.of(0x1p63)),
+                                               longRange(A.largeLongs, 1L << 53, Long.MAX_VALUE));
+            assertQuery("{\"a\":" + twoTo63 + '}', kind, anyOf(catchAll(kind, value(twoTo63), element(twoTo63)),
+                                                               elements(kind, twoTo63),
+                                                               kind.hasDedicated() ? double63 : null,
+                                                               CUT_PLUS));
+        }
+    }
+
+    @Test
+    public void testEqualityOfBooleansAndDates() throws Exception
+    {
+        for (Kind kind : Kind.values())
+        {
+            assertQuery("{\"a\":true}", kind, anyOf(kind.hasDedicated() ? terms(A.booleans, FieldValue.ONE) : null,
+                                                    catchAll(kind, value("true"), element("true")),
+                                                    elements(kind, "true"),
+                                                    CUT_PLUS));
+            String date = "{\"$date\":-5}";
+            assertQuery("{\"a\":" + date + '}', kind, anyOf(catchAll(kind, value(date), element(date)),
+                                                            elements(kind, date),
+                                                            kind.hasDedicated() ? longs(A.dates, List.of(-5L)) : null,
+                                                            CUT_PLUS));
+        }
+    }
+
+    /**
+     * {@code null}, an array and an object: the value at the path, not an element.
+     */
+    @Test
+    public void testEqualityOfNullAndContainers() throws Exception
+    {
+        for (Kind kind : Kind.values())
+        {
+            assertQuery("{\"a\":null}", kind, anyOf(term(Fields.NULLS, Encodings.pathTerm("a")), CUT));
+            for (String container : new String[]{ "[1,[\"x\"]]", "{\"x\":{}}", "[]" })
+            {
+                assertQuery("{\"a\":" + container + '}', kind,
+                            anyOf(kind.hasDedicated() ? terms(A.containers, ENCODER.typedValue(literal(container)))
+                                                      : null,
+                                  catchAll(kind, value(container)),
+                                  CUT));
+            }
+        }
+    }
+
+    /**
+     * A null in the list also matches an array with a null element; the values of a field are one set.
+     */
+    @Test
+    public void testIn() throws Exception
+    {
+        String list = "[\"x\",5,null,[1],\"y\"]";
+        for (Kind kind : Kind.values())
+        {
+            assertQuery("{\"a\":{\"$in\":" + list + "}}", kind,
+                        anyOf(strings(kind, "x", "y"),
+                              catchAll(kind, value("\"x\""), element("\"x\""), value("5"), element("5"), value("[1]"),
+                                       value("\"y\""), element("\"y\""), element("null")),
+                              elements(kind, "\"x\"", "5", "null", "\"y\""),
+                              term(Fields.NULLS, Encodings.pathTerm("a")),
+                              kind.hasDedicated() ? terms(A.containers, ENCODER.typedValue(literal("[1]"))) : null,
+                              kind.hasDedicated() ? doubles(A.numbers, List.of(5.0)) : null,
+                              CUT_PLUS));
+        }
+    }
+
+    @Test
+    public void testAll() throws Exception
+    {
+        for (Kind kind : Kind.values())
+        {
+            QueryDescription x = anyOf(strings(kind, "x"), catchAll(kind, value("\"x\""), element("\"x\"")),
+                                       elements(kind, "\"x\""));
+            QueryDescription array = anyOf(elements(kind, "[1]"), catchAll(kind, element("[1]")));
+            QueryDescription nothing = anyOf(term(Fields.NULLS, Encodings.pathTerm("a")), elements(kind, "null"),
+                                             catchAll(kind, element("null")));
+            // equal values give one member
+            assertQuery("{\"a\":{\"$all\":[\"x\",[1],null,\"x\"]}}", kind,
+                        or(List.of(and(List.of(x, array, nothing)), CUT_PLUS)));
+            assertQuery("{\"a\":{\"$all\":[\"x\"]}}", kind, or(List.of(x, CUT_PLUS)));
+        }
+    }
+
+    @Test
+    public void testRangesOfNumbers() throws Exception
+    {
+        for (Kind kind : Kind.values())
+        {
+            QueryDescription points = kind.hasCatchAll() ? numberPoints(Math.nextUp(5.0), Double.POSITIVE_INFINITY)
+                                                         : null;
+            QueryDescription numbers = kind.hasDedicated() ? doubleRange(A.numbers, Math.nextUp(5.0),
+                                                                         Double.POSITIVE_INFINITY)
+                                                           : null;
+            // _anyn can hold the numbers of two paths whose hashes start alike
+            expect(anyOf(numbers, points, CUT)).check("{\"a\":{\"$gt\":5}}", kind);
+            expect(anyOf(kind.hasDedicated() ? doubleRange(A.numbers, Double.NEGATIVE_INFINITY, -0.5) : null,
+                         kind.hasCatchAll() ? numberPoints(Double.NEGATIVE_INFINITY, -0.5) : null,
+                         CUT))
+            .check("{\"a\":{\"$lte\":-0.5}}", kind);
+
+            // an inclusive bound, minus the documents with the bound itself
+            long large = 9007199254740993L;
+            expect(anyOf(kind.hasDedicated() ? andNot(doubleRange(A.numbers, (double) large,
+                                                                  Double.POSITIVE_INFINITY),
+                                                      longs(A.largeLongs, List.of(large)))
+                                             : null,
+                         kind.hasCatchAll() ? andNot(numberPoints((double) large, Double.POSITIVE_INFINITY),
+                                                     term(Fields.CATCH_ALL, value(Long.toString(large))))
+                                            : null,
+                         CUT))
+            .check("{\"a\":{\"$gt\":" + large + "}}", kind);
+            expect(anyOf(kind.hasDedicated() ? doubleRange(A.numbers, Double.NEGATIVE_INFINITY, (double) large)
+                                             : null,
+                         kind.hasCatchAll() ? numberPoints(Double.NEGATIVE_INFINITY, (double) large) : null,
+                         CUT))
+            .check("{\"a\":{\"$lte\":" + large + "}}", kind);
+            expect(anyOf(kind.hasDedicated() ? doubleRange(A.numbers, Double.NEGATIVE_INFINITY, 0x1p63) : null,
+                         kind.hasCatchAll() ? numberPoints(Double.NEGATIVE_INFINITY, 0x1p63) : null,
+                         CUT))
+            .check("{\"a\":{\"$lt\":9223372036854775808}}", kind);
+        }
+    }
+
+    @Test
+    public void testRangesOfDates() throws Exception
+    {
+        for (Kind kind : Kind.values())
+        {
+            expect(anyOf(kind.hasDedicated() ? longRange(A.dates, 6, Long.MAX_VALUE) : null,
+                         kind.hasCatchAll() ? pointRange(Fields.CATCH_ALL_POINTS,
+                                                         Bytes.wrap(Encodings.datePoint(HASH, 6)),
+                                                         Bytes.wrap(Encodings.datePoint(HASH, Long.MAX_VALUE)))
+                                            : null,
+                         CUT))
+            .check("{\"a\":{\"$gt\":{\"$date\":5}}}", kind);
+            // nothing is above or below them, so no bound is computed
+            assertQuery("{\"a\":{\"$gt\":{\"$date\":9223372036854775807}}}", kind, noDocument());
+            assertQuery("{\"a\":{\"$lt\":{\"$date\":-9223372036854775808}}}", kind, noDocument());
+            assertQuery("{\"$not\":{\"a\":{\"$lte\":{\"$date\":9223372036854775807}}}}", kind, noDocument());
+        }
+    }
+
+    @Test
+    public void testRangesOfStrings() throws Exception
+    {
+        for (Kind kind : Kind.values())
+        {
+            Bytes start = Bytes.wrap(TypedValueEncoder.catchAllStringsStart(HASH));
+            Bytes end = Bytes.wrap(TypedValueEncoder.catchAllStringsEnd(HASH));
+            expect(anyOf(kind.hasDedicated() ? termRange(A.strings, utf8("x"), false, null, false) : null,
+                         kind.hasCatchAll() ? termRange(Fields.CATCH_ALL, Bytes.wrap(value("\"x\"")), false, end,
+                                                        false)
+                                            : null,
+                         CUT))
+            .check("{\"a\":{\"$gt\":\"x\"}}", kind);
+            expect(anyOf(kind.hasDedicated() ? termRange(A.strings, null, false, utf8("x"), true) : null,
+                         kind.hasCatchAll() ? termRange(Fields.CATCH_ALL, start, true, Bytes.wrap(value("\"x\"")),
+                                                        true)
+                                            : null,
+                         CUT))
+            .check("{\"a\":{\"$lte\":\"x\"}}", kind);
+            // a capped bound is inclusive
+            expect(anyOf(kind.hasDedicated() ? termRange(A.strings, null, false, utf8("abcdefgh"), true) : null,
+                         kind.hasCatchAll() ? termRange(Fields.CATCH_ALL, start, true, Bytes.wrap(value(CAPPED)),
+                                                        true)
+                                            : null,
+                         CUT))
+            .check("{\"a\":{\"$lt\":\"abcdefghij\"}}", kind);
+        }
+    }
+
+    @Test
+    public void testRangesOfBooleans() throws Exception
+    {
+        for (Kind kind : Kind.values())
+        {
+            assertQuery("{\"a\":{\"$gt\":false}}", kind,
+                        anyOf(kind.hasDedicated() ? terms(A.booleans, FieldValue.ONE) : null,
+                              kind.hasCatchAll() ? term(Fields.CATCH_ALL, value("true")) : null,
+                              CUT));
+            assertQuery("{\"a\":{\"$lte\":true}}", kind,
+                        anyOf(kind.hasDedicated() ? terms(A.booleans, FieldValue.ZERO, FieldValue.ONE) : null,
+                              kind.hasCatchAll() ? terms(Fields.CATCH_ALL, value("false"), value("true")) : null,
+                              CUT));
+            assertQuery("{\"a\":{\"$gt\":true}}", kind, noDocument());
+            assertQuery("{\"a\":{\"$lt\":false}}", kind, noDocument());
+        }
+    }
+
+    @Test
+    public void testExistsAndSize() throws Exception
+    {
+        QueryDescription exists = term(Fields.EXISTS, Encodings.pathTerm("a"));
+        for (Kind kind : Kind.values())
+        {
+            assertQuery("{\"a\":{\"$exists\":true}}", kind, or(List.of(exists, CUT)));
+            assertQuery("{\"a\":{\"$exists\":false}}", kind, andNot(VALID, exists));
+            QueryDescription catchAllSize = kind.hasCatchAll() ? term(Fields.CATCH_ALL,
+                                                                      TypedValueEncoder.catchAllLength(HASH, 2))
+                                                               : null;
+            QueryDescription dedicatedSize = kind.hasDedicated() ? longs(A.lengths, List.of(2L)) : null;
+            QueryDescription size = anyOf(catchAllSize, dedicatedSize);
+            assertQuery("{\"a\":{\"$size\":2}}", kind, anyOf(catchAllSize, dedicatedSize, CUT));
+            assertQuery("{\"$not\":{\"a\":{\"$size\":2}}}", kind, andNot(VALID, size));
+            // no array is that long: a query without documents in the place of the operator
+            assertQuery("{\"a\":{\"$size\":2147483648}}", kind, noDocument());
+            assertQuery("{\"$not\":{\"a\":{\"$size\":2147483648}}}", kind, VALID);
+            assertQuery("{\"a\":{\"$size\":2147483647}}", kind,
+                        anyOf(kind.hasCatchAll() ? term(Fields.CATCH_ALL,
+                                                        TypedValueEncoder.catchAllLength(HASH, Integer.MAX_VALUE))
+                                                 : null,
+                              kind.hasDedicated() ? longs(A.lengths, List.of((long) Integer.MAX_VALUE)) : null,
+                              CUT));
+        }
+    }
+
+    /**
+     * The negations subtract what a field shows for certain: a capped string shows nothing.
+     */
+    @Test
+    public void testNegations() throws Exception
+    {
+        for (Kind kind : Kind.values())
+        {
+            assertQuery("{\"a\":{\"$ne\":\"x\"}}", kind,
+                        andNot(VALID, anyOf(strings(kind, "x"), catchAll(kind, value("\"x\""), element("\"x\"")),
+                                            elements(kind, "\"x\""))));
+            assertQuery("{\"a\":{\"$ne\":null}}", kind, andNot(VALID, term(Fields.NULLS, Encodings.pathTerm("a"))));
+            assertQuery("{\"a\":{\"$ne\":[1]}}", kind,
+                        andNot(VALID, anyOf(kind.hasDedicated() ? terms(A.containers,
+                                                                        ENCODER.typedValue(literal("[1]")))
+                                                                : null,
+                                            catchAll(kind, value("[1]")))));
+            assertQuery("{\"a\":{\"$ne\":\"abcdefghij\"}}", kind, VALID);
+
+            assertQuery("{\"a\":{\"$nin\":[\"abcdefghij\",null]}}", kind,
+                          andNot(VALID, anyOf(term(Fields.NULLS, Encodings.pathTerm("a")),
+                                              elements(kind, "null"),
+                                              catchAll(kind, element("null")))));
+            assertQuery("{\"a\":{\"$nin\":[\"abcdefghij\"]}}", kind, VALID);
+
+            QueryDescription x = anyOf(strings(kind, "x"), catchAll(kind, value("\"x\""), element("\"x\"")),
+                                       elements(kind, "\"x\""));
+            assertQuery("{\"$not\":{\"a\":{\"$all\":[\"x\"]}}}", kind, andNot(VALID, x));
+            assertQuery("{\"$not\":{\"a\":{\"$all\":[\"x\",\"abcdefghij\"]}}}", kind, VALID);
+        }
+    }
+
+    @Test
+    public void testGroups() throws Exception
+    {
+        QueryDescription exists = or(List.of(term(Fields.EXISTS, Encodings.pathTerm("a")), CUT));
+        QueryDescription missing = andNot(VALID, term(Fields.EXISTS, Encodings.pathTerm("a")));
+        assertQuery("{\"$or\":[{\"a\":{\"$exists\":true}},{\"$and\":[{\"a\":{\"$exists\":false}},{\"a\":{\"$size\":" +
+                    "2147483648}}]}]}", Kind.DEDICATED,
+                    or(List.of(exists, and(List.of(missing, noDocument())))));
+    }
+
+    /**
+     * A range with no value is a query without documents in the place of the operator, also inside a group and negated.
+     */
+    @Test
+    public void testExtremeDateInsideLargerFilter() throws Exception
+    {
+        byte[] hashB = Encodings.pathHash("b");
+        QueryDescription one = or(List.of(terms(Fields.CATCH_ALL, ENCODER.catchAllValue(hashB, literal("1")),
+                                                ENCODER.catchAllElement(hashB, literal("1"))),
+                                          cuts(Cut.at(""), Cut.below(""), Cut.at("b"), Cut.below("b"))));
+        assertQuery("{\"$or\":[{\"a\":{\"$gt\":{\"$date\":9223372036854775807}}},{\"b\":1}]}", Kind.DEDICATED,
+                    or(List.of(noDocument(), one)));
+        assertQuery("{\"$and\":[{\"$not\":{\"a\":{\"$lte\":{\"$date\":9223372036854775807}}}},{\"b\":1}]}",
+                    Kind.DEDICATED, and(List.of(noDocument(), one)));
+        assertQuery("{\"$and\":[{\"$not\":{\"a\":{\"$gte\":{\"$date\":-9223372036854775808}}}},{\"b\":1}]}",
+                    Kind.DEDICATED, and(List.of(noDocument(), one)));
+    }
+
+    /**
+     * Each way of writing 2^63 gives the same query, which is a member of the disjunction once.
+     */
+    @Test
+    public void testTwoTo63Once() throws Exception
+    {
+        QueryDescription twoTo63 = andNot(doubles(A.numbers, List.of(0x1p63)),
+                                          longRange(A.largeLongs, 1L << 53, Long.MAX_VALUE));
+        String literal = "9223372036854775808";
+        assertQuery("{\"a\":{\"$in\":[9223372036854775808,9223372036854775808.0,9.223372036854775808e18]}}",
+                    Kind.DEDICATED, anyOf(elements(Kind.DEDICATED, literal), twoTo63, CUT_PLUS));
+        assertQuery("{\"a\":{\"$nin\":[9223372036854775808,9.223372036854775808e18]}}", Kind.DEDICATED,
+                    andNot(VALID, anyOf(elements(Kind.DEDICATED, literal), twoTo63)));
+    }
+
+    /**
+     * Two catch-all paths whose hashes start with the same 63 bits share the points of their numbers and dates: a
+     * document with a number at one is a candidate of a range at the other.
+     */
+    @Test
+    public void testCatchAllPathsWithTheSamePrefix() throws Exception
+    {
+        String one = "k73b1442626a11fce";
+        String other = "ke699ff3d783e0ae0";
+        assertThat(Encodings.pathHash(one)).isNotEqualTo(Encodings.pathHash(other));
+        assertThat(Encodings.numberPoint(Encodings.pathHash(one), 5))
+        .isEqualTo(Encodings.numberPoint(Encodings.pathHash(other), 5));
+        assertThat(Encodings.datePoint(Encodings.pathHash(one), 5))
+        .isEqualTo(Encodings.datePoint(Encodings.pathHash(other), 5));
+
+        DocumentBuilder builder = new DocumentBuilder(settings(), DedicatedPaths.create(0, List.of()));
+        assertFalseCandidate(builder, "{\"" + one + "\":9223372036854775296}", "{\"" + other + "\":{\"$gte\":-1}}");
+        assertFalseCandidate(builder, "{\"" + one + "\":{\"$date\":5}}",
+                             "{\"" + other + "\":{\"$lt\":{\"$date\":6}}}");
+    }
+
+    private static void assertFalseCandidate(DocumentBuilder builder, String json, String filter) throws Exception
+    {
+        DocumentDescription document = RandomQueriesTest.document(builder, "k", 1, json);
+        QueryDescription query = build(new QueryBuilder(settings()), filter, DedicatedPaths.create(0, List.of()));
+        assertThat(DescriptionMatcher.matches(query, document)).as(filter).isTrue();
+        QueryExpression expression = parse(filter);
+        ObjectValue root = DocumentParser.parse(utf8Buffer(json), MAX_NUMBER_LENGTH, DocumentParser.UNLIMITED_VALUES)
+                                         .root();
+        assertThat(FilterSemantics.accepts(expression.filter(), ids(expression), root, utf8Buffer("k"))).isFalse();
+    }
+
+    /**
+     * A prepared query gives in each shard the query of its set of dedicated paths.
+     */
+    @Test
+    public void testPreparedQueryInEachShard() throws Exception
+    {
+        String filter = "{\"$or\":[{\"a\":{\"$in\":[1,\"x\"]}},{\"_id\":\"k\"},{\"a.0\":{\"$exists\":false}}]}";
+        QueryExpression expression = parse(filter);
+        QueryBuilder.PreparedQuery prepared = new QueryBuilder(settings()).prepare(expression.filter(),
+                                                                                    ids(expression));
+        for (int round = 0; round < 2; round++)
+        {
+            for (Kind kind : new Kind[]{ Kind.BOTH, Kind.CATCH_ALL, Kind.DEDICATED })
+            {
+                assertThat(prepared.bind(paths(kind))).as(kind.toString()).isEqualTo(build(filter, kind));
+                assertThat(prepared.bind(paths(kind))).isNotEqualTo(build(filter, kind == Kind.DEDICATED
+                                                                                  ? Kind.CATCH_ALL
+                                                                                  : Kind.DEDICATED));
+            }
+        }
+    }
+
+    /**
+     * The marks of the path and of each of its ancestors, the root included, but none deeper than the walk goes.
+     */
+    @Test
+    public void testCuts() throws Exception
+    {
+        String long66 = Strings.repeat("p", 66);
+        QueryDescription exists = term(Fields.EXISTS, Encodings.pathTerm("b.&&." + long66));
+        assertQuery("{\"b.&&." + long66 + "\":{\"$exists\":true}}", Kind.CATCH_ALL,
+                    or(List.of(exists, cuts(Cut.at(""), Cut.below(""), Cut.at("b"), Cut.below("b"), Cut.at("b.&&"),
+                                            Cut.below("b.&&"), Cut.at("b.&&." + long66)))));
+
+        DocumentSettings settings = DocumentSettings.builder()
+                                                    .limits(DocumentLimits.builder().maxDepth(2).build())
+                                                    .build();
+        QueryBuilder builder = new QueryBuilder(settings);
+        QueryDescription deep = query(builder, "{\"b.c.d\":{\"$exists\":true}}", Kind.CATCH_ALL);
+        assertThat(deep).isEqualTo(or(List.of(term(Fields.EXISTS, Encodings.pathTerm("b.c.d")),
+                                              cuts(Cut.at(""), Cut.below(""), Cut.at("b"), Cut.below("b"),
+                                                   Cut.at("b.c"), Cut.below("b.c")))));
+        QueryDescription atLimit = query(builder, "{\"b.c\":{\"$exists\":true}}", Kind.CATCH_ALL);
+        assertThat(atLimit).isEqualTo(or(List.of(term(Fields.EXISTS, Encodings.pathTerm("b.c")),
+                                                 cuts(Cut.at(""), Cut.below(""), Cut.at("b"), Cut.below("b"),
+                                                      Cut.at("b.c")))));
+    }
+
+    /**
+     * Such a path is never dedicated, whatever the set of the shard says.
+     */
+    @Test
+    public void testPathWithAllDigitSegment() throws Exception
+    {
+        DedicatedPaths paths = DedicatedPaths.restore(10, List.of(new DedicatedPath("a.00", false, false)));
+        QueryDescription query = build(new QueryBuilder(settings()), "{\"a.00\":true}", paths);
+        byte[] hash = Encodings.pathHash("a.00");
+        QueryDescription expected = or(List.of(terms(Fields.CATCH_ALL,
+                                                     ENCODER.catchAllValue(hash, literal("true")),
+                                                     ENCODER.catchAllElement(hash, literal("true"))),
+                                               cuts(Cut.at(""), Cut.below(""), Cut.at("a"), Cut.below("a"),
+                                                    Cut.at("a.00"), Cut.below("a.00"))));
+        assertThat(query).isEqualTo(or(List.of(expected, RECHECKED)));
+    }
+
+    @Test
+    public void testId() throws Exception
+    {
+        QueryDescription k1 = QueryDescription.terms(FieldDescription.KEY, List.of(keyTerm("k1")));
+        QueryDescription keys = QueryDescription.terms(FieldDescription.KEY, List.of(keyTerm("k1"), keyTerm("k2")));
+        assertQuery("{\"_id\":\"k1\"}", Kind.DEDICATED, and(List.of(VALID, k1)));
+        assertQuery("{\"_id\":{\"$in\":[\"k1\",\"k2\",\"k1\"]}}", Kind.DEDICATED, and(List.of(VALID, keys)));
+        assertQuery("{\"_id\":{\"$ne\":\"k1\"}}", Kind.DEDICATED, andNot(VALID, k1));
+        assertQuery("{\"_id\":{\"$nin\":[\"k1\",\"k2\"]}}", Kind.DEDICATED, andNot(VALID, keys));
+        assertQuery("{\"_id\":{\"$gte\":\"k1\"}}", Kind.DEDICATED,
+                    termRange(Fields.ID_STRING, utf8("k1"), true, null, false));
+        assertQuery("{\"_id\":{\"$lt\":\"abcdefghij\"}}", Kind.DEDICATED,
+                      termRange(Fields.ID_STRING, null, false, utf8("abcdefgh"), true));
+        // a key over 1024 bytes has the hash of its bytes as its term
+        String longKey = Strings.repeat("k", 2_000);
+        assertQuery("{\"_id\":\"" + longKey + "\"}", Kind.DEDICATED,
+                    and(List.of(VALID, QueryDescription.terms(FieldDescription.KEY, List.of(keyTerm(longKey))))));
+    }
+
+    /**
+     * A literal that gives an empty key is equal to no key, also inside a larger filter and negated.
+     */
+    @Test
+    public void testEmptyKey() throws Exception
+    {
+        QueryDescription exists = or(List.of(term(Fields.EXISTS, Encodings.pathTerm("a")), CUT));
+        assertQuery("{\"_id\":\"\"}", Kind.DEDICATED, noDocument());
+        assertQuery("{\"$or\":[{\"_id\":\"\"},{\"a\":{\"$exists\":true}}]}", Kind.DEDICATED,
+                    or(List.of(noDocument(), exists)));
+        assertQuery("{\"$and\":[{\"_id\":{\"$ne\":\"\"}},{\"a\":{\"$exists\":true}}]}", Kind.DEDICATED,
+                    and(List.of(VALID, exists)));
+        assertQuery("{\"_id\":{\"$in\":[\"\",\"k1\"]}}", Kind.DEDICATED,
+                    and(List.of(VALID, QueryDescription.terms(FieldDescription.KEY, List.of(keyTerm("k1"))))));
+        // below every key
+        assertQuery("{\"_id\":{\"$gt\":\"\"}}", Kind.DEDICATED,
+                    termRange(Fields.ID_STRING, utf8(""), false, null, false));
+    }
+
+    /**
+     * No conjunction or disjunction passes the limit of the engine with the largest lists and the most conditions.
+     */
+    @Test
+    public void testLargestFilters() throws Exception
+    {
+        StringBuilder values = new StringBuilder("[");
+        for (int i = 0; i < 1_000; i++)
+            values.append(i > 0 ? "," : "").append(i);
+        values.append(']');
+        // as many as an expression can hold
+        StringBuilder filter = new StringBuilder("{\"$or\":[");
+        for (int i = 0; i < 7; i++)
+        {
+            filter.append(i > 0 ? "," : "")
+                  .append("{\"a\":{\"$in\":").append(values).append("}},")
+                  .append("{\"a\":{\"$all\":").append(values).append("}}");
+        }
+        filter.append("]}");
+        for (Kind kind : Kind.values())
+        {
+            QueryDescription query = build(filter.toString(), kind);
+            assertThat(largestCompound(query)).isEqualTo(1_000);
+        }
+    }
+
+    /**
+     * The expected query of the filter, with the documents to recheck.
+     */
+    private static final class Expected
+    {
+        private final QueryDescription query;
+
+        private Expected(QueryDescription query)
+        {
+            this.query = query;
+        }
+
+        private void check(String filter, Kind kind) throws Exception
+        {
+            assertThat(build(filter, kind)).as(filter + " on a " + kind + " path")
+                                           .isEqualTo(or(List.of(query, RECHECKED)));
+        }
+    }
+
+    private static Expected expect(QueryDescription query)
+    {
+        return new Expected(query);
+    }
+
+    private static void assertQuery(String filter, Kind kind, QueryDescription expected) throws Exception
+    {
+        expect(expected).check(filter, kind);
+    }
+
+    private static QueryDescription build(String filter, Kind kind) throws Exception
+    {
+        return build(new QueryBuilder(settings()), filter, paths(kind));
+    }
+
+    private static QueryDescription build(QueryBuilder builder, String filter, DedicatedPaths paths) throws Exception
+    {
+        QueryExpression expression = parse(filter);
+        return builder.prepare(expression.filter(), ids(expression)).bind(paths);
+    }
+
+    /**
+     * @return the query of the filter, without the documents that every query selects
+     */
+    private static QueryDescription query(QueryBuilder builder, String filter, Kind kind) throws Exception
+    {
+        QueryExpression expression = parse(filter);
+        QueryDescription query = builder.prepare(expression.filter(), ids(expression)).bind(paths(kind));
+        List<QueryDescription> members = ((QueryDescription.Or) query).members();
+        assertThat(members.get(1)).isEqualTo(RECHECKED);
+        return members.get(0);
+    }
+
+    private static DocumentSettings settings()
+    {
+        return DocumentSettings.builder().maxExactBytes(MAX_EXACT_BYTES).build();
+    }
+
+    private static DedicatedPaths paths(Kind kind)
+    {
+        switch (kind)
+        {
+            case DEDICATED:
+                return DedicatedPaths.restore(10, List.of(new DedicatedPath("a", false, false)));
+            case BOTH:
+                return DedicatedPaths.restore(10, List.of(new DedicatedPath("a", false, true)));
+            default:
+                return DedicatedPaths.restore(0, List.of(new DedicatedPath("other", false, false)));
+        }
+    }
+
+    private static QueryExpression parse(String filter) throws Exception
+    {
+        ByteBuffer encoded = ReplicaExpression.encode(NONCE, List.of(), utf8Buffer("{\"filter\":" + filter + '}'));
+        return QueryExpressionParser.parseReplica(ReplicaExpression.decode(encoded), MAX_NUMBER_LENGTH);
+    }
+
+    private static IdConditions ids(QueryExpression expression) throws Exception
+    {
+        return new IdConditions(expression, new IdType(UTF8Type.instance, MAX_NUMBER_LENGTH));
+    }
+
+    private static JsonValue literal(String json)
+    {
+        try
+        {
+            return DocumentParser.parseExpression(utf8Buffer("{\"v\":" + json + '}'), MAX_NUMBER_LENGTH).root()
+                                 .get("v");
+        }
+        catch (Exception e)
+        {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static byte[] value(String literal)
+    {
+        return ENCODER.catchAllValue(HASH, literal(literal));
+    }
+
+    private static byte[] element(String literal)
+    {
+        return ENCODER.catchAllElement(HASH, literal(literal));
+    }
+
+    /**
+     * The disjunction of the members that are not {@code null}; one member alone.
+     */
+    private static QueryDescription anyOf(QueryDescription... members)
+    {
+        List<QueryDescription> present = new ArrayList<>();
+        for (QueryDescription member : members)
+        {
+            if (member != null)
+                present.add(member);
+        }
+        return present.size() == 1 ? present.get(0) : or(present);
+    }
+
+    private static QueryDescription or(List<QueryDescription> members)
+    {
+        return QueryDescription.or(members);
+    }
+
+    private static QueryDescription strings(Kind kind, String... strings)
+    {
+        if (!kind.hasDedicated())
+            return null;
+        List<Bytes> terms = new ArrayList<>();
+        for (String string : strings)
+            terms.add(utf8(string));
+        return QueryDescription.terms(A.strings, terms);
+    }
+
+    private static QueryDescription elements(Kind kind, String... literals)
+    {
+        if (!kind.hasDedicated())
+            return null;
+        List<Bytes> terms = new ArrayList<>();
+        for (String literal : literals)
+            terms.add(Bytes.wrap(ENCODER.typedValue(literal(literal))));
+        return QueryDescription.terms(A.elements, terms);
+    }
+
+    private static QueryDescription catchAll(Kind kind, byte[]... terms)
+    {
+        return kind.hasCatchAll() ? terms(Fields.CATCH_ALL, terms) : null;
+    }
+
+    private static QueryDescription numberPoints(double lower, double upper)
+    {
+        return pointRange(Fields.CATCH_ALL_POINTS, Bytes.wrap(Encodings.numberPoint(HASH, lower)),
+                          Bytes.wrap(Encodings.numberPoint(HASH, upper)));
+    }
+
+    private static QueryDescription terms(FieldDescription field, byte[]... terms)
+    {
+        List<Bytes> wrapped = new ArrayList<>();
+        for (byte[] term : terms)
+            wrapped.add(Bytes.wrap(term));
+        return QueryDescription.terms(field, wrapped);
+    }
+
+    private static QueryDescription terms(FieldDescription field, Bytes... terms)
+    {
+        return QueryDescription.terms(field, Arrays.asList(terms));
+    }
+
+    private static QueryDescription term(FieldDescription field, byte[] term)
+    {
+        return QueryDescription.term(field, Bytes.wrap(term));
+    }
+
+    private static QueryDescription cuts(Cut... cuts)
+    {
+        List<Bytes> terms = new ArrayList<>();
+        for (Cut cut : cuts)
+            terms.add(Bytes.wrap(Encodings.cutTerm(cut)));
+        return QueryDescription.terms(Fields.CUTS, terms);
+    }
+
+    private static Bytes keyTerm(String key)
+    {
+        return Bytes.wrap(Encodings.keyTerm(utf8Buffer(key)));
+    }
+
+    private static Bytes utf8(String text)
+    {
+        return Bytes.wrap(text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static ByteBuffer utf8Buffer(String text)
+    {
+        return ByteBuffer.wrap(text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static int largestCompound(QueryDescription query)
+    {
+        if (query instanceof QueryDescription.And)
+            return largest(((QueryDescription.And) query).members());
+        if (query instanceof QueryDescription.Or)
+            return largest(((QueryDescription.Or) query).members());
+        if (query instanceof QueryDescription.AndNot)
+            return Math.max(largestCompound(((QueryDescription.AndNot) query).included()),
+                            largestCompound(((QueryDescription.AndNot) query).excluded()));
+        return 0;
+    }
+
+    private static int largest(List<QueryDescription> members)
+    {
+        int largest = members.size();
+        for (QueryDescription member : members)
+            largest = Math.max(largest, largestCompound(member));
+        return largest;
+    }
+}

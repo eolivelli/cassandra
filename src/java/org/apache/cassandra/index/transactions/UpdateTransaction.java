@@ -86,6 +86,16 @@ public interface UpdateTransaction extends IndexTransaction
     void onCellUpdate(@Nullable Cell<?> original, @Nullable Cell<?> merged);
     void onComplexColumnDeletion(ColumnMetadata column, DeletionTime deletionTime);
 
+    /// The outcome of the update, called exactly once, after the put in the memtable returned or threw. After a failure
+    /// it can come without `start()` or `commit()`. Runs on the mutation thread, before the write context is closed.
+    /// Must not throw nor block.
+    ///
+    /// @param success true if the put returned normally; false if the put threw; the memtable may or may not hold the
+    ///                update
+    default void completed(boolean success)
+    {
+    }
+
     UpdateTransaction NO_OP = new UpdateTransaction()
     {
         public void start(){}

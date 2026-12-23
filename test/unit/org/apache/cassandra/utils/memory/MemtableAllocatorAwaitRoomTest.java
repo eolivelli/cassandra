@@ -51,6 +51,7 @@ public class MemtableAllocatorAwaitRoomTest
         SlabPool pool = new SlabPool(1 << 20, 0, 1.0f, () -> ImmediateFuture.success(true));
         try
         {
+            assertFalse(pool.hasBlockedWrites());
             MemtableAllocator allocator = pool.newAllocator("test");
             OpOrder.Group g = new OpOrder().start();
             Thread gate = run(() -> allocator.awaitRoomToStart(g));

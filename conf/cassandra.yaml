@@ -1806,6 +1806,151 @@ transparent_data_encryption_options:
   ## indexes take precedence to maintain continuity during migration. 
   # prioritize_over_legacy_index: false
 
+# JSON index options. An earlier release does not start with this section: remove it before a downgrade.
+# Where a default depends on the node, the value shown is that of an 8GiB heap, 8 cores and one data directory.
+# json_index:
+  ## Shards and writes.
+  ##
+  ## Allow CREATE INDEX of a JSON index when this node coordinates the statement.
+  # allow_create: false
+  ## Start the node with every JSON index disabled.
+  # disabled_on_startup: false
+  ## Do not validate the documents of the writes this node coordinates, nor refuse them under pressure.
+  # skip_validation: false
+  ## A shard is split when it grows well beyond one of these targets.
+  # shard_target_size: 64GiB
+  # shard_target_documents: 200000000
+  ## Imbalance between data directories, in percent, above which a shard is relocated.
+  # shard_relocation_imbalance: 30
+  ## Default: one per 256MiB of heap.
+  # max_shards_per_node: 32
+  ## Default: half of queue_space divided by 4MiB, at most 32.
+  # max_indexed_tables: 32
+  # max_path_indexes_per_table: 32
+  ## Default: half of the cores, at least 2 and at most 32.
+  # indexer_threads: 4
+  ## Default: the larger of twice the data directories and a quarter of the cores, at most 16.
+  # commit_threads: 2
+  ## Memory of the live writes waiting to be indexed. Default: 1/32 of the heap, at most 2GiB.
+  # queue_space: 256MiB
+  ## Heap of the JSON documents parsed and described at once. Default: 30/1024 of the heap, at least 120MiB.
+  # parse_space: 240MiB
+  ## Pressure of a shard, in percent, above which a replica counts as overloaded.
+  # admission_high_mark: 60
+  ## How long a coordinator remembers the pressure that a replica reported.
+  # admission_pressure_ttl: 1s
+  ## Default: 1/128 of the heap.
+  # refresh_queue_space: 64MiB
+  ## Percentage of the indexer time for refresh entries while live writes wait.
+  # refresh_share: 10
+  ## Shortest time between two flushes requested to close a gap.
+  # gap_flush_min_interval: 1m
+  ## Memory of the builds waiting to be indexed. Default: 1/32 of the heap.
+  # build_queue_space: 256MiB
+  ## Percentage of the indexer time guaranteed to builds.
+  # build_share: 20
+  ## Indexing buffers of all the shards. Default: 1/16 of the heap.
+  # indexing_buffer_space: 512MiB
+  ## Default: 1/64 of the heap.
+  # version_map_space: 128MiB
+  ## Longest time a memtable flush waits for the index, at least 15s.
+  # flush_wait_timeout: 30s
+  ## Time without progress after which a shard is failed.
+  # shard_stall_timeout: 120s
+  ## Attempts to rebuild a failed shard, and the wait before the first retry.
+  # shard_rebuild_max_attempts: 3
+  # shard_rebuild_backoff: 1m
+  ## Percentage of the table pending when the index is enabled above which the shards are rebuilt.
+  # enable_rebuild_percent: 50
+  ## Placeholders per shard above which the shard is rebuilt at startup.
+  # max_startup_placeholders: 5000000
+  ## Free space to keep in each data directory. A value below max_segment_size times merge_threads is raised to it,
+  ## with a warning. Without a value: 5% of the disk of the directory but at most 100GiB, and never less than that
+  ## minimum.
+  # min_free_space:
+  # journal_file_size: 16MiB
+  ## How long the directories that the journal does not name are kept.
+  # orphan_retention: 1d
+  ## Percentage of vm.max_map_count that the index may use.
+  # max_mapped_files_percent: 80
+  ## Percentage of the node's token span not built yet above which the indexes of a table are not queryable.
+  # max_unindexed_percent: 25
+  ## A shard is refreshed after refresh_interval_ms when refresh_min_bytes are pending, and in any case after
+  ## refresh_max_interval_ms.
+  # refresh_interval_ms: 1000
+  # refresh_min_bytes: 1048576
+  # refresh_max_interval_ms: 5000
+  ## Requests that may wait for a refresh at once.
+  # refresh_wait_max_requests: 1024
+  ## How long the index keeps deletions, unless the gc_grace_seconds of the table is lower.
+  # index_gc_grace: 3h
+  # truncate_marker_timeout: 1h
+  ##
+  ## Merges, builds and purge.
+  ##
+  ## Default: a quarter of the cores, at least 2 and at most 16.
+  # merge_threads: 2
+  ## Rate of the merges of each data directory. Default: 400MiB/s, or 100MiB/s when disk_optimization_strategy is
+  ## spinning.
+  # merge_throughput: 400MiB/s
+  ## Percentage of merge_throughput guaranteed to the merges of live indexing.
+  # merge_live_share: 60
+  ## Segments of a shard waiting for a merge above which builds, then writes, are slowed down; at least 30.
+  # max_merge_backlog_segments: 100
+  ## Default: 5GiB, or 1GiB when the heap is below 8GiB.
+  # max_segment_size: 5GiB
+  ## Percentage of deleted documents that a shard may keep, 5 to 50.
+  # deletes_percent_allowed: 20
+  ## Threads that scan the base table. Default: a quarter of the cores, at least 2 and at most 16.
+  # build_threads: 2
+  ## Data scanned between two commits of a build.
+  # build_window_bytes: 2147483648
+  ## Longest time a first bootstrap waits for its index before the node joins; 0s is no wait.
+  # bootstrap_index_wait: 0s
+  ## Percentage of keys added by imports, or by repairs, above which a range is not indexed until it is built.
+  # large_import_percent: 1
+  # large_repair_percent: 10
+  # purge_interval: 10m
+  # purge_full_interval: 1d
+  ## Purgeable percentage of a segment that makes it a candidate for a merge.
+  # purge_merge_threshold_percent: 10
+  ## Jump of the clock above which the purge is suspended.
+  # purge_max_clock_jump: 10m
+  ## Report the indexes as building during nodetool rebuild.
+  # rebuild_marks_index_building: false
+  ##
+  ## Queries.
+  ##
+  ## Limits of a filter. At most 1000 for max_in_values and max_filter_objects, 100 for max_filter_properties.
+  # max_in_values: 100
+  # max_filter_properties: 64
+  # max_filter_objects: 256
+  # max_filter_depth: 16
+  ## Length above which an expression is cut in the audit log and in the table of the running queries.
+  # logged_expression_max_bytes: 1024
+  ## Range reads with a JSON filter that run at once. Default: half of concurrent_reads.
+  # filter_max_concurrent: 16
+  ## Limits of one request to a replica: documents visited, candidates rejected, rows read again from the base table.
+  # max_docs_visited: 10000000
+  # max_rejected_candidates: 10000
+  # max_recheck_rows: 1000
+  ## Matching rows read by an aggregate.
+  # count_max_rows: 1000
+  ## Unanswered requests of a query up to which a slow one is moved to another replica.
+  # search_max_moved: 2
+  ## Largest number of keys read in one batch of completion reads.
+  # fetch_window: 128
+  ## Memory of all the requests this node coordinates. Default: 1/32 of the heap.
+  # search_space: 256MiB
+  ## Memory of one coordinated request. Default: 64MiB, at most a quarter of search_space.
+  # search_merge_space: 64MiB
+  ## Serve filters from the replicas left when too few of them have a range indexed.
+  # degraded_index_reads: false
+  ## How long a coordinator remembers a range reported as not indexed or incomplete.
+  # range_status_ttl: 10s
+  ## Size of the gossiped index status above which CREATE INDEX is refused.
+  # gossip_status_max_bytes: 49152
+
 #####################
 # SAFETY THRESHOLDS #
 #####################

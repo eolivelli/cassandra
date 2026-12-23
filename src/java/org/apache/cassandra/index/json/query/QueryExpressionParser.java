@@ -1,0 +1,593 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.query;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.List;
+import java.util.Map;
+import javax.annotation.Nullable;
+
+import org.apache.cassandra.index.json.model.DocumentParser;
+import org.apache.cassandra.index.json.model.EscapedPaths;
+import org.apache.cassandra.index.json.model.InvalidJsonException;
+import org.apache.cassandra.index.json.model.JsonValue;
+import org.apache.cassandra.index.json.model.JsonValue.ArrayValue;
+import org.apache.cassandra.index.json.model.JsonValue.BooleanValue;
+import org.apache.cassandra.index.json.model.JsonValue.Kind;
+import org.apache.cassandra.index.json.model.JsonValue.NumberValue;
+import org.apache.cassandra.index.json.model.JsonValue.ObjectValue;
+import org.apache.cassandra.index.json.model.JsonValue.TextValue;
+import org.apache.cassandra.index.json.model.ParsedDocument;
+import org.apache.cassandra.index.json.model.PathTree;
+import org.apache.cassandra.index.json.model.SpecialNames;
+import org.apache.cassandra.index.json.model.ValuePath;
+
+/**
+ * The parser of the expression of a query. Every part is checked, also one that does not change the result. In the same
+ * pass every {@code $not} is pushed down to the operators and the constants are simplified away.
+ * <p>
+ * Time and memory are proportional to the text, which has at most {@link ReplicaExpression#MAX_BYTES}. Nothing is
+ * recursive: a filter as it is written can have up to 1,000 levels, too many for the stack of a thread of the node.
+ */
+public final class QueryExpressionParser
+{
+    private static final int VERSION = 1;
+
+    private static final String AND = "$and";
+    private static final String OR = "$or";
+    private static final String NOT = "$not";
+
+    private static final Map<String, Operator> OPERATORS = Map.ofEntries(Map.entry("$eq", Operator.EQ),
+                                                                         Map.entry("$ne", Operator.NE),
+                                                                         Map.entry("$gt", Operator.GT),
+                                                                         Map.entry("$gte", Operator.GTE),
+                                                                         Map.entry("$lt", Operator.LT),
+                                                                         Map.entry("$lte", Operator.LTE),
+                                                                         Map.entry("$in", Operator.IN),
+                                                                         Map.entry("$nin", Operator.NOT_IN),
+                                                                         Map.entry("$all", Operator.ALL),
+                                                                         Map.entry("$exists", Operator.EXISTS),
+                                                                         Map.entry("$size", Operator.SIZE));
+    private static final String MATCH = "$match";
+
+    /** The keys of the features that are not implemented yet. */
+    private static final Map<String, String> UNSUPPORTED_KEYS = Map.of("degraded", "degraded reads",
+                                                                       "sort", "sorted queries",
+                                                                       "after", "cursors of sorted queries",
+                                                                       "skip", "skip in sorted queries",
+                                                                       "route", "routing of sorted queries",
+                                                                       "rerank_factor", "vector search",
+                                                                       "aggs", "aggregations",
+                                                                       "verify", "verified aggregations",
+                                                                       "consistency", "a consistency level");
+
+    private final int maxNumberLength;
+    private final PathTree vectorPaths;
+    private final FilterLimits limits;
+    private int properties;
+    private int objects;
+    @Nullable
+    private ValuePath idPath;
+    private final List<Filter.Condition> idConditions = new ArrayList<>();
+    private final List<ValuePath> idConditionPaths = new ArrayList<>();
+
+    private QueryExpressionParser(int maxNumberLength, PathTree vectorPaths, FilterLimits limits)
+    {
+        this.maxNumberLength = maxNumberLength;
+        this.vectorPaths = vectorPaths;
+        this.limits = limits;
+    }
+
+    /**
+     * Parses the expression of a statement.
+     *
+     * @param text as the client wrote it; its position is not changed
+     * @param maxNumberLength the characters above which a number is unrepresentable
+     * @param vectorPaths the paths of all the vector indexes of the table
+     */
+    public static QueryExpression parseStatement(ByteBuffer text,
+                                                 int maxNumberLength,
+                                                 PathTree vectorPaths,
+                                                 FilterLimits limits) throws InvalidExpressionException
+    {
+        ReplicaExpression.checkSize(ReplicaExpression.MIN_PREFIX_BYTES, text);
+        if (ReplicaExpression.isEncoded(text))
+            throw new InvalidExpressionException("The expression starts with the identity of an index, which only a " +
+                                                 "node can add: it must be a JSON object");
+        return new QueryExpressionParser(maxNumberLength, vectorPaths, limits).parse(text);
+    }
+
+    /**
+     * Parses an expression that a coordinator sent. What depends on the settings or on the other indexes of the table
+     * is not checked, since the coordinator has done it: only the maxima of the limits on the filter apply, and the
+     * path of a vector index is an ordinary path, whose documents the matcher tests.
+     * <p>
+     * To be called once the nonces of the expression are those of the indexes of this node, which then have the same
+     * frozen options as on the coordinator.
+     *
+     * @throws InvalidExpressionException if the coordinator accepts what this node does not know. The node cannot
+     * answer the query, but another one may
+     */
+    public static QueryExpression parseReplica(ReplicaExpression expression, int maxNumberLength)
+    throws InvalidExpressionException
+    {
+        return new QueryExpressionParser(maxNumberLength, PathTree.EMPTY, FilterLimits.MAXIMA).parse(expression.text());
+    }
+
+    private QueryExpression parse(ByteBuffer text) throws InvalidExpressionException
+    {
+        ParsedDocument document;
+        try
+        {
+            document = DocumentParser.parseExpression(text, maxNumberLength);
+        }
+        catch (InvalidJsonException e)
+        {
+            throw new InvalidExpressionException(e.getMessage());
+        }
+        if (document.duplicateMember() != null)
+            throw InvalidExpressionException.at(document.duplicateMember(), "Duplicate member name");
+        if (document.loneSurrogate() != null)
+            throw InvalidExpressionException.at(document.loneSurrogate(), "String with a lone surrogate");
+
+        ObjectValue root = document.root();
+        // before the other keys, which depend on it
+        checkVersion(root.get("v"));
+
+        Filter filter = Filter.EVERY_DOCUMENT;
+        boolean waitsForRefresh = false;
+        boolean isStrict = false;
+        for (int i = 0; i < root.size(); i++)
+        {
+            String key = root.name(i);
+            JsonValue value = root.value(i);
+            ValuePath path = ValuePath.ROOT.member(key);
+            switch (key)
+            {
+                case "v":
+                    break;
+                case "filter":
+                    filter = parseFilter(value, path);
+                    break;
+                case "refresh":
+                    if (value.kind() != Kind.STRING || !((TextValue) value).text().equals("wait_for"))
+                        throw InvalidExpressionException.at(path, "The only value is \"wait_for\"");
+                    waitsForRefresh = true;
+                    break;
+                case "strict":
+                    isStrict = booleanValue(value, path);
+                    break;
+                default:
+                    if (UNSUPPORTED_KEYS.containsKey(key))
+                        throw unsupported(UNSUPPORTED_KEYS.get(key), path);
+                    throw InvalidExpressionException.at(path, "Unknown key");
+            }
+        }
+        return new QueryExpression(filter, waitsForRefresh, isStrict, idPath, idConditions, idConditionPaths,
+                                   maxNumberLength);
+    }
+
+    private static void checkVersion(@Nullable JsonValue version) throws InvalidExpressionException
+    {
+        if (version == null)
+            return;
+        ValuePath path = ValuePath.ROOT.member("v");
+        if (integerValue(version, path) != VERSION)
+            throw InvalidExpressionException.at(path, "Unknown version, the only one is " + VERSION);
+    }
+
+    private static InvalidExpressionException unsupported(String feature, ValuePath path)
+    {
+        return InvalidExpressionException.at(path, "This release does not support " + feature);
+    }
+
+    private static boolean booleanValue(JsonValue value, ValuePath path) throws InvalidExpressionException
+    {
+        if (value.kind() != Kind.BOOLEAN)
+            throw InvalidExpressionException.at(path, "Not a boolean");
+        return ((BooleanValue) value).value();
+    }
+
+    private static long integerValue(JsonValue value, ValuePath path) throws InvalidExpressionException
+    {
+        Number number = value.kind() == Kind.NUMBER ? ((NumberValue) value).canonical() : null;
+        if (!(number instanceof Long) || (Long) number < 0)
+            throw InvalidExpressionException.at(path, "Not an integer of 0 or more");
+        return (Long) number;
+    }
+
+    private Filter parseFilter(JsonValue filter, ValuePath path) throws InvalidExpressionException
+    {
+        Level level = openObject(null, filter, path, 0, false);
+        while (true)
+        {
+            if (level.next == level.source.size())
+            {
+                Filter result = level.result();
+                if (level.parent == null)
+                    return result;
+                level = level.parent;
+                level.add(result);
+                continue;
+            }
+
+            int position = level.next++;
+            if (level.source.kind() == Kind.ARRAY)
+            {
+                JsonValue member = ((ArrayValue) level.source).element(position);
+                level = openObject(level, member, level.path.element(position), level.depth, level.isNegated);
+                continue;
+            }
+
+            String name = ((ObjectValue) level.source).name(position);
+            JsonValue value = ((ObjectValue) level.source).value(position);
+            ValuePath memberPath = level.path.member(name);
+            switch (name)
+            {
+                case AND:
+                case OR:
+                    checkDepth(level, memberPath);
+                    if (value.kind() != Kind.ARRAY)
+                        throw InvalidExpressionException.at(memberPath, "Not an array of filters");
+                    level = new Level(level, value, memberPath, level.depth + 1, level.isNegated,
+                                      name.equals(AND) != level.isNegated);
+                    break;
+                case NOT:
+                    checkDepth(level, memberPath);
+                    level = openObject(level, value, memberPath, level.depth + 1, !level.isNegated);
+                    break;
+                default:
+                    parseConditions(level, name, value, memberPath);
+            }
+        }
+    }
+
+    private void checkDepth(Level level, ValuePath path) throws InvalidExpressionException
+    {
+        if (level.depth == limits.maxDepth)
+            throw InvalidExpressionException.at(path, "More than " + limits.maxDepth + " nested $and, $or and $not");
+    }
+
+    /**
+     * All the members of a filter object must hold, so one of them is enough when it is negated.
+     */
+    private Level openObject(@Nullable Level parent, JsonValue filter, ValuePath path, int depth, boolean isNegated)
+    throws InvalidExpressionException
+    {
+        if (filter.kind() != Kind.OBJECT)
+            throw InvalidExpressionException.at(path, "Not an object with conditions");
+        objects++;
+        if (objects > limits.maxObjects)
+            throw InvalidExpressionException.at(path, "More than " + limits.maxObjects + " filter objects");
+        return new Level(parent, filter, path, depth, isNegated, !isNegated);
+    }
+
+    /**
+     * @param name the path of the field, or an unknown operator
+     * @param position of the operand in the expression
+     */
+    private void parseConditions(Level level, String name, JsonValue operand, ValuePath position)
+    throws InvalidExpressionException
+    {
+        if (!hasOperators(operand))
+        {
+            Field field = parseField(name, position);
+            level.add(parseOperator(field, Operator.EQ, operand, position, level.isNegated));
+            return;
+        }
+
+        ObjectValue operators = (ObjectValue) operand;
+        for (int i = 0; i < operators.size(); i++)
+        {
+            String operator = operators.name(i);
+            // before the name is read as one path, which it is not for this operator
+            if (operator.equals(MATCH))
+                throw unsupported("text search with " + MATCH, position.member(operator));
+            if (!OPERATORS.containsKey(operator))
+                throw InvalidExpressionException.at(position.member(operator), "Unknown operator");
+        }
+
+        Field field = parseField(name, position);
+        for (int i = 0; i < operators.size(); i++)
+        {
+            String operator = operators.name(i);
+            level.add(parseOperator(field, OPERATORS.get(operator), operators.value(i), position.member(operator),
+                                    level.isNegated));
+        }
+    }
+
+    /**
+     * An object with a name that starts with $ has only operators, unless it is written for an extended value: a valid
+     * one is not an object.
+     */
+    private static boolean hasOperators(JsonValue operand)
+    {
+        if (operand.kind() != Kind.OBJECT)
+            return false;
+        ObjectValue object = (ObjectValue) operand;
+        if (object.size() == 1 && SpecialNames.isExtendedValue(object.name(0)))
+            return false;
+        for (int i = 0; i < object.size(); i++)
+        {
+            if (object.name(i).startsWith("$"))
+                return true;
+        }
+        return false;
+    }
+
+    private Field parseField(String name, ValuePath position) throws InvalidExpressionException
+    {
+        if (name.isEmpty())
+            throw InvalidExpressionException.at(position, "Empty path");
+        List<String> segments;
+        try
+        {
+            segments = EscapedPaths.split(name);
+        }
+        catch (IllegalArgumentException e)
+        {
+            throw InvalidExpressionException.at(position, "An ampersand must be followed by a dot or an ampersand");
+        }
+
+        String first = segments.get(0);
+        boolean isId = first.equals(SpecialNames.ID);
+        boolean isReserved = SpecialNames.isReservedField(first);
+        for (int i = isReserved ? 1 : 0; i < segments.size(); i++)
+        {
+            if (segments.get(i).startsWith("$"))
+                throw InvalidExpressionException.at(position, "Unknown operator, or path segment that starts with $");
+        }
+        boolean isVector = false;
+        PathTree node = vectorPaths;
+        for (int i = 0; i < segments.size() && node != null && !isVector; i++)
+        {
+            node = node.child(segments.get(i));
+            if (node != null && node.isPath())
+            {
+                isVector = true;
+                if (i < segments.size() - 1)
+                    throw InvalidExpressionException.at(position, "Path inside the value of a vector index");
+            }
+        }
+        if (segments.size() > 1 && (isId || isReserved))
+            throw InvalidExpressionException.at(position, "Path below " + first);
+        if (isId && idPath == null)
+            idPath = position;
+        return new Field(name, segments, isId, isReserved || isVector);
+    }
+
+    private Filter parseExists(Field field, JsonValue value, ValuePath position, boolean isNegated)
+    throws InvalidExpressionException
+    {
+        boolean exists = booleanValue(value, position) != isNegated;
+        if (field.isId)
+            return exists ? Filter.EVERY_DOCUMENT : Filter.NOTHING;
+        return new Filter.Condition(field.path, field.segments, exists ? Operator.EXISTS : Operator.NOT_EXISTS,
+                                    Collections.emptyList());
+    }
+
+    private Filter parseOperator(Field field, Operator operator, JsonValue value, ValuePath position, boolean isNegated)
+    throws InvalidExpressionException
+    {
+        countProperty(position);
+        if (operator == Operator.EXISTS)
+            return parseExists(field, value, position, isNegated);
+        if (field.hasOnlyExistence)
+            throw InvalidExpressionException.at(position, "Only $exists is accepted on this path");
+
+        List<JsonValue> literals;
+        switch (operator)
+        {
+            case IN:
+            case NOT_IN:
+            case ALL:
+                literals = parseList(field, value, position);
+                break;
+            case SIZE:
+                integerValue(value, position);
+                literals = Collections.singletonList(value);
+                break;
+            default:
+                checkLiteral(field, value, position);
+                if (operator.isRange() && !isOrdered(value))
+                    throw InvalidExpressionException.at(position, "Not a value with an order");
+                literals = Collections.singletonList(value);
+        }
+        if (operator == Operator.ALL && literals.isEmpty())
+            throw InvalidExpressionException.at(position, "Empty list");
+        if (field.isId && (operator == Operator.ALL || operator == Operator.SIZE))
+            throw InvalidExpressionException.at(position, "The operator is not accepted on " + SpecialNames.ID);
+
+        Operator result = isNegated ? operator.negation() : operator;
+        if (literals.isEmpty())
+            return result == Operator.IN ? Filter.NOTHING : Filter.EVERY_DOCUMENT;
+        Filter.Condition condition = new Filter.Condition(field.path, field.segments, result, literals);
+        if (field.isId)
+        {
+            idConditions.add(condition);
+            idConditionPaths.add(position);
+        }
+        return condition;
+    }
+
+    private void countProperty(ValuePath position) throws InvalidExpressionException
+    {
+        properties++;
+        if (properties > limits.maxProperties)
+            throw InvalidExpressionException.at(position, "More than " + limits.maxProperties + " operators");
+    }
+
+    private List<JsonValue> parseList(Field field, JsonValue list, ValuePath position) throws InvalidExpressionException
+    {
+        if (list.kind() != Kind.ARRAY)
+            throw InvalidExpressionException.at(position, "Not an array of values");
+        if (list.size() > limits.maxInValues)
+            throw InvalidExpressionException.at(position, "List of " + list.size() + " values, more than " +
+                                                          limits.maxInValues);
+        List<JsonValue> literals = new ArrayList<>(list.size());
+        for (int i = 0; i < list.size(); i++)
+        {
+            JsonValue literal = ((ArrayValue) list).element(i);
+            checkLiteral(field, literal, position.element(i));
+            literals.add(literal);
+        }
+        return literals;
+    }
+
+    private static boolean isOrdered(JsonValue value)
+    {
+        return value.kind() != Kind.NULL && !value.isContainer();
+    }
+
+    private void checkLiteral(Field field, JsonValue literal, ValuePath position) throws InvalidExpressionException
+    {
+        if (field.isId && literal.kind() == Kind.NULL)
+            throw InvalidExpressionException.at(position, "null is not accepted on " + SpecialNames.ID);
+        checkScalar(literal, position);
+        if (!literal.isContainer())
+            return;
+
+        Deque<JsonValue> containers = new ArrayDeque<>();
+        Deque<ValuePath> positions = new ArrayDeque<>();
+        containers.add(literal);
+        positions.add(position);
+        while (!containers.isEmpty())
+        {
+            JsonValue container = containers.poll();
+            ValuePath containerPosition = positions.poll();
+            boolean isArray = container.kind() == Kind.ARRAY;
+            for (int i = 0; i < container.size(); i++)
+            {
+                JsonValue value;
+                ValuePath valuePosition;
+                if (isArray)
+                {
+                    value = ((ArrayValue) container).element(i);
+                    valuePosition = containerPosition.element(i);
+                }
+                else
+                {
+                    ObjectValue object = (ObjectValue) container;
+                    value = object.value(i);
+                    valuePosition = containerPosition.member(object.name(i));
+                    checkName(object, object.name(i), valuePosition);
+                }
+                checkScalar(value, valuePosition);
+                if (value.isContainer())
+                {
+                    containers.add(value);
+                    positions.add(valuePosition);
+                }
+            }
+        }
+    }
+
+    private static void checkName(ObjectValue object, String name, ValuePath position)
+    throws InvalidExpressionException
+    {
+        if (!name.startsWith("$"))
+            return;
+        if (object.size() == 1 && SpecialNames.isExtendedValue(name))
+            throw InvalidExpressionException.at(position, "Invalid value");
+        throw InvalidExpressionException.at(position, "Member name that starts with $ in a value");
+    }
+
+    private void checkScalar(JsonValue value, ValuePath position) throws InvalidExpressionException
+    {
+        if (value.kind() == Kind.BINARY)
+            throw InvalidExpressionException.at(position, "$binary is not accepted in a filter");
+        if (value.kind() == Kind.NUMBER && ((NumberValue) value).canonical() == null)
+            throw InvalidExpressionException.at(position, "Number out of range, or with more than " +
+                                                          maxNumberLength + " characters");
+    }
+
+    private static final class Field
+    {
+        private final String path;
+        private final List<String> segments;
+        private final boolean isId;
+        private final boolean hasOnlyExistence;
+
+        private Field(String path, List<String> segments, boolean isId, boolean hasOnlyExistence)
+        {
+            this.path = path;
+            this.segments = segments;
+            this.isId = isId;
+            this.hasOnlyExistence = hasOnlyExistence;
+        }
+    }
+
+    /**
+     * A filter object, or the array of an {@code $and} or {@code $or}, whose end is not reached yet.
+     */
+    private static final class Level
+    {
+        @Nullable
+        private final Level parent;
+        private final JsonValue source;
+        private final ValuePath path;
+        /** Whether an odd number of {@code $not} is around. */
+        private final boolean isNegated;
+        /** Whether all the members must hold, once {@code $not} is pushed down; otherwise one is enough. */
+        private final boolean isConjunction;
+        private final List<Filter> members = new ArrayList<>();
+        /** The {@code $and}, {@code $or} and {@code $not} around the members. */
+        private final int depth;
+        private int next;
+        /** A constant member gives the result, whatever the others are. */
+        private boolean isDecided;
+
+        private Level(@Nullable Level parent,
+                      JsonValue source,
+                      ValuePath path,
+                      int depth,
+                      boolean isNegated,
+                      boolean isConjunction)
+        {
+            this.parent = parent;
+            this.source = source;
+            this.path = path;
+            this.depth = depth;
+            this.isNegated = isNegated;
+            this.isConjunction = isConjunction;
+        }
+
+        private void add(Filter member)
+        {
+            Filter.Kind kind = member.kind();
+            if (kind == (isConjunction ? Filter.Kind.NOTHING : Filter.Kind.EVERY_DOCUMENT))
+                isDecided = true;
+            else if (kind != Filter.Kind.NOTHING && kind != Filter.Kind.EVERY_DOCUMENT)
+                members.add(member);
+        }
+
+        private Filter result()
+        {
+            if (isDecided)
+                return isConjunction ? Filter.NOTHING : Filter.EVERY_DOCUMENT;
+            if (members.isEmpty())
+                return isConjunction ? Filter.EVERY_DOCUMENT : Filter.NOTHING;
+            if (members.size() == 1)
+                return members.get(0);
+            return new Filter.Group(isConjunction ? Filter.Kind.AND : Filter.Kind.OR, members);
+        }
+    }
+}

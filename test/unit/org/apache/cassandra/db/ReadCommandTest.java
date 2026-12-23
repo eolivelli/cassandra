@@ -62,6 +62,7 @@ import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.QueryCancelledException;
+import org.apache.cassandra.index.IndexReadRequest;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
@@ -99,6 +100,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -219,6 +222,18 @@ public class ReadCommandTest
                                     metadata9);
 
         LocalSessionAccessor.startup();
+    }
+
+    @Test
+    public void testIndexReadRequestIsNotKeptByCopies()
+    {
+        ReadCommand command = Util.cmd(Keyspace.open(KEYSPACE).getColumnFamilyStore(CF1)).build();
+        assertNull(command.indexReadRequest());
+
+        IndexReadRequest request = new IndexReadRequest(10, 1024, 5);
+        command.setIndexReadRequest(request);
+        assertSame(request, command.indexReadRequest());
+        assertNull(command.withUpdatedLimit(DataLimits.cqlLimits(1)).indexReadRequest());
     }
 
     @Test

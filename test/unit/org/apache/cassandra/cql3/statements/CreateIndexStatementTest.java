@@ -18,10 +18,22 @@
 
 package org.apache.cassandra.cql3.statements;
 
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeSet;
+import java.util.UUID;
+import javax.annotation.Nullable;
 
+import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import com.datastax.driver.core.PreparedStatement;
 import com.datastax.driver.core.ResultSet;
 import com.datastax.driver.core.exceptions.InvalidConfigurationInQueryException;
 import com.datastax.driver.core.exceptions.InvalidQueryException;
@@ -30,14 +42,30 @@ import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.statements.schema.CreateIndexStatement;
+import org.apache.cassandra.cql3.statements.schema.IndexTarget;
+import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.exceptions.ConfigurationException;
+import org.apache.cassandra.exceptions.ExceptionCode;
+import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.index.StubIndex;
+import org.apache.cassandra.index.internal.CustomCassandraIndex;
+import org.apache.cassandra.schema.IndexMetadata;
+import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.KeyspaceParams;
+import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.service.ClientWarn;
+import org.apache.cassandra.transport.messages.ErrorMessage;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 
 public class CreateIndexStatementTest extends CQLTester
 {
+    private static final String USING_DEFINITION_INDEX = " USING '" + DefinitionIndex.class.getName() + "'";
 
     @BeforeClass
     public static void setup() throws Exception
@@ -110,6 +138,370 @@ public class CreateIndexStatementTest extends CQLTester
                 CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE.setBoolean((boolean)previous);
             else
                 CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE.reset();
+        }
+    }
+
+    @Before
+    public void resetDefinitionIndex()
+    {
+        DefinitionIndex.staticCalls.clear();
+        DefinitionIndex.refuse = false;
+    }
+
+    @Test
+    public void completedOptionsAreStoredInTheSchema() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
+        createIndex("CREATE CUSTOM INDEX idx ON %s (v)" + USING_DEFINITION_INDEX +
+                    " WITH OPTIONS = { 'paths': 'b, a', 'nonce': 'mine' }");
+
+        Map<String, String> options = index("idx").options;
+        assertThat(withoutNonce(options)).containsOnly(Map.entry("class_name", DefinitionIndex.class.getName()),
+                                                       Map.entry("target", "v"),
+                                                       Map.entry("paths", "a,b"),
+                                                       Map.entry("limit", "5"));
+        assertThat(options.get("nonce")).isNotNull().isNotEqualTo("mine");
+        assertThat(DefinitionIndex.staticCalls).containsExactly("completeOptions", "validateStatement");
+
+        // the content of this table is what the other nodes receive
+        assertRows(execute("SELECT options FROM system_schema.indexes WHERE keyspace_name = ? AND table_name = ? AND index_name = ?",
+                           KEYSPACE, currentTable(), "idx"),
+                   row(options));
+    }
+
+    @Test
+    public void equalDefinitionIsFoundBeforeTheStatementRules() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v text, w text)");
+        createIndex("CREATE CUSTOM INDEX first ON %s (v)" + USING_DEFINITION_INDEX + " WITH OPTIONS = { 'paths': 'a,b' }");
+        IndexMetadata first = index("first");
+        String equal = " ON %s (v)" + USING_DEFINITION_INDEX + " WITH OPTIONS = { 'limit': '5', 'paths': 'b, a' }";
+
+        for (boolean refuse : new boolean[]{ false, true })
+        {
+            DefinitionIndex.refuse = refuse;
+            DefinitionIndex.staticCalls.clear();
+
+            execute("CREATE CUSTOM INDEX IF NOT EXISTS second" + equal);
+            assertInvalidThrowMessage("Index second is a duplicate of existing index first",
+                                      InvalidRequestException.class,
+                                      "CREATE CUSTOM INDEX second" + equal);
+
+            assertThat(currentTableMetadata().indexes).containsExactly(first);
+            assertThat(DefinitionIndex.staticCalls).containsExactly("completeOptions", "sameDefinition",
+                                                              "completeOptions", "sameDefinition");
+        }
+
+        // another target or another option is another definition, to which the rules apply
+        for (String other : Arrays.asList(" ON %s (w)" + USING_DEFINITION_INDEX + " WITH OPTIONS = { 'paths': 'a,b' }",
+                                          " ON %s (v)" + USING_DEFINITION_INDEX + " WITH OPTIONS = { 'paths': 'a' }"))
+        {
+            DefinitionIndex.refuse = true;
+            assertInvalidThrowMessage("refused by the index class",
+                                      InvalidRequestException.class,
+                                      "CREATE CUSTOM INDEX IF NOT EXISTS second" + other);
+            assertThat(currentTableMetadata().indexes).containsExactly(first);
+
+            DefinitionIndex.refuse = false;
+            createIndex("CREATE CUSTOM INDEX IF NOT EXISTS second" + other);
+            assertThat(currentTableMetadata().indexes).hasSize(2);
+            dropIndex("DROP INDEX %s.second");
+        }
+    }
+
+    @Test
+    public void equalDefinitionIsFoundUnderAnAliasOfTheClass() throws Throwable
+    {
+        String className = DefinitionIndex.class.getName();
+        IndexMetadata.loadTrustedIndexImplementations(className);
+        try
+        {
+            createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
+            createIndex("CREATE CUSTOM INDEX other ON %s (v) USING '" + StubIndex.class.getName() + '\'');
+            createIndex("CREATE CUSTOM INDEX first ON %s (v)" + USING_DEFINITION_INDEX);
+
+            // the index of the other class was not compared
+            assertThat(DefinitionIndex.staticCalls).containsExactly("completeOptions", "validateStatement");
+
+            String alias = className.substring(className.lastIndexOf('.') + 1);
+            assertInvalidThrowMessage("Index second is a duplicate of existing index first",
+                                      InvalidRequestException.class,
+                                      "CREATE CUSTOM INDEX second ON %s (v) USING '" + alias + '\'');
+        }
+        finally
+        {
+            IndexMetadata.loadTrustedIndexImplementations(CassandraRelevantProperties.TRUSTED_INDEX_IMPLEMENTATIONS.getString());
+        }
+    }
+
+    @Test
+    public void describedIndexCanBeCreatedAgain() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
+        createIndex("CREATE CUSTOM INDEX idx ON %s (v)" + USING_DEFINITION_INDEX + " WITH OPTIONS = { 'paths': 'it''s, a' }");
+        Map<String, String> options = index("idx").options;
+        String described = executeNet("DESCRIBE INDEX " + KEYSPACE + ".idx").one().getString("create_statement");
+        assertThat(described).contains(options.get("nonce"));
+
+        assertInvalidThrowMessage("Index copy is a duplicate of existing index idx",
+                                  InvalidRequestException.class,
+                                  described.replace("INDEX idx", "INDEX copy"));
+
+        dropIndex("DROP INDEX %s.idx");
+        createIndex(described);
+
+        Map<String, String> replayed = index("idx").options;
+        assertThat(withoutNonce(replayed)).isEqualTo(withoutNonce(options));
+        assertThat(replayed.get("nonce")).isNotNull().isNotEqualTo(options.get("nonce"));
+    }
+
+    @Test
+    public void preparedStatementCompletesTheOptionsAtEachExecution() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
+        PreparedStatement prepared = sessionNet().prepare(formatQuery("CREATE CUSTOM INDEX idx ON %s (v)" + USING_DEFINITION_INDEX +
+                                                                      " WITH OPTIONS = { 'paths': 'b, a' }"));
+        assertThat(DefinitionIndex.staticCalls).isEmpty();
+
+        sessionNet().execute(prepared.bind());
+        Map<String, String> first = index("idx").options;
+        dropIndex("DROP INDEX %s.idx");
+        sessionNet().execute(prepared.bind());
+        Map<String, String> second = index("idx").options;
+
+        assertThat(first).containsEntry("paths", "a,b");
+        assertThat(withoutNonce(second)).isEqualTo(withoutNonce(first));
+        assertThat(second.get("nonce")).isNotEqualTo(first.get("nonce"));
+    }
+
+    @Test
+    public void warningsOfTheIndexClassReachTheClient() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
+        ResultSet rows = executeNet("CREATE CUSTOM INDEX idx ON %s (v)" + USING_DEFINITION_INDEX);
+        assertThat(rows.getExecutionInfo().getWarnings()).containsExactly("warning about idx");
+    }
+
+    @Test
+    public void errorsOfTheIndexClassReachTheClient() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
+
+        assertCreationFails("'limit': '11'", InvalidQueryException.class, "limit must be between 1 and 10");
+        assertCreationFails("'fail': 'configuration'", InvalidConfigurationInQueryException.class, "bad configuration");
+        assertServerError("'fail': 'unchecked'", "unchecked failure");
+        assertServerError("'fail': 'null'", "must return the option class_name unchanged");
+        assertServerError("'fail': 'no class_name'", "must return the option class_name unchanged");
+        assertServerError("'fail': 'other class_name'", "must return the option class_name unchanged");
+        DefinitionIndex.refuse = true;
+        assertCreationFails("'limit': '1'", InvalidQueryException.class, "refused by the index class");
+    }
+
+    @Test
+    public void checkedExceptionOfTheIndexClassIsAServerError() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
+        assertServerError(CheckedFailureIndex.class, "'a': 'b'", "completeOptions");
+    }
+
+    @Test
+    public void classWithoutTheMethodsIsComparedByItsOptions() throws Throwable
+    {
+        assertComparedByItsOptions(CustomCassandraIndex.class);
+    }
+
+    @Test
+    public void methodsThatAreNotStaticAreNotCalled() throws Throwable
+    {
+        assertComparedByItsOptions(InstanceMethodsIndex.class);
+    }
+
+    private void assertComparedByItsOptions(Class<?> indexClass) throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
+        String definition = " ON %s (v) USING '" + indexClass.getName() + '\'';
+        createIndex("CREATE CUSTOM INDEX first" + definition);
+        IndexMetadata first = index("first");
+        assertThat(first.options).containsOnly(Map.entry("class_name", indexClass.getName()), Map.entry("target", "v"));
+
+        execute("CREATE CUSTOM INDEX IF NOT EXISTS second" + definition);
+        assertInvalidThrowMessage("Index second is a duplicate of existing index first",
+                                  InvalidRequestException.class,
+                                  "CREATE CUSTOM INDEX second" + definition);
+        assertThat(currentTableMetadata().indexes).containsExactly(first);
+    }
+
+    @Test
+    public void classThatIsNotAnIndexIsNotCalled() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
+        assertInvalidThrowMessage("does not implement the Indexer interface",
+                                  ConfigurationException.class,
+                                  "CREATE CUSTOM INDEX idx ON %s (v) USING '" + NotAnIndex.class.getName() + '\'');
+    }
+
+    @Test
+    public void otherStatementsDoNotCallTheIndexClass() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
+        createIndex("CREATE CUSTOM INDEX idx ON %s (v)" + USING_DEFINITION_INDEX);
+        IndexMetadata index = index("idx");
+        DefinitionIndex.staticCalls.clear();
+        DefinitionIndex.refuse = true;
+
+        execute("CREATE CUSTOM INDEX IF NOT EXISTS idx ON %s (v)" + USING_DEFINITION_INDEX);
+        alterTable("ALTER TABLE %s ADD w int");
+        alterTable("ALTER TABLE %s WITH comment = 'changed'");
+        assertThat(index("idx")).isEqualTo(index);
+
+        dropIndex("DROP INDEX %s.idx");
+        assertThat(currentTableMetadata().indexes).isEmpty();
+        assertThat(DefinitionIndex.staticCalls).isEmpty();
+    }
+
+    private void assertCreationFails(String option, Class<? extends Exception> expected, String message)
+    {
+        assertThatThrownBy(() -> executeNet("CREATE CUSTOM INDEX idx ON %s (v)" + USING_DEFINITION_INDEX +
+                                            " WITH OPTIONS = { " + option + " }"))
+            .isInstanceOf(expected)
+            .hasMessageContaining(message);
+        assertThat(currentTableMetadata().indexes).isEmpty();
+    }
+
+    /** Not through the driver, which closes its connection at a server error. */
+    private void assertServerError(String option, String message)
+    {
+        assertServerError(DefinitionIndex.class, option, message);
+    }
+
+    private void assertServerError(Class<?> indexClass, String option, String message)
+    {
+        assertThatThrownBy(() -> execute("CREATE CUSTOM INDEX idx ON %s (v) USING '" + indexClass.getName() + '\'' +
+                                         " WITH OPTIONS = { " + option + " }"))
+            .hasMessageContaining(message)
+            .satisfies(e -> assertThat(ErrorMessage.fromException(e).error.code()).isEqualTo(ExceptionCode.SERVER_ERROR));
+        assertThat(currentTableMetadata().indexes).isEmpty();
+    }
+
+    private IndexMetadata index(String name)
+    {
+        return currentTableMetadata().indexes.get(name).get();
+    }
+
+    private static Map<String, String> withoutNonce(Map<String, String> options)
+    {
+        Map<String, String> copy = new HashMap<>(options);
+        copy.remove("nonce");
+        return copy;
+    }
+
+    /**
+     * An index with a default option, a list whose order does not matter and a nonce.
+     */
+    public static class DefinitionIndex extends StubIndex
+    {
+        /** The names of the static methods called, in order. */
+        static final List<String> staticCalls = new ArrayList<>();
+        static volatile boolean refuse;
+
+        public DefinitionIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
+        {
+            super(baseCfs, metadata);
+        }
+
+        public static Map<String, String> completeOptions(Map<String, String> options, List<IndexTarget> targets, TableMetadata table) throws InvalidRequestException
+        {
+            staticCalls.add("completeOptions");
+            Map<String, String> completed = new HashMap<>(options);
+            String failure = completed.getOrDefault("fail", "");
+            if (failure.equals("configuration"))
+                throw new ConfigurationException("bad configuration");
+            if (failure.equals("unchecked"))
+                throw new IllegalArgumentException("unchecked failure");
+            if (failure.equals("null"))
+                return null;
+            if (failure.equals("no class_name"))
+                completed.remove("class_name");
+            if (failure.equals("other class_name"))
+                completed.put("class_name", StubIndex.class.getName());
+
+            int limit = Integer.parseInt(completed.computeIfAbsent("limit", k -> "5"));
+            if (limit < 1 || limit > 10)
+                throw new InvalidRequestException("limit must be between 1 and 10");
+            completed.computeIfPresent("paths", (k, paths) -> String.join(",", new TreeSet<>(Arrays.asList(paths.split(", *")))));
+            completed.put("nonce", UUID.randomUUID().toString());
+            return Collections.unmodifiableMap(completed);
+        }
+
+        public static boolean sameDefinition(Map<String, String> existing, Map<String, String> created)
+        {
+            staticCalls.add("sameDefinition");
+            return comparable(existing).equals(comparable(created));
+        }
+
+        private static Map<String, String> comparable(Map<String, String> options)
+        {
+            Map<String, String> copy = withoutNonce(options);
+            copy.remove("class_name");
+            return copy;
+        }
+
+        public static void validateStatement(KeyspaceMetadata keyspace, TableMetadata table, IndexMetadata index, @Nullable ClientState state) throws InvalidRequestException
+        {
+            staticCalls.add("validateStatement");
+            if (refuse)
+                throw new InvalidRequestException("refused by the index class");
+            assertThat(state).isNotNull();
+            assertThat(keyspace.getTableOrViewNullable(table.name)).isSameAs(table);
+            assertThat(table.indexes.get(index.name)).isEmpty();
+            ClientWarn.instance.warn("warning about " + index.name);
+        }
+    }
+
+    public static class CheckedFailureIndex extends CustomCassandraIndex
+    {
+        public CheckedFailureIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
+        {
+            super(baseCfs, metadata);
+        }
+
+        public static Map<String, String> completeOptions(Map<String, String> options, List<IndexTarget> targets, TableMetadata table) throws IOException
+        {
+            throw new IOException("checked failure");
+        }
+    }
+
+    /**
+     * An index whose methods have the names and parameters of the optional ones, but are not static.
+     */
+    public static class InstanceMethodsIndex extends CustomCassandraIndex
+    {
+        public InstanceMethodsIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
+        {
+            super(baseCfs, metadata);
+        }
+
+        public Map<String, String> completeOptions(Map<String, String> options, List<IndexTarget> targets, TableMetadata table)
+        {
+            throw new AssertionError("not static");
+        }
+
+        public boolean sameDefinition(Map<String, String> existing, Map<String, String> created)
+        {
+            throw new AssertionError("not static");
+        }
+
+        public void validateStatement(KeyspaceMetadata keyspace, TableMetadata table, IndexMetadata index, @Nullable ClientState state)
+        {
+            throw new AssertionError("not static");
+        }
+    }
+
+    public static class NotAnIndex
+    {
+        public static Map<String, String> completeOptions(Map<String, String> options, List<IndexTarget> targets, TableMetadata table)
+        {
+            throw new AssertionError("not an index");
         }
     }
 }

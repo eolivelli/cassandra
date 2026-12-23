@@ -2264,16 +2264,46 @@
       <fileset dir="${test.classes}"/>
       <fileset dir="${test.conf}"/>
     </copy>
+    <fileset id="dtest-jar.test.libs" dir="${test.lib}/jars"
+             includes="jimfs-1.1.jar,dtest-api-*.jar,asm-*.jar,javassist-*.jar,reflections-*.jar,semver4j-*.jar"/>
+    <fileset id="dtest-jar.libs" dir="${build.dir.lib}/jars" includes="*.jar"/>
     <unzip dest="${build.dir}/dtest" overwrite="false">
-      <fileset dir="${test.lib}/jars" includes="jimfs-1.1.jar,dtest-api-*.jar,asm-*.jar,javassist-*.jar,reflections-*.jar,semver4j-*.jar"/>
+      <fileset refid="dtest-jar.test.libs"/>
       <patternset excludes="META-INF/license/**"/>
     </unzip>
     <unzip dest="${build.dir}/dtest" overwrite="false">
-      <fileset dir="${build.dir.lib}/jars" includes="*.jar"/>
+      <fileset refid="dtest-jar.libs"/>
       <patternset excludes="META-INF/license/**"/>
     </unzip>
 
-    <jar jarfile="${build.dir}/dtest-${base.version}.jar" duplicate="preserve">
+    <!-- The steps above keep one service file of each name: write the providers of all of them. -->
+    <taskdef name="concat-service-files" classname="org.apache.cassandra.anttasks.ConcatServiceFiles"
+             classpath="${test.classes}"/>
+    <concat-service-files todir="${build.dir}/dtest">
+      <fileset dir="${build.classes.main}" includes="META-INF/services/*"/>
+      <fileset dir="${test.classes}" includes="META-INF/services/*"/>
+      <fileset dir="${test.conf}" includes="META-INF/services/*"/>
+      <restrict>
+        <name name="META-INF/services/*"/>
+        <archives>
+          <zips>
+            <fileset refid="dtest-jar.test.libs"/>
+            <fileset refid="dtest-jar.libs"/>
+          </zips>
+        </archives>
+      </restrict>
+    </concat-service-files>
+
+    <!-- The jar gets its name only when it passes the check below, so that no test uses a bad one. -->
+    <property name="dtest-jar.unchecked" value="${build.dir}/dtest-jar-unchecked.tmp"/>
+    <delete file="${dtest-jar.unchecked}"/>
+    <delete file="${build.dir}/dtest-${base.version}.jar"/>
+    <jar jarfile="${dtest-jar.unchecked}" duplicate="preserve">
+      <manifest>
+        <!-- META-INF/versions has classes of the libraries for newer JDKs: Lucene's MMapDirectory fails without its
+             own on JDK 21 -->
+        <attribute name="Multi-Release" value="true"/>
+      </manifest>
       <fileset dir="${build.dir}/dtest">
         <exclude name="META-INF/*.SF"/>
         <exclude name="META-INF/*.DSA"/>
@@ -2283,6 +2313,24 @@
     </jar>
 
     <delete dir="${build.dir}/dtest" quiet="true"/>
+
+    <!-- Check that the jar is a multi-release one, has every Lucene codec and format of the build, and works on this
+         JDK. -->
+    <java classname="org.apache.cassandra.index.json.DtestJarLuceneCheck" fork="true" failonerror="true">
+      <arg line="--write"/>
+      <arg file="${build.dir}/dtest-jar-lucene.txt"/>
+      <classpath>
+        <pathelement location="${test.classes}"/>
+        <path refid="cassandra.classpath"/>
+      </classpath>
+    </java>
+    <java classname="org.apache.cassandra.index.json.DtestJarLuceneCheck" fork="true" failonerror="true">
+      <arg file="${build.dir}/dtest-jar-lucene.txt"/>
+      <classpath>
+        <pathelement location="${dtest-jar.unchecked}"/>
+      </classpath>
+    </java>
+    <move file="${dtest-jar.unchecked}" tofile="${build.dir}/dtest-${base.version}.jar"/>
   </target>
 
   <target name="test-jvm-dtest" depends="maybe-build-test" description="Execute in-jvm dtests">

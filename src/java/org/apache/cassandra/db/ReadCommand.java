@@ -81,6 +81,7 @@ import org.apache.cassandra.db.transform.StoppingTransformation;
 import org.apache.cassandra.db.transform.Transformation;
 import org.apache.cassandra.exceptions.UnknownIndexException;
 import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.IndexReadRequest;
 import org.apache.cassandra.index.IndexRegistry;
 import org.apache.cassandra.io.IVersionedSerializer;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
@@ -144,6 +145,9 @@ public abstract class ReadCommand extends AbstractReadQuery
 
     @Nullable
     protected final Index.QueryPlan indexQueryPlan;
+
+    @Nullable
+    private IndexReadRequest indexReadRequest;
 
     private Supplier<ExecutionInfo> executionInfoSupplier = ExecutionInfo.EMPTY_SUPPLIER;
 
@@ -305,6 +309,25 @@ public abstract class ReadCommand extends AbstractReadQuery
     public Index.QueryPlan indexQueryPlan()
     {
         return indexQueryPlan;
+    }
+
+    /**
+     * Sets what the coordinator asked of the index of this replica. It is not part of the serialized command: it comes
+     * from a parameter of the message, and is set before the command is executed. Copies of the command do not keep it:
+     * the limits belong to one request to one replica.
+     */
+    public void setIndexReadRequest(IndexReadRequest request)
+    {
+        this.indexReadRequest = request;
+    }
+
+    /**
+     * @return what the coordinator asked of the index of this replica, or {@code null} if it asked nothing
+     */
+    @Nullable
+    public IndexReadRequest indexReadRequest()
+    {
+        return indexReadRequest;
     }
 
     /**

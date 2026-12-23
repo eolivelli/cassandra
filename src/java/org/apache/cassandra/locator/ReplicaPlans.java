@@ -809,4 +809,17 @@ public class ReplicaPlans
         // If we get there, merge this range and the next one
         return new ReplicaPlan.ForRangeRead(keyspace, replicationStrategy, consistencyLevel, newRange, mergedCandidates, contacts, left.vnodeCount() + right.vnodeCount());
     }
+
+    /**
+     * Same as {@link #maybeMerge(Keyspace, ConsistencyLevel, ReplicaPlan.ForRangeRead, ReplicaPlan.ForRangeRead)}, for
+     * a read with an index query plan. The plan is ignored for now.
+     */
+    public static ReplicaPlan.ForRangeRead maybeMerge(Keyspace keyspace,
+                                                      @Nullable Index.QueryPlan indexQueryPlan,
+                                                      ConsistencyLevel consistencyLevel,
+                                                      ReplicaPlan.ForRangeRead left,
+                                                      ReplicaPlan.ForRangeRead right)
+    {
+        return maybeMerge(keyspace, consistencyLevel, left, right);
+    }
 }

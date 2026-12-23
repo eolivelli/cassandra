@@ -60,8 +60,18 @@ public class Config
 {
     private static final Logger logger = LoggerFactory.getLogger(Config.class);
 
-    // Tracks the set of config keys set by the user.  See CNDB-15137
+    // Tracks the set of config keys set by the user, those of nested settings as section.setting.  See CNDB-15137
     public final Set<String> userSetConfigKeys = new HashSet<>();
+
+    /**
+     * @param key the name of a setting as written in the yaml, with the names of its sections:
+     *            {@code json_index.queue_space}. A setting written with its old name is only known by that name.
+     * @return whether the user gave the setting a value, even if it is the default one
+     */
+    public boolean isSetByUser(String key)
+    {
+        return userSetConfigKeys.contains(key);
+    }
 
     public static Set<String> splitCommaDelimited(String src)
     {
@@ -824,6 +834,8 @@ public class Config
     public volatile double range_tombstone_list_growth_factor = 1.5;
 
     public StorageAttachedIndexOptions sai_options = new StorageAttachedIndexOptions();
+
+    public JsonIndexOptions json_index = new JsonIndexOptions();
 
     // HCD-632: renamed following the 4.1 convention, HCD 1.2 sets the old name
     @Replaces(oldName = "aggregation_subpage_size_in_kb", converter = Converters.KIBIBYTES_DATASTORAGE, deprecated = true)

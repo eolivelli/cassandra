@@ -20,6 +20,7 @@ package org.apache.cassandra.locator;
 
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import javax.annotation.Nullable;
 
 import com.google.common.collect.Iterables;
 
@@ -138,6 +139,9 @@ public interface ReplicaPlan<E extends Endpoints<E>, P extends ReplicaPlan<E, P>
     {
         final AbstractBounds<PartitionPosition> range;
         final int vnodeCount;
+        // null for the quorum of the consistency level
+        @Nullable
+        private final Integer readQuorum;
 
         public ForRangeRead(Keyspace keyspace,
                             AbstractReplicationStrategy replicationStrategy,
@@ -147,9 +151,45 @@ public interface ReplicaPlan<E extends Endpoints<E>, P extends ReplicaPlan<E, P>
                             EndpointsForRange contact,
                             int vnodeCount)
         {
+            this(keyspace, replicationStrategy, consistencyLevel, range, candidates, contact, vnodeCount, (Integer) null);
+        }
+
+        /**
+         * A plan that waits for another number of answers than its consistency level asks for.
+         *
+         * @param readQuorum the number of answers to wait for, returned by {@link #readQuorum()}
+         */
+        public ForRangeRead(Keyspace keyspace,
+                            AbstractReplicationStrategy replicationStrategy,
+                            ConsistencyLevel consistencyLevel,
+                            AbstractBounds<PartitionPosition> range,
+                            EndpointsForRange candidates,
+                            EndpointsForRange contact,
+                            int vnodeCount,
+                            int readQuorum)
+        {
+            this(keyspace, replicationStrategy, consistencyLevel, range, candidates, contact, vnodeCount, Integer.valueOf(readQuorum));
+        }
+
+        private ForRangeRead(Keyspace keyspace,
+                             AbstractReplicationStrategy replicationStrategy,
+                             ConsistencyLevel consistencyLevel,
+                             AbstractBounds<PartitionPosition> range,
+                             EndpointsForRange candidates,
+                             EndpointsForRange contact,
+                             int vnodeCount,
+                             @Nullable Integer readQuorum)
+        {
             super(keyspace, replicationStrategy, consistencyLevel, candidates, contact);
             this.range = range;
             this.vnodeCount = vnodeCount;
+            this.readQuorum = readQuorum;
+        }
+
+        @Override
+        public int readQuorum()
+        {
+            return readQuorum == null ? super.readQuorum() : readQuorum;
         }
 
         public AbstractBounds<PartitionPosition> range() { return range; }
@@ -161,7 +201,13 @@ public interface ReplicaPlan<E extends Endpoints<E>, P extends ReplicaPlan<E, P>
 
         public ForRangeRead withContacts(EndpointsForRange newContact)
         {
-            return new ForRangeRead(keyspace, replicationStrategy, consistencyLevel, range, readCandidates(), newContact, vnodeCount);
+            return new ForRangeRead(keyspace, replicationStrategy, consistencyLevel, range, readCandidates(), newContact, vnodeCount, readQuorum);
+        }
+
+        @Override
+        public String toString()
+        {
+            return readQuorum == null ? super.toString() : super.toString() + " with read quorum " + readQuorum;
         }
     }
 
