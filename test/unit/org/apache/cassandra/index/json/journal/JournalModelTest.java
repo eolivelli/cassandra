@@ -1,0 +1,693 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.journal;
+
+import java.io.IOException;
+import java.util.BitSet;
+import java.util.EnumMap;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import org.junit.Test;
+
+import org.apache.cassandra.io.sstable.SSTableId;
+
+import static org.apache.cassandra.index.json.journal.JournalModel.Defect;
+import static org.apache.cassandra.index.json.journal.JournalModel.GENERATION_TARGET;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
+
+/**
+ * Runs {@link JournalModel} against {@link ReferenceState}: the default runs, every defect found by them and by a
+ * fixed case. A failure gives the seed; {@link #main} replays it. The long runs are in {@code JournalModelLongTest},
+ * the share of the default seeds that each defect fails in {@code JournalModelDefectsLongTest}.
+ */
+public class JournalModelTest
+{
+    static final long FIRST_SEED = 1;
+    static final int RUNS = 100;
+    static final int STEPS = 1_000;
+
+    /** A fixed case: it passes without the defect and breaks a rule with it. */
+    private interface Scenario
+    {
+        void run(JournalModel model) throws IOException;
+    }
+
+    private static final Map<Defect, Scenario> SCENARIOS = new EnumMap<>(Defect.class);
+
+    static
+    {
+        SCENARIOS.put(Defect.SPLIT_LOSES_RANGE, model -> assertTrue(model.split(1, 3)));
+        SCENARIOS.put(Defect.ABORT_WINS, model -> {
+            // a flush committed on disk whose abort is read with its record
+            model.writeNow(1);
+            assertTrue(model.flushBegin());
+            assertTrue(model.flushEnd(0, 9));
+            assertTrue(model.sync());
+            model.crash(true, null);
+        });
+        SCENARIOS.put(Defect.GAP_JOINED_WRONGLY, model -> {
+            // two marks of the generation in one epoch
+            assertTrue(model.shardFail(1, false));
+            assertTrue(model.shardFail(2, false));
+            model.writeNow(0);
+            model.writeNow(8);
+        });
+        SCENARIOS.put(Defect.PARTS_APPLIED_TWICE, model -> {
+            model.setPartChance(10);
+            assertTrue(model.streamBegin(0, 5, 2));
+        });
+        SCENARIOS.put(Defect.TRUNCATE_DROPS_PENDING, model -> {
+            // a stream that runs during the truncate survives it
+            model.writeNow(1);
+            flush(model);
+            assertTrue(model.streamBegin(4, 6, 1));
+            truncate(model);
+        });
+        SCENARIOS.put(Defect.MOVE_KEEPS_SEQUENCE, model -> {
+            long built = rebuild(model);
+            assertTrue(model.rebuildSwitch(true));
+            assertTrue(model.buildingShard() == built);
+        });
+        SCENARIOS.put(Defect.START_OFF_BY_ONE, JournalModelTest::entryWithTheStartSequence);
+        SCENARIOS.put(Defect.NO_START_SEQUENCE, JournalModelTest::entryWithTheStartSequence);
+        SCENARIOS.put(Defect.BUILT_NOOP, model -> {
+            model.writeNow(0);
+            flush(model);
+            assertTrue(model.dropLast());
+            assertTrue(model.dropEnd(true));
+            build(model, GENERATION_TARGET, null, 0, 0);
+        });
+        SCENARIOS.put(Defect.ADD_WIDENED, model -> assertTrue(model.streamBegin(0, 2, 1)));
+        SCENARIOS.put(Defect.MARKS_LEAK, model -> {
+            assertTrue(model.shardFail(1, false));
+            model.writeNow(0);
+            flush(model);
+        });
+        SCENARIOS.put(Defect.PENDING_KEEPS_REPLACED, model -> {
+            // a streamed source compacted away before it is built
+            assertTrue(model.streamBegin(0, 2, 1));
+            assertTrue(model.streamEnd(true));
+            model.writeNow(5);
+            flush(model);
+            assertTrue(model.compactionBegin(true));
+            assertTrue(model.compactionEnd(true));
+            assertTrue(model.sourceGone());
+        });
+        SCENARIOS.put(Defect.TRUNCATE_KEEPS_DROPPED_PENDING, model -> {
+            assertTrue(model.streamBegin(0, 2, 1));
+            assertTrue(model.streamEnd(true));
+            truncate(model);
+        });
+        SCENARIOS.put(Defect.BUILT_UNKNOWN_TO_GENERATION, model -> {
+            // a window of a shard being built ends after the rebuild is given up
+            model.setPartChance(0);
+            model.writeNow(0);
+            model.writeNow(1);
+            flush(model);
+            assertTrue(model.dropLast());
+            assertTrue(model.dropEnd(true));
+            long built = rebuild(model);
+            assertTrue(model.windowStart(Target.shard(built), null, ModelTokens.slice(0, 7)));
+            assertTrue(model.windowView(0));
+            assertTrue(model.windowApply(0));
+            assertTrue(model.rebuildAbandon(true));
+            assertTrue(model.windowCommit(0));
+        });
+        SCENARIOS.put(Defect.LWM_EARLY, model -> {
+            // the flush of the later epoch ends first
+            model.writeNow(0);
+            assertTrue(model.flushBegin());
+            model.writeNow(1);
+            assertTrue(model.flushBegin());
+            assertTrue(model.flushEnd(1, 0));
+        });
+        SCENARIOS.put(Defect.RESOLVE_FLUSH_ALWAYS, model -> {
+            // a crash while a flush runs: its sstable is not live
+            model.writeNow(0);
+            assertTrue(model.flushBegin());
+            assertTrue(model.sync());
+            model.crash(true, null);
+        });
+        SCENARIOS.put(Defect.ATTEMPTS_NOT_COUNTED, model -> assertTrue(model.shardFail(1, false)));
+        SCENARIOS.put(Defect.NO_WERELIVE_FROM_BUILT, model -> {
+            // a streamed sstable read by a build, then removed offline while its add is open in the journal read
+            model.setPartChance(0);
+            assertTrue(model.streamBegin(0, 2, 1));
+            SSTableId streamed = model.lastTable();
+            assertTrue(model.streamEnd(true));
+            build(model, GENERATION_TARGET, streamed, 0, 2);
+            assertTrue(model.sync());
+            model.crash(true, streamed);
+        });
+        SCENARIOS.put(Defect.CHECKPOINT_WITHOUT_TRUNCATE, model -> assertTrue(model.truncateStart()));
+        SCENARIOS.put(Defect.CHECKPOINT_WITHOUT_SINCE, model -> assertTrue(model.streamBegin(0, 2, 1)));
+        SCENARIOS.put(Defect.RESOLVE_KEEPS_ABORTED_ENTRIES, model -> {
+            // a stream that runs at a crash: its sstable is not live, and the startup aborts its add
+            assertTrue(model.streamBegin(0, 2, 1));
+            assertTrue(model.sync());
+            model.crash(true, null);
+        });
+        SCENARIOS.put(Defect.MOVE_CAUSE_GAP, model -> {
+            rebuild(model);
+            assertTrue(model.rebuildSwitch(true));
+        });
+        SCENARIOS.put(Defect.SINCE_NEWEST, model -> {
+            // the range entries of two drops join
+            model.writeNow(0);
+            flush(model);
+            assertTrue(model.dropLast());
+            assertTrue(model.dropEnd(true));
+            model.writeNow(1);
+            flush(model);
+            assertTrue(model.dropLast());
+        });
+        SCENARIOS.put(Defect.ADD_REPORT_INCOMPLETE, model -> {
+            // until a stream brings an sstable not indexed
+            for (int i = 0; i < 20 && model.counts().getOrDefault("adds not indexed", 0) == 0; i++)
+            {
+                assertTrue(model.streamBegin(0, 2, 1));
+                assertTrue(model.streamEnd(true));
+            }
+        });
+        SCENARIOS.put(Defect.NOT_INDEXED_IGNORED, model -> {
+            // until an add says that a pending source is not indexed
+            for (int i = 0; i < 20 && model.counts().getOrDefault("adds with sources not indexed", 0) == 0; i++)
+            {
+                assertTrue(model.streamBegin(0, 2, 1));
+                assertTrue(model.streamEnd(true));
+            }
+        });
+        SCENARIOS.put(Defect.DROP_PER_TRANSACTION, model -> {
+            // until a drop of two sstables fails after one has left
+            for (int i = 0; i < 20 && model.counts().getOrDefault("drops failed part way", 0) == 0; i++)
+            {
+                model.writeNow(0);
+                flush(model);
+                model.writeNow(8);
+                flush(model);
+                assertTrue(model.dropIdle());
+                assertTrue(model.dropEnd(false));
+            }
+        });
+        SCENARIOS.put(Defect.REOPEN_REMOVED_SHARD, model -> {
+            // the shard that a waiting switch removes fails and reopens
+            rebuild(model);
+            assertTrue(model.rebuildSwitch(true));
+            assertTrue(model.shardFail(1, false));
+            assertTrue(model.reopen(1));
+        });
+        SCENARIOS.put(Defect.NO_FAILED_SLICE, model -> {
+            shardReopenedDuringAWindowThenSplit(model);
+            model.checkRules();
+            model.quiesce();
+        });
+        SCENARIOS.put(Defect.NO_OPENING, model -> {
+            // a write that began before the shard existed lands in an epoch that the shard did not mark
+            assertTrue(model.writeBegin(2));
+            assertTrue(model.rebuildStart(1));
+            assertTrue(model.sync());
+            long built = model.buildingShard();
+            assertTrue(model.flushBegin());
+            assertTrue(model.writeMemtable());
+            assertTrue(model.writeApply());
+            model.openingEnd(built);
+            build(model, Target.shard(built), null, 0, 7);
+        });
+        SCENARIOS.put(Defect.ONE_VIEW_OF_MARKS, model -> {
+            // a write dropped by the shard whose switch waits, in an epoch that its opening did not mark
+            long built = rebuild(model);
+            model.writeNow(0);
+            flush(model);
+            assertTrue(model.rebuildSwitch(true));
+            assertTrue(model.shardFail(built, false));
+            for (int p = 0; p < ModelTokens.POINTS; p++)
+                model.writeNow(p);
+        });
+        SCENARIOS.put(Defect.ABORTED_DROP_LOSES_ENTRIES, model -> {
+            model.writeNow(0);
+            flush(model);
+            assertTrue(model.dropLast());
+            assertTrue(model.dropEnd(false));
+        });
+        SCENARIOS.put(Defect.WINDOW_DURING_SWITCH, model -> {
+            // the rebuilt shard lacks rows when its switch waits; a window of the generation clears what moved
+            for (int p = 0; p < 4; p++)
+                model.writeNow(p);
+            flush(model);
+            rebuild(model);
+            assertTrue(model.rebuildSwitch(true));
+            if (model.windowStart(GENERATION_TARGET, null, ModelTokens.slice(0, 7)))
+            {
+                assertTrue(model.windowView(0));
+                assertTrue(model.windowApply(0));
+                assertTrue(model.windowCommit(0));
+            }
+            assertTrue(model.sync());
+        });
+        SCENARIOS.put(Defect.ONE_TRUNCATE_INCREASE, model -> {
+            // a window started after the marker timed out, and still running at the late task
+            assertTrue(model.shardFail(1, false));
+            model.writeNow(1);
+            assertTrue(model.reopen(1));
+            assertTrue(model.openingEnd(1));
+            flush(model);
+            SSTableId flushed = model.lastTable();
+            assertTrue(model.truncateStart());
+            assertTrue(model.truncateTimeout(true));
+            assertTrue(model.windowStart(GENERATION_TARGET, flushed, ModelTokens.slice(0, 7)));
+            assertTrue(model.windowView(0));
+            assertTrue(model.truncateBase());
+            finishTruncateTask(model);
+            model.windowApply(0);
+            model.windowCommit(0);
+        });
+        SCENARIOS.put(Defect.NO_REPLACE_LIST, model -> {
+            // the shard that a rebuild replaces is itself replaced by an empty one
+            rebuild(model);
+            assertTrue(model.shardFail(1, true));
+            assertTrue(model.replaceByEmpty(1));
+            assertTrue(model.sync());
+        });
+        SCENARIOS.put(Defect.DROP_ENTRIES_CLEARED, model -> {
+            // a range window over the entries of a drop that has not ended
+            for (int p = 0; p < 4; p++)
+                model.writeNow(p);
+            flush(model);
+            assertTrue(model.dropLast());
+            assertTrue(model.windowStart(GENERATION_TARGET, null, ModelTokens.slice(0, 3)));
+            if (model.windowView(0))
+            {
+                assertTrue(model.windowApply(0));
+                assertTrue(model.windowCommit(0));
+            }
+        });
+    }
+
+    @Test
+    public void testRandomRuns()
+    {
+        for (long seed = FIRST_SEED; seed < FIRST_SEED + RUNS; seed++)
+            new JournalModel(seed, EnumSet.noneOf(Defect.class)).run(STEPS);
+    }
+
+    /**
+     * The default runs find each defect: a seeded bug of the reference state or a rule of the design taken out.
+     */
+    @Test
+    public void testDefectsAreFound()
+    {
+        for (Defect defect : Defect.values())
+            assertTrue(defect + " is not found", firstFailure(EnumSet.of(defect), FIRST_SEED, RUNS, STEPS) >= 0);
+    }
+
+    /**
+     * Each defect has a fixed case, which keeps the rules without it.
+     */
+    @Test
+    public void testFixedCases() throws IOException
+    {
+        assertEquals(EnumSet.allOf(Defect.class), SCENARIOS.keySet());
+        for (Map.Entry<Defect, Scenario> scenario : SCENARIOS.entrySet())
+        {
+            JournalModel model = new JournalModel(0, EnumSet.noneOf(Defect.class));
+            scenario.getValue().run(model);
+            model.checkRules();
+            model.quiesce();
+            try
+            {
+                JournalModel broken = new JournalModel(0, EnumSet.of(scenario.getKey()));
+                scenario.getValue().run(broken);
+                broken.checkRules();
+                broken.quiesce();
+            }
+            catch (JournalModel.Violation e)
+            {
+                continue;
+            }
+            fail("The fixed case of " + scenario.getKey() + " keeps the rules with it");
+        }
+    }
+
+    /**
+     * A shard closed and reopened during a window, then split: the window fails for its slice, although the shards that
+     * serve it at its end have other ids.
+     */
+    @Test
+    public void testShardReopenedDuringAWindowThenSplit()
+    {
+        JournalModel model = new JournalModel(0, EnumSet.noneOf(Defect.class));
+        shardReopenedDuringAWindowThenSplit(model);
+        model.checkRules();
+        assertEquals(1, sourceEntries(model));
+        model.quiesce();
+        assertEquals(List.of(), model.pending());
+    }
+
+    /**
+     * A window of the generation that applies before a switch and ends after it is durable: the ranges moved to the
+     * generation have the sequence of the switch, and stay.
+     */
+    @Test
+    public void testWindowAcrossADurableSwitch()
+    {
+        for (Set<Defect> defects : List.of(EnumSet.noneOf(Defect.class), EnumSet.of(Defect.MOVE_KEEPS_SEQUENCE)))
+        {
+            JournalModel model = new JournalModel(0, defects);
+            model.setPartChance(0);
+            for (int p = 0; p < 4; p++)
+                model.writeNow(p);
+            flush(model);
+            assertTrue(model.dropLast());
+            assertTrue(model.dropEnd(true));
+            long built = rebuild(model);
+            assertTrue(model.windowStart(GENERATION_TARGET, null, ModelTokens.slice(0, 3)));
+            assertTrue(model.windowView(0));
+            assertTrue(model.windowApply(0));
+            assertTrue(model.rebuildSwitch(true));
+            assertTrue(model.sync());
+            assertTrue(model.buildingShard() < 0);
+            assertEquals(built, model.shardAt(0));
+            try
+            {
+                assertTrue(model.windowCommit(0));
+                model.checkRules();
+                model.quiesce();
+                assertTrue(defects.isEmpty());
+            }
+            catch (JournalModel.Violation e)
+            {
+                assertEquals(EnumSet.of(Defect.MOVE_KEEPS_SEQUENCE), defects);
+            }
+        }
+    }
+
+    /**
+     * A shard being built, corrupt, while a drop is open: its empty replacement, a new target, waits for the drop to
+     * end, and its window then reads none of the dropped sstables.
+     */
+    @Test
+    public void testReplaceOfABuildingShardWaitsForTheDrops()
+    {
+        JournalModel model = new JournalModel(0, EnumSet.noneOf(Defect.class));
+        model.setPartChance(0);
+        for (int p = 0; p < 8; p++)
+            model.writeNow(p);
+        flush(model);
+        long built = rebuild(model);
+        assertTrue(model.shardFail(built, true));
+        assertTrue(model.dropLast());
+        assertFalse(model.replaceByEmpty(built));
+        assertFalse(model.rebuildStart(2));
+        model.checkRules();
+        assertTrue(model.dropEnd(true));
+        assertTrue(model.replaceByEmpty(built));
+        assertTrue(model.sync());
+        long fresh = model.buildingShard();
+        assertTrue(fresh != built);
+        assertTrue(model.openingEnd(fresh));
+        build(model, Target.shard(fresh), null, 0, 7);
+        model.checkRules();
+        model.quiesce();
+        assertEquals(List.of(), model.pending());
+    }
+
+    /**
+     * A flush runs at a truncate whose marker the journal cannot make durable: the task empties no shard, and after a
+     * crash that loses the marker, the rows of the flush are still indexed.
+     */
+    @Test
+    public void testTruncateEmptiesOnlyOnceItsMarkerIsDurable() throws IOException
+    {
+        JournalModel model = new JournalModel(0, EnumSet.noneOf(Defect.class));
+        model.setPartChance(0);
+        for (int p = 0; p < 16; p++)
+            model.writeNow(p);
+        assertTrue(model.flushBegin());
+        assertTrue(model.sync());
+        assertTrue(model.journalFail(true));
+        assertTrue(model.truncateStart());
+        assertTrue(model.truncateBase());
+        assertTrue(model.truncateTask());
+        assertFalse(model.truncateTask());
+        model.checkRules();
+        assertTrue(model.flushEnd(0, 0));
+        model.checkRules();
+        model.crash(true, null);
+        model.checkRules();
+        model.quiesce();
+        assertEquals(List.of(), model.pending());
+    }
+
+    /**
+     * A truncate whose marker is cleared at its timeout, its sstables dropped by the base table, then a crash before its
+     * late task: no record read names the truncate, and the shards keep the documents of the rows it removed.
+     */
+    @Test
+    public void testTruncateLostAtACrashBeforeItsLateTask() throws IOException
+    {
+        JournalModel model = new JournalModel(0, EnumSet.noneOf(Defect.class));
+        model.setPartChance(0);
+        for (int p = 0; p < 4; p++)
+            model.writeNow(p);
+        flush(model);
+        assertTrue(model.truncateStart());
+        assertTrue(model.truncateTimeout(true));
+        assertTrue(model.sync());
+        assertTrue(model.truncateBase());
+        model.crash(true, null);
+        model.checkRules();
+        assertEquals(Integer.valueOf(1), model.counts().get("truncates lost at a crash, their task late"));
+        model.quiesce();
+    }
+
+    /**
+     * A drop fails, a rebuilt shard switches and cuts its checked entry, then its sstable is removed offline: the startup
+     * takes the sstable for dropped by the drop, and the shards keep the documents of its rows.
+     */
+    @Test
+    public void testSSTableRemovedOfflineAfterAFailedDropAndASwitch() throws IOException
+    {
+        JournalModel model = new JournalModel(0, EnumSet.noneOf(Defect.class));
+        model.setPartChance(0);
+        for (int p = 0; p < 4; p++)
+            model.writeNow(p);
+        flush(model);
+        SSTableId flushed = model.lastTable();
+        assertTrue(model.dropLast());
+        assertTrue(model.dropEnd(false));
+        build(model, GENERATION_TARGET, null, 0, 15);
+        long built = rebuild(model);
+        build(model, Target.shard(built), null, 0, 7);
+        assertTrue(model.rebuildSwitch(true));
+        assertTrue(model.sync());
+        model.crash(true, flushed);
+        model.checkRules();
+        assertEquals(Integer.valueOf(1), model.counts().get("sstables removed offline after a failed drop"));
+        model.quiesce();
+    }
+
+    /**
+     * A range window of the generation takes its view, a drop removes an sstable it read, and a shard rebuilt after the
+     * drop switches before the window applies: the window indexes the dropped rows in the new shard, whose entry, moved
+     * to the generation, is plain.
+     */
+    @Test
+    public void testWindowAcrossASwitchIndexesADroppedRow()
+    {
+        JournalModel model = new JournalModel(0, EnumSet.noneOf(Defect.class));
+        model.setPartChance(0);
+        for (int p = 0; p < 4; p++)
+            model.writeNow(p);
+        flush(model);
+        assertTrue(model.windowStart(GENERATION_TARGET, null, ModelTokens.slice(0, 7)));
+        assertTrue(model.windowView(0));
+        assertTrue(model.dropLast());
+        assertTrue(model.dropEnd(true));
+        rebuild(model);
+        assertTrue(model.rebuildSwitch(true));
+        assertTrue(model.sync());
+        assertTrue(model.windowApply(0));
+        assertTrue(model.windowCommit(0));
+        model.checkRules();
+        assertTrue(model.counts().containsKey("windows across a switch indexing a dropped row"));
+        model.quiesce();
+    }
+
+    /**
+     * The window notes its start, then takes its view, and the next record adds a range entry with exactly its start
+     * sequence, which its {@code built} must keep.
+     */
+    private static void entryWithTheStartSequence(JournalModel model)
+    {
+        model.setPartChance(0);
+        for (int p = 0; p < 4; p++)
+            model.writeNow(p);
+        flush(model);
+        assertTrue(model.dropLast());
+        assertTrue(model.dropEnd(true));
+        for (int p = 0; p < 4; p++)
+            model.writeNow(p);
+        flush(model);
+        assertTrue(model.windowStart(GENERATION_TARGET, null, ModelTokens.slice(0, 3)));
+        assertTrue(model.dropLast());
+        assertTrue(model.dropEnd(true));
+        assertTrue(model.windowView(0));
+        assertTrue(model.windowApply(0));
+        assertTrue(model.windowCommit(0));
+    }
+
+    private static void shardReopenedDuringAWindowThenSplit(JournalModel model)
+    {
+        // a write that shard 1 drops leaves a gap, which the flush turns into a pending source
+        assertTrue(model.shardFail(1, false));
+        model.writeNow(2);
+        assertTrue(model.reopen(1));
+        assertTrue(model.openingEnd(1));
+        flush(model);
+        model.checkRules();
+        assertEquals(1, sourceEntries(model));
+
+        // the window of the source applies, the shard closes and reopens at its last commit, then splits
+        assertTrue(model.windowStart(true));
+        assertTrue(model.windowView(0));
+        assertTrue(model.windowApply(0));
+        assertTrue(model.shardFail(1, false));
+        assertTrue(model.reopen(1));
+        assertTrue(model.openingEnd(1));
+        assertTrue(model.split(1, 3));
+        assertTrue(model.shardAt(0) != model.shardAt(7));
+        assertTrue(model.windowCommit(0));
+    }
+
+    private static void flush(JournalModel model)
+    {
+        assertTrue(model.flushBegin());
+        assertTrue(model.flushEnd(0, 0));
+    }
+
+    /**
+     * @return the shard built beside shard 1, open
+     */
+    private static long rebuild(JournalModel model)
+    {
+        assertTrue(model.rebuildStart(1));
+        assertTrue(model.sync());
+        long built = model.buildingShard();
+        assertTrue(model.openingEnd(built));
+        return built;
+    }
+
+    private static void build(JournalModel model, Target target, SSTableId source, int from, int to)
+    {
+        assertTrue(model.windowStart(target, source, ModelTokens.slice(from, to)));
+        assertTrue(model.windowView(0));
+        assertTrue(model.windowApply(0));
+        assertTrue(model.windowCommit(0));
+    }
+
+    private static void truncate(JournalModel model)
+    {
+        assertTrue(model.truncateStart());
+        assertTrue(model.truncateBase());
+        finishTruncateTask(model);
+    }
+
+    /**
+     * The task empties the shards once its marker is durable.
+     */
+    private static void finishTruncateTask(JournalModel model)
+    {
+        assertTrue(model.truncateTask());
+        assertTrue(model.sync());
+        assertTrue(model.truncateTask());
+    }
+
+    private static int sourceEntries(JournalModel model)
+    {
+        int count = 0;
+        for (CheckpointEntry entry : model.pending())
+        {
+            if (entry.entry().source() != null)
+            {
+                BitSet points = ModelTokens.points(entry.entry().ranges());
+                assertEquals(ModelTokens.slice(0, 7), points);
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /**
+     * @return the first seed whose run breaks a rule, or -1; a failure of the model itself is thrown
+     */
+    static long firstFailure(Set<Defect> defects, long firstSeed, int runs, int steps)
+    {
+        for (long seed = firstSeed; seed < firstSeed + runs; seed++)
+        {
+            try
+            {
+                new JournalModel(seed, defects).run(steps);
+            }
+            catch (JournalModel.Failure e)
+            {
+                return seed;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * @param enough the number of failures after which the count stops
+     * @return how many of the runs break a rule, at most {@code enough}; a failure of the model itself is thrown
+     */
+    static int failures(Set<Defect> defects, long firstSeed, int runs, int steps, int enough)
+    {
+        int failures = 0;
+        for (long seed = firstSeed; seed < firstSeed + runs && failures < enough; seed++)
+        {
+            try
+            {
+                new JournalModel(seed, defects).run(steps);
+            }
+            catch (JournalModel.Failure e)
+            {
+                failures++;
+            }
+        }
+        return failures;
+    }
+
+    /**
+     * Replays one run: {@code <seed> [steps] [defect...]}.
+     */
+    public static void main(String[] args)
+    {
+        long seed = Long.parseLong(args[0]);
+        int steps = args.length > 1 ? Integer.parseInt(args[1]) : STEPS;
+        Set<Defect> defects = EnumSet.noneOf(Defect.class);
+        for (int i = 2; i < args.length; i++)
+            defects.add(Defect.valueOf(args[i]));
+        new JournalModel(seed, defects).run(steps);
+        System.out.println("Seed " + seed + " passes " + steps + " steps");
+    }
+}
