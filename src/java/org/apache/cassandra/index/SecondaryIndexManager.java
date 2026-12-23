@@ -1953,9 +1953,10 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
      * Tells every index group that {@link Index.Group#observesSSTableTransactions observes the transactions} that a
      * transaction is about to commit, see {@link Index.Group#onSSTablesCommitting}. A group that fails does not stop
      * the transaction: its failure is logged, at most once a minute for a group and an event, and the other groups
-     * are still told, except after an {@link OutOfMemoryError}, which is rethrown. No group runs on an interrupted
-     * thread: an interrupt from before or during the calls, also one in the chain of a failure, is set again after
-     * them.
+     * are still told, except after an {@link OutOfMemoryError}, which is rethrown. The call leaves the interrupt state
+     * of the thread as it found it: no group runs on an interrupted thread, an interrupt from before the calls is set
+     * again after them, and one that arrives during the call of a group, also one in the chain of its failure, is
+     * dropped with a warning, at most once a minute for a group and an event.
      */
     public void onSSTablesCommitting(TimeUUID transactionId,
                                      OperationType operation,
@@ -1986,7 +1987,10 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
         notifyGroups("a cleanup", false, group -> group.onCleanup(keptRanges));
     }
 
-    // no group runs on an interrupted thread: an interrupt from before or during the calls is set again after them
+    // No group runs on an interrupted thread: an interrupt from before the calls is set again after them, and one that
+    // arrives during the call of a group, set by the group or by another thread, is dropped, also when the group
+    // throws an OutOfMemoryError. The threads that commit transactions are stopped by flags and shutdown(), never by an
+    // interrupt, so an interrupt during the call cannot be a request to stop them.
     private void notifyGroups(String event, boolean onlyObservers, Consumer<Index.Group> notification)
     {
         boolean interrupted = Thread.interrupted();
@@ -1997,6 +2001,7 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
                 if (onlyObservers && !group.observesSSTableTransactions())
                     continue;
 
+                boolean interruptInFailure = false;
                 try
                 {
                     notification.accept(group);
@@ -2004,12 +2009,18 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
                 catch (Throwable t)
                 {
                     // once a minute per group and event: a broken group fails every transaction of its table
-                    String key = baseCfs.metadata() + "/" + System.identityHashCode(group) + '/' + event;
-                    NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, key, 1, TimeUnit.MINUTES,
+                    NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, logKey(group, event), 1, TimeUnit.MINUTES,
                                      "An index group of {} failed to handle {}", baseCfs.metadata(), event, t);
-                    interrupted |= inspectAllButInterrupts(t);
+                    interruptInFailure = inspectAllButInterrupts(t);
                 }
-                interrupted |= Thread.interrupted();
+                finally
+                {
+                    if (Thread.interrupted() || interruptInFailure)
+                        NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, logKey(group, event) + "/interrupt", 1,
+                                         TimeUnit.MINUTES, "The thread was interrupted during the call of the index " +
+                                         "group {} of {} for {}: the interrupt is dropped",
+                                         group.getClass().getName(), baseCfs.metadata(), event);
+                }
             }
         }
         finally
@@ -2017,6 +2028,11 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
             if (interrupted)
                 Thread.currentThread().interrupt();
         }
+    }
+
+    private String logKey(Index.Group group, String event)
+    {
+        return baseCfs.metadata() + "/" + System.identityHashCode(group) + '/' + event;
     }
 
     /**

@@ -17,6 +17,7 @@
 package org.apache.cassandra.db.lifecycle;
 
 import java.nio.ByteBuffer;
+import java.nio.channels.ClosedByInterruptException;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
@@ -159,7 +160,6 @@ public class LifecycleTransactionIndexHookTest extends CQLTester
     {
         HookGroup.failure = null;
         HookGroup.abortFailure = null;
-        HookGroup.consumeInterrupt = false;
     }
 
     @Test
@@ -463,7 +463,7 @@ public class LifecycleTransactionIndexHookTest extends CQLTester
     }
 
     @Test
-    public void interruptOfTheHookIsKeptAndTheTransactionCommits()
+    public void interruptOfTheHookIsDroppedAndTheTransactionCommits()
     {
         HookGroup group = createIndexedTable();
         SSTableReader sstable = Iterables.getOnlyElement(writeSSTables(1, 10));
@@ -472,7 +472,7 @@ public class LifecycleTransactionIndexHookTest extends CQLTester
         {
             transaction.obsoleteOriginals();
             transaction.finish();
-            assertTrue(Thread.currentThread().isInterrupted());
+            assertFalse(Thread.currentThread().isInterrupted());
         }
         finally
         {
@@ -653,31 +653,52 @@ public class LifecycleTransactionIndexHookTest extends CQLTester
     }
 
     @Test
-    public void interruptFromBeforeTheHookIsPutBackAfterTheCommit()
+    public void interruptFromBeforeTheHookIsPutBackBeforeTheCommitOfTheLog()
     {
+        // an interrupted thread fails to write the commit of the log, on a table without observers
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        disableCompaction();
+        Assertions.assertThat(commitInterrupted(Iterables.getOnlyElement(writeSSTables(1, 10))))
+                  .hasRootCauseInstanceOf(ClosedByInterruptException.class);
+
+        // and as well on one whose group runs uninterrupted
         HookGroup group = createIndexedTable();
         SSTableReader sstable = Iterables.getOnlyElement(writeSSTables(1, 10));
-        HookGroup.consumeInterrupt = true;
-        try (LifecycleTransaction transaction = getCurrentColumnFamilyStore().getTracker().tryModify(sstable, OperationType.COMPACTION))
+        Assertions.assertThat(commitInterrupted(sstable)).hasRootCauseInstanceOf(ClosedByInterruptException.class);
+        assertCommitting(group, OperationType.COMPACTION, Set.of(sstable), Set.of());
+        assertEquals(List.of(false), group.interruptedAtTheCall);
+        assertEquals(1, group.calls.to("onTransactionAborted").size());
+    }
+
+    /**
+     * @return the failure of the commit of a compaction of the given sstable, which the thread starts interrupted; the
+     * interrupt is still set after the commit
+     */
+    private Throwable commitInterrupted(SSTableReader sstable)
+    {
+        Tracker tracker = getCurrentColumnFamilyStore().getTracker();
+        LifecycleTransaction transaction = tracker.tryModify(sstable, OperationType.COMPACTION);
+        transaction.obsoleteOriginals();
+        transaction.prepareToCommit();
+        Throwable failure;
+        try
         {
-            transaction.obsoleteOriginals();
-            transaction.prepareToCommit();
             Thread.currentThread().interrupt();
-            transaction.commit();
+            failure = Assertions.catchThrowable(transaction::commit);
             assertTrue(Thread.currentThread().isInterrupted());
         }
         finally
         {
             Thread.interrupted();
-            HookGroup.consumeInterrupt = false;
         }
-        assertTrue(live().isEmpty());
-        assertCommitting(group, OperationType.COMPACTION, Set.of(sstable), Set.of());
-        assertEquals(List.of(false), group.interruptedAtTheCall);
+        // the log keeps no COMMIT record, but its state is committed: the abort of the transaction fails
+        Assertions.assertThatThrownBy(transaction::close)
+                  .hasMessageContaining("Attempted to abort a committed operation");
+        return failure;
     }
 
     @Test
-    public void interruptOfAGroupDoesNotReachTheNextOne()
+    public void interruptOfAGroupIsDroppedAndDoesNotReachTheNextOne()
     {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, v int, w int)");
         disableCompaction();
@@ -690,7 +711,7 @@ public class LifecycleTransactionIndexHookTest extends CQLTester
         {
             transaction.obsoleteOriginals();
             transaction.finish();
-            assertTrue(Thread.currentThread().isInterrupted());
+            assertFalse(Thread.currentThread().isInterrupted());
         }
         finally
         {
@@ -862,7 +883,6 @@ public class LifecycleTransactionIndexHookTest extends CQLTester
     {
         public static volatile Throwable failure;
         static volatile Throwable abortFailure;
-        static volatile boolean consumeInterrupt;
 
         private final ColumnFamilyStore baseCfs;
         public final List<String> unexpectedAtTheCall = new CopyOnWriteArrayList<>();
@@ -883,8 +903,6 @@ public class LifecycleTransactionIndexHookTest extends CQLTester
         {
             super.onSSTablesCommitting(transactionId, operation, stream, inputs, outputs, memtable);
             interruptedAtTheCall.add(Thread.currentThread().isInterrupted());
-            if (consumeInterrupt)
-                Thread.interrupted();
             Set<SSTableReader> live = ImmutableSet.copyOf(baseCfs.getLiveSSTables());
             Set<SSTableReader> compacting = baseCfs.getTracker().getCompacting();
             if (memtable != null)

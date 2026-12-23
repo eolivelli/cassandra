@@ -23,6 +23,7 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiConsumer;
 
+import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Sets;
@@ -55,6 +56,7 @@ import org.jboss.byteman.contrib.bmunit.BMUnitRunner;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -96,7 +98,22 @@ import static org.junit.Assert.assertTrue;
                            targetMethod = "finished",
                            targetLocation = FaultPointRule.AT_ENTRY,
                            condition = FlushIndexHookTest.OF_A_FLUSH_OF_THE_TEST_KEYSPACE,
-                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" + FlushIndexHookTest.AFTER_COMMIT + "\")") })
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    FlushIndexHookTest.AFTER_COMMIT + "\")"),
+                   @BMRule(name = "an interrupt after the readers are opened, before the call of the indexes",
+                           targetClass = "org.apache.cassandra.io.sstable.SSTableMultiWriter",
+                           isInterface = true,
+                           targetMethod = "openResult",
+                           targetLocation = "AT EXIT",
+                           condition = FlushIndexHookTest.OF_A_FLUSH_OF_THE_TEST_KEYSPACE + " && " +
+                                       "org.apache.cassandra.db.FlushIndexHookTest.interruptBeforeTheCall",
+                           action = "Thread.currentThread().interrupt()"),
+                   @BMRule(name = "the interrupt state at the end of a flush",
+                           targetClass = "org.apache.cassandra.db.ColumnFamilyStore$Flush",
+                           targetMethod = "run",
+                           // before the flush signals its end, which the test waits for
+                           targetLocation = "AT INVOKE decrement",
+                           action = "org.apache.cassandra.db.FlushIndexHookTest.flushEnded()") })
 public class FlushIndexHookTest extends CQLTester
 {
     // called by the flush itself, not by the call of the indexes
@@ -108,8 +125,19 @@ public class FlushIndexHookTest extends CQLTester
     static final String COMMIT = "the commit of the transaction of a flush of the test keyspace";
     static final String AFTER_COMMIT = "after the commit of the transaction of a flush of the test keyspace";
 
+    // whether the test interrupts the flush thread once its readers are opened, just before the call of the indexes
+    public static volatile boolean interruptBeforeTheCall;
+    // whether a flush thread was left interrupted at the end of a flush
+    private static volatile boolean interruptedAtTheEndOfAFlush;
+
     @Rule
     public FaultRule faultRule = new FaultRule();
+
+    public static void flushEnded()
+    {
+        if (Thread.currentThread().isInterrupted())
+            interruptedAtTheEndOfAFlush = true;
+    }
 
     private final List<SSTableAddedNotification> added = new CopyOnWriteArrayList<>();
     private final INotificationConsumer addedConsumer = (notification, sender) -> {
@@ -121,6 +149,8 @@ public class FlushIndexHookTest extends CQLTester
     public void clearFailures()
     {
         HookGroup.failure = null;
+        interruptBeforeTheCall = false;
+        interruptedAtTheEndOfAFlush = false;
     }
 
     @Test
@@ -297,7 +327,7 @@ public class FlushIndexHookTest extends CQLTester
     }
 
     @Test
-    public void interruptOfAGroupDoesNotFailTheFlush()
+    public void interruptOfAGroupIsDroppedAndDoesNotFailTheFlush()
     {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, v int, w int, x int)");
         disableCompaction();
@@ -316,6 +346,7 @@ public class FlushIndexHookTest extends CQLTester
         for (int key = 0; key < 100; key++)
             execute("INSERT INTO %s (k, v, w, x) VALUES (?, ?, ?, ?)", key, key, key, key);
         flush();
+        assertFalse(interruptedAtTheEndOfAFlush);
         assertEquals(List.of(false), group.interruptedAtTheCall);
         assertCommitting(group, live());
         ColumnFamilyStore legacyIndex = cfs.indexManager.getIndexByName(legacy).getBackingTable().get();
@@ -323,6 +354,36 @@ public class FlushIndexHookTest extends CQLTester
         assertTrue(legacyIndex.getTracker().getView().flushingMemtables.isEmpty());
         assertRows(execute("SELECT k FROM %s WHERE w = 7"), row(7));
         assertRows(execute("SELECT k FROM %s WHERE x = 7"), row(7));
+    }
+
+    @Test
+    public void interruptFromBeforeTheCallFailsTheFlushAsWithoutObservers()
+    {
+        // a table without observers
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        disableCompaction();
+        writeRows(100);
+        Throwable withoutObservers = flushInterrupted();
+        boolean interruptedAtTheEndWithoutObservers = interruptedAtTheEndOfAFlush;
+        interruptedAtTheEndOfAFlush = false;
+
+        HookGroup group = createIndexedTable();
+        writeRows(100);
+        Throwable failure = flushInterrupted();
+        // the groups run uninterrupted, and the commits that follow see the interrupt and fail in the same way
+        assertEquals(Throwables.getRootCause(withoutObservers).getClass(), Throwables.getRootCause(failure).getClass());
+        assertEquals(List.of(false), group.interruptedAtTheCall);
+        assertAborted(group, false);
+        assertEquals(interruptedAtTheEndWithoutObservers, interruptedAtTheEndOfAFlush);
+    }
+
+    private Throwable flushInterrupted()
+    {
+        interruptBeforeTheCall = true;
+        Throwable failure = Assertions.catchThrowable(this::flush);
+        interruptBeforeTheCall = false;
+        assertNotNull(failure);
+        return failure;
     }
 
     private HookGroup createIndexedTable()

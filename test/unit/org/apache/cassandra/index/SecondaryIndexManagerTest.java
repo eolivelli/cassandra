@@ -32,6 +32,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
 import com.google.common.collect.Sets;
 import org.junit.After;
 import org.junit.AfterClass;
@@ -65,6 +67,7 @@ import org.apache.cassandra.utils.KillerForTests;
 import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.concurrent.Refs;
 import org.apache.cassandra.utils.concurrent.UncheckedInterruptedException;
+import org.assertj.core.api.Assertions;
 import org.mockito.Mockito;
 
 import static org.junit.Assert.assertEquals;
@@ -946,27 +949,125 @@ public class SecondaryIndexManagerTest extends CQLTester
     }
 
     @Test
-    public void interruptOfAGroupIsKeptAndTheOtherGroupsAreTold()
+    public void interruptOfAGroupIsDroppedAndTheOtherGroupsAreTold() throws Throwable
     {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
         SecondaryIndexManager manager = getCurrentColumnFamilyStore().indexManager;
-        List<InterruptedGroup> groups = List.of(new InterruptedGroup(), new InterruptedGroup(), new InterruptedGroup());
+        // two groups throw an interrupt, one interrupts the thread
+        List<InterruptedGroup> groups = List.of(new InterruptedGroup(),
+                                                new SelfInterruptingGroup(),
+                                                new InterruptedGroup());
         for (InterruptedGroup group : groups)
             register(manager, stubIndex("interrupted_" + groups.indexOf(group)), group);
 
-        TimeUUID id = TimeUUID.Generator.nextTimeUUID();
-        try
-        {
-            manager.onSSTablesCommitting(id, OperationType.COMPACTION, null, List.of(), List.of(), null);
-            assertTrue(Thread.currentThread().isInterrupted());
-        }
-        finally
-        {
-            Thread.interrupted();
-        }
+        withLogAppender(SecondaryIndexManager.class, appender -> {
+            try
+            {
+                manager.onSSTablesCommitting(TimeUUID.Generator.nextTimeUUID(), OperationType.COMPACTION, null,
+                                             List.of(), List.of(), null);
+                assertFalse(Thread.currentThread().isInterrupted());
+            }
+            finally
+            {
+                Thread.interrupted();
+            }
+            List<String> warnings = new ArrayList<>();
+            for (ILoggingEvent event : appender.list)
+            {
+                if (event.getLevel() == Level.WARN)
+                    warnings.add(event.getFormattedMessage());
+            }
+            assertEquals(3, warnings.size());
+            for (InterruptedGroup group : groups)
+            {
+                String name = group.getClass().getName();
+                assertTrue(warnings.toString(), warnings.stream().anyMatch(w -> w.contains("group " + name + " of")));
+            }
+        });
         // no group runs on an interrupted thread
         for (InterruptedGroup group : groups)
             assertEquals(List.of(false), group.interruptedAtTheCall);
+    }
+
+    @Test
+    public void interruptFromBeforeTheCallIsSetAgainAfterIt() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        SecondaryIndexManager manager = getCurrentColumnFamilyStore().indexManager;
+        InterruptedGroup group = new InterruptedGroup()
+        {
+            @Override
+            void interrupt()
+            {
+            }
+        };
+        register(manager, stubIndex("observer"), group);
+
+        withLogAppender(SecondaryIndexManager.class, appender -> {
+            try
+            {
+                Thread.currentThread().interrupt();
+                manager.onSSTablesCommitting(TimeUUID.Generator.nextTimeUUID(), OperationType.COMPACTION, null,
+                                             List.of(), List.of(), null);
+                assertTrue(Thread.currentThread().isInterrupted());
+            }
+            finally
+            {
+                Thread.interrupted();
+            }
+            for (ILoggingEvent event : appender.list)
+                assertFalse(event.getFormattedMessage(), event.getLevel() == Level.WARN);
+        });
+        assertEquals(List.of(false), group.interruptedAtTheCall);
+    }
+
+    @Test
+    public void interruptOfAGroupThatRunsOutOfMemoryIsDropped()
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        SecondaryIndexManager manager = getCurrentColumnFamilyStore().indexManager;
+        InterruptedGroup group = new InterruptedGroup()
+        {
+            @Override
+            void interrupt()
+            {
+                Thread.currentThread().interrupt();
+                throw new OutOfMemoryError("a group out of memory");
+            }
+        };
+        register(manager, stubIndex("out_of_memory"), group);
+        // the default handler of an OutOfMemoryError stops the process: this one only rethrows it
+        BiConsumer<Throwable, Boolean> handler = JVMStabilityInspector.getGlobalErrorHandler();
+        JVMStabilityInspector.setGlobalErrorHandler((t, uncaught) -> {
+            if (t instanceof OutOfMemoryError)
+                throw (OutOfMemoryError) t;
+        });
+        try
+        {
+            for (boolean interruptedBefore : new boolean[]{ false, true })
+            {
+                try
+                {
+                    if (interruptedBefore)
+                        Thread.currentThread().interrupt();
+                    Assertions.assertThatThrownBy(() -> manager.onSSTablesCommitting(TimeUUID.Generator.nextTimeUUID(),
+                                                                                    OperationType.COMPACTION, null,
+                                                                                    List.of(), List.of(), null))
+                              .isInstanceOf(OutOfMemoryError.class);
+                    // only an interrupt from before the call is left on the thread
+                    assertEquals(interruptedBefore, Thread.currentThread().isInterrupted());
+                }
+                finally
+                {
+                    Thread.interrupted();
+                }
+            }
+        }
+        finally
+        {
+            JVMStabilityInspector.setGlobalErrorHandler(handler);
+        }
+        assertEquals(List.of(false, false), group.interruptedAtTheCall);
     }
 
     @Test
@@ -985,7 +1086,7 @@ public class SecondaryIndexManagerTest extends CQLTester
         try
         {
             manager.onSSTablesCommitting(TimeUUID.Generator.nextTimeUUID(), OperationType.COMPACTION, null, List.of(), List.of(), null);
-            assertTrue(Thread.currentThread().isInterrupted());
+            assertFalse(Thread.currentThread().isInterrupted());
         }
         finally
         {
@@ -1102,9 +1203,23 @@ public class SecondaryIndexManagerTest extends CQLTester
         {
             super.onSSTablesCommitting(transactionId, operation, stream, inputs, outputs, memtable);
             interruptedAtTheCall.add(Thread.currentThread().isInterrupted());
+            interrupt();
+        }
+
+        void interrupt()
+        {
             InterruptedException interrupt = new InterruptedException("a wait of the group");
             interrupt.initCause(new FSReadError("a read of the group", (Throwable) null));
             throw new RuntimeException(interrupt);
+        }
+    }
+
+    private static class SelfInterruptingGroup extends InterruptedGroup
+    {
+        @Override
+        void interrupt()
+        {
+            Thread.currentThread().interrupt();
         }
     }
 

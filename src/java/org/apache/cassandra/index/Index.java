@@ -1466,10 +1466,13 @@ public interface Index
          * before the commit of its log failed, and for a flush that fails after its transaction committed but before
          * its sstables reached the tracker; after a restart, the live sstables tell which side won. A flush whose
          * sstables reached the tracker reports no abort, even if it fails later. A failure of this method is logged
-         * and ignored, assertion errors included; the method never runs on an interrupted thread, and an interrupt is
-         * put back on the thread once the transaction has committed, for a flush once all its memtables are flushed;
-         * only an {@link OutOfMemoryError} fails the transaction. A group can be told of a transaction that began
-         * before its first index was registered.
+         * and ignored, assertion errors included; only an {@link OutOfMemoryError} fails the transaction. The method
+         * never runs on an interrupted thread: an interrupt from before the call is set again right after the groups,
+         * so the transaction goes on as on a table without observers, and an interrupt that arrives during the call,
+         * set by this method or by another thread, or that is in the chain of its failure, is dropped with a warning;
+         * nobody interrupts these threads to cancel them, and a group that wants to stop work of its own needs its own
+         * means. A group can be told of a transaction
+         * that began before its first index was registered.
          *
          * @param transactionId the id of the transaction
          * @param operation the type of the operation

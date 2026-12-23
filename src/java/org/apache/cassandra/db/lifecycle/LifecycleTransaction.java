@@ -273,18 +273,8 @@ public class LifecycleTransaction extends Transactional.AbstractTransactional im
         // accumulate must be null if we have been used correctly, so fail immediately if it is not
         maybeFail(accumulate);
 
-        // an interrupt from before or during the call of the indexes is put back after the commit, which an interrupted
-        // thread cannot write
-        boolean interrupted = tellIndexesOfCommit();
-        try
-        {
-            return commitLogAndChanges();
-        }
-        finally
-        {
-            if (interrupted)
-                Thread.currentThread().interrupt();
-        }
+        tellIndexesOfCommit();
+        return commitLogAndChanges();
     }
 
     private Throwable commitLogAndChanges()
@@ -376,30 +366,24 @@ public class LifecycleTransaction extends Transactional.AbstractTransactional im
      * observe the transactions has nobody to tell. The originals with another reader of the same sstable, as early
      * open and index summary redistribution make, are neither removed nor added: a transaction with only these tells
      * nothing.
-     *
-     * @return whether the thread was interrupted before or during the call of the indexes, when they were called; it is
-     * no longer interrupted
      */
-    private boolean tellIndexesOfCommit()
+    private void tellIndexesOfCommit()
     {
         if (isOffline())
-            return false;
+            return;
 
         SecondaryIndexManager indexManager = tracker.cfstore.indexManager;
         if (!indexManager.observesSSTableTransactions())
-            return false;
+            return;
 
         // readers are equal when they are of the same sstable; the current versions of the inputs are still referenced
         Set<SSTableReader> inputs = copyOf(filterIn(logged.obsolete, originals));
         Set<SSTableReader> outputs = copyOf(filterOut(logged.update, originals));
         if (inputs.isEmpty() && outputs.isEmpty())
-            return false;
+            return;
 
         indexesToldOfCommit = true;
-        boolean wasInterrupted = Thread.currentThread().isInterrupted();
         indexManager.onSSTablesCommitting(log.id(), log.opType(), null, inputs, outputs, null);
-        // the manager leaves the thread interrupted if it was, or if a group was
-        return Thread.interrupted() || wasInterrupted;
     }
 
     private Throwable runOnCommitHooks(Throwable accumulate)

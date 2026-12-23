@@ -1412,8 +1412,6 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
         final FutureTask<CommitLogPosition> postFlushTask;
         final PostFlush postFlush;
         final boolean truncate;
-        // an interrupt that the call of the indexes cleared, set again once every memtable of this flush is done
-        private boolean interruptedByIndexes;
 
         private Flush(boolean truncate)
         {
@@ -1504,9 +1502,6 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
             }
             finally
             {
-                if (interruptedByIndexes)
-                    Thread.currentThread().interrupt();
-
                 if (logger.isTraceEnabled())
                     logger.trace("Flush task {}@{} signaling post flush task", hashCode(), name);
 
@@ -1624,8 +1619,7 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
                     if (cfs.indexManager.observesSSTableTransactions())
                     {
                         toldId = txn.opId();
-                        if (tellIndexesOfFlush(cfs, memtable, txn, flushResults))
-                            interruptedByIndexes = true;
+                        tellIndexesOfFlush(cfs, memtable, txn, flushResults);
                     }
                 }
                 catch (Throwable t)
@@ -1724,14 +1718,11 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
          * Tells the index groups that observe the transactions of the table that the flush of a memtable commits, after
          * its sstables are written and before the writers and the transaction commit, also when it wrote none. The
          * sstables are not in the tracker yet, and the memtable is still among its flushing memtables.
-         *
-         * @return whether the thread was interrupted before or during the call; the interrupt is cleared, since an
-         * interrupted thread cannot write the transaction log
          */
-        private boolean tellIndexesOfFlush(ColumnFamilyStore cfs,
-                                           Memtable memtable,
-                                           LifecycleTransaction txn,
-                                           List<SSTableMultiWriter> writers)
+        private void tellIndexesOfFlush(ColumnFamilyStore cfs,
+                                        Memtable memtable,
+                                        LifecycleTransaction txn,
+                                        List<SSTableMultiWriter> writers)
         {
             List<SSTableReader> outputs = new ArrayList<>(writers.size());
             for (SSTableMultiWriter writer : writers)
@@ -1743,8 +1734,6 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
                 }
             }
             cfs.indexManager.onSSTablesCommitting(txn.opId(), OperationType.FLUSH, null, List.of(), outputs, memtable);
-            // the groups run uninterrupted, and the interrupt of any of them is set again after the last one
-            return Thread.interrupted();
         }
 
         /**
