@@ -307,13 +307,77 @@ the path are **one atomic step** ([section 4.5](02-DOCUMENT-MODEL.md)).
   base read counts for the directory of the sstable it reads, not for the one of the shard. While a directory is
   stalled, no refresh entry of a key with sstables there is started. It stays in its lane; when it carries an epoch, the
   flush does not wait for it and leaves a gap.
-- **The text parsed at once is limited**, because a parsed tree takes about 10 times its text. Before it parses a
-  document a thread takes a permit for the bytes of its text from `parse_space`, and returns it with the document; a
-  text larger than the whole space is parsed alone. The permit is taken before the shard's writer is touched and is
-  held for one document only, so no thread that holds one waits for another. Permits are granted in the order of the
-  requests, so small texts do not overtake a large one for ever. When a directory stalls, the permits held inside it are
-  given back, so they cannot stop the other threads. A permit is returned once: a thread whose permit was given back
-  returns nothing.
+- **The documents built at once are limited**, because a parsed tree takes several times its text, and the description
+  of the document with the Lucene fields that the engine makes of it up to 470 times. The engine makes those fields
+  while the description is still held, so both count. Measured on JDK 21 with references of 4 bytes (compressed oops)
+  and of 8 bytes; the 16 bytes for the hash of an array or an object are in the tree, so hashing adds nothing:
+
+  | Text | Tree, with the decoded characters | Description and its Lucene fields |
+  | :--- | :--- | :--- |
+  | records of about 100 bytes, 3.5 MB, limits at their maximum | 35 / 42 MB, 10 / 12 times the text | 98 / 138 MB |
+  | arrays nested 998 deep, 0.5 MB | 15 / 17 MB, 30 / 34 times | 16 / 21 MB |
+  | objects of 9 numbers, 1.8 MB, limits at their maximum | 55 / 69 MB, 30 / 37 times | 124 / 173 MB |
+  | 20 KB, 10,000 digits | 0.08 / 0.12 MB | 7.0 / 9.3 MB |
+  | 40 KB, 10,000 numbers at a sort path | 1.1 / 1.3 MB | 9.5 / 12.8 MB |
+  | 1 MB, 250,000 numbers at a sort path, limits at their maximum | 27 / 32 MB | 236 / 315 MB |
+  | 16 MB, strings of 100 characters, limits at their maximum | 58 / 61 MB | 136 / 176 MB |
+
+  An indexed value takes up to 700 bytes with references of 4 bytes and 930 with references of 8: its terms, the element
+  of its array and its `_any` term, each also as a Lucene field. A scalar at a sort path takes up to 260 and 350 bytes
+  more. The strings add at most 3 times their bytes. The key, its `_id` fields and the missing sort keys add up to 23 KB
+  with a key of 64 KB and 64 sort paths, 29 KB with references of 8 bytes. While the text is parsed, the parser's
+  buffers and the decoded characters take up to 6 times the text when it is one long string that is not Latin-1.
+
+  Before it parses a document an indexer thread takes **one permit for the heap of the tree and of the description**, a
+  bound that needs only the length of the text and the limits, and returns it with the document. With `b` bytes of text,
+  `P` = `max_parsed_values`, `I` = `max_indexed_values` and `s` sort paths, in bytes:
+
+  | | References of 4 bytes | References of 8 bytes |
+  | :--- | :--- | :--- |
+  | tree, with the decoded characters and the peak of the parse | min(32 × `b`, 6 × `b` + 200 × `P`) | min(38 × `b`, 6 × `b` + 280 × `P`) |
+  | description and its Lucene fields | 3 × `b` + 780 × min(`I`, `b`/2) + 280 × min(`s` × `I`, `P`, `b`/2) + 12,000 + 200 × `s` | 3 × `b` + 1,050 × min(`I`, `b`/2) + 380 × min(`s` × `I`, `P`, `b`/2) + 14,000 + 280 × `s` |
+
+  A value takes at least two bytes of text. The node chooses the set at startup by the size of a reference that the
+  JVM uses. The bound and the space are `long`: they pass 2^31 bytes. The bounds were compared with 90 texts,
+  from 2 bytes to 16 MB, at the default limits and at their maximum, with keys of up to 64 KB and up to 64 sort paths:
+  none is above them. The worst share of the bound that a shape reaches:
+
+  | Part | References of 4 bytes | References of 8 bytes |
+  | :--- | :--- | :--- |
+  | tree | 93%: arrays nested 998 deep | 97%: objects of 9 numbers |
+  | description | 89%: 250,000 numbers at paths of 64 bytes | 88%: the same |
+  | description, with a sort path | 88%: 250,000 numbers | 87%: the same |
+  | description of a tiny document, key of 64 KB, 64 sort paths | 88% | 85% |
+
+  Vectors and analyzed text are not in the bound: each gets its term with its phase. The space is **`parse_space`
+  bytes of heap**. A document whose bound is above the whole space is parsed alone. Documents without a sort path that
+  fit at once, however many threads there are, with references of 4 bytes and the default `parse_space`:
+
+  | Text | Bound, default limits | 4 GB heap (120 MiB of space) | 31 GB heap (930 MiB) | Bound, maximum limits | 4 GB | 31 GB |
+  | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+  | 1 KB | 0.44 MB | 287 | 2,231 | 0.44 MB | 287 | 2,231 |
+  | 10 KB | 4.3 MB | 29 | 228 | 4.3 MB | 29 | 228 |
+  | 100 KB | 11 MB | 11 | 86 | 43 MB | 2 | 22 |
+  | 1 MB | 37 MB | 3 | 26 | 230 MB | alone | 4 |
+  | 4 MB | 64 MB | 1 | 15 | 281 MB | alone | 3 |
+  | 16 MB | not indexed | | | 389 MB | alone | 2 |
+
+  With references of 8 bytes the bounds are 1.2 to 1.35 times as large. So the default limits stop no thread of a
+  small heap (4 threads) up to 500 KB of text. With the limits at their maximum one document can take more than the
+  space: 459 MB with sort paths, 572 MB with references of 8 bytes, on a heap of any size. `CREATE INDEX` warns when the
+  bound of a document of `max_document_bytes` with 64 sort paths is above 256 MB.
+
+  The permit is taken before the shard's writer is touched and is held for one document only, so no thread that holds
+  one waits for another. Permits are granted in the order of the requests, so small texts do not overtake a large one
+  for ever. When a directory stalls, the permits held inside it are given back, so they cannot stop the other threads. A
+  permit is returned once: a thread whose permit was given back returns nothing.
+- **Validation has a space of its own** on the coordinator, of the same size as `parse_space` and without a setting of
+  its own. `Index.validate` parses client input on the thread of the request: before it parses a text it takes a permit
+  for the bound of the tree alone, peak of the parse included, since it makes no description, in the order of the
+  requests, and it returns it when the document is accepted or rejected. It waits at most the time left of the request;
+  then the write is refused with `OverloadedException`, before anything is sent. Indexer threads never hold these
+  permits, so a stuck disk on their side cannot hold client writes. A text over `max_document_bytes` is rejected without
+  a permit.
 - A queue has four lanes: entries of a memtable being flushed, live writes, refresh entries, then build, stream and
   rescan entries. Two entries of one key can therefore be applied out of their arrival order. That is safe: write
   entries are compared by version, refresh entries read the base row when they are applied, and a purge replacement
@@ -360,8 +424,9 @@ executor runs the smallest merges first, with a slot reserved for them, under on
 Near-real-time, as in OpenSearch. A shared scheduler refreshes each serving shard every `refresh_interval_ms` (default
 1000) when it has at least `refresh_min_bytes` pending, and in any case every `refresh_max_interval_ms` (default
 5000): a shard that receives a trickle does not produce a tiny segment per second. A shard that is being built is
-refreshed by memory only: when its share of `indexing_buffer_space` or `version_map_space` is used, which also
-refreshes a serving shard early. A search never refreshes. A write becomes visible to index queries after its time in
+refreshed by memory only: when a quarter of its share of `indexing_buffer_space` or its share of `version_map_space` is
+used, which also refreshes a serving shard early. It is a quarter because the engine writes a segment itself, without a
+refresh, before the whole share of the buffer is used, and may do so from half of it on. A search never refreshes. A write becomes visible to index queries after its time in
 the queue, plus the refresh (one to five seconds with the defaults), on each replica independently. Metrics expose the
 queue delay and the refresh lag.
 
@@ -790,7 +855,8 @@ million documents, 30 shards):
 | Budgets: indexer queues, Lucene indexing buffers, version maps, search and aggregation space, vector budgets when a vector index exists | settings; [section 20](09-OPERATIONS.md) has the one table with their sum, without and with vectors | |
 | Memtables (not the index's) | a quarter of the heap by default | 7.8 GB |
 | Live-document bitsets | 2 bits per document per open reader generation, cloned when a segment receives a deletion after a refresh (a 5 GiB segment: about 0.6 MB per clone, at most one per segment per refresh). **Grows with the index**: the accepted exception. With vectors, also the live set of the vector stores, one bit per stored vector: 20 MB for 125 million. Metric: `LiveDocsBytes` | 0.2–0.8 GB |
-| Parsed trees of the indexer threads | about 10 × `parse_space`, 1% of the heap | 0.3 GB |
+| Parsed trees and descriptions of the indexer threads | at most `parse_space` (section 6.3), 2.9% of the heap, or one document that is larger: 459 MB with the limits at their maximum, 572 MB with references of 8 bytes | at most 1.0 GB |
+| Parsed trees of validation on the coordinator | the same for its own space, without descriptions; the largest tree is 146 MB, 166 MB with references of 8 bytes | at most 1.0 GB |
 | Reader state | per segment and field: 0.5–1 MB per segment with 200 dedicated paths, about a tenth of that with 20; about 50 MB per shard with 200; doubled during a generation build. The example is for 200 | 1.5–3 GB |
 | Vector stores, searchers and visited sets included | [section 14.2](07-SEARCH.md) | |
 | Per query | candidates of one page; node-wide budgets for search merges, aggregations and vector filters | inside the budgets |
@@ -892,8 +958,9 @@ What happens in the base table without telling the index:
   trigger.
 - Merges keep the token sort; they take Lucene's sorted merge path, whose CPU cost is part of the measurements.
 - **Rate and threads.** `merge_threads` and `merge_throughput` are the index's own ([section 20](09-OPERATIONS.md)),
-  with one limiter per data directory. Index merges and sstable compaction reserve disk space from the same accounting
-  of the data directory, so the two cannot both count the same free space.
+  with one limiter per data directory. The merges that mostly give back the space of the other parts after a split, and
+  forced merges, do not have the live share. Index merges and sstable compaction reserve disk space from the same
+  accounting of the data directory, so the two cannot both count the same free space.
 
 ### 8.2 Operations
 
@@ -928,12 +995,14 @@ What happens in the base table without telling the index:
 - `nodetool rebuild_index` does the same as `nodetool json_index rebuild` without a range. The index answers false to
   `shouldBuildBlocking()`, otherwise the index manager would build it on every stream and import; the manager
   therefore hands the request to the index ([section 13](10-PROJECT.md)) instead of doing nothing.
+- **`system."IndexInfo"`**, the table of the built indexes of a node, never lists a JSON index, built or not: read
+  `json_index_status` instead. The `BuiltIndexes` attribute of the table's MBean lists a JSON index while it serves.
 - **Virtual tables**, in `system_views`, each about the node that answers. The partition key is (`keyspace_name`,
   `table_name`) unless the key says otherwise; the clustering columns follow it:
 
 | Table | Key | Columns |
 | :--- | :--- | :--- |
-| `json_index_status` | …, `index_name` | the readiness view of [section 5.1](03-CQL.md): `state`, `reason` (that of a definition conflict included), `queryable`, `generation`, `format`, `progress`, `estimated_end`, `usable_at_local_quorum` (the datacenters where it is) |
+| `json_index_status` | …, `index_name` | the readiness view of [section 5.1](03-CQL.md): `state`, `reason` (that of a definition conflict or of a table that breaks a rule included), `queryable`, `generation`, `format`, `progress`, `estimated_end`, `usable_at_local_quorum` (the datacenters where it is) |
 | `json_index_tables` | … | switches: `disabled`, `reads_disabled`, `paused`, `purge_suspended`, `overrides` (a map); journal: `journal_state`, `journal_copies`, `format_written`, `orphaned_directories`; content: `unindexed_percent`, `covered_sstables`, `pending_sstables`, `open_epochs`, `oldest_gap`, `gaps_need_restart`, `checked_builds`; documents: `recheck`, `truncated`, `placeholders`, `late`, `rejected` |
 | `json_index_generations` | …, `generation` | `state`, `format`, `path_indexes`, `shards`, `progress` |
 | `json_index_shards` | …, `generation`, `shard` | `start_token`, `end_token`, `directory`, `state` (building, serving, opening, failed, paused), `failure_reason`, `attempts`, `documents`, `pending_documents`, `segments`, `size`, `queue_delay_ms`, `pressure`, `refresh_lag_ms`, `has_gap`, `build_progress` |

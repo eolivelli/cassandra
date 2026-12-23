@@ -53,7 +53,8 @@ replica deserializes it.
   compares the nonces with its schema only, since it does not use the index.
 - **Unknown index.** A replica that does not know the index yet, or no longer, deserializes the expression as
   unresolvable and fails the read when it executes it, with `INDEX_NOT_AVAILABLE` and one rate-limited log line. The
-  coordinator treats this reason as retriable on another replica.
+  coordinator treats this reason as retriable on another replica. An expression that the replica cannot parse, after its
+  fingerprint was accepted, fails in the same way.
 - The expression is built by the index on coordinators and on replicas, through **two entry points**: that of a CQL
   statement, `Index.customExpressionFor`, takes plain JSON; `Index.customExpressionForReplica`, for a value read from a
   message, requires the fingerprint ([section 5.2](03-CQL.md)). The second is a change to the deserialization of row
@@ -96,7 +97,7 @@ sent to such a peer. A replica that does not know them does not know the index e
 | Parameter | On | Content |
 | :--- | :--- | :--- |
 | `INDEX_READ_REQUEST` | the request | row limit of this replica, byte limit of this replica, time elapsed since the query started (for `"refresh": "wait_for"`, [section 6.4](04-WRITE-PATH.md)) |
-| `INDEX_READ_RESULT` | the successful answer | **stop position**: a token, or "ranges complete"; sub-ranges **not indexed**; sub-ranges **incomplete** (section 10.6), at most 1,000 of each |
+| `INDEX_READ_RESULT` | the successful answer | **stop position**: a token, or "ranges complete"; sub-ranges **not indexed**; sub-ranges **incomplete** (section 10.6), at most 1,000 of each; time the request was **queued**, from its arrival at the replica until it ran |
 
 These parameters travel in the header of the message, which must fit its first frame (128 KiB). So the replica merges
 adjacent sub-ranges of a list and, above 1,000, joins the nearest ones: it reports more than necessary, never less.
@@ -107,7 +108,10 @@ Later versions only append fields; a reader ignores the bytes after those it kno
 | Parameter | Fields |
 | :--- | :--- |
 | `INDEX_READ_REQUEST` | row limit, byte limit, elapsed milliseconds: unsigned vints |
-| `INDEX_READ_RESULT` | one byte, 0 for "ranges complete" or 1 for a stop token, then that token; the sub-ranges not indexed, then those incomplete: each list is its size, an unsigned vint, and for each sub-range `(left, right]` its two tokens. A token is written by `Token.serializer` |
+| `INDEX_READ_RESULT` | one byte, 0 for "ranges complete" or 1 for a stop token, then that token; the sub-ranges not indexed, then those incomplete: each list is its size, an unsigned vint, and for each sub-range `(left, right]` its two tokens. A token is written by `Token.serializer`; then queued milliseconds, an unsigned vint |
+
+The byte limit is in bytes of `Row.dataSize()`, summed over the rows. The replica stops by this measure, and the
+coordinator reserves and releases the rows it holds by the same one.
 
 An answer to a request that carried the first parameter always carries the second; without it the attempt is
 treated as failed.
@@ -465,9 +469,10 @@ after reconciliation, so replica filtering protection is not involved.
   entries nor the byte limit cuts them. Other cuts do not affect sort keys, which are computed from the parsed
   document, and a legacy cell (`_recheck` with `_doc`) has a valid key: both are sorted normally.
 - **Documents without a usable score.** A BM25 sort leaves out the documents without indexed text (placeholders,
-  rejected documents, documents over `max_document_bytes`) and a note counts them. Placeholders beyond
-  `max_recheck_rows` make their slices not indexed, as for a sort, so that another replica is searched after a crash. A
-  text cut by `max_analyzed_tokens` is returned with the score of its indexed tokens ([section 14.1](07-SEARCH.md)).
+  rejected documents, documents over `max_document_bytes` or `max_parsed_values`) and a note counts them. Placeholders
+  beyond `max_recheck_rows` make their slices not indexed, as for a sort, so that another replica is searched after a
+  crash. A text cut by `max_analyzed_tokens` is returned with the score of its indexed tokens ([section
+  14.1](07-SEARCH.md)).
 - **Bound.** Two budgets per request, each of `max_recheck_rows` (default 1,000), so that one cannot use up the other:
   - documents without a key. Placeholders beyond it make their slices not indexed, as in section 10.3. The cut
     and rejected documents beyond it, or left when `max_recheck_bytes` (default 64 MiB) of such rows have been read, are
@@ -662,13 +667,19 @@ returns to service within that time.
 
 **Gossiped status.** The five existing codes, through `IndexStatusManager`; nothing new is added to gossip. The JSON
 index **manages its own build status** (`Index.managesOwnBuildStatus()`, [section 13](10-PROJECT.md)):
-`SecondaryIndexManager` runs a short initialization task and does not mark the index built or failed when it ends.
+`SecondaryIndexManager` runs a short initialization task and does not mark the index built or failed when it ends. The
+index must report *building* in `register`, before that task: the manager ignores a report made before the index is
+registered, and until the first report the status is `UNKNOWN` for the other nodes (which try the node) and a query on
+this one fails with `INDEX_NOT_AVAILABLE`. When the task fails, the index reports *failed*. A report of the status the
+index already has is not sent again. For an index that manages its own status the default `isQueryable` accepts a
+replica only when it is built or its status is unknown. The status is not persisted: `system."IndexInfo"` has no entry
+for a JSON index, and after a restart the index reports *building* again, then its state.
 
 | State of the index on the node | Code | Reason a client sees |
 | :--- | :--- | :--- |
 | starting, first build, more than `max_unindexed_percent` waiting for a first build or after a bootstrap | `FULL_REBUILD_STARTED` | `INDEX_BUILD_IN_PROGRESS` |
 | serving | `BUILD_SUCCEEDED` | |
-| disabled, failed, journal not writable, format not readable, lost a definition conflict ([section 5.1](03-CQL.md)) | `BUILD_FAILED` | `INDEX_NOT_AVAILABLE` |
+| disabled, failed, journal not writable, format not readable, lost a definition conflict ([section 5.1](03-CQL.md)), on a table that breaks a rule ([section 2](01-ARCHITECTURE.md)) | `BUILD_FAILED` | `INDEX_NOT_AVAILABLE` |
 | dropped | `DROPPED`: the entry is removed | |
 
 The real state and its reason are in `system_views.json_index_status` ([section 8.2](04-WRITE-PATH.md)).
@@ -770,12 +781,13 @@ it, every valid document), an optional `token()` range. Rejected: other selected
   the load.
 - Ranges reported incomplete follow section 10.4: another replica, else a warning, or a failure with `"strict": true`.
 
-**Count.** `SELECT json_index_count(doc) FROM t WHERE expr(...)` returns the number of index documents that match
-the filter, summed over the segments. It is approximate: it reflects the refresh lag, stale and `_late` entries
-([section 7](04-WRITE-PATH.md)), the one replica read per range, and the candidates that the matcher would reject
-(lossy strings, `_trunc` documents, placeholders). A text over `max_document_bytes` is counted even when it is not
-valid JSON, since it is not parsed. `SELECT count(*)` is checked against the base rows and bounded
-([section 5.2](03-CQL.md)); it is still subject to guarantee 2.
+**Count.** `SELECT json_index_count(doc) FROM t WHERE expr(...)` returns the number of index documents that match the
+filter, summed over the segments. It is approximate: it reflects the refresh lag, stale and `_late` entries ([section
+7](04-WRITE-PATH.md)), the one replica read per range, and the candidates that the matcher would reject (lossy strings,
+`_trunc` documents, placeholders, and the numbers with the same nearest `double` as the bound of a range, when that is
+an integer of magnitude 2^53 or more within the `long` range, or 2^63: [section 4.4](02-DOCUMENT-MODEL.md)). A text over
+`max_document_bytes` or `max_parsed_values` is counted even when it is not valid JSON, since it is not parsed. `SELECT
+count(*)` is checked against the base rows and bounded ([section 5.2](03-CQL.md)); it is still subject to guarantee 2.
 
 - **Without a filter no posting is read**: per segment, the live documents inside the request's doc-id intervals are
   counted from the live-document bits, or from the segment's counters when it lies wholly inside. Only a segment that
@@ -795,9 +807,9 @@ valid JSON, since it is not parsed. `SELECT count(*)` is checked against the bas
 - **Coordinator bound.** The request names `shard_size` (default `size × 1.5 + 10`, as OpenSearch); the
   coordinator fails it when replicas × `shard_size` exceeds `aggregation_max_buckets`, and holds the partial
   results under `search_merge_space`.
-- **Approximate by default**, for the same reasons as the count, and because documents over `max_document_bytes`
-  contribute nothing and documents with more than `max_indexed_values` values at the path only the first ones: the
-  response returns their number.
+- **Approximate by default**, for the same reasons as the count, and because documents over `max_document_bytes` or
+  `max_parsed_values` contribute nothing and documents with more than `max_indexed_values` values at the path only the
+  first ones: the response returns their number.
 - **`"verify": true`.** The replica reads every matching row, drops what the matcher rejects and aggregates the
   values of the stored JSON. One base read per match, on `aggregation_threads` in parallel, in token order: refused when
   the estimated matches exceed `verify_max_rows` (default 1,000,000 cluster-wide, about 62,000 reads per node on a
@@ -847,7 +859,8 @@ path.
   contribute only in part or not at all.
 - `value_count`, `sum`, `min`, `max`, `avg` and `cardinality` return `{"value": x}`. Without any value `min`, `max`,
   `avg` and the percentiles are `null`, the others 0. A `min` or `max` over dates is `{"value": {"$date": n}}`.
-- Terms buckets are in descending order of `doc_count`, ties by key. A key is the JSON value itself, with its type; a
-  date is `{"$date": n}`.
+- Terms buckets are in descending order of `doc_count`, ties by key: in the order of the sort keys ([section
+  4.7](02-DOCUMENT-MODEL.md)), so numbers in numeric order, with strings compared on all the bytes of the bucket. A key
+  is the JSON value itself, with its type; a date is `{"$date": n}`.
 - Histogram buckets are in ascending order of key, and empty ones are not returned.
   More than `aggregation_max_buckets` buckets in all fail the request with `INDEX_RESULT_TOO_LARGE`.

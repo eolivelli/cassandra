@@ -70,6 +70,14 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   `CreateIndexStatement` writes their defaults and the creation nonce ([section 9.3](05-BUILDS-LIFECYCLE.md)) into the
   options (a change, [section 13](10-PROJECT.md)). There is no `ALTER INDEX`: changing one of them is a new index.
   The other settings are node-wide; those marked "override" there can also be set per table.
+- **The default of a frozen option never changes in a later release, and its range never narrows.** An equal existing
+  index is found by comparing complete options, so `CREATE CUSTOM INDEX IF NOT EXISTS` without a name, which an
+  application may run at every start, stays a no-op after an upgrade.
+  An option that a later release adds is absent from the indexes created before it, and reads as its default there,
+  also in the comparison.
+- **An equal existing index is searched before the statement rules and the limits of the index class**, so none of them
+  refuses such a statement. `secondary_indexes_enabled`, the thresholds of `IndexGuardrails`, which this class does not
+  have, and the ranges of the options are checked before the search.
 - **Ranges**, checked at `CREATE INDEX` with those of [section 4.5](02-DOCUMENT-MODEL.md): `max_paths` 0 – 1,000,
   `max_exact_bytes` 64 – 8,192, `sort_key_bytes` 16 – 1,024. An unknown option or a malformed value is an error.
 - Two `CREATE INDEX` statements racing on two coordinators can both pass a check that depends on the other (same path,
@@ -77,7 +85,11 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   built, reports `BUILD_FAILED`, and its reason is in `system_views.json_index_status` of every node. It stays failed
   if the winner is dropped later: the operator drops and recreates it. Two document indexes: the lowest id wins too, and
   the loser owns no directory and handles no write, but it is built when the winner is dropped
-  ([section 2](01-ARCHITECTURE.md)).
+  ([section 2](01-ARCHITECTURE.md)). Two statements with the same index **name** leave one index: the options of the
+  later statement win as a whole, nonce included, on every node ([section 9.3](05-BUILDS-LIFECYCLE.md)).
+  A sort path and a vector index accepted at once on the same path follow the rule of the lowest id too, and the builder
+  of documents and `Index.validate` also ignore the losing index: its path is not a sort path, or not a vector path. A
+  losing vector index does not count for the vector paths when the winner is dropped either, until it is created again.
 - `CREATE INDEX` returns when the schema has propagated, before anything is built. `system_views.json_index_status`
   shows, per index and node, state, generation, format, progress, estimated end and reason, and per index a summary:
   "usable at `LOCAL_QUORUM` in datacenter X" ([section 8.2](04-WRITE-PATH.md)).
@@ -95,6 +107,8 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
 - lists are compared as **sets** of normalized entries: order and spaces do not matter. A duplicate is an error, and
   so is a path that is both in `sort_paths` and in `dedicated_paths`: a sort path is already dedicated. A path of
   `dedicated_paths` can become a sort path later, through a path index with `sortable`;
+- a path cannot be both a sort path and the path of a vector index: the statement that would make it so is rejected,
+  whichever of the two comes first;
 - an entry longer than `max_path_length`, or with more segments than `max_depth`
   ([section 4.5](02-DOCUMENT-MODEL.md)), is an error: no accepted document has a value there. A `*` counts as one
   segment and, like an array position, no character;
@@ -113,7 +127,9 @@ SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"address.city": "Rome", "age
 
 - A `?` inside the JSON literal is text, not a bind marker.
 - A null, unset or empty value is an `InvalidRequestException`.
-- The JSON is read by the parser of [section 4.3](02-DOCUMENT-MODEL.md). A duplicate key anywhere in it is an error.
+- The JSON is read by the parser of [section 4.3](02-DOCUMENT-MODEL.md). A duplicate key anywhere in it is an error, and
+  so is a lone surrogate, in a name or in a string: replaced by U+FFFD, as in a document that bypassed validation, it
+  would match rows that hold that character.
 - The value sent to the replicas, fingerprint included, must fit **65,535 bytes**, the internode encoding of a custom
   expression. The coordinator checks the final bytes, since the serializer checks them only with an assertion. About
   65,000 are usable, cursor and query vector included.
@@ -202,14 +218,18 @@ rejects them with an error that names the feature, as it does the keys of later 
 - **Empty lists**: `$in: []` and `$or: []` match nothing; `$nin: []`, `$and: []` and `{}` match every valid document;
   `$all: []` is an error, as in the Data API.
 - **The parser works in this order**, on the coordinator and on the replicas:
-  1. the whole text is parsed and every part is checked, also a part that step 3 removes. The limits below are checked
-     by the coordinator only, since they are node-wide settings;
+  1. the whole text is parsed and every part is checked, also a part that step 3 removes: duplicate keys first, then
+     `v`, then the other keys. Two checks are made by the coordinator only. The limits below are node-wide settings: a
+     replica applies their maxima. The paths of vector indexes depend on the schema, which can differ for a moment: on a
+     replica such a path is an ordinary one, whose documents are candidates by their "cut at" term ([section
+     4.5](02-DOCUMENT-MODEL.md)), and the matcher decides;
   2. `$not` is pushed down to the operators (below);
   3. constants are **simplified away**: `{}`, the empty lists above, and `$exists` on `_id`, which every row has. A
      condition that matches every valid document is dropped from a conjunction and makes a disjunction match every
      valid document; one that matches nothing is dropped from a disjunction and makes a conjunction match nothing. A
-     conjunction or disjunction of one filter is that filter. What is left is a filter without constants, or one
-     constant;
+     conjunction or disjunction of one filter is that filter; groups of the same kind are not merged. What is left is a
+     filter without constants, or one constant. Beside it the parser gives every condition on `_id`, those removed
+     included, because their literals are checked against the key type (section 5.4);
   4. the `_id` clauses that give a point read are taken from the result (section 5.4).
 
 **Paths** in a filter, a sort and the options are in the Data API's escaped form (the key of a `$match` is a path list,
@@ -228,10 +248,15 @@ segment. The path `""` is an error. A segment that starts with `$` is an error, 
 
 | Limit | Default | Counts |
 | :--- | :--- | :--- |
-| `max_in_values` | 100 | values of one `$in`, `$nin` or `$all` |
-| `max_filter_properties` | 64 | operators in the filter as written, each implicit `$eq` included |
+| `max_in_values` | 100, at most 1,000 | values of one `$in`, `$nin` or `$all` |
+| `max_filter_properties` | 64, at most 100 | operators in the filter as written, each implicit `$eq` included |
 | `max_filter_objects` | 256, at most 1,000 | filter objects as written, empty ones included: the value of `filter`, each member of an `$and` or `$or`, the operand of each `$not` |
 | `max_filter_depth` | 16 | nested `$and`, `$or`, `$not`, as written; one directly in `filter` has depth 1 |
+
+A replica applies the largest values that the settings allow, as constants: 1,000 values in a list, 100 operators and
+1,000 filter objects, which also bound the depth as written to 1,000. A parsed filter has therefore at most 100
+conditions on any node and, since a group has at least two members, at most 99 levels of groups: code that goes through
+it can be recursive.
 
 **Sort.** `{"age": -1, "name": 1}`, or `[{"age": -1}, {"name": 1}]` for clients that do not keep the order of members.
 Each object of the array has one member.
@@ -256,7 +281,8 @@ A row whose document is null, invalid or deleted matches **nothing**, negations 
 
 **Errors** are `InvalidRequestException`s raised on the coordinator. On a replica the expression is parsed when it is
 executed, never while the message is deserialized, so a replica that cannot evaluate it answers with a failure
-instead of dropping the message; an index the replica does not know fails with `INDEX_NOT_AVAILABLE`. The index has
+instead of dropping the message; an index the replica does not know fails with `INDEX_NOT_AVAILABLE`, and so does an
+expression that the replica cannot parse although its coordinator could: another replica may. The index has
 three `RequestFailureReason` codes of its own: `INDEX_OVERLOADED`, `INDEX_RESULT_TOO_LARGE`,
 `INDEX_RANGE_INCOMPLETE` (a change, [section 13](10-PROJECT.md); older peers decode an unknown code as `UNKNOWN`).
 
@@ -459,7 +485,7 @@ shard of the old generation is written, every operand type and every negation.
 | `$ne`, `$nin` | `U −` the set of terms |
 | `$gt`, `$gte`, `$lt`, `$lte` | `R` on the typed fields `s:_id`, `d:_id` with `l:_id`, `b:_id`, `t:_id`, for the types below that have an order |
 | `$exists` | constant: a row always has its key |
-| a null operand, `$size`, `$all`, `$match`, a path below `_id` | an error |
+| a null operand, also inside a list, `$size`, `$all`, `$match`, a path below `_id` | an error |
 
 **Literals.** Equality is byte equality of the serialized key, in the index and in the matcher. The literal is
 converted to the key type from its **text**, not from its canonical number. A literal of another kind than the table
@@ -476,8 +502,10 @@ request, as a range bound too. A range on a type marked "equality only" is an er
 | `boolean` | boolean | false before true |
 | `timestamp` | `{"$date": n}` | by time |
 | `uuid`, `timeuuid` | `{"$uuid": ".."}` or a string | equality only |
-| `date`, `time`, `inet`, and every other type that CQL writes as a quoted string | string with what CQL has between the quotes: `"2026-12-22"`, `"127.0.0.1"` | equality only |
+| `date`, `time`, `inet` | string with what CQL has between the quotes: `"2026-12-22"`, `"127.0.0.1"` | equality only |
 | `blob`, tuples, frozen collections and user-defined types | string with the CQL literal: `"0xcafe"`, `"(1, 'a')"`, `"[1, 2]"` | equality only |
+| geometric and date range types | string with the CQL literal, its quotes included, or its bytes: `"'POINT(1 1)'"`, `"'[2026 TO 2027]'"`, `"0x01.."` | equality only |
+| any other custom type | string with its bytes: `"0xcafe"` | equality only |
 
 - **`float` and `double`**: the key, and a literal compared with it, first take the key type. The typed fields and the
   order use the exact value of the result, as a `double`, through steps 2 to 4 of
@@ -485,16 +513,29 @@ request, as a range bound too. A range on a type marked "equality only" is an er
   key 9007199254740993 stands for 9007199254740992, in a range as in an equality.
 - In `after`, a number, the key included, can also be written `{"$number": "<text>"}`
   ([section 10.4](06-READ-PATH.md)): the text is read as that number would be.
-- The CQL literal of the last row is parsed as a term of the key type, up to the end of the string. It holds
-  constants only: a function call, a cast, a bind marker or `null` is an error.
-- A literal that gives an empty key (`""` for `text`, `"0x"` for `blob`) selects nothing: a partition key is never
-  empty.
+- A CQL literal is parsed as a term of the key type, up to the end of the string, with at most 32 levels of brackets.
+  It holds constants only: a function call, a cast, an operation, a bind marker or `null` is an error.
+- **A literal gives the same key on every node**, whatever its clock, time zone, locale and network are. An `inet` is an
+  IPv4 or IPv6 address in ASCII, without a scope, never the name of a host. A `timestamp` inside another type is its
+  milliseconds, or a date and time with `Z` or a numeric offset: `"('2026-12-22T10:00:00Z')"`. The other forms that CQL
+  accepts (`'now'`, `'2026-12-22'`, the name of a zone) are errors. Both rules hold at any level of a tuple, a
+  collection or a user-defined type.
+- The key is validated by its type, as in an `INSERT`. A key over 65,535 bytes is an error.
+- A literal that gives an empty key (`""` for `text`, `uuid`, `timeuuid` and `inet`, `"0x"` for `blob`) is equal to no
+  key, since a partition key is never empty: `$eq` and `$in` select nothing with it, `$ne` and `$nin` exclude nothing.
+  As a bound, `""` is below every key.
 - **Keys that a literal cannot name.** `NaN`, the infinities, and a `varint` or `decimal` that is unrepresentable by
   [section 4.4](02-DOCUMENT-MODEL.md): outside the `double` range, or with a text longer than `max_number_length`. The
   indexer and the matcher classify the text of the key (`toString()` of the `BigInteger` or `BigDecimal`) with the
   same function as a literal. These keys are selected with a CQL restriction. In the order they behave as
   unrepresentable numbers: outside every range, after all numbers in a sort. `-0.0` is ordered as 0, but is not equal
-  to it: JSON's `-0.0` selects it.
+  to it: JSON's `-0.0` selects it. A `decimal` whose own text is too long can be named by a shorter form
+  (`111..1e-99`): equality finds it, ranges do not. A `decimal` literal whose scale does not fit an `int`
+  (`1e-99999999999`) is an error. A key with a null component cannot be named by a literal that writes the `null`. In a
+  user-defined type the field can be left out, which gives the same key, as in CQL; a tuple with fewer components is
+  another key than one with nulls. A `decimal` key can have a scale and no digits: it behaves as an unrepresentable
+  number. A `text` key can have bytes that are not well-formed UTF-8 (`61c080`), which no literal gives. The typed field
+  and the order of a `text` or `ascii` key use its bytes as they are, so it is in ranges and sorts like any other.
 - Equality on a text key is exact at any length; ranges and sort use its prefix, as for any string.
 
 ### 5.5 Analyzers on paths
@@ -630,4 +671,6 @@ Differences from the Data API:
     applied;
   - `max_indexed_values` (10,000, array elements included) is an additional limit: the Data API bounds properties
     and array lengths only;
+  - `max_parsed_values` (100,000, the content of `_id`, reserved fields and vectors included) is another: it bounds the
+    memory of a parsed document;
   - a text with more tokens than `max_analyzed_tokens` is accepted (section 5.5).

@@ -14,11 +14,13 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# JSON index: design overview (draft 12)
+# JSON index: design overview (draft 13)
 
-Status: **draft 12, nothing implemented**. The design is written against the goal of **billions of documents in one
-table**. Every number in it is an estimate until the measurements of [section 6.7](04-WRITE-PATH.md) exist, except where
-it says "measured": those come from small test programs on Lucene 9.8 and jvector, on one machine.
+Status: **draft 13, implementation of the first milestones in progress**; the index cannot be created yet. Draft 13 is
+draft 12 with what the implementation and its reviews changed so far. The design is written against the goal of
+**billions of documents in one table**. Every number in it is an estimate until the measurements of [section
+6.7](04-WRITE-PATH.md) exist, except where it says "measured": those come from small test programs on Lucene 9.8 and
+jvector, on one machine.
 
 This document introduces the design and connects its parts. The details are in ten documents; section numbers are
 shared by all of them.
@@ -355,7 +357,10 @@ A few mechanisms carry most of the design; each is defined once and used in seve
 
 ## Open points
 
-- **Draft 12 follows a narrow re-verification** of the merge backlog, the journal and builds, and the range reads.
+- **Draft 12 followed a narrow re-verification** of the merge backlog, the journal and builds, and the range reads.
+- **Draft 13 follows the code**: the document model, the format of the documents, the query language, the engine and
+  the first changes of shared code are implemented and reviewed, and each corrected the text where it was wrong or
+  silent. The write path, the read path, builds and operations are not implemented yet.
 - **Two parts are backed by executable models**, run on random interleavings: the journal with its gaps and builds
   ([sections 9.1, 9.3](05-BUILDS-LIFECYCLE.md)), and the rules of range reads ([section 10.3](06-READ-PATH.md)). They do
   not cover:
