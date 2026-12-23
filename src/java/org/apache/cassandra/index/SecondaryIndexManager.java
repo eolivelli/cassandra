@@ -38,6 +38,8 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -89,6 +91,7 @@ import org.apache.cassandra.db.WriteContext;
 import org.apache.cassandra.db.WriteOptions;
 import org.apache.cassandra.db.WriteOrigin;
 import org.apache.cassandra.db.compaction.CompactionManager;
+import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.db.filter.ClusteringIndexSliceFilter;
 import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.filter.DataLimits;
@@ -108,6 +111,8 @@ import org.apache.cassandra.db.rows.RowDiffListener;
 import org.apache.cassandra.db.rows.Rows;
 import org.apache.cassandra.db.rows.Unfiltered;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
+import org.apache.cassandra.dht.Range;
+import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.Index.IndexBuildingSupport;
@@ -127,10 +132,12 @@ import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.Indexes;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.pager.SinglePartitionPager;
+import org.apache.cassandra.streaming.StreamOperation;
 import org.apache.cassandra.tracing.Tracing;
 import org.apache.cassandra.transport.ProtocolVersion;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JVMStabilityInspector;
+import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.concurrent.AsyncPromise;
 import org.apache.cassandra.utils.concurrent.Future;
 import org.apache.cassandra.utils.concurrent.ImmediateFuture;
@@ -943,6 +950,30 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
     }
 
     /**
+     * Reports that an index that {@linkplain Index#managesOwnBuildStatus() manages its own build status} is building,
+     * and so cannot be queried. Called by the index. Does nothing yet.
+     */
+    public void reportIndexBuilding(Index index)
+    {
+    }
+
+    /**
+     * Reports that an index that {@linkplain Index#managesOwnBuildStatus() manages its own build status} is built, and
+     * so can be queried. Called by the index. Does nothing yet.
+     */
+    public void reportIndexBuilt(Index index)
+    {
+    }
+
+    /**
+     * Reports that the build of an index that {@linkplain Index#managesOwnBuildStatus() manages its own build status}
+     * failed. Called by the index. Does nothing yet.
+     */
+    public void reportIndexFailed(Index index)
+    {
+    }
+
+    /**
      * Marks the specified index as removed.
      *
      * @param index the index to be removed
@@ -1110,6 +1141,17 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
                                   .filter(index -> index.getBackingTable().isEmpty()),
                            index -> index.getBlockingFlushTask(baseCfsMemtable),
                            null);
+    }
+
+    /**
+     * Same as {@link #flushAllNonCFSBackedIndexesBlocking(Memtable)}, for a flush that can tell the indexes whether its
+     * sstable writers have finished. The supplier is not passed on yet.
+     *
+     * @param sstablesWritten whether the sstable writers of this flush have finished, successfully or not
+     */
+    public void flushAllNonCFSBackedIndexesBlocking(Memtable baseCfsMemtable, BooleanSupplier sstablesWritten)
+    {
+        flushAllNonCFSBackedIndexesBlocking(baseCfsMemtable);
     }
 
     /**
@@ -1411,6 +1453,21 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
         }
 
         return selected;
+    }
+
+    /**
+     * Same as {@link #getBestIndexQueryPlanFor(RowFilter)}, for a caller that knows whether the query reads a single
+     * partition. The flag is not passed on to the groups yet.
+     *
+     * @param rowFilter RowFilter of the command to be executed
+     * @param singlePartition whether the plan is for a single-partition read
+     * @return the best available index query plan for the row filter, or {@code null} if none of the registered indexes
+     * can support the command.
+     */
+    @Nullable
+    public Index.QueryPlan getBestIndexQueryPlanFor(RowFilter rowFilter, boolean singlePartition)
+    {
+        return getBestIndexQueryPlanFor(rowFilter);
     }
 
     private static boolean hasAnalyzerOnContains(Index.QueryPlan plan, RowFilter rowFilter)
@@ -1743,6 +1800,70 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
                 return true;
         }
         return false;
+    }
+
+    /**
+     * @return true if at least one index group must be told of the rows that a compaction merges or drops, see
+     * {@link Index.Group#requiresCompactionCallbacks}
+     */
+    public boolean requiresCompactionCallbacks()
+    {
+        for (Index.Group group : indexGroups.values())
+        {
+            if (group.requiresCompactionCallbacks())
+                return true;
+        }
+        return false;
+    }
+
+    /**
+     * Tells every index group that a transaction is about to commit, see {@link Index.Group#onSSTablesCommitting}. A
+     * group that fails does not stop the transaction: its failure is logged, and the other groups are still told,
+     * except after an {@link OutOfMemoryError}, which is rethrown.
+     */
+    public void onSSTablesCommitting(TimeUUID transactionId,
+                                     OperationType operation,
+                                     @Nullable StreamOperation stream,
+                                     Collection<SSTableReader> inputs,
+                                     Collection<SSTableReader> outputs,
+                                     @Nullable Memtable memtable)
+    {
+        notifyGroups("the commit of a transaction",
+                     group -> group.onSSTablesCommitting(transactionId, operation, stream, inputs, outputs, memtable));
+    }
+
+    /**
+     * Tells every index group that a transaction aborted, see {@link Index.Group#onTransactionAborted}. The failure of
+     * a group is handled as in {@link #onSSTablesCommitting}.
+     */
+    public void onTransactionAborted(TimeUUID transactionId)
+    {
+        notifyGroups("the abort of a transaction", group -> group.onTransactionAborted(transactionId));
+    }
+
+    /**
+     * Tells every index group that a cleanup succeeded, see {@link Index.Group#onCleanup}. The failure of a group is
+     * handled as in {@link #onSSTablesCommitting}.
+     */
+    public void onCleanup(Collection<Range<Token>> keptRanges)
+    {
+        notifyGroups("a cleanup", group -> group.onCleanup(keptRanges));
+    }
+
+    private void notifyGroups(String event, Consumer<Index.Group> notification)
+    {
+        for (Index.Group group : indexGroups.values())
+        {
+            try
+            {
+                notification.accept(group);
+            }
+            catch (Throwable t)
+            {
+                logger.error("An index group of {} failed to handle {}", baseCfs.metadata(), event, t);
+                JVMStabilityInspector.inspectThrowable(t);
+            }
+        }
     }
 
     /**
@@ -2152,6 +2273,17 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
                                  indexes.values().stream().filter(indexFilter).collect(Collectors.toSet()),
                                  false);
         }
+    }
+
+    /**
+     * Registers a task to run first when the index managers of the process are shut down. Called by an index that has
+     * threads or files of its own. Does nothing yet: the task is not kept.
+     *
+     * @return a handle that removes the task when it is run, for an index that is dropped or closed
+     */
+    public static Runnable registerShutdownTask(Runnable task)
+    {
+        return () -> {};
     }
 
     @VisibleForTesting

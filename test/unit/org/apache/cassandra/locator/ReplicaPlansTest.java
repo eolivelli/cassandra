@@ -41,7 +41,9 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.dht.Murmur3Partitioner;
+import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.index.Index;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.KeyspaceParams;
 import org.apache.cassandra.schema.Tables;
@@ -49,6 +51,7 @@ import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.service.reads.NeverSpeculativeRetryPolicy;
 import org.jboss.byteman.contrib.bmunit.BMRule;
 import org.jboss.byteman.contrib.bmunit.BMUnitRunner;
+import org.mockito.Mockito;
 
 import static org.apache.cassandra.db.ConsistencyLevel.ANY;
 import static org.apache.cassandra.locator.Replica.fullReplica;
@@ -62,6 +65,7 @@ import static org.apache.cassandra.locator.ReplicaUtils.R1;
 import static org.apache.cassandra.locator.ReplicaUtils.assertEquals;
 import static org.apache.cassandra.locator.ReplicaUtils.tk;
 import static org.apache.cassandra.locator.ReplicaUtils.trans;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.Assert.assertTrue;
 
 @RunWith(BMUnitRunner.class)
@@ -241,6 +245,56 @@ public class ReplicaPlansTest
         return fullReplica(ep, R1);
     }
 
+
+    @Test
+    public void testRangeReadQuorum()
+    {
+        Keyspace ks = ks(ImmutableSet.of(EP1, EP2, EP3), ImmutableMap.of("DC1", "3"));
+        EndpointsForRange candidates = EndpointsForRange.of(full(EP1), full(EP2), full(EP3));
+        EndpointsForRange contacts = EndpointsForRange.of(full(EP1), full(EP2));
+
+        ReplicaPlan.ForRangeRead plan = new ReplicaPlan.ForRangeRead(ks, ks.getReplicationStrategy(), ConsistencyLevel.QUORUM,
+                                                                     ReplicaUtils.FULL_BOUNDS, candidates, contacts, 1);
+        assertThat(plan.readQuorum()).isEqualTo(2);
+        assertThat(plan.withContacts(candidates).readQuorum()).isEqualTo(2);
+
+        ReplicaPlan.ForRangeRead degraded = new ReplicaPlan.ForRangeRead(ks, ks.getReplicationStrategy(), ConsistencyLevel.QUORUM,
+                                                                         ReplicaUtils.FULL_BOUNDS, candidates, contacts, 1, 1);
+        assertThat(degraded.readQuorum()).isEqualTo(1);
+        assertThat(degraded.withContacts(candidates).readQuorum()).isEqualTo(1);
+        assertThat(degraded.toString()).isEqualTo(plan + " with read quorum 1");
+    }
+
+    @Test
+    public void testMaybeMergeWithIndexQueryPlan()
+    {
+        Keyspace ks = ks(ImmutableSet.of(EP1, EP2, EP3, EP4), ImmutableMap.of("DC1", "3"));
+        Index.QueryPlan indexQueryPlan = Mockito.mock(Index.QueryPlan.class, Mockito.CALLS_REAL_METHODS);
+
+        ReplicaPlan.ForRangeRead left = rangeRead(ks, 0, 10, full(EP1), full(EP2));
+        ReplicaPlan.ForRangeRead sameReplicas = rangeRead(ks, 10, 20, full(EP1), full(EP2));
+        ReplicaPlan.ForRangeRead otherReplicas = rangeRead(ks, 10, 20, full(EP3), full(EP4));
+
+        for (Index.QueryPlan plan : new Index.QueryPlan[]{ null, indexQueryPlan })
+        {
+            ReplicaPlan.ForRangeRead expected = ReplicaPlans.maybeMerge(ks, ConsistencyLevel.QUORUM, left, sameReplicas);
+            ReplicaPlan.ForRangeRead merged = ReplicaPlans.maybeMerge(ks, plan, ConsistencyLevel.QUORUM, left, sameReplicas);
+            assertThat(merged.range()).isEqualTo(expected.range());
+            assertThat(merged.vnodeCount()).isEqualTo(2);
+            assertEquals(expected.readCandidates(), merged.readCandidates());
+            assertEquals(expected.contacts(), merged.contacts());
+
+            assertThat(ReplicaPlans.maybeMerge(ks, ConsistencyLevel.QUORUM, left, otherReplicas)).isNull();
+            assertThat(ReplicaPlans.maybeMerge(ks, plan, ConsistencyLevel.QUORUM, left, otherReplicas)).isNull();
+        }
+    }
+
+    private static ReplicaPlan.ForRangeRead rangeRead(Keyspace ks, long left, long right, Replica... replicas)
+    {
+        EndpointsForRange endpoints = EndpointsForRange.of(replicas);
+        return new ReplicaPlan.ForRangeRead(ks, ks.getReplicationStrategy(), ConsistencyLevel.QUORUM,
+                                            Range.makeRowRange(tk(left), tk(right)), endpoints, endpoints, 1);
+    }
 
     @Test
     public void testWriteEachQuorum()

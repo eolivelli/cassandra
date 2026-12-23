@@ -96,7 +96,7 @@ sent to such a peer. A replica that does not know them does not know the index e
 | Parameter | On | Content |
 | :--- | :--- | :--- |
 | `INDEX_READ_REQUEST` | the request | row limit of this replica, byte limit of this replica, time elapsed since the query started (for `"refresh": "wait_for"`, [section 6.4](04-WRITE-PATH.md)) |
-| `INDEX_READ_RESULT` | the successful answer | **stop position**: a token, or "ranges complete"; sub-ranges **not indexed**; sub-ranges **incomplete** (section 10.6), at most 1,000 of each |
+| `INDEX_READ_RESULT` | the successful answer | **stop position**: a token, or "ranges complete"; sub-ranges **not indexed**; sub-ranges **incomplete** (section 10.6), at most 1,000 of each; time the request was **queued**, from its arrival at the replica until it ran |
 
 These parameters travel in the header of the message, which must fit its first frame (128 KiB). So the replica merges
 adjacent sub-ranges of a list and, above 1,000, joins the nearest ones: it reports more than necessary, never less.
@@ -107,7 +107,10 @@ Later versions only append fields; a reader ignores the bytes after those it kno
 | Parameter | Fields |
 | :--- | :--- |
 | `INDEX_READ_REQUEST` | row limit, byte limit, elapsed milliseconds: unsigned vints |
-| `INDEX_READ_RESULT` | one byte, 0 for "ranges complete" or 1 for a stop token, then that token; the sub-ranges not indexed, then those incomplete: each list is its size, an unsigned vint, and for each sub-range `(left, right]` its two tokens. A token is written by `Token.serializer` |
+| `INDEX_READ_RESULT` | one byte, 0 for "ranges complete" or 1 for a stop token, then that token; the sub-ranges not indexed, then those incomplete: each list is its size, an unsigned vint, and for each sub-range `(left, right]` its two tokens. A token is written by `Token.serializer`; then queued milliseconds, an unsigned vint |
+
+The byte limit is in bytes of `Row.dataSize()`, summed over the rows. The replica stops by this measure, and the
+coordinator reserves and releases the rows it holds by the same one.
 
 An answer to a request that carried the first parameter always carries the second; without it the attempt is
 treated as failed.

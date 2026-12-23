@@ -59,9 +59,11 @@ public class Dse6EndpointGroupingTest extends CQLTester
 
         DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         assertTrue(RangeCommandIterator.supportsEndpointGrouping(command));
+        assertTrue(RangeCommandIterator.isEndpointGroupingEnabled());
 
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         assertFalse(RangeCommandIterator.supportsEndpointGrouping(command));
+        assertFalse(RangeCommandIterator.isEndpointGroupingEnabled());
     }
 
     /** Nor in DSE 5.1 compatibility mode: Apache Cassandra 3.11, and DSE 5.1, have no multi-range read verb either. */
@@ -74,5 +76,6 @@ public class Dse6EndpointGroupingTest extends CQLTester
 
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
         assertFalse(RangeCommandIterator.supportsEndpointGrouping(command));
+        assertFalse(RangeCommandIterator.isEndpointGroupingEnabled());
     }
 }

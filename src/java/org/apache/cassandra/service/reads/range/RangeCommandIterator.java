@@ -179,6 +179,15 @@ public abstract class RangeCommandIterator extends AbstractIterator<RowIterator>
         concurrencyFactor = computeConcurrencyFactor(totalRangeCount, rangesQueried, maxConcurrencyFactor, command.limits().count(), liveReturned);
     }
 
+    /**
+     * Whether this node groups range reads by replica, for the query plans that support it. A plan that needs the
+     * grouping calls it to reject its queries when it is off.
+     */
+    public static boolean isEndpointGroupingEnabled()
+    {
+        return ENDPOINT_GROUPING_ENABLED && !DseCompat.enabled();
+    }
+
     @VisibleForTesting
     static boolean supportsEndpointGrouping(ReadCommand command)
     {

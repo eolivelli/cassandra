@@ -18,24 +18,39 @@
 
 package org.apache.cassandra.index;
 
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.function.Predicate;
 import javax.annotation.Nullable;
 
+import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.PartitionPosition;
+import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.RegularAndStaticColumns;
 import org.apache.cassandra.db.WriteContext;
+import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.lifecycle.LifecycleNewTracker;
 import org.apache.cassandra.db.memtable.Memtable;
+import org.apache.cassandra.dht.AbstractBounds;
+import org.apache.cassandra.dht.Range;
+import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.transactions.IndexTransaction;
 import org.apache.cassandra.io.sstable.Component;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.SSTableFlushObserver;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
+import org.apache.cassandra.locator.EndpointsForRange;
+import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.streaming.StreamOperation;
+import org.apache.cassandra.utils.TimeUUID;
+import org.apache.cassandra.utils.concurrent.Future;
 
 /**
  * Basic custom index group implementation for testing.
@@ -43,6 +58,8 @@ import org.apache.cassandra.schema.TableMetadata;
 public class StubIndexGroup implements Index.Group
 {
     private final Set<Index> indexes = new HashSet<>();
+    /** The calls to the methods below that only record them and answer the default. */
+    public final StubCalls calls = new StubCalls();
 
     @Override
     public Set<Index> getIndexes()
@@ -103,5 +120,140 @@ public class StubIndexGroup implements Index.Group
     public Set<Component> activeComponents(SSTableReader sstable)
     {
         return Collections.emptySet();
+    }
+
+    @Override
+    public Index.QueryPlan queryPlanFor(RowFilter filter, boolean singlePartition)
+    {
+        calls.record("queryPlanFor", filter, singlePartition);
+        return Index.Group.super.queryPlanFor(filter, singlePartition);
+    }
+
+    @Override
+    public void onSSTablesCommitting(TimeUUID transactionId,
+                                     OperationType operation,
+                                     StreamOperation stream,
+                                     Collection<SSTableReader> inputs,
+                                     Collection<SSTableReader> outputs,
+                                     Memtable memtable)
+    {
+        calls.record("onSSTablesCommitting", transactionId, operation, stream, inputs, outputs, memtable);
+    }
+
+    @Override
+    public void onTransactionAborted(TimeUUID transactionId)
+    {
+        calls.record("onTransactionAborted", transactionId);
+    }
+
+    @Override
+    public void onCleanup(Collection<Range<Token>> keptRanges)
+    {
+        calls.record("onCleanup", keptRanges);
+    }
+
+    @Override
+    public boolean requiresCompactionCallbacks()
+    {
+        calls.record("requiresCompactionCallbacks");
+        return Index.Group.super.requiresCompactionCallbacks();
+    }
+
+    @Override
+    public Index.IndexSnapshot beginSnapshot(String tag)
+    {
+        calls.record("beginSnapshot", tag);
+        return Index.Group.super.beginSnapshot(tag);
+    }
+
+    /**
+     * A plan with one index of the group, for the subclasses that answer queries. Its calls are recorded by the group.
+     */
+    public class StubQueryPlan extends SingletonIndexQueryPlan
+    {
+        public StubQueryPlan(Index index, RowFilter postIndexFilter)
+        {
+            super(index, postIndexFilter);
+        }
+
+        @Override
+        public Index.Searcher searcherFor(ReadCommand command, IndexReadRequest request)
+        {
+            calls.record("searcherFor", command, request);
+            return super.searcherFor(command, request);
+        }
+
+        @Override
+        public RequestFailureReason onReadResult(InetAddressAndPort endpoint, IndexReadResult result)
+        {
+            calls.record("onReadResult", endpoint, result);
+            return super.onReadResult(endpoint, result);
+        }
+
+        @Override
+        public boolean usesStopPositions()
+        {
+            calls.record("usesStopPositions");
+            return super.usesStopPositions();
+        }
+
+        @Override
+        public Index.RowSpace rowSpace()
+        {
+            calls.record("rowSpace");
+            return super.rowSpace();
+        }
+
+        @Override
+        public boolean runsInOneRound(ReadCommand command)
+        {
+            calls.record("runsInOneRound", command);
+            return super.runsInOneRound(command);
+        }
+
+        @Override
+        public boolean retriesPerRange()
+        {
+            calls.record("retriesPerRange");
+            return super.retriesPerRange();
+        }
+
+        @Override
+        public boolean batchesCompletionReads()
+        {
+            calls.record("batchesCompletionReads");
+            return super.batchesCompletionReads();
+        }
+
+        @Override
+        public Future<?> readiness(ReadCommand command)
+        {
+            calls.record("readiness", command);
+            return super.readiness(command);
+        }
+
+        @Override
+        public long maxReadinessWaitNanos()
+        {
+            calls.record("maxReadinessWaitNanos");
+            return super.maxReadinessWaitNanos();
+        }
+
+        @Override
+        public EndpointsForRange filterReplicas(Keyspace keyspace,
+                                                ConsistencyLevel consistencyLevel,
+                                                AbstractBounds<PartitionPosition> range,
+                                                EndpointsForRange endpoints)
+        {
+            calls.record("filterReplicas", keyspace, consistencyLevel, range, endpoints);
+            return super.filterReplicas(keyspace, consistencyLevel, range, endpoints);
+        }
+
+        @Override
+        public boolean allowsDegradedReads()
+        {
+            calls.record("allowsDegradedReads");
+            return super.allowsDegradedReads();
+        }
     }
 }

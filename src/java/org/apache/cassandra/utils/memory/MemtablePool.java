@@ -95,6 +95,15 @@ public abstract class MemtablePool
         return onHeap.needsCleaning() || offHeap.needsCleaning();
     }
 
+    /**
+     * Whether a write is waiting for memtable space, on heap or off heap. For the flush task of an index, which must
+     * not hold back a flush that writes are waiting for. The waiting writes are not counted yet: always false.
+     */
+    public boolean hasBlockedWrites()
+    {
+        return false;
+    }
+
     public Long getNumPendingtasks()
     {
         return numPendingTasks.getValue();

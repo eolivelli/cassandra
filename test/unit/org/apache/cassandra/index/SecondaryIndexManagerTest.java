@@ -19,6 +19,8 @@ package org.apache.cassandra.index;
 
 import java.io.FileNotFoundException;
 import java.net.SocketException;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
@@ -43,22 +45,30 @@ import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.compaction.OperationType;
+import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.lifecycle.SSTableSet;
 import org.apache.cassandra.db.memtable.Memtable;
+import org.apache.cassandra.dht.Range;
+import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.notifications.SSTableAddedNotification;
 import org.apache.cassandra.notifications.SSTableListChangedNotification;
 import org.apache.cassandra.schema.IndexMetadata;
+import org.apache.cassandra.streaming.StreamOperation;
 import org.apache.cassandra.utils.JVMKiller;
 import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.KillerForTests;
+import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.concurrent.Refs;
 import org.mockito.Mockito;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -864,6 +874,156 @@ public class SecondaryIndexManagerTest extends CQLTester
         SecondaryIndexManager manager = getCurrentColumnFamilyStore().indexManager;
         Index index = manager.getIndexByName(indexName);
         return manager.isIndexWritable(index);
+    }
+
+    @Test
+    public void groupHooksReachEveryGroupAndNeverThrow()
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        SecondaryIndexManager manager = getCurrentColumnFamilyStore().indexManager;
+
+        // two failing groups around, so that one of them comes before the last one whatever the order of the groups
+        List<StubIndexGroup> groups = List.of(new FailingGroup(), new StubIndexGroup(), new FailingGroup());
+        for (StubIndexGroup group : groups)
+            register(manager, stubIndex("stub_" + groups.indexOf(group)), group);
+
+        TimeUUID id = TimeUUID.Generator.nextTimeUUID();
+        Collection<SSTableReader> inputs = new ArrayList<>();
+        Collection<SSTableReader> outputs = new ArrayList<>();
+        Collection<Range<Token>> ranges = new ArrayList<>();
+        manager.onSSTablesCommitting(id, OperationType.STREAM, StreamOperation.REPAIR, inputs, outputs, null);
+        manager.onTransactionAborted(id);
+        manager.onCleanup(ranges);
+
+        for (StubIndexGroup group : groups)
+        {
+            assertEquals(List.of(Arrays.asList(id, OperationType.STREAM, StreamOperation.REPAIR, inputs, outputs, null)),
+                         group.calls.to("onSSTablesCommitting"));
+            assertEquals(List.of(List.of(id)), group.calls.to("onTransactionAborted"));
+            assertEquals(List.of(List.of(ranges)), group.calls.to("onCleanup"));
+        }
+    }
+
+    @Test
+    public void compactionCallbacksAreRequiredWhenOneGroupAsksForThem()
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        SecondaryIndexManager manager = getCurrentColumnFamilyStore().indexManager;
+        assertFalse(manager.requiresCompactionCallbacks());
+
+        register(manager, stubIndex("without_callbacks"), new StubIndexGroup()
+        {
+            @Override
+            public boolean requiresCompactionCallbacks()
+            {
+                return false;
+            }
+        });
+        assertFalse(manager.requiresCompactionCallbacks());
+
+        register(manager, stubIndex("with_callbacks"), new StubIndexGroup());
+        assertTrue(manager.requiresCompactionCallbacks());
+    }
+
+    @Test
+    public void queryPlanForSinglePartitionIsTheSameAsForRange()
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        SecondaryIndexManager manager = getCurrentColumnFamilyStore().indexManager;
+        StubIndex index = stubIndex("stub");
+        StubIndexGroup group = new StubIndexGroup()
+        {
+            private final Index.QueryPlan plan = new StubQueryPlan(index, RowFilter.none());
+
+            @Override
+            public Index.QueryPlan queryPlanFor(RowFilter rowFilter)
+            {
+                return plan;
+            }
+        };
+        register(manager, index, group);
+
+        RowFilter filter = parseReadCommand("SELECT * FROM %s WHERE v = 1 ALLOW FILTERING").rowFilter();
+        Index.QueryPlan plan = manager.getBestIndexQueryPlanFor(filter);
+        assertNotNull(plan);
+        assertSame(plan, manager.getBestIndexQueryPlanFor(filter, true));
+        assertSame(plan, manager.getBestIndexQueryPlanFor(filter, false));
+        assertNull(manager.getBestIndexQueryPlanFor(RowFilter.none(), true));
+    }
+
+    @Test
+    public void flushWithSupplierRunsTheFlushTasks()
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        SecondaryIndexManager manager = getCurrentColumnFamilyStore().indexManager;
+        List<Memtable> flushed = new ArrayList<>();
+        StubIndex index = new StubIndex(getCurrentColumnFamilyStore(), stubMetadata("stub"))
+        {
+            @Override
+            public Callable<?> getBlockingFlushTask(Memtable memtable)
+            {
+                return () -> flushed.add(memtable);
+            }
+        };
+        register(manager, index, new StubIndexGroup());
+
+        Memtable memtable = getCurrentColumnFamilyStore().getCurrentMemtable();
+        manager.flushAllNonCFSBackedIndexesBlocking(memtable, () -> true);
+        assertEquals(List.of(memtable), flushed);
+    }
+
+    @Test
+    public void shutdownTaskHandleCanRunTwice()
+    {
+        AtomicBoolean ran = new AtomicBoolean();
+        Runnable handle = SecondaryIndexManager.registerShutdownTask(() -> ran.set(true));
+        handle.run();
+        handle.run();
+        assertFalse(ran.get());
+    }
+
+    private StubIndex stubIndex(String name)
+    {
+        return new StubIndex(getCurrentColumnFamilyStore(), stubMetadata(name));
+    }
+
+    private static IndexMetadata stubMetadata(String name)
+    {
+        return IndexMetadata.fromSchemaMetadata(name, IndexMetadata.Kind.CUSTOM, Collections.emptyMap());
+    }
+
+    private static void register(SecondaryIndexManager manager, Index index, StubIndexGroup group)
+    {
+        manager.registerIndex(index, new Index.Group.Key(group), () -> group);
+    }
+
+    private static class FailingGroup extends StubIndexGroup
+    {
+        @Override
+        public void onSSTablesCommitting(TimeUUID transactionId,
+                                         OperationType operation,
+                                         StreamOperation stream,
+                                         Collection<SSTableReader> inputs,
+                                         Collection<SSTableReader> outputs,
+                                         Memtable memtable)
+        {
+            super.onSSTablesCommitting(transactionId, operation, stream, inputs, outputs, memtable);
+            throw new IllegalStateException("Group is configured to fail.");
+        }
+
+        @Override
+        public void onTransactionAborted(TimeUUID transactionId)
+        {
+            super.onTransactionAborted(transactionId);
+            throw new IllegalStateException("Group is configured to fail.");
+        }
+
+        @Override
+        public void onCleanup(Collection<Range<Token>> keptRanges)
+        {
+            super.onCleanup(keptRanges);
+            throw new AssertionError("Group is configured to fail.");
+        }
     }
 
     public static class TestingIndex extends StubIndex

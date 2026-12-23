@@ -45,6 +45,7 @@ import org.apache.cassandra.utils.CloseableIterator;
 
 import static org.apache.cassandra.service.QueryInfoTracker.*;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 
 public class RangeCommandIteratorTest
 {
@@ -128,6 +129,12 @@ public class RangeCommandIteratorTest
         replicaPlans = replicaPlanIterator(keyRange, keyspace, true);
         data = RangeCommandIterator.create(replicaPlans, command, 1, 1, vnodeCount, Dispatcher.RequestTime.forImmediateExecution(), ReadTracker.NOOP);
         verifyRangeCommandIterator(data, rows, 1, vnodeCount);
+    }
+
+    @Test
+    public void testEndpointGroupingIsEnabledByDefault()
+    {
+        assertTrue(RangeCommandIterator.isEndpointGroupingEnabled());
     }
 
     @Test
