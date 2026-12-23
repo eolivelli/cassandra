@@ -506,7 +506,8 @@ final class LuceneShardEngine implements ShardEngine
     private DocumentDescription withVectorsOfTheView(DocumentDescription document) throws IOException
     {
         View current = acquireView();
-        try (LuceneShardReader reader = new LuceneShardReader(current.reader, this::readFailure))
+        try (LuceneShardReader reader = new LuceneShardReader(current.reader, shards.settings, path(),
+                                                              this::readFailure))
         {
             StoredDocument replaced = reader.lookup(document.key());
             if (replaced == null)
@@ -742,7 +743,7 @@ final class LuceneShardEngine implements ShardEngine
     @Override
     public ShardReader acquireReader() throws IOException
     {
-        return new LuceneShardReader(acquireView().reader, this::readFailure);
+        return new LuceneShardReader(acquireView().reader, shards.settings, path(), this::readFailure);
     }
 
     /**
@@ -1095,7 +1096,8 @@ final class LuceneShardEngine implements ShardEngine
             checkPinned();
             try (Directory own = shards.openLuceneDirectory(path()))
             {
-                return new LuceneShardReader(DirectoryReader.open(new CommitIn(own, commit)), this::readFailure);
+                return new LuceneShardReader(DirectoryReader.open(new CommitIn(own, commit)), shards.settings,
+                                             path(), this::readFailure);
             }
             catch (IOException e)
             {

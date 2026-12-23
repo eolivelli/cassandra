@@ -279,7 +279,8 @@ Every limit and budget is configurable, except the constants listed near the end
 | :--- | :--- | :--- | :--- |
 | `max_in_values`, `max_filter_properties`, `max_filter_objects`, `max_filter_depth` | 100, 64, 256, 16 | runtime | coordinator. At most 1,000 for the first and the third, 100 for the second; a replica applies these maxima to the expressions it receives, and they bound the depth too. What each one counts: [section 5.2](03-CQL.md) |
 | `logged_expression_max_bytes` | 1,024 | runtime | an `expr` value longer than this is cut in the audit log and in the virtual table of running queries: it can carry filter values and vectors |
-| `filter_max_concurrent` | half of `concurrent_reads` | runtime | range reads with a JSON plan that run at once on the read stage; the next ones are parked without a thread ([section 10.3](06-READ-PATH.md)) |
+| `filter_max_concurrent` | half of `concurrent_reads` | runtime | range reads with a JSON plan that run at once on the read stage; the next ones are parked without a thread ([section 10.3](06-READ-PATH.md)). Together they hold at most `filter_max_concurrent` × `filter_read_space` of heap, 1 GiB with 32 read threads and a 31 GB heap, 256 MiB with a 4 GB heap |
+| `filter_read_space` | 64 MiB, at most 1/256 of the heap | runtime | heap that one range read with a JSON plan holds in the shard it searches; it searches its shards one after the other. It counts 2 KiB per segment, the plans and iterators of the segments, the sets of documents they build and the matches held or read ahead. Beyond it the read releases segments and closes iterators, and is slower, never refused: when the iterators along one path of its filter do not fit, it runs in reduced mode, counted by `ReadsInReducedMode` and logged at most once a minute, and may reach the read timeout. Exceptions: the matches of one token, and the internal deletions of purges and cleanups ([section 10.3](06-READ-PATH.md)) |
 | `max_docs_visited` | 10 million | runtime | per replica request of a range read; the request ends with a stop position and the coordinator continues |
 | `max_rejected_candidates` | 10,000 | runtime | as above; at least 10 × the page; placeholders are not counted |
 | `max_recheck_rows` | 1,000 | runtime | per replica request, rows read again from the base table: the placeholders of a filter; for a sort, one budget of this size for the documents without a key (placeholders, cut, rejected) and another for superseded entries. Beyond it placeholders make their slices not indexed, cut and rejected documents make the range incomplete for sorts by path, and superseded entries end the answer (sections [10.3](06-READ-PATH.md), [10.4](06-READ-PATH.md), [10.6](06-READ-PATH.md)) |
@@ -349,18 +350,19 @@ becomes a setting; adding one is not a change of format unless the last row name
 | JSON ([4.3, 4.5](02-DOCUMENT-MODEL.md)) | 100 `_trunc` terms per document from the limits, besides one per path index; 1,000 levels of nesting in any JSON the index reads |
 | Part of the format ([4.7](02-DOCUMENT-MODEL.md), [5.5](03-CQL.md)) | the position gap of 100 between the elements of an analyzed array; the 8,192 bytes beyond which an analyzed token is dropped; the 64 bytes up to which `_exists`, `_null` and `_trunc` hold the path |
 
-**Heap.** The budgets are the same fractions on every heap:
+**Heap.** The budgets are the same fractions on every heap, but for `filter_read_space`, at most 64 MiB:
 
 | | Share of the heap | 4 GB | 31 GB |
 | :--- | :--- | :--- | :--- |
 | `queue_space` + `refresh_queue_space` + `build_queue_space` | 7.0% | 128 + 32 + 128 MB | 992 + 248 + 992 MB |
 | `indexing_buffer_space` + `version_map_space` | 7.8% | 256 + 64 MB | 1,984 + 496 MB |
 | `search_space` + aggregations | 6.3% | 128 + 128 MB | 992 + 992 MB |
-| **Index without vectors** | **21%** | 0.8 GB | 6.5 GB |
+| `filter_max_concurrent` × `filter_read_space`, 16 range reads | 6.3% at most; 3.2% of 31 GB | 256 MB | 1,024 MB |
+| **Index without vectors** | **27%; 24% of 31 GB** | 1.1 GB | 7.5 GB |
 | `vector_recent_space` + `vector_compaction_space` + `vector_filter_space` | 10.9% | 128 + 256 + 64 MB | 992 + 1,984 + 496 MB |
-| **Index with vectors** | **32%** | 1.3 GB | 9.9 GB |
+| **Index with vectors** | **38%; 35% of 31 GB** | 1.5 GB | 10.9 GB |
 | Memtables, at Cassandra's default | 25% | 1 GB | 7.8 GB |
-| **Sum** | **46%, 57% with vectors** | 1.8, 2.3 GB | 14.3, 17.7 GB |
+| **Sum** | **52%, 63% with vectors; 49%, 60% of 31 GB** | 2.1, 2.5 GB | 15.3, 18.7 GB |
 
 - Outside the budgets: reader state, live-document bitsets and the positions of the tombstones that the merge policy
   keeps, up to 1 bit per document, 125 MB per billion documents ([section 6.7](04-WRITE-PATH.md)), up to about 3 GB on
@@ -393,6 +395,7 @@ becomes a setting; adding one is not a change of format unless the last row name
 | Initial shards of a table ([section 3.1](01-ARCHITECTURE.md)) | 4 | 8 | 8 |
 | `min_free_space`, per directory | 5% of the disk, at least 2 GiB | 5%, from 20 to 100 GiB | 5%, from 80 to 100 GiB |
 | `search_merge_space`, `aggregation_space` per request | 32 MiB | 64 MiB | 64 MiB |
+| `filter_read_space` | 16 MiB | 64 MiB | 64 MiB |
 | Vectors per freeze, per segment (1,536 dimensions, one store per directory) | 10,000, 260,000 | 78,000, 2 million | 20,000, 2 million |
 | `vector_codes_space` | half of the RAM beside the heap | the same | the same |
 
@@ -473,6 +476,7 @@ every metric of the phases delivered so far exists. The thresholds are the start
 | `StaleEntriesNotRepaired` | meter | table | stale entries that read repair does not correct (`read_repair = 'NONE'`) | none |
 | `StatusEntriesOmitted` | gauge | node | JSON indexes left out of the gossiped status for its size ([section 10.6](06-READ-PATH.md)) | over 0 |
 | `IncompleteAnswers` | meter | table | answers that carried an "incomplete" warning | sustained outside a build |
+| `ReadsInReducedMode` | meter | table | searches and counts of a shard whose filter did not fit `filter_read_space` once the other segments were released, so that they closed and opened again its iterators at each use, also those that then stopped at their timeout ([section 10.3](06-READ-PATH.md)) | sustained: raise `filter_read_space`, or simplify the filter |
 | `ActiveSearches`, `SearchesRefused` | gauge, meter | node, kind | running searches; requests over a concurrency limit, on replicas and on coordinators | refused sustained |
 | `SearchMessages`, `SearchRounds`, `SearchFetchedRows` | meter | table, kind | with the search verb: messages to replicas, rounds, rows fetched per statement | none |
 | `SearchContinuations`, `SearchMovedAttempts`, `SearchEntriesDropped`, `SearchIncompleteRanges` | meter | table, kind | with the search verb: requests that continue an answer; attempts moved to another replica; entries received and not used; incomplete ranges used | none |

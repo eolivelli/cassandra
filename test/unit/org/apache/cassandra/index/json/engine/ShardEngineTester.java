@@ -179,6 +179,17 @@ public abstract class ShardEngineTester
         }
 
         @Override
+        public long maxReadBytes()
+        {
+            return 64L << 20;
+        }
+
+        @Override
+        public void readInReducedMode()
+        {
+        }
+
+        @Override
         public String tableName()
         {
             return "keyspace.table";
@@ -1072,6 +1083,35 @@ public abstract class ShardEngineTester
         assertThat(tokens(reader, query)).as(query.toString()).containsExactly(expected);
         assertThat(reader.count(query, TokenIntervals.ALL, () -> false)).as("count of " + query)
                                                                         .isEqualTo(expected.length);
+    }
+
+    /**
+     * A range whose bounds are thousands of bytes long.
+     */
+    @Test
+    public void testRangesOfLongBounds() throws Exception
+    {
+        ShardEngine engine = create("shard");
+        String prefix = "p".repeat(3000);
+        List<DocumentUpdate> updates = new ArrayList<>();
+        for (long token = 0; token < 4; token++)
+        {
+            Bytes value = bytes(prefix + token);
+            updates.add(replace(token, FieldValue.ofBytes(STRING, value), FieldValue.ofBytes(ANY, value)));
+        }
+        apply(engine, updates.toArray(new DocumentUpdate[0]));
+        engine.refresh();
+        try (ShardReader reader = engine.acquireReader())
+        {
+            for (FieldDescription field : List.of(STRING, ANY))
+            {
+                assertMatches(reader, termRange(field, bytes(prefix + 1), true, bytes(prefix + 2), true), 1L, 2L);
+                assertMatches(reader, termRange(field, bytes(prefix + 1), false, bytes(prefix + 3), false), 2L);
+                assertMatches(reader, termRange(field, bytes(prefix), false, null, false), 0L, 1L, 2L, 3L);
+                assertMatches(reader, termRange(field, null, false, bytes(prefix + 0), true), 0L);
+                assertMatches(reader, termRange(field, bytes(prefix + 2), true, bytes(prefix + 1), true));
+            }
+        }
     }
 
     @Test

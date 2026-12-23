@@ -69,7 +69,8 @@ public final class SearchRequest
     }
 
     /**
-     * @return how many matches the search may hold in memory at once. It is passed only by the matches of one token.
+     * @return how many matches a window of the search holds: a window ends at the end of the token at which its matches
+     * reach this number. The search holds at most twice as many at once, and more only for the matches of one token.
      */
     public int maxWindowMatches()
     {
@@ -77,7 +78,8 @@ public final class SearchRequest
     }
 
     /**
-     * @return after how many documents examined the search ends, at the end of a token. There is no limit by default.
+     * @return after how many documents examined the search ends, at the end of a token: it examines more by at most
+     * one document per segment and the documents of one token. There is no limit by default.
      */
     public long maxVisited()
     {
@@ -85,8 +87,10 @@ public final class SearchRequest
     }
 
     /**
-     * @return asked again and again during the search, also inside the enumeration of terms and points: the search ends
-     * with {@link OperationStoppedException} once it answers true. It must be fast and must not throw.
+     * @return asked before each window, each segment and each query on a field that the search plans, costs or opens,
+     * every 64 candidates, and inside the enumeration of terms and points: the search releases what it holds and ends
+     * with {@link OperationStoppedException} once it answers true. The caller answers true when the read is aborted or
+     * its timeout has passed. It must be about as cheap as a volatile read, and must not throw.
      */
     public BooleanSupplier stopped()
     {

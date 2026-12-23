@@ -17,6 +17,7 @@
 package org.apache.cassandra.index.json.engine;
 
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -24,11 +25,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.UnaryOperator;
 import javax.annotation.Nullable;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.lucene.index.BinaryDocValues;
 import org.apache.lucene.index.DirectoryReader;
 import org.apache.lucene.index.FieldInfo;
@@ -49,18 +55,45 @@ import org.apache.lucene.util.BytesRef;
  */
 final class LuceneShardReader implements ShardReader
 {
+    private static final Logger logger = LoggerFactory.getLogger(LuceneShardReader.class);
+
     private final DirectoryReader reader;
+    private final EngineSettings settings;
+    private final Path shard;
     private final UnaryOperator<IOException> onFailure;
     private final AtomicBoolean closed = new AtomicBoolean();
 
     /**
      * @param reader with a reference that is given back when this one is closed
+     * @param settings asked for the bytes of a search or a count when it starts, and told of those that do not fit
+     * @param shard the directory of the shard, which the log names
      * @param onFailure told of an exception of a read, and gives the one to throw
      */
-    LuceneShardReader(DirectoryReader reader, UnaryOperator<IOException> onFailure)
+    LuceneShardReader(DirectoryReader reader, EngineSettings settings, Path shard, UnaryOperator<IOException> onFailure)
     {
         this.reader = reader;
+        this.settings = settings;
+        this.shard = shard;
         this.onFailure = onFailure;
+    }
+
+    /**
+     * Tells the settings, and the log at a limited rate, that a search or a count closed members after each use
+     * because its filter did not fit in its bytes: with the size of the filter, the documents of the largest segment
+     * and the most bytes the read held, which tell how much more space the filter needs.
+     */
+    void readInReducedMode(LuceneSearch.Memory memory, QueryDescription query)
+    {
+        settings.readInReducedMode();
+        int documents = 0;
+        for (LeafReaderContext segment : reader.leaves())
+            documents = Math.max(documents, segment.reader().maxDoc());
+        NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 1, TimeUnit.MINUTES,
+                         "A read of the JSON index of table {} in shard {} ran in reduced mode: its filter of {} "
+                         + "queries on fields does not fit in filter_read_space ({} bytes) on segments of up to {} "
+                         + "documents, so it held at most {} bytes and closed and opened again its members {} times",
+                         settings.tableName(), shard, ShardQuery.leaves(query), memory.budget(), documents,
+                         memory.mostBytes(), memory.closings());
     }
 
     /**
@@ -163,9 +196,25 @@ final class LuceneShardReader implements ShardReader
     public SearchCursor search(SearchRequest request) throws IOException
     {
         checkOpen();
+        return new LuceneSearch(this, request, settings.maxReadBytes());
+    }
+
+    @Override
+    public long count(QueryDescription query, TokenIntervals intervals, BooleanSupplier stopped) throws IOException
+    {
+        checkOpen();
         try
         {
-            return new LuceneSearch(this, request);
+            LuceneSearch.Memory memory = new LuceneSearch.Memory(settings.maxReadBytes(), stopped);
+            try
+            {
+                return LuceneSearch.count(this, query, intervals, memory);
+            }
+            finally
+            {
+                if (memory.closings() > 0)
+                    readInReducedMode(memory, query);
+            }
         }
         catch (IOException e)
         {
@@ -174,22 +223,17 @@ final class LuceneShardReader implements ShardReader
     }
 
     @Override
-    public long count(QueryDescription query, TokenIntervals intervals, BooleanSupplier stopped) throws IOException
-    {
-        long count = 0;
-        try (SearchCursor cursor = search(SearchRequest.builder(query, intervals, 1).stopped(stopped).build()))
-        {
-            while (cursor.next())
-                count++;
-        }
-        return count;
-    }
-
-    @Override
-    public long estimateMatches(QueryDescription query)
+    public long estimateMatches(QueryDescription query) throws IOException
     {
         checkOpen();
-        throw new UnsupportedOperationException("Estimates are not supported yet");
+        try
+        {
+            return LuceneEstimates.estimate(reader.leaves(), query);
+        }
+        catch (IOException e)
+        {
+            throw failure(e);
+        }
     }
 
     @Override
@@ -241,37 +285,70 @@ final class LuceneShardReader implements ShardReader
      */
     static int[] documentRanges(LeafReader leaf, TokenIntervals intervals) throws IOException
     {
+        Tokens tokens = new Tokens(leaf);
         int[] ranges = new int[2 * intervals.intervals().size()];
         int i = 0;
+        int from = 0;
         for (TokenIntervals.Interval interval : intervals.intervals())
         {
-            ranges[i++] = firstDocument(leaf, interval.first());
-            ranges[i++] = interval.last() == Long.MAX_VALUE ? leaf.maxDoc() : firstDocument(leaf, interval.last() + 1);
+            from = ranges[i++] = tokens.firstDocument(interval.first(), from);
+            from = ranges[i++] = interval.last() == Long.MAX_VALUE ? leaf.maxDoc()
+                                                                   : tokens.firstDocument(interval.last() + 1, from);
         }
         return ranges;
     }
 
-    private static int firstDocument(LeafReader leaf, long token) throws IOException
+    /**
+     * Finds documents of a segment by their tokens, by which they are sorted. It reads them with one iterator, which is
+     * made again only when a search goes back.
+     */
+    static final class Tokens
     {
-        if (token == Long.MIN_VALUE)
-            return 0;
-        int low = 0;
-        int high = leaf.maxDoc();
-        while (low < high)
+        private final LeafReader leaf;
+        @Nullable
+        private NumericDocValues tokens;
+
+        Tokens(LeafReader leaf)
         {
-            int middle = (low + high) >>> 1;
-            if (token(leaf, middle) < token)
-                low = middle + 1;
-            else
-                high = middle;
+            this.leaf = leaf;
         }
-        return low;
+
+        long token(int document) throws IOException
+        {
+            if (tokens == null || tokens.docID() > document)
+            {
+                tokens = leaf.getNumericDocValues(LuceneDocuments.TOKEN);
+                if (tokens == null)
+                    return 0;
+            }
+            return LuceneShardReader.token(tokens, document);
+        }
+
+        /**
+         * @param from a document before which every token is below the one searched
+         * @return the first document at or after {@code from} whose token is at least the one given
+         */
+        int firstDocument(long token, int from) throws IOException
+        {
+            if (token == Long.MIN_VALUE)
+                return from;
+            int low = from;
+            int high = leaf.maxDoc();
+            while (low < high)
+            {
+                int middle = (low + high) >>> 1;
+                if (token(middle) < token)
+                    low = middle + 1;
+                else
+                    high = middle;
+            }
+            return low;
+        }
     }
 
     private static long token(LeafReader leaf, int document) throws IOException
     {
-        // an iterator does not go back
-        return token(leaf.getNumericDocValues(LuceneDocuments.TOKEN), document);
+        return new Tokens(leaf).token(document);
     }
 
     /**
@@ -298,6 +375,8 @@ final class LuceneShardReader implements ShardReader
         final LeafReader leaf;
         private final Map<String, NumericDocValues> numbers = new HashMap<>();
         private final Map<String, BinaryDocValues> bytes = new HashMap<>();
+        /** The fields without numeric doc values in the segment. */
+        private final Set<String> noNumbers = new HashSet<>();
 
         LeafValues(LeafReader leaf)
         {
@@ -315,9 +394,14 @@ final class LuceneShardReader implements ShardReader
             NumericDocValues values = numbers.get(field);
             if (values == null || isPast(values, document))
             {
+                if (values == null && noNumbers.contains(field))
+                    return null;
                 values = leaf.getNumericDocValues(field);
                 if (values == null)
+                {
+                    noNumbers.add(field);
                     return null;
+                }
                 numbers.put(field, values);
             }
             return values.advanceExact(document) ? values.longValue() : null;

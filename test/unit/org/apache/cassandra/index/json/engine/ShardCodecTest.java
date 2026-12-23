@@ -195,10 +195,23 @@ public class ShardCodecTest
         {
             return 16 << 20;
         }
+
+        @Override
+        public long maxReadBytes()
+        {
+            return 64L << 20;
+        }
+
+        @Override
+        public void readInReducedMode()
+        {
+        }
     }
 
     /** The clones of the terms of the keys: a term enum takes one when it seeks in the terms dictionary. */
     private final AtomicInteger termSeeks = new AtomicInteger();
+    /** The seeks in the terms of the keys, each one at a block of terms. */
+    private final AtomicInteger blockSeeks = new AtomicInteger();
 
     /**
      * @param chunkSize of the mapping of the files
@@ -224,11 +237,33 @@ public class ShardCodecTest
                             public IndexInput clone()
                             {
                                 termSeeks.incrementAndGet();
-                                return in.clone();
+                                return seeking(in.clone());
                             }
                         };
                     }
                 };
+            }
+        };
+    }
+
+    /**
+     * @return the input, which counts its seeks and those of its clones in {@link #blockSeeks}
+     */
+    private IndexInput seeking(IndexInput input)
+    {
+        return new FilterIndexInput(input.toString(), input)
+        {
+            @Override
+            public void seek(long position) throws IOException
+            {
+                blockSeeks.incrementAndGet();
+                super.seek(position);
+            }
+
+            @Override
+            public IndexInput clone()
+            {
+                return seeking(in.clone());
             }
         };
     }
@@ -565,6 +600,51 @@ public class ShardCodecTest
                 for (long token = keys; token < 2 * keys; token++)
                     assertThat(reader.lookup(key(token))).as(name + " key " + token).isNull();
             }
+        }
+    }
+
+    /**
+     * A set of keys, as a filter on the ids gives it, looks each key up as a lookup does: the filter of a segment
+     * rejects the keys that it does not have, so their blocks of terms are not read.
+     */
+    @Test
+    public void testSetsOfKeysAskTheFilter() throws Exception
+    {
+        ShardEngine engine = create(countingShards(MMapDirectory.DEFAULT_MAX_CHUNK_SIZE), "shard");
+        int segments = 3;
+        int keys = 30_000;
+        for (int segment = 0; segment < segments; segment++)
+        {
+            List<DocumentUpdate> updates = new ArrayList<>();
+            for (long token = segment; token < keys; token += segments)
+                updates.add(replace(token, version("v")));
+            apply(engine, updates.toArray(new DocumentUpdate[0]));
+            engine.refresh();
+        }
+        // 10 keys that are there, and 990 that are not, each one right after a key of the segments, so a walk of the
+        // terms would read the blocks of terms of every segment
+        List<Bytes> set = new ArrayList<>();
+        for (long i = 0; i < 1000; i++)
+            set.add(i < 10 ? key(1000 * i).term() : key(30 * i, "key" + 30 * i + "x").term());
+        QueryDescription query = QueryDescription.terms(FieldDescription.KEY, set);
+        List<Long> expected = new ArrayList<>();
+        for (long token = 0; token < 10; token++)
+            expected.add(1000 * token);
+        try (ShardReader reader = engine.acquireReader())
+        {
+            blockSeeks.set(0);
+            List<Long> tokens = new ArrayList<>();
+            try (SearchCursor cursor = reader.search(SearchRequest.builder(query, TokenIntervals.ALL, 100).build()))
+            {
+                while (cursor.next())
+                    tokens.add(cursor.token());
+            }
+            assertThat(tokens).isEqualTo(expected);
+            // a walk of the terms by the set would read hundreds of blocks in each segment
+            assertThat(blockSeeks.get()).isLessThan(100);
+            blockSeeks.set(0);
+            assertThat(reader.count(query, TokenIntervals.ALL, () -> false)).isEqualTo(10);
+            assertThat(blockSeeks.get()).isLessThan(100);
         }
     }
 

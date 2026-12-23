@@ -168,26 +168,6 @@ public class GoldenShardTest
     /** The tokens of one text: one of them more than 128 times. */
     private static final int TOKENS = 200;
 
-    /**
-     * The kinds of queries that the engine does not translate yet, among them the ranges of terms that check the order
-     * of the sort keys. The test runs every kind for every value, and fails when this list does not name exactly the
-     * kinds that the engine refuses, or when it accepts a kind for some values and refuses it for others. A change that
-     * translates a kind removes it from the list, and nothing else: its expectations come from the committed files.
-     */
-    private static final Set<String> NOT_SUPPORTED_YET = Set.of("DoubleRange DOUBLE",
-                                                                "Doubles DOUBLE",
-                                                                "LongRange INT",
-                                                                "LongRange LONG",
-                                                                "Longs INT",
-                                                                "Longs LONG",
-                                                                "PointRange BYTES_POINT",
-                                                                "TermRange BOOLEAN",
-                                                                "TermRange KEYWORD",
-                                                                "TermRange SORT_KEY",
-                                                                "TermRange TERMS",
-                                                                "TermRange TEXT",
-                                                                "TermRange TEXT_WITHOUT_NORMS");
-
     private static final String SORT_NONCE = "202122232425262728292a2b2c2d2e2f";
     private static final String ANALYZER = "000102030405060708090a0b0c0d0e0f";
     private static final FieldDescription DOCUMENT = FieldDescription.of("_doc", FieldType.MARK);
@@ -248,9 +228,8 @@ public class GoldenShardTest
             for (DocumentKey key : absentKeys(batch))
                 assertThat(reader.lookup(key)).as(key.toString()).isNull();
             assertThat(assertQueries(reader, batch.documents.values()))
-            .as("the kinds of queries that the engine refuses: remove from NOT_SUPPORTED_YET each kind that it now "
-                + "translates, the queries of that kind then run on every golden value")
-            .isEqualTo(NOT_SUPPORTED_YET);
+            .as("the kinds of queries that the engine refuses")
+            .isEmpty();
         }
     }
 
@@ -1092,6 +1071,17 @@ public class GoldenShardTest
         public long maxBufferedBytes()
         {
             return 64L << 20;
+        }
+
+        @Override
+        public long maxReadBytes()
+        {
+            return 64L << 20;
+        }
+
+        @Override
+        public void readInReducedMode()
+        {
         }
     }
 

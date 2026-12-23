@@ -103,6 +103,7 @@ public class JsonIndexOptionsTest
         described("build_threads", "cores / 4, at least 2, at most 16", 2, 4, 16);
         described("bootstrap_index_wait", "0 (no wait)", 0, 0, 0);
         described("filter_max_concurrent", "half of `concurrent_reads`", 16, 16, 16);
+        described("filter_read_space", "64 MiB, at most 1/256 of the heap", 16 * MIB, 64 * MIB, 64 * MIB);
         described("search_space", "1/32 of the heap", 128 * MIB, 992 * MIB, 992 * MIB);
         described("search_merge_space", "64 MiB, at most a quarter of `search_space`", 32 * MIB, 64 * MIB, 64 * MIB);
         DESCRIBED.put(MIN_FREE_SPACE, new Default("5% of the disk but at most 100 GiB, and never less than `max_segment_size` × `merge_threads`", null));

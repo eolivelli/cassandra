@@ -1932,6 +1932,8 @@ transparent_data_encryption_options:
   # logged_expression_max_bytes: 1024
   ## Range reads with a JSON filter that run at once. Default: half of concurrent_reads.
   # filter_max_concurrent: 16
+  ## Heap that one range read with a JSON filter keeps on a shard. Default: 64MiB, at most 1/256 of the heap.
+  # filter_read_space: 32MiB
   ## Limits of one request to a replica: documents visited, candidates rejected, rows read again from the base table.
   # max_docs_visited: 10000000
   # max_rejected_candidates: 10000

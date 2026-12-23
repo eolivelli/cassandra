@@ -243,6 +243,10 @@ public class JsonIndexOptions
     @Nullable
     public volatile Integer filter_max_concurrent;
 
+    /** Heap that one range read with a JSON filter keeps on a shard. Default: 64 MiB, at most 1/256 of the heap. */
+    @Nullable
+    public volatile DataStorageSpec.LongBytesBound filter_read_space;
+
     /** Documents visited by one request to a replica. */
     public volatile long max_docs_visited = 10_000_000;
 
@@ -327,6 +331,8 @@ public class JsonIndexOptions
 
         if (filter_max_concurrent == null)
             filter_max_concurrent = conf.concurrent_reads / 2;
+        if (filter_read_space == null)
+            filter_read_space = bytes(Math.min(64 * MIB, heap / 256));
 
         raiseMinFreeSpace();
     }
@@ -390,6 +396,7 @@ public class JsonIndexOptions
         checkRange("max_filter_depth", max_filter_depth, 1, Integer.MAX_VALUE);
         checkRange("logged_expression_max_bytes", logged_expression_max_bytes, 0, Integer.MAX_VALUE);
         checkRange("filter_max_concurrent", filter_max_concurrent, 1, Integer.MAX_VALUE);
+        checkPositive("filter_read_space", filter_read_space);
         checkRange("max_docs_visited", max_docs_visited, 1, Long.MAX_VALUE);
         checkRange("max_rejected_candidates", max_rejected_candidates, 1, Integer.MAX_VALUE);
         checkRange("max_recheck_rows", max_recheck_rows, 0, Integer.MAX_VALUE);

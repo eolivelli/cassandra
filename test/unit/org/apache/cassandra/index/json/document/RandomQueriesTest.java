@@ -26,7 +26,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.TreeSet;
 import javax.annotation.Nullable;
 
@@ -45,8 +44,6 @@ import org.apache.cassandra.index.json.engine.CommitData;
 import org.apache.cassandra.index.json.engine.DocumentDescription;
 import org.apache.cassandra.index.json.engine.DocumentUpdate;
 import org.apache.cassandra.index.json.engine.EngineSettings;
-import org.apache.cassandra.index.json.engine.FieldDescription;
-import org.apache.cassandra.index.json.engine.FieldType;
 import org.apache.cassandra.index.json.engine.InMemoryMergeExecutor;
 import org.apache.cassandra.index.json.engine.LuceneShards;
 import org.apache.cassandra.index.json.engine.MergeGuard;
@@ -166,13 +163,11 @@ public class RandomQueriesTest
     }
 
     /**
-     * The same documents in a Lucene shard give the same matches, for the queries that the engine supports yet: half of
-     * the filters are drawn among those.
+     * The same documents in a Lucene shard give the same matches.
      */
     @Test
     public void testLuceneGivesTheSameMatches() throws Exception
     {
-        int filters = 0;
         int compared = 0;
         for (int seed = 0; seed < LUCENE_SHARDS; seed++)
         {
@@ -188,11 +183,10 @@ public class RandomQueriesTest
                 {
                     for (int i = 0; i < FILTERS; i++)
                     {
-                        String text = random.nextBoolean() ? index.filter(random, 3) : index.supportedFilter(random);
+                        String text = index.filter(random, 3);
                         Parsed parsed = Parsed.of(text, index.keyType);
                         if (parsed == null)
                             continue;
-                        filters++;
                         QueryDescription query = index.builder.prepare(parsed.filter, parsed.ids)
                                                               .bind(shard.queryPaths);
                         Set<Bytes> expected = new TreeSet<>();
@@ -201,44 +195,15 @@ public class RandomQueriesTest
                             if (DescriptionMatcher.matches(query, row.document))
                                 expected.add(row.document.key().key());
                         }
-                        Set<Bytes> found = search(reader, query);
-                        if (found == null)
-                        {
-                            assertThat(WaitingForTheEngine.shapes(query)).as("seed %d: %s", seed, text).isNotEmpty();
-                            continue;
-                        }
-                        assertThat(found).as("seed %d: %s", seed, text).isEqualTo(expected);
+                        assertThat(search(reader, query)).as("seed %d: %s", seed, text).isEqualTo(expected);
                         compared++;
                     }
                 }
             }
         }
-        logger.info("Compared the matches of {} of {} filters with Lucene", compared, filters);
-        assertThat(compared).as("filters compared with Lucene, of %d", filters).isGreaterThan(filters * 2 / 5);
-    }
-
-    /**
-     * The shapes of query that the Lucene engine does not support yet. When it does, this test fails: the shape is then
-     * to be removed from the list, so that the test above compares it.
-     */
-    @Test
-    public void testShapesWaitingForTheEngine() throws Exception
-    {
-        try (ShardEngine engine = luceneShard(-1))
-        {
-            DocumentBuilder builder = new DocumentBuilder(DocumentSettings.builder().build(),
-                                                          DedicatedPaths.create(10, List.of()));
-            engine.apply(List.of(DocumentUpdate.replace(document(builder, "k", 1, "{\"a\":[1,\"x\"],\"b\":true}"))));
-            engine.refresh();
-            try (ShardReader reader = engine.acquireReader())
-            {
-                for (Map.Entry<String, QueryDescription> shape : WaitingForTheEngine.EXAMPLES.entrySet())
-                {
-                    assertThat(WaitingForTheEngine.shapes(shape.getValue())).containsExactly(shape.getKey());
-                    assertThat(search(reader, shape.getValue())).as(shape.getKey()).isNull();
-                }
-            }
-        }
+        logger.info("Compared the matches of {} filters with Lucene", compared);
+        // the filters a replica refuses are not compared
+        assertThat(compared).as("filters compared with Lucene").isGreaterThan(LUCENE_SHARDS * FILTERS * 9 / 10);
     }
 
     private static void check(int seed, String text, Parsed parsed, QueryDescription query, Row row, Coverage coverage)
@@ -272,7 +237,6 @@ public class RandomQueriesTest
             coverage.cut++;
     }
 
-    @Nullable
     private static Set<Bytes> search(ShardReader reader, QueryDescription query) throws IOException
     {
         Set<Bytes> keys = new TreeSet<>();
@@ -280,10 +244,6 @@ public class RandomQueriesTest
         {
             while (cursor.next())
                 keys.add(cursor.key());
-        }
-        catch (UnsupportedOperationException e)
-        {
-            return null;
         }
         return keys;
     }
@@ -731,29 +691,6 @@ public class RandomQueriesTest
                 list.append(i > 0 ? "," : "").append(keyLiteral(random));
             return "\"_id\":{\"" + operator + "\":" + list + "]}";
         }
-
-        /**
-         * A filter whose query the Lucene engine supports today: on the keys, or with a query without documents.
-         */
-        private String supportedFilter(Random random)
-        {
-            switch (random.nextInt(6))
-            {
-                case 0:
-                    return "{}";
-                case 1:
-                    return "{\"_id\":" + keyLiteral(random) + '}';
-                case 2:
-                    return "{\"$or\":[{\"_id\":" + keyLiteral(random) + "},{\"_id\":" + keyLiteral(random) + "}]}";
-                case 3:
-                    return "{\"$and\":[{\"_id\":" + keyLiteral(random) + "},{\"a\":{\"$size\":3000000000}}]}";
-                case 4:
-                    return "{\"$or\":[{\"_id\":" + keyLiteral(random) + "},{\"a\":{\"$gt\":{\"$date\":"
-                           + Long.MAX_VALUE + "}}}]}";
-                default:
-                    return "{\"_id\":{\"$in\":[" + keyLiteral(random) + "]}}";
-            }
-        }
     }
 
     private static final class Parsed
@@ -809,133 +746,6 @@ public class RandomQueriesTest
         return '"' + text + '"';
     }
 
-    /**
-     * What the Lucene engine throws {@link UnsupportedOperationException} for, until the translation of every query.
-     */
-    static final class WaitingForTheEngine
-    {
-        private static final FieldDescription STRINGS = FieldDescription.of("s:a", FieldType.KEYWORD);
-        private static final FieldDescription NUMBERS = FieldDescription.of("d:a", FieldType.DOUBLE);
-        private static final FieldDescription LENGTHS = FieldDescription.of("n:a", FieldType.INT);
-
-        static final Map<String, QueryDescription> EXAMPLES = new TreeMap<>(Map.of(
-        "terms of several values", QueryDescription.terms(Fields.EXISTS, List.of(Bytes.wrap((byte) 'a'),
-                                                                                    Bytes.wrap((byte) 'b'))),
-        "range of terms", QueryDescription.termRange(STRINGS, Bytes.wrap((byte) 'a'), true, null, false),
-        "values of points", QueryDescription.longs(LENGTHS, List.of(2L)),
-        "range of points", QueryDescription.longRange(LENGTHS, 0, 5),
-        "doubles", QueryDescription.doubles(NUMBERS, List.of(1.0)),
-        "range of doubles", QueryDescription.doubleRange(NUMBERS, 0, 5),
-        "range of byte points", QueryDescription.pointRange(Fields.CATCH_ALL_POINTS, Bytes.wrap(new byte[16]),
-                                                            Bytes.wrap(new byte[16])),
-        "exclusion", QueryDescription.andNot(QueryDescription.marked(Fields.DOCUMENT),
-                                             QueryDescription.marked(Fields.RECHECK))));
-
-        private WaitingForTheEngine()
-        {
-        }
-
-        /**
-         * @return the shapes of the query that wait for the engine
-         */
-        static Set<String> shapes(QueryDescription query)
-        {
-            Set<String> shapes = new HashSet<>();
-            query.accept(new QueryDescription.Visitor<Void, RuntimeException>()
-            {
-                @Override
-                public Void visitEveryDocument()
-                {
-                    return null;
-                }
-
-                @Override
-                public Void visitNoDocument()
-                {
-                    return null;
-                }
-
-                @Override
-                public Void visitTerms(QueryDescription.Terms query)
-                {
-                    if (query.values().size() > 1)
-                        shapes.add("terms of several values");
-                    return null;
-                }
-
-                @Override
-                public Void visitTermRange(QueryDescription.TermRange query)
-                {
-                    shapes.add("range of terms");
-                    return null;
-                }
-
-                @Override
-                public Void visitLongs(QueryDescription.Longs query)
-                {
-                    if (query.field().type() != FieldType.INDEXED_LONG_VALUE)
-                        shapes.add("values of points");
-                    return null;
-                }
-
-                @Override
-                public Void visitLongRange(QueryDescription.LongRange query)
-                {
-                    if (query.field().type() != FieldType.INDEXED_LONG_VALUE)
-                        shapes.add("range of points");
-                    return null;
-                }
-
-                @Override
-                public Void visitDoubles(QueryDescription.Doubles query)
-                {
-                    shapes.add("doubles");
-                    return null;
-                }
-
-                @Override
-                public Void visitDoubleRange(QueryDescription.DoubleRange query)
-                {
-                    shapes.add("range of doubles");
-                    return null;
-                }
-
-                @Override
-                public Void visitPointRange(QueryDescription.PointRange query)
-                {
-                    shapes.add("range of byte points");
-                    return null;
-                }
-
-                @Override
-                public Void visitAnd(QueryDescription.And query)
-                {
-                    for (QueryDescription member : query.members())
-                        member.accept(this);
-                    return null;
-                }
-
-                @Override
-                public Void visitOr(QueryDescription.Or query)
-                {
-                    for (QueryDescription member : query.members())
-                        member.accept(this);
-                    return null;
-                }
-
-                @Override
-                public Void visitAndNot(QueryDescription.AndNot query)
-                {
-                    shapes.add("exclusion");
-                    query.included().accept(this);
-                    query.excluded().accept(this);
-                    return null;
-                }
-            });
-            return shapes;
-        }
-    }
-
     private static final class LuceneSettings implements EngineSettings
     {
         @Override
@@ -966,6 +776,17 @@ public class RandomQueriesTest
         public long maxBufferedBytes()
         {
             return 64L << 20;
+        }
+
+        @Override
+        public long maxReadBytes()
+        {
+            return 64L << 20;
+        }
+
+        @Override
+        public void readInReducedMode()
+        {
         }
     }
 }

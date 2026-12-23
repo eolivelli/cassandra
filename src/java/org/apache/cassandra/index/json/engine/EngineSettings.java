@@ -50,4 +50,16 @@ public interface EngineSettings
      * takes has to do so at a part of it.
      */
     long maxBufferedBytes();
+
+    /**
+     * @return the most heap in bytes that one search or one count of a shard keeps: its plans, its matchers, what
+     * they read, and the matches it holds
+     */
+    long maxReadBytes();
+
+    /**
+     * Told that a search or a count of a shard ran in reduced mode: its filter did not fit in {@link #maxReadBytes},
+     * so it closed members after each use and opened them again. It counts these reads for the metrics of the table.
+     */
+    void readInReducedMode();
 }

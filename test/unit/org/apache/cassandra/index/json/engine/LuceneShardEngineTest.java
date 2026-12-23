@@ -62,10 +62,7 @@ import org.apache.lucene.util.FixedBitSet;
 import org.apache.lucene.util.InfoStream;
 import org.apache.lucene.util.RamUsageEstimator;
 
-import org.junit.Rule;
 import org.junit.Test;
-import org.junit.rules.TestRule;
-import org.junit.runners.model.Statement;
 
 import org.assertj.core.api.ThrowableAssert;
 
@@ -78,32 +75,6 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 
 public class LuceneShardEngineTest extends ShardEngineTester
 {
-    /** Those that need the translation of all the queries, and the estimates. */
-    private static final Set<String> NEED_QUERIES = Set.of("testCompoundQueries",
-                                                           "testEstimates",
-                                                           "testEstimatesOfAFieldWithSeveralValues",
-                                                           "testLargeQuery",
-                                                           "testPointsAndTermsAreOrderedAsUnsignedBytes",
-                                                           "testQueriesOnEveryFieldType",
-                                                           "testRangesOnValuesOfSeveralDocuments");
-
-    /** The tests above must fail, so that none stays in the list once it passes. */
-    @Rule(order = Integer.MIN_VALUE)
-    public final TestRule notYetPassing = (base, description) -> new Statement()
-    {
-        @Override
-        public void evaluate() throws Throwable
-        {
-            String name = description.getMethodName();
-            if (!NEED_QUERIES.contains(name))
-            {
-                base.evaluate();
-                return;
-            }
-            assertThatThrownBy(base::evaluate).as(name).isInstanceOf(UnsupportedOperationException.class);
-        }
-    };
-
     @Override
     protected MergeExecutor createMergeExecutor(MergeGuard guard)
     {
@@ -879,22 +850,22 @@ public class LuceneShardEngineTest extends ShardEngineTester
         ((AtomicLong) pending.get(writer(engine))).set(documents);
     }
 
+    /**
+     * The ranges are twice as many as the clauses that Lucene allows in a query: given to the writer as one query of
+     * Lucene that it looks into, the deletion would make it fail.
+     */
     @Test
-    public void testDeletionThatIsTooLargeIsRefused() throws Exception
+    public void testDeletionWithMoreClausesThanLuceneAllows() throws Exception
     {
         ShardEngine engine = create("shard");
-        apply(engine, replace(1, FieldValue.ofLong(EXPIRATION, 1)));
+        apply(engine, replace(1, FieldValue.ofLong(EXPIRATION, 1)), replace(2, FieldValue.ofLong(EXPIRATION, -1)));
         List<QueryDescription> ranges = new ArrayList<>();
         for (int i = 0; i < IndexSearcher.getMaxClauseCount(); i++)
             ranges.add(longRange(EXPIRATION, i, i));
-        assertThatThrownBy(() -> engine.deleteMatching(or(List.of(or(ranges), or(ranges)))))
-        .isInstanceOf(UnsupportedOperationException.class);
+        engine.deleteMatching(or(List.of(or(ranges), or(ranges))));
         engine.refresh();
         assertThat(engine.failure()).isNull();
-        assertThat(tokens(engine)).containsExactly(1L);
-        engine.deleteMatching(or(ranges));
-        engine.refresh();
-        assertThat(tokens(engine)).isEmpty();
+        assertThat(tokens(engine)).containsExactly(2L);
     }
 
     /** Keeps the merges until the test runs them. */

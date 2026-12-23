@@ -189,6 +189,17 @@ public class LuceneShardCrashTest
         {
             return 1 << 20;
         }
+
+        @Override
+        public long maxReadBytes()
+        {
+            return 64L << 20;
+        }
+
+        @Override
+        public void readInReducedMode()
+        {
+        }
     }
 
     private ShardEngine create() throws IOException

@@ -129,6 +129,17 @@ public class IndexShardTest
             {
                 return 64L << 20;
             }
+
+            @Override
+            public long maxReadBytes()
+            {
+                return 64L << 20;
+            }
+
+            @Override
+            public void readInReducedMode()
+            {
+            }
         };
         factory = lucene ? new LuceneShards(settings, path -> {}, merges)
                          : new InMemoryShards(settings, path -> {}, merges);

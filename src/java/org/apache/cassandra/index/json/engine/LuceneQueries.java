@@ -17,39 +17,54 @@
 package org.apache.cassandra.index.json.engine;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
+import java.util.SortedSet;
+import java.util.TreeSet;
+import javax.annotation.Nullable;
 
+import org.apache.lucene.document.BinaryPoint;
+import org.apache.lucene.document.DoubleField;
+import org.apache.lucene.document.IntField;
+import org.apache.lucene.document.LongField;
 import org.apache.lucene.document.LongPoint;
+import org.apache.lucene.document.NumericDocValuesField;
+import org.apache.lucene.document.SortedSetDocValuesField;
 import org.apache.lucene.index.Term;
-import org.apache.lucene.search.BooleanClause;
-import org.apache.lucene.search.BooleanQuery;
-import org.apache.lucene.search.IndexSearcher;
+import org.apache.lucene.search.IndexOrDocValuesQuery;
 import org.apache.lucene.search.MatchNoDocsQuery;
 import org.apache.lucene.search.Query;
 import org.apache.lucene.search.TermQuery;
+import org.apache.lucene.util.BytesRef;
 
 /**
- * Translates {@link QueryDescription}s into the queries of Lucene. So far it knows single terms, the conditions on
- * the values of {@link FieldType#INDEXED_LONG_VALUE}, and conjunctions and disjunctions of these. It throws an
- * {@link UnsupportedOperationException} for anything else, and for a query with more clauses than Lucene accepts:
- * given to the writer as a deletion, such a query would destroy it.
+ * Translates {@link QueryDescription}s into the queries of Lucene: a whole query into a {@link ShardQuery}, and each
+ * query on a field into the query of Lucene that finds its documents, with doc values to verify a candidate where the
+ * field has them.
  */
 final class LuceneQueries implements QueryDescription.Visitor<Query, RuntimeException>
 {
-    private int clauses;
+    private static final LuceneQueries FIELDS = new LuceneQueries();
 
     private LuceneQueries()
     {
     }
 
+    /**
+     * A query of any size: Lucene does not count the clauses of a {@link ShardQuery}.
+     */
     static Query translate(QueryDescription query)
     {
-        LuceneQueries translation = new LuceneQueries();
-        Query translated = query.accept(translation);
-        if (translation.clauses > IndexSearcher.getMaxClauseCount())
-            throw new UnsupportedOperationException("A query of " + translation.clauses
-                                                    + " clauses is not supported yet");
-        return translated;
+        return new ShardQuery(query);
+    }
+
+    /**
+     * @param query a query on a field
+     * @return a {@link MatchNoDocsQuery} when no document can match
+     */
+    static Query field(QueryDescription query)
+    {
+        return query.accept(FIELDS);
     }
 
     /**
@@ -85,18 +100,38 @@ final class LuceneQueries implements QueryDescription.Visitor<Query, RuntimeExce
         return LongPoint.newRangeQuery(LuceneDocuments.TOKEN, first, last);
     }
 
-    private static UnsupportedOperationException unsupported(QueryDescription query)
+    static List<BytesRef> refs(Collection<Bytes> values)
     {
-        return new UnsupportedOperationException("The query " + query + " is not supported yet");
+        List<BytesRef> refs = new ArrayList<>(values.size());
+        for (Bytes value : values)
+            refs.add(LuceneDocuments.ref(value));
+        return refs;
     }
 
-    /**
-     * Not a {@code MatchAllDocsQuery}, for which the writer deletes the whole index instead of the documents.
-     */
+    @Nullable
+    static BytesRef refOrNull(@Nullable Bytes value)
+    {
+        return value == null ? null : LuceneDocuments.ref(value);
+    }
+
+    private static long[] longs(Collection<Long> values)
+    {
+        long[] longs = new long[values.size()];
+        int i = 0;
+        for (long value : values)
+            longs[i++] = value;
+        return longs;
+    }
+
+    private static IllegalArgumentException notOnAField(QueryDescription query)
+    {
+        return new IllegalArgumentException(query + " is not a query on a field");
+    }
+
     @Override
     public Query visitEveryDocument()
     {
-        return tokens(Long.MIN_VALUE, Long.MAX_VALUE);
+        throw notOnAField(QueryDescription.everyDocument());
     }
 
     @Override
@@ -108,79 +143,151 @@ final class LuceneQueries implements QueryDescription.Visitor<Query, RuntimeExce
     @Override
     public Query visitTerms(QueryDescription.Terms query)
     {
-        if (query.values().size() != 1)
-            throw unsupported(query);
-        return new TermQuery(new Term(query.field().name(), LuceneDocuments.ref(query.values().first())));
+        String name = query.field().name();
+        if (query.field().type() == FieldType.BOOLEAN)
+            return booleans(name, query.values());
+        if (query.values().size() == 1)
+            return new TermQuery(new Term(name, LuceneDocuments.ref(query.values().first())));
+        List<BytesRef> terms = refs(query.values());
+        Query index = CountedTermsQuery.set(name, terms);
+        if (query.field().type() != FieldType.KEYWORD)
+            return index;
+        return new IndexOrDocValuesQuery(index, new DocValuesSetQuery(name, terms));
     }
 
     @Override
     public Query visitTermRange(QueryDescription.TermRange query)
     {
-        throw unsupported(query);
+        String name = query.field().name();
+        if (query.field().type() == FieldType.BOOLEAN)
+        {
+            SortedSet<Bytes> inside = new TreeSet<>();
+            for (Bytes term : new Bytes[]{ FieldValue.ZERO, FieldValue.ONE })
+            {
+                if (isInside(query, term))
+                    inside.add(term);
+            }
+            return booleans(name, inside);
+        }
+        BytesRef lower = refOrNull(query.lower());
+        BytesRef upper = refOrNull(query.upper());
+        Query index = CountedTermsQuery.range(new TermsBetweenQuery(name, lower, query.isLowerInclusive(), upper,
+                                                                    query.isUpperInclusive()));
+        if (query.field().type() != FieldType.KEYWORD)
+            return index;
+        return new IndexOrDocValuesQuery(index, SortedSetDocValuesField.newSlowRangeQuery(name, lower, upper,
+                                                                                          query.isLowerInclusive(),
+                                                                                          query.isUpperInclusive()));
+    }
+
+    private static boolean isInside(QueryDescription.TermRange range, Bytes term)
+    {
+        int lower = range.lower() == null ? 1 : term.compareTo(range.lower());
+        int upper = range.upper() == null ? -1 : term.compareTo(range.upper());
+        return (lower > 0 || lower == 0 && range.isLowerInclusive())
+               && (upper < 0 || upper == 0 && range.isUpperInclusive());
+    }
+
+    /**
+     * The terms of a {@link FieldType#BOOLEAN} that are false or true; the values per document verify a candidate.
+     */
+    private static Query booleans(String name, SortedSet<Bytes> terms)
+    {
+        boolean withFalse = terms.contains(FieldValue.ZERO);
+        boolean withTrue = terms.contains(FieldValue.ONE);
+        if (!withFalse && !withTrue)
+            return new MatchNoDocsQuery();
+        Query index = withFalse && withTrue
+                      ? CountedTermsQuery.set(name, List.of(LuceneDocuments.ref(FieldValue.ZERO),
+                                                            LuceneDocuments.ref(FieldValue.ONE)))
+                      : new TermQuery(new Term(name, LuceneDocuments.ref(withTrue ? FieldValue.ONE
+                                                                                  : FieldValue.ZERO)));
+        return new IndexOrDocValuesQuery(index, NumericDocValuesField.newSlowRangeQuery(name, withFalse ? 0 : 1,
+                                                                                        withTrue ? 1 : 0));
     }
 
     @Override
     public Query visitLongs(QueryDescription.Longs query)
     {
-        if (query.field().type() != FieldType.INDEXED_LONG_VALUE)
-            throw unsupported(query);
-        return LongPoint.newSetQuery(query.field().name(), query.values());
+        String name = query.field().name();
+        switch (query.field().type())
+        {
+            case LONG:
+                return LongField.newSetQuery(name, longs(query.values()));
+            case INT:
+                int[] ints = new int[query.values().size()];
+                int i = 0;
+                for (long value : query.values())
+                    ints[i++] = (int) value;
+                return IntField.newSetQuery(name, ints);
+            default:
+                long[] values = longs(query.values());
+                return new IndexOrDocValuesQuery(LongPoint.newSetQuery(name, values),
+                                                 NumericDocValuesField.newSlowSetQuery(name, values));
+        }
     }
 
     @Override
     public Query visitLongRange(QueryDescription.LongRange query)
     {
-        if (query.field().type() != FieldType.INDEXED_LONG_VALUE)
-            throw unsupported(query);
-        return query.lower() > query.upper() ? new MatchNoDocsQuery()
-                                             : LongPoint.newRangeQuery(query.field().name(), query.lower(),
-                                                                       query.upper());
+        long lower = query.lower();
+        long upper = query.upper();
+        if (lower > upper)
+            return new MatchNoDocsQuery();
+        String name = query.field().name();
+        switch (query.field().type())
+        {
+            case LONG:
+                return LongField.newRangeQuery(name, lower, upper);
+            case INT:
+                return IntField.newRangeQuery(name, (int) lower, (int) upper);
+            default:
+                return new IndexOrDocValuesQuery(LongPoint.newRangeQuery(name, lower, upper),
+                                                 NumericDocValuesField.newSlowRangeQuery(name, lower, upper));
+        }
     }
 
     @Override
     public Query visitDoubles(QueryDescription.Doubles query)
     {
-        throw unsupported(query);
+        double[] values = new double[query.values().size()];
+        int i = 0;
+        for (double value : query.values())
+            values[i++] = value;
+        return DoubleField.newSetQuery(query.field().name(), values);
     }
 
     @Override
     public Query visitDoubleRange(QueryDescription.DoubleRange query)
     {
-        throw unsupported(query);
+        if (Double.compare(query.lower(), query.upper()) > 0)
+            return new MatchNoDocsQuery();
+        return DoubleField.newRangeQuery(query.field().name(), query.lower(), query.upper());
     }
 
     @Override
     public Query visitPointRange(QueryDescription.PointRange query)
     {
-        throw unsupported(query);
+        if (query.lower().compareTo(query.upper()) > 0)
+            return new MatchNoDocsQuery();
+        return BinaryPoint.newRangeQuery(query.field().name(), query.lower().array(), query.upper().array());
     }
 
     @Override
     public Query visitAnd(QueryDescription.And query)
     {
-        return compound(query.members(), BooleanClause.Occur.FILTER);
+        throw notOnAField(query);
     }
 
     @Override
     public Query visitOr(QueryDescription.Or query)
     {
-        return compound(query.members(), BooleanClause.Occur.SHOULD);
-    }
-
-    private Query compound(List<QueryDescription> members, BooleanClause.Occur occur)
-    {
-        BooleanQuery.Builder builder = new BooleanQuery.Builder();
-        for (QueryDescription member : members)
-        {
-            clauses++;
-            builder.add(member.accept(this), occur);
-        }
-        return builder.build();
+        throw notOnAField(query);
     }
 
     @Override
     public Query visitAndNot(QueryDescription.AndNot query)
     {
-        throw unsupported(query);
+        throw notOnAField(query);
     }
 }

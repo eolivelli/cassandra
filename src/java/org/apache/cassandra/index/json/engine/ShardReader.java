@@ -58,21 +58,32 @@ public interface ShardReader extends AutoCloseable
 
     /**
      * Estimates the cost of a query: how many documents of the whole view its lead clause gives. It runs no search and
-     * does not look at the token intervals or at the other clauses.
+     * does not look at the token intervals or at the other clauses. The documents of the view are those of its
+     * segments, removed ones that still take space included.
      * <ul>
      * <li>a query on a field: the sum, over the values that the query accepts, of the documents that have the value, at
-     * most the documents of the view. A document with two of them counts twice. After a bounded number of terms, a set
-     * or a range of terms counts as all the documents that have the field;</li>
+     * most the documents of the view. A document with two of them counts twice. Of a set of more than 256 values, 256
+     * spread over the set are counted, and their sum is scaled to the size of the set. Of a range of more than 256
+     * terms, the first 256 are counted, and their sum is scaled to the number of terms between the bounds when the
+     * field has values per document; otherwise the range counts as all the documents that have the field. A range of
+     * points comes from the tree of the points, which counts half a leaf, up to 256 points, for each end of the range
+     * in a segment;</li>
      * <li>a conjunction: the lowest estimate of its members;</li>
      * <li>a disjunction: the sum of its members, at most the documents of the view;</li>
      * <li>{@link QueryDescription#andNot}: that of the query that is included;</li>
      * <li>{@link QueryDescription#everyDocument}: the documents of the view; {@link QueryDescription#noDocument}:
      * 0.</li>
      * </ul>
-     * Tombstones are counted, and so are removed documents that still take space. The number can come from the largest
-     * segments, scaled to the documents of the view, and from an estimate of the points: it is neither an upper nor a
-     * lower bound of the matches, and 0 does not prove that there is none. For queries on terms it is exact as defined
-     * here when the view is one segment without removed documents and the bound on the terms is not reached.
+     * The work is bounded, to about 4,096 terms and values of points: after it, a query on a field is estimated from
+     * the statistics of the field, a set of terms as its number of values times the mean documents of a term of the
+     * field, any other query as all the documents that have the field. A conjunction ends at a member estimated at 0,
+     * and a disjunction when its sum reaches the documents of the view.
+     * <p>
+     * Tombstones are counted. The number can come from the largest segments, scaled to the documents of the view: it is
+     * neither an upper nor a lower bound of the matches, and 0 does not prove that there is none. A scaled sum takes
+     * the values that were not counted to be as frequent as those that were. The estimate is exact as defined here when
+     * the view is one segment without removed documents, no set or range passes 256 values or terms in it, no range is
+     * on points and the bound on the work is not reached.
      */
     long estimateMatches(QueryDescription query) throws IOException;
 
