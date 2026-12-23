@@ -30,7 +30,6 @@ import java.util.TreeSet;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-import org.junit.Assume;
 import org.junit.Test;
 
 import org.apache.cassandra.index.Index;
@@ -50,7 +49,7 @@ public class LuceneUsageTest
     {
         Set<String> scanned = new TreeSet<>();
         List<String> violations = classesUsingLucene(Index.class, INDEX_PACKAGE, scanned);
-        Assume.assumeFalse("The JSON index has no class outside its engine package", scanned.isEmpty());
+        assertThat(scanned).as("classes of the JSON index outside its engine package").isNotEmpty();
         assertThat(violations).as("classes of the JSON index outside its engine package that use org.apache.lucene")
                               .isEmpty();
     }
