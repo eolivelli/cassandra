@@ -65,10 +65,16 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   the index class checks its own limits on the coordinator of the statement ([section 13](10-PROJECT.md), C1 and C2):
   `max_indexed_tables` (default 32, fewer on small heaps, [section 20](09-OPERATIONS.md)), `max_path_indexes_per_table`
   (default 32) and the size of the gossiped index status ([section 10.6](06-READ-PATH.md)).
+- **Size of the definitions**: the definitions of the JSON indexes of a table, each index's name, nonce and options with
+  the lengths that the journal writes before them, are at most **256 KiB** together; `CREATE INDEX` refuses an index
+  that would pass it. The journal writes all of them in one record of at most 1 MiB ([section 9.3](05-BUILDS-LIFECYCLE.md)),
+  which with its other fields stays under 300 KiB whatever `max_path_indexes_per_table` allows, more than three times
+  below its limit.
 - **Options frozen in the schema** are those that shape documents or validation, because every node and every
   coordinator must agree on them. [Section 20](09-OPERATIONS.md) lists them, path index and vector options included.
-  `CreateIndexStatement` writes their defaults and the creation nonce ([section 9.3](05-BUILDS-LIFECYCLE.md)) into the
-  options (a change, [section 13](10-PROJECT.md)). There is no `ALTER INDEX`: changing one of them is a new index.
+  `CreateIndexStatement` writes their defaults and the creation nonce, under the key `nonce`
+  ([section 9.3](05-BUILDS-LIFECYCLE.md)), into the options (a change, [section 13](10-PROJECT.md)). There is no
+  `ALTER INDEX`: changing one of them is a new index.
   The other settings are node-wide; those marked "override" there can also be set per table.
 - **The default of a frozen option never changes in a later release, and its range never narrows.** An equal existing
   index is found by comparing complete options, so `CREATE CUSTOM INDEX IF NOT EXISTS` without a name, which an

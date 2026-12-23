@@ -263,11 +263,11 @@ journal nor a Lucene commit names ([section 14.2](07-SEARCH.md)).
 | Boot counter | [section 6.5](04-WRITE-PATH.md); one more at every start, above every counter found in the shards' commits and the vector store manifests. It stays below 2^24, because vector ids contain it |
 | Format | the format the node writes ([section 19](09-OPERATIONS.md)) |
 | Generations | id, state (building, serving), definition: name, nonce and options of the document index and of each path index it contains, analyzer versions, format |
-| Shards | id, generation, token slice, data directory, split factor, created Lucene version, state (building, serving, failed), the shards it will replace, reason and number of failures (attempts, below). "Paused" (low disk, [section 6.6](04-WRITE-PATH.md)) and "opening" ([section 6.5](04-WRITE-PATH.md)) are in memory only |
+| Shards | id, generation, token slice, data directory where it was created (a hint: startup looks for the shard in every data directory of the table, so a renamed mount point does not lose it), split factor, created Lucene version, state (building, serving, failed), the shards it will replace, reason and number of failures (attempts, below). "Paused" (low disk, [section 6.6](04-WRITE-PATH.md)) and "opening" ([section 6.5](04-WRITE-PATH.md)) are in memory only |
 | Epochs | a low-water mark, every epoch up to it having ended, and the epochs above it that have ended ([section 6.5](04-WRITE-PATH.md)) |
 | Known sstables | the identity and the first and last token of every sstable whose content the index holds or has pending |
 | Pending set | below |
-| Truncate marker | section 12 |
+| Truncate marker | step, `truncatedAt`, and the ids of the sstables to drop grouped by data directory (section 12) |
 | Switches | disabled, reads disabled, builds paused, per-table overrides ([sections 8.2](04-WRITE-PATH.md), [20](09-OPERATIONS.md)) |
 
 **Pending set.** An entry says "the target lacks the rows of these token ranges":
@@ -300,8 +300,9 @@ the target it belongs to (the generation when it serves, the shard itself when i
 
 - The gap is held in memory while its epochs are open, that is until their flush transactions have committed and their
   sstables are live; the commit log covers them, and a restart replays them into the index. The `flush` record of
-  **every** epoch carries all the gaps marked for it, target by target, which makes the flushed sstables pending **for
-  those targets and ranges, in the same record that ends the epoch**. A later commit of the shard does not cover them.
+  **every** epoch carries all the gaps marked for it, one per target, the union of the ranges of its marks, which
+  makes the flushed sstables pending **for those targets and ranges, in the same record that ends the epoch**. A later
+  commit of the shard does not cover them.
 - Before a reopened shard or a re-enabled index takes its first entry, the gap is marked for every epoch open at that
   instant ([section 6.5](04-WRITE-PATH.md)); each of these epochs has its own `flush` record, which carries it.
 - **Marking and recording exclude each other**: both hold the lock of the journal's state. An epoch whose `flush` record
@@ -345,13 +346,13 @@ happens when a record cannot be made durable.
 
 | Record | Fields | Class | Written |
 | :--- | :--- | :--- | :--- |
-| `checkpoint` | the whole state, open transactions included | switch | first record of every file |
+| `checkpoint` | the whole state, open transactions included, in several frames (below) | switch | first record of every file |
 | `generation` | generation, new state or removal | switch | creation, switch, drop |
 | `shards` | shards removed, shards added (all that the state holds of each, the attempts included), generation switched, pending entries added; at the end of a rebuild, the target whose entries move to the generation | switch | creation, split, merge, relocation, end of a rebuild |
 | `shard-failed` | shard, reason, whether its files are corrupt, attempts: the new count (below) | note | [section 6.6](04-WRITE-PATH.md) |
 | `shard-reopened` | shard. It keeps the attempts | note | a failed shard serves again from its last commit ([section 6.6](04-WRITE-PATH.md)) |
-| `flush` | transaction id, epoch, identities of the sstables (possibly none), a list of gaps: target, token ranges | note | before the flush transaction commits |
-| `add` | transaction id (a new one for an import, which has no transaction), cause; per sstable: identity, ranges, report; the pending sources whose report becomes not indexed. The entries apply to every generation, and to every shard being built whose slice they meet | note | before a stream transaction commits; before imported sstables become live |
+| `flush` | transaction id, epoch, identities of the sstables (possibly none), a list of gaps, one per target: target, token ranges | note | before the flush transaction commits |
+| `add` | transaction id (a new one for an import, which has no transaction), cause; per sstable, once: identity, ranges, report; the pending sources whose report becomes not indexed. The entries apply to every generation, and to every shard being built whose slice they meet | note | before a stream transaction commits; before imported sstables become live |
 | `replace` | transaction id, ids of the inputs, identities of the outputs (possibly none) | note | before the transaction of a compaction or another rewrite commits |
 | `drop` | transaction id, ids, pending entries added | note | before sstables are dropped without a rewrite. Outside a truncate and a drop of the table (an unreadable directory) their token ranges get a checked range entry, incomplete, which is built once the sstables have left the tracker or the drop has failed |
 | `abort` | transaction id | lazy | the transaction failed after its record. The entries that name its new sstables are removed; those of a `drop` stay |
@@ -359,7 +360,7 @@ happens when a record cannot be made durable.
 | `pending` | entries added, of a source or of a range, with the ids of the sources they replace; or the token ranges that are kept (cleanup) | note | reconcile, a source that has disappeared, a gap after its `flush` record, cleanup |
 | `confirmed` | epoch | lazy | the flush transaction has committed and its sstables are live |
 | `retired` | an epoch, or every boot up to one ([section 6.5](04-WRITE-PATH.md)) | lazy, except for boots | clean memtable; earlier boots, once their placeholders are committed. The epochs dropped by a truncate are in its own record |
-| `truncate` | step (started, applied, cleared), `truncatedAt`, ids, pending entries added, shards removed and added (as in `shards`), epochs retired | note | section 12 |
+| `truncate` | step (started, applied, cleared), `truncatedAt`, ids grouped by data directory, pending entries added, shards removed and added (as in `shards`), epochs retired | note | section 12 |
 | `settings` | a switch (disabled, reads disabled), `pause`, an override, the format written | switch; but a disable, a `pause` and its `resume` change the memory in any case, are not undone, and are in the next checkpoint ([section 8.2](04-WRITE-PATH.md)) | operator commands |
 
 - **Sequences of pending ranges.** A record does not repeat them: every range it adds or moves gets the sequence of the
@@ -378,17 +379,212 @@ happens when a record cannot be made durable.
 **File.** A journal is a sequence of files `json_index/<nonce>/journal/<n>.log`, `n` increasing, in **two copies** on
 different data directories; with a single data directory, in two files there (`<n>.a.log`, `<n>.b.log`).
 
-- *Header*, readable by any release and protected by its own CRC32C: magic, header version, format version, table id,
-  creation nonce and definition fingerprint (below), file number, boot counter, sequence of its checkpoint. A checkpoint
-  has the sequence of the last record it includes. Two checkpoints hold a change that no record describes, and **take a
-  new sequence of their own**: the one written at startup (the new boot counter), and the one that follows an undone
-  switch. If one of them is damaged, the previous file cannot stand for it: the hole in the sequences shows it.
-- *Record*: length (4 bytes), type (1), sequence (8), highest sequence known durable when it was written (8), wall clock
-  in milliseconds (8), payload, CRC32C of all of it (4), padded to a multiple of 8 bytes. The payload uses Cassandra's
-  `vint` serialization and the serializers of tokens and sstable ids.
+- *Header*, readable by any release, 96 bytes in header version 1, big-endian: magic `JSONJRNL` (8 bytes), header
+  version (2), header length from the magic to the checksum (2, exactly 96 in version 1), format major and minor (2 and
+  2), table id (16), creation nonce (16), definition hash (16, below), file number (8), boot counter (4), sequence of its
+  checkpoint (8, from 1), salt (8, random: drawn from `SecureRandom` for each new file, never logged nor shown), CRC32C
+  of the bytes before it (4). A later
+  header version only adds fields before the checksum, and pads the header with zeros to a multiple of 8 bytes. A
+  checkpoint has the sequence of the last record it includes. Two checkpoints hold a change that no record describes,
+  and **take a new sequence of their own**: the one written at startup (the new boot counter), and the one that follows
+  an undone switch. If one of them is damaged, the previous file cannot stand for it: the hole in the sequences shows
+  it.
+- *Frame* of a record, big-endian, padded with zeros to a multiple of 8 bytes: payload length (4 bytes, at most 1 MiB),
+  type (1), sequence (8), highest sequence known durable when it was written (8, below the sequence), wall clock in
+  milliseconds (8), head checksum (4), payload, frame checksum (4). The head checksum is the CRC32C of the header's
+  checksum (its 4 bytes) followed by the 29 bytes before it, the frame checksum that of the header's checksum followed
+  by all the bytes of the frame before it: a frame is valid only in its own file, so a copied frame is not one of the
+  file. The header's checksum covers the salt, so nobody who has not read the header can write a frame of the file:
+  not a frame that a document or an option carries in a string, which a reader looking for valid frames would
+  otherwise take for a record. The head checksum lets a reader trust the length before it reads the payload. Within a
+  file the sequences follow each other from the header's.
+- *Size*: a checkpoint is not one record but a frame `checkpoint`, frames `checkpoint-data` and a frame
+  `checkpoint-end`, all with the sequence of the checkpoint: the data frames carry the items of the state one after the
+  other, each as its kind and its byte length (unsigned `vint`s) and its bytes; the end gives the number of items, the
+  number of bytes of the data and their CRC32C, without seed. **An item is at most 1 MiB.** A record of a transaction
+  whose payload would pass 1 MiB − 64 bytes is written in parts (below). **Any other record above 1 MiB is not
+  written**: the journal thread handles it as a failed write, and the checkpoint of the next file holds the change in
+  items. `built` and `truncate` can get there with tens of thousands of sstables: each such record then costs a new
+  file and its checkpoint, which holds the change in items of at most 1 MiB each, so the new file never needs that
+  record again and the recovery cannot loop. The writer keeps the other records, and every item, below their limit:
+  - the definitions of the JSON indexes of a table, each index's name, nonce and options as the `generation` record
+    stores them, are at most 256 KiB together, which `CREATE INDEX` enforces ([section 5.1](03-CQL.md)). The other
+    fields of a `generation` record or item take a few KiB, so it stays under 300 KiB whatever the number of path
+    indexes, more than three times below the 1 MiB of a record;
+  - the reason of a failure is cut to 1,024 bytes of UTF-8, between two code points;
+  - a pending entry with more than 16,384 ranges, with a source or not, is written as several entries of the same
+    target, source or mode, cause and report, which the state merges again. With Murmur3 tokens and a sequence per
+    range, 16,384 ranges take about 540 KB in an item;
+  - the truncated sstables of one data directory may take several items.
+
+  A reader holds one frame and one item at a time, and decodes an item that lies whole in one frame from the frame,
+  without a copy; it also holds every part of a transaction written in parts until it reads the last one (below), and
+  the number of parts has no cap. Reading an item of 1 MiB allocates up to about 60 MiB, mostly short-lived, for the
+  shapes that make the most objects from their bytes: an open `flush` of gaps with no range, an open `drop` of entries
+  with no range, a map of short options. With the UUID sstable ids that this fork writes by default it allocates about
+  140 MiB, because `UUIDBasedSSTableId` formats its text when it is built, about 2.5 KB of garbage per id; the fork has
+  no cheaper way to build one. For the same reason, reading a compaction of 100,000 sstables into 100,000, with UUID
+  ids, in 8 parts allocates about 615 MiB, of which about 480 MiB is that text; the parts and the merged transaction
+  are live together for a moment, about twice the transaction, which the state holds anyway.
+- *Transactions in parts*: a `flush`, `add`, `replace` or `drop` whose payload would pass 1 MiB − 64 bytes is written
+  as several records of its type and transaction id, its **parts**, numbered from 0, each with a payload of at most
+  1 MiB − 64 bytes. The *part* field, an unsigned `vint` after the transaction id, is the number of the part times 2,
+  plus 1 when more parts follow: a transaction of one record has 0, and a transaction in three parts has 1, 3 and 4.
+  The part number is at most 2^30 − 1. A transaction of one record may have empty lists: a `flush` with no sstables
+  and no gaps is legal. Each part of a transaction in several parts holds the other fields of the transaction (epoch,
+  cause), the same in every part, and at least one element of its two lists: the elements of the first list, then
+  those of the second, in their order; a part never holds an element of the first list after one of the second.
+  - A transaction holds at most one gap per target, the union of the marks of that target, and one added sstable per
+    sstable id. Two gaps have the same target when its kind and id are equal; two sstable ids are the same when their
+    kind and bytes are equal, of a kind this release knows or not; values compare as decoded, whatever bytes encode
+    them and whatever fields a later minor adds. A gap, or an added sstable, too large for a part continues from the
+    last element of a part to the first element of the next one, which is **the same element** when it is a gap of the
+    same target, or an added sstable of the same id; an added sstable that continues has the same known sstable and
+    report in both parts, else the parts are damage. The reader joins their ranges, in order. Since a gap's target or
+    an added sstable's id is never repeated in a transaction, an element that has the identity of the last one of the
+    previous part always continues it, and any other repeat of a gap's target or of an added sstable's id, in a part
+    or across parts, is damage; the other lists may repeat an id, as a record of one part may. A gap or an added
+    sstable holds at most the ranges of the ring's tokens; an entry holds at most 16,384 ranges and a known sstable
+    takes under 200 bytes, so these are never split.
+  - The parts take consecutive sequences, nothing comes between them, and they are never in two files: the writer
+    writes them back to back, syncs once after the last, and does not rotate between them; the caller of the note waits
+    for that sync, so all parts are durable before the transaction log commits. When a write fails between two parts,
+    the writer rotates and writes the whole transaction again, from part 0, in the new file; the parts already in the
+    old file are a torn tail there, as below. An `abort` names the transaction once.
+  - The reader requires parts 0, 1, 2, … of one type and transaction, in order: a transaction whose first record is
+    a part above 0, a missing or repeated part, a record that is not the next part, an empty part, or parts that
+    differ in their other fields or do not merge, is damage, never a smaller transaction. It checks these rules as
+    each part arrives, so parts that break one are damage whether their last part was written or not; the end of what
+    holds is then the start of the first part, and the parts before the one refused are counted as dropped. It passes the transaction on once, merged, with the frame, and so the sequence,
+    of its last part. Parts without their last one at the end of the file, or before an invalid frame that no later
+    frame says was durable, are a torn tail: the transaction is not durable, the end of what holds is the start of its
+    first part, and its parts are counted as dropped, with the valid frames after the invalid one; when a later frame
+    says that the invalid one was durable, the file is damaged and they are counted the same way.
+  - A checkpoint holds an open transaction in parts as one item of kind 7 per part, numbered as above, consecutive, in
+    order, each with the sequence of the transaction, that of its last part; the reader passes them on as one item. An
+    item between them, another sequence, parts out of order or empty, or a checkpoint that ends inside them, is damage
+    of the checkpoint. Each part counts as an item in the number of items of `checkpoint-end`.
+- *Frames of a checkpoint*: nothing comes between them; a record that arrives while a checkpoint is written is written
+  after its end. A data frame may be empty, an item and a field of it may continue in the next data frame, and the
+  durable sequence may differ from one frame of the checkpoint to the next. It is at most the sequence before the
+  checkpoint: a checkpoint never says that it is durable itself, and the durable sequence counts records, of which the
+  checkpoint is the last one included. A frame of an unknown type inside the checkpoint is skipped and counted; after
+  its end, any frame with the checkpoint's sequence is damage.
+- *Format of a file*: the format written, in the checkpoint and in every `settings` record, has the major of the header;
+  a change of the format written starts a new file. A reader takes another major for damage.
+- *Reading*: a frame is valid when both checksums match and its padding is zero. At the first invalid frame after the
+  checkpoint the rest of the file is searched for valid frames: from the claimed end of the frame when its head checksum
+  matches, else from the next multiple of 8 bytes; a frame whose head checksum matches is skipped whole, whether the rest
+  of it is valid or not, so every byte is checksummed a bounded number of times. A valid frame whose sequence is above
+  the expected one and whose durable sequence is at least the expected one proves damage; the other valid frames found
+  are dropped with the torn tail, and the reader reports how many and the highest sequence among them. A valid frame at
+  the expected place whose sequence is another one, or that is a part of a checkpoint after the checkpoint, is damage,
+  not a torn tail.
+- *A damaged checkpoint*: when the checkpoint cannot be read whole, the reader says so and searches, as above, for the
+  first valid frame whose sequence is above the checkpoint's (startup step 2 needs the records that follow it). The
+  search starts after the frame of the checkpoint found invalid, or after the frame whose content is wrong (an item
+  that cannot be decoded, an end that disagrees with the data), or at the frame that ended the checkpoint too early.
+  When that frame is the checkpoint's sequence plus one the records are read from it; else it is taken as the first
+  frame of a search after an invalid one, and the file ends as above, damaged or torn. The reader then gives as the last
+  sequence that holds the last record passed on, not counting the parts of the damaged checkpoint, or -1 when there is
+  none, and as the end of what holds the end of that record, or the end of the header.
 - *Rotation*: when a file passes `journal_file_size` (default 16 MiB) and twice its own checkpoint, the next one is
   written: checkpoint, sync, rename from a temporary name, sync of the directory. The previous file is kept, older
   ones are deleted.
+
+**Bytes of the payloads** (format 1.0). A payload holds the fields of its record in the order below, and nothing else;
+a later minor format adds fields only at the end of a record, of a value marked [v] or of an item, each with a default:
+a reader skips those it does not know, and takes a field it knows that is absent at the end as its default.
+
+**Later minors.** A node writes the previous format until the upgrade is confirmed, and binaries are not rolled back
+after the confirmation, `upgrade_format` ([section 19.4](09-OPERATIONS.md)): in a supported procedure a release never
+reads a file of a later minor. Reading every minor of its major, with the readings of unknown codes below, is a safety
+net, not a supported way back.
+
+| Type | Bytes |
+| :--- | :--- |
+| number | Cassandra's unsigned `vint`: the number of leading one bits of the first byte is the number of extra bytes (0 to 8); the other bits of the first byte, then the extra bytes, big-endian, are the number. A writer writes the fewest bytes; a reader accepts more. At most 2^63 - 1 for ids, sequences, epochs, boot counters, lengths of data files and the two numbers of a checkpoint end; at most 2^31 - 1 for codes, kinds, counts, byte lengths, split factors, attempts and the part field; at most 255 for the type of an open transaction. A larger value is damage |
+| time | Cassandra's signed `vint`: the number `(n << 1) ^ (n >> 63)` as above, all 64 bits |
+| boolean | one byte, 0 or 1 |
+| code | a number: the code of a value of an enumeration (codes below) |
+| optional | a boolean, then the value when it is 1 |
+| string | its byte length (a number) and its bytes in UTF-8 |
+| list | its count of elements (a number) and its elements |
+| map | its count of entries (a number), then each key and its value, two strings, the keys in increasing order of their bytes, unsigned |
+| value [v] | its byte length (a number) and its fields; an item, and the payload of `settings`, hold the fields of their value directly |
+| token | its byte length (4 bytes) and the bytes of its partitioner's `TokenFactory.toByteArray`: Murmur3 the long (8 bytes), random the two's complement of the integer in the fewest bytes, byte-ordered the bytes, order-preserving the string in UTF-8. A table with a JSON index has Murmur3 tokens ([section 2](01-ARCHITECTURE.md)), so format 1.0 writes only those; the others are described for a later format. A reader accepts only the bytes the factory writes again for the token they give |
+| range | its left token and its right token |
+| sstable id | its kind (a code), the byte length of its bytes (a number), its bytes: sequence (0) a 4-byte integer, not negative, UUID (1) and ULID (2) 16 bytes, most significant first. An id of another kind is kept as its kind and bytes, and matches no sstable |
+| transaction id | 16 bytes, most significant first, of a UUID of version 1 |
+| nonce | 16 bytes |
+| format | major and minor, two numbers up to 65535 |
+
+Tokens, ranges and sstable ids are not values [v]: they take no length, and no field can be added to them.
+
+| Value [v] | Fields |
+| :--- | :--- |
+| target | kind (code), id (number) |
+| known sstable | sstable id, length of the data file (number), kind of check value (code), check value: its byte length (number, at most 64) and its bytes, first token, last token |
+| gap | target [v], ranges (list) |
+| pending entry | target [v], ranges (list), a boolean for a source, then the source (sstable id) when it is 1, else the mode (code), cause (code), report (code), since (time) |
+| replacing entry | pending entry [v], ids of the sources it replaces (list of sstable ids) |
+| added sstable | known sstable [v], ranges (list), report (code) |
+| definition | name (string), nonce, options (map) |
+| generation | id, state (code), document index (definition [v]), path indexes (list of definitions [v]), analyzer versions (map), format |
+| shard | id, generation id, slice (range), data directory (string), split factor, created Lucene version (string), state (code), ids of the shards it will replace (list), reason of the last failure (optional string), corrupt (boolean), attempts |
+| settings | disabled, reads disabled, builds paused (three booleans), overrides (map), format written |
+| truncated sstables | data directory (string), ids (list of sstable ids) |
+| truncate head | step (code), `truncatedAt` (time) |
+
+| Type | Code | Payload |
+| :--- | :--- | :--- |
+| `checkpoint` | 1 | time (time), next generation id, next shard id, low-water mark of the epochs, truncate marker (optional truncate head [v]), settings [v]. The boot counter of the state is the header's |
+| `checkpoint-data` | 2 | bytes of the items |
+| `checkpoint-end` | 3 | number of items, number of bytes, CRC32C of the bytes (4 bytes) |
+| `generation` | 4 | id, the generation (optional [v], absent for a removal; its id is the record's) |
+| `shards` | 5 | ids removed (list), shards added (list of [v]), id of the generation switched (optional number), pending entries added (list of [v]), target whose entries move to the generation (optional [v]) |
+| `shard-failed` | 6 | shard id, reason (string), corrupt (boolean), attempts |
+| `shard-reopened` | 7 | shard id |
+| `flush` | 8 | transaction id, part (number: part × 2, + 1 when more follow), epoch, sstables (list of known sstables [v]), gaps (list of [v]) |
+| `add` | 9 | transaction id, part (number: part × 2, + 1 when more follow), cause (code), sstables (list of added sstables [v]), sources not indexed (list of sstable ids) |
+| `replace` | 10 | transaction id, part (number: part × 2, + 1 when more follow), inputs (list of sstable ids), outputs (list of known sstables [v]) |
+| `drop` | 11 | transaction id, part (number: part × 2, + 1 when more follow), ids (list of sstable ids), pending entries added (list of [v]) |
+| `abort` | 12 | transaction id |
+| `built` | 13 | kind (code), target [v], ranges (list), sstables read (list of sstable ids), start sequence |
+| `pending` | 14 | entries (list of replacing entries [v]), ranges kept (optional list of ranges) |
+| `confirmed` | 15 | epoch |
+| `retired` | 16 | kind (code), epoch or boot counter |
+| `truncate` | 17 | step (code), `truncatedAt` (time), truncated sstables (list of [v]), pending entries added (list of [v]), shard ids removed (list), shards added (list of [v]), epochs retired (list) |
+| `settings` | 18 | the fields of settings |
+
+The items of a checkpoint, in this order: generation (kind 1: the fields of a generation), shard (2), ended epoch above
+the low-water mark (3: a number), known sstable (4), pending entry (5: pending entry [v], then the sequences of its
+ranges, a list with one number per range), truncated sstables of the marker (6), open transaction (7: its sequence, its
+type (number) and its payload (byte length and bytes), or one part of it, as above). An open transaction of a known type
+other than `flush`, `add`, `replace` and `drop` is damage.
+
+**Codes**, which never change, and what a reader does with a code it does not know: it keeps the number, writes it
+again unchanged, and reads it as below; the state reads these through one class of the journal's package. Only a new
+major adds a value to three of them: a reader takes an unknown code there for damage of the record, or of the
+checkpoint, as it does a truncate head of step cleared in a checkpoint.
+
+| Enumeration | Codes | Unknown code |
+| :--- | :--- | :--- |
+| record type | above | the record is skipped and counted; an open transaction of that type is kept and written again |
+| item kind | above | the item is kept and written again, and changes nothing else |
+| target kind | generation 0, shard 1 | damage |
+| generation state | building 0, serving 1 | damage |
+| shard state | building 0, serving 1, failed 2 | a failed shard whose files are corrupt: it is rebuilt while it has attempts left, else it stays failed and not indexed until an operator rebuilds it (startup step 7) |
+| mode | plain 0, checked 1 | checked |
+| cause | first build 0, bootstrap 1, other ownership change 2, lost shard 3, gap 4, repair 5, import 6, truncate 7, reconcile 8 | reconcile |
+| report | not indexed 0, incomplete 1 | not indexed |
+| kind of check value | statistics 0, digest CRC32 1, digest CRC32C 2, digest CRC64NVME 3 | the check value matches no sstable: the sstable is taken for one that changed |
+| sstable id kind | sequence 0, UUID 1, ULID 2 | the id names no sstable. It must stay out of sorted structures that use `SSTableIdFactory.COMPARATOR`, which does not know it |
+| `built` kind | source scan 0, range build 1 | the record is ignored: its ranges stay pending |
+| `retired` kind | epoch 0, boots 1 | the record is ignored |
+| truncate step | started 0, applied 1, cleared 2 | damage |
+
+`test/data/json-index/journal-1.0.txt` holds a file with a record of every type, one field by line with its name.
 
 **Writing.** One journal thread **per data directory** appends and syncs the copies in that directory, for all tables;
 records that arrive together share one sync. A record is durable when every copy in use has synced it. Callers (the
@@ -437,22 +633,29 @@ after the commit. A flush is no longer an open transaction from then on, also wh
 epoch still open: the sstable may be compacted before that, and a start from a checkpoint that lists the flush as open
 would take it for one that never happened and drop its gaps.
 
-**Sstable identity**: the id, the length of the data file, and a check value: the content of the digest component when
-there is one (there are three kinds, all optional), else the CRC32C of first key, last key, minimum and maximum
-timestamp and row count from the statistics. Metadata rewritten in place (repair status, level) changes none of it.
+**Sstable identity**: the id, the length of the data file, and a check value: the bytes of the digest component when
+there is one (CRC32, CRC32C or CRC64NVME, all optional), else the CRC32C (4 bytes) of, from the statistics, the byte
+length (4 bytes) and the bytes of the first key, the same for the last key, the minimum and maximum timestamps and the
+row count (8 bytes each), big-endian. Metadata rewritten in place (repair status, level) changes none of it.
 
-**Identity of the index.** `CreateIndexStatement` writes a random 128-bit **creation nonce** into the options of every
+**Identity of the index.** `CreateIndexStatement` writes a random 128-bit **creation nonce** into the option `nonce` of every
 JSON index, vector indexes included; it does so before the check for an equal existing index, which ignores the nonce,
 and a value given by the client (the output of `DESCRIBE`) is replaced. The id of an index is derived from its name, so
 it cannot tell an index from one dropped and created again.
 
-- The nonce of the document index is in the path of all its files and in the journal header, with a **fingerprint**:
-  a hash of its frozen options.
+- The nonce of the document index is in the path of all its files and in the journal header, with a **definition
+  hash** (not the fingerprint that the read path sends to replicas, [section 5.2](03-CQL.md)): a hash of its frozen
+  options: the first 16 bytes of the SHA-256 of the options as the schema stores them, without `class_name`, `target`
+  and `nonce`, in the increasing order of the bytes of their names, each as the byte length of its name in
+  UTF-8 (unsigned `vint`), the name, the same for its value. A later release does not add its new options to an
+  existing definition, where they read as their defaults, so the hashes of existing indexes stay as they were. It
+  catches options changed under the same nonce, which only an edit of the schema outside CQL makes. Its cost: a release
+  or a schema migration that rewrites the stored options discards the journal of every JSON index and rebuilds it.
 - **They are compared every time the index instance receives its metadata**, and a mismatch discards the index data and
   builds the index:
   - *when the table is opened*: directories of `json_index/` with another nonce are deleted, and with no JSON index in
     the schema the whole directory is. This covers a node that was down during a drop, and a crash inside a drop. A
-    journal whose nonce or fingerprint does not match the schema is discarded with its data;
+    journal whose nonce or definition hash does not match the schema is discarded with its data;
   - *when an index is created on a running node*: the new instance uses only the directory of its own nonce; what a
     dropped index has not deleted yet is in another one;
   - *when the schema of an existing index is reloaded*. A drop and a re-creation under the same name that reach the node
@@ -464,10 +667,10 @@ it cannot tell an index from one dropped and created again.
     nonce of its own, the options of the later statement win on every node, and a node that had applied the other ones
     reloads the index with a new nonce.
 - **The reload task** runs on the schema thread, so it only switches and leaves the work to the index's executors. The
-  same nonce and fingerprint: nothing to do, except for a document index that had lost to another one which the new
+  same nonce and definition hash: nothing to do, except for a document index that had lost to another one which the new
   metadata no longer has ([section 2](01-ARCHITECTURE.md)): steps 2 and 3 below run for it. The reverse too: when the
   new metadata has a document index with a lower id, this one stops as for a drop, deletes its directory and reports
-  `BUILD_FAILED`. With another nonce or fingerprint, before the task returns, the old content stops serving: reads are
+  `BUILD_FAILED`. With another nonce or definition hash, before the task returns, the old content stops serving: reads are
   refused, new entries are dropped, the status is building, and no hook writes to the old journal any more. The first
   index of the table that is reloaded does it for the whole group, from the new table metadata. Then, in the background:
   1. the old shards, stores and journal are closed and `json_index/<old nonce>/` is deleted;
@@ -544,7 +747,7 @@ so it always covers them, with no separate record. Nothing about vector ids or s
    - **One whose attempts are exhausted stays failed**, whether its files are corrupt or not. Its range is reported not
      indexed and it is not replaced automatically; the rebuild asked by the operator sets the count back to 0. The rules
      below are for the shards that have attempts left.
-   - One that is missing or unreadable, or whose id, generation or slice differ from the journal, is failed and replaced
+   - One that is missing from every data directory or unreadable, or whose id, generation or slice differ from the journal, is failed and replaced
      by an empty one with a plain range entry.
    - One whose state is *failed*, with files that are not corrupt, is opened at its last commit, as
      [section 6.6](04-WRITE-PATH.md) does on a running node, and `shard-reopened` is written: what was flushed meanwhile
@@ -748,7 +951,7 @@ transaction, so:
 - **all of them are gone**: the truncate happened, and steps 3 to 5 run (without a gap: the replay of the commit log
   indexes the surviving writes);
 - **any of them is live**: it never happened for the base table, and the marker is cleared. One exception: ids whose
-  data directory is missing are not counted.
+  data directory is missing are not counted; the marker groups the ids by data directory for this.
 
 On a running node, if the snapshot or the drop of sstables fails after the notification, the task never comes: the
 same test runs after `truncate_marker_timeout`, and the stopped builds resume. When the task was only late, its step 2

@@ -113,7 +113,7 @@ below. None of it is in the first release.
 
 | Change | What a node does when the new format is enabled |
 | :--- | :--- |
-| **Minor**: new optional field, new journal record | nothing. The old release reads what the new one writes as long as the format written is the old one |
+| **Minor**: new optional field, new journal record | nothing. The old release reads what the new one writes as long as the format written is the old one, which a node keeps writing until the upgrade is confirmed; after the confirmation binaries are not rolled back, so in a supported procedure an older release never reads a later minor. Its readings of unknown codes ([section 9.3](05-BUILDS-LIFECYCLE.md)) are a safety net, not a supported way back |
 | **Codec change** (a newer Lucene) | the shard's writer is reopened with the new engine. New segments are written with the new codec beside the old ones, and merges migrate the rest: no rebuild, no second copy. Verified by experiment with a newer Lucene and `backward-codecs` on a 9.8 index |
 | **Schema major** (a field changes schema or encoding, an analyzer changes its tokens) | a new generation, a group of nodes at a time ([section 9.4](05-BUILDS-LIFECYCLE.md)) |
 | jvector file format (the version of the vector stores, not of the index) | new segments are written in the new format; compaction rewrites the old ones |
