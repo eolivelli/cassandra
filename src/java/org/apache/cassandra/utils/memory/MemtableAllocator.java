@@ -234,7 +234,15 @@ public abstract class MemtableAllocator
                     signal.cancel();
                     return;
                 }
-                signal.awaitThrowUncheckedOnInterrupt();
+                parent.writeBlocked();
+                try
+                {
+                    signal.awaitThrowUncheckedOnInterrupt();
+                }
+                finally
+                {
+                    parent.writeUnblocked();
+                }
             }
         }
 

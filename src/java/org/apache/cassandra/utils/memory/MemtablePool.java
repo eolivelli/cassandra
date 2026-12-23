@@ -20,6 +20,7 @@ package org.apache.cassandra.utils.memory;
 
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLongFieldUpdater;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -57,6 +58,11 @@ public abstract class MemtablePool
     public final Gauge<Long> numPendingTasks;
 
     final WaitQueue hasRoom = newWaitQueue();
+    /**
+     * The writes parked in {@link MemtableAllocator.SubAllocator#awaitRoom}. Not the waiters of {@link #hasRoom}: a
+     * signal that the barrier of a flush released stays registered there until the next release of memory.
+     */
+    private final AtomicInteger blockedWrites = new AtomicInteger();
 
     MemtablePool(long maxOnHeapMemory, long maxOffHeapMemory, float cleanThreshold, MemtableCleaner cleaner)
     {
@@ -97,11 +103,11 @@ public abstract class MemtablePool
 
     /**
      * Whether a write is waiting for memtable space, on heap or off heap. For the flush task of an index, which must
-     * not hold back a flush that writes are waiting for. The waiting writes are not counted yet: always false.
+     * not hold back a flush that writes are waiting for.
      */
     public boolean hasBlockedWrites()
     {
-        return false;
+        return blockedWrites.get() > 0;
     }
 
     public Long getNumPendingtasks()
@@ -260,6 +266,17 @@ public abstract class MemtablePool
         {
             blockedOnAllocatingCount.inc();
             return blockedOnAllocating.time();
+        }
+
+        /** Called by a write that parks until there is room, and {@link #writeUnblocked} once it goes on. */
+        void writeBlocked()
+        {
+            blockedWrites.incrementAndGet();
+        }
+
+        void writeUnblocked()
+        {
+            blockedWrites.decrementAndGet();
         }
     }
 

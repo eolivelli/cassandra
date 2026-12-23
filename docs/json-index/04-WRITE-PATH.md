@@ -571,10 +571,10 @@ written) this section relies on:
 
 Gaps are recorded as token ranges, not as shard numbers, so a split or a merge changes nothing.
 
-**Flush.** `getBlockingFlushTask(Memtable)` runs after the write barrier of the memtable, on a flush thread the whole
-node shares, while the sstable writers of the flush work on others, so the index does as little as possible there; it
-can ask whether these writers have finished ([section 13](10-PROJECT.md), C50). When the memtable is switched out, the
-shards start writing their indexing buffers on the indexer threads. Then, for epoch E:
+**Flush.** `getBlockingFlushTask(Memtable, BooleanSupplier)` runs after the write barrier of the memtable, on a flush
+thread the whole node shares, while the sstable writers of the flush work on others, so the index does as little as
+possible there; it can ask whether these writers have finished ([section 13](10-PROJECT.md), C50). When the memtable is
+switched out, the shards start writing their indexing buffers on the indexer threads. Then, for epoch E:
 
 1. wait until no queue holds an entry of an epoch up to E, refresh entries that belong to a write included;
 2. ask the index's **commit executor** (`commit_threads`) to commit every shard that applied entries since its last

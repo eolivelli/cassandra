@@ -1397,6 +1397,17 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
         }
     }
 
+    /** @return whether every future is done, successfully or not */
+    private static boolean allDone(List<? extends Future<?>> futures)
+    {
+        for (Future<?> future : futures)
+        {
+            if (!future.isDone())
+                return false;
+        }
+        return true;
+    }
+
     /**
      * Should only be constructed/used from switchMemtable() or truncate(), with ownership of the Tracker monitor.
      * In the constructor the current memtable(s) are swapped, and a barrier on outstanding writes is issued;
@@ -1565,7 +1576,7 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
                      * with CL as we do with memtables/CFS-backed SecondaryIndexes.
                      */
                     if (flushNonCf2i)
-                        indexManager.flushAllNonCFSBackedIndexesBlocking(memtable);
+                        indexManager.flushAllNonCFSBackedIndexesBlocking(memtable, () -> allDone(futures));
 
                     // It may be worthwhile to add an early abort mechanism here if one of the futures throws.
                     // In such a case this code will run the other threads to completion and only then abort the operation.

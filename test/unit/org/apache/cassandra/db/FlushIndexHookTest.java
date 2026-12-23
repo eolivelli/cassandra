@@ -20,8 +20,13 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 
 import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableSet;
@@ -40,6 +45,7 @@ import org.apache.cassandra.db.lifecycle.LifecycleTransactionIndexHookTest.HookI
 import org.apache.cassandra.db.lifecycle.LifecycleTransactionIndexHookTest.InterruptingIndex;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.StubIndex;
 import org.apache.cassandra.index.json.fault.Fault;
 import org.apache.cassandra.index.json.fault.FaultPointRule;
 import org.apache.cassandra.index.json.fault.FaultPoints;
@@ -47,9 +53,11 @@ import org.apache.cassandra.index.json.fault.FaultRule;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.notifications.INotificationConsumer;
 import org.apache.cassandra.notifications.SSTableAddedNotification;
+import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.TimeUUID;
 import org.assertj.core.api.Assertions;
+import org.awaitility.Awaitility;
 import org.jboss.byteman.contrib.bmunit.BMRule;
 import org.jboss.byteman.contrib.bmunit.BMRules;
 import org.jboss.byteman.contrib.bmunit.BMUnitRunner;
@@ -58,6 +66,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -78,6 +87,13 @@ import static org.junit.Assert.assertTrue;
                            targetLocation = FaultPointRule.AT_ENTRY,
                            condition = "$0.baseCfs.getKeyspaceName().equals(\"" + CQLTester.KEYSPACE + "\")",
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" + FlushIndexHookTest.INDEX_TASK + "\")"),
+                   @BMRule(name = "a writer of a flush",
+                           targetClass = "org.apache.cassandra.db.memtable.Flushing$FlushRunnable",
+                           targetMethod = "call",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           condition = "$0.toFlush.metadata().keyspace.equals(\"" + CQLTester.KEYSPACE + "\")",
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    FlushIndexHookTest.WRITER + "\")"),
                    @BMRule(name = "the commit of a writer",
                            targetClass = "org.apache.cassandra.io.sstable.SSTableMultiWriter",
                            isInterface = true,
@@ -121,6 +137,7 @@ public class FlushIndexHookTest extends CQLTester
                                                           "$0.getFilename().contains(\"/" + CQLTester.KEYSPACE + "/\")";
     static final String HOOK = "the commit hook of the test keyspace";
     static final String INDEX_TASK = "the flush task of the indexes of the test keyspace";
+    static final String WRITER = "a writer of a flush of the test keyspace";
     static final String WRITER_COMMIT = "the commit of a writer of a flush of the test keyspace";
     static final String COMMIT = "the commit of the transaction of a flush of the test keyspace";
     static final String AFTER_COMMIT = "after the commit of the transaction of a flush of the test keyspace";
@@ -180,6 +197,52 @@ public class FlushIndexHookTest extends CQLTester
         // the id is that of the transaction of the flush
         assertEquals(Optional.of(id), Iterables.getOnlyElement(added).operationId);
         assertTrue(group.calls.to("onTransactionAborted").isEmpty());
+    }
+
+    @Test
+    public void flushTaskOfAnIndexLearnsWhenTheWritersOfTheFlushHaveFinished() throws Exception
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        disableCompaction();
+        createIndex(String.format("CREATE CUSTOM INDEX ON %%s(v) USING '%s'", WaitingIndex.class.getName()));
+        writeRows(10);
+        Memtable memtable = getCurrentColumnFamilyStore().getCurrentMemtable();
+        WaitingIndex.clearObservations();
+
+        Future<?> flush;
+        try (Fault writer = FaultPoints.stop(WRITER))
+        {
+            flush = getCurrentColumnFamilyStore().forceFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
+            writer.awaitHit();
+            // the task of the index runs while the writer is held, and waits for it
+            assertTrue(WaitingIndex.started.await(1, TimeUnit.MINUTES));
+            assertEquals(Boolean.FALSE, WaitingIndex.writtenAtTheStart);
+            assertFalse(flush.isDone());
+        }
+        flush.get(1, TimeUnit.MINUTES);
+
+        assertEquals(Boolean.TRUE, WaitingIndex.writtenAtTheEnd);
+        assertSame(memtable, WaitingIndex.memtable);
+        assertEquals(1, live().size());
+    }
+
+    @Test
+    public void flushTaskOfAnIndexLearnsThatAWriterOfTheFlushFailed()
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        disableCompaction();
+        createIndex(String.format("CREATE CUSTOM INDEX ON %%s(v) USING '%s'", WaitingIndex.class.getName()));
+        writeRows(10);
+        WaitingIndex.clearObservations();
+
+        try (Fault writer = FaultPoints.fail(WRITER, () -> new IllegalStateException("writer failed")))
+        {
+            Assertions.assertThatThrownBy(this::flush).hasStackTraceContaining("writer failed");
+        }
+
+        // a writer that ended by an exception counts as finished
+        assertEquals(Boolean.TRUE, WaitingIndex.writtenAtTheEnd);
+        assertTrue(live().isEmpty());
     }
 
     @Test
@@ -375,6 +438,41 @@ public class FlushIndexHookTest extends CQLTester
         assertEquals(List.of(false), group.interruptedAtTheCall);
         assertAborted(group, false);
         assertEquals(interruptedAtTheEndWithoutObservers, interruptedAtTheEndOfAFlush);
+    }
+
+    /** An index whose flush task waits until the sstable writers of the flush have finished. */
+    public static class WaitingIndex extends StubIndex
+    {
+        static volatile CountDownLatch started;
+        static volatile Boolean writtenAtTheStart;
+        static volatile Boolean writtenAtTheEnd;
+        static volatile Memtable memtable;
+
+        public WaitingIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
+        {
+            super(baseCfs, metadata);
+        }
+
+        static void clearObservations()
+        {
+            started = new CountDownLatch(1);
+            writtenAtTheStart = null;
+            writtenAtTheEnd = null;
+            memtable = null;
+        }
+
+        @Override
+        public Callable<?> getBlockingFlushTask(Memtable flushed, BooleanSupplier sstablesWritten)
+        {
+            return () -> {
+                memtable = flushed;
+                writtenAtTheStart = sstablesWritten.getAsBoolean();
+                started.countDown();
+                Awaitility.await().atMost(1, TimeUnit.MINUTES).until(sstablesWritten::getAsBoolean);
+                writtenAtTheEnd = sstablesWritten.getAsBoolean();
+                return null;
+            };
+        }
     }
 
     private Throwable flushInterrupted()

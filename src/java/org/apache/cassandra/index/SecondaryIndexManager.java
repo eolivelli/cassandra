@@ -45,7 +45,6 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
@@ -1157,7 +1156,7 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
      */
     public void truncateAllIndexesBlocking(final long truncatedAt)
     {
-        executeAllBlocking(indexes.values().stream(), (index) -> index.getTruncateTask(truncatedAt), null);
+        executeAllBlocking(indexes.values(), (index) -> index.getTruncateTask(truncatedAt), null);
     }
 
     /**
@@ -1179,14 +1178,14 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
     public void unloadAllIndexes()
     {
         stopStatusReports();
-        executeAllBlocking(indexes.values().stream(), Index::getUnloadTask, null);
+        executeAllBlocking(indexes.values(), Index::getUnloadTask, null);
         indexGroups.forEach((key, group) -> group.unload());
     }
 
     @VisibleForTesting
     public void invalidateAllIndexesBlocking()
     {
-        executeAllBlocking(indexes.values().stream(), Index::getInvalidateTask, null);
+        executeAllBlocking(indexes.values(), Index::getInvalidateTask, null);
     }
 
     /**
@@ -1211,7 +1210,7 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
     public void executePreJoinTasksBlocking(boolean hadBootstrap)
     {
         logger.debug("Executing pre-join{} tasks for: {}", hadBootstrap ? " post-bootstrap" : "", this.baseCfs);
-        executeAllBlocking(indexes.values().stream(), (index) ->
+        executeAllBlocking(indexes.values(), (index) ->
         {
             return index.getPreJoinTask(hadBootstrap);
         }, null);
@@ -1235,31 +1234,36 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
                                  .orElseGet(() -> nonCfsIndexes.add(index)));
         }
 
-        executeAllBlocking(nonCfsIndexes.stream(), Index::getBlockingFlushTask, callback);
+        executeAllBlocking(nonCfsIndexes, Index::getBlockingFlushTask, callback);
         FBUtilities.waitOnFutures(wait);
     }
 
     /**
-     * Performs a blocking flush of all custom indexes
+     * Performs a blocking flush of all custom indexes, for a caller that cannot tell whether the sstable writers of
+     * its flush have finished: the indexes are told that they have. An index may then end its wait for writes parked
+     * for memtable space before the writers finish, and give a gap sooner than needed; it never holds the flush for
+     * them.
      */
     public void flushAllNonCFSBackedIndexesBlocking(Memtable baseCfsMemtable)
     {
-        executeAllBlocking(indexes.values()
-                                  .stream()
-                                  .filter(index -> index.getBackingTable().isEmpty()),
-                           index -> index.getBlockingFlushTask(baseCfsMemtable),
-                           null);
+        flushAllNonCFSBackedIndexesBlocking(baseCfsMemtable, () -> true);
     }
 
     /**
-     * Same as {@link #flushAllNonCFSBackedIndexesBlocking(Memtable)}, for a flush that can tell the indexes whether its
-     * sstable writers have finished. The supplier is not passed on yet.
+     * Same as {@link #flushAllNonCFSBackedIndexesBlocking(Memtable)}, for a flush that tells the indexes whether its
+     * sstable writers have finished, through {@link Index#getBlockingFlushTask(Memtable, BooleanSupplier)}.
      *
      * @param sstablesWritten whether the sstable writers of this flush have finished, successfully or not
      */
     public void flushAllNonCFSBackedIndexesBlocking(Memtable baseCfsMemtable, BooleanSupplier sstablesWritten)
     {
-        flushAllNonCFSBackedIndexesBlocking(baseCfsMemtable);
+        List<Index> nonCfsIndexes = new ArrayList<>();
+        for (Index index : indexes.values())
+        {
+            if (index.getBackingTable().isEmpty())
+                nonCfsIndexes.add(index);
+        }
+        executeAllBlocking(nonCfsIndexes, index -> index.getBlockingFlushTask(baseCfsMemtable, sstablesWritten), null);
     }
 
     /**
@@ -2590,7 +2594,9 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
         }
     }
 
-    private void executeAllBlocking(Stream<Index> indexers, Function<Index, Callable<?>> function, FutureCallback callback)
+    private void executeAllBlocking(Iterable<Index> indexers,
+                                    Function<Index, Callable<?>> function,
+                                    FutureCallback callback)
     {
         if (function == null)
         {
@@ -2599,16 +2605,16 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
         }
 
         List<Future<?>> waitFor = new ArrayList<>();
-        indexers.forEach(indexer ->
-                         {
-                             Callable<?> task = function.apply(indexer);
-                             if (null != task)
-                             {
-                                 Future<?> f = blockingExecutor.submit(task);
-                                 if (callback != null) f.addCallback(callback);
-                                 waitFor.add(f);
-                             }
-                         });
+        for (Index indexer : indexers)
+        {
+            Callable<?> task = function.apply(indexer);
+            if (null != task)
+            {
+                Future<?> f = blockingExecutor.submit(task);
+                if (callback != null) f.addCallback(callback);
+                waitFor.add(f);
+            }
+        }
         FBUtilities.waitOnFutures(waitFor);
     }
 
