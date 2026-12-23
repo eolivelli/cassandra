@@ -407,6 +407,7 @@ public class LifecycleTransactionIndexHookTest extends CQLTester
                     execute("INSERT INTO %s (k, v, b) VALUES (?, ?, ?)", sstable * 300 + row, row, blob);
                 flush();
             }
+            group.calls.clear();
             Set<SSTableReader> compacted = live();
             try (Fault hook = counter(HOOK);
                  Fault earlyOpen = counter(EARLY_OPEN))
@@ -749,6 +750,15 @@ public class LifecycleTransactionIndexHookTest extends CQLTester
                 execute("INSERT INTO %s (k, v) VALUES (?, ?)", key, key);
             flush();
         }
+        // the flushes told the groups too
+        for (Index.Group group : getCurrentColumnFamilyStore().indexManager.listIndexGroups())
+        {
+            if (group instanceof HookGroup)
+            {
+                ((HookGroup) group).calls.clear();
+                ((HookGroup) group).interruptedAtTheCall.clear();
+            }
+        }
         Set<SSTableReader> live = live();
         assertEquals(count, live.size());
         return live;
@@ -845,17 +855,18 @@ public class LifecycleTransactionIndexHookTest extends CQLTester
 
     /**
      * Records the calls, checks at each call that the outputs are live and compacting and that the inputs are current
-     * readers that are not live, and throws what the test asks.
+     * readers that are not live, or for a flush that its outputs are not in the tracker and its memtable is flushing,
+     * and throws what the test asks.
      */
     public static class HookGroup extends StubIndexGroup
     {
-        static volatile Throwable failure;
+        public static volatile Throwable failure;
         static volatile Throwable abortFailure;
         static volatile boolean consumeInterrupt;
 
         private final ColumnFamilyStore baseCfs;
-        final List<String> unexpectedAtTheCall = new CopyOnWriteArrayList<>();
-        final List<Boolean> interruptedAtTheCall = new CopyOnWriteArrayList<>();
+        public final List<String> unexpectedAtTheCall = new CopyOnWriteArrayList<>();
+        public final List<Boolean> interruptedAtTheCall = new CopyOnWriteArrayList<>();
 
         HookGroup(ColumnFamilyStore baseCfs)
         {
@@ -876,6 +887,19 @@ public class LifecycleTransactionIndexHookTest extends CQLTester
                 Thread.interrupted();
             Set<SSTableReader> live = ImmutableSet.copyOf(baseCfs.getLiveSSTables());
             Set<SSTableReader> compacting = baseCfs.getTracker().getCompacting();
+            if (memtable != null)
+            {
+                // a flush: its sstables are not in the tracker yet, and its memtable is still flushing
+                if (!baseCfs.getTracker().getView().flushingMemtables.contains(memtable))
+                    unexpectedAtTheCall.add("memtable not flushing " + memtable);
+                for (SSTableReader output : outputs)
+                {
+                    if (live.contains(output) || compacting.contains(output))
+                        unexpectedAtTheCall.add("flushed output in the tracker " + output);
+                }
+                throwIfSet(failure);
+                return;
+            }
             for (SSTableReader output : outputs)
             {
                 if (!live.contains(output) || !compacting.contains(output))

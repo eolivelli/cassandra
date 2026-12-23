@@ -23,6 +23,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
@@ -39,6 +40,7 @@ import org.junit.Test;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.compaction.CompactionManager;
+import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.db.compaction.TableOperation;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
@@ -65,14 +67,16 @@ import org.apache.cassandra.schema.SchemaConstants;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Crashes a node around the call that tells the index groups of a table that a compaction commits: after the restart
- * the sstables are those of the transaction log, and the index saw the call only when the crash came after it.
+ * Crashes a node around the call that tells the index groups of a table that a compaction or a flush commits: after the
+ * restart the sstables are those of the transaction log, and the index saw the call only when the crash came after it.
  */
 public class IndexCommitHookCrashTest extends TestBaseImpl
 {
     private static final String BEFORE_HOOK = "before the commit hook on node 1";
     private static final String AFTER_HOOK = "after the commit hook on node 1";
     private static final String AFTER_COMMIT_RECORD = "after the COMMIT record of a transaction on node 1";
+
+    private static final long ROWS = 100;
 
     private static WithProperties properties;
 
@@ -130,6 +134,42 @@ public class IndexCommitHookCrashTest extends TestBaseImpl
         testCrash(AFTER_COMMIT_RECORD, CrashKind.MACHINE);
     }
 
+    @Test
+    public void testProcessCrashOfAFlushBeforeTheHook() throws Throwable
+    {
+        testFlushCrash(BEFORE_HOOK, CrashKind.PROCESS);
+    }
+
+    @Test
+    public void testMachineCrashOfAFlushBeforeTheHook() throws Throwable
+    {
+        testFlushCrash(BEFORE_HOOK, CrashKind.MACHINE);
+    }
+
+    @Test
+    public void testProcessCrashOfAFlushAfterTheHook() throws Throwable
+    {
+        testFlushCrash(AFTER_HOOK, CrashKind.PROCESS);
+    }
+
+    @Test
+    public void testMachineCrashOfAFlushAfterTheHook() throws Throwable
+    {
+        testFlushCrash(AFTER_HOOK, CrashKind.MACHINE);
+    }
+
+    @Test
+    public void testProcessCrashOfAFlushAfterTheCommitRecord() throws Throwable
+    {
+        testFlushCrash(AFTER_COMMIT_RECORD, CrashKind.PROCESS);
+    }
+
+    @Test
+    public void testMachineCrashOfAFlushAfterTheCommitRecord() throws Throwable
+    {
+        testFlushCrash(AFTER_COMMIT_RECORD, CrashKind.MACHINE);
+    }
+
     private void testCrash(String point, CrashKind kind) throws Throwable
     {
         try (Cluster cluster = start())
@@ -147,7 +187,7 @@ public class IndexCommitHookCrashTest extends TestBaseImpl
             {
                 CompletableFuture<Void> compaction = CompletableFuture.runAsync(() -> node.forceCompact(KEYSPACE, "t"));
                 stop.awaitHit();
-                told = committingCalls(node);
+                told = committingCalls(node, "COMPACTION");
                 // the held thread is the compaction: the point after the COMMIT record is not limited to it, and a flush of a
                 // system table reaching it first makes the test fail here rather than pass wrongly
                 if (point.equals(AFTER_COMMIT_RECORD))
@@ -176,8 +216,71 @@ public class IndexCommitHookCrashTest extends TestBaseImpl
                 assertThat(live).isEqualTo(point.equals(AFTER_HOOK) ? inputs : outputs);
             }
             // the index of the restarted node heard of nothing
-            assertThat(committingCalls(node)).isEmpty();
+            assertThat(committingCalls(node, "COMPACTION")).isEmpty();
             assertThat(rows(cluster)).isEqualTo(2L);
+        }
+    }
+
+    private void testFlushCrash(String point, CrashKind kind) throws Throwable
+    {
+        try (Cluster cluster = start())
+        {
+            IInvokableInstance node = cluster.get(1);
+            for (int key = 0; key < ROWS; key++)
+                insert(cluster, key);
+            NodeCrash.writeCommitLog(node, true);
+
+            List<List<Set<String>>> told;
+            try (Fault stop = FaultPoints.stop(point))
+            {
+                CompletableFuture<Void> flush = CompletableFuture.runAsync(() -> node.flush(KEYSPACE));
+                stop.awaitHit();
+                told = committingCalls(node, "FLUSH");
+                // the held thread is the flush; a flush of a system table reaching the point after the COMMIT record
+                // first makes the test fail here rather than pass wrongly
+                if (point.equals(AFTER_COMMIT_RECORD))
+                    assertThat(transactionLogs()).anyMatch(log -> log.contains("COMMIT:"));
+                else if (point.equals(AFTER_HOOK))
+                    assertThat(transactionLogs()).isNotEmpty().noneMatch(log -> log.contains("COMMIT:"));
+                NodeCrash.crash(cluster, node, disk, kind, stop);
+                flush.handle((result, failure) -> null).get(1, TimeUnit.MINUTES);
+            }
+            node.startup();
+
+            // the commit log replays the rows that no committed sstable holds, which the restarted node flushes and
+            // tells its index of
+            Set<String> replayed = new TreeSet<>();
+            for (List<Set<String>> call : committingCalls(node, "FLUSH"))
+            {
+                assertThat(call.get(0)).isEmpty();
+                replayed.addAll(call.get(1));
+            }
+            if (point.equals(AFTER_COMMIT_RECORD))
+                assertThat(replayed).isEmpty();
+            else
+                assertThat(replayed).isNotEmpty();
+            Set<String> expected = new TreeSet<>(replayed);
+            if (point.equals(BEFORE_HOOK))
+            {
+                assertThat(told).isEmpty();
+            }
+            else
+            {
+                assertThat(told).hasSize(1);
+                assertThat(told.get(0).get(0)).isEmpty();
+                // one sstable per data directory
+                Set<String> outputs = told.get(0).get(1);
+                assertThat(outputs).hasSizeGreaterThan(1);
+                assertThat(Collections.disjoint(outputs, replayed)).isTrue();
+                // after the restart the live sstables tell which side won
+                if (point.equals(AFTER_COMMIT_RECORD))
+                    expected.addAll(outputs);
+            }
+            assertThat(liveDataFiles(node)).isEqualTo(expected);
+            assertThat(rows(cluster)).isEqualTo(ROWS);
+            String select = withKeyspace("SELECT v FROM %s.t WHERE k = 7");
+            Object[][] row = cluster.coordinator(1).execute(select, ConsistencyLevel.ONE);
+            assertThat(row).isDeepEqualTo(new Object[][]{ { 7 } });
         }
     }
 
@@ -255,8 +358,11 @@ public class IndexCommitHookCrashTest extends TestBaseImpl
         return node.callOnInstance(() -> names(Keyspace.open(keyspace).getColumnFamilyStore("t").getLiveSSTables()));
     }
 
-    /** @return the inputs and the outputs of each call of the commit hook that the index of the table saw */
-    private static List<List<Set<String>>> committingCalls(IInvokableInstance node)
+    /**
+     * @return the inputs and the outputs of each call of the commit hook for an operation that the index of the table
+     * saw
+     */
+    private static List<List<Set<String>>> committingCalls(IInvokableInstance node, String operation)
     {
         String keyspace = KEYSPACE;
         return node.callOnInstance(() -> {
@@ -264,7 +370,10 @@ public class IndexCommitHookCrashTest extends TestBaseImpl
             StubIndexGroup group = (StubIndexGroup) table.indexManager.listIndexGroups().iterator().next();
             List<List<Set<String>>> calls = new ArrayList<>();
             for (List<Object> call : group.calls.to("onSSTablesCommitting"))
-                calls.add(List.of(names(call.get(3)), names(call.get(4))));
+            {
+                if (((OperationType) call.get(1)).name().equals(operation))
+                    calls.add(List.of(names(call.get(3)), names(call.get(4))));
+            }
             return calls;
         });
     }

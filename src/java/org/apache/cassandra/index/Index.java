@@ -1450,20 +1450,26 @@ public interface Index
         /**
          * Called, if {@link #observesSSTableTransactions}, just before a transaction that adds or removes sstables of
          * the table commits: for a flush, a compaction or another rewrite, a stream, an import and the removal of
-         * sstables. The new sstables of a flush, a stream or an import are not in the tracker of the table yet. A
-         * rewrite has already made its outputs live, marked as compacting, and removed its inputs from the live set,
-         * which keep their compacting mark. A transaction that only replaces readers of the same sstables, as early
-         * open and index summary redistribution do, does not call this method, and neither does a process whose
-         * tracker has no table or no memtables. The readers are valid only during the call: keep their identity, not
-         * the readers.
+         * sstables. The new sstables of a flush, a stream or an import are not in the tracker of the table yet. A flush
+         * passes its memtable, which is still among the flushing memtables of the tracker, and no inputs; it calls this
+         * method also when it wrote no sstable, but not for a clean memtable or a truncate. For a flush the call runs
+         * on a flush thread that every table of the node shares, before the memory of the memtable and its commit log
+         * segments are released: it must be bounded, and must never wait for a flush or for memtable space, which with
+         * a single flush writer never comes. A rewrite has already made its outputs live, marked as compacting, and
+         * removed its inputs from the live set, which keep their compacting mark. A transaction that only replaces
+         * readers of the same sstables, as early open and index summary redistribution do, does not call this method,
+         * and neither does a process whose tracker has no table or no memtables. The readers are valid only during the
+         * call: keep their identity, not the readers.
          * <p>
          * If the transaction fails after this call, {@link #onTransactionAborted} follows; an import has no
          * transaction, and so no abort. An abort can be reported for a transaction whose COMMIT record became durable
-         * before the commit of its log failed: after a restart, the live sstables tell which side won. A failure of
-         * this method is logged and ignored, assertion errors included; the method never runs on an interrupted
-         * thread, and an interrupt is put back on the thread once the transaction has committed; only an
-         * {@link OutOfMemoryError} fails the transaction. A group can be told of a transaction that began before its
-         * first index was registered.
+         * before the commit of its log failed, and for a flush that fails after its transaction committed but before
+         * its sstables reached the tracker; after a restart, the live sstables tell which side won. A flush whose
+         * sstables reached the tracker reports no abort, even if it fails later. A failure of this method is logged
+         * and ignored, assertion errors included; the method never runs on an interrupted thread, and an interrupt is
+         * put back on the thread once the transaction has committed, for a flush once all its memtables are flushed;
+         * only an {@link OutOfMemoryError} fails the transaction. A group can be told of a transaction that began
+         * before its first index was registered.
          *
          * @param transactionId the id of the transaction
          * @param operation the type of the operation

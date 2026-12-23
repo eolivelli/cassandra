@@ -1412,6 +1412,8 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
         final FutureTask<CommitLogPosition> postFlushTask;
         final PostFlush postFlush;
         final boolean truncate;
+        // an interrupt that the call of the indexes cleared, set again once every memtable of this flush is done
+        private boolean interruptedByIndexes;
 
         private Flush(boolean truncate)
         {
@@ -1502,6 +1504,9 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
             }
             finally
             {
+                if (interruptedByIndexes)
+                    Thread.currentThread().interrupt();
+
                 if (logger.isTraceEnabled())
                     logger.trace("Flush task {}@{} signaling post flush task", hashCode(), name);
 
@@ -1542,6 +1547,8 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
             long maxBytesOnDisk = 0;
             long minBytesOnDisk = Long.MAX_VALUE;
             List<SSTableReader> sstables = new ArrayList<>();
+            // the transaction whose commit the indexes were told of
+            TimeUUID toldId = null;
             try (LifecycleTransaction txn = LifecycleTransaction.offline(OperationType.FLUSH, metadata))
             {
                 List<Flushing.FlushRunnable> flushRunnables = null;
@@ -1613,11 +1620,21 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
                     // of resources used by the writers which are accessed to open the readers.
                     for (SSTableMultiWriter writer : flushResults)
                         writer.openResult(storageHandler);
+
+                    if (cfs.indexManager.observesSSTableTransactions())
+                    {
+                        toldId = txn.opId();
+                        if (tellIndexesOfFlush(cfs, memtable, txn, flushResults))
+                            interruptedByIndexes = true;
+                    }
                 }
                 catch (Throwable t)
                 {
                     for (SSTableMultiWriter writer : flushResults)
                         t = writer.abort(t);
+                    // the call of the indexes took the readers from the writers, which no longer release them
+                    if (toldId != null)
+                        t = releaseFinished(flushResults, t);
                     t = txn.abort(t);
                     Throwables.throwIfUnchecked(t);
                     throw new RuntimeException(t);
@@ -1654,8 +1671,13 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
             }
             finally
             {
+                // a memtable still flushing means that the flush failed before its sstables reached the tracker,
+                // whether its transaction aborted or committed; the index groups catch and log their failures, but an
+                // OutOfMemoryError
                 if (!cfs.getTracker().getView().flushingMemtables.contains(memtable))
                     reclaim(memtable);
+                else if (toldId != null)
+                    cfs.indexManager.onTransactionAborted(toldId);
             }
             cfs.strategyFactory.getCompactionLogger().flush(sstables);
             if (logger.isTraceEnabled())
@@ -1668,6 +1690,49 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
                              FBUtilities.prettyPrintMemory(minBytesOnDisk));
             }
             return sstables;
+        }
+
+        /**
+         * Tells the index groups that observe the transactions of the table that the flush of a memtable commits, after
+         * its sstables are written and before the writers and the transaction commit, also when it wrote none. The
+         * sstables are not in the tracker yet, and the memtable is still among its flushing memtables.
+         *
+         * @return whether the thread was interrupted before or during the call; the interrupt is cleared, since an
+         * interrupted thread cannot write the transaction log
+         */
+        private boolean tellIndexesOfFlush(ColumnFamilyStore cfs,
+                                           Memtable memtable,
+                                           LifecycleTransaction txn,
+                                           List<SSTableMultiWriter> writers)
+        {
+            List<SSTableReader> outputs = new ArrayList<>(writers.size());
+            for (SSTableMultiWriter writer : writers)
+            {
+                for (SSTableReader reader : writer.finished())
+                {
+                    if (reader != null)
+                        outputs.add(reader);
+                }
+            }
+            cfs.indexManager.onSSTablesCommitting(txn.opId(), OperationType.FLUSH, null, List.of(), outputs, memtable);
+            // the groups run uninterrupted, and the interrupt of any of them is set again after the last one
+            return Thread.interrupted();
+        }
+
+        /**
+         * Releases the readers of the writers that were taken before the writers aborted, which then left them.
+         */
+        private Throwable releaseFinished(List<SSTableMultiWriter> writers, Throwable accumulate)
+        {
+            for (SSTableMultiWriter writer : writers)
+            {
+                for (SSTableReader reader : writer.finished())
+                {
+                    if (reader != null)
+                        accumulate = perform(accumulate, () -> reader.selfRef().release());
+                }
+            }
+            return accumulate;
         }
 
         private void reclaim(final Memtable memtable)
