@@ -19,7 +19,6 @@ package org.apache.cassandra.index.json.model;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.Deque;
-import java.util.Set;
 import javax.annotation.Nullable;
 
 import org.apache.cassandra.index.json.model.JsonValue.ArrayValue;
@@ -32,9 +31,6 @@ import org.apache.cassandra.index.json.model.JsonValue.ObjectValue;
  */
 public final class DocumentValidator extends DocumentTraversal<InvalidJsonException>
 {
-    private static final Set<String> EXTENDED_VALUES = Set.of(DocumentParser.DATE, DocumentParser.UUID,
-                                                              DocumentParser.OBJECT_ID, DocumentParser.BINARY);
-
     private int properties;
 
     private DocumentValidator(DocumentLimits limits, PathTree vectorPaths)
@@ -76,7 +72,7 @@ public final class DocumentValidator extends DocumentTraversal<InvalidJsonExcept
     {
         if (!name.startsWith("$"))
             return;
-        if (object.size() == 1 && !path.isRoot() && EXTENDED_VALUES.contains(name))
+        if (object.size() == 1 && !path.isRoot() && SpecialNames.isExtendedValue(name))
             throw InvalidJsonException.at(path.escaped(), "Invalid value for " + name);
         throw InvalidJsonException.at(path.escaped(), "Member name that starts with $");
     }

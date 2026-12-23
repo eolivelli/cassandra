@@ -113,7 +113,9 @@ SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"address.city": "Rome", "age
 
 - A `?` inside the JSON literal is text, not a bind marker.
 - A null, unset or empty value is an `InvalidRequestException`.
-- The JSON is read by the parser of [section 4.3](02-DOCUMENT-MODEL.md). A duplicate key anywhere in it is an error.
+- The JSON is read by the parser of [section 4.3](02-DOCUMENT-MODEL.md). A duplicate key anywhere in it is an error, and
+  so is a lone surrogate, in a name or in a string: replaced by U+FFFD, as in a document that bypassed validation, it
+  would match rows that hold that character.
 - The value sent to the replicas, fingerprint included, must fit **65,535 bytes**, the internode encoding of a custom
   expression. The coordinator checks the final bytes, since the serializer checks them only with an assertion. About
   65,000 are usable, cursor and query vector included.
@@ -202,14 +204,18 @@ rejects them with an error that names the feature, as it does the keys of later 
 - **Empty lists**: `$in: []` and `$or: []` match nothing; `$nin: []`, `$and: []` and `{}` match every valid document;
   `$all: []` is an error, as in the Data API.
 - **The parser works in this order**, on the coordinator and on the replicas:
-  1. the whole text is parsed and every part is checked, also a part that step 3 removes. The limits below are checked
-     by the coordinator only, since they are node-wide settings;
+  1. the whole text is parsed and every part is checked, also a part that step 3 removes: duplicate keys first, then
+     `v`, then the other keys. Two checks are made by the coordinator only. The limits below are node-wide settings: a
+     replica applies their maxima. The paths of vector indexes depend on the schema, which can differ for a moment: on a
+     replica such a path is an ordinary one, whose documents are candidates by their "cut at" term ([section
+     4.5](02-DOCUMENT-MODEL.md)), and the matcher decides;
   2. `$not` is pushed down to the operators (below);
   3. constants are **simplified away**: `{}`, the empty lists above, and `$exists` on `_id`, which every row has. A
      condition that matches every valid document is dropped from a conjunction and makes a disjunction match every
      valid document; one that matches nothing is dropped from a disjunction and makes a conjunction match nothing. A
-     conjunction or disjunction of one filter is that filter. What is left is a filter without constants, or one
-     constant;
+     conjunction or disjunction of one filter is that filter; groups of the same kind are not merged. What is left is a
+     filter without constants, or one constant. Beside it the parser gives every condition on `_id`, those removed
+     included, because their literals are checked against the key type (section 5.4);
   4. the `_id` clauses that give a point read are taken from the result (section 5.4).
 
 **Paths** in a filter, a sort and the options are in the Data API's escaped form (the key of a `$match` is a path list,
@@ -228,10 +234,15 @@ segment. The path `""` is an error. A segment that starts with `$` is an error, 
 
 | Limit | Default | Counts |
 | :--- | :--- | :--- |
-| `max_in_values` | 100 | values of one `$in`, `$nin` or `$all` |
-| `max_filter_properties` | 64 | operators in the filter as written, each implicit `$eq` included |
+| `max_in_values` | 100, at most 1,000 | values of one `$in`, `$nin` or `$all` |
+| `max_filter_properties` | 64, at most 100 | operators in the filter as written, each implicit `$eq` included |
 | `max_filter_objects` | 256, at most 1,000 | filter objects as written, empty ones included: the value of `filter`, each member of an `$and` or `$or`, the operand of each `$not` |
 | `max_filter_depth` | 16 | nested `$and`, `$or`, `$not`, as written; one directly in `filter` has depth 1 |
+
+A replica applies the largest values that the settings allow, as constants: 1,000 values in a list, 100 operators and
+1,000 filter objects, which also bound the depth as written to 1,000. A parsed filter has therefore at most 100
+conditions on any node and, since a group has at least two members, at most 99 levels of groups: code that goes through
+it can be recursive.
 
 **Sort.** `{"age": -1, "name": 1}`, or `[{"age": -1}, {"name": 1}]` for clients that do not keep the order of members.
 Each object of the array has one member.
@@ -256,7 +267,8 @@ A row whose document is null, invalid or deleted matches **nothing**, negations 
 
 **Errors** are `InvalidRequestException`s raised on the coordinator. On a replica the expression is parsed when it is
 executed, never while the message is deserialized, so a replica that cannot evaluate it answers with a failure
-instead of dropping the message; an index the replica does not know fails with `INDEX_NOT_AVAILABLE`. The index has
+instead of dropping the message; an index the replica does not know fails with `INDEX_NOT_AVAILABLE`, and so does an
+expression that the replica cannot parse although its coordinator could: another replica may. The index has
 three `RequestFailureReason` codes of its own: `INDEX_OVERLOADED`, `INDEX_RESULT_TOO_LARGE`,
 `INDEX_RANGE_INCOMPLETE` (a change, [section 13](10-PROJECT.md); older peers decode an unknown code as `UNKNOWN`).
 
@@ -459,7 +471,7 @@ shard of the old generation is written, every operand type and every negation.
 | `$ne`, `$nin` | `U −` the set of terms |
 | `$gt`, `$gte`, `$lt`, `$lte` | `R` on the typed fields `s:_id`, `d:_id` with `l:_id`, `b:_id`, `t:_id`, for the types below that have an order |
 | `$exists` | constant: a row always has its key |
-| a null operand, `$size`, `$all`, `$match`, a path below `_id` | an error |
+| a null operand, also inside a list, `$size`, `$all`, `$match`, a path below `_id` | an error |
 
 **Literals.** Equality is byte equality of the serialized key, in the index and in the matcher. The literal is
 converted to the key type from its **text**, not from its canonical number. A literal of another kind than the table

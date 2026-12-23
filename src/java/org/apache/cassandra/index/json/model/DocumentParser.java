@@ -65,14 +65,8 @@ public final class DocumentParser
     /** The limit on the number of values that is never reached. */
     public static final int UNLIMITED_VALUES = Integer.MAX_VALUE;
 
-    static final String DATE = "$date";
-    static final String UUID = "$uuid";
-    static final String OBJECT_ID = "$objectId";
-    static final String BINARY = "$binary";
-
     static final JsonFactory FACTORY = createFactory();
 
-    private static final String ID = "_id";
     private static final char REPLACEMENT = '\uFFFD';
     private static final int[] UUID_GROUPS = { 8, 4, 4, 4, 12 };
     private static final int OBJECT_ID_LENGTH = 24;
@@ -143,36 +137,41 @@ public final class DocumentParser
                                        int maxNumberLength,
                                        int maxParsedValues) throws InvalidJsonException
     {
-        CharBuffer text;
+        return parse(decode(utf8), maxNumberLength, maxParsedValues, false);
+    }
+
+    private static CharBuffer decode(ByteBuffer utf8) throws InvalidJsonException
+    {
         try
         {
-            text = StandardCharsets.UTF_8.newDecoder().decode(utf8.duplicate());
+            return StandardCharsets.UTF_8.newDecoder().decode(utf8.duplicate());
         }
         catch (CharacterCodingException e)
         {
             throw new InvalidJsonException("The text is not valid UTF-8");
-        }
-
-        try (JsonParser parser = FACTORY.createParser(text.array(), text.arrayOffset(), text.length()))
-        {
-            return new DocumentParser(parser, maxNumberLength, maxParsedValues, false).parse();
-        }
-        catch (IOException e)
-        {
-            throw invalid(e);
         }
     }
 
     /**
      * Parses a query expression, whose size the caller limits.
      *
+     * @param utf8 its position is not changed
      * @param maxNumberLength the characters above which a number is unrepresentable
      */
-    public static ParsedDocument parseExpression(String text, int maxNumberLength) throws InvalidJsonException
+    public static ParsedDocument parseExpression(ByteBuffer utf8, int maxNumberLength) throws InvalidJsonException
     {
-        try (JsonParser parser = FACTORY.createParser(text))
+        return parse(decode(utf8), maxNumberLength, UNLIMITED_VALUES, true);
+    }
+
+    /**
+     * @param text backed by an array
+     */
+    static ParsedDocument parse(CharBuffer text, int maxNumberLength, int maxParsedValues, boolean keepsId)
+    throws InvalidJsonException
+    {
+        try (JsonParser parser = FACTORY.createParser(text.array(), text.arrayOffset(), text.length()))
         {
-            return new DocumentParser(parser, maxNumberLength, UNLIMITED_VALUES, true).parse();
+            return new DocumentParser(parser, maxNumberLength, maxParsedValues, keepsId).parse();
         }
         catch (IOException e)
         {
@@ -278,13 +277,13 @@ public final class DocumentParser
      */
     private boolean isKept(OpenContainer container)
     {
-        return container.isKept && (keepsId || container.parent != null || !container.name.equals(ID));
+        return container.isKept && (keepsId || container.parent != null || !container.name.equals(SpecialNames.ID));
     }
 
     private ObjectValue root(Map<String, JsonValue> members)
     {
         if (!keepsId)
-            members.remove(ID);
+            members.remove(SpecialNames.ID);
         return ObjectValue.of(members);
     }
 
@@ -370,7 +369,7 @@ public final class DocumentParser
         if (value.kind() == Kind.NUMBER)
         {
             Number canonical = ((NumberValue) value).canonical();
-            return name.equals(DATE) && canonical instanceof Long ? new DateValue((Long) canonical) : null;
+            return name.equals(SpecialNames.DATE) && canonical instanceof Long ? new DateValue((Long) canonical) : null;
         }
         if (value.kind() != Kind.STRING)
             return null;
@@ -378,13 +377,13 @@ public final class DocumentParser
         String text = ((TextValue) value).text();
         switch (name)
         {
-            case UUID:
+            case SpecialNames.UUID:
                 return isUuid(text) ? new TextValue(Kind.UUID, text.toLowerCase(Locale.ROOT)) : null;
-            case OBJECT_ID:
+            case SpecialNames.OBJECT_ID:
                 return text.length() == OBJECT_ID_LENGTH && isHexadecimal(text, 0, OBJECT_ID_LENGTH)
                        ? new TextValue(Kind.OBJECT_ID, text.toLowerCase(Locale.ROOT))
                        : null;
-            case BINARY:
+            case SpecialNames.BINARY:
                 return isBase64(text) ? new TextValue(Kind.BINARY, text) : null;
             default:
                 return null;

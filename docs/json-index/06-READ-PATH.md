@@ -53,7 +53,8 @@ replica deserializes it.
   compares the nonces with its schema only, since it does not use the index.
 - **Unknown index.** A replica that does not know the index yet, or no longer, deserializes the expression as
   unresolvable and fails the read when it executes it, with `INDEX_NOT_AVAILABLE` and one rate-limited log line. The
-  coordinator treats this reason as retriable on another replica.
+  coordinator treats this reason as retriable on another replica. An expression that the replica cannot parse, after its
+  fingerprint was accepted, fails in the same way.
 - The expression is built by the index on coordinators and on replicas, through **two entry points**: that of a CQL
   statement, `Index.customExpressionFor`, takes plain JSON; `Index.customExpressionForReplica`, for a value read from a
   message, requires the fingerprint ([section 5.2](03-CQL.md)). The second is a change to the deserialization of row

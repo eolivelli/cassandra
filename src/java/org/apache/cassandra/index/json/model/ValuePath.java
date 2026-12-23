@@ -16,6 +16,8 @@
 
 package org.apache.cassandra.index.json.model;
 
+import java.util.ArrayList;
+import java.util.List;
 import javax.annotation.Nullable;
 
 /**
@@ -23,7 +25,7 @@ import javax.annotation.Nullable;
  */
 public final class ValuePath
 {
-    static final ValuePath ROOT = new ValuePath(null, "", -1, 0, 0, false);
+    public static final ValuePath ROOT = new ValuePath(null, "", -1, 0, 0, false);
 
     @Nullable
     private final ValuePath parent;
@@ -50,13 +52,13 @@ public final class ValuePath
         this.hasAllDigitSegment = hasAllDigitSegment;
     }
 
-    ValuePath member(String name)
+    public ValuePath member(String name)
     {
         return new ValuePath(this, name, -1, names + 1, lengthWith(name),
                              hasAllDigitSegment || EscapedPaths.isAllDigits(name));
     }
 
-    ValuePath element(int position)
+    public ValuePath element(int position)
     {
         return new ValuePath(this, null, position, names, length, true);
     }
@@ -123,11 +125,23 @@ public final class ValuePath
      */
     public String escaped()
     {
-        if (escaped == null)
+        if (escaped != null)
+            return escaped;
+
+        // not recursive: a text can have more levels than the stack of a thread allows
+        List<ValuePath> values = new ArrayList<>();
+        ValuePath value = this;
+        for (; !value.isRoot() && value.escaped == null; value = value.parent)
+            values.add(value);
+        StringBuilder path = new StringBuilder(value.isRoot() ? "" : value.escaped);
+        for (int i = values.size() - 1; i >= 0; i--)
         {
-            String last = isElement() ? segment() : EscapedPaths.escape(name);
-            escaped = isRoot() || parent.isRoot() ? last : parent.escaped() + '.' + last;
+            value = values.get(i);
+            if (!value.parent.isRoot())
+                path.append('.');
+            path.append(value.isElement() ? value.segment() : EscapedPaths.escape(value.name));
         }
+        escaped = path.toString();
         return escaped;
     }
 

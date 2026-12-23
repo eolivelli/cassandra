@@ -17,6 +17,7 @@
 package org.apache.cassandra.index.json.model;
 
 import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -519,7 +520,8 @@ public class DocumentParserTest
 
     private static ParsedDocument parse(String text) throws InvalidJsonException
     {
-        return DocumentParser.parseExpression(text, MAX_NUMBER_LENGTH);
+        return DocumentParser.parse(CharBuffer.wrap(text.toCharArray()), MAX_NUMBER_LENGTH,
+                                    DocumentParser.UNLIMITED_VALUES, true);
     }
 
     private static ParsedDocument parse(ByteBuffer utf8, int maxParsedValues) throws InvalidJsonException

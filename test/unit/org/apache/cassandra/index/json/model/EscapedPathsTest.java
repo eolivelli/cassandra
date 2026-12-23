@@ -158,6 +158,24 @@ public class EscapedPathsTest
         assertThat(PathTree.EMPTY.paths()).isEmpty();
     }
 
+    @Test
+    public void testPathOfADeepValueOnASmallStack() throws Exception
+    {
+        ValuePath path = ValuePath.ROOT.member("a.b");
+        for (int i = 0; i < 4_000; i++)
+            path = path.element(i % 10);
+        ValuePath deepest = path;
+        AtomicReference<String> escaped = new AtomicReference<>();
+        Thread thread = new Thread(null, () -> escaped.set(deepest.escaped()), "small-stack", 256 << 10);
+        thread.start();
+        thread.join();
+        assertThat(escaped.get()).isEqualTo("a&.b" + Strings.repeat(".0.1.2.3.4.5.6.7.8.9", 400));
+        // from the path of the parent, once it is known
+        assertThat(deepest.member("").member("c").escaped()).isEqualTo(escaped.get() + "..c");
+        assertThat(ValuePath.ROOT.escaped()).isEmpty();
+        assertThat(ValuePath.ROOT.member("").member("x").escaped()).isEqualTo(".x");
+    }
+
     /**
      * The threads of a node have small stacks.
      */

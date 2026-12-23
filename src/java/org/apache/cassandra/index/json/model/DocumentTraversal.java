@@ -16,7 +16,6 @@
 
 package org.apache.cassandra.index.json.model;
 
-import java.util.Set;
 import javax.annotation.Nullable;
 
 import org.apache.cassandra.index.json.model.JsonValue.ArrayValue;
@@ -36,8 +35,6 @@ import org.apache.cassandra.index.json.model.JsonValue.ObjectValue;
  */
 abstract class DocumentTraversal<E extends Exception>
 {
-    private static final Set<String> RESERVED_FIELDS = Set.of("$vector", "$vectorize", "$lexical");
-
     final DocumentLimits limits;
     final PathTree vectorPaths;
     private int visitedValues;
@@ -135,7 +132,7 @@ abstract class DocumentTraversal<E extends Exception>
 
     static boolean isReserved(ValuePath objectPath, String name)
     {
-        return objectPath.isRoot() && RESERVED_FIELDS.contains(name);
+        return objectPath.isRoot() && SpecialNames.isReservedField(name);
     }
 
     private static boolean isReserved(ValuePath path)

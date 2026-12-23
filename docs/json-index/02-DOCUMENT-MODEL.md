@@ -121,8 +121,8 @@ one configuration**:
   `STRICT_DUPLICATE_DETECTION` off, duplicates being handled below; `INCLUDE_SOURCE_IN_LOCATION` off; in
   `StreamReadConstraints`, nesting 1,000 and every other limit at its maximum;
 - a lone surrogate in a member name, escaped or not, makes the text not valid. A lone surrogate in a string is rejected
-  by `Index.validate`; everywhere else it is replaced by U+FFFD while parsing, so every later step sees well-formed
-  text and one UTF-8 form;
+  by `Index.validate` and in a query expression ([section 5.2](03-CQL.md)). In a document that bypassed validation it is
+  replaced by U+FFFD while parsing, so every later step sees well-formed text and one UTF-8 form;
 - **errors do not quote the document**. Parse errors give the line and the column. The others name the escaped path, cut
   at 200 characters, with control characters escaped, and never a value.
 

@@ -1,0 +1,88 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.query;
+
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * What a query asks of the index.
+ */
+public final class QueryExpression
+{
+    private final Filter filter;
+    private final boolean waitsForRefresh;
+    private final boolean isStrict;
+    private final boolean usesId;
+    private final List<Filter.Condition> idConditions;
+
+    /**
+     * @param idConditions kept, and must not change
+     */
+    QueryExpression(Filter filter,
+                    boolean waitsForRefresh,
+                    boolean isStrict,
+                    boolean usesId,
+                    List<Filter.Condition> idConditions)
+    {
+        this.filter = filter;
+        this.waitsForRefresh = waitsForRefresh;
+        this.isStrict = isStrict;
+        this.usesId = usesId;
+        this.idConditions = Collections.unmodifiableList(idConditions);
+    }
+
+    public Filter filter()
+    {
+        return filter;
+    }
+
+    /**
+     * @return whether the query waits until the writes before it are visible
+     */
+    public boolean waitsForRefresh()
+    {
+        return waitsForRefresh;
+    }
+
+    /**
+     * @return whether the query fails instead of using a range that is not completely indexed
+     */
+    public boolean isStrict()
+    {
+        return isStrict;
+    }
+
+    /**
+     * @return whether the filter has an operator on {@code _id} as it is written, also one that is not in
+     * {@link #filter} because it does not change the result
+     */
+    public boolean usesId()
+    {
+        return usesId;
+    }
+
+    /**
+     * @return the conditions on {@code _id} that have literals, in the order in which they are written, each with the
+     * operator that it has once {@code $not} is pushed down. Those of {@link #filter} are among them, the same
+     * instances; the others are in a part that does not change the result, and their literals must be valid too
+     */
+    public List<Filter.Condition> idConditions()
+    {
+        return idConditions;
+    }
+}

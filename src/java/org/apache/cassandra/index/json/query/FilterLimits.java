@@ -1,0 +1,120 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.query;
+
+/**
+ * The limits on the filter of one expression, as it is written. They are settings of a node, below maxima that are the
+ * same on every node.
+ */
+public final class FilterLimits
+{
+    private static final int MAX_IN_VALUES = 1_000;
+    private static final int MAX_PROPERTIES = 100;
+    private static final int MAX_OBJECTS = 1_000;
+
+    /**
+     * For an expression that another node has checked with its own settings. Each {@code $and}, {@code $or} and
+     * {@code $not} is in a filter object of its own, so the maximum of the objects is also the one of the depth.
+     */
+    static final FilterLimits MAXIMA = builder().maxInValues(MAX_IN_VALUES)
+                                                .maxProperties(MAX_PROPERTIES)
+                                                .maxObjects(MAX_OBJECTS)
+                                                .maxDepth(MAX_OBJECTS)
+                                                .build();
+
+    public final int maxInValues;
+    public final int maxProperties;
+    public final int maxObjects;
+    public final int maxDepth;
+
+    private FilterLimits(Builder builder)
+    {
+        maxInValues = builder.maxInValues;
+        maxProperties = builder.maxProperties;
+        maxObjects = builder.maxObjects;
+        maxDepth = builder.maxDepth;
+    }
+
+    /**
+     * @return a builder that starts from the default of every limit
+     */
+    public static Builder builder()
+    {
+        return new Builder();
+    }
+
+    public static final class Builder
+    {
+        private int maxInValues = 100;
+        private int maxProperties = 64;
+        private int maxObjects = 256;
+        private int maxDepth = 16;
+
+        private Builder()
+        {
+        }
+
+        /** Values of one {@code $in}, {@code $nin} or {@code $all}: at most 1,000. */
+        public Builder maxInValues(int limit)
+        {
+            maxInValues = limit;
+            return this;
+        }
+
+        /** Operators, each implicit {@code $eq} included: at most 100. */
+        public Builder maxProperties(int limit)
+        {
+            maxProperties = limit;
+            return this;
+        }
+
+        /**
+         * Filter objects: the whole filter, each member of an {@code $and} or {@code $or}, the operand of each
+         * {@code $not}. At most 1,000.
+         */
+        public Builder maxObjects(int limit)
+        {
+            maxObjects = limit;
+            return this;
+        }
+
+        /** Nested {@code $and}, {@code $or} and {@code $not}. The number of objects limits them too. */
+        public Builder maxDepth(int limit)
+        {
+            maxDepth = limit;
+            return this;
+        }
+
+        /**
+         * @throws IllegalArgumentException if a limit is not positive or is above its maximum
+         */
+        public FilterLimits build()
+        {
+            checkRange("maxInValues", maxInValues, MAX_IN_VALUES);
+            checkRange("maxProperties", maxProperties, MAX_PROPERTIES);
+            checkRange("maxObjects", maxObjects, MAX_OBJECTS);
+            checkRange("maxDepth", maxDepth, Integer.MAX_VALUE);
+            return new FilterLimits(this);
+        }
+
+        private static void checkRange(String name, int limit, int maximum)
+        {
+            if (limit < 1 || limit > maximum)
+                throw new IllegalArgumentException(name + " must be between 1 and " + maximum + ", but was " + limit);
+        }
+    }
+}

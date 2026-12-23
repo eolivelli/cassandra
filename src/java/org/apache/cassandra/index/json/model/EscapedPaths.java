@@ -104,7 +104,7 @@ public final class EscapedPaths
      * @return the path for a message: between quotes, only its beginning when it is long, and with the characters that
      * control the output written as {@code \\uXXXX}
      */
-    static String quote(String path)
+    public static String quote(String path)
     {
         int length = path.length();
         if (length > MAX_QUOTED)

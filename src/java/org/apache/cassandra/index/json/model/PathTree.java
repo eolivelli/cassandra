@@ -81,7 +81,7 @@ public final class PathTree
     }
 
     @Nullable
-    PathTree child(String name)
+    public PathTree child(String name)
     {
         return children.get(name);
     }
@@ -89,7 +89,7 @@ public final class PathTree
     /**
      * @return whether the names that lead to this node are a path of the set
      */
-    boolean isPath()
+    public boolean isPath()
     {
         return isPath;
     }
