@@ -1833,8 +1833,8 @@ transparent_data_encryption_options:
   # commit_threads: 2
   ## Memory of the live writes waiting to be indexed. Default: 1/32 of the heap, at most 2GiB.
   # queue_space: 256MiB
-  ## JSON text parsed at once. Default: 1/1024 of the heap, at least 4MiB.
-  # parse_space: 8MiB
+  ## Heap of the JSON documents parsed and described at once. Default: 30/1024 of the heap, at least 120MiB.
+  # parse_space: 240MiB
   ## Pressure of a shard, in percent, above which a replica counts as overloaded.
   # admission_high_mark: 60
   ## How long a coordinator remembers the pressure that a replica reported.

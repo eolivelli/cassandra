@@ -84,8 +84,8 @@ public class JsonIndexOptions
     public DataStorageSpec.LongBytesBound queue_space;
 
     /**
-     * JSON text that the indexer threads parse at once; the validation on the coordinator has as much of its own.
-     * Default: 1/1024 of the heap, at least 4 MiB.
+     * Heap of the parsed trees and descriptions of the documents that the indexer threads build at once; the validation
+     * on the coordinator has as much of its own, for its trees. Default: 30/1024 of the heap, at least 120 MiB.
      */
     @Nullable
     public DataStorageSpec.LongBytesBound parse_space;
@@ -302,7 +302,7 @@ public class JsonIndexOptions
         if (queue_space == null)
             queue_space = bytes(Math.min(2 * GIB, heap / 32));
         if (parse_space == null)
-            parse_space = bytes(Math.max(4 * MIB, heap / 1024));
+            parse_space = bytes(Math.max(120 * MIB, heap / 1024 * 30));
         if (refresh_queue_space == null)
             refresh_queue_space = bytes(heap / 128);
         if (build_queue_space == null)

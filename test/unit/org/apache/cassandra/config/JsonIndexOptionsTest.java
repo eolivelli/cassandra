@@ -90,7 +90,7 @@ public class JsonIndexOptionsTest
         described("indexer_threads", "cores / 2, at least 2, at most 32", 4, 8, 32);
         described("commit_threads", "the larger of data directories × 2 and cores / 4, at most 16", 2, 4, 16);
         described("queue_space", "1/32 of the heap, at most 2 GiB", 128 * MIB, 992 * MIB, 992 * MIB);
-        described("parse_space", "1/1024 of the heap, at least 4 MiB", 4 * MIB, 31 * MIB, 31 * MIB);
+        described("parse_space", "30/1024 of the heap, at least 120 MiB", 120 * MIB, 930 * MIB, 930 * MIB);
         described("refresh_queue_space", "1/128 of the heap", 32 * MIB, 248 * MIB, 248 * MIB);
         described("build_queue_space", "1/32 of the heap", 128 * MIB, 992 * MIB, 992 * MIB);
         described("build_share", "20% of indexer time", 20, 20, 20);
