@@ -30,7 +30,7 @@ shared by all of them.
 | Document | Sections | Read it for |
 | :--- | :--- | :--- |
 | this overview | 1 | goals, the design in one page, how the parts depend on each other |
-| [01-ARCHITECTURE.md](01-ARCHITECTURE.md) | 2 Table restrictions, 3 Architecture, 3.1 Shards, 3.2 Contract and guarantees | what the index is made of, and **what a query can miss** |
+| [01-ARCHITECTURE.md](01-ARCHITECTURE.md) | 2 Table restrictions, 3 Architecture, 3.1 Shards, 3.2 Contract and guarantees, 3.3 Why not attached to sstables | what the index is made of, and **what a query can miss** |
 | [02-DOCUMENT-MODEL.md](02-DOCUMENT-MODEL.md) | 4 Lucene document model | how a JSON value becomes Lucene fields; numbers; limits |
 | [03-CQL.md](03-CQL.md) | 5 CQL surface, 15 Data API coverage | `CREATE INDEX`, the `expr` query language, operators, `_id`, analyzers |
 | [04-WRITE-PATH.md](04-WRITE-PATH.md) | 6 Write path, 7 TTL and tombstones, 8 Index compaction | queues, refresh entries, durability, failures, cost, purge, `nodetool json_index` |
@@ -44,6 +44,8 @@ shared by all of them.
 Beside the design:
 
 - [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md): milestones, tasks and gates;
+- [COMPARISON-SAI.md](COMPARISON-SAI.md): the design compared with SAI, and why the index is not attached to
+  sstables;
 - [COMPARISON-SUPER-SHREDDING.md](COMPARISON-SUPER-SHREDDING.md): the design compared with the Data API's shredded
   schema.
 
@@ -54,7 +56,10 @@ Beside the design:
 
 A new secondary index implementation, independent of SAI, that indexes one JSON `text` column of a table.
 
-- The index is **node-local and table-level**: not attached to sstables.
+- The index is **node-local and table-level**: not attached to sstables. This is fundamental to the design. An index
+  attached to sstables is built again by every compaction, although a compaction does not change the content of the
+  table; this index indexes a document when it changes, and has a compaction of its own
+  ([section 3.3](01-ARCHITECTURE.md)).
 - Filters, sort on several JSON paths, arrays, nested objects and every JSON type, with the semantics of the
   [Data API](https://github.com/stargate/data-api).
 - Additional indexes on the same column bind a custom analyzer to JSON paths.
@@ -222,9 +227,9 @@ aggregations also exclude `SERIAL` and `LOCAL_SERIAL` ([section 10.5](06-READ-PA
 
 **What it is.** A table with one row per partition has one JSON `text` column. On each node the table has one
 index, cut into **shards**: one Lucene index per slice of the token ring, about 64 GiB each, sorted by token. The
-index is not attached to sstables, so sstable compaction does not touch it. Every index query ends by reading
-candidate rows from the base table and checking them with an in-memory **matcher**: the base table is
-authoritative, and a returned row always satisfies the filter.
+index is not attached to sstables, so sstable compaction does no index work ([section 3.3](01-ARCHITECTURE.md)).
+Every index query ends by reading candidate rows from the base table and checking them with an in-memory
+**matcher**: the base table is authoritative, and a returned row always satisfies the filter.
 
 **A JSON document becomes one Lucene document** ([02](02-DOCUMENT-MODEL.md)). Each path gets typed fields, as in the
 Data API model: no implicit array traversal, positional paths, whole-value hashes for objects and arrays. The declared
