@@ -46,6 +46,16 @@ import com.google.common.base.Preconditions;
  * merges that run have noticed that they are given up, which can take as long as a disk is stuck. No other method waits
  * for a merge.
  * <p>
+ * A thread must not be interrupted while it is in a method of an engine, closes a reader or a pin, or runs a merge: the
+ * interrupt closes the file that the thread uses, and the engine fails with
+ * {@link EngineFailedException.Reason#FAILED}.
+ * Executors that call an engine are stopped without interrupting their threads. When the thread is interrupted already
+ * at the call, {@link #apply}, {@link #refresh}, {@link #commit}, {@link #deleteTokens}, {@link #deleteMatching},
+ * {@link #deleteAll}, {@link #addShards}, {@link #split} and {@link #expungeDeletes} throw an
+ * {@link OperationStoppedException}, change nothing and leave the thread interrupted. {@link #close}, and that of a
+ * reader or a pin, does its work and leaves the thread interrupted. The other methods of the engine are not affected,
+ * and those of the {@link Factory} throw an {@link IOException}.
+ * <p>
  * <b>Failure.</b> An {@link EngineFailedException} from any method, or from a reader, means that the engine has failed:
  * a write, a commit or a merge did not end, a file is damaged, or the shard cannot hold more documents. The files of
  * the last commit are untouched, unless they are what is damaged. The changes made since then are lost and may be
@@ -78,9 +88,13 @@ public interface ShardEngine extends AutoCloseable
 
         /**
          * Opens a shard at its last commit. No merge is started.
+         * <p>
+         * The files of the last commit are taken for durable. Who copies or links files into the directory without an
+         * engine syncs them, and the directory, before the shard is opened.
          *
          * @throws EngineFailedException when the last commit cannot be read: with the reason
-         * {@link EngineFailedException.Reason#CORRUPT} when it is damaged or missing, and
+         * {@link EngineFailedException.Reason#CORRUPT} when it is damaged or missing, or when the directory is that of
+         * a part of a {@link ShardEngine#split} that has not ended, and
          * {@link EngineFailedException.Reason#UNSUPPORTED_FORMAT} when it was written by a version of the library, or
          * with a format of the index, that this release does not have, in which case the files are left alone
          * @throws IOException for other failures, also when the shard is open
@@ -143,11 +157,15 @@ public interface ShardEngine extends AutoCloseable
      * <p>
      * When the changes that are not written to a segment take more than {@link EngineSettings#maxBufferedBytes}, the
      * call writes them to segments and waits for these writes, so that they are below the limit when it returns. While
-     * several threads apply they can pass it by what those threads are adding. This is no refresh and no commit:
-     * nothing becomes visible or durable.
+     * several threads apply they can pass it by what those threads are adding, and by the first blocks of a buffer for
+     * each of them, which are small beside a sensible limit. This is no refresh and no commit: nothing becomes visible
+     * or durable.
      * <p>
-     * It is the duty of the caller that a field name has one type in all the documents given to a shard, those that are
-     * rejected included. The engine does not promise to notice another type: it may reject the update, or apply it, and
+     * It is the duty of the caller that a field name has one type in all the documents given to a shard. The engine
+     * protects itself: it knows how the fields of the shard are stored, those of removed documents included at least
+     * until the shard is opened again, and rejects an update whose field has a type that is stored in another way. When
+     * two threads bring a new field with two such types, the first one counts. Types that are stored alike, as
+     * {@link FieldType#LONG} and {@link FieldType#DOUBLE} are, it does not tell apart: it applies the update, and
      * searches on the field then give wrong results.
      *
      * @throws EngineFailedException also when the shard would hold more documents than it can
@@ -203,7 +221,8 @@ public interface ShardEngine extends AutoCloseable
      * closes them.
      * @throws IllegalStateException when a change has not been committed: it would be missing from the parts
      * @throws IOException when a part cannot be made. No part is open then; what is in the directories is for the
-     * caller to delete.
+     * caller to delete. After a crash in the call a directory is either a finished part or cannot be opened, see
+     * {@link Factory#open}.
      */
     List<ShardEngine> split(List<Part> parts) throws IOException;
 
@@ -234,6 +253,7 @@ public interface ShardEngine extends AutoCloseable
      * engine, nor wait for a lock that a thread may hold while it calls the engine: the two threads would wait for each
      * other for ever.
      * @return the sequence of the commit: it has every change whose sequence is not above it
+     * @throws EngineFailedException the commit may still have been made: the shard then opens at it
      */
     long commit(Supplier<CommitData> data) throws IOException;
 

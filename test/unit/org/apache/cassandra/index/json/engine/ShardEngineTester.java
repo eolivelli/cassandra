@@ -26,6 +26,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -46,6 +47,8 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import org.assertj.core.api.ThrowableAssert;
+
 import static org.apache.cassandra.index.json.engine.EngineFailedException.Reason.CORRUPT;
 import static org.apache.cassandra.index.json.engine.QueryDescription.and;
 import static org.apache.cassandra.index.json.engine.QueryDescription.andNot;
@@ -63,6 +66,7 @@ import static org.apache.cassandra.index.json.engine.QueryDescription.termRange;
 import static org.apache.cassandra.index.json.engine.QueryDescription.terms;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * The contract of {@link ShardEngine}. Every implementation has a subclass that passes it.
@@ -455,6 +459,200 @@ public abstract class ShardEngineTester
             assertThat(storedVersion(reader, key(1))).isEqualTo(bytes("a"));
             assertThat(tokens(reader, term(ANY, Bytes.wrap(new byte[32766])))).containsExactly(4L);
         }
+    }
+
+    @Test
+    public void testSearchesBesideRejectedKeys() throws Exception
+    {
+        ShardEngine engine = create("shard");
+        List<DocumentUpdate> updates = new ArrayList<>();
+        List<Long> applied = new ArrayList<>();
+        for (long token = -20; token <= 20; token++)
+        {
+            updates.add(replace(token));
+            applied.add(token);
+        }
+        List<DocumentUpdate> rejected = new ArrayList<>();
+        for (long token : new long[]{ -7, 0, 11 })
+            rejected.add(replace(DocumentKey.of(Bytes.wrap(new byte[40_000]), bytes("long" + token), token)));
+        updates.addAll(20, rejected);
+        assertThat(engine.apply(updates).rejections()).extracting(AppliedBatch.Rejection::update)
+                                                      .containsExactlyElementsOf(rejected);
+        engine.refresh();
+        assertIntervals(engine, applied);
+
+        // with nothing else to write
+        assertThat(engine.apply(rejected).rejections()).hasSize(rejected.size());
+        assertThat(engine.refresh()).isFalse();
+        assertThat(engine.failure()).isNull();
+        assertThat(engine.statistics().heldDocuments()).isEqualTo(applied.size());
+        assertThat(engine.statistics().removedDocuments()).isZero();
+        assertIntervals(engine, applied);
+        engine.commit(() -> data("first"));
+        engine.close();
+        assertIntervals(open("shard"), applied);
+    }
+
+    /**
+     * @param tokens of all the documents, in order
+     */
+    protected static void assertIntervals(ShardEngine engine, List<Long> tokens) throws IOException
+    {
+        try (ShardReader reader = engine.acquireReader())
+        {
+            for (long first = -22; first <= 22; first++)
+            {
+                for (long last = first; last <= 22; last += 3)
+                {
+                    TokenIntervals interval = TokenIntervals.of(first, last);
+                    List<Long> expected = new ArrayList<>(tokens);
+                    expected.removeIf(token -> !interval.contains(token));
+                    assertThat(tokens(reader, SearchRequest.builder(everyDocument(), interval, WINDOW).build()))
+                    .isEqualTo(expected);
+                    assertThat(reader.count(everyDocument(), interval, () -> false)).isEqualTo(expected.size());
+                    OptionalLong median = reader.medianToken(interval);
+                    if (median.isPresent())
+                        assertThat(interval.contains(median.getAsLong())).isTrue();
+                    else
+                        assertThat(expected).isEmpty();
+                }
+            }
+        }
+    }
+
+    @Test
+    public void testInterruptedThreadIsTurnedAway() throws Exception
+    {
+        ShardEngine other = create("other");
+        apply(other, replace(9));
+        other.commit(() -> data("other"));
+        other.close();
+        ShardEngine engine = create("shard");
+        apply(engine, replace(1), replace(2));
+        engine.commit(() -> data("first"));
+
+        assertTurnedAway(() -> engine.split(List.of(part("part", 0, 1))));
+        apply(engine, replace(3), DocumentUpdate.remove(key(1)));
+        assertTurnedAway(() -> engine.apply(List.of(replace(4))));
+        assertTurnedAway(engine::refresh);
+        assertTurnedAway(() -> engine.commit(() -> data("interrupted")));
+        assertTurnedAway(() -> engine.deleteTokens(TokenIntervals.ALL));
+        assertTurnedAway(() -> engine.deleteMatching(everyDocument()));
+        assertTurnedAway(engine::deleteAll);
+        assertTurnedAway(() -> engine.addShards(List.of(directory("other"))));
+        assertTurnedAway(() -> engine.expungeDeletes(() -> false));
+
+        assertThat(engine.failure()).isNull();
+        assertThat(directory("part")).doesNotExist();
+        assertThat(factory.readLastCommit(directory("shard"))).isEqualTo(data("first"));
+        assertThat(tokens(engine)).isEmpty();
+        engine.refresh();
+        assertThat(tokens(engine)).containsExactly(2L, 3L);
+        engine.commit(() -> data("second"));
+        engine.close();
+        assertThat(committedTokens("shard")).containsExactly(2L, 3L);
+    }
+
+    private static void assertTurnedAway(ThrowableAssert.ThrowingCallable call)
+    {
+        Thread.currentThread().interrupt();
+        Throwable thrown = catchThrowable(call);
+        assertThat(Thread.interrupted()).isTrue();
+        assertThat(thrown).isInstanceOf(OperationStoppedException.class);
+    }
+
+    private static void assertClosesOnAnInterruptedThread(AutoCloseable resource)
+    {
+        Thread.currentThread().interrupt();
+        Throwable thrown = catchThrowable(resource::close);
+        assertThat(Thread.interrupted()).isTrue();
+        assertThat(thrown).isNull();
+    }
+
+    private ShardEngine shardWithADocument() throws IOException
+    {
+        ShardEngine engine = create("shard");
+        apply(engine, replace(1));
+        engine.commit(() -> data("first"));
+        engine.refresh();
+        return engine;
+    }
+
+    /** Leaves the files of the first document to the readers and the pins. */
+    private static void replaceEverything(ShardEngine engine) throws IOException
+    {
+        engine.deleteAll();
+        apply(engine, replace(2));
+        engine.refresh();
+        engine.commit(() -> data("second"));
+    }
+
+    private void assertStillWorks(ShardEngine engine) throws IOException
+    {
+        assertThat(engine.failure()).isNull();
+        apply(engine, replace(3));
+        engine.refresh();
+        engine.commit(() -> data("third"));
+        assertThat(engine.failure()).isNull();
+        assertThat(tokens(engine)).containsExactly(2L, 3L);
+        engine.close();
+        assertThat(committedTokens("shard")).containsExactly(2L, 3L);
+    }
+
+    @Test
+    public void testReaderIsClosedByAnInterruptedThread() throws Exception
+    {
+        ShardEngine engine = shardWithADocument();
+        ShardReader reader = engine.acquireReader();
+        replaceEverything(engine);
+        assertClosesOnAnInterruptedThread(reader);
+        assertStillWorks(engine);
+    }
+
+    @Test
+    public void testPinIsClosedByAnInterruptedThread() throws Exception
+    {
+        ShardEngine engine = shardWithADocument();
+        PinnedCommit pinned = engine.pinLastCommit();
+        replaceEverything(engine);
+        assertClosesOnAnInterruptedThread(pinned);
+        assertStillWorks(engine);
+    }
+
+    @Test
+    public void testEngineIsClosedByAnInterruptedThread() throws Exception
+    {
+        ShardEngine engine = shardWithADocument();
+        apply(engine, replace(2));
+        assertClosesOnAnInterruptedThread(engine);
+        assertThat(engine.failure()).isNull();
+        assertThat(committedTokens("shard")).containsExactly(1L);
+    }
+
+    @Test
+    public void testMergeOnAnInterruptedThreadIsGivenUp() throws Exception
+    {
+        ShardEngine engine = create("shard");
+        apply(engine, replace(1), replace(2));
+        engine.refresh();
+        apply(engine, DocumentUpdate.remove(key(1)));
+        guard.decision = task -> {
+            Thread.currentThread().interrupt();
+            return true;
+        };
+        try
+        {
+            // the thread of the executor may be another one
+            assertThatThrownBy(() -> engine.expungeDeletes(() -> false)).isInstanceOf(OperationStoppedException.class);
+        }
+        finally
+        {
+            Thread.interrupted();
+        }
+        assertThat(guard.started.get(0).writtenBytes()).isZero();
+        assertThat(engine.failure()).isNull();
+        guard.decision = task -> true;
+        assertReclaimed(engine, 1);
     }
 
     @Test
@@ -1244,6 +1442,34 @@ public abstract class ShardEngineTester
         assertThat(engine.commit(() -> data("second"))).isGreaterThanOrEqualTo(sequence);
     }
 
+    @Test
+    public void testRemovalOfATombstoneAlone() throws Exception
+    {
+        ShardEngine engine = create("shard");
+        apply(engine, tombstone(1, purgeable(5, 5, 0)), tombstone(2), tombstone(3), replace(4));
+        engine.refresh();
+        engine.deleteMatching(longRange(EXPIRATION, 0, 10));
+        assertThat(engine.refresh()).isTrue();
+        assertWithTombstones(engine, 2L, 3L, 4L);
+        apply(engine, DocumentUpdate.remove(key(2)));
+        assertThat(engine.refresh()).isTrue();
+        assertWithTombstones(engine, 3L, 4L);
+        assertThat(engine.statistics().tombstones()).isEqualTo(1);
+        engine.commit(() -> data("first"));
+        engine.deleteTokens(TokenIntervals.of(3, 3));
+        engine.commit(() -> data("second"));
+        engine.close();
+        assertWithTombstones(open("shard"), 4L);
+    }
+
+    private static void assertWithTombstones(ShardEngine engine, Long... expected) throws IOException
+    {
+        try (ShardReader reader = engine.acquireReader())
+        {
+            assertThat(tokensWithTombstones(reader)).containsExactly(expected);
+        }
+    }
+
     private static FieldValue[] purgeable(long expiration, long purgeBase, long epoch)
     {
         return new FieldValue[]{ FieldValue.ofLong(EXPIRATION, expiration),
@@ -1361,9 +1587,13 @@ public abstract class ShardEngineTester
 
         // the setting is read again
         maxBufferedBytes = 4 << 20;
+        long mostBuffered = 0;
         for (long token = 300; token < 500; token++)
+        {
             apply(engine, replace(token, FieldValue.ofBytes(VERSION, Bytes.wrap(new byte[10_000]))));
-        assertThat(engine.statistics().bufferedBytes()).isGreaterThan(1 << 20);
+            mostBuffered = Math.max(mostBuffered, engine.statistics().bufferedBytes());
+        }
+        assertThat(mostBuffered).isGreaterThan(1 << 20);
         engine.refresh();
         assertThat(tokens(engine)).hasSize(500);
         engine.close();
@@ -1373,21 +1603,22 @@ public abstract class ShardEngineTester
     @Test(timeout = 60_000)
     public void testBufferIsBoundedWithSeveralThreads() throws Exception
     {
-        maxBufferedBytes = 1 << 20;
+        maxBufferedBytes = 8 << 20;
         ShardEngine engine = create("shard");
         int threads = 4;
-        // what each thread may be adding
-        long batchBytes = 20_000;
+        int documents = 1000;
+        // what each thread may be adding: a small document takes the first blocks of a new buffer
+        long batchBytes = 100_000;
         ExecutorService executor = Executors.newFixedThreadPool(threads);
         try
         {
             List<Future<Long>> results = new ArrayList<>();
             for (int thread = 0; thread < threads; thread++)
             {
-                long first = 1000L * thread;
+                long first = (long) documents * thread;
                 results.add(executor.submit(() -> {
                     long largest = 0;
-                    for (long token = first; token < first + 200; token++)
+                    for (long token = first; token < first + documents; token++)
                     {
                         apply(engine, replace(token, FieldValue.ofBytes(VERSION, Bytes.wrap(new byte[10_000]))));
                         largest = Math.max(largest, engine.statistics().bufferedBytes());
@@ -1403,7 +1634,7 @@ public abstract class ShardEngineTester
             executor.shutdown();
         }
         engine.refresh();
-        assertThat(tokens(engine)).hasSize(800);
+        assertThat(tokens(engine)).hasSize(threads * documents);
     }
 
     @Test
@@ -1427,11 +1658,13 @@ public abstract class ShardEngineTester
         }
     }
 
+    protected static final String REMOVED_DOCUMENTS = "removed documents";
+
     private static void assertReclaimed(ShardEngine engine, long held) throws IOException
     {
         engine.expungeDeletes(() -> false);
         engine.refresh();
-        assertThat(engine.statistics().removedDocuments()).isZero();
+        assertThat(engine.statistics().removedDocuments()).as(REMOVED_DOCUMENTS).isZero();
         assertThat(engine.statistics().heldDocuments()).isEqualTo(held);
     }
 

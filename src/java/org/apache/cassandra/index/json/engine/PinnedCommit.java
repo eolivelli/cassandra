@@ -33,12 +33,14 @@ public interface PinnedCommit extends AutoCloseable
 
     /**
      * @return the files of the commit, all of them immutable and synced: linked or copied into an empty directory they
-     * are a shard that can be opened at this commit
+     * are a shard that can be opened at this commit. Who does so syncs them, and the directory, before the shard is
+     * opened, see {@link ShardEngine.Factory#open}.
      */
     Collection<Path> files();
 
     /**
      * @return a view of the documents of this commit, which the caller closes. It stays usable when the pin is closed.
+     * @throws EngineFailedException as {@link #verify}
      */
     ShardReader openReader() throws IOException;
 
@@ -46,10 +48,10 @@ public interface PinnedCommit extends AutoCloseable
      * Reads all the files of the commit and compares their checksums.
      *
      * @param stopped asked again and again meanwhile, also inside a large file
-     * @throws EngineFailedException when a damaged file is also used by the last commit of the engine. The engine fails
-     * too, unless it has failed before or is closed.
-     * @throws IOException when a damaged file is not used by the last commit any more. The message names it, and the
-     * engine goes on.
+     * @throws EngineFailedException when a damaged file is also used by the last commit of the engine, or by a reader
+     * of the engine that is open. The engine fails too, unless it has failed before or is closed.
+     * @throws IOException when a damaged file is used by pinned commits only, or when a file cannot be read, which
+     * another attempt may be able to do. The message names the file, and the engine goes on.
      * @throws OperationStoppedException when {@code stopped} answers true
      */
     void verify(BooleanSupplier stopped) throws IOException;

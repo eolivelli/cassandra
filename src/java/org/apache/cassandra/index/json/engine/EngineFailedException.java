@@ -29,7 +29,10 @@ public class EngineFailedException extends IOException
         /** The files of the last commit are not known to be damaged: the shard can be opened at it. */
         FAILED,
 
-        /** Files of the shard are damaged or missing: opening the last commit again does not help. */
+        /**
+         * Files of the shard are damaged or missing, or it is a part of a split that has not ended: opening the last
+         * commit again does not help.
+         */
         CORRUPT,
 
         /**

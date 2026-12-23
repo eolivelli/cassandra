@@ -64,7 +64,8 @@ public interface MergeTask
 
     /**
      * Merges, on the thread of the caller, until the merge has ended or was stopped. It is called at most once. When
-     * the merge fails so does the engine, which records it: nothing is thrown. After {@link #stop} it does nothing.
+     * the merge fails so does the engine, which records it: nothing is thrown. After {@link #stop} it does nothing. On
+     * a thread that is interrupted already it gives the merge up, as {@link #stop} does.
      *
      * @param throttle asked before each write
      */

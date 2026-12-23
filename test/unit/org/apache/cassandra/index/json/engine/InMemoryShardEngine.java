@@ -160,6 +160,13 @@ public class InMemoryShardEngine implements ShardEngine
             throw failure;
     }
 
+    private void checkCanChange() throws EngineFailedException
+    {
+        checkUsable();
+        if (Thread.currentThread().isInterrupted())
+            throw new OperationStoppedException();
+    }
+
     @Override
     public AppliedBatch apply(List<DocumentUpdate> updates) throws IOException
     {
@@ -174,7 +181,7 @@ public class InMemoryShardEngine implements ShardEngine
 
     private synchronized AppliedBatch applyLocked(List<DocumentUpdate> updates) throws IOException
     {
-        checkUsable();
+        checkCanChange();
         List<AppliedBatch.Rejection> rejections = new ArrayList<>();
         for (DocumentUpdate update : updates)
         {
@@ -210,12 +217,11 @@ public class InMemoryShardEngine implements ShardEngine
             document = withVectorsOf(visible.get(update.key()), document);
         }
 
-        // as in a real engine, a document that is rejected fixes the types of its fields too
-        for (FieldValue value : document.values())
-            checkType(value.field());
         checkLength(document.key().term());
         for (FieldValue value : document.values())
             checkLength(value);
+        for (FieldValue value : document.values())
+            checkType(value.field());
         documents.put(document.key(), document);
         if (update.kind() == DocumentUpdate.Kind.REPLACE)
             changedKeys.add(update.key());
@@ -388,7 +394,7 @@ public class InMemoryShardEngine implements ShardEngine
 
     private synchronized long deleteTokensLocked(TokenIntervals tokens) throws IOException
     {
-        checkUsable();
+        checkCanChange();
         remove(key -> tokens.contains(key.token()));
         return ++sequence;
     }
@@ -404,7 +410,7 @@ public class InMemoryShardEngine implements ShardEngine
 
     private synchronized long deleteMatchingLocked(QueryDescription query) throws IOException
     {
-        checkUsable();
+        checkCanChange();
         documents.values().removeIf(document -> InMemoryShardReader.matches(query, document));
         return ++sequence;
     }
@@ -420,7 +426,7 @@ public class InMemoryShardEngine implements ShardEngine
 
     private synchronized long deleteAllLocked() throws IOException
     {
-        checkUsable();
+        checkCanChange();
         stopPendingMerge();
         remove(key -> true);
         fieldTypes.clear();
@@ -446,7 +452,7 @@ public class InMemoryShardEngine implements ShardEngine
 
     private synchronized long addShardsLocked(Collection<Path> directories) throws IOException
     {
-        checkUsable();
+        checkCanChange();
         Map<DocumentKey, DocumentDescription> added = new TreeMap<>(InMemoryShards.TOKEN_ORDER);
         Map<String, FieldType> types = new HashMap<>(fieldTypes);
         for (Path other : directories)
@@ -487,7 +493,7 @@ public class InMemoryShardEngine implements ShardEngine
 
     private synchronized List<ShardEngine> splitLocked(List<Part> parts) throws IOException
     {
-        checkUsable();
+        checkCanChange();
         if (committedSequence != sequence)
             throw new IllegalStateException(directory + " has changes that are not committed");
         List<ShardEngine> engines = new ArrayList<>(parts.size());
@@ -524,7 +530,7 @@ public class InMemoryShardEngine implements ShardEngine
 
     private synchronized boolean refreshLocked() throws IOException
     {
-        checkUsable();
+        checkCanChange();
         if (refreshedSequence == sequence)
             return false;
         writeSegment();
@@ -554,7 +560,7 @@ public class InMemoryShardEngine implements ShardEngine
 
     private synchronized long commitLocked(Supplier<CommitData> data) throws IOException
     {
-        checkUsable();
+        checkCanChange();
         writeSegment();
         InMemoryShards.Commit commit = new InMemoryShards.Commit(askForData(data), documents, fieldTypes);
         shards.write(directory, generation + 1, commit);
@@ -649,7 +655,7 @@ public class InMemoryShardEngine implements ShardEngine
         Merge merge;
         synchronized (this)
         {
-            checkUsable();
+            checkCanChange();
             if (stopped.getAsBoolean())
                 throw new OperationStoppedException();
             if (segmentDocuments + bufferedDocuments == documents.size())
@@ -758,6 +764,10 @@ public class InMemoryShardEngine implements ShardEngine
         @Override
         public void run(MergeThrottle throttle)
         {
+            if (Thread.currentThread().isInterrupted())
+                stop();
+            if (stopped)
+                return;
             throttle.beforeWrite(estimatedBytes);
             synchronized (InMemoryShardEngine.this)
             {

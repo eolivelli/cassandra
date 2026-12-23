@@ -25,7 +25,8 @@ import java.util.concurrent.TimeUnit;
  * Every method can be called by any thread.
  * <p>
  * To stop the merges of a shard, a table or a directory, the caller looks for them in {@link #merges} and calls
- * {@link MergeTask#stop}.
+ * {@link MergeTask#stop}. An implementation never interrupts the thread of a running merge, also not to shut down: the
+ * engine of the merge would fail. The merge ends by itself once {@link MergeTask#isStopped} answers true.
  */
 public interface MergeExecutor
 {

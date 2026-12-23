@@ -115,10 +115,10 @@ public class InMemoryShardEngineTest extends ShardEngineTester
         FieldValue otherType = FieldValue.ofBytes(FieldDescription.of(LONG.name(), FieldType.TERMS), bytes("x"));
         FieldValue sameForm = FieldValue.ofLong(FieldDescription.of(EXPIRATION.name(), FieldType.LONG), 1);
         ShardEngine engine = create("shard");
-        // a rejected document fixes the types of its fields too
+        // a rejected document does not fix the types of its fields
         FieldValue tooLong = FieldValue.ofBytes(ANY, Bytes.wrap(new byte[InMemoryShardEngine.MAX_TERM_LENGTH + 1]));
-        DocumentUpdate rejected = replace(1, FieldValue.ofLong(LONG, 1), FieldValue.ofLong(EXPIRATION, 1), tooLong);
-        assertThat(engine.apply(List.of(rejected)).rejections()).hasSize(1);
+        assertThat(engine.apply(List.of(replace(1, otherType, sameForm, tooLong))).rejections()).hasSize(1);
+        apply(engine, replace(1, FieldValue.ofLong(LONG, 1), FieldValue.ofLong(EXPIRATION, 1)));
         assertThatThrownBy(() -> engine.apply(List.of(replace(1, otherType)))).isInstanceOf(AssertionError.class);
         assertThatThrownBy(() -> engine.apply(List.of(replace(1, sameForm)))).isInstanceOf(AssertionError.class);
 

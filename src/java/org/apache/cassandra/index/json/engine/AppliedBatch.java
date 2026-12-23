@@ -24,7 +24,10 @@ import java.util.List;
 public final class AppliedBatch
 {
     /**
-     * An update that was not applied because of its content. The key still has the document it had.
+     * An update that was not applied because of its content. The key still has the document it had. It
+     * takes no space: the engine looks for what the library that stores the index would refuse before it writes. Should
+     * the library refuse one all the same, that one can take the space of a removed document until its segment is
+     * merged, and counts in {@link ShardStatistics#heldDocuments} and {@link ShardStatistics#removedDocuments}.
      */
     public static final class Rejection
     {

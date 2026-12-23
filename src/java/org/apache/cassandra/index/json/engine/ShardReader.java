@@ -29,6 +29,8 @@ import javax.annotation.Nullable;
  * Until it is closed, the files it reads take disk space.
  * <p>
  * A method that finds a damaged file throws {@link EngineFailedException}, and the engine the reader comes from fails.
+ * For a reader of a {@link PinnedCommit} this holds unless the damaged file is known to be used by pinned commits only:
+ * then the method throws another {@link IOException}, and the engine goes on.
  */
 public interface ShardReader extends AutoCloseable
 {
