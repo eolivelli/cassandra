@@ -512,9 +512,9 @@ public class IdConditionsTest
     @Test
     public void testOrderedTypes() throws Exception
     {
-        assertThat(bound(UTF8Type.instance, "\"\\u20ac\"").string()).isEqualTo("\u20ac");
+        assertThat(bound(UTF8Type.instance, "\"\\u20ac\"").utf8()).isEqualTo(new byte[]{ (byte) 0xe2, (byte) 0x82, (byte) 0xac });
         // a valid bound, below every key
-        assertThat(bound(UTF8Type.instance, "\"\"").string()).isEmpty();
+        assertThat(bound(UTF8Type.instance, "\"\"").utf8()).isEmpty();
         Map<AbstractType<?>, Kind> ordered = Map.ofEntries(Map.entry(UTF8Type.instance, Kind.STRING),
                                                            Map.entry(AsciiType.instance, Kind.STRING),
                                                            Map.entry(ByteType.instance, Kind.NUMBER),

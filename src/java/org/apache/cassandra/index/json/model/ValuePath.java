@@ -36,6 +36,7 @@ public final class ValuePath
     private final int length;
     private final boolean hasAllDigitSegment;
     private String escaped;
+    private byte[] hash;
 
     private ValuePath(@Nullable ValuePath parent,
                       @Nullable String name,
@@ -127,6 +128,13 @@ public final class ValuePath
     {
         if (escaped != null)
             return escaped;
+        // the walk of a document asks for the path of each value, from the root down
+        if (!isRoot() && (parent.isRoot() || parent.escaped != null))
+        {
+            String last = isElement() ? segment() : EscapedPaths.escape(name);
+            escaped = parent.isRoot() ? last : parent.escaped + '.' + last;
+            return escaped;
+        }
 
         // not recursive: a text can have more levels than the stack of a thread allows
         List<ValuePath> values = new ArrayList<>();
@@ -143,6 +151,17 @@ public final class ValuePath
         }
         escaped = path.toString();
         return escaped;
+    }
+
+    /**
+     * @return the {@link Encodings#pathHash}, which must not be modified. It is kept, because the elements of an array
+     * need that of the array
+     */
+    public byte[] hash()
+    {
+        if (hash == null)
+            hash = Encodings.pathHash(escaped());
+        return hash;
     }
 
     @Override

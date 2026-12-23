@@ -59,7 +59,7 @@ joined by `.`.
 | `_pk` | partition key: lookup, upsert, key retrieval, equality on `_id`. The term holds the serialized key, or its hash when it is longer than 1024 bytes; the binary doc value always holds the full key |
 | `_token` | token-range restriction, index sort. Every document, tombstones included, carries exactly one |
 | `_ver` | one binary doc value holding the version: timestamp, local deletion time, TTL, purge base, value hash. One read per lookup. Absent only on a placeholder that keeps no version |
-| `_ldt` | local deletion time: expiration of a TTL cell, deletion time of a tombstone, else `Long.MAX_VALUE` |
+| `_ldt` | local deletion time: expiration of a TTL cell, deletion time of a tombstone, else `Long.MAX_VALUE`. `_ldt` and `_pb` are the values inside `_ver`, except on a placeholder; so the version of a legacy cell with an invalid deletion time says that it never expires: both are `Long.MAX_VALUE` there, and the TTL is 0 |
 | `_pb` | purge base: the later of the time the deletion was written (`_ldt` of a tombstone, `_ldt - ttl` of an expiring cell) and the cell's timestamp in seconds; `Long.MAX_VALUE` for a value that does not expire ([section 7](04-WRITE-PATH.md)) |
 | `_epoch` | epoch of the memtable that holds the version; 0 when an sstable holds it, and on a placeholder ([section 6.5](04-WRITE-PATH.md)) |
 | `_dead` | Lucene soft-deletes field: tombstone documents ([section 7](04-WRITE-PATH.md)) |
@@ -79,9 +79,9 @@ Which fields a document has:
 | :--- | :--- |
 | valid JSON, live or expiring | `_pk`, `_token`, `_ver`, `_ldt`, `_pb`, `_epoch`, `_doc`, the fields of the JSON (section 4.3), the `_id` fields, `_vord` per vector index, with `_vvh` when there is a vector; `_trunc`, `_recheck`, `_late` when they apply |
 | text over `max_document_bytes` or `max_parsed_values`, valid or not | the same without the fields of the JSON, `_vord` −1: `_trunc` says "cut at the root", and each sort path has the "missing" key (section 4.5). The matcher rejects the row when its JSON is not valid |
-| not valid (section 4.3) | `_pk`, `_token`, `_ver`, `_ldt`, `_pb`, `_epoch`, `_vord` −1; `_late` when it applies. It matches no filter |
+| not valid (section 4.3) | `_pk`, `_token`, `_ver`, `_ldt`, `_pb`, `_epoch`, `_vord` −1; `_late` when it applies. It matches no filter, so it has no `_recheck`, a legacy cell included |
 | tombstone | `_pk`, `_token`, `_ver`, `_ldt`, `_pb`, `_epoch`, `_dead`, `_vord` −1; `_late` when it applies |
-| rejected document | [section 6.6](04-WRITE-PATH.md): system fields with `_recheck`, no `_doc`, `_vord` −1 |
+| rejected document | [section 6.6](04-WRITE-PATH.md): system fields with `_recheck`, no `_doc`, `_vord` −1; `_late` when it applies, because the next write over it is judged by that mark |
 | placeholder | [section 6.5](04-WRITE-PATH.md): system fields with `_recheck`, no `_doc`; `_vord` and `_vvh` as below |
 
 A **placeholder** keeps `_vord` and `_vvh` of the document it replaces; for a key that had no document, `_vord` is −1.
@@ -172,7 +172,7 @@ Empty containers follow the same rows: `[]` has a hash and the length 0, `{}` ha
   | Form | Condition |
   | :--- | :--- |
   | `{"$date": n}` | the canonical value of `n` is a `long` (`5`, `5.0`, `-1`) |
-  | `{"$uuid": "s"}` | `s` has the form 8-4-4-4-12 in hexadecimal digits |
+  | `{"$uuid": "s"}` | `s` is a string as written, not an extended value, and has the form 8-4-4-4-12 in hexadecimal digits |
   | `{"$objectId": "s"}` | `s` is 24 hexadecimal digits |
   | `{"$binary": "s"}` | `s` is base64 of the standard alphabet, without line breaks, with its padding or without any: what `Base64.getDecoder()` accepts. The empty string is accepted |
 
@@ -314,21 +314,33 @@ the index options at creation, with the Data API's definitions and defaults wher
 | `max_document_bytes` | 4,000,000 | 1,000 – 16,000,000 | bytes of the stored text; tested before parsing |
 | `max_depth` | 16 | 1 – 100 | nested containers, empty ones included; the root is 1 |
 | `max_properties` | 2,000 | 1 – 100,000 | object members in the whole document |
-| `max_array_length` | 1,000 | 1 – 1,000,000 | elements of one array |
+| `max_array_length` | 1,000 | 1 – 250,000 | elements of one array |
 | `max_path_length` | 1,000 | 1 – 4,000 | characters of the member names on a path, plus one dot between two names whatever positions are between them: `a.0.b` counts 3, `a.0` counts 1. Escapes are not counted |
 | `max_number_length` | 100 | 25 – 1,000 | characters of one number |
-| `max_indexed_values` | 10,000 | 100 – 1,000,000 | the values the walk below visits: scalars and containers, array elements included |
-| `max_parsed_values` | 100,000 | 1,000 – 1,000,000 | the values of the whole text below the root, as they are written: those of `_id`, of the reserved fields and of vectors included, two for an extended value, each duplicate; tested while parsing. A vector of *d* dimensions written as an array counts *d* values, and one for the array |
+| `max_indexed_values` | 10,000 | 100 – 250,000 | the values the walk below visits: scalars and containers, array elements included |
+| `max_parsed_values` | 100,000 | 1,000 – 250,000 | the values of the whole text below the root, as they are written: those of `_id`, of the reserved fields and of vectors included, two for an extended value, each duplicate; tested while parsing. A vector of *d* dimensions written as an array counts *d* values, and one for the array |
 
 - **One counting function**, on the parsed tree, serves `Index.validate` and the walk, so an accepted document is never
   cut by one of these limits. A *character* is a UTF-16 unit, as in `String.length()`.
 - The value at the path of a vector index and that of a reserved field are each one property and one scalar; nothing
   inside them is counted. `Index.validate` and the walk therefore need the list of vector paths of the table: the
-  paths of all the path indexes with `dimension` in the schema, **those that the release does not support included**
+  paths of all the path indexes with `dimension` in the schema, **those that the release does not support included**,
+  but for one that lost to a sort path (below)
   ([section 14.2](07-SEARCH.md)). Without them, a node rolled back would reject a vector of more than
   `max_array_length` components as a long array. `$vector` is always reserved.
+- **A path is not both a sort path and the path of a vector index**: `CREATE INDEX` rejects the second of the two
+  ([section 5.1](03-CQL.md)). Each component of the vector would be an aggregation value. Of two created at once, the
+  losing index counts for neither list: when it is the vector index, a vector of more than `max_array_length`
+  components at its path is rejected as a long array. Every release applies this rule, to the options that it does not
+  support too. A sort path below the path of a vector index is accepted: its sort key is read
+  from the parsed tree.
 - **`max_parsed_values`** bounds the memory of a parsed tree, which the other limits do not: they are tested on the
-  tree, and do not count what is inside `_id`, a reserved field or a vector. Indexed values
+  tree, and do not count what is inside `_id`, a reserved field or a vector. The parser stops when it has read
+  the token of the value that is one too many: all of a number, `true`, `false` or `null`, but only the start of a
+  string, an array or an object. The token takes a letter or a digit right after `true`, `false` or `null`, and a digit
+  after a leading zero, so `truex`, `true1` and `01` are errors in it, but a letter after a number is not (`1x`,
+  `0e999b`). An error in the token makes the document not valid. One that comes later is not found, and the document is
+  cut at the root. The matcher parses the whole text and rejects the row in both cases. Indexed values
   and array elements are parsed values too, so `CREATE INDEX` refuses a `max_indexed_values` or a `max_array_length`
   above `max_parsed_values`, defaults included.
 - **The limits do not apply inside a vector value** (`max_parsed_values` and `max_number_length` excepted); the rules on
@@ -383,10 +395,12 @@ and elements are visited (`.x`, `.0`).
    below". Do not descend into it. Containers already visited are descended into.
 5. More than 100 terms of rules 1 to 4: all the terms are replaced by "cut at the root". The terms of vector paths and
    the analysis cuts do not count: the schema bounds them, and a document within the limits is never cut at the root.
+   The replaced terms include those of vector paths and of aggregation values (below); the analysis cuts stay.
 
 Sort keys, aggregation values and analyzers read the parsed tree, not the walk: the indexed-value limit does not
 touch them. A sort key is thus missing its real value only on a document that was not parsed to its end. Aggregation
-values of one path stop at `max_indexed_values`, with "cut below" that path.
+values of one path stop at `max_indexed_values`, with "cut below" that path. Only the values that are written count:
+not `null`, an object, a `$binary` or an unrepresentable number.
 
 **Which queries look at `_trunc`.** Only positive operators ([section 5.3](03-CQL.md)):
 
@@ -497,7 +511,7 @@ A nested container enters as its own hash, so the hashes of all the containers o
 | Field | Bytes |
 | :--- | :--- |
 | `_pk` | `00` ‖ serialized key, up to 1024 bytes; else `01` ‖ `H16`(serialized key) |
-| `_ver` | timestamp (8) ‖ local deletion time (8) ‖ TTL (4) ‖ purge base (8) ‖ `H16`(bytes of the cell value) (16): 44 bytes, plain two's complement. Without a value (a deletion) the hash is zero; an empty value has the hash of no bytes |
+| `_ver` | timestamp (8) ‖ local deletion time (8) ‖ TTL (4) ‖ purge base (8) ‖ `H16`(bytes of the cell value) (16): 44 bytes, plain two's complement. The TTL is 0 for a cell without one, for a deletion and for a legacy cell with an invalid deletion time. Without a value (a deletion) the hash is zero; an empty value has the hash of no bytes |
 | `_epoch` | the 64-bit epoch of [section 6.5](04-WRITE-PATH.md), as a `long` |
 | `_dead` | 1 |
 | `_exists`, `_null` | `PT(p)` |
@@ -558,6 +572,7 @@ compare in the wrong order. Compared pairwise on 4,000 numbers, the byte order i
 | `_any`, `status`, length 3 | `073c1634c496cdb649d1afe0a312bbb4` `03` `00000003` |
 | `_pk`, 1,025 zero bytes | `01c55b90509b8cb9bac53fbdddfc93d4e5` |
 | `_ver` 1, 2, 3, 4, value `{}` | `0000000000000001` `0000000000000002` `00000003` `0000000000000004` `44136fa355b3678a1146ad16f7e8649e` |
+| `_ver` of a cell that never expires, timestamp 1, value `{}` | `0000000000000001` `7fffffffffffffff` `00000000` `7fffffffffffffff` `44136fa355b3678a1146ad16f7e8649e` |
 | `_ver` 1, 2, 3, 4, empty value | `0000000000000001` `0000000000000002` `00000003` `0000000000000004` `e3b0c44298fc1c149afbf4c8996fb924` |
 | `xp`, position 0, token `cat` | `0000` `636174` |
 | `xp`, position 1, token `cat` | `0001` `636174` |

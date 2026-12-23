@@ -45,6 +45,14 @@ public final class Cut
         this.path = path;
     }
 
+    /**
+     * @param path of the container, in the form of {@link EscapedPaths}
+     */
+    public static Cut below(String path)
+    {
+        return new Cut(Kind.BELOW, path);
+    }
+
     public Kind kind()
     {
         return kind;

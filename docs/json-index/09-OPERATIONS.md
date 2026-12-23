@@ -221,7 +221,7 @@ Every limit and budget is configurable, except the constants listed near the end
 | `indexer_threads` | cores / 2, at least 2, at most 32 | restart | shared round-robin by tables, then by shards. They compete with the base table only when there is work. **The default is to be confirmed by the measurement of the write cost** ([section 6.7](04-WRITE-PATH.md)). Wide documents: [section 18.1](08-SCALABILITY.md) |
 | `commit_threads` | the larger of data directories × 2 and cores / 4, at most 16 | restart | a flush commits every shard of the table |
 | `queue_space` | 1/32 of the heap, at most 2 GiB | restart | live writes. Every table is guaranteed an equal share of half of it, and never less than its `max_document_bytes` + 128 KiB, and competes for the rest ([section 6.3](04-WRITE-PATH.md)) |
-| `parse_space` | 1/1024 of the heap, at least 4 MiB | restart | bytes of JSON text that the indexer threads parse at once: a parse holds 10.1 times its text for ordinary records and 30 times at worst (measured on JDK 11 with compressed oops). `Index.validate` on the coordinator has **a second space of the same size**, which indexer threads do not take from: a write waits for it at most the time left of the request, then it is refused with `OverloadedException`. A thread takes a permit for the text before it parses it and returns it with the document; a text larger than the whole space is parsed alone. The permits held inside a stalled data directory are given back, and their threads do not return them a second time, so a stuck disk cannot stop the other threads; permits are granted in the order of the requests ([section 6.3](04-WRITE-PATH.md)) |
+| `parse_space` | 1/1024 of the heap, at least 4 MiB | restart | bytes of JSON text that the indexer threads parse at once, when it is the text with the largest parsed tree: **the space is 30 times as many bytes of heap**. A thread takes one permit before it parses a text, for a bound of the tree and of the description of the document that follows from the length of the text and the limits of the index, and returns it with the document. A document whose bound is above the space is parsed alone. The formula, the measurements and the number of documents parsed at once are in [section 6.3](04-WRITE-PATH.md). `Index.validate` on the coordinator has **a second space of the same size**, which indexer threads do not take from: a write waits for it at most the time left of the request, then it is refused with `OverloadedException`. Its permits are for the tree alone. The permits held inside a stalled data directory are given back, and their threads do not return them a second time, so a stuck disk cannot stop the other threads; permits are granted in the order of the requests ([section 6.3](04-WRITE-PATH.md)) |
 | `admission_high_mark` | 60% | runtime | pressure of a shard above which a replica counts as overloaded. A coordinator refuses a client write when more than half of the key's replicas in its datacenter do, itself included. Replicas never refuse ([section 6.3](04-WRITE-PATH.md)) |
 | `admission_pressure_ttl` | 1 s | runtime | how long a coordinator remembers the pressure a replica reported |
 | `refresh_queue_space` | 1/128 of the heap | restart | refresh entries |
@@ -357,12 +357,13 @@ becomes a setting; adding one is not a change of format unless the last row name
 - Outside the budgets: reader state and live-document bitsets ([section 6.7](04-WRITE-PATH.md)), up to about 3 GB on the
   largest reference node while it builds a generation ([section 18.1](08-SCALABILITY.md)). When merges fall behind the
   effective backlog limit keeps the reader state within 1/8 of the heap, 0.5 GB of 4 and 3.9 GB of 31, unless not even
-  its floor of 22 fits; the parsed trees of the indexer threads, 10.1 × `parse_space` with ordinary records and 30 × at
-  worst, 1% to 2.9% of the heap, and as much again for those of validation; the trees of the matchers on the read stage,
-  one document at a time per read thread, which take no permit: about 1.1 GB for 32 read threads that all read the worst
-  accepted documents with the limits at their defaults, about 7.8 GB with the limits at their maximum; the live set of
-  the vector stores, one bit per stored vector (20 MB for 125 million, [section 14.2](07-SEARCH.md)); and Cassandra's
-  own requests in flight (10%) and repair sessions (up to 6%).
+  its floor of 22 fits; the parsed trees and the descriptions of the indexer threads, at most `parse_space`, 2.9% of the
+  heap, unless one document takes more (0.46 GB with the limits at their maximum), and as much again for the trees of
+  validation; the trees of the matchers on the read stage, one document at a time per read thread, which take no permit:
+  about 1.1 GB for 32 read threads that all read the worst accepted documents with the limits at their defaults, at most
+  4.7 GB, the bound of their trees, with the limits at their maximum; the live set of the vector stores, one bit per
+  stored vector (20 MB for 125 million, [section 14.2](07-SEARCH.md)); and Cassandra's own requests in flight (10%) and
+  repair sessions (up to 6%).
 - **A startup check** adds the budgets, the memtables and the estimated reader state and bitsets of the shards it opens,
   logs the sum, and warns above 70% of the heap. It also warns when a JSON index exists and the value of
   `memtable_flush_writers` is 1. It never refuses to start. It logs the effective backlog limit, and warns when even 22

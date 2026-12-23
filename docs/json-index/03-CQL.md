@@ -87,6 +87,9 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   the loser owns no directory and handles no write, but it is built when the winner is dropped
   ([section 2](01-ARCHITECTURE.md)). Two statements with the same index **name** leave one index: the options of the
   later statement win as a whole, nonce included, on every node ([section 9.3](05-BUILDS-LIFECYCLE.md)).
+  A sort path and a vector index accepted at once on the same path follow the rule of the lowest id too, and the builder
+  of documents and `Index.validate` also ignore the losing index: its path is not a sort path, or not a vector path. A
+  losing vector index does not count for the vector paths when the winner is dropped either, until it is created again.
 - `CREATE INDEX` returns when the schema has propagated, before anything is built. `system_views.json_index_status`
   shows, per index and node, state, generation, format, progress, estimated end and reason, and per index a summary:
   "usable at `LOCAL_QUORUM` in datacenter X" ([section 8.2](04-WRITE-PATH.md)).
@@ -104,6 +107,8 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
 - lists are compared as **sets** of normalized entries: order and spaces do not matter. A duplicate is an error, and
   so is a path that is both in `sort_paths` and in `dedicated_paths`: a sort path is already dedicated. A path of
   `dedicated_paths` can become a sort path later, through a path index with `sortable`;
+- a path cannot be both a sort path and the path of a vector index: the statement that would make it so is rejected,
+  whichever of the two comes first;
 - an entry longer than `max_path_length`, or with more segments than `max_depth`
   ([section 4.5](02-DOCUMENT-MODEL.md)), is an error: no accepted document has a value there. A `*` counts as one
   segment and, like an array position, no character;
@@ -528,7 +533,9 @@ request, as a range bound too. A range on a type marked "equality only" is an er
   (`111..1e-99`): equality finds it, ranges do not. A `decimal` literal whose scale does not fit an `int`
   (`1e-99999999999`) is an error. A key with a null component cannot be named by a literal that writes the `null`. In a
   user-defined type the field can be left out, which gives the same key, as in CQL; a tuple with fewer components is
-  another key than one with nulls.
+  another key than one with nulls. A `decimal` key can have a scale and no digits: it behaves as an unrepresentable
+  number. A `text` key can have bytes that are not well-formed UTF-8 (`61c080`), which no literal gives. The typed field
+  and the order of a `text` or `ascii` key use its bytes as they are, so it is in ranges and sorts like any other.
 - Equality on a text key is exact at any length; ranges and sort use its prefix, as for any string.
 
 ### 5.5 Analyzers on paths

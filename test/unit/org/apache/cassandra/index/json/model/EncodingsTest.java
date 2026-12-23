@@ -126,6 +126,10 @@ public class EncodingsTest
                 assertThat(utf8).hasSize(total);
                 byte[] expected = total <= 64 ? utf8 : concat(new byte[]{ (byte) 0xff }, hash(utf8));
                 assertThat(Encodings.pathTerm(path)).as(path).isEqualTo(expected);
+                ValuePath names = ValuePath.ROOT;
+                for (String name : EscapedPaths.split(path))
+                    names = names.member(name);
+                assertThat(Encodings.pathTerm(names)).as(path).isEqualTo(expected);
                 for (Cut.Kind kind : Cut.Kind.values())
                 {
                     byte[] tag = { (byte) (kind == Cut.Kind.AT ? 1 : 2) };
@@ -320,6 +324,10 @@ public class EncodingsTest
         assertThat(Encodings.stringTerm("", 1024)).isEmpty();
         assertHex(Encodings.stringTerm("a\u20ac", 1024), "61e282ac");
         assertHex(Encodings.stringTerm("a\u20ac", 3), "61e282");
+        // bytes that no string has
+        byte[] utf8 = Hex.hexToBytes("61c080");
+        assertHex(Encodings.stringTerm(utf8, 3), "61c080");
+        assertHex(Encodings.stringTerm(utf8, 2), "61c0");
     }
 
     /**
@@ -415,6 +423,8 @@ public class EncodingsTest
         assertHex(Encodings.numberSortKey(null), "20ffffffffffffffff");
         assertHex(Encodings.numberSortKey(5L), "20c014000000000000");
         assertHex(Encodings.stringSortKey("a\u20ac", 3), "2861e282");
+        assertHex(Encodings.stringSortKey(Hex.hexToBytes("61c080"), 3), "2861c080");
+        assertHex(Encodings.stringSortKey(Hex.hexToBytes("61c080"), 2), "2861c0");
         assertHex(Encodings.booleanSortKey(false), "4000");
         assertHex(Encodings.booleanSortKey(true), "4001");
         assertHex(Encodings.dateSortKey(-1), "487fffffffffffffff");

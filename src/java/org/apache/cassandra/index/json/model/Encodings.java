@@ -120,11 +120,25 @@ public final class Encodings
     }
 
     /**
+     * The same as {@link #pathTerm(String)}, with the hash that the path keeps.
+     */
+    public static byte[] pathTerm(ValuePath path)
+    {
+        return isTerm(path.escaped()) ? cappedString(path.escaped(), MAX_PATH_LENGTH, 0)
+                                      : withHash(HASHED_PATH, path.hash());
+    }
+
+    private static boolean isTerm(String path)
+    {
+        return Utf8.length(path, MAX_PATH_LENGTH + 1) <= MAX_PATH_LENGTH;
+    }
+
+    /**
      * @param offset the bytes to leave free before the term
      */
     private static byte[] pathTerm(String path, int offset)
     {
-        if (Utf8.length(path, MAX_PATH_LENGTH + 1) <= MAX_PATH_LENGTH)
+        if (isTerm(path))
             return cappedString(path, MAX_PATH_LENGTH, offset);
 
         byte[] term = new byte[offset + 1 + HASH_LENGTH];
@@ -135,7 +149,7 @@ public final class Encodings
 
     /**
      * The hash of a path, which is the start of the terms and of the points of the catch-all fields. It is computed at
-     * every call: the elements of an array share that of the array.
+     * every call; {@link ValuePath#hash} keeps it.
      *
      * @param path in the form of {@link EscapedPaths}
      */
@@ -304,6 +318,18 @@ public final class Encodings
     }
 
     /**
+     * The {@link #sortKey} of a string given by its bytes, which may not be well-formed UTF-8.
+     */
+    public static byte[] stringSortKey(byte[] utf8, int maxBytes)
+    {
+        int length = Math.min(utf8.length, maxBytes);
+        byte[] key = new byte[1 + length];
+        key[0] = SORT_STRING;
+        System.arraycopy(utf8, 0, key, 1, length);
+        return key;
+    }
+
+    /**
      * The {@link #sortKey} of a boolean.
      */
     public static byte[] booleanSortKey(boolean value)
@@ -336,6 +362,14 @@ public final class Encodings
     public static byte[] stringTerm(String string, int maxExactBytes)
     {
         return cappedString(string, maxExactBytes, 0);
+    }
+
+    /**
+     * The term of a string given by its bytes, which may not be well-formed UTF-8.
+     */
+    public static byte[] stringTerm(byte[] utf8, int maxExactBytes)
+    {
+        return Arrays.copyOf(utf8, Math.min(utf8.length, maxExactBytes));
     }
 
     /**

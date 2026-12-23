@@ -33,6 +33,7 @@ import org.apache.cassandra.index.json.model.JsonValue.NumberValue;
 import org.apache.cassandra.index.json.model.JsonValue.TextValue;
 import org.apache.cassandra.index.json.model.Numbers;
 import org.apache.cassandra.index.json.model.ValuePath;
+import org.apache.cassandra.utils.ByteBufferUtil;
 
 /**
  * The type of {@code _id}, which is that of the only column of the partition key: how a literal gives a key, and which
@@ -100,7 +101,7 @@ public final class IdType
     }
 
     /**
-     * @param key a serialized key, not empty; its position is not changed
+     * @param key a serialized key that the type accepts, not empty; its position is not changed
      * @return the value that has the order of the key, or {@code null} when the type is not ordered
      */
     @Nullable
@@ -112,6 +113,21 @@ public final class IdType
     @Nullable
     private Object orderedValue(ByteBuffer key)
     {
+        switch (name)
+        {
+            // the types accept some bytes that are not well-formed UTF-8 and have no string
+            case "ascii":
+            case "text":
+                return ByteBufferUtil.getArray(key);
+            // the type accepts a scale without digits, which is no number
+            case "decimal":
+                if (key.remaining() <= Integer.BYTES)
+                    return null;
+                break;
+            default:
+                break;
+        }
+
         Object value = type.compose(key);
         switch (name)
         {

@@ -46,9 +46,13 @@ public final class IdValue
         return kind;
     }
 
-    public String string()
+    /**
+     * @return the bytes of a string, as they are in the key: they have its order, and may not be well-formed UTF-8. They
+     * must not be modified
+     */
+    public byte[] utf8()
     {
-        return (String) value;
+        return (byte[]) value;
     }
 
     /**

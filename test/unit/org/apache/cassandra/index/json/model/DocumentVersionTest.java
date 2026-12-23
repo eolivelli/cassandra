@@ -42,6 +42,10 @@ public class DocumentVersionTest
         assertThat(encoded(DocumentVersion.of(1, 2, 3, 4, ByteBuffer.allocate(0))))
         .isEqualTo(numbers + "e3b0c44298fc1c149afbf4c8996fb924");
         assertThat(encoded(DocumentVersion.of(1, 2, 3, 4, null))).isEqualTo(numbers + NO_VALUE);
+        // a cell that never expires
+        assertThat(encoded(DocumentVersion.of(1, Long.MAX_VALUE, 0, Long.MAX_VALUE, ByteBuffer.wrap(utf8("{}")))))
+        .isEqualTo("0000000000000001" + "7fffffffffffffff" + "00000000" + "7fffffffffffffff"
+                   + "44136fa355b3678a1146ad16f7e8649e");
     }
 
     @Test
