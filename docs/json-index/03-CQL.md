@@ -354,7 +354,9 @@ the dedicated and the catch-all form; `TV` and `PT` are defined in [section 4.7]
 | `U` | JSON is valid, or was too long to be parsed | term in `_doc` | the same |
 
 - **Types do not mix**: `V` and `R` match only values of the operand's type. A path that holds a string in one row and
-  a number in another needs nothing special. An unrepresentable number is in no block but `X`.
+  a number in another needs nothing special. An unrepresentable number is in no block but `X`. A `$uuid` or an
+  `$objectId`, in a document or as an operand, is a string for both: it equals the string of its text in lower case and
+  is ordered as that string.
 - **Capped strings.** A literal **shorter** than `max_exact_bytes` equals a term only when the whole strings are equal,
   so `V`, `E` and exclusive range bounds are exact. A longer or equal literal is replaced by its prefix: `V` and `E`
   then give false candidates, and a range bound becomes inclusive.
