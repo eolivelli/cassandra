@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+#
+# Copyright IBM Corp.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# Measures tables without a JSON index, on nodes that it starts from one or two builds, and compares two builds.
+#
+#   json-index-benchmark load    --workload <workload> --build-dir <checkout> --data-set <dir> --data <dir> [<option>...]
+#   json-index-benchmark run     --workload <workload> --build-dir <checkout> [--build-dir <checkout>] --data <dir>
+#                                --results <dir> [--until-decided] [<option>...]
+#   json-index-benchmark compare --baseline <results>/baseline --candidate <results>/candidate
+#   json-index-benchmark report  --results <results> [--results <results>...] --output <file>.md
+#   json-index-benchmark help load|run|compare|report
+#
+# Commit the sources of every build, restore tools/bin/analyzecompactionlog, which each build changes, and build with
+# JDK 21, which also runs the nodes: ant jar, and in the checkout of this script: ant jar build-test. The nodes listen on
+# 127.0.0.1 to 127.0.0.3, ports 9242, 7100 and 7300 to 7302 unless told otherwise.
+#
+# To compare two builds, a baseline and a candidate:
+#   SATURATED_WRITE   writes at the highest rate, without compactions; --table kv|sai, --document SMALL|WIDE, --memtable
+#   SAI_QUERY         n = ? LIMIT 100 at LOCAL_QUORUM on three nodes, RF 3; on a kept data set
+#   RANGE_READ        token(id) > ? LIMIT 100 at ONE on three nodes, RF 1; on a kept data set
+#   MAJOR_COMPACTION  a major compaction of 10 sstables; on a kept data set
+#   FIXED_RATE_WRITE  CPU time of the node per write at --rate, with flushes and compactions
+# "load" makes a data set once; it stays the same for every later run and build.
+#
+# "run --until-decided" alternates the builds, after a first run that does not count, and prints the comparison. Each pair
+# of runs gives the ratio of the CPU time per operation and the one of the speed. A workload passes when the 95%
+# confidence intervals of both are above 0.97, and fails when one is below. It is decided after 4, 6 or 10 pairs only:
+# do not add a single pair because a result is close, that makes a wrong decision likely. A pair does not count when
+# other processes used more than 2% of the CPUs (--max-foreign-cpu). The speed says nothing when the nodes do not use
+# their CPUs, then the comparison is "not decided"; try more --threads.
+#
+#   B=test/bin/json-index-benchmark
+#   $B load --workload SAI_QUERY --build-dir /src/old --data-set /disk/sai --data /disk/nodes
+#   $B run --workload SAI_QUERY --until-decided --build-dir /src/old --build-dir /src/new --data-set /disk/sai \
+#      --data /disk/nodes --results /disk/results
+#
+# After a failure repeat the pair, and the ones after it, with --first-run <number>, which replaces their results.
+#
+# Check once that a comparison works on the machine: a build must pass against itself, and fail against itself with a
+# handicap of about 5%, CPU time that a Byteman rule adds to each write of the candidate. A write takes about 150 µs.
+#
+#   $B run --workload SATURATED_WRITE --until-decided --build-dir /src/old --build-dir /src/old \
+#      --data /disk/nodes --results /disk/same
+#   $B run --workload SATURATED_WRITE --until-decided --build-dir /src/old --build-dir /src/old --handicap 8 \
+#      --data /disk/nodes --results /disk/slower
+#
+# For the absolute figure of a build:
+#   HELD_RATE         the highest rate of writes that the compactions follow for an hour, within a few percent; too coarse
+#                     to compare builds. --table, --document, --memtable. The result is printed and in the result file.
+#
+#   $B run --workload HELD_RATE --build-dir /src/new --data /disk/nodes --results /disk/held
+#
+# Before a comparison: mains power, "powerprofilesctl set performance", 100 GB of free space, and nothing else running.
+
+set -eo pipefail
+
+CASSANDRA_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+if [ ! -d "$CASSANDRA_HOME/build/test/classes/org/apache/cassandra/test/microbench/index/json" ]; then
+    echo "The driver is not built, run: ant jar build-test" >&2
+    exit 1
+fi
+
+# The nodes get a configuration of their own; this one only gives the class path and the JVM options of a tool.
+unset CASSANDRA_CONF
+set +e +o pipefail
+. "$CASSANDRA_HOME/bin/cassandra.in.sh"
+set -e -o pipefail
+
+exec "$JAVA" $JVM_OPTS -Xmx4g \
+     -cp "$CASSANDRA_HOME/build/test/classes:$CLASSPATH" \
+     -Dlogback.configurationFile="$CASSANDRA_HOME/conf/logback-tools.xml" \
+     org.apache.cassandra.test.microbench.index.json.BenchmarkDriver "$@"
