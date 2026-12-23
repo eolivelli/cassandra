@@ -24,6 +24,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.BiFunction;
 import java.util.stream.IntStream;
 
 import com.google.common.util.concurrent.Runnables;
@@ -225,6 +226,161 @@ public class CompositeLifecycleTransactionTest
             Assert.assertEquals(0, tracker.getView().compacting.size());
             Assert.assertEquals(copyOf(inputs), tracker.getView().sstables);
         }
+    }
+
+    @Test
+    public void testFailedCommitAbortsTheMainTransaction()
+    {
+        testFailedLastCommit((tracker, cfs) -> new FailingTransaction(tracker, cfs)
+        {
+            @Override
+            public Throwable doCommit(Throwable accumulate)
+            {
+                // as when the transaction log fails to commit
+                throw new IllegalStateException("commit failed");
+            }
+        }, "commit failed", true);
+    }
+
+    @Test
+    public void testFailedPrepareAbortsTheMainTransaction()
+    {
+        testFailedLastCommit((tracker, cfs) -> new FailingTransaction(tracker, cfs)
+        {
+            @Override
+            public void doPrepare()
+            {
+                throw new IllegalStateException("prepare failed");
+            }
+        }, "prepare failed", true);
+    }
+
+    @Test
+    public void testFailedAbortKeepsTheFailureOfTheCommit()
+    {
+        LifecycleTransaction txn = testFailedLastCommit((tracker, cfs) -> new FailingTransaction(tracker, cfs)
+        {
+            @Override
+            public Throwable doCommit(Throwable accumulate)
+            {
+                throw new IllegalStateException("commit failed");
+            }
+
+            @Override
+            public Throwable doAbort(Throwable accumulate)
+            {
+                throw new IllegalStateException("abort failed");
+            }
+        }, "commit failed", false);
+        Assert.assertEquals(State.ABORTED, txn.state());
+    }
+
+    @Test
+    public void testCommittedMainTransactionIsNotAborted()
+    {
+        // a failure returned by the commit leaves the transaction committed
+        LifecycleTransaction txn = testFailedLastCommit((tracker, cfs) -> new FailingTransaction(tracker, cfs)
+        {
+            @Override
+            public Throwable doCommit(Throwable accumulate)
+            {
+                return new IllegalStateException("commit completed with a failure");
+            }
+        }, "commit completed with a failure", false);
+        Assert.assertEquals(State.COMMITTED, txn.state());
+    }
+
+    @Test
+    public void testMainTransactionWhoseLogCommittedIsNotAborted()
+    {
+        // the files are then as the log says: the transaction keeps its state, and its marks, until a restart
+        LifecycleTransaction txn = testFailedLastCommit((tracker, cfs) -> new FailingTransaction(tracker, cfs)
+        {
+            @Override
+            public Throwable doCommit(Throwable accumulate)
+            {
+                Throwables.maybeFail(log().commit(null));
+                throw new IllegalStateException("failed after the log committed");
+            }
+        }, "failed after the log committed", false);
+        Assert.assertEquals(State.READY_TO_COMMIT, txn.state());
+        Assert.assertEquals(State.COMMITTED, txn.log().state());
+    }
+
+    private static class FailingTransaction extends TestableLifecycleTransaction
+    {
+        final SSTableReader[] inputs;
+
+        FailingTransaction(Tracker tracker, ColumnFamilyStore cfs)
+        {
+            this(tracker, inputs(tracker, cfs));
+        }
+
+        private FailingTransaction(Tracker tracker, SSTableReader[] inputs)
+        {
+            super(tracker, OperationType.UNKNOWN, copyOf(inputs));
+            this.inputs = inputs;
+        }
+
+        private static SSTableReader[] inputs(Tracker tracker, ColumnFamilyStore cfs)
+        {
+            SSTableReader[] inputs = readersArray(0, 2, cfs);
+            tracker.addInitialSSTables(copyOf(inputs));
+            return inputs;
+        }
+    }
+
+    /**
+     * Commits two parts of a composite transaction whose main transaction fails as the given one does.
+     * @return the main transaction
+     */
+    private LifecycleTransaction testFailedLastCommit(BiFunction<Tracker, ColumnFamilyStore, FailingTransaction> transaction,
+                                                      String failure,
+                                                      boolean aborted)
+    {
+        ColumnFamilyStore cfs = MockSchema.newCFS();
+        Tracker tracker = Tracker.newDummyTracker(cfs.metadata);
+        FailingTransaction txn = transaction.apply(tracker, cfs);
+        SSTableReader[] outputs = readersArray(2, 4, cfs);
+
+        CompositeLifecycleTransaction composite = new CompositeLifecycleTransaction(txn);
+        PartialLifecycleTransaction[] partials = new PartialLifecycleTransaction[outputs.length];
+        for (int i = 0; i < partials.length; ++i)
+            partials[i] = new PartialLifecycleTransaction(composite);
+        composite.completeInitialization();
+        for (int i = 0; i < partials.length; ++i)
+        {
+            partials[i].update(outputs[i], false);
+            partials[i].checkpoint();
+            partials[i].obsoleteOriginals();
+            partials[i].prepareToCommit();
+        }
+
+        partials[0].commit();
+        Assert.assertEquals(State.IN_PROGRESS, txn.state());
+        try
+        {
+            partials[1].commit();
+            Assert.fail("the commit of the last part did not fail");
+        }
+        catch (IllegalStateException e)
+        {
+            Assert.assertEquals(failure, e.getMessage());
+            if (txn.state() == State.ABORTED && !aborted)
+                Assert.assertEquals("abort failed", e.getSuppressed()[0].getMessage());
+        }
+        for (PartialLifecycleTransaction partial : partials)
+            partial.close();
+
+        if (aborted)
+        {
+            Assert.assertEquals(State.ABORTED, txn.state());
+            Assert.assertEquals(0, tracker.getView().compacting.size());
+            Assert.assertEquals(copyOf(txn.inputs), tracker.getView().sstables);
+            for (SSTableReader output : outputs)
+                Assert.assertEquals(0, output.selfRef().globalCount());
+        }
+        return txn;
     }
 
     private static void testThrows(Runnable r)

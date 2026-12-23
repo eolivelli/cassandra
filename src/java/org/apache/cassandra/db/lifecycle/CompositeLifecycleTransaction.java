@@ -23,7 +23,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.utils.Throwables;
 import org.apache.cassandra.utils.TimeUUID;
+import org.apache.cassandra.utils.concurrent.Transactional.AbstractTransactional.State;
 
 /// Composite lifecycle transaction. This is a wrapper around a lifecycle transaction that allows for multiple partial
 /// operations that comprise the whole transaction. This is used to parallelize compaction operations over individual
@@ -39,7 +41,9 @@ import org.apache.cassandra.utils.TimeUUID;
 /// they access it if the composite is already aborted).
 ///
 /// When all parts are committed, the full transaction is applied by performing a checkpoint, obsoletion of the
-/// originals if any of the parts requested it, preparation and commit. This may somewhat violate the rules of
+/// originals if any of the parts requested it, preparation and commit; if one of these fails before the log of the full
+/// transaction has committed, the full transaction is aborted. After that, it is left as it is: its sstables are those
+/// of the log, and only their compacting marks stay until a restart. This may somewhat violate the rules of
 /// transactions as a part that has been committed may actually have no effect if another part is aborted later.
 /// There are also restrictions on the operations that this model can accept, e.g. replacement of sources and partial
 /// checkpointing are not supported (as they are parts of early open which we don't aim to support at this time),
@@ -161,11 +165,31 @@ public class CompositeLifecycleTransaction
                                  partsCount,
                                  obsoleteOriginalsRequested ? " with obsoletion" : "");
 
-                mainTransaction.checkpoint();
-                if (obsoleteOriginalsRequested)
-                    mainTransaction.obsoleteOriginals();
-                mainTransaction.prepareToCommit();
-                mainTransaction.commit();
+                try
+                {
+                    mainTransaction.checkpoint();
+                    if (obsoleteOriginalsRequested)
+                        mainTransaction.obsoleteOriginals();
+                    mainTransaction.prepareToCommit();
+                    mainTransaction.commit();
+                }
+                catch (Throwable t)
+                {
+                    // the parts are already committed, so no one else aborts the main transaction; one whose log has
+                    // committed is left as it is, consistent with the files
+                    if (mainTransaction.state() != State.COMMITTED && mainTransaction.log().state() != State.COMMITTED)
+                    {
+                        try
+                        {
+                            t = mainTransaction.abort(t);
+                        }
+                        catch (Throwable abortFailure)
+                        {
+                            t.addSuppressed(abortFailure);
+                        }
+                    }
+                    throw Throwables.throwAsUncheckedException(t);
+                }
             }
         }
     }
