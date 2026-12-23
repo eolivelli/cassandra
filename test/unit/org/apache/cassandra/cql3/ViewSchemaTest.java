@@ -26,18 +26,24 @@ import java.util.Arrays;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import org.junit.Assert;
 import org.junit.Test;
 
 import com.datastax.driver.core.exceptions.InvalidQueryException;
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.SchemaCQLHelper;
 import org.apache.cassandra.db.SystemKeyspace;
+import org.apache.cassandra.diag.DiagnosticEventService;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.schema.SchemaEvent;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.serializers.SimpleDateSerializer;
 import org.apache.cassandra.serializers.TimeSerializer;
@@ -160,6 +166,54 @@ public class ViewSchemaTest extends ViewAbstractTest
         Keyspace.open(keyspace()).viewManager.getByName(view).build();
         waitForViewBuild(view);
         assertRows(execute("SELECT k, c, v, n FROM " + keyspace() + '.' + view), row(1, 1, 1, 2));
+    }
+
+    /**
+     * A base write made while the node applies a RENAME of a key column of the base table, when the view's definition
+     * changed after its last write, updates the view.
+     */
+    @Test
+    public void testWriteDuringRenameOfKeyColumn() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int, c int, v int, PRIMARY KEY (k, c))");
+        String view = createView("CREATE MATERIALIZED VIEW %s AS SELECT k, c, v FROM %s " +
+                                 "WHERE k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k, c)");
+        execute("INSERT INTO %s (k, c, v) VALUES (1, 1, 1)");
+        schemaChange("ALTER MATERIALIZED VIEW " + keyspace() + '.' + view + " WITH comment = 'before the rename'");
+
+        // the base table has its new metadata and the view not yet when the base table's alteration is published
+        String insert = "INSERT INTO " + keyspace() + '.' + currentTable() + " (k2, c, v) VALUES (2, 2, 2)";
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        AtomicBoolean written = new AtomicBoolean();
+        Consumer<SchemaEvent> writer = event -> {
+            if (event.getType() == SchemaEvent.SchemaEventType.TABLE_ALTERED && written.compareAndSet(false, true))
+            {
+                try
+                {
+                    QueryProcessor.executeInternal(insert);
+                }
+                catch (Throwable t)
+                {
+                    failure.set(t);
+                }
+            }
+        };
+        boolean diagnostics = DatabaseDescriptor.diagnosticEventsEnabled();
+        DatabaseDescriptor.setDiagnosticEventsEnabled(true);
+        DiagnosticEventService.instance().subscribe(SchemaEvent.class, writer);
+        try
+        {
+            alterTable("ALTER TABLE %s RENAME k TO k2");
+        }
+        finally
+        {
+            DiagnosticEventService.instance().unsubscribe(writer);
+            DatabaseDescriptor.setDiagnosticEventsEnabled(diagnostics);
+        }
+        Assertions.assertThat(written.get()).isTrue();
+        Assertions.assertThat(failure.get()).isNull();
+        waitForViewMutations();
+        assertRows(execute("SELECT v, k2, c FROM " + keyspace() + '.' + view), row(1, 1, 1), row(2, 2, 2));
     }
 
     @Test
