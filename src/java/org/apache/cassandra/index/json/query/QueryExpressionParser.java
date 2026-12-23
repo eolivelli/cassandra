@@ -84,8 +84,10 @@ public final class QueryExpressionParser
     private final FilterLimits limits;
     private int properties;
     private int objects;
-    private boolean usesId;
+    @Nullable
+    private ValuePath idPath;
     private final List<Filter.Condition> idConditions = new ArrayList<>();
+    private final List<ValuePath> idConditionPaths = new ArrayList<>();
 
     private QueryExpressionParser(int maxNumberLength, PathTree vectorPaths, FilterLimits limits)
     {
@@ -179,7 +181,7 @@ public final class QueryExpressionParser
                     throw InvalidExpressionException.at(path, "Unknown key");
             }
         }
-        return new QueryExpression(filter, waitsForRefresh, isStrict, usesId, idConditions);
+        return new QueryExpression(filter, waitsForRefresh, isStrict, idPath, idConditions, idConditionPaths);
     }
 
     private static void checkVersion(@Nullable JsonValue version) throws InvalidExpressionException
@@ -366,7 +368,8 @@ public final class QueryExpressionParser
         }
         if (segments.size() > 1 && (isId || isReserved))
             throw InvalidExpressionException.at(position, "Path below " + first);
-        usesId |= isId;
+        if (isId && idPath == null)
+            idPath = position;
         return new Field(name, segments, isId, isReserved || isVector);
     }
 
@@ -417,7 +420,10 @@ public final class QueryExpressionParser
             return result == Operator.IN ? Filter.NOTHING : Filter.EVERY_DOCUMENT;
         Filter.Condition condition = new Filter.Condition(field.path, field.segments, result, literals);
         if (field.isId)
+        {
             idConditions.add(condition);
+            idConditionPaths.add(position);
+        }
         return condition;
     }
 

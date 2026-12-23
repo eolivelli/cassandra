@@ -18,6 +18,9 @@ package org.apache.cassandra.index.json.query;
 
 import java.util.Collections;
 import java.util.List;
+import javax.annotation.Nullable;
+
+import org.apache.cassandra.index.json.model.ValuePath;
 
 /**
  * What a query asks of the index.
@@ -27,23 +30,29 @@ public final class QueryExpression
     private final Filter filter;
     private final boolean waitsForRefresh;
     private final boolean isStrict;
-    private final boolean usesId;
+    @Nullable
+    private final ValuePath idPath;
     private final List<Filter.Condition> idConditions;
+    private final List<ValuePath> idConditionPaths;
 
     /**
+     * @param idPath the first place in the expression where {@code _id} is, or {@code null}
      * @param idConditions kept, and must not change
+     * @param idConditionPaths the place of the operand of each of them; kept, and must not change
      */
     QueryExpression(Filter filter,
                     boolean waitsForRefresh,
                     boolean isStrict,
-                    boolean usesId,
-                    List<Filter.Condition> idConditions)
+                    @Nullable ValuePath idPath,
+                    List<Filter.Condition> idConditions,
+                    List<ValuePath> idConditionPaths)
     {
         this.filter = filter;
         this.waitsForRefresh = waitsForRefresh;
         this.isStrict = isStrict;
-        this.usesId = usesId;
+        this.idPath = idPath;
         this.idConditions = Collections.unmodifiableList(idConditions);
+        this.idConditionPaths = idConditionPaths;
     }
 
     public Filter filter()
@@ -73,7 +82,7 @@ public final class QueryExpression
      */
     public boolean usesId()
     {
-        return usesId;
+        return idPath != null;
     }
 
     /**
@@ -84,5 +93,20 @@ public final class QueryExpression
     public List<Filter.Condition> idConditions()
     {
         return idConditions;
+    }
+
+    @Nullable
+    ValuePath idPath()
+    {
+        return idPath;
+    }
+
+    /**
+     * @param position in {@link #idConditions}
+     * @return the place in the expression of the literal, or of the list of them
+     */
+    ValuePath idConditionPath(int position)
+    {
+        return idConditionPaths.get(position);
     }
 }

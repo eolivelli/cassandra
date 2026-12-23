@@ -497,8 +497,10 @@ request, as a range bound too. A range on a type marked "equality only" is an er
 | `boolean` | boolean | false before true |
 | `timestamp` | `{"$date": n}` | by time |
 | `uuid`, `timeuuid` | `{"$uuid": ".."}` or a string | equality only |
-| `date`, `time`, `inet`, and every other type that CQL writes as a quoted string | string with what CQL has between the quotes: `"2026-12-22"`, `"127.0.0.1"` | equality only |
+| `date`, `time`, `inet` | string with what CQL has between the quotes: `"2026-12-22"`, `"127.0.0.1"` | equality only |
 | `blob`, tuples, frozen collections and user-defined types | string with the CQL literal: `"0xcafe"`, `"(1, 'a')"`, `"[1, 2]"` | equality only |
+| geometric and date range types | string with the CQL literal, its quotes included, or its bytes: `"'POINT(1 1)'"`, `"'[2026 TO 2027]'"`, `"0x01.."` | equality only |
+| any other custom type | string with its bytes: `"0xcafe"` | equality only |
 
 - **`float` and `double`**: the key, and a literal compared with it, first take the key type. The typed fields and the
   order use the exact value of the result, as a `double`, through steps 2 to 4 of
@@ -506,16 +508,27 @@ request, as a range bound too. A range on a type marked "equality only" is an er
   key 9007199254740993 stands for 9007199254740992, in a range as in an equality.
 - In `after`, a number, the key included, can also be written `{"$number": "<text>"}`
   ([section 10.4](06-READ-PATH.md)): the text is read as that number would be.
-- The CQL literal of the last row is parsed as a term of the key type, up to the end of the string. It holds
-  constants only: a function call, a cast, a bind marker or `null` is an error.
-- A literal that gives an empty key (`""` for `text`, `"0x"` for `blob`) selects nothing: a partition key is never
-  empty.
+- A CQL literal is parsed as a term of the key type, up to the end of the string, with at most 32 levels of brackets.
+  It holds constants only: a function call, a cast, an operation, a bind marker or `null` is an error.
+- **A literal gives the same key on every node**, whatever its clock, time zone, locale and network are. An `inet` is an
+  IPv4 or IPv6 address in ASCII, without a scope, never the name of a host. A `timestamp` inside another type is its
+  milliseconds, or a date and time with `Z` or a numeric offset: `"('2026-12-22T10:00:00Z')"`. The other forms that CQL
+  accepts (`'now'`, `'2026-12-22'`, the name of a zone) are errors. Both rules hold at any level of a tuple, a
+  collection or a user-defined type.
+- The key is validated by its type, as in an `INSERT`. A key over 65,535 bytes is an error.
+- A literal that gives an empty key (`""` for `text`, `uuid`, `timeuuid` and `inet`, `"0x"` for `blob`) is equal to no
+  key, since a partition key is never empty: `$eq` and `$in` select nothing with it, `$ne` and `$nin` exclude nothing.
+  As a bound, `""` is below every key.
 - **Keys that a literal cannot name.** `NaN`, the infinities, and a `varint` or `decimal` that is unrepresentable by
   [section 4.4](02-DOCUMENT-MODEL.md): outside the `double` range, or with a text longer than `max_number_length`. The
   indexer and the matcher classify the text of the key (`toString()` of the `BigInteger` or `BigDecimal`) with the
   same function as a literal. These keys are selected with a CQL restriction. In the order they behave as
   unrepresentable numbers: outside every range, after all numbers in a sort. `-0.0` is ordered as 0, but is not equal
-  to it: JSON's `-0.0` selects it.
+  to it: JSON's `-0.0` selects it. A `decimal` whose own text is too long can be named by a shorter form
+  (`111..1e-99`): equality finds it, ranges do not. A `decimal` literal whose scale does not fit an `int`
+  (`1e-99999999999`) is an error. A key with a null component cannot be named by a literal that writes the `null`. In a
+  user-defined type the field can be left out, which gives the same key, as in CQL; a tuple with fewer components is
+  another key than one with nulls.
 - Equality on a text key is exact at any length; ranges and sort use its prefix, as for any string.
 
 ### 5.5 Analyzers on paths
