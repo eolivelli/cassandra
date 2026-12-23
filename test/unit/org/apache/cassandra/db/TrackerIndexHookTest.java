@@ -29,6 +29,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
+import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Sets;
@@ -105,6 +106,14 @@ import static org.junit.Assert.assertTrue;
                            condition = "org.apache.cassandra.db.TrackerIndexHookTest.interruptsAt(" +
                                        "org.apache.cassandra.db.TrackerIndexHookTest.HANDLING)",
                            action = "java.lang.Thread.currentThread().interrupt()"),
+                   @BMRule(name = "the preparation of the obsoletion of a removal",
+                           targetClass = "org.apache.cassandra.db.lifecycle.Helpers",
+                           targetMethod = "prepareForObsoletion",
+                           targetLocation = "AT EXIT",
+                           condition = "callerEquals(\"Tracker.dropSSTables\", true) && " +
+                                       "org.apache.cassandra.db.TrackerIndexHookTest.failsRemoval() && " +
+                                       "org.apache.cassandra.db.TrackerIndexHookTest.preparationFails",
+                           action = "return new RuntimeException(\"injected preparation failure\")"),
                    @BMRule(name = "a removal",
                            targetClass = "org.apache.cassandra.db.lifecycle.Tracker",
                            targetMethod = "dropSSTables(com.google.common.base.Predicate, " +
@@ -158,6 +167,7 @@ public class TrackerIndexHookTest extends CQLTester
     private static volatile String failure;
     private static volatile String interruptAt;
     private static volatile String removingKeyspace;
+    public static volatile boolean preparationFails;
     private static volatile int hooked;
     private static volatile LifecycleTransaction heldCompaction;
     private static volatile boolean interruptedAfterTheHook;
@@ -210,6 +220,7 @@ public class TrackerIndexHookTest extends CQLTester
     {
         failure = null;
         interruptAt = null;
+        preparationFails = false;
         hooked = 0;
         endHeldCompaction();
         HookGroup.interrupt = false;
@@ -281,6 +292,24 @@ public class TrackerIndexHookTest extends CQLTester
         failure = REMOVAL;
         Assertions.assertThatThrownBy(() -> getCurrentColumnFamilyStore().truncateBlocking())
                   .hasStackTraceContaining("injected failure");
+        failure = null;
+
+        assertEquals(kept, live());
+        TimeUUID id = assertRemoving(group, OperationType.TRUNCATE_TABLE, kept);
+        assertEquals(List.of(List.of(id)), group.calls.to("onTransactionAborted"));
+    }
+
+    @Test
+    public void removalWhosePreparationAndLogFailPutsTheSSTablesBackAndTellsOfTheAbort()
+    {
+        HookGroup group = createIndexedTable();
+        Set<SSTableReader> kept = writeSSTables(2);
+        failure = REMOVAL;
+        preparationFails = true;
+        Assertions.assertThatThrownBy(() -> getCurrentColumnFamilyStore().truncateBlocking())
+                  .hasStackTraceContaining("injected preparation failure")
+                  .hasStackTraceContaining("injected failure")
+                  .satisfies(t -> assertFalse(Throwables.getStackTraceAsString(t).contains("Self-suppression")));
         failure = null;
 
         assertEquals(kept, live());

@@ -405,7 +405,8 @@ public class Tracker
                                                                    maybeGetSSTableIntervalTreeLatencyMetrics()),
                                                      null);
                     restored = restoreFailure == null;
-                    err = Throwables.merge(accumulate, restoreFailure);
+                    // merged into accumulate below: merging accumulate into itself would throw
+                    err = restoreFailure;
                 }
                 else if (cfstore != null && !cfstore.isValid())
                 {
