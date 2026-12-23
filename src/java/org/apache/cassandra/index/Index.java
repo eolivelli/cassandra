@@ -1450,29 +1450,42 @@ public interface Index
         /**
          * Called, if {@link #observesSSTableTransactions}, just before a transaction that adds or removes sstables of
          * the table commits: for a flush, a compaction or another rewrite, a stream, an import and the removal of
-         * sstables. The new sstables of a flush, a stream or an import are not in the tracker of the table yet. A flush
-         * passes its memtable, which is still among the flushing memtables of the tracker, and no inputs; it calls this
-         * method also when it wrote no sstable, but not for a clean memtable or a truncate. For a flush the call runs
-         * on a flush thread that every table of the node shares, before the memory of the memtable and its commit log
-         * segments are released: it must be bounded, and must never wait for a flush or for memtable space, which with
-         * a single flush writer never comes. A rewrite has already made its outputs live, marked as compacting, and
-         * removed its inputs from the live set, which keep their compacting mark. A transaction that only replaces
-         * readers of the same sstables, as early open and index summary redistribution do, does not call this method,
-         * and neither does a process whose tracker has no table or no memtables. The readers are valid only during the
-         * call: keep their identity, not the readers.
+         * sstables by a truncate, a drop of the table or the removal of the sstables of a directory that could not be
+         * read. The new sstables of a flush, a stream or an import are not in the tracker of the table yet, and the
+         * sstables that a removal drops have left its live set. A flush passes its memtable, which is still among the
+         * flushing memtables of the tracker, and no inputs; it calls this method also when it wrote no sstable, but not
+         * for a clean memtable or a truncate. For a flush the call runs on a flush thread that every table of the node
+         * shares, before the memory of the memtable and its commit log segments are released: it must be bounded, and
+         * must never wait for a flush or for memtable space, which with a single flush writer never comes. The call of
+         * a truncate runs while the compactions of the table are stopped, and must not wait for one; the call of a drop
+         * of the table runs inside the update of the schema, and must not wait for a change or a read of the schema. A
+         * rewrite has already made its outputs live, marked as compacting, and removed its inputs from the live set,
+         * which keep their compacting mark. A transaction that only replaces readers of the same sstables, as early
+         * open and index summary redistribution do, does not call this method, and neither does a process whose tracker
+         * has no table or no memtables. The readers are valid only during the call: keep their identity, not the
+         * readers.
          * <p>
          * If the transaction fails after this call, {@link #onTransactionAborted} follows; an import has no
-         * transaction, and so no abort. An abort can be reported for a transaction whose COMMIT record became durable
-         * before the commit of its log failed, and for a flush that fails after its transaction committed but before
-         * its sstables reached the tracker; after a restart, the live sstables tell which side won. A flush whose
-         * sstables reached the tracker reports no abort, even if it fails later. A failure of this method is logged
-         * and ignored, assertion errors included; only an {@link OutOfMemoryError} fails the transaction. The method
+         * transaction, and so no abort, and a removal reports one only when it put the sstables back in the live set.
+         * An abort can be reported for a transaction whose COMMIT record became durable before the commit of its log
+         * failed, and for a flush or a stream that fails after its transaction committed but before its sstables
+         * reached the tracker; after a restart, the live sstables tell which side won. A flush or a stream whose
+         * sstables reached the tracker reports no abort, even if it fails later. A failure of this method is logged and
+         * does not fail the transaction, assertion errors included; only an {@link OutOfMemoryError} does. The other
+         * failures are handed to {@link org.apache.cassandra.utils.JVMStabilityInspector}, with the disk failure
+         * policy, once every group has been told of the event and before the transaction goes on: a removal of
+         * unreadable sstables that a failure leads to then tells the groups as any removal, and no group is called
+         * again on the same thread, by this method or by the tracker, while it is in a call. A group must therefore
+         * throw its failures, not hand them to {@code JVMStabilityInspector} during the call nor on a thread that the
+         * call waits for; a call that leads back into this method on the same thread is logged as an error. The method
          * never runs on an interrupted thread: an interrupt from before the call is set again right after the groups,
          * so the transaction goes on as on a table without observers, and an interrupt that arrives during the call,
-         * set by this method or by another thread, or that is in the chain of its failure, is dropped with a warning;
-         * nobody interrupts these threads to cancel them, and a group that wants to stop work of its own needs its own
-         * means. A group can be told of a transaction
-         * that began before its first index was registered.
+         * set by this method or by another thread, or that is in the chain of its failure, is dropped with a warning,
+         * and one that arrives while its failure is handled stays set during the handling and is dropped after it;
+         * nobody interrupts these threads to cancel the transaction (only the stop of the node or of a task that the
+         * transaction is not part of interrupts some, and the transaction then completes), and a group that wants to
+         * stop work of its own needs its own means. A group can be told of a transaction that began before its first
+         * index was registered.
          *
          * @param transactionId the id of the transaction
          * @param operation the type of the operation

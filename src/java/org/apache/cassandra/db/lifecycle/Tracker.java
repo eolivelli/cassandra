@@ -281,6 +281,10 @@ public class Tracker
 
     public void addSSTables(Collection<SSTableReader> sstables, OperationType operationType)
     {
+        // a stream tells the indexes before its transaction finishes; an import has no transaction, and so no abort
+        if (operationType != OperationType.STREAM && !isDummy() && cfstore.indexManager.observesSSTableTransactions())
+            cfstore.indexManager.onSSTablesCommitting(LifecycleTransaction.newId(), operationType, null, List.of(),
+                                                      sstables, null);
         addSSTablesInternal(sstables, operationType, false, true, true);
     }
 
@@ -373,8 +377,12 @@ public class Tracker
             // to complete the instructions given to it
             List<AbstractLogTransaction.Obsoletion> obsoletions = new ArrayList<>();
             accumulate = prepareForObsoletion(removed, txnLogs, obsoletions, this, accumulate);
+            boolean told = !isDummy() && cfstore.indexManager.observesSSTableTransactions() && !removed.isEmpty();
             try
             {
+                if (told)
+                    cfstore.indexManager.onSSTablesCommitting(txnLogs.id(), operationType, null, removed, List.of(),
+                                                              null);
                 txnLogs.finish();
                 if (!removed.isEmpty())
                 {
@@ -389,10 +397,15 @@ public class Tracker
             {
                 logger.error("Failed to commit transaction for obsoleting sstables of {}", metadata.name, t);
                 Throwable err = abortObsoletion(obsoletions, null);
+                boolean restored = false;
                 if (err == null && cfstore != null && cfstore.isValid())
                 {
                     // if the obsoletions were cancelled and the table is still valid, i.e. not dropped, restore the sstables since they are valid, and for CNDB they are in etcd as well
-                    err = apply(updateLiveSet(emptySet(), removed, maybeGetSSTableIntervalTreeLatencyMetrics()), accumulate);
+                    Throwable restoreFailure = apply(updateLiveSet(emptySet(), removed,
+                                                                   maybeGetSSTableIntervalTreeLatencyMetrics()),
+                                                     null);
+                    restored = restoreFailure == null;
+                    err = Throwables.merge(accumulate, restoreFailure);
                 }
                 else if (cfstore != null && !cfstore.isValid())
                 {
@@ -409,6 +422,10 @@ public class Tracker
                     accumulate = Throwables.merge(accumulate, err);
 
                 accumulate = Throwables.merge(accumulate, t);
+                // the index learns of the abort only when the sstables are back in the view: those of a dropped table
+                // are notified as removed, and the next start finds the others
+                if (told && restored)
+                    cfstore.indexManager.onTransactionAborted(txnLogs.id());
             }
         }
         catch (Throwable t)

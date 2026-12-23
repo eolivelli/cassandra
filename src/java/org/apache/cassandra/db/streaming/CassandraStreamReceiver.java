@@ -52,6 +52,7 @@ import org.apache.cassandra.streaming.StreamReceiver;
 import org.apache.cassandra.streaming.StreamSession;
 import org.apache.cassandra.utils.CloseableIterator;
 import org.apache.cassandra.utils.Throwables;
+import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.concurrent.Refs;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.REPAIR_MUTATION_REPAIR_ROWS_PER_BATCH;
@@ -259,11 +260,31 @@ public class CassandraStreamReceiver implements StreamReceiver
                     // If we do validate, any exception thrown doing so will also abort the streaming transaction:
                     cfs.indexManager.validateSSTableAttachedIndexes(readers, true, true);
 
-                finishTransaction();
+                TimeUUID toldId = null;
+                try
+                {
+                    if (!cfs.getTracker().isDummy() && cfs.indexManager.observesSSTableTransactions())
+                    {
+                        toldId = txn.opId();
+                        cfs.indexManager.onSSTablesCommitting(toldId, OperationType.STREAM, session.streamOperation(),
+                                                              List.of(), readers, null);
+                    }
 
-                // add sstables (this will build non-SSTable-attached secondary indexes too, see CASSANDRA-10130)
-                logger.debug("[Stream #{}] Received {} sstables from {} ({})", session.planId(), readers.size(), session.peer, readers);
-                cfs.addSSTables(readers, OperationType.STREAM);
+                    finishTransaction();
+
+                    // add sstables (this will build non-SSTable-attached secondary indexes too, see CASSANDRA-10130)
+                    logger.debug("[Stream #{}] Received {} sstables from {} ({})",
+                                 session.planId(), readers.size(), session.peer, readers);
+                    cfs.addSSTables(readers, OperationType.STREAM);
+                }
+                catch (Throwable t)
+                {
+                    // nothing aborts the transaction of a stream that failed here: its sstables are live after a
+                    // restart if its log committed, and a stream whose sstables reached the tracker reports no abort
+                    if (toldId != null && !inTracker(readers))
+                        cfs.indexManager.onTransactionAborted(toldId);
+                    throw t;
+                }
 
                 //invalidate row and counter cache
                 if (cfs.isRowCacheEnabled() || cfs.metadata().isCounter())
@@ -292,6 +313,21 @@ public class CassandraStreamReceiver implements StreamReceiver
                 }
             }
         }
+    }
+
+    /**
+     * @return whether the sstables reached the tracker: they are live, or a compaction or a removal that only the
+     * tracker could start has already made them obsolete
+     */
+    private boolean inTracker(Collection<SSTableReader> readers)
+    {
+        Set<SSTableReader> live = cfs.getTracker().getView().liveSSTables();
+        for (SSTableReader reader : readers)
+        {
+            if (live.contains(reader) || reader.isMarkedCompacted())
+                return true;
+        }
+        return false;
     }
 
     @Override

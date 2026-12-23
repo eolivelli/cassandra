@@ -134,6 +134,16 @@ public class DisallowedDirectories implements DisallowedDirectoriesMBean
         instance.unwritableDirectories.clear();
     }
 
+    /**
+     * Testing only!
+     * Clear the set of unreadable directories.
+     */
+    @VisibleForTesting
+    public static void clearUnreadableUnsafe()
+    {
+        instance.unreadableDirectories.clear();
+    }
+
 
     /**
      * Tells whether or not the directory is disallowed for reads.

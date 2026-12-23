@@ -246,6 +246,9 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
      */
     private volatile boolean observesSSTableTransactions;
 
+    /** The index group that this thread is calling for a transaction, to log a call that leads back into the hook. */
+    private static final ThreadLocal<Index.Group> GROUP_IN_CALL = new ThreadLocal<>();
+
     /**
      * The count of pending index builds for each index.
      */
@@ -1989,45 +1992,164 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
 
     // No group runs on an interrupted thread: an interrupt from before the calls is set again after them, and one that
     // arrives during the call of a group, set by the group or by another thread, is dropped, also when the group
-    // throws an OutOfMemoryError. The threads that commit transactions are stopped by flags and shutdown(), never by an
-    // interrupt, so an interrupt during the call cannot be a request to stop them.
+    // throws an OutOfMemoryError. Nobody interrupts the threads that tell the groups to cancel what they do: those of
+    // compactions, flushes and streams are stopped by flags and shutdown(), the request stages are shared executors
+    // whose shutdownNow interrupts nobody, and a JMX call is never interrupted. The exceptions stop a task that the
+    // operation in progress is not part of, or the node: the migration stage, which removes the sstables of a dropped
+    // table, interrupted by Stage.shutdownNow, the scheduled executors interrupted at the end of a drain, and the
+    // sender of a stream, interrupted when its session closes; the last two can remove the sstables of a directory
+    // they could not read. Completing the operation is what each of them needs, rather than failing its log a moment
+    // later. An interrupt that arrives while the failure of a group is handled stays set during the handling, as on a
+    // table without observers (it can fail the log of a removal, which then puts its sstables back), and is dropped
+    // once the handling has returned.
+    //
+    // A failure of a group other than an OutOfMemoryError is handled (JVMStabilityInspector, then the disk failure
+    // policy) once every group has been told of the event and no group is in a call, still before the operation goes
+    // on: a removal of unreadable sstables that it leads to then tells the groups before its own log finishes, and no
+    // group is called again, by the hook or by the tracker, while it is in a call. A failure of that handling is logged
+    // and does not fail the operation; only an OutOfMemoryError leaves this method. A group that hands a failure to
+    // JVMStabilityInspector itself during its call can be called again during it: that is logged.
     private void notifyGroups(String event, boolean onlyObservers, Consumer<Index.Group> notification)
     {
+        Index.Group inCall = GROUP_IN_CALL.get();
+        if (inCall != null)
+            NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, inCall.getClass().getName() + "/reentry", 1,
+                             TimeUnit.MINUTES, "The index group {} handed a failure to JVMStabilityInspector, or " +
+                             "caused a notification of the index groups, during its call: {} of {} reaches the " +
+                             "groups during that call", inCall.getClass().getName(), event, baseCfs.metadata());
+
         boolean interrupted = Thread.interrupted();
         try
         {
-            for (Index.Group group : indexGroups.values())
-            {
-                if (onlyObservers && !group.observesSSTableTransactions())
-                    continue;
-
-                boolean interruptInFailure = false;
-                try
-                {
-                    notification.accept(group);
-                }
-                catch (Throwable t)
-                {
-                    // once a minute per group and event: a broken group fails every transaction of its table
-                    NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, logKey(group, event), 1, TimeUnit.MINUTES,
-                                     "An index group of {} failed to handle {}", baseCfs.metadata(), event, t);
-                    interruptInFailure = inspectAllButInterrupts(t);
-                }
-                finally
-                {
-                    if (Thread.interrupted() || interruptInFailure)
-                        NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, logKey(group, event) + "/interrupt", 1,
-                                         TimeUnit.MINUTES, "The thread was interrupted during the call of the index " +
-                                         "group {} of {} for {}: the interrupt is dropped",
-                                         group.getClass().getName(), baseCfs.metadata(), event);
-                }
-            }
+            List<Throwable> failures = tellGroups(event, onlyObservers, notification);
+            if (failures != null)
+                handleFailures(event, failures);
         }
         finally
         {
             if (interrupted)
                 Thread.currentThread().interrupt();
         }
+    }
+
+    /** @return the failures of the groups that remain to be handled, or null if there is none */
+    private List<Throwable> tellGroups(String event, boolean onlyObservers, Consumer<Index.Group> notification)
+    {
+        List<Throwable> failures = null;
+        for (Index.Group group : indexGroups.values())
+        {
+            if (onlyObservers && !group.observesSSTableTransactions())
+                continue;
+
+            boolean interruptInFailure = false;
+            try
+            {
+                Index.Group outer = GROUP_IN_CALL.get();
+                GROUP_IN_CALL.set(group);
+                try
+                {
+                    notification.accept(group);
+                }
+                finally
+                {
+                    if (outer == null)
+                        GROUP_IN_CALL.remove();
+                    else
+                        GROUP_IN_CALL.set(outer);
+                }
+            }
+            catch (Throwable t)
+            {
+                // once a minute per group and event: a broken group fails every transaction of its table
+                NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, logKey(group, event), 1, TimeUnit.MINUTES,
+                                 "An index group of {} failed to handle {}", baseCfs.metadata(), event, t);
+                interruptInFailure = hasInterrupt(t);
+                OutOfMemoryError outOfMemory = findOutOfMemory(t);
+                if (outOfMemory != null)
+                {
+                    handleFailure(event, t);
+                    // the inspection stops at an interrupt, which may come before the error
+                    throw outOfMemory;
+                }
+                else
+                {
+                    if (failures == null)
+                        failures = new ArrayList<>(1);
+                    failures.add(t);
+                }
+            }
+            finally
+            {
+                if (Thread.interrupted() || interruptInFailure)
+                    NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, logKey(group, event) + "/interrupt", 1,
+                                     TimeUnit.MINUTES, "The thread was interrupted during the call of the index " +
+                                     "group {} of {} for {}: the interrupt is dropped",
+                                     group.getClass().getName(), baseCfs.metadata(), event);
+            }
+        }
+        return failures;
+    }
+
+    private void handleFailures(String event, List<Throwable> failures)
+    {
+        for (Throwable failure : failures)
+        {
+            try
+            {
+                handleFailure(event, failure);
+            }
+            finally
+            {
+                if (Thread.interrupted())
+                    NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, baseCfs.metadata() + "/handling/" + event +
+                                     "/interrupt", 1, TimeUnit.MINUTES, "The thread was interrupted during the " +
+                                     "handling of the failure of an index group of {} for {}: the interrupt is " +
+                                     "dropped", baseCfs.metadata(), event);
+            }
+        }
+    }
+
+    /** Hands the failure of a group to {@link JVMStabilityInspector}; only an {@link OutOfMemoryError} is thrown. */
+    private void handleFailure(String event, Throwable failure)
+    {
+        try
+        {
+            inspectAllButInterrupts(failure);
+        }
+        catch (OutOfMemoryError e)
+        {
+            throw e;
+        }
+        catch (Throwable handling)
+        {
+            NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, baseCfs.metadata() + "/handling/" + event, 1,
+                             TimeUnit.MINUTES, "The handling of the failure of an index group of {} for {} failed",
+                             baseCfs.metadata(), event, handling);
+        }
+    }
+
+    /** @return an {@link OutOfMemoryError} among the failure, its causes and their suppressed, or null */
+    private static OutOfMemoryError findOutOfMemory(Throwable failure)
+    {
+        if (failure instanceof OutOfMemoryError)
+            return (OutOfMemoryError) failure;
+        for (Throwable suppressed : failure.getSuppressed())
+        {
+            OutOfMemoryError found = findOutOfMemory(suppressed);
+            if (found != null)
+                return found;
+        }
+        return failure.getCause() == null ? null : findOutOfMemory(failure.getCause());
+    }
+
+    private static boolean hasInterrupt(Throwable failure)
+    {
+        for (Throwable link = failure; link != null; link = link.getCause())
+        {
+            if (link instanceof InterruptedException || link instanceof UncheckedInterruptedException)
+                return true;
+        }
+        return false;
     }
 
     private String logKey(Index.Group group, String event)
@@ -2039,30 +2161,23 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
      * Inspects a failure with {@link JVMStabilityInspector#inspectThrowable}, whose walk stops at the first
      * {@link InterruptedException}: the causes after an interrupt are inspected too, and the links before it may be
      * inspected twice.
-     *
-     * @return whether the failure has an interrupt in its chain
      */
-    private static boolean inspectAllButInterrupts(Throwable failure)
+    private static void inspectAllButInterrupts(Throwable failure)
     {
-        boolean interrupted = false;
         for (Throwable link = failure; link != null; link = link.getCause())
         {
             if (link instanceof InterruptedException)
-            {
-                interrupted = true;
                 continue;
-            }
             try
             {
                 JVMStabilityInspector.inspectThrowable(link);
-                return interrupted;
+                return;
             }
             catch (UncheckedInterruptedException e)
             {
-                interrupted = true;
+                // go on with the causes after the interrupt
             }
         }
-        return interrupted;
     }
 
     /**

@@ -72,9 +72,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class IndexCommitHookCrashTest extends TestBaseImpl
 {
-    private static final String BEFORE_HOOK = "before the commit hook on node 1";
-    private static final String AFTER_HOOK = "after the commit hook on node 1";
-    private static final String AFTER_COMMIT_RECORD = "after the COMMIT record of a transaction on node 1";
+    static final String BEFORE_HOOK = "before the commit hook on node 1";
+    static final String AFTER_HOOK = "after the commit hook on node 1";
+    static final String AFTER_COMMIT_RECORD = "after the COMMIT record of a transaction on node 1";
 
     private static final long ROWS = 100;
 
@@ -287,18 +287,29 @@ public class IndexCommitHookCrashTest extends TestBaseImpl
     private Cluster start() throws Exception
     {
         root = NodeCrash.createRoot(disk);
+        return start(root);
+    }
+
+    /** @return a started cluster of one node, in the root directory, with an indexed table */
+    static Cluster start(Path root) throws IOException
+    {
         Cluster cluster = Cluster.build(1)
                                  .withRoot(root)
                                  .withConfig(NodeCrash::configure)
                                  .withInstanceInitializer(IndexCommitHookCrashTest::initialize)
                                  .start();
         init(cluster, 1);
+        createTable(cluster);
+        NodeCrash.writeCommitLog(cluster.get(1), true);
+        return cluster;
+    }
+
+    static void createTable(Cluster cluster)
+    {
         cluster.schemaChange(withKeyspace("CREATE TABLE %s.t (k int PRIMARY KEY, v int) WITH compaction = " +
                                           "{'class': 'SizeTieredCompactionStrategy', 'enabled': 'false'}"));
         cluster.schemaChange(withKeyspace("CREATE CUSTOM INDEX ON %s.t(v) USING '" + HookIndex.class.getName() + '\''));
         cluster.get(1).runOnInstance(IndexCommitHookCrashTest::stopSystemCompactions);
-        NodeCrash.writeCommitLog(cluster.get(1), true);
-        return cluster;
     }
 
     // their transactions reach the point after the COMMIT record too
@@ -316,7 +327,7 @@ public class IndexCommitHookCrashTest extends TestBaseImpl
         CompactionManager.instance.waitForCessation(tables, sstable -> true);
     }
 
-    private static void initialize(ClassLoader classLoader, int node)
+    static void initialize(ClassLoader classLoader, int node)
     {
         NodeCrash.initialize(classLoader);
         FaultPointInjector.of(SecondaryIndexManager.class)
@@ -328,8 +339,13 @@ public class IndexCommitHookCrashTest extends TestBaseImpl
                           .install(classLoader);
     }
 
-    /** @return the content of the transaction logs of the table on the disk of the first node */
     private List<String> transactionLogs() throws IOException
+    {
+        return transactionLogs(root);
+    }
+
+    /** @return the content of the transaction logs of the table on the disk of the first node of a cluster */
+    static List<String> transactionLogs(Path root) throws IOException
     {
         try (Stream<Path> files = Files.walk(root.resolve("node1")))
         {
@@ -342,17 +358,17 @@ public class IndexCommitHookCrashTest extends TestBaseImpl
         }
     }
 
-    private static void insert(Cluster cluster, int key)
+    static void insert(Cluster cluster, int key)
     {
         cluster.coordinator(1).execute(withKeyspace("INSERT INTO %s.t (k, v) VALUES (?, ?)"), ConsistencyLevel.ONE, key, key);
     }
 
-    private static long rows(Cluster cluster)
+    static long rows(Cluster cluster)
     {
         return (long) cluster.coordinator(1).execute(withKeyspace("SELECT count(*) FROM %s.t"), ConsistencyLevel.ONE)[0][0];
     }
 
-    private static Set<String> liveDataFiles(IInvokableInstance node)
+    static Set<String> liveDataFiles(IInvokableInstance node)
     {
         String keyspace = KEYSPACE;
         return node.callOnInstance(() -> names(Keyspace.open(keyspace).getColumnFamilyStore("t").getLiveSSTables()));
@@ -362,7 +378,7 @@ public class IndexCommitHookCrashTest extends TestBaseImpl
      * @return the inputs and the outputs of each call of the commit hook for an operation that the index of the table
      * saw
      */
-    private static List<List<Set<String>>> committingCalls(IInvokableInstance node, String operation)
+    static List<List<Set<String>>> committingCalls(IInvokableInstance node, String operation)
     {
         String keyspace = KEYSPACE;
         return node.callOnInstance(() -> {
