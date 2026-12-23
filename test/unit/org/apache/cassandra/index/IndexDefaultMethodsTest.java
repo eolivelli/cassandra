@@ -105,6 +105,13 @@ public class IndexDefaultMethodsTest
     }
 
     @Test
+    public void isQueryable()
+    {
+        for (Index.Status status : Index.Status.values())
+            assertThat(index.isQueryable(status)).isTrue();
+    }
+
+    @Test
     public void rebuild()
     {
         Future<?> rebuild = index.rebuild();

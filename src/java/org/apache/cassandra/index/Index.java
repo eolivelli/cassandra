@@ -473,7 +473,13 @@ public interface Index
      * Whether this index reports its own build status, through {@link SecondaryIndexManager#reportIndexBuilding},
      * {@link SecondaryIndexManager#reportIndexBuilt} and {@link SecondaryIndexManager#reportIndexFailed}. The index
      * manager then runs the initialization task without marking the index as building, built or failed, so the task can
-     * be short and the build can run on an executor of the index.
+     * be short and the build can run on an executor of the index. The other tasks of the manager do not change the
+     * status either, also when one fails: the index reports the failure. A full rebuild of such an index is not refused
+     * while another build of it runs.
+     * <p>
+     * A report made before the index is registered is ignored, so the index reports building from
+     * {@link #register(IndexRegistry)}. The answer must never change. The default of {@link #isQueryable(Status)}
+     * accepts only a built index, or one whose status is unknown, when this method answers true.
      *
      * @return true if the index reports its build status, false if the index manager derives it from its tasks
      */
@@ -782,7 +788,7 @@ public interface Index
      */
     default boolean isQueryable(Status status)
     {
-        return true;
+        return !managesOwnBuildStatus() || status == Status.BUILD_SUCCEEDED || status == Status.UNKNOWN;
     }
 
     /*

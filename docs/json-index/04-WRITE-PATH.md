@@ -947,6 +947,8 @@ What happens in the base table without telling the index:
 - `nodetool rebuild_index` does the same as `nodetool json_index rebuild` without a range. The index answers false to
   `shouldBuildBlocking()`, otherwise the index manager would build it on every stream and import; the manager
   therefore hands the request to the index ([section 13](10-PROJECT.md)) instead of doing nothing.
+- **`system."IndexInfo"`**, the table of the built indexes of a node, never lists a JSON index, built or not: read
+  `json_index_status` instead. The `BuiltIndexes` attribute of the table's MBean lists a JSON index while it serves.
 - **Virtual tables**, in `system_views`, each about the node that answers. The partition key is (`keyspace_name`,
   `table_name`) unless the key says otherwise; the clustering columns follow it:
 

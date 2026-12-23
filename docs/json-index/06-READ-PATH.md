@@ -667,7 +667,13 @@ returns to service within that time.
 
 **Gossiped status.** The five existing codes, through `IndexStatusManager`; nothing new is added to gossip. The JSON
 index **manages its own build status** (`Index.managesOwnBuildStatus()`, [section 13](10-PROJECT.md)):
-`SecondaryIndexManager` runs a short initialization task and does not mark the index built or failed when it ends.
+`SecondaryIndexManager` runs a short initialization task and does not mark the index built or failed when it ends. The
+index must report *building* in `register`, before that task: the manager ignores a report made before the index is
+registered, and until the first report the status is `UNKNOWN` for the other nodes (which try the node) and a query on
+this one fails with `INDEX_NOT_AVAILABLE`. When the task fails, the index reports *failed*. A report of the status the
+index already has is not sent again. For an index that manages its own status the default `isQueryable` accepts a
+replica only when it is built or its status is unknown. The status is not persisted: `system."IndexInfo"` has no entry
+for a JSON index, and after a restart the index reports *building* again, then its state.
 
 | State of the index on the node | Code | Reason a client sees |
 | :--- | :--- | :--- |

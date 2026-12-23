@@ -50,6 +50,7 @@ import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Joiner;
+import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
@@ -194,6 +195,10 @@ import static org.apache.cassandra.utils.ExecutorUtils.shutdown;
  * <li>Full rebuilds cannot be run concurrently with other full or sstable (re)builds.</li>
  * <li>SSTable builds can always be run concurrently with any other builds.</li>
  * </ul>
+ * An index that {@linkplain Index#managesOwnBuildStatus() manages its own build status} is outside this lifecycle: no
+ * build or initialization task changes its status, only the index does through {@link #reportIndexBuilding},
+ * {@link #reportIndexBuilt} and {@link #reportIndexFailed}, until the index or its table is dropped or the
+ * table is unloaded.
  */
 public class SecondaryIndexManager implements IndexRegistry, INotificationConsumer
 {
@@ -238,6 +243,19 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
      * The count of pending index builds for each index.
      */
     private final Map<String, AtomicInteger> inProgressBuilds = Maps.newConcurrentMap();
+
+    /**
+     * Makes a report of an index about its own status atomic with the removal of the index. It is not the monitor of
+     * this object: that one is held while a system table is flushed or while an index stops its threads, and a report
+     * can come from a flush or from such a thread.
+     */
+    private final Object statusReportLock = new Object();
+
+    /**
+     * Whether the table was dropped or unloaded, so that its indexes, which stay registered, can report no status.
+     * Guarded by {@link #statusReportLock}.
+     */
+    private boolean statusReportsStopped;
 
     // executes tasks returned by Indexer#addIndexColumn which may require index(es) to be (re)built
     private static final ExecutorPlus asyncExecutor = executorFactory()
@@ -420,7 +438,8 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
     }
 
     /**
-     * Checks if the specified index has any running build task.
+     * Checks if the specified index has any running build task. Always false for an index that
+     * {@linkplain Index#managesOwnBuildStatus() manages its own build status}: its status is in {@link IndexStatusManager}.
      *
      * @param indexName the index name
      * @return {@code true} if the index is building, {@code false} otherwise
@@ -466,6 +485,7 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
      */
     public void markAllIndexesRemoved()
     {
+        stopStatusReports();
         listIndexes().forEach(this::markIndexRemoved);
     }
 
@@ -840,6 +860,8 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
      * <p>
      * {@link #markIndexBuilt(Index, boolean)} or {@link #markIndexFailed(Index, boolean)} should be always called after
      * the rebuilding has finished, so that the index build state can be correctly managed and the index rebuilt.
+     * <p>
+     * The three methods ignore the indexes that {@linkplain Index#managesOwnBuildStatus() manage their own status}.
      *
      * @param indexes the index to be marked as building
      * @param isFullRebuild {@code true} if this method is invoked as a full index rebuild, {@code false} otherwise
@@ -851,10 +873,12 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
     {
         String keyspaceName = baseCfs.getKeyspaceName();
 
+        Set<Index> marked = Sets.filter(indexes, index -> !index.managesOwnBuildStatus());
+
         // First step is to validate against concurrent rebuilds; it would be more optimized to do everything on a single
         // step, but we're not really expecting a very high number of indexes, and this isn't on any hot path, so
         // we're favouring readability over performance
-        indexes.forEach(index ->
+        marked.forEach(index ->
                         {
                             String indexName = index.getIndexMetadata().name;
                             AtomicInteger counter = inProgressBuilds.computeIfAbsent(indexName, ignored -> new AtomicInteger(0));
@@ -864,7 +888,7 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
                         });
 
         // Second step is the actual marking:
-        indexes.forEach(index ->
+        marked.forEach(index ->
                         {
                             String indexName = index.getIndexMetadata().name;
                             AtomicInteger counter = inProgressBuilds.computeIfAbsent(indexName, ignored -> new AtomicInteger(0));
@@ -889,6 +913,9 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
      */
     public synchronized void markIndexBuilt(Index index, boolean isFullRebuild)
     {
+        if (index.managesOwnBuildStatus())
+            return;
+
         String indexName = index.getIndexMetadata().name;
         if (isFullRebuild)
             makeIndexQueryable(index, Index.Status.BUILD_SUCCEEDED);
@@ -915,6 +942,9 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
      */
     private synchronized void markIndexFailed(Index index, boolean isInitialBuild)
     {
+        if (index.managesOwnBuildStatus())
+            return;
+
         String indexName = index.getIndexMetadata().name;
 
         AtomicInteger counter = inProgressBuilds.get(indexName);
@@ -942,35 +972,98 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
     private void logAndMarkIndexesFailed(Set<Index> indexes, Throwable indexBuildFailure, boolean isInitialBuild)
     {
         JVMStabilityInspector.inspectThrowable(indexBuildFailure);
-        if (indexBuildFailure != null)
-            logger.warn("Index build of {} failed. Please run full index rebuild to fix it.", Index.joinNames(indexes), indexBuildFailure);
-        else
-            logger.warn("Index build of {} failed. Please run full index rebuild to fix it.", Index.joinNames(indexes));
-        indexes.forEach(i -> this.markIndexFailed(i, isInitialBuild));
+        Set<Index> reporting = Sets.filter(indexes, Index::managesOwnBuildStatus);
+        Set<Index> marked = Sets.difference(indexes, reporting);
+        if (!marked.isEmpty())
+        {
+            if (indexBuildFailure != null)
+                logger.warn("Index build of {} failed. Please run full index rebuild to fix it.", Index.joinNames(marked), indexBuildFailure);
+            else
+                logger.warn("Index build of {} failed. Please run full index rebuild to fix it.", Index.joinNames(marked));
+        }
+        if (!reporting.isEmpty())
+        {
+            if (indexBuildFailure != null)
+                logger.warn("Index build task of {} failed; the index reports its status.", Index.joinNames(reporting), indexBuildFailure);
+            else
+                logger.warn("Index build task of {} failed; the index reports its status.", Index.joinNames(reporting));
+        }
+        marked.forEach(i -> this.markIndexFailed(i, isInitialBuild));
     }
 
     /**
      * Reports that an index that {@linkplain Index#managesOwnBuildStatus() manages its own build status} is building,
-     * and so cannot be queried. Called by the index. Does nothing yet.
+     * and so cannot be queried.
+     * <p>
+     * This method, {@link #reportIndexBuilt} and {@link #reportIndexFailed} are called by the index, from any thread and
+     * from any state; the last report counts. The status is sent to the other nodes and kept in memory only, so the index
+     * reports it again after a restart. Until its first report the index cannot be queried on this node, and the other
+     * nodes do not know its status. A report is ignored before the index is registered, so the index reports building
+     * from {@link Index#register(IndexRegistry)}, and once the index is dropped or the table is dropped or unloaded. A
+     * report of the status the index already has changes nothing.
+     *
+     * @throws IllegalArgumentException if the index does not manage its own build status
      */
     public void reportIndexBuilding(Index index)
     {
+        reportStatus(index, Index.Status.FULL_REBUILD_STARTED);
     }
 
     /**
      * Reports that an index that {@linkplain Index#managesOwnBuildStatus() manages its own build status} is built, and
-     * so can be queried. Called by the index. Does nothing yet.
+     * so can be queried.
+     *
+     * @see #reportIndexBuilding
      */
     public void reportIndexBuilt(Index index)
     {
+        reportStatus(index, Index.Status.BUILD_SUCCEEDED);
     }
 
     /**
      * Reports that the build of an index that {@linkplain Index#managesOwnBuildStatus() manages its own build status}
-     * failed. Called by the index. Does nothing yet.
+     * failed, or that the index stopped serving, and so cannot be queried.
+     *
+     * @see #reportIndexBuilding
      */
     public void reportIndexFailed(Index index)
     {
+        reportStatus(index, Index.Status.BUILD_FAILED);
+    }
+
+    private void reportStatus(Index index, Index.Status status)
+    {
+        String indexName = index.getIndexMetadata().name;
+        Preconditions.checkArgument(index.managesOwnBuildStatus(), "Index %s does not manage its own build status", indexName);
+
+        synchronized (statusReportLock)
+        {
+            Index registered = indexes.get(indexName);
+            if (statusReportsStopped || registered != index)
+            {
+                logger.debug("Ignoring status {} of index [{}], which is {}.", status, indexName,
+                             statusReportsStopped || registered != null ? "not in use any more" : "not registered");
+                return;
+            }
+
+            boolean queryable = status == Index.Status.BUILD_SUCCEEDED && index.isQueryable(status);
+            Index.Status current = IndexStatusManager.instance.getIndexStatus(FBUtilities.getBroadcastAddressAndPort(),
+                                                                              keyspace.getName(), indexName);
+            if (current == status && queryableIndexes.contains(indexName) == queryable)
+                return;
+
+            IndexStatusManager.instance.propagateLocalIndexStatus(keyspace.getName(), indexName, status);
+            if (queryable ? queryableIndexes.add(indexName) : queryableIndexes.remove(indexName))
+                logger.info("Index [{}] became {}: it reported {}.", indexName, queryable ? "queryable" : "not-queryable", status);
+        }
+    }
+
+    private void stopStatusReports()
+    {
+        synchronized (statusReportLock)
+        {
+            statusReportsStopped = true;
+        }
     }
 
     /**
@@ -982,12 +1075,15 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
     {
         String indexName = index.getIndexMetadata().name;
         SystemKeyspace.setIndexRemoved(baseCfs.getKeyspaceName(), indexName);
-        queryableIndexes.remove(indexName);
-        writableIndexes.remove(indexName);
-        needsFullRebuild.remove(indexName);
-        inProgressBuilds.remove(indexName);
-        // remove existing indexing status
-        IndexStatusManager.instance.propagateLocalIndexStatus(keyspace.getName(), indexName, Index.Status.DROPPED);
+        synchronized (statusReportLock)
+        {
+            queryableIndexes.remove(indexName);
+            writableIndexes.remove(indexName);
+            needsFullRebuild.remove(indexName);
+            inProgressBuilds.remove(indexName);
+            // remove existing indexing status
+            IndexStatusManager.instance.propagateLocalIndexStatus(keyspace.getName(), indexName, Index.Status.DROPPED);
+        }
     }
 
     @Override
@@ -1071,6 +1167,7 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
      */
     public void unloadAllIndexes()
     {
+        stopStatusReports();
         executeAllBlocking(indexes.values().stream(), Index::getUnloadTask, null);
         indexGroups.forEach((key, group) -> group.unload());
     }
@@ -1155,15 +1252,24 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
     }
 
     /**
-     * @return all indexes which are marked as built and ready to use
+     * @return all indexes which are marked as built and ready to use. The mark of an index that
+     * {@linkplain Index#managesOwnBuildStatus() manages its own build status} is its last report, not the system table.
      */
     public List<String> getBuiltIndexNames()
     {
-        Set<String> allIndexNames = new HashSet<>();
-        indexes.values().stream()
-               .map(i -> i.getIndexMetadata().name)
-               .forEach(allIndexNames::add);
-        return SystemKeyspace.getBuiltIndexes(baseCfs.getKeyspaceName(), allIndexNames);
+        Set<String> markedIndexNames = new HashSet<>();
+        List<String> reportedIndexNames = new ArrayList<>();
+        for (Index index : indexes.values())
+        {
+            String indexName = index.getIndexMetadata().name;
+            if (!index.managesOwnBuildStatus())
+                markedIndexNames.add(indexName);
+            else if (isIndexQueryable(indexName))
+                reportedIndexNames.add(indexName);
+        }
+        List<String> builtIndexNames = new ArrayList<>(SystemKeyspace.getBuiltIndexes(baseCfs.getKeyspaceName(), markedIndexNames));
+        builtIndexNames.addAll(reportedIndexNames);
+        return builtIndexNames;
     }
 
     /**
@@ -2295,6 +2401,7 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
 
     public void makeIndexNonQueryable(Index index, Index.Status status)
     {
+        checkNotReporting(index);
         String name = index.getIndexMetadata().name;
         if (indexes.get(name) == index)
         {
@@ -2306,6 +2413,7 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
 
     public void makeIndexQueryable(Index index, Index.Status status)
     {
+        checkNotReporting(index);
         String name = index.getIndexMetadata().name;
         if (indexes.get(name) == index)
         {
@@ -2319,6 +2427,12 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
             if (writableIndexes.put(name, index) == null)
                 logger.info("Index [{}] became writable after successful build.", name);
         }
+    }
+
+    private static void checkNotReporting(Index index)
+    {
+        Preconditions.checkArgument(!index.managesOwnBuildStatus(), "Index %s reports its own build status",
+                                    index.getIndexMetadata().name);
     }
 
 }
