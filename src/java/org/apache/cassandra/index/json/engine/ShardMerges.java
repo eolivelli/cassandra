@@ -24,6 +24,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -72,6 +73,7 @@ final class ShardMerges
     private final LuceneShardEngine engine;
     private final MergeExecutor executor;
     private final EngineSettings settings;
+    private final ShardMergePolicy choice;
     private final Policy policy;
     private final Scheduler scheduler = new Scheduler();
     private volatile IndexWriter writer;
@@ -90,13 +92,32 @@ final class ShardMerges
     private volatile Set<String> segmentsOfSplit = Collections.emptySet();
 
     private volatile long[] segmentBytes = {};
+    /** The sizes of the segments as the merge policy counts them. */
+    private volatile long[] segmentSizes = {};
+    /** The last backlog computed, for the sizes and the largest segment size it was computed with. */
+    private volatile Backlog backlog = new Backlog(segmentSizes, 0, new long[]{ 0, 0 });
+
+    private static final class Backlog
+    {
+        final long[] sizes;
+        final long maxSegmentBytes;
+        final long[] value;
+
+        Backlog(long[] sizes, long maxSegmentBytes, long[] value)
+        {
+            this.sizes = sizes;
+            this.maxSegmentBytes = maxSegmentBytes;
+            this.value = value;
+        }
+    }
 
     ShardMerges(LuceneShardEngine engine, MergeExecutor executor, EngineSettings settings)
     {
         this.engine = engine;
         this.executor = executor;
         this.settings = settings;
-        this.policy = new Policy(ShardMergePolicy.create(settings));
+        this.choice = new ShardMergePolicy(settings);
+        this.policy = new Policy(choice.keepingTombstones());
     }
 
     MergePolicy policy()
@@ -124,14 +145,36 @@ final class ShardMerges
 
     long backlogSegments()
     {
-        long half = settings.maxSegmentBytes() / 2;
-        long count = 0;
-        for (long bytes : segmentBytes)
+        return backlog()[0];
+    }
+
+    long backlogBytes()
+    {
+        return backlog()[1];
+    }
+
+    /**
+     * @return the heap that the merge policy keeps for the tombstones of the segments
+     */
+    long tombstonePositionsBytes()
+    {
+        return choice.tombstonePositionsBytes();
+    }
+
+    /**
+     * @return the backlog, in segments and bytes, with the largest segment size set now
+     */
+    private long[] backlog()
+    {
+        long[] sizes = segmentSizes;
+        long maxSegmentBytes = settings.maxSegmentBytes();
+        Backlog last = backlog;
+        if (last.sizes != sizes || last.maxSegmentBytes != maxSegmentBytes)
         {
-            if (bytes < half)
-                count++;
+            last = new Backlog(sizes, maxSegmentBytes, ShardMergePolicy.backlog(sizes, maxSegmentBytes));
+            backlog = last;
         }
-        return count;
+        return last.value;
     }
 
     boolean hasPending()
@@ -265,13 +308,17 @@ final class ShardMerges
     }
 
     /**
-     * @return the segments of all the tasks. The writer knows only those of the merges that run.
+     * @return the segments of the tasks that have not merged them yet. The writer knows only those of the merges that
+     * run.
      */
     private Set<SegmentCommitInfo> claimed()
     {
         Set<SegmentCommitInfo> segments = Collections.newSetFromMap(new IdentityHashMap<>());
         for (Task task : tasks)
-            segments.addAll(task.merge.segments);
+        {
+            if (task.state.get() != State.ENDED)
+                segments.addAll(task.merge.segments);
+        }
         return segments;
     }
 
@@ -291,8 +338,7 @@ final class ShardMerges
                 bytes += size;
                 if (segmentsOfSplit.contains(segment.info.name))
                     bytesOfSplit += size;
-                int documents = segment.info.maxDoc();
-                estimatedBytes += (long) ((double) size * (documents - context.numDeletesToMerge(segment)) / documents);
+                estimatedBytes += choice.size(segment, context);
             }
             boolean live = !forced && engine.role() == ShardRole.SERVING && bytesOfSplit <= bytes / 2;
             Task task = new Task(merge, live ? MergeTask.Kind.LIVE : MergeTask.Kind.BACKGROUND, estimatedBytes);
@@ -341,12 +387,17 @@ final class ShardMerges
         }
     }
 
-    private void setSegments(SegmentInfos infos) throws IOException
+    private void setSegments(SegmentInfos infos, MergePolicy.MergeContext context) throws IOException
     {
         long[] bytes = new long[infos.size()];
+        long[] sizes = new long[infos.size()];
         for (int i = 0; i < bytes.length; i++)
+        {
             bytes[i] = infos.info(i).sizeInBytes();
+            sizes[i] = choice.size(infos.info(i), context);
+        }
         segmentBytes = bytes;
+        segmentSizes = sizes;
     }
 
     private final class Policy extends FilterMergePolicy
@@ -370,7 +421,7 @@ final class ShardMerges
         public MergeSpecification findMerges(MergeTrigger trigger, SegmentInfos infos, MergeContext context)
         throws IOException
         {
-            setSegments(infos);
+            setSegments(infos, context);
             if (asker != Thread.currentThread())
                 return null;
             Question asked = question;
@@ -385,6 +436,22 @@ final class ShardMerges
 
         @Override
         public MergeSpecification findFullFlushMerges(MergeTrigger trigger, SegmentInfos infos, MergeContext context)
+        {
+            return null;
+        }
+
+        // every merge goes through ask: the scheduler would never run one that the writer found by itself
+
+        @Override
+        public MergeSpecification findForcedMerges(SegmentInfos infos, int maxSegmentCount,
+                                                   Map<SegmentCommitInfo, Boolean> segmentsToMerge,
+                                                   MergeContext context)
+        {
+            return null;
+        }
+
+        @Override
+        public MergeSpecification findForcedDeletesMerges(SegmentInfos infos, MergeContext context)
         {
             return null;
         }
@@ -569,8 +636,14 @@ final class ShardMerges
                 MergeScheduler.MergeSource from = ask(this::start);
                 if (from != null)
                     from.merge(merge);
-                if (from != null && !merge.isAborted())
-                    state.compareAndSet(State.RUNNING, State.ENDED);
+                if (from != null && !merge.isAborted() && state.compareAndSet(State.RUNNING, State.ENDED)
+                    && engine.isUsable())
+                {
+                    // the policy answers only ask, not the writer when a merge ends: the next tier, or the next
+                    // segment to purge, is looked for here, so that a shard without writes merges until nothing is
+                    // left. Before the task ends, so that the shard never shows no pending merge in between
+                    find();
+                }
             }
             catch (Throwable t)
             {

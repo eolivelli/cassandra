@@ -261,7 +261,7 @@ treated as failed.
   the slices with the most are reported not indexed until the rest fits.
 
 **Cost of a page** on a replica: per shard it opens, the matches of the lead clause inside the token windows,
-plus a fixed cost per segment, clause **and window** (30 to 60 segments per shard; a selective filter needs a few
+plus a fixed cost per segment, clause **and window** (up to about 75 segments per shard; a selective filter needs a few
 windows per page). It does not depend on the page number when the clauses that verify have doc values. Shapes
 that degrade toward building a set over the segment, or a scan of the window: ranges and large `$in` on
 **catch-all** paths; filters made only of negations when few rows qualify (`$exists: false`, `$ne`); `$nin` with many

@@ -298,7 +298,11 @@ public class InMemoryShardEngine implements ShardEngine
     private ShardStatistics statistics(long live, long tombstones, long removed, long held, List<Long> segments,
                                        long buffered)
     {
-        long half = shards.settings.maxSegmentBytes() / 2;
+        long[] sizes = new long[segments.size()];
+        for (int i = 0; i < sizes.length; i++)
+            sizes[i] = segments.get(i);
+        // the same backlog as the engine of the index: the excess over what its merge policy allows
+        long[] backlog = ShardMergePolicy.backlog(sizes, shards.settings.maxSegmentBytes());
         return new ShardStatistics.Builder()
                    .liveDocuments(live)
                    .tombstones(tombstones)
@@ -307,8 +311,8 @@ public class InMemoryShardEngine implements ShardEngine
                    .documentLimit(DOCUMENT_LIMIT)
                    .segments(segments.size())
                    .diskBytes(segments.stream().mapToLong(bytes -> bytes).sum())
-                   .backlogSegments(segments.stream().filter(bytes -> bytes < half).count())
-                   .backlogBytes(segments.stream().mapToLong(bytes -> bytes).filter(bytes -> bytes < half).sum())
+                   .backlogSegments(backlog[0])
+                   .backlogBytes(backlog[1])
                    .readerStateBytes(segments.size() * READER_STATE_BYTES_PER_SEGMENT)
                    .liveDocsBytes(removed == 0 ? 0 : held / Byte.SIZE + 1)
                    .bufferedBytes(buffered)

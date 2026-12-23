@@ -251,7 +251,7 @@ A shard that is behind then gets a gap (below).
   a shard that is full gets a **gap**. It reads the sstable of that memtable later, and its token range is not indexed
   until then. A shard whose merges are too far behind counts as full too, on a slow replica as well, which admission
   does not protect. The limit is one value for all the shards of the node, computed so that their mapped files and their
-  reader state fit in it together (1/8 of the heap for the second); shards for which even its floor of 22 segments does
+  reader state fit in it together (1/8 of the heap for the second); shards for which even its floor of 10 segments does
   not fit are not added. Builds into a shard wait earlier, so that a build alone never closes admission. A shard that
   was closed, by a failure or by the kill switch, has its gap marked before it takes entries again.
 - When the index cannot decide, a **refresh entry** makes it read the base row. The same entry repairs the index after a
@@ -373,7 +373,8 @@ A few mechanisms carry most of the design; each is defined once and used in seve
   - for the reads: slow attempts of the search verb, sorts by score.
 - **Two figures of the effective backlog limit await measurement** ([section 6.7](04-WRITE-PATH.md)): the reader state
   per segment, 0.5 to 1 MB with 200 paths, which decides whether a 31 GB heap with 30 such shards has room for a
-  generation build; and the floor of 22, measured on a scaled model only.
+  generation build; and the segments of a fully merged shard, which the budgets count outside the backlog, estimated
+  only.
 - **Nothing is measured on a cluster.** The measurement list is in [section 6.7](04-WRITE-PATH.md).
 - **Proposed, to be confirmed by measurements:**
   - the write cost goal, one fifth of the throughput without the index ([section 6.7](04-WRITE-PATH.md)), which is the

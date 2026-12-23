@@ -112,8 +112,9 @@ public final class ShardStatistics
     }
 
     /**
-     * @return the merge backlog: the segments that a merge can still reduce, those smaller than half of
-     * {@link EngineSettings#maxSegmentBytes}
+     * @return the merge backlog: of the segments that a merge can still reduce, those of at most half of
+     * {@link EngineSettings#maxSegmentBytes}, the ones beyond what the merge policy allows for their bytes. A fully
+     * merged shard has none, whatever the size of its refreshes.
      */
     public long backlogSegments()
     {
@@ -121,7 +122,7 @@ public final class ShardStatistics
     }
 
     /**
-     * @return the size of the segments of {@link #backlogSegments}
+     * @return the size of the segments of {@link #backlogSegments}, counted as the smallest ones
      */
     public long backlogBytes()
     {
@@ -137,7 +138,8 @@ public final class ShardStatistics
     }
 
     /**
-     * @return the heap of the bitsets that tell which documents of the segments are removed
+     * @return the heap of the bitsets that tell which documents of the segments are removed, and of the positions of
+     * the tombstones that the merges keep
      */
     public long liveDocsBytes()
     {

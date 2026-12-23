@@ -16,6 +16,7 @@
 
 package org.apache.cassandra.index.json.engine;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashSet;
@@ -24,7 +25,8 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Runs each merge at once, on the thread that submits it and at full speed.
+ * Runs each merge at once, on the thread that submits it and at full speed. A merge submitted while a merge runs on
+ * the thread runs after it, before the first submission returns.
  */
 public class InMemoryMergeExecutor implements MergeExecutor
 {
@@ -37,6 +39,9 @@ public class InMemoryMergeExecutor implements MergeExecutor
         this.guard = guard;
     }
 
+    /** The merges submitted by the merges that run on the thread. */
+    private final ThreadLocal<ArrayDeque<MergeTask>> nested = new ThreadLocal<>();
+
     @Override
     public void submit(MergeTask task)
     {
@@ -45,6 +50,27 @@ public class InMemoryMergeExecutor implements MergeExecutor
             task.stop();
             return;
         }
+        ArrayDeque<MergeTask> queued = nested.get();
+        if (queued != null)
+        {
+            queued.add(task);
+            return;
+        }
+        queued = new ArrayDeque<>();
+        nested.set(queued);
+        try
+        {
+            for (MergeTask next = task; next != null; next = queued.poll())
+                runSubmitted(next);
+        }
+        finally
+        {
+            nested.remove();
+        }
+    }
+
+    private void runSubmitted(MergeTask task)
+    {
         try
         {
             if (task.isStopped())

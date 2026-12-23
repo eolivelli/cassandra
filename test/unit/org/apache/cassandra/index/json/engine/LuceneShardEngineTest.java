@@ -58,7 +58,9 @@ import org.apache.lucene.search.SortField;
 import org.apache.lucene.store.Directory;
 import org.apache.lucene.store.FSDirectory;
 import org.apache.lucene.util.BytesRef;
+import org.apache.lucene.util.FixedBitSet;
 import org.apache.lucene.util.InfoStream;
+import org.apache.lucene.util.RamUsageEstimator;
 
 import org.junit.Rule;
 import org.junit.Test;
@@ -85,10 +87,7 @@ public class LuceneShardEngineTest extends ShardEngineTester
                                                            "testQueriesOnEveryFieldType",
                                                            "testRangesOnValuesOfSeveralDocuments");
 
-    /** Those that need a merge policy that does not count removed tombstones as kept. */
-    private static final Set<String> NEED_MERGE_POLICY = Set.of("testRemovedTombstonesAreReclaimed");
-
-    /** The tests above must fail, so that none stays in the lists once it passes. */
+    /** The tests above must fail, so that none stays in the list once it passes. */
     @Rule(order = Integer.MIN_VALUE)
     public final TestRule notYetPassing = (base, description) -> new Statement()
     {
@@ -96,16 +95,12 @@ public class LuceneShardEngineTest extends ShardEngineTester
         public void evaluate() throws Throwable
         {
             String name = description.getMethodName();
-            if (!NEED_QUERIES.contains(name) && !NEED_MERGE_POLICY.contains(name))
+            if (!NEED_QUERIES.contains(name))
             {
                 base.evaluate();
                 return;
             }
-            if (NEED_QUERIES.contains(name))
-                assertThatThrownBy(base::evaluate).as(name).isInstanceOf(UnsupportedOperationException.class);
-            else
-                assertThatThrownBy(base::evaluate).as(name).isInstanceOf(AssertionError.class)
-                                                  .hasMessageContaining(REMOVED_DOCUMENTS);
+            assertThatThrownBy(base::evaluate).as(name).isInstanceOf(UnsupportedOperationException.class);
         }
     };
 
@@ -156,21 +151,214 @@ public class LuceneShardEngineTest extends ShardEngineTester
         apply(engine, replace(2), replace(0), DocumentUpdate.remove(key(1)));
         engine.commit(() -> data("second"));
         assertSegments("shard", 2);
+        // the first segment holds two deletes to merge in three documents: the replaced tombstone is one
 
         ShardEngine part = engine.split(List.of(new ShardEngine.Part(directory("part"), TokenIntervals.of(0, 2),
                                                                      data("part")))).get(0);
         part.close();
-        assertSegments("part", 2);
+        // the first segment holds nothing in the part: a removed document and a replaced tombstone
+        assertSegments("part", 1);
 
         engine.expungeDeletes(() -> false);
         engine.commit(() -> data("third"));
         engine.close();
-        assertSegments("shard", 2);
+        assertSegments("shard", 1);
+        assertThat(committedSegments("shard").info(0).info.getDiagnostics().get(IndexWriter.SOURCE))
+        .isEqualTo(IndexWriter.SOURCE_MERGE);
 
         ShardEngine other = create("other");
         other.addShards(List.of(directory("shard")));
         other.commit(() -> data("added"));
-        assertSegments("other", 2);
+        assertSegments("other", 1);
+    }
+
+    @Test(timeout = 60_000)
+    public void testSegmentWithRemovedTombstonesAboveTheThresholdIsMerged() throws Exception
+    {
+        int count = 200;
+        ShardEngine engine = create("shard");
+        List<DocumentUpdate> updates = new ArrayList<>();
+        for (long token = 0; token < count; token++)
+            updates.add(tombstone(token, FieldValue.ofLong(EXPIRATION, token)));
+        assertThat(engine.apply(updates).rejections()).isEmpty();
+        engine.refresh();
+        // a removed tombstone gives back its share of the bytes of the segment, at most the bytes of a tombstone
+        long bytes = engine.statistics().diskBytes();
+        long tombstoneBytes = Math.min(bytes / count, ShardMergePolicy.TOMBSTONE_BYTES);
+        int highest = (int) (bytes * PURGE_MERGE_THRESHOLD_PERCENT / 100 / tombstoneBytes);
+        // below what the tiered policy merges by itself
+        assertThat(highest + 1).isBetween(2, count * DELETES_PERCENT_ALLOWED / 100);
+
+        // not above the threshold, and the tombstones that are kept are not deletes to merge
+        engine.deleteMatching(longRange(EXPIRATION, 0, highest - 1));
+        mergeAndRefresh(engine);
+        assertThat(engine.statistics().segments()).isEqualTo(1);
+        assertThat(engine.statistics().removedDocuments()).isEqualTo(highest);
+
+        engine.deleteMatching(longRange(EXPIRATION, highest, highest));
+        mergeAndRefresh(engine);
+        assertThat(engine.statistics().segments()).isEqualTo(1);
+        assertThat(engine.statistics().removedDocuments()).isZero();
+        assertThat(engine.statistics().heldDocuments()).isEqualTo(count - highest - 1);
+        try (ShardReader reader = engine.acquireReader())
+        {
+            assertThat(tokensWithTombstones(reader)).hasSize(count - highest - 1).startsWith(highest + 1L);
+        }
+    }
+
+    @Test(timeout = 60_000)
+    public void testRemovedTombstonesAreWeighedByTheirBytes() throws Exception
+    {
+        ShardEngine engine = create("shard");
+        Random random = new Random(0);
+        List<DocumentUpdate> updates = new ArrayList<>();
+        for (long token = 0; token < 100; token++)
+        {
+            if (token < 20)
+            {
+                updates.add(tombstone(token, FieldValue.ofLong(EXPIRATION, token)));
+                continue;
+            }
+            byte[] payload = new byte[2000];
+            random.nextBytes(payload);
+            updates.add(replace(token, FieldValue.ofBytes(ANY, Bytes.wrap(payload))));
+        }
+        assertThat(engine.apply(updates).rejections()).isEmpty();
+        engine.refresh();
+
+        // 15% of the documents, but a small share of the bytes, and below the deletes that the tiered policy allows
+        engine.deleteMatching(longRange(EXPIRATION, 0, 14));
+        mergeAndRefresh(engine);
+        assertThat(engine.statistics().segments()).isEqualTo(1);
+        assertThat(engine.statistics().removedDocuments()).isEqualTo(15);
+    }
+
+    @Test(timeout = 60_000)
+    public void testTombstoneHardDeletedLaterIsCounted() throws Exception
+    {
+        // no merge takes the segment away
+        guard.decision = task -> false;
+        ShardEngine engine = create("shard");
+        apply(engine, tombstone(1, FieldValue.ofLong(EXPIRATION, 1)), tombstone(2, FieldValue.ofLong(EXPIRATION, 2)),
+              replace(3));
+        engine.refresh();
+        IndexWriter writer = writer(engine);
+        SegmentCommitInfo segment = writerSegments(writer).info(0);
+        assertThat(writer.numDeletedDocs(segment)).isEqualTo(2);
+        assertThat(writer.numDeletesToMerge(segment)).isZero();
+
+        // the soft delete becomes a hard one too: the number of deletes does not change, the set of hard deletes does
+        engine.deleteMatching(longRange(EXPIRATION, 1, 1));
+        engine.refresh();
+        assertThat(writerSegments(writer).info(0)).isSameAs(segment);
+        assertThat(writer.numDeletedDocs(segment)).isEqualTo(2);
+        // Lucene copies the hard deletes that a reader has before it changes them, which the count kept relies on
+        assertThat(writer.numDeletesToMerge(segment)).isEqualTo(1);
+    }
+
+    @Test(timeout = 60_000)
+    public void testHeapOfTheTombstonePositionsIsCounted() throws Exception
+    {
+        guard.decision = task -> false;
+        ShardEngine engine = create("shard");
+        int count = 3200;
+        // an array while it takes less than a bit per document, a bitset beyond
+        assertPositionsBytes(engine, count, 10, RamUsageEstimator.sizeOf(new int[10]));
+        assertPositionsBytes(engine, count, count / Integer.SIZE + 1, new FixedBitSet(count).ramBytesUsed());
+    }
+
+    /**
+     * Adds a segment of so many documents and tombstones, and checks the heap counted for the tombstones it adds.
+     */
+    private static void assertPositionsBytes(ShardEngine engine, int count, int tombstones, long expected)
+    throws IOException
+    {
+        long before = engine.statistics().liveDocsBytes();
+        long first = engine.statistics().heldDocuments();
+        List<DocumentUpdate> updates = new ArrayList<>();
+        for (long token = first; token < first + count; token++)
+        {
+            boolean isTombstone = token < first + tombstones;
+            updates.add(isTombstone ? tombstone(token, FieldValue.ofLong(EXPIRATION, 1)) : replace(token));
+        }
+        assertThat(engine.apply(updates).rejections()).isEmpty();
+        engine.refresh();
+        engine.maybeMerge();
+        // the live documents of the new segment, without its tombstones, and the positions of the tombstones
+        long liveDocuments = FixedBitSet.bits2words(count) * (long) Long.BYTES;
+        assertThat(engine.statistics().liveDocsBytes() - before).isEqualTo(liveDocuments + expected);
+    }
+
+    @Test(timeout = 120_000)
+    public void testOpenedShardMergesWithoutAWrite() throws Exception
+    {
+        int count = 120;
+        guard.decision = task -> false;
+        ShardEngine engine = create("shard");
+        for (long token = 0; token < count; token++)
+        {
+            apply(engine, replace(token));
+            engine.refresh();
+        }
+        engine.commit(() -> data("many segments"));
+        engine.close();
+        assertSegments("shard", count);
+
+        // more than one round of merges: each merge that ends looks for the next ones
+        guard.decision = task -> true;
+        ShardEngine opened = open("shard");
+        awaitMerges(opened);
+        // the segments of the writer, before a refresh could look for merges
+        assertThat(opened.statistics().backlogSegments()).isZero();
+        assertThat(opened.statistics().segments()).isLessThanOrEqualTo((int) ShardMergePolicy.SEGMENTS_PER_TIER);
+        opened.refresh();
+        assertThat(tokens(opened)).hasSize(count);
+    }
+
+    @Test(timeout = 60_000)
+    public void testRemovedTombstonesOfEverySegmentArePurged() throws Exception
+    {
+        int segments = 5;
+        int count = 200;
+        ShardEngine engine = create("shard");
+        for (int segment = 0; segment < segments; segment++)
+        {
+            List<DocumentUpdate> updates = new ArrayList<>();
+            for (long expiration = 0; expiration < count; expiration++)
+                updates.add(tombstone(segment * count + expiration, FieldValue.ofLong(EXPIRATION, expiration)));
+            assertThat(engine.apply(updates).rejections()).isEmpty();
+            engine.refresh();
+        }
+        assertThat(engine.statistics().segments()).isEqualTo(segments);
+        // above the threshold of the purge in every segment, below the deletes that the tiers allow in the shard
+        long bytes = engine.statistics().diskBytes() / segments;
+        long tombstoneBytes = Math.min(bytes / count, ShardMergePolicy.TOMBSTONE_BYTES);
+        int removed = (int) (bytes * PURGE_MERGE_THRESHOLD_PERCENT / 100 / tombstoneBytes) + 3;
+        assertThat(removed * segments).isLessThanOrEqualTo(segments * count * DELETES_PERCENT_ALLOWED / 100);
+
+        // one purge merge at a time; each one that ends looks for the next
+        engine.deleteMatching(longRange(EXPIRATION, 0, removed - 1));
+        engine.refresh();
+        engine.maybeMerge();
+        awaitMerges(engine);
+        engine.refresh();
+        assertThat(engine.statistics().removedDocuments()).isZero();
+        assertThat(engine.statistics().heldDocuments()).isEqualTo((long) segments * (count - removed));
+    }
+
+    private static SegmentInfos writerSegments(IndexWriter writer) throws ReflectiveOperationException
+    {
+        Field infos = IndexWriter.class.getDeclaredField("segmentInfos");
+        infos.setAccessible(true);
+        return (SegmentInfos) infos.get(writer);
+    }
+
+    private static void mergeAndRefresh(ShardEngine engine) throws IOException
+    {
+        engine.refresh();
+        engine.maybeMerge();
+        awaitMerges(engine);
+        engine.refresh();
     }
 
     @Test
@@ -1116,6 +1304,8 @@ public class LuceneShardEngineTest extends ShardEngineTester
                                                   longRange(EXPIRATION, 2, 5)))
                 assertThat(tokens(reader, query)).isEqualTo(tokens(expected, query));
         }
+        // a merge that runs holds the documents of a segment that the refresh dropped
+        awaitMerges(engine);
         ShardStatistics statistics = engine.statistics();
         assertThat(statistics.liveDocuments()).isEqualTo(reference.statistics().liveDocuments());
         assertThat(statistics.tombstones()).isEqualTo(reference.statistics().tombstones());

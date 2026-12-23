@@ -87,7 +87,7 @@ public interface ShardEngine extends AutoCloseable
         ShardEngine create(Path directory, CommitData data, ShardRole role) throws IOException;
 
         /**
-         * Opens a shard at its last commit. No merge is started.
+         * Opens a shard at its last commit, and looks for merges as {@link ShardEngine#maybeMerge} does.
          * <p>
          * The files of the last commit are taken for durable. Who copies or links files into the directory without an
          * engine syncs them, and the directory, before the shard is opened.
@@ -272,8 +272,8 @@ public interface ShardEngine extends AutoCloseable
     /**
      * Looks for merges that are worth doing and submits them to the {@link MergeExecutor}, without waiting for them.
      * It can wait for a write of the engine. Merges are also looked for after a refresh or a commit that wrote
-     * documents. They change no content: replaced and removed documents give their space back, tombstones stay. A merge
-     * that the executor has given up may be found again.
+     * documents, and when a merge ends. They change no content: replaced and removed documents give their space back,
+     * tombstones stay. A merge that the executor has given up may be found again.
      */
     void maybeMerge() throws IOException;
 

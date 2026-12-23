@@ -161,9 +161,9 @@ A generation is split into **shards**: one Lucene index per slice of the token r
 heap and recovery time follow the size of one shard, not of the node. There is one vector store per vector index and
 data directory, not cut by size ([section 14.2](07-SEARCH.md)).
 
-- **Target size**: `shard_target_size` (default 64 GiB) or `shard_target_documents` (default 200 million), whichever is
-  reached first, with segments of at most `max_segment_size` (5 GiB, 1 GiB when the heap is below 8 GB): 30 to 60
-  segments per shard, up to about 220 with 1 GiB. Through splits a shard holds 0.75 to 2.5 targets, 1.5 on average: a
+- **Target size**: `shard_target_size` (default 64 GiB) or `shard_target_documents` (default 200 million), whichever
+  is reached first, with segments of at most `max_segment_size` (5 GiB, 1 GiB when the heap is below 8 GB): up to about
+  75 segments per shard, up to about 235 with 1 GiB. Through splits a shard holds 0.75 to 2.5 targets, 1.5 on average: a
   node with 2 TB of index has about 20 shards. Smaller shards multiply fixed costs: a refresh, a commit, a queue and
   reader state per shard, and one seek per segment and clause per query. Lucene's limit of 2,147,483,519 documents per
   index is far away.

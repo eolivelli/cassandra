@@ -36,7 +36,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import javax.annotation.Nullable;
 
 import org.junit.After;
@@ -55,6 +57,8 @@ import org.apache.cassandra.index.json.fault.FileFaults;
 import org.apache.cassandra.io.filesystem.ListenableFileSystem;
 import org.apache.lucene.store.Directory;
 
+import static org.apache.cassandra.index.json.engine.QueryDescription.longRange;
+import static org.apache.cassandra.index.json.engine.ShardEngineTester.EXPIRATION;
 import static org.apache.cassandra.index.json.engine.ShardEngineTester.VERSION;
 import static org.apache.cassandra.index.json.engine.ShardEngineTester.apply;
 import static org.apache.cassandra.index.json.engine.ShardEngineTester.bytes;
@@ -333,8 +337,18 @@ public class LuceneShardCrashTest
     @Nullable
     private DiskImage crashDuring(int operation, int kind, Callable<?> action) throws Exception
     {
+        return crashDuring(operation, kind, () -> true, action);
+    }
+
+    /**
+     * @param counted whether an operation on the disk counts, and can be crashed
+     */
+    private DiskImage crashDuring(int operation, int kind, BooleanSupplier counted, Callable<?> action)
+    throws Exception
+    {
         AtomicInteger operations = new AtomicInteger();
-        try (Fault stuck = faults.blockDisk(file -> operations.getAndIncrement() >= operation).mayBeMissed())
+        try (Fault stuck = faults.blockDisk(file -> counted.getAsBoolean() && operations.getAndIncrement() >= operation)
+                                 .mayBeMissed())
         {
             Future<?> running = executor.submit(action);
             while (stuck.hits() == 0 && !running.isDone())
@@ -381,6 +395,76 @@ public class LuceneShardCrashTest
                 else
                     model.assertOpensAt(next);
                 merged |= model.lastCommit.equals(next);
+                assertThat(operation).isLessThan(1000);
+            }
+        }
+        model.engine.close();
+    }
+
+    /**
+     * The merge that the removal of tombstones asks for, crashed before each of its operations on the disk.
+     */
+    @Test
+    public void testCrashDuringAMergeOfRemovedTombstones() throws Exception
+    {
+        AtomicInteger ended = new AtomicInteger();
+        AtomicBoolean merging = new AtomicBoolean();
+        shards = new Shards(new InMemoryMergeExecutor(new MergeGuard()
+        {
+            @Override
+            public boolean tryStart(MergeTask task)
+            {
+                merging.set(true);
+                return true;
+            }
+
+            @Override
+            public void ended(MergeTask task)
+            {
+                merging.set(false);
+                ended.incrementAndGet();
+            }
+        }));
+        Model model = new Model(8, create());
+        for (int kind = 0; kind < 3; kind++)
+        {
+            boolean reached = true;
+            for (int operation = 0; reached; operation++)
+            {
+                // a segment of tombstones where those removed are more than the threshold of the purge, and fewer
+                // than the deletes allowed
+                for (long token = 0; token < 100; token++)
+                {
+                    String version = "v" + model.changes++;
+                    apply(model.engine, tombstone(200 + token, version(version),
+                                                  FieldValue.ofLong(EXPIRATION, token < 19 ? 0 : 1)));
+                    model.documents.put(200 + token, "tombstone " + bytes(version));
+                }
+                model.engine.refresh();
+                model.commit();
+                model.engine.deleteMatching(longRange(EXPIRATION, 0, 0));
+                for (long token = 0; token < 19; token++)
+                    model.documents.remove(200 + token);
+                String next = model.prepareCommit();
+                ShardEngine engine = model.engine;
+                int endedBefore = ended.get();
+                DiskImage image = crashDuring(operation, kind, merging::get, () -> {
+                    engine.refresh();
+                    engine.maybeMerge();
+                    return engine.commit(() -> data(next));
+                });
+                reached = image != null;
+                if (!reached)
+                {
+                    assertThat(ended.get()).isGreaterThan(endedBefore);
+                    image = crash(kind);
+                }
+                engine.close();
+                image.restore();
+                if (reached)
+                    model.assertOpensAt(model.lastCommit, next);
+                else
+                    model.assertOpensAt(next);
                 assertThat(operation).isLessThan(1000);
             }
         }

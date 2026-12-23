@@ -167,9 +167,11 @@ shard is the highest of:
   never less than its `max_document_bytes` + 128 KiB for the key and the overhead, and competes for the rest, so one
   table cannot close the queue of another. `CREATE INDEX` is refused when these minimums would add up to more than that
   half ([section 20](09-OPERATIONS.md)). An entry larger than the space left is taken when its table has nothing queued;
-- the merge backlog: the segments that a merge can still reduce, those below half of `max_segment_size`. The merge
-  policy leaves the larger ones alone, so a large shard is not behind because of them. The term is 100% when the backlog
-  is above 1.5 × the **effective backlog limit** (below), which closes admission, and 0 below.
+- the merge backlog: of the segments that a merge can still reduce, those below half of `max_segment_size`, the ones
+  beyond what the merge policy allows for their bytes; the smallest of them give its bytes. A fully merged shard has
+  none, whatever the size of its flushes, so the backlog measures how far the merges lag. The merge policy leaves the
+  larger segments alone, so a large shard is not behind because of them. The term is 100% when the backlog is above
+  1.5 × the **effective backlog limit** (below), which closes admission, and 0 below.
 
 The queue is **full** at 100% on the first or the third term, or on the second for the shards that hold more than the
 average of it. A serving shard also **counts as full** when its merge backlog passes 3 × the effective backlog limit,
@@ -184,6 +186,9 @@ not serve yet at the limit:
 > (budget in segments − segments that do not count in the backlog) / (3 × serving shards + shards not serving yet),
 > rounded down
 
+The budgets count every segment: those that do not count in the backlog are the large ones and the small ones that the
+merge policy allows.
+
 | Budget | In segments |
 | :--- | :--- |
 | Maps: `max_mapped_files_percent` of the `vm.max_map_count` read at startup. The rest is the reserve for the sstables | divided by 25 maps per segment |
@@ -191,12 +196,13 @@ not serve yet at the limit:
 
 - It is computed at startup, whenever the number of open shards of the node changes, and once a minute, because new
   paths and large segments change it too; the shards of a generation or of a rebuild count as soon as they are open.
-- **It is never below 22**, one more than the small segments a healthy shard can hold (section 6.7). What would add
-  shards for which even 22 does not fit is refused: `CREATE INDEX`, by the coordinator after checking its own node; a
-  split; a generation build and a rebuild beside a serving shard, with an error that names the two budgets, what each
-  needs and what it has. They must fit while they are built, with the large segments of the shards they replace, and
-  once they serve. Existing shards are still opened, and the initial shards and the replacements of lost shards created
-  ([section 12](05-BUILDS-LIFECYCLE.md)); the node then reports `ShardLimitReached`, and logs a warning at startup.
+- **It is never below 10**, a margin over the lag of the merges of the lowest tiers: with a lower limit, that lag
+  would close admission (section 6.7). What would add shards for which even 10 does not fit is
+  refused: `CREATE INDEX`, by the coordinator after checking its own node; a split; a generation build and a rebuild
+  beside a serving shard, with an error that names the two budgets, what each needs and what it has. They must fit while
+  they are built, with the large segments of the shards they replace, and once they serve. Existing shards are still
+  opened, and the initial shards and the replacements of lost shards created ([section 12](05-BUILDS-LIFECYCLE.md)); the
+  node then reports `ShardLimitReached`, and logs a warning at startup.
 - The metric `MergeBacklogLimit` gives the value. Section 6.7 has it for the reference nodes.
 
 Live entries of a full shard are lost to it: write entries are dropped with a gap, refresh entries as for a full space.
@@ -208,9 +214,9 @@ Once what is already queued has been applied, no new segment is made until the m
 - **A shard that does not serve yet**, of a generation under construction or built beside a serving shard, counts as
   full above the effective limit itself, until it is back at it. Live entries beyond that leave a gap, which the build
   repairs ([section 9.1](05-BUILDS-LIFECYCLE.md)). Its windows wait as said above and go on: they do not fail, or the
-  segments of a build could make its own windows fail again and again. The wait ends: with its merges done a shard is
-  under the limit, which is never below 22 (section 6.7), and the merges are asked for as below. They need a share of
-  the merge rate: a build stands still while live merges take the share of builds (section 6.7).
+  segments of a build could make its own windows fail again and again. The wait ends: with its merges done a shard has
+  no backlog, and the merges are asked for as below. They need a share of the merge rate: the merges of a build do not
+  start while a live merge of a shard above the limit waits or runs in the same data directory (section 6.7).
 - **A full shard holds no build thread.** No window is started for a full shard; a window that meets one that serves
   gives its thread back, and the slice stays pending. Otherwise a few full shards would stop the builds of all the
   others.
@@ -791,12 +797,12 @@ Estimates per document, to be measured:
 | :--- | :--- |
 | Parse 1 KB | 3–10 µs |
 | Per indexed value | 0.3–1 µs |
-| Lookup | a map probe; one bloom probe per segment (30–60), about 0.1 µs each; about one term seek and one doc-value read for an existing key |
+| Lookup | a map probe; one bloom probe per segment (up to about 75), about 0.1 µs each; about one term seek and one doc-value read for an existing key |
 | Delete of the replaced document | at the next refresh, one ceiling seek per segment, without the bloom filter: about 0.4–0.5 µs per segment for each update of a present key (section 6.3) |
 | Whole write entry, 1 KB and 20 paths | 60–150 µs of indexer time, against 20–50 µs for the base write: 2 to 8 times the CPU of the base write in total |
 | Whole write entry, 4 KB and 200 values | 0.3–0.5 ms: 7 to 26 times in total |
 | Refresh entry | the same, plus a base read through every overlapping sstable: 0.1–0.5 ms from the page cache, several disk reads otherwise |
-| Merges, in the background | each byte rewritten 3–4 times across the tiers, plus the rewrites that reclaim replaced versions: about 5 more at 20% tolerated deletions for a uniform update workload |
+| Merges, in the background | bytes written by merges per byte flushed, estimated, to be measured: 2.0–3.8 for inserts, 2.5–4.2 with half updates, 3.0–5.3 for uniform updates at a constant size, 3.1–5.0 with a third deletes, 5.7–9.3 with half updates and half deletes, purge included; the higher figures with flushes of 2 MiB |
 
 - 20,000 documents per second per node of the second reference need 6 to 10 indexer threads.
 - **Ceiling per shard**: one thread applies about 7,000 to 16,000 reference documents per second, or 2,000 to 3,000
@@ -804,43 +810,54 @@ Estimates per document, to be measured:
   node has left.
 - Changed vectors are bounded separately, by graph construction ([section 14.2](07-SEARCH.md)).
 
-**Merge throughput is what bounds sustained ingest.** Index bytes written per second ≈ ingest bytes × (tier rewrites +
-rewrites for deletions): 20,000 documents per second at 2.2 KB of index each is 44 MB/s of new segments, then 130 to
-180 MB/s of merge writes for inserts and 350 to 400 MB/s for a uniform update workload. The merge rate limit is the
-index's own, not the compaction throughput; its default is derived per data directory from the storage type, with a
-guaranteed share for live merges and the rest for builds, splits and rebuilds ([section 20](09-OPERATIONS.md)). With
-one NVMe directory the defaults (400 MiB/s, `merge_live_share` 60%) sustain that insert rate during a build; the
-update rate needs more directories, a higher limit, or a higher `deletes_percent_allowed` (5 to 50), which trades disk
-for merge work.
+**Merge throughput is what bounds sustained ingest.** Index bytes written per second ≈ ingest bytes × the bytes that
+merges write per byte flushed, estimated at 2 to 4 for inserts, 3 to 5.5 for uniform updates and up to 9 with half
+updates and half deletes, the higher figures with small flushes (to be measured, with the CPU of merges). At 20,000
+documents per second and 2.2 KB of index each that is 90 to 170 MB/s for inserts, 130 to 230 MB/s for uniform updates
+and up to 400 MB/s for the mix. The merge rate limit is the index's own, not the compaction throughput; its default is
+derived per data directory from the storage type, with a guaranteed share for live merges and the rest for builds,
+splits and rebuilds ([section 20](09-OPERATIONS.md)). With one NVMe directory the defaults (400 MiB/s,
+`merge_live_share` 60%) give live merges about 250 MB/s during a build: by these estimates enough for inserts, at the
+limit for updates, and short for a mix of updates and deletes; more directories, a higher limit, or a higher
+`deletes_percent_allowed` (5 to 50), which trades disk for merge work, raise it.
 
 When live merges fall behind, segments accumulate. Above the effective backlog limit of a shard (section 6.3; at most
-`max_merge_backlog_segments`, default 100, against 30 to 60 segments in steady state) live merges also take the share of
-builds, and builds into the shard wait; above 1.5 times that, the backlog counts as full pressure and closes admission;
-above 3 times, the shard takes no entry until it is under 1.5 times again. Only segments below half of
-`max_segment_size` count.
+`max_merge_backlog_segments`, default 100) no merge that is not live starts in its data directory, except those of
+shards above the limit, which reduce their backlog too, so its live merges get the whole rate once the running ones
+have ended, and builds into the shard wait; above 1.5 times that, the backlog
+counts as full pressure and closes admission; above 3 times, the shard takes no entry until it is under 1.5 times
+again. The backlog counts the small segments beyond what the merge policy allows for their bytes (section 6.3), so a
+fully merged shard has none. Outside the backlog a shard holds its large segments and the small ones that the merge
+policy allows for their bytes: up to about 51 in a shard of 64 GiB with flushes of 2 MiB and 35 to 44 with flushes of
+16 MiB, of which 9 to 15 large; 25 to 33 in a small shard of 1 to 8 GiB. At 2.5 times its target a shard holds 54 to
+76 segments with 5 GiB segments, up to 42 of them small, more with flushes below 2 MiB; with 1 GiB segments, up to
+about 235. These figures are estimates, to be measured in phase 1.
 
 **The effective limit of some nodes**, with every serving shard at 3 times its limit (estimates: 25 maps per segment,
-0.5 to 1 MB of reader state per segment with 200 paths and 0.1 MB with 20, 20 large segments in a shard of 64 GiB, none
-in a small one):
+0.5 to 1 MB of reader state per segment with 200 paths and 0.1 MB with 20; outside the backlog, 51 segments in a shard
+of 64 GiB and 25 in a small shard, as above with flushes of 2 MiB; where flushes of 16 MiB, 35 per shard of 64 GiB,
+change the result, it is given too):
 
 | Node | Effective limit | The node then holds |
 | :--- | :--- | :--- |
-| 31 GB heap, 30 shards of 200 paths, 1,048,575 maps | 37 to 81, from the heap | 3.9 GB of reader state; with the budgets, the memtables and Cassandra's requests about 22 of the 31 GB. 98,000 to 197,000 maps |
-| The same node during a generation build, 1 MB per segment: 30 shards serve, 30 do not yet | 28 at the start, 23 when the new shards have their large segments; 56 to 61 with 0.5 MB | 3.9 GB of reader state |
-| 31 GB heap, 124 shards of 20 paths, 1,048,575 maps | 83, from the maps | 834,000 maps, 3.3 GB of reader state |
-| 31 GB heap, 32 tables of 8 small shards, 20 paths, 1,048,575 maps | 43, from the maps | 826,000 maps, 3.2 GB |
-| 4 GB heap, 16 small shards of 20 paths, 65,530 maps (the default of Linux) | 43, from the maps | 52,000 maps, 0.2 GB |
-| 31 GB heap, 30 shards of 200 paths, 65,530 maps | 22: **does not fit**, room for 24 shards | 64,500 maps, above the budget of 52,000 |
-| 31 GB heap, 32 tables of 8 small shards, 200 paths | 22: **does not fit**, room for 60 to 120 shards: the 8th to the 16th table is refused | a node that already has the 256: 8 to 16 GB of reader state |
+| 31 GB heap, 30 shards of 200 paths, 1,048,575 maps | 27 to 71, from the heap | 3.9 GB of reader state; with the budgets, the memtables and Cassandra's requests about 22 of the 31 GB. 99,000 to 198,000 maps |
+| The same node during a generation build, 1 MB per segment: 30 shards serve, 30 do not yet | would be 17 at the start and 7 once the new shards have their large segments: **does not fit**, so the build is refused when it is asked for (21 and 15 with flushes of 16 MiB); 40 to 50 with 0.5 MB | 3.9 GB of reader state |
+| 31 GB heap, 124 shards of 20 paths, 1,048,575 maps | 73, from the maps | 837,000 maps, 3.3 GB of reader state |
+| 31 GB heap, 32 tables of 8 small shards, 20 paths, 1,048,575 maps | 35 (32 with 33 small segments per shard), from the maps | 832,000 maps, 3.3 GB |
+| 4 GB heap, 16 small shards of 20 paths, 65,530 maps (the default of Linux) | 35, from the maps | 52,000 maps, 0.2 GB |
+| 31 GB heap, 30 shards of 200 paths, 65,530 maps | 10: **does not fit**, room for 25 shards (with flushes of 16 MiB it fits, at 11) | 60,750 maps, above the budget of 52,400 |
+| 31 GB heap, 32 tables of 8 small shards, 200 paths | 10: **does not fit**, room for 72 to 144 shards: the 10th to the 19th table is refused | a node that already has the 256: 7 to 14 GB of reader state |
 
 - The reader state per segment is an estimate, 0.5 to 1 MB with 200 paths, and decides the rows limited by the heap; it
   is one of the measurements of phase 1.
 - What is already queued when a shard becomes full adds about 2 segments to it. The reserve for the sstables covers
   their maps.
-- **The floor of 22** is the largest number of small segments that a fully merged shard holds, plus one. With a lower
-  limit its builds would wait with no merge left to do, and its admission would close. The figure, 21, was measured with
-  Lucene 9.8 and the settings of the merge policy on a model with sizes 1:1000, for `max_segment_size` of 1 and 5 GiB;
-  the measurements of phase 1 confirm or change it.
+- **The floor of 10** is a margin over the lag of the merges of the lowest tiers: a shard whose merges keep up has a
+  backlog of 0 to 2 between lookups, and a lower limit would close admission on that lag. It does not depend on the
+  small segments that a fully merged shard holds, which grow as its flushes get smaller: the budgets count those apart.
+- **A generation build that does not fit is refused** when it is asked for, as in the second row with 1 MB of reader
+  state per segment, with the error of section 6.3. The operator gives the node a larger heap, uses fewer dedicated
+  paths, or makes room by moving indexed tables or token ranges to other nodes, and then asks for the build again.
 - **A node that does not fit at the floor is not protected.** Its shards are opened and the metric and the startup
   warning report it, but when all of them fall behind it can pass its budgets, as in the last two rows, until `mmap`
   fails or the heap is exhausted. The operator raises `vm.max_map_count` to 1,048,575, gives it a larger heap, or keeps
@@ -860,7 +877,7 @@ million documents, 30 shards):
 | :--- | :--- | :--- |
 | Budgets: indexer queues, Lucene indexing buffers, version maps, search and aggregation space, vector budgets when a vector index exists | settings; [section 20](09-OPERATIONS.md) has the one table with their sum, without and with vectors | |
 | Memtables (not the index's) | a quarter of the heap by default | 7.8 GB |
-| Live-document bitsets | 2 bits per document per open reader generation, cloned when a segment receives a deletion after a refresh (a 5 GiB segment: about 0.6 MB per clone, at most one per segment per refresh). **Grows with the index**: the accepted exception. With vectors, also the live set of the vector stores, one bit per stored vector: 20 MB for 125 million. Metric: `LiveDocsBytes` | 0.2–0.8 GB |
+| Live-document bitsets | 2 bits per document per open reader generation, cloned when a segment receives a deletion after a refresh (a 5 GiB segment: about 0.6 MB per clone, at most one per segment per refresh). **Grows with the index**: the accepted exception. With vectors, also the live set of the vector stores, one bit per stored vector: 20 MB for 125 million. The merge policy also keeps the positions of the tombstones of every segment with deletes, up to 1 bit per document: 125 MB per billion documents on the node. Metric: `LiveDocsBytes`, which counts all three | 0.2–0.9 GB |
 | Parsed trees and descriptions of the indexer threads | at most `parse_space` (section 6.3), 2.9% of the heap, or one document that is larger: 459 MB with the limits at their maximum, 572 MB with references of 8 bytes | at most 1.0 GB |
 | Parsed trees of validation on the coordinator | the same for its own space, without descriptions; the largest tree is 146 MB, 166 MB with references of 8 bytes | at most 1.0 GB |
 | Reader state | per segment and field: 0.5–1 MB per segment with 200 dedicated paths, about a tenth of that with 20; about 50 MB per shard with 200; doubled during a generation build. The example is for 200 | 1.5–3 GB |
@@ -879,10 +896,12 @@ a vector search executor. Off-heap: shards are memory-mapped and compete with ss
 ([section 18.3](08-SCALABILITY.md)). The bloom filter of `_pk` of each segment that a flush, a merge, a build or a split
 writes is built in native memory, 2 bytes per document, and freed when the segment is written or given up; it is
 read in place from the mapped file, and an input that is not mapped (not the case in production) has its filters
-copied to the heap. The documents of a segment are bounded by `max_segment_size` and by the index bytes of a
-document, at least the 100 bytes of its key and version ([section 18.1](08-SCALABILITY.md)): at most about 54
-million in 5 GiB, a filter of about 107 MB, times `merge_threads` (1.7 GB with 16). Lucene's own limit, 2^31
-documents, would be 4 GB: only a merge that ignores `max_segment_size` comes near it.
+copied to the heap. The documents of a merge are bounded by `max_segment_size` at 100 bytes each, the key and version
+of a document ([section 18.1](08-SCALABILITY.md)): the merge policy counts every document at least that much, so a
+merge of tombstones, which are smaller, holds no more documents (section 8.1). That is at most about 54 million in
+5 GiB, a filter of about 107 MB. One merge thread runs only merges of at most 256 MiB, a filter of about 5 MB, so the
+merges take at most (`merge_threads` − 1) × 107 MB + 5 MB: 0.1 GB with the 2 threads of 8 cores, 1.6 GB with 16.
+Lucene's own limit, 2^31 documents, would be 4 GB: only a merge that ignores `max_segment_size` comes near it.
 
 ## 7. TTL and tombstones
 
@@ -958,21 +977,39 @@ What happens in the base table without telling the index:
     cannot race a live write; the tombstone keeps the document's `_ver`, `_pb`, `_epoch` and `_late`;
   - **purgeable documents** in the window are deleted by query on the purge condition of section 7. A document matches
     by its own fields, so the pass cannot hit a newer version; their vector ids stop being live at the refresh that
-    follows ([section 14.2](07-SEARCH.md));
-  - it asks for a merge of the segments whose purgeable soft deletes exceed `purge_merge_threshold_percent`.
+    follows ([section 14.2](07-SEARCH.md)).
+
+  The merge policy then gives the space back: at every merge lookup it merges alone a segment whose removed tombstones
+  take more than `purge_merge_threshold_percent` of its bytes, each counted at the average bytes of a document of the
+  segment and at most 100. There is one such merge per shard at a time, of the segment with the largest share, so the
+  tombstones that a window removes from segments of every tier are not all rewritten at once; the other deletes are
+  left to the tiers.
 - **No purge runs in a shard that is being built from nothing** for anything newer than the build's start, and rule 1
   of section 6.2 is off there: the scan could otherwise index an old row over a deletion that was purged meanwhile.
   The purge starts when the build has ended. A purgeable deletion found by the scan still removes a stored document it
   wins over. An incremental build does not suspend the purge: rule 1 and rule 7 cover it.
-- The merge policy is the index's own: it wraps Lucene's soft-delete retention policy, caches the retained counts per
-  segment and deletes generation (Lucene's recomputes them with a query at every call), excludes hard-deleted
-  tombstones from them (after a split or a cleanup they would otherwise never trigger a merge), and adds the purge
-  trigger.
+- The merge policy is the index's own. It replaces Lucene's soft-delete retention policy: its merges keep the
+  tombstones that are not removed. It counts a removed tombstone as a delete to merge, so a segment where only
+  tombstones were removed is merged, and one with nothing left is dropped (after a split or a cleanup they would
+  otherwise never trigger a merge). It reads the positions of the tombstones of a segment once, since they never move,
+  keeps the counts per segment, delete count and set of hard deletes, and adds the purge trigger.
+- **The size of a segment**, for the tiers and for the space that a merge reserves, is Lucene's proration of its bytes
+  by its documents, with the removed tombstones left out of the proportion, since a tombstone is much smaller than a
+  document; every document counts at least 100 bytes. It is an estimate, not a bound: documents larger than the average
+  of their segment, or files that do not grow with the documents, make a merge write more. The guard of the merges
+  therefore compares what a merge has written with what it reserved.
 - Merges keep the token sort; they take Lucene's sorted merge path, whose CPU cost is part of the measurements.
 - **Rate and threads.** `merge_threads` and `merge_throughput` are the index's own ([section 20](09-OPERATIONS.md)),
   with one limiter per data directory. The merges that mostly give back the space of the other parts after a split, and
-  forced merges, do not have the live share. Index merges and sstable compaction reserve disk space from the same
-  accounting of the data directory, so the two cannot both count the same free space.
+  forced merges, do not have the live share. The tables take turns, one merge each. Within a table the live merges of
+  a shard above the effective backlog limit go first, then a merge passed over 8 times for another of its table, the
+  oldest first, then the smallest; while merges of both of the first two kinds wait, they take every other turn. So
+  every merge of a table starts after at most 8 others of its table, then at most two for itself and for each merge
+  passed over that often before it. One thread runs only merges of at most 256 MiB. A merge pauses for its rate only
+  once it is 5 ms ahead, since a shorter sleep can last a whole millisecond, so it can be up to 10 ms of its rate
+  ahead; a merge that waits sees a change of the rate within 50 ms, and what it owes is then counted at the new rate.
+  Index merges and sstable compaction reserve disk space from the same accounting of the data directory, so the two
+  cannot both count the same free space.
 
 ### 8.2 Operations
 

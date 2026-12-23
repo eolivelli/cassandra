@@ -38,7 +38,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
+
+import com.google.common.util.concurrent.Uninterruptibles;
 
 import org.apache.commons.io.FileUtils;
 import org.junit.After;
@@ -107,6 +110,8 @@ public abstract class ShardEngineTester
     protected ShardEngine.Factory factory;
     private final List<AutoCloseable> opened = new ArrayList<>();
 
+    protected static final int DELETES_PERCENT_ALLOWED = 20;
+    protected static final int PURGE_MERGE_THRESHOLD_PERCENT = 10;
     protected volatile long maxSegmentBytes = 5L << 30;
     protected volatile long maxBufferedBytes = 64L << 20;
     protected final Guard guard = new Guard();
@@ -158,13 +163,13 @@ public abstract class ShardEngineTester
         @Override
         public int deletesPercentAllowed()
         {
-            return 20;
+            return DELETES_PERCENT_ALLOWED;
         }
 
         @Override
         public int purgeMergeThresholdPercent()
         {
-            return 10;
+            return PURGE_MERGE_THRESHOLD_PERCENT;
         }
 
         @Override
@@ -1504,15 +1509,9 @@ public abstract class ShardEngineTester
         assertThat(refreshed.diskBytes()).isPositive();
         assertThat(refreshed.readerStateBytes()).isPositive();
         assertThat(refreshed.documentLimit()).isGreaterThan(1_000_000_000L);
-        assertThat(refreshed.backlogSegments()).isEqualTo(1);
-        assertThat(refreshed.backlogBytes()).isEqualTo(refreshed.diskBytes());
-
-        // a change of the setting reaches the open engine: the segment is not below half of the maximum any more
-        maxSegmentBytes = 2;
-        assertThat(engine.statistics().segments()).isEqualTo(1);
-        assertThat(engine.statistics().backlogSegments()).isZero();
-        assertThat(engine.statistics().backlogBytes()).isZero();
-        maxSegmentBytes = 5L << 30;
+        // the merge policy allows one segment
+        assertThat(refreshed.backlogSegments()).isZero();
+        assertThat(refreshed.backlogBytes()).isZero();
 
         guard.decision = task -> false;
         apply(engine, replace(1, version("b")), DocumentUpdate.remove(key(2)));
@@ -1534,6 +1533,37 @@ public abstract class ShardEngineTester
         ShardStatistics opened = open("shard").statistics();
         assertThat(opened.liveDocuments()).isEqualTo(1);
         assertThat(opened.tombstones()).isEqualTo(1);
+    }
+
+    @Test(timeout = 60_000)
+    public void testBacklogIsTheExcessOverWhatTheMergePolicyAllows() throws Exception
+    {
+        guard.decision = task -> false;
+        ShardEngine engine = create("shard");
+        for (long token = 0; token < 12; token++)
+        {
+            apply(engine, replace(token));
+            engine.refresh();
+        }
+        ShardStatistics statistics = engine.statistics();
+        assertThat(statistics.segments()).isEqualTo(12);
+        // ten small segments are allowed whatever their bytes; the backlog counts the smallest of the others
+        assertThat(statistics.backlogSegments()).isEqualTo(2);
+        assertThat(statistics.backlogBytes()).isPositive().isLessThan(statistics.diskBytes() / 5);
+
+        // a change of the setting reaches the open engine: no segment is below half of the maximum any more
+        maxSegmentBytes = 2;
+        assertThat(engine.statistics().backlogSegments()).isZero();
+        assertThat(engine.statistics().backlogBytes()).isZero();
+        maxSegmentBytes = 5L << 30;
+
+        guard.decision = task -> true;
+        engine.maybeMerge();
+        awaitMerges(engine);
+        engine.refresh();
+        assertThat(engine.statistics().segments()).isLessThan(12);
+        assertThat(engine.statistics().backlogSegments()).isZero();
+        assertThat(tokens(engine)).hasSize(12);
     }
 
     @Test
@@ -1582,7 +1612,6 @@ public abstract class ShardEngineTester
         assertThat(tokens(engine)).isEmpty();
         assertThat(engine.statistics().heldDocuments()).isEqualTo(300);
         assertThat(engine.statistics().segments()).isPositive();
-        assertThat(engine.statistics().backlogSegments()).isPositive();
         assertThat(engine.statistics().diskBytes()).isGreaterThan(maxBufferedBytes);
 
         // the setting is read again
@@ -1658,7 +1687,7 @@ public abstract class ShardEngineTester
         }
     }
 
-    protected static final String REMOVED_DOCUMENTS = "removed documents";
+    private static final String REMOVED_DOCUMENTS = "removed documents";
 
     private static void assertReclaimed(ShardEngine engine, long held) throws IOException
     {
@@ -1682,17 +1711,28 @@ public abstract class ShardEngineTester
         }
     }
 
-    private static void awaitMerges(ShardEngine engine)
+    protected static void awaitMerges(ShardEngine engine)
     {
-        while (engine.hasPendingMerges())
-            Thread.yield();
+        await(() -> !engine.hasPendingMerges(), "the merges of the shard");
     }
 
     /** A merge is stopped or ended for its engine before the executor and the guard are done with it. */
     private void awaitExecutor()
     {
-        while (!merges.merges().isEmpty())
-            Thread.yield();
+        await(() -> merges.merges().isEmpty(), "the merges of the executor");
+    }
+
+    /**
+     * Polls the condition every 10 ms, and fails after a minute.
+     */
+    protected static void await(BooleanSupplier condition, String what)
+    {
+        long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(1);
+        while (!condition.getAsBoolean())
+        {
+            assertThat(System.nanoTime() - deadline).as("waiting for " + what).isNegative();
+            Uninterruptibles.sleepUninterruptibly(10, TimeUnit.MILLISECONDS);
+        }
     }
 
     @Test(timeout = 60_000)

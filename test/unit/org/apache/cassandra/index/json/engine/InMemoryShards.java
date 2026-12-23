@@ -122,7 +122,10 @@ public class InMemoryShards implements ShardEngine.Factory
         for (long generation : generations.subList(0, generations.size() - 1))
             Files.deleteIfExists(file(directory, generation));
         last.mayBeCopied = true;
-        return new InMemoryShardEngine(this, directory, generations.get(generations.size() - 1), last, role);
+        InMemoryShardEngine engine = new InMemoryShardEngine(this, directory, generations.get(generations.size() - 1),
+                                                             last, role);
+        engine.maybeMerge();
+        return engine;
     }
 
     @Override

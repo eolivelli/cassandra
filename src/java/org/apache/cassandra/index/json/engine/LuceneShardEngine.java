@@ -200,8 +200,9 @@ final class LuceneShardEngine implements ShardEngine
 
     static LuceneShardEngine open(LuceneShards shards, ShardDirectory directory, ShardRole role) throws IOException
     {
+        // a shard left with many segments merges them without waiting for a write
         return open(shards, directory, IndexWriterConfig.OpenMode.APPEND, role, LuceneShardEngine::readLastCommit,
-                    engine -> {});
+                    engine -> engine.merges.find());
     }
 
     /**
@@ -878,19 +879,9 @@ final class LuceneShardEngine implements ShardEngine
             // the last number stays
         }
         long[] segmentBytes = merges.segmentBytes();
-        long half = shards.settings.maxSegmentBytes() / 2;
         long diskBytes = 0;
-        long backlogSegments = 0;
-        long backlogBytes = 0;
         for (long bytes : segmentBytes)
-        {
             diskBytes += bytes;
-            if (bytes < half)
-            {
-                backlogSegments++;
-                backlogBytes += bytes;
-            }
-        }
         View current = view;
         return new ShardStatistics.Builder()
                    .liveDocuments(current.liveDocuments)
@@ -900,10 +891,10 @@ final class LuceneShardEngine implements ShardEngine
                    .documentLimit(IndexWriter.MAX_DOCS)
                    .segments(segmentBytes.length)
                    .diskBytes(diskBytes)
-                   .backlogSegments(backlogSegments)
-                   .backlogBytes(backlogBytes)
+                   .backlogSegments(merges.backlogSegments())
+                   .backlogBytes(merges.backlogBytes())
                    .readerStateBytes(current.readerStateBytes)
-                   .liveDocsBytes(current.liveDocsBytes)
+                   .liveDocsBytes(current.liveDocsBytes + merges.tombstonePositionsBytes())
                    .bufferedBytes(lastBufferedBytes)
                    .build();
     }
