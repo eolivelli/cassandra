@@ -36,9 +36,10 @@ artifact and no build step.
   engine package uses `org.apache.lucene`. Documents and queries are described outside the package without Lucene
   types; the engine translates them into Lucene documents and queries, the two query classes of
   [section 5.3](03-CQL.md) included.
-- The index's own formats (the `_pk` postings format and the version doc values format) are registered by SPI in
-  this fork's `META-INF/services` files, under names that start with `JsonIndex`: they live in the same registry as
-  the codecs SAI uses. The `dtest-jar` needs a change for that ([section 13](10-PROJECT.md), C36).
+- The index's own format, the postings format of `_pk` (`JsonIndexKey1`), is registered by SPI in this fork's
+  `META-INF/services` file: it lives in the same registry as the codecs SAI uses. The version doc values are a second
+  instance of Lucene's own format, under its stock name. The `dtest-jar` needs a change for that
+  ([section 13](10-PROJECT.md), C36).
 - Lucene is shared inside the JVM, so the index changes no process-wide state of it: no default query cache or
   caching policy set on `IndexSearcher`, no system property of `MMapDirectory`. It sets what it needs on its own
   writers, searchers and directories.
@@ -54,7 +55,9 @@ needs the same step as a Lucene upgrade.
 ### 19.2 The format version
 
 `major.minor`, starting at `1.0` at the first release. It covers the journal, the document model, the Lucene codec
-and the index's own per-field formats, and the analyzer implementations.
+and the index's own per-field format, and the analyzer implementations. The codec is `Lucene95`; the index's own format
+is a per-field format found by its name. The version of a per-field format's files is part of the format version: a
+newer one is refused with `UNSUPPORTED_FORMAT`, a damaged one is corruption.
 
 **The vector stores are not part of it.** They have a `major.minor` version of their own, which covers their files and
 the jvector file version, is recorded in the manifest of each store ([section 14.2](07-SEARCH.md)) and is frozen at the
@@ -66,7 +69,8 @@ release that ships vector search. Format `1.0` of the index only reserves the fi
   major that **created** each shard.
 - **The format written never changes by itself.** A node writes the format its journal records, whatever release it
   runs. A new journal records the highest format of the release that creates it.
-- The index's own per-field formats keep a reader for their previous version.
+- The index's own per-field format keeps a reader and a writer for its previous version: a node writes the version of
+  the format its journal records.
 - A generation records the version of the analyzers it was built with; its index and its queries use that version.
 - **Settings are not part of the format.** A name in the journal's overrides that the running release does not know is
   kept and ignored, with a warning, so that a node can go back to an older release of the same format.
@@ -131,7 +135,7 @@ step has to respect, found by the same experiment and in the 9.8 jars:
 | :--- | :--- |
 | Classes under `META-INF/versions/` (19, 20 and 21 in 9.8) | relocated too, and `Multi-Release: true` kept: as built by the default tooling the jar fails on JDK 21 |
 | Class names held in strings (the memory-mapping provider, the vectorization provider and its list of allowed callers) | relocated too |
-| Service files | renamed and rewritten; those of the three jars that have the same name are concatenated. The index's own formats are registered under the relocated names as well |
+| Service files | renamed and rewritten; those of the three jars that have the same name are concatenated. The index's own format is registered under the relocated name as well |
 | Resources (stop word lists) | moved with their package |
 | `module-info` | dropped |
 | System properties of Lucene | renamed by the relocation: one more reason to set everything through the API |
@@ -400,7 +404,7 @@ What an operator has to know, in one place; the runbook is written with the firs
 | :--- | :--- |
 | Density | up to 1 billion documents per node with every query shape; the sizing rule is in [section 18.1](08-SCALABILITY.md) |
 | Disk headroom | on each data directory: twice the shard being split (up to 160 GiB each) + `max_segment_size` × `merge_threads` + sstable compaction + the sstables kept while pending (at most `build_threads` × `build_window_bytes`) + 2 × `min_free_space`, below which builds pause. On a node that builds a generation: a second copy of the Lucene side (checked before the build starts; a build that runs out of space pauses). Vector stores: 1.4 × the live vectors ([section 14.2](07-SEARCH.md)), which covers dead vectors, logs and compaction outputs beside their inputs. Each retained snapshot that includes the index: up to a full copy of it |
-| Memory | about 100 bytes of page cache per document for keys and versions, out of RAM − heap − `memtable_offheap_space` − `file_cache_size` − locked vector codes, beside what sstables need ([section 18.1](08-SCALABILITY.md)); heap as section 20. `RLIMIT_MEMLOCK` unlimited, or at least `vector_codes_space`. Vector searches use direct memory: 20 MB with 64 threads, 72 MB with `traversal_codes: disk` |
+| Memory | about 100 bytes of page cache per document for keys and versions, out of RAM − heap − `memtable_offheap_space` − `file_cache_size` − locked vector codes, beside what sstables need ([section 18.1](08-SCALABILITY.md)); heap as section 20. `RLIMIT_MEMLOCK` unlimited, or at least `vector_codes_space`. Vector searches use direct memory: 20 MB with 64 threads, 72 MB with `traversal_codes: disk`. The bloom filters of the segments being written use native memory: about 107 MB per 5 GiB segment, times `merge_threads` ([section 6.7](04-WRITE-PATH.md)) |
 | Before the first JSON index | (1) `storage_compatibility_mode` at `UPGRADING` or `NONE` on every node: the shipped `cassandra.yaml` says `HCD_1`, with which `CREATE INDEX` is rejected. It is a rolling restart that ends the possibility to go back to the 4.x line, with or without an index. (2) `memtable_flush_writers` at least 2: the default is 1 with several data directories, and every flush of an indexed table would hold the flushes of all tables during its commits ([section 6.5](04-WRITE-PATH.md)). (3) `json_index.allow_create` |
 | Several datacenters | `system_distributed` with `NetworkTopologyStrategy` in every datacenter before the first path index: it is created with `SimpleStrategy`, which can put all the replicas of a build record in one datacenter (a warning at `CREATE INDEX`). Changes of the record are lightweight transactions at `SERIAL` with `QUORUM`, which need a majority across the datacenters ([section 9.4](05-BUILDS-LIFECYCLE.md)) |
 | CPU during a generation build | live writes are indexed twice, plus the scan: start one only when the indexer threads are busy less than half of the time and live merges use less than half of `merge_throughput` |

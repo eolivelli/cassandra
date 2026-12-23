@@ -409,9 +409,13 @@ between the two steps):
 **Update.** Deleting the old document and adding the new one must be **one atomic operation**: a commit or a refresh
 between two separate calls could expose, or after a crash persist, a key with no document. The indexer uses Lucene's
 `updateDocuments` with a delete term on `_pk` (a delete query on the term and the full key for hashed keys), which
-Lucene guarantees atomic for readers and commits. The delete is resolved by Lucene through the same bloom-filtered
-postings. A deletion writes a **tombstone document**: system fields only, with `_vord` −1 for each vector index,
-soft-deleted from the start.
+Lucene guarantees atomic for readers and commits. Lucene resolves the delete terms of a refresh with a sorted ceiling
+seek per segment, which the bloom filter cannot answer: each update costs about 0.4 to 0.5 µs per segment at the next
+refresh, whatever the filter says (measured with 2 million documents: 12 µs per update against 4 µs per add with one
+segment, 28 µs against 2.6 µs with 50). When the lookup has proved the key absent there is nothing to delete, and the
+document is added without a delete term; for a present key, a delete term and a delete query on the key are measured
+before one is chosen. A deletion writes a **tombstone document**: system fields only, with `_vord` −1 for each vector
+index, soft-deleted from the start.
 
 **Merges never run on indexer or flush threads.** Each shard's writer has a merge scheduler that only submits to the
 node-wide merge executor and never stalls its caller; back-pressure comes from the shard's own backlog of segments,
@@ -722,6 +726,7 @@ clean.
 | Tragic `IndexWriter` event, a failed commit or merge, corruption found by a search, a thread without progress for `shard_stall_timeout`, the document limit of a shard | the **shard** is failed |
 | Low disk space | below |
 | I/O error on the index files | the shard is failed; a real disk error also goes to the disk failure policy. A checksum or format error in an index file does not |
+| Damaged key or version files | Lucene checks the full checksum of the terms and doc values files only in a merge and in `verify`; when a segment is opened it checks their headers and footers (the filter file of `_pk` is checked whole). Until the check, a damaged block of `_pk` can hide a key, and its update becomes a duplicate document; a damaged `_ver` can make the index skip a write. After a restart the key and version files of every segment of the last commit are verified in the background, rate-limited like merges; a mismatch fails the shard as corrupt, and it is rebuilt. The segments written since the start are checked by their merges. The window is the time from the damage to that check |
 | The journal cannot be written | the indexes of the table are not queryable; the base table is not affected ([section 9.3](05-BUILDS-LIFECYCLE.md)) |
 
 - **A failed shard** is a mark in memory and in the journal; its writer is closed asynchronously (closing waits for
@@ -786,7 +791,8 @@ Estimates per document, to be measured:
 | :--- | :--- |
 | Parse 1 KB | 3–10 µs |
 | Per indexed value | 0.3–1 µs |
-| Lookup | a map probe; one bloom probe per segment (30–60); about one term seek and one doc-value read for an existing key |
+| Lookup | a map probe; one bloom probe per segment (30–60), about 0.1 µs each; about one term seek and one doc-value read for an existing key |
+| Delete of the replaced document | at the next refresh, one ceiling seek per segment, without the bloom filter: about 0.4–0.5 µs per segment for each update of a present key (section 6.3) |
 | Whole write entry, 1 KB and 20 paths | 60–150 µs of indexer time, against 20–50 µs for the base write: 2 to 8 times the CPU of the base write in total |
 | Whole write entry, 4 KB and 200 values | 0.3–0.5 ms: 7 to 26 times in total |
 | Refresh entry | the same, plus a base read through every overlapping sstable: 0.1–0.5 ms from the page cache, several disk reads otherwise |
@@ -870,7 +876,13 @@ SAI, so its process-wide default is not touched); filters are mostly per query (
 Threads: indexer threads; a commit executor; one merge executor for all tables; one build executor (not the shared
 index-build executor, which SAI and repair streams need); a search executor; with vectors, the graph build threads and
 a vector search executor. Off-heap: shards are memory-mapped and compete with sstables for the page cache
-([section 18.3](08-SCALABILITY.md)).
+([section 18.3](08-SCALABILITY.md)). The bloom filter of `_pk` of each segment that a flush, a merge, a build or a split
+writes is built in native memory, 2 bytes per document, and freed when the segment is written or given up; it is
+read in place from the mapped file, and an input that is not mapped (not the case in production) has its filters
+copied to the heap. The documents of a segment are bounded by `max_segment_size` and by the index bytes of a
+document, at least the 100 bytes of its key and version ([section 18.1](08-SCALABILITY.md)): at most about 54
+million in 5 GiB, a filter of about 107 MB, times `merge_threads` (1.7 GB with 16). Lucene's own limit, 2^31
+documents, would be 4 GB: only a merge that ignores `max_segment_size` comes near it.
 
 ## 7. TTL and tombstones
 

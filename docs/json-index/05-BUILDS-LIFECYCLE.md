@@ -240,7 +240,7 @@ completed before the pre-join tasks, and a node that restarts in that state no l
   described above: other bootstraps are refused, and after a crash during the wait the node has missed writes that
   nobody hinted, so it must be repaired.
 - The time to a complete index is that of a full build of the node (section 9.1). A bulk mode that would skip lookups
-  was not adopted: with the bloom filter the lookup of a key the node never had costs about 0.02 seeks
+  was not adopted: with the bloom filter the lookup of a key the node never had costs about 0.04 seeks
   ([section 4.6](02-DOCUMENT-MODEL.md)).
 - **Rule for operators**: one ownership change at a time for a range, and none before the pending set of the previous
   one is empty. Two changes in a row can leave a range with one indexed replica. With racks equal to RF the nodes of one
@@ -819,8 +819,9 @@ restore makes the sstables pending: ranges are not indexed, or incomplete for sm
   table's directories includes the index.
 - Files are memory-mapped. Lucene 9.8 uses its newer mapping implementation on JDK 19 to 21 only; on the other
   supported JDKs it maps in chunks of 1 GiB. Without compound files a segment has about 25 files (Lucene
-  groups fields by format, so the per-field formats add one set for `_pk` and one for the version doc values, not
-  files per path): about 40,000 mapped files for 30 shards of 50 segments, twice that during a generation build.
+  groups fields by format instance: the `_pk` postings add one set, with `.pkb`, and the doc values of `_pk` and of
+  the versions another, not files per path): about 40,000 mapped files for 30 shards of 50 segments, twice that
+  during a generation build.
 - **Mapped files are a hard limit** (`vm.max_map_count`, 65,530 by default on Linux; Cassandra asks for 1,048,575 but
   only warns). The index estimates its maps from its segments. When the process would pass `max_mapped_files_percent`
   (default 80) of the limit it does not split a shard, start a generation or rebuild a shard beside a serving one, with

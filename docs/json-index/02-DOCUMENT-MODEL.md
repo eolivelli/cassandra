@@ -424,9 +424,9 @@ indexed with `IndexOptions.DOCS`, not tokenized, no norms, no term vectors. Noth
 
 | Field | Lucene type | Values per document | Used by |
 | :--- | :--- | :--- | :--- |
-| `_pk` | terms + binary doc value, in its own postings format with a bloom filter per segment, memory-mapped | 1 | lookup; `$eq`, `$ne`, `$in`, `$nin` on `_id` |
+| `_pk` | terms + binary doc value, memory-mapped: the terms in the index's own postings format, with a bloom filter per segment; the doc value in the doc values files of the lookup, with `_ver` | 1 | lookup; `$eq`, `$ne`, `$in`, `$nin` on `_id` |
 | `_token` | `LongPoint` + `NumericDocValuesField` under the same name (required by the index-sort range query): two field instances | 1 | token ranges, index sort, last sort criterion |
-| `_ver` | binary doc value, in the version doc values format | 0–1 | [section 6.2](04-WRITE-PATH.md) |
+| `_ver` | binary doc value, in doc values files of their own: fields of type version share the files of `_pk`'s doc values | 0–1 | [section 6.2](04-WRITE-PATH.md) |
 | `_ldt`, `_pb`, `_epoch` | `LongPoint` + `NumericDocValuesField` | 1 | expiration, purge, startup |
 | `_vord:<n>`, `_vvh:<n>` | `NumericDocValuesField` | 0–1 | vector search |
 | `_dead` | `NumericDocValuesField`, the writer's soft-deletes field | 0–1 | deletions |
@@ -467,15 +467,45 @@ indexed with `IndexOptions.DOCS`, not tokenized, no norms, no term vectors. Noth
 - One similarity, BM25. No stored fields (Lucene still writes their empty files).
 - **No compound files.** Lucene's compound format swallows every file of a segment, per-field formats included,
   so the key and version files could not stay separate. Small segments are instead bounded by the refresh policy
-  ([section 6.4](04-WRITE-PATH.md)) and merged first. Per-field formats give `_pk` and the version doc values their
-  own files: they are what must stay in memory ([section 18.3](08-SCALABILITY.md)).
-- **Bloom filter**: 2 bytes per key, about 0.05% false positives: with 50 segments a lookup of an absent key costs
-  about 0.02 seeks. A merge rebuilds the filter from the merged terms. The custom formats are
-  registered by SPI under the index's own names and are part of the format version ([section 19](09-OPERATIONS.md)).
+  ([section 6.4](04-WRITE-PATH.md)) and merged first. The postings format of `_pk` gives its terms their own files,
+  and a second instance of Lucene's doc values format, which Lucene groups apart because it groups fields by format
+  instance, gives the doc values of `_pk` and `_ver` theirs, under the stock name: they are what must stay in memory
+  ([section 18.3](08-SCALABILITY.md)).
+- **Bloom filter**: 2 bytes per key, about 0.08% false positives: with 50 segments a lookup of an absent key costs
+  about 0.04 seeks. A merge rebuilds the filter from the merged terms that still have a document, off the heap
+  ([section 6.7](04-WRITE-PATH.md)). Only an exact term seek asks it, as the lookup does: Lucene resolves term
+  deletes with a sorted ceiling seek per segment, without the filter ([section 6.3](04-WRITE-PATH.md)). The postings
+  format of `_pk`, `JsonIndexKey1`, is the index's only format of its own: it is registered by SPI under that name and
+  is part of the format version ([section 19](09-OPERATIONS.md)). The codec is Lucene's `Lucene95`; every other format
+  is Lucene's own, chosen by class.
+- **The filter file** `<segment>_JsonIndexKey1_<n>.pkb`, one per segment and format suffix:
+  - Lucene's index header, big-endian as Lucene writes it: codec `JsonIndexKeyBloom`, version 0, the segment id, the
+    format suffix `JsonIndexKey1_<n>`.
+  - The number of fields (vint).
+  - For each field: its number in the field infos (vint); the number of hashes k (a byte, 1 to 10; 10 is written);
+    the number of blocks (vlong; written as max(1, ⌈maxDoc × 16 / 512⌉), one block per 32 documents of the segment,
+    but read from the file); zero bytes up to the next multiple of 64 bytes in the file; the blocks, 64 bytes each,
+    as 8 little-endian longs. Bit p of a block (0 to 511) is bit p mod 64 of its long p / 64, that is bit p mod 8 of
+    its byte p / 8. The filters of the fields follow each other and the last one ends at the footer.
+  - Lucene's footer, big-endian.
+
+  A term is hashed as its stored bytes by Cassandra's `MurmurHash.hash3_x64_128` with seed 0, the variant that the
+  partitioner's tokens and the sstables' bloom filters already freeze. It is not the reference MurmurHash3: the bytes
+  of the tail are sign-extended. It gives h1 (the first long of the result) and h2. The block is
+  ((h1 >>> 32) × blocks) >>> 32, an unsigned 64-bit product shifted without sign. Position i, for i < k, is bits 9i to
+  9i + 8 of h1 for i < 3, and bits 9(i − 3) to 9(i − 3) + 8 of h2 otherwise, counted from bit 0. The key may be
+  present when all k bits are set; a collision only costs a seek. The whole file is checksummed when a segment is
+  opened: a cleared bit would hide a key.
+
+  The number of blocks and the number of hashes are read from the file, so bits per key and k (1 to 10) may change
+  without a new version. The block size, the hash, its seed, the derivation of the block and of the positions, the
+  alignment and the end at the footer are fixed by the file version. A writer that changed one of them without a new
+  version would make older readers report the shard corrupt, not unsupported.
 
 ### 4.7 Encodings
 
-All of it is part of format 1.0. Numbers are big-endian. `‖` is concatenation; bytes are in hexadecimal.
+All of it is part of format 1.0. Numbers are big-endian (the filter file of section 4.6 excepted). `‖` is
+concatenation; bytes are in hexadecimal.
 
 - `SL(v)`: 8 bytes, the `long` with its sign bit flipped (`NumericUtils.longToSortableBytes`).
 - `SD(d)`: 8 bytes, `SL(NumericUtils.doubleToSortableLong(d))`.
