@@ -178,7 +178,13 @@ import org.apache.cassandra.utils.concurrent.ImmediateFuture;
  * if invalid options are encountered.
  * </p>
  * Three more optional static methods take part in a CREATE INDEX statement. They are looked up by reflection on the
- * class of the index, and run in this order:
+ * class of the index, must be {@code public static}, and run in the order below, all before {@code validateOptions}.
+ * They run on the coordinator of the statement while the schema is being changed, under the lock of the schema: they
+ * must not block, for example to wait for another node or a query, nor change the schema. A schema handler may apply a
+ * statement more than once and keep one result, so they must have no side effects other than warnings, which may then be
+ * repeated. The handler must distribute the result to the other nodes and not the statement, or the options that
+ * {@code completeOptions} generates would differ between nodes. A {@code RequestValidationException} or a
+ * {@code ConfigurationException} reaches the client as it is, any other exception as a server error.
  *
  * <pre>{@code public static Map<String, String> completeOptions(Map<String, String> options, List<IndexTarget> targets, TableMetadata table) throws InvalidRequestException;}</pre>
  *
@@ -189,15 +195,19 @@ import org.apache.cassandra.utils.concurrent.ImmediateFuture;
  * <pre>{@code public static boolean sameDefinition(Map<String, String> existing, Map<String, String> created);}</pre>
  *
  * Tells whether the options of an existing index of this class and those of the index being created define the same
- * index, in the search for a duplicate. Without this method {@link IndexMetadata#equalsWithoutName} decides.
+ * index, in the search for a duplicate. Both maps are the complete options of an index: they contain {@code target}, and
+ * {@code class_name} as each statement gave it, an alias or the full name. Without this method
+ * {@link IndexMetadata#equalsWithoutName} decides.
  *
  * <pre>{@code public static void validateStatement(KeyspaceMetadata keyspace, TableMetadata table, IndexMetadata index, @Nullable ClientState state) throws InvalidRequestException;}</pre>
  *
  * Checks what only concerns the creation of a new index, such as limits on the number of indexes, after the search for
  * a duplicate and before the index is added to the table. {@code validateOptions}, in contrast, runs at every schema
  * change of the keyspace. This method is not called outside daemon mode, as when {@code CQLSSTableWriter} runs the
- * statement: a rule that the metadata must always satisfy belongs in {@code validateOptions}. Warnings are given
- * through {@link org.apache.cassandra.service.ClientWarn}. Without this method nothing is checked.
+ * statement: a rule that the metadata must always satisfy belongs in {@code validateOptions}, which has not checked the
+ * index yet. In a daemon JVM it is called for {@code CQLSSTableWriter} too, with a null {@code state}, as no client runs
+ * the statement. Warnings are given through {@link org.apache.cassandra.service.ClientWarn}. Without this method nothing
+ * is checked.
  */
 public interface Index
 {

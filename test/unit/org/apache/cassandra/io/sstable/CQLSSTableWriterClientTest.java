@@ -17,17 +17,34 @@
  */
 package org.apache.cassandra.io.sstable;
 
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import javax.annotation.Nullable;
+
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Test;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.ParameterizedClass;
+import org.apache.cassandra.cql3.statements.schema.IndexTarget;
+import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.dht.ByteOrderedPartitioner;
 import org.apache.cassandra.dht.IPartitioner;
+import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.index.StubIndex;
 import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.schema.IndexMetadata;
+import org.apache.cassandra.schema.KeyspaceMetadata;
+import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.service.ClientState;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 public class CQLSSTableWriterClientTest extends CQLSSTableWriterTest
 {
@@ -55,5 +72,49 @@ public class CQLSSTableWriterClientTest extends CQLSSTableWriterTest
     {
         if (oldPartitioner != null)
             DatabaseDescriptor.setPartitionerUnsafe(oldPartitioner);
+    }
+
+    @Test
+    public void testIndexStatementRulesAreSkipped() throws Exception
+    {
+        String indexedTable = "client_index_ks." + table;
+        try (CQLSSTableWriter writer = CQLSSTableWriter.builder()
+                                                       .inDirectory(dataDir)
+                                                       .forTable("CREATE TABLE " + indexedTable + " (k int PRIMARY KEY, v text)")
+                                                       .using("INSERT INTO " + indexedTable + " (k, v) VALUES (?, ?)")
+                                                       .withIndexes("CREATE CUSTOM INDEX idx ON " + indexedTable + " (v) USING '" +
+                                                                    RefusedIndex.class.getName() + '\'')
+                                                       .withBuildIndexes(true)
+                                                       .build())
+        {
+            writer.addRow(1, "a");
+        }
+
+        TableMetadata metadata = Schema.instance.getTableMetadata("client_index_ks", table);
+        assertThat(metadata.indexes.get("idx").get().options).containsEntry("completed", "true");
+        assertThat(dataDir.tryList(f -> f.name().endsWith("-Data.db"))).hasSize(1);
+    }
+
+    /**
+     * An index whose creation is always refused by its statement rules.
+     */
+    public static class RefusedIndex extends StubIndex
+    {
+        public RefusedIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
+        {
+            super(baseCfs, metadata);
+        }
+
+        public static Map<String, String> completeOptions(Map<String, String> options, List<IndexTarget> targets, TableMetadata table) throws InvalidRequestException
+        {
+            Map<String, String> completed = new HashMap<>(options);
+            completed.put("completed", "true");
+            return completed;
+        }
+
+        public static void validateStatement(KeyspaceMetadata keyspace, TableMetadata table, IndexMetadata index, @Nullable ClientState state) throws InvalidRequestException
+        {
+            throw new InvalidRequestException("refused by the index class");
+        }
     }
 }

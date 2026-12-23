@@ -17,6 +17,9 @@
  */
 package org.apache.cassandra.cql3.statements.schema;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -24,8 +27,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.UnaryOperator;
 import java.util.stream.StreamSupport;
+import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Lists;
 
@@ -47,6 +52,7 @@ import org.apache.cassandra.db.marshal.MapType;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.internal.CassandraIndex;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
@@ -220,12 +226,14 @@ public final class CreateIndexStatement extends AlterSchemaStatement
 
         String name = null == indexName ? generateIndexName(keyspace, indexTargets) : indexName;
 
-        Map<String, String> options = attrs.isCustom ? attrs.getOptions() : Collections.emptyMap();
+        Class<?> customIndexClass = customIndexClass();
+        Map<String, String> options = attrs.isCustom ? completeOptions(customIndexClass, attrs.getOptions(), indexTargets, table)
+                                                     : Collections.emptyMap();
 
         IndexMetadata index = IndexMetadata.fromIndexTargets(indexTargets, name, kind, options);
 
         String className = index.getIndexClassName();
-        if (isUnknownCustomIndexCreateStatement() && INDEX_UNKNOWN_IGNORE.getBoolean())
+        if (attrs.isCustom && customIndexClass == null && INDEX_UNKNOWN_IGNORE.getBoolean())
         {
             logger.error("Cannot find index type {}, but '{}' is true so ignoring index {} creation",
                          className, INDEX_UNKNOWN_IGNORE.getKey(), indexName);
@@ -253,7 +261,7 @@ public final class CreateIndexStatement extends AlterSchemaStatement
         }
 
         // check to disallow creation of an index which duplicates an existing one in all but name
-        IndexMetadata equalIndex = tryFind(table.indexes, i -> i.equalsWithoutName(index)).orNull();
+        IndexMetadata equalIndex = findEqualIndex(customIndexClass, table, index);
         if (null != equalIndex)
         {
             if (ifNotExists)
@@ -264,6 +272,8 @@ public final class CreateIndexStatement extends AlterSchemaStatement
 
         if (attrs.isCustom && IndexMetadata.DSE_STORAGE_ATTACHED_INDEX.equalsIgnoreCase(attrs.customClass))
             throw ire(DSE_STORAGE_ATTACHED_INDEX_CLASS, attrs.customClass);
+
+        validateStatement(customIndexClass, keyspace, table, index);
 
         TableMetadata newTable = table.withSwapped(table.indexes.with(index));
         newTable.validate(table);
@@ -297,16 +307,111 @@ public final class CreateIndexStatement extends AlterSchemaStatement
 
     private boolean isUnknownCustomIndexCreateStatement()
     {
+        return attrs.isCustom && customIndexClass() == null;
+    }
+
+    /**
+     * @return the class of the custom index, or null if it is not found or the index is not custom
+     */
+    @Nullable
+    private Class<?> customIndexClass()
+    {
+        if (!attrs.isCustom)
+            return null;
+
         try
         {
             // mimic what IndexMetadata.validate(..) does
-            if (attrs.isCustom)
-                FBUtilities.classForName(IndexMetadata.expandAliases(attrs.customClass), "custom indexer");
-            return false;
+            return FBUtilities.classForName(IndexMetadata.expandAliases(attrs.customClass), "custom indexer");
         }
         catch (ConfigurationException ex)
         {
-            return true;
+            return null;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, String> completeOptions(@Nullable Class<?> indexClass,
+                                                       Map<String, String> options,
+                                                       List<IndexTarget> targets,
+                                                       TableMetadata table)
+    {
+        Method method = findStaticMethod(indexClass, "completeOptions", Map.class, List.class, TableMetadata.class);
+        if (method == null)
+            return options;
+
+        String className = options.get(IndexTarget.CUSTOM_INDEX_OPTION_NAME);
+        Map<String, String> completed = (Map<String, String>) invokeStatic(method, options, targets, table);
+        if (completed == null || !className.equals(completed.get(IndexTarget.CUSTOM_INDEX_OPTION_NAME)))
+            throw new IllegalStateException(String.format("%s must return the option %s unchanged",
+                                                          method, IndexTarget.CUSTOM_INDEX_OPTION_NAME));
+        return completed;
+    }
+
+    @Nullable
+    private static IndexMetadata findEqualIndex(@Nullable Class<?> indexClass, TableMetadata table, IndexMetadata index)
+    {
+        Method method = findStaticMethod(indexClass, "sameDefinition", Map.class, Map.class);
+        if (method == null)
+            return tryFind(table.indexes, i -> i.equalsWithoutName(index)).orNull();
+
+        String className = index.getIndexClassName();
+        return tryFind(table.indexes,
+                       i -> className.equals(i.getIndexClassName())
+                            && (boolean) invokeStatic(method, i.options, index.options)).orNull();
+    }
+
+    private void validateStatement(@Nullable Class<?> indexClass, KeyspaceMetadata keyspace, TableMetadata table, IndexMetadata index)
+    {
+        if (!DatabaseDescriptor.isDaemonInitialized())
+            return;
+
+        Method method = findStaticMethod(indexClass, "validateStatement",
+                                         KeyspaceMetadata.class, TableMetadata.class, IndexMetadata.class, ClientState.class);
+        if (method != null)
+            invokeStatic(method, keyspace, table, index, state);
+    }
+
+    /**
+     * Finds one of the optional static methods of an index class, whose contract is in {@link Index}.
+     *
+     * @return the method, or null if the class is not an {@link Index} or has no public static method like this
+     */
+    @Nullable
+    private static Method findStaticMethod(@Nullable Class<?> indexClass, String name, Class<?>... parameterTypes)
+    {
+        if (indexClass == null || !Index.class.isAssignableFrom(indexClass))
+            return null;
+
+        try
+        {
+            Method method = indexClass.getMethod(name, parameterTypes);
+            return Modifier.isStatic(method.getModifiers()) ? method : null;
+        }
+        catch (NoSuchMethodException e)
+        {
+            return null;
+        }
+    }
+
+    /**
+     * Calls a static method of an index class. Its unchecked exceptions are thrown as they are, so that the client gets
+     * the error the index class chose.
+     */
+    private static Object invokeStatic(Method method, Object... arguments)
+    {
+        try
+        {
+            return method.invoke(null, arguments);
+        }
+        catch (InvocationTargetException e)
+        {
+            Throwables.throwIfUnchecked(e.getCause());
+            throw new RuntimeException(String.format("%s failed", method), e.getCause());
+        }
+        catch (IllegalAccessException e)
+        {
+            throw new RuntimeException(String.format("%s is not accessible", method), e);
         }
     }
 

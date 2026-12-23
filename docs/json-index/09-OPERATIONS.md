@@ -70,6 +70,9 @@ release that ships vector search. Format `1.0` of the index only reserves the fi
 - A generation records the version of the analyzers it was built with; its index and its queries use that version.
 - **Settings are not part of the format.** A name in the journal's overrides that the running release does not know is
   kept and ignored, with a warning, so that a node can go back to an older release of the same format.
+- **The frozen options of an index are not part of it either**: they are in the schema, complete. No release, whatever
+  its format, changes the default of one or narrows its range, or a repeated `CREATE CUSTOM INDEX IF NOT EXISTS` would
+  no longer find the index it created ([section 5.1](03-CQL.md)).
 
 ### 19.3 The first release
 

@@ -70,6 +70,14 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   `CreateIndexStatement` writes their defaults and the creation nonce ([section 9.3](05-BUILDS-LIFECYCLE.md)) into the
   options (a change, [section 13](10-PROJECT.md)). There is no `ALTER INDEX`: changing one of them is a new index.
   The other settings are node-wide; those marked "override" there can also be set per table.
+- **The default of a frozen option never changes in a later release, and its range never narrows.** An equal existing
+  index is found by comparing complete options, so `CREATE CUSTOM INDEX IF NOT EXISTS` without a name, which an
+  application may run at every start, stays a no-op after an upgrade.
+  An option that a later release adds is absent from the indexes created before it, and reads as its default there,
+  also in the comparison.
+- **An equal existing index is searched before the statement rules and the limits of the index class**, so none of them
+  refuses such a statement. `secondary_indexes_enabled`, the thresholds of `IndexGuardrails`, which this class does not
+  have, and the ranges of the options are checked before the search.
 - **Ranges**, checked at `CREATE INDEX` with those of [section 4.5](02-DOCUMENT-MODEL.md): `max_paths` 0 – 1,000,
   `max_exact_bytes` 64 – 8,192, `sort_key_bytes` 16 – 1,024. An unknown option or a malformed value is an error.
 - Two `CREATE INDEX` statements racing on two coordinators can both pass a check that depends on the other (same path,
@@ -77,7 +85,8 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   built, reports `BUILD_FAILED`, and its reason is in `system_views.json_index_status` of every node. It stays failed
   if the winner is dropped later: the operator drops and recreates it. Two document indexes: the lowest id wins too, and
   the loser owns no directory and handles no write, but it is built when the winner is dropped
-  ([section 2](01-ARCHITECTURE.md)).
+  ([section 2](01-ARCHITECTURE.md)). Two statements with the same index **name** leave one index: the options of the
+  later statement win as a whole, nonce included, on every node ([section 9.3](05-BUILDS-LIFECYCLE.md)).
 - `CREATE INDEX` returns when the schema has propagated, before anything is built. `system_views.json_index_status`
   shows, per index and node, state, generation, format, progress, estimated end and reason, and per index a summary:
   "usable at `LOCAL_QUORUM` in datacenter X" ([section 8.2](04-WRITE-PATH.md)).

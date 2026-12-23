@@ -454,7 +454,10 @@ it cannot tell an index from one dropped and created again.
     as one schema change (it pulls the schema after a stop or a partition) are an altered table, not a dropped and a
     created index: `SecondaryIndexManager.reload` keeps the instance and `addIndex` calls `reloadIndex`, which runs the
     task of `Index.getMetadataReloadTask(newMetadata)`. When the class of the index changed too, the manager removes the
-    old index and creates the new one ([section 13](10-PROJECT.md), C47).
+    old index and creates the new one ([section 13](10-PROJECT.md), C47). Two coordinators that create an index of the
+    same name at once, as when every instance of an application runs its DDL at start, are the same case: each writes a
+    nonce of its own, the options of the later statement win on every node, and a node that had applied the other ones
+    reloads the index with a new nonce.
 - **The reload task** runs on the schema thread, so it only switches and leaves the work to the index's executors. The
   same nonce and fingerprint: nothing to do, except for a document index that had lost to another one which the new
   metadata no longer has ([section 2](01-ARCHITECTURE.md)): steps 2 and 3 below run for it. The reverse too: when the
