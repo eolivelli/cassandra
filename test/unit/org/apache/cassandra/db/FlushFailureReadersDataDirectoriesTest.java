@@ -62,7 +62,7 @@ import static org.junit.Assert.assertTrue;
                            isInterface = true,
                            targetMethod = "abort",
                            targetLocation = "AT ENTRY",
-                           condition = "callerEquals(\"flushMemtable\") && " +
+                           condition = "callerEquals(\"abortWriters\") && " +
                                        "$0.getFilename().contains(\"/" + CQLTester.KEYSPACE + "/\")",
                            action = "org.apache.cassandra.db.FlushFailureReadersDataDirectoriesTest.aborted()"),
                    @BMRule(name = "the commit of a writer",

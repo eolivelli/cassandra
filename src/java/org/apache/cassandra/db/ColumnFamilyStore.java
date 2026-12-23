@@ -1624,11 +1624,9 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
                 }
                 catch (Throwable t)
                 {
-                    for (SSTableMultiWriter writer : flushResults)
-                        t = writer.abort(t);
-                    // the call of the indexes took the readers from the writers, which no longer release them
-                    if (toldId != null)
-                        t = releaseFinished(flushResults, t);
+                    t = abortWriters(flushResults, 0, t);
+                    // the readers that the call of the indexes took, or that a writer whose abort threw still holds
+                    t = releaseFinished(flushResults, t);
                     t = txn.abort(t);
                     Throwables.throwIfUnchecked(t);
                     throw new RuntimeException(t);
@@ -1672,19 +1670,8 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
                     // once the sstables are in the tracker, it owns their readers
                     if (cfs.getTracker().getView().flushingMemtables.contains(memtable))
                     {
-                        // the writer whose commit threw and those after it have not committed; an abort that throws
-                        // stops neither the other aborts nor the release of the readers
-                        for (int i = committed; i < flushResults.size(); i++)
-                        {
-                            try
-                            {
-                                t = flushResults.get(i).abort(t);
-                            }
-                            catch (Throwable e)
-                            {
-                                t = merge(t, e);
-                            }
-                        }
+                        // the writer whose commit threw and those after it have not committed
+                        t = abortWriters(flushResults, committed, t);
                         t = releaseFinished(flushResults, t);
                     }
                     Throwables.throwIfUnchecked(t);
@@ -1734,6 +1721,26 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
                 }
             }
             cfs.indexManager.onSSTablesCommitting(txn.opId(), OperationType.FLUSH, null, List.of(), outputs, memtable);
+        }
+
+        /**
+         * Aborts the writers from the given position on. An abort that throws is added to the failure, and stops
+         * neither the other aborts nor what the caller does next.
+         */
+        private Throwable abortWriters(List<SSTableMultiWriter> writers, int from, Throwable accumulate)
+        {
+            for (int i = from; i < writers.size(); i++)
+            {
+                try
+                {
+                    accumulate = writers.get(i).abort(accumulate);
+                }
+                catch (Throwable t)
+                {
+                    accumulate = merge(accumulate, t);
+                }
+            }
+            return accumulate;
         }
 
         /**

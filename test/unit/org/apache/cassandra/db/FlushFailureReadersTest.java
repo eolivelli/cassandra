@@ -41,7 +41,7 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * Tests that a flush that fails after its writers opened their readers, and before its sstables reach the tracker,
- * releases those readers.
+ * releases those readers and keeps its failure.
  */
 @RunWith(BMUnitRunner.class)
 @BMRules(rules = { @BMRule(name = "the readers opened by a writer",
@@ -56,7 +56,7 @@ import static org.junit.Assert.assertTrue;
                            isInterface = true,
                            targetMethod = "abort",
                            targetLocation = "AT ENTRY",
-                           condition = "callerEquals(\"flushMemtable\") && " +
+                           condition = "callerEquals(\"abortWriters\") && " +
                                        "$0.getFilename().contains(\"/" + CQLTester.KEYSPACE + "/\")",
                            action = "org.apache.cassandra.db.FlushFailureReadersTest.aborted()"),
                    @BMRule(name = "a writer whose abort fails",
@@ -64,10 +64,20 @@ import static org.junit.Assert.assertTrue;
                            isInterface = true,
                            targetMethod = "abort",
                            targetLocation = "AT ENTRY",
-                           condition = "callerEquals(\"flushMemtable\") && " +
+                           condition = "callerEquals(\"abortWriters\") && " +
                                        "$0.getFilename().contains(\"/" + CQLTester.KEYSPACE + "/\") && " +
                                        "org.apache.cassandra.db.FlushFailureReadersTest.abortFails",
                            action = "throw new RuntimeException(\"injected abort failure\")"),
+                   @BMRule(name = "the readers of a writer are opened",
+                           targetClass = "org.apache.cassandra.io.sstable.SSTableMultiWriter",
+                           isInterface = true,
+                           targetMethod = "openResult",
+                           targetLocation = "AT EXIT",
+                           condition = "callerEquals(\"flushMemtable\") && " +
+                                       "$0.getFilename().contains(\"/" + CQLTester.KEYSPACE + "/\") && " +
+                                       "org.apache.cassandra.db.FlushFailureReadersTest.failsAt(" +
+                                       "org.apache.cassandra.db.FlushFailureReadersTest.OPENED)",
+                           action = "throw new RuntimeException(\"injected failure\")"),
                    @BMRule(name = "the commit of a writer",
                            targetClass = "org.apache.cassandra.io.sstable.SSTableMultiWriter",
                            isInterface = true,
@@ -122,6 +132,7 @@ import static org.junit.Assert.assertTrue;
                            action = "throw new RuntimeException(\"injected failure\")") })
 public class FlushFailureReadersTest extends CQLTester
 {
+    static final String OPENED = "the readers of a writer are opened";
     static final String WRITER_COMMIT = "the commit of a writer";
     static final String TRANSACTION_COMMIT = "the commit of the transaction";
     static final String TRACKER = "the addition of the sstables to the tracker";
@@ -204,6 +215,23 @@ public class FlushFailureReadersTest extends CQLTester
     }
 
     @Test
+    public void failureBeforeTheCommitsReleasesTheReaders()
+    {
+        assertSuppressed(testFailureReleasesTheReaders(OPENED));
+        assertEquals(1, aborted);
+        assertNoFileLeft();
+    }
+
+    @Test
+    public void failureOfTheAbortOfAWriterBeforeTheCommitsKeepsTheFailureAndReleasesTheReaders()
+    {
+        abortFails = true;
+        assertSuppressed(testFailureReleasesTheReaders(OPENED), "injected abort failure");
+        // the transaction aborted although the abort of the writer threw
+        assertNoTransactionLog();
+    }
+
+    @Test
     public void failureOfTheCommitOfTheTransactionReleasesTheReaders()
     {
         assertSuppressed(testFailureReleasesTheReaders(TRANSACTION_COMMIT));
@@ -220,8 +248,7 @@ public class FlushFailureReadersTest extends CQLTester
         // the transaction committed: the sstables stay on disk, for the next start to load them
         for (SSTableReader reader : opened)
             assertTrue(reader.getDataFile().exists());
-        for (File directory : getCurrentColumnFamilyStore().getDirectories().getCFDirectories())
-            Assertions.assertThat(directory.tryList((dir, name) -> name.endsWith(".log"))).isEmpty();
+        assertNoTransactionLog();
     }
 
     @Test
@@ -303,6 +330,12 @@ public class FlushFailureReadersTest extends CQLTester
         for (SSTableReader reader : opened)
             assertEquals(0, reader.selfRef().globalCount());
         return thrown;
+    }
+
+    private void assertNoTransactionLog()
+    {
+        for (File directory : getCurrentColumnFamilyStore().getDirectories().getCFDirectories())
+            Assertions.assertThat(directory.tryList((dir, name) -> name.endsWith(".log"))).isEmpty();
     }
 
     private void assertNoFileLeft()
