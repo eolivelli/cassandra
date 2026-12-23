@@ -60,7 +60,7 @@ import org.apache.cassandra.io.sstable.IScrubber;
 import org.apache.cassandra.io.sstable.SSTable;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.File;
-import org.apache.cassandra.io.util.FileUtils;
+import org.apache.cassandra.io.util.PathUtils;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.RangesAtEndpoint;
 import org.apache.cassandra.locator.Replica;
@@ -282,6 +282,8 @@ public class LifecycleTransactionIndexHookTest extends CQLTester
         // next to the data of the table, so that its files can be linked
         File root = cfs.getDirectories().getDirectoryForNewSSTables().parent().resolve("relocation-" + currentTable());
         ColumnFamilyStore store = null;
+        Set<SSTableReader> held = new HashSet<>();
+        boolean passed = false;
         try
         {
             tokens.clearUnsafe();
@@ -303,6 +305,7 @@ public class LifecycleTransactionIndexHookTest extends CQLTester
                 misplaced.add(SSTableReader.open(store, linked));
             }
             store.getTracker().addInitialSSTables(misplaced);
+            held.addAll(misplaced);
             for (SSTableReader sstable : misplaced)
                 assertFalse(store.getDiskBoundaries().isInCorrectLocation(sstable, directories.get(0)));
 
@@ -314,15 +317,26 @@ public class LifecycleTransactionIndexHookTest extends CQLTester
                 assertEquals(misplaced.size(), hook.hits());
             }
             assertOneCallPerSSTable(group, OperationType.RELOCATE, misplaced);
+            passed = true;
         }
         finally
         {
             // releases the readers of the second store and deletes their files; invalidating it would release the
             // metrics it shares with the table
             if (store != null)
+            {
+                held.addAll(store.getLiveSSTables());
                 store.getTracker().dropSSTables();
-            if (root.exists())
-                FileUtils.deleteRecursive(root);
+            }
+            // a reader that is still referenced would keep its files, which the deletion below removes anyway
+            if (passed)
+            {
+                for (SSTableReader reader : held)
+                    assertEquals(reader.toString(), 0, reader.selfRef().globalCount());
+            }
+            // the files of the dropped sstables are deleted in the background, also while this runs
+            LifecycleTransaction.waitForDeletions();
+            PathUtils.deleteQuietly(root.toPath());
             tokens.clearUnsafe();
             for (Map.Entry<InetAddressAndPort, Collection<Token>> entry : saved.asMap().entrySet())
                 tokens.updateNormalTokens(entry.getValue(), entry.getKey());
