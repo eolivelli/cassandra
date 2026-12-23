@@ -673,7 +673,7 @@ index **manages its own build status** (`Index.managesOwnBuildStatus()`, [sectio
 | :--- | :--- | :--- |
 | starting, first build, more than `max_unindexed_percent` waiting for a first build or after a bootstrap | `FULL_REBUILD_STARTED` | `INDEX_BUILD_IN_PROGRESS` |
 | serving | `BUILD_SUCCEEDED` | |
-| disabled, failed, journal not writable, format not readable, lost a definition conflict ([section 5.1](03-CQL.md)) | `BUILD_FAILED` | `INDEX_NOT_AVAILABLE` |
+| disabled, failed, journal not writable, format not readable, lost a definition conflict ([section 5.1](03-CQL.md)), on a table that breaks a rule ([section 2](01-ARCHITECTURE.md)) | `BUILD_FAILED` | `INDEX_NOT_AVAILABLE` |
 | dropped | `DROPPED`: the entry is removed | |
 
 The real state and its reason are in `system_views.json_index_status` ([section 8.2](04-WRITE-PATH.md)).

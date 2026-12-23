@@ -39,18 +39,22 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
+import org.assertj.core.api.Assertions;
 import org.junit.Assume;
 import com.google.common.util.concurrent.Uninterruptibles;
 import org.junit.Assert;
 import org.junit.Test;
 
+import com.datastax.driver.core.exceptions.InvalidQueryException;
 import com.datastax.driver.core.exceptions.QueryValidationException;
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.PageSize;
+import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.lifecycle.LifecycleNewTracker;
 import org.apache.cassandra.db.memtable.Memtable;
@@ -66,6 +70,7 @@ import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.cql3.restrictions.IndexRestrictions;
 import org.apache.cassandra.cql3.restrictions.StatementRestrictions;
 import org.apache.cassandra.cql3.statements.ModificationStatement;
+import org.apache.cassandra.cql3.statements.schema.AlterSchemaStatement;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.db.CassandraWriteContext;
 import org.apache.cassandra.db.ColumnFamilyStore;
@@ -83,6 +88,7 @@ import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.db.rows.Row;
+import org.apache.cassandra.exceptions.ExceptionCode;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.internal.CassandraIndex;
 import org.apache.cassandra.index.transactions.IndexTransaction;
@@ -90,7 +96,14 @@ import org.apache.cassandra.io.sstable.SSTableFlushObserver;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.Indexes;
+import org.apache.cassandra.schema.KeyspaceMetadata;
+import org.apache.cassandra.schema.KeyspaceParams;
+import org.apache.cassandra.schema.Keyspaces;
+import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.schema.Tables;
+import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.transport.ProtocolVersion;
+import org.apache.cassandra.transport.messages.ErrorMessage;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.concurrent.OpOrder;
@@ -439,6 +452,170 @@ public class CustomIndexTest extends CQLTester
                                   QueryValidationException.class,
                                   String.format("SELECT * FROM %%s WHERE expr(%s, 'foo') AND d=0", indexName));
         assertRows(execute(String.format("SELECT * FROM %%s WHERE expr(%s, 'foo') AND d=0 ALLOW FILTERING", indexName)), row);
+    }
+
+    @Test
+    public void createViewAsksEveryIndexOfTheTable() throws Throwable
+    {
+        requireNetwork(); // a view is built only once the storage service is initialized
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
+        List<StubIndex> indexes = createChangeValidatingIndexes();
+        TableMetadata table = currentTableMetadata();
+        String query = " %s AS SELECT * FROM %s WHERE k IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k)";
+
+        for (StubIndex index : indexes)
+            index.reset();
+        createView("admitted_view", "CREATE MATERIALIZED VIEW" + query);
+        for (StubIndex index : indexes)
+            assertEquals(ImmutableList.of(ImmutableList.of(table)), index.calls.to("validateCreateView"));
+
+        // nothing is created, so nothing is asked
+        for (StubIndex index : indexes)
+            index.reset();
+        schemaChange(String.format("CREATE MATERIALIZED VIEW IF NOT EXISTS" + query,
+                                   KEYSPACE + ".admitted_view", KEYSPACE + '.' + currentTable()));
+        for (StubIndex index : indexes)
+            assertEquals(ImmutableList.of(), index.calls.to("validateCreateView"));
+
+        String refusedView = String.format("CREATE MATERIALIZED VIEW" + query,
+                                           KEYSPACE + ".refused_view", KEYSPACE + '.' + currentTable());
+        assertRefusedByIndex(refusedView);
+        assertNull(Schema.instance.getKeyspaceMetadata(KEYSPACE).views.getNullable("refused_view"));
+    }
+
+    @Test
+    public void alterTableOptionsAsksEveryIndexOfTheTable() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
+        List<StubIndex> indexes = createChangeValidatingIndexes();
+        TableMetadata before = currentTableMetadata();
+
+        for (StubIndex index : indexes)
+            index.reset();
+        alterTable("ALTER TABLE %s WITH memtable = 'test_fullname'");
+        TableMetadata after = currentTableMetadata();
+        assertEquals("test_fullname", after.params.memtable.configurationKey());
+        for (StubIndex index : indexes)
+            assertEquals(ImmutableList.of(ImmutableList.of(before, after)), index.calls.to("validateAlterTable"));
+
+        assertRefusedByIndex(formatQuery("ALTER TABLE %s WITH memtable = 'skiplist'"));
+        assertEquals(after, currentTableMetadata());
+
+        // whatever the option
+        for (StubIndex index : indexes)
+            index.reset();
+        alterTable("ALTER TABLE %s WITH comment = 'changed'");
+        for (StubIndex index : indexes)
+            assertEquals(ImmutableList.of(ImmutableList.of(after, currentTableMetadata())), index.calls.to("validateAlterTable"));
+
+        // only the options of the table are asked for
+        for (StubIndex index : indexes)
+            index.reset();
+        alterTable("ALTER TABLE %s ADD w int");
+        alterTable("ALTER TABLE %s RENAME k TO id");
+        alterTable("ALTER TABLE %s DROP w");
+        boolean masking = DatabaseDescriptor.getDynamicDataMaskingEnabled();
+        DatabaseDescriptor.setDynamicDataMaskingEnabled(true);
+        try
+        {
+            alterTable("ALTER TABLE %s ALTER v MASKED WITH DEFAULT");
+            alterTable("ALTER TABLE %s ALTER v DROP MASKED");
+        }
+        finally
+        {
+            DatabaseDescriptor.setDynamicDataMaskingEnabled(masking);
+        }
+        for (StubIndex index : indexes)
+            assertEquals(ImmutableList.of(), index.calls.to("validateAlterTable"));
+    }
+
+    @Test
+    public void indexesOfATableThatIsNotOpenAreNotAsked()
+    {
+        IndexMetadata index = IndexMetadata.fromSchemaMetadata("idx", IndexMetadata.Kind.CUSTOM,
+                                                               ImmutableMap.of(CUSTOM_INDEX_OPTION_NAME, StubIndex.class.getName(),
+                                                                               IndexTarget.TARGET_OPTION_NAME, "v"));
+        TableMetadata table = TableMetadata.builder("not_open", "t")
+                                           .addPartitionKeyColumn("k", Int32Type.instance)
+                                           .addRegularColumn("v", UTF8Type.instance)
+                                           .indexes(Indexes.of(index))
+                                           .build();
+        Keyspaces schema = Keyspaces.of(KeyspaceMetadata.create("not_open", KeyspaceParams.simple(1), Tables.of(table)));
+
+        Keyspaces altered = apply("ALTER TABLE not_open.t WITH comment = 'changed'", schema);
+        assertEquals("changed", altered.getNullable("not_open").tables.getNullable("t").params.comment);
+
+        Keyspaces withView = apply("CREATE MATERIALIZED VIEW not_open.mv AS SELECT * FROM not_open.t " +
+                                   "WHERE k IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k)", schema);
+        assertNotNull(withView.getNullable("not_open").views.getNullable("mv"));
+
+        assertNull(Schema.instance.getKeyspaceInstance("not_open"));
+    }
+
+    private static Keyspaces apply(String query, Keyspaces schema)
+    {
+        ClientState state = ClientState.forInternalCalls();
+        AlterSchemaStatement statement = (AlterSchemaStatement) QueryProcessor.parseStatement(query, state);
+        statement.validate(state);
+        return statement.apply(schema);
+    }
+
+    private List<StubIndex> createChangeValidatingIndexes()
+    {
+        List<StubIndex> indexes = new ArrayList<>();
+        for (Class<?> indexClass : ImmutableList.of(StubIndex.class, ChangeRefusingIndex.class))
+        {
+            String name = createIndex(String.format("CREATE CUSTOM INDEX ON %%s(v) USING '%s'", indexClass.getName()));
+            indexes.add((StubIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName(name));
+        }
+        return indexes;
+    }
+
+    private void assertRefusedByIndex(String query)
+    {
+        try
+        {
+            ChangeRefusingIndex.failure = new InvalidRequestException("refused by the index");
+            Assertions.assertThatThrownBy(() -> executeNet(query))
+                      .isInstanceOf(InvalidQueryException.class)
+                      .hasMessage("refused by the index");
+
+            // not through the driver, which closes its connection at a server error
+            ChangeRefusingIndex.failure = new IllegalStateException("broken index");
+            Assertions.assertThatThrownBy(() -> execute(query))
+                      .hasMessage("broken index")
+                      .satisfies(e -> assertEquals(ExceptionCode.SERVER_ERROR, ErrorMessage.fromException(e).error.code()));
+        }
+        finally
+        {
+            ChangeRefusingIndex.failure = null;
+        }
+    }
+
+    public static final class ChangeRefusingIndex extends StubIndex
+    {
+        static volatile RuntimeException failure;
+
+        public ChangeRefusingIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
+        {
+            super(baseCfs, metadata);
+        }
+
+        @Override
+        public void validateCreateView(TableMetadata table)
+        {
+            super.validateCreateView(table);
+            if (failure != null)
+                throw failure;
+        }
+
+        @Override
+        public void validateAlterTable(TableMetadata current, TableMetadata updated)
+        {
+            super.validateAlterTable(current, updated);
+            if (failure != null)
+                throw failure;
+        }
     }
 
     /**

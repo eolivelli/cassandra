@@ -952,7 +952,7 @@ What happens in the base table without telling the index:
 
 | Table | Key | Columns |
 | :--- | :--- | :--- |
-| `json_index_status` | …, `index_name` | the readiness view of [section 5.1](03-CQL.md): `state`, `reason` (that of a definition conflict included), `queryable`, `generation`, `format`, `progress`, `estimated_end`, `usable_at_local_quorum` (the datacenters where it is) |
+| `json_index_status` | …, `index_name` | the readiness view of [section 5.1](03-CQL.md): `state`, `reason` (that of a definition conflict or of a table that breaks a rule included), `queryable`, `generation`, `format`, `progress`, `estimated_end`, `usable_at_local_quorum` (the datacenters where it is) |
 | `json_index_tables` | … | switches: `disabled`, `reads_disabled`, `paused`, `purge_suspended`, `overrides` (a map); journal: `journal_state`, `journal_copies`, `format_written`, `orphaned_directories`; content: `unindexed_percent`, `covered_sstables`, `pending_sstables`, `open_epochs`, `oldest_gap`, `gaps_need_restart`, `checked_builds`; documents: `recheck`, `truncated`, `placeholders`, `late`, `rejected` |
 | `json_index_generations` | …, `generation` | `state`, `format`, `path_indexes`, `shards`, `progress` |
 | `json_index_shards` | …, `generation`, `shard` | `start_token`, `end_token`, `directory`, `state` (building, serving, opening, failed, paused), `failure_reason`, `attempts`, `documents`, `pending_documents`, `segments`, `size`, `queue_delay_ms`, `pressure`, `refresh_lag_ms`, `has_gap`, `build_progress` |

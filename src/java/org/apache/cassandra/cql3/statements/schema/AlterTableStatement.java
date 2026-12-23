@@ -53,6 +53,7 @@ import org.apache.cassandra.db.marshal.UserType;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.Gossiper;
+import org.apache.cassandra.index.Index;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.ColumnMetadata;
@@ -594,7 +595,11 @@ public abstract class AlterTableStatement extends AlterSchemaStatement
             for (DroppedColumn.Raw record : attrs.droppedColumnRecords())
                 builder.recordColumnDrop(record.prepare(keyspaceName, tableName, keyspace.types));
 
-            return keyspace.withSwapped(keyspace.tables.withSwapped(builder.build()));
+            TableMetadata newTable = builder.build();
+            for (Index index : indexesOf(table))
+                index.validateAlterTable(table, newTable);
+
+            return keyspace.withSwapped(keyspace.tables.withSwapped(newTable));
         }
     }
 

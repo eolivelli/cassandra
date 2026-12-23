@@ -183,8 +183,8 @@ import org.apache.cassandra.utils.concurrent.ImmediateFuture;
  * must not block, for example to wait for another node or a query, nor change the schema. A schema handler may apply a
  * statement more than once and keep one result, so they must have no side effects other than warnings, which may then be
  * repeated. The handler must distribute the result to the other nodes and not the statement, or the options that
- * {@code completeOptions} generates would differ between nodes. A {@code RequestValidationException} or a
- * {@code ConfigurationException} reaches the client as it is, any other exception as a server error.
+ * {@code completeOptions} generates would differ between nodes. A {@code RequestValidationException} reaches the
+ * client as it is, an unexpected exception as a server error.
  *
  * <pre>{@code public static Map<String, String> completeOptions(Map<String, String> options, List<IndexTarget> targets, TableMetadata table) throws InvalidRequestException;}</pre>
  *
@@ -202,12 +202,13 @@ import org.apache.cassandra.utils.concurrent.ImmediateFuture;
  * <pre>{@code public static void validateStatement(KeyspaceMetadata keyspace, TableMetadata table, IndexMetadata index, @Nullable ClientState state) throws InvalidRequestException;}</pre>
  *
  * Checks what only concerns the creation of a new index, such as limits on the number of indexes, after the search for
- * a duplicate and before the index is added to the table. {@code validateOptions}, in contrast, runs at every schema
- * change of the keyspace. This method is not called outside daemon mode, as when {@code CQLSSTableWriter} runs the
- * statement: a rule that the metadata must always satisfy belongs in {@code validateOptions}, which has not checked the
- * index yet. In a daemon JVM it is called for {@code CQLSSTableWriter} too, with a null {@code state}, as no client runs
- * the statement. Warnings are given through {@link org.apache.cassandra.service.ClientWarn}. Without this method nothing
- * is checked.
+ * a duplicate and before the index is added to the table. {@code validateOptions}, in contrast, also runs at later
+ * changes: for all the indexes of the table at {@code CREATE INDEX} and when {@code ALTER TABLE} adds a column or
+ * changes a mask, and for all the tables of the keyspace at {@code ALTER KEYSPACE} and {@code ALTER TYPE}. This method
+ * is not called outside daemon mode, as when {@code CQLSSTableWriter} runs the statement: a rule that the metadata must
+ * always satisfy belongs in {@code validateOptions}, which has not checked the index yet. In a daemon JVM it is called
+ * for {@code CQLSSTableWriter} too, with a null {@code state}, as no client runs the statement. Warnings are given
+ * through {@link org.apache.cassandra.service.ClientWarn}. Without this method nothing is checked.
  */
 public interface Index
 {
@@ -801,7 +802,19 @@ public interface Index
     public void validate(PartitionUpdate update, ClientState state) throws InvalidRequestException;
 
     /**
-     * Called when a materialized view is created on the table of this index. The index throws if it does not admit one.
+     * Called by {@code CREATE MATERIALIZED VIEW} for every index of the base table, before the columns and the
+     * {@code WHERE} clause of the view are checked. The index throws if it does not admit a view. Not called when the
+     * view exists already.
+     * <p>
+     * It runs on the coordinator of the statement while the schema is being changed, under the lock of the schema: it
+     * must not block, for example to wait for another node or a query, nor change the schema. A schema handler may apply
+     * a statement more than once, so it must have no side effects other than warnings, given through
+     * {@link org.apache.cassandra.service.ClientWarn}, which may then be repeated. A {@code RequestValidationException}
+     * reaches the client as it is, an unexpected exception as a server error.
+     * <p>
+     * Not called when the table is not open on the node that runs the statement, as outside daemon mode: the change is
+     * then accepted. Two statements that run at once on two nodes do not see each other either, so an index cannot
+     * rely on this method alone.
      *
      * @param table the metadata of the base table
      */
@@ -810,8 +823,13 @@ public interface Index
     }
 
     /**
-     * Called when the options of the table of this index are altered, once the new metadata is built. The index throws
-     * if it does not admit the change.
+     * Called by {@code ALTER TABLE ... WITH}, whatever the options it changes, for every index of the table, once the
+     * new metadata is built. The index throws if it does not admit the change. It must compare the two: a table that
+     * already breaks a rule must still accept a change of its other options. {@code validateOptions} is not called for
+     * this statement, so a rule on the options of the table, such as its memtable or its compression, is checked here.
+     * The other forms of {@code ALTER TABLE} do not call this method.
+     * <p>
+     * It runs under the conditions of {@link #validateCreateView}, and is not called when the table is not open.
      *
      * @param current the metadata of the table before the change
      * @param updated the metadata of the table after the change

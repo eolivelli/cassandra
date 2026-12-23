@@ -17,6 +17,8 @@
  */
 package org.apache.cassandra.cql3.statements.schema;
 
+import java.util.Collection;
+import java.util.Collections;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -29,9 +31,11 @@ import org.apache.cassandra.auth.IResource;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLStatement;
 import org.apache.cassandra.cql3.QueryOptions;
+import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.compaction.TimeWindowCompactionStrategy;
 import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.index.Index;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.*;
 import org.apache.cassandra.schema.Keyspaces.KeyspacesDiff;
@@ -222,6 +226,19 @@ public abstract class AlterSchemaStatement implements CQLStatement.SingleKeyspac
         {
             // not a problem - grant is an optional method on IAuthorizer
         }
+    }
+
+    /**
+     * Returns the indexes that a statement asks whether they admit a change of their table: none if the table is not
+     * open on this node, as outside daemon mode or where a schema handler runs statements away from the tables.
+     */
+    static Collection<Index> indexesOf(TableMetadata table)
+    {
+        if (table.indexes.isEmpty() || !DatabaseDescriptor.isDaemonInitialized())
+            return Collections.emptyList();
+
+        ColumnFamilyStore store = Schema.instance.getColumnFamilyStoreInstance(table.id);
+        return store == null ? Collections.emptyList() : store.indexManager.listIndexes();
     }
 
     static InvalidRequestException ire(String format, Object... args)

@@ -28,7 +28,7 @@ document. This document holds sections 2, 3; section numbers are shared by all t
 | no clustering columns, no static columns, no counters, not compact storage (tested on the internal metadata) | metadata |
 | the target is a regular `text` column, not masked | metadata |
 | the partitioner is `Murmur3Partitioner` (the token is stored as a `long`) | metadata |
-| no encryption at rest: the index files would hold keys, terms and vectors in clear. Index encryption is not designed yet | metadata |
+| no encryption at rest: the index files would hold keys, terms and vectors in clear. Index encryption is not designed yet | metadata, and at `ALTER TABLE ... WITH` |
 | the memtable type flushes and replays the commit log (`PersistentMemoryMemtable` is rejected) | statement |
 | the table has no materialized view (a view changes how streams and writes reach the table; not designed) | statement |
 | no custom `IndexBuildDecider` is configured (CNDB) | statement |
@@ -40,17 +40,36 @@ document. This document holds sections 2, 3; section numbers are shared by all t
 **Where the rules are checked.**
 
 - *Metadata* rules depend only on the table's metadata. They run in the option validation of the index
-  (`validateOptions(options, table)`), which runs for every table of a keyspace at **every** schema change of the
-  keyspace. The document index always has options (its defaults are written at creation), so it is never skipped.
-  They must never read the node's state: a rule that did would make an unrelated DDL fail on some coordinators.
+  (`validateOptions(options, table)`): for all the indexes of the table at `CREATE INDEX` and when `ALTER TABLE` adds a
+  column or changes a mask, and for all the tables of the keyspace at `ALTER KEYSPACE` and `ALTER TYPE`. The document
+  index always has options (its defaults are written at creation), so it is never skipped. They must never read the
+  node's state: a rule that did would make an unrelated DDL fail on some coordinators.
+- **`ALTER TABLE ... WITH` does not run the option validation**: `AlterTableStatement` does not validate the new
+  metadata there. `Index.validateAlterTable` runs instead, so it checks what the options of the table can break: the
+  memtable type and the encrypting compressor. It refuses only what the statement changes: a table that already breaks a
+  rule still accepts a change of its other options.
 - *Statement* rules depend on the node, on the cluster or on another object of the keyspace. They run on the coordinator
   of the statement only: at `CREATE INDEX` in `validateStatement`, a static method of the index class that runs after
-  the check for an equal existing index, and at `ALTER TABLE` (the memtable type, whose class is named in
+  the check for an equal existing index, and at `ALTER TABLE ... WITH` (the memtable type, whose class is named in
   `cassandra.yaml`) and `CREATE MATERIALIZED VIEW` (always rejected) in new default methods of `Index`,
   `validateAlterTable` and `validateCreateView`, which these statements ask of every index of the table ([section
   13](10-PROJECT.md), C2 and C3). The option validation cannot see a view: it receives neither the keyspace nor the view
   being created. Outside daemon mode (`CQLSSTableWriter` applies the `CREATE INDEX` statements it is given) the
   statement rules are skipped: the index is inert there (section 3) and only the table is needed.
+
+**A table that breaks a rule all the same.** The checks above see the schema of one coordinator, so two statements that
+run at once on two nodes can leave a JSON index on a table with a view, a mask on the JSON column, an encrypting
+compressor or a refused memtable type. Nor does any statement run when the class behind a memtable configuration changes
+in `cassandra.yaml` at a restart; the class that `ALTER TABLE` checks is the one the coordinator has under that name.
+Every node therefore checks the table of its index:
+
+- when the index opens and at each reload of the schema of the table. The creation or removal of a view does not reload
+  its base table, so for views the index listens to the changes of the schema (`SchemaChangeListener`);
+- when one of these four rules is broken, the index reports `BUILD_FAILED` with the reason
+  ([section 10.6](06-READ-PATH.md)) and stops indexing, as when it is disabled ([section 8.2](04-WRITE-PATH.md)). The
+  base table is not affected;
+- when the cause is removed (the view dropped, the mask or the table option changed, the configuration corrected and the
+  node restarted), it goes on with the steps of `enable`, which index what was written meanwhile.
 
 **Compatibility mode.** The shipped `cassandra.yaml` sets `storage_compatibility_mode: HCD_1`, which is before 5: with
 it no JSON index can be created, and the error message names the setting. The operator first moves the cluster to
@@ -80,9 +99,10 @@ the section, then replace the binaries one node at a time ([section 21](09-OPERA
 drop can start the old release only with the system property that ignores unknown index classes: it then registers a
 no-op index, and queries on it are kept away by the version gate per contacted replica ([section 5.2](03-CQL.md)).
 
-**Accepted with a client warning at `CREATE INDEX`**: a `gc_grace_seconds` below `max_hint_window`. A hint older
+**Accepted with a client warning**: a `gc_grace_seconds` below `max_hint_window`. A hint older
 than the smallest `gc_grace_seconds` of its tables is not applied, so a write that a replica missed may stay missing
-on it, in the base table too, until read repair or repair.
+on it, in the base table too, until read repair or repair. `validateAlterTable` gives the same warning when `ALTER
+TABLE` lowers `gc_grace_seconds` below `max_hint_window`.
 
 **Masked keys.** `_id` in an expression is a restriction on the partition key. When a partition key column is
 masked, an expression that uses `_id` in a filter or a sort is rejected with `UnauthorizedException` unless the

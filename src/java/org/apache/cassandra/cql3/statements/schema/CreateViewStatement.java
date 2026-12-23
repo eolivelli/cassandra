@@ -49,6 +49,7 @@ import org.apache.cassandra.db.marshal.ReversedType;
 import org.apache.cassandra.db.view.View;
 import org.apache.cassandra.exceptions.AlreadyExistsException;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.index.Index;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
@@ -204,6 +205,9 @@ public final class CreateViewStatement extends AlterSchemaStatement
                       "before being replayed.",
                       viewName, tableName);
         }
+
+        for (Index index : indexesOf(table))
+            index.validateCreateView(table);
     }
 
     /*
