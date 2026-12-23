@@ -352,11 +352,11 @@ public class DseFormatViewTest extends ViewAbstractTest
     }
 
     /**
-     * A view in DSE's format whose filter names a base column it doesn't select, after a mask is added to the column,
-     * which leaves the view's definition as it is: the view row goes when the column stops satisfying the filter.
+     * A view in DSE's format whose filter names a base column it doesn't select, while a mask is added to the column:
+     * the view row goes when the column stops satisfying the filter.
      */
     @Test
-    public void testFilteredColumnMaskedAfterPrepare() throws Throwable
+    public void testWriteDuringMaskOfFilteredColumn() throws Throwable
     {
         boolean masking = DatabaseDescriptor.getDynamicDataMaskingEnabled();
         DatabaseDescriptor.setDynamicDataMaskingEnabled(true);
@@ -370,8 +370,8 @@ public class DseFormatViewTest extends ViewAbstractTest
             waitForViewMutations();
             assertRows(execute("SELECT c, k, a FROM " + KEYSPACE + '.' + view), row(1, 1, 1));
 
-            alterTable("ALTER TABLE %s ALTER f MASKED WITH DEFAULT");
-            execute("UPDATE %s SET f = 'b' WHERE k = 1 AND c = 1");
+            writeDuringAlteration("ALTER TABLE %s ALTER f MASKED WITH DEFAULT",
+                                  "UPDATE " + KEYSPACE + '.' + currentTable() + " SET f = 'b' WHERE k = 1 AND c = 1");
             waitForViewMutations();
             assertEmpty(execute("SELECT c, k, a FROM " + KEYSPACE + '.' + view));
         }
