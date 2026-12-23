@@ -181,7 +181,8 @@ public final class QueryExpressionParser
                     throw InvalidExpressionException.at(path, "Unknown key");
             }
         }
-        return new QueryExpression(filter, waitsForRefresh, isStrict, idPath, idConditions, idConditionPaths);
+        return new QueryExpression(filter, waitsForRefresh, isStrict, idPath, idConditions, idConditionPaths,
+                                   maxNumberLength);
     }
 
     private static void checkVersion(@Nullable JsonValue version) throws InvalidExpressionException

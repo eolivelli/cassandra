@@ -40,16 +40,24 @@ public final class IdConditions
     // by identity: conditions are not compared, and must be the instances of this expression
     private final Map<Filter.Condition, Set<ByteBuffer>> keys = new IdentityHashMap<>();
     private final Map<Filter.Condition, IdValue> bounds = new IdentityHashMap<>();
+    private final QueryExpression expression;
+    @Nullable
+    private final IdType type;
     @Nullable
     private final Set<ByteBuffer> restriction;
 
     /**
      * Converts every literal, also those of a part of the filter that does not change the result.
      *
-     * @param type of {@code _id}, or {@code null} if the partition key has several columns: {@code _id} is not accepted
+     * @param type of {@code _id}, with the length limit of the numbers of the expression, or {@code null} if the
+     * partition key has several columns: {@code _id} is not accepted
      */
     public IdConditions(QueryExpression expression, @Nullable IdType type) throws InvalidExpressionException
     {
+        if (type != null && type.maxNumberLength() != expression.maxNumberLength())
+            throw new IllegalArgumentException("The type of _id and the expression have different number lengths");
+        this.expression = expression;
+        this.type = type;
         if (type == null && expression.usesId())
             throw InvalidExpressionException.at(expression.idPath(), "_id is not accepted on a table whose partition " +
                                                                      "key has several columns");
@@ -79,6 +87,20 @@ public final class IdConditions
                 keys.add(key);
         }
         return Collections.unmodifiableSet(keys);
+    }
+
+    public QueryExpression expression()
+    {
+        return expression;
+    }
+
+    /**
+     * @return the type with which the literals were converted, or {@code null} if the partition key has several columns
+     */
+    @Nullable
+    public IdType type()
+    {
+        return type;
     }
 
     /**

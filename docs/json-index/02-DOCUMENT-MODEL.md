@@ -225,7 +225,8 @@ here; the Data API compares them exactly. Decimals down to -2^63 - 1024 are roun
 
 **An unrepresentable number** is rejected by `Index.validate` (except in `_id` and in the reserved fields), and is an
 error as a query literal. In a document that bypassed validation it exists, equals nothing, is outside every range,
-satisfies every negation, and sorts after all numbers. It has no typed field and no element term, so the index and the
+satisfies the negated operators (`$ne`, `$nin`, not `$all`, `$exists: false`, not `$size`) but not a range under
+`$not`, which is the opposite range, and sorts after all numbers. It has no typed field and no element term, so the index and the
 matcher agree without a mark in `_trunc`. Inside a container it is hashed as its text. No literal can hold
 one, so that hash is never searched.
 

@@ -34,18 +34,21 @@ public final class QueryExpression
     private final ValuePath idPath;
     private final List<Filter.Condition> idConditions;
     private final List<ValuePath> idConditionPaths;
+    private final int maxNumberLength;
 
     /**
      * @param idPath the first place in the expression where {@code _id} is, or {@code null}
      * @param idConditions kept, and must not change
      * @param idConditionPaths the place of the operand of each of them; kept, and must not change
+     * @param maxNumberLength the characters above which a number is unrepresentable, with which it was parsed
      */
     QueryExpression(Filter filter,
                     boolean waitsForRefresh,
                     boolean isStrict,
                     @Nullable ValuePath idPath,
                     List<Filter.Condition> idConditions,
-                    List<ValuePath> idConditionPaths)
+                    List<ValuePath> idConditionPaths,
+                    int maxNumberLength)
     {
         this.filter = filter;
         this.waitsForRefresh = waitsForRefresh;
@@ -53,6 +56,7 @@ public final class QueryExpression
         this.idPath = idPath;
         this.idConditions = Collections.unmodifiableList(idConditions);
         this.idConditionPaths = idConditionPaths;
+        this.maxNumberLength = maxNumberLength;
     }
 
     public Filter filter()
@@ -93,6 +97,15 @@ public final class QueryExpression
     public List<Filter.Condition> idConditions()
     {
         return idConditions;
+    }
+
+    /**
+     * @return the characters above which a number is unrepresentable, in the expression and in the documents it is
+     * compared with
+     */
+    public int maxNumberLength()
+    {
+        return maxNumberLength;
     }
 
     @Nullable

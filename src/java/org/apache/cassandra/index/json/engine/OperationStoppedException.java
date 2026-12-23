@@ -17,8 +17,8 @@
 package org.apache.cassandra.index.json.engine;
 
 /**
- * A search, a count or a maintenance operation ended early because it was told to stop. The engine and the reader are
- * not affected. It has no stack trace, since it is thrown for every read that times out.
+ * A search, a count, the match of a row or a maintenance operation ended early because it was told to stop. The engine
+ * and the reader are not affected. It has no stack trace, since it is thrown for every read that times out.
  */
 public class OperationStoppedException extends RuntimeException
 {

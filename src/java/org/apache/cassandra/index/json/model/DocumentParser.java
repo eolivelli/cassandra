@@ -17,10 +17,13 @@
 package org.apache.cassandra.index.json.model;
 
 import java.io.IOException;
+import java.io.Reader;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CoderResult;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -148,7 +151,37 @@ public final class DocumentParser
         }
         catch (CharacterCodingException e)
         {
-            throw new InvalidJsonException("The text is not valid UTF-8");
+            throw notUtf8();
+        }
+    }
+
+    private static InvalidJsonException notUtf8()
+    {
+        return new InvalidJsonException("The text is not valid UTF-8");
+    }
+
+    /**
+     * Accepts and rejects a stored document as {@link #parse(ByteBuffer, int, int)} does, without building its tree or
+     * decoding the whole text at once: it takes no memory proportional to the text but for one member name or one
+     * number. When the text has several faults the exception can be another one, but it is a
+     * {@link TooManyValuesException} only if the parser would throw that one too, or find the text not valid UTF-8.
+     *
+     * @param utf8 the stored text; its position is not changed
+     * @param maxParsedValues the number of values above which the check stops, or {@link #UNLIMITED_VALUES}
+     */
+    public static void check(ByteBuffer utf8, int maxParsedValues) throws InvalidJsonException
+    {
+        try (JsonParser parser = FACTORY.createParser(new Utf8Reader(utf8.duplicate())))
+        {
+            new DocumentParser(parser, 0, maxParsedValues, false).check();
+        }
+        catch (CharacterCodingException e)
+        {
+            throw notUtf8();
+        }
+        catch (IOException e)
+        {
+            throw invalid(e);
         }
     }
 
@@ -196,15 +229,46 @@ public final class DocumentParser
 
     private ParsedDocument parse() throws IOException, InvalidJsonException
     {
+        startRoot();
+        ObjectValue root = parseRoot();
+        endRoot();
+        return new ParsedDocument(root, duplicateMember, loneSurrogate);
+    }
+
+    /**
+     * Makes the checks of {@link #parse()} and nothing else.
+     */
+    private void check() throws IOException, InvalidJsonException
+    {
+        startRoot();
+        for (int depth = 1; depth > 0; )
+        {
+            JsonToken token = parser.nextToken();
+            if (token.isScalarValue() || token.isStructStart())
+                countValue();
+            if (token == JsonToken.FIELD_NAME)
+                memberName(parser.currentName());
+            else if (token.isStructStart())
+                depth++;
+            else if (token.isStructEnd())
+                depth--;
+        }
+        endRoot();
+    }
+
+    private void startRoot() throws IOException, InvalidJsonException
+    {
         JsonToken first = parser.nextToken();
         if (first == null)
             throw new InvalidJsonException("The text is empty");
         if (first != JsonToken.START_OBJECT)
             throw new InvalidJsonException("The root of the JSON is not an object");
-        ObjectValue root = parseRoot();
+    }
+
+    private void endRoot() throws IOException, InvalidJsonException
+    {
         if (parser.nextToken() != null)
             throw new InvalidJsonException("The JSON is followed by more text");
-        return new ParsedDocument(root, duplicateMember, loneSurrogate);
     }
 
     /**
@@ -490,6 +554,68 @@ public final class DocumentParser
                 segments.add(container.elements != null ? Integer.toString(container.size) : container.name);
             Collections.reverse(segments);
             return EscapedPaths.join(segments);
+        }
+    }
+
+    /**
+     * Decodes UTF-8 as it is read, into the buffer of the parser, and throws a {@link CharacterCodingException} where
+     * the bytes are not well-formed.
+     */
+    static final class Utf8Reader extends Reader
+    {
+        private final ByteBuffer bytes;
+        private final CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder();
+        private boolean isDecoded;
+        /** The second char of a character that did not fit a read of one char, or -1. */
+        private int pending = -1;
+
+        Utf8Reader(ByteBuffer bytes)
+        {
+            this.bytes = bytes;
+        }
+
+        @Override
+        public int read(char[] chars, int offset, int length) throws IOException
+        {
+            if (length == 0)
+                return 0;
+            if (pending >= 0)
+            {
+                chars[offset] = (char) pending;
+                pending = -1;
+                return 1;
+            }
+            if (isDecoded)
+                return -1;
+
+            int count = decode(CharBuffer.wrap(chars, offset, length));
+            if (count > 0 || isDecoded)
+                return count > 0 ? count : -1;
+            // the next character has two chars
+            CharBuffer pair = CharBuffer.allocate(2);
+            decode(pair);
+            chars[offset] = pair.get(0);
+            pending = pair.get(1);
+            return 1;
+        }
+
+        /**
+         * @return the chars written
+         */
+        private int decode(CharBuffer decoded) throws CharacterCodingException
+        {
+            int start = decoded.position();
+            CoderResult result = decoder.decode(bytes, decoded, true);
+            if (result.isError())
+                result.throwException();
+            // otherwise the buffer is full, or the text is decoded to its end
+            isDecoded = result.isUnderflow();
+            return decoded.position() - start;
+        }
+
+        @Override
+        public void close()
+        {
         }
     }
 }

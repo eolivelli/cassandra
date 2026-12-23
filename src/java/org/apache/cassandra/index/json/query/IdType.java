@@ -66,6 +66,11 @@ public final class IdType
         this.orderedKind = orderedKind(name);
     }
 
+    int maxNumberLength()
+    {
+        return maxNumberLength;
+    }
+
     @Nullable
     private static Kind orderedKind(String name)
     {
