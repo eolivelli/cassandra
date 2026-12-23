@@ -138,12 +138,14 @@ import org.apache.cassandra.tracing.Tracing;
 import org.apache.cassandra.transport.ProtocolVersion;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JVMStabilityInspector;
+import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.concurrent.AsyncPromise;
 import org.apache.cassandra.utils.concurrent.Future;
 import org.apache.cassandra.utils.concurrent.ImmediateFuture;
 import org.apache.cassandra.utils.concurrent.Promise;
 import org.apache.cassandra.utils.concurrent.Refs;
+import org.apache.cassandra.utils.concurrent.UncheckedInterruptedException;
 
 import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFactory;
 import static org.apache.cassandra.config.CassandraRelevantProperties.FORCE_DEFAULT_INDEXING_PAGE_SIZE;
@@ -238,6 +240,11 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
      * The groups of all the registered indexes
      */
     private final ConcurrentMap<Index.Group.Key, Index.Group> indexGroups = Maps.newConcurrentMap();
+
+    /**
+     * Whether a group {@link Index.Group#observesSSTableTransactions observes the transactions} of the sstables
+     */
+    private volatile boolean observesSSTableTransactions;
 
     /**
      * The count of pending index builds for each index.
@@ -1290,6 +1297,24 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
         return !indexes.isEmpty();
     }
 
+    /**
+     * @return whether an index group wants to be told of the transactions that add or remove sstables of the table,
+     * see {@link Index.Group#observesSSTableTransactions}
+     */
+    public boolean observesSSTableTransactions()
+    {
+        return observesSSTableTransactions;
+    }
+
+    // serialized, so that the last update follows every change of the groups
+    private synchronized void updateObservesSSTableTransactions()
+    {
+        boolean observes = false;
+        for (Index.Group group : indexGroups.values())
+            observes |= group.observesSSTableTransactions();
+        observesSSTableTransactions = observes;
+    }
+
     public void indexPartition(DecoratedKey key, Set<Index> indexes, PageSize pageSize)
     {
         indexPartition(key, indexes, pageSize, baseCfs.metadata().regularAndStaticColumns());
@@ -1659,6 +1684,7 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
 
         // add the created index to its group
         group.addIndex(index);
+        updateObservesSSTableTransactions();
     }
 
     @Override
@@ -1674,6 +1700,7 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
             if (group.getIndexes().isEmpty())
             {
                 Index.Group removedGroup = indexGroups.remove(groupKey);
+                updateObservesSSTableTransactions();
                 if (removedGroup != null)
                     removedGroup.invalidate();
             }
@@ -1923,9 +1950,12 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
     }
 
     /**
-     * Tells every index group that a transaction is about to commit, see {@link Index.Group#onSSTablesCommitting}. A
-     * group that fails does not stop the transaction: its failure is logged, and the other groups are still told,
-     * except after an {@link OutOfMemoryError}, which is rethrown.
+     * Tells every index group that {@link Index.Group#observesSSTableTransactions observes the transactions} that a
+     * transaction is about to commit, see {@link Index.Group#onSSTablesCommitting}. A group that fails does not stop
+     * the transaction: its failure is logged, at most once a minute for a group and an event, and the other groups
+     * are still told, except after an {@link OutOfMemoryError}, which is rethrown. No group runs on an interrupted
+     * thread: an interrupt from before or during the calls, also one in the chain of a failure, is set again after
+     * them.
      */
     public void onSSTablesCommitting(TimeUUID transactionId,
                                      OperationType operation,
@@ -1934,17 +1964,17 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
                                      Collection<SSTableReader> outputs,
                                      @Nullable Memtable memtable)
     {
-        notifyGroups("the commit of a transaction",
+        notifyGroups("the commit of a transaction", true,
                      group -> group.onSSTablesCommitting(transactionId, operation, stream, inputs, outputs, memtable));
     }
 
     /**
-     * Tells every index group that a transaction aborted, see {@link Index.Group#onTransactionAborted}. The failure of
-     * a group is handled as in {@link #onSSTablesCommitting}.
+     * Tells every index group that observes the transactions that a transaction aborted, see
+     * {@link Index.Group#onTransactionAborted}. The failure of a group is handled as in {@link #onSSTablesCommitting}.
      */
     public void onTransactionAborted(TimeUUID transactionId)
     {
-        notifyGroups("the abort of a transaction", group -> group.onTransactionAborted(transactionId));
+        notifyGroups("the abort of a transaction", true, group -> group.onTransactionAborted(transactionId));
     }
 
     /**
@@ -1953,23 +1983,70 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
      */
     public void onCleanup(Collection<Range<Token>> keptRanges)
     {
-        notifyGroups("a cleanup", group -> group.onCleanup(keptRanges));
+        notifyGroups("a cleanup", false, group -> group.onCleanup(keptRanges));
     }
 
-    private void notifyGroups(String event, Consumer<Index.Group> notification)
+    // no group runs on an interrupted thread: an interrupt from before or during the calls is set again after them
+    private void notifyGroups(String event, boolean onlyObservers, Consumer<Index.Group> notification)
     {
-        for (Index.Group group : indexGroups.values())
+        boolean interrupted = Thread.interrupted();
+        try
         {
-            try
+            for (Index.Group group : indexGroups.values())
             {
-                notification.accept(group);
-            }
-            catch (Throwable t)
-            {
-                logger.error("An index group of {} failed to handle {}", baseCfs.metadata(), event, t);
-                JVMStabilityInspector.inspectThrowable(t);
+                if (onlyObservers && !group.observesSSTableTransactions())
+                    continue;
+
+                try
+                {
+                    notification.accept(group);
+                }
+                catch (Throwable t)
+                {
+                    // once a minute per group and event: a broken group fails every transaction of its table
+                    String key = baseCfs.metadata() + "/" + System.identityHashCode(group) + '/' + event;
+                    NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, key, 1, TimeUnit.MINUTES,
+                                     "An index group of {} failed to handle {}", baseCfs.metadata(), event, t);
+                    interrupted |= inspectAllButInterrupts(t);
+                }
+                interrupted |= Thread.interrupted();
             }
         }
+        finally
+        {
+            if (interrupted)
+                Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Inspects a failure with {@link JVMStabilityInspector#inspectThrowable}, whose walk stops at the first
+     * {@link InterruptedException}: the causes after an interrupt are inspected too, and the links before it may be
+     * inspected twice.
+     *
+     * @return whether the failure has an interrupt in its chain
+     */
+    private static boolean inspectAllButInterrupts(Throwable failure)
+    {
+        boolean interrupted = false;
+        for (Throwable link = failure; link != null; link = link.getCause())
+        {
+            if (link instanceof InterruptedException)
+            {
+                interrupted = true;
+                continue;
+            }
+            try
+            {
+                JVMStabilityInspector.inspectThrowable(link);
+                return interrupted;
+            }
+            catch (UncheckedInterruptedException e)
+            {
+                interrupted = true;
+            }
+        }
+        return interrupted;
     }
 
     /**

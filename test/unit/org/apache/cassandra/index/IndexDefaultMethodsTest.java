@@ -225,6 +225,12 @@ public class IndexDefaultMethodsTest
     }
 
     @Test
+    public void observesSSTableTransactions()
+    {
+        assertThat(group.observesSSTableTransactions()).isFalse();
+    }
+
+    @Test
     public void onSSTablesCommitting()
     {
         group.onSSTablesCommitting(TRANSACTION, OperationType.STREAM, StreamOperation.REPAIR, Collections.emptySet(), Collections.emptySet(), null);

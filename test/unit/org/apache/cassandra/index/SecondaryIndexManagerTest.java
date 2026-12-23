@@ -30,6 +30,7 @@ import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 
 import com.google.common.collect.Sets;
 import org.junit.After;
@@ -52,6 +53,7 @@ import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
+import org.apache.cassandra.io.FSReadError;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.notifications.SSTableAddedNotification;
 import org.apache.cassandra.notifications.SSTableListChangedNotification;
@@ -62,6 +64,7 @@ import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.KillerForTests;
 import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.concurrent.Refs;
+import org.apache.cassandra.utils.concurrent.UncheckedInterruptedException;
 import org.mockito.Mockito;
 
 import static org.junit.Assert.assertEquals;
@@ -905,6 +908,94 @@ public class SecondaryIndexManagerTest extends CQLTester
     }
 
     @Test
+    public void onlyGroupsThatObserveTransactionsAreTold()
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        SecondaryIndexManager manager = getCurrentColumnFamilyStore().indexManager;
+        StubIndexGroup blind = new StubIndexGroup()
+        {
+            @Override
+            public boolean observesSSTableTransactions()
+            {
+                return false;
+            }
+        };
+        register(manager, stubIndex("blind"), blind);
+        assertTrue(manager.hasIndexes());
+        assertFalse(manager.observesSSTableTransactions());
+
+        StubIndexGroup observer = new StubIndexGroup();
+        StubIndex observed = stubIndex("observed");
+        register(manager, observed, observer);
+        assertTrue(manager.observesSSTableTransactions());
+
+        TimeUUID id = TimeUUID.Generator.nextTimeUUID();
+        Collection<Range<Token>> ranges = new ArrayList<>();
+        manager.onSSTablesCommitting(id, OperationType.COMPACTION, null, List.of(), List.of(), null);
+        manager.onTransactionAborted(id);
+        manager.onCleanup(ranges);
+        assertEquals(1, observer.calls.to("onSSTablesCommitting").size());
+        assertEquals(List.of(List.of(id)), observer.calls.to("onTransactionAborted"));
+        assertTrue(blind.calls.to("onSSTablesCommitting").isEmpty());
+        assertTrue(blind.calls.to("onTransactionAborted").isEmpty());
+        // not a transaction
+        assertEquals(List.of(List.of(ranges)), blind.calls.to("onCleanup"));
+
+        manager.unregisterIndex(observed, new Index.Group.Key(observer));
+        assertFalse(manager.observesSSTableTransactions());
+    }
+
+    @Test
+    public void interruptOfAGroupIsKeptAndTheOtherGroupsAreTold()
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        SecondaryIndexManager manager = getCurrentColumnFamilyStore().indexManager;
+        List<InterruptedGroup> groups = List.of(new InterruptedGroup(), new InterruptedGroup(), new InterruptedGroup());
+        for (InterruptedGroup group : groups)
+            register(manager, stubIndex("interrupted_" + groups.indexOf(group)), group);
+
+        TimeUUID id = TimeUUID.Generator.nextTimeUUID();
+        try
+        {
+            manager.onSSTablesCommitting(id, OperationType.COMPACTION, null, List.of(), List.of(), null);
+            assertTrue(Thread.currentThread().isInterrupted());
+        }
+        finally
+        {
+            Thread.interrupted();
+        }
+        // no group runs on an interrupted thread
+        for (InterruptedGroup group : groups)
+            assertEquals(List.of(false), group.interruptedAtTheCall);
+    }
+
+    @Test
+    public void failureBehindTheInterruptOfAGroupIsInspected()
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        SecondaryIndexManager manager = getCurrentColumnFamilyStore().indexManager;
+        register(manager, stubIndex("interrupted"), new InterruptedGroup());
+        List<Throwable> inspected = new ArrayList<>();
+        BiConsumer<Throwable, Boolean> handler = JVMStabilityInspector.getGlobalErrorHandler();
+        JVMStabilityInspector.setGlobalErrorHandler((t, uncaught) -> {
+            inspected.add(t);
+            if (t instanceof InterruptedException)
+                throw new UncheckedInterruptedException((InterruptedException) t);
+        });
+        try
+        {
+            manager.onSSTablesCommitting(TimeUUID.Generator.nextTimeUUID(), OperationType.COMPACTION, null, List.of(), List.of(), null);
+            assertTrue(Thread.currentThread().isInterrupted());
+        }
+        finally
+        {
+            Thread.interrupted();
+            JVMStabilityInspector.setGlobalErrorHandler(handler);
+        }
+        assertTrue(inspected.stream().anyMatch(t -> t instanceof FSReadError));
+    }
+
+    @Test
     public void compactionCallbacksAreRequiredWhenOneGroupAsksForThem()
     {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
@@ -995,6 +1086,26 @@ public class SecondaryIndexManagerTest extends CQLTester
     private static void register(SecondaryIndexManager manager, Index index, StubIndexGroup group)
     {
         manager.registerIndex(index, new Index.Group.Key(group), () -> group);
+    }
+
+    private static class InterruptedGroup extends StubIndexGroup
+    {
+        final List<Boolean> interruptedAtTheCall = new ArrayList<>();
+
+        @Override
+        public void onSSTablesCommitting(TimeUUID transactionId,
+                                         OperationType operation,
+                                         StreamOperation stream,
+                                         Collection<SSTableReader> inputs,
+                                         Collection<SSTableReader> outputs,
+                                         Memtable memtable)
+        {
+            super.onSSTablesCommitting(transactionId, operation, stream, inputs, outputs, memtable);
+            interruptedAtTheCall.add(Thread.currentThread().isInterrupted());
+            InterruptedException interrupt = new InterruptedException("a wait of the group");
+            interrupt.initCause(new FSReadError("a read of the group", (Throwable) null));
+            throw new RuntimeException(interrupt);
+        }
     }
 
     private static class FailingGroup extends StubIndexGroup

@@ -1438,10 +1438,32 @@ public interface Index
         }
 
         /**
-         * Called just before a transaction that adds or removes sstables of the table commits, and before the new
-         * sstables are visible in its tracker: for a flush, a compaction or another rewrite, a stream, an import and
-         * the removal of sstables. If the transaction fails after this call, {@link #onTransactionAborted} follows; an
-         * import has no transaction, and so no abort.
+         * @return whether the table tells this group of the transactions that add or remove its sstables, through
+         * {@link #onSSTablesCommitting} and {@link #onTransactionAborted}; the table reads it when an index of the
+         * group is registered or the group is removed, and the answer must never change during the life of the group
+         */
+        default boolean observesSSTableTransactions()
+        {
+            return false;
+        }
+
+        /**
+         * Called, if {@link #observesSSTableTransactions}, just before a transaction that adds or removes sstables of
+         * the table commits: for a flush, a compaction or another rewrite, a stream, an import and the removal of
+         * sstables. The new sstables of a flush, a stream or an import are not in the tracker of the table yet. A
+         * rewrite has already made its outputs live, marked as compacting, and removed its inputs from the live set,
+         * which keep their compacting mark. A transaction that only replaces readers of the same sstables, as early
+         * open and index summary redistribution do, does not call this method, and neither does a process whose
+         * tracker has no table or no memtables. The readers are valid only during the call: keep their identity, not
+         * the readers.
+         * <p>
+         * If the transaction fails after this call, {@link #onTransactionAborted} follows; an import has no
+         * transaction, and so no abort. An abort can be reported for a transaction whose COMMIT record became durable
+         * before the commit of its log failed: after a restart, the live sstables tell which side won. A failure of
+         * this method is logged and ignored, assertion errors included; the method never runs on an interrupted
+         * thread, and an interrupt is put back on the thread once the transaction has committed; only an
+         * {@link OutOfMemoryError} fails the transaction. A group can be told of a transaction that began before its
+         * first index was registered.
          *
          * @param transactionId the id of the transaction
          * @param operation the type of the operation
@@ -1460,7 +1482,9 @@ public interface Index
         }
 
         /**
-         * Called when a transaction aborts after {@link #onSSTablesCommitting}.
+         * Called when a transaction aborts after {@link #onSSTablesCommitting}. A group registered in between is told
+         * of an abort it was never told of the commit of, and must ignore it. A failure of this method is handled as
+         * one of {@link #onSSTablesCommitting}, and does not stop the abort.
          *
          * @param transactionId the id of the transaction
          */

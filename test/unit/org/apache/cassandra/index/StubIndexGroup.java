@@ -130,6 +130,12 @@ public class StubIndexGroup implements Index.Group
     }
 
     @Override
+    public boolean observesSSTableTransactions()
+    {
+        return true;
+    }
+
+    @Override
     public void onSSTablesCommitting(TimeUUID transactionId,
                                      OperationType operation,
                                      StreamOperation stream,

@@ -49,6 +49,7 @@ import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Directories;
 import org.apache.cassandra.db.compaction.CompactionSSTable;
 import org.apache.cassandra.db.compaction.OperationType;
+import org.apache.cassandra.index.SecondaryIndexManager;
 import org.apache.cassandra.io.sstable.SSTable;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.sstable.format.SSTableReader.UniqueIdentifier;
@@ -161,6 +162,9 @@ public class LifecycleTransaction extends Transactional.AbstractTransactional im
     // the tidier and their readers, to be used for marking readers obsoleted during a commit
     private List<AbstractLogTransaction.Obsoletion> obsoletions;
 
+    // whether the index groups of the table were told that this transaction commits, so they are told of its abort
+    private boolean indexesToldOfCommit;
+
     // commit/rollback hooks
     private List<Runnable> commitHooks = new ArrayList<>();
     private List<Runnable> abortHooks = new ArrayList<>();
@@ -269,6 +273,22 @@ public class LifecycleTransaction extends Transactional.AbstractTransactional im
         // accumulate must be null if we have been used correctly, so fail immediately if it is not
         maybeFail(accumulate);
 
+        // an interrupt from before or during the call of the indexes is put back after the commit, which an interrupted
+        // thread cannot write
+        boolean interrupted = tellIndexesOfCommit();
+        try
+        {
+            return commitLogAndChanges();
+        }
+        finally
+        {
+            if (interrupted)
+                Thread.currentThread().interrupt();
+        }
+    }
+
+    private Throwable commitLogAndChanges()
+    {
         // transaction log commit failure means we must abort; safe commit is not possible
         maybeFail(log.commit(null));
 
@@ -276,7 +296,7 @@ public class LifecycleTransaction extends Transactional.AbstractTransactional im
         // we restore state by obsoleting our obsolete files, releasing our references to them, and updating our size
         // and notification status for the obsolete and new files
 
-        accumulate = markObsolete(obsoletions, accumulate);
+        Throwable accumulate = markObsolete(obsoletions, null);
         accumulate = tracker.updateSizeTracking(logged.obsolete, logged.update, accumulate);
         accumulate = runOnCommitHooks(accumulate);
         accumulate = release(selfRefs(logged.obsolete), accumulate);
@@ -290,6 +310,20 @@ public class LifecycleTransaction extends Transactional.AbstractTransactional im
      * undo all of the changes made by this transaction, resetting the state to its original form
      */
     public Throwable doAbort(Throwable accumulate)
+    {
+        try
+        {
+            return abortChanges(accumulate);
+        }
+        finally
+        {
+            // the index groups catch and log their failures, but an OutOfMemoryError
+            if (indexesToldOfCommit)
+                tracker.cfstore.indexManager.onTransactionAborted(log.id());
+        }
+    }
+
+    private Throwable abortChanges(Throwable accumulate)
     {
         if (logger.isTraceEnabled())
             logger.trace("Aborting transaction over {} staged: {}, logged: {}", originals, staged, logged);
@@ -334,6 +368,38 @@ public class LifecycleTransaction extends Transactional.AbstractTransactional im
         logged.clear();
         staged.clear();
         return accumulate;
+    }
+
+    /**
+     * Tells the index groups of the table which sstables the transaction removes and adds, before its log commits. An
+     * offline transaction, whose tracker is a dummy, does not know the table, and one of a table whose groups do not
+     * observe the transactions has nobody to tell. The originals with another reader of the same sstable, as early
+     * open and index summary redistribution make, are neither removed nor added: a transaction with only these tells
+     * nothing.
+     *
+     * @return whether the thread was interrupted before or during the call of the indexes, when they were called; it is
+     * no longer interrupted
+     */
+    private boolean tellIndexesOfCommit()
+    {
+        if (isOffline())
+            return false;
+
+        SecondaryIndexManager indexManager = tracker.cfstore.indexManager;
+        if (!indexManager.observesSSTableTransactions())
+            return false;
+
+        // readers are equal when they are of the same sstable; the current versions of the inputs are still referenced
+        Set<SSTableReader> inputs = copyOf(filterIn(logged.obsolete, originals));
+        Set<SSTableReader> outputs = copyOf(filterOut(logged.update, originals));
+        if (inputs.isEmpty() && outputs.isEmpty())
+            return false;
+
+        indexesToldOfCommit = true;
+        boolean wasInterrupted = Thread.currentThread().isInterrupted();
+        indexManager.onSSTablesCommitting(log.id(), log.opType(), null, inputs, outputs, null);
+        // the manager leaves the thread interrupted if it was, or if a group was
+        return Thread.interrupted() || wasInterrupted;
     }
 
     private Throwable runOnCommitHooks(Throwable accumulate)
