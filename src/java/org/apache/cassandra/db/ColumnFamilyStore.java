@@ -1640,34 +1640,62 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
                     throw new RuntimeException(t);
                 }
 
-                Throwable accumulate = null;
-
-                for (SSTableMultiWriter writer : flushResults)
+                int committed = 0;
+                try
                 {
-                    accumulate = writer.commit(accumulate);
-                    metric.flushSizeOnDisk().update(writer.getOnDiskBytesWritten());
-                }
+                    Throwable accumulate = null;
 
-                maybeFail(txn.commit(accumulate));
-
-                for (SSTableMultiWriter writer : flushResults)
-                {
-                    Collection<SSTableReader> flushedSSTables = writer.finished();
-                    for (SSTableReader sstable : flushedSSTables)
+                    for (SSTableMultiWriter writer : flushResults)
                     {
-                        if (sstable != null)
+                        accumulate = writer.commit(accumulate);
+                        committed++;
+                        metric.flushSizeOnDisk().update(writer.getOnDiskBytesWritten());
+                    }
+
+                    maybeFail(txn.commit(accumulate));
+
+                    for (SSTableMultiWriter writer : flushResults)
+                    {
+                        Collection<SSTableReader> flushedSSTables = writer.finished();
+                        for (SSTableReader sstable : flushedSSTables)
                         {
-                            sstables.add(sstable);
-                            long size = sstable.bytesOnDisk();
-                            totalBytesOnDisk += size;
-                            maxBytesOnDisk = Math.max(maxBytesOnDisk, size);
-                            minBytesOnDisk = Math.min(minBytesOnDisk, size);
+                            if (sstable != null)
+                            {
+                                sstables.add(sstable);
+                                long size = sstable.bytesOnDisk();
+                                totalBytesOnDisk += size;
+                                maxBytesOnDisk = Math.max(maxBytesOnDisk, size);
+                                minBytesOnDisk = Math.min(minBytesOnDisk, size);
+                            }
                         }
                     }
-                }
-                metric.memTableFlushCompleted(Clock.Global.nanoTime() - start);
+                    metric.memTableFlushCompleted(Clock.Global.nanoTime() - start);
 
-                cfs.replaceFlushed(memtable, sstables, Optional.of(txn.opId()));
+                    cfs.replaceFlushed(memtable, sstables, Optional.of(txn.opId()));
+                }
+                catch (Throwable t)
+                {
+                    // once the sstables are in the tracker, it owns their readers
+                    if (cfs.getTracker().getView().flushingMemtables.contains(memtable))
+                    {
+                        // the writer whose commit threw and those after it have not committed; an abort that throws
+                        // stops neither the other aborts nor the release of the readers
+                        for (int i = committed; i < flushResults.size(); i++)
+                        {
+                            try
+                            {
+                                t = flushResults.get(i).abort(t);
+                            }
+                            catch (Throwable e)
+                            {
+                                t = merge(t, e);
+                            }
+                        }
+                        t = releaseFinished(flushResults, t);
+                    }
+                    Throwables.throwIfUnchecked(t);
+                    throw new RuntimeException(t);
+                }
             }
             finally
             {
@@ -1720,7 +1748,8 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
         }
 
         /**
-         * Releases the readers of the writers that were taken before the writers aborted, which then left them.
+         * Releases the readers that the writers still hold: those of committed writers, and those that were taken
+         * before the writers aborted, which then left them.
          */
         private Throwable releaseFinished(List<SSTableMultiWriter> writers, Throwable accumulate)
         {
